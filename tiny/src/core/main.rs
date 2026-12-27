@@ -14,6 +14,8 @@ mod peano;
 mod recognize;
 mod standard;
 
+use check::Ty;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bin {
     Add,
@@ -54,7 +56,8 @@ pub(crate) enum Bin {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Ssa {
     arity: usize,
-    values: usize,
+    types: Vec<Ty>,
+    open: Vec<usize>, // values with a type the rest of the function can decide
     blocks: Vec<Block>,
     operands: Vec<usize>,
     literals: Vec<i64>,

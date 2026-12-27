@@ -420,7 +420,7 @@ impl<'a> Front<'a, '_> {
         if !sig.args.iter().any(|t| variable(*t).is_some()) {
             return Some(());
         }
-        let mut origin = vec![None; self.ssa.values];
+        let mut origin = vec![None; self.ssa.types.len()];
         let mut slot = 0;
         for (&arg, ty) in args.iter().zip(sig.args) {
             if matches!(arg, Arg::Data(_)) {
@@ -474,21 +474,42 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    fn parameter(&mut self, arg: Arg) {
+        match arg {
+            Arg::Data(t) => {
+                self.ssa.value(t);
+            }
+            Arg::Pair(a, b) => {
+                self.ssa.value(a);
+                self.ssa.value(b);
+            }
+            Arg::Callback(def) => {
+                if let Some((env, _)) = self.captures.get(def.index()) {
+                    for i in env.clone() {
+                        self.parameter(self.environment[wide(i)].1);
+                    }
+                }
+            }
+        }
+    }
+
     fn function(&mut self, id: usize) -> Option<()> {
         self.instances[id].state |= STARTED;
         let old = self.frame;
         let inst = &self.instances[id];
         let (file, d) = self.definition(inst.def);
-        let arity = self.args[inst.args()]
-            .iter()
-            .map(|&a| self.slots(a))
-            .sum::<usize>()
-            + self.slots(Arg::Callback(inst.def));
+        self.ssa.begin();
+        let def = inst.def;
+        for i in inst.args() {
+            self.parameter(self.args[i]);
+        }
+        self.parameter(Arg::Callback(def));
+        let arity = self.ssa.types.len();
+        self.ssa.arity = arity;
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
         self.pairs.clear();
         self.bounds.clear();
         let pending = std::mem::take(&mut self.pending);
-        self.ssa.begin(arity);
         self.ssa.constant =
             d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
         let (body, ty) = self.clauses(d)?;
@@ -556,6 +577,12 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
+        // Fusion can discard a suffix of the original values.
+        for &v in &self.ssa.open {
+            if let Some(ty) = self.ssa.types.get_mut(v) {
+                *ty = self.types.root(*ty);
+            }
+        }
         (self.sink)(id, &self.ssa);
         self.locals.truncate(self.frame.base);
         self.frame = old;

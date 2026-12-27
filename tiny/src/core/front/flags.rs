@@ -11,23 +11,23 @@ impl Front<'_, '_> {
         while self.kind() == Dot {
             let op = self.method(ty::LIST)?;
             let (v, t) = match op {
-                Op::Size => (self.ssa.bind(Inst::Length(list)), INT),
+                Op::Size => (self.ssa.bind(Inst::Length(list), INT), INT),
                 Op::Get => {
                     let at = self.typed(INT, next)?;
-                    (self.ssa.call(GET, &[list, at]), FOUND)
+                    (self.ssa.call(GET, &[list, at], FOUND), FOUND)
                 }
                 Op::Set => {
                     let at = self.typed(INT, next)?;
                     self.take(Comma)?;
                     let value = self.typed(BOOL, next)?;
-                    (self.ssa.call(SET, &[list, at, value]), FLAGS)
+                    (self.ssa.call(SET, &[list, at, value], FLAGS), FLAGS)
                 }
                 Op::Count => {
                     self.take(Bar)?;
                     let name = self.take(Ident)?;
                     self.take(Bar)?;
                     (self.take(Ident)? == name).then_some(())?;
-                    (self.ssa.call(COUNT, &[list]), INT)
+                    (self.ssa.call(COUNT, &[list], INT), INT)
                 }
                 _ => return None,
             };

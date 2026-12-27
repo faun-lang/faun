@@ -22,7 +22,7 @@ impl Front<'_, '_> {
             self.take(Comma)?;
             self.take(faun_syntax::lex::Kind::Star)?;
             let stream = self.stream();
-            let bytes = self.ssa.call(ARG_NAT + 34, &[stream]);
+            let bytes = self.ssa.call(ARG_NAT + 34, &[stream], WORDS);
             self.locals.push((field, Arg::Data(WORDS), bytes));
         } else {
             (field == "args").then_some(())?;
@@ -53,7 +53,7 @@ impl Front<'_, '_> {
         self.take(KwElse)?;
         let no = self.ssa.start(None);
         self.print_value()?;
-        self.ssa.join(test, yes, test, no, test);
+        self.ssa.join(test, yes, test, no, test, BOOL);
         Some(())
     }
 
@@ -66,7 +66,7 @@ impl Front<'_, '_> {
                 self.print_fixed(v)?;
             } else {
                 self.types.unify(t, TEXT)?;
-                self.ssa.call(WRITE_BYTES, &[v]);
+                self.ssa.call(WRITE_BYTES, &[v], U64);
             }
         }
         Some(())
@@ -84,7 +84,7 @@ impl Front<'_, '_> {
                     self.write(&text);
                     continue;
                 }
-                self.ssa.literal(text.bytes().map(i64::from))
+                self.ssa.literal(text.bytes().map(i64::from), TEXT)
             } else {
                 self.take(InterpolationStart)?;
                 let (v, t) = self.expr(next)?;
@@ -104,22 +104,22 @@ impl Front<'_, '_> {
                     }
                 };
                 if direct {
-                    self.ssa.call(print, &[v]);
+                    self.ssa.call(print, &[v], U64);
                     continue;
                 }
                 if t == TEXT {
                     v
                 } else {
-                    let signed = self.ssa.bind(Inst::Num(i64::from(t != U64)));
-                    self.ssa.call(ARG_NAT + 31, &[v, signed])
+                    let signed = self.ssa.bind(Inst::Num(i64::from(t != U64)), BOOL);
+                    self.ssa.call(ARG_NAT + 31, &[v, signed], TEXT)
                 }
             };
-            result = Some(result.map_or(part, |v| self.concat(v, part)));
+            result = Some(result.map_or(part, |v| self.concat(v, part, TEXT)));
         }
         Some(if direct {
             0
         } else {
-            result.unwrap_or_else(|| self.ssa.literal([]))
+            result.unwrap_or_else(|| self.ssa.literal([], TEXT))
         })
     }
 
@@ -129,7 +129,7 @@ impl Front<'_, '_> {
             Op::Size => (self.bound(v), NAT),
             Op::Split => {
                 let sep = self.typed(TEXT, next)?;
-                (self.ssa.call(ARG_NAT + 32, &[v, sep]), TEXTS)
+                (self.ssa.call(ARG_NAT + 32, &[v, sep], TEXTS), TEXTS)
             }
             _ => return None,
         };
@@ -138,9 +138,10 @@ impl Front<'_, '_> {
     }
 
     fn stream(&mut self) -> usize {
-        let zero = self.ssa.bind(Inst::Num(0));
-        let capacity = self.ssa.bind(Inst::Num(1026));
-        self.ssa.call(super::loops::REPEAT_WORD, &[zero, capacity])
+        let zero = self.ssa.int(0);
+        let capacity = self.ssa.int(1026);
+        self.ssa
+            .call(super::loops::REPEAT_WORD, &[zero, capacity], WORDS)
     }
 
     pub(super) fn stdin(&mut self, host: &str, next: u16) -> Option<Value> {
@@ -152,24 +153,24 @@ impl Front<'_, '_> {
         self.take(Dot)?;
         (self.take(Ident)? == "stdout").then_some(())?;
         self.take(Comma)?;
-        let zero = self.ssa.bind(Inst::Num(0));
-        let one = self.ssa.bind(Inst::Num(1));
+        let zero = self.ssa.int(0);
+        let one = self.ssa.int(1);
         let stream = self.stream();
-        let mark = self.ssa.call(CHECKPOINT, &[]);
+        let mark = self.ssa.call(CHECKPOINT, &[], U64);
         // A positive pointer is a line. Zero is EOF and -1 is an input error.
-        let line = self.ssa.call(ARG_NAT + 33, &[stream]);
-        let done = self.ssa.binary(Bin::Le, line, zero);
-        let (header, i) = self.ssa.loop_start(one, done, line, None);
+        let line = self.ssa.call(ARG_NAT + 33, &[stream], TEXT);
+        let done = self.ssa.binary(Bin::Le, line, zero, BOOL);
+        let (header, i) = self.ssa.loop_start(one, done, (line, TEXT), None);
         let (out, ty) = self.apply(&[(i + 1, TEXT)], next)?;
         self.types.unify(ty, TEXT)?;
         self.end_args()?;
-        self.ssa.call(WRITE_BYTES, &[out]);
+        self.ssa.call(WRITE_BYTES, &[out], U64);
         self.write("\n");
-        self.ssa.call(RESTORE, &[mark, zero, zero]);
-        let line = self.ssa.call(ARG_NAT + 33, &[stream]);
-        let done = self.ssa.binary(Bin::Le, line, zero);
+        self.ssa.call(RESTORE, &[mark, zero, zero], U64);
+        let line = self.ssa.call(ARG_NAT + 33, &[stream], TEXT);
+        let done = self.ssa.binary(Bin::Le, line, zero, BOOL);
         self.ssa.loop_jump(header, done, line, None);
-        Some((self.ssa.binary(Bin::Eq, i + 1, zero), STATUS))
+        Some((self.ssa.binary(Bin::Eq, i + 1, zero, STATUS), STATUS))
     }
 
     fn print_fixed(&mut self, v: usize) -> Option<()> {
@@ -179,8 +180,8 @@ impl Front<'_, '_> {
             .parse::<u8>()
             .ok()?;
         self.end_args()?;
-        let places = self.ssa.bind(Inst::Num(i64::from(digits)));
-        self.ssa.call(PRINT_FIXED, &[v, places]);
+        let places = self.ssa.int(i64::from(digits));
+        self.ssa.call(PRINT_FIXED, &[v, places], U64);
         Some(())
     }
 
@@ -190,9 +191,9 @@ impl Front<'_, '_> {
             word[..chunk.len()].copy_from_slice(chunk);
             i64::from_le_bytes(word)
         });
-        let data = self.ssa.literal(words);
-        let len = self.ssa.bind(Inst::Num(i64::try_from(text.len()).unwrap()));
-        self.ssa.call(PRINT_TEXT, &[data, len]);
+        let data = self.ssa.literal(words, WORDS);
+        let len = self.ssa.int(i64::try_from(text.len()).unwrap());
+        self.ssa.call(PRINT_TEXT, &[data, len], U64);
     }
 
     pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {
@@ -205,7 +206,7 @@ impl Front<'_, '_> {
         self.expect_method(ty::RESULT, Op::OkOr)?;
         let default = self.typed(INT, next)?;
         self.end_args()?;
-        Some((self.ssa.call(ARG_NAT, &[index, default]), NAT))
+        Some((self.ssa.call(ARG_NAT, &[index, default], NAT), NAT))
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<usize> {

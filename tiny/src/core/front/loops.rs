@@ -63,7 +63,7 @@ impl Front<'_, '_> {
         } else {
             (REPEAT_WORD, list_of(ty)?)
         };
-        let list = self.ssa.call(fun, &[v, n]);
+        let list = self.ssa.call(fun, &[v, n], out);
         if out != FLAGS {
             self.bounds.insert(list, Local(n));
         }
@@ -95,10 +95,10 @@ impl Front<'_, '_> {
                 let other = self.expr(next)?;
                 let (other, u) = self.materialize(other);
                 t = self.types.common(t, u)?;
-                self.concat(v, other)
+                self.concat(v, other, t)
             } else {
                 let from = if op == Keep {
-                    self.ssa.bind(Inst::Num(0))
+                    self.ssa.int(0)
                 } else {
                     self.typed(INT, next)?
                 };
@@ -110,7 +110,7 @@ impl Front<'_, '_> {
                 } else {
                     self.typed(INT, next)?
                 };
-                self.ssa.call(ARG_NAT + 50, &[v, from, count])
+                self.ssa.call(ARG_NAT + 50, &[v, from, count], t)
             };
             self.end_args()?;
             return Some((out, t));
@@ -121,12 +121,12 @@ impl Front<'_, '_> {
                 self.take(Comma)?;
                 let j = self.typed(INT, next)?;
                 let list = self.copy_list(v);
-                self.ssa.call(ARG_NAT + 21, &[list, i, j])
+                self.ssa.call(ARG_NAT + 21, &[list, i, j], t)
             } else {
                 let (x, u) = self.expr(next)?;
                 (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
                 let list = self.copy_list(v);
-                self.ssa.call(ARG_NAT + 22, &[list, x])
+                self.ssa.call(ARG_NAT + 22, &[list, x], t)
             };
             self.end_args()?;
             return Some((update, t));
@@ -138,20 +138,26 @@ impl Front<'_, '_> {
                 self.expr(next)?
             } else {
                 let length = self.bound(v);
-                let test = self.ssa.binary(Bin::Ult, i, length);
+                let test = self.ssa.binary(Bin::Ult, i, length, BOOL);
                 let yes = self.ssa.start(None);
-                let old = self.ssa.read(v, i);
+                let old = self.ssa.read(v, i, ty);
                 let (x, u) = self.apply(&[(old, ty)], next)?;
                 let no = self.ssa.start(None);
-                (self.ssa.join(test, yes, x, no, i), u)
+                // The update ignores a missing element. Keep both arms in the same register class.
+                let missing = if ty == F64 {
+                    self.ssa.bind(Inst::Num(0), F64)
+                } else {
+                    i
+                };
+                (self.ssa.join(test, yes, x, no, missing, ty), u)
             };
             self.end_args()?;
             (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
             let list = self.copy_list(v);
-            return Some((self.ssa.call(ARG_NAT + 29, &[list, i, x]), t));
+            return Some((self.ssa.call(ARG_NAT + 29, &[list, i, x], t), t));
         }
         let mut bound = if t == EMPTY {
-            self.ssa.bind(Inst::Num(0))
+            self.ssa.int(0)
         } else if matches!(t, RANGE | INT | NAT) {
             v
         } else {
@@ -174,15 +180,15 @@ impl Front<'_, '_> {
             if op == Size {
                 return Some((bound, NAT));
             }
-            let zero = self.ssa.bind(Inst::Num(0));
-            return Some((self.ssa.binary(Bin::Eq, bound, zero), BOOL));
+            let zero = self.ssa.int(0);
+            return Some((self.ssa.binary(Bin::Eq, bound, zero, BOOL), BOOL));
         }
         if matches!(op, Get | First | Last) {
             let at = match op {
-                First => self.ssa.bind(Inst::Num(0)),
+                First => self.ssa.int(0),
                 Last => {
-                    let one = self.ssa.bind(Inst::Num(1));
-                    self.ssa.binary(Bin::Sub, bound, one)
+                    let one = self.ssa.int(1);
+                    self.ssa.binary(Bin::Sub, bound, one, INT)
                 }
                 _ => self.typed(INT, next)?,
             };
@@ -200,13 +206,13 @@ impl Front<'_, '_> {
                 if matches!(self.kind(), EqEq | Ne | Lt | Le | Gt | Ge) {
                     return None;
                 }
-                let test = self.ssa.binary(Bin::Ult, at, bound);
-                let result = self.ssa.branch(test, |s, valid| {
+                let test = self.ssa.binary(Bin::Ult, at, bound, BOOL);
+                let result = self.ssa.branch(test, BOOL, |s, valid| {
                     if valid {
-                        let x = s.read(v, at);
-                        s.binary(if equal { Bin::Eq } else { Bin::Ne }, x, wanted)
+                        let x = s.read(v, at, ty);
+                        s.binary(if equal { Bin::Eq } else { Bin::Ne }, x, wanted, BOOL)
                     } else {
-                        s.bind(Inst::Num(i64::from(!equal)))
+                        s.bind(Inst::Num(i64::from(!equal)), BOOL)
                     }
                 });
                 return Some((result, BOOL));
@@ -217,19 +223,19 @@ impl Front<'_, '_> {
                 return None;
             }
             self.end_args()?;
-            let test = self.ssa.binary(Bin::Ult, at, bound);
-            let val = self.ssa.branch(test, |s, yes| {
+            let test = self.ssa.binary(Bin::Ult, at, bound, BOOL);
+            let val = self.ssa.branch(test, ty, |s, yes| {
                 if !yes {
                     fallback
                 } else if t == RANGE {
                     at
                 } else {
-                    s.read(v, at)
+                    s.read(v, at, ty)
                 }
             });
             return Some((val, ty));
         }
-        let zero = self.ssa.bind(Inst::Num(0));
+        let zero = self.ssa.int(0);
         let mut other = None;
         let mut block_width = None;
         if matches!(op, Zip | Map2) {
@@ -240,8 +246,10 @@ impl Front<'_, '_> {
             }
             other = Some((p, item(u)?));
             let n = self.bound(p);
-            let test = self.ssa.binary(Bin::Lt, n, bound);
-            bound = self.ssa.branch(test, |_, yes| if yes { n } else { bound });
+            let test = self.ssa.binary(Bin::Lt, n, bound, BOOL);
+            bound = self
+                .ssa
+                .branch(test, INT, |_, yes| if yes { n } else { bound });
             if op == Zip {
                 self.end_args()?;
                 op = self.method(ty::LIST)?;
@@ -257,12 +265,15 @@ impl Front<'_, '_> {
             (self.take(Ident)? == "complete").then_some(())?;
             op = self.method(ty::LIST)?;
             matches!(op, Fold | Map | FlatMap).then_some(())?;
-            bound = self.ssa.binary(Bin::UDiv, bound, width);
+            bound = self.ssa.binary(Bin::UDiv, bound, width, INT);
             block_width = Some(width);
         }
         let mut wanted = None;
         let init = match op {
-            FindIndex => (self.ssa.bind(Inst::Num(-1)), crate::check::TRY_NAT),
+            FindIndex => (
+                self.ssa.bind(Inst::Num(-1), crate::check::TRY_NAT),
+                crate::check::TRY_NAT,
+            ),
             Contains => {
                 self.types.scalar(ty)?;
                 wanted = Some(self.typed(ty, next)?);
@@ -276,11 +287,11 @@ impl Front<'_, '_> {
             }
             Map2 | Count | TryEach | Map | FlatMap | KeepIf | KeepWhile => (zero, INT),
             Sum => (zero, ty),
-            All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All))), BOOL),
+            All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All)), BOOL), BOOL),
             _ => return None,
         };
         let output = op.length().map(|length| {
-            let dst = self.ssa.call(ARRAY, &[zero, bound]);
+            let dst = self.ssa.call(ARRAY, &[zero, bound], WORDS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
                 self.bounds.insert(dst, Local(bound));
             }
@@ -294,13 +305,13 @@ impl Front<'_, '_> {
         let checkpoint = (op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
-        .then(|| self.ssa.call(CHECKPOINT, &[]));
+        .then(|| self.ssa.call(CHECKPOINT, &[], U64));
         // Each loop slot starts with its own copy, even in a fold over (xs, xs).
         let mut initial = |(v, t): Value| {
             if matches!(self.types.root(t), WORDS..=LONGS) {
-                self.copy_list(v)
+                (self.copy_list(v), t)
             } else {
-                v
+                (v, t)
             }
         };
         let (first, second) = (initial(a), b.map(initial));
@@ -311,24 +322,24 @@ impl Front<'_, '_> {
             (i + 1, a.1)
         };
         let at = if op == FoldRight {
-            let one = self.ssa.bind(Inst::Num(1));
-            let end = self.ssa.binary(Bin::Sub, bound, one);
-            self.ssa.binary(Bin::Sub, end, i)
+            let one = self.ssa.int(1);
+            let end = self.ssa.binary(Bin::Sub, bound, one, INT);
+            self.ssa.binary(Bin::Sub, end, i, INT)
         } else {
             i
         };
         let mut x = if let Some(width) = block_width {
-            let offset = self.ssa.binary(Bin::Mul, i, width);
-            (self.ssa.call(ARG_NAT + 50, &[v, offset, width]), t)
+            let offset = self.ssa.binary(Bin::Mul, i, width, INT);
+            (self.ssa.call(ARG_NAT + 50, &[v, offset, width], t), t)
         } else if matches!(t, RANGE | INT | NAT | EMPTY) {
             (at, NAT)
         } else {
-            (self.ssa.read(v, at), ty)
+            (self.ssa.read(v, at, ty), ty)
         };
         if let Some((p, u)) = other
             && op != Map2
         {
-            let second = self.ssa.read(p, i);
+            let second = self.ssa.read(p, i, u);
             x = self.pair(x, (second, u))?;
         }
         if indexed {
@@ -366,8 +377,9 @@ impl Front<'_, '_> {
                     before.code.end -= 1;
                     debug_assert_eq!(self.ssa.code[crate::wide(before.code.end)].0, dst);
                 }
+                self.ssa.types[acc.0] = ty;
                 let add = if ty == F64 { Bin::FAdd } else { Bin::Add };
-                let sum = self.ssa.binary(add, acc.0, x.0);
+                let sum = self.ssa.binary(add, acc.0, x.0, ty);
                 if ty == crate::check::U32 {
                     self.wrap((sum, ty), ty)?.0
                 } else {
@@ -375,8 +387,8 @@ impl Front<'_, '_> {
                 }
             } else if filtered {
                 self.ssa.store(output?, acc.0, x.0);
-                let one = self.ssa.bind(Inst::Num(1));
-                self.ssa.binary(Bin::Add, acc.0, one)
+                let one = self.ssa.int(1);
+                self.ssa.binary(Bin::Add, acc.0, one, INT)
             } else {
                 self.bounds.insert(output?, Local(bound));
                 self.ssa.store(output?, i, x.0);
@@ -384,14 +396,17 @@ impl Front<'_, '_> {
             };
             for (test, yes) in filters.into_iter().rev() {
                 let no = self.ssa.start(None);
-                step = self.ssa.join(test, yes, step, no, acc.0);
+                step = self
+                    .ssa
+                    .join(test, yes, step, no, acc.0, self.ssa.types[acc.0]);
             }
             self.ssa.loop_end(header, i, step, None);
             if op == Sum {
                 return Some((acc.0, ty));
             }
+            self.ssa.types[output?] = list;
             if filtered {
-                let length = self.ssa.bind(Inst::Num(-1));
+                let length = self.ssa.int(-1);
                 self.ssa.store(output?, length, acc.0);
             }
             return Some((output?, list));
@@ -399,7 +414,7 @@ impl Front<'_, '_> {
         if matches!(op, Count | Any | All | FindIndex | KeepWhile) {
             let test = if let Some(y) = wanted {
                 let (eq, _) = self.types.binary(Bin::Eq, ty, ty)?;
-                self.ssa.binary(eq, x.0, y)
+                self.ssa.binary(eq, x.0, y, BOOL)
             } else {
                 let (test, ty) = self.apply(&[x], next)?;
                 self.types.unify(ty, BOOL)?;
@@ -407,13 +422,13 @@ impl Front<'_, '_> {
             };
             self.end_args()?;
             if op == Count {
-                let n = self.ssa.binary(Bin::Add, acc.0, test);
+                let n = self.ssa.binary(Bin::Add, acc.0, test, INT);
                 self.ssa.loop_end(header, i, n, None);
                 return Some(acc);
             }
             // A short-circuit stops the loop by setting the index to its bound.
-            let one = self.ssa.bind(Inst::Num(1));
-            let advance = self.ssa.binary(Bin::Add, i, one);
+            let one = self.ssa.int(1);
+            let advance = self.ssa.binary(Bin::Add, i, one, INT);
             let yes = self.ssa.start(None);
             let (a, b) = match op {
                 KeepWhile => {
@@ -425,12 +440,14 @@ impl Front<'_, '_> {
                 _ => ((advance, test), (bound, test)),
             };
             let no = self.ssa.start(None);
-            let step = self.ssa.join_pair(test, yes, a, no, b);
+            let step = self.ssa.join_pair(test, yes, a, no, b, (INT, init.1));
             self.ssa.loop_jump(header, step, step + 1, None);
             if op == KeepWhile {
-                let length = self.ssa.bind(Inst::Num(-1));
+                let length = self.ssa.int(-1);
                 self.ssa.store(output?, length, acc.0);
-                return Some((output?, list_of(ty)?));
+                let list = list_of(ty)?;
+                self.ssa.types[output?] = list;
+                return Some((output?, list));
             }
             return Some(acc);
         }
@@ -440,7 +457,7 @@ impl Front<'_, '_> {
             TryEach | FlatMap => self.apply(&[x], next)?,
             Map2 => {
                 let (p, u) = other?;
-                let y = self.ssa.read(p, i);
+                let y = self.ssa.read(p, i, u);
                 self.apply(&[x, (y, u)], next)?
             }
             _ => self.apply(&[acc, x], next)?,
@@ -451,6 +468,8 @@ impl Front<'_, '_> {
                 let (state, value) = self.split(result)?;
                 let ty = self.types.common(init.1, state.1)?;
                 let list = list_of(self.types.root(value.1))?;
+                self.ssa.types[i + 1] = ty;
+                self.ssa.types[dst] = list;
                 self.ssa.store(dst, i, value.0);
                 if let Some(mark) = checkpoint
                     && !matches!(list, RECORDS | TEXTS)
@@ -463,7 +482,7 @@ impl Front<'_, '_> {
             let ty = self.types.root(result.1);
             self.ssa.store(dst, i, result.0);
             if op == RunningFold {
-                self.types.common(ty, init.1)?;
+                self.ssa.types[i + 1] = self.types.common(ty, init.1)?;
                 self.ssa.loop_end(header, i, result.0, None);
             } else {
                 self.ssa.loop_end(header, i, i + 1, None);
@@ -472,17 +491,21 @@ impl Front<'_, '_> {
                 if !matches!(ty, WORDS..=RECORDS) {
                     return None;
                 }
-                return Some((self.ssa.call(FLATTEN, &[dst]), ty));
+                return Some((self.ssa.call(FLATTEN, &[dst], ty), ty));
             }
-            return Some((dst, list_of(ty)?));
+            let list = list_of(ty)?;
+            self.ssa.types[dst] = list;
+            return Some((dst, list));
         }
         let (x, y) = self
             .split(result)
             .map_or((result, None), |(x, y)| (x, Some(y)));
         let t = self.types.common(a.1, x.1)?;
+        self.ssa.types[i + 1] = t;
         let value = match (b, y) {
             (Some(b), Some(y)) => {
                 let u = self.types.common(b.1, y.1)?;
+                self.ssa.types[i + 2] = u;
                 self.pair((i + 1, t), (i + 2, u))?
             }
             (None, None) => (i + 1, t),
@@ -502,12 +525,12 @@ impl Front<'_, '_> {
         }
         for (v, t) in [x, y] {
             match self.types.root(t) {
-                RECORD => self.ssa.call(ARG_NAT + 27, &[v]),
-                RECORDS => self.ssa.call(ARG_NAT + 28, &[v]),
+                RECORD => self.ssa.call(ARG_NAT + 27, &[v], U64),
+                RECORDS => self.ssa.call(ARG_NAT + 28, &[v], U64),
                 _ => continue,
             };
         }
-        self.ssa.call(RESTORE, &[mark, x.0, y.0]);
+        self.ssa.call(RESTORE, &[mark, x.0, y.0], U64);
     }
 
     pub(super) fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {

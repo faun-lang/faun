@@ -283,7 +283,7 @@ impl Code {
                             && rest.next().is_none();
                         let inline = !tail
                             && !self.frame
-                            && f.values <= REGS.len()
+                            && f.types.len() <= REGS.len()
                             && target == id
                             && depth < limit;
                         self.call(

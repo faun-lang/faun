@@ -1,7 +1,6 @@
 // A closed record has one word per field in declaration order.
 use super::{Arg, Front, Value};
 use crate::{
-    Inst,
     check::{INT, LONGS, RECORD, U64, WORDS},
     native::ARG_NAT,
 };
@@ -19,7 +18,7 @@ impl<'a> Front<'a, '_> {
             if self.take(Star).is_some() {
                 let source = self.typed(RECORD, next)?;
                 for (i, value) in values[..fields.len()].iter_mut().enumerate() {
-                    value.get_or_insert_with(|| self.ssa.field(source, i));
+                    value.get_or_insert_with(|| self.ssa.field(source, i, fields[i].1));
                 }
                 self.take(Comma);
                 break;
@@ -44,13 +43,11 @@ impl<'a> Front<'a, '_> {
         let mask = fields.iter().rev().fold(0, |bits, &(_, t)| {
             2 * bits + i64::from(matches!(t, WORDS..=LONGS))
         });
-        let bitmap = self.ssa.bind(Inst::Num(mask));
-        let bytes = self
-            .ssa
-            .bind(Inst::Num(24 + 8 * i64::try_from(fields.len()).ok()?));
-        let dst = self.ssa.call(ARG_NAT + 26, &[bitmap, bytes]);
+        let bitmap = self.ssa.int(mask);
+        let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
+        let dst = self.ssa.call(ARG_NAT + 26, &[bitmap, bytes], RECORD);
         for (i, value) in values.into_iter().take(fields.len()).enumerate() {
-            let at = self.ssa.bind(Inst::Num(i64::try_from(i).ok()?));
+            let at = self.ssa.int(i64::try_from(i).ok()?);
             self.ssa.store(dst, at, value?);
         }
         Some((dst, RECORD))
@@ -65,7 +62,8 @@ impl<'a> Front<'a, '_> {
     fn field(&mut self, v: usize, name: &str) -> Option<Value> {
         let fields = &self.frame.file.fields;
         let i = fields.iter().position(|f| f.0 == name)?;
-        Some((self.ssa.field(v, i), fields[i].1))
+        let ty = fields[i].1;
+        Some((self.ssa.field(v, i, ty), ty))
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {

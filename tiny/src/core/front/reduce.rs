@@ -25,7 +25,7 @@ impl Front<'_, '_> {
         let result = self.types.root(self.instances[id].result);
         if result == DATA
             && owned == 0
-            && s.values <= 24
+            && s.types.len() <= 24
             && s.blocks.len() <= 16
             && s.code
                 .iter()
@@ -90,15 +90,15 @@ impl Front<'_, '_> {
         }
         s.code.truncate(s.code.len() - 2);
         s.operands.truncate(wide(args.0));
-        s.values = tree;
+        s.types.truncate(tree);
         let rename = |v| tree + wide(v) - 1;
         for inst in view {
             match inst {
-                Binary(op, a, b) => s.binary(op, rename(a), rename(b)),
-                _ => s.bind(inst),
+                Binary(op, a, b) => s.binary(op, rename(a), rename(b), INT),
+                _ => s.bind(inst, INT),
             };
         }
-        Some(s.values - 1)
+        Some(s.types.len() - 1)
     }
 }
 

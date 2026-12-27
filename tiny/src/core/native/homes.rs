@@ -2,7 +2,7 @@
 //! The first use met is the last to run, so a register is taken there and
 //! is free again above the definition. A bit mask holds the free registers.
 use super::{ARG_NAT, ARGS, COUNT, End, Inst, REGS, Ssa, returning, wide};
-use crate::Bin;
+use crate::check::F64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Loc {
@@ -105,7 +105,10 @@ impl Homes {
     /// Also find the blocks that return. Return how many times to expand recursive calls in place.
     pub(super) fn assign(&mut self, id: usize, f: &Ssa, returns: &mut [bool]) -> usize {
         self.values.clear();
-        self.values.resize(f.values, Home::default());
+        self.values.extend(f.types.iter().map(|&ty| Home {
+            double: ty == F64,
+            ..Home::default()
+        }));
         self.free = WORDS | DOUBLES;
         self.frame = 0;
         self.wide.clear();
@@ -124,20 +127,12 @@ impl Homes {
                     self.wide.push(n);
                     Loc::Wide(u32::try_from(self.wide.len() - 1).unwrap())
                 };
-            } else if let Inst::Binary(op, a, b) = inst
-                && op.floating()
-            {
-                if op != Bin::Float {
-                    self.values[wide(a)].double = true;
-                    self.values[wide(b)].double = true;
-                }
-                self.values[v].double = !matches!(op, Bin::FCompare(_));
             }
         }
         // Expanding a recursive constructor would duplicate the allocation path.
         let (mut copies, mut calls) = (4, 0);
         // Parameters are numbered just before the values that follow them.
-        let mut first = f.values;
+        let mut first = f.types.len();
         for (i, block) in f.blocks.iter().enumerate().rev() {
             returns[i] = returning(f, i, returns);
             self.leave(f, &block.end, i, returns[i]);
@@ -220,9 +215,6 @@ impl Homes {
                 self.read(v, 0);
                 continue;
             }
-            let double = self.values[p].double | self.values[v].double;
-            self.values[p].double = double;
-            self.values[v].double = double;
             self.read(v, self.register(p));
             if self.values[p].loc == Loc::None {
                 self.want(p, self.register(v));
