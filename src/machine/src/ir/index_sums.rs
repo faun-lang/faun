@@ -16,7 +16,9 @@
 //!                              list[at]
 //! ```
 //!
-//! A start that a loop never changes is clipped once, before the loop. A start
+//! A natural that a loop never changes is read once before the loop. A sum
+//! needs the clipped value, a narrowing conversion needs the low word.
+//! They can differ for a large natural, so keep the two reads distinct. A start
 //! that a branch results in is left alone, because [`super::guarded_naturals`]
 //! makes the arms result in a number where they compute one.
 
@@ -24,18 +26,16 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady_words::is_steady;
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId};
 
-/// Returns `source` with these sums added in a word of `word_bits` bits, or
-/// `None` if there are none.
+/// Adds index sums in a word and reads fixed naturals before their loops.
+/// Returns `None` if neither applies.
 #[must_use]
 pub(super) fn index_sums(source: &Program, word_bits: u16) -> Option<Program> {
-    let mut found = Found::of(source, word_bits);
-    if found.sums.is_empty() {
+    let found = Found::of(source, word_bits);
+    if found.sums.is_empty() && found.loops.is_empty() {
         return None;
     }
-    found.hold_before_loops(source);
     let mut pass = IndexSums {
         found,
         held: HashMap::default(),
@@ -50,23 +50,26 @@ const fn clip(word_bits: u16) -> u64 {
     1 << (word_bits - 3)
 }
 
-/// The loop that carries a value, its position there and its initial value.
+/// The outermost loop that passes a natural on unchanged.
 #[derive(Clone, Copy)]
 struct Carried {
     body: RegionId,
     at: usize,
-    initial: ValueId,
+    param: ValueId,
 }
 
-/// The sums to add in a word, and the loops where their operands are clipped.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Read {
+    Clipped,
+    Low,
+}
+
+/// Sums to add in a word and reads to do before a loop.
+#[derive(Default)]
 struct Found {
     sums: HashSet<ValueId>,
     carried: HashMap<ValueId, Carried>,
-    /// The positions of the parameters to clip before each loop, by its body.
-    loops: HashMap<RegionId, Vec<usize>>,
-    /// For each operand that its loops never change, the parameter that is
-    /// clipped before the outermost loop.
-    steady: HashMap<ValueId, ValueId>,
+    loops: HashMap<RegionId, Vec<(usize, Read)>>,
 }
 
 impl Found {
@@ -78,57 +81,31 @@ impl Found {
             exact: vec![false; source.values_count()],
             passed: Vec::new(),
             sums: Vec::new(),
-            carried: HashMap::default(),
+            found: Self::default(),
         };
         for body in source.functions().iter().filter_map(super::Function::body) {
             uses.region(body, &mut Vec::new());
         }
         uses.settle();
-        let Uses {
-            exact,
-            sums,
-            carried,
-            ..
-        } = uses;
-        Self {
-            sums: sums.into_iter().filter(|sum| !exact[sum.index()]).collect(),
-            carried,
-            loops: HashMap::default(),
-            steady: HashMap::default(),
-        }
-    }
-
-    /// Finds the operands that their loops never change. Each is clipped before
-    /// the outermost loop that only passes it on.
-    fn hold_before_loops(&mut self, source: &Program) {
-        for (op, &results) in source.ops.iter().zip(&source.results) {
-            if !matches!(source.values(results), [sum] if self.sums.contains(sum)) {
-                continue;
-            }
-            for addend in source.operands(op) {
-                let Some((from, Carried { body, at, .. })) = self.outermost(source, addend) else {
-                    continue;
-                };
-                self.steady.insert(addend, from);
-                let places = self.loops.entry(body).or_default();
-                if !places.contains(&at) {
-                    places.push(at);
+        for sum in uses.sums {
+            if !uses.exact[sum.index()] {
+                uses.found.sums.insert(sum);
+                let op = uses.definitions.op(sum).expect("a sum");
+                for addend in source.operands(&op) {
+                    uses.found.hold(addend, Read::Clipped);
                 }
             }
         }
+        uses.found
     }
 
-    /// Returns the parameter of the outermost loop that passes `value` down
-    /// unchanged, or `None` if `value` isn't such a parameter.
-    fn outermost(&self, source: &Program, mut value: ValueId) -> Option<(ValueId, Carried)> {
-        let mut outermost = None;
-        while let Some(&carried) = self.carried.get(&value)
-            && is_steady(source, carried.body, carried.at)
-        {
-            outermost = Some((value, carried));
-            value = carried.initial;
+    fn hold(&mut self, value: ValueId, read: Read) {
+        if let Some(&Carried { body, at, .. }) = self.carried.get(&value) {
+            let places = self.loops.entry(body).or_default();
+            if !places.contains(&(at, read)) {
+                places.push((at, read));
+            }
         }
-        outermost
     }
 }
 
@@ -144,7 +121,7 @@ struct Uses<'a> {
     /// second must be exact, so must the first.
     passed: Vec<(ValueId, ValueId)>,
     sums: Vec<ValueId>,
-    carried: HashMap<ValueId, Carried>,
+    found: Found,
 }
 
 impl Uses<'_> {
@@ -182,6 +159,11 @@ impl Uses<'_> {
                 }
             }
             Op::Convert { value } if source.class(results[0]) != Class::Natural => {
+                if source.class(value) == Class::Natural
+                    && source.fits(source.class(results[0]), Class::Word)
+                {
+                    self.found.hold(value, Read::Low);
+                }
                 if !below.contains(&value) {
                     self.exact[value.index()] = true;
                 }
@@ -198,24 +180,30 @@ impl Uses<'_> {
                 then_region,
                 else_region,
             } => {
-                self.branch(condition, [then_region, else_region], below);
-                for arm in [then_region, else_region] {
-                    let yielded = source.yielded(arm).unwrap_or_default().iter();
-                    self.passed
-                        .extend(yielded.copied().zip(results.iter().copied()));
-                }
+                self.branch(condition, [then_region, else_region], results, below);
             }
             Op::Loop { initial, body } => self.entered(source.values(initial), body, below),
             _ => self.keep_exact(source.operands(&op)),
         }
     }
 
-    fn branch(&mut self, condition: ValueId, arms: [RegionId; 2], below: &mut Vec<ValueId>) {
+    fn branch(
+        &mut self,
+        condition: ValueId,
+        arms: [RegionId; 2],
+        results: &[ValueId],
+        below: &mut Vec<ValueId>,
+    ) {
         let known = below.len();
         below.extend(self.found_small(condition));
         self.region(arms[0], below);
         below.truncate(known);
         self.region(arms[1], below);
+        for arm in arms {
+            let yielded = self.source.yielded(arm).unwrap_or_default().iter();
+            self.passed
+                .extend(yielded.copied().zip(results.iter().copied()));
+        }
     }
 
     fn added(&mut self, addends: [ValueId; 2], sum: ValueId) {
@@ -230,8 +218,17 @@ impl Uses<'_> {
     fn entered(&mut self, initial: &[ValueId], body: RegionId, below: &mut Vec<ValueId>) {
         self.keep_exact(initial.iter().copied());
         let params = self.source.params(body);
-        for (at, (&param, &initial)) in params.iter().zip(initial).enumerate() {
-            self.carried.insert(param, Carried { body, at, initial });
+        let unchanged = self.source.unchanged(body);
+        for (at, (&param, &start)) in params.iter().zip(initial).enumerate() {
+            if self.source.class(param) == Class::Natural && unchanged(at) {
+                let outer =
+                    self.found
+                        .carried
+                        .get(&start)
+                        .copied()
+                        .unwrap_or(Carried { body, at, param });
+                self.found.carried.insert(param, outer);
+            }
         }
         self.region(body, below);
     }
@@ -276,17 +273,43 @@ impl Uses<'_> {
 
 struct IndexSums {
     found: Found,
-    /// The clipped value of each parameter that is clipped before its loop.
-    held: HashMap<ValueId, ValueId>,
+    /// The result of each read before its loop.
+    held: HashMap<(ValueId, Read), ValueId>,
     word_bits: u16,
 }
 
 impl IndexSums {
+    fn before_loop(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        body: RegionId,
+        initial: &[ValueId],
+    ) {
+        let Some(places) = self.found.loops.get(&body) else {
+            return;
+        };
+        let source = rebuild.source();
+        let params = source.params(body);
+        for &(at, read) in places {
+            let start = initial[at];
+            let number = match read {
+                Read::Clipped => self.number(rebuild, b, start).0,
+                Read::Low => b.convert(Class::Word, rebuild.value(start)),
+            };
+            self.held.insert((params[at], read), number);
+        }
+    }
+
+    fn read(&self, value: ValueId, read: Read) -> Option<ValueId> {
+        let from = self.found.carried.get(&value)?;
+        self.held.get(&(from.param, read)).copied()
+    }
+
     /// Returns `addend` as a number of at most the clip, and its upper bound.
     fn number(&self, rebuild: &Rebuild<'_>, b: &mut Builder, addend: ValueId) -> (ValueId, u64) {
         let clip = clip(self.word_bits);
-        let from = self.found.steady.get(&addend);
-        if let Some(&held) = from.and_then(|from| self.held.get(from)) {
+        if let Some(held) = self.read(addend, Read::Clipped) {
             return (held, clip);
         }
         let now = rebuild.value(addend);
@@ -324,18 +347,18 @@ impl Pass for IndexSums {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Loop { initial, body } => {
-                let Some(places) = self.found.loops.get(&body).cloned() else {
-                    return false;
-                };
-                let source = rebuild.source();
-                let params = source.params(body);
-                for at in places {
-                    let start = source.values(initial)[at];
-                    let (number, _) = self.number(rebuild, b, start);
-                    self.held.insert(params[at], number);
+                self.before_loop(rebuild, b, body, rebuild.source().values(initial));
+                false
+            }
+            Op::Convert { value } => {
+                let class = rebuild.source().class(results[0]);
+                if rebuild.source().fits(class, Class::Word)
+                    && let Some(word) = self.read(value, Read::Low)
+                {
+                    rebuild.stands_for(results[0], b.convert(class, word));
+                    return true;
                 }
-                rebuild.copy(b, op, results, self);
-                true
+                false
             }
             Op::Binary { left, right, .. } if self.found.sums.contains(&results[0]) => {
                 let (left, left_high) = self.number(rebuild, b, left);

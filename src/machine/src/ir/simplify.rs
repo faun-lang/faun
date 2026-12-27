@@ -166,6 +166,25 @@ impl rewrite::Pass for Simplify<'_> {
         op: Op,
         results: &[ValueId],
     ) -> bool {
+        // An input passed on unchanged is known for the entire loop.
+        // Fold uses as we visit them, without specializing the body.
+        if let Op::Loop { initial, body } = op
+            && !self.legalized
+        {
+            let source = rebuild.source();
+            let unchanged = source.unchanged(body);
+            let inputs = source.params(body).iter().zip(source.values(initial));
+            for (at, (&param, &start)) in inputs.enumerate() {
+                if matches!(source.class(param), Class::Word | Class::Bounded(_))
+                    && let Some(n) = b
+                        .constant_value(rebuild.value(start))
+                        .or_else(|| self.folded[start.index()])
+                    && unchanged(at)
+                {
+                    self.folded[param.index()] = Some(n);
+                }
+            }
+        }
         // A number of zero bits is always zero, and no target has an
         // instruction of that width.
         if matches!(op, Op::Binary { .. } | Op::Shift { .. })

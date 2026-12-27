@@ -13,7 +13,8 @@
 //!     continue(at + 1, row)             else ...above[at]...
 //! ```
 //!
-//! A loop tests whether it leaves before it works, so what is hoisted goes
+//! Arithmetic whose bounds hold even for an empty loop can precede the
+//! entry test. Other work, such as reading a row from a buffer, goes
 //! under a copy of those tests, asked of what starts the loop: it is worked
 //! out only where the first round would have worked it out, by a program
 //! that reads nothing the loop would not have read. The tests are cheap
@@ -29,13 +30,14 @@
 //! loop goes round it is stepped, a sum, a test and a choice in place of a
 //! division. Enter through [`hoist`].
 
+use barb::Bounds;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Exit, Terminator};
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
-/// What the instructions hoisted from one loop must come to: a division,
+/// What justifies copying the entry tests of a loop: a division,
 /// or as much in reads and products, each a [`READ`].
 const WORTH: usize = DIVISION;
 const DIVISION: usize = 8;
@@ -48,15 +50,8 @@ const QUOTIENT: usize = 3;
 /// no loop has enough of it.
 #[must_use]
 pub(super) fn hoist(source: &Program, word_bits: u16) -> Option<Program> {
-    let mut wrote = vec![None; source.values_count()];
-    for (op, results) in source.ops.iter().zip(&source.results) {
-        if let &[result] = source.values(*results) {
-            wrote[result.index()] = Some(*op);
-        }
-    }
     let written = Written {
-        source,
-        wrote,
+        wrote: source.definitions(),
         word_bits,
     };
     let mut plans = HashMap::default();
@@ -84,34 +79,77 @@ pub(super) fn hoist(source: &Program, word_bits: u16) -> Option<Program> {
     Some(rewrite::rebuild(source, &mut pass))
 }
 
-/// What wrote each value, where one instruction answering only it did.
+/// Definitions and the width available for hoisted arithmetic.
 struct Written<'a> {
-    source: &'a Program,
-    wrote: Vec<Option<Op>>,
+    wrote: super::definitions::Definitions<'a>,
     word_bits: u16,
+}
+
+/// Bounds of a calculation that needs no guard. In particular, never
+/// introduce a division on a path where the divisor could be zero.
+fn arithmetic(op: Op, bounds: impl Fn(ValueId) -> Option<Bounds>) -> Option<Bounds> {
+    match op {
+        Op::Constant { value } => Some(Bounds::at(value)),
+        Op::Convert { value } => bounds(value),
+        Op::Binary { op, left, right } => {
+            let (a, b) = (bounds(left)?, bounds(right)?);
+            match op {
+                Binary::Mul => Some(a.times(b)),
+                Binary::Add => Some(a.plus(b)),
+                Binary::Div if b.low > 0 => Some(a.quotient(b)),
+                Binary::Mod if b.low > 0 => Some(a.remainder(b)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 impl Written<'_> {
     /// Whether `value` is a number a word holds.
     fn fits_a_word(&self, value: ValueId) -> bool {
-        match self.source.class(value) {
+        match self.wrote.source.class(value) {
             Class::Word => true,
             class @ Class::Bounded(_) => class.width().is_some_and(|bits| bits <= self.word_bits),
             _ => false,
         }
     }
 
+    /// Check the arithmetic in order, without any facts from the entry
+    /// tests. For instance, a remainder by 9 can be fitted to 0..8 even
+    /// if the loop does no work. A load or a fit we cannot prove must wait.
+    fn before_tests(&self, work: &[(Op, Vec<ValueId>)]) -> bool {
+        let source = self.wrote.source;
+        let mut known = HashMap::default();
+        for (op, results) in work {
+            let &[result] = results.as_slice() else {
+                return false;
+            };
+            let Some(held) = source.class(result).facts() else {
+                return false;
+            };
+            let bounds = |v| known.get(&v).copied().or_else(|| source.class(v).facts());
+            let Some(range) = arithmetic(*op, bounds) else {
+                return false;
+            };
+            if !self.fits_a_word(result) || !range.within(held) {
+                return false;
+            }
+            known.insert(result, range);
+        }
+        true
+    }
+
     /// Whether `next` is one more than `count`, in a sum that cannot wrap.
     fn is_one_past(&self, next: ValueId, count: ValueId) -> bool {
-        let class = self.source.class(next);
-        let Some((Binary::Add, [left, right])) = self.wrote[next.index()].and_then(Op::binary)
-        else {
+        let class = self.wrote.source.class(next);
+        let Some((Binary::Add, [left, right])) = self.wrote.op(next).and_then(Op::binary) else {
             return false;
         };
         matches!(class, Class::Bounded(_))
             && !class.wraps()
-            && ((left == count && self.source.constant_value(right) == Some(1))
-                || (right == count && self.source.constant_value(left) == Some(1)))
+            && ((left == count && self.wrote.source.constant_value(right) == Some(1))
+                || (right == count && self.wrote.source.constant_value(left) == Some(1)))
     }
 
     /// The sums and differences that make `value` from one of `counts` and
@@ -124,8 +162,8 @@ impl Written<'_> {
     ) -> Option<Vec<(Op, Vec<ValueId>)>> {
         let mut sums = Vec::new();
         while !counts.contains(&value) {
-            let class = self.source.class(value);
-            let op = self.wrote[value.index()]?;
+            let class = self.wrote.source.class(value);
+            let op = self.wrote.op(value)?;
             let (kind, [left, right]) = op.binary()?;
             if !matches!(class, Class::Bounded(_)) || class.wraps() {
                 return None;
@@ -177,29 +215,25 @@ struct Plan {
 
 impl Plan {
     fn find(written: &Written<'_>, body: RegionId) -> Option<Self> {
-        let source = written.source;
+        let source = written.wrote.source;
         let rounds = source.exits(body, Exit::Continue);
         if rounds.is_empty() || source.every(body).any(holds_claims) {
             return None;
         }
-        let params = source.params(body);
-        let handed = |at: usize, like: &dyn Fn(ValueId, ValueId) -> bool| {
-            rounds.iter().all(|round| like(round[at], params[at]))
-        };
-        let mut changing: HashSet<ValueId> = (0..params.len())
-            .filter(|&at| !handed(at, &|next, param| next == param))
-            .map(|at| params[at])
-            .collect();
-        changing.extend(
-            source
-                .walk_within(body)
-                .flat_map(|(_, results)| results.iter().copied()),
-        );
-        let counts: HashSet<ValueId> = (0..params.len())
-            .filter(|&at| handed(at, &|next, param| written.is_one_past(next, param)))
-            .map(|at| params[at])
-            .collect();
-        let (tests, work) = tests(source, body);
+        let mut changing = HashSet::default();
+        let mut counts = HashSet::default();
+        for (at, &param) in source.params(body).iter().enumerate() {
+            if rounds.iter().any(|r| r[at] != param) {
+                changing.insert(param);
+                if rounds.iter().all(|r| written.is_one_past(r[at], param)) {
+                    counts.insert(param);
+                }
+            }
+        }
+        for (_, results) in source.walk_within(body) {
+            changing.extend(results.iter().copied());
+        }
+        let (mut tests, work) = tests(source, body);
         let alike = Alike::of(source, work, &changing);
         let carried = if source.every(body).any(divides) {
             Vec::new()
@@ -207,10 +241,15 @@ impl Plan {
             alike.carried(written, work, &counts)
         };
         let divisors = alike.divisors(work, &counts);
-        let hoisted = alike.worth_hoisting(written, &carried, &divisors);
-        let worth: usize = hoisted.iter().map(|(op, _)| worth(written, op)).sum();
+        let hoisted = alike.worth_hoisting(&carried, &divisors);
         let divisions = carried.len() + divisors.len();
-        (worth + divisions * DIVISION >= WORTH).then(|| Self {
+        let saved: usize = hoisted.iter().map(|(op, _)| worth(source, op)).sum();
+        if divisions == 0 && !hoisted.is_empty() && written.before_tests(&hoisted) {
+            tests.clear();
+        } else if saved + divisions * DIVISION < WORTH {
+            return None;
+        }
+        Some(Self {
             tests,
             hoisted,
             carried,
@@ -288,25 +327,20 @@ impl<'a> Alike<'a> {
     fn arm(&self, arm: RegionId) -> bool {
         let source = self.source;
         let mut within = HashSet::default();
-        let mut reads = source
-            .region(arm)
-            .terminator
-            .filter(|end| end.exit == Exit::Yield)
-            .map(|end| source.values(end.values).to_vec());
+        let Some(yields) = source.yielded(arm) else {
+            return false;
+        };
         for (op, results) in source.walk(arm) {
-            if !writes_nothing(source, op, results) {
-                reads = None;
-            }
-            if let Some(reads) = &mut reads {
-                reads.extend(source.operands(op));
+            if !writes_nothing(source, op, results)
+                || !source
+                    .operands(op)
+                    .all(|v| within.contains(&v) || self.holds(v))
+            {
+                return false;
             }
             within.extend(results.iter().copied());
         }
-        reads.is_some_and(|reads| {
-            reads
-                .into_iter()
-                .all(|value| within.contains(&value) || self.holds(value))
-        })
+        yields.iter().all(|&v| within.contains(&v) || self.holds(v))
     }
 
     /// The remainders in `work`, reached every round, of what is a steady
@@ -328,7 +362,7 @@ impl<'a> Alike<'a> {
             };
             let numbers = [left, right, results[0]];
             if !self.holds(right)
-                || written.source.constant_value(right).is_some()
+                || source.constant_value(right).is_some()
                 || !numbers.into_iter().all(|value| written.fits_a_word(value))
             {
                 continue;
@@ -368,7 +402,6 @@ impl<'a> Alike<'a> {
     /// own sake, it takes a register the loop wants.
     fn worth_hoisting(
         &self,
-        written: &Written<'_>,
         carried: &[Carried],
         divisors: &HashSet<ValueId>,
     ) -> Vec<(Op, Vec<ValueId>)> {
@@ -381,7 +414,7 @@ impl<'a> Alike<'a> {
             .collect();
         let mut hoisted = Vec::new();
         for (op, results) in self.instructions.iter().rev() {
-            if worth(written, op) >= READ || results.iter().any(|result| needed.contains(result)) {
+            if worth(source, op) >= READ || results.iter().any(|result| needed.contains(result)) {
                 needed.extend(source.operands(op));
                 if let Some((_, arms)) = op.branch() {
                     for arm in arms {
@@ -409,15 +442,14 @@ const fn holds_claims(op: &Op) -> bool {
 /// What hoisting `op` saves a round. A quotient by a constant is a wide
 /// product and a shift, and a product by one, or a quotient by a power of
 /// two, is a shift and a sum or two.
-fn worth(written: &Written<'_>, op: &Op) -> usize {
+fn worth(source: &Program, op: &Op) -> usize {
     use barb::float::Operation;
     match *op {
         Op::Binary {
             op: Binary::Div | Binary::Mod,
             right,
             ..
-        } if written
-            .source
+        } if source
             .constant_value(right)
             .is_some_and(|by| !by.is_power_of_two()) =>
         {
@@ -427,11 +459,7 @@ fn worth(written: &Written<'_>, op: &Op) -> usize {
             op: Binary::Div | Binary::Mod | Binary::Mul | Binary::MulHigh,
             left,
             right,
-        } if written.source.constant_value(left).is_some()
-            || written.source.constant_value(right).is_some() =>
-        {
-            1
-        }
+        } if source.constant_value(left).is_some() || source.constant_value(right).is_some() => 1,
         Op::Binary {
             op: Binary::Div | Binary::Mod,
             ..

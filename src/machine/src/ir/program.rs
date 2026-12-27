@@ -420,6 +420,19 @@ impl Program {
             })
     }
 
+    /// Tests whether every continue passes the parameter at a position
+    /// unchanged. Collect the back edges once, only if a position is tested.
+    pub(super) fn unchanged(&self, body: RegionId) -> impl Fn(usize) -> bool + '_ {
+        let rounds = std::cell::OnceCell::new();
+        move |at| {
+            let param = self.params(body)[at];
+            rounds
+                .get_or_init(|| self.exits(body, Exit::Continue))
+                .iter()
+                .all(|round| round[at] == param)
+        }
+    }
+
     /// Returns the values passed by each `exit` of the loop with `body`. This
     /// includes exits in the arms of branches, but not those of nested loops.
     pub(super) fn exits(&self, body: RegionId, exit: Exit) -> Vec<Vec<ValueId>> {

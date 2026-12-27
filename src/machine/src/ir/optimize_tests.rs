@@ -2872,6 +2872,131 @@ fn legalized(p: &Program, constant_division_bits: u16, software_division: bool) 
     super::common(super::simplify(&super::steady(p), legalized))
 }
 
+fn digit_product(rounds: u64, high: u64) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let input = unknown(b, Class::fixed(8), 17);
+        let factor = unknown(b, Class::fixed(4), 3);
+        let zero = b.constant(Class::Word, 0);
+        let end = b.constant(Class::Word, rounds);
+        let answer = b.loop_(&[zero, zero, input], &[Class::Word], |b, state| {
+            let done = b.compare(Relation::Equal, state[0], end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[state[1]]),
+                |b| {
+                    let nine = b.constant(Class::fixed(8), 9);
+                    let residue = b.binary(Binary::Mod, state[2], nine);
+                    let digit = b.fit_word(Class::Bounded(Bounds::new(0, Some(high))), residue);
+                    let product = b.binary_at(Class::fixed(8), Binary::Mul, digit, factor);
+                    let term = b.convert(Class::Word, product);
+                    let sum = b.binary(Binary::Add, state[1], term);
+                    let one = b.constant(Class::Word, 1);
+                    let next = b.binary(Binary::Add, state[0], one);
+                    b.continue_(&[next, sum, state[2]]);
+                },
+            );
+        });
+        b.ret(&answer);
+    });
+    p
+}
+
+/// The product uses a fit whose bounds follow from the remainder alone.
+/// A tighter fit would require a fact from the loop body.
+#[test]
+fn moves_proven_arithmetic_without_copying_the_entry_test() {
+    for (rounds, high) in [(0, 8), (1, 8), (3, 8), (0, 7)] {
+        let p = digit_product(rounds, high);
+        let moved = super::hoist::hoist(&p, 64);
+        if high == 7 {
+            assert!(moved.is_none());
+            continue;
+        }
+        let moved = moved.expect("one bounded expression");
+        assert_eq!(returns(&moved), returns(&p));
+        assert_eq!(count(&moved, is_if), 1);
+        assert_eq!(count(&moved, |op| matches!(op, Op::Loop { .. })), 1);
+        let body = moved.function(moved.entry()).body().unwrap();
+        assert!(moved.ops(body).iter().any(|op| matches!(
+            op,
+            Op::Binary {
+                op: Binary::Mul,
+                ..
+            }
+        )));
+    }
+}
+
+#[test]
+fn folds_a_loop_input_only_when_every_continue_preserves_it() {
+    for change in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            let one = b.constant(Class::Word, 1);
+            let end = b.constant(Class::Word, 3);
+            let five = b.constant(Class::Word, 5);
+            let answer = b.loop_(&[zero, zero, five], &[Class::Word], |b, state| {
+                let done = b.compare(Relation::Equal, state[0], end);
+                b.exit_if(done, |b| b.break_(&[state[1]]));
+                let term = b.binary(Binary::Mul, state[2], five);
+                let sum = b.binary(Binary::Add, state[1], term);
+                let next = b.binary(Binary::Add, state[0], one);
+                let first = b.compare(Relation::Equal, state[0], zero);
+                b.exit_if(first, |b| {
+                    b.continue_(&[next, sum, if change { one } else { state[2] }]);
+                });
+                b.continue_(&[next, sum, state[2]]);
+            });
+            b.ret(&answer);
+        });
+        let folded = simplified(&p);
+        assert_eq!(returns(&folded), returns(&p));
+        assert_eq!(
+            count(&folded, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Mul,
+                    ..
+                }
+            )),
+            usize::from(change)
+        );
+    }
+}
+
+#[test]
+fn reads_the_low_word_of_a_fixed_natural_once() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let limit = b.constant(Class::Word, 3);
+        let input = b.natural(&((BigUint::from(1u8) << 80) + BigUint::from(7u8)));
+        let answer = b.loop_(&[zero, zero, input], &[Class::Word], |b, state| {
+            let done = b.compare(Relation::Equal, state[0], limit);
+            b.exit_if(done, |b| b.break_(&[state[1]]));
+            let word = b.convert(Class::Word, state[2]);
+            let sum = b.binary(Binary::Add, state[1], word);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, state[0], one);
+            b.continue_(&[next, sum, state[2]]);
+        });
+        b.ret(&answer);
+    });
+    p.bind_word(WordWidth::new(64)).unwrap();
+    let folded = super::index_sums::index_sums(&p, 64).unwrap();
+    assert_eq!(returns(&folded), returns(&p));
+    let body = folded.function(main).body().unwrap();
+    assert!(
+        folded
+            .ops(body)
+            .iter()
+            .any(|op| matches!(op, Op::Convert {value} if folded.class(*value) == Class::Natural))
+    );
+}
+
 #[test]
 fn unchanged_loop_inputs_expose_a_shared_product() {
     let (mut p, main) = test_support::program("main");
