@@ -10,6 +10,13 @@ pub(super) const FLAGS: usize = 5;
 pub(super) const FOUND: usize = 6;
 pub(super) const DATA: usize = 7;
 
+pub(super) const F64: usize = 8;
+pub(super) const WORDS: usize = 9;
+pub(super) const DOUBLES: usize = 10;
+pub(super) const LONGS: usize = 11;
+pub(super) const PAIR: usize = 12;
+pub(super) const LAST: usize = PAIR;
+
 pub(super) struct Types {
     parent: Vec<usize>,
     scalars: Vec<usize>,
@@ -18,7 +25,7 @@ pub(super) struct Types {
 impl Types {
     pub(super) fn new() -> Self {
         Self {
-            parent: (0..=DATA).collect(),
+            parent: (0..=LAST).collect(),
             error: None,
             scalars: vec![],
         }
@@ -29,7 +36,7 @@ impl Types {
         result
     }
     pub(super) fn root(&mut self, mut t: usize) -> usize {
-        while t > DATA && self.parent[t] != t {
+        while t > LAST && self.parent[t] != t {
             self.parent[t] = self.parent[self.parent[t]];
             t = self.parent[t];
         }
@@ -48,7 +55,9 @@ impl Types {
         if a != b {
             match a.max(b) {
                 DATA => return self.fail("incompatible recursive type"),
-                RANGE..=FOUND => return self.fail("incompatible list types"),
+                F64 => return self.fail("expected F64"),
+                PAIR => return self.fail("expected a pair"),
+                RANGE..=FOUND | WORDS..=LONGS => return self.fail("incompatible list types"),
                 U64 => return self.fail("expected U64"),
                 BOOL => return self.fail("cannot mix Bool and integer"),
                 var => self.parent[var] = a.min(b),
@@ -61,8 +70,8 @@ impl Types {
     // all bodies have supplied their result types.
     pub(super) fn scalar(&mut self, ty: usize) -> Option<()> {
         match ty {
-            INT | BOOL | U64 | FOUND => (),
-            RANGE..=DATA => return self.fail("expected a scalar value"),
+            INT | BOOL | U64 | F64 | FOUND => (),
+            RANGE..=DATA | WORDS..=LAST => return self.fail("expected a scalar value"),
             _ => self.scalars.push(ty),
         }
         Some(())
@@ -70,7 +79,7 @@ impl Types {
 
     pub(super) fn finish(&mut self) -> Option<()> {
         while let Some(var) = self.scalars.pop() {
-            if matches!(self.root(var), RANGE..=FLAGS | DATA) {
+            if matches!(self.root(var), RANGE..=FLAGS | DATA | WORDS..=LAST) {
                 return self.fail("a scalar value resolved to a list or recursive type");
             }
         }
@@ -90,12 +99,24 @@ impl Types {
 
     pub(super) fn binary(&mut self, op: Bin, a: usize, b: usize) -> Option<(Bin, usize)> {
         let operand = self.common(a, b)?;
+        if operand == F64 {
+            let op = match op {
+                Bin::Add => Bin::FAdd,
+                Bin::Sub => Bin::FSub,
+                Bin::Mul => Bin::FMul,
+                Bin::Div => Bin::FDiv,
+                _ => return self.fail("unsupported F64 operator"),
+            };
+            return Some((op, F64));
+        }
         if matches!(op, Bin::Eq | Bin::Ne) {
             self.scalar(operand)?;
             return Some((op, BOOL));
         }
         let (op, ty) = if operand == U64 {
             let unsigned = match op {
+                Bin::Div => Bin::UDiv,
+                Bin::Rem => Bin::URem,
                 Bin::Lt => Bin::Ult,
                 Bin::Le => Bin::Ule,
                 Bin::Gt => Bin::Ugt,
@@ -107,7 +128,10 @@ impl Types {
             self.unify(operand, INT)?;
             (op, INT)
         };
-        let arithmetic = matches!(op, Bin::Add | Bin::Sub | Bin::Mul);
+        let arithmetic = !matches!(
+            op,
+            Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge | Bin::Ult | Bin::Ule | Bin::Ugt | Bin::Uge
+        );
         Some((op, if arithmetic { ty } else { BOOL }))
     }
 }
