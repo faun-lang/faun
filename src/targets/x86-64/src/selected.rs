@@ -236,16 +236,21 @@ impl Machine for X86 {
         selector
             .draft
             .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
-        if selector.machine.level >= crate::features::Level::V3 {
-            floats::choose(&mut selector.draft);
+        let has_floats = floats::present(&selector.draft);
+        if has_floats {
+            if selector.machine.level >= crate::features::Level::V3 {
+                floats::choose(&mut selector.draft);
+            }
+            floats::select_bits(&mut selector.draft);
+            floats::convert_whole(&mut selector.draft);
         }
-        floats::select_bits(&mut selector.draft);
-        floats::convert_whole(&mut selector.draft);
-        invariants::hoist(selector);
+        invariants::hoist(selector, has_floats);
     }
 
     fn rematerialized(draft: &mut Draft<Extra, Reg>) {
-        floats::load_constants(draft);
+        if floats::present(draft) {
+            floats::load_constants(draft);
+        }
     }
 
     fn external(

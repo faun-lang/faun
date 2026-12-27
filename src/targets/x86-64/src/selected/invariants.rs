@@ -84,10 +84,9 @@ impl Loop {
     }
 }
 
-pub(super) fn hoist(selector: &mut Selector<'_, X86>) {
+pub(super) fn hoist(selector: &mut Selector<'_, X86>, has_floats: bool) {
     let draft = &selector.draft;
     let literals = literals(draft);
-    let has_floats = draft.instructions.iter().any(|inst| is_float(inst.opcode));
     let has_wide = draft
         .instructions
         .iter()

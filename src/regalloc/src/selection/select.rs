@@ -893,18 +893,16 @@ impl<M: Machine> Selector<'_, M> {
     }
 
     fn block(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
-        let params: Vec<_> = params.iter().copied().map(vreg).collect();
-        self.block_of(owner, &params)
+        self.block_of(owner, params.iter().copied().map(vreg).collect())
     }
 
-    fn block_of(&mut self, owner: Owner, params: &[VReg]) -> BlockId {
+    fn block_of(&mut self, owner: Owner, params: Vec<VReg>) -> BlockId {
         let block = BlockId::at(self.draft.blocks.len());
-        for &param in params {
+        for &param in &params {
             self.machine.defined(param, block, None);
         }
         self.draft.blocks.push(BlockDraft {
             owner,
-            params: params.to_vec(),
             param_specs: vec![
                 OperandSpec {
                     constraint: Constraint::Any,
@@ -912,6 +910,7 @@ impl<M: Machine> Selector<'_, M> {
                 };
                 params.len()
             ],
+            params,
             instructions: Vec::new(),
             terminator: None,
             rounds: Rounds::Few,
@@ -949,7 +948,7 @@ impl<M: Machine> Selector<'_, M> {
         let owner = self.draft.blocks[from].owner;
         let at = |preheaders: &[Option<BlockId>]| preheaders.get(from.index()).copied().flatten();
         let (preheader, loop_preheader) = (at(&self.preheaders), at(&self.loop_preheaders));
-        let block = self.block_of(owner, params);
+        let block = self.block_of(owner, params.to_vec());
         self.set_preheaders(block, preheader, loop_preheader);
         block
     }
@@ -1679,7 +1678,7 @@ pub fn flatten<R: Copy>(
         order: Vec::new(),
         block_params: Vec::new(),
         block_param_specs: Vec::new(),
-        blocks: Pool::default(),
+        blocks: Pool::with_capacity(drafts.len()),
     };
     for (at, block) in drafts.into_iter().enumerate() {
         let params = append(&mut flattened.block_params, &block.params);
