@@ -219,40 +219,17 @@ struct Walk {
 impl Walk {
     fn of(program: &Program, walk: FnId, list: usize) -> Option<Self> {
         let body = program.function(walk).body()?;
-        let arity = program.params(walk).len();
-        let ty: TypeId = program.params(walk)[list];
-        let TypeShape::Sequence {
-            empty,
-            push,
-            recursive,
-            ..
-        } = type_shape(program, ty)
-        else {
-            return None;
-        };
         let TopMatch { subject, arms } = top_match(program, body)?;
-        let [empty, step] = split_arms(program, arms, empty, push)?;
-        let within = |body: Body| walk::within(program, body);
-        let reads = |body: Body, level: usize| walk::reads(program, within(body), level);
-        let rest = arity + recursive;
-        let mut calls = 0;
-        let passes_rest = within(step.body).all(|expr| match program.expr(expr) {
-            Expr::Call(callee, args) if callee == walk => {
-                calls += 1;
-                let args = program.atoms(args);
-                args[list] == Atom::at(rest)
-                    && args.iter().filter(|arg| arg.0.index() == rest).count() == 1
-            }
-            _ => true,
-        });
-        (subject == list
-            && passes_rest
-            && calls > 0
-            && reads(step.body, rest) == calls
-            && reads(step.body, list) == 0
-            && reads(empty.body, list) == 0
-            && !walk::calls(program, empty.body, walk))
-        .then_some(Self { empty, step })
+        if subject != list {
+            return None;
+        }
+        let params = program.params(walk);
+        let seq = sequence::sequence(program, params[list])?;
+        let [empty, step] = split_arms(program, arms, seq.empty, seq.push)?;
+        walk::fold_calls(program, walk, step.body, list, params.len() + seq.recursive)?;
+        let reads_list = |arm: Arm| walk::reads(program, walk::within(program, arm.body), list) > 0;
+        (!reads_list(step) && !reads_list(empty) && !walk::calls(program, empty.body, walk))
+            .then_some(Self { empty, step })
     }
 
     /// Builds the body of the walk from the end. At zero it runs the empty arm.

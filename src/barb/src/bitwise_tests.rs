@@ -215,3 +215,79 @@ fn folds_recognized_bitwise_walks() {
         }
     }
 }
+
+#[test]
+fn rotations_require_the_same_shift_in_both_halves() {
+    let (mut p, _, pow) = walk(Walk::Pow);
+    let ty = p.function(pow).result;
+    let arithmetic = arithmetic::recognise(&p);
+    let op = |kind| arithmetic.operation_over(&p, kind, &[ty, ty], ty).unwrap();
+    let [add, mul, modulo, div] = [
+        Operation::Add,
+        Operation::Mul,
+        Operation::Mod,
+        Operation::Div,
+    ]
+    .map(op);
+    let tick = p.declare("tick!", &[], ty);
+    for (wrong_shift, effect) in [(false, false), (true, false), (false, true)] {
+        let turn = p.declare("turn", &[ty, ty], ty);
+        p.define(turn, |b, args| {
+            if effect {
+                b.call(tick, &[]);
+            }
+            let [two, eight] = [2, 8].map(|n| {
+                let value = b.number(ty, n).unwrap();
+                b.known(value)
+            });
+            let limit = b.call(pow, &[two, eight]);
+            let mut shift = |amount| {
+                let count = b.call(modulo, &[amount, eight]);
+                let power = b.call(pow, &[two, count]);
+                b.call(mul, &[args[0], power])
+            };
+            let first = shift(args[1]);
+            let second = shift(if wrong_shift { args[0] } else { args[1] });
+            let low = b.call(modulo, &[first, limit]);
+            let high = b.call(div, &[second, limit]);
+            b.call(add, &[low, high])
+        });
+        validate(&p).unwrap();
+        assert_eq!(
+            p.recognised().rotation(turn),
+            (!wrong_shift && !effect).then_some(Rotation { bits: 8 })
+        );
+    }
+}
+
+#[test]
+fn symbolic_arithmetic_shares_doubled_values_and_limits_helpers() {
+    let fixture::Library {
+        mut program,
+        nat,
+        add,
+        ..
+    } = fixture::Library::new();
+    let double = program.declare("double", &[nat], nat);
+    program.define(double, |b, args| b.call(add, &[args[0], args[0]]));
+    let chain = program.declare("chain", &[nat], nat);
+    program.define(chain, |b, args| {
+        (0..50).fold(args[0], |value, _| b.call(double, &[value]))
+    });
+    program.set_entry(chain);
+    validate(&program).unwrap();
+    let facts = program.recognised();
+    let evaluate = |steps, depth| symbolic::evaluate(&program, &facts, chain, steps, depth);
+    assert!(evaluate(200, 0).is_none());
+    assert!(evaluate(49, 1).is_none());
+    let result = evaluate(200, 1).unwrap();
+    let mut term = &*result;
+    for _ in 0..50 {
+        let symbolic::Term::Call(Operation::Add, left, right) = term else {
+            panic!("a doubling should still be an addition");
+        };
+        assert!(std::rc::Rc::ptr_eq(left, right));
+        term = left;
+    }
+    assert!(matches!(term, symbolic::Term::Parameter(0)));
+}

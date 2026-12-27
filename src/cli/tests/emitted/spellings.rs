@@ -1,7 +1,6 @@
 //! Tests that several ways of writing the same program compile equally well.
 //! Each test compares them using the output of `faun emit target`.
 
-use crate::support::assert_gap;
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::step_cost::{STEPS, StepCost};
 use faun_machine::ir::Binary;
@@ -148,7 +147,8 @@ fn a_blur_does_not_batch_across_a_test_within_the_row() {
 }
 
 #[test]
-fn gap_a_blur_reading_by_coordinates_is_not_batched() {
+#[ignore = "optimization observed by just compare"]
+fn compare_blur_coordinates() {
     let chosen = "if x > 0 & x + 1 < n & y > 0 & y + 1 < n then MEAN else old";
     let indices = [
         "y * n + x - 1",
@@ -156,7 +156,10 @@ fn gap_a_blur_reading_by_coordinates_is_not_batched() {
         "(y - 1) * n + x",
         "(y + 1) * n + x",
     ];
-    assert_gap(BYTES.batches(COORDINATES, chosen, indices), &chosen);
+    super::compare::optimization(
+        "vectorized blur",
+        BYTES.batches(COORDINATES, chosen, indices),
+    );
 }
 
 /// Returns whether `made` is computed several bytes at a time. `made` is an

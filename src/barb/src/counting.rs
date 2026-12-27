@@ -22,16 +22,10 @@
 //! loop that clears the lowest set bit or a table of bytes. Their bodies run as
 //! written.
 use super::recognised::Recognised;
+use super::symbolic::{self, Term};
+use super::{FnId, Operation, Program, TypeShape, type_shape};
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
-use std::rc::Rc;
-
-use super::budget::{Budget, FoldLimits};
-use super::constant::OwnedConstant;
-use super::evaluate::Evaluator;
-use super::{
-    Atom, Body, ConstantView, Expr, ExprId, FnId, Operation, Program, TypeShape, type_shape,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Count {
@@ -140,162 +134,11 @@ impl Counts {
     }
 }
 
-/// The result of a definition, as an expression of its one parameter.
-enum Term {
-    Parameter,
-    Known(OwnedConstant),
-    Call(Operation, Rc<Self>, Rc<Self>),
-}
-
 /// The most expressions to read for one definition, including the bodies it
 /// calls. The recognized definitions need a few hundred.
 const READ: usize = 2048;
 /// How many calls deep to follow bodies.
 const DEPTH: usize = 8;
-
-struct Reader<'a> {
-    program: &'a Program,
-    recognised: &'a Recognised,
-    remaining: usize,
-    depth: usize,
-}
-
-impl Reader<'_> {
-    fn body(&mut self, body: Body, mut scope: Vec<Rc<Term>>) -> Option<Rc<Term>> {
-        for &id in self.program.bindings(body.bindings) {
-            scope.push(self.expr(id, &scope)?);
-        }
-        self.expr(body.tail, &scope)
-    }
-
-    const fn evaluator(&self) -> Evaluator<'_> {
-        Evaluator {
-            program: self.program,
-            recognised: self.recognised,
-        }
-    }
-
-    const fn budget() -> Budget {
-        Budget::new(FoldLimits {
-            work: 100_000,
-            work_per_function: 100_000,
-            max_bytes: 1024,
-            max_depth: 64,
-        })
-    }
-
-    fn expr(&mut self, id: ExprId, scope: &[Rc<Term>]) -> Option<Rc<Term>> {
-        self.remaining = self.remaining.checked_sub(1)?;
-        let atom = |a: Atom| scope[a.0.index()].clone();
-        match self.program.expr(id) {
-            Expr::Atom(a) => Some(atom(a)),
-            Expr::Static(value) => Some(Rc::new(Term::Known(
-                self.program
-                    .constant(value)
-                    .to_owned(&mut Self::budget())
-                    .ok()?,
-            ))),
-            Expr::Call(callee, args) => {
-                let args: Vec<_> = self.program.atoms(args).iter().map(|&a| atom(a)).collect();
-                self.call(callee, args)
-            }
-            Expr::Con(ctor, fields) => {
-                let fields: Vec<_> = self
-                    .program
-                    .atoms(fields)
-                    .iter()
-                    .map(|&a| atom(a))
-                    .collect();
-                self.construct(ctor, &fields)
-            }
-            Expr::Match(on, arms) => self.matched(atom(on), arms, scope),
-        }
-    }
-
-    /// Evaluates a construction whose fields are all constants. Otherwise only
-    /// a wrapper is accepted, and its term is that of its field.
-    fn construct(&self, ctor: super::CtorId, fields: &[Rc<Term>]) -> Option<Rc<Term>> {
-        if let Some(known) = known_all(fields) {
-            let constant = self
-                .evaluator()
-                .construct(ctor, &known, &mut Self::budget())
-                .ok()?;
-            return Some(Rc::new(Term::Known(constant)));
-        }
-        matches!(
-            type_shape(self.program, self.program.ctor(ctor).owner),
-            TypeShape::Wrapper { .. }
-        )
-        .then(|| fields[0].clone())
-    }
-
-    /// Follows the arm that a constant selects, or the only arm of a match on a
-    /// wrapper. Returns `None` for any other match.
-    fn matched(
-        &mut self,
-        on: Rc<Term>,
-        arms: super::Range,
-        scope: &[Rc<Term>],
-    ) -> Option<Rc<Term>> {
-        let arms = self.program.arms(arms);
-        let mut inner = scope.to_vec();
-        if let Term::Known(constant) = &*on {
-            let super::constant::DecodedConstructor { ctor, fields } = constant
-                .as_constant(self.program.type_info())
-                .parts(&mut Self::budget())
-                .ok()?;
-            let arm = arms.iter().find(|arm| arm.ctor == ctor)?;
-            inner.extend(
-                fields
-                    .into_iter()
-                    .map(|constant| Rc::new(Term::Known(constant))),
-            );
-            return self.body(arm.body, inner);
-        }
-        let [arm] = arms else {
-            return None;
-        };
-        if !matches!(
-            type_shape(self.program, self.program.ctor(arm.ctor).owner),
-            TypeShape::Wrapper { .. }
-        ) {
-            return None;
-        }
-        inner.push(on);
-        self.body(arm.body, inner)
-    }
-
-    /// Evaluates a call whose arguments are all constants. Otherwise returns a
-    /// term for a recognized operation, or follows the callee's body.
-    fn call(&mut self, callee: FnId, args: Vec<Rc<Term>>) -> Option<Rc<Term>> {
-        if let Some(known) = known_all(&args) {
-            let constant = self
-                .evaluator()
-                .call(callee, known, &mut Self::budget())
-                .ok()?;
-            return Some(Rc::new(Term::Known(constant)));
-        }
-        if let Some(operation) = self.recognised.operation(callee) {
-            let [a, b] = <[_; 2]>::try_from(args).ok()?;
-            return Some(Rc::new(Term::Call(operation, a, b)));
-        }
-        let body = self.program.function(callee).body()?;
-        self.depth = self.depth.checked_sub(1)?;
-        let result = self.body(body, args);
-        self.depth += 1;
-        result
-    }
-}
-
-fn known_all(terms: &[Rc<Term>]) -> Option<Vec<OwnedConstant>> {
-    terms
-        .iter()
-        .map(|term| match &**term {
-            Term::Known(constant) => Some(constant.clone()),
-            _ => None,
-        })
-        .collect()
-}
 
 /// Arithmetic on a word, modulo `2^width`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,17 +168,7 @@ struct Words<'a> {
 
 impl Words<'_> {
     fn number(&self, term: &Term) -> Option<BigUint> {
-        let Term::Known(constant) = term else {
-            return None;
-        };
-        let value = super::single_field_constant(
-            self.program,
-            constant.as_constant(self.program.type_info()),
-        );
-        let ConstantView::Natural(number) = value.view() else {
-            return None;
-        };
-        Some(number.to_biguint())
+        term.number(self.program)
     }
 
     fn modulus(&self) -> BigUint {
@@ -352,7 +185,7 @@ impl Words<'_> {
     fn exact(&mut self, term: &Term) -> Option<Word> {
         self.spend()?;
         match term {
-            Term::Parameter => Some(Word::Input),
+            Term::Parameter(_) => Some(Word::Input),
             Term::Known(_) => {
                 let number = self.number(term)?;
                 (number < self.modulus()).then(|| Word::Constant(number.to_u64().unwrap_or(0)))
@@ -634,13 +467,7 @@ pub(super) fn recognise(program: &Program, recognised: &Recognised, id: FnId) ->
     {
         return None;
     }
-    let mut reader = Reader {
-        program,
-        recognised,
-        remaining: READ,
-        depth: DEPTH,
-    };
-    let result = reader.body(function.body()?, vec![Rc::new(Term::Parameter)])?;
+    let result = symbolic::evaluate(program, recognised, id, READ, DEPTH)?;
     [8, 16, 32, 64]
         .into_iter()
         .find_map(|bits| count(program, &result, bits).map(|count| BitCount { count, bits }))

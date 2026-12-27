@@ -17,6 +17,7 @@ mod emptied_rests;
 mod erased_wrappers;
 mod filled_repeats;
 mod float_magnitudes;
+mod grouped;
 mod grown_lists;
 mod hoisted;
 mod in_place;

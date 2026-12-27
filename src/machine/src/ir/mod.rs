@@ -86,6 +86,7 @@ mod echoes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
+mod flat_rows;
 mod float_reads;
 mod frame;
 mod frame_calls;

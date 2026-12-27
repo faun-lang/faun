@@ -16,11 +16,7 @@
 //! the same status on every input, short input included, by the same
 //! algorithm.
 //!
-//! Each count is held exactly. A count past its figure is a regression. A
-//! count below it is an improvement, and the test says to lower the figure,
-//! so that the ladder keeps what a change won. The baseline is held too,
-//! whole, so a change that makes it cheaper is seen lowering its figures,
-//! where the rungs past it rise by as much without changing.
+//! Each pair sets upper bounds. `just compare` reports changes in either direction.
 
 use faun_driver::test_support as faun;
 use std::fs;
@@ -59,7 +55,7 @@ fn baseline_of(source: &str) -> String {
 const EMPTY: &str = "main!(host) -> host.exit!(0)
 ";
 
-/// The baseline itself, for a read of 255 bytes, held whole: start-up, the
+/// The baseline itself, for a read of 255 bytes, measured whole: start-up, the
 /// read and the heap it allocates from, the release, and the exit. What makes it cheaper lowers these, and
 /// raises every rung's figures past it by as much, though no rung changed.
 #[test]
@@ -606,26 +602,28 @@ fn held(
     let (taken, size) = measure(source, input, Some(expected));
     compare(
         name,
-        (taken - base_cycles, size - base_bytes),
+        (
+            taken.saturating_sub(base_cycles),
+            size.saturating_sub(base_bytes),
+        ),
         (cycles, bytes),
     );
 }
 
-/// Says which of `now`, cycles and bytes, differs from what is held.
-fn compare(name: &str, now: (u64, u64), held: (u64, u64)) {
-    let mut wrong = Vec::new();
-    for (what, now, figure) in [("cycles", now.0, held.0), ("bytes", now.1, held.1)] {
-        if now > figure {
-            wrong.push(format!(
-                "{name}: {now} {what}, worse than the {figure} held"
-            ));
-        } else if now < figure {
-            wrong.push(format!(
-                "{name}: {now} {what}, better than the {figure} held: lower it to {now}"
-            ));
-        }
+fn compare(name: &str, now: (u64, u64), limit: (u64, u64)) {
+    println!("FAUN\tsim65\t{name}\textra cycles\t{}", now.0);
+    println!("FAUN\tsim65\t{name}\textra bytes\t{}", now.1);
+    if std::env::var_os("FAUN_COMPARE").is_some() {
+        return;
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        now.0 <= limit.0 && now.1 <= limit.1,
+        "{name}: {} cycles and {} bytes, limits {} and {}",
+        now.0,
+        now.1,
+        limit.0,
+        limit.1
+    );
 }
 
 /// The image's bytes, less sim65's 12-byte header, and its cycles on

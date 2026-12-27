@@ -149,33 +149,42 @@ const fn regions_unavailable(word_bits: u16, heap: Heap) -> Option<Cause> {
 }
 
 pub(super) fn packed(source: &Program, word_bits: u16, maps: &super::reuse::Maps) -> Vec<Packed> {
-    pack_shapes(source, word_bits, maps, None)
+    pack_shapes(source, word_bits, maps, &[], None)
 }
 
 // Returns the fields to store for each element shape whose reads all name a
-// single field. A number that no read names is replaced by a field of zero
-// bits, since the program only needed it while it built the element. A shape is
-// left out if a cell, a constant or a whole slice also uses it.
-fn projected_shapes(source: &Program, built: &BTreeSet<ShapeId>) -> BTreeMap<ShapeId, Vec<Class>> {
+// single field. An unread bounded number takes no space, nor does a word whose
+// reads all give zero, such as the start of a row built by appending.
+// A cell, a constant or an operation on a whole slice needs the full shape.
+fn projected_shapes(
+    source: &Program,
+    built: &BTreeSet<ShapeId>,
+    agreed_fields: &[Option<u64>],
+) -> BTreeMap<ShapeId, Vec<Class>> {
     let mut projected = BTreeMap::new();
+    let mut zero_words = BTreeMap::new();
     let mut whole: BTreeSet<_> = source.known.pool.iter().map(|k| k.shape).collect();
-    for &op in &source.ops {
+    for (&op, &results) in source.ops.iter().zip(&source.results) {
         match op {
             Op::BufferField { shape, index, .. } => {
                 let classes = source.shaped(shape);
                 if classes.len() < 2 || !built.contains(&shape) {
                     continue;
                 }
-                let packed = projected.entry(shape).or_insert_with(|| {
-                    classes
-                        .iter()
-                        .map(|&c| match c {
-                            Class::Bounded(_) => Class::fixed(0),
-                            other => other,
-                        })
-                        .collect::<Vec<_>>()
-                });
+                let packed = projected
+                    .entry(shape)
+                    .or_insert_with(|| kept_without_reads(classes));
                 let at = usize::try_from(index).expect("checked leaf index");
+                // One unknown read keeps the word for every type sharing this shape.
+                if classes[at] == Class::Word && !agreed_fields.is_empty() {
+                    let result = source.values(results)[0];
+                    let zero = zero_words.entry((shape, at)).or_insert(true);
+                    *zero &= agreed_fields[result.index()] == Some(0);
+                    if *zero {
+                        packed[at] = Class::ZERO;
+                        continue;
+                    }
+                }
                 packed[at] = classes[at];
             }
             Op::Cell { shape, .. }
@@ -192,6 +201,18 @@ fn projected_shapes(source: &Program, built: &BTreeSet<ShapeId>) -> BTreeMap<Sha
         !whole.contains(shape) && fields.iter().any(|c| c.width() != Some(0))
     });
     projected
+}
+
+// Bounded numbers take space only once a read needs them. All claims
+// must survive, even when the only use of a field is to release it.
+fn kept_without_reads(classes: &[Class]) -> Vec<Class> {
+    classes
+        .iter()
+        .map(|&class| match class {
+            Class::Bounded(_) => Class::ZERO,
+            other => other,
+        })
+        .collect()
 }
 
 const fn written_shape(op: Op) -> Option<ShapeId> {
@@ -214,6 +235,7 @@ fn pack_shapes(
     source: &Program,
     word_bits: u16,
     maps: &super::reuse::Maps,
+    agreed_fields: &[Option<u64>],
     mut choices: Option<&mut Vec<Packing>>,
 ) -> Vec<Packed> {
     // Numbers are packed by their bits only in the elements of lists that the
@@ -221,7 +243,7 @@ fn pack_shapes(
     // cheaper. In a cell or in a constant table, each number has bytes of its
     // own and can be read without unpacking.
     let built = shapes_of(source, written_shape);
-    let mut projected = projected_shapes(source, &built);
+    let mut projected = projected_shapes(source, &built, agreed_fields);
     let whole = whole::shapes(source, maps);
     for (&shape, classes) in &mut projected {
         if whole.contains(&shape) {
@@ -345,10 +367,11 @@ impl CellPlan {
         config: Config,
         reporting: bool,
         maps: &super::reuse::Maps,
+        agreed_fields: &[Option<u64>],
     ) -> Self {
         let mut packing = Vec::new();
         let choices = reporting.then_some(&mut packing);
-        let packed = pack_shapes(source, config.word_bits, maps, choices);
+        let packed = pack_shapes(source, config.word_bits, maps, agreed_fields, choices);
         let owned = OwnedParameters::stored(source, config.reference_counts);
         let candidates = region::Candidates {
             packed: &packed,

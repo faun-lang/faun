@@ -32,6 +32,10 @@ pub(crate) struct ConstantPool {
 }
 
 impl ConstantPool {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = ConstId> {
+        self.entries.ids()
+    }
+
     pub(crate) fn bytes(&self, id: ConstId) -> &[u8] {
         &self.bytes[self.entries[id].bytes.range()]
     }

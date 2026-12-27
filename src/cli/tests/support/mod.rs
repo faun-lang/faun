@@ -333,13 +333,6 @@ pub(crate) fn run_counting_fuel(entry: &std::path::Path, input: &[u8]) -> Counte
     Executable::load(entry).count_fuel(input)
 }
 
-/// Checks a behaviour the compiler does not have yet, named by a test whose
-/// name begins `gap_`. It fails once `closed` is true: whoever closes the
-/// gap then asserts the behaviour and drops the prefix.
-pub(crate) fn assert_gap(closed: bool, emitted: &dyn std::fmt::Debug) {
-    assert!(!closed, "this gap is closed: assert it\n{emitted:?}");
-}
-
 /// How often the program called each function, a runtime routine such as
 /// `nat.allocate` among them.
 #[derive(Debug)]

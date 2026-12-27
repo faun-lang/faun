@@ -5,6 +5,7 @@ mod allocation;
 mod arithmetic;
 mod bounded_text;
 mod cells;
+mod compare;
 mod construction;
 mod counters;
 mod counts;

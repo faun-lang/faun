@@ -17,6 +17,13 @@ struct FoldInput {
     known: bool,
 }
 
+fn packed_length(value: Constant<'_>) -> Option<u64> {
+    let ConstantView::Spine(spine) = value.view() else {
+        return None;
+    };
+    u64::try_from(spine.length()).ok()
+}
+
 fn known_child<'a>(c: Constant<'a>, child: usize, budget: &mut Budget) -> Option<Constant<'a>> {
     if c.encoded_len() > crate::budget::SHARED_ABOVE {
         return None;
@@ -100,7 +107,7 @@ impl Rewrite<'_> {
                     return None;
                 }
                 let rest = args.len() + recursive;
-                match self.fold_calls(called, step.body, input.subject, rest)? {
+                match walk::fold_calls(self.program, called, step.body, input.subject, rest)? {
                     1 => {}
                     2 => body.tail = self.join_step(called, input, push, args.len() + 2)?,
                     _ => return None,
@@ -122,6 +129,24 @@ impl Rewrite<'_> {
         };
         inlining.can_unfold(called, self.inline_depth, calls)
             && inlining.fits_helpers(self.program, &self.recognised, copies)
+    }
+
+    /// A packed list already has a length. For a constructed prefix,
+    /// require the whole list to fit the short walk, so a large tail
+    /// cannot hide a length overflow when we remove the construction.
+    pub(super) fn list_length(&self, list: Atom) -> Option<u64> {
+        match self.written_as(list)? {
+            Expr::Static(id) => {
+                let value = crate::single_field_constant(self.program, self.program.constant(id));
+                packed_length(value)
+            }
+            Expr::Con(ctor, _) => {
+                let seq = sequence::sequence(self.program, self.program.ctor(ctor).owner)?;
+                let input = self.fold_input(list, seq.empty, seq.push, seq.recursive)?;
+                u64::try_from(input.length).ok()
+            }
+            _ => None,
+        }
     }
 
     /// Count the constructed prefix without collecting its elements. A
@@ -150,10 +175,8 @@ impl Rewrite<'_> {
                     if constant.encoded_len() > super::LONG_REST {
                         return None;
                     }
-                    let ConstantView::Spine(spine) = constant.view() else {
-                        return None;
-                    };
-                    let length = length.checked_add(usize::try_from(spine.length()).ok()?)?;
+                    let tail = usize::try_from(packed_length(constant)?).ok()?;
+                    let length = length.checked_add(tail)?;
                     return (length < MAX_CALLS).then_some(FoldInput { length, known });
                 }
                 _ => return None,
@@ -174,28 +197,6 @@ impl Rewrite<'_> {
                 .program
                 .expressions(body)
                 .all(|id| walk::builds_value(self.program, id))
-    }
-
-    /// Every recursive call must consume the tail. If another operation
-    /// reads it too, expanding the fold may also expand a walk over each
-    /// remaining suffix.
-    fn fold_calls(&self, called: FnId, step: Body, subject: usize, rest: usize) -> Option<usize> {
-        let mut calls = 0;
-        let mut reads = 0;
-        for id in walk::within(self.program, step) {
-            reads += walk::operands(self.program, id)
-                .filter(|a| a.0.index() == rest)
-                .count();
-            if let Expr::Call(f, operands) = self.program.expr(id)
-                && f == called
-            {
-                if self.program.atoms(operands)[subject].0.index() != rest {
-                    return None;
-                }
-                calls += 1;
-            }
-        }
-        (reads == calls).then_some(calls)
     }
 
     /// Count each use of a shared subtree. Every recursive call must

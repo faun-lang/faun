@@ -94,29 +94,24 @@ fn legalize_objects(
     // Recognition names regions in this exact program. Share it within
     // legalization, after claim placement has rebuilt the regions.
     let maps = super::reuse::maps(source);
-    let cells = CellPlan::of(source, config, report.is_some(), &maps);
+    let agreed_fields = super::agreed::agreed_fields(source);
+    let cells = CellPlan::of(source, config, report.is_some(), &maps, &agreed_fields);
     if let Some(report) = report.as_deref_mut() {
         report.objects(source, &cells, config);
     }
-    let sweep = cells
-        .run_sizes
-        .as_ref()
-        .ok()
-        .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
-    let mut allocation = config;
-    if !runtime.buffers {
-        allocation.heap = config.heap.unmapped();
-    }
-    let library = natural::append(
+    let (library, planned) = append_runtime(source, &mut output, config, &runtime, cells)?;
+    let mut pass = prepare_pass(
+        source,
         &mut output,
-        allocation,
-        runtime.needs,
-        cells.size_word(),
-        sweep,
+        library,
+        planned,
+        Recognition {
+            maps,
+            agreed_fields,
+        },
+        config,
+        runtime,
     )?;
-    let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
-    let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
-    let mut pass = prepare_pass(source, &mut output, library, planned, maps, config, runtime)?;
     if let Some(report) = report.as_deref_mut() {
         report.note_unshared(source, &pass.unique);
     }
@@ -129,6 +124,33 @@ fn legalize_objects(
     validate_between_passes(&output)
         .map_err(|error| format!("after natural legalization: {error}"))?;
     Ok(output)
+}
+
+fn append_runtime(
+    source: &Program,
+    output: &mut Program,
+    config: Config,
+    runtime: &Runtime,
+    cells: CellPlan,
+) -> Result<(Library, Planned), String> {
+    let sweep = cells
+        .run_sizes
+        .as_ref()
+        .ok()
+        .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
+    let mut allocation = config;
+    if !runtime.buffers {
+        allocation.heap = config.heap.unmapped();
+    }
+    let library = natural::append(output, allocation, runtime.needs, cells.size_word(), sweep)?;
+    let runs = sweep.map(|sweep| cells.runs(output, &library, sweep, config.word_bits));
+    let planned = cells.lay_out(source, output, config.word_bits, runs)?;
+    Ok((library, planned))
+}
+
+struct Recognition {
+    maps: Maps,
+    agreed_fields: Vec<Option<u64>>,
 }
 
 struct Planned {
@@ -149,7 +171,10 @@ fn prepare_pass<'a>(
         owned,
         families,
     }: Planned,
-    maps: Maps,
+    Recognition {
+        maps,
+        agreed_fields,
+    }: Recognition,
     config: Config,
     runtime: Runtime,
 ) -> Result<Pass<'a>, String> {
@@ -166,7 +191,7 @@ fn prepare_pass<'a>(
         take_sum: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, maps),
-        agreed_fields: super::agreed::agreed_fields(source),
+        agreed_fields,
         reserved: super::reserved::reserved(source, |s| shapes.plain(s)),
         copies: rustc_hash::FxHashMap::default(),
         blocks: RefCell::default(),

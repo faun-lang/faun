@@ -19,6 +19,11 @@
 //! something in between, that test may exist to prevent a step from running. No
 //! effect may come between the loop and the fold either, except closing what
 //! was read.
+//!
+//! If a pure fold stops early, as in `try_map`, keep its answer and finish
+//! reading without building a list. A later read or decoding error still wins.
+//! Only this path needs a second copy of the reader. The common path needn't
+//! test whether the fold has stopped at every line.
 
 use super::together::{field, projection};
 use super::{
@@ -26,6 +31,7 @@ use super::{
     SequenceOperation, UNREAD, but, copy, walk,
 };
 use crate::{CtorId, Range, TypeId};
+use rustc_hash::FxHashSet as HashSet;
 
 /// Combines each such loop with its fold. This runs late, when both are
 /// simplified.
@@ -68,7 +74,7 @@ struct Returned {
 /// A call of a loop, the match on its result, and the fold of its list.
 struct Site {
     build: FnId,
-    fold: FnId,
+    fold: Fold,
     matched: ExprId,
     folded: ExprId,
     /// The calls that return the list's length. If there are any, the fold also
@@ -78,6 +84,14 @@ struct Site {
     /// each local in scope there.
     states: Vec<Atom>,
     written: Vec<Option<ExprId>>,
+}
+
+/// Each tail of the step either consumes the rest or returns a value in
+/// `stops`. The latter tails must be unique so copying can identify them.
+struct Fold {
+    id: FnId,
+    step: ConsumerStep,
+    stops: HashSet<ExprId>,
 }
 
 /// The locals in scope: the atom that replaces each in the new body, and the
@@ -220,13 +234,50 @@ impl Carrying<'_> {
 
     /// Returns `fold`, or a version that also counts the elements if `sizes`
     /// isn't empty.
-    fn counting(&mut self, fold: FnId, sizes: &[ExprId]) -> Option<FnId> {
-        self.fusion.fold(fold)?;
-        let Some(&size) = sizes.first() else {
-            return Some(fold);
-        };
-        let length = callee(self.fusion.program, size)?;
-        self.fusion.counted(fold, length)
+    fn counting(&mut self, mut fold: FnId, sizes: &[ExprId]) -> Option<Fold> {
+        if let Some(&size) = sizes.first() {
+            // Counting must continue for the whole input.
+            self.fusion.fold(fold)?;
+            let length = callee(self.fusion.program, size)?;
+            fold = self.fusion.counted(fold, length)?;
+        }
+        let consumer = self.fusion.consumer(fold)?;
+        if consumer.list != 0 {
+            return None;
+        }
+        let step = consumer.step;
+        let program = &*self.fusion.program;
+        let rest = program.params(fold).len() + step.recursive;
+        let mut calls = 0;
+        let mut stops = HashSet::default();
+        let valid = walk::tails(
+            program,
+            step.item.tail,
+            &mut |tail| match program.expr(tail) {
+                Expr::Call(id, args) if id == fold && program.atoms(args)[0] == Atom::at(rest) => {
+                    calls += 1;
+                    true
+                }
+                Expr::Con(..) | Expr::Static(_) => stops.insert(tail),
+                _ => false,
+            },
+        );
+        // A consumer can pass the rest to another consumer or use it before
+        // returning. Only tail calls of this fold can become reader iterations.
+        if !valid || calls == 0 || calls != self.fusion.reads(step.item, rest) {
+            return None;
+        }
+        if !stops.is_empty() {
+            let uses = walk::within(program, step.item).filter(|e| stops.contains(e));
+            if uses.count() != stops.len() {
+                return None;
+            }
+        }
+        Some(Fold {
+            id: fold,
+            step,
+            stops,
+        })
     }
 
     /// Returns the one expression that uses the list `level`, and the calls
@@ -340,13 +391,13 @@ impl Carrying<'_> {
         site: &Site,
         scope: &mut Scope,
     ) -> Atom {
-        let carried = self.carried(site.build, site.fold);
+        let carried = self.carried(site.build, &site.fold);
         let call = self.call(exprs[0], carried, &locals, site, scope);
         let program = &mut *self.fusion.program;
         let mut result = scope.push(program, call);
         locals.push(result, None);
         let returned = program.function(carried).result;
-        let both = program.ctor_at(program.function(site.fold).result, 0);
+        let both = program.ctor_at(program.function(site.fold.id).result, 0);
         let mut length = UNREAD;
         let mut edit = |program: &mut Program, scope: &mut Scope, id, expr| match expr {
             Expr::Match(on, arms) if id == site.matched => {
@@ -406,12 +457,12 @@ impl Carrying<'_> {
         Expr::Call(carried, program.terms.store_atoms(args))
     }
 
-    fn carried(&mut self, build: FnId, fold: FnId) -> FnId {
+    fn carried(&mut self, build: FnId, action: &Fold) -> FnId {
+        let fold = action.id;
         if let Some(&carried) = self.carried.get(&(build, fold)) {
             return carried;
         }
         let read = self.build(build).expect("a loop");
-        let step = self.fusion.fold(fold).expect("a fold").step;
         let program = &mut *self.fusion.program;
         let folded = program.function(fold).result;
         let tag = program.tag(read.returned.ctor);
@@ -426,23 +477,24 @@ impl Carrying<'_> {
         params.extend_from_slice(&program.params(fold)[1..]);
         let [builds, folds] = [build, fold].map(|id| program.name(program.function(id).name));
         let id = program.declare(&format!("{builds}+{folds}"), &params, result);
-        let mut locals: Vec<_> = (0..kept).map(Atom::at).collect();
-        locals.insert(read.list, UNREAD);
-        let writing = Writing {
-            read,
+        let mut writing = Writing {
+            read: &read,
             build,
-            fold,
-            step,
             id,
             result,
             states: (kept..params.len()).map(Atom::at).collect(),
+            action: None,
         };
-        let body = program.function(build).body().expect("a loop's body");
-        let mut edit = |program: &mut Program, scope: &mut Scope, at, expr| {
-            writing.expr(program, scope, at, expr)
-        };
-        let body = copy::body(program, body, locals, params.len(), Some(&mut edit));
-        program.replace_body(id, body);
+        let drain = (!action.stops.is_empty()).then(|| {
+            params.truncate(kept);
+            params.push(folded);
+            writing.drain(program, &params)
+        });
+        writing.action = Some(Advancing {
+            fold: action,
+            drain,
+        });
+        writing.write(program, kept);
         self.carried.insert((build, fold), id);
         id
     }
@@ -498,19 +550,55 @@ impl Carrying<'_> {
     }
 }
 
-/// A copy of the loop `build`, declared as `id`, in which the state of `fold`
+struct Advancing<'a> {
+    fold: &'a Fold,
+    drain: Option<FnId>,
+}
+
+/// A copy of the loop `build`, declared as `id`, in which the fold's state
 /// replaces the list.
-struct Writing {
-    read: Loop,
+struct Writing<'a> {
+    read: &'a Loop,
     build: FnId,
-    fold: FnId,
-    step: ConsumerStep,
     id: FnId,
     result: TypeId,
     states: Vec<Atom>,
+    /// The fold to advance and where to finish reading if it stops. When
+    /// draining, the sole state is the answer, unchanged until end of input.
+    action: Option<Advancing<'a>>,
 }
 
-impl Writing {
+impl Writing<'_> {
+    fn drain(&self, program: &mut Program, params: &[TypeId]) -> FnId {
+        let id = program.declare("drain", params, self.result);
+        let kept = params.len() - 1;
+        Self {
+            id,
+            states: vec![Atom::at(kept)],
+            action: None,
+            ..*self
+        }
+        .write(program, kept);
+        id
+    }
+
+    fn write(&self, program: &mut Program, kept: usize) {
+        let mut locals: Vec<_> = (0..kept).map(Atom::at).collect();
+        locals.insert(self.read.list, UNREAD);
+        let body = program.function(self.build).body().expect("a loop's body");
+        let mut edit = |program: &mut Program, scope: &mut Scope, at, expr| {
+            self.expr(program, scope, at, expr)
+        };
+        let body = copy::body(
+            program,
+            body,
+            locals,
+            kept + self.states.len(),
+            Some(&mut edit),
+        );
+        program.replace_body(self.id, body);
+    }
+
     fn expr(&self, program: &mut Program, scope: &mut Scope, at: ExprId, expr: Expr) -> Expr {
         let failure = self.read.failures.contains(&at);
         match expr {
@@ -518,7 +606,7 @@ impl Writing {
             Expr::Call(callee, args) if callee == self.build => {
                 let mut args = program.atoms(args).to_vec();
                 let element = args.remove(self.read.list);
-                if element == UNREAD {
+                if element == UNREAD || self.action.is_none() {
                     args.extend(&self.states);
                     return Expr::Call(self.id, program.terms.store_atoms(args));
                 }
@@ -532,8 +620,12 @@ impl Writing {
             }
             Expr::Con(ctor, fields) if program.atoms(fields).contains(&UNREAD) => {
                 let mut fields = program.atoms(fields).to_vec();
-                fields[self.read.returned.field] =
-                    copy::into(program, self.step.empty, self.fold_locals(), scope, None);
+                fields[self.read.returned.field] = match &self.action {
+                    Some(Advancing { fold, .. }) => {
+                        copy::into(program, fold.step.empty, self.fold_locals(), scope, None)
+                    }
+                    None => self.states[0],
+                };
                 let ctor = program.ctor_at(self.result, program.tag(ctor));
                 Expr::Con(ctor, program.terms.store_atoms(fields))
             }
@@ -550,19 +642,29 @@ impl Writing {
         next: &[Atom],
         element: Atom,
     ) -> Expr {
-        let mut edit = |program: &mut Program, _: &mut Scope, _, expr| match expr {
-            Expr::Call(callee, args) if callee == self.fold && program.atoms(args)[0] == REST => {
+        let Advancing { fold, drain } = self.action.as_ref().expect("a step to advance");
+        let mut edit = |program: &mut Program, scope: &mut Scope, at, expr| match expr {
+            Expr::Call(callee, args) if callee == fold.id && program.atoms(args)[0] == REST => {
                 let mut args = program.atoms(args).to_vec();
                 args.splice(..1, next.iter().copied());
                 Expr::Call(self.id, program.terms.store_atoms(args))
             }
+            _ if fold.stops.contains(&at) => {
+                let answer = scope.push(program, expr);
+                let mut args = next.to_vec();
+                args.push(answer);
+                Expr::Call(
+                    drain.expect("an early return"),
+                    program.terms.store_atoms(args),
+                )
+            }
             expr => expr,
         };
         let mut fields = [element; 2];
-        fields[self.step.recursive] = REST;
+        fields[fold.step.recursive] = REST;
         let mut locals = self.fold_locals();
         locals.extend(fields);
-        copy::into(program, self.step.item, locals, scope, Some(&mut edit));
+        copy::into(program, fold.step.item, locals, scope, Some(&mut edit));
         // The step's last expression must stay in tail position, so it is
         // returned instead of bound.
         program.expr(scope.pop().expect("the step's result"))

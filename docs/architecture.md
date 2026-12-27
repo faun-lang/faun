@@ -71,6 +71,10 @@ Locations don't affect the code that is generated.
 
 - A list with one reader may still share its buffer with other lists. Barb can
   remove the list, and machine IR keeps the buffer safe for the other lists.
+- If every reader of a group sums the same field, [Barb](../src/barb/src/grouped.rs)
+  can add that field to a running total as each member arrives. It follows the
+  group through pairs, even when the pairs are sorted. The total is an ordinary
+  natural number. Machine IR uses its bounds to choose how to store it.
 - Splitting a task where it waits belongs to Barb, which can see effects,
   recursion and the locals that are read afterwards. The library implements the
   rest of [tasks](tasks.md).
@@ -146,6 +150,20 @@ The compiler has to see every call to make the specialized copies. The standard
 library and each target's host packages are checked when the compiler is built,
 and stored in it as one snapshot per target. Set `FAUN_LIBRARY` to a directory
 to read them from there instead.
+
+### How does Barb tell that a function adds two numbers?
+
+For a function `f` like [`Nat.add`](../library/nat.fn), Barb tries two
+inputs. It checks that `f(0, y)` returns `y` and that `f(Succ(n), y)` returns
+`Succ(f(n, y))`. The [partial evaluator](../src/barb/src/partial.rs)
+leaves the recursive call in the result so the [arithmetic
+proof](../src/barb/src/arithmetic.rs) can check both arguments. Once the
+proof succeeds, Barb can use addition to check the definition of multiplication.
+
+The same evaluator follows bindings, calls and matches for bit operations
+and list walks. Each proof chooses the values it needs to keep. If the
+evaluator runs out of work or reaches a call it cannot account for,
+Barb leaves the operation unrecognized.
 
 ### Why are floats recognized by a fingerprint?
 

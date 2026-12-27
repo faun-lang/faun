@@ -93,19 +93,83 @@ impl Plan {
         if scan.step.calls < 2 || scan.step.first > HISTORY {
             return None;
         }
-        for index in 0..scan.step.first {
+        let limit = scan.step.sum_depth_limit(answer);
+        for index in 0..scan.step.first + u64::try_from(limit).ok()? {
             scan.known.insert(input, Term::Number(index));
             let Term::Number(value) = scan.region(body, Exit::Return)? else {
                 return None;
             };
             scan.seeds.push(value);
         }
+        let (step, answer) = scan
+            .step
+            .shorter_sum(&scan.seeds, limit)
+            .unwrap_or((scan.step, answer));
+        scan.seeds.truncate(usize::try_from(step.first).ok()?);
         Some(Self {
             input,
             seeds: scan.seeds,
-            step: scan.step,
+            step,
             answer,
         })
+    }
+}
+
+impl Step {
+    /// Unfolding a sum once at least doubles its longest distance. Look
+    /// for the shorter sum only when every operand is an earlier result
+    /// or a sum of them. A constant or the index would break the proof.
+    fn sum_depth_limit(&self, answer: Term) -> usize {
+        let summand = |t| matches!(t, Term::Earlier(_) | Term::Computed(_));
+        if self.depth >= 4
+            && matches!(answer, Term::Computed(_))
+            && self
+                .expressions
+                .iter()
+                .all(|&(op, a, b)| op == Binary::Add && summand(a) && summand(b))
+        {
+            (self.depth / 2).min(6)
+        } else {
+            0
+        }
+    }
+
+    /// Try each subset of the last few results, at most six of them.
+    /// For a candidate of depth k, check the seeds and at least k more
+    /// results. From then on every term in the candidate follows the
+    /// original rule. Expanding each and regrouping the wrapping sums
+    /// gives the original rule applied to earlier candidate sums. Those
+    /// equal the earlier results by induction.
+    fn shorter_sum(&self, values: &[u64], limit: usize) -> Option<(Self, Term)> {
+        for mask in 1_usize..1 << limit {
+            let count = usize::try_from(mask.count_ones()).ok()?;
+            if count < 2 || count > self.expressions.len() {
+                continue;
+            }
+            let distances = (1..=limit).filter(|d| mask & (1 << (d - 1)) != 0);
+            let depth = distances.clone().next_back()?;
+            if !(depth..values.len()).all(|n| {
+                distances
+                    .clone()
+                    .fold(0_u64, |sum, d| sum.wrapping_add(values[n - d]))
+                    == values[n]
+            }) {
+                continue;
+            }
+            let mut expressions = Vec::new();
+            let answer = distances.map(Term::Earlier).reduce(|a, b| {
+                expressions.push((Binary::Add, a, b));
+                Term::Computed(expressions.len() - 1)
+            })?;
+            let step = Self {
+                first: u64::try_from(depth).ok()?,
+                calls: count,
+                depth,
+                expressions,
+            };
+            return Some((step, answer));
+        }
+        None
     }
 }
 

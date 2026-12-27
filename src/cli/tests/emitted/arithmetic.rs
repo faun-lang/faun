@@ -495,7 +495,7 @@ fn machine_division_stays_on_a_target_that_multiplies_in_software() {
 }
 
 #[test]
-fn thumb_keeps_machine_division() {
+fn thumb_bounds_division_by_constants() {
     let emitted = Emitted::of_target(
         Stage::Target,
         "armv6m-mkr1010",
@@ -507,8 +507,11 @@ fn thumb_keeps_machine_division() {
         ",
     );
     let main = emitted.function("main!");
-    assert_eq!(main.count(Pattern::Binary(Binary::Div)), 1, "{main:?}");
-    assert_eq!(main.count(Pattern::Binary(Binary::Mod)), 1, "{main:?}");
+    assert!(main.count(Pattern::Binary(Binary::Div)) <= 1, "{main:?}");
+    assert!(main.count(Pattern::Binary(Binary::Mod)) <= 1, "{main:?}");
+    for helper in ["nat.div", "nat.mod"] {
+        assert_eq!(main.count(Pattern::CallPrefix(helper)), 0, "{main:?}");
+    }
 }
 
 /// Counts the multiples of three among `left` numbers starting at `x`.
@@ -1564,5 +1567,6 @@ fn carries_the_counts_of_shorter_paths_in_a_loop() {
     );
     let paths = emitted.function("paths");
     assert_eq!(paths.count(Pattern::Call("paths")), 0, "{paths:?}");
-    assert!(paths.count_in_loops(Pattern::Binary(Binary::Add)) > 0);
+    // One addition for the count and one for the index.
+    assert_eq!(paths.count_in_loops(Pattern::Binary(Binary::Add)), 2);
 }
