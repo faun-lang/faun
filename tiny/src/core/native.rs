@@ -100,7 +100,8 @@ impl Code {
         if f.arity == 1 && self.carry(id, f).is_some() {
             return;
         }
-        self.analyze(f);
+        self.returns.resize(f.blocks.len(), false);
+        self.homes.assign(f, &mut self.returns);
         self.function(id, f);
         for (at, target) in self.links.drain(..) {
             patch(&mut self.out, at, self.labels[target]);
@@ -237,7 +238,7 @@ impl Code {
             }
         }
         for i in 0..f.arity {
-            self.moves.push((self.homes.loc(i), argument(i)));
+            self.queue(self.homes.loc(i), argument(i));
         }
         self.shuffle();
         self.labels.resize(f.blocks.len(), 0);
@@ -352,9 +353,9 @@ impl Code {
             }
             if returns {
                 if let Some(v) = second {
-                    self.moves.push((Loc::Reg(R14), self.homes.loc(v)));
+                    self.queue(Loc::Reg(R14), self.homes.loc(v));
                 }
-                self.moves.push((Loc::Reg(RAX), self.homes.loc(operand)));
+                self.queue(Loc::Reg(RAX), self.homes.loc(operand));
                 self.shuffle();
             }
             self.end(f, index, returns, branch);
@@ -392,7 +393,7 @@ impl Code {
     fn edge(&mut self, f: &Ssa, index: usize, to: usize, values: [usize; 3]) {
         let first = f.blocks[to].param.expect("join parameter");
         for (p, v) in (first..).zip(values).take_while(|x| x.1 != usize::MAX) {
-            self.moves.push((self.homes.loc(p), self.homes.loc(v)));
+            self.queue(self.homes.loc(p), self.homes.loc(v));
         }
         self.shuffle();
         if to < index {
@@ -428,7 +429,7 @@ impl Code {
             } else {
                 break;
             };
-            self.moves.push((to, self.homes.loc(arg)));
+            self.queue(to, self.homes.loc(arg));
         }
         self.shuffle();
         if tail {
@@ -506,32 +507,27 @@ impl Inst {
     }
 }
 
-impl Code {
-    // Find the blocks in tail position, then assign homes.
-    fn analyze(&mut self, f: &Ssa) {
-        self.returns.resize(f.blocks.len(), false);
-        for (i, b) in f.blocks.iter().enumerate().rev() {
-            self.returns[i] = match b.end {
-                End::Return(_) | End::ReturnPair(..) => true,
-                End::Branch(..) | End::Triple(..) => false,
-                End::Pair(to, ..) => {
-                    let join = &f.blocks[to];
-                    to > i
-                        && self.returns[to]
-                        && join.code.is_empty()
-                        && matches!(join.end, End::ReturnPair(a, b) | End::Pair(_, a, b)
-                            if join.param == Some(a) && b == a + 1)
-                }
-                End::Jump(to, _) => {
-                    let join = &f.blocks[to];
-                    self.returns[to]
-                        && matches!(join.end, End::Return(_) | End::Jump(..))
-                        && join.code.is_empty()
-                        && join.param == Some(join.end.operand())
-                }
-            };
+// Whether a block returns once its jumps are followed. Later blocks are known.
+#[inline]
+fn returning(f: &Ssa, i: usize, returns: &[bool]) -> bool {
+    match f.blocks[i].end {
+        End::Return(_) | End::ReturnPair(..) => true,
+        End::Branch(..) | End::Triple(..) => false,
+        End::Pair(to, ..) => {
+            let join = &f.blocks[to];
+            to > i
+                && returns[to]
+                && join.code.is_empty()
+                && matches!(join.end, End::ReturnPair(a, b) | End::Pair(_, a, b)
+                    if join.param == Some(a) && b == a + 1)
         }
-        self.homes.assign(f, &self.returns);
+        End::Jump(to, _) => {
+            let join = &f.blocks[to];
+            returns[to]
+                && matches!(join.end, End::Return(_) | End::Jump(..))
+                && join.code.is_empty()
+                && join.param == Some(join.end.operand())
+        }
     }
 }
 
