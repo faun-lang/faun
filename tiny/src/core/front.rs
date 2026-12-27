@@ -216,14 +216,19 @@ impl<'a> Front<'a, '_> {
 
     #[inline]
     fn definition(&self, def: DefId) -> (&'a Index<'a>, Def) {
-        let def = def.index();
+        let file = self.frame.file;
+        // An ID from an earlier file wraps past this file's end.
+        if let Some(&d) = file.defs.get(def.index().wrapping_sub(file.base)) {
+            return (file, d);
+        }
+        self.external(def.index())
+    }
+
+    fn external(&self, def: usize) -> (&'a Index<'a>, Def) {
         let file = if let Some(&(_, f)) = self.loaded.iter().rev().find(|(_, f)| def >= f.base) {
             f
         } else {
-            match self.files {
-                [only] => only,
-                files => &files[files.partition_point(|f| f.base <= def) - 1],
-            }
+            &self.files[self.files.partition_point(|f| f.base <= def) - 1]
         };
         match file.defs.get(def - file.base) {
             Some(&d) => (file, d),
