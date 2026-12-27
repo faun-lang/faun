@@ -1,9 +1,16 @@
 """Check full syntax and native output against unchanged faun-lang/benchmarks inputs."""
-import sys
+import argparse
+import os
+import re
 import tomllib
 from pathlib import Path
+from statistics import median
 from subprocess import run
 from tempfile import TemporaryDirectory
+
+from adt import MEASURE, measure, order
+
+MODES = ("ssa", "demand")
 
 
 def execute(image, *args):
@@ -12,26 +19,75 @@ def execute(image, *args):
     return p.stdout
 
 
-def check(name, folder, stock, tiny, full):
+def census(tiny, roots):
+    for mode in MODES:
+        compiled = []
+        with TemporaryDirectory() as work:
+            for source in roots:
+                name = source.parent.name
+                image = Path(work) / name
+                p = run([tiny, mode, source, "-o", image], capture_output=True, timeout=30)
+                if p.returncode == 0:
+                    assert image.is_file()
+                    compiled.append(name)
+                    continue
+                assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+                error = p.stderr.decode().strip()
+                context = ""
+                if match := re.search(r"at byte (\d+)", error):
+                    i = int(match[1])
+                    text = source.read_bytes()
+                    context = (text[max(0, i-20):i] + b"^" + text[i:i+20]).decode(errors="replace")
+                print(mode, name, error, context.replace("\n", " "))
+        print(mode, f"{len(compiled)}/{len(roots)} compiled", *compiled)
+
+
+def check(args, folder):
     source = folder / "main.fn"
+    name = folder.name
     settings = tomllib.loads((folder / "program.toml").read_text())
+    assert "input" not in settings, "stdin generator required"
+    check_arg = str(settings["check"])
+    expected = (folder / "expected.out").read_bytes()
+    tests = [(str(i),) for i in range(16)] + [("+007",)]
+    if name in ("fibonacci", "primes"):
+        tests += [(), ("",), ("abc",), ("+",), ("-2",), ("12x",)]
+    size = str(args.size if args.size is not None else settings["full" if args.full else "check"])
     with TemporaryDirectory() as work:
+        os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
         baseline = Path(work) / "stock"
-        run([stock, "build", source, "-o", baseline], check=True)
-        check_arg = str(settings["check"])
-        expected = (folder / "expected.out").read_bytes()
+        run([args.stock, "build", source, "-o", baseline], check=True)
         assert execute(baseline, check_arg) == expected
-        tests = [(), ("",), ("abc",), ("+",), ("-2",), ("+007",), ("12x",)]
-        tests += [(str(i),) for i in range(16)]
-        if full:
-            tests.append((str(settings["full"]),))
-        for mode in ("ssa", "demand"):
+        if size != check_arg:
+            tests.append((size,))
+        outputs = {test: execute(baseline, *test) for test in tests}
+        outputs[(check_arg,)] = expected
+        for mode in MODES:
             image = Path(work) / mode
-            run([tiny, mode, source, "-o", image], check=True)
-            assert execute(image, check_arg) == expected
-            for args in tests:
-                assert execute(image, *args) == execute(baseline, *args), (name, mode, args)
-            print(name, mode, len(tests) + 1, "outputs match")
+            run([args.tiny, mode, source, "-o", image], check=True)
+            for test, output in outputs.items():
+                actual = execute(image, *test)
+                assert actual == output, (name, mode, test, actual, output)
+            print(name, mode, len(outputs), "outputs match")
+        if args.runs:
+            time_program(args, source, size, outputs[(size,)])
+
+
+def time_program(args, source, size, expected):
+    modes = ("stock", *MODES)
+    builds = {mode: [] for mode in modes}
+    runs = {mode: [] for mode in modes}
+    for trial in range(args.runs):
+        for mode in order(modes, trial):
+            with TemporaryDirectory() as work:
+                image = Path(work) / mode
+                os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
+                cmd = [args.stock, "build"] if mode == "stock" else [args.tiny, mode]
+                builds[mode].append(measure(args, [*cmd, source, "-o", image], 0, building=True)[0])
+                runs[mode].append(measure(args, [image, size], 0, stdout=expected)[0])
+    for mode in modes:
+        print(f"{source.parent.name} {size} {mode} compile {median(builds[mode])/1e6:.3f} ms "
+              f"run {median(runs[mode])/1e6:.3f} ms ({median(runs[mode])/median(runs['stock']):.2f}x)")
 
 
 def check_recurrence(stock, tiny):
@@ -48,6 +104,7 @@ main!(host) -> host.run!(|{args}| (
   "${term(U64.wrap(n))}"
 ))
 """)
+            os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
             baseline, image = Path(work) / "stock", Path(work) / "tiny"
             run([stock, "build", source, "-o", baseline], check=True)
             run([tiny, "ssa", source, "-o", image], check=True)
@@ -91,14 +148,35 @@ main!(h) -> h.run!(|{args}| (
 
 
 if __name__ == "__main__":
-    stock, tiny, repo, *options = sys.argv[1:]
-    programs = Path(repo) / "programs"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stock", type=Path)
+    parser.add_argument("tiny", type=Path)
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("--programs", nargs="+", default=["fibonacci", "primes"])
+    parser.add_argument("--census", action="store_true", help="list first errors and stop")
+    parser.add_argument("--runs", type=int, default=0, help="time fresh builds and runs on one CPU")
+    sizes = parser.add_mutually_exclusive_group()
+    sizes.add_argument("--full", action="store_true")
+    sizes.add_argument("--size", type=int, help="additional argument to check and time")
+    args = parser.parse_args()
+    if args.runs < 0:
+        parser.error("--runs must be nonnegative")
+    programs = args.repo / "programs"
     roots = sorted(programs.glob("*/main.fn"))
-    result = execute(tiny, "syntax", *roots)
+    result = execute(args.tiny, "syntax", *roots)
     assert len(result.splitlines()) == len(roots) > 0
     print(len(roots), "benchmark roots parsed")
-    check_recurrence(stock, tiny)
-    check_ownership(tiny)
-    check_fill(tiny)
-    for name in ("fibonacci", "primes"):
-        check(name, programs / name, stock, tiny, "--full" in options)
+    if args.census:
+        census(args.tiny, roots)
+        raise SystemExit
+    with TemporaryDirectory() as work:
+        if args.runs:
+            os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
+            os.environ["TINY_JOBS"] = "1"
+            args.timer = Path(work) / "timer"
+            run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
+        check_recurrence(args.stock, args.tiny)
+        check_ownership(args.tiny)
+        check_fill(args.tiny)
+        for name in args.programs:
+            check(args, programs / name)

@@ -91,10 +91,10 @@ int main(int argc, char **argv) {
 """
 
 
-def measure(args, command, status, building=False):
+def measure(args, command, status, building=False, stdout=b""):
     result = subprocess.run([args.timer, *command], capture_output=True)
     lines = result.stderr.splitlines()
-    if result.returncode or not lines or (not building and (len(lines) != 1 or result.stdout)):
+    if result.returncode or not lines or (not building and (len(lines) != 1 or result.stdout != stdout)):
         raise ValueError(command, result)
     ns, cpu, rss, code = map(int, lines[-1].split())
     if code != status:
