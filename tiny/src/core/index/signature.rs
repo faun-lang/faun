@@ -12,7 +12,8 @@ pub(crate) struct Signature {
 pub(crate) enum Type {
     Data(usize),
     Pair(usize, usize),
-    Callback(Vec<usize>, usize),
+    Variable(Box<str>, bool), // a or List(a)
+    Callback(Vec<Self>, Box<Self>),
 }
 
 impl Index<'_> {
@@ -42,6 +43,8 @@ impl Index<'_> {
         if let [a, arrow, b] = self.tokens[start + 2..d.start]
             && arrow.kind == Kind::Arrow
             && d.arity == 1
+            && a.kind == Kind::TypeIdent
+            && b.kind == Kind::TypeIdent
         {
             return Some(Signature {
                 args: vec![Type::Data(self.scalar(a.text(self.source))?)],
@@ -64,7 +67,7 @@ impl Index<'_> {
         sig: ast::SignatureDecl,
     ) -> Option<Signature> {
         (sig.constraints.is_empty() && sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
-        let scalar = |id: ast::TypeId| {
+        let atom = |id: ast::TypeId| {
             let ast::Type::Named {
                 name, arguments, ..
             } = tree[id]
@@ -78,23 +81,34 @@ impl Index<'_> {
                 } = tree[item]
                 && arguments.is_empty()
             {
-                return match self.scalar(name.text(text))? {
-                    BOOL => Some(FLAGS),
-                    INT => Some(WORDS),
-                    U64 => Some(LONGS),
-                    F64 => Some(DOUBLES),
-                    _ => None,
-                };
+                let name = name.text(text);
+                if name.starts_with(char::is_lowercase) {
+                    return Some(Type::Variable(name.into(), true));
+                }
+                return Some(Type::Data(match self.scalar(name)? {
+                    BOOL => FLAGS,
+                    INT => WORDS,
+                    U64 => LONGS,
+                    F64 => DOUBLES,
+                    _ => return None,
+                }));
             }
             arguments.is_empty().then_some(())?;
-            self.scalar(name.text(text))
+            let name = name.text(text);
+            if name.starts_with(char::is_lowercase) {
+                return Some(Type::Variable(name.into(), false));
+            }
+            self.scalar(name).map(Type::Data)
         };
         let value = |id| match tree[id] {
             ast::Type::Tuple { members, .. } => {
                 let [a, b] = tree[members] else { return None };
-                Some(Type::Pair(scalar(a)?, scalar(b)?))
+                let (Type::Data(a), Type::Data(b)) = (atom(a)?, atom(b)?) else {
+                    return None;
+                };
+                Some(Type::Pair(a, b))
             }
-            _ => Some(Type::Data(scalar(id)?)),
+            _ => atom(id),
         };
         let mut args = Vec::with_capacity(sig.ty.parameters.len());
         for &id in &tree[sig.ty.parameters] {
@@ -105,8 +119,8 @@ impl Index<'_> {
                     arrow: ast::Arrow::Pure,
                     ..
                 } => {
-                    let inputs = tree[parameters].iter().copied().map(scalar);
-                    Type::Callback(inputs.collect::<Option<_>>()?, scalar(result)?)
+                    let inputs = tree[parameters].iter().copied().map(atom);
+                    Type::Callback(inputs.collect::<Option<_>>()?, Box::new(atom(result)?))
                 }
                 _ => value(id)?,
             };

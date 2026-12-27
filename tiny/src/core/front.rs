@@ -291,16 +291,27 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(())
     }
 
-    fn constrain(&mut self, id: usize, sig: &super::index::Signature) -> Option<()> {
-        let result = match sig.result {
-            Type::Data(t) => t,
-            Type::Pair(a, b) if DIRECT => {
-                self.results.insert(id, (a, b));
-                PAIR
+    fn constrain<'b>(&mut self, id: usize, sig: &'b super::index::Signature) -> Option<()> {
+        let mut bindings = FxHashMap::default();
+        let mut resolve = |ty: &'b Type, actual: Option<usize>| match ty {
+            Type::Data(t) => Some(*t),
+            Type::Variable(name, list) => {
+                let value = if let Some(&t) = bindings.get(name) {
+                    t
+                } else {
+                    let t = actual?;
+                    let t = if *list { loops::item(t)? } else { t };
+                    bindings.insert(name, t);
+                    t
+                };
+                if *list {
+                    loops::list_of(value)
+                } else {
+                    Some(value)
+                }
             }
-            _ => return None,
+            _ => None,
         };
-        self.types.unify(self.instances[id].result, result)?;
         for (p, ty) in sig.args.iter().enumerate() {
             let arg = &mut self.args[self.instances[id].args.start + p];
             match (*arg, ty) {
@@ -310,16 +321,33 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     self.types.unify(a, *x)?;
                     self.types.unify(b, *y)?;
                 }
-                (Arg::Data(t), Type::Data(u)) => self.types.unify(t, *u)?,
+                (Arg::Data(t), _) => {
+                    let expected = resolve(ty, Some(self.types.root(t)))?;
+                    self.types.unify(t, expected)?;
+                }
                 (Arg::Callback(def), Type::Callback(params, result)) => {
-                    let args = params.iter().copied().map(Arg::Data).collect::<Vec<_>>();
-                    let (_, actual) = self.instance(def, &args)?;
-                    self.types.unify(actual, *result)?;
+                    let args = params
+                        .iter()
+                        .map(|t| resolve(t, None).map(Arg::Data))
+                        .collect::<Option<Vec<_>>>()?;
+                    let fresh = self.instances.len();
+                    let (id, actual) = self.instance(def, &args)?;
+                    if DIRECT && id == fresh && matches!(**result, Type::Variable(..)) {
+                        self.force(id)?;
+                    }
+                    let expected = resolve(result, Some(self.types.root(actual)))?;
+                    self.types.unify(actual, expected)?;
                 }
                 _ => return self.types.fail("expected a pure callback signature"),
             }
         }
-        Some(())
+        let result = if let Type::Pair(a, b) = sig.result {
+            self.results.insert(id, (a, b));
+            PAIR
+        } else {
+            resolve(&sig.result, None)?
+        };
+        self.types.unify(self.instances[id].result, result)
     }
 
     fn slots(&self, arg: Arg) -> usize {
