@@ -14,7 +14,7 @@ mod reduce;
 mod tree;
 mod update;
 
-use super::check::{BOOL, DATA, EMPTY, INT, LONGS, PAIR, Types, U64, WORDS};
+use super::check::{BOOL, DATA, EMPTY, INT, LAST, LONGS, PAIR, Types, U64, WORDS};
 use super::index::{Def, DefId, Index, Type};
 use super::{Bin, Ssa};
 use crate::{check::Ty, wide};
@@ -258,7 +258,11 @@ impl<'a> Front<'a, '_> {
             let initial = &mut self.instances[first];
             if initial.state & !STARTED < 256 {
                 initial.state += 1;
-            } else if args.iter().any(|a| matches!(a, Arg::Data(t) if *t > DATA)) {
+            } else if args.iter().any(|&arg| match arg {
+                Arg::Data(t) => t > LAST,
+                Arg::Pair(x, y) => x.max(y) > LAST,
+                Arg::Callback(_) => false,
+            }) {
                 return self.types.fail("too many unresolved specializations");
             }
         } else {
@@ -504,5 +508,35 @@ impl<'a> Front<'a, '_> {
             index += self.slots(*arg);
         }
         Some(owned)
+    }
+}
+
+#[test]
+fn limit_specializations_with_unresolved_arguments() {
+    let build = |text: &str| {
+        let package = crate::modules::load("test.fn", text)?;
+        check(&package.index()?, &mut |id, _| assert!(id < 1024))
+    };
+    let mut defs = String::new();
+    let mut calls = String::new();
+    for i in 0..258 {
+        defs += &format!("step{i}(x) -> x\n");
+        calls += &format!("_ = apply(step{i}, 1.5)\n");
+    }
+    build(&format!(
+        "apply(f, x) -> f(x)\n{defs}main!(h) -> (\n{calls}h.exit!(0))"
+    ))
+    .unwrap();
+
+    for cycle in [
+        "f(x) -> (_ = g(f(x)) 0)
+         g(x) -> (_ = f(g(x)) 0)
+         main!(h) -> h.exit!(U8.wrap(f(1)))",
+        "f((a, b)) -> (_ = g((f((a, b)), b)) f((a, b)))
+         g((a, b)) -> (_ = f((g((a, b)), b)) g((a, b)))
+         main!(h) -> h.exit!(U8.wrap(f((1, 2))))",
+    ] {
+        let error = build(cycle).unwrap_err();
+        assert!(error.starts_with("too many unresolved specializations"));
     }
 }
