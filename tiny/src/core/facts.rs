@@ -11,6 +11,7 @@ pub(crate) enum Op {
     Map,
     Map2,
     KeepIf,
+    KeepWhile,
     Fold,
     RunningFold,
     Add,
@@ -73,7 +74,7 @@ impl Op {
         match self {
             Self::Map | Self::RunningFold | Self::MapWithState => Some(Length::Input),
             Self::Map2 => Some(Length::Minimum),
-            Self::KeepIf => Some(Length::AtMostInput),
+            Self::KeepIf | Self::KeepWhile => Some(Length::AtMostInput),
             Self::FlatMap => Some(Length::SumOfLengths),
             _ => None,
         }

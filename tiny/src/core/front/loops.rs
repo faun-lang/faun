@@ -71,7 +71,7 @@ impl Front<'_, '_> {
         self.take(faun_syntax::lex::Kind::CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.optimized(self.recognize)
-            && (self.types.root(v.1) != EMPTY || matches!(op, Map | KeepIf | Sum))
+            && (self.types.root(v.1) != EMPTY || matches!(op, Map | KeepIf | KeepWhile | Sum))
         {
             return self.sequence_call(v, op, next);
         }
@@ -178,7 +178,7 @@ impl Front<'_, '_> {
             Fold | Times | RunningFold | MapWithState => {
                 let x = self.expr(next)?;
                 self.take(Comma)?;
-                x
+                self.materialize(x)
             }
             Map2 => {
                 let (p, u) = self.expr(next)?;
@@ -193,7 +193,7 @@ impl Front<'_, '_> {
                 bound = self.ssa.branch(test, |_, yes| if yes { n } else { bound });
                 (zero, INT)
             }
-            Count | TryEach | Map | FlatMap | KeepIf => (zero, INT),
+            Count | TryEach | Map | FlatMap | KeepIf | KeepWhile => (zero, INT),
             Sum => (zero, ty),
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All))), BOOL),
             _ => return None,
@@ -236,6 +236,22 @@ impl Front<'_, '_> {
         };
         if indexed {
             x = self.pair((i, NAT), x)?;
+        }
+        if op == KeepWhile {
+            let (test, u) = self.apply(&[x], next)?;
+            self.types.unify(u, BOOL)?;
+            self.end_args()?;
+            let yes = self.ssa.start(None);
+            let dst = output?;
+            self.ssa.store(dst, i, x.0);
+            let one = self.ssa.bind(Inst::Num(1));
+            let next = self.ssa.binary(Bin::Add, i, one);
+            let no = self.ssa.start(None);
+            let step = self.ssa.join_pair(test, yes, (next, next), no, (bound, i));
+            self.ssa.loop_jump(header, step, step + 1, None);
+            let length = self.ssa.bind(Inst::Num(-1));
+            self.ssa.store(dst, length, acc.0);
+            return Some((dst, list_of(ty)?));
         }
         if matches!(op, Map | KeepIf | Sum) {
             let mut filters = Vec::new();

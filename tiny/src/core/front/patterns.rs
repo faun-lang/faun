@@ -159,7 +159,9 @@ impl Front<'_, '_> {
             if matches!(self.kind(), Ident | Wild | LParen | LBrace) {
                 self.frame.at = at;
                 self.local(i, arg, v)?;
-                continue;
+                if self.take(KwIs).is_none() {
+                    continue;
+                }
             }
             let Arg::Data(t) = arg else { return None };
             let t = self.types.root(t);
@@ -229,10 +231,12 @@ impl Front<'_, '_> {
             if head != "_" {
                 let zero = self.ssa.bind(Inst::Num(0));
                 let x = self.ssa.read(v, zero);
+                self.available(head, self.locals.len())?;
                 self.locals.push((head, Arg::Data(t), x));
             }
             if tail != "_" {
                 let xs = self.ssa.call(ARG_NAT + 20, &[v]);
+                self.available(tail, self.locals.len())?;
                 self.locals.push((tail, Arg::Data(list), xs));
             }
         }

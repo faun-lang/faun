@@ -481,7 +481,7 @@ impl<'a> Index<'a> {
             matched: module.tree[clause.patterns]
                 .iter()
                 .any(|&p| match module.tree[p] {
-                    Pattern::List { .. } | Pattern::Number { .. } => true,
+                    Pattern::As { .. } | Pattern::List { .. } | Pattern::Number { .. } => true,
                     Pattern::Constructor { name, .. } => matches!(
                         name.text(self.source),
                         crate::standard::ty::TRUE

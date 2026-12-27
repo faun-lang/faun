@@ -57,7 +57,7 @@ pub(crate) fn sequence(
         return None;
     }
     let zero = base.results.otherwise?;
-    let body = step.results.otherwise?;
+    let body = step.results.otherwise.or_else(|| wild(p).then_some(zero))?;
     let guards = &tree[step.results.guarded];
     let is_empty = arity == 1 && guards.is_empty() && is(zero, yes) && is(body, no);
     if is_empty && wild(q) {
@@ -91,13 +91,13 @@ pub(crate) fn sequence(
 
         let f = bind(test)?;
         let (h, t) = cons(yes)?;
-        return (unused
-            && nil(zero)
-            && calls(condition, f, &[x])
-            && is(h, x)
-            && calls(t, name, &[xs, f])
-            && calls(no, name, &[xs, f]))
-        .then_some(Op::KeepIf);
+        (unused && nil(zero) && calls(condition, f, &[x]) && is(h, x) && calls(t, name, &[xs, f]))
+            .then_some(())?;
+        return if nil(no) {
+            Some(Op::KeepWhile)
+        } else {
+            calls(no, name, &[xs, f]).then_some(Op::KeepIf)
+        };
     }
     match *params {
         [] if is_empty => Some(Op::IsEmpty),
