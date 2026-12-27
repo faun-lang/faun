@@ -1,9 +1,8 @@
 //! Lower a chain of list operations when its final sum is known.
 use super::{Arg, Expr, Front, Length, Value};
 use crate::check::{BOOL, INT, ITEMS, RANGE};
-use faun_syntax::lex::Kind::{
-    Bar, CallParen, Comma, Dot, Ident, LBracket, Minus, Number, RBracket, RParen,
-};
+use crate::facts::Op;
+use faun_syntax::lex::Kind::{Bar, Comma, Ident, LBracket, Minus, Number, RBracket, RParen};
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn literal(&mut self) -> Option<Value> {
@@ -30,7 +29,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         if DIRECT {
             return None;
         }
-        self.method(Ident, "range")?;
+        self.expect_method("List", Op::Range)?;
         let (bound, ty) = self.expr(0, next)?;
         self.types.unify(ty, INT)?;
         self.take(RParen)?;
@@ -51,21 +50,19 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             self.types.unify(ty, RANGE)?;
         }
         for _ in 0..128 {
-            self.take(Dot)?;
-            let op = self.take(Ident)?;
-            self.take(CallParen)?;
-            if op == "sum" {
+            let op = self.method("List")?;
+            if op == Op::Sum {
                 self.take(RParen)?;
                 return Some((self.add(Expr::Sum(input)), INT));
             }
             let (body, t) = self.callback(next)?;
             self.take(RParen)?;
             let step = match op {
-                "map" => {
+                Op::Map => {
                     self.types.unify(t, INT)?;
                     Expr::Map(input, body)
                 }
-                "keep_if" | "filter" => {
+                Op::KeepIf => {
                     self.types.unify(t, BOOL)?;
                     Expr::Filter(input, body)
                 }

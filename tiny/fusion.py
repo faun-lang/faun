@@ -95,23 +95,14 @@ def verify(args):
     checked = 0
     for path in sorted(CASES.glob("*.fn")):
         text = path.read_text()
-        sources = [(path.stem, text, MODES)]
-        if ".keep_if(" in text:
-            sources.append((path.stem + "/filter", text.replace(".keep_if(", ".filter("), MODES[1:]))
-        images = {}
-        for label, source, modes in sources:
-            for mode in modes:
-                with TemporaryDirectory() as work:
-                    image, _ = build(args, mode, label, source, Path(work))
-                    if mode != "stock":
-                        code = image.read_bytes()
-                        if images.setdefault(mode, code) != code:
-                            raise ValueError((mode, label, "filter differs from keep_if"))
-                    for count in (1, 2, 3, 7, 17):
-                        execute(image, path.stem, count)
-                        checked += 1
-    print(f"{checked} exit codes and empty output streams verified, including tiny's filter alias")
-    for invalid in ("xs.keep_if(|x| x + 1).sum()", "xs.map(|x| x > 0).sum()",
+        for mode in MODES:
+            with TemporaryDirectory() as work:
+                image, _ = build(args, mode, path.stem, text, Path(work))
+                for count in (1, 2, 3, 7, 17):
+                    execute(image, path.stem, count)
+                    checked += 1
+    print(f"{checked} exit codes and empty output streams verified")
+    for invalid in ("xs.filter(|x| x > 1).sum()", "xs.keep_if(|x| x + 1).sum()", "xs.map(|x| x > 0).sum()",
                     "xs.map(|x| x + missing).sum()", "[True].sum()", "[1] + 2",
                     "xs.map(|x| [x]).sum()", "xs.keep_if(|x, y| True).sum()",
                     "List.range(False).sum()", "xs.map(|x| x + 1)"):

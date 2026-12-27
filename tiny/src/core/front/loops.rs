@@ -5,9 +5,8 @@ use crate::native::{ARG_NAT, REPEAT};
 use crate::{
     Bin, Inst,
     facts::{Length, Op, Op::*},
-    standard,
 };
-use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, EffectIdent, Ident, RParen, TypeIdent};
+use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen, TypeIdent};
 
 pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
 const CHECKPOINT: usize = ARG_NAT + 13;
@@ -34,9 +33,7 @@ fn list_of(t: usize) -> Option<usize> {
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn list(&mut self, next: u16) -> Option<Value> {
-        self.take(Dot)?;
-        let op = standard::lookup("List", self.take(Ident)?)?.op?;
-        self.take(CallParen)?;
+        let op = self.method("List")?;
         if op == Range {
             let n = self.typed(INT, next)?;
             self.end_args()?;
@@ -67,15 +64,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .unwrap_or_else(|| self.ssa.bind(Inst::Length(list)))
     }
 
-    fn sequence_op(&mut self) -> Option<Op> {
-        self.take(Dot)?;
-        let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
-        self.take(CallParen)?;
-        standard::lookup("List", name)?.op
-    }
-
     pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
-        let op = self.sequence_op()?;
+        let op = self.method("List")?;
         self.sequence_call(v, op, next)
     }
 
@@ -91,7 +81,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let indexed = op == WithIndex;
         if indexed {
             self.take(RParen)?;
-            op = self.sequence_op()?;
+            op = self.method("List")?;
         }
         let times = op == Times;
         if times != (t == INT) || (indexed && !matches!(op, Map | Fold | FlatMap | KeepIf)) {
@@ -115,7 +105,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 _ => self.typed(INT, next)?,
             };
             self.end_args()?;
-            self.method(Ident, "ok_or")?;
+            self.expect_method("Result", OkOr)?;
             let (fallback, u) = self.expr(0, next)?;
             if self.types.common(ty, u)? != ty {
                 return None;
@@ -208,18 +198,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     self.types.unify(y.1, BOOL)?;
                     keep = Some((y.0, self.ssa.start(None)));
                 }
-                let f = &self.frame;
-                if self.kind() != Dot {
-                    break;
-                }
-                match standard::lookup("List", f.file.tokens[f.at + 1].text(f.file.source))
-                    .and_then(|e| e.op)
-                {
+                match self.peek_method("List") {
                     Some(Map) => (),
                     Some(KeepIf) if keep.is_none() => (),
                     _ => break,
                 }
-                op = self.sequence_op()?;
+                op = self.method("List")?;
             }
             let list = list_of(self.types.root(x.1))?;
             if let Some((test, yes)) = keep {
@@ -364,8 +348,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 return self.numeric_method(*v, next);
             }
             if self.take(TypeIdent) == Some("U8") {
-                self.take(Dot)?;
-                (self.take(Ident)? == "wrap").then_some(())?;
+                (self.reference("U8")? == Wrap).then_some(())?;
                 return self.wrap_byte(*v);
             }
         }

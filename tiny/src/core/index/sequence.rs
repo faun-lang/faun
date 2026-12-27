@@ -18,19 +18,7 @@ pub(super) fn operation(
     }
     let op = recognize::sequence(text, tree, &[first, *second])?;
     if let Some(sig) = sig {
-        let method = match op {
-            Op::Size => "size",
-            Op::IsEmpty => "is_empty",
-            Op::Map => "map",
-            Op::MapWithState => "map_with_state",
-            Op::Any => "any",
-            Op::Map2 => "map2",
-            Op::KeepIf => "keep_if",
-            Op::Fold => "fold",
-            Op::RunningFold => "running_fold",
-            _ => return None,
-        };
-        let entry = standard::lookup("List", method)?;
+        let entry = standard::by_op("List", op)?;
         let signature = sig.span.text(text).split_once(':')?.1;
         let expected = entry.signature().split_once(':')?.1;
         if !signature.split_whitespace().eq(expected.split_whitespace()) {

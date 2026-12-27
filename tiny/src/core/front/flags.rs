@@ -2,24 +2,23 @@
 use super::{BOOL, Front, INT, Value};
 use crate::check::{FLAGS, FOUND};
 use crate::native::{COUNT, GET, SET};
-use crate::{End, Inst};
-use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, Ident, RParen};
+use crate::{End, Inst, facts::Op};
+use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen};
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn flags_method(&mut self, mut list: usize, next: u16) -> Option<Value> {
-        while self.take(Dot).is_some() {
-            let op = self.take(Ident)?;
-            self.take(CallParen)?;
+        while self.kind() == Dot {
+            let op = self.method("List")?;
             let (inst, t) = match op {
-                "size" => (Inst::Length(list), INT),
-                "get" => (Inst::Call(GET, vec![list, self.typed(INT, next)?]), FOUND),
-                "set" => {
+                Op::Size => (Inst::Length(list), INT),
+                Op::Get => (Inst::Call(GET, vec![list, self.typed(INT, next)?]), FOUND),
+                Op::Set => {
                     let at = self.typed(INT, next)?;
                     self.take(Comma)?;
                     let value = self.typed(BOOL, next)?;
                     (Inst::Call(SET, vec![list, at, value]), FLAGS)
                 }
-                "count" => {
+                Op::Count => {
                     self.take(Bar)?;
                     let name = self.take(Ident)?;
                     self.take(Bar)?;
@@ -28,7 +27,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 }
                 _ => return None,
             };
-            if op != "size" {
+            if op != Op::Size {
                 self.take(Comma);
             }
             self.take(RParen)?;
