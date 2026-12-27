@@ -274,6 +274,9 @@ impl<'a> Specializer<'a> {
         written: &BigUint,
         expected: Type,
     ) -> Result<Narrowed, PassError> {
+        if let Some(value) = self.narrowings.wrapped(from_nat, written) {
+            return Ok(Narrowed::Value(value));
+        }
         let name = self.type_name(expected);
         let scheme = self
             .definitions

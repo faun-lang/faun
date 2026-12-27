@@ -2,6 +2,8 @@
 //!
 //! Each `from_nat` is specialized with everything it calls and lowered to Barb
 //! once. Barb's constant evaluator then runs it for each numeral that needs it.
+//! A conversion that only compares the number with a limit and wraps it, such
+//! as those of the standard words, is read from its definition instead.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,6 +31,17 @@ pub(crate) struct Narrowings<'a> {
     /// An entry is `None` while its function is being compiled. Finding such an
     /// entry means that the conversion needs itself.
     compiled_functions: RefCell<HashMap<FunctionKey, Option<Rc<Narrowing>>>>,
+    /// The conversions looked at. The value is `None` if one does more than
+    /// wrap the number.
+    wrappings: RefCell<HashMap<Symbol, Option<Wrapping>>>,
+}
+
+/// A conversion written `if n <= limit then Ok(constructor(n)) else …`, or
+/// without a limit as `Ok(constructor(n))`.
+#[derive(Clone)]
+struct Wrapping {
+    limit: Option<BigUint>,
+    constructor: Symbol,
 }
 
 struct Narrowing {
@@ -51,7 +64,92 @@ impl<'a> Narrowings<'a> {
             program,
             cx,
             compiled_functions: RefCell::default(),
+            wrappings: RefCell::default(),
             definitions: Rc::new(program.functions.iter().map(|f| (f.name, f)).collect()),
+        }
+    }
+
+    /// The value that the conversion `from_nat` wraps `written` in, if its
+    /// definition only does that and the number is within its limit.
+    pub(crate) fn wrapped(&self, from_nat: Symbol, written: &BigUint) -> Option<LiteralExpr> {
+        let mut wrappings = self.wrappings.borrow_mut();
+        let wrapping = wrappings
+            .entry(from_nat)
+            .or_insert_with(|| self.wrapping(self.definitions.get(&from_nat)?));
+        let Wrapping { limit, constructor } = wrapping.as_ref()?;
+        let fits = limit.as_ref().is_none_or(|limit| written <= limit);
+        let number = LiteralExpr::Natural(written.clone());
+        fits.then(|| LiteralExpr::Construct(*constructor, vec![number]))
+    }
+
+    fn wrapping(&self, function: &t::Function) -> Option<Wrapping> {
+        let [clause] = function.clauses() else {
+            return None;
+        };
+        let ([t::Pattern::Bind(number)], None, []) = (
+            &clause.patterns[..],
+            &clause.guard,
+            &clause.body.bindings[..],
+        ) else {
+            return None;
+        };
+        let is_number =
+            |expr: &t::Expr| matches!(expr.kind, t::ExprKind::Local(local) if local == *number);
+        let (limit, value) = match &clause.body.result.kind {
+            t::ExprKind::If(condition, value, _) => {
+                let (left, limit) = self.compared(condition)?;
+                if !is_number(left) {
+                    return None;
+                }
+                (Some(limit.clone()), &**value)
+            }
+            _ => (None, &clause.body.result),
+        };
+        let t::ExprKind::Construct(ok, wrapped) = &value.kind else {
+            return None;
+        };
+        let [
+            t::Expr {
+                kind: t::ExprKind::Construct(constructor, field),
+                ..
+            },
+        ] = &wrapped[..]
+        else {
+            return None;
+        };
+        let is_wrapped = matches!(&field[..], [field] if is_number(field));
+        (*ok == self.cx.prelude.result_ok && is_wrapped).then_some(Wrapping {
+            limit,
+            constructor: *constructor,
+        })
+    }
+
+    /// The natural on the left and the numeral on the right of `left <= right`.
+    fn compared<'e>(&self, condition: &'e t::Expr) -> Option<(&'e t::Expr, &'e BigUint)> {
+        let prelude = &self.cx.prelude;
+        let t::ExprKind::Method(t::Target::Direct(le), order) = &condition.kind else {
+            return None;
+        };
+        let [
+            t::Expr {
+                kind: t::ExprKind::Method(t::Target::Direct(compare), sides),
+                ..
+            },
+        ] = &order[..]
+        else {
+            return None;
+        };
+        let compares = self.program.members.get(&(prelude.nat, prelude.compare?));
+        let [left, right] = &sides[..] else {
+            return None;
+        };
+        match &right.kind {
+            t::ExprKind::Literal(LiteralExpr::Natural(limit))
+                if *le == prelude.order_le && Some(compare) == compares =>
+            {
+                Some((left, limit))
+            }
+            _ => None,
         }
     }
 
@@ -188,6 +286,30 @@ impl Narrowing {
                 }
             }
             ConstantView::Spine(_) => "[..]".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LiteralExpr, Narrowings};
+    use num_bigint::BigUint;
+    use std::path::Path;
+
+    #[test]
+    fn reads_the_conversions_of_the_standard_words() {
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.fn");
+        let crate::Checked { program, cx } = crate::checked_for_test(&entry);
+        let narrowings = Narrowings::new(&program, &cx);
+        assert_eq!(cx.prelude.words.len(), 4);
+        for (word, bits) in cx.prelude.words.iter().zip([8, 16, 32, 64]) {
+            let limit = (BigUint::from(1_u8) << bits) - 1_u8;
+            let largest = narrowings.wrapped(word.from_nat, &limit);
+            let Some(LiteralExpr::Construct(_, fields)) = largest else {
+                panic!("{} wraps its largest value", word.name);
+            };
+            assert_eq!(fields, [LiteralExpr::Natural(limit.clone())]);
+            assert!(narrowings.wrapped(word.from_nat, &(limit + 1_u8)).is_none());
         }
     }
 }

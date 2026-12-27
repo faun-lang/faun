@@ -113,15 +113,14 @@ fn resources(declared: &crate::typed::Program, symbols: &Symbols) -> HashSet<Sym
             let crate::typed::Definition::External(provider) = function.definition else {
                 return None;
             };
+            if !consumes(symbols.text(provider)) {
+                return None;
+            }
             let crate::check::View::Function(parameters, _) = function.scheme.ty.view() else {
                 unreachable!("every definition has a function scheme")
             };
             match parameters.first().map(|ty| ty.view()) {
-                Some(crate::check::View::Named(resource, _))
-                    if consumes(symbols.text(provider)) =>
-                {
-                    Some(resource)
-                }
+                Some(crate::check::View::Named(resource, _)) => Some(resource),
                 _ => None,
             }
         })

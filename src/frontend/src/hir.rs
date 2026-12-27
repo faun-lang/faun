@@ -378,6 +378,9 @@ impl Pattern {
     /// order.
     #[must_use]
     pub fn rows(patterns: &[Self]) -> Vec<Vec<Self>> {
+        if !patterns.iter().any(Self::has_alternatives) {
+            return vec![patterns.to_vec()];
+        }
         product(patterns.iter().map(Self::choices).collect())
     }
 
