@@ -27,6 +27,33 @@ use super::{
     Relation, ShapeId, ValueId, digits, model::wrap, rewrite,
 };
 
+/// Read one numeric leaf without unpacking the rest of the literal.
+fn known_field(
+    p: &Program,
+    object: &super::Known,
+    shape: ShapeId,
+    at: u64,
+    index: u32,
+) -> Option<u64> {
+    if object.shape != shape || object.tag.is_some() || at >= u64::from(object.count) {
+        return None;
+    }
+    let fields = p.shaped(shape).len();
+    let offset = usize::try_from(at)
+        .ok()?
+        .checked_mul(fields)?
+        .checked_add(usize::try_from(index).ok()?)?;
+    match &object.leaves {
+        super::KnownLeaves::Numbers { bytes, width } => {
+            super::model::known_leaves(bytes, *width).nth(offset)
+        }
+        super::KnownLeaves::Mixed(leaves) => match leaves.get(offset)? {
+            super::KnownLeaf::Number(n) => Some(*n),
+            _ => None,
+        },
+    }
+}
+
 const WORD_FLOOR: u16 = 16;
 
 /// The depth limit for simplifying the arithmetic under a modulo. It is larger
@@ -198,6 +225,24 @@ impl rewrite::Pass for Simplify<'_> {
         if let Op::Binary { op, left, right } = op
             && self.folding(rebuild, b, op, [left, right], results[0])
         {
+            return true;
+        }
+        // A loop unrolled over a literal often leaves constant subscripts.
+        if let Op::BufferField {
+            buffer,
+            start,
+            index,
+            shape,
+        } = op
+            && let source = rebuild.source()
+            && let class = source.class(results[0])
+            && matches!(class, Class::Word | Class::Bounded(_))
+            && let Some(Op::Known(id)) = self.wrote.op(buffer)
+            && let Some(at) = b.constant_value(rebuild.value(start))
+            && let Some(value) = known_field(source, source.known(id), shape, at, index)
+        {
+            self.folded[results[0].index()] = Some(value);
+            rebuild.stands_for(results[0], b.constant(class, value));
             return true;
         }
         // If one sequence is empty, there is no pair of elements to compare.

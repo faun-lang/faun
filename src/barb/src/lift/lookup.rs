@@ -1,7 +1,7 @@
 //! For a single read of a fixed list, select among its elements directly.
 //! Only the index varies. Each element stays at its original binding.
 
-use crate::partial::Level;
+use crate::partial::{self, Level};
 use crate::recognised::Recognised;
 use crate::{
     Arm, Atom, Body, CtorId, Expr, ExprId, Program, SequenceOperation, arithmetic, copy, sequence,
@@ -113,21 +113,13 @@ impl Lookup {
 fn elements(
     p: &Program,
     seq: sequence::SequenceConstructors,
-    mut list: Atom,
+    list: Atom,
     binding: impl Fn(Atom) -> Option<ExprId>,
 ) -> Option<Vec<Atom>> {
     let mut items = Vec::new();
-    for _ in 0..crate::partial::MAX_CALLS {
-        let id = binding(list)?;
-        if p.constructor_of(id)? == seq.empty {
-            return Some(items);
-        }
-        let (ctor, fields) = p.expr(id).construction()?;
-        if ctor != seq.push {
-            return None;
-        }
-        items.push(p.atoms(fields)[1 - seq.recursive]);
-        list = p.atoms(fields)[seq.recursive];
-    }
-    None
+    let length = partial::list(p, seq, list, partial::MAX_CALLS, binding, |head, _| {
+        items.push(head);
+        Some(())
+    })?;
+    (length == items.len()).then_some(items)
 }

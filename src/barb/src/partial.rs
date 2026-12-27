@@ -10,11 +10,58 @@ pub(super) use sum::sum;
 pub(super) use closed::{Level, closed};
 pub(super) use step::{Input, step};
 
-use super::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range};
+use super::{
+    Arm, Atom, Body, ConstId, Constant, ConstantView, CtorId, Expr, ExprId, FnId, Program, Range,
+};
 
 /// Eight steps and a final case, as for a fold over eight elements.
 pub(super) const MAX_CALLS: usize = 9;
 const STEP_WORK: usize = 1024;
+
+/// A packed tail must be small enough for normalization to open.
+pub(super) const LONG_REST: usize = 1024;
+
+pub(super) fn packed_length(value: Constant<'_>) -> Option<u64> {
+    let ConstantView::Spine(spine) = value.view() else {
+        return None;
+    };
+    u64::try_from(spine.length()).ok()
+}
+
+/// Visit the existing head and tail bindings of each constructed cell.
+/// A packed suffix contributes to the length without decoding any elements.
+/// Only use the result if the entire list, including its final case, fits.
+pub(super) fn list(
+    p: &Program,
+    seq: crate::sequence::SequenceConstructors,
+    mut list: Atom,
+    limit: usize,
+    binding: impl Fn(Atom) -> Option<ExprId>,
+    mut visit: impl FnMut(Atom, Atom) -> Option<()>,
+) -> Option<usize> {
+    let limit = limit.min(MAX_CALLS);
+    for length in 0..limit {
+        match p.expr(binding(list)?) {
+            Expr::Con(ctor, _) if ctor == seq.empty => return Some(length),
+            Expr::Con(ctor, fields) if ctor == seq.push => {
+                let fields = p.atoms(fields);
+                list = fields[seq.recursive];
+                visit(fields[1 - seq.recursive], list)?;
+            }
+            Expr::Static(value) => {
+                let constant = p.constant(value);
+                if constant.encoded_len() > LONG_REST {
+                    return None;
+                }
+                let tail = usize::try_from(packed_length(constant)?).ok()?;
+                let length = length.checked_add(tail)?;
+                return (length < limit).then_some(length);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
 
 pub(super) enum Call<V> {
     Return(V),

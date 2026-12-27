@@ -10,13 +10,6 @@ use crate::{
     type_shape, walk,
 };
 
-fn packed_length(value: Constant<'_>) -> Option<u64> {
-    let ConstantView::Spine(spine) = value.view() else {
-        return None;
-    };
-    u64::try_from(spine.length()).ok()
-}
-
 fn known_child<'a>(c: Constant<'a>, child: usize, budget: &mut Budget) -> Option<Constant<'a>> {
     if c.encoded_len() > crate::budget::SHARED_ABOVE {
         return None;
@@ -125,7 +118,7 @@ impl Rewrite<'_> {
         match self.written_as(list)? {
             Expr::Static(id) => {
                 let value = crate::single_field_constant(self.program, self.program.constant(id));
-                packed_length(value)
+                partial::packed_length(value)
             }
             Expr::Con(ctor, _) => {
                 let seq = sequence::sequence(self.program, self.program.ctor(ctor).owner)?;
@@ -135,39 +128,49 @@ impl Rewrite<'_> {
         }
     }
 
-    /// Count the constructed prefix without collecting its elements. A
-    /// constant tail must be small enough for `known_fields` to open it.
     fn short_list(
         &self,
-        mut list: Atom,
+        list: Atom,
         seq: Sequence,
         require_known: bool,
         limit: usize,
     ) -> Option<usize> {
-        for length in 0..limit {
-            match self.written_as(list)? {
-                Expr::Con(ctor, _) if ctor == seq.empty => return Some(length),
-                Expr::Con(ctor, fields) if ctor == seq.push => {
-                    let fields = self.program.atoms(fields);
-                    let head = fields[1 - seq.recursive];
-                    if require_known && self.known(head).is_none() {
-                        self.tag(self.wrote(head)?)?;
-                    }
-                    list = fields[seq.recursive];
+        partial::list(
+            self.program,
+            seq,
+            list,
+            limit,
+            |a| self.wrote(a),
+            |head, _| {
+                if require_known && self.known(head).is_none() {
+                    self.tag(self.wrote(head)?)?;
                 }
-                Expr::Static(value) => {
-                    let constant = self.program.constant(value);
-                    if constant.encoded_len() > super::LONG_REST {
-                        return None;
-                    }
-                    let tail = usize::try_from(packed_length(constant)?).ok()?;
-                    let length = length.checked_add(tail)?;
-                    return (length < limit).then_some(length);
+                Some(())
+            },
+        )
+    }
+
+    /// A constant drop can reuse an existing suffix, even if the elements
+    /// themselves are unknown. Never split a packed tail to obtain it.
+    pub(super) fn suffix(&self, called: FnId, list: Atom, mut count: u64) -> Option<Atom> {
+        let ty = self.program.params(called)[0];
+        let seq = sequence::sequence(self.program, ty)?;
+        let mut suffix = list;
+        partial::list(
+            self.program,
+            seq,
+            list,
+            MAX_CALLS,
+            |a| self.wrote(a),
+            |_, tail| {
+                if count > 0 {
+                    count -= 1;
+                    suffix = tail;
                 }
-                _ => return None,
-            }
-        }
-        None
+                Some(())
+            },
+        )?;
+        (count == 0 || self.empty(suffix, ty)).then_some(suffix)
     }
 
     /// A direct construction can always be opened by the rewriter.

@@ -2954,8 +2954,7 @@ enum Lookup {
     Effectful,
 }
 
-fn steps(b: &mut Builder<'_>, w: &Walks, mut item: Atom, length: usize) -> Atom {
-    let mut list = b.con(w.nil, &[]);
+fn steps(b: &mut Builder<'_>, w: &Walks, mut item: Atom, length: usize, mut list: Atom) -> Atom {
     for _ in 0..length {
         list = b.con(w.cons, &[item, list]);
         item = b.con(w.succ, &[item]);
@@ -2975,12 +2974,12 @@ fn lookup(case: Lookup, length: usize) -> (Program, FnId, Walks) {
             if ctor == w.zero {
                 return args[1];
             }
-            let first = if matches!(case, Lookup::Changing) {
-                args[0]
-            } else {
-                args[2]
+            let first = match case {
+                Lookup::Changing => args[0],
+                _ => args[2],
             };
-            let list = steps(b, &w, first, length);
+            let empty = b.con(w.nil, &[]);
+            let list = steps(b, &w, first, length, empty);
             if matches!(case, Lookup::Shared) {
                 b.call(observe, &[list]);
             }
@@ -3037,6 +3036,41 @@ fn selects_from_a_fixed_list_and_runs_the_fallback_only_on_a_miss() {
             let mut observed = vec![];
             assert_eq!(run(&p, walk, args, &mut observed), expected);
             assert_eq!(observed, trace);
+        }
+    }
+}
+
+#[test]
+fn dropping_a_constant_prefix_reuses_existing_cells_only_on_short_lists() {
+    for (prefix, packed, eliminate) in [
+        (1, 0, true),
+        (1, 2, false),
+        (2, 6, true),
+        (2, 7, false),
+        (8, 0, true),
+        (9, 0, false),
+    ] {
+        let (mut p, w) = walks();
+        let drop = lists::drop(&mut p, w.list, w.nat);
+        let two = p.intern_number(w.nat, 2).unwrap();
+        let tail = w.list_of(&p, &vec![3; packed]);
+        let entry = p.declare("suffix", &[w.nat], w.list);
+        p.define(entry, |b, args| {
+            let value = b.value(w.list, &tail).unwrap();
+            let rest = b.known(value);
+            let list = steps(b, &w, args[0], prefix, rest);
+            let count = b.known(two);
+            b.call(drop, &[list, count])
+        });
+        p.set_entry(entry);
+        let original = p.clone();
+        crate::normalize::identities(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(super::calls_to(&p, entry, drop), usize::from(!eliminate));
+        for n in [0, 3] {
+            let args = vec![crate::tests::nat(&p, w.nat, n)];
+            let expected = run(&original, entry, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, entry, args, &mut vec![]), expected);
         }
     }
 }
