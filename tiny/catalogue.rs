@@ -1,5 +1,5 @@
 //! Index library declarations once, while building tiny-core.
-use crate::{peano, recipes, recognize};
+use crate::{intrinsics::Rules, peano, recipes, recognize};
 use faun_syntax::ast::{Arrow, Clause, ExprId, Item, MethodItem, Name, SignatureDecl, Tree, Type};
 use faun_syntax::visit::{self, Visit};
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
@@ -26,7 +26,14 @@ impl Visit for Cost {
     }
 }
 
-fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: &Definition) -> String {
+fn fields(
+    owner: &str,
+    name: &str,
+    text: &str,
+    tree: &Tree,
+    def: &Definition,
+    rules: &Rules,
+) -> String {
     let sig = def.signature;
     let clauses = def.clauses.as_slice();
     let pure = sig.map_or_else(|| !name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
@@ -41,21 +48,13 @@ fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: &Definition) ->
         assert_eq!(clause.patterns.len(), arity);
         cost.clause(tree, clause);
     }
-    let (op, body) = if clauses.is_empty() {
-        (None, Vec::new())
+    let op = rules.ops.get(&(owner, name));
+    let body = if op.is_none() && !clauses.is_empty() {
+        recipes::compile(owner, text, tree, clauses, sig, |n| {
+            rules.knows("choose", n)
+        })
     } else {
-        let op = match owner {
-            "List" => recognize::sequence(text, tree, clauses),
-            "Nat" => peano::classify(text, tree, clauses, "Zero", "Succ", true),
-            _ => None,
-        }
-        .or_else(|| recipes::primitive(owner, name));
-        let body = if op.is_none() {
-            recipes::compile(owner, text, tree, clauses, sig)
-        } else {
-            vec![]
-        };
-        (op, body)
+        vec![]
     };
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
     format!(
@@ -66,7 +65,13 @@ fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: &Definition) ->
     )
 }
 
-fn collect<'a>(text: &'a str, module: &'a str, ast: &'a faun_syntax::Module, rows: &mut Vec<Row>) {
+fn collect<'a>(
+    text: &'a str,
+    module: &'a str,
+    ast: &'a faun_syntax::Module,
+    rules: &mut Rules<'a>,
+    pending: &mut Vec<(&'a str, &'a str, &'a str, &'a str, &'a Tree, Definition)>,
+) {
     let mut defs = BTreeMap::<_, Definition>::new();
     let mut add = |owner: &'a str, item| {
         let key = |n: Name| (owner, n.text(text));
@@ -89,18 +94,20 @@ fn collect<'a>(text: &'a str, module: &'a str, ast: &'a faun_syntax::Module, row
         }
     }
     for ((owner, name), def) in defs {
-        rows.push(Row {
-            key: format!("{owner}.{name}"),
-            module: module.to_owned(),
-            signature: def.signature.map_or("", |s| s.span.text(text)).to_owned(),
-            fields: fields(owner, name, text, &ast.tree, &def),
-        });
+        let clauses = def.clauses.as_slice();
+        let op = match owner {
+            "List" => recognize::sequence(text, &ast.tree, clauses),
+            "Nat" => peano::classify(text, &ast.tree, clauses, "Zero", "Succ", true),
+            _ => None,
+        };
+        rules.add(owner, name, clauses.iter().map(|c| c.span.text(text)), op);
+        pending.push((owner, name, module, text, &ast.tree, def));
     }
 }
 
 pub(crate) fn generate() {
     println!("cargo:rerun-if-changed=../library");
-    let mut rows = Vec::new();
+    let mut files = Vec::new();
     for dir in ["", "float", "targets/shared", "targets/x86_64-linux"] {
         for file in fs::read_dir(format!("../library/{dir}")).unwrap() {
             let path = file.unwrap().path();
@@ -116,8 +123,23 @@ pub(crate) fn generate() {
             let text = fs::read_to_string(&path).unwrap();
             let ast =
                 faun_syntax::parse(&text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
-            collect(&text, &module, &ast, &mut rows);
+            files.push((module, text, ast));
         }
+    }
+    let mut rules = Rules::default();
+    let mut pending = vec![];
+    for (module, text, ast) in &files {
+        collect(text, module, ast, &mut rules, &mut pending);
+    }
+    rules.analyze();
+    let mut rows = Vec::new();
+    for (owner, name, module, text, tree, def) in pending {
+        rows.push(Row {
+            key: format!("{owner}.{name}"),
+            module: module.to_owned(),
+            signature: def.signature.map_or("", |s| s.span.text(text)).to_owned(),
+            fields: fields(owner, name, text, tree, &def, &rules),
+        });
     }
     // Several modules define their own private Label type.
     rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));

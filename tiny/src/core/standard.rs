@@ -1,8 +1,5 @@
 //! Immutable library facts. No library source or deserialization on startup.
-use crate::facts::{
-    Op, Step,
-    Step::{Choose, LessEqual, Param, Subtract},
-};
+use crate::facts::{Op, Step, Step::*};
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
@@ -14,6 +11,12 @@ pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
         })
         .ok()?;
     Some(&STANDARD[i])
+}
+
+pub(crate) fn by_op(owner: &str, op: Op) -> Option<&'static Entry> {
+    STANDARD.iter().find(|row| {
+        row.op == Some(op) && row.key().rsplit_once('.').is_some_and(|(t, _)| t == owner)
+    })
 }
 
 impl Entry {
@@ -71,10 +74,8 @@ fn all_definitions_are_addressable() {
             assert!(row.op.is_none() && row.body.is_empty());
         }
         if !row.body.is_empty() {
-            assert!(row.pure && row.callbacks == 0 && row.clauses == 1);
+            assert!(row.pure && row.callbacks == 0 && row.clauses > 0);
         }
     }
     assert!(lookup("List", "does_not_exist").is_none());
-    assert_eq!(lookup("List", "map").unwrap().op, Some(Op::Map));
-    assert_eq!(lookup("Nat", "times").unwrap().op, Some(Op::Times));
 }

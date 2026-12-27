@@ -116,11 +116,29 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(())
     }
 
-    pub(super) fn method(&mut self, kind: Kind, name: &str) -> Option<()> {
-        self.take(Dot)?;
-        (self.take(kind)? == name).then_some(())?;
+    pub(super) fn peek_method(&self, owner: &str) -> Option<Op> {
+        let f = &self.frame;
+        let name = f.file.tokens.get(f.at + 1)?;
+        if self.kind() != Dot || !matches!(name.kind, Ident | EffectIdent) {
+            return None;
+        }
+        crate::standard::lookup(owner, name.text(f.file.source))?.op
+    }
+
+    pub(super) fn reference(&mut self, owner: &str) -> Option<Op> {
+        let op = self.peek_method(owner)?;
+        self.frame.at += 2;
+        Some(op)
+    }
+
+    pub(super) fn method(&mut self, owner: &str) -> Option<Op> {
+        let op = self.reference(owner)?;
         self.take(CallParen)?;
-        Some(())
+        Some(op)
+    }
+
+    pub(super) fn expect_method(&mut self, owner: &str, op: Op) -> Option<()> {
+        (self.method(owner)? == op).then_some(())
     }
 
     fn entry(&mut self) -> Option<Value> {
@@ -132,35 +150,30 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         while self.take(LParen).is_some() {
             groups += 1;
         }
-        if DIRECT && groups > 0 {
-            loop {
+        let method = loop {
+            if DIRECT && groups > 0 {
                 self.bindings(128)?;
-                let f = self.frame;
-                if f.file.tokens.get(f.at + 2)?.text(f.file.source) != "print!" {
-                    break;
-                }
-                (self.take(Ident)? == host).then_some(())?;
-                self.method(EffectIdent, "print!")?;
-                self.print()?;
-                self.end_args()?;
             }
-        }
-        (self.take(Ident)? == host).then_some(())?;
-        self.take(Dot)?;
-        let method = self.take(EffectIdent)?;
-        self.take(CallParen)?;
+            (self.take(Ident)? == host).then_some(())?;
+            let method = self.method("Host")?;
+            if !DIRECT || groups == 0 || method != Op::Print {
+                break method;
+            }
+            self.print()?;
+            self.end_args()?;
+        };
         let result = match method {
-            "run!" if DIRECT => {
+            Op::Run if DIRECT => {
                 self.run_host()?;
                 (self.emit(Expr::Num(0)), INT)
             }
-            "exit!" if self.kind() == Number => {
+            Op::Exit if self.kind() == Number => {
                 let n = self.take(Number)?.parse::<u8>().ok()?;
                 (self.emit(Expr::Num(n.into())), INT)
             }
-            "exit!" => {
+            Op::Exit => {
                 (self.take(TypeIdent)? == "U8").then_some(())?;
-                self.method(Ident, "wrap")?;
+                self.expect_method("U8", Op::Wrap)?;
                 let v = self.expr(0, if DIRECT { 128 } else { 512 })?;
                 self.types.scalar(v.1)?;
                 self.end_args()?;
@@ -302,15 +315,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         let mut v = self.atom(next)?;
         while self.kind() == Dot {
-            let file = self.frame.file;
-            let method = file.tokens[self.frame.at + 1].text(file.source);
             v = match self.types.root(v.1) {
                 _ if !DIRECT => self.sequence(v, next)?,
                 crate::check::NATURAL => self.peano_method(v, next)?,
                 crate::check::RECORD => self.project(v.0)?,
                 FLAGS => self.flags_method(v.0, next)?,
                 RANGE | WORDS..=LONGS => self.list_method(v, next)?,
-                F64 if method == "to_fixed" => break,
+                F64 if self.peek_method("F64") == Some(Op::Fixed) => break,
                 _ => self.numeric_method(v, next)?,
             };
         }
@@ -427,10 +438,21 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some((Arg::Callback(*self.frame.file.names.get(name)?), 0))
     }
 
+    fn arguments(&mut self, next: u16) -> Option<Value> {
+        match self.method("List")? {
+            Op::Get if DIRECT => self.arg_nat(next),
+            Op::Size => {
+                self.take(RParen)?;
+                Some((self.emit(Expr::Argc), INT))
+            }
+            _ => None,
+        }
+    }
+
     fn name(&mut self, next: u16) -> Option<Value> {
         let name = self.take(Ident)?;
         if DIRECT && self.frame.id == 0 && name == "args" && self.frame.host.is_none() {
-            return self.arg_nat(next);
+            return self.arguments(next);
         }
         if self.frame.host == Some(name) {
             if DIRECT
@@ -444,7 +466,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             {
                 self.take(Dot)?;
                 self.take(Ident)?;
-                self.method(EffectIdent, "write!")?;
+                self.expect_method("Stdout", Op::Write)?;
                 let bytes = self.typed(WORDS, next)?;
                 self.end_args()?;
                 return Some((
@@ -453,22 +475,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     INT,
                 ));
             }
-            self.method(EffectIdent, "args!")?;
+            self.expect_method("Host", Op::Args)?;
             self.take(RParen)?;
-            if DIRECT
-                && self
-                    .frame
-                    .file
-                    .tokens
-                    .get(self.frame.at + 1)?
-                    .text(self.frame.file.source)
-                    == "get"
-            {
-                return self.arg_nat(next);
-            }
-            self.method(Ident, "size")?;
-            self.take(RParen)?;
-            return Some((self.emit(Expr::Argc), INT));
+            return self.arguments(next);
         }
         if self.frame.element == Some(name) {
             return Some((self.add(Expr::Element), INT));
@@ -632,9 +641,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some((v, crate::check::FOUND));
         }
         if DIRECT && matches!(tag, "F64" | "Int" | "U8" | "U64") {
-            self.take(Dot)?;
-            let op = crate::standard::lookup(tag, self.take(Ident)?)?.op?;
-            self.take(CallParen)?;
+            let op = self.method(tag)?;
             let a = self.expr(0, next)?;
             self.end_args()?;
             if op == Op::Wrap && tag == "U8" {
@@ -649,7 +656,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             };
         }
         if tag == "U64" {
-            self.method(Ident, "wrap")?;
+            self.expect_method("U64", Op::Wrap)?;
             let v = self.typed(INT, next)?;
             self.end_args()?;
             return Some((v, U64));
@@ -670,13 +677,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
-        use Op::{Add, BoolToNat, Max, Min, Mul, Select, Sqrt, Sub, Times, ToNat};
+        use Op::{Add, Max, Min, Mul, OfNat, Select, Sqrt, Sub, Times, ToNat};
         self.take(Dot)?;
         let name = self.take(Ident)?;
         self.take(CallParen)?;
         let ty = self.types.root(t);
         let owner = match ty {
-            INT if name == "to_int" => "Int",
             INT => "Nat",
             BOOL => "Bool",
             U64 => "U64",
@@ -686,7 +692,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let entry = crate::standard::lookup(owner, name)?;
         let result = match entry.op {
             Some(Times) => return self.sequence_call((v, ty), Times, next),
-            Some(ToNat | BoolToNat) => (v, INT),
+            Some(ToNat | OfNat) => (v, INT),
             Some(Sqrt) => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
             Some(Select) => {
                 let a = self.expr(0, next)?;
@@ -716,7 +722,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 } else {
                     v
                 };
-                (self.scalar_body(entry.body, [v, b], ty)?, ty)
+                self.scalar_body(entry.body, [v, b], ty)?
             }
             _ => return None,
         };
@@ -731,32 +737,52 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         body: &[crate::facts::Step],
         args: [usize; 2],
         ty: usize,
-    ) -> Option<usize> {
-        use crate::facts::Step::{Choose, LessEqual, Param, Subtract};
+    ) -> Option<Value> {
+        use crate::facts::Step;
         let mut stack = [0; crate::facts::MAX_STEPS];
         let mut n = 0;
+        let mut result = ty;
         for step in body {
             let value = match *step {
-                Param(i) => args[usize::from(i)],
-                LessEqual | Subtract => {
-                    n -= 2;
-                    let cmp = matches!(step, LessEqual);
-                    let (op, _) =
-                        self.types
-                            .binary(if cmp { Bin::Le } else { Bin::Sub }, ty, ty)?;
-                    self.ssa.bind(Inst::Binary(op, stack[n], stack[n + 1]))
-                }
-                Choose => {
+                Step::Param(i) => args[usize::from(i)],
+                Step::Num(x) => self.ssa.bind(Inst::Num(x)),
+                Step::Choose => {
                     n -= 3;
                     self.ssa
                         .branch(stack[n], |_, yes| stack[n + if yes { 1 } else { 2 }])
+                }
+                Step::AsBool | Step::AsNat => {
+                    result = if matches!(step, Step::AsBool) {
+                        BOOL
+                    } else {
+                        INT
+                    };
+                    continue;
+                }
+                Step::NaturalSubtract => {
+                    n -= 2;
+                    self.natural_arithmetic(Op::Sub, stack[n], stack[n + 1])?
+                }
+                binary => {
+                    n -= 2;
+                    let op = match binary {
+                        Step::Add => Bin::Add,
+                        Step::Subtract => Bin::Sub,
+                        Step::Multiply => Bin::Mul,
+                        Step::Equal => Bin::Eq,
+                        Step::Less => Bin::Lt,
+                        Step::LessEqual => Bin::Le,
+                        _ => return None,
+                    };
+                    let (op, _) = self.types.binary(op, ty, ty)?;
+                    self.ssa.bind(Inst::Binary(op, stack[n], stack[n + 1]))
                 }
             };
             stack[n] = value;
             n += 1;
         }
         debug_assert_eq!(n, 1);
-        Some(stack[0])
+        Some((stack[0], result))
     }
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
