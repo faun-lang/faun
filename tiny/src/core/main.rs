@@ -9,7 +9,9 @@ mod modules;
 mod native;
 mod parallel;
 mod peano;
+mod pipeline;
 mod recognize;
+mod ssa;
 mod standard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,49 +87,7 @@ pub(crate) struct Module {
     exprs: Vec<Expr>,
 }
 
-// Entry block 0. Parameters occupy first arity values. Other blocks
-// take one parameter from Jump, or consecutive parameters from Pair or Triple.
-// Each instruction defines one value.
-#[derive(Debug, Default)]
-pub(crate) struct Ssa {
-    arity: usize,
-    values: usize,
-    blocks: Vec<Block>,
-    copies: bool,
-    spare: Vec<Vec<(usize, Inst)>>,
-}
-#[derive(Debug)]
-pub(crate) struct Block {
-    param: Option<usize>,
-    code: Vec<(usize, Inst)>,
-    end: End,
-}
-#[derive(Debug)]
-pub(crate) enum Inst {
-    Alloc(Vec<usize>, u8),
-    Field(usize, usize),
-    Retain(usize),
-    Release(usize),
-    Recycle(usize),
-    Literal(Vec<i64>),
-    Length(usize),
-    Read(usize, usize),
-    Store(usize, usize, usize),
-    Num(i64),
-    Argc,
-    Binary(Bin, usize, usize),
-    Call(usize, Vec<usize>),
-    Second, // second result of the preceding call
-}
-#[derive(Debug)]
-pub(crate) enum End {
-    Return(usize),
-    ReturnPair(usize, usize),
-    Branch(usize, usize, usize),
-    Jump(usize, usize), // target, value
-    Triple(usize, usize, usize, usize),
-    Pair(usize, usize, usize), // target, two values
-}
+pub(crate) use ssa::Ssa;
 
 use std::{
     env, fs,
@@ -144,7 +104,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if mode == "library" {
         return Ok(standard::report(args.next().as_deref())?);
     }
-    let jobs = env::var("TINY_JOBS").map_or(Ok(1), |v| v.parse::<usize>())?;
+    let jobs = match env::var("TINY_JOBS") {
+        Ok(v) => v.parse()?,
+        Err(_) => std::thread::available_parallelism().map_or(1, |n| n.get().min(2)),
+    };
     if !(1..=64).contains(&jobs) {
         return Err("TINY_JOBS must be 1..64".into());
     }
@@ -248,31 +211,40 @@ fn emit(
     start: Instant,
 ) -> Result<Output, String> {
     let parsed = start.elapsed();
-    if mode == "front-ssa" {
-        let module = front::check::<false>(files, None)?;
-        let checked = start.elapsed();
-        let workers = if module.funs.len() < 256 { 1 } else { jobs };
-        let functions = parallel::map(&module.funs, workers, |f| lower::lower(&module, f));
-        let lowered = start.elapsed();
-        return Ok((
-            native::emit(&functions, 0),
-            functions.len(),
-            [parsed, checked, lowered],
-        ));
-    }
-    let mut code = native::Code::new(0);
-    if mode == "front-stream" {
-        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))?;
-    } else if let Err(error) = front::check::<true>(files, Some(&mut |id, f| code.push(id, f))) {
-        if mode == "ssa" || env::var_os("TINY_NO_RECOGNITION").is_some() {
-            return Err(error);
+    let run = |direct: bool| {
+        pipeline::run(jobs, |sink| {
+            if direct {
+                front::check::<true>(files, Some(sink))
+            } else {
+                front::check::<false>(files, Some(sink))
+            }
+        })
+    };
+    let parts = match mode {
+        "front-ssa" => {
+            let module = front::check::<false>(files, None)?;
+            let checked = start.elapsed();
+            let workers = if module.funs.len() < 256 { 1 } else { jobs };
+            let functions = parallel::map(&module.funs, workers, |f| lower::lower(&module, f));
+            let lowered = start.elapsed();
+            let mut code = native::Code::default();
+            for (id, f) in functions.iter().enumerate() {
+                code.push(id, f);
+            }
+            let image = native::link(&[code.take()], 0);
+            return Ok((image, functions.len(), [parsed, checked, lowered]));
         }
-        code = native::Code::new(0);
-        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))?;
-    }
+        "front-stream" => run(false)?,
+        _ => match run(true) {
+            Err(_) if mode == "demand" && env::var_os("TINY_NO_RECOGNITION").is_none() => {
+                run(false)?
+            }
+            result => result?,
+        },
+    };
     let done = start.elapsed();
-    let count = code.count();
-    Ok((code.finish(), count, [parsed, done, done]))
+    let count = parts.iter().map(native::Part::count).sum();
+    Ok((native::link(&parts, 0), count, [parsed, done, done]))
 }
 
 fn read(paths: &[String]) -> std::io::Result<Vec<String>> {
@@ -281,7 +253,7 @@ fn read(paths: &[String]) -> std::io::Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inst, front, modules};
+    use super::{front, modules, ssa::Inst};
 
     #[test]
     fn keep_length_facts_after_releasing_the_callee() {
@@ -309,13 +281,11 @@ mod tests {
         let module = front::check::<DIRECT>(
             &files,
             Some(&mut |_, fun| {
-                for block in &fun.blocks {
-                    for (_, inst) in &block.code {
-                        match inst {
-                            Inst::Length(_) => loads.0 += 1,
-                            Inst::Read(..) => loads.1 += 1,
-                            _ => {}
-                        }
+                for (_, inst) in fun.all() {
+                    match inst {
+                        Inst::Length(_) => loads.0 += 1,
+                        Inst::Read(..) => loads.1 += 1,
+                        _ => {}
                     }
                 }
             }),

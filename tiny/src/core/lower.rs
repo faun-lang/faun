@@ -1,7 +1,10 @@
 mod fusion;
 mod owned;
 
-use super::{Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
+use super::{
+    Expr, Fun, Module, Ssa,
+    ssa::{End, Inst, id, ix},
+};
 
 pub(crate) fn lower(module: &Module, fun: &Fun) -> Ssa {
     let mut ssa = Ssa::default();
@@ -10,58 +13,67 @@ pub(crate) fn lower(module: &Module, fun: &Fun) -> Ssa {
 }
 
 // Both children are the same recursive result. Any label is parameter zero.
-fn twins(child: usize, mask: u8, count: u8, out: &mut Ssa) -> Inst {
-    out.bind(Inst::Retain(child));
-    let fields = (0..count).map(|i| if mask & (1 << i) == 0 { 0 } else { child });
-    Inst::Alloc(fields.collect(), mask)
+fn twins(child: usize, mask: u8, count: u8, out: &mut Ssa) -> usize {
+    out.retain(child);
+    let fields = [0, 1, 2].map(|i| if mask & (1 << i) == 0 { 0 } else { child });
+    out.alloc(&fields[..count.into()], mask)
 }
 
 pub(super) fn unpack(out: &mut Ssa, fields: u8) {
     for index in 0..usize::from(fields) {
-        let id = out.bind(Inst::Field(0, index));
-        debug_assert_eq!(id, out.arity + index);
+        let id = out.field(0, index);
+        debug_assert_eq!(id, ix(out.arity) + index);
     }
 }
 
 fn expression(module: &Module, id: usize, out: &mut Ssa, element: Option<usize>) -> usize {
     let mut emit = |id| expression(module, id, out, element);
-    let inst = match &module.exprs[id] {
-        Expr::Empty => Inst::Num(0),
-        Expr::Node(fields, mask) => Inst::Alloc(fields.iter().copied().map(emit).collect(), *mask),
-        Expr::Uniform(v, mask, count) => twins(emit(*v), *mask, *count, out),
-        Expr::Field(index) => return out.arity + index,
+    match &module.exprs[id] {
+        Expr::Empty => out.num(0),
+        Expr::Node(fields, mask) => {
+            let fields: Vec<_> = fields.iter().copied().map(emit).collect();
+            out.alloc(&fields, *mask)
+        }
+        Expr::Uniform(v, mask, count) => {
+            let child = emit(*v);
+            twins(child, *mask, *count, out)
+        }
+        Expr::Field(index) => ix(out.arity) + index,
         Expr::Case {
             empty,
             node,
             fields,
             ..
-        } => {
-            return out.branch(0, |out, present| {
-                if present {
-                    unpack(out, *fields);
-                }
-                expression(module, if present { *node } else { *empty }, out, element)
-            });
+        } => out.branch(0, |out, present| {
+            if present {
+                unpack(out, *fields);
+            }
+            expression(module, if present { *node } else { *empty }, out, element)
+        }),
+        Expr::Sum(input) => fusion::sum(module, *input, out),
+        Expr::Element => element.expect("inside a list callback"),
+        Expr::Literal(data) => out.literal(data.iter().copied()),
+        Expr::Range(limit) => emit(*limit),
+        Expr::Param(n) => *n,
+        Expr::Num(n) => out.num(*n),
+        Expr::Bool(b) => out.num(i64::from(*b)),
+        Expr::Argc => out.bind(Inst::Argc),
+        Expr::Binary(op, a, b) => {
+            let (a, b) = (emit(*a), emit(*b));
+            out.binary(*op, a, b)
         }
-        Expr::Sum(input) => return fusion::sum(module, *input, out),
-        Expr::Element => return element.expect("inside a list callback"),
-        Expr::Literal(data) => Inst::Literal(data.clone()),
-        Expr::Range(limit) => return emit(*limit),
-        Expr::Param(n) => return *n,
-        Expr::Num(n) => Inst::Num(*n),
-        Expr::Bool(b) => Inst::Num(i64::from(*b)),
-        Expr::Argc => Inst::Argc,
-        Expr::Binary(op, a, b) => Inst::Binary(*op, emit(*a), emit(*b)),
-        Expr::Resolved(id, args) => Inst::Call(*id, args.iter().copied().map(emit).collect()),
+        Expr::Resolved(id, args) => {
+            let args: Vec<_> = args.iter().copied().map(emit).collect();
+            out.call(*id, &args)
+        }
         Expr::If(test, yes, no) => {
             let test = emit(*test);
-            return out.branch(test, |out, taken| {
+            out.branch(test, |out, taken| {
                 expression(module, if taken { *yes } else { *no }, out, element)
-            });
+            })
         }
         _ => unreachable!("the checker resolves names and removes exit"),
-    };
-    out.bind(inst)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -71,20 +83,6 @@ enum Source {
 }
 
 impl Ssa {
-    // A streaming job owns one builder. Reuse the instruction buffers in
-    // block order, dropping all operands before compiling the next body.
-    pub(super) fn begin(&mut self, arity: usize) {
-        self.spare
-            .extend(self.blocks.drain(..).rev().map(|mut block| {
-                block.code.clear();
-                block.code
-            }));
-        self.arity = arity;
-        self.copies = false;
-        self.values = self.arity;
-        self.start(None);
-    }
-
     pub(super) fn build(&mut self, module: &Module, fun: &Fun) {
         self.begin(fun.arity);
         let result = expression(module, fun.body, self, None);
@@ -92,7 +90,7 @@ impl Ssa {
             Expr::Case { mask, fields, .. } => Some((mask, fields)),
             _ => None,
         };
-        self.finish(End::Return(result), fun.owned, pattern);
+        self.finish(End::Return(id(result)), fun.owned, pattern);
     }
 
     pub(super) fn finish(&mut self, end: End, owners: u64, pattern: Option<(u8, u8)>) {
@@ -102,18 +100,6 @@ impl Ssa {
         }
     }
 
-    pub(super) fn start(&mut self, param: Option<usize>) -> usize {
-        self.blocks.push(Block {
-            param,
-            code: self.spare.pop().unwrap_or_default(),
-            end: End::Return(0),
-        });
-        self.blocks.len() - 1
-    }
-
-    fn current(&mut self) -> &mut Block {
-        self.blocks.last_mut().unwrap()
-    }
     fn fold(
         &mut self,
         source: Source,
@@ -121,106 +107,18 @@ impl Ssa {
     ) -> usize {
         let bound = match source {
             Source::Range(n) => n,
-            Source::Items(ptr, None) => self.bind(Inst::Length(ptr)),
-            Source::Items(_, Some(n)) => self.bind(Inst::Num(i64::try_from(n).unwrap())),
+            Source::Items(ptr, None) => self.length(ptr),
+            Source::Items(_, Some(n)) => self.num(i64::try_from(n).unwrap()),
         };
-        let zero = self.bind(Inst::Num(0));
+        let zero = self.num(0);
         let (header, index) = self.loop_start(bound, zero, zero, None);
         let acc = index + 1;
         let item = match source {
-            Source::Items(ptr, _) => self.bind(Inst::Read(ptr, index)),
+            Source::Items(ptr, _) => self.read(ptr, index),
             Source::Range(_) => index,
         };
         let total = body(self, item, acc);
         self.loop_end(header, index, total, None);
         acc
-    }
-
-    pub(super) fn loop_start(
-        &mut self,
-        bound: usize,
-        zero: usize,
-        a: usize,
-        b: Option<usize>,
-    ) -> (usize, usize) {
-        let header = self.blocks.len();
-        self.current().end = edge(header, zero, a, b);
-        let index = self.values;
-        self.start(Some(index));
-        self.values += 2 + usize::from(b.is_some());
-        let test = self.bind(Inst::Binary(Bin::Lt, index, bound));
-        self.start(None);
-        self.blocks[header].end = End::Branch(test, header + 1, 0);
-        (header, index)
-    }
-
-    pub(super) fn loop_end(&mut self, header: usize, index: usize, a: usize, b: Option<usize>) {
-        let one = self.bind(Inst::Num(1));
-        let next = self.bind(Inst::Binary(Bin::Add, index, one));
-        self.loop_jump(header, next, a, b);
-    }
-
-    pub(super) fn loop_jump(&mut self, header: usize, next: usize, a: usize, b: Option<usize>) {
-        self.current().end = edge(header, next, a, b);
-        let done = self.start(None);
-        let End::Branch(_, _, exit) = &mut self.blocks[header].end else {
-            unreachable!()
-        };
-        *exit = done;
-    }
-
-    pub(super) fn bind(&mut self, inst: Inst) -> usize {
-        let value = self.values;
-        self.values += 1;
-        self.current().code.push((value, inst));
-        value
-    }
-
-    pub(super) fn branch(
-        &mut self,
-        test: usize,
-        mut arm: impl FnMut(&mut Self, bool) -> usize,
-    ) -> usize {
-        let yes = self.start(None);
-        let a = arm(self, true);
-        let no = self.start(None);
-        let b = arm(self, false);
-        self.join(test, yes, a, no, b)
-    }
-
-    pub(super) fn join_pair(
-        &mut self,
-        test: usize,
-        yes: usize,
-        a: (usize, usize),
-        no: usize,
-        b: (usize, usize),
-    ) -> usize {
-        let right = self.blocks.len() - 1;
-        let result = self.values;
-        self.values += 2;
-        let join = self.start(Some(result));
-        self.blocks[yes - 1].end = End::Branch(test, yes, no);
-        self.blocks[no - 1].end = End::Pair(join, a.0, a.1);
-        self.blocks[right].end = End::Pair(join, b.0, b.1);
-        result
-    }
-
-    pub(super) fn join(&mut self, test: usize, yes: usize, a: usize, no: usize, b: usize) -> usize {
-        let right = self.blocks.len() - 1;
-        let result = self.values;
-        self.values += 1;
-        let join = self.start(Some(result));
-        self.blocks[yes - 1].end = End::Branch(test, yes, no);
-        self.blocks[no - 1].end = End::Jump(join, a);
-        self.blocks[right].end = End::Jump(join, b);
-        result
-    }
-}
-
-fn edge(header: usize, index: usize, a: usize, b: Option<usize>) -> End {
-    match b {
-        Some(b) => End::Triple(header, index, a, b),
-        None => End::Pair(header, index, a),
     }
 }

@@ -1,17 +1,17 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
-use super::{Arg, Front, Type, loops::RESTORE};
+use super::{Arg, Front, Type};
 use crate::check::{BOOL, F64, INT, LONGS, U64, WORDS};
 use crate::{
-    End::{Branch, Jump, Pair, Return, ReturnPair, Triple},
-    Inst,
-    native::{ARG_NAT, COUNT, GET},
+    native::host::{ARG_NAT, COPY, COUNT, GET, RESTORE},
+    ssa::{
+        End::{Branch, Jump, Pair, Return, ReturnPair, Triple},
+        Inst, NONE, ix,
+    },
 };
 
-const COPY: usize = ARG_NAT + 23;
-
 // Higher values keep their copy. A loop back edge borrows every capture.
-const fn bit(v: usize) -> u128 {
+const fn bit(v: u32) -> u128 {
     if v < 128 { 1 << v } else { 0 }
 }
 
@@ -34,54 +34,55 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     }
     pub(super) fn copy_list(&mut self, v: usize) -> usize {
         self.ssa.copies = true;
-        self.ssa.bind(Inst::Call(COPY, vec![v]))
+        self.ssa.call(COPY, &[v])
     }
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.
     fn owners(&self, id: usize) -> u128 {
+        let ssa = &self.ssa;
         let mut fresh = u128::from(self.consumes(id));
         let (mut shared, mut used, mut empty, mut loops) = (0, 0, 0, 0);
-        for (i, b) in self.ssa.blocks.iter().enumerate() {
-            for (v, inst) in &b.code {
+        for (i, b) in ssa.blocks.iter().enumerate() {
+            for &(v, inst) in ssa.code(i) {
                 match inst {
-                    Inst::Literal(xs) if xs.is_empty() => empty |= bit(*v),
-                    Inst::Store(_, _, x) => shared |= bit(*x),
-                    Inst::Call(RESTORE, _) => continue,
-                    Inst::Call(f, _) if *f >= ARG_NAT || self.consumes(*f) => fresh |= bit(*v),
+                    Inst::Literal(xs) if xs.len() == 0 => empty |= bit(v),
+                    Inst::Store(_, _, x) => shared |= bit(x),
+                    Inst::Call(f, _) if ix(f) == RESTORE => continue,
+                    Inst::Call(f, _) if ix(f) >= ARG_NAT || self.consumes(ix(f)) => fresh |= bit(v),
                     Inst::Call(f, _)
                         if !matches!(
-                            self.returns(*f),
+                            self.returns(ix(f)),
                             Some(Type::Data(INT | U64 | BOOL | F64))
                         ) =>
                     {
-                        inst.inputs(|x| shared |= bit(x));
+                        ssa.inputs(inst, |x| shared |= bit(x));
                     }
                     _ => (),
                 }
-                inst.inputs(|x| used |= bit(x));
+                ssa.inputs(inst, |x| used |= bit(x));
             }
             let (to, values) = match b.end {
-                Jump(to, x) => (to, [x, usize::MAX, usize::MAX]),
-                Pair(to, x, y) => (to, [x, y, usize::MAX]),
-                Triple(to, x, y, z) => (to, [x, y, z]),
+                Jump(to, x) => (ix(to), [x, NONE, NONE]),
+                Pair(to, x, y) => (ix(to), [x, y, NONE]),
+                Triple(to, x, y, z) => (ix(to), [x, y, z]),
                 _ => continue,
             };
-            let target = &self.ssa.blocks[to];
-            if target.code.is_empty() && matches!(target.end, Return(_) | ReturnPair(..)) {
+            let target = &ssa.blocks[to];
+            if ssa.code(to).is_empty() && matches!(target.end, Return(_) | ReturnPair(..)) {
                 continue;
             }
-            let base = target.param.unwrap();
-            for (offset, v) in values.into_iter().enumerate() {
+            let base = target.param;
+            for (param, v) in (base..).zip(values) {
                 // An initially empty loop slot can take ownership of a new
                 // list produced in the body and handed only to this slot.
                 if i < to && empty & bit(v) != 0 {
-                    loops |= bit(base + offset);
+                    loops |= bit(param);
                 } else if i > to
                     && v > base
                     && fresh & !used & bit(v) != 0
                     && values.iter().filter(|&&x| x == v).count() == 1
                 {
-                    fresh |= loops & bit(base + offset);
+                    fresh |= loops & bit(param);
                 }
                 shared |= bit(v);
                 used |= bit(v);
@@ -93,21 +94,22 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn updates(&mut self, id: usize) -> Option<()> {
         let flags = std::mem::take(&mut self.flags);
         let owners = if self.ssa.copies { self.owners(id) } else { 0 };
-        let blocks = &mut self.ssa.blocks;
-        let mut live = vec![0; blocks.len()];
-        for i in (0..blocks.len()).rev() {
-            let edge = |to: usize| {
+        let ssa = &mut self.ssa;
+        let mut live = vec![0; ssa.blocks.len()];
+        for i in (0..ssa.blocks.len()).rev() {
+            let edge = |to: u32| {
+                let to = ix(to);
                 if to > i {
                     live[to]
                 } else {
-                    bit(blocks[to].param.unwrap()).wrapping_sub(1)
+                    bit(ssa.blocks[to].param).wrapping_sub(1)
                 }
             };
-            let mut needed = match blocks[i].end {
-                Branch(_, a, b) => live[a] | live[b],
+            let mut needed = match ssa.blocks[i].end {
+                Branch(_, a, b) => live[ix(a)] | live[ix(b)],
                 Return(x) => bit(x),
                 ReturnPair(x, y) => bit(x) | bit(y),
-                Jump(to, x) if live[to] & bit(x) & flags != 0 => {
+                Jump(to, x) if live[ix(to)] & bit(x) & flags != 0 => {
                     return self.types.fail("shared list at branch join");
                 }
                 Pair(..) | Triple(..) if flags != 0 => {
@@ -117,24 +119,20 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 Pair(to, x, y) => edge(to) | bit(x) | bit(y),
                 Triple(to, x, y, z) => edge(to) | bit(x) | bit(y) | bit(z),
             };
-            let code = &mut blocks[i].code;
-            for j in (0..code.len()).rev() {
-                let inst = &code[j].1;
-                if let Inst::Call(COPY, args) = inst
-                    && owners & !needed & bit(args[0]) != 0
+            for at in ssa.range(i).rev() {
+                let inst = ssa.all()[at].1;
+                if let Inst::Call(f, args) = inst
+                    && ix(f) == COPY
+                    && let v = ssa.operands(args)[0]
+                    && owners & !needed & bit(v) != 0
                 {
-                    let v = args[0];
-                    let Inst::Call(_, args) = &mut code[j + 1].1 else {
-                        unreachable!()
-                    };
-                    args[0] = v;
+                    ssa.elide_copy(at, v);
                     needed |= bit(v);
-                    code.remove(j);
                     continue;
                 }
-                let takes = matches!(inst, Inst::Call(f, _) if !matches!(*f, GET | COUNT));
+                let takes = matches!(inst, Inst::Call(f, _) if !matches!(ix(f), GET | COUNT));
                 let mut conflict = false;
-                inst.inputs(|x| {
+                ssa.inputs(inst, |x| {
                     conflict |= takes && flags & needed & bit(x) != 0;
                     needed |= bit(x);
                 });
@@ -144,6 +142,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             }
             live[i] = needed;
         }
+        ssa.compact();
         Some(())
     }
 }

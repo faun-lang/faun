@@ -16,12 +16,15 @@ mod update;
 
 use super::check::{BOOL, DATA, EMPTY, INT, ITEMS, LONGS, PAIR, Types, U64, WORDS};
 use super::index::{Def, Index, Type};
-use super::{Bin, Expr, Fun, Module, Ssa};
+use super::{
+    Bin, Expr, Fun, Module, Ssa,
+    ssa::{End, id as slot},
+};
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
 
 type Value = (usize, usize); // value and type
-type Sink<'s> = &'s mut dyn FnMut(usize, &Ssa);
+type Sink<'s> = &'s mut dyn FnMut(usize, &mut Ssa);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Arg {
@@ -354,7 +357,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     // Specialization can give two distinct type variables the same machine
     // type. Keep their identities through parameters, list heads and calls.
     fn check_callbacks(&mut self, id: usize, sig: &super::index::Signature) -> Option<()> {
-        use crate::Inst;
+        use crate::ssa::{Inst, ix};
         fn variable(ty: &Type) -> Option<&str> {
             let Type::Variable(name, _) = ty else {
                 return None;
@@ -365,7 +368,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if !sig.args.iter().any(|t| variable(t).is_some()) {
             return Some(());
         }
-        let mut origin = vec![None; self.ssa.values];
+        let mut origin = vec![None; ix(self.ssa.values)];
         let mut slot = 0;
         for (&arg, ty) in args.iter().zip(&sig.args) {
             if matches!(arg, Arg::Data(_)) {
@@ -373,21 +376,21 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             slot += self.slots(arg);
         }
-        for (v, inst) in self.ssa.blocks.iter().flat_map(|b| &b.code) {
+        for &(v, inst) in self.ssa.all() {
             if let Inst::Read(list, _) = inst {
-                origin[*v] = origin[*list];
+                origin[ix(v)] = origin[ix(list)];
             }
             if let Inst::Call(callee, values) = inst
-                && let Some(f) = self.instances.get(*callee)
+                && let Some(f) = self.instances.get(ix(callee))
                 && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
                 && let Type::Callback(params, output) = &sig.args[p]
             {
-                for (&x, ty) in values.iter().zip(params) {
-                    if origin[x] != variable(ty) {
+                for (&x, ty) in self.ssa.operands(values).iter().zip(params) {
+                    if origin[ix(x)] != variable(ty) {
                         return self.types.fail("wrong generic callback argument");
                     }
                 }
-                origin[*v] = variable(output);
+                origin[ix(v)] = variable(output);
             }
         }
         Some(())
@@ -428,9 +431,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .map(|t| (t.mask, t.fields));
             let end = if let Some(((a, _), (b, _))) = self.split((body, ty)) {
                 self.hint(id, (body, ty))?;
-                crate::End::ReturnPair(a, b)
+                End::ReturnPair(slot(a), slot(b))
             } else {
-                crate::End::Return(body)
+                End::Return(slot(body))
             };
             if d.signature != 0
                 && self.args[self.instances[id].args.clone()]
@@ -443,7 +446,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if self.ssa.copies || self.flags != 0 {
                 self.updates(id)?;
             }
-            (self.sink.as_mut()?)(id, &self.ssa);
+            (self.sink.as_mut()?)(id, &mut self.ssa);
             self.instances[id].emitted = true;
         } else {
             self.optimize(id, Fun { owned, arity, body });
@@ -475,7 +478,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn finish(&mut self, id: usize, fun: Fun) {
         if let Some(send) = &mut self.sink {
             self.ssa.build(&self.out, &fun);
-            send(id, &self.ssa);
+            send(id, &mut self.ssa);
         } else if id == self.out.funs.len() {
             self.out.funs.push(fun);
         } else {

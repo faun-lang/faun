@@ -3,10 +3,10 @@
 use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
 use crate::standard::ty;
 use crate::{
-    Inst,
     check::{F64, FLAGS, LONGS, RANGE, U64, WORDS},
     facts::Op,
     lower,
+    ssa::Inst,
 };
 use faun_syntax::lex::Kind::{
     self, Amp, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, EqEq, Ge, Gt, Ident, KwElse, KwIf,
@@ -35,19 +35,19 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if !DIRECT {
             return self.add(e);
         }
-        let inst = match e {
-            Expr::Num(n) => Inst::Num(n),
-            Expr::Bool(b) => Inst::Num(i64::from(b)),
-            Expr::Empty => Inst::Num(0),
-            Expr::Argc => Inst::Argc,
-            Expr::Param(i) => return i,
-            Expr::Field(i) => return self.frame.arity + i,
-            Expr::Binary(op, a, b) => Inst::Binary(op, a, b),
-            Expr::Node(v, m) => Inst::Alloc(v, m),
-            Expr::Resolved(id, args) => Inst::Call(id, args),
+        let ssa = &mut self.ssa;
+        match e {
+            Expr::Num(n) => ssa.num(n),
+            Expr::Bool(b) => ssa.num(i64::from(b)),
+            Expr::Empty => ssa.num(0),
+            Expr::Argc => ssa.bind(Inst::Argc),
+            Expr::Param(i) => i,
+            Expr::Field(i) => self.frame.arity + i,
+            Expr::Binary(op, a, b) => ssa.binary(op, a, b),
+            Expr::Node(v, m) => ssa.alloc(&v, m),
+            Expr::Resolved(id, args) => ssa.call(id, &args),
             _ => unreachable!(),
-        };
-        self.ssa.bind(inst)
+        }
     }
 
     pub(super) fn clauses(&mut self, d: Def) -> Option<Value> {
@@ -382,7 +382,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn start(&mut self) -> usize {
-        if DIRECT { self.ssa.start(None) } else { 0 }
+        if DIRECT { self.ssa.start() } else { 0 }
     }
 
     pub(super) fn join(
@@ -508,8 +508,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let bytes = self.typed(WORDS, next)?;
                 self.end_args()?;
                 return Some((
-                    self.ssa
-                        .bind(Inst::Call(crate::native::WRITE_BYTES, vec![bytes])),
+                    self.ssa.call(crate::native::host::WRITE_BYTES, &[bytes]),
                     INT,
                 ));
             }
@@ -703,12 +702,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             && args
                 .iter()
                 .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | WORDS..=LONGS)))
-            && self
-                .ssa
-                .blocks
-                .iter()
-                .rev()
-                .any(|b| matches!(b.end, crate::End::Branch(_, _, 0)))
+            && self.ssa.in_loop()
         {
             let (file, d) = self.definition(def);
             let lambda = file.tokens[d.start].kind == Bar;
@@ -908,7 +902,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 && let Some((start, end, v)) = child
                 && self.repeat(start, end)
             {
-                self.ssa.bind(Inst::Retain(v));
+                self.ssa.retain(v);
                 fields.push(v);
                 continue;
             }

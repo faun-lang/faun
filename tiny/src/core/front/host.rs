@@ -1,10 +1,9 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
 use super::{Front, INT, Value};
-use crate::Inst;
 use crate::check::{BOOL, F64, U64};
 use crate::facts::Op;
-use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
+use crate::native::host::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
 use crate::standard::ty;
 use faun_syntax::lex::Kind::{
     Bar, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen, LBrace, LParen, RBrace,
@@ -37,10 +36,10 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         }
         let test = self.typed(BOOL, 128)?;
         self.take(KwThen)?;
-        let yes = self.ssa.start(None);
+        let yes = self.ssa.start();
         self.print_value()?;
         self.take(KwElse)?;
-        let no = self.ssa.start(None);
+        let no = self.ssa.start();
         self.print_value()?;
         self.ssa.join(test, yes, test, no, test);
         Some(())
@@ -70,7 +69,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                         PRINT_INT
                     };
                     self.take(InterpolationEnd)?;
-                    self.ssa.bind(Inst::Call(print, vec![v]));
+                    self.ssa.call(print, &[v]);
                 }
             }
         }
@@ -84,8 +83,8 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             .parse::<u8>()
             .ok()?;
         self.end_args()?;
-        let places = self.ssa.bind(Inst::Num(i64::from(digits)));
-        self.ssa.bind(Inst::Call(PRINT_FIXED, vec![v, places]));
+        let places = self.ssa.num(i64::from(digits));
+        self.ssa.call(PRINT_FIXED, &[v, places]);
         Some(())
     }
 
@@ -95,9 +94,9 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             word[..chunk.len()].copy_from_slice(chunk);
             i64::from_le_bytes(word)
         });
-        let data = self.ssa.bind(Inst::Literal(words.collect()));
-        let len = self.ssa.bind(Inst::Num(i64::try_from(text.len()).unwrap()));
-        self.ssa.bind(Inst::Call(PRINT_TEXT, vec![data, len]));
+        let data = self.ssa.literal(words);
+        let len = self.ssa.num(i64::try_from(text.len()).unwrap());
+        self.ssa.call(PRINT_TEXT, &[data, len]);
     }
 
     pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {
@@ -110,10 +109,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         self.expect_method(ty::RESULT, Op::OkOr)?;
         let default = self.typed(INT, next)?;
         self.end_args()?;
-        Some((
-            self.ssa.bind(Inst::Call(ARG_NAT, vec![index, default])),
-            INT,
-        ))
+        Some((self.ssa.call(ARG_NAT, &[index, default]), INT))
     }
 
     pub(super) fn typed(&mut self, ty: usize, next: u16) -> Option<usize> {
