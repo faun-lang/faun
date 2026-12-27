@@ -41,9 +41,6 @@ impl<'a> Index<'a> {
             ty::U64 => Some(U64),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
-            _ if self.natural.as_ref().is_some_and(|n| n.name == name) => {
-                Some(crate::check::NATURAL)
-            }
             _ if self.record == Some(name) => Some(crate::check::RECORD),
             _ if self.data?.name == name => Some(DATA),
             _ => None,

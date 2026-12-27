@@ -38,7 +38,3 @@ mod catalogue;
 #[path = "src/core/facts.rs"]
 mod facts;
 mod intrinsics;
-#[path = "src/core/peano.rs"]
-mod peano;
-#[path = "src/core/recognize.rs"]
-mod recognize;

@@ -18,8 +18,7 @@ pub(super) const LONGS: Ty = 11;
 pub(super) const PAIR: Ty = 12;
 pub(super) const EMPTY: Ty = 13;
 pub(super) const RECORD: Ty = 14;
-pub(super) const NATURAL: Ty = 15;
-pub(super) const LAST: Ty = NATURAL;
+pub(super) const LAST: Ty = RECORD;
 
 pub(super) struct Types {
     parent: Vec<Ty>,
@@ -72,7 +71,6 @@ impl Types {
             match a.max(b) {
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
-                NATURAL => return self.fail("expected the local natural type"),
                 RECORD => return self.fail("expected a record"),
                 PAIR => return self.fail("expected a pair"),
                 RANGE..=FOUND | WORDS..=LONGS | EMPTY => {
@@ -94,7 +92,7 @@ impl Types {
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
-            INT | BOOL | U64 | F64 | FOUND | NATURAL => (),
+            INT | BOOL | U64 | F64 | FOUND => (),
             WORDS..=LONGS | EMPTY if lists => (),
             RANGE..=DATA | WORDS..=RECORD => return self.fail("expected a scalar value"),
             _ => self.scalars.push((ty, lists)),

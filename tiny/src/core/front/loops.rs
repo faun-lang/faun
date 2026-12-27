@@ -65,7 +65,7 @@ impl Front<'_, '_> {
             .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
         self.take(faun_syntax::lex::Kind::CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
-        if let Some(op) = entry.optimized(self.recognize)
+        if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY || matches!(op, Map | KeepIf | Sum))
         {
             return self.sequence_call(v, op, next);

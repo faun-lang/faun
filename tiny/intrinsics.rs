@@ -34,19 +34,9 @@ impl<'a> Rules<'a> {
         owner: &'a str,
         name: &'a str,
         clauses: impl Iterator<Item = Words<'a>>,
-        op: Option<Op>,
     ) {
         if matches!(owner, "list" | "nat" | "u8" | "u64") || self.types.contains_key(owner) {
             self.bodies.insert((owner, name), clauses.collect());
-        }
-        if let Some(op) = op {
-            self.ops.insert((owner, name), op);
-            let role = match op {
-                Fold => "fold",
-                Size => "size",
-                _ => return,
-            };
-            self.names.entry(role).or_default().push(name);
         }
     }
 
@@ -111,6 +101,19 @@ impl<'a> Rules<'a> {
         // Helpers precede their callers. A failed match leaves all dependent
         // calls without that optimization.
         for (owner, label, op, clauses) in [
+            ("List", "size", Some(Size), "f([]) -> 0; f([_,*t]) -> 1+f(t)"),
+            ("List", "", Some(IsEmpty), "f([]) -> True; f([_,*]) -> False"),
+            ("List", "", Some(Map), "f([],_) -> []; f([x,*t],g) -> [g(x),*f(t,g)]"),
+            ("List", "", Some(Map2), "f([x,*t],[y,*u],g) -> [g(x,y),*f(t,u,g)]; f(_,_,_) -> []"),
+            ("List", "", Some(KeepIf), "f([],_) -> []; f([x,*t],p) if p(x) then [x,*f(t,p)] else f(t,p)"),
+            ("List", "fold", Some(Fold), "f([],s,_) -> s; f([x,*t],s,g) -> f(t,g(s,x),g)"),
+            ("List", "", Some(RunningFold), "f([],_,_) -> []; f([x,*t],s,g) -> (n=g(s,x) [n,*f(t,n,g)])"),
+            ("List", "", Some(MapWithState), "f([],s,_) -> (s,[]); f([x,*t],s,g) -> ((n,y)=g(s,x) (l,r)=f(t,n,g) (l,[y,*r]))"),
+            ("List", "", Some(Any), "f([],_) -> False; f([x,*t],p) -> p(x)|f(t,p)"),
+            ("Nat", "", Some(Add), "f(0,y) -> y; f(Succ(n),y) -> Succ(n+y)"),
+            ("Nat", "", Some(Sub), "f(0,_) -> 0; f(m,0) -> m; f(Succ(m),Succ(n)) -> m-n"),
+            ("Nat", "", Some(Mul), "f(0,_) -> 0; f(Succ(m),y) -> y+m*y"),
+            ("Nat", "", Some(Times), "f(0,x,_) -> x; f(Succ(n),x,g) -> f(n,g(x),g)"),
             ("list", "grow", None, "f(_,0) -> []; f(x,Succ(n)) -> [x,*f(x+1,n)]"),
             ("list", "fill", None, "f(_,0,b) -> b; f(x,Succ(n),b) -> f(x,n,[x,*b])"),
             ("list", "head", None, "f([]) -> Error(OutOfBounds); f([x,*]) -> Ok(x)"),

@@ -8,7 +8,6 @@ mod loops;
 mod pairs;
 mod parse;
 mod patterns;
-mod peano;
 mod records;
 mod update;
 
@@ -92,7 +91,6 @@ struct Front<'a, 's> {
     instances: Vec<Instance>,
     depth: usize,
     data: Option<Data<'a>>,
-    recognize: bool,
     flags: u128,
     captures: Vec<std::ops::Range<usize>>,
     environment: Vec<(&'a str, Ty)>,
@@ -113,7 +111,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         .get("main!")
         .filter(|&&id| id.index() < file.defs.len())
         .ok_or("missing main!")?;
-    let recognize = std::env::var_os("TINY_NO_RECOGNITION").is_none();
     let mut p = Front {
         files,
         frame: Frame::new(file, 0, 0, 0, 0),
@@ -135,7 +132,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         pairs: vec![],
         results: FxHashMap::default(),
         bounds: FxHashMap::default(),
-        recognize,
         lengths: vec![],
         ssa: Ssa::default(),
         sink,

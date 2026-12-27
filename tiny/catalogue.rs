@@ -1,5 +1,5 @@
 //! Index library declarations once, while building tiny-core.
-use crate::{intrinsics::Rules, peano, recognize};
+use crate::intrinsics::Rules;
 use faun_syntax::ast::{Arrow, Clause, ExprId, Item, MethodItem, Name, SignatureDecl, Tree, Type};
 use faun_syntax::visit::{self, Visit};
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
@@ -123,25 +123,6 @@ fn collect<'a>(
     for ((owner, name), def) in defs {
         let owner = rules.role(owner);
         let clauses = def.clauses.as_slice();
-        let op = match owner {
-            "List" => recognize::sequence(
-                text,
-                &ast.tree,
-                clauses,
-                rules.types["True"],
-                rules.types["False"],
-            ),
-            "Nat" => peano::classify(
-                text,
-                &ast.tree,
-                clauses,
-                rules.types["Zero"],
-                rules.types["Succ"],
-                true,
-                |_| false,
-            ),
-            _ => None,
-        };
         let body = clauses.iter().map(|c| {
             let at = |offset| tokens.partition_point(|t| t.start < offset);
             tokens[at(c.span.start)..at(c.span.end)]
@@ -149,7 +130,7 @@ fn collect<'a>(
                 .map(|t| (t.kind, t.text(text)))
                 .collect()
         });
-        rules.add(owner, name, body, op);
+        rules.add(owner, name, body);
         pending.push((file, owner, name, def));
     }
 }

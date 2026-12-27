@@ -133,9 +133,6 @@ impl<'a> Package<'a> {
         if scopes.iter().filter(|s| s.record.is_some()).count() > 1 {
             return Err("only one record layout is supported".into());
         }
-        if scopes.iter().filter(|s| s.natural.is_some()).count() > 1 {
-            return Err("only one natural layout is supported".into());
-        }
         self.link(&mut scopes)?;
         Ok(scopes)
     }

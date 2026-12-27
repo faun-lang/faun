@@ -1,5 +1,4 @@
-"""A traversal written in a program should compile like its library equivalent."""
-import os
+"""Compare list traversals written in a program, and changed versions of them, with stock."""
 import sys
 from pathlib import Path
 from subprocess import run
@@ -56,16 +55,6 @@ main = source('''xs = List.range(n)
   empty = if vacant(sums) then 1 else 0
   "${length(sums)} ${value} ${empty} ${last} ${found.to_nat()}"''')
 
-library = main
-for local, method, arg in [
-    ("change", "map", "xs"), ("combine", "map2", "xs"), ("retain", "keep_if", "ys"),
-    ("run", "map_with_state", "sums"), ("find", "any", "seq"),
-    ("scan", "running_fold", "pairs"), ("reduce", "fold", "sums"),
-    ("length", "size", "sums"), ("vacant", "is_empty", "sums"),
-]:
-    library = library.replace(f"{local}({arg}, ", f"{arg}.{method}(")
-    library = library.replace(f"{local}({arg})", f"{arg}.{method}()")
-
 stock, tiny = sys.argv[1:]
 inputs = (0, 1, 2, 3, 7, 11, 25)
 with TemporaryDirectory() as folder:
@@ -80,24 +69,15 @@ with TemporaryDirectory() as folder:
         if valid:
             expected = [output(baseline, n) for n in inputs]
             baseline.unlink()
-        for enabled in (True, False):
-            env = os.environ.copy()
-            if not enabled:
-                env["TINY_NO_RECOGNITION"] = "1"
-            result = run([tiny, "demand", root, "-o", image], capture_output=True, env=env)
-            if valid:
-                assert result.returncode == 0, (enabled, text, result.stderr)
-                assert [output(image, n) for n in inputs] == expected, (enabled, text)
-                if enabled:
-                    optimized = image.read_bytes()
-                else:
-                    assert image.read_bytes() != optimized
-                image.unlink()
-            else:
-                assert result.returncode == 1 and not image.exists() and b"panicked" not in result.stderr, text
-        return optimized if valid else None
+        result = run([tiny, "demand", root, "-o", image], capture_output=True)
+        if not valid:
+            assert result.returncode == 1 and not image.exists() and b"panicked" not in result.stderr, text
+            return
+        assert result.returncode == 0, (text, result.stderr)
+        assert [output(image, n) for n in inputs] == expected, text
+        image.unlink()
 
-    assert compare(functions + main) == compare(library)
+    compare(functions + main)
     for old, new in [
         ("1 + length(more)", "2 + length(more)"),
         ("-> False", "-> True"),
@@ -119,4 +99,4 @@ with TemporaryDirectory() as folder:
     ]:
         compare(functions.replace(old, new) + main, False)
 
-print("nine traversals, changed bodies, ordinary methods and invalid clauses checked with and without recognition")
+print("nine traversals, changed bodies, ordinary methods and invalid clauses checked")

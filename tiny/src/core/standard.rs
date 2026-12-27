@@ -13,12 +13,6 @@ pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
     Some(&STANDARD[i])
 }
 
-pub(crate) fn by_op(owner: &str, op: Op) -> Option<&'static Entry> {
-    STANDARD.iter().find(|row| {
-        row.op == Some(op) && row.key().rsplit_once('.').is_some_and(|(t, _)| t == owner)
-    })
-}
-
 impl Entry {
     pub(crate) fn code(&self) -> (&'static str, &'static str) {
         let start =
@@ -30,19 +24,6 @@ impl Entry {
         )
     }
 
-    pub(crate) fn optimized(&self, recognize: bool) -> Option<Op> {
-        use Op::*;
-        let op = self.op?;
-        match op {
-            Size | IsEmpty | Map | Map2 | KeepIf | Fold | RunningFold | MapWithState | Any
-            | All | Count | Append | Range | Repeat | Times | Select
-                if !recognize =>
-            {
-                None
-            }
-            _ => Some(op),
-        }
-    }
     fn recipe(&self) -> String {
         match self.op {
             Some(op) => format!("{op:?}"),

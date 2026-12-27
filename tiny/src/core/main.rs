@@ -10,8 +10,6 @@ mod native;
 #[cfg(test)]
 mod oracle;
 mod parallel;
-mod peano;
-mod recognize;
 mod standard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
