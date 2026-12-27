@@ -16,12 +16,14 @@ pub(super) fn operation(
     {
         return None;
     }
-    let op = recognize::sequence(text, tree, &[first, *second], None)?;
+    let op = recognize::sequence(text, tree, &[first, *second])?;
     if let Some(sig) = sig {
         let method = match op {
             Op::Size => "size",
             Op::IsEmpty => "is_empty",
             Op::Map => "map",
+            Op::MapWithState => "map_with_state",
+            Op::Any => "any",
             Op::Map2 => "map2",
             Op::KeepIf => "keep_if",
             Op::Fold => "fold",

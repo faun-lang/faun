@@ -45,7 +45,7 @@ fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: Definition) -> 
         (None, Vec::new())
     } else {
         let op = match owner {
-            "List" => recognize::sequence(text, tree, clauses, None),
+            "List" => recognize::sequence(text, tree, clauses),
             "Nat" => peano::classify(text, tree, clauses, "Zero", "Succ", true),
             _ => None,
         }

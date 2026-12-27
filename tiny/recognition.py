@@ -27,6 +27,16 @@ reduce : (List(a), b, (b, a) -> b) -> b
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
 
+find([], _) -> False
+find([x, *xs], p) -> p(x) | find(xs, p)
+
+run([], init, _) -> (init, [])
+run([x, *xs], s, g) -> (
+  (next, v) = g(s, x)
+  (last, vs) = run(xs, next, g)
+  (last, [v, *vs])
+)
+
 scan([], _, _) -> []
 scan([x, *xs], s, g) -> (
   step = g(s, x)
@@ -39,13 +49,16 @@ main = source('''xs = List.range(n)
   zs = retain(ys, |x| x % 3 != 0)
   pairs = combine(xs, zs, |x, y| x + 2 * y)
   sums = scan(pairs, 1, |s, x| s + x)
+  (last, seq) = run(sums, 0, |a, b| (a + b, a + 1))
+  found = find(seq, |x| x > 10)
   value = reduce(sums, 2, |s, x| 2 * s + x)
   empty = if vacant(sums) then 1 else 0
-  "${length(sums)} ${value} ${empty}"''')
+  "${length(sums)} ${value} ${empty} ${last} ${found.to_nat()}"''')
 
 library = main
 for local, method, arg in [
     ("change", "map", "xs"), ("combine", "map2", "xs"), ("retain", "keep_if", "ys"),
+    ("run", "map_with_state", "sums"), ("find", "any", "seq"),
     ("scan", "running_fold", "pairs"), ("reduce", "fold", "sums"),
     ("length", "size", "sums"), ("vacant", "is_empty", "sums"),
 ]:
@@ -73,6 +86,8 @@ with TemporaryDirectory() as folder:
             ("g(x, y)", "g(y, x)"),
             ("else retain(xs, p)", "else []"),
             ("g(s, x), g", "g(x, s), g"),
+            ("p(x) | find", "p(x) & find"),
+            ("last, [v, *vs]", "next, [v, *vs]"),
             ("scan(xs, step, g)", "scan(xs, s, g)"),
             ("List(a) -> Nat", "List(a) -> Bool"),
         ]:
@@ -82,4 +97,4 @@ with TemporaryDirectory() as folder:
             p = run([tiny, mode, root, "-o", rejected], capture_output=True)
             assert p.returncode == 1 and not rejected.exists() and b"panicked" not in p.stderr, old
 
-print("seven list traversals match stock output and produce identical code to library calls")
+print("nine list traversals match stock output and produce identical code to library calls")

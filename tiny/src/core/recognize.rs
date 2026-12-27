@@ -2,12 +2,7 @@
 use crate::facts::Op;
 use faun_syntax::ast::{self, BinaryOp, ExprId, ExprKind as E, Pattern as P, Statement};
 
-pub(crate) fn sequence(
-    text: &str,
-    tree: &ast::Tree,
-    clauses: &[ast::Clause],
-    tags: Option<(&str, &str)>,
-) -> Option<Op> {
+pub(crate) fn sequence(text: &str, tree: &ast::Tree, clauses: &[ast::Clause]) -> Option<Op> {
     let [first, second] = clauses else {
         return None;
     };
@@ -32,34 +27,15 @@ pub(crate) fn sequence(
             xs.len() == args.len() && xs.iter().zip(args).all(|(&x, &a)| is(x, a))
         })
     };
-    let nil = |e| match tags {
-        None => matches!(expr(e),E::List(xs,None) if xs.is_empty()),
-        Some((nil, _)) => is(e, nil),
-    };
-    let cons = |e| match tags {
-        None => match expr(e) {
-            E::List(xs, Some(t)) if xs.len() == 1 => Some((tree[xs][0], t)),
-            _ => None,
-        },
-        Some((_, cons)) => match *call(e, cons)? {
-            [x, t] => Some((x, t)),
-            _ => None,
-        },
+    let nil = |e| matches!(expr(e), E::List(xs,None) if xs.is_empty());
+    let cons = |e| match expr(e) {
+        E::List(xs, Some(t)) if xs.len() == 1 => Some((tree[xs][0], t)),
+        _ => None,
     };
     let shape = |p| match pattern(p) {
-        P::List { elements, rest, .. } if tags.is_none() => match (&tree[elements], rest) {
+        P::List { elements, rest, .. } => match (&tree[elements], rest) {
             ([], None) => Some(None),
             ([x], Some(t)) => Some(Some((*x, t))),
-            _ => None,
-        },
-        P::Constructor {
-            qualifier: None,
-            name,
-            fields,
-            ..
-        } => match &tree[fields] {
-            [] if name.text(text) == tags?.0 => Some(None),
-            [x, t] if name.text(text) == tags?.1 => Some(Some((*x, *t))),
             _ => None,
         },
         _ => None,
@@ -82,8 +58,8 @@ pub(crate) fn sequence(
         return Some(Op::IsEmpty);
     }
     let (head, tail) = shape(q)??;
-    // At most five bindings for the two heads, two tails and a callback.
-    let mut seen = [name; 6];
+    // Track every binding, including the four local results of map_with_state.
+    let mut seen = [name; 9];
     let mut used = 1;
     let mut bind = |p| match pattern(p) {
         P::Wild(_) => Some(""),
@@ -136,6 +112,18 @@ pub(crate) fn sequence(
             };
             (number(zero, "0") && number(one, "1") && calls(tail, name, &[xs])).then_some(Op::Size)
         }
+        [f] if unused && is(zero, "False") => {
+            let f = bind(f)?;
+            let E::Binary {
+                op: BinaryOp::Or,
+                left,
+                right,
+            } = expr(body)
+            else {
+                return None;
+            };
+            (calls(left, f, &[x]) && calls(right, name, &[xs, f])).then_some(Op::Any)
+        }
         [f] if unused && nil(zero) => {
             let f = bind(f)?;
             let (h, t) = cons(body)?;
@@ -150,6 +138,44 @@ pub(crate) fn sequence(
         [s, f] => {
             let (s, f) = (bind(s)?, bind(f)?);
             if let E::Block(lines) = expr(body) {
+                if let [
+                    Statement::Binding { pattern: a, value },
+                    Statement::Binding {
+                        pattern: b,
+                        value: recur,
+                    },
+                    Statement::Value(out),
+                ] = tree[lines]
+                {
+                    let mut pair = |p| {
+                        let P::Tuple { members, .. } = pattern(p) else {
+                            return None;
+                        };
+                        let [a, b] = tree[members] else { return None };
+                        Some((bind(a)?, bind(b)?))
+                    };
+                    let (next, y) = pair(a)?;
+                    let (last, ys) = pair(b)?;
+                    let tuple = |e| match expr(e) {
+                        E::Tuple(xs) => <[_; 2]>::try_from(&tree[xs]).ok(),
+                        _ => None,
+                    };
+                    let [init, empty] = tuple(zero)?;
+                    let P::Bind(initial) = pattern(extra[0]) else {
+                        return None;
+                    };
+                    let [state, list] = tuple(out)?;
+                    let (h, t) = cons(list)?;
+                    return (wild(extra[1])
+                        && is(init, initial.text(text))
+                        && nil(empty)
+                        && calls(value, f, &[s, x])
+                        && calls(recur, name, &[xs, next, f])
+                        && is(state, last)
+                        && is(h, y)
+                        && is(t, ys))
+                    .then_some(Op::MapWithState);
+                }
                 let [Statement::Binding { pattern, value }, Statement::Value(out)] = tree[lines]
                 else {
                     return None;
@@ -182,33 +208,25 @@ pub(crate) fn sequence(
 
 #[test]
 fn follow_the_binding_of_each_argument() {
-    let classify = |src: &str, tags| {
+    let classify = |src: &str| {
         let m = faun_syntax::parse(src).unwrap();
         let [ast::Item::Clause(a), ast::Item::Clause(b)] = m.items[..] else {
             panic!()
         };
-        sequence(src, &m.tree, &[a, b], tags)
+        sequence(src, &m.tree, &[a, b])
     };
     let fold = "go([], v, _) -> v\ngo([a, *b], s, g) -> go(b, g(s, a), g)";
-    assert_eq!(classify(fold, None), Some(Op::Fold));
+    assert_eq!(classify(fold), Some(Op::Fold));
     for wrong in [
         "go(b, g(a, s), g)",
         "go(a, g(s, a), g)",
         "go(b, g(s, a), s)",
         "other(b, g(s, a), g)",
     ] {
-        assert_eq!(
-            classify(&fold.replace("go(b, g(s, a), g)", wrong), None),
-            None
-        );
+        assert_eq!(classify(&fold.replace("go(b, g(s, a), g)", wrong)), None);
     }
-    let map = "apply(End, _) -> End\napply(Link(x, xs), f) -> Link(f(x), apply(xs, f))";
-    let tags = Some(("End", "Link"));
-    assert_eq!(classify(map, tags), Some(Op::Map));
-    assert_eq!(classify(map, None), None);
-    assert_eq!(classify(&map.replace("f(x)", "f(xs)"), tags), None);
-    assert_eq!(
-        classify(&map.replace("Link(x, xs)", "Link(x, x)"), tags),
-        None
-    );
+    let map = "apply([], _) -> []\napply([x, *xs], f) -> [f(x), *apply(xs, f)]";
+    assert_eq!(classify(map), Some(Op::Map));
+    assert_eq!(classify(&map.replace("f(x)", "f(xs)")), None);
+    assert_eq!(classify(&map.replace("[x, *xs]", "[x, *x]")), None);
 }
