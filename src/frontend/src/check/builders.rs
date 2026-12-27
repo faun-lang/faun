@@ -111,7 +111,7 @@ impl Checker<'_> {
                 let name = names.and_then(|names| {
                     names
                         .iter()
-                        .find(|(_, index)| **index == variable)
+                        .find(|(_, index)| *index == variable)
                         .map(|(name, _)| self.symbols.text(*name).to_owned())
                 });
                 Written::Shared(name)

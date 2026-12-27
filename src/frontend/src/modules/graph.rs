@@ -141,7 +141,7 @@ impl Loader {
         let ParsedModule { file, syntax } = self.read_module(&path, built_in)?;
         let root = self.root(loading, &syntax, &path, &file)?;
         let imports = import_paths(&syntax, &file);
-        let index = self.pending.len() + graph.modules.len();
+        let index = self.modules.len() + graph.modules.len();
         let id = ModuleId::new(u32::try_from(index).expect("fewer than 2^32 loaded modules"));
         graph.modules.push(DiscoveredModule {
             id,
@@ -229,14 +229,14 @@ impl Loader {
                 .expect("a discovered module has a source");
             let namespace = self.symbols.intern(&self.namespace(&path, id));
             let scope = declarations(&syntax, file, namespace, &mut self.symbols)?;
-            self.pending.push(LoadedModule {
+            self.modules.push(LoadedModule {
                 id,
                 path,
                 source: syntax.source,
                 syntax,
                 namespace,
-                scope,
-                public: Interface::default(),
+                scope: scope.into(),
+                public: Interface::default().into(),
                 import_sources: Vec::new(),
             });
             self.packages_of.push(package);
@@ -247,13 +247,13 @@ impl Loader {
     fn link_imports(&mut self, imports: Vec<ModuleImports>) -> Result<(), Diagnostic> {
         for ModuleImports { file, id, edges } in imports {
             let file = file.as_ref();
-            let module = &self.pending[id.index()];
+            let module = &self.modules[id.index()];
             let links = self.resolve_imports(file, edges)?;
             if let Some(clash) = module_name_clash(&links.imports, &module.syntax, file) {
                 return Err(clash);
             }
             let scope = self.module_scope(id, file, links.imports)?;
-            let module = &mut self.pending[id.index()];
+            let module = &mut self.modules[id.index()];
             let public = exports(
                 &module.syntax,
                 file,
@@ -261,8 +261,8 @@ impl Loader {
                 self.prelude.as_ref(),
                 &mut self.symbols,
             )?;
-            module.scope = scope;
-            module.public = public;
+            module.scope = scope.into();
+            module.public = public.into();
             module.import_sources = links.sources;
         }
         Ok(())
@@ -317,14 +317,14 @@ impl Loader {
         file: &Source,
         imports: Vec<LinkedImport>,
     ) -> Result<Interface, Diagnostic> {
-        let module = &self.pending[id.index()];
+        let module = &self.modules[id.index()];
         let mut scope = self.prelude.clone().unwrap_or_default();
         for LinkedImport {
             item_index,
             dependency,
         } in imports
         {
-            let imported = &self.pending[dependency.index()];
+            let imported = &self.modules[dependency.index()];
             let same_package = self.packages_of[dependency.index()] == self.packages_of[id.index()];
             expose_import(
                 &mut scope,

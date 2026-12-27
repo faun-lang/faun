@@ -9,8 +9,9 @@ use crate::blessed::PreludeIds;
 use crate::diagnostic::{Diagnostic, Location, PassError};
 use crate::hir as h;
 use crate::host::HostIds;
+use crate::modules::LoadedModule;
 use crate::warnings::Warnings;
-use crate::{ModuleId, Source, SourceId, Sources, Symbols};
+use crate::{ModuleId, Source, Sources, Symbols};
 use faun_diagnostics::PassErrors;
 
 #[derive(Clone, Debug)]
@@ -18,7 +19,7 @@ pub struct Context {
     pub sources: Sources,
     pub symbols: Symbols,
     pub(crate) sites: h::Sites,
-    pub(crate) module_sources: Vec<SourceId>,
+    pub(crate) modules: Vec<LoadedModule>,
     /// The modules of the entry's package. All their definitions are compiled.
     pub package: Vec<ModuleId>,
     /// Only the target's package can declare what the target provides.
@@ -75,7 +76,7 @@ impl Context {
     #[must_use]
     pub fn source(&self, module: ModuleId) -> &Source {
         self.sources
-            .get(self.module_sources[module.index()])
+            .get(self.modules[module.index()].source)
             .expect("a resolved module has a source")
     }
 }

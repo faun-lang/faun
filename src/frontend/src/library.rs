@@ -23,6 +23,7 @@ use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
 use crate::host::HostIds;
+use crate::later;
 use crate::modules::{LoadedProgram, Loader};
 use crate::packages::Packages;
 use crate::resolve::Resolution;
@@ -89,11 +90,11 @@ static SNAPSHOTS: OnceLock<&'static [Snapshot]> = OnceLock::new();
 pub fn snapshots() -> Result<Vec<(&'static str, Vec<u8>)>, Diagnostic> {
     let root = standard::built_in_root();
     let modules = Loader::standard(&root, &Packages::default())?;
-    let standard = Library::check(modules)?.write();
+    let standard: &[u8] = Library::check(modules)?.write().leak();
     standard::targets()
         .map(|target| {
             let host = standard::host(&root, target);
-            let library = Library::read(&standard)?.check_host(&host)?;
+            let library = Library::read(standard)?.check_host(&host)?;
             Ok((target, library.write()))
         })
         .collect()
@@ -126,7 +127,7 @@ impl Library {
         root: &Path,
         host: &Path,
         entry: &Path,
-        snapshot: Option<&[u8]>,
+        snapshot: Option<&'static [u8]>,
         packages: &Packages,
     ) -> Result<Self, Diagnostic> {
         let library = match snapshot {
@@ -177,9 +178,10 @@ impl Library {
             .collect();
         let mut types = crate::analysis::check_program(program, &mut cx, types)?;
         types.forget(&expectations);
-        loader.forget_syntax();
+        loader.modules = cx.modules;
         loader.sources = cx.sources;
         loader.symbols = cx.symbols;
+        loader.forget_syntax();
         names.sites = cx.sites;
         names.prelude = Some(cx.prelude);
         names.host = cx.host;
@@ -219,13 +221,12 @@ impl Library {
         if let Some(host) = &mut host {
             host.note_start(&program);
         }
-        let module_sources = modules.iter().map(|module| module.source).collect();
         let package: Vec<_> = modules.iter().map(|module| module.id).collect();
         let context = Context {
             sources: std::mem::take(&mut loader.sources),
             symbols: std::mem::take(&mut loader.symbols),
             sites: std::mem::take(&mut names.sites),
-            module_sources,
+            modules: std::mem::take(&mut loader.modules),
             library: package.clone(),
             package,
             target: target.unwrap_or_default(),
@@ -251,8 +252,8 @@ impl Library {
     ///
     /// # Errors
     /// Reports an unreadable snapshot.
-    fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
-        check::Ty::in_snapshot(|| postcard::from_bytes(snapshot)).map_err(unreadable_snapshot)
+    fn read(snapshot: &'static [u8]) -> Result<Self, Diagnostic> {
+        later::read(snapshot).map_err(unreadable_snapshot)
     }
 
     fn load_package(
@@ -339,11 +340,8 @@ mod tests {
     #[test]
     fn round_trips_library_snapshots() {
         for (target, written) in snapshots().unwrap() {
-            assert_eq!(
-                Library::read(&written).unwrap().write(),
-                written,
-                "{target}"
-            );
+            let written: &[u8] = written.leak();
+            assert_eq!(Library::read(written).unwrap().write(), written, "{target}");
         }
     }
 
@@ -353,7 +351,7 @@ mod tests {
     fn library_lists_fit_every_target() {
         for (target, written) in snapshots().unwrap() {
             let mut lists = 0;
-            for function in &Library::read(&written).unwrap().types.typed.functions {
+            for function in &Library::read(written.leak()).unwrap().types.typed.functions {
                 let typed::Definition::Body(clauses) = &function.definition else {
                     continue;
                 };
@@ -378,7 +376,7 @@ mod tests {
 
     #[test]
     fn snapshot_preserves_compiler_output() {
-        let snapshot = checked_library().write();
+        let snapshot: &[u8] = checked_library().write().leak();
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut entries = Vec::new();
         programs(&examples, &mut entries);
@@ -387,10 +385,10 @@ mod tests {
         let host = crate::test_host();
         let root = standard::built_in_root();
         let packages = Packages::default();
-        let load = |entry: &Path, bytes: Option<&[u8]>| {
+        let load = |entry: &Path, bytes: Option<&'static [u8]>| {
             Library::load(&root, &host, entry, bytes, &packages)
         };
-        let compile = |entry: &Path, bytes: Option<&[u8]>| match load(entry, bytes)
+        let compile = |entry: &Path, bytes: Option<&'static [u8]>| match load(entry, bytes)
             .and_then(|library| library.load_package(entry, &host, Packages::default()))
             .and_then(|package| crate::analysis::resolve_loaded(package, platform.debug()))
             .and_then(crate::check_resolved)
@@ -406,7 +404,7 @@ mod tests {
             let from_text = compile(entry, None);
             built += usize::from(matches!(from_text, Ok(Some(_))));
             assert!(
-                compile(entry, Some(&snapshot)) == from_text,
+                compile(entry, Some(snapshot)) == from_text,
                 "{} compiles otherwise from the snapshot",
                 entry.display()
             );

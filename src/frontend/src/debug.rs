@@ -28,7 +28,7 @@ use faun_diagnostics::warnings::Warning;
 /// Binds `dbg` to the host's implementation, before the calls in any module are
 /// resolved.
 pub(crate) fn prelude(loaded: &mut LoadedProgram, mode: DebugMode) -> (Interface, Option<Symbol>) {
-    let mut implicit = loaded.module(loaded.prelude).public.clone();
+    let mut implicit = (*loaded.module(loaded.prelude).public).clone();
     let debug_function = written_as(loaded, mode);
     if let Some(name) = debug_function {
         implicit.values.insert(loaded.symbols.intern("dbg"), name);

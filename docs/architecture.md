@@ -148,7 +148,8 @@ Each target also checks which primitives it supports.
 
 The compiler has to see every call to make the specialized copies. The standard
 library and each target's host packages are checked when the compiler is built,
-and stored in it as one snapshot per target. Set `FAUN_LIBRARY` to a directory
+and stored in it as one snapshot per target. A compile decodes only the
+definitions, types and interfaces that the program needs. Set `FAUN_LIBRARY` to a directory
 to read them from there instead.
 
 ### How does Barb tell that a function adds two numbers?

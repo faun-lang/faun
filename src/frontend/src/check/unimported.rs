@@ -7,6 +7,7 @@ use crate::diagnostic::Message;
 use crate::unimported::{Access, UnimportedConstructor};
 use faun_diagnostics::constructors::{self, OwnedWord};
 use faun_diagnostics::types::Conflict;
+use rustc_hash::FxHashMap as HashMap;
 
 /// A tag with the spelling of a constructor that its module could import.
 #[derive(Clone, Copy, Debug)]
@@ -26,10 +27,35 @@ pub(super) struct SuspectWord {
 }
 
 impl Checker<'_> {
+    /// The constructors that `module` could import but hasn't. Finding them
+    /// reads what every imported package exports, so it waits for a word that
+    /// could be one of them.
+    pub(super) fn unimported(&self, module: ModuleId) -> &[UnimportedConstructor] {
+        self.unimported[module.index()].get_or_init(|| {
+            let modules = &self.cx.modules;
+            let visible = &self.program.visible_constructors[&module];
+            UnimportedConstructor::all(&modules[module.index()], visible, modules, self.symbols)
+        })
+    }
+
+    /// The number of constructors in the whole program with this spelling.
+    fn constructors_spelled(&self, word: &str) -> usize {
+        let count = self.spelled_constructors.get_or_init(|| {
+            let mut count = HashMap::default();
+            for name in self.env.constructors.names() {
+                *count.entry(self.symbols.spelling(*name)).or_default() += 1;
+            }
+            count
+        });
+        count.get(word).copied().unwrap_or_default()
+    }
+
     pub(super) fn record_word(&mut self, at: ModuleSite, constructor: Symbol) {
         let written = self.symbols.spelling(constructor);
-        let unimported = self.program.unimported_constructors[&at.module]
-            .iter()
+        if self.constructors_spelled(written) < 2 {
+            return;
+        }
+        let unimported = (self.unimported(at.module).iter())
             .find(|found| self.symbols.text(found.spelling) == written);
         if let Some(unimported) = unimported {
             let spelling = unimported.spelling;
@@ -80,8 +106,11 @@ impl Checker<'_> {
     }
 
     pub(super) fn record_tag(&mut self, at: ModuleSite, tag: Symbol, ty: Ty) {
-        let unimported = &self.program.unimported_constructors[&at.module];
-        if unimported.iter().any(|found| found.spelling == tag) {
+        if self.constructors_spelled(self.symbols.text(tag)) == 0 {
+            return;
+        }
+        let mut unimported = self.unimported(at.module).iter();
+        if unimported.any(|found| found.spelling == tag) {
             self.work.suspect_tags.push(SuspectTag { at, tag, ty });
         }
     }
@@ -94,11 +123,9 @@ impl Checker<'_> {
         owner: Symbol,
         tag: Symbol,
     ) -> Option<&UnimportedConstructor> {
-        self.program.unimported_constructors[&module]
-            .iter()
-            .find(|found| {
-                found.spelling == tag && self.constructor_owner(found.constructor) == Some(owner)
-            })
+        self.unimported(module).iter().find(|found| {
+            found.spelling == tag && self.constructor_owner(found.constructor) == Some(owner)
+        })
     }
 
     pub(super) fn not_imported(
@@ -221,7 +248,8 @@ impl Checker<'_> {
             if !types.iter().any(|ty| contains(*ty, row)) {
                 return None;
             }
-            let unimported = self.program.unimported_constructors[&suspect.at.module]
+            let unimported = self
+                .unimported(suspect.at.module)
                 .iter()
                 .filter(|found| found.spelling == suspect.tag)
                 .find(|found| {

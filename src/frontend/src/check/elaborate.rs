@@ -48,7 +48,7 @@ pub(super) fn finish(
         source: "",
     };
     let source = |module: ModuleId| {
-        let source = cx.sources.get(cx.module_sources[module.index()]);
+        let source = cx.sources.get(cx.modules[module.index()].source);
         source.expect("a resolved module has a source").text()
     };
     let functions = program
@@ -97,8 +97,9 @@ pub(super) fn finish(
                     .facts
                     .values
                     .remove(&function.name)
-                    .expect("every definition has a scheme"),
-                signature,
+                    .expect("every definition has a scheme")
+                    .into(),
+                signature: signature.into(),
                 definition,
             }
         })

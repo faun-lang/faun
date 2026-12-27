@@ -41,6 +41,7 @@ mod first_order;
 pub mod hir;
 pub mod host;
 mod ignored_results;
+mod later;
 pub mod lex;
 mod library;
 mod linearity;
@@ -413,8 +414,8 @@ fn resolve_after(
         sources: loaded.sources,
         symbols: loaded.symbols,
         sites: names.sites,
-        module_sources: loaded.modules.iter().map(|module| module.source).collect(),
         discarded: discarded_lines(&loaded.modules),
+        modules: loaded.modules,
         package: loaded.package,
         target: loaded.target,
         library: loaded.library,

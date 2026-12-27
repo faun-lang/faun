@@ -330,7 +330,7 @@ impl Surveyed {
 
     fn methods_of(&self, owner: Symbol) -> Vec<Member> {
         let mut methods = Vec::new();
-        for (&name, implementations) in &self.environment.methods {
+        for (&name, implementations) in self.environment.methods.iter() {
             let own = implementations.iter().rev().find(|method| {
                 method.owner == owner && matches!(method.source, MethodSource::Definition)
             });
@@ -358,7 +358,7 @@ impl Surveyed {
             return Vec::new();
         }
         let mut found = Vec::new();
-        for (&name, fields) in &self.environment.fields {
+        for (&name, fields) in self.environment.fields.iter() {
             let own = fields.iter().rev().find(|field| field.owner == owner);
             if let Some(own) = own
                 && let View::Function(_, ty) = own.scheme.ty.view()

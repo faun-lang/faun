@@ -31,6 +31,7 @@ use super::hir as h;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
+use crate::later::Table;
 use faun_diagnostics::PassErrors;
 use faun_diagnostics::methods::MemberKind;
 use faun_diagnostics::operators::Prefix;
@@ -230,7 +231,9 @@ fn appearance(ty: Ty, quantified: &[Ty], seen: &mut Vec<Ty>) {
     }
 }
 
+use crate::unimported::UnimportedConstructor;
 use private_fields::FieldUse;
+use std::cell::OnceCell;
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, replaced, substitute};
 use unimported::{SuspectTag, SuspectWord};
 
@@ -252,33 +255,25 @@ pub fn type_check(
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Environment {
     infer: Infer,
-    #[serde(serialize_with = "crate::sorted::map")]
-    values: HashMap<Symbol, Scheme>,
+    values: Table<Scheme>,
     /// The values whose types have free variables. Generalization only has to
     /// look at these to find the variables it can't quantify.
     #[serde(serialize_with = "crate::sorted::set")]
     open: HashSet<Symbol>,
-    #[serde(serialize_with = "crate::sorted::map")]
-    constructors: HashMap<Symbol, Scheme>,
-    #[serde(serialize_with = "crate::sorted::map")]
-    methods: HashMap<Symbol, Vec<MethodImpl>>,
-    #[serde(serialize_with = "crate::sorted::map")]
-    fields: HashMap<Symbol, Vec<FieldImpl>>,
+    constructors: Table<Scheme>,
+    methods: Table<Vec<MethodImpl>>,
+    fields: Table<Vec<FieldImpl>>,
     /// For each type that wraps a record, its constructor. An update uses it to
     /// copy the fields of a wrapped record.
     #[serde(serialize_with = "crate::sorted::map")]
     record_wrappers: HashMap<Symbol, Symbol>,
-    #[serde(serialize_with = "crate::sorted::map")]
-    bounds: HashMap<Symbol, Vec<Bound>>,
-    #[serde(serialize_with = "crate::sorted::maps")]
-    variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
+    bounds: Table<Vec<Bound>>,
+    variable_names: Table<Vec<(Symbol, u32)>>,
     /// The signatures that contain a `_`. They constrain inference, which finds
     /// the type for each `_`.
-    #[serde(serialize_with = "crate::sorted::map")]
-    partial: HashMap<Symbol, h::SignatureDecl>,
+    partial: Table<h::SignatureDecl>,
     /// A definition's site is its signature or first clause.
-    #[serde(serialize_with = "crate::sorted::map")]
-    defined: HashMap<Symbol, ModuleSite>,
+    defined: Table<ModuleSite>,
 }
 
 impl std::fmt::Debug for Environment {
@@ -296,15 +291,15 @@ impl std::fmt::Debug for Environment {
 impl Environment {
     pub(crate) fn forget(&mut self, forgotten: &HashSet<Symbol>) {
         let kept = |name: &Symbol| !forgotten.contains(name);
-        self.values.retain(|name, _| kept(name));
+        self.values.all().retain(|name, _| kept(name));
         self.open.retain(kept);
-        for implementations in self.methods.values_mut() {
+        for implementations in self.methods.all().values_mut() {
             implementations.retain(|method| kept(&method.target));
         }
-        self.bounds.retain(|name, _| kept(name));
-        self.variable_names.retain(|name, _| kept(name));
-        self.partial.retain(|name, _| kept(name));
-        self.defined.retain(|name, _| kept(name));
+        self.bounds.all().retain(|name, _| kept(name));
+        self.variable_names.all().retain(|name, _| kept(name));
+        self.partial.all().retain(|name, _| kept(name));
+        self.defined.all().retain(|name, _| kept(name));
     }
 
     /// The types of a constructor's fields in its declared type at `arguments`.
@@ -330,15 +325,15 @@ impl Environment {
     pub(crate) fn close(&mut self) {
         let infer = &self.infer;
         let close = |scheme: &mut Scheme| scheme.ty = infer.resolve(scheme.ty);
-        self.values.values_mut().for_each(close);
-        self.constructors.values_mut().for_each(close);
-        for method in self.methods.values_mut().flatten() {
+        self.values.all().values_mut().for_each(close);
+        self.constructors.all().values_mut().for_each(close);
+        for method in self.methods.all().values_mut().flatten() {
             close(&mut method.scheme);
         }
-        for field in self.fields.values_mut().flatten() {
+        for field in self.fields.all().values_mut().flatten() {
             close(&mut field.scheme);
         }
-        for bound in self.bounds.values_mut().flatten() {
+        for bound in self.bounds.all().values_mut().flatten() {
             bound.owner = infer.resolve(bound.owner);
             bound.ty = infer.resolve(bound.ty);
         }
@@ -805,6 +800,10 @@ struct Checker<'a> {
     untyped: Untyped,
     names: TypeNames<'a>,
     work: InferenceWork<'a>,
+    /// For each module, the constructors that it could import.
+    unimported: Vec<OnceCell<Vec<UnimportedConstructor>>>,
+    /// How many constructors have each spelling.
+    spelled_constructors: OnceCell<HashMap<&'a str, usize>>,
     /// Present only in a survey, which carries on after an error.
     survey: Option<Survey>,
 }

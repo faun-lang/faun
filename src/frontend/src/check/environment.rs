@@ -2,6 +2,7 @@
 
 use crate::ast::Arrow;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::cell::OnceCell;
 
 use super::Ty;
 use super::View;
@@ -40,6 +41,8 @@ impl<'a> Checker<'a> {
             untyped: Untyped::default(),
             names: TypeNames::new(&cx.symbols),
             work: InferenceWork::default(),
+            unimported: vec![OnceCell::new(); cx.modules.len()],
+            spelled_constructors: OnceCell::new(),
             survey: None,
         };
         let mut errors = PassErrors::default();
@@ -141,7 +144,7 @@ impl<'a> Checker<'a> {
                     .insert(data.name, wrapper.constructor);
                 for (name, field_ty) in fields {
                     let ty = Ty::function(vec![result], Arrow::Pure, *field_ty);
-                    self.env.fields.entry(*name).or_default().push(FieldImpl {
+                    self.env.fields.change(*name).push(FieldImpl {
                         owner: data.name,
                         scheme: Scheme {
                             variables: free_variables(ty),
@@ -219,8 +222,7 @@ impl<'a> Checker<'a> {
         if let Some(owner) = owner {
             self.env
                 .methods
-                .entry(signature.spelling)
-                .or_default()
+                .change(signature.spelling)
                 .push(MethodImpl {
                     owner,
                     target: signature.name,
@@ -289,7 +291,7 @@ impl<'a> Checker<'a> {
         }) else {
             return;
         };
-        let implementations = self.env.methods.entry(spelling).or_default();
+        let implementations = self.env.methods.change(spelling);
         implementations.retain(|implementation| implementation.target != name);
         implementations.push(MethodImpl {
             owner: method.owner,

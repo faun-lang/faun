@@ -23,7 +23,7 @@ use super::modules::{
     Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, TypeKind, name_clash,
 };
 use super::spelling::closest;
-use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
+use super::unimported::{QualifiedWord, UnimportedMember};
 use super::warnings::Warnings;
 use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
@@ -332,7 +332,6 @@ fn resolve_module(
         items,
         expectations,
         examples,
-        ids: ResolutionIds { symbols, .. },
         ..
     } = resolver;
     let mut visible_methods: Vec<_> = scope
@@ -345,12 +344,10 @@ fn resolve_module(
     let mut visible_constructors: Vec<_> = scope.constructors.values().flatten().copied().collect();
     visible_constructors.sort_unstable();
     visible_constructors.dedup();
-    let unimported_constructors = UnimportedConstructor::all(module, scope, names.modules, symbols);
     Ok(h::Module {
         source: module.id,
         visible_methods,
         visible_constructors,
-        unimported_constructors,
         items,
         expectations,
         examples,

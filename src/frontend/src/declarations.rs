@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::ast::Span;
 use crate::diagnostic::ModuleSite;
 use crate::hir as h;
-use crate::unimported::UnimportedConstructor;
 use crate::{ModuleId, Symbol};
 
 #[derive(Clone, Debug)]
@@ -18,7 +17,6 @@ pub struct Program {
     pub data: HashMap<Symbol, Data>,
     pub visible_methods: HashMap<ModuleId, HashSet<Symbol>>,
     pub visible_constructors: HashMap<ModuleId, HashSet<Symbol>>,
-    pub unimported_constructors: HashMap<ModuleId, Vec<UnimportedConstructor>>,
 }
 
 #[derive(Clone, Debug)]
@@ -68,7 +66,6 @@ pub fn normalize(program: h::Program) -> Program {
         data: HashMap::default(),
         visible_methods: HashMap::default(),
         visible_constructors: HashMap::default(),
-        unimported_constructors: HashMap::default(),
     };
     let mut indices = HashMap::default();
     for module in program.modules {
@@ -79,9 +76,6 @@ pub fn normalize(program: h::Program) -> Program {
             module.source,
             module.visible_constructors.into_iter().collect(),
         );
-        output
-            .unimported_constructors
-            .insert(module.source, module.unimported_constructors);
         for item in module.items {
             match item {
                 h::Item::Data(data) => {

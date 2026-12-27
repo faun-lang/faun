@@ -25,6 +25,7 @@ use super::ast::{
     Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
+use super::later::Later;
 use super::packages::{self, DependencySpec, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
@@ -136,8 +137,8 @@ pub struct LoadedModule {
     pub source: SourceId,
     pub syntax: Module,
     pub namespace: Symbol,
-    pub scope: Interface,
-    pub public: Interface,
+    pub scope: Later<Interface>,
+    pub public: Later<Interface>,
     pub import_sources: Vec<ImportSource>,
 }
 
@@ -352,7 +353,7 @@ impl<'a> ImportItem<'a> {
 pub(crate) struct Loader {
     pub(crate) sources: Sources,
     pub(crate) symbols: Symbols,
-    pending: Vec<LoadedModule>,
+    pub(crate) modules: Vec<LoadedModule>,
     packages_of: Vec<usize>,
     #[serde(serialize_with = "crate::sorted::map")]
     loaded: HashMap<PathBuf, ModuleId>,
@@ -390,7 +391,7 @@ impl Loader {
         let module = loader.load_module(root_path, Loading::Standard(root.clone()))?;
         let prelude_path = root_path.with_file_name("prelude.fn");
         let prelude = loader.load_module(&prelude_path, Loading::Within(&root))?;
-        loader.prelude = Some(loader.pending[prelude.index()].public.clone());
+        loader.prelude = Some((*loader.modules[prelude.index()].public).clone());
         loader.standard = Some(StandardModule {
             module,
             prelude,
@@ -402,14 +403,14 @@ impl Loader {
     pub(crate) fn view(&self) -> Modules<'_> {
         Modules {
             symbols: &self.symbols,
-            modules: &self.pending,
+            modules: &self.modules,
             prelude: self.prelude(),
         }
     }
 
     pub(crate) fn parts(&mut self) -> LoadedSources<'_> {
         LoadedSources {
-            modules: &self.pending,
+            modules: &self.modules,
             host: self.host,
             sources: &self.sources,
             symbols: &mut self.symbols,
@@ -419,7 +420,7 @@ impl Loader {
     /// Drops the syntax of the modules loaded so far. Modules loaded later need
     /// only their interfaces.
     pub(crate) fn forget_syntax(&mut self) {
-        for module in &mut self.pending {
+        for module in &mut self.modules {
             module.syntax.items = Vec::new();
             module.syntax.tree = Tree::default();
         }
@@ -475,7 +476,7 @@ impl Loader {
     /// The modules of the package that `module` is in.
     pub(crate) fn modules_beside(&self, module: ModuleId) -> Vec<ModuleId> {
         let package = self.packages_of[module.index()];
-        let modules = self.pending.iter().zip(&self.packages_of);
+        let modules = self.modules.iter().zip(&self.packages_of);
         modules
             .filter(|&(_, &of)| of == package)
             .map(|(module, _)| module.id)
@@ -505,13 +506,13 @@ impl Loader {
         // Packages are numbered in the order they load, and those of the
         // library load before the entry's.
         let first = self.packages_of[entry.index()];
-        let modules = self.pending.iter().zip(&self.packages_of);
+        let modules = self.modules.iter().zip(&self.packages_of);
         let library = modules.filter(|&(_, &of)| of < first);
         let library = library.map(|(module, _)| module.id).collect();
         LoadedProgram {
             sources: self.sources,
             symbols: self.symbols,
-            modules: self.pending,
+            modules: self.modules,
             entry,
             package,
             prelude,
@@ -588,7 +589,7 @@ impl Loader {
             module = self
                 .symbols
                 .find(name)
-                .and_then(|name| self.pending[module.index()].public.modules.get(&name))
+                .and_then(|name| self.modules[module.index()].public.modules.get(&name))
                 .copied()
                 .ok_or(NotPublic { at, outer: module })?;
         }
@@ -616,7 +617,7 @@ impl Loader {
     ) -> LoadError {
         let package = path[..at].join(".");
         let module = path[at].clone();
-        let directory = self.pending[root.index()].path.parent();
+        let directory = self.modules[root.index()].path.parent();
         // Deeper in the path, a module's public name need not match its file,
         // so only the first part after the package is looked up.
         let exists = at == 1
@@ -624,7 +625,7 @@ impl Loader {
         if exists {
             return LoadError::PrivateModule { package, module };
         }
-        let exported = &self.pending[outer.index()].public.modules;
+        let exported = &self.modules[outer.index()].public.modules;
         let host = (package == "faun").then_some("host");
         let names = exported.keys().map(|&name| self.symbols.text(name));
         let similar = closest(&module, names.chain(host)).map(str::to_owned);

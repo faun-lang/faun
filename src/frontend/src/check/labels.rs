@@ -107,19 +107,19 @@ impl Environment {
     pub(crate) fn identify(&mut self, mut labels: Labels, symbols: &mut Symbols) {
         let unwritten = symbols.intern(UNWRITTEN);
         let mut identified = |ty: &mut Ty| *ty = with_identities(*ty, unwritten, symbols);
-        for scheme in (self.values.values_mut())
-            .chain(self.constructors.values_mut())
-            .chain((self.methods.values_mut().flatten()).map(|method| &mut method.scheme))
-            .chain((self.fields.values_mut().flatten()).map(|field| &mut field.scheme))
+        for scheme in (self.values.all().values_mut())
+            .chain(self.constructors.all().values_mut())
+            .chain((self.methods.all().values_mut().flatten()).map(|method| &mut method.scheme))
+            .chain((self.fields.all().values_mut().flatten()).map(|field| &mut field.scheme))
         {
             identified(&mut scheme.ty);
         }
-        for bound in self.bounds.values_mut().flatten() {
+        for bound in self.bounds.all().values_mut().flatten() {
             identified(&mut bound.owner);
             identified(&mut bound.ty);
         }
         let identity = Ty::named(unwritten, Vec::new());
-        for (name, mut fields) in self.fields.clone() {
+        for (name, mut fields) in self.fields.all().clone() {
             for FieldImpl { scheme, .. } in &mut fields {
                 if let View::Function(record, _) = scheme.ty.view() {
                     scheme.ty = Ty::function(record.to_vec(), scheme.ty.arrow(), identity);

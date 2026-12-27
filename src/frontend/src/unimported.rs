@@ -7,12 +7,12 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::diagnostic::HasAdvice;
-use crate::modules::{ImportSource, Interface, LoadedModule};
+use crate::modules::{ImportSource, LoadedModule};
 use crate::{Symbol, Symbols};
 use faun_diagnostics::constructors::{self, MissingImport};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnimportedConstructor {
+pub(crate) struct UnimportedConstructor {
     pub constructor: Symbol,
     pub spelling: Symbol,
     pub(crate) access: Access,
@@ -44,16 +44,15 @@ pub(crate) struct QualifiedWord {
 }
 
 impl UnimportedConstructor {
-    /// Returns the constructors that `module`'s imports export but its `scope`
-    /// lacks. This includes the ones that no module exports, for the types that
+    /// Returns the constructors that `module`'s imports export but that aren't
+    /// `visible` in it. This includes the ones that no module exports, for the types that
     /// the imports do export.
     pub(crate) fn all(
         module: &LoadedModule,
-        scope: &Interface,
+        visible: &HashSet<Symbol>,
         modules: &[LoadedModule],
         symbols: &Symbols,
     ) -> Vec<Self> {
-        let visible: HashSet<Symbol> = scope.constructors.values().flatten().copied().collect();
         let mut unimported = Vec::new();
         for source in &module.import_sources {
             unimported.extend(sealed(source, modules));

@@ -3,9 +3,11 @@
 ## The general compiler
 
 [`tiny-fast`](FAST.md) builds all 81 benchmark programs. The mean build took
-14.1 ms, against 63.3 ms with stock Faun, as the minimum of five and two runs
-of each program. Of the 14.1 ms the parser and checker took 10.1, everything
-after them 1.3 and writing the file 0.1. The rest is starting the process.
+9.8 ms, against 57.4 ms with stock Faun, as the minimum of five and two runs
+of each program. Of the 9.8 ms the parser and checker took 6.4, everything
+after them 1.2 and writing the file 0.1. The rest is starting the process. The
+parser and checker took 10.1 ms while each compile still decoded the whole
+standard library. Stock Faun's builds also became about 5% faster.
 
 The programs run slower. Of those that finished within six seconds at full size,
 46 programs took 3.6 times as long as with stock Faun, as a geometric mean.

@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::{Bound, MethodImpl, UnsignedMethod};
 use crate::declarations as n;
 use crate::hir as h;
+use crate::later::Table;
 use crate::{Symbol, Symbols};
 
 fn graph_visit(node: usize, edges: &[Vec<usize>], seen: &mut [bool], order: &mut Vec<usize>) {
@@ -37,7 +38,7 @@ pub(super) fn components(
     definitions: &HashMap<Symbol, &n::Function>,
     unsigned: &HashSet<Symbol>,
     methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
-    required: &RequiredMembers,
+    required: RequiredMembers<'_>,
     symbols: &Symbols,
 ) -> Vec<Vec<Symbol>> {
     let mut names: Vec<_> = unsigned.iter().copied().collect();
@@ -140,48 +141,45 @@ fn connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     result
 }
 
-/// The members that the bounds of signed definitions require. The keys are the
-/// names of the definitions, and the spellings of the methods among them.
-#[derive(Default)]
-pub(super) struct RequiredMembers {
-    members: HashMap<Symbol, HashSet<Symbol>>,
+/// The members that each checked definition requires of its type variables.
+#[derive(Clone, Copy, Default)]
+pub(super) struct RequiredMembers<'a> {
+    /// The bounds of each definition. `None` if nothing is required.
+    bounds: Option<&'a Table<Vec<Bound>>>,
+    /// The methods with each spelling.
+    methods: Option<&'a Table<Vec<MethodImpl>>>,
 }
 
-impl RequiredMembers {
-    pub(super) fn new(
-        bounds: &HashMap<Symbol, Vec<Bound>>,
-        methods: &HashMap<Symbol, Vec<MethodImpl>>,
+impl<'a> RequiredMembers<'a> {
+    pub(super) const fn new(
+        bounds: &'a Table<Vec<Bound>>,
+        methods: &'a Table<Vec<MethodImpl>>,
     ) -> Self {
-        let mut required = Self::default();
-        for (definition, bounds) in bounds {
-            required.add(*definition, bounds);
+        Self {
+            bounds: Some(bounds),
+            methods: Some(methods),
         }
-        for (spelling, implementations) in methods {
-            for bounds in implementations
-                .iter()
-                .filter_map(|it| bounds.get(&it.target))
-            {
-                required.add(*spelling, bounds);
-            }
-        }
-        required
     }
 
-    fn add(&mut self, user: Symbol, bounds: &[Bound]) {
-        if !bounds.is_empty() {
-            let members = self.members.entry(user).or_default();
-            members.extend(bounds.iter().map(|bound| bound.member));
-        }
+    /// The members that a definition, or a method with this spelling, requires.
+    fn of(self, name: Symbol) -> impl Iterator<Item = Symbol> {
+        let Self { bounds, methods } = self;
+        let targets = methods.and_then(|methods| methods.get(&name)).into_iter();
+        let targets = targets.flatten().map(|method| method.target);
+        std::iter::once(name)
+            .chain(targets)
+            .filter_map(move |definition| bounds?.get(&definition))
+            .flatten()
+            .map(|bound| bound.member)
     }
 
     /// The members that the definitions in `used` require. A method that meets
     /// a bound has bounds of its own, whose members are included.
-    fn from(&self, used: &[Symbol]) -> HashSet<Symbol> {
+    fn from(self, used: &[Symbol]) -> HashSet<Symbol> {
         let mut reached = HashSet::default();
         let mut waiting = used.to_vec();
         while let Some(name) = waiting.pop() {
-            let members = self.members.get(&name).into_iter().flatten().copied();
-            waiting.extend(members.filter(|member| reached.insert(*member)));
+            waiting.extend(self.of(name).filter(|member| reached.insert(*member)));
         }
         reached
     }

@@ -67,7 +67,7 @@ pub(crate) fn rewrite(checked: &mut CheckedProgram, failed: &[Failed]) -> Vec<Ma
         .map(|expectation| {
             let index = at[&expectation.symbol];
             let mut function = program.functions[index].clone();
-            let source = cx.module_sources[function.module.index()];
+            let source = cx.modules[function.module.index()].source;
             let source = cx.sources.get(source).expect("a module has a source");
             let mut recorder = Recorder {
                 types: &types,
@@ -142,7 +142,7 @@ impl<'a> Inspected<'a> {
             inspect: prelude.inspect,
             members: &program.members,
             schemes: (program.functions.iter())
-                .map(|function| (function.name, &function.scheme))
+                .map(|function| (function.name, &*function.scheme))
                 .collect(),
         }
     }

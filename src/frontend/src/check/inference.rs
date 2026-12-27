@@ -80,7 +80,7 @@ impl<'a> Checker<'a> {
 
         let mut postponed = Vec::new();
         self.untyped = Untyped::new(methods);
-        for component in components(by_name, unsigned, methods, &required, self.symbols) {
+        for component in components(by_name, unsigned, methods, required, self.symbols) {
             let functions: Vec<_> = component.iter().map(|name| by_name[name]).collect();
             if self.survey.is_none() && functions.iter().any(|it| failures.uses_broken(it)) {
                 failures.add_broken(&component);

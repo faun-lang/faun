@@ -48,8 +48,7 @@ impl Checker<'_> {
     /// Returns the facts that an error needs to advise `reader`, which can't
     /// name the constructors of `data`.
     pub(super) fn sealed(&self, data: &n::Data, reader: ModuleId) -> Sealed<'_> {
-        let module = self.program.unimported_constructors[&reader]
-            .iter()
+        let module = (self.unimported(reader).iter())
             .filter(|found| self.constructor_owner(found.constructor) == Some(data.name))
             .find_map(|found| match &found.access {
                 Access::Sealed { module } => Some(module.as_str()),

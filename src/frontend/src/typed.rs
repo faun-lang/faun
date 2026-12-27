@@ -6,15 +6,14 @@
 use crate::literal::{Notation, Sign};
 use num_bigint::BigUint;
 use rustc_hash::FxHashMap as HashMap;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::cell::OnceCell;
-use std::ops::{Deref, DerefMut};
+use serde::{Deserialize, Serialize};
 
 use crate::ast::Span;
 use crate::blessed::LiteralExpr;
 use crate::check::{InferredBound, InferredScheme, Ty};
 use crate::diagnostic::ModuleSite;
 use crate::hir::{self as h, LocalId, SiteId};
+use crate::later::Later;
 use crate::{ModuleId, Symbol};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -96,9 +95,9 @@ pub struct Function {
     pub module: ModuleId,
     pub span: Span,
     pub name: Symbol,
-    pub scheme: InferredScheme,
+    pub scheme: Later<InferredScheme>,
     /// `None` if the compiler generated the definition or inferred its type.
-    pub signature: Option<WrittenSignature>,
+    pub signature: Later<Option<WrittenSignature>>,
     pub definition: Definition,
 }
 
@@ -142,89 +141,8 @@ pub enum Definition {
     Body(Clauses),
 }
 
-/// The clauses of a function, which a snapshot stores as separate bytes for
-/// each function. They are decoded when they are first needed, because a
-/// program calls few of a library's functions.
-#[derive(Clone)]
-pub struct Clauses {
-    /// The encoded clauses. Empty if the clauses didn't come from a snapshot or
-    /// may have been changed since.
-    written: Box<[u8]>,
-    read: OnceCell<Vec<Clause>>,
-}
-
-impl Clauses {
-    pub(crate) fn are_read(&self) -> bool {
-        self.read.get().is_some()
-    }
-
-    fn read(&self) -> &Vec<Clause> {
-        self.read.get_or_init(|| {
-            Ty::in_snapshot(|| postcard::from_bytes(&self.written))
-                .expect("the compiler that wrote a snapshot reads its clauses")
-        })
-    }
-}
-
-impl From<Vec<Clause>> for Clauses {
-    fn from(clauses: Vec<Clause>) -> Self {
-        Self {
-            written: Box::default(),
-            read: OnceCell::from(clauses),
-        }
-    }
-}
-
-impl Deref for Clauses {
-    type Target = [Clause];
-
-    fn deref(&self) -> &[Clause] {
-        self.read()
-    }
-}
-
-impl DerefMut for Clauses {
-    fn deref_mut(&mut self) -> &mut [Clause] {
-        self.read();
-        self.written = Box::default();
-        self.read.get_mut().expect("the clauses were just read")
-    }
-}
-
-impl<'a> IntoIterator for &'a Clauses {
-    type Item = &'a Clause;
-    type IntoIter = std::slice::Iter<'a, Clause>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl std::fmt::Debug for Clauses {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.read().fmt(f)
-    }
-}
-
-impl Serialize for Clauses {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if !self.written.is_empty() {
-            return serializer.serialize_bytes(&self.written);
-        }
-        let written = Ty::in_snapshot(|| postcard::to_allocvec(self.read()))
-            .map_err(serde::ser::Error::custom)?;
-        serializer.serialize_bytes(&written)
-    }
-}
-
-impl<'de> Deserialize<'de> for Clauses {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self {
-            written: <&[u8]>::deserialize(deserializer)?.into(),
-            read: OnceCell::new(),
-        })
-    }
-}
+/// The clauses of a function. A program calls few of a library's functions.
+pub type Clauses = Later<Vec<Clause>>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clause {

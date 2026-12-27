@@ -13,7 +13,6 @@ use std::convert::Infallible;
 use num_bigint::BigUint;
 
 use super::ast::{Arrow, BinaryOp, Span, UnaryOp};
-use super::unimported::UnimportedConstructor;
 use super::{ModuleId, Symbol};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +25,6 @@ pub struct Module {
     pub source: ModuleId,
     pub visible_methods: Vec<Symbol>,
     pub visible_constructors: Vec<Symbol>,
-    pub unimported_constructors: Vec<UnimportedConstructor>,
     pub items: Vec<Item>,
     /// The definitions generated for `expect` lines, in source order. Source
     /// code can't write their names.

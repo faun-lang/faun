@@ -44,8 +44,8 @@ impl Definitions {
         let named = program.functions.iter().map(|function| Named {
             name: function.name,
             site: function.site(),
-            scheme: function.scheme.clone(),
-            signature: function.signature.clone(),
+            scheme: (*function.scheme).clone(),
+            signature: (*function.signature).clone(),
             parameters: parameters(function),
         });
         let types = program.data.iter();
