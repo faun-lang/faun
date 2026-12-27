@@ -179,6 +179,25 @@ move(p) -> {left: p.left + p.right, *p}
 total : List(Point) -> Nat
 total(points) -> points.map(|p| p.left + p.right).sum()
 ''')
+    # Tail calls cycle through both the argument registers and stack slots.
+    check(stock, tiny, '''(a, b) = wide(n % 17, 11, 13, 17, 19, 23, 29, 31)
+  (c, d) = wide(n % 13, b, n, a, 3, a, b, n)
+  "${a} ${b} ${c} ${d}"''', '''wide : (Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat) -> (Nat, Nat)
+wide(n, a, b, c, d, e, f, g) ->
+  if n == 0 then (a + 5 * b + c * 3 + d, e + 7 * f + 11 * g)
+  if n % 3 == 0 then wide(n - 1, g, a, f, b, e + n, c, d)
+  else wide(n - 1, f, g, e, a + b, d, d, c)
+''')
+    # Keep more doubles live than there are XMM registers.
+    values = "".join(f"  a{i} = (x + {i}.0) * 0.25\n" for i in range(18))
+    total = " + ".join(f"a{i}" for i in range(18))
+    check(stock, tiny, '''(a, b) = split(F64.round_of_nat(n))
+  "${a.to_fixed(5)} ${b.to_fixed(5)}"''', f'''split : F64 -> (F64, F64)
+split(x) -> (
+{values}  sum = {total}
+  (sum + a17, sum - a17)
+)
+''')
     for count in (8, 32):
         steps = "  x = x * 0.5 + 1.0\n" * count
         check(stock, tiny, '''"${scale(F64.round_of_nat(n)).to_fixed(12)}"''',
