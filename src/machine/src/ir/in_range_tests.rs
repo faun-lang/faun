@@ -130,7 +130,7 @@ fn round(b: &mut Builder, state: &[ValueId], outside: Outside, asked: Index, wal
         let added = added(b, index, length);
         let sum = b.binary(Binary::Add, sum, added);
         let one = b.constant(COUNT, 1);
-        let at = b.binary_at(COUNT, Binary::Add, at, one);
+        let at = b.binary_at(b.class(at), Binary::Add, at, one);
         let left = b.binary_at(COUNT, Binary::Sub, left, one);
         let length = if walk == Walk::Shortening {
             b.binary_at(COUNT, Binary::Monus, length, one)
