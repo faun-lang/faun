@@ -10,8 +10,8 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
         functions.insert(id, f.clone());
     })?;
     for (&id, f) in &functions {
-        let double = |v: usize| f.repr[v] == Repr::Double;
-        assert!(!f.repr.contains(&Repr::Pending), "{name} function {id}");
+        let double = |v: usize| f.repr[v] == Repr::DOUBLE;
+        assert!(!f.repr.contains(&Repr::PENDING), "{name} function {id}");
         for block in &f.blocks {
             let code = &f.code[block.range()];
             for (i, &(v, inst)) in code.iter().enumerate() {
@@ -27,12 +27,13 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                         }
                     }
                     Inst::Read(list, at) => {
-                        !double(wide(at)) && double(v) == (f.repr[wide(list)] == Repr::Doubles)
+                        !double(wide(at))
+                            && double(v) == (f.repr[wide(list)] == Repr::of(crate::check::DOUBLES))
                     }
                     Inst::Call(target, args) if target < crate::native::ARG_NAT => {
                         let g = &functions[&target];
                         let args = args.get(&f.operands);
-                        let agrees = |x: usize, y: usize| double(x) == (g.repr[y] == Repr::Double);
+                        let agrees = |x: usize, y: usize| double(x) == (g.repr[y] == Repr::DOUBLE);
                         args.len() == g.arity
                             && args.iter().enumerate().all(|(p, &a)| agrees(a, p))
                             && match g.blocks.last().unwrap().end {
@@ -81,6 +82,18 @@ fn filtered_sum_joins_doubles() {
 ))"#,
     )
     .unwrap();
+}
+
+#[test]
+fn undecided_types_fit_a_byte() {
+    use std::fmt::Write;
+    let (mut calls, mut functions) = (String::new(), String::new());
+    for i in 0..300 {
+        writeln!(calls, "  x{i} = f{i}([])").unwrap();
+        writeln!(functions, "f{i}(xs) -> f{i}(xs)").unwrap();
+    }
+    let text = format!("main!(h) -> h.run!(|{{args}}| (\n{calls}  \"${{x0}}\"\n))\n{functions}");
+    verify("main.fn", &text).unwrap();
 }
 
 #[test]

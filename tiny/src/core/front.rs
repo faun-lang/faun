@@ -527,7 +527,7 @@ impl<'a> Front<'a, '_> {
         // A later line can decide a type.
         for &(v, t) in self.ssa.open.iter().rev() {
             let slot = &mut self.ssa.repr[wide(v)];
-            if *slot == crate::Repr::Pending {
+            if *slot == crate::Repr::PENDING {
                 *slot = crate::Repr::of(self.types.root(t));
             }
         }

@@ -108,7 +108,7 @@ impl Homes {
     pub(super) fn assign(&mut self, f: &Ssa, returns: &mut [bool]) {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
-            double: ty == Repr::Double,
+            double: ty == Repr::DOUBLE,
             ..Home::default()
         }));
         self.free = WORDS | DOUBLES;

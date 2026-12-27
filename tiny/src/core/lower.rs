@@ -28,21 +28,6 @@ fn id(n: usize) -> u32 {
     n.try_into().unwrap()
 }
 
-impl Repr {
-    #[inline]
-    pub(super) fn of(ty: Ty) -> Self {
-        use crate::check::*;
-        match ty {
-            F64 => Self::Double,
-            DOUBLES => Self::Doubles,
-            DATA | FLAGS | WORDS..=RECORDS | EMPTY | RECORD | TEXT | TEXTS | TRY_WORDS => {
-                Self::Pointer
-            }
-            _ => Self::Word,
-        }
-    }
-}
-
 impl Ssa {
     pub(crate) fn call_args(&self, v: usize) -> Option<(usize, &[usize])> {
         let &(_, Inst::Call(id, args)) = self.code.iter().rev().find(|&&(id, _)| id <= v)? else {
@@ -164,7 +149,7 @@ impl Ssa {
     fn layout(&mut self, value: usize, ty: Ty) -> Repr {
         if ty > LAST {
             self.open.push((id(value), ty));
-            Repr::Pending
+            Repr::PENDING
         } else {
             Repr::of(ty)
         }

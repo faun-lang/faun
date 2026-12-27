@@ -65,8 +65,8 @@ way.
 The checker carries a value number and a type together while reading
 an expression. It checks argument types, joins and recursive results.
 Each SSA value names one machine word and indexes one byte in a
-parallel array. That byte distinguishes a word, a double, a pointer
-and a pointer to doubles. A pending value keeps its type variable in
+parallel array. That byte is the checker's own type number, so `Int`
+and `U64` stay apart. A pending value keeps its type variable in
 a separate list until the checker finishes the function. It resolves
 these entries at the end of the function. A record still carries
 a bitmap of pointer fields and the update pass tracks which calls can

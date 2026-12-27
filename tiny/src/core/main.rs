@@ -49,16 +49,18 @@ pub(crate) enum Bin {
     Uge,
 }
 
-// Registers and memory use one word per value. Floating-point lists
-// have the same stride but supply values to the floating-point registers.
+// The checker's type in one byte, or PENDING until the function ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum Repr {
-    Word,
-    Double,
-    Pointer,
-    Doubles,
-    Pending,
+struct Repr(u8);
+
+impl Repr {
+    const DOUBLE: Self = Self::of(check::F64);
+    const PENDING: Self = Self(255);
+
+    // Only a call that never returns leaves its type undecided.
+    const fn of(ty: Ty) -> Self {
+        Self(if ty > check::LAST { check::INT } else { ty } as u8)
+    }
 }
 
 // Entry block 0. Parameters occupy first arity values. Other blocks
