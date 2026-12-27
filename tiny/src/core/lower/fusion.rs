@@ -1,9 +1,9 @@
 //! Compile a chain of maps and filters to one loop over a range or a literal list.
 
-use super::{Build, Source, expression};
+use super::{Source, Ssa, expression};
 use crate::{Bin, Expr, Inst, Module};
 
-pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut impl Build) -> usize {
+pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut Ssa) -> usize {
     if let Expr::Levels(n, fanout, a, b) = module.exprs[input] {
         let limit = expression(module, n, out, None);
         return out.fold(Source::Range(limit), |out, i, acc| {
@@ -40,7 +40,7 @@ pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut impl Build) -
 fn accumulate(
     module: &Module<'_>,
     mut steps: &[&Expr<'_>],
-    out: &mut impl Build,
+    out: &mut Ssa,
     mut item: usize,
     acc: usize,
 ) -> usize {

@@ -108,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let mode = args
         .next()
-        .ok_or("expected [front-](barb|ssa), front-stream[-barb] or parse")?;
+        .ok_or("expected [front-]ssa, front-stream or parse")?;
     let jobs = env::var("TINY_JOBS").map_or(Ok(1), |v| v.parse::<usize>())?;
     if !(1..=64).contains(&jobs) {
         return Err("TINY_JOBS must be 1..64".into());
@@ -145,11 +145,9 @@ fn build(
     jobs: usize,
     mode: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let barb = match mode {
-        "barb" | "front-barb" | "front-stream-barb" => true,
-        "ssa" | "front-ssa" | "front-stream" => false,
-        _ => return Err("expected [front-](barb|ssa) or front-stream[-barb]".into()),
-    };
+    if !matches!(mode, "ssa" | "front-ssa" | "front-stream") {
+        return Err("expected [front-]ssa or front-stream".into());
+    }
     let start = Instant::now();
     let files;
     let package;
@@ -162,7 +160,7 @@ fn build(
         package = front::load(root, text)?;
         let parsed = start.elapsed();
         if mode.starts_with("front-stream") {
-            return stream(&package, barb, path, start, [read, parsed]);
+            return stream(&package, path, start, [read, parsed]);
         }
         let module = front::check(&package, None)?;
         let reachable = (0..module.funs.len()).map(|i| (0, i)).collect();
@@ -179,14 +177,13 @@ fn build(
     let functions = parallel::map(
         &reachable,
         if reachable.len() < 256 { 1 } else { jobs },
-        |&(m, i)| lower::lower(&modules[m], &modules[m].funs[i], barb),
+        |&(m, i)| lower::lower(&modules[m], &modules[m].funs[i]),
     );
     emit(&functions, path, start, [read, parsed, checked])
 }
 
 fn stream(
     files: &[front::File],
-    barb: bool,
     path: &str,
     start: Instant,
     [read, parsed]: [std::time::Duration; 2],
@@ -195,7 +192,7 @@ fn stream(
     front::check(
         files,
         Some(&mut |id, module, fun| {
-            code.push(id, &lower::lower(module, fun, barb));
+            code.push(id, &lower::lower(module, fun));
         }),
     )?;
     let done = start.elapsed();
@@ -305,7 +302,7 @@ mod tests {
             let module = front::check(
                 &files,
                 Some(&mut |_, module, fun| {
-                    for block in lower::lower(module, fun, false).blocks {
+                    for block in lower::lower(module, fun).blocks {
                         for (_, inst) in block.code {
                             match inst {
                                 Inst::Length(_) => loads.0 += 1,
