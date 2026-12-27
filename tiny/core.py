@@ -4,6 +4,7 @@ import csv
 import os
 from pathlib import Path
 from statistics import median
+from resource import RUSAGE_CHILDREN, getrusage
 from subprocess import run, PIPE, DEVNULL
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
@@ -17,7 +18,7 @@ def build(mode, sources, out, jobs=1, reject=False):
     cmd.extend([*sources, "-o", out])
     env = dict(os.environ, FAUN_CACHE=str(out.parent / "cache"), TINY_JOBS=str(jobs))
     start = perf_counter_ns()
-    p = run(cmd, stdout=DEVNULL, stderr=PIPE, env=env, timeout=20)
+    p = run(cmd, stdout=DEVNULL, stderr=PIPE, env=env)
     wall = perf_counter_ns() - start
     if reject:
         assert p.returncode > 0 and not out.exists(), (sources, mode, p)
@@ -26,8 +27,8 @@ def build(mode, sources, out, jobs=1, reject=False):
     return wall, list(map(int, p.stderr.split())) if mode != "full" else []
 
 
-def execute(image, count):
-    p = run([image, *(["a"] * count)], capture_output=True, timeout=5)
+def execute(image, count, timeout=5):
+    p = run([image, *(["a"] * count)], capture_output=True, timeout=timeout)
     assert p.returncode >= 0 and not p.stdout and not p.stderr, p
     return p.returncode
 
@@ -89,10 +90,15 @@ def cold(root, runs):
             print(case.stem, *(f"{m} {median(v)/1e6:.3f} ms" for m, v in samples.items()))
 
 
+def child_time():
+    usage = getrusage(RUSAGE_CHILDREN)
+    return round((usage.ru_utime + usage.ru_stime) * 1e9)
+
+
 def runtime(root, directory, runs):
     with (root / "runtime.csv").open("w") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["case", "mode", "trial", "wall_ns", "status"])
+        writer.writerow(["case", "mode", "trial", "wall_ns", "status", "cpu_ns"])
         for name, extra in [("fib", 19), ("tail", 999)]:
             images = {}
             for mode in MODES:
@@ -103,12 +109,16 @@ def runtime(root, directory, runs):
             for trial in range(runs + 1):
                 results = []
                 for mode in (["full", "ssa"] if trial % 2 else ["ssa", "full"]):
+                    # Check termination once. Python polls waitpid with timed
+                    # sleeps if a timeout is set, which distorts short runs.
+                    before = child_time()
                     start = perf_counter_ns()
-                    result = execute(images[mode], extra)
+                    result = execute(images[mode], extra, None if trial else 5)
                     elapsed = perf_counter_ns() - start
+                    used = child_time() - before
                     results.append(result)
                     if trial:
-                        writer.writerow([name, mode, trial, elapsed, result])
+                        writer.writerow([name, mode, trial, elapsed, result, used])
                 assert results[0] == results[1]
 
 
@@ -161,6 +171,7 @@ if __name__ == "__main__":
     parser.add_argument("results",type=Path)
     parser.add_argument("--runs",type=int,default=0)
     args=parser.parse_args()
+    args.full, args.tiny = args.full.resolve(), args.tiny.resolve()
     args.results.mkdir(exist_ok=True)
     for key in ("FAUN_BUILD_CACHE","FAUN_LIBRARY","FAUN_SKIP","FAUN_TRACE"):
         os.environ.pop(key,None)

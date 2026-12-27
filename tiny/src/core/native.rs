@@ -20,7 +20,13 @@ pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
     x.link(0xe8, entry);
     x.out.extend([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
     for (id, f) in functions.iter().enumerate() {
-        x.function(id, f, 0);
+        let calls = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.code)
+            .filter(|(_, i)| matches!(i, Inst::Call(target, _) if *target == id))
+            .count();
+        x.function(id, f, 0, if calls <= 2 { 4 } else { 1 });
     }
     for (at, target) in x.links {
         let delta = x.labels[target].wrapping_sub(at + 4);
@@ -80,8 +86,8 @@ impl Code {
         clippy::too_many_lines,
         reason = "Instruction selection and lookahead share one pass over the block."
     )]
-    // Expand small recursive functions at most three levels before making a call.
-    fn function(&mut self, id: usize, f: &Ssa, depth: usize) {
+    // Expand small recursive functions up to four levels before making a call.
+    fn function(&mut self, id: usize, f: &Ssa, depth: usize, limit: usize) {
         if depth == 0 {
             self.labels[id] = self.out.len();
         }
@@ -99,6 +105,10 @@ impl Code {
         let returns = tail_positions(f);
         'blocks: for (index, block) in f.blocks.iter().enumerate() {
             self.labels[start + index] = self.out.len();
+            // Both incoming jumps to a join that only returns already return in place.
+            if returns[index] && block.code.is_empty() && block.param == Some(block.end.operand()) {
+                continue;
+            }
             let operand = block.end.operand();
             let in_rax = block.code.last().is_some_and(|(v, _)| *v == operand);
             self.rax = None;
@@ -143,8 +153,8 @@ impl Code {
                             .filter(|(_, last)| **last > *value)
                             .filter_map(|(v, _)| self.register(v))
                             .collect::<Vec<_>>();
-                        let inline = (!tail && !self.frame && *fun == id && depth < 3)
-                            .then_some((f, depth + 1));
+                        let inline = (!tail && !self.frame && *fun == id && depth < limit)
+                            .then_some((f, depth + 1, limit));
                         self.call(
                             *fun,
                             args,
@@ -173,6 +183,14 @@ impl Code {
             } else {
                 self.end(f, index, start, returns[index], branch);
             }
+        }
+        if self
+            .links
+            .last()
+            .is_some_and(|&(at, target)| target == finish && at + 4 == self.out.len())
+        {
+            self.links.pop();
+            self.out.truncate(self.out.len() - 5);
         }
         self.labels[finish] = self.out.len();
     }
@@ -221,7 +239,7 @@ impl Code {
         tail: bool,
         restart: Option<usize>,
         saved: &[u8],
-        inline: Option<(&Ssa, usize)>,
+        inline: Option<(&Ssa, usize, usize)>,
     ) {
         if !tail {
             for &r in saved {
@@ -257,8 +275,8 @@ impl Code {
             }
             self.link(0xe9, restart.unwrap_or(fun));
         } else {
-            if let Some((body, depth)) = inline {
-                self.function(fun, body, depth);
+            if let Some((body, depth, limit)) = inline {
+                self.function(fun, body, depth, limit);
             } else {
                 self.link(0xe8, fun);
             }

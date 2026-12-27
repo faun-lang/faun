@@ -75,3 +75,5 @@ cargo rustc --release --locked -p faun-tiny --features barb --bin tiny-barb -- "
 
 Repeat the measurements with fresh CSV paths. The launch reference is still
 the system's `/bin/true`, which can have different dynamic loader costs.
+
+[Arithmetic, recursion and the SSA comparison](CORE.md) use the separate `tiny-core` binary.
