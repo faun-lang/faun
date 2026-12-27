@@ -111,6 +111,11 @@ impl Code {
     /// The immediate forms of add 0, or 1, and 4, sub 5, xor 6 and cmp 7.
     pub(super) fn group(&mut self, extension: u8, rm: Rm, n: i32) {
         let short = i8::try_from(n).is_ok();
+        if let (true, Rm::Reg(r)) = (short, rm) {
+            let [n, ..] = n.to_le_bytes();
+            let bytes = [0x48 | r >> 3, 0x83, 0xc0 | extension << 3 | r & 7, n];
+            return self.bytes(u32::from_le_bytes(bytes).into(), 4);
+        }
         self.op(if short { 0x83 } else { 0x81 }, extension, rm);
         self.immediate(n);
     }
@@ -158,12 +163,21 @@ impl Code {
         }
     }
 
+    #[inline]
     pub(super) fn copy(&mut self, to: Loc, from: Loc) {
+        match (to, from) {
+            (Loc::Reg(to), Loc::Reg(from)) if to == from => {}
+            (Loc::Reg(to), Loc::Reg(from)) => self.op(LOAD, to, Rm::Reg(from)),
+            _ => self.transfer(to, from),
+        }
+    }
+
+    // Copies other than those between general registers.
+    fn transfer(&mut self, to: Loc, from: Loc) {
         if to == from {
             return;
         }
         match (to, from) {
-            (Loc::Reg(to), Loc::Reg(r)) => self.op(LOAD, to, Rm::Reg(r)),
             (Loc::None, _) => {}
             (Loc::Reg(r), Loc::Num(n)) => self.number(r, n.into()),
             (Loc::Reg(r), Loc::Wide(i)) => self.number(r, self.homes.wide[i as usize]),
@@ -191,14 +205,29 @@ impl Code {
         self.op(0x0f00 | opcode, x, Rm::Reg(r));
     }
 
-    /// Carry out the queued copies as if they all happened at once.
-    pub(super) fn shuffle(&mut self) {
-        if let [(to, from)] = self.moves[..] {
-            self.moves.clear();
-            return self.copy(to, from);
+    /// Add a copy to those that `shuffle` carries out together.
+    #[inline]
+    pub(super) fn queue(&mut self, to: Loc, from: Loc) {
+        if to != from && to != Loc::None {
+            self.moves.push((to, from));
         }
+    }
+
+    /// Carry out the queued copies as if they all happened at once.
+    #[inline]
+    pub(super) fn shuffle(&mut self) {
+        match self.moves[..] {
+            [] => {}
+            [(to, from)] => {
+                self.moves.clear();
+                self.copy(to, from);
+            }
+            _ => self.order(),
+        }
+    }
+
+    fn order(&mut self) {
         let mut moves = std::mem::take(&mut self.moves);
-        moves.retain(|&(to, from)| to != from && to != Loc::None);
         while !moves.is_empty() {
             let ready = (0..moves.len()).find(|&i| moves.iter().all(|m| m.1 != moves[i].0));
             if let Some(i) = ready {

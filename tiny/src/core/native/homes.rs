@@ -1,7 +1,7 @@
 //! Give each value one home for its whole life in a single backward walk.
 //! The first use met is the last to run, so a register is taken there and
 //! is free again above the definition. A bit mask holds the free registers.
-use super::{ARG_NAT, ARGS, COUNT, End, Inst, REGS, Ssa, wide};
+use super::{ARG_NAT, ARGS, COUNT, End, Inst, REGS, Ssa, returning, wide};
 use crate::Bin;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,8 +102,8 @@ impl Homes {
         }));
     }
 
-    /// Return how many times to expand recursive calls in place.
-    pub(super) fn assign(&mut self, id: usize, f: &Ssa, returns: &[bool]) -> usize {
+    /// Also find the blocks that return. Return how many times to expand recursive calls in place.
+    pub(super) fn assign(&mut self, id: usize, f: &Ssa, returns: &mut [bool]) -> usize {
         self.values.clear();
         self.values.resize(f.values, Home::default());
         self.free = WORDS | DOUBLES;
@@ -139,7 +139,8 @@ impl Homes {
         // Parameters are numbered just before the values that follow them.
         let mut first = f.values;
         for (i, block) in f.blocks.iter().enumerate().rev() {
-            self.leave(f, block.end.clone(), i, returns[i]);
+            returns[i] = returning(f, i, returns);
+            self.leave(f, &block.end, i, returns[i]);
             for &(v, inst) in f.code[block.range()].iter().rev() {
                 if let Inst::Num(_) = inst {
                     first = v;
@@ -186,7 +187,7 @@ impl Homes {
     }
 
     // Values passed to a parameter try to share its register.
-    fn leave(&mut self, f: &Ssa, end: End, index: usize, returns: bool) {
+    fn leave(&mut self, f: &Ssa, end: &End, index: usize, returns: bool) {
         // The last instruction can leave its result in rax for the return.
         if returns
             && let Some(&(v, inst)) = f.code[f.blocks[index].range()].last()
@@ -195,7 +196,7 @@ impl Homes {
         {
             self.values[v].loc = Loc::Reg(0);
         }
-        let (to, values) = match end {
+        let (to, values) = match *end {
             End::Return(v) | End::Branch(v, ..) => return self.read(v, 0),
             End::ReturnPair(a, b) => {
                 self.read(a, 0);
@@ -245,23 +246,27 @@ impl Homes {
         }
     }
 
+    #[inline]
     fn read(&mut self, v: usize, near: u8) {
         let home = &mut self.values[v];
         home.uses += 1;
         if home.loc == Loc::None {
-            let (hint, double) = (home.hint, home.double);
-            self.take(v, [near, hint], if double { DOUBLES } else { WORDS });
+            self.take(v, near);
         }
     }
 
-    fn take(&mut self, v: usize, hints: [u8; 2], class: u32) {
+    fn take(&mut self, v: usize, near: u8) {
+        let Home { hint, double, .. } = self.values[v];
+        let class = if double { DOUBLES } else { WORDS };
         // A value from outside a loop stays in its register until the loop
         // ends, so nothing later in the loop can have used that register.
         let outside = self.loops.iter().find(|l| v < l.first);
         let open = class & self.free & !outside.map_or(0, |l| l.touched);
         let calls = outside.map_or(self.calls.len(), |l| l.calls);
-        let r = if let Some(&r) = hints.iter().find(|&&r| open >> r & 1 != 0) {
-            r
+        let r = if open >> near & 1 != 0 {
+            near
+        } else if open >> hint & 1 != 0 {
+            hint
         } else if open != 0 {
             31 - u8::try_from(open.leading_zeros()).unwrap()
         } else {
