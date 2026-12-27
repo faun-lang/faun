@@ -1,4 +1,6 @@
-use super::{Arg, BOOL, Bin, DATA, Data, Def, DefId, EXPR_DEPTH, Front, INT, Value};
+use super::{
+    Arg, BOOL, Bin, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, STARTED, Value,
+};
 use crate::check::Ty;
 use crate::standard::ty;
 use crate::{
@@ -36,8 +38,6 @@ impl<'a> Front<'a, '_> {
         }
         if self.frame.file.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
-            self.params(0)?;
-            self.take(Bar)?;
             if let Some(env) = self.captures.get(self.instances[self.frame.id].def.index()) {
                 let env = &self.environment[env.clone()];
                 let first = self.frame.arity - env.len();
@@ -45,6 +45,9 @@ impl<'a> Front<'a, '_> {
                     self.locals.push((name, Arg::Data(t), first + i));
                 }
             }
+            self.frame.outer = self.locals.len();
+            self.params(0)?;
+            self.take(Bar)?;
             let body = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(body);
         }
@@ -59,6 +62,42 @@ impl<'a> Front<'a, '_> {
         }
         self.params(0)?;
         self.body(d.end(), EXPR_DEPTH)
+    }
+
+    // The first instance checks g(x, f, y) -> f(x, y). Later calls can skip g.
+    pub(super) fn forward(file: &super::Index, d: Def, args: &[Arg]) -> Option<u16> {
+        let n = args.len();
+        let tokens = &file.tokens[d.start()..d.end()];
+        if n >= usize::from(STARTED / FORWARD)
+            || tokens.len() != n * 4 + 3
+            || tokens[0].kind != Ident
+        {
+            return None;
+        }
+        let i = args.iter().position(|a| matches!(a, Arg::Callback(_)))?;
+        let (head, call) = tokens.split_at(n * 2 + 3);
+        if head[n * 2 + 2].kind != Arrow || call[1].kind != CallParen {
+            return None;
+        }
+        let params = head[2..].iter().step_by(2).take(n);
+        let mut args = call[2..].chunks_exact(2);
+        for (p, name) in params.enumerate() {
+            let arg = if p == i {
+                call[0]
+            } else {
+                let a = args.next()?;
+                matches!(a[1].kind, Comma | RParen).then_some(())?;
+                a[0]
+            };
+            (name.kind == Ident && name.text(file.source) == arg.text(file.source)).then_some(())?;
+        }
+        Some(u16::try_from(i + 1).ok()? * FORWARD)
+    }
+
+    fn forwarded(&self, def: DefId) -> Option<usize> {
+        let first = crate::wide(self.heads[def.index()].checked_sub(1)?);
+        let index = (self.instances[first].state & !STARTED) / FORWARD;
+        Some(usize::from(index.checked_sub(1)?))
     }
 
     fn params(&mut self, start: usize) -> Option<()> {
@@ -90,12 +129,20 @@ impl<'a> Front<'a, '_> {
             ""
         } else {
             let name = self.take(Ident)?;
-            if self.locals[self.frame.base..].iter().any(|p| p.0 == name) {
-                return self.types.fail(format!("duplicate parameter {name}"));
-            }
+            self.available(name, self.locals.len())?;
             name
         };
         self.locals.push((name, arg, slot));
+        Some(())
+    }
+
+    pub(super) fn available(&mut self, name: &str, end: usize) -> Option<()> {
+        if self.locals[self.frame.base..end]
+            .iter()
+            .any(|p| p.0 == name)
+        {
+            return self.types.fail(format!("duplicate binding {name}"));
+        }
         Some(())
     }
 
@@ -480,8 +527,14 @@ impl<'a> Front<'a, '_> {
         let id = file.callback(self.frame.at)?;
         let d = file.defs[id];
         let def = DefId::new(file.base + id)?;
+        self.lambdas.push(def);
         let tokens = &file.tokens[d.start() + 1..d.end()];
         let bar = tokens.iter().position(|t| t.kind == Bar)?;
+        for t in &tokens[..bar] {
+            if t.kind == Ident {
+                self.available(t.text(file.source), self.locals.len())?;
+            }
+        }
         let start = self.environment.len();
         for i in bar + 1..tokens.len() {
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
@@ -537,7 +590,7 @@ impl<'a> Front<'a, '_> {
         // An argument's representation is part of the callee's specialization.
         if self.types.root(value.1) > crate::check::LAST
             && let Some((id, _)) = self.ssa.call_args(value.0)
-            && self.instances.get(id)?.state & super::STARTED == 0
+            && self.instances.get(id)?.state & STARTED == 0
         {
             self.force(id)?;
             self.call_length(id, value.0);
@@ -592,6 +645,25 @@ impl<'a> Front<'a, '_> {
                 .loaded
                 .first()
                 .is_some_and(|(_, f)| file.base >= f.base);
+        let force = eager || (self.depth > 0 && self.data.is_none());
+        if arity > 1
+            && !force
+            && let Some(i) = self.forwarded(def)
+            && let Arg::Callback(target) = args[i]
+            && self.instances[self.frame.id].def != target
+            && args
+                .iter()
+                .enumerate()
+                .all(|(j, a)| j == i || matches!(a, Arg::Data(INT | U64 | F64 | BOOL)))
+            && !self.definition(target).1.matched
+        {
+            // Captures travel after the ordinary parameters of a direct call.
+            let captured = self.slots(args[i]);
+            self.inputs[base + i..].rotate_left(captured);
+            args[i..].rotate_left(1);
+            let (id, t) = self.instance(target, &args[..arity - 1])?;
+            return self.call_bound(id, t, base);
+        }
         if eager {
             let mut pos = base;
             for arg in args.iter_mut() {
@@ -617,9 +689,7 @@ impl<'a> Front<'a, '_> {
                 .1
                 .second()
                 == 0;
-        if (eager || summarize || (self.depth > 0 && self.data.is_none()))
-            && self.instances[id].state & super::STARTED == 0
-        {
+        if (force || summarize) && self.instances[id].state & STARTED == 0 {
             self.force(id)?;
         }
         // Inline short numeric callbacks while a loop exit is still open.
@@ -671,12 +741,6 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn invoke(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
-        if (self.ssa.loops != 0 || self.kind() == Dot)
-            && self.instances[id].state & super::STARTED == 0
-            && self.types.root(t) > crate::check::LAST
-        {
-            self.force(id)?;
-        }
         let callback = Arg::Callback(self.instances[id].def);
         let count = self.slots(callback);
         if count != 0 {
@@ -685,6 +749,16 @@ impl<'a> Front<'a, '_> {
                 .rev()
                 .find(|p| p.1 == callback)?;
             self.inputs.extend(slot..slot + count);
+        }
+        self.call_bound(id, t, base)
+    }
+
+    fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
+        if (self.ssa.loops != 0 || self.kind() == Dot)
+            && self.instances[id].state & STARTED == 0
+            && self.types.root(t) > crate::check::LAST
+        {
+            self.force(id)?;
         }
         if self.consumes(id) {
             self.inputs[base] = self.copy_list(self.inputs[base]);

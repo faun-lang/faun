@@ -357,12 +357,15 @@ impl Front<'_, '_> {
     ) -> Option<Value> {
         if self.take(Bar).is_some() {
             let base = self.locals.len();
+            let outer = self.frame.outer;
             for (i, &v) in args.iter().enumerate() {
                 if i != 0 {
                     self.take(Comma)?;
                 }
+                self.frame.outer = self.locals.len();
                 self.pattern(v)?;
             }
+            self.frame.outer = base;
             self.take(Bar)?;
             let result = if dest.is_some() && self.kind() == faun_syntax::lex::Kind::LBrace {
                 self.record(next, dest)?
@@ -370,6 +373,7 @@ impl Front<'_, '_> {
                 self.expr(next)?
             };
             self.locals.truncate(base);
+            self.frame.outer = outer;
             return Some(result);
         }
         if let [v] = &args[..] {

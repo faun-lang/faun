@@ -50,15 +50,22 @@ impl Front<'_, '_> {
         }
         if self.take(LParen).is_some() {
             let (a, b) = self.split(value)?;
+            let base = self.locals.len();
             self.pattern(a)?;
             self.take(Comma)?;
             self.pattern(b)?;
+            if let [a, b] = &self.locals[base..]
+                && a.0 == b.0
+            {
+                return self.types.fail("duplicate pair binding");
+            }
             return self.end_args();
         }
         let name = self.take(Ident)?;
         if Some(name) == self.frame.host || (self.frame.id == 0 && name == "args") {
             return self.types.fail("unsupported local binding");
         }
+        self.available(name, self.frame.outer)?;
         let ty = self.types.root(value.1);
         if !matches!(ty, PAIR | RANGE | FLAGS | RECORD) {
             self.types.field(ty, true)?;

@@ -7,7 +7,7 @@ pub(crate) use crate::front::Data;
 use crate::{check::Ty, wide};
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
-    LBracket, Number, RBracket, RParen, StrStart, TypeIdent, Wild,
+    LBracket, Number, RBrace, RBracket, RParen, TypeIdent, Wild,
 };
 use faun_syntax::{
     Module,
@@ -42,7 +42,7 @@ pub(crate) struct Index<'a> {
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, Ty)>,
     signatures: Vec<Type>,
-    lambda_start: usize,
+    pub(super) lambda_start: usize,
     pub(super) unchecked: Option<(&'a Path, usize)>,
 }
 
@@ -72,7 +72,7 @@ impl Def {
     }
 }
 
-// Keep simple definitions first. The grammar appends the rest, including lambdas.
+// Keep deferred definitions first and lambda spans last.
 pub(crate) fn index<'a>(
     source: &'a str,
     tokens: &'a [Token],
@@ -84,13 +84,38 @@ pub(crate) fn index<'a>(
     let mut depth = 0usize;
     let mut signature = None;
     let mut guarded = false;
+    let mut lambdas: Vec<Def> = vec![];
+    // The next argument delimiter at the same depth ends the lambda.
+    let mut active: Vec<(usize, usize)> = vec![];
+    let mut parameters = false;
     for i in 1..file.tokens.len() {
         let prev = file.tokens[i - 1].kind;
         match file.tokens[i].kind {
             // A final else closes a guard. Let the grammar settle nested cases.
             faun_syntax::lex::Kind::KwElse => guarded = false,
-            CallParen | faun_syntax::lex::Kind::LParen => depth += 1,
-            RParen => depth = depth.checked_sub(1)?,
+            LBracket if prev == CallParen && depth == 1 => return None,
+            LBrace if parameters => depth += 1,
+            RBrace if parameters => depth = depth.checked_sub(1)?,
+            CallParen | faun_syntax::lex::Kind::LParen | LBracket => depth += 1,
+            RBracket => depth = depth.checked_sub(1)?,
+            Comma | RParen => {
+                if let Some(&(level, id)) = active.last()
+                    && level == depth
+                {
+                    if parameters {
+                        if tokens[i].kind == RParen {
+                            return None;
+                        }
+                        lambdas[id].arity = lambdas[id].arity.checked_add(1)?;
+                    } else {
+                        lambdas[id].end = i.try_into().ok()?;
+                        active.pop();
+                    }
+                }
+                if tokens[i].kind == RParen {
+                    depth = depth.checked_sub(1)?;
+                }
+            }
             Colon if depth == 0 && prev == Ident => {
                 if signature.replace(i - 1).is_some() {
                     return None;
@@ -100,10 +125,19 @@ pub(crate) fn index<'a>(
             Colon if i != 1 => return None,
             KwExpect | KwWhere => return None,
             Eq if depth != 0 => {}
-            Eq | LBrace | StrStart | Bar | KwReturn | Amp | Caret | Shl | Shr => {
+            Bar if parameters && active.last()?.0 == depth => parameters = false,
+            Bar if depth != 0 && !parameters && matches!(prev, CallParen | Comma) => {
+                parameters = true;
+                active.push((depth, lambdas.len()));
+                lambdas.push(Def {
+                    start: i.try_into().ok()?,
+                    arity: 1,
+                    ..Def::default()
+                });
+            }
+            Eq | LBrace | Bar | KwReturn | Amp | Caret | Shl | Shr => {
                 file.defs.last_mut()?.end = 0;
             }
-            LBracket if prev == CallParen => return None,
             Arrow | KwIf if prev == RParen && depth == 0 => {
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
@@ -125,7 +159,7 @@ pub(crate) fn index<'a>(
             _ => {}
         }
     }
-    if signature.is_some() || depth != 0 {
+    if signature.is_some() || depth != 0 || !active.is_empty() {
         return None;
     }
     // A zero end requests the grammar. A token per level also bounds deep
@@ -148,6 +182,13 @@ pub(crate) fn index<'a>(
     file.unchecked = Some((path, file.defs.len()));
     if mixed {
         file.read(tokens, None, path).ok()?;
+        lambdas.retain(|&d| file.enclosing(d).is_some());
+    } else {
+        file.lambda_start = file.defs.len();
+    }
+    file.defs.extend(lambdas);
+    if mixed {
+        file.defs[file.lambda_start..].sort_unstable_by_key(|d| d.start);
     }
     Some(file)
 }
@@ -366,6 +407,12 @@ impl<'a> Index<'a> {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn enclosing(&self, lambda: Def) -> Option<usize> {
+        let deferred = &self.defs[..self.unchecked?.1];
+        let i = deferred.partition_point(|d| d.end <= lambda.start);
+        (deferred.get(i)?.start < lambda.start).then_some(self.base + i)
     }
 
     pub(crate) fn callback(&self, start: usize) -> Option<usize> {

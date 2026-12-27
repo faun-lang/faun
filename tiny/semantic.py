@@ -18,7 +18,8 @@ def check(source, folder, cases):
                 env=dict(os.environ, TINY_TIME="1", FAUN_CACHE=str(folder / "cache")))
         assert p.returncode == 0, (source, mode, p.stderr)
         if mode == "demand" and source.name in ("main.fn", "score.fn"):
-            assert int(p.stderr.split()[-1]) == 8, (source, mode, p.stderr)
+            forward = source.name == "main.fn" and "TINY_NO_RECOGNITION" not in os.environ
+            assert int(p.stderr.split()[-1]) == (7 if forward else 8), (source, mode, p.stderr)
         images.append(image)
     for count in cases:
         outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5) for exe in images]
@@ -150,9 +151,56 @@ with TemporaryDirectory() as work:
     source = Path(work) / "nested.fn"
     source.write_text("apply(f, x) -> f(x)\nmain!(h) -> h.exit!(U8.wrap(apply(|x| apply(|y| x + y, 2), 1)))")
     check(source, Path(work), [0])
+    nested = source.read_text()
+    for invalid in ("|y| (x = x + y x)", "|x| x"):
+        source.write_text(nested.replace("|y| x + y", invalid))
+        reject(source)
+
+with TemporaryDirectory() as work:
+    source = Path(work) / "nested-map.fn"
+    source.write_text("""apply(f, x) -> f(x)
+score(n) -> List.range(4).map(|x| apply(|y| apply(|z| x + y + z + n, 3), 2)).sum()
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+""")
+    check(source, Path(work), [0, 1, 5])
+
+with TemporaryDirectory() as work:
+    source = Path(work) / "forward.fn"
+    source.write_text("""pass(x, f, y) -> f(x, y)
+add(a, b) -> a + b
+score(n) -> pass(n, add, 1) + pass(3, |x, y| n * x + y, 2)
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+""")
+    check(source, Path(work), [0, 2, 5])
+
+with TemporaryDirectory() as work:
+    source = Path(work) / "recursive.fn"
+    source.write_text("""run(f, x) -> f(x)
+inc(x) -> x + 2
+probe : U64 -> Int
+probe(x) -> if x > 0 then 2 else run(probe, 3)
+main!(h) -> h.exit!(U8.wrap(run(inc, 1) + probe(0)))
+""")
+    check(source, Path(work), [0])
 
 for body in ("-1.max(2)", "(-1).max(2)", "-3.add(4)", "if -4.0.sqrt() < 0.0 then 1 else 2"):
     with TemporaryDirectory() as work:
         source = Path(work) / "negate.fn"
         source.write_text(f"main!(h) -> h.exit!(U8.wrap({body}))")
         check(source, Path(work), [0])
+
+with TemporaryDirectory() as work:
+    source = Path(work) / "generic.fn"
+    source.write_text("""apply : (a -> b, a) -> b
+apply(f, x) -> f(x)
+score(n) -> apply(|x| x + n, n) + apply(|x| if x then 2 else 3, True)
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+""")
+    check(source, Path(work), [0, 1, 3])
+    # Both variables can have the same machine type at a call site.
+    for body in ("x", "f(0)", "f(x) + x", "f(f(x))"):
+        source.write_text(f"""apply : (a -> b, a) -> b
+apply(f, x) -> {body}
+main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
+""")
+        reject(source)

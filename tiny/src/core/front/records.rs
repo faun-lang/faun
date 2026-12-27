@@ -73,6 +73,7 @@ impl<'a> Front<'a, '_> {
                 return Some(());
             }
             let name = self.take(Ident)?;
+            self.available(name, self.frame.outer)?;
             let (field, ty) = self.field(v, name)?;
             if self.locals[base..].iter().any(|f| f.0 == name) {
                 return None;

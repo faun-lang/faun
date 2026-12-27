@@ -224,7 +224,7 @@ fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Resu
         };
         let heads = &heads[file.base..file.base + count];
         if !heads.contains(&0) {
-            if count == file.defs.len() {
+            if count == file.lambda_start {
                 faun_syntax::validate_tokens(&file.tokens, file.source)
                     .map_err(|error| modules::diagnostic(path, &[error]))?;
             }

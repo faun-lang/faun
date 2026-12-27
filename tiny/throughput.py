@@ -18,11 +18,12 @@ def scalar(levels, case="scalar"):
         expr = (f"if x < {i % 9} then x + {i} else x - {i}" if i >= leaves else
                 f"p{2*i}(x + 1) + p{2*i+1}(x - 1)")
         if case == "bindings":
-            expr = f"(y = x + 1 x = y - 1 {expr})"
+            lines.append(f"p{i}(v) -> (y = v + 1 x = y - 1 {expr})")
+            continue
         if case == "lambdas" and i >= leaves:
             expr = f"apply(|y| x + y + {i}, 1)"
         lines.append(f"p{i}(x) -> {expr}")
-    lines.append("main!(h) -> h.exit!(U8.wrap(p1(h.args!().size())))")
+    lines.append("main!(h) -> h.exit!(U8.wrap(p1(Int.of_nat(h.args!().size()))))")
 
     def value(i, x):
         if i >= leaves:
@@ -41,15 +42,16 @@ def callbacks(levels):
         lines.append(f"step{i}(x) -> x + {i}")
         children = f" + p{2*i}(x) + p{2*i+1}(x)" if 2*i <= count else ""
         lines.append(f"p{i}(x) -> apply(step{i}, x) + apply(step{i}, x + 1){children}")
-    lines.append("main!(h) -> h.exit!(U8.wrap(p1(h.args!().size())))")
+    lines.append("main!(h) -> h.exit!(U8.wrap(p1(Int.of_nat(h.args!().size()))))")
     return "\n".join(lines), sum(2*i + 3 for i in range(1, count + 1)) % 256
 
 
 def annotate(text, parameter):
+    result = "Nat" if parameter == "Tree" else "Int"
     lines = []
     for line in text.splitlines():
         if line.startswith("p") and "(Node" not in line:
-            lines.append(f"{line.split('(')[0]} : {parameter} -> Int")
+            lines.append(f"{line.split('(')[0]} : {parameter} -> {result}")
         lines.append(line)
     return "\n".join(lines)
 
@@ -108,7 +110,7 @@ def main():
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
     cases = parser.add_mutually_exclusive_group()
-    cases.add_argument("--bindings", action="store_true", help="bind and shadow locals in every body")
+    cases.add_argument("--bindings", action="store_true", help="bind two locals in every body")
     cases.add_argument("--lambdas", action="store_true", help="pass a capturing lambda at every leaf")
     cases.add_argument("--callbacks", action="store_true", help="exercise two calls per specialization of apply")
     parser.add_argument("--runs", type=int, default=27)

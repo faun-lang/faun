@@ -40,13 +40,14 @@ enum Length {
 
 const EXPR_DEPTH: u16 = 512;
 const STARTED: u16 = 1 << 15;
+const FORWARD: u16 = 1 << 9;
 
 struct Instance {
     def: DefId,
     start: u32,
     result: Ty,
     count: u16,
-    state: u16, // STARTED and the number of extra variants, capped at 256
+    state: u16, // STARTED, six bits for a forwarded callback, nine for extra variants
 }
 
 impl Instance {
@@ -63,6 +64,7 @@ struct Frame<'a> {
     id: usize,
     base: usize,
     arity: usize,
+    outer: usize, // end of locals a lambda cannot rebind
     host: Option<&'a str>,
 }
 
@@ -74,6 +76,7 @@ impl<'a> Frame<'a> {
             id,
             base,
             arity,
+            outer: base,
             host: None,
         }
     }
@@ -97,6 +100,7 @@ struct Front<'a, 's> {
     fuse: bool,
     recognize: bool,
     flags: u128,
+    lambdas: Vec<DefId>,
     captures: Vec<std::ops::Range<usize>>,
     environment: Vec<(&'a str, Ty)>,
     pairs: Vec<(Value, Value)>,
@@ -135,6 +139,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         depth: 0,
         data,
         flags: 0,
+        lambdas: vec![],
         captures: vec![],
         environment: vec![],
         pairs: vec![],
@@ -150,6 +155,15 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
     };
     if p.run(entry).is_none() {
         return Err(p.error());
+    }
+    // Recheck the enclosing definition if a callee ignored its lambda argument.
+    for &id in &p.lambdas {
+        if p.heads[id.index()] == 0 {
+            let (file, d) = p.definition(id);
+            if let Some(outer) = file.enclosing(d) {
+                p.heads[outer] = 0;
+            }
+        }
     }
     Ok(p.heads)
 }
@@ -258,7 +272,7 @@ impl<'a> Front<'a, '_> {
             }
             // Unresolved results in a mutual cycle can keep creating fresh keys.
             let initial = &mut self.instances[first];
-            if initial.state & !STARTED < 256 {
+            if initial.state % FORWARD < 256 {
                 initial.state += 1;
             } else if args.iter().any(|&arg| match arg {
                 Arg::Data(t) => t > LAST,
@@ -289,7 +303,11 @@ impl<'a> Front<'a, '_> {
             start: start.try_into().ok()?,
             count: args.len().try_into().ok()?,
             result,
-            state: 0,
+            state: if args.len() > 1 && d.signature == 0 && self.recognize && self.data.is_none() {
+                Self::forward(file, d, args).unwrap_or(0)
+            } else {
+                0
+            },
         });
         if d.signature != 0 {
             let Some(sig) = file.signature(d) else {
@@ -305,13 +323,15 @@ impl<'a> Front<'a, '_> {
         let mut resolve = |ty: Type, actual: Option<Ty>| match ty {
             Type::Data(t) => Some(Ty::from(t)),
             Type::Variable(name, list) => {
-                // Variables are numbered in order of first use.
                 let i = usize::from(name);
-                if i == bindings.len() {
-                    let t = actual?;
-                    bindings.push(if list { loops::item(t)? } else { t });
+                if i >= bindings.len() {
+                    bindings.resize(i + 1, None);
                 }
-                let value = *bindings.get(i)?;
+                if bindings[i].is_none() {
+                    let t = actual?;
+                    bindings[i] = Some(if list { loops::item(t)? } else { t });
+                }
+                let value = bindings[i]?;
                 if list {
                     loops::list_of(value)
                 } else {
@@ -320,6 +340,12 @@ impl<'a> Front<'a, '_> {
             }
             _ => None,
         };
+        // In (a -> b, a) -> b the second argument supplies the callback input.
+        for (&ty, &arg) in sig.args.iter().zip(&self.args[self.instances[id].args()]) {
+            if let (Type::Variable(..), Arg::Data(t)) = (ty, arg) {
+                resolve(ty, Some(self.types.root(t)))?;
+            }
+        }
         for (p, &ty) in sig.args.iter().enumerate() {
             let arg = &mut self.args[self.instances[id].args().start + p];
             match (*arg, ty) {
@@ -364,7 +390,12 @@ impl<'a> Front<'a, '_> {
 
     // Specialization can give two distinct type variables the same machine
     // type. Keep their identities through parameters, list heads and calls.
-    fn check_callbacks(&mut self, id: usize, sig: super::index::Signature<'_>) -> Option<()> {
+    fn check_callbacks(
+        &mut self,
+        id: usize,
+        body: usize,
+        sig: super::index::Signature<'_>,
+    ) -> Option<()> {
         use crate::Inst;
         fn variable(ty: Type) -> Option<u16> {
             let Type::Variable(name, _) = ty else {
@@ -401,6 +432,12 @@ impl<'a> Front<'a, '_> {
                 }
                 origin[*v] = variable(output);
             }
+        }
+        if let Type::Variable(name, false) = sig.result
+            && !self.definition(self.instances[id].def).1.matched
+            && origin[body] != Some(name)
+        {
+            return self.types.fail("wrong generic callback result");
         }
         Some(())
     }
@@ -449,7 +486,7 @@ impl<'a> Front<'a, '_> {
                 .iter()
                 .any(|a| matches!(a, Arg::Callback(_)))
         {
-            self.check_callbacks(id, file.signature(d)?)?;
+            self.check_callbacks(id, body, file.signature(d)?)?;
         }
         self.ssa.finish(end);
         if self.fuse && id == 0 {
@@ -529,7 +566,7 @@ fn limit_specializations_with_unresolved_arguments() {
         calls += &format!("_ = apply(step{i}, 1.5)\n");
     }
     build(&format!(
-        "apply(f, x) -> f(x)\n{defs}main!(h) -> (\n{calls}h.exit!(0))"
+        "apply(f, x) -> f(x) + x\n{defs}main!(h) -> (\n{calls}h.exit!(0))"
     ))
     .unwrap();
 

@@ -209,6 +209,9 @@ fn validate_reached_bodies() {
     build(pattern).unwrap();
     let chain = format!("List.range(1){}.size()", ".reverse()".repeat(1000));
     for body in [
+        "List.range(x).map(|x| x + 1).sum()",
+        "List.range(x).fold(0, |a, a| a)",
+        "List.range(x).map(|y| (x = x + 1 x + y)).sum()",
         "x << 1 + 2",
         "x ^ 2 & 1",
         "if True return 1 2",
@@ -261,4 +264,19 @@ fn interleaved_directives_still_use_the_full_grammar() {
     assert!(package.files[0].parsed.is_some());
     build(source).unwrap();
     assert!(build("export {f f(x) -> x main!(h) -> h.exit!(1)").is_err());
+}
+
+#[test]
+fn defer_lambda_arguments_and_check_ignored_bodies() {
+    let source = "apply(f, x) -> f(x)
+                  ignore(_, x) -> x
+                  run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
+                  main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
+    let package = load("test.fn", source).unwrap();
+    let files = package.index().unwrap();
+    assert_eq!(files[0].unchecked.unwrap().1, 4);
+    assert_eq!(files[0].defs.len(), 7);
+    build(source).unwrap();
+    assert!(build(&source.replace("missing(z)", "z + ")).is_err());
+    assert!(build(&format!("{source} # \u{202e}")).is_err());
 }
