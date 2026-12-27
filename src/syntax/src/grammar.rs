@@ -50,13 +50,14 @@ type Parsed<T> = Result<T, SyntaxError>;
 pub const DEEPEST: u32 = 1000;
 
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
-    parse_batches(tokens, source, usize::MAX, |_| {})
+    parse_batches(tokens, source, usize::MAX, std::iter::empty(), |_| {})
 }
 
 pub(crate) fn parse_batches(
     tokens: &[Token],
     source: &str,
     limit: usize,
+    checked: impl Iterator<Item = std::ops::Range<usize>>,
     mut visit: impl FnMut(&Module),
 ) -> File {
     // Limit the initial allocation even if a large file fails on its first line.
@@ -66,7 +67,14 @@ pub(crate) fn parse_batches(
         items: Vec::with_capacity(count / 12),
         tree: Tree::default(),
     };
-    let mut start = 0;
+    let mut checked = checked.peekable();
+    let mut skip = |parser: &mut Parser<'_>| {
+        while let Some(range) = checked.next_if(|range| range.start == parser.at) {
+            parser.seek(range.end);
+        }
+    };
+    skip(&mut parser);
+    let mut start = parser.at;
     let mut builder = ItemBuilder::new(source);
     parser.lines(Enclosing::File, |parser, read| {
         let item = builder.item(&mut parser.tree, read);
@@ -84,6 +92,7 @@ pub(crate) fn parse_batches(
             std::mem::swap(&mut module.tree, &mut parser.tree);
             start = parser.at;
         }
+        skip(parser);
     });
     module.tree = parser.tree;
     if parser.errors.len() >= ERRORS_SHOWN {

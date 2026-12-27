@@ -204,6 +204,26 @@ pub fn parse_tokens(
 pub fn parse_batches(
     source: &str,
     tokens: &[lex::Token],
+    visit: impl FnMut(&Module),
+) -> Result<(), Vec<SyntaxError>> {
+    parse_remaining(source, tokens, std::iter::empty(), visit)
+}
+
+/// Like [`parse_batches`], skipping complete, already checked definitions.
+/// Supply their token ranges in source order, excluding the end token.
+/// Token checks still run for the whole file.
+///
+/// # Errors
+///
+/// Returns the same syntax errors as [`parse`].
+///
+/// # Panics
+///
+/// Can panic if the tokens or ranges do not belong to this source.
+pub fn parse_remaining(
+    source: &str,
+    tokens: &[lex::Token],
+    checked: impl Iterator<Item = std::ops::Range<usize>>,
     mut visit: impl FnMut(&Module),
 ) -> Result<(), Vec<SyntaxError>> {
     let mut valid = true;
@@ -216,7 +236,7 @@ pub fn parse_batches(
             visit(m);
         }
     };
-    let file = grammar::parse_batches(tokens, source, 2048, &mut batch);
+    let file = grammar::parse_batches(tokens, source, 2048, checked, &mut batch);
     if file.errors.is_empty() && file.first_item_error.is_none() {
         batch(&file.module);
         if valid {

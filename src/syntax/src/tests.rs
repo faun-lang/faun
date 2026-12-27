@@ -345,3 +345,28 @@ fn batches_keep_definitions_together_and_check_every_body() {
         }
     }
 }
+
+#[test]
+fn batches_skip_only_checked_definitions_and_recover_in_the_whole_file() {
+    let source = "f(x) -> x\ng(x) -> x\nh(x) -> x\n";
+    let tokens = lex::lex(source).unwrap();
+    let mut names = Vec::new();
+    super::parse_remaining(source, &tokens, [0..6, 12..18].into_iter(), |module| {
+        for item in &module.items {
+            let Item::Clause(clause) = item else { panic!() };
+            names.push(clause.name.text(source));
+        }
+    })
+    .unwrap();
+    assert_eq!(names, ["g"]);
+    for (bad, comment) in [("(x + )", ""), ("_", ""), ("x", "# \u{202e}")] {
+        let text = format!("f(x) -> x {comment}\ng(x) -> {bad}\nh(x) -> x\n");
+        let tokens = lex::lex(&text).unwrap();
+        let end = tokens.len() - 1;
+        let checked = [0..6, end - 6..end].into_iter();
+        let errors = super::parse_remaining(&text, &tokens, checked, |_| {}).unwrap_err();
+        let expected = parse(&text).unwrap_err();
+        assert_eq!(errors[0].span, expected[0].span);
+        assert_eq!(errors[0].message.text, expected[0].message.text);
+    }
+}
