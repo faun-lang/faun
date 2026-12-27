@@ -1,9 +1,10 @@
 //! Bounds for the length of a returned list, or of a list in a field of the
 //! result.
 
+use super::partial::{self, Branch, Call, Domain};
 use crate::{
-    Body, Bounds, Expr, FnId, Program, ResultField, ReturnedPiece, SequenceOperation, TypeId,
-    TypeShape, recognised::Recognised, single_field, walk,
+    Arm, Body, Bounds, ConstId, CtorId, FnId, Program, ResultField, ReturnedPiece,
+    SequenceOperation, TypeId, TypeShape, recognised::Recognised, single_field, walk,
 };
 
 #[derive(Debug, Default)]
@@ -63,14 +64,6 @@ impl Lengths {
 }
 
 impl Piece {
-    fn same_field(&self, other: &Self) -> bool {
-        let count = |piece: &Self| match piece.length {
-            Length::Plus(count) | Length::PlusForwarded(count) => Some(count),
-            Length::Whole | Length::Slice => None,
-        };
-        self.field == other.field && self.argument == other.argument && count(self) == count(other)
-    }
-
     pub(super) fn bounds(&self, inputs: &[Bounds]) -> Bounds {
         let bounds = inputs[self.argument];
         match self.length {
@@ -86,15 +79,18 @@ pub(super) fn infer(
     slices: &[Vec<ReturnedPiece>],
     known: &Recognised,
 ) -> Vec<Lengths> {
+    let mut results = vec![false; program.types().len()];
     let mut lengths: Vec<_> = program
         .function_ids()
         .zip(slices)
         .map(|(id, pieces)| {
             let result = program.function(id).result;
+            let builder = counted(program, id, known);
+            results[result.index()] |= builder.is_some();
             let pieces: Vec<_> = pieces
                 .iter()
                 .filter_map(|piece| simplify(program, id, result, piece))
-                .chain(counted(program, id, known))
+                .chain(builder)
                 .collect();
             let cases = if pieces.iter().any(|piece| piece.field.is_some()) {
                 constructors(program, result)
@@ -104,11 +100,17 @@ pub(super) fn infer(
             Lengths { cases, pieces }
         })
         .collect();
-    for id in program.function_ids() {
+    // Only a function returning the same type as a counted builder could
+    // pass its result on. Avoid interpreting unrelated definitions.
+    for id in program
+        .function_ids()
+        .filter(|&id| results[program.function(id).result.index()])
+    {
         let Some(body) = program.function(id).body() else {
             continue;
         };
-        if let Some(piece) = forwarded(program, body, program.params(id).len(), &lengths) {
+        if let Some(piece) = Proof::Forward(&lengths).check(program, body, program.params(id).len())
+        {
             let stored = &mut lengths[id.index()];
             if stored.cases.is_empty() {
                 stored.cases = constructors(program, program.function(id).result);
@@ -117,45 +119,6 @@ pub(super) fn infer(
         }
     }
     lengths
-}
-
-/// Returns the counted field if every path of a definition ends in a call of a
-/// counted builder. The definition must pass its own parameters as the list and
-/// the count.
-fn forwarded(program: &Program, body: Body, params: usize, lengths: &[Lengths]) -> Option<Piece> {
-    match program.expr(body.tail) {
-        Expr::Match(_, arms) => {
-            let mut common: Option<Piece> = None;
-            for arm in program.arms(arms) {
-                let next = forwarded(program, arm.body, params, lengths)?;
-                if common
-                    .as_ref()
-                    .is_some_and(|piece| !piece.same_field(&next))
-                {
-                    return None;
-                }
-                common = Some(next);
-            }
-            common
-        }
-        Expr::Call(callee, args) => {
-            let args = program.atoms(args);
-            lengths[callee.index()].pieces.iter().find_map(|piece| {
-                let Length::Plus(count) = piece.length else {
-                    return None;
-                };
-                let argument = args[piece.argument].0.index();
-                let count = args[count].0.index();
-                (argument < params && count < params).then_some(Piece {
-                    field: piece.field,
-                    slot: piece.slot,
-                    argument,
-                    length: Length::PlusForwarded(count),
-                })
-            })
-        }
-        _ => None,
-    }
 }
 
 fn simplify(program: &Program, id: FnId, result: TypeId, piece: &ReturnedPiece) -> Option<Piece> {
@@ -219,88 +182,126 @@ fn constructors(program: &Program, result: TypeId) -> Vec<(usize, usize)> {
         .collect()
 }
 
-// Recognizes a loop that appends one element per step and returns the list in a
-// field, possibly next to other state. Only tail calls matter for the proof.
-// Other recursive calls build separate lists.
+/// A step must advance its spine and append exactly one element to a
+/// list returned at the base case. The append can precede a branch or be
+/// bound inside it. Only the value actually returned proves a length.
 fn counted(p: &Program, id: FnId, known: &Recognised) -> Option<Piece> {
     let params = p.params(id);
     let input = walk::spine(p, id)?;
     let (constructor, fields) = p.expr(input.done.body.tail).construction()?;
-    let proof = Step {
-        id,
-        count: input.subject,
-        rest: params.len() + input.recursive,
-        known,
-    };
-    proof.output(
-        p,
-        constructor,
-        fields,
-        input.step.body,
-        params.len() + p.fields(input.step.ctor).len(),
-    )
-}
-
-struct Step<'a> {
-    id: FnId,
-    count: usize,
-    rest: usize,
-    known: &'a Recognised,
-}
-
-impl Step<'_> {
-    fn output(
-        &self,
-        p: &Program,
-        constructor: crate::CtorId,
-        fields: crate::Range,
-        body: Body,
-        base: usize,
-    ) -> Option<Piece> {
-        let params = p.params(self.id);
-        for (index, field) in p.atoms(fields).iter().enumerate() {
-            let argument = field.0.index();
-            if argument >= params.len()
-                || argument == self.count
-                || crate::sequence::sequence(p, params[argument]).is_none()
-            {
-                continue;
-            }
-            if self.check(p, body, base, argument) {
-                let field = ResultField { constructor, index };
-                return Some(Piece {
-                    field: Some(field),
-                    slot: Some(slot(p, field)),
-                    argument,
-                    length: Length::Plus(self.count),
-                });
-            }
+    for (index, field) in p.atoms(fields).iter().enumerate() {
+        let argument = field.0.index();
+        if argument >= params.len()
+            || argument == input.subject
+            || crate::sequence::sequence(p, params[argument]).is_none()
+        {
+            continue;
         }
-        None
+        let proof = Proof::Step {
+            id,
+            known,
+            argument,
+            field: ResultField { constructor, index },
+            count: input.subject,
+            rest: params.len() + input.recursive,
+        };
+        let base = params.len() + p.fields(input.step.ctor).len();
+        if let Some(piece) = proof.check(p, input.step.body, base) {
+            return Some(piece);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Input(usize),
+    Appended,
+    Output(ResultField, usize, usize),
+    Unknown,
+}
+
+enum Proof<'a> {
+    Step {
+        id: FnId,
+        known: &'a Recognised,
+        argument: usize,
+        field: ResultField,
+        count: usize,
+        rest: usize,
+    },
+    Forward(&'a [Lengths]),
+}
+
+impl Proof<'_> {
+    fn check(mut self, p: &Program, body: Body, base: usize) -> Option<Piece> {
+        let args = (0..base).map(Value::Input);
+        let Value::Output(field, argument, count) = partial::inspect(p, &mut self, body, args)?
+        else {
+            return None;
+        };
+        let length = match self {
+            Self::Step { .. } => Length::Plus(count),
+            Self::Forward(_) => Length::PlusForwarded(count),
+        };
+        Some(Piece {
+            field: Some(field),
+            slot: Some(slot(p, field)),
+            argument,
+            length,
+        })
     }
 
-    fn check(&self, p: &Program, body: Body, base: usize, argument: usize) -> bool {
-        match p.expr(body.tail) {
-            Expr::Match(_, arms) => {
-                let at = base + p.bindings(body.bindings).len();
-                p.arms(arms)
-                    .iter()
-                    .all(|arm| self.check(p, arm.body, at + p.fields(arm.ctor).len(), argument))
+    fn result(&self, callee: FnId, args: &[Value]) -> Option<Value> {
+        use Value::{Appended, Input, Output};
+        match *self {
+            Self::Step {
+                id,
+                known,
+                argument,
+                field,
+                count,
+                rest,
+            } => {
+                if callee == id {
+                    return (args[count] == Input(rest) && args[argument] == Appended)
+                        .then_some(Output(field, argument, count));
+                }
+                (known.sequence(callee) == Some(SequenceOperation::Append)
+                    && args[0] == Input(argument))
+                .then_some(Appended)
             }
-            Expr::Call(f, args) if f == self.id => {
-                let args = p.atoms(args);
-                let next = args[argument].0.index();
-                args[self.count].0.index() == self.rest
-                    && walk::bound(p, body, base, next).is_some_and(|e| match p.expr(e) {
-                        Expr::Call(g, a)
-                            if self.known.sequence(g) == Some(SequenceOperation::Append) =>
-                        {
-                            p.atoms(a)[0].0.index() == argument
-                        }
-                        _ => false,
-                    })
-            }
-            _ => false,
+            Self::Forward(lengths) => lengths[callee.index()].pieces.iter().find_map(|piece| {
+                let Length::Plus(count) = piece.length else {
+                    return None;
+                };
+                let (Input(arg), Input(n)) = (args[piece.argument], args[count]) else {
+                    return None;
+                };
+                Some(Output(piece.field?, arg, n))
+            }),
         }
+    }
+}
+
+impl Domain for Proof<'_> {
+    type Value = Value;
+
+    fn constant(&mut self, _: ConstId) -> Option<Value> {
+        Some(Value::Unknown)
+    }
+
+    fn construct(&mut self, _: CtorId, _: Vec<Value>) -> Option<Value> {
+        Some(Value::Unknown)
+    }
+
+    fn call(&mut self, callee: FnId, args: Vec<Value>, _: usize) -> Option<Call<Value>> {
+        Some(Call::Return(
+            self.result(callee, &args).unwrap_or(Value::Unknown),
+        ))
+    }
+
+    fn branch(&mut self, _: &Value, _: &[Arm]) -> Option<Branch<Value>> {
+        Some(Branch::agree(|_| Value::Unknown))
     }
 }

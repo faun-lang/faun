@@ -3209,3 +3209,45 @@ fn stops_filter_with_a_conditional_accumulator() {
         },
     );
 }
+
+/// Both alternatives must advance the same parameter by one, regardless
+/// of which element they choose. A wrapper may reorder the arguments.
+#[test]
+fn counts_conditional_appends_and_forwards_the_length() {
+    for skip in [false, true] {
+        let (mut p, w) = walks();
+        let pair = p.declare_type("Pair");
+        p.define_type(pair, &[constructor("Pair", &[w.bool_, w.list])]);
+        let result = p.ctor_at(pair, 0);
+        let append = lists::append(&mut p, w.list);
+        let build = p.declare("build", &[w.nat, w.bool_, w.list], pair);
+        p.define(build, |b, args| {
+            b.match_(args[0], w.nat, |b, ctor, fields| {
+                if ctor == w.zero {
+                    return b.con(result, &[args[1], args[2]]);
+                }
+                let next = b.match_(args[1], w.bool_, |b, tag, _| {
+                    if tag == w.true_ {
+                        b.call(append, &[args[2], args[0]])
+                    } else if skip {
+                        args[2]
+                    } else {
+                        b.call(append, &[args[2], fields[0]])
+                    }
+                });
+                b.call(build, &[fields[0], args[1], next])
+            })
+        });
+        let wrapper = p.declare("wrapper", &[w.list, w.bool_, w.nat], pair);
+        p.define(wrapper, |b, args| {
+            b.call(build, &[args[2], args[1], args[0]])
+        });
+        p.set_entry(wrapper);
+        validate(&p).unwrap();
+        let slices = vec![vec![]; p.functions().len()];
+        let facts = crate::returned_lengths::infer(&p, &slices, &p.recognised());
+        assert_eq!(facts[build.index()].builder(), (!skip).then_some((2, 0)));
+        let field = facts[wrapper.index()].counted_field();
+        assert_eq!(field.map(|f| (f.onto, f.count)), (!skip).then_some((0, 2)));
+    }
+}
