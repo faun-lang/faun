@@ -545,7 +545,11 @@ impl<'a> Front<'a, '_> {
             }
         }
         let (target, ty) = self.instance(def, args)?;
-        let fused = self.fuse(target, &values);
+        let fused = if f.element.is_none() {
+            self.fuse(target, &values)
+        } else {
+            None
+        };
         let expr = fused.unwrap_or(Expr::Resolved(target, values));
         Ok((expr, ty))
     }

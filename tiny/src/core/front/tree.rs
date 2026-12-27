@@ -11,13 +11,14 @@ pub(super) enum Fact {
     Repeat,
     Uniform,
     Offset,
-    Fold(i64, i64),
+    Fold(u32, i64, i64), // child traversals, label coefficient, constant
+    Select(usize, usize),
     Chain,
     Progression(i64),
     Head,
     Accumulate,
 }
-use Fact::{Accumulate, Chain, Fold, Head, Offset, Progression, Repeat, Uniform};
+use Fact::{Accumulate, Chain, Fold, Head, Offset, Progression, Repeat, Select, Uniform};
 
 impl<'a> Front<'a, '_> {
     pub(super) fn fact(&self, id: usize, arity: usize, body: usize) -> Option<Fact> {
@@ -41,17 +42,7 @@ impl<'a> Front<'a, '_> {
             Node(ref args, _) if arity == 1 && args.iter().all(|&v| matches!(e[v], Param(0))) => {
                 Some(Repeat)
             }
-            Expr::Case { empty, node, .. } => match (arity, &e[empty]) {
-                (1, Num(0)) if matches!(e[node], Field(_)) => Some(Head),
-                (1, Num(0)) => {
-                    let mut seen = 0;
-                    let (a, b) = reader(e, node, id, &mut seen)?;
-                    (seen == data.mask).then_some(Fold(a, b))
-                }
-                (2, Empty) if offset(e, id, node, data) => Some(Offset),
-                (2, Param(1)) if accumulator(e, id, node, data) => Some(Accumulate),
-                _ => None,
-            },
+            Expr::Case { empty, node, .. } => case(e, data, id, arity, empty, node),
             _ if arity == 1 => self.compose(body),
             _ => None,
         }
@@ -90,22 +81,26 @@ impl<'a> Front<'a, '_> {
     fn compose(&self, v: usize) -> Option<Fact> {
         let e = &self.out.exprs;
         if let Binary(Add, left, right) = e[v] {
-            let Fold(a, b) = self.compose(left)? else {
+            let Fold(width, a, b) = self.compose(left)? else {
                 return None;
             };
-            let Fold(weight, bias) = self.compose(right)? else {
+            let Fold(other, weight, bias) = self.compose(right)? else {
                 return None;
             };
-            return Some(Fold(a.wrapping_add(weight), b.wrapping_add(bias)));
+            return (width == other).then_some(Fold(
+                width,
+                a.wrapping_add(weight),
+                b.wrapping_add(bias),
+            ));
         }
         let Resolved(target, args) = &e[v] else {
             return None;
         };
-        let Fold(a, b) = self.instances[*target].fact? else {
+        let Fold(width, a, b) = self.instances[*target].fact? else {
             return None;
         };
         match &e[args[0]] {
-            Param(0) => Some(Fold(a, b)),
+            Param(0) => Some(Fold(width, a, b)),
             Resolved(map, fields)
                 if matches!(self.instances[*map].fact, Some(Offset))
                     && matches!(e[fields[0]], Param(0)) =>
@@ -113,10 +108,24 @@ impl<'a> Front<'a, '_> {
                 let Num(shift) = e[fields[1]] else {
                     return None;
                 };
-                Some(Fold(a, b.wrapping_add(shift.wrapping_mul(a))))
+                Some(Fold(width, a, b.wrapping_add(shift.wrapping_mul(a))))
             }
             _ => None,
         }
+    }
+
+    // Duplicating a count is cheap and safe for simple scalar operands.
+    fn depth(&self, value: usize) -> Option<usize> {
+        let e = &self.out.exprs;
+        let Resolved(builder, inputs) = &e[value] else {
+            return None;
+        };
+        let Uniform = self.instances[*builder].fact? else {
+            return None;
+        };
+        let atom = |i: usize| matches!(e[i], Param(_) | Num(_) | Expr::Argc(_));
+        let n = inputs[0];
+        (atom(n) || matches!(e[n],Binary(_,a,b) if atom(a)&&atom(b))).then_some(n)
     }
 
     pub(super) fn fuse(&mut self, target: usize, args: &[usize]) -> Option<Expr<'a>> {
@@ -126,16 +135,43 @@ impl<'a> Front<'a, '_> {
             return None;
         };
         let builder = self.instances[*builder].fact?;
+        if let (Fold(width, weight, bias), Select(left, right)) = (action, builder) {
+            let Node(fields, _) = &e[inputs[0]] else {
+                return None;
+            };
+            let yes = self.depth(fields[left])?;
+            let no = self.depth(fields[right])?;
+            let test = inputs[1];
+            // The source evaluates both children. Preserve that behavior
+            // when either count could fail to reach zero.
+            let depth = self.add(Expr::If(test, yes, no));
+            let levels = self.add(Expr::Levels(depth, width, weight, bias));
+            let sum = self.add(Expr::Sum(levels));
+            let zero = self.add(Num(0));
+            let slow = self.add(Resolved(target, args.to_vec()));
+            let first = self.add(Binary(Bin::Ge, yes, zero));
+            let second = self.add(Binary(Bin::Ge, no, zero));
+            let guarded = self.add(Expr::If(second, sum, slow));
+            return Some(Expr::If(first, guarded, slow));
+        }
+        self.series(action, builder, args)
+    }
+
+    fn series(&mut self, action: Fact, builder: Fact, args: &[usize]) -> Option<Expr<'a>> {
+        let e = &self.out.exprs;
+        let Resolved(_, inputs) = &e[args[0]] else {
+            return None;
+        };
         let n = inputs[0];
         if !positive(e, n) {
             return None;
         }
-        let (weight, bias) = match (action, builder) {
-            (Fold(a, b), Uniform) => (a, b),
+        let (fanout, weight, bias) = match (action, builder) {
+            (Fold(width, a, b), Uniform) => (width, a, b),
             (Accumulate, Chain)
                 if matches!(e[inputs[1]], Empty) && matches!(e[args[1]], Num(0)) =>
             {
-                (1, 0)
+                (1, 1, 0)
             }
             (Head, Progression(step)) if matches!(e[inputs[2]], Empty) => {
                 // After n prepends the last value produced is the head.
@@ -148,7 +184,6 @@ impl<'a> Front<'a, '_> {
             }
             _ => return None,
         };
-        let fanout = self.data?.mask.count_ones();
         let levels = self.add(Expr::Levels(n, fanout, weight, bias));
         Some(Expr::Sum(levels))
     }
@@ -235,4 +270,34 @@ fn progression(e: &[Expr<'_>], id: usize, step: usize) -> Option<Fact> {
             .enumerate()
             .all(|(i, &v)| matches!(e[v],Param(p) if p==1+usize::from(mask & (1<<i)!=0))))
     .then_some(Progression(stride))
+}
+
+fn case(
+    e: &[Expr<'_>],
+    data: Data<'_>,
+    id: usize,
+    arity: usize,
+    empty: usize,
+    node: usize,
+) -> Option<Fact> {
+    match (arity, &e[empty]) {
+        (1, Num(0)) if matches!(e[node], Field(_)) => Some(Head),
+        (1, Num(0)) => {
+            let mut seen = 0;
+            let (a, b) = reader(e, node, id, &mut seen)?;
+            Some(Fold(seen.count_ones(), a, b))
+        }
+        (2, Empty)
+            if let Expr::If(test, yes, no) = e[node]
+                && matches!(e[test], Param(1))
+                && let (Field(left), Field(right)) = (&e[yes], &e[no])
+                && left != right
+                && data.fields == 2 =>
+        {
+            Some(Select(*left, *right))
+        }
+        (2, Empty) if offset(e, id, node, data) => Some(Offset),
+        (2, Param(1)) if accumulator(e, id, node, data) => Some(Accumulate),
+        _ => None,
+    }
 }

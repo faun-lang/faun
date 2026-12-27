@@ -1,0 +1,10 @@
+Tree : [Empty, Node(Nat, Tree, Tree)]
+
+tree(n) -> if n == 0 then Empty else Node(n, tree(n - 1), tree(n - 1))
+update(Empty, _) -> Empty
+update(Node(x, l, r), flag) -> if flag then Node(x + 1, update(l, False), r) else Node(x + 2, l, update(r, True))
+sum(Empty) -> 0
+sum(Node(x, l, r)) -> x + sum(l) + sum(r)
+score(t) -> sum(update(t, True)) + sum(t)
+
+main!(h) -> h.exit!(U8.wrap(score(tree(h.args!().size()))))

@@ -52,6 +52,7 @@ def expected(name, count):
     return {
         "tree": nodes, "wild": count, "step": count - 1,
         "choice": nodes if count < 3 else 2 * nodes + 1,
+        "update": labels * 2 + count + count // 2,
         "shared": nodes * 2, "rebuild": labels * 2 + nodes * 3,
         "tail": length * (length + 1) // 2,
         "drop": 3 * length,
@@ -176,7 +177,8 @@ def reject(args):
 
 def check(args, writer):
     reject(args)
-    heavy = {"tree": 18, "shared": 22, "rebuild": 17, "irregular": 26, "tail": 47, "drop": 47}
+    heavy = {"tree": 18, "shared": 22, "rebuild": 17, "irregular": 26,
+             "tail": 47, "drop": 47, "wild": 18, "choice": 17, "update": 17}
     for source in sorted(CASES.glob("*.fn")):
         name, text = source.stem, source.read_text()
         with TemporaryDirectory() as work:
