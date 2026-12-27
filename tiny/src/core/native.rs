@@ -5,7 +5,7 @@ mod carry;
 mod float;
 
 use crate::elf::{BASE, HEADERS, headers};
-use crate::{Bin, End, Inst, Ssa};
+use crate::{Bin, End, Inst, Ssa, wide};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
@@ -295,12 +295,13 @@ impl Code {
                     }
                     Inst::Field(base, field) => {
                         self.slot(0x8b, *base);
-                        self.out.extend([0x48, 0x8b, 0x40, field_offset(*field)]);
+                        self.out
+                            .extend([0x48, 0x8b, 0x40, field_offset(wide(*field))]);
                     }
                     Inst::Alloc(fields, mask) => self.alloc(fields.get(&f.operands), *mask),
                     Inst::Literal(data) => {
                         self.out.extend([0x48, 0x8d, 0x05]); // lea rax,[rip+disp32]
-                        let words = &f.literals[data.start as usize..data.end as usize];
+                        let words = &f.literals[wide(data.start)..wide(data.end)];
                         self.data.push((self.out.len(), words.to_vec()));
                         self.out.extend([0; 4]);
                     }
@@ -309,17 +310,17 @@ impl Code {
                         self.out.extend([0x48, 0x8b, 0]); // mov rax,[rax]
                     }
                     Inst::Read(ptr, index) => {
-                        self.slot(0x8b, *index);
+                        self.slot(0x8b, wide(*index));
                         self.out.extend([0x49, 0x89, 0xc6]); // mov r14,rax
-                        self.slot(0x8b, *ptr);
+                        self.slot(0x8b, wide(*ptr));
                         self.out.extend([0x4a, 0x8b, 0x44, 0xf0, 8]); // mov rax,[rax+r14*8+8]
                     }
                     Inst::Store(ptr, index, item) => {
-                        self.slot(0x8b, *index);
+                        self.slot(0x8b, wide(*index));
                         self.out.extend([0x49, 0x89, 0xc6]);
-                        self.slot(0x8b, *ptr);
+                        self.slot(0x8b, wide(*ptr));
                         self.out.extend([0x4e, 0x8d, 0x74, 0xf0, 8]); // lea r14,[rax+r14*8+8]
-                        self.slot(0x8b, *item);
+                        self.slot(0x8b, wide(*item));
                         self.out.extend([0x49, 0x89, 0x06]);
                         self.rax = None;
                         continue;
@@ -339,7 +340,7 @@ impl Code {
                                     | Bin::Or
                             )
                             && once
-                            && *b == *value
+                            && wide(*b) == *value
                             && let Ok(n) = i32::try_from(*n)
                         {
                             immediate = Some(n);
@@ -355,13 +356,13 @@ impl Code {
                             && let Bin::FCompare(code @ (1 | 2 | 5 | 6)) = *op
                         {
                             let (x, y) = if code > 4 { (*a, *b) } else { (*b, *a) };
-                            let left = self.input(x, 0);
-                            let right = self.input(y, 1);
+                            let left = self.input(wide(x), 0);
+                            let right = self.input(wide(y), 1);
                             self.sse(0x2e, left, right); // ucomisd
                             branch = if code & 1 != 0 { 0x86 } else { 0x82 };
                             break;
                         }
-                        if self.float(*op, *a, *b, *value, last) {
+                        if self.float(*op, wide(*a), wide(*b), *value, last) {
                             self.rax = None;
                             continue;
                         }
@@ -378,7 +379,7 @@ impl Code {
                         self.out.extend([0x49, 0x96]); // xchg rax,r14
                     }
                     Inst::Binary(op, a, b) => {
-                        let cc = self.binary(*op, *a, *b, immediate.take());
+                        let cc = self.binary(*op, wide(*a), wide(*b), immediate.take());
                         if cc != 0 {
                             if once && last && matches!(block.end, End::Branch(..)) {
                                 branch = cc ^ 0x11; // setcc to the opposite near jump
@@ -425,7 +426,7 @@ impl Code {
                 }
                 self.rax = Some(*value);
                 let reuse = matches!(next, Some(Inst::Call(_,args)) if args.get(&f.operands)==std::slice::from_ref(value))
-                    || matches!(next,Some(Inst::Binary(Bin::Add|Bin::Mul,_,b)) if b==value);
+                    || matches!(next,Some(Inst::Binary(Bin::Add|Bin::Mul,_,b)) if wide(*b)==*value);
                 if !once || (!reuse && !last) {
                     self.slot(0x89, *value);
                 }
@@ -539,7 +540,7 @@ impl Code {
             if copy {
                 self.slot(0x8b, first);
             }
-            self.slot(0x3b, bound);
+            self.slot(0x3b, wide(bound));
             self.out.push(0x0f);
             self.link(0x8c, start + header + 1);
         }
@@ -749,10 +750,10 @@ impl Inst {
 
     pub(crate) fn inputs(&self, operands: &[usize], mut mark: impl FnMut(usize)) {
         match self {
-            Self::Store(a, b, c) => [*a, *b, *c].into_iter().for_each(mark),
+            Self::Store(a, b, c) => [*a, *b, *c].into_iter().for_each(|x| mark(wide(x))),
             Self::Read(a, b) | Self::Binary(_, a, b) => {
-                mark(*a);
-                mark(*b);
+                mark(wide(*a));
+                mark(wide(*b));
             }
             Self::Call(_, args) | Self::Alloc(args, _) => {
                 args.get(operands).iter().copied().for_each(mark)

@@ -1,5 +1,5 @@
 //! Keep floating intermediates in XMM registers across loops and tail calls.
-use super::{Bin, Code, Inst, REGS, Ssa};
+use super::{Bin, Code, Inst, REGS, Ssa, wide};
 
 impl Bin {
     pub(super) fn floating(self) -> bool {
@@ -48,8 +48,8 @@ impl Code {
                     continue;
                 }
                 self.xmm[v] = match *inst {
-                    Inst::Binary(_, a, _) if temps >> a & 1 != 0 && self.shared[a] == 1 => {
-                        self.xmm[a]
+                    Inst::Binary(_, a, _) if temps >> a & 1 != 0 && self.shared[wide(a)] == 1 => {
+                        self.xmm[wide(a)]
                     }
                     _ => allocate(),
                 };

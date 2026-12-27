@@ -8,12 +8,12 @@ pub(super) fn sum(module: &Module, mut input: usize, out: &mut Ssa) -> usize {
         let limit = expression(module, n, out, None);
         return out.fold(Source::Range(limit), |out, i, acc| {
             let k = out.bind(Inst::Num(i64::from(fanout)));
-            let sub = out.bind(Inst::Binary(Bin::Mul, acc, k));
+            let sub = out.binary(Bin::Mul, acc, k);
             let weight = out.bind(Inst::Num(a));
-            let term = out.bind(Inst::Binary(Bin::Mul, i, weight));
+            let term = out.binary(Bin::Mul, i, weight);
             let c = out.bind(Inst::Num(a.wrapping_add(b)));
-            let here = out.bind(Inst::Binary(Bin::Add, term, c));
-            out.bind(Inst::Binary(Bin::Add, sub, here))
+            let here = out.binary(Bin::Add, term, c);
+            out.binary(Bin::Add, sub, here)
         });
     }
     // Walk from the sum to the source. The last step collected runs first.
@@ -61,5 +61,5 @@ fn accumulate(
         }
         steps = rest;
     }
-    out.bind(Inst::Binary(Bin::Add, acc, item))
+    out.binary(Bin::Add, acc, item)
 }

@@ -46,7 +46,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         };
         for (i, value) in values.into_iter().enumerate() {
             let at = self.ssa.bind(Inst::Num(i64::try_from(i).ok()?));
-            self.ssa.bind(Inst::Store(dst, at, value?));
+            self.ssa.store(dst, at, value?);
         }
         Some((dst, RECORD))
     }
@@ -60,7 +60,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn field(&mut self, v: usize, name: &str) -> Option<Value> {
         let fields = &self.frame.file.fields;
         let i = fields.iter().position(|f| f.0 == name)?;
-        Some((self.ssa.bind(Inst::Field(v, i)), fields[i].1))
+        Some((self.ssa.field(v, i), fields[i].1))
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {

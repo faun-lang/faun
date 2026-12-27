@@ -49,7 +49,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             for (v, inst) in &b.code {
                 match inst {
                     Inst::Literal(xs) if xs.is_empty() => empty |= bit(*v),
-                    Inst::Store(_, _, x) => shared |= bit(*x),
+                    Inst::Store(_, _, x) => shared |= bit(crate::wide(*x)),
                     Inst::Call(RESTORE, _) => continue,
                     Inst::Call(f, _) if *f >= ARG_NAT || self.consumes(*f) => fresh |= bit(*v),
                     Inst::Call(f, _)

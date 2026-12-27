@@ -110,20 +110,26 @@ pub(crate) struct Args(u32);
 #[derive(Debug)]
 pub(crate) enum Inst {
     Alloc(Args, u8),
-    Field(usize, usize),
+    Field(usize, u32),
     Retain(usize),
     Release(usize),
     Recycle(usize),
     Literal(std::ops::Range<u32>),
     Length(usize),
-    Read(usize, usize),
-    Store(usize, usize, usize),
+    Read(u32, u32),
+    Store(u32, u32, u32),
     Num(i64),
     Argc,
-    Binary(Bin, usize, usize),
+    Binary(Bin, u32, u32),
     Call(usize, Args),
     Second, // second result of the preceding call
 }
+const _: () = assert!(size_of::<Inst>() == 16);
+
+fn wide(index: u32) -> usize {
+    usize::try_from(index).unwrap()
+}
+
 #[derive(Debug)]
 pub(crate) enum End {
     Return(usize),

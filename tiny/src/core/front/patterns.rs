@@ -47,7 +47,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let z = self.ssa.bind(Inst::Num(0));
         let dst = self.ssa.call(ARRAY, &[z, v.0]);
         let (header, i) = self.ssa.loop_start(v.0, z, z, None);
-        self.ssa.bind(Inst::Store(dst, i, i));
+        self.ssa.store(dst, i, i);
         self.ssa.loop_end(header, i, i + 1, None);
         (dst, WORDS)
     }
@@ -87,7 +87,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let dst = self.ssa.call(ARRAY, &[zero, n]);
         for (i, x) in values.into_iter().enumerate() {
             let at = self.ssa.bind(Inst::Num(i.try_into().ok()?));
-            self.ssa.bind(Inst::Store(dst, at, x));
+            self.ssa.store(dst, at, x);
         }
         Some((tail.map_or(dst, |v| self.concat(dst, v)), t))
     }
@@ -168,7 +168,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                     (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
                     self.take(CallParen)?;
                     let one = self.ssa.bind(Inst::Num(1));
-                    let n = self.ssa.bind(Inst::Binary(Bin::Sub, v, one));
+                    let n = self.ssa.binary(Bin::Sub, v, one);
                     self.pattern((n, INT))?;
                     self.end_args()?;
                     (v, true)
@@ -186,8 +186,8 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             covered &= if nonempty { mask } else { !mask };
             let zero = self.ssa.bind(Inst::Num(0));
             let cmp = if nonempty { Bin::Ne } else { Bin::Eq };
-            let ok = self.ssa.bind(Inst::Binary(cmp, x, zero));
-            test = Some(test.map_or(ok, |a| self.ssa.bind(Inst::Binary(Bin::And, a, ok))));
+            let ok = self.ssa.binary(cmp, x, zero);
+            test = Some(test.map_or(ok, |a| self.ssa.binary(Bin::And, a, ok)));
         }
         self.end_args()?;
         if covered == 0 {
@@ -201,7 +201,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         for (v, t, list, head, tail) in fields {
             if head != "_" {
                 let zero = self.ssa.bind(Inst::Num(0));
-                let x = self.ssa.bind(Inst::Read(v, zero));
+                let x = self.ssa.read(v, zero);
                 self.locals.push((head, Arg::Data(t), x));
             }
             if tail != "_" {

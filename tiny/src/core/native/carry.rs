@@ -1,6 +1,6 @@
 //! In a pure recurrence, earlier terms are available in registers. A step
 //! can combine them with wrapping arithmetic in any order.
-use super::{Bin, Code, End, FILL, Inst, REGS, SET, Ssa, patch};
+use super::{Bin, Code, End, FILL, Inst, REGS, SET, Ssa, patch, wide};
 
 type Operation = (Bin, usize, usize);
 
@@ -31,7 +31,7 @@ impl Code {
         else {
             return None;
         };
-        if body.arity != 1 || limit != bound || test != *condition {
+        if body.arity != 1 || limit != wide(bound) || test != *condition {
             return None;
         }
         let constant = match seed.code[..] {
@@ -73,18 +73,19 @@ impl Code {
         else {
             return None;
         };
+        let stride = wide(*stride);
         let set = set.get(&body.operands);
         let args = args.get(&body.operands);
         if test != condition
-            || len != bound
+            || len != wide(bound)
             || xs != list
             || *at != index
             || *target != id
             || *answer != result
-            || set != &[list, index, *flag]
+            || set != &[list, wide(index), *flag]
             || args.get(list) != Some(updated)
-            || args.get(index) != Some(next)
-            || args.get(*stride) != Some(stride)
+            || args.get(wide(index)) != Some(next)
+            || args.get(stride) != Some(&stride)
         {
             return None;
         }
@@ -92,7 +93,7 @@ impl Code {
         self.rax = None;
         self.frame = false;
         self.out.extend([0xb1, u8::try_from(*value).ok()?]); // mov cl,flag
-        self.call(FILL, &[list, index, *stride], true, None, &[], None);
+        self.call(FILL, &[list, wide(index), stride], true, None, &[], None);
         Some(())
     }
 
@@ -138,7 +139,7 @@ fn step(id: usize, body: &Ssa, width: usize, result: usize) -> Option<(Vec<Opera
     for (value, inst) in &body.blocks[2].code {
         match inst {
             Inst::Num(n) => numbers[*value] = usize::try_from(*n).ok(),
-            Inst::Binary(Bin::Sub, 0, x) => offsets[*value] = numbers[*x],
+            Inst::Binary(Bin::Sub, 0, x) => offsets[*value] = numbers[wide(*x)],
             Inst::Call(target, args) if *target == id => {
                 let [index] = args.get(&body.operands)[..] else {
                     return None;
@@ -151,7 +152,7 @@ fn step(id: usize, body: &Ssa, width: usize, result: usize) -> Option<(Vec<Opera
                 slots[*value] = Some(distance);
             }
             Inst::Binary(op @ (Bin::Add | Bin::Sub | Bin::Mul), a, b) => {
-                ops.push((*op, slots[*a]?, slots[*b]?));
+                ops.push((*op, slots[wide(*a)]?, slots[wide(*b)]?));
                 slots[*value] = Some(width + ops.len());
             }
             _ => return None,

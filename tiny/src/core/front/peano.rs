@@ -17,7 +17,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             let n = self.typed(NATURAL, next)?;
             self.end_args()?;
             let one = self.ssa.bind(Inst::Num(1));
-            return Some((self.ssa.bind(Inst::Binary(Bin::Add, n, one)), NATURAL));
+            return Some((self.ssa.binary(Bin::Add, n, one), NATURAL));
         }
         (tag == ty.name).then_some(())?;
         self.peano_call(None, next)
@@ -81,9 +81,9 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             Op::Mul => Bin::Mul,
             _ => return None,
         };
-        let mut v = self.ssa.bind(Inst::Binary(bin, a, b));
+        let mut v = self.ssa.binary(bin, a, b);
         if op == Op::Sub {
-            let ok = self.ssa.bind(Inst::Binary(Bin::Uge, a, b));
+            let ok = self.ssa.binary(Bin::Uge, a, b);
             v = self
                 .ssa
                 .branch(ok, |s, yes| if yes { v } else { s.bind(Inst::Num(0)) });

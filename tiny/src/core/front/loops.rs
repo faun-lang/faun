@@ -121,14 +121,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 return Some((bound, INT));
             }
             let zero = self.ssa.bind(Inst::Num(0));
-            return Some((self.ssa.bind(Inst::Binary(Bin::Eq, bound, zero)), BOOL));
+            return Some((self.ssa.binary(Bin::Eq, bound, zero), BOOL));
         }
         if matches!(op, Get | First | Last) {
             let at = match op {
                 First => self.ssa.bind(Inst::Num(0)),
                 Last => {
                     let one = self.ssa.bind(Inst::Num(1));
-                    self.ssa.bind(Inst::Binary(Bin::Sub, bound, one))
+                    self.ssa.binary(Bin::Sub, bound, one)
                 }
                 _ => self.typed(INT, next)?,
             };
@@ -139,14 +139,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 return None;
             }
             self.end_args()?;
-            let test = self.ssa.bind(Inst::Binary(Bin::Ult, at, bound));
+            let test = self.ssa.binary(Bin::Ult, at, bound);
             let val = self.ssa.branch(test, |s, yes| {
                 if !yes {
                     fallback
                 } else if t == RANGE {
                     at
                 } else {
-                    s.bind(Inst::Read(v, at))
+                    s.read(v, at)
                 }
             });
             return Some((val, ty));
@@ -168,7 +168,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 }
                 other = Some((p, item(u)?));
                 let n = self.bound(p);
-                let test = self.ssa.bind(Inst::Binary(Bin::Lt, n, bound));
+                let test = self.ssa.binary(Bin::Lt, n, bound);
                 bound = self.ssa.branch(test, |_, yes| if yes { n } else { bound });
                 (zero, INT)
             }
@@ -209,7 +209,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let mut x = if matches!(t, RANGE | INT) {
             (i, INT)
         } else {
-            (self.ssa.bind(Inst::Read(v, i)), ty)
+            (self.ssa.read(v, i), ty)
         };
         if indexed {
             x = self.pair((i, INT), x)?;
@@ -237,16 +237,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if let Some((test, yes)) = keep {
                 // A fused predicate invalidates the length of an earlier map.
                 self.bounds.remove(&dst);
-                self.ssa.bind(Inst::Store(dst, acc.0, x.0));
+                self.ssa.store(dst, acc.0, x.0);
                 let one = self.ssa.bind(Inst::Num(1));
-                let len = self.ssa.bind(Inst::Binary(Bin::Add, acc.0, one));
+                let len = self.ssa.binary(Bin::Add, acc.0, one);
                 let no = self.ssa.start(None);
                 let count = self.ssa.join(test, yes, len, no, acc.0);
                 self.ssa.loop_end(header, i, count, None);
                 let length = self.ssa.bind(Inst::Num(-1));
-                self.ssa.bind(Inst::Store(dst, length, acc.0));
+                self.ssa.store(dst, length, acc.0);
             } else {
-                self.ssa.bind(Inst::Store(dst, i, x.0));
+                self.ssa.store(dst, i, x.0);
                 self.ssa.loop_end(header, i, acc.0, None);
             }
             return Some((dst, list));
@@ -256,7 +256,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.types.unify(ty, BOOL)?;
             self.end_args()?;
             if op == Count {
-                let n = self.ssa.bind(Inst::Binary(Bin::Add, acc.0, test));
+                let n = self.ssa.binary(Bin::Add, acc.0, test);
                 self.ssa.loop_end(header, i, n, None);
             } else {
                 let stop = op == Any;
@@ -265,7 +265,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                         bound
                     } else {
                         let one = s.bind(Inst::Num(1));
-                        s.bind(Inst::Binary(Bin::Add, i, one))
+                        s.binary(Bin::Add, i, one)
                     }
                 });
                 self.ssa.loop_jump(header, j, test, None);
@@ -275,13 +275,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let result = match op {
             Sum => {
                 let op = if ty == F64 { Bin::FAdd } else { Bin::Add };
-                (self.ssa.bind(Inst::Binary(op, acc.0, x.0)), ty)
+                (self.ssa.binary(op, acc.0, x.0), ty)
             }
             Times => self.apply_into(&[acc], next, dest)?,
             TryEach | FlatMap => self.apply(&[x], next)?,
             Map2 => {
                 let (p, u) = other?;
-                let y = self.ssa.bind(Inst::Read(p, i));
+                let y = self.ssa.read(p, i);
                 self.apply(&[x, (y, u)], next)?
             }
             _ => self.apply_into(&[acc, x], next, dest)?,
@@ -292,7 +292,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let (state, value) = self.split(result)?;
                 let ty = self.state_type(init.1, state.1)?;
                 let list = list_of(self.types.root(value.1))?;
-                self.ssa.bind(Inst::Store(dst, i, value.0));
+                self.ssa.store(dst, i, value.0);
                 if let Some(mark) = checkpoint {
                     self.ssa.call(RESTORE, &[mark, state.0, zero]);
                 }
@@ -300,7 +300,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 return self.pair((i + 1, ty), (dst, list));
             }
             let ty = self.types.root(result.1);
-            self.ssa.bind(Inst::Store(dst, i, result.0));
+            self.ssa.store(dst, i, result.0);
             if op == RunningFold {
                 self.types.common(ty, init.1)?;
                 self.ssa.loop_end(header, i, result.0, None);

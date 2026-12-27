@@ -392,7 +392,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         for (v, inst) in self.ssa.blocks.iter().flat_map(|b| &b.code) {
             if let Inst::Read(list, _) = inst {
-                origin[*v] = origin[*list];
+                origin[*v] = origin[crate::wide(*list)];
             }
             if let Inst::Call(callee, values) = inst
                 && let Some(f) = self.instances.get(*callee)

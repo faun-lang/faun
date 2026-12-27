@@ -43,7 +43,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             Expr::Argc => Inst::Argc,
             Expr::Param(i) => return i,
             Expr::Field(i) => return self.frame.arity + i,
-            Expr::Binary(op, a, b) => Inst::Binary(op, a, b),
+            Expr::Binary(op, a, b) => return self.ssa.binary(op, a, b),
             _ => unreachable!(),
         };
         self.ssa.bind(inst)
