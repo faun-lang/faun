@@ -28,6 +28,17 @@ def scalar(levels):
     return "\n".join(lines), value(1, 1) % 256
 
 
+def callbacks(levels):
+    count = (1 << levels) - 1
+    lines = ["apply(f, x) -> f(x)"]
+    for i in range(count, 0, -1):
+        lines.append(f"step{i}(x) -> x + {i}")
+        children = f" + p{2*i}(x) + p{2*i+1}(x)" if 2*i <= count else ""
+        lines.append(f"p{i}(x) -> apply(step{i}, x) + apply(step{i}, x + 1){children}")
+    lines.append("main!(h) -> h.exit!(U8.wrap(p1(h.args!().size())))")
+    return "\n".join(lines), sum(2*i + 3 for i in range(1, count + 1)) % 256
+
+
 def annotate(text, parameter):
     lines = []
     for line in text.splitlines():
@@ -78,6 +89,7 @@ def main():
     parser.add_argument("--baseline", type=Path, help="interleave ssa and demand for two tiny-core builds")
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
+    parser.add_argument("--callbacks", action="store_true", help="exercise two calls per specialization of apply")
     parser.add_argument("--runs", type=int, default=27)
     args = parser.parse_args()
     if args.runs < 1:
@@ -90,6 +102,9 @@ def main():
         run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
         writer = csv.writer(stream)
         writer.writerow("case,types,mode,trial,lines,wall_ns,cpu_ns,rss_kib".split(","))
+        if args.callbacks:
+            compare(args, writer, "apply", callbacks(args.levels), "Int")
+            return
         compare(args, writer, "scalar", scalar(args.levels), "Int")
         compare(args, writer, "tree", scaled(args.levels), "Tree")
 
