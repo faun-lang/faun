@@ -38,6 +38,7 @@ enum Length {
     Local(usize),
 }
 
+const EXPR_DEPTH: u16 = 512;
 const STARTED: u16 = 1 << 15;
 
 struct Instance {

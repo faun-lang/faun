@@ -1,4 +1,4 @@
-use super::{Arg, BOOL, Bin, DATA, Data, Def, DefId, Front, INT, Value};
+use super::{Arg, BOOL, Bin, DATA, Data, Def, DefId, EXPR_DEPTH, Front, INT, Value};
 use crate::check::Ty;
 use crate::standard::ty;
 use crate::{
@@ -44,7 +44,7 @@ impl<'a> Front<'a, '_> {
                     self.locals.push((name, Arg::Data(t), first + i));
                 }
             }
-            let body = self.expr(128)?;
+            let body = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(body);
         }
         if self.frame.file.tokens[d.start()].kind != Ident {
@@ -57,7 +57,7 @@ impl<'a> Front<'a, '_> {
             return self.case(d, self.frame.file.data?);
         }
         self.params(0)?;
-        self.body(d.end(), 128)
+        self.body(d.end(), EXPR_DEPTH)
     }
 
     fn params(&mut self, start: usize) -> Option<()> {
@@ -101,7 +101,7 @@ impl<'a> Front<'a, '_> {
     fn body(&mut self, end: usize, limit: u16) -> Option<Value> {
         self.end_args()?;
         let result = if self.take(Arrow).is_some() {
-            self.expr(128)?
+            self.expr(EXPR_DEPTH)?
         } else {
             self.guards(limit, end)?
         };
@@ -150,7 +150,7 @@ impl<'a> Front<'a, '_> {
         }
         let method = loop {
             if groups > 0 {
-                self.bindings(128)?;
+                self.bindings(EXPR_DEPTH)?;
             }
             (self.take(Ident)? == host).then_some(())?;
             let method = self.method(ty::HOST)?;
@@ -172,7 +172,7 @@ impl<'a> Front<'a, '_> {
             Op::Exit => {
                 (self.take(TypeIdent)? == ty::U8).then_some(())?;
                 self.expect_method(ty::U8, Op::Wrap)?;
-                let v = self.expr(128)?;
+                let v = self.expr(EXPR_DEPTH)?;
                 self.types.scalar(v.1)?;
                 self.end_args()?;
                 v
@@ -213,7 +213,7 @@ impl<'a> Front<'a, '_> {
         let (node, t) = self.arm(present, d.second(), data, true)?;
         let no = self.start();
         let (empty, u) = self.arm(absent, d.second(), data, false)?;
-        return self.join(0, yes, (node, t), no, (empty, u));
+        self.join(0, yes, (node, t), no, (empty, u))
     }
 
     fn arm(
@@ -237,7 +237,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.params(1)?;
-        self.body(end, 128)
+        self.body(end, EXPR_DEPTH)
     }
 
     #[inline]
@@ -934,14 +934,10 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.start();
             let (a, no, b) = if op == Bin::Or {
-                let a = (f.ssa.bind(Inst::Num(i64::from(true))), BOOL);
+                let a = (f.ssa.bind(Inst::Num(1)), BOOL);
                 (a, f.start(), rhs(f)?)
             } else {
-                (
-                    rhs(f)?,
-                    f.start(),
-                    (f.ssa.bind(Inst::Num(i64::from(false))), BOOL),
-                )
+                (rhs(f)?, f.start(), (f.ssa.bind(Inst::Num(0)), BOOL))
             };
             return f.join(left.0, yes, a, no, b).ok_or(());
         }

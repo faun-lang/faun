@@ -1,6 +1,6 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
-use super::{Front, INT, Value};
+use super::{EXPR_DEPTH, Front, INT, Value};
 use crate::Inst;
 use crate::check::Ty;
 use crate::check::{BOOL, F64, U64};
@@ -22,7 +22,7 @@ impl Front<'_, '_> {
         self.frame.host = None;
         let group = self.take(LParen).is_some();
         if group {
-            self.bindings(128)?;
+            self.bindings(EXPR_DEPTH)?;
         }
         self.print()?;
         if group {
@@ -36,7 +36,7 @@ impl Front<'_, '_> {
         if self.take(KwIf).is_none() {
             return self.print_value();
         }
-        let test = self.typed(BOOL, 128)?;
+        let test = self.typed(BOOL, EXPR_DEPTH)?;
         self.take(KwThen)?;
         let yes = self.ssa.start(None);
         self.print_value()?;
@@ -49,7 +49,7 @@ impl Front<'_, '_> {
 
     fn print_value(&mut self) -> Option<()> {
         if self.kind() != StrStart {
-            let v = self.typed(F64, 128)?;
+            let v = self.typed(F64, EXPR_DEPTH)?;
             self.print_fixed(v)?;
         } else {
             self.take(StrStart)?;
@@ -58,7 +58,7 @@ impl Front<'_, '_> {
                     self.write(&faun_syntax::literal::decode_text(text).ok()?);
                 } else {
                     self.take(InterpolationStart)?;
-                    let (v, t) = self.expr(128)?;
+                    let (v, t) = self.expr(EXPR_DEPTH)?;
                     if self.types.root(t) == F64 {
                         self.print_fixed(v)?;
                         self.take(InterpolationEnd)?;

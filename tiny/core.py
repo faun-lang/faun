@@ -41,6 +41,12 @@ def check(root):
         for n in (0, 1, 2, 6, 10):
             values = [execute(image, n) for image in images]
             assert len(set(values)) == 1, (src, n, values)
+    chain = root / "chain.fn"
+    chain.write_text(f"main!(h) -> h.exit!(U8.wrap({'1+' * 200}0))")
+    for mode in ("full", "ssa", "demand"):
+        image = root / ("chain-" + mode)
+        build(mode, [chain], image)
+        assert execute(image, 0) == 200
     bad = root / "bad.fn"
     for s in [
         "f() -> 7 main!(h) -> h.exit!(U8.wrap(f()))",
@@ -49,7 +55,7 @@ def check(root):
         "f(x) -> x<x<x main!(h) -> h.exit!(U8.wrap(f(1)))",
         "f(x) -> f (x) main!(h) -> h.exit!(U8.wrap(f(1)))",
         "Tree : [E, N(Tree)] main!(h) -> h.exit!(U8.wrap(if mk(1) == mk(1) then 1 else 0)) mk(n) -> E",
-        f"main!(h) -> h.exit!(U8.wrap({'1+' * 200}0))",
+        f"main!(h) -> h.exit!(U8.wrap({'1+' * 1100}0))",
         "main!(h) -> h.exit!(256)", "main!(h) -> other.exit!(1)",
         "main!(h) -> h.exit!(U8.wrap(True))", "f(x) -> 1",
         "main!(h) -> h.exit!(U8.wrap(if 1 then 2 else 3))",

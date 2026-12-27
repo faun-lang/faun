@@ -1,6 +1,6 @@
 //! Ordinary calls to library definitions share the user's specialization queue.
 use super::{
-    Arg, DefId, Front, Index, Length, Value,
+    Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value,
     loops::{ARRAY, item, list_of},
 };
 use crate::{
@@ -217,9 +217,9 @@ impl Front<'_, '_> {
             }
         }
         let a = if self.take(Arrow).is_some() {
-            self.expr(128)?
+            self.expr(EXPR_DEPTH)?
         } else {
-            self.guards(128, end)?
+            self.guards(EXPR_DEPTH, end)?
         };
         self.hint(id, a)?;
         if matches!(self.types.root(a.1), WORDS..=LONGS) {

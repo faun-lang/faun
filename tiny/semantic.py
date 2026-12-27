@@ -141,3 +141,9 @@ with TemporaryDirectory() as work:
     source.write_text(text.replace("mix(x, a, b) ->", "mix(x, a, b) -> helper(x, a, b)\nhelper(x, a, b) ->"))
     check(source, Path(work), [1, 4, 8, 13])
     print("queued callbacks and nested tree helpers ok")
+
+with TemporaryDirectory() as work:
+    source = Path(work) / "nested.fn"
+    body = "(" * 200 + "x" + ")" * 200
+    source.write_text(f"f(x) -> {body}\nmain!(h) -> h.exit!(U8.wrap(f(1)))\n")
+    check(source, Path(work), [0])
