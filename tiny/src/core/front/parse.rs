@@ -277,9 +277,11 @@ impl<'a> Front<'a, '_> {
             LParen => {
                 self.frame.at += 1;
                 let base = self.locals.len();
+                let start = self.frame.at;
                 self.bindings(next)?;
+                let block = self.frame.at != start;
                 let mut v = self.expr(next)?;
-                if self.take(Comma).is_some() {
+                if !block && self.take(Comma).is_some() {
                     let b = self.expr(next)?;
                     v = self.pair(v, b)?;
                 }

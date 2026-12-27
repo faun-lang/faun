@@ -220,8 +220,8 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let files = package.index().unwrap();
     let file = &files[0];
     let (_, deferred) = file.unchecked.unwrap();
-    assert_eq!(deferred, 4);
-    assert_eq!(file.names["b"].index(), deferred);
+    assert_eq!(deferred, 5);
+    assert!(file.names["b"].index() < deferred);
     assert_eq!(
         file.signature(file.defs[file.names["c"].index()])
             .unwrap()

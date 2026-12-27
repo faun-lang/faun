@@ -98,6 +98,7 @@ pub(crate) fn index<'a>(
             Colon if depth != 0 => {}
             Colon if i != 1 => return None,
             KwExpect | KwWhere => return None,
+            Eq if depth != 0 => {}
             Eq | LBrace | StrStart | Bar | KwReturn | Amp | Caret | Shl | Shr => {
                 file.defs.last_mut()?.end = 0;
             }
