@@ -153,6 +153,9 @@ impl<R: Register> Walk<'_, R> {
 
     pub(super) fn free_register(&self, allowed: RegSet) -> Option<R> {
         let free = allowed.without(self.placement.occupied());
+        if free.is_empty() {
+            return None;
+        }
         let mut registers = self.input.code.registers.iter().copied();
         registers.find(|&reg| free.contains(reg))
     }
@@ -161,10 +164,19 @@ impl<R: Register> Walk<'_, R> {
     /// Among those, one that nothing overwrites while the value is live comes
     /// first.
     pub(super) fn free_register_for(&self, value: VReg, allowed: RegSet) -> Option<R> {
-        let home = allowed.intersection(self.home(value));
-        self.free_register(home.without(self.hazards[value.index()]))
-            .or_else(|| self.free_register(home))
-            .or_else(|| self.free_register(allowed))
+        let free = allowed
+            .intersection(self.wishes.file)
+            .without(self.placement.occupied());
+        let home = free.intersection(self.home(value));
+        let safe = home.without(self.hazards[value.index()]);
+        let best = if !safe.is_empty() {
+            safe
+        } else if !home.is_empty() {
+            home
+        } else {
+            free
+        };
+        self.free_register(best)
     }
 
     /// The register that `value` should be defined in, to save a move later.
@@ -186,7 +198,7 @@ impl<R: Register> Walk<'_, R> {
             loop_head: None,
             first: None,
         };
-        for &PassedAs { target, param } in &self.wishes.preferences.passed[value.index()] {
+        for PassedAs { target, param } in self.wishes.preferences.destinations(value) {
             let entry = self.input.liveness.blocks[target.index()].entry;
             let state = self.scanned.states.at(self.input.liveness, entry);
             let Some(Spot::Register(reg)) = state.and_then(|state| state.spot(param)) else {

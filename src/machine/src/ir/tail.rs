@@ -1,4 +1,4 @@
-//! Turns calls in tail position into exits. Enter through [`made_exits`].
+//! Turns calls in tail position into exits. Enter through [`make_exits`].
 //!
 //! A call is in tail position if it ends a region and the region's exit passes
 //! its results on unchanged, through each enclosing branch or loop, to a
@@ -25,7 +25,7 @@ use super::{
 
 /// Rewrites each call in tail position as an exit, if the caller has no work
 /// left after it. `owned` says which parameters each function owns.
-pub(super) fn made_exits(source: &Program, owned: &OwnedParameters, plan: &Plan) -> Program {
+pub(super) fn make_exits(source: &mut Program, owned: &OwnedParameters, plan: &Plan) {
     let lent = Lent::of(source, owned, &Borrows::of(source, owned));
     let addresses = Addresses::of(source);
     let refusals = Refusals {
@@ -38,7 +38,7 @@ pub(super) fn made_exits(source: &Program, owned: &OwnedParameters, plan: &Plan)
         .into_iter()
         .filter(|site| !plan.is_region_function(site.caller) && can_become(source, site, refusals))
         .collect();
-    rewritten(source, found)
+    rewrite(source, found);
 }
 
 /// Finds the calls in tail position that could become exits. The function
@@ -88,8 +88,7 @@ pub(super) fn cycles(source: &Program) -> HashMap<FunctionId, Vec<Site>> {
 }
 
 /// Makes each call in `found` the exit of its region.
-fn rewritten(source: &Program, found: Vec<Site>) -> Program {
-    let mut made = source.clone();
+fn rewrite(made: &mut Program, found: Vec<Site>) {
     for Site {
         region,
         function,
@@ -108,9 +107,8 @@ fn rewritten(source: &Program, found: Vec<Site>) -> Program {
     }
     let bodies: Vec<_> = made.functions().iter().filter_map(Function::body).collect();
     for body in bodies {
-        settle(&mut made, body);
+        settle(made, body);
     }
-    made
 }
 
 /// A call that ends `region` and whose results `caller` returns.

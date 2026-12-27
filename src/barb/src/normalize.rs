@@ -287,6 +287,7 @@ fn rewrite(
     // Keep function roots unchanged until inlining ends so the original costs
     // and depth limits still apply.
     let mut bodies = vec![];
+    let mut locals = Locals::default();
     for id in order {
         if rewrite.recognised.is_recognised(id) {
             continue;
@@ -304,10 +305,10 @@ fn rewrite(
         rewrite.calls.clear();
         rewrite.shapes.clear();
         if rewrite.rules.reads_through() {
-            rewrite.sole_readers = super::walk::sole_readers(rewrite.program, body, count);
-            rewrite.sole_readers.sort_unstable();
+            rewrite.sole_readers.find(rewrite.program, body, count);
         }
-        let body = rewrite.body(body, &mut Locals::themselves(count), count);
+        locals.reset(count);
+        let body = rewrite.body(body, &mut locals, count);
         if rewrite.inlining.is_some() {
             bodies.push(FunctionBody::new(id, body));
         } else {
@@ -335,7 +336,12 @@ fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
 // Keep the ordered rules as direct calls. Each group shares its guard,
 // and the driver retries from the first rule whenever a site changes.
 impl Rewrite<'_> {
-    fn call_rule(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
+    fn call_rule(
+        &mut self,
+        scope: &mut Scope,
+        site: &Called,
+        pending: &mut Option<Call>,
+    ) -> Option<Step> {
         if let Some(step) = self.evaluated_call(scope, site) {
             return Some(step);
         }
@@ -347,20 +353,28 @@ impl Rewrite<'_> {
         {
             return Some(step);
         }
-        if let Some(step) = self
-            .inlined(scope, site)
-            .or_else(|| self.shared_call(scope, site))
+        if let Some(step) = self.inlined(scope, site) {
+            return Some(step);
+        }
+        let (called, args) = site.parts();
+        let key = self.sharing(called, args);
+        if let Some(atom) = key.as_ref().and_then(|key| self.shared(key, scope)) {
+            return Some(Done(atom));
+        }
+        if self.rules.simplifies()
+            && self.op(called).is_some()
+            && let Some(step) = self
+                .chained(scope, site)
+                .or_else(|| self.offset(scope, site))
+                .or_else(|| self.divided(site))
+                .or_else(|| self.associated(scope, site))
+                .or_else(|| self.reduced(scope, site))
         {
             return Some(step);
         }
-        if !self.rules.simplifies() {
-            return None;
-        }
-        self.chained(scope, site)
-            .or_else(|| self.offset(scope, site))
-            .or_else(|| self.divided(site))
-            .or_else(|| self.associated(scope, site))
-            .or_else(|| self.reduced(scope, site))
+        // Only the site that survives rewriting needs an entry in the table.
+        *pending = key;
+        None
     }
 }
 
@@ -384,7 +398,9 @@ struct Rewrite<'a> {
     pure: Pure,
     /// The matches of the definition being rewritten that are the only
     /// reader of what they take apart, in the passes that read through.
-    sole_readers: Vec<ExprId>,
+    sole_readers: super::walk::Readers,
+    /// Reuse each inlined body's local map once the call returns.
+    available: Vec<Locals>,
     /// The definition being rewritten, where [`arms`] repeats what follows a
     /// match.
     arms_of: Option<FnId>,
@@ -413,7 +429,25 @@ enum Evaluated {
     Declined(u64),
 }
 
-pub(super) struct Called(FnId, Vec<Atom>);
+/// Keep common arities inline both while rewriting and in the sharing table.
+#[derive(PartialEq, Eq, Hash)]
+enum Arguments<T> {
+    One([T; 1]),
+    Two([T; 2]),
+    Other(Vec<T>),
+}
+
+impl<T> Arguments<T> {
+    fn mapped(args: &[Atom], map: impl Fn(Atom) -> T) -> Self {
+        match *args {
+            [a] => Self::One([map(a)]),
+            [a, b] => Self::Two([map(a), map(b)]),
+            _ => Self::Other(args.iter().copied().map(map).collect()),
+        }
+    }
+}
+
+pub(super) struct Called(FnId, Arguments<Atom>);
 
 struct BinaryCall {
     callee: FnId,
@@ -433,8 +467,17 @@ struct ConstantOperand {
 }
 
 impl Called {
+    const fn binary(called: FnId, a: Atom, b: Atom) -> Self {
+        Self(called, Arguments::Two([a, b]))
+    }
+
     fn parts(&self) -> (FnId, &[Atom]) {
-        (self.0, &self.1)
+        let args: &[Atom] = match &self.1 {
+            Arguments::One(args) => args,
+            Arguments::Two(args) => args,
+            Arguments::Other(args) => args,
+        };
+        (self.0, args)
     }
 }
 
@@ -448,12 +491,12 @@ pub(super) struct Matching {
 
 type MatchStep = rules::Step<Matching, Atom>;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Call(FnId, Vec<Operand>);
+#[derive(PartialEq, Eq, Hash)]
+struct Call(FnId, Arguments<Operand>);
 
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Operand {
-    Local(usize),
+    Local(super::Local),
     /// A value is one constant however many times it is written.
     Value(super::ConstId),
 }
@@ -497,7 +540,8 @@ impl<'a> Rewrite<'a> {
             evaluations: HashMap::default(),
             shapes: HashMap::default(),
             shadowed: Vec::new(),
-            sole_readers: Vec::new(),
+            sole_readers: super::walk::Readers::default(),
+            available: Vec::new(),
             arms_of: None,
             reading_through: false,
         };
@@ -529,10 +573,10 @@ impl Rewrite<'_> {
         } else {
             self.program.terms.push(Expr::Atom(result))
         };
-        let bindings: Vec<_> = (self.written[level..scope.level].iter().copied())
-            .map(|binding| binding.expect("a binding of the body"))
-            .collect();
-        self.program.terms.store_body(&bindings, tail)
+        let bindings = self.written[level..scope.level]
+            .iter()
+            .map(|binding| binding.expect("a binding of the body"));
+        self.program.terms.body_from(bindings, tail)
     }
 
     fn into(&mut self, body: Body, locals: &mut Locals, scope: &mut Scope) -> Atom {
@@ -653,7 +697,8 @@ impl Rewrite<'_> {
         let scrutinee = locals.read(value);
         let before = locals.clone();
         let mut written = Vec::with_capacity(arms.range().len());
-        for arm in self.program.arms(arms).to_vec() {
+        for at in arms.range() {
+            let arm = self.program.terms.arm(at);
             locals.clone_from(&before);
             let body = self.continued(scrutinee, arm, locals, then.to_vec(), scope);
             written.push(Arm { body, ..arm });
@@ -696,6 +741,10 @@ impl Rewrite<'_> {
         let expr = match self.program.expr(id) {
             Expr::Atom(a) => return locals.read(a),
             value @ Expr::Static(..) => value,
+            Expr::Con(ctor, fields) if !self.rules.evaluates() => Expr::Con(
+                ctor,
+                self.program.terms.map_atoms(fields, |a| locals.read(a)),
+            ),
             Expr::Con(ctor, fields) => {
                 let fields = self.args(fields, locals);
                 if !self.long_push(ctor, &fields)
@@ -708,8 +757,13 @@ impl Rewrite<'_> {
                 }
                 Expr::Con(ctor, self.program.terms.store_atoms(fields))
             }
+            // Canonicalization runs before recognition, with no call rules.
+            Expr::Call(called, args) if matches!(self.rules, Rules::Recognition) => Expr::Call(
+                called,
+                self.program.terms.map_atoms(args, |a| locals.read(a)),
+            ),
             Expr::Call(called, args) => {
-                let args = self.args(args, locals);
+                let args = Arguments::mapped(self.program.atoms(args), |a| locals.read(a));
                 return self.call(Called(called, args), scope);
             }
             Expr::Match(value, arms) => match self.match_site(id, value, arms, locals, scope) {
@@ -717,6 +771,10 @@ impl Rewrite<'_> {
                 Err(result) => return result,
             },
         };
+        self.share_or_push(expr, scope)
+    }
+
+    fn share_or_push(&mut self, expr: Expr, scope: &mut Scope) -> Atom {
         let Some(shape) = self.shape(expr, scope.level) else {
             return self.push(expr, scope);
         };
@@ -790,11 +848,6 @@ impl Rewrite<'_> {
         self.shaped(self.program.expr(body.tail), base, shape)
     }
 
-    fn shared_call(&self, scope: &Scope, site: &Called) -> Option<Step> {
-        let (called, args) = site.parts();
-        self.shared(&self.sharing(called, args)?, scope).map(Done)
-    }
-
     fn evaluated_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         // Length depends only on the spine. Avoid evaluating the walk or
@@ -819,18 +872,25 @@ impl Rewrite<'_> {
         let (called, args) = site.parts();
         let body = self.callee(called, args)?;
         self.inline_depth += 1;
-        let result = self.into(body, &mut Locals::of(args.to_vec()), scope);
+        let mut locals = self.available.pop().unwrap_or_default();
+        locals.reset(0);
+        locals.extend(args.iter().copied());
+        let result = self.into(body, &mut locals, scope);
+        self.available.push(locals);
         self.inline_depth -= 1;
         Some(Done(result))
     }
 
     fn call(&mut self, site: Called, scope: &mut Scope) -> Atom {
-        let Called(called, args) = match rules::rewrite(site, |s| self.call_rule(scope, s)) {
+        let mut pending = None;
+        let site = match rules::rewrite(site, |s| self.call_rule(scope, s, &mut pending)) {
             Ok(result) => return result,
             Err(site) => site,
         };
-        let call = self.sharing(called, &args);
-        let args = self.store_operands(&args);
+        // Running out of fuel can leave a final site that no rule saw.
+        let (called, args) = site.parts();
+        let call = pending.or_else(|| self.sharing(called, args));
+        let args = self.store_operands(args);
         let value = self.push(Expr::Call(called, args), scope);
         if let Some(call) = call {
             let wrote = self.wrote(value).expect("a call just written");
@@ -873,8 +933,8 @@ impl Rewrite<'_> {
     /// The arm binds no fields, so its local levels already match the insertion
     /// point.
     fn spliced(&mut self, body: Body, scope: &mut Scope) -> Atom {
-        for &binding in &self.program.bindings(body.bindings).to_vec() {
-            self.bind(binding, scope);
+        for at in body.bindings.range() {
+            self.bind(self.program.terms.binding(at), scope);
         }
         match self.program.expr(body.tail) {
             Expr::Atom(atom) => atom,
@@ -1078,7 +1138,7 @@ impl Rewrite<'_> {
             .filter(|_| inner_op == op)?;
         let combine = if op == Monus { Add } else { Mul };
         let combined = self.calculate(combine, called, inner_constant, outer, scope)?;
-        Some(Again(Called(called, vec![dynamic, combined])))
+        Some(Again(Called::binary(called, dynamic, combined)))
     }
 
     /// `(x + a) monus b` is `x + (a - b)` where `a` is at least `b`, since
@@ -1107,10 +1167,10 @@ impl Rewrite<'_> {
         let (added, taken) = (self.number(scope, constant)?, self.number(scope, by)?);
         Some(Again(if added >= taken {
             let rest = self.calculate(Monus, called, constant, by, scope)?;
-            Called(add, vec![dynamic, rest])
+            Called::binary(add, dynamic, rest)
         } else {
             let rest = self.calculate(Monus, called, by, constant, scope)?;
-            Called(called, vec![dynamic, rest])
+            Called::binary(called, dynamic, rest)
         }))
     }
 
@@ -1129,7 +1189,7 @@ impl Rewrite<'_> {
                 .recognised
                 .operation_over(self.program, Mod, params, result)
                 .filter(|_| number == left)?;
-            return Some(Again(Called(modulo, vec![number, by])));
+            return Some(Again(Called::binary(modulo, number, by)));
         }
         [(left, right), (right, left)]
             .into_iter()
@@ -1187,7 +1247,7 @@ impl Rewrite<'_> {
             side,
         } = self.one_constant(scope, left, right)?;
         let commuted = matches!(side, ConstantSide::Left)
-            .then(|| Again(Called(called, vec![inner, constant])));
+            .then(|| Again(Called::binary(called, inner, constant)));
         let Some(BinaryCall {
             operation: inner_op,
             operands: [l, r],
@@ -1205,7 +1265,7 @@ impl Rewrite<'_> {
             ..
         } = self.one_constant(scope, l, r)?;
         let combined = self.calculate(op, called, constant, inner_constant, scope)?;
-        Some(Again(Called(called, vec![dynamic, combined])))
+        Some(Again(Called::binary(called, dynamic, combined)))
     }
 
     fn calculate(
@@ -1251,19 +1311,24 @@ impl Rewrite<'_> {
             .iter()
             .map(|&atom| self.known(atom))
             .collect::<Option<Vec<_>>>()?;
-        let key = called.map(|called| (called, known.clone()));
-        let evaluated = match key.as_ref().and_then(|key| self.evaluations.get(key)) {
-            Some(&Evaluated::Value(value)) => Evaluated::Value(value),
-            Some(&Evaluated::Declined(declined))
-                if self.budget.remaining <= declined.saturating_mul(2) =>
-            {
-                return None;
+        let evaluated = if let Some(id) = called {
+            let key = (id, known);
+            match self.evaluations.get(&key) {
+                Some(&Evaluated::Value(value)) => Evaluated::Value(value),
+                Some(&Evaluated::Declined(declined))
+                    if self.budget.remaining <= declined.saturating_mul(2) =>
+                {
+                    return None;
+                }
+                _ => {
+                    let result = self.evaluate_known(called, &key.1, evaluate);
+                    self.evaluations.insert(key, result);
+                    result
+                }
             }
-            _ => self.evaluate_known(called, known, evaluate),
+        } else {
+            self.evaluate_known(called, &known, evaluate)
         };
-        if let Some(key) = key {
-            self.evaluations.insert(key, evaluated);
-        }
         match evaluated {
             Evaluated::Value(value) => Some(self.push(Expr::Static(value), scope)),
             Evaluated::Declined(_) => None,
@@ -1275,7 +1340,7 @@ impl Rewrite<'_> {
     fn evaluate_known(
         &mut self,
         called: Option<FnId>,
-        known: Vec<super::ConstId>,
+        known: &[super::ConstId],
         evaluate: impl FnOnce(&Evaluator, Vec<OwnedConstant>, &mut Budget) -> Evaluation,
     ) -> Evaluated {
         let given = self.budget.remaining;
@@ -1286,21 +1351,22 @@ impl Rewrite<'_> {
         let mut given_bytes = 0;
         let evaluation = self.budget.evaluate(|budget| {
             let values = known
-                .into_iter()
-                .map(|value| evaluator.program.constant(value).to_owned(budget))
+                .iter()
+                .map(|&value| evaluator.program.constant(value).to_owned(budget))
                 .collect::<Result<Vec<_>, _>>()?;
             given_bytes = values.iter().map(OwnedConstant::encoded_len).sum();
             evaluate(&evaluator, values, budget)
         });
         match evaluation {
             Ok(value)
-                if outgrows(
-                    value.encoded_len(),
-                    given_bytes,
-                    called
-                        .and_then(|called| self.program.function(called).body())
-                        .map_or(0, |body| self.program.code_size(body)),
-                ) =>
+                if outgrows(value.encoded_len(), given_bytes, 0)
+                    && outgrows(
+                        value.encoded_len(),
+                        given_bytes,
+                        called
+                            .and_then(|called| self.program.function(called).body())
+                            .map_or(0, |body| self.program.code_size(body)),
+                    ) =>
             {
                 // One the program holds already costs it nothing more.
                 self.program
@@ -1366,18 +1432,17 @@ impl Rewrite<'_> {
         {
             return None;
         }
-        let mut operands: Vec<_> = args
-            .iter()
-            .map(|&atom| {
-                self.known(atom)
-                    .map_or_else(|| Operand::Local(atom.0.index()), Operand::Value)
-            })
-            .collect();
-        if matches!(
-            self.recognised.operation(called),
-            Some(Add | Mul | And | Or | Xor | Equals { .. })
-        ) {
-            operands.sort();
+        let mut operands = Arguments::mapped(args, |atom| {
+            self.known(atom)
+                .map_or(Operand::Local(atom.0), Operand::Value)
+        });
+        if let Arguments::Two(pair) = &mut operands
+            && matches!(
+                self.recognised.operation(called),
+                Some(Add | Mul | And | Or | Xor | Equals { .. })
+            )
+        {
+            pair.sort_unstable();
         }
         Some(Call(called, operands))
     }
@@ -1466,15 +1531,15 @@ impl Rewrite<'_> {
         } else {
             self.remainder(called, right, modulus, scope)
         };
-        let sum = self.call(Called(inner, vec![low, high]), scope);
-        Some(Again(Called(called, vec![sum, modulus])))
+        let sum = self.call(Called::binary(inner, low, high), scope);
+        Some(Again(Called::binary(called, sum, modulus)))
     }
 
     fn remainder(&mut self, called: FnId, side: Atom, modulus: Atom, scope: &mut Scope) -> Atom {
         if self.within(scope, side, modulus) {
             side
         } else {
-            self.call(Called(called, vec![side, modulus]), scope)
+            self.call(Called::binary(called, side, modulus), scope)
         }
     }
 

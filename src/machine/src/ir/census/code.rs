@@ -161,10 +161,10 @@ impl Pass for Count<'_> {
         _: &Rebuild,
         _: &mut Builder,
         function: FunctionId,
-        params: &[ValueId],
-    ) -> Vec<ValueId> {
+        _: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
         self.caller = function;
-        params.to_vec()
+        None
     }
 
     fn region(&mut self, id: RegionId) {

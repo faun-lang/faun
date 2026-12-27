@@ -10,7 +10,7 @@
 //! it is passed to. [`propagate`] applies this along whole chains of such
 //! links.
 
-use super::called::Clobbers;
+use super::called::Called;
 use super::code::Edge;
 use super::{BlockId, Code, Constraint, Input, Inst, Liveness, Terminator, VReg};
 use crate::{FunctionId, RegSet, Register};
@@ -23,7 +23,8 @@ pub(super) struct Preferences<R> {
     /// a link.
     pub(super) registers: Vec<Option<R>>,
     /// The block parameters that each value is passed to.
-    pub(super) passed: Vec<Vec<PassedAs>>,
+    heads: Vec<usize>,
+    passed: Vec<(PassedAs, usize)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -40,12 +41,12 @@ struct Link {
 
 impl<R: Register> Preferences<R> {
     pub(super) fn new(code: &Code<R>) -> Self {
-        let mut passed = vec![Vec::new(); code.values];
+        let mut passed = Vec::new();
         let mut preferences = Vec::new();
         for block in &code.blocks {
             for Edge { target, args } in block.terminator.edges() {
                 for (&arg, &param) in code.args(args).iter().zip(code.params(target)) {
-                    passed[arg.index()].push(PassedAs { target, param });
+                    passed.push((PassedAs { target, param }, usize::MAX));
                     preferences.push(Link {
                         input: arg,
                         result: param,
@@ -53,10 +54,26 @@ impl<R: Register> Preferences<R> {
                 }
             }
         }
+        // Link the parameters backwards so the scan sees each argument's
+        // destinations in program order. Most values have none.
+        let mut heads = vec![usize::MAX; code.values];
+        for (at, link) in preferences.iter().enumerate().rev() {
+            passed[at].1 = std::mem::replace(&mut heads[link.input.index()], at);
+        }
         Self {
+            heads,
             passed,
             registers: preferred_registers(code, preferences),
         }
+    }
+
+    pub(super) fn destinations(&self, value: VReg) -> impl Iterator<Item = PassedAs> {
+        let mut at = self.heads[value.index()];
+        std::iter::from_fn(move || {
+            let &(destination, next) = self.passed.get(at)?;
+            at = next;
+            Some(destination)
+        })
     }
 }
 
@@ -144,21 +161,27 @@ fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -
 /// Adds to `hazards` the registers that each value of `function` can't stay
 /// in, because they are overwritten while the value is live. If its last use
 /// passes it to a parameter or ties it to a result, that one's hazards are
-/// added too.
+/// added too. Returns the registers the function overwrites before
+/// accounting for the registers chosen by the scan.
 pub(super) fn find_hazards<R: Register>(
     input: Input<'_, R>,
-    clobbers: &Clobbers,
+    called: &mut Called,
     function: FunctionId,
     hazards: &mut [RegSet],
-) {
-    let Input {
-        code,
-        liveness: live,
-        flow,
-    } = input;
-    let blocks = &flow.functions[function.index()];
+) -> RegSet {
+    let code = input.code;
+    let live = input.liveness;
+    let blocks = &input.flow.functions[function.index()];
     let mut links = passed_on(code, live, blocks);
-    for id in blocks.iter().rev() {
+    let mut written = RegSet::EMPTY;
+    for &id in blocks.iter().rev() {
+        if let Terminator::Return {
+            becomes: Some(next),
+            ..
+        } = code.blocks[id].terminator
+        {
+            written |= called.overwritten(next);
+        }
         let layout = &live.blocks[id.index()];
         for points in layout.instructions.iter().rev() {
             let inst = &code.instructions[points.instruction];
@@ -169,9 +192,9 @@ pub(super) fn find_hazards<R: Register>(
                 links.push(link);
             }
             keep_operands_apart(code, inst, hazards);
-            let disturbed = clobbers[points.instruction]
-                .union(inst.scratch)
-                .union(code.fixed_registers(inst));
+            let overwritten = called.resolve(points.instruction, inst);
+            written |= overwritten;
+            let disturbed = overwritten.union(code.fixed_registers(inst));
             if disturbed.is_empty() {
                 continue;
             }
@@ -184,7 +207,12 @@ pub(super) fn find_hazards<R: Register>(
             }
         }
     }
-    propagate(&links, |input, result| {
+    inherit_hazards(&links, hazards);
+    written
+}
+
+fn inherit_hazards(links: &[Link], hazards: &mut [RegSet]) {
+    propagate(links, |input, result| {
         let (before, added) = (hazards[input], hazards[result]);
         hazards[input] |= added;
         !added.is_subset(before)

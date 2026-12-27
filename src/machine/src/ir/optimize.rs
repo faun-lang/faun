@@ -136,13 +136,18 @@ const REDUCTION: &[Pass<Lowered>] = &[
     }),
     // If a call returns an argument unchanged, the caller reads the argument
     // instead.
-    ("echoes", |program, _| {
-        rewritten(program, super::echoes::forward_echoes)
+    ("echoes", |mut program, _| {
+        super::echoes::forward_echoes(&mut program);
+        program
     }),
     ("prune", |program, _| prune(program)),
     // Parameters that a function or a loop only passes to itself are removed.
-    ("unread-params", |program, _| {
-        swept(program, super::unread_params::unread_params)
+    ("unread-params", |mut program, _| {
+        if super::unread_params::unread_params(&mut program) {
+            prune(program)
+        } else {
+            program
+        }
     }),
     // If a branch builds a short list only to append it, each arm appends its
     // elements directly.
@@ -163,7 +168,9 @@ const REDUCTION: &[Pass<Lowered>] = &[
     ("join-ifs", |mut program, _| {
         super::sink::sink(&mut program);
         let word = program.word().bits();
-        prune(super::merge_ifs(&program, usize::MAX, word))
+        prune(rewritten(program, |p| {
+            super::merge_if_needed(p, usize::MAX, word)
+        }))
     }),
     // Resolving one branch can put another right after the branch that decides
     // it, so this pass repeats a few times.
@@ -201,7 +208,7 @@ const REDUCTION: &[Pass<Lowered>] = &[
     // A clamped value that is compared with a number is replaced by the value
     // before the clamp, if the clamp can't produce that number.
     ("select-compares", |program, _| {
-        swept(program, super::select_compare::select_compares)
+        super::select_compare::select_compares(program)
     }),
 ];
 
@@ -333,11 +340,16 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
 
 /// Replaces each parameter and result that is always the same constant in a
 /// legalized program, and removes parameters that nothing reads any more.
-pub(crate) fn settle_constants(program: Program) -> Program {
-    let Some(agreed) = super::agreed(&program) else {
-        return program;
-    };
-    rewritten(prune(agreed), super::unread_params::unread_params)
+pub(crate) fn settle_constants(mut program: Program) -> Program {
+    if super::agreed(&mut program) {
+        program = prune(program);
+        if super::unread_params::unread_params(&mut program) {
+            // Legalization can leave conversions of newly constant arguments.
+            // Run them through the builder before discovering steady inputs.
+            return super::rewrite::rebuild(&program, &mut Canonicalize);
+        }
+    }
+    program
 }
 
 /// Prints a message to standard error if pruning left values that nothing
@@ -353,5 +365,19 @@ pub(crate) fn report_unused(pruned: &Program) {
     let unused = super::residue::unused_values(pruned);
     if unused != 0 {
         eprintln!("compiler check: pruning left {unused} values that nothing reads");
+    }
+}
+
+struct Canonicalize;
+
+impl super::rewrite::Pass for Canonicalize {
+    fn op(
+        &mut self,
+        _: &super::rewrite::Rebuild<'_>,
+        _: &mut super::Builder,
+        _: super::Op,
+        _: &[super::ValueId],
+    ) -> bool {
+        false
     }
 }

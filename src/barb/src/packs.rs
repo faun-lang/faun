@@ -200,7 +200,7 @@ impl Relating<'_> {
     fn arm(&mut self, on: Var, arm: &Arm) {
         self.events.push(Event::Mark);
         let level = self.scope.len();
-        for &FieldBinding { site, field } in &arm.fields {
+        for &FieldBinding { site, field, .. } in &arm.fields {
             self.bind(site, Value::Runtime(site));
             let stepped = matches!(field, Field::Rest)
                 || matches!((arm.test, field), (Test::Wrapper, Field::Whole));

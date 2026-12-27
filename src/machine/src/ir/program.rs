@@ -409,6 +409,17 @@ impl Program {
         found
     }
 
+    /// Is there a matching exit outside any nested loops?
+    pub(super) fn has_exit(&self, body: RegionId, exit: Exit) -> bool {
+        self.region(body)
+            .terminator
+            .is_some_and(|end| end.exit == exit)
+            || self.ops(body).iter().any(|op| {
+                op.branch()
+                    .is_some_and(|(_, arms)| arms.into_iter().any(|arm| self.has_exit(arm, exit)))
+            })
+    }
+
     /// Returns the values passed by each `exit` of the loop with `body`. This
     /// includes exits in the arms of branches, but not those of nested loops.
     pub(super) fn exits(&self, body: RegionId, exit: Exit) -> Vec<Vec<ValueId>> {
@@ -438,13 +449,24 @@ impl Program {
     #[must_use]
     pub fn use_counts(&self) -> Vec<usize> {
         let mut counts = vec![0; self.values_count()];
-        let operands = self.ops.iter().flat_map(|op| self.operands(op));
-        let exits = self
-            .regions
-            .ids()
-            .flat_map(|r| self.outgoing(r).iter().copied());
-        for value in operands.chain(exits) {
-            counts[value.index()] += 1;
+        for mut op in self.ops.iter().copied() {
+            match op.reads() {
+                Reads::Inline(values) => {
+                    for value in values.into_iter().flatten() {
+                        counts[value.index()] += 1;
+                    }
+                }
+                Reads::Run(run) => {
+                    for value in self.values(*run) {
+                        counts[value.index()] += 1;
+                    }
+                }
+            }
+        }
+        for region in self.regions.ids() {
+            for value in self.outgoing(region) {
+                counts[value.index()] += 1;
+            }
         }
         counts
     }
@@ -931,15 +953,7 @@ impl Program {
     /// # Panics
     /// If `function` is invalid or external.
     pub fn define(&mut self, function: FunctionId, build: impl FnOnce(&mut Builder, &[ValueId])) {
-        let result: Result<(), std::convert::Infallible> =
-            self.try_define(function, |b, params| {
-                build(b, params);
-                Ok(())
-            });
-        match result {
-            Ok(()) => {}
-            Err(never) => match never {},
-        }
+        self.batch().define(function, build);
     }
 
     /// Defines a declared function with a callback that can fail. What a failed
@@ -955,19 +969,7 @@ impl Program {
         function: FunctionId,
         build: impl FnOnce(&mut Builder, &[ValueId]) -> Result<(), E>,
     ) -> Result<(), E> {
-        let body = match self.functions[function].definition {
-            Definition::Declared(body) | Definition::Body(body) => body,
-            Definition::External => panic!("an external function cannot be defined"),
-        };
-        let entry = self.regions[body].params;
-        // A body can be defined while its caller is being written. Its values
-        // don't belong to the caller's source line.
-        let outer = self.placed.writing.take();
-        let region = Builder::build(self, entry, build);
-        self.placed.writing = outer;
-        self.regions[body] = region?;
-        self.functions[function].definition = Definition::Body(body);
-        Ok(())
+        self.batch().try_define(function, build)
     }
 
     fn sign(&mut self, classes: &[Class]) -> Range {

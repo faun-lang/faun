@@ -97,7 +97,8 @@ pub fn compile_barb(
 ) -> Result<Vec<u8>, Diagnostic> {
     let optimized = optimize(barb, target);
     let machine = lower_to_machine_ir(&optimized, target)?;
-    targets::compile(target, &machine, symbols).map_err(refused_by_target)
+    drop(optimized);
+    targets::compile_owned(target, machine, symbols).map_err(refused_by_target)
 }
 
 /// Record the choices made during optimization, lowering and target preparation.

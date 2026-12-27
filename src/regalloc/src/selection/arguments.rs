@@ -1,55 +1,112 @@
-//! How a call passes its arguments.
-//!
-//! Every call of a function of the program is known, so a parameter that a
-//! float instruction reads travels in a vector register and leaves the
-//! general ones to the rest. What neither has room for goes on the stack.
+//! A parameter read as a float travels in a vector register and leaves
+//! the general ones to the rest. What neither has room for goes on the stack.
+//! The function entry and every call use the same parameter order.
 
-use faun_machine::ir::{FunctionId, Program, ValueId};
+use std::borrow::Cow;
+
+use faun_machine::ir::{Program, ValueId, float_reads};
 
 use super::Machine;
 
-pub(super) struct Passed {
-    /// The arguments in registers, in the order of
-    /// [`Machine::argument_registers`].
-    pub(super) registers: Vec<ValueId>,
-    /// How many of those are in vector registers.
-    pub(super) floats: usize,
-    pub(super) stacked: Vec<ValueId>,
+#[derive(Debug)]
+pub(super) struct Arguments {
+    /// Indices in calling order. Empty when they are already in order.
+    order: Box<[usize]>,
+    floats: usize,
+    pub(super) stacked: usize,
 }
 
-impl Passed {
-    /// How `args` are passed to `function`, where `reads` says which values
-    /// are read as floats.
-    pub(super) fn new<M: Machine>(
-        program: &Program,
-        reads: &[bool],
-        function: FunctionId,
-        args: &[ValueId],
-    ) -> Self {
-        let general_most = M::ARG_REGISTERS.len() - M::VECTOR_ARGUMENTS;
-        let (mut registers, mut general, mut stacked) = (Vec::new(), Vec::new(), Vec::new());
-        for (&arg, param) in args.iter().zip(parameters(program, function)) {
-            if reads[param.index()] && registers.len() < M::VECTOR_ARGUMENTS {
-                registers.push(arg);
-            } else if !reads[param.index()] && general.len() < general_most {
-                general.push(arg);
-            } else {
-                stacked.push(arg);
+impl Arguments {
+    pub(super) fn of<M: Machine>(program: &Program) -> Vec<Self> {
+        let reads = float_reads(program);
+        program
+            .functions()
+            .iter()
+            .map(|function| {
+                let params: &[ValueId] = function.body().map_or(&[], |body| program.params(body));
+                Self::new(
+                    params,
+                    &reads,
+                    M::ARG_REGISTERS.len() - M::VECTOR_ARGUMENTS,
+                    M::VECTOR_ARGUMENTS,
+                )
+            })
+            .collect()
+    }
+
+    fn new(params: &[ValueId], reads: &[bool], general: usize, vector: usize) -> Self {
+        let float = |at: usize| reads[params[at].index()];
+        if !(0..params.len()).any(float) {
+            return Self {
+                order: Box::default(),
+                floats: 0,
+                stacked: params.len().saturating_sub(general),
+            };
+        }
+        // Vector registers take their arguments in reverse order. Keep the
+        // original relative order of all arguments that go to the stack.
+        let mut order = Vec::with_capacity(params.len());
+        order.extend((0..params.len()).filter(|&i| float(i)).take(vector));
+        let floats = order.len();
+        order.reverse();
+        order.extend((0..params.len()).filter(|&i| !float(i)).take(general));
+        let stacked = params.len() - order.len();
+        if stacked > 0 {
+            let mut left = [general, vector];
+            for at in 0..params.len() {
+                let remaining = &mut left[usize::from(float(at))];
+                if *remaining == 0 {
+                    order.push(at);
+                } else {
+                    *remaining -= 1;
+                }
             }
         }
-        let floats = registers.len();
-        registers.reverse();
-        registers.extend(general);
         Self {
-            registers,
+            order: order.into_boxed_slice(),
             floats,
             stacked,
         }
     }
+
+    pub(super) fn arrange<'a>(&self, args: &'a [ValueId]) -> Passed<'a> {
+        let values = if self.order.is_empty() {
+            Cow::Borrowed(args)
+        } else {
+            Cow::Owned(self.order.iter().map(|&at| args[at]).collect())
+        };
+        Passed {
+            values,
+            registers: args.len() - self.stacked,
+            floats: self.floats,
+        }
+    }
 }
 
-/// The parameters of `function`, none where the program does not define it.
-pub(super) fn parameters(program: &Program, function: FunctionId) -> &[ValueId] {
-    let body = program.function(function).body();
-    body.map_or(&[], |body| program.params(body))
+pub(super) struct Passed<'a> {
+    values: Cow<'a, [ValueId]>,
+    registers: usize,
+    pub(super) floats: usize,
+}
+
+impl Passed<'_> {
+    pub(super) fn registers(&self) -> &[ValueId] {
+        &self.values[..self.registers]
+    }
+
+    pub(super) fn stacked(&self) -> &[ValueId] {
+        &self.values[self.registers..]
+    }
+}
+
+#[test]
+fn mixed_arguments_preserve_stack_order() {
+    let params = [0, 1, 2, 3, 4, 5].map(ValueId::at);
+    let reads = [false, true, false, true, true, false];
+    let layout = Arguments::new(&params, &reads, 1, 2);
+    let args = [8, 9, 5, 4, 3, 2].map(ValueId::at);
+    let passed = layout.arrange(&args);
+    assert_eq!(passed.floats, 2);
+    assert_eq!(passed.registers(), [4, 9, 8].map(ValueId::at));
+    assert_eq!(passed.stacked(), [5, 3, 2].map(ValueId::at));
 }

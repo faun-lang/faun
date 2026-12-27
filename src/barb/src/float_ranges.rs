@@ -233,7 +233,7 @@ struct Analysis<'a> {
     bounds: &'a dyn Fn(ExprId) -> Bounds,
     parameters: Vec<Vec<Inferred>>,
     results: Vec<Inferred>,
-    callers: Vec<Vec<FnId>>,
+    graph: std::rc::Rc<super::calls::Graph>,
     elements: std::cell::RefCell<HashMap<ConstId, Magnitudes>>,
 }
 
@@ -243,23 +243,14 @@ impl<'a> Analysis<'a> {
         recognised: &'a Recognised,
         bounds: &'a dyn Fn(ExprId) -> Bounds,
     ) -> Self {
-        let mut callers = vec![Vec::new(); program.functions().len()];
-        for id in program.function_ids() {
-            if let Some(body) = program.function(id).body() {
-                for callee in callees(program, body) {
-                    if !callers[callee.index()].contains(&id) {
-                        callers[callee.index()].push(id);
-                    }
-                }
-            }
-        }
+        let graph = program.graph();
         // These definitions can get arguments that no call here passes. The
         // entry is called from outside, and lowering calls the bodies of
         // recognized definitions.
         let parameters = program
             .function_ids()
             .map(|id| {
-                let unseen = callers[id.index()].is_empty() || recognised.is_recognised(id);
+                let unseen = graph.callers(id).is_empty() || recognised.is_recognised(id);
                 let start = if unseen {
                     Magnitudes::ANY
                 } else {
@@ -274,7 +265,7 @@ impl<'a> Analysis<'a> {
             bounds,
             parameters,
             results: vec![Inferred::new(Magnitudes::NOTHING); program.functions().len()],
-            callers,
+            graph,
             elements: std::cell::RefCell::default(),
         }
     }
@@ -297,7 +288,7 @@ impl<'a> Analysis<'a> {
             if let Some(result) = walked.result
                 && self.results[id.index()].grow(result)
             {
-                grown.extend(&self.callers[id.index()]);
+                grown.extend(self.graph.callers(id));
             }
             for id in grown {
                 if !std::mem::replace(&mut queued[id.index()], true) {
@@ -335,23 +326,6 @@ impl<'a> Analysis<'a> {
             .entry(list)
             .or_insert_with(|| constant_elements(self.program, list))
     }
-}
-
-fn callees(program: &Program, body: Body) -> Vec<FnId> {
-    let mut found = Vec::new();
-    let mut bodies = vec![body];
-    while let Some(body) = bodies.pop() {
-        for expr in program.expressions(body) {
-            match program.expr(expr) {
-                Expr::Call(callee, _) => found.push(callee),
-                Expr::Match(_, arms) => {
-                    bodies.extend(program.arms(arms).iter().map(|arm| arm.body));
-                }
-                Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => {}
-            }
-        }
-    }
-    found
 }
 
 fn constant_elements(program: &Program, list: ConstId) -> Magnitudes {

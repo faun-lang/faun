@@ -15,6 +15,7 @@ pub(super) mod sums;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ranges {
+    pub pieces: Vec<Vec<super::ReturnedPiece>>,
     pub builders: Vec<Option<(usize, usize)>>,
     pub terms: Vec<Bounds>,
     pub matched: Vec<Bounds>,
@@ -40,6 +41,7 @@ pub(super) fn analyze(
         numeric.reductions = sums::recognize(program, &numeric);
     }
     let mut ranges = mapped(program, solve(&numeric));
+    ranges.pieces = numeric.slices;
     ranges.builders = numeric
         .returned_lengths
         .iter()
@@ -122,6 +124,7 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
         .collect();
     Ranges {
         builders: Vec::new(),
+        pieces: Vec::new(),
         terms: known(solution.terms),
         matched: known(solution.matched),
         arguments: solution.arguments.into_iter().map(known).collect(),

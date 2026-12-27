@@ -42,20 +42,40 @@ pub(super) fn visit(
     origins: &mut Vec<Origin>,
     visit_one: &mut impl FnMut(ExprId, &[Origin]),
 ) {
-    let outer = origins.len();
-    for expr in program.expressions(body) {
+    all(program, body, origins, &mut |expr, origins, _| {
         visit_one(expr, origins);
+        true
+    });
+}
+
+/// Check each expression in scope until one fails. The last argument says
+/// whether the expression is the result of its body or arm.
+pub(super) fn all(
+    program: &Program,
+    body: Body,
+    origins: &mut Vec<Origin>,
+    check: &mut impl FnMut(ExprId, &[Origin], bool) -> bool,
+) -> bool {
+    let outer = origins.len();
+    let holds = program.expressions(body).all(|expr| {
+        if !check(expr, origins, expr == body.tail) {
+            return false;
+        }
         if let Expr::Match(_, arms) = program.expr(expr) {
             let level = origins.len();
             for arm in program.arms(arms) {
                 enter(program, origins, expr, *arm);
-                visit(program, arm.body, origins, visit_one);
+                if !all(program, arm.body, origins, check) {
+                    return false;
+                }
                 origins.truncate(level);
             }
         }
         origins.push(Origin::Binding(expr));
-    }
+        true
+    });
     origins.truncate(outer);
+    holds
 }
 
 /// Adds the origins of the fields of `arm`, an arm of the match `matched`.
@@ -112,38 +132,7 @@ pub(super) fn reads_field(program: &Program, arms: Range, level: usize) -> bool 
     })
 }
 
-/// For each function, the functions that call it. A caller is listed once even
-/// if it has several calls. This describes the program before a pass rewrites
-/// any body.
-pub(super) struct Callers(Vec<Vec<FnId>>);
-
-impl Callers {
-    pub(super) fn outside(&self, id: FnId) -> impl Iterator<Item = FnId> {
-        self.0[id.index()].iter().copied().filter(move |&x| x != id)
-    }
-
-    pub(super) fn of(program: &Program) -> Self {
-        let mut callers = vec![Vec::new(); program.functions().len()];
-        for id in program.function_ids() {
-            let Some(body) = program.function(id).body() else {
-                continue;
-            };
-            for expr in super::walk::within(program, body) {
-                if let Expr::Call(callee, _) = program.expr(expr) {
-                    let list = &mut callers[callee.index()];
-                    if list.last() != Some(&id) {
-                        list.push(id);
-                    }
-                }
-            }
-        }
-        Self(callers)
-    }
-
-    pub(super) fn calls_itself(&self, id: FnId) -> bool {
-        self.0[id.index()].contains(&id)
-    }
-
+impl super::calls::Graph {
     /// Returns whether every call from another function passes an empty list
     /// for `parameter`. A recognized caller rules this out, because the target
     /// may compute it without running its body.
@@ -154,28 +143,22 @@ impl Callers {
         function: FnId,
         parameter: usize,
     ) -> bool {
-        self.0[function.index()].iter().all(|&caller| {
-            if caller == function {
-                return true;
-            }
+        self.outside(function).all(|caller| {
             if recognised.is_recognised(caller) {
                 return false;
             }
             let body = program.function(caller).body().expect("caller has a body");
-            let mut holds = true;
-            visit(
+            all(
                 program,
                 body,
                 &mut parameters(program, caller),
-                &mut |expr, origins| {
-                    if let Expr::Call(callee, args) = program.expr(expr)
-                        && callee == function
-                    {
-                        holds &= is_empty(program, origins, program.atoms(args)[parameter]);
+                &mut |expr, origins, _| match program.expr(expr) {
+                    Expr::Call(callee, args) if callee == function => {
+                        is_empty(program, origins, program.atoms(args)[parameter])
                     }
+                    _ => true,
                 },
-            );
-            holds
+            )
         })
     }
 }

@@ -29,46 +29,44 @@ fn lift_body(
 
 /// Export branch assignments read by later bindings. An `if` or match that
 /// always continues returns its value and its live assignments together.
-pub(super) fn exported(mut body: d::Body) -> d::Body {
-    let read_by = |expression: &Expr| {
-        let mut read = Vec::new();
+pub(super) fn export(body: &mut d::Body) {
+    // Only an earlier branch needs to know which locals are read later.
+    let Some(first) = body
+        .bindings
+        .iter()
+        .position(|binding| matches!(binding.value.kind, ExprKind::If(..) | ExprKind::Match(..)))
+    else {
+        return;
+    };
+    let mut after = HashSet::default();
+    let mut read = Vec::new();
+    let reads = |expression: &Expr, read: &mut Vec<LocalId>| {
         expression.for_each_within(&mut |inner| {
             if let ExprKind::Local(local) = inner.kind {
                 read.push(local);
             }
         });
-        read
     };
-    let mut after: HashSet<LocalId> = read_by(&body.result).into_iter().collect();
-    let mut bindings = Vec::with_capacity(body.bindings.len());
-    for binding in body.bindings.into_iter().rev() {
-        let read = read_by(&binding.value);
-        bindings.push(export_binding(binding, &after));
-        after.extend(read);
+    reads(&body.result, &mut read);
+    for binding in body.bindings[first..].iter_mut().rev() {
+        after.extend(&read);
+        read.clear();
+        reads(&binding.value, &mut read);
+        export_binding(binding, &after);
     }
-    bindings.reverse();
-    body.bindings = bindings;
-    body
 }
 
 /// Rewrite only the result branches. The condition or match subject runs
 /// before them and cannot receive their exported locals.
-fn map_branches(kind: ExprKind, rewrite: impl Fn(Expr) -> Expr) -> ExprKind {
-    match kind {
-        ExprKind::If(condition, yes, no) => {
-            ExprKind::If(condition, Box::new(rewrite(*yes)), Box::new(rewrite(*no)))
-        }
-        ExprKind::Match(subject, arms) => ExprKind::Match(
-            subject,
-            arms.into_iter()
-                .map(|arm| d::Arm {
-                    rows: arm.rows,
-                    body: rewrite(arm.body),
-                })
-                .collect(),
-        ),
-        other => other,
-    }
+pub(super) fn branches_mut(value: &mut Expr) -> impl Iterator<Item = &mut Expr> {
+    let (pair, arms): (_, &mut [d::Arm]) = match &mut value.kind {
+        ExprKind::If(_, yes, no) => (Some([yes.as_mut(), no.as_mut()]), &mut []),
+        ExprKind::Match(_, arms) => (None, arms),
+        _ => (None, &mut []),
+    };
+    pair.into_iter()
+        .flatten()
+        .chain(arms.iter_mut().map(|arm| &mut arm.body))
 }
 
 /// Keep the type of the last binding in the first branch for each name
@@ -95,57 +93,48 @@ fn common_bindings<'a>(branches: impl Iterator<Item = &'a Expr>) -> BTreeMap<Loc
         .unwrap_or_default()
 }
 
-fn export_binding(mut binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
-    binding.value.kind = map_branches(binding.value.kind, |branch| match branch.kind {
-        ExprKind::Block(body) => Expr {
-            kind: ExprKind::Block(Box::new(exported(*body))),
-            ..branch
-        },
-        _ => branch,
-    });
+fn export_binding(binding: &mut d::Binding, after: &HashSet<LocalId>) {
+    for branch in branches_mut(&mut binding.value) {
+        if let ExprKind::Block(body) = &mut branch.kind {
+            export(body);
+        }
+    }
     let value = &binding.value;
     if branches_leave(value) {
-        return binding;
+        return;
     }
     let mut exports = match &value.kind {
         ExprKind::If(_, yes, no) => common_bindings([yes.as_ref(), no.as_ref()].into_iter()),
         ExprKind::Match(_, arms) => common_bindings(arms.iter().map(|arm| &arm.body)),
-        _ => return binding,
+        _ => return,
     };
     exports.retain(|local, _| after.contains(local));
     if exports.is_empty() {
-        return binding;
+        return;
     }
     let mut members = vec![value.ty];
     members.extend(exports.values().copied());
     let tuple = Type::tuple(members);
-    let export_branch = |branch: Expr| {
-        let ExprKind::Block(mut body) = branch.kind else {
-            unreachable!("a hoisted branch must have a block body")
-        };
-        let mut members = vec![body.result];
-        members.extend(exports.iter().map(|(local, ty)| Expr {
-            ty: *ty,
-            kind: ExprKind::Local(*local),
-            ..branch
-        }));
-        body.result = Expr {
-            ty: tuple,
-            kind: ExprKind::Tuple(members),
-            ..branch
-        };
-        Expr {
-            ty: tuple,
-            kind: ExprKind::Block(body),
-            ..branch
-        }
-    };
-    let mut parts = vec![binding.pattern];
+    let pattern = std::mem::replace(&mut binding.pattern, Pattern::Wild);
+    let mut parts = vec![pattern];
     parts.extend(exports.keys().map(|local| Pattern::Bind(*local)));
     binding.pattern = Pattern::Product(parts);
     binding.value.ty = tuple;
-    binding.value.kind = map_branches(binding.value.kind, export_branch);
-    binding
+    for branch in branches_mut(&mut binding.value) {
+        let site = branch.site();
+        let ExprKind::Block(body) = &mut branch.kind else {
+            unreachable!("a hoisted branch must have a block body")
+        };
+        let tuple_value = Expr::new(site, tuple, ExprKind::Tuple(Vec::new()));
+        let mut members = vec![std::mem::replace(&mut body.result, tuple_value)];
+        members.extend(
+            exports
+                .iter()
+                .map(|(local, ty)| Expr::local(site, *ty, *local)),
+        );
+        body.result.kind = ExprKind::Tuple(members);
+        branch.ty = tuple;
+    }
 }
 
 pub(super) fn branches_leave(value: &Expr) -> bool {
@@ -551,16 +540,19 @@ fn in_order(
     fresh: &mut u32,
     symbols: &Symbols,
 ) -> Vec<Expr> {
-    let mut done: Vec<Expr> = Vec::new();
+    let parts = parts.into_iter();
+    let mut done = Vec::with_capacity(parts.size_hint().0);
+    let mut own = Vec::new();
+    let mut pending = 0;
     for part in parts {
-        let mut own = Vec::new();
         let part = lifted(part, &mut own, fresh, symbols);
         if !own.is_empty() {
-            for earlier in &mut done {
+            for earlier in &mut done[pending..] {
                 if calls_effect(earlier, symbols) {
-                    settled(earlier, bindings, fresh);
+                    bind_local(earlier, bindings, fresh);
                 }
             }
+            pending = done.len();
             bindings.append(&mut own);
         }
         done.push(part);
@@ -572,17 +564,6 @@ fn in_order(
 /// ends in `!`, or a lambda or instance of one.
 fn calls_effect(expression: &Expr, symbols: &Symbols) -> bool {
     expression.any(|inner| matches!(&inner.kind, ExprKind::DirectCall(key, _) if symbols.text(key.name).ends_with('!')))
-}
-
-/// Bind `part` to a fresh local, where it is not one already or a constant.
-fn settled(part: &mut Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) {
-    if matches!(
-        part.kind,
-        ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_)
-    ) {
-        return;
-    }
-    bind_local(part, bindings, fresh);
 }
 
 /// Allocate synthetic locals downward from the end of the index space.
@@ -656,7 +637,7 @@ fn lifted(
             if calls_effect(&base, symbols) {
                 for part in &mut parts {
                     if calls_effect(part, symbols) {
-                        settled(part, bindings, fresh);
+                        bind_local(part, bindings, fresh);
                     }
                 }
             }

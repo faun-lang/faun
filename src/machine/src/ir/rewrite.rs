@@ -40,7 +40,8 @@ pub(super) trait Pass {
     fn region(&mut self, _id: RegionId) {}
 
     /// Called at the start of a function's body with its new parameters.
-    /// Returns the new value for each of the old parameters.
+    /// Returns the replacement for each old parameter, or `None` to use
+    /// the parameters as they are.
     ///
     /// The default suits a pass that doesn't change signatures.
     fn enter(
@@ -48,9 +49,9 @@ pub(super) trait Pass {
         _rebuild: &Rebuild<'_>,
         _b: &mut Builder,
         _function: FunctionId,
-        params: &[ValueId],
-    ) -> Vec<ValueId> {
-        params.to_vec()
+        _params: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
+        None
     }
 
     /// Writes the end of a region and returns `true`, or returns `false` to
@@ -142,14 +143,14 @@ pub(super) fn rebuild_declared<P: Pass>(
     pass: &mut P,
 ) -> Program {
     let mut output = skeleton(source, declared);
-    reserve_body_storage(source, &mut output);
-    let rebuild = Rebuild {
-        source,
-        values: vec![Cell::new(None); source.values_count()],
-    };
+    let rebuild = Rebuild::new(source);
+    let mut batch = output.batch();
     for (id, function) in source.functions.iter_enumerated() {
         if let Some(body) = function.body() {
-            rebuild.function(&mut output, id, body, pass);
+            batch.define(id, |b, params| {
+                let mapped = pass.enter(&rebuild, b, id, params);
+                rebuild.region(b, body, mapped.as_deref().unwrap_or(params), pass);
+            });
         }
     }
     output
@@ -159,17 +160,6 @@ pub(super) fn rebuild_declared<P: Pass>(
 // copy of the entire arena. The slack allows for small expansions.
 const fn rewrite_capacity(len: usize) -> usize {
     len + len / 16
-}
-
-pub(super) fn reserve_body_storage(source: &Program, output: &mut Program) {
-    // Most rewrites keep about as many instructions as they read.
-    output.ops.reserve_exact(rewrite_capacity(source.ops.len()));
-    output
-        .results
-        .reserve_exact(rewrite_capacity(source.results.len()));
-    output
-        .operands
-        .reserve_exact(rewrite_capacity(source.operands.len()));
 }
 
 /// Returns `source` with empty bodies.
@@ -194,9 +184,9 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         classes: Pool::with_capacity(values),
         signature: declared.signature,
         parameters: declared.parameters,
-        ops: Vec::new(),
-        results: Vec::new(),
-        operands: Vec::new(),
+        ops: Vec::with_capacity(rewrite_capacity(source.ops.len())),
+        results: Vec::with_capacity(rewrite_capacity(source.results.len())),
+        operands: Vec::with_capacity(rewrite_capacity(source.operands.len())),
         regions: Pool::with_capacity(rewrite_capacity(source.regions.len())),
         names: source.names.clone(),
         symbols: source.symbols.clone(),
@@ -229,13 +219,6 @@ fn declare(output: &mut Program, id: FunctionId) {
 }
 
 impl<'a> Rebuild<'a> {
-    fn function(&self, output: &mut Program, id: FunctionId, body: RegionId, pass: &mut impl Pass) {
-        output.define(id, |b, params| {
-            let params = pass.enter(self, b, id, params);
-            self.region(b, body, &params, pass);
-        });
-    }
-
     #[must_use]
     /// Returns a rebuild that maps no values yet, for a pass that walks regions
     /// itself.
@@ -283,7 +266,14 @@ impl<'a> Rebuild<'a> {
     /// Returns the new values for a run of old operands.
     #[must_use]
     pub(super) fn args(&self, operands: Range) -> Vec<ValueId> {
-        self.values(self.source.values(operands))
+        self.renamed(operands).collect()
+    }
+
+    fn renamed(&self, operands: Range) -> impl Iterator<Item = ValueId> {
+        self.source
+            .values(operands)
+            .iter()
+            .map(|&old| self.value(old))
     }
 
     /// Resolves a slice of old values in the new program.
@@ -368,31 +358,33 @@ impl<'a> Rebuild<'a> {
     }
 
     fn copied<P: Pass>(&self, b: &mut Builder, op: Op, results: &[ValueId], pass: &mut P) {
-        let fresh = match op {
+        match op {
             Op::If {
                 condition,
                 then_region,
                 else_region,
-            } => self.if_(
-                b,
-                self.value(condition),
-                results,
-                then_region,
-                else_region,
-                pass,
-            ),
+            } => {
+                self.if_(
+                    b,
+                    self.value(condition),
+                    results,
+                    then_region,
+                    else_region,
+                    pass,
+                );
+            }
             Op::Loop { initial, body } => {
                 // Keep the loop's own classes, even if its new starting values
                 // are narrower.
                 let held = self.held(body);
                 let initial = self.args(initial);
-                b.loop_at(&held, &initial, &self.classes(results), |b, params| {
+                let fresh = b.loop_at(&held, &initial, &self.classes(results), |b, params| {
                     self.region(b, body, params, pass);
-                })
+                });
+                self.stand(results, &fresh);
             }
-            plain => return self.plainly(b, plain, results),
-        };
-        self.stand(results, &fresh);
+            plain => self.plainly(b, plain, results),
+        }
     }
 
     pub(super) fn stand(&self, results: &[ValueId], fresh: &[ValueId]) {
@@ -446,7 +438,7 @@ impl<'a> Rebuild<'a> {
             // The function's results may have other classes in the new program,
             // so `call` takes them from its declaration.
             Op::Call { function, args, .. } => {
-                return self.stand(results, &b.call(function, &self.args(args)));
+                return self.stand(results, b.call_from(function, self.renamed(args)));
             }
             Op::If { .. } | Op::Loop { .. } => unreachable!("a region is walked, not written"),
             _ => return self.verbatim(b, op, results),
@@ -456,7 +448,8 @@ impl<'a> Rebuild<'a> {
 
     /// Writes `op` with its operands renamed. Its results keep their classes,
     /// except that a buffer that extends another one takes that buffer's class.
-    fn verbatim(&self, b: &mut Builder, mut op: Op, results: &[ValueId]) {
+    // Copy the instruction at the current builder location, including inside a fused map.
+    pub(super) fn verbatim(&self, b: &mut Builder, mut op: Op, results: &[ValueId]) {
         match op.reads() {
             Reads::Inline(values) => {
                 for value in values.into_iter().flatten() {
@@ -469,6 +462,11 @@ impl<'a> Rebuild<'a> {
             }
         }
         let extended = op.extends().map(|run| b.class(b.values(run)[0]));
+        if let &[old] = results {
+            let class = extended.unwrap_or_else(|| self.source.class(old));
+            self.stands_for(old, b.push_one(op, class));
+            return;
+        }
         let classes = results.iter().enumerate().map(|(at, &old)| match extended {
             Some(buffer) if at == 0 => buffer,
             _ => self.source.class(old),
@@ -487,13 +485,12 @@ impl<'a> Rebuild<'a> {
         then_region: RegionId,
         else_region: RegionId,
         pass: &mut P,
-    ) -> Vec<ValueId> {
-        // Both arms need the pass mutably, but `b.if_` builds them one after
+    ) {
+        // Both arms need the pass mutably, but `b.branch` builds them one after
         // the other, so they never borrow it at the same time.
         let pass = std::cell::RefCell::new(pass);
-        b.if_(
+        let op = b.branch(
             condition,
-            &self.classes(results),
             |b| {
                 let mut pass = pass.borrow_mut();
                 self.region(b, then_region, &[], &mut **pass);
@@ -502,22 +499,20 @@ impl<'a> Rebuild<'a> {
                 let mut pass = pass.borrow_mut();
                 self.region(b, else_region, &[], &mut **pass);
             },
-        )
+        );
+        let fresh = b.write(op, results.iter().map(|&old| self.source.class(old)));
+        self.stand(results, b.values(fresh));
     }
 
     /// Writes a terminator with its values renamed.
     pub(super) fn exit(&self, b: &mut Builder, terminator: Terminator) {
-        b.leave_as(terminator, &self.args(terminator.values));
+        b.leave_as(terminator, self.renamed(terminator.values));
     }
 }
 
-/// Pairs of a redundant value and the existing value to use in its place.
-///
-/// The instruction that wrote the redundant value is removed, so it must be
-/// pure and have no other results. The two values must have the same class,
-/// except that the bounds of bounded classes may differ if their widths are the
-/// same. The value to use must remain in the program, or have been replaced by
-/// an earlier pair.
+/// Each pair redirects reads to a value of the same width. Record a
+/// replacement before any other pair that uses it. Only `apply` also drops
+/// the defining instructions, which must then be pure with one result.
 #[derive(Default)]
 pub(super) struct Replacements(Vec<(ValueId, ValueId)>);
 
@@ -526,15 +521,27 @@ impl Replacements {
         self.0.push((old, kept));
     }
 
-    pub(super) fn apply(self, program: &mut Program) {
+    /// Redirect uses while leaving definitions in place. A call can still
+    /// produce a result that its caller already has in another value.
+    pub(super) fn redirect(self, program: &mut Program) {
         if self.0.is_empty() {
             return;
         }
-        let names = self.names(program);
-        let renamed =
-            |run: &Range| matches!(program.values(*run), &[value] if names[value.index()] != value);
-        let dropped: Vec<_> = program.results.iter().map(renamed).collect();
-        compact(program, &dropped);
+        let names = self.names(program, Vec::new());
+        rename(program, &names);
+    }
+
+    /// Reuse the expression keys for the new names. Equal keys needn't
+    /// denote interchangeable values, so reset the table before renaming.
+    pub(super) fn apply(self, program: &mut Program, scratch: Vec<ValueId>) {
+        if self.0.is_empty() {
+            return;
+        }
+        let names = self.names(program, scratch);
+        compact(
+            program,
+            |p, at| matches!(p.values(p.results[at]), &[value] if names[value.index()] != value),
+        );
         rename(program, &names);
     }
 
@@ -545,18 +552,19 @@ impl Replacements {
     /// [`drop_unwritten`] runs.
     pub(super) fn apply_without(self, program: &mut Program, dropped: &[bool]) {
         if dropped.contains(&true) {
-            compact(program, dropped);
+            compact(program, |_, at| dropped[at]);
         }
         if !self.0.is_empty() {
-            let names = self.names(program);
+            let names = self.names(program, Vec::new());
             rename(program, &names);
         }
     }
 
     /// Returns the new name of each value. If the value to use was itself
     /// replaced by an earlier pair, its replacement is used.
-    fn names(self, program: &Program) -> Vec<ValueId> {
-        let mut names: Vec<_> = (0..program.values_count()).map(ValueId::at).collect();
+    fn names(self, program: &Program, mut names: Vec<ValueId>) -> Vec<ValueId> {
+        names.clear();
+        names.extend((0..program.values_count()).map(ValueId::at));
         for (old, kept) in self.0 {
             debug_assert_eq!(
                 program.class(old).whole_width(),
@@ -569,22 +577,26 @@ impl Replacements {
 }
 
 fn rename(program: &mut Program, names: &[ValueId]) {
+    let redirect = |value: &mut ValueId| *value = names[value.index()];
+    let mut run = |values: Range| {
+        program.operands[values.range()]
+            .iter_mut()
+            .for_each(redirect);
+    };
     for op in &mut program.ops {
-        if let Reads::Inline(values) = op.reads() {
-            for value in values.into_iter().flatten() {
-                *value = names[value.index()];
-            }
+        match op.reads() {
+            Reads::Inline(values) => values.into_iter().flatten().for_each(redirect),
+            Reads::Run(values) => run(*values),
         }
     }
-    // The pool holds arguments, including those of terminators, and also
-    // parameters and results. Every renamed value was written by a removed
-    // instruction, so no remaining parameter or result changes.
-    for value in &mut program.operands {
-        *value = names[value.index()];
+    for region in &program.regions {
+        if let Some(end) = region.terminator {
+            run(end.values);
+        }
     }
     for entry in &mut program.convertible {
         if let Some(super::program::Convertible::Converted(value)) = entry {
-            *value = names[value.index()];
+            redirect(value);
         }
     }
     program
@@ -677,16 +689,18 @@ fn store_operands_as(program: &mut Program, name: impl Fn(ValueId) -> ValueId) {
 /// Regions needn't be stored in the order of their IDs. Each region's run is
 /// therefore updated on its own, from the number of remaining instructions
 /// before each old position.
-fn compact(program: &mut Program, dropped: &[bool]) {
+fn compact(program: &mut Program, dropped: impl Fn(&Program, usize) -> bool) {
     // Chunks refer to the original operands and instruction order.
     program.chunks.clear();
     let mut starts = Vec::with_capacity(program.ops.len() + 1);
     let mut write = 0;
-    for (read, &dropped) in dropped.iter().enumerate() {
+    for read in 0..program.ops.len() {
         starts.push(write);
-        if !dropped {
-            program.ops[write] = program.ops[read];
-            program.results[write] = program.results[read];
+        if !dropped(program, read) {
+            if read != write {
+                program.ops[write] = program.ops[read];
+                program.results[write] = program.results[read];
+            }
             write += 1;
         }
     }

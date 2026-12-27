@@ -221,11 +221,14 @@ impl<'a> Finder<'a> {
         let params = self.program.params(callee).iter();
         args.iter()
             .zip(params)
-            .filter(|&(_, &ty)| {
-                holds_storage(self.program, ty, &mut Vec::new())
-                    && holds(self.program, result, ty, &mut Vec::new())
+            .filter_map(|(&arg, &ty)| {
+                // Most arguments did not come from a list. Reject them before
+                // walking the result type, which may contain every task state.
+                let reading = self.reading(arg)?;
+                (holds_storage(self.program, ty, &mut Vec::new())
+                    && holds(self.program, result, ty, &mut Vec::new()))
+                .then_some(reading)
             })
-            .filter_map(|(&arg, _)| self.reading(arg))
             .collect()
     }
 

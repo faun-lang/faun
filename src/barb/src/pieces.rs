@@ -45,7 +45,7 @@ pub(super) fn analyze(
         sequence_operation,
         results: vec![Origin::Never; program.functions().len()],
     };
-    for round in &program.graph().rounds {
+    for round in program.graph().rounds.iter() {
         analysis.solve(round);
     }
     analysis.results.iter().map(Origin::pieces).collect()

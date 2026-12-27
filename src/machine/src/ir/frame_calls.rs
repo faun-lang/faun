@@ -36,13 +36,15 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::calls::{Calls, Purpose};
 use super::contract::{Effects, Passing};
+use super::definitions::Definitions;
 use super::model::Parameter;
 use super::program::Within;
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
     Alignment, Builder, Class, Exit, FRAME_LIMIT, FrameLayout, FunctionId, Offset, Op, Program,
-    RegionId, Returns, Slot, Terminator, ValueId, Width,
+    RegionId, Slot, Terminator, ValueId, Width,
 };
 
 /// The most words in one function's block, which is well below the frame limit.
@@ -82,11 +84,7 @@ pub(crate) fn pass_in_frames(
     if arguments < 2 || results < 1 || source.layout.is_none_or(|layout| layout.word_bits != 64) {
         return None;
     }
-    let plans = plans(source, arguments, results);
-    if plans.iter().all(Option::is_none) {
-        return None;
-    }
-    let frames = caller_frames(source, &plans);
+    let (plans, frames) = plans(source, arguments, results)?;
     let declared = declarations(source, &plans);
     let mut pass = FrameCalls {
         plans,
@@ -106,17 +104,11 @@ pub(crate) fn pass_in_frames(
     Some(rewrite::rebuild_declared(source, declared, &mut pass))
 }
 
-fn writers(source: &Program) -> Vec<Option<(usize, usize)>> {
-    let mut writers = vec![None; source.values_count()];
-    for (at, results) in source.results.iter().enumerate() {
-        for (position, value) in source.values(*results).iter().enumerate() {
-            writers[value.index()] = Some((at, position));
-        }
-    }
-    writers
-}
-
-fn plans(source: &Program, arguments: usize, results: usize) -> Vec<Option<Plan>> {
+fn plans(
+    source: &Program,
+    arguments: usize,
+    results: usize,
+) -> Option<(Vec<Option<Plan>>, Vec<u32>)> {
     let wide: Vec<_> = source
         .functions
         .iter_enumerated()
@@ -126,6 +118,9 @@ fn plans(source: &Program, arguments: usize, results: usize) -> Vec<Option<Plan>
             (carried(answers) > results).then_some((id, body))
         })
         .collect();
+    if wide.is_empty() {
+        return None;
+    }
     let mut tracer = Tracer::new(source);
     // If a function returns the result of a call, its threads depend on the
     // callee's. Each round follows one more call.
@@ -135,117 +130,61 @@ fn plans(source: &Program, arguments: usize, results: usize) -> Vec<Option<Plan>
             tracer.threads[id.index()] = threads;
         }
     }
-    let excluded = tail_calls_between(source);
-    let repeated = repeated(source);
-    let mut plans: Vec<Option<Plan>> = source
-        .functions
-        .iter_enumerated()
-        .map(|(id, function)| {
-            let body = function.body()?;
-            if id == source.entry() || excluded[id.index()] || !repeated[id.index()] {
-                return None;
-            }
-            plan(
+    let calls = Calls::of(source, Purpose::Frame);
+    let mut plans = vec![None; calls.len()];
+    for (id, body) in wide {
+        let row = &calls[id.index()];
+        if id != source.entry() && !row.excluded && row.repeated {
+            plans[id.index()] = plan(
                 source,
                 &tracer.threads[id.index()],
                 id,
                 body,
                 arguments,
                 results,
-            )
-        })
-        .collect();
-    within_frames(source, &mut plans);
-    plans
-}
-
-/// Marks the functions that make or receive a tail call to a different
-/// function, unless that function never returns.
-fn tail_calls_between(source: &Program) -> Vec<bool> {
-    let mut excluded = vec![false; source.functions.len()];
-    for (id, function) in source.functions.iter_enumerated() {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        for region in source.regions(body, Within::Function) {
-            if let Some(Terminator {
-                exit: Exit::TailCall(callee),
-                ..
-            }) = source.region(region).terminator
-                && callee != id
-                && source.function(callee).returns != Returns::Never
-            {
-                excluded[id.index()] = true;
-                excluded[callee.index()] = true;
-            }
+            );
         }
     }
-    excluded
+    let frames = within_frames(source, &calls, &mut plans)?;
+    Some((plans, frames))
 }
 
-/// Marks the functions that are called repeatedly: from a loop, from a function
-/// that calls itself, or from another function marked here.
-///
-/// A block saves copies between calls, so a single call has nothing to gain.
-fn repeated(source: &Program) -> Vec<bool> {
-    let mut repeated = vec![false; source.functions.len()];
-    let mut callees = vec![Vec::new(); source.functions.len()];
-    for (id, function) in source.functions.iter_enumerated() {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        callees[id.index()] = calls(source, Some(body));
-        for (op, _) in source.walk_within(body) {
-            if let Op::Loop { body, .. } = *op {
-                for callee in calls(source, Some(body)) {
-                    repeated[callee.index()] = true;
+/// A caller needs room for its largest callee block beside its own slots.
+/// Drop all its callees' plans if together they exceed the frame limit.
+fn within_frames(
+    source: &Program,
+    calls: &[Calls],
+    plans: &mut [Option<Plan>],
+) -> Option<Vec<u32>> {
+    let mut frames = vec![0; calls.len()];
+    while plans.iter().any(Option::is_some) {
+        for (row, frame) in calls.iter().zip(&mut frames) {
+            *frame = row
+                .sites
+                .iter()
+                .filter_map(|site| plans[site.function.index()].as_ref().map(Plan::bytes))
+                .max()
+                .unwrap_or(0);
+        }
+        let mut changed = false;
+        for (id, function) in source.functions.iter_enumerated() {
+            let block = frames[id.index()];
+            if block == 0 {
+                continue;
+            }
+            let body = function.body().expect("a caller has a body");
+            let own = FrameLayout::of(source, body).bytes().next_multiple_of(8);
+            if own + block > FRAME_LIMIT {
+                for site in &calls[id.index()].sites {
+                    changed |= plans[site.function.index()].take().is_some();
                 }
             }
         }
-        let recursive = callees[id.index()].contains(&id)
-            || source.tail_calls_within(body).any(|callee| callee == id);
-        if recursive {
-            for &callee in &callees[id.index()] {
-                repeated[callee.index()] = true;
-            }
-        }
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for id in 0..repeated.len() {
-            if !repeated[id] {
-                continue;
-            }
-            for &callee in &callees[id] {
-                changed |= !std::mem::replace(&mut repeated[callee.index()], true);
-            }
-        }
-    }
-    repeated
-}
-
-/// Drops plans until every frame fits the limit.
-///
-/// Each caller's frame holds a block beside the slots that it already has. If a
-/// frame would be too large, every function it calls loses its plan.
-fn within_frames(source: &Program, plans: &mut [Option<Plan>]) {
-    loop {
-        let frames = caller_frames(source, plans);
-        let mut changed = false;
-        for (id, function) in source.functions.iter_enumerated() {
-            let own = frame_bytes(source, function.body());
-            if own + frames[id.index()] <= FRAME_LIMIT {
-                continue;
-            }
-            for callee in calls(source, function.body()) {
-                changed |= plans[callee.index()].take().is_some();
-            }
-        }
         if !changed {
-            return;
+            return Some(frames);
         }
     }
+    None
 }
 
 #[expect(
@@ -263,11 +202,6 @@ fn plan(
     let function = source.function(id);
     let params = source.signature(function.params);
     let answers = source.signature(function.returns.classes());
-    // Results that fit in registers are cheaper there. For parameters alone, a
-    // block needs a register and an address, and the stack doesn't.
-    if carried(answers) <= results {
-        return None;
-    }
     if !params
         .iter()
         .chain(answers)
@@ -375,8 +309,7 @@ fn varying(source: &Program, id: FunctionId, body: RegionId) -> Vec<bool> {
 
 /// Finds the parameters that a function returns unchanged.
 struct Tracer<'a> {
-    source: &'a Program,
-    writers: Vec<Option<(usize, usize)>>,
+    definitions: Definitions<'a>,
     /// The initial value of each loop parameter.
     initial: HashMap<ValueId, ValueId>,
     /// For each function, the parameter that each result returns unchanged on
@@ -401,8 +334,7 @@ impl<'a> Tracer<'a> {
             }
         }
         Self {
-            source,
-            writers: writers(source),
+            definitions: source.definitions(),
             initial,
             threads: vec![Vec::new(); source.functions.len()],
         }
@@ -414,7 +346,7 @@ impl<'a> Tracer<'a> {
     /// with, and calls that return an argument. If a result could have several
     /// parameters, the one that the most returns use is chosen.
     fn threads(&self, id: FunctionId, body: RegionId) -> Vec<Option<usize>> {
-        let source = self.source;
+        let source = self.definitions.source;
         let params: HashMap<ValueId, usize> = source
             .params(body)
             .iter()
@@ -425,16 +357,11 @@ impl<'a> Tracer<'a> {
             .signature(source.function(id).returns.classes())
             .len();
         let mut votes: Vec<HashMap<usize, usize>> = vec![HashMap::default(); answers];
-        for region in source.regions(body, Within::Function) {
-            let Some(Terminator {
-                exit: Exit::Return,
-                values,
-                ..
-            }) = source.region(region).terminator
-            else {
-                continue;
-            };
-            for (result, &value) in source.values(values).iter().enumerate() {
+        for end in source
+            .exits_within(body)
+            .filter(|end| end.exit == Exit::Return)
+        {
+            for (result, &value) in source.values(end.values).iter().enumerate() {
                 let mut seen = rustc_hash::FxHashSet::default();
                 let mut origins = Vec::new();
                 self.origin(&params, value, &mut seen, &mut origins);
@@ -446,9 +373,11 @@ impl<'a> Tracer<'a> {
         let mut taken = vec![false; params.len()];
         let mut threads = vec![None; answers];
         for (result, votes) in votes.iter().enumerate() {
-            let mut ranked: Vec<_> = votes.iter().collect();
-            ranked.sort_by_key(|&(&param, &count)| (std::cmp::Reverse(count), param));
-            if let Some((&param, _)) = ranked.into_iter().find(|&(&param, _)| !taken[param]) {
+            let choice = votes
+                .iter()
+                .filter(|&(&param, _)| !taken[param])
+                .min_by_key(|&(&param, &count)| (std::cmp::Reverse(count), param));
+            if let Some((&param, _)) = choice {
                 taken[param] = true;
                 threads[result] = Some(param);
             }
@@ -478,11 +407,11 @@ impl<'a> Tracer<'a> {
             self.origin(params, start, seen, found);
             return;
         }
-        let Some((at, position)) = self.writers[value.index()] else {
+        let Some((op, position)) = self.definitions.result(value) else {
             return;
         };
-        let source = self.source;
-        match source.ops[at] {
+        let source = self.definitions.source;
+        match op {
             branch @ Op::If { .. } => {
                 for arm in branch.regions() {
                     if let Some(yielded) = source.yielded(arm) {
@@ -586,41 +515,6 @@ fn passes_on(
                     .is_some_and(|&answer| passes_on(source, answers, answer, param, depth - 1))
         })
     })
-}
-
-fn calls(source: &Program, body: Option<RegionId>) -> Vec<FunctionId> {
-    let Some(body) = body else {
-        return Vec::new();
-    };
-    source
-        .walk_within(body)
-        .filter_map(|(op, _)| match *op {
-            Op::Call { function, .. } => Some(function),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The bytes that the slots take where a block lies before them.
-fn frame_bytes(source: &Program, body: Option<RegionId>) -> u32 {
-    let slots = body.map_or(0, |body| FrameLayout::of(source, body).bytes());
-    slots.next_multiple_of(8)
-}
-
-/// Returns the size in bytes of the block that each function needs in its frame
-/// for the calls it makes.
-fn caller_frames(source: &Program, plans: &[Option<Plan>]) -> Vec<u32> {
-    source
-        .functions()
-        .iter()
-        .map(|function| {
-            calls(source, function.body())
-                .into_iter()
-                .filter_map(|callee| plans[callee.index()].as_ref().map(Plan::bytes))
-                .max()
-                .unwrap_or(0)
-        })
-        .collect()
 }
 
 fn declarations(source: &Program, plans: &[Option<Plan>]) -> Declarations {
@@ -1221,7 +1115,7 @@ impl rewrite::Pass for FrameCalls {
         b: &mut Builder,
         function: FunctionId,
         params: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let source = rebuild.source();
         self.regions.clear();
         self.tails.clear();
@@ -1239,7 +1133,7 @@ impl rewrite::Pass for FrameCalls {
         });
         let Some(plan) = self.plan(function).cloned() else {
             self.given = None;
-            return params.to_vec();
+            return None;
         };
         let classes = source.signature(source.function(function).params);
         let at = *params.last().expect("a planned function is given a block");
@@ -1255,7 +1149,7 @@ impl rewrite::Pass for FrameCalls {
             old[param] = self.get(b, at, word, classes[param]);
             self.lazy.insert(old[param], (word, classes[param]));
         }
-        old
+        Some(old)
     }
 
     #[expect(

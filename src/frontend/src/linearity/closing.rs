@@ -16,10 +16,7 @@ impl Facts<'_> {
         let TypeKind::Named(owner, _) = ty.kind() else {
             return None;
         };
-        let function = self.declared.functions.iter().find(|function| {
-            let member = self.spelled(function.name).strip_suffix(".close!");
-            member == Some(self.spelled(*owner))
-        })?;
+        let function = self.close_methods.get(self.spelled(*owner))?;
         match function.scheme.ty.view() {
             View::Function([parameter], result) => match parameter.view() {
                 View::Named(name, _) if name == *owner => Some(result),

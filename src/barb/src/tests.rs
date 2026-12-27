@@ -295,7 +295,7 @@ fn groups_mutually_recursive_functions() {
     let at = |id: FnId| order.iter().position(|&value| value == id).unwrap();
     assert!(round.iter().all(|&id| at(id) < at(main)), "{order:?}");
 
-    let breakers = calls::breakers(&p.graph().calls);
+    let breakers = calls::breakers(&p.graph());
     let breaker_count = round.iter().filter(|id| breakers[id.index()]).count();
     assert_eq!(breaker_count, 1, "{breakers:?}");
     assert!(!breakers[main.index()]);

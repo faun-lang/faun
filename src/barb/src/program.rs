@@ -229,11 +229,7 @@ impl Program {
             return;
         };
         let around = self.places().at(definition, None);
-        let every: Vec<ExprId> = super::walk::within(self, body).collect();
-        for expr in every {
-            let place = self.places().join(self.place(expr), Some(around));
-            self.terms.set_place(expr, place);
-        }
+        self.terms.place_within(body, around);
     }
 
     #[must_use]

@@ -64,6 +64,7 @@ pub use code::{
     Block, Code, Constraint, Function, Inst, OperandSpec, Rounds, Terminator, successors,
 };
 pub use edges::EdgeMoves;
+pub use flow::live_out;
 pub use liveness::{BlockPoints, InstPoints, Liveness, Point};
 
 use barb::index::index;

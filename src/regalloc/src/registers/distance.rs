@@ -156,6 +156,18 @@ impl Distances {
         }
     }
 
+    /// Whether operand `at` is still live after this instruction. The
+    /// saved reads are in reverse order. For repeated operands only the
+    /// last occurrence points past this instruction.
+    pub(super) fn read_again(&self, operands: &[VReg], at: usize) -> bool {
+        let value = operands[at];
+        let last = operands[at + 1..]
+            .iter()
+            .rposition(|&other| other == value)
+            .map_or(at, |n| at + 1 + n);
+        self.later[self.later.len() - 1 - last] != u64::MAX
+    }
+
     pub(super) fn consumed(&mut self, operands: &[VReg]) {
         for value in operands {
             self.reads[value.index()] = self.later.pop().expect("one saved read per operand");
@@ -197,6 +209,24 @@ fn exit_costs<R: Register>(code: &Code<R>, loops: &Loops) -> Vec<[u32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{Distances, NEVER, Point, VReg};
+
+    #[test]
+    fn repeated_operands_look_past_the_whole_instruction() {
+        let [a, b] = [0, 1].map(VReg::at);
+        let operands = [a, b, a];
+        let mut distances = Distances {
+            starts: Vec::new(),
+            out: Vec::new(),
+            reads: vec![8, 8],
+            later: vec![u64::MAX, 10, 8],
+        };
+        assert!(!distances.read_again(&operands, 0));
+        assert!(distances.read_again(&operands, 1));
+        assert!(!distances.read_again(&operands, 2));
+        distances.consumed(&operands);
+        assert!(!distances.needed(a));
+        assert!(distances.needed(b));
+    }
 
     #[test]
     fn a_saturated_exit_distance_still_needs_the_value() {

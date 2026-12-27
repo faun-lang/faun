@@ -4,7 +4,7 @@ use crate::Atom;
 
 /// The atom for each local, by level. Nested bodies extend the map in turn, and
 /// each restores it at the end.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Locals {
     /// Locals below this level map to themselves and aren't in `atoms`.
     itself: usize,
@@ -30,12 +30,10 @@ impl Locals {
         }
     }
 
-    pub(super) const fn of(atoms: Vec<Atom>) -> Self {
-        Self {
-            itself: 0,
-            atoms,
-            replaced: Vec::new(),
-        }
+    pub(super) fn reset(&mut self, count: usize) {
+        self.itself = count;
+        self.atoms.clear();
+        self.replaced.clear();
     }
 
     pub(super) const fn len(&self) -> usize {

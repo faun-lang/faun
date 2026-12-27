@@ -62,7 +62,7 @@ pub(super) fn recognise(program: &Program) -> Recognised {
     let mut walks = vec![None; program.functions().len()];
     // An operation is recognized from the operations that it calls, so those come
     // first. Functions that call each other may need several attempts.
-    for round in &graph.rounds {
+    for round in graph.rounds.iter() {
         let mut unknown: Vec<_> = (round.iter().copied())
             .filter(|&id| combines_naturals(program, id))
             .collect();

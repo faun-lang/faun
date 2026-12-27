@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use barb::index::{BitSet, index};
 
 use super::super::numbers::Numbers;
-use super::super::scan::{Scanned, Shift};
+use super::super::scan::Scanned;
 use super::super::states::{Carried, Spot, States};
 use super::super::{BlockId, Input, VReg, successors};
 use crate::Register;
@@ -53,7 +53,7 @@ pub(super) fn choose<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> 
         (spills.chunk_by(|left, right| left.value == right.value))
             .filter(|spills| is_worth_writing_ahead(input, spills))
     };
-    let mut candidates = vec![Vec::new(); code.function_count()];
+    let mut candidates = vec![Vec::new(); flow.functions.len()];
     for spills in spills() {
         let value = spills[0].value;
         candidates[code.blocks[flow.definition(value)].owner.index()].push(value);
@@ -72,14 +72,19 @@ pub(super) fn choose<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> 
 }
 
 fn spills<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> Vec<Spill> {
-    let mut spills: Vec<_> = (scanned.shifts.iter())
-        .filter(|shift| shift.is_to_memory())
-        .map(|shift: &Shift<R>| Spill {
-            value: shift.value,
-            at: Site::Within(input.liveness.block_at(shift.at)),
-        })
-        .collect();
+    let mut spills = Vec::new();
     for (from, block) in input.code.blocks.iter_enumerated() {
+        if scanned.spilled[block.owner.index()].is_empty() {
+            continue;
+        }
+        let shifts = scanned
+            .shifts_in(from)
+            .iter()
+            .filter(|shift| shift.is_to_memory());
+        spills.extend(shifts.map(|shift| Spill {
+            value: shift.value,
+            at: Site::Within(from),
+        }));
         for target in successors(block.terminator).into_iter().flatten() {
             let carried = scanned.states.carried(input, from, target);
             spills.extend(carried.filter(Carried::is_to_memory).map(|carried| Spill {

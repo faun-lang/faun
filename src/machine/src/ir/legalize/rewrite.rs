@@ -12,7 +12,7 @@ use crate::ir::reserved::End;
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::uniqueness::{Owned, Rewrite};
 use crate::ir::{
-    BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, FunctionId,
+    BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, FunctionId, Range,
     Relation,
 };
 use std::{
@@ -24,6 +24,36 @@ use barb::places::PlaceId;
 use rustc_hash::FxHashMap as HashMap;
 
 mod map;
+
+/// The remaining instructions of a region. Lookahead reads result slices
+/// directly from the source, even when an arm contains thousands of values.
+#[derive(Clone, Copy)]
+struct Instructions<'a> {
+    source: &'a Program,
+    start: usize,
+    end: usize,
+}
+
+impl<'a> Instructions<'a> {
+    fn get(self, index: usize) -> Option<(&'a Op, &'a [ValueId])> {
+        let at = self.start + index;
+        (at < self.end).then(|| {
+            (
+                &self.source.ops[at],
+                self.source.values(self.source.results[at]),
+            )
+        })
+    }
+
+    fn iter(self) -> impl Iterator<Item = (&'a Op, &'a [ValueId])> {
+        (self.start..self.end).map(move |at| {
+            (
+                &self.source.ops[at],
+                self.source.values(self.source.results[at]),
+            )
+        })
+    }
+}
 
 struct Piece<'a> {
     values: &'a [ValueId],
@@ -137,7 +167,7 @@ pub(super) struct Pass<'a> {
     pub(super) owned: OwnedParameters,
     /// Each value read out of a cell's field so far: the cell, its shape
     /// and the leaf, for a release that takes a cell apart.
-    pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
+    pub(super) fields: RefCell<HashMap<ValueId, Field>>,
     pub(super) source: &'a Program,
     pub(super) library: Library,
     pub(super) uses: std::cell::OnceCell<Vec<usize>>,
@@ -161,7 +191,7 @@ pub(super) struct Pass<'a> {
     // Mapping is monotonic across functions and sibling regions, not path-local.
     // Cells let the builder's two sequential branch callbacks share this table
     // without cloning it or borrowing a whole Pass mutably.
-    pub(super) values: Vec<Cell<Option<ValueId>>>,
+    pub(super) rename: crate::ir::rewrite::Rebuild<'a>,
     /// Which replacements write a buffer nothing else holds, and which
     /// loops make theirs one on entry.
     pub(super) unique: crate::ir::uniqueness::Unique,
@@ -188,7 +218,6 @@ pub(super) struct KnownTags {
     of_cell: HashMap<ValueId, u32>,
     /// The cell each tag read is of.
     reads: HashMap<ValueId, ValueId>,
-    constants: HashMap<ValueId, u64>,
     /// The cell and the tag each comparison asks whether the cell has.
     tests: HashMap<ValueId, (ValueId, u32)>,
     /// Each tag read, as the address holds it, where it holds one.
@@ -197,7 +226,7 @@ pub(super) struct KnownTags {
 
 impl KnownTags {
     /// Note what `op`, writing `results`, tells of a tag.
-    fn note(&mut self, op: Op, results: &[ValueId]) {
+    fn note(&mut self, source: &Program, op: Op, results: &[ValueId]) {
         let [result] = results[..] else { return };
         match op {
             Op::Cell { tag, .. } => {
@@ -206,15 +235,13 @@ impl KnownTags {
             Op::CellTag { cell } => {
                 self.reads.insert(result, cell);
             }
-            Op::Constant { value } => {
-                self.constants.insert(result, value);
-            }
             Op::Compare {
                 relation: Relation::Equal,
                 left,
                 right,
             } => {
-                let (Some(&cell), Some(&tag)) = (self.reads.get(&left), self.constants.get(&right))
+                let (Some(&cell), Some(tag)) =
+                    (self.reads.get(&left), source.constant_value(right))
                 else {
                     return;
                 };
@@ -268,7 +295,7 @@ impl Pass<'_> {
             left,
             right,
         } = compared;
-        let (x, y) = (self.value(left), self.value(right));
+        let (x, y) = (self.rename.value(left), self.rename.value(right));
         if let Some(immediate) = self.immediate(left, right) {
             self.library
                 .compare_with_immediate(b, relation, x, y, immediate)
@@ -338,13 +365,14 @@ impl Pass<'_> {
             self.take_sum = self.library.consuming_sum(output);
         }
         self.sites = report.as_ref().map(|_| RefCell::default());
+        let mut batch = output.batch();
         for (id, function) in self.source.functions.iter_enumerated() {
             let Some(body) = function.body() else {
                 continue;
             };
             self.cell_form.set(CellForm::in_function(&self.plan, id));
             let entry = id == self.source.entry();
-            output.define(id, |b, params| {
+            batch.define(id, |b, params| {
                 if entry {
                     self.shapes.statics.relocate(b);
                 }
@@ -411,12 +439,6 @@ impl Pass<'_> {
         b.ret(&[copy]);
     }
 
-    pub(super) fn value(&self, old: ValueId) -> ValueId {
-        self.values[old.index()]
-            .get()
-            .expect("validated SSA operand has been rebuilt")
-    }
-
     fn classes(&self, results: &[ValueId]) -> Vec<Class> {
         results
             .iter()
@@ -424,31 +446,22 @@ impl Pass<'_> {
             .collect()
     }
 
-    fn values(&self, old: &[ValueId]) -> Vec<ValueId> {
-        old.iter().map(|&value| self.value(value)).collect()
-    }
-
     /// Keep buffer identity separate from the two word-sized coordinates.
     fn slice(&self, b: &mut Builder, slice: BufferSlice) -> BufferSlice {
-        let [start, len] = [slice.start, slice.len].map(|id| word(b, self.value(id)));
-        BufferSlice::new(self.value(slice.buffer), start, len)
-    }
-
-    fn bind(&self, old: &[ValueId], fresh: &[ValueId]) {
-        for (&old, &new) in old.iter().zip(fresh) {
-            self.mapped(old, new);
-        }
+        let [start, len] = [slice.start, slice.len].map(|id| word(b, self.rename.value(id)));
+        BufferSlice::new(self.rename.value(slice.buffer), start, len)
     }
 
     fn mapped(&self, old: ValueId, new: ValueId) {
         assert!(
-            self.values[old.index()].replace(Some(new)).is_none(),
+            self.rename.standing(old).is_none(),
             "each SSA definition is rebuilt once"
         );
+        self.rename.stands_for(old, new);
     }
 
     /// A loop parameter carrying a region's root releases the same chunks.
-    fn carry_root_heads(&self, initial: crate::ir::Range, body: RegionId) {
+    fn carry_root_heads(&self, initial: Range, body: RegionId) {
         let params = self.source.params(body);
         let mut heads = self.root_heads.borrow_mut();
         for (root, &param) in self.source.values(initial).iter().zip(params) {
@@ -469,7 +482,12 @@ impl Pass<'_> {
         } else {
             let family = self.families.find(old);
             let code = self.code_of(old);
-            self.release(b, self.source.class(old), self.value(old), (family, code));
+            self.release(
+                b,
+                self.source.class(old),
+                self.rename.value(old),
+                (family, code),
+            );
         }
     }
 
@@ -478,7 +496,7 @@ impl Pass<'_> {
         if self.byte_borrows.contains(old) {
             return;
         }
-        let value = self.value(old);
+        let value = self.rename.value(old);
         match class {
             Class::Natural => {
                 self.library.retain_value(b, value);
@@ -546,7 +564,7 @@ impl Pass<'_> {
         self.record(b, Storage::Room);
         let allocate = self.cell_library().allocate;
         let size = self.shapes.packed(shape).size;
-        let count = word(b, self.value(count));
+        let count = word(b, self.rename.value(count));
         if self.shapes.packed(shape).managed().next().is_some() {
             let element = self.element(result, shape);
             return self.sequence_library().empty_room(b, element, count);
@@ -753,7 +771,7 @@ impl Pass<'_> {
         fields: &[ValueId],
     ) -> ValueId {
         let shape = constructor.built.shape;
-        let claimed = self.values(fields);
+        let claimed = self.rename.values(fields);
         let read = self.fields.borrow();
         let lies = |index: usize| {
             read.get(&fields[index]).is_some_and(|field| {
@@ -807,7 +825,7 @@ impl Pass<'_> {
         let block = self
             .shapes
             .header
-            .block(b, self.value(cell), self.code_of(cell));
+            .block(b, self.rename.value(cell), self.code_of(cell));
         Payload::new(block.at, block.bytes(self.fields_at()))
     }
 
@@ -835,14 +853,14 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         end: End,
-        operands: crate::ir::Range,
+        operands: Range,
         shape: ShapeId,
         result: ValueId,
     ) -> [ValueId; 2] {
         let BufferInsertion { slice, fields } = BufferInsertion::read(self.source.values(operands));
         let root = slice.buffer;
         let mut sequence = self.slice(b, slice);
-        let claimed = self.values(fields);
+        let claimed = self.rename.values(fields);
         let batch = self.reserved.batches.get(&result).copied();
         let written = self.reserved.written.contains(&result);
         let reserved = match end {
@@ -918,8 +936,8 @@ impl Pass<'_> {
         result: ValueId,
     ) -> [ValueId; 2] {
         let sequence = self.slice(b, slice);
-        let index = word(b, self.value(index));
-        let claimed = self.values(fields);
+        let index = word(b, self.rename.value(index));
+        let claimed = self.rename.values(fields);
         let packed = self.shapes.packed(shape);
         let sequences = self.sequence_library();
         let kept = self.unique.kept.get(&result).map_or(&[][..], Vec::as_slice);
@@ -1180,7 +1198,7 @@ impl Pass<'_> {
     fn concat(
         &self,
         b: &mut Builder,
-        operands: crate::ir::Range,
+        operands: Range,
         shape: ShapeId,
         dynamic: u32,
         result: ValueId,
@@ -1376,7 +1394,7 @@ impl Pass<'_> {
         let packed = self.shapes.packed(shape);
         let payload = if self.plan.nullable.cells.contains_key(&cell) {
             let fields = self.chunks.expect("region reader").payload_offset;
-            Payload::new(self.value(cell), fields)
+            Payload::new(self.rename.value(cell), fields)
         } else {
             self.payload(b, cell)
         };
@@ -1388,11 +1406,15 @@ impl Pass<'_> {
     pub(super) fn region(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         self.enter(b, region, params);
         let outer = b.writing();
-        let ops: Vec<_> = self.source.walk(region).collect();
+        let range = self.source.region(region).ops.range();
         let mut ahead = Ahead::default();
-        for (at, &(op, results)) in ops.iter().enumerate() {
-            b.resume(self.source.written_at(*op, results));
-            self.write(b, region, &ops, at, &mut ahead);
+        for (at, start) in range.clone().enumerate() {
+            let ops = Instructions {
+                source: self.source,
+                start,
+                end: range.end,
+            };
+            self.write(b, region, ops, at, &mut ahead);
         }
         if let Some(terminator) = self.source.region(region).terminator {
             b.resume(terminator.at.0);
@@ -1401,25 +1423,28 @@ impl Pass<'_> {
         b.resume(outer);
     }
 
-    /// Write the instruction `at` of `ops`, and any that go with it.
+    /// Write the first instruction of `ops` at its position in the region.
     fn write(
         &self,
         b: &mut Builder,
         region: RegionId,
-        ops: &[(&Op, &[ValueId])],
+        ops: Instructions<'_>,
         at: usize,
         Ahead { deferred, fused }: &mut Ahead,
     ) {
-        let (op, results) = ops[at];
-        self.tags.borrow_mut().note(*op, results);
+        let (op, results) = ops.get(0).expect("the instruction being legalized");
+        b.resume(self.source.written_at(*op, results));
+        self.tags.borrow_mut().note(self.source, *op, results);
         if deferred.remove(&at) || self.claim_uncounted((region, at), *op) {
             return;
         }
-        if let Some(count) = self.write_run(b, region, ops, at) {
+        if let Some(count) = self.write_run(b, ops, results) {
             deferred.extend(at + 1..=at + count);
             return;
         }
-        if let Some(taken) = self.find_destructure(ops, at) {
+        if matches!(op, Op::Claim { .. })
+            && let Some(taken) = self.find_destructure(ops, at)
+        {
             deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
             let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
             fused.insert(taken.release, claimed);
@@ -1441,41 +1466,44 @@ impl Pass<'_> {
     fn enter(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         let old = self.source.region(region);
         b.ends(old.termination);
-        self.bind(self.source.values(old.params), params);
+        self.rename.stand(self.source.values(old.params), params);
         self.free_unused(b, region);
     }
 
     fn write_run(
         &self,
         b: &mut Builder,
-        region: RegionId,
-        ops: &[(&Op, &[ValueId])],
-        at: usize,
+        ops: Instructions<'_>,
+        results: &[ValueId],
     ) -> Option<usize> {
-        if self.write_digits(b, &ops[at..]) {
+        if self.write_digits(b, ops) {
             return Some(1);
         }
-        self.write_pieces(b, &ops[at..])
-            .or_else(|| self.write_sum(b, &self.source.ops(region)[at..], ops[at].1))
+        self.write_pieces(b, ops)
+            .or_else(|| self.write_sum(b, &self.source.ops[ops.start..ops.end], results))
     }
 
     /// Appends one after another need only one capacity check. A slice
     /// claimed solely to give it to a join can be borrowed through the copy,
     /// since no other operation intervenes.
-    fn write_pieces(&self, b: &mut Builder, ops: &[(&Op, &[ValueId])]) -> Option<usize> {
+    fn write_pieces(&self, b: &mut Builder, ops: Instructions<'_>) -> Option<usize> {
         // Sums of slice lengths fit in one word on 64-bit targets.
         if self.source.word().bits() != 64
-            || !matches!(ops[0].0, Op::Claim { .. } | Op::BufferExtend { .. })
+            || !matches!(
+                self.source.ops[ops.start],
+                Op::Claim { .. } | Op::BufferExtend { .. }
+            )
         {
             return None;
         }
         let run = self.pieces(ops)?;
         // A claim that comes first has no place of its own.
-        let place = ops[..run.ops]
+        let place = ops
             .iter()
-            .find_map(|(op, results)| self.source.written_at(**op, results));
+            .take(run.ops)
+            .find_map(|(op, results)| self.source.written_at(*op, results));
         b.in_place_of(place, |b| {
-            for &(op, results) in &ops[..run.ops] {
+            for (op, results) in ops.iter().take(run.ops) {
                 if matches!(op, Op::Known(_) | Op::Constant { .. }) {
                     self.op(b, *op, results);
                 }
@@ -1487,7 +1515,7 @@ impl Pass<'_> {
     }
 
     /// The appends `ops` starts with, each to what the one before made.
-    fn pieces<'a>(&'a self, ops: &[(&Op, &'a [ValueId])]) -> Option<PieceRun<'a>> {
+    fn pieces<'a>(&'a self, ops: Instructions<'a>) -> Option<PieceRun<'a>> {
         let mut at = 0;
         let first = self.piece(ops, &mut at)?;
         let list = first.values[0];
@@ -1514,7 +1542,7 @@ impl Pass<'_> {
     /// lengths in the previous one.
     fn next_piece<'a>(
         &'a self,
-        ops: &[(&Op, &'a [ValueId])],
+        ops: Instructions<'a>,
         at: &mut usize,
         last: &Piece,
     ) -> Option<Piece<'a>> {
@@ -1524,7 +1552,7 @@ impl Pass<'_> {
             }
         };
         skip(at);
-        let &(
+        let (
             &Op::Binary {
                 op: Binary::Add,
                 left,
@@ -1549,7 +1577,7 @@ impl Pass<'_> {
         follows.then_some(piece)
     }
 
-    fn piece<'a>(&'a self, ops: &[(&Op, &'a [ValueId])], at: &mut usize) -> Option<Piece<'a>> {
+    fn piece<'a>(&'a self, ops: Instructions<'a>, at: &mut usize) -> Option<Piece<'a>> {
         let claim = if let (Op::Claim { value }, _) = ops.get(*at)? {
             *at += 1;
             Some(*value)
@@ -1622,7 +1650,7 @@ impl Pass<'_> {
         let element = self.element(first.values[0], first.shape);
         let out = s.place(b, element, base, &parts, End::Back);
         let last = &run.pieces[run.pieces.len() - 1];
-        self.bind(last.results, &out);
+        self.rename.stand(last.results, &out);
         for piece in &run.pieces {
             let value = piece.values[3];
             if !piece.borrowed
@@ -1633,15 +1661,14 @@ impl Pass<'_> {
         }
     }
 
-    fn write_digits(&self, b: &mut Builder, ops: &[(&Op, &[ValueId])]) -> bool {
+    fn write_digits(&self, b: &mut Builder, ops: Instructions<'_>) -> bool {
         let Some(plan) = &self.digits else {
             return false;
         };
-        let [
-            (_, [buffer, _, len]),
-            (Op::BufferExtend { operands, shape }, [out, start]),
-            ..,
-        ] = ops
+        let (
+            Some((_, [buffer, _, len])),
+            Some((Op::BufferExtend { operands, shape }, [out, start])),
+        ) = (ops.get(0), ops.get(1))
         else {
             return false;
         };
@@ -1653,7 +1680,7 @@ impl Pass<'_> {
         if element.form != super::ListForm::Slice || element.packed.size != 1 {
             return false;
         }
-        let number = word(b, self.value(magnitude));
+        let number = word(b, self.rename.value(magnitude));
         let digits = b.call_one(plan.length, &[number]);
         let first = self.slice(b, BufferSlice::read(values));
         let sequences = self.sequence_library();
@@ -1668,9 +1695,12 @@ impl Pass<'_> {
     fn write_sum(&self, b: &mut Builder, ops: &[Op], results: &[ValueId]) -> Option<usize> {
         let helper = self.take_sum?;
         let sum = self.sum_inputs(ops)?;
-        let value = self
-            .library
-            .take_sum(b, helper, self.value(sum.left), self.value(sum.right));
+        let value = self.library.take_sum(
+            b,
+            helper,
+            self.rename.value(sum.left),
+            self.rename.value(sum.right),
+        );
         self.mapped(results[0], value);
         Some(sum.releases)
     }
@@ -1733,17 +1763,14 @@ impl Pass<'_> {
     /// of fields read out of one cell, among reads of its fields and tag
     /// and constants, then the cell given up. Only such reads lie between,
     /// so nothing in the run sees a count the claims would change.
-    fn find_destructure(&self, ops: &[(&Op, &[ValueId])], at: usize) -> Option<Destructure> {
-        let Op::Claim { .. } = *ops[at].0 else {
-            return None;
-        };
+    fn find_destructure(&self, ops: Instructions<'_>, at: usize) -> Option<Destructure> {
         if self.library.counting.is_none() || self.cells.is_none() {
             return None;
         }
-        let mut read = BTreeMap::new();
+        let mut read = HashMap::default();
         let mut parent = None;
         let mut claims = Vec::new();
-        for (place, &(op, results)) in ops.iter().enumerate().skip(at) {
+        for (place, (op, results)) in (at..).zip(ops.iter()) {
             match *op {
                 Op::Claim { value } => {
                     let cell = read
@@ -1815,14 +1842,14 @@ impl Pass<'_> {
     /// The address of the block of `cell`.
     fn block_of(&self, b: &mut Builder, cell: ValueId) -> ValueId {
         let header = self.shapes.header;
-        let value = self.value(cell);
+        let value = self.rename.value(cell);
         let code = self.code_of(cell);
         header.counted(b, value, code, true).passed
     }
 
     /// The tag of `cell`, read as `result`.
     fn cell_tag(&self, b: &mut Builder, cell: ValueId, result: ValueId) -> ValueId {
-        let value = self.value(cell);
+        let value = self.rename.value(cell);
         if let Some(tags) = self.plan.nullable.cells.get(&cell) {
             return tags.read(b, value);
         }
@@ -1847,7 +1874,7 @@ impl Pass<'_> {
         {
             return code.equals(b, tag);
         }
-        b.compare(relation, self.value(left), self.value(right))
+        b.compare(relation, self.rename.value(left), self.rename.value(right))
     }
 
     /// Write `region`, knowing the tag of a cell where `known` says.
@@ -1868,7 +1895,7 @@ impl Pass<'_> {
     /// with, where `left` is one and `right` a constant.
     fn code_compared(&self, left: ValueId, right: ValueId) -> Option<(CodeTag, u64)> {
         let tags = self.tags.borrow();
-        Some((*tags.codes.get(&left)?, *tags.constants.get(&right)?))
+        Some((*tags.codes.get(&left)?, self.source.constant_value(right)?))
     }
 
     /// The code the address of `cell` holds, where it is known here: as
@@ -1983,7 +2010,7 @@ impl Pass<'_> {
                 .or_default()
                 .push(code.expect("cells in runs hold their tags in their addresses"));
         }
-        let value = self.value(cell);
+        let value = self.rename.value(cell);
         let sizes: Vec<(u64, Vec<u64>)> = sizes.into_iter().collect();
         Self::free_by_code(b, runs, (object, value), &sizes, self.shapes.header);
     }
@@ -2040,16 +2067,16 @@ impl Pass<'_> {
         for &value in claimed {
             match self.source.class(value) {
                 Class::Natural => {
-                    self.library.retain_value(b, self.value(value));
+                    self.library.retain_value(b, self.rename.value(value));
                 }
                 Class::Cell(_) => {
-                    let field = self.value(value);
+                    let field = self.rename.value(value);
                     let code = self.code_of(value);
                     let block = self.shapes.header.counted(b, field, code, true).passed;
                     b.call(self.library.retain, &[block]);
                 }
                 _ => {
-                    b.call(self.library.retain, &[self.value(value)]);
+                    b.call(self.library.retain, &[self.rename.value(value)]);
                 }
             }
         }
@@ -2093,13 +2120,14 @@ impl Pass<'_> {
 
     fn exit(&self, b: &mut Builder, region: RegionId, terminator: Terminator) {
         let leaving = self.source.values(terminator.values);
-        let mut outgoing = self.values(leaving);
+        let outgoing = leaving.iter().map(|&old| self.rename.value(old));
         if terminator.exit == Exit::Yield
             && let Some(places) = self.merging.borrow().get(&region)
         {
-            outgoing.extend(self.yielded_heads(b, leaving, places));
+            let heads = self.yielded_heads(b, leaving, places);
+            return b.leave_as(terminator, outgoing.chain(heads));
         }
-        b.leave_as(terminator, &outgoing);
+        b.leave_as(terminator, outgoing);
     }
 
     /// A call of `function`, which builds or reads the tree of any root
@@ -2111,11 +2139,11 @@ impl Pass<'_> {
         function: FunctionId,
         olds: &[ValueId],
         results: &[ValueId],
-    ) -> Vec<ValueId> {
-        let args = self.values(olds);
+    ) -> Range {
+        let args = olds.iter().map(|&old| self.rename.value(old));
         let passed = |old: &ValueId| self.root_heads.borrow().get(old).copied();
         let Some(&root) = results.iter().find(|root| self.plan.roots.contains(root)) else {
-            let fresh = b.call(function, &args);
+            let fresh = b.call_run(function, args);
             for old in self.owned.among(function, olds) {
                 if let Some(head) = passed(&old) {
                     b.call(self.chunks.expect("region root").release, &[head]);
@@ -2127,7 +2155,7 @@ impl Pass<'_> {
         if let Some(head) = olds.iter().find_map(passed) {
             chunks.attach(b, head);
         }
-        let fresh = b.call(function, &args);
+        let fresh = b.call_run(function, args);
         let head = chunks.detach(b);
         self.root_heads.borrow_mut().insert(root, head);
         fresh
@@ -2140,12 +2168,13 @@ impl Pass<'_> {
         condition: ValueId,
         arms: [RegionId; 2],
         results: &[ValueId],
-    ) -> Vec<ValueId> {
-        let mut classes = self.classes(results);
+    ) {
+        let classes = results
+            .iter()
+            .map(|&result| representation(self.source.class(result)));
         let is_root = |&(_, root): &(usize, &ValueId)| self.plan.roots.contains(root);
         let roots: Vec<_> = results.iter().enumerate().filter(is_root).collect();
         if !roots.is_empty() {
-            classes.resize(classes.len() + roots.len(), Class::Word);
             let places: Vec<_> = roots.iter().map(|&(place, _)| place).collect();
             let mut merging = self.merging.borrow_mut();
             merging.insert(arms[0], places.clone());
@@ -2156,16 +2185,25 @@ impl Pass<'_> {
             let family = self.families.find(cell)?;
             Some((cell, self.shapes.codes.other(family, tag)?))
         });
-        let mut fresh = b.if_(
-            self.value(condition),
-            &classes,
+        let op = b.branch(
+            self.rename.value(condition),
             |b| self.region_knowing(b, arms[0], tested),
             |b| self.region_knowing(b, arms[1], otherwise),
         );
-        let heads = fresh.split_off(results.len());
-        let mut root_heads = self.root_heads.borrow_mut();
-        root_heads.extend(roots.iter().map(|&(_, &root)| root).zip(heads));
-        fresh
+        let written = b.write(
+            op,
+            classes.chain(std::iter::repeat_n(Class::Word, roots.len())),
+        );
+        let (fresh, heads) = b.values(written).split_at(results.len());
+        self.rename.stand(results, fresh);
+        if !heads.is_empty() {
+            self.root_heads.borrow_mut().extend(
+                roots
+                    .iter()
+                    .map(|&(_, &root)| root)
+                    .zip(heads.iter().copied()),
+            );
+        }
     }
 
     /// The chunks of each root `yielded` holds at `places`, which are
@@ -2185,7 +2223,7 @@ impl Pass<'_> {
     }
 
     fn as_natural(&self, b: &mut Builder, old: ValueId) -> ValueId {
-        let value = self.value(old);
+        let value = self.rename.value(old);
         let class = self.source.class(old);
         if class == Class::Natural {
             return value;
@@ -2207,13 +2245,15 @@ impl Pass<'_> {
         right: ValueId,
     ) -> ValueId {
         let library = &self.library;
-        let a = self.value(left);
+        let a = self.rename.value(left);
         let function = || library.require(helper_for(op, right, &self.divisors));
         match op {
-            Binary::Add => library.inline(b, Inline::Add, a, self.value(right)),
-            Binary::Sub | Binary::Monus => library.inline(b, Inline::Monus, a, self.value(right)),
+            Binary::Add => library.inline(b, Inline::Add, a, self.rename.value(right)),
+            Binary::Sub | Binary::Monus => {
+                library.inline(b, Inline::Monus, a, self.rename.value(right))
+            }
             Binary::Mul => {
-                let other = self.value(right);
+                let other = self.rename.value(right);
                 for (factor, value) in [(right, a), (left, other)] {
                     if let Some(&Word::Constant(n)) = self.divisors.get(&factor) {
                         return library.scaled(b, a, other, value, n);
@@ -2233,13 +2273,13 @@ impl Pass<'_> {
             }
             Binary::Div | Binary::Mod if let Some(&known) = self.divisors.get(&right) => {
                 let divisor = match known {
-                    Word::Scalar(value) => word(b, self.value(value)),
+                    Word::Scalar(value) => word(b, self.rename.value(value)),
                     Word::Constant(value) => b.constant(Class::Word, value),
                 };
                 let small = self.remainder_class(op, known);
                 library.by_word(b, op, function(), a, divisor, small)
             }
-            _ => b.call_one(function(), &[a, self.value(right)]),
+            _ => b.call_one(function(), &[a, self.rename.value(right)]),
         }
     }
 
@@ -2276,22 +2316,24 @@ impl Pass<'_> {
                 if self.source.fitted.contains(&result)
                     && always_small(class, self.word_bits()) =>
             {
-                let number = natural::unwrapped(b, self.value(value));
+                let number = natural::unwrapped(b, self.rename.value(value));
                 b.fit_word(class, number)
             }
-            _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
-            (Class::Cell(_), Class::Cell(_)) => self.value(value),
+            _ if self.source.fitted.contains(&result) => {
+                b.fit_word(class, self.rename.value(value))
+            }
+            (Class::Cell(_), Class::Cell(_)) => self.rename.value(value),
             (_, Class::Natural) => self.as_natural(b, value),
             (Class::Natural, _) => {
                 let helper = self.library.require(Helper::ToWord);
-                let word = self.library.narrowed(b, helper, self.value(value));
+                let word = self.library.narrowed(b, helper, self.rename.value(value));
                 if class == Class::Word {
                     word
                 } else {
                     b.convert(class, word)
                 }
             }
-            _ => b.convert(class, self.value(value)),
+            _ => b.convert(class, self.rename.value(value)),
         }
     }
 
@@ -2300,8 +2342,8 @@ impl Pass<'_> {
         reason = "exhaustive operation dispatch keeps scalar cloning beside each representation rewrite"
     )]
     fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
-        let v = |old| self.value(old);
-        let bind = |fresh: &[ValueId]| self.bind(results, fresh);
+        let v = |old| self.rename.value(old);
+        let bind = |fresh: &[ValueId]| self.rename.stand(results, fresh);
         let result_class = || self.source.class(results[0]);
         let one = match op {
             Op::Constant { .. } | Op::NaturalConstant(_) if result_class() == Class::Natural => {
@@ -2336,7 +2378,7 @@ impl Pass<'_> {
                 self.construct_in(b, block, constructor, self.source.values(fields))
             }
             Op::Cell { tag, fields, shape } => {
-                let claimed = self.values(self.source.values(fields));
+                let claimed = self.rename.values(self.source.values(fields));
                 let constructor = self.constructor(results[0], tag, shape);
                 self.construct_cell(b, constructor, &claimed)
             }
@@ -2353,7 +2395,7 @@ impl Pass<'_> {
                 self.record(b, Storage::Repeat);
                 let operands = self.source.values(operands);
                 let count = word(b, v(operands[0]));
-                let fields = self.values(&operands[1..]);
+                let fields = self.rename.values(&operands[1..]);
                 let zero = operands[1..]
                     .iter()
                     .all(|&field| self.source.constant_value(field) == Some(0));
@@ -2473,9 +2515,12 @@ impl Pass<'_> {
             Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => {
                 self.natural_binary(b, op, left, right)
             }
-            Op::Binary { op, left, right } => b.binary_at(result_class(), op, v(left), v(right)),
+            // These instructions already have their final representation.
+            Op::Binary { .. } | Op::Shift { .. } | Op::Load { .. } | Op::Store { .. } => {
+                return self.rename.verbatim(b, op, results);
+            }
             Op::Float { float, operands } => {
-                let operands = self.values(self.source.values(operands));
+                let operands = self.rename.values(self.source.values(operands));
                 b.float(float, &operands)
             }
             Op::Count { count, value } => b.count(count, v(value)),
@@ -2484,19 +2529,12 @@ impl Pass<'_> {
                 b.truncate_at(representation(result_class()), format, v(value))
             }
             Op::Block { block, operands } => {
-                let operands = self.values(self.source.values(operands));
+                let operands = self.rename.values(self.source.values(operands));
                 match b.block(block, &operands) {
                     Some(index) => index,
                     None => return,
                 }
             }
-            // A shift is never over a natural, so there is no helper for it
-            // and nothing to choose between here.
-            Op::Shift {
-                direction,
-                value,
-                by,
-            } => b.shift(result_class(), direction, v(value), by),
             Op::Compare {
                 relation,
                 left,
@@ -2515,20 +2553,6 @@ impl Pass<'_> {
                 right,
             } => self.compare(b, relation, left, right),
             Op::Convert { value } => self.converted(b, value, results[0]),
-            Op::Load {
-                width,
-                address,
-                offset,
-            } => b.load_as(width, v(address), offset, result_class()),
-            Op::Store {
-                width,
-                address,
-                offset,
-                value,
-            } => {
-                b.store(width, v(address), offset, v(value));
-                return;
-            }
             Op::Call {
                 function,
                 args: operands,
@@ -2540,7 +2564,8 @@ impl Pass<'_> {
                     let data = v(self.source.values(operands)[0]);
                     super::super::data_layout::ByteView::slice_base(b, data)
                 } else {
-                    return bind(&self.call(b, function, self.source.values(operands), results));
+                    let run = self.call(b, function, self.source.values(operands), results);
+                    return bind(b.values(run));
                 }
             }
             Op::If {
@@ -2548,7 +2573,7 @@ impl Pass<'_> {
                 then_region,
                 else_region,
             } => {
-                return bind(&self.branch(b, condition, [then_region, else_region], results));
+                return self.branch(b, condition, [then_region, else_region], results);
             }
             Op::Loop { initial, body } => {
                 let initial_roots = initial;

@@ -148,6 +148,8 @@ struct Facts<'a> {
     /// For each function, the parameter that it consumes if it's a target's
     /// `close!` or `release!`.
     uses_up: Vec<Option<usize>>,
+    /// The first close method declared for each spelling, before checking its type.
+    close_methods: HashMap<&'a str, &'a crate::typed::Function>,
     carries: RefCell<HashMap<Type, bool>>,
     list_nil: Symbol,
     list_cons: Symbol,
@@ -161,6 +163,12 @@ impl<'a> Facts<'a> {
         prelude: &PreludeIds,
         opaque: &'a HashSet<Symbol>,
     ) -> Self {
+        let mut close_methods = HashMap::default();
+        for function in &declared.functions {
+            if let Some(owner) = symbols.spelling(function.name).strip_suffix(".close!") {
+                close_methods.entry(owner).or_insert(function);
+            }
+        }
         let uses_up = program
             .functions
             .iter()
@@ -177,6 +185,7 @@ impl<'a> Facts<'a> {
             ok: prelude.result_ok,
             opaque,
             resources: resources(declared, symbols),
+            close_methods,
             functions: program
                 .functions
                 .iter()

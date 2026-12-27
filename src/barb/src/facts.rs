@@ -150,6 +150,10 @@ pub struct Facts {
 }
 
 impl Facts {
+    pub(super) fn returned_pieces(&self, id: FnId) -> &[super::ReturnedPiece] {
+        &self.ranges.pieces[id.index()]
+    }
+
     /// Whether `a - b` always has `a >= b`, so that it needs no check.
     #[must_use]
     pub fn is_exact_difference(&self, id: ExprId) -> bool {

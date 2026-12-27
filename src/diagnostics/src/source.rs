@@ -1,5 +1,6 @@
 //! Source text, and places in it.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -106,12 +107,18 @@ impl SourceId {
 pub struct Source {
     id: SourceId,
     name: PathBuf,
-    text: String,
+    text: Cow<'static, str>,
 }
 
 impl Source {
     #[must_use]
     pub const fn new(id: SourceId, name: PathBuf, text: String) -> Self {
+        Self::with_text(id, name, Cow::Owned(text))
+    }
+
+    /// Built-in sources can refer directly to the embedded library text.
+    #[must_use]
+    pub const fn with_text(id: SourceId, name: PathBuf, text: Cow<'static, str>) -> Self {
         Self { id, name, text }
     }
 
@@ -122,7 +129,7 @@ impl Source {
 
     #[must_use]
     pub fn into_text(self) -> String {
-        self.text
+        self.text.into_owned()
     }
 
     #[must_use]

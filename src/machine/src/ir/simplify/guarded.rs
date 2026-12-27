@@ -68,13 +68,29 @@ struct Found {
     holds: bool,
 }
 
+impl Found {
+    // A lower bound on the low bits is also a lower bound on the full value.
+    fn wider_bound(self, narrowed: &[Option<ValueId>]) -> Option<ValueId> {
+        if self.relation != Relation::Less {
+            return None;
+        }
+        let bound = if self.holds { self.right } else { self.left };
+        narrowed[bound.index()]
+    }
+}
+
 /// The key for a calculation: its operation and operands, and its class if the
 /// result can wrap. A result that can't wrap is the same number in every class.
 type Calculation = (Option<Class>, Binary, ValueId, ValueId);
 
-/// Returns the answer to each comparison that the branches above it decide,
-/// indexed by the comparison's result.
-pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Vec<Option<u64>> {
+/// Answers comparisons decided by an enclosing branch. During the same
+/// walk, count which values are used for anything besides tests against
+/// constants, including tests after subtracting a constant.
+pub(super) fn implied(
+    program: &Program,
+    wrote: &Wrote<'_>,
+    uses: &[usize],
+) -> (Vec<Option<bool>>, Vec<usize>) {
     let mut walk = Walk {
         program,
         wrote,
@@ -84,21 +100,34 @@ pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Vec<Option<u64>> 
         narrowed: vec![None; program.values_count()],
         comparisons: vec![None; program.values_count()],
         found: Vec::new(),
+        mentions: vec![0; program.values_count()],
+        other_uses: uses.to_vec(),
+        differences: Vec::new(),
         calculated: HashMap::default(),
         entered: Vec::new(),
     };
     for function in program.functions() {
         if let Some(body) = function.body() {
             walk.region(body);
+            // For y = x - 2 followed only by y == 3, replacing the test by
+            // x == 5 removes the use of x. Process consumers before producers
+            // to propagate this through a chain, regardless of value numbering.
+            for (from, to) in walk.differences.drain(..).rev() {
+                if walk.other_uses[to.index()] == 0 {
+                    walk.other_uses[from.index()] -= 1;
+                }
+            }
         }
     }
-    walk.branch_returns
+    (walk.branch_returns, walk.other_uses)
 }
 
 struct Walk<'a> {
     program: &'a Program,
     wrote: &'a Wrote<'a>,
-    branch_returns: Vec<Option<u64>>,
+    branch_returns: Vec<Option<bool>>,
+    other_uses: Vec<usize>,
+    differences: Vec<(ValueId, ValueId)>,
     /// The number that each value is, if it is a constant.
     constants: Vec<Option<u64>>,
     /// The value that each one is known to equal. This is an earlier equal
@@ -111,6 +140,9 @@ struct Walk<'a> {
     comparisons: Vec<Option<Comparison>>,
     /// The facts from the branches around the current position.
     found: Vec<Found>,
+    /// Number of active facts mentioning each operand. Deep matches often
+    /// compare values unrelated to any earlier test.
+    mentions: Vec<usize>,
     /// The result of each calculation in the current region and those around
     /// it. Leaving an arm removes the arm's calculations, because the class a
     /// result has there may only be right in that arm.
@@ -154,6 +186,9 @@ impl Walk<'_> {
     /// Records `result` as equal to the result of the same calculation, if
     /// there is an earlier one.
     fn calculate(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) {
+        if op == Binary::Sub && self.literal(right) {
+            self.differences.push((left, result));
+        }
         let class = self.program.class(result);
         if !matches!(class, Class::Word | Class::Bounded(_)) {
             return;
@@ -169,8 +204,20 @@ impl Walk<'_> {
         }
     }
 
+    // Count the original operands, before folding or propagating equalities.
+    fn literal(&self, value: ValueId) -> bool {
+        matches!(self.wrote.op(value), Some(Op::Constant { .. }))
+    }
+
     /// Records a comparison, and answers it if a branch above decides it.
     fn compare(&mut self, relation: Relation, left: ValueId, right: ValueId, result: ValueId) {
+        if relation == Relation::Equal {
+            if self.literal(right) {
+                self.other_uses[left.index()] -= 1;
+            } else if self.literal(left) {
+                self.other_uses[right.index()] -= 1;
+            }
+        }
         let (left, right) = (self.same[left.index()], self.same[right.index()]);
         self.comparisons[result.index()] = Some(Comparison {
             relation,
@@ -179,7 +226,17 @@ impl Walk<'_> {
         });
         self.branch_returns[result.index()] = self
             .answer(relation, left, right)
-            .or_else(|| (relation == Relation::Equal).then(|| self.only(left, right))?);
+            .or_else(|| (relation == Relation::Equal).then(|| self.only(left, right))?)
+            .map(|result| result != 0);
+    }
+
+    fn remember(&mut self, fact: Found) {
+        self.mentions[fact.left.index()] += 1;
+        self.mentions[fact.right.index()] += 1;
+        if let Some(big) = fact.wider_bound(&self.narrowed) {
+            self.mentions[big.index()] += 1;
+        }
+        self.found.push(fact);
     }
 
     fn record(
@@ -191,7 +248,7 @@ impl Walk<'_> {
         }: Comparison,
         holds: bool,
     ) {
-        self.found.push(Found {
+        self.remember(Found {
             relation,
             left,
             right,
@@ -208,7 +265,7 @@ impl Walk<'_> {
             && self.constants[right.index()] == Some(0)
             && let Some((Binary::Monus, [len, at])) = self.wrote.op(left).and_then(Op::binary)
         {
-            self.found.push(Found {
+            self.remember(Found {
                 relation: Relation::Less,
                 left: self.same[at.index()],
                 right: self.same[len.index()],
@@ -225,14 +282,20 @@ impl Walk<'_> {
                 self.record(comparison, holds);
             }
             self.region(arm);
-            self.found.truncate(depth);
+            for fact in self.found.drain(depth..) {
+                self.mentions[fact.left.index()] -= 1;
+                self.mentions[fact.right.index()] -= 1;
+                if let Some(big) = fact.wider_bound(&self.narrowed) {
+                    self.mentions[big.index()] -= 1;
+                }
+            }
         }
         // If the branch is already decided, its results are those of the arm it
         // takes. This is only recorded for an arm that computes nothing.
         let Some(answer) = self.branch_returns[condition.index()] else {
             return;
         };
-        let arm = arms[usize::from(answer == 0)];
+        let arm = arms[usize::from(!answer)];
         let Some(yielded) = self.program.yielded(arm) else {
             return;
         };
@@ -291,6 +354,9 @@ impl Walk<'_> {
     fn at_least(&self, big: ValueId, small: ValueId, by: u64) -> bool {
         if self.takes_off(small, big, by) {
             return true;
+        }
+        if self.mentions[big.index()] == 0 {
+            return false;
         }
         let (base, offset) = self.offset(small);
         let Some(wanted) = offset.checked_add(by) else {
@@ -354,7 +420,7 @@ impl Walk<'_> {
         if self.chosen(value, number, holds, &mut taken, DEPTH) == Path::Taken {
             for (condition, holds) in taken {
                 if let Some(comparison) = self.comparisons[condition.index()] {
-                    self.found.push(Found {
+                    self.remember(Found {
                         relation: comparison.relation,
                         left: comparison.left,
                         right: comparison.right,
@@ -452,6 +518,9 @@ impl Walk<'_> {
         if !(low..=high).contains(&asked) || high - low > FEW {
             return None;
         }
+        if self.mentions[value.index()] == 0 {
+            return (low == high).then_some(1);
+        }
         let ruled_out = |number: u64| {
             self.found.iter().any(|found| {
                 let other = if found.left == value {
@@ -498,6 +567,11 @@ impl Walk<'_> {
         if let Some(answer) = self.ordered(relation, left, right) {
             return Some(u64::from(answer));
         }
+        // Even when two constants are equal but have different IDs, the
+        // other operand must have been tested by identity.
+        if self.mentions[left.index()] == 0 && self.mentions[right.index()] == 0 {
+            return None;
+        }
         self.found.iter().rev().find_map(|found| {
             let same = self.same_operands(found, left, right);
             let either = same || self.same_operands(found, right, left);
@@ -513,5 +587,30 @@ impl Walk<'_> {
             };
             answer.map(u64::from)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn propagates_a_non_test_use_through_a_chain_of_differences() {
+        for returned in [false, true] {
+            let (mut program, _) = Program::new("main");
+            let id = program.declare("probe", &[Class::Word], &[Class::Word]);
+            program.define(id, |b, params| {
+                let one = b.constant(Class::Word, 1);
+                let mut value = params[0];
+                for _ in 0..512 {
+                    value = b.binary_at(Class::Word, Binary::Sub, value, one);
+                }
+                let same = b.compare(Relation::Equal, one, value);
+                b.ret(&[if returned { value } else { same }]);
+            });
+            let input = program.params(program.function(id).body().unwrap())[0];
+            let (_, other) = implied(&program, &Wrote::of(&program), &program.use_counts());
+            assert_eq!(other[input.index()], usize::from(returned));
+        }
     }
 }

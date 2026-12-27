@@ -233,6 +233,18 @@ impl Places {
             return Some(outer);
         }
         let mut table = self.0.borrow_mut();
+        let first = *table.places.get(inner);
+        if first.within.is_none() {
+            let last = table.places.get(outer);
+            if last.frame.definition == first.frame.definition {
+                if first.frame.text.is_none() {
+                    return Some(outer);
+                }
+                if last.within.is_none() {
+                    return Some(inner);
+                }
+            }
+        }
         if let Some(&joined) = table.joined.get(&(inner, outer)) {
             return Some(joined);
         }
@@ -255,6 +267,10 @@ impl Table {
     }
 
     fn join(&mut self, inner: PlaceId, outer: PlaceId) -> PlaceId {
+        let first = *self.places.get(inner);
+        if first.within.is_none() {
+            return self.enter(first.frame, Some(outer));
+        }
         let mut joined = Some(outer);
         for Place { frame, .. } in self.outward(inner).into_iter().rev() {
             joined = Some(self.enter(frame, joined));

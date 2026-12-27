@@ -123,7 +123,7 @@ impl Candidates {
     /// changed, if the cycle has a call outside tail position.
     fn decline_waiting(&mut self, program: &Program) {
         let direct = Direct::of(program);
-        for round in &program.graph().rounds {
+        for round in program.graph().rounds.iter() {
             let waits = round.iter().any(|&id| waits(program, round, id));
             if !waits {
                 continue;

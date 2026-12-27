@@ -581,7 +581,7 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
     let policies = copy_policies(program);
     let recognised = program.recognised();
     let mut within = vec![false; count];
-    for round in &program.graph().rounds {
+    for round in program.graph().rounds.iter() {
         for &id in round {
             within[id.index()] = true;
             interface(program, layouts, &mut flow, id, policies[id.index()]);

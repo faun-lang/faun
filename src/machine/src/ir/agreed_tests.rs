@@ -20,7 +20,8 @@ fn sums_reading(p: &Program, number: u64) -> usize {
 /// Runs the pass on `p`, and checks that the result is valid and still returns
 /// the same number.
 fn reading_constants(p: &Program) -> Program {
-    let rewritten = agreed(p).unwrap_or_else(|| p.clone());
+    let mut rewritten = p.clone();
+    let _ = agreed(&mut rewritten);
     validate(&rewritten).unwrap();
     assert_eq!(
         returned(&rewritten, rewritten.entry()),

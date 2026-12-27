@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::program::FunctionBody;
 use super::recognised::Recognised;
-use super::scoped::{self, Callers, Origin, is_empty};
+use super::scoped::{self, Origin, is_empty};
 use super::sequence::{self, SequenceConstructors};
 use super::{
     Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId, TypeShape,
@@ -36,12 +36,12 @@ use super::{Scope, copy};
 /// definitions, which can then be fused.
 pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
     let recognised = program.recognised();
-    let callers = Callers::of(program);
+    let graph = program.graph();
     let walks: Vec<Walk> = program
         .function_ids()
-        .filter(|&id| !recognised.is_recognised(id) && callers.calls_itself(id))
+        .filter(|&id| !recognised.is_recognised(id) && graph.calls_itself(id))
         .filter_map(|id| Walk::of(program, &recognised, id))
-        .filter(|walk| callers.always_empty(program, &recognised, walk.id, walk.accumulator))
+        .filter(|walk| graph.always_empty(program, &recognised, walk.id, walk.accumulator))
         .collect();
     let mut slices = Vec::new();
     for walk in walks {
@@ -51,9 +51,13 @@ pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
         slices.push(counted.function);
         let written = counted.walk_body(program, &walk);
         program.replace_body(counted.function, written);
-        let callers: Vec<FunctionBody> = program
-            .function_ids()
-            .filter(|&caller| caller != walk.id && caller != counted.function)
+        // Earlier rewrites may have added copies of callers. Only those new
+        // definitions can have acquired a call to this walk.
+        let added = program.function_ids().skip(graph.calls.len());
+        let callers: Vec<FunctionBody> = graph
+            .outside(walk.id)
+            .chain(added)
+            .filter(|&caller| caller != counted.function)
             .filter_map(|caller| {
                 let body = program.function(caller).body()?;
                 super::walk::calls(program, body, walk.id).then(|| {
@@ -154,16 +158,15 @@ impl Walk {
                     accumulator,
                     shape,
                     changes: HashMap::default(),
-                    holds: true,
                 };
-                scoped::visit(
+                let holds = scoped::all(
                     program,
                     body,
                     &mut scoped::parameters(program, id),
-                    &mut |expr, origins| reader.read(expr, origins),
+                    &mut |expr, origins, _| reader.read(expr, origins),
                 );
                 let has = |wanted: fn(&Change) -> bool| reader.changes.values().any(wanted);
-                (reader.holds
+                (holds
                     && has(|change| matches!(change, Change::Step))
                     && has(|change| matches!(change, Change::Run)))
                 .then_some(Self {
@@ -205,21 +208,18 @@ struct Reader<'a> {
     accumulator: usize,
     shape: SequenceConstructors,
     changes: HashMap<ExprId, Change>,
-    holds: bool,
 }
 
 impl Reader<'_> {
-    fn read(&mut self, expr: ExprId, origins: &[Origin]) {
-        let change = self.change(expr, origins);
-        let reads_accumulator = super::walk::operands(self.program, expr)
-            .any(|atom| atom.0.index() == self.accumulator || self.pushed(atom, origins).is_some());
-        if let Some(change) = change {
+    fn read(&mut self, expr: ExprId, origins: &[Origin]) -> bool {
+        if let Some(change) = self.change(expr, origins) {
             self.changes.insert(expr, change);
-        } else {
-            let calls_itself =
-                matches!(self.program.expr(expr), Expr::Call(callee, _) if callee == self.id);
-            self.holds &= !reads_accumulator && !calls_itself;
+            return true;
         }
+        !matches!(self.program.expr(expr), Expr::Call(callee, _) if callee == self.id)
+            && !super::walk::operands(self.program, expr).any(|atom| {
+                atom.0.index() == self.accumulator || self.pushed(atom, origins).is_some()
+            })
     }
 
     /// If `atom` is the accumulator with the head of the source added, returns

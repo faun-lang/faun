@@ -87,7 +87,7 @@ impl Unwritten {
         block: &BlockPoints,
     ) -> Vec<Tracked> {
         let at = block.block.index();
-        let shifts = shifts_in(&scanned.shifts, block).iter();
+        let shifts = scanned.shifts_in(block.block).iter();
         let shifted = (shifts.filter(|shift| shift.is_to_memory())).map(|shift| shift.value);
         let stored = (ahead.at_entry[at].iter().copied()).chain(shifted);
         (self.in_memory[at].iter().copied())
@@ -124,10 +124,10 @@ impl Unwritten {
         scanned: &Scanned<R>,
         at_entry: &mut [Vec<VReg>],
     ) -> Vec<Shift<R>> {
-        let mut kept = Vec::with_capacity(scanned.shifts.len());
+        let mut kept = Vec::with_capacity(scanned.shift_count());
         let mut unwritten = BitSet::new(0);
         for (block, at_entry) in input.liveness.blocks.iter().zip(at_entry) {
-            let shifts = shifts_in(&scanned.shifts, block);
+            let shifts = scanned.shifts_in(block.block);
             if at_entry.is_empty() && !shifts.iter().any(Shift::is_to_memory) {
                 kept.extend(shifts);
                 continue;
@@ -169,11 +169,4 @@ fn in_memory<R: Register>(
         .filter(|&(_, spot)| spot == Spot::Memory)
         .filter_map(|(value, _)| numbers.of(value))
         .collect()
-}
-
-/// The shifts at the points of `block`.
-fn shifts_in<'a, R>(shifts: &'a [Shift<R>], block: &BlockPoints) -> &'a [Shift<R>] {
-    let start = shifts.partition_point(|shift| shift.at.index() < block.entry.index());
-    let end = shifts.partition_point(|shift| shift.at.index() <= block.terminator.index());
-    &shifts[start..end]
 }

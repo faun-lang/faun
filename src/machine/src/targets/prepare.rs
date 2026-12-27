@@ -128,7 +128,9 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     // Legalization can test the same natural's tag to compute a sum and
     // again to release its operands. Merge before pruning the dead tests.
     ("final-merge-ifs", |program, machine| {
-        ir::merge_ifs(&program, machine.budget.transfers(), machine.word)
+        rewritten(program, |p| {
+            ir::merge_if_needed(p, machine.budget.transfers(), machine.word)
+        })
     }),
     // A byte that only other arms still read is then sunk into them.
     ("joined-loads", |program, machine| {
@@ -220,7 +222,22 @@ pub fn compile(
     program: &Program,
     symbols: SymbolTable,
 ) -> Result<Vec<u8>, String> {
-    prepare(target, program)?.emit(symbols)
+    compile_owned(target, program.clone(), symbols)
+}
+
+/// Compiles an image, reusing the program's storage for target preparation.
+///
+/// # Errors
+/// Returns the same errors as [`compile`].
+pub fn compile_owned(
+    target: &dyn Target,
+    program: Program,
+    symbols: SymbolTable,
+) -> Result<Vec<u8>, String> {
+    let watch: Watch<'_> = &mut |_, _| {};
+    Legalized::of(target, program, None, &mut *watch)?
+        .optimize(watch)?
+        .emit(symbols)
 }
 
 /// Rewrites `program` so that `target` can run it, and optimizes it.
@@ -247,7 +264,7 @@ pub fn prepare_watched<'t>(
     program: &Program,
     watch: Watch<'_>,
 ) -> Result<Accepted<'t>, String> {
-    Legalized::of(target, program, None, &mut *watch)?.optimize(watch)
+    Legalized::of(target, program.clone(), None, &mut *watch)?.optimize(watch)
 }
 
 /// Runs [`prepare`] to fill in `report`, which describes how values are laid out
@@ -262,7 +279,7 @@ pub fn prepare_reported(
 ) -> Result<(), String> {
     report.call_abi(target.call_abi());
     let watch: Watch<'_> = &mut |_, _| {};
-    Legalized::of(target, program, Some(report), &mut *watch)?.optimize(watch)?;
+    Legalized::of(target, program.clone(), Some(report), &mut *watch)?.optimize(watch)?;
     Ok(())
 }
 
@@ -286,15 +303,15 @@ pub(crate) struct Legalized<'t> {
 impl<'t> Legalized<'t> {
     pub(crate) fn of(
         target: &'t dyn Target,
-        source: &Program,
+        source: Program,
         report: Option<&mut Report>,
         watch: Watch<'_>,
     ) -> Result<Self, String> {
-        ir::validate_between_passes(source)?;
-        accept::check_layout(target, source)?;
-        let fitted = ir::run(source.clone(), &Machine::of(target), FITTING, watch);
+        ir::validate_between_passes(&source)?;
+        accept::check_layout(target, &source)?;
+        let fitted = ir::run(source, &Machine::of(target), FITTING, watch);
         ir::validate_between_passes(&fitted).map_err(|error| format!("after fitting: {error}"))?;
-        let mut program = ir::legalize_reporting(&fitted, runtime_config(target), report)?;
+        let mut program = ir::legalize_reporting(fitted, runtime_config(target), report)?;
         // Folding constants needs the word size, even in a program without lists.
         program.bind_layout(Layout {
             word_bits: target.word(),

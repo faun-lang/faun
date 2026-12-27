@@ -131,48 +131,69 @@ impl Clauses {
 impl Compiler<'_> {
     /// Share the lines after a branch through a join function. Early returns
     /// bypass the join.
-    pub(super) fn joined(
+    pub(super) fn join_branches(
         &self,
-        mut body: d::Body,
+        body: &mut d::Body,
         key: &FunctionKey,
-    ) -> Result<d::Body, StepError> {
+    ) -> Result<(), StepError> {
         let Some(at) = body
             .bindings
             .iter()
             .position(|binding| branches_leave(&binding.value))
         else {
-            return Ok(body);
+            return Ok(());
         };
-        let result_type = key.signature.result;
-        let rest = d::Body {
-            bindings: body.bindings.split_off(at + 1),
-            result: body.result,
-        };
-        let construct = body.bindings.pop().expect("the binding found");
+        let bindings = body.bindings.split_off(at + 1);
+        let construct = &mut body.bindings[at];
         let Pattern::Bind(local) = construct.pattern else {
             unreachable!("hoisting binds each `if` and arms to a local of its own")
         };
-        let last = rest.bindings.is_empty()
-            && matches!(rest.result.kind, ExprKind::Local(result_local) if result_local == local);
+        let value = &mut construct.value;
+        let result_type = key.signature.result;
+        let result = std::mem::replace(
+            &mut body.result,
+            Expr::local(value.site(), result_type, local),
+        );
+        let last =
+            bindings.is_empty() && matches!(result.kind, ExprKind::Local(found) if found == local);
         let join = if last {
             None
         } else {
-            Some(self.continuation(rest, local, &construct.value, key)?)
+            Some(self.continuation(d::Body { bindings, result }, local, value, key)?)
         };
-        let site = construct.value.site();
-        let value =
-            self.lower_returning_branches(construct.value, result_type, join.as_ref(), key)?;
-        body.bindings.push(d::Binding {
-            pattern: Pattern::Bind(local),
-            value,
-        });
-        body.result = Expr::local(site, result_type, local);
-        Ok(body)
+        value.ty = result_type;
+        for branch in super::scrutinees::branches_mut(value) {
+            let site = branch.site();
+            let ExprKind::Block(body) = &mut branch.kind else {
+                unreachable!("a hoisted branch must have a block body")
+            };
+            branch.ty = result_type;
+            let result = std::mem::replace(&mut body.result, Expr::local(site, result_type, local));
+            body.result = match (&join, result.kind) {
+                (_, ExprKind::Return(returned)) => *returned,
+                (Some(join), kind) => {
+                    let mut arguments = vec![Expr { kind, ..result }];
+                    arguments.extend(
+                        join.live
+                            .iter()
+                            .map(|entry| Expr::local(site, entry.ty, entry.local)),
+                    );
+                    Expr::new(
+                        site,
+                        result_type,
+                        ExprKind::DirectCall(join.key.clone(), arguments),
+                    )
+                }
+                (None, kind) => Expr { kind, ..result },
+            };
+            self.join_branches(body, key)?;
+        }
+        Ok(())
     }
 
     fn continuation(
         &self,
-        rest: d::Body,
+        mut rest: d::Body,
         local: LocalId,
         value: &Expr,
         key: &FunctionKey,
@@ -181,7 +202,7 @@ impl Compiler<'_> {
         let mut parameters = vec![value.ty];
         parameters.extend(live.iter().map(|entry| entry.ty));
         let join = self.joins.key(self.name, parameters, key.signature.result);
-        let rest = self.joined(rest, key)?;
+        self.join_branches(&mut rest, key)?;
         let locals = std::iter::once(local)
             .chain(live.iter().map(|entry| entry.local))
             .enumerate()
@@ -191,70 +212,6 @@ impl Compiler<'_> {
         self.joins
             .define(join.clone(), value.site(), Decision::Body { body, locals });
         Ok(JoinContinuation { key: join, live })
-    }
-
-    fn lower_returning_branches(
-        &self,
-        construct: Expr,
-        result_type: Type,
-        join: Option<&JoinContinuation>,
-        key: &FunctionKey,
-    ) -> Result<Expr, StepError> {
-        let branch = |branch: Expr| -> Result<Expr, StepError> {
-            let site = branch.site();
-            let ExprKind::Block(body) = branch.kind else {
-                unreachable!("a hoisted branch must have a block body")
-            };
-            let mut body = *body;
-            body.result = match body.result.kind {
-                ExprKind::Return(value) => *value,
-                kind => {
-                    let result = Expr {
-                        kind,
-                        ..body.result
-                    };
-                    match join {
-                        Some(JoinContinuation { key: join, live }) => {
-                            let mut arguments = vec![result];
-                            arguments.extend(
-                                live.iter()
-                                    .map(|entry| Expr::local(site, entry.ty, entry.local)),
-                            );
-                            Expr::new(
-                                site,
-                                result_type,
-                                ExprKind::DirectCall(join.clone(), arguments),
-                            )
-                        }
-                        None => result,
-                    }
-                }
-            };
-            Ok(Expr::new(
-                site,
-                result_type,
-                ExprKind::Block(Box::new(self.joined(body, key)?)),
-            ))
-        };
-        let site = construct.site();
-        let kind = match construct.kind {
-            ExprKind::If(condition, yes, no) => {
-                ExprKind::If(condition, Box::new(branch(*yes)?), Box::new(branch(*no)?))
-            }
-            ExprKind::Match(subject, arms) => ExprKind::Match(
-                subject,
-                arms.into_iter()
-                    .map(|arm| {
-                        Ok(d::Arm {
-                            rows: arm.rows,
-                            body: branch(arm.body)?,
-                        })
-                    })
-                    .collect::<Result<_, StepError>>()?,
-            ),
-            _ => unreachable!("only an `if` or arms has branches that leave"),
-        };
-        Ok(Expr::new(site, result_type, kind))
     }
 
     /// Reuse one join for subsequent clauses instead of copying them after each

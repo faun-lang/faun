@@ -4,6 +4,7 @@
 //! The solver reports results by the original Barb term.
 //! Sibling arms can reuse scope indices while defining different values.
 
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -113,11 +114,11 @@ pub(super) enum Kind {
     Const {
         value: Bounds,
         exact: Option<u128>,
-        stores: Vec<SlotBounds>,
+        stores: Box<[SlotBounds]>,
         /// Externally built fields revert to their assumed bounds.
-        resets: Vec<SlotBounds>,
+        resets: Box<[SlotBounds]>,
         /// The constructor precedes its field bounds.
-        record: Option<ConstructorBounds>,
+        record: Option<Box<ConstructorBounds>>,
     },
     Build {
         ctor: usize,
@@ -138,7 +139,7 @@ pub(super) struct Call {
     pub callee: usize,
     pub args: Vec<Var>,
     pub recognition: CallRecognition,
-    pub float: Option<FloatBounds>,
+    pub float: Option<Box<FloatBounds>>,
     pub count: Option<crate::BitCount>,
     /// The format the callee truncates patterns of, where it is the
     /// standard's truncation.
@@ -243,6 +244,8 @@ pub(super) enum MatchImplications {
 pub(super) struct FieldBinding {
     pub site: Site,
     pub field: Field,
+    /// Only a match on a known sequence carries extra bounds.
+    pub within: Option<Box<Bounds>>,
 }
 
 #[derive(Debug)]
@@ -272,8 +275,7 @@ pub(super) enum Field {
     /// Known sequence elements can strengthen a slot's bounds.
     Slot {
         slot: usize,
-        tags: Option<u64>,
-        within: Option<Bounds>,
+        tags: Option<NonZeroU64>,
     },
 }
 
@@ -507,8 +509,9 @@ impl Reading<'_> {
 
     fn block(&mut self, body: Body) -> Block {
         let level = self.known.len();
-        let mut statements = Vec::new();
-        for &binding in self.program.bindings(body.bindings) {
+        let bindings = self.program.bindings(body.bindings);
+        let mut statements = Vec::with_capacity(bindings.len());
+        for &binding in bindings {
             let term = self.term(binding);
             let known = match &term.kind {
                 Kind::Const { exact, .. } => *exact,
@@ -581,13 +584,15 @@ impl Reading<'_> {
                     Test::Step(rest) if rest == at => Field::Rest,
                     _ => Field::Slot {
                         slot: super::ranges::slot(self.program, ctor, at),
-                        tags: tag_count(self.program, ty),
-                        within: elements.and_then(|elements| elements.fields[at]),
+                        tags: tag_count(self.program, ty).and_then(NonZeroU64::new),
                     },
                 };
                 FieldBinding {
                     site: self.site(),
                     field,
+                    within: elements
+                        .and_then(|e| e.fields.get(at).copied().flatten())
+                        .map(Box::new),
                 }
             })
             .collect()
@@ -644,9 +649,9 @@ impl Reading<'_> {
         Kind::Const {
             value: constant_bounds(self.program, constant),
             exact,
-            record,
-            stores: found.stores,
-            resets: unknown(self.program, &found.outside),
+            record: record.map(Box::new),
+            stores: found.stores.into_boxed_slice(),
+            resets: unknown(self.program, &found.outside).into_boxed_slice(),
         }
     }
 
@@ -718,7 +723,7 @@ impl Reading<'_> {
                 }),
                 sequence: self.recognised.sequence(called),
             },
-            float: self.float_bounds(called),
+            float: self.float_bounds(called).map(Box::new),
             count: self.recognised.bit_count(called),
             truncation: self.recognised.truncation(called),
             exit: if self.program.ctors(function.result).is_empty() {

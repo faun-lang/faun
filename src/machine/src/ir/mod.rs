@@ -70,6 +70,7 @@ mod bounds;
 mod branch_bounds;
 mod builder;
 pub mod byte_lanes;
+mod calls;
 mod cell;
 pub mod census;
 mod chain;
@@ -102,6 +103,7 @@ mod late_steps;
 mod layout;
 mod legalize;
 mod liveness;
+mod local_values;
 mod lower;
 mod merge_ifs;
 mod model;
@@ -145,7 +147,6 @@ mod validate;
 mod whole_rounds;
 pub mod word_rotates;
 mod word_sums;
-mod words;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
@@ -181,6 +182,7 @@ pub use lower::lower;
 pub(crate) use lower::lower_reporting;
 #[cfg(test)]
 pub(crate) use lower::{built, lower_built};
+pub(crate) use merge_ifs::merge_if_needed;
 pub use merge_ifs::merge_ifs;
 pub use model::{
     At, Binary, BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, Class,

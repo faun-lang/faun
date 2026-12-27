@@ -1,6 +1,6 @@
 use super::super::CtorId;
 use super::super::numeric::{Function, Site, Statement};
-use super::{NotSettled, Solution, WIDEN, solve, solve_fields, solve_within};
+use super::{NotSettled, Scratch, Solution, WIDEN, solve, solve_fields, solve_within};
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
@@ -86,8 +86,8 @@ impl Terms {
         self.term(Kind::Const {
             value: Bounds::at(value),
             exact: Some(u128::from(value)),
-            stores: Vec::new(),
-            resets: Vec::new(),
+            stores: Box::default(),
+            resets: Box::default(),
             record: None,
         })
     }
@@ -147,6 +147,7 @@ fn counting(most: u64) -> Numeric {
                     ctor: 1,
                     test: Test::Step(0),
                     fields: vec![FieldBinding {
+                        within: None,
                         site: 2,
                         field: Field::Rest,
                     }],
@@ -587,6 +588,7 @@ fn counted_down(count: u64, code: u64, step: impl Fn(&mut Terms) -> (Vec<Term>, 
                     ctor: 1,
                     test: Test::Step(0),
                     fields: vec![FieldBinding {
+                        within: None,
                         site: 2,
                         field: Field::Rest,
                     }],
@@ -682,7 +684,15 @@ fn reuses_duplicate_countdown_analysis() {
     climb(&program, &plan, &mut stored).unwrap();
     stored.phase = Phase::Specializing;
     let mut passed = Vec::new();
-    walk(&program, &plan, &stored, 0, Some(&mut passed)).unwrap();
+    walk(
+        &program,
+        &plan,
+        &stored,
+        0,
+        Some(&mut passed),
+        &mut Scratch::default(),
+    )
+    .unwrap();
     // Three calls of two arguments for each step, and the first call's two.
     assert_eq!(passed.len(), 16 * 6 + 2);
 }
@@ -692,8 +702,8 @@ fn holding(terms: &mut Terms, value: Bounds) -> Term {
     terms.term(Kind::Const {
         value,
         exact: None,
-        stores: Vec::new(),
-        resets: Vec::new(),
+        stores: Box::default(),
+        resets: Box::default(),
         record: None,
     })
 }
@@ -713,12 +723,15 @@ fn reading_slot(tail: Term) -> Arm {
     let field = Field::Slot {
         slot: 0,
         tags: None,
-        within: None,
     };
     Arm {
         ctor: 0,
         test: Test::Wrapper,
-        fields: vec![FieldBinding { site: 5, field }],
+        fields: vec![FieldBinding {
+            within: None,
+            site: 5,
+            field,
+        }],
         body: Block {
             statements: Vec::new(),
             tail,
@@ -819,6 +832,7 @@ fn counter(terms: &mut Terms, at: usize) -> Function {
                     ctor: 1,
                     test: Test::Step(0),
                     fields: vec![FieldBinding {
+                        within: None,
                         site: 2,
                         field: Field::Rest,
                     }],
@@ -1005,7 +1019,6 @@ fn reversing_lists_never_built() -> Numeric {
     let first = Field::Slot {
         slot: 0,
         tags: None,
-        within: None,
     };
     let body = Block {
         statements: Vec::new(),
@@ -1026,10 +1039,12 @@ fn reversing_lists_never_built() -> Numeric {
                     test: Test::Step(1),
                     fields: vec![
                         FieldBinding {
+                            within: None,
                             site: 2,
                             field: first,
                         },
                         FieldBinding {
+                            within: None,
                             site: 3,
                             field: Field::Rest,
                         },
@@ -1101,8 +1116,8 @@ fn counted_returns_follow_every_push() {
     arms[0].body.tail.kind = Kind::Const {
         value: Bounds::at(0),
         exact: Some(0),
-        stores: Vec::new(),
-        resets: Vec::new(),
+        stores: Box::default(),
+        resets: Box::default(),
         record: None,
     };
     assert_eq!(solve(&program).result_bounds[0], Some(Bounds::at(0)));
@@ -1162,13 +1177,12 @@ fn carries_parameter_order_through_copies() {
         orders.assume(Constraint::difference(x, y, -1));
         let inputs = super::CallInputs {
             products: Vec::new(),
-            values: vec![Bounds::ANY; 2],
             records: vec![None; 2],
             relations: Some(orders),
             unknown: vec![false; 2],
             from_itself: false,
         };
-        entry.merge_inputs(&inputs, None, None);
+        entry.merge_inputs(&[Bounds::ANY; 2], &inputs, None, None);
         let Some(super::InitialState::Reachable { state, .. }) = super::started(layout, &entry)
         else {
             panic!("either order is possible");
@@ -1249,11 +1263,11 @@ fn external_field(terms: &mut Terms) -> Term {
             ctor: 0,
             test: Test::Tag(0),
             fields: vec![FieldBinding {
+                within: None,
                 site: 1,
                 field: Field::Slot {
                     slot: 0,
                     tags: None,
-                    within: None,
                 },
             }],
             body: Block {
@@ -1460,7 +1474,7 @@ fn final_arguments_follow_the_inputs_of_the_walk() {
     let plan = Plan::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
-    walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
     stored.phase = Phase::Specializing;
     let cached = plan.final_walk(0, &stored, LastWalk::Checked).unwrap();
     let mut arguments = vec![Vec::new(); program.terms];
@@ -1468,11 +1482,33 @@ fn final_arguments_follow_the_inputs_of_the_walk() {
     assert_eq!(arguments[0], [Bounds::ANY, Bounds::at(5)]);
     assert!(plan.final_walk(0, &stored, LastWalk::Trusted).is_none());
 
+    // No recursive call reads this definition's own result.
     stored.results[0] = Some(Bounds::at(1));
-    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_some());
     stored.results[0] = None;
     stored.entries[0].values[1] = Some(Bounds::at(7));
     assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+}
+
+#[test]
+fn cached_walk_depends_only_on_fields_read_from_the_global_store() {
+    use super::{Phase, Plan, Propagation, walk_narrowing};
+
+    for contract in [None, Some(Bounds::at(42))] {
+        let program = external_record(contract);
+        let plan = Plan::new(&program);
+        let mut stored = Propagation::start(&program, &plan, program.terms);
+        stored.phase = Phase::Narrowing;
+        stored.results[1] = Some(Bounds::at(0));
+        let first = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
+        assert_eq!(first.result.computed, contract.unwrap_or(Bounds::ANY));
+        stored.fields[0] = Some(Bounds::at(7));
+        assert_eq!(plan.last_walk(0, &stored).is_some(), contract.is_some());
+        let next = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
+        assert_eq!(next.result.computed, contract.unwrap_or(Bounds::at(7)));
+        stored.results[1] = None;
+        assert!(plan.last_walk(0, &stored).is_none());
+    }
 }
 
 #[test]
@@ -1483,9 +1519,16 @@ fn final_walk_rechecks_calls_that_can_specialize() {
     let plan = Plan::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
-    walk_narrowing(&program, &plan, &stored, 0).unwrap();
-    assert!(plan.last_walk(0, &stored).is_some());
+    let first = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
+    assert!(first.result.found.can_specialize);
     assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+
+    // A small general result rules out the first specialization.
+    stored.results[1] = Some(Bounds::at(1));
+    let last = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
+    assert!(!last.result.found.can_specialize);
+    assert!(!last.arguments.is_empty());
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_some());
 }
 
 #[test]
@@ -1496,23 +1539,48 @@ fn an_omitted_record_still_widens_a_known_constructor() {
 
     let mut entry = Entry::new(3, &Layout::default());
     let known = Rc::new(Record::of(0, vec![Bounds::at(2)]));
+    let values = [Bounds::at(3), Bounds::at(2), Bounds::NOTHING];
     let mut inputs = CallInputs {
         products: Vec::new(),
-        values: vec![Bounds::at(3), Bounds::at(2), Bounds::NOTHING],
         records: vec![None, Some(Rc::clone(&known))],
         relations: None,
         unknown: Vec::new(),
         from_itself: false,
     };
-    assert!(entry.merge_inputs(&inputs, None, None));
+    assert!(entry.merge_inputs(&values, &inputs, None, None));
     assert_eq!(
         entry.records,
         [Shape::Unknown, Shape::Seen(known), Shape::Unseen]
     );
-    assert!(!entry.merge_inputs(&inputs, None, None));
+    assert!(!entry.merge_inputs(&values, &inputs, None, None));
     inputs.records.clear();
-    assert!(entry.merge_inputs(&inputs, None, None));
+    assert!(entry.merge_inputs(&values, &inputs, None, None));
     assert_eq!(entry.records[1], Shape::Unknown);
+}
+
+#[test]
+fn narrowing_discards_old_inputs_when_reusing_a_buffer() {
+    use super::{Phase, Plan, Propagation, climb, narrowed};
+
+    for program in [
+        counting_three_and_never_five().program,
+        external_record(Some(Bounds::at(42))),
+        reversing_lists_never_built(),
+    ] {
+        let plan = Plan::new(&program);
+        let mut stored = Propagation::start(&program, &plan, program.terms);
+        climb(&program, &plan, &mut stored).unwrap();
+        stored.phase = Phase::Narrowing;
+        let mut spare = stored.clone();
+        spare.terms.fill(Bounds::ANY);
+        spare.matched.fill(Bounds::ANY);
+        spare.fields.fill(None);
+        for entry in &mut spare.entries {
+            entry.values.fill(Some(Bounds::ANY));
+        }
+        let fresh = narrowed(&program, &plan, &stored, None);
+        assert!(fresh == narrowed(&program, &plan, &stored, Some(spare)));
+    }
 }
 
 #[test]
@@ -1524,8 +1592,10 @@ fn narrowing_propagates_calls_without_scheduling_another_walk() {
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
     let before = stored.grown.clone();
-    let last = walk_narrowing(&program, &plan, &stored, 0).unwrap();
-    assert!(stored.learn(&plan, &last.result.found).is_empty());
+    let last = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
+    stored.learn(&plan, &last.result.found, |_| {
+        panic!("narrowing queued a walk")
+    });
     assert_eq!(stored.entries[1].values[1], Some(Bounds::at(5)));
     assert!(stored.grown == before);
 }
@@ -1555,7 +1625,7 @@ fn narrowing_reuses_a_settled_walk_with_its_arguments() {
     stored.phase = Phase::Narrowing;
     let cached = plan.last_walk(0, &stored).unwrap();
     assert!(!cached.arguments.is_empty());
-    let next = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    let next = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
     assert!(Rc::ptr_eq(&cached, &next));
     stored.entries[0].values[1] = Some(Bounds::at(7));
     assert!(plan.last_walk(0, &stored).is_none());
@@ -1571,7 +1641,7 @@ fn narrowing_revisits_unreached_sequence_operands() {
     climb(&program, &plan, &mut stored).unwrap();
     stored.phase = Phase::Narrowing;
     assert!(plan.last_walk(1, &stored).is_none());
-    assert!(walk_narrowing(&program, &plan, &stored, 1).is_some());
+    assert!(walk_narrowing(&program, &plan, &stored, 1, &mut Scratch::default()).is_some());
 }
 
 #[test]
@@ -1716,4 +1786,39 @@ fn joins_nested_fields_only_for_matching_constructors() {
     assert_eq!(inner.fields(1).unwrap(), &[Bounds::new(0, Some(15))]);
     shape.take(Some(&wrapped(2, 99)), None);
     assert!(shape.record().unwrap().payload(0).is_none());
+}
+
+#[test]
+fn appending_walks_preserves_arguments_and_recursive_calls() {
+    use super::{CallInputs, Calls};
+
+    let mut calls = Calls::default();
+    calls.push(0, 0, CallInputs::default());
+    calls.values.push(Bounds::at(1));
+    calls.push(
+        1,
+        1,
+        CallInputs {
+            from_itself: true,
+            ..CallInputs::default()
+        },
+    );
+    calls.values.extend([Bounds::at(2), Bounds::at(3)]);
+    calls.push(2, 2, CallInputs::default());
+    let mut joined = calls.clone();
+    joined.append(&calls);
+    let mut read = joined.iter();
+    for _ in 0..2 {
+        assert!(matches!(read.next(), Some((0, [], None))));
+        let (1, [one], Some(extra)) = read.next().unwrap() else {
+            panic!()
+        };
+        assert_eq!(*one, Bounds::at(1));
+        assert!(extra.from_itself);
+        let (2, pair, None) = read.next().unwrap() else {
+            panic!()
+        };
+        assert_eq!(pair, [Bounds::at(2), Bounds::at(3)]);
+    }
+    assert!(read.next().is_none());
 }

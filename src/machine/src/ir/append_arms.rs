@@ -293,7 +293,7 @@ impl Pass for Plans {
         };
         let mut values = rebuild.args(end.values);
         values[arm.at..arm.at + 2].copy_from_slice(&arm.append(rebuild, b));
-        b.leave_as(end, &values);
+        b.leave_as(end, values);
         true
     }
 }

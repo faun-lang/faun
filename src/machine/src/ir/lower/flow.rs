@@ -1,6 +1,6 @@
 use super::{
-    Callee, Class, FunctionIds, LoopBody, LoweredValue, Lowering, Program, ReturnTo, ReturnValue,
-    Round, ValueId, calls_of, met, returned, tail_calls, tails,
+    Callee, Class, FunctionIds, LoopBody, LoweredValue, Lowering, ReturnTo, ReturnValue, Round,
+    ValueId, calls_of, met, returned, tail_calls, tails,
 };
 use crate::ir::{Builder, Termination};
 
@@ -88,7 +88,7 @@ impl Lowering<'_> {
     /// outer loop.
     pub(super) fn looped(
         &self,
-        machine: &mut Program,
+        machine: &mut crate::ir::builder::Batch<'_>,
         FunctionIds {
             source: id,
             machine: into,

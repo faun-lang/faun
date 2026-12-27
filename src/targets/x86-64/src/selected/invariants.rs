@@ -12,7 +12,7 @@
 use barb::index::Range;
 use faun_machine::ir::{FunctionId, Width};
 use faun_regalloc::FunctionId as Owner;
-use faun_regalloc::registers::{Rounds, Terminator};
+use faun_regalloc::registers::{Rounds, Terminator, live_out};
 use faun_regalloc::selection::{Draft, Inst, append, source_function};
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
@@ -320,76 +320,51 @@ impl Live {
     fn of(draft: &Draft<Extra, Reg>, literals: &[Option<Literal>], owners: &Set<Owner>) -> Self {
         let uncounted = uncounted(draft, literals);
         let counted = |value: &VReg| !uncounted[value.index()];
-        let count = draft.blocks.len();
-        let blocks: Vec<BlockId> = (0..count)
-            .map(BlockId::at)
+        let blocks: Vec<_> = draft
+            .blocks
+            .ids()
             .filter(|&id| owners.contains(&draft.blocks[id].owner))
             .collect();
-        let mut live_in = vec![Set::<VReg>::default(); count];
-        let mut writes = vec![Set::<VReg>::default(); count];
+        let mut predecessors = vec![Vec::new(); draft.blocks.len()];
+        let mut definitions = vec![None; draft.widths.len()];
         for &id in &blocks {
-            (live_in[id.index()], writes[id.index()]) = reads_and_writes(draft, id, &counted);
-        }
-        let mut out = vec![Set::<VReg>::default(); count];
-        // The sets only grow, so this ends.
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &id in blocks.iter().rev() {
-                let at = id.index();
-                for target in successors(draft.blocks[id].terminator) {
-                    let added: Vec<VReg> = live_in[target.index()]
-                        .iter()
-                        .filter(|value| !out[at].contains(value))
-                        .copied()
-                        .collect();
-                    for value in added {
-                        out[at].insert(value);
-                        if !writes[at].contains(&value) && live_in[at].insert(value) {
-                            changed = true;
-                        }
-                    }
-                }
+            let block = &draft.blocks[id];
+            for target in successors(block.terminator) {
+                predecessors[target.index()].push(id);
+            }
+            let results = block
+                .instructions
+                .iter()
+                .filter_map(|&inst| draft.instructions[inst].result);
+            for value in block.params.iter().copied().chain(results) {
+                definitions[value.index()] = Some(id);
             }
         }
-        let mut most = vec![0; count];
+        let reads = blocks.iter().flat_map(|&id| {
+            block_reads(draft, id)
+                .filter(counted)
+                .map(move |value| (id, value))
+        });
+        let out = live_out(&definitions, &predecessors, |&from| from, reads);
+        let mut most = vec![0; draft.blocks.len()];
+        // Stamp each live value with the current block to avoid clearing
+        // the membership table between blocks.
+        let mut live = vec![None; draft.widths.len()];
         for &id in &blocks {
-            most[id.index()] = most_in(draft, id, &out[id.index()], &counted);
+            most[id.index()] = most_in(draft, id, &out[id.index()], &counted, &mut live);
         }
         Self { most }
     }
 }
 
-/// Returns the values that `block` reads before it writes them, and those it
-/// writes.
-fn reads_and_writes(
-    draft: &Draft<Extra, Reg>,
-    block: BlockId,
-    counted: &impl Fn(&VReg) -> bool,
-) -> (Set<VReg>, Set<VReg>) {
-    let block = &draft.blocks[block];
-    let mut read: Set<VReg> = terminator_reads(draft, block.terminator)
-        .filter(counted)
-        .collect();
-    let mut written = Set::default();
-    for &inst in block.instructions.iter().rev() {
-        let inst = draft.instructions[inst];
-        if let Some(result) = inst.result {
-            read.remove(&result);
-            written.insert(result);
-        }
-        read.extend(
-            draft.operands[inst.operands.range()]
-                .iter()
-                .copied()
-                .filter(counted),
-        );
-    }
-    for param in &block.params {
-        read.remove(param);
-        written.insert(*param);
-    }
-    (read, written)
+fn block_reads(draft: &Draft<Extra, Reg>, id: BlockId) -> impl Iterator<Item = VReg> + '_ {
+    let block = &draft.blocks[id];
+    let operands = block.instructions.iter().flat_map(|&inst| {
+        draft.operands[draft.instructions[inst].operands.range()]
+            .iter()
+            .copied()
+    });
+    operands.chain(terminator_reads(draft, block.terminator))
 }
 
 /// Returns the largest number of general registers in use at once in `block`.
@@ -400,38 +375,38 @@ fn reads_and_writes(
 fn most_in(
     draft: &Draft<Extra, Reg>,
     block: BlockId,
-    out: &Set<VReg>,
+    out: &[VReg],
     counted: &impl Fn(&VReg) -> bool,
+    live: &mut [Option<BlockId>],
 ) -> usize {
     let block_draft = &draft.blocks[block];
-    let mut live = out.clone();
-    live.extend(terminator_reads(draft, block_draft.terminator).filter(counted));
-    let mut most = live.len();
+    let mut size = 0;
+    for value in out
+        .iter()
+        .copied()
+        .chain(terminator_reads(draft, block_draft.terminator).filter(counted))
+    {
+        size += usize::from(live[value.index()].replace(block) != Some(block));
+    }
+    let mut most = size;
     for &inst in block_draft.instructions.iter().rev() {
         let inst = draft.instructions[inst];
         let operands = &draft.operands[inst.operands.range()];
         let overwritten = inst.opcode.is_in_place()
             && operands
                 .first()
-                .is_some_and(|first| counted(first) && !live.contains(first));
-        if let Some(result) = inst.result {
-            live.remove(&result);
-        }
+                .is_some_and(|first| counted(first) && live[first.index()] != Some(block));
         let result = inst.result.filter(counted);
-        let operands_taken = operands
-            .iter()
-            .enumerate()
-            .filter(|&(at, value)| {
-                counted(value)
-                    && !live.contains(value)
-                    && Some(*value) != result
-                    && !operands[..at].contains(value)
-            })
-            .count();
-        let taken = live.len() + usize::from(result.is_some()) + operands_taken;
+        if let Some(result) = result {
+            size -= usize::from(live[result.index()].take() == Some(block));
+        }
+        for &value in operands.iter().filter(|value| counted(value)) {
+            size += usize::from(live[value.index()].replace(block) != Some(block));
+        }
+        let taken =
+            size + usize::from(result.is_some_and(|value| live[value.index()] != Some(block)));
         let busy = inst.opcode.clobbers().union(inst.opcode.scratch());
         most = most.max(taken + busy.intersection(GPRS).len() - usize::from(overwritten));
-        live.extend(operands.iter().copied().filter(counted));
     }
     most
 }
@@ -540,6 +515,9 @@ impl Hoisted {
             let Some(preheader) = preheader else {
                 continue;
             };
+            if positions.is_empty() {
+                continue;
+            }
             let mut args = draft.operands[inst.operands.range()].to_vec();
             let mut changed = false;
             for at in positions {

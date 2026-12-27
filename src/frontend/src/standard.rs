@@ -48,10 +48,11 @@ pub(crate) fn host(root: &Path, target: &str) -> PathBuf {
 /// Returns the text of the built-in module at `path`, if there is one.
 pub(crate) fn built_in(path: &Path) -> Option<&'static str> {
     let relative = path.strip_prefix(BUILT_IN).ok()?;
-    FILES
-        .iter()
-        .find(|(name, _)| Path::new(name) == relative)
-        .map(|(_, text)| *text)
+    // The build script sorts by path, including the common library root.
+    let index = FILES
+        .binary_search_by(|(name, _)| Path::new(name).cmp(relative))
+        .ok()?;
+    Some(FILES[index].1)
 }
 
 /// Joins `path` to `directory`. A built-in path isn't in the file system, so

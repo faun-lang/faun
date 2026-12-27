@@ -17,7 +17,6 @@ use super::{
 pub struct Optimized {
     program: Program,
     facts: Facts,
-    pieces: OnceCell<Vec<Vec<ReturnedPiece>>>,
     floats: OnceCell<super::float_ranges::FloatRanges>,
 }
 
@@ -26,7 +25,6 @@ impl Optimized {
         Self {
             program,
             facts,
-            pieces: OnceCell::new(),
             floats: OnceCell::new(),
         }
     }
@@ -46,10 +44,7 @@ impl Optimized {
     /// Which result lists keep an argument’s buffer, including constructor fields.
     #[must_use]
     pub fn returned_pieces(&self, id: FnId) -> &[ReturnedPiece] {
-        let pieces = self.pieces.get_or_init(|| {
-            super::pieces::analyze(&self.program, &|id| self.facts.sequence_operation(id))
-        });
-        &pieces[id.index()]
+        self.facts.returned_pieces(id)
     }
 
     /// Each call that has the host fill a list, and where it lands.

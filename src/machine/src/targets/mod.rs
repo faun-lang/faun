@@ -12,7 +12,9 @@ mod prepare;
 
 pub use accept::Accepted;
 pub(crate) use prepare::Legalized;
-pub use prepare::{compile, pass_names, prepare, prepare_reported, prepare_watched, with_claims};
+pub use prepare::{
+    compile, compile_owned, pass_names, prepare, prepare_reported, prepare_watched, with_claims,
+};
 
 use std::fmt;
 use std::io;

@@ -41,10 +41,15 @@ pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
 }
 
 fn choose_innermost(program: &Program) -> Option<Program> {
-    let defined = program.definitions();
-    let tested = tested(program, &defined);
-    let looped = looped(program);
-    let chosen = chosen(program, &defined, &looped, &tested);
+    let mut defined = Definitions::empty(program);
+    let mut branches = Branches::default();
+    let mut chosen = HashSet::default();
+    for body in program.bodies() {
+        branches.collect(program, body);
+        if !branches.candidates.is_empty() {
+            branches.choose(program, &mut defined, &mut chosen);
+        }
+    }
     if chosen.is_empty() {
         return None;
     }
@@ -66,110 +71,98 @@ fn choose_innermost(program: &Program) -> Option<Program> {
     Some(rewrite::rebuild(program, &mut pass))
 }
 
-/// Finds the conditions of the `If`s to replace. The `If` must be in a loop and
-/// test something loaded, and no later branch may test its result.
-///
-/// A distance is replaced even if a later branch tests it, because that branch
-/// learns nothing from the arm taken.
-fn chosen(
-    program: &Program,
-    defined: &Definitions<'_>,
-    looped: &[RegionId],
-    tested: &HashSet<ValueId>,
-) -> HashSet<ValueId> {
-    looped
-        .iter()
-        .flat_map(|&region| program.walk(region))
-        .filter_map(|(op, results)| match *op {
-            Op::If {
-                condition,
-                then_region,
-                else_region,
-            } => {
-                let arms = [then_region, else_region];
-                // Few arms can be replaced, so this comes before the search
-                // for a load.
-                Leaving::of(program, arms, results)?;
-                let is_untested = !results.iter().any(|result| tested.contains(result));
-                let pays = is_untested && is_loaded(program, defined, condition)
-                    || is_distance(program, defined, condition, arms);
-                pays.then_some(condition)
-            }
-            _ => None,
-        })
-        .collect()
+/// Outside a loop a branch runs too rarely to pay for computing both arms.
+/// Index a function's values only if a branch in a loop has cheap arms.
+#[derive(Default)]
+struct Branches {
+    regions: Vec<(RegionId, bool)>,
+    tests: Vec<usize>,
+    candidates: Vec<usize>,
+    tested: HashSet<ValueId>,
+    pending: Vec<ValueId>,
+    read: Vec<ValueId>,
 }
 
-/// Finds the regions that run on every round of a loop. Outside a loop, a
-/// branch runs too rarely for its mispredictions to cost more than running both
-/// arms.
-fn looped(program: &Program) -> Vec<RegionId> {
-    let mut looped = Vec::new();
-    let mut pending: Vec<(RegionId, bool)> = program.bodies().map(|body| (body, false)).collect();
-    while let Some((region, in_loop)) = pending.pop() {
-        if in_loop {
-            looped.push(region);
-        }
-        for (op, _) in program.walk(region) {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => pending.extend([(then_region, in_loop), (else_region, in_loop)]),
-                Op::Loop { body, .. } => pending.push((body, true)),
-                _ => {}
-            }
-        }
-    }
-    looped
-}
-
-/// Finds the values that an `If` tests, directly or in a comparison. If the
-/// arms of a branch yield such a value, the selector can jump from each arm
-/// straight into the later branch.
-///
-/// A choice would prevent that.
-fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
-    let mut tested = HashSet::default();
-    for op in &program.ops {
-        let Some((condition, arms)) = op.branch() else {
-            continue;
-        };
-        tested.insert(condition);
-        if let Some((relation, [left, right])) = defined.op(condition).and_then(Op::comparison) {
-            // A minimum or maximum only uses the operands as data. It has no
-            // control flow that an earlier branch could jump into.
-            if relation == Relation::Less && picks_operands(program, arms, left, right) {
-                continue;
-            }
-            tested.extend([left, right]);
-        }
-    }
-    include_yields(program, tested)
-}
-
-// If a branch's result is tested, so is the value that each arm yields for it.
-fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<ValueId> {
-    loop {
-        let before = tested.len();
-        for (op, results) in program.ops.iter().zip(&program.results) {
-            let Some((_, arms)) = op.branch() else {
-                continue;
-            };
-            for (at, result) in program.values(*results).iter().enumerate() {
-                if !tested.contains(result) {
-                    continue;
+impl Branches {
+    fn collect(&mut self, program: &Program, body: RegionId) {
+        self.regions.clear();
+        self.tests.clear();
+        self.candidates.clear();
+        self.regions.push((body, false));
+        let mut next = 0;
+        while let Some(&(region, looped)) = self.regions.get(next) {
+            next += 1;
+            for at in program.region(region).ops.range() {
+                let op = program.ops[at];
+                if let Some((_, arms)) = op.branch() {
+                    self.tests.push(at);
+                    self.regions.extend(arms.map(|arm| (arm, looped)));
+                    if looped
+                        && Leaving::of(program, arms, program.values(program.results[at])).is_some()
+                    {
+                        self.candidates.push(at);
+                    }
+                } else if let Op::Loop { body, .. } = op {
+                    self.regions.push((body, true));
                 }
+            }
+        }
+    }
+
+    fn choose(
+        &mut self,
+        program: &Program,
+        defined: &mut Definitions<'_>,
+        chosen: &mut HashSet<ValueId>,
+    ) {
+        for &(region, _) in &self.regions {
+            for id in program.instructions(region) {
+                defined.record(id);
+            }
+        }
+        self.tested.clear();
+        for &at in &self.tests {
+            let (condition, arms) = program.ops[at].branch().expect("a branch");
+            self.pending.push(condition);
+            if let Some((relation, [left, right])) = defined.op(condition).and_then(Op::comparison)
+            {
+                // A minimum or maximum uses both operands only as data.
+                if relation != Relation::Less || !picks_operands(program, arms, left, right) {
+                    self.pending.extend([left, right]);
+                }
+            }
+        }
+        self.include_yields(program, defined);
+        for &at in &self.candidates {
+            let (condition, arms) = program.ops[at].branch().expect("a branch");
+            let results = program.values(program.results[at]);
+            let tested = results.iter().any(|result| self.tested.contains(result));
+            // A later branch can jump straight from the yielding arm.
+            // A distance reveals nothing about the branch taken.
+            if (!tested || is_distance(program, defined, condition, arms))
+                && is_loaded(program, defined, condition, &mut self.read)
+            {
+                chosen.insert(condition);
+            }
+        }
+    }
+
+    /// Follow only the results a later branch actually tests. Each result
+    /// can in turn be yielded by either arm of an earlier branch.
+    fn include_yields(&mut self, program: &Program, defined: &Definitions<'_>) {
+        while let Some(value) = self.pending.pop() {
+            if !self.tested.insert(value) {
+                continue;
+            }
+            if let Some((op, at)) = defined.result(value)
+                && let Some((_, arms)) = op.branch()
+            {
                 for arm in arms {
                     if let Some(values) = program.yielded(arm) {
-                        tested.insert(values[at]);
+                        self.pending.push(values[at]);
                     }
                 }
             }
-        }
-        if tested.len() == before {
-            return tested;
         }
     }
 }
@@ -202,7 +195,7 @@ fn is_distance(
         matches!(*program.ops(arm), [Op::Binary { left: one, right: other, .. }]
             if [one, other] == [left, right] || [one, other] == [right, left])
     };
-    arms.into_iter().all(reads_both) && is_loaded(program, defined, condition)
+    arms.into_iter().all(reads_both)
 }
 
 const MOST_READ: usize = 64;
@@ -216,32 +209,41 @@ const MOST_READ: usize = 64;
 /// The bounds check around a load may be predictable when the loaded value
 /// isn't, so this also looks at what each arm of a branch yields. It gives up
 /// after [`MOST_READ`] values.
-fn is_loaded(program: &Program, defined: &Definitions<'_>, value: ValueId) -> bool {
-    let mut read = vec![value];
+fn is_loaded(
+    program: &Program,
+    defined: &Definitions<'_>,
+    value: ValueId,
+    read: &mut Vec<ValueId>,
+) -> bool {
+    read.clear();
+    read.push(value);
     let mut at = 0;
     while let Some(&value) = read.get(at).filter(|_| at < MOST_READ) {
         at += 1;
         let Some((op, result)) = defined.result(value) else {
             continue;
         };
-        let from: Vec<ValueId> = match op {
+        let mut add = |input| {
+            if !read.contains(&input) {
+                read.push(input);
+            }
+        };
+        match op {
             Op::Load { .. } => return true,
             Op::Float { .. }
             | Op::Binary { .. }
             | Op::Compare { .. }
             | Op::Convert { .. }
             | Op::Select { .. }
-            | Op::Shift { .. } => program.operands(&op).collect(),
-            branch @ Op::If { .. } => branch
-                .regions()
-                .filter_map(|arm| Some(program.yielded(arm)?[result]))
-                .collect(),
-            _ => continue,
-        };
-        for value in from {
-            if !read.contains(&value) {
-                read.push(value);
+            | Op::Shift { .. } => program.operands(&op).for_each(add),
+            branch @ Op::If { .. } => {
+                for arm in branch.regions() {
+                    if let Some(values) = program.yielded(arm) {
+                        add(values[result]);
+                    }
+                }
             }
+            _ => {}
         }
     }
     false

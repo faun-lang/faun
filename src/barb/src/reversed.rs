@@ -17,24 +17,25 @@ mod bounded;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::recognised::Recognised;
-use super::scoped::{self, Callers, Origin, is_empty};
+use super::scoped::{self, Origin, is_empty};
 use super::sequence::{APPEND, SequenceConstructors, find_or_write, sequence};
 use super::terms::TermArena;
-use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
+use super::{Atom, Expr, ExprId, FnId, Program, SequenceOperation};
 
 /// Rewrites every walk whose accumulator starts empty and is only returned
 /// reversed, so that it appends to the accumulator.
 pub(crate) fn unreversed(program: &mut Program) {
     let recognised = program.recognised();
-    let callers = Callers::of(program);
+    let graph = program.graph();
     let walks: Vec<Walk> = program
         .function_ids()
-        .filter(|&id| !recognised.is_recognised(id) && callers.calls_itself(id))
+        .filter(|&id| !recognised.is_recognised(id) && graph.calls_itself(id))
         // A walk can have several accumulators. Each is only passed on as
         // itself, so their pushes and reversals are different expressions even
         // in one arm.
         .flat_map(|id| (0..program.params(id).len()).map(move |at| (id, at)))
-        .filter_map(|(id, at)| Walk::of(program, &recognised, &callers, id, at))
+        .filter_map(|(id, at)| Walk::read(program, &recognised, id, at))
+        .filter(|walk| graph.always_empty(program, &recognised, walk.id, walk.accumulator))
         .collect();
     let mut rewritten = HashSet::default();
     for walk in walks {
@@ -43,7 +44,7 @@ pub(crate) fn unreversed(program: &mut Program) {
         if rewritten.contains(&walk.id) {
             continue;
         }
-        let outside: Vec<_> = callers.outside(walk.id).collect();
+        let outside: Vec<_> = graph.outside(walk.id).collect();
         if bounded::fuse(program, &outside, &walk, &mut rewritten) {
             continue;
         }
@@ -108,17 +109,6 @@ struct Walk {
 }
 
 impl Walk {
-    fn of(
-        program: &Program,
-        recognised: &Recognised,
-        callers: &Callers,
-        id: FnId,
-        accumulator: usize,
-    ) -> Option<Self> {
-        Self::read(program, recognised, id, accumulator)
-            .filter(|_| callers.always_empty(program, recognised, id, accumulator))
-    }
-
     /// Returns the walk if its body allows the rewrite. The callers must still
     /// be checked.
     fn read(
@@ -130,55 +120,30 @@ impl Walk {
         let body = program.function(id).body()?;
         let params = program.params(id);
         let shape = sequence(program, params[accumulator])?;
-        let mut yielded = HashSet::default();
-        yields(program, body, &mut yielded);
-        let mut reader = Reader {
+        let mut changes = HashMap::default();
+        let reader = Reader {
             program,
             recognised,
             id,
             accumulator,
             shape,
-            yielded,
-            changes: HashMap::default(),
-            holds: true,
         };
-        scoped::visit(
+        let holds = scoped::all(
             program,
             body,
             &mut scoped::parameters(program, id),
-            &mut |expr, origins| reader.read(expr, origins),
+            &mut |expr, origins, result| reader.read(expr, origins, result, &mut changes),
         );
-        let has = |wanted: fn(&Change) -> bool| reader.changes.values().any(wanted);
-        (reader.holds
+        let has = |wanted: fn(&Change) -> bool| changes.values().any(wanted);
+        (holds
             && has(|change| matches!(change, Change::Append { .. }))
             && has(|change| matches!(change, Change::Built)))
         .then_some(Self {
             id,
             accumulator,
-            changes: reader.changes,
+            changes,
         })
     }
-}
-
-/// Collects the last expression of `body` and of every arm inside it. These
-/// become the result of the function or the value of a binding.
-fn yields(program: &Program, body: Body, found: &mut HashSet<ExprId>) {
-    found.insert(body.tail);
-    for expr in program.expressions(body) {
-        if let Expr::Match(_, arms) = program.expr(expr) {
-            for arm in program.arms(arms) {
-                yields(program, arm.body, found);
-            }
-        }
-    }
-}
-
-enum Reading {
-    Unread,
-    /// A read that gives the same result for the list built front to back.
-    Kept,
-    Changed(Change),
-    Otherwise,
 }
 
 struct Reader<'a> {
@@ -187,25 +152,9 @@ struct Reader<'a> {
     id: FnId,
     accumulator: usize,
     shape: SequenceConstructors,
-    /// The results of the body and its arms. A push isn't allowed here. A local
-    /// bound to a match could then hold the accumulator with a new element, and
-    /// its origin wouldn't show that.
-    yielded: HashSet<ExprId>,
-    changes: HashMap<ExprId, Change>,
-    holds: bool,
 }
 
 impl Reader<'_> {
-    fn read(&mut self, expr: ExprId, origins: &[Origin]) {
-        match self.reading(expr, origins) {
-            Reading::Unread | Reading::Kept => {}
-            Reading::Changed(change) => {
-                self.changes.insert(expr, change);
-            }
-            Reading::Otherwise => self.holds = false,
-        }
-    }
-
     /// Returns whether `atom` is the accumulator, with or without a new
     /// element.
     fn is_built(&self, atom: Atom, origins: &[Origin]) -> bool {
@@ -214,67 +163,64 @@ impl Reader<'_> {
                 if self.pushed_element(wrote).is_some())
     }
 
-    /// If `expr` pushes an element onto the accumulator, returns the index of
-    /// the field that has the element.
-    fn pushed_element(&self, expr: ExprId) -> Option<usize> {
+    /// If `expr` pushes an element onto the accumulator, returns that element.
+    fn pushed_element(&self, expr: ExprId) -> Option<Atom> {
         let (ctor, fields) = self.program.expr(expr).construction()?;
         let recursive = self.shape.recursive;
         let fields = self.program.atoms(fields);
         (ctor == self.shape.push
             && fields[recursive].0.index() == self.accumulator
             && fields[1 - recursive].0.index() != self.accumulator)
-            .then_some(1 - recursive)
+            .then(|| fields[1 - recursive])
     }
 
-    /// Classifies how a recursive call with `args` reads the accumulator. The
-    /// call may pass it on or pass an empty list. Any other list would first
-    /// have to be reversed.
-    fn passing(&self, args: &[Atom], origins: &[Origin]) -> Reading {
-        let is_built = |atom: &Atom| self.is_built(*atom, origins);
-        let passed = args[self.accumulator];
-        let nowhere_else =
-            args.iter().filter(|atom| is_built(atom)).count() == usize::from(is_built(&passed));
-        if nowhere_else && (is_built(&passed) || is_empty(self.program, origins, passed)) {
-            Reading::Kept
-        } else {
-            Reading::Otherwise
+    /// A recursive call may pass the accumulator on or pass an empty list.
+    /// Any other list would first have to be reversed.
+    fn read(
+        &self,
+        expr: ExprId,
+        origins: &[Origin],
+        result: bool,
+        changes: &mut HashMap<ExprId, Change>,
+    ) -> bool {
+        let built = |atom| self.is_built(atom, origins);
+        if let Some(pushed) = self.pushed_element(expr) {
+            // A push returned from an arm could escape through a match binding.
+            if result || built(pushed) {
+                return false;
+            }
+            changes.insert(
+                expr,
+                Change::Append {
+                    element: 1 - self.shape.recursive,
+                },
+            );
+            return true;
         }
-    }
-
-    fn reading(&self, expr: ExprId, origins: &[Origin]) -> Reading {
-        let is_built = |atom: &Atom| self.is_built(*atom, origins);
-        if let Some(element) = self.pushed_element(expr) {
-            let pushed = self.program.atoms(match self.program.expr(expr) {
-                Expr::Con(_, fields) => fields,
-                _ => unreachable!("a push is a constructor"),
-            })[element];
-            return if is_built(&pushed) || self.yielded.contains(&expr) {
-                Reading::Otherwise
-            } else {
-                Reading::Changed(Change::Append { element })
-            };
+        if let Expr::Call(callee, args) = self.program.expr(expr)
+            && callee == self.id
+        {
+            let args = self.program.atoms(args);
+            let passed = args[self.accumulator];
+            return (built(passed) || is_empty(self.program, origins, passed))
+                && args
+                    .iter()
+                    .enumerate()
+                    .all(|(at, &atom)| at == self.accumulator || !built(atom));
         }
-        let calls_itself =
-            matches!(self.program.expr(expr), Expr::Call(callee, _) if callee == self.id);
-        if !calls_itself && !super::walk::operands(self.program, expr).any(|atom| is_built(&atom)) {
-            return Reading::Unread;
+        if !super::walk::operands(self.program, expr).any(built) {
+            return true;
         }
         match self.program.expr(expr) {
-            Expr::Call(_, args) if calls_itself => self.passing(self.program.atoms(args), origins),
-            Expr::Call(callee, args) => {
-                let reverses =
-                    self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto);
-                match self.program.atoms(args) {
-                    &[_, onto] if reverses && is_empty(self.program, origins, onto) => {
-                        Reading::Changed(Change::Built)
-                    }
-                    _ => Reading::Otherwise,
-                }
+            Expr::Call(callee, args)
+                if self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto)
+                    && matches!(self.program.atoms(args), &[_, onto] if is_empty(self.program, origins, onto)) =>
+            {
+                changes.insert(expr, Change::Built);
+                true
             }
-            Expr::Match(_, arms) if !scoped::reads_field(self.program, arms, origins.len()) => {
-                Reading::Kept
-            }
-            Expr::Match(..) | Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => Reading::Otherwise,
+            Expr::Match(_, arms) => !scoped::reads_field(self.program, arms, origins.len()),
+            _ => false,
         }
     }
 }

@@ -2,7 +2,7 @@ use barb::index::{Pool, Range};
 
 use super::called::Called;
 use super::distance::{self, Distances};
-use super::order::allocation_order;
+use super::order::Ordering;
 use super::preferences::{Preferences, find_hazards};
 use super::spills::Write;
 use super::states::{Spot, States};
@@ -265,7 +265,7 @@ fn only_a_last_read_passes_the_results_clobbers_back() {
         assert_eq!(hints.registers[x.index()], Some(Two::B));
         let mut hazards = [RegSet::EMPTY; 2];
         let owner = FunctionId::at(0);
-        find_hazards(input, Called::new(&code).clobbers(), owner, &mut hazards);
+        find_hazards(input, &mut Called::new(&code), owner, &mut hazards);
         assert_eq!(hazards[x.index()].contains(Two::A), !read_again);
     }
 }
@@ -451,6 +451,26 @@ fn two_rounds(again: bool) -> Code<Two> {
     }
     close(&mut code, 0, Terminator::Halt);
     code
+}
+
+#[test]
+fn many_disjoint_spills_need_only_one_slot() {
+    let mut code = defines_then_reads(0, &[]);
+    code.blocks = Pool::default();
+    code.values = 3 * 257;
+    for first in (0..code.values).step_by(3) {
+        let group = first..first + 3;
+        for at in group.clone() {
+            append(&mut code, &[], Some(VReg::at(at)));
+        }
+        for at in group.rev() {
+            append(&mut code, &[VReg::at(at)], None);
+        }
+    }
+    close(&mut code, 0, Terminator::Halt);
+    let (_, allocation) = allocate(&code).unwrap();
+    // One spill slot and the slot reserved for breaking cycles.
+    assert_eq!(allocation.slots(FunctionId::at(0)), 2);
 }
 
 #[test]
@@ -919,6 +939,22 @@ fn value_waits_in_a_register_its_callee_never_writes() {
     }
 }
 
+/// The second function runs out of registers and the first spills
+/// across the call. The callee is allocated first but emitted last.
+#[test]
+fn spill_moves_follow_layout_when_the_callee_comes_last() {
+    let (live, allocation) = allocate(&call_of_another(3, false)).unwrap();
+    let moves = allocation.transitions();
+    assert!(moves.is_sorted_by_key(|item| item.at.index()));
+    for block in &live.blocks {
+        assert!(
+            moves
+                .iter()
+                .any(|item| live.block_at(item.at) == block.block)
+        );
+    }
+}
+
 /// `v0` and `v1` are live across two branches in a row. One arm of each
 /// contains a call, in blocks 1 and 4. With `crowded`, block 4 defines and
 /// reads `v2` instead of calling.
@@ -1260,8 +1296,9 @@ fn exit_laid_out_first() -> Code<Two> {
 fn exit_before_loop_allocated_after_predecessor() {
     let code = exit_laid_out_first();
     let flow = Flow::new(&code);
-    let order = allocation_order(&code, &flow, &[false; 4]);
-    assert_eq!(order[0].blocks, [0, 2, 3, 1].map(BlockId::at));
+    let mut order = Ordering::new(&flow);
+    let order = order.blocks(FunctionId::at(0), &[false; 4]);
+    assert_eq!(order, [0, 2, 3, 1].map(BlockId::at));
     let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
     let out = allocation
         .edge_moves
@@ -1269,6 +1306,39 @@ fn exit_before_loop_allocated_after_predecessor() {
         .find(|edge| edge.target == BlockId::at(1))
         .expect("the exit");
     assert!(out.moves.is_empty(), "{:?}", out.moves);
+}
+
+#[test]
+fn scheduling_distinct_functions_reuses_the_wait_list() {
+    let mut code = defines_then_reads(0, &[]);
+    code.blocks = Pool::default();
+    code.functions.clear();
+    // The functions' blocks are interleaved. Both exits precede their
+    // predecessors in layout order, and the second function is scanned first.
+    for at in 0..6 {
+        let owner = FunctionId::at(at % 2);
+        if at < 2 {
+            code.functions.push(Function {
+                source: owner,
+                entry: BlockId::at(at),
+            });
+        }
+        let terminator = match at {
+            2 | 3 => Terminator::Halt,
+            _ => Terminator::Jump {
+                target: BlockId::at(if at < 2 { at + 4 } else { at - 2 }),
+                args: Range::EMPTY,
+            },
+        };
+        close(&mut code, 0, terminator);
+        code.blocks[BlockId::at(at)].owner = owner;
+    }
+    let flow = Flow::new(&code);
+    let mut order = Ordering::new(&flow);
+    for at in [1, 0] {
+        let blocks = order.blocks(FunctionId::at(at), &[false; 6]);
+        assert_eq!(blocks, [at, at + 4, at + 2].map(BlockId::at));
+    }
 }
 
 fn rare_arm_first(shape: Shape) -> Code<Two> {
@@ -1327,18 +1397,12 @@ fn join_allocated_after_frequent_predecessor() {
     for shape in [Shape::Straight, Shape::Loop] {
         let code = rare_arm_first(shape);
         let flow = Flow::new(&code);
-        let order = allocation_order(&code, &flow, &code.deferred);
-        assert_eq!(
-            order[0].blocks,
-            [0, 1, 2, 4, 3, 5].map(BlockId::at),
-            "{shape:?}"
-        );
-        let order = allocation_order(&code, &flow, &[false; 6]);
-        assert_eq!(
-            order[0].blocks,
-            [0, 1, 2, 3, 4, 5].map(BlockId::at),
-            "{shape:?}"
-        );
+        let mut order = Ordering::new(&flow);
+        let order = order.blocks(FunctionId::at(0), &code.deferred);
+        assert_eq!(order, [0, 1, 2, 4, 3, 5].map(BlockId::at), "{shape:?}");
+        let mut order = Ordering::new(&flow);
+        let order = order.blocks(FunctionId::at(0), &[false; 6]);
+        assert_eq!(order, [0, 1, 2, 3, 4, 5].map(BlockId::at), "{shape:?}");
         allocate_recording(&code).unwrap();
     }
 }

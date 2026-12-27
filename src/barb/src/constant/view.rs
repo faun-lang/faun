@@ -316,12 +316,21 @@ impl<'a> Constant<'a> {
     /// Destructures one level of the value. The budget is charged before
     /// anything is copied, and again for finding the ends of nested fields.
     pub(crate) fn parts(self, budget: &mut Budget) -> Result<DecodedConstructor, LimitExceeded> {
+        let mut fields = Vec::new();
+        let ctor = self.unpack(budget, &mut fields)?;
+        Ok(DecodedConstructor { ctor, fields })
+    }
+
+    fn unpack(
+        self,
+        budget: &mut Budget,
+        fields: &mut Vec<OwnedConstant>,
+    ) -> Result<CtorId, LimitExceeded> {
         budget.bytes(self.bytes.len())?;
         let Head { ctor, mut at, tail } = self.head();
         budget.spend(
             u64::try_from(self.types.fields(ctor).len()).map_err(|_| LimitExceeded::Work)?,
         )?;
-        let mut fields = Vec::new();
         for (index, &owner) in self.types.fields(ctor).iter().enumerate() {
             if tail != Some(index) {
                 let took = field_extent(self.types, owner, &self.bytes[at..], budget)?;
@@ -338,7 +347,7 @@ impl<'a> Constant<'a> {
             bytes.extend_from_slice(&self.bytes[at..]);
             fields.insert(recursive, OwnedConstant::new(self.owner, bytes));
         }
-        Ok(DecodedConstructor { ctor, fields })
+        Ok(ctor)
     }
 }
 
@@ -371,42 +380,41 @@ impl OwnedConstant {
     /// Does the same as [`Constant::parts`], except that the rest of a list
     /// shares the list's encoding. Matching a list therefore costs only its
     /// first element.
-    pub(crate) fn parts(
+    pub(crate) fn unpack(
         &self,
         types: TypeInfo<'_>,
         budget: &mut Budget,
-    ) -> Result<DecodedConstructor, LimitExceeded> {
+        fields: &mut Vec<Self>,
+    ) -> Result<CtorId, LimitExceeded> {
+        fields.clear();
         let Shape::Spine {
             nil,
             cons,
             recursive,
         } = shape(types, self.owner)
         else {
-            return self.as_constant(types).parts(budget);
+            return self.as_constant(types).unpack(budget, fields);
         };
         budget.share(self.encoded_len())?;
         if let Held::Shared(encoding) = &self.bytes
             && let Encoding::Linked { head, rest, .. } = &**encoding
         {
-            let fields = Self::fields_of(types, cons, recursive, head, 0, budget)?.0;
-            let rest = Self::shared(self.owner, rest.clone());
-            return Ok(Self::element(cons, fields, recursive, rest));
+            Self::fields_of(types, cons, recursive, head, 0, budget, fields)?;
+            fields.insert(recursive, Self::shared(self.owner, rest.clone()));
+            return Ok(cons);
         }
         let (count, list, start) = self.elements_from();
         // A large `Nat` can have a count that doesn't fit in a `u64`.
         let Some(count) = count else {
-            return self.as_constant(types).parts(budget);
+            return self.as_constant(types).unpack(budget, fields);
         };
         if count == 0 {
-            return Ok(DecodedConstructor {
-                ctor: nil,
-                fields: Vec::new(),
-            });
+            return Ok(nil);
         }
         let bytes = list.map_or_else(|| self.encoded(), |list| list.encoded());
-        let (fields, at) = Self::fields_of(types, cons, recursive, bytes, start, budget)?;
-        let rest = self.rest(list, count - 1, at, budget)?;
-        Ok(Self::element(cons, fields, recursive, rest))
+        let at = Self::fields_of(types, cons, recursive, bytes, start, budget, fields)?;
+        fields.insert(recursive, self.rest(list, count - 1, at, budget)?);
+        Ok(cons)
     }
 
     /// Returns the count of a spine, the encoding that contains its elements,
@@ -462,19 +470,7 @@ impl OwnedConstant {
         Ok(Self::new(self.owner, rest))
     }
 
-    /// Returns a spine's first element with `rest` inserted among its `fields`.
-    fn element(
-        cons: CtorId,
-        mut fields: Vec<Self>,
-        recursive: usize,
-        rest: Self,
-    ) -> DecodedConstructor {
-        fields.insert(recursive, rest);
-        DecodedConstructor { ctor: cons, fields }
-    }
-
-    /// Returns the fields of the spine element at byte `at` of `bytes`, without
-    /// the rest, and the offset where they end.
+    /// Decodes one spine element without the rest and returns its end offset.
     fn fields_of(
         types: TypeInfo<'_>,
         cons: CtorId,
@@ -482,10 +478,10 @@ impl OwnedConstant {
         bytes: &[u8],
         mut at: usize,
         budget: &mut Budget,
-    ) -> Result<(Vec<Self>, usize), LimitExceeded> {
+        fields: &mut Vec<Self>,
+    ) -> Result<usize, LimitExceeded> {
         let owners = types.fields(cons);
         budget.spend(u64::try_from(owners.len()).map_err(|_| LimitExceeded::Work)?)?;
-        let mut fields = Vec::new();
         for (index, &owner) in owners.iter().enumerate() {
             if index != recursive {
                 let took = field_extent(types, owner, &bytes[at..], budget)?;
@@ -494,7 +490,7 @@ impl OwnedConstant {
                 at += took;
             }
         }
-        Ok((fields, at))
+        Ok(at)
     }
 
     /// Builds a spine from an element and a rest without copying the rest.

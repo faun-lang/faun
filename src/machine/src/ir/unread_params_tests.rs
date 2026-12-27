@@ -42,7 +42,9 @@ fn carried(p: &Program) -> usize {
 #[test]
 fn takes_out_what_a_loop_only_passes_round() {
     let p = counting(false);
-    let cut = unread_params(&p).expect("the loop only passes its second value");
+    let mut cut = p.clone();
+    assert!(unread_params(&mut cut));
+    assert_eq!(cut.results, p.results);
     validate(&cut).unwrap();
     assert_eq!(carried(&p), 2);
     assert_eq!(carried(&cut), 1);
@@ -51,5 +53,33 @@ fn takes_out_what_a_loop_only_passes_round() {
 
 #[test]
 fn keeps_what_a_loop_reads() {
-    assert!(unread_params(&counting(true)).is_none());
+    assert!(!unread_params(&mut counting(true)));
+}
+
+#[test]
+fn follows_permuted_tail_arguments_without_renumbering_survivors() {
+    let (mut p, main) = Program::new("main");
+    let outer = p.declare("outer", &[Class::Word; 2], &[Class::Word]);
+    let inner = p.declare("inner", &[Class::Word; 2], &[Class::Word]);
+    p.define(main, |b, _| {
+        let one = b.constant(Class::Word, 1);
+        let two = b.constant(Class::Word, 2);
+        let answer = b.call_one(outer, &[one, two]);
+        b.ret(&[answer]);
+    });
+    p.define(outer, |b, args| b.tail_call(inner, &[args[1], args[0]]));
+    p.define(inner, |b, args| b.ret(&args[..1]));
+
+    let first = p.function(outer).body().unwrap();
+    let second = p.function(inner).body().unwrap();
+    let keep = [p.params(first)[1], p.params(second)[0]];
+    let answer = returned(&p, main);
+    assert!(unread_params(&mut p));
+    validate(&p).unwrap();
+    assert_eq!(p.params(first), &keep[0..1]);
+    assert_eq!(p.params(second), &keep[1..]);
+    assert!(!unread_params(&mut p));
+    super::drop_unwritten(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(returned(&p, main), answer);
 }

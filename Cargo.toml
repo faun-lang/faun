@@ -23,7 +23,7 @@ license = "0BSD"
 
 [workspace.dependencies]
 blake3 = "1.8.7"
-mimalloc = { version = "0.1.52", features = ["no_thp"] }
+mimalloc = { version = "0.1.52", features = ["no_thp", "v2"] }
 num-bigint = "0.4.8"
 num-traits = "0.2"
 rustc-hash = "2.1.3"

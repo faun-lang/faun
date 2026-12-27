@@ -10,14 +10,14 @@ use crate::domain::{Bound, Constraint, INFINITE, Orders};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
-    Evaluation, Field, FieldBinding, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds,
-    Statement, Term, Test, Var,
+    Evaluation, Field, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds, Statement, Term,
+    Test, Var,
 };
 use crate::packs::{Layout, PackPosition};
 
 use super::state::{CaseField, Joined, Record, Scope, Shape, State};
 use super::steps::Pair;
-use super::{Argument, PendingCall, RecordedBounds};
+use super::{Argument, RecordedBounds};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
@@ -38,7 +38,10 @@ pub(super) fn walk(
     stored: &Propagation,
     at: usize,
     arguments: Option<&mut Vec<Argument>>,
+    scratch: &mut Scratch,
 ) -> Option<WalkResult> {
+    scratch.reads.slots.clear();
+    scratch.reads.result_bounds.clear();
     let layout = &plan.layouts[at];
     let entry = &stored.entries[at];
     let cached = plan.started.borrow()[at]
@@ -67,12 +70,12 @@ pub(super) fn walk(
         }
         Evaluation::Body(body) => body,
     };
-    let count = state.values.len();
+    scratch.begin(state.values.len(), entry);
     let budget = Cell::new(SPECIALIZATION_BUDGET);
     let walk = FunctionWalk {
         id: at,
         induction: &entry.induction,
-        inducted: Vec::new(),
+        inducted: &mut scratch.inducted,
         length: numeric.length,
         numeric,
         plan,
@@ -85,15 +88,17 @@ pub(super) fn walk(
         results: &stored.results,
         fields: &stored.fields,
         found: Found::default(),
-        implied: vec![None; count],
-        records: entry.records.iter().map(Shape::record).collect(),
+        implied: &mut scratch.implied,
+        records: &mut scratch.records,
         result_record: None,
-        destructured: Vec::new(),
+        destructured: &mut scratch.destructured,
         result_bounds: &stored.result_shape,
-        defined: vec![None; count],
-        coordinates: grid::Coordinates::default(),
+        defined: &mut scratch.defined,
+        coordinates: &mut scratch.coordinates,
         result_implications: None,
-        exact: vec![None; count],
+        exact: &mut scratch.exact,
+        snapshots: &mut scratch.snapshots,
+        reads: &mut scratch.reads,
         scope,
         state,
         phase: stored.phase,
@@ -262,7 +267,7 @@ struct PackPair {
 struct Destructured {
     scrutinee: Var,
     ctor: usize,
-    fields: Vec<Var>,
+    fields: std::ops::Range<Var>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -271,20 +276,79 @@ enum Continuation {
     Resume,
 }
 
-/// An arm of `on` just walked, and the state it was entered from.
-#[derive(Clone, Copy)]
-struct Left<'a> {
-    on: Var,
-    arm: &'a Arm,
-    outer: &'a State,
+/// A sweep lends the same local stacks to each definition in turn.
+/// Calls evaluated apart have their own stacks while the caller is live.
+#[derive(Default)]
+pub(super) struct Scratch {
+    /// The last bounds used for induction on each pair.
+    inducted: Vec<[Bounds; 2]>,
+    implied: Vec<Option<Rc<Implications>>>,
+    /// A record is available only when all paths construct it alike.
+    records: Vec<Option<Rc<Record>>>,
+    destructured: Vec<Destructured>,
+    defined: Vec<Option<Defined>>,
+    coordinates: grid::Coordinates,
+    exact: Vec<Option<u128>>,
+    snapshots: Snapshots,
+    pub(super) reads: super::Reads,
+}
+
+#[derive(Default)]
+struct Snapshots(Vec<State>);
+
+impl Snapshots {
+    fn save(&mut self, state: &State) -> State {
+        self.0.pop().map_or_else(
+            || state.clone(),
+            |mut spare| {
+                spare.clone_from(state);
+                spare
+            },
+        )
+    }
+
+    fn resume(&mut self, state: &mut State, outer: State, surviving: Option<State>) {
+        if let Some(saved) = surviving {
+            self.recycle(outer);
+            self.restore(state, saved);
+        } else {
+            self.restore(state, outer);
+        }
+    }
+
+    fn restore(&mut self, state: &mut State, saved: State) {
+        self.recycle(std::mem::replace(state, saved));
+    }
+
+    fn recycle(&mut self, mut spare: State) {
+        // Release the shared chunks and domains so the live arm can
+        // keep updating them in place. Only the buffers are useful.
+        spare.values.truncate(0);
+        spare.packs.clear();
+        self.0.push(spare);
+    }
+}
+
+impl Scratch {
+    fn begin(&mut self, count: usize, entry: &Entry) {
+        self.inducted.clear();
+        self.implied.clear();
+        self.implied.resize(count, None);
+        self.records.clear();
+        self.records.extend(entry.records.iter().map(Shape::record));
+        self.destructured.clear();
+        self.defined.clear();
+        self.defined.resize(count, None);
+        self.coordinates.truncate(0);
+        self.exact.clear();
+        self.exact.resize(count, None);
+    }
 }
 
 struct FunctionWalk<'a> {
     id: usize,
     induction: &'a [Option<super::steps::PairBounds>],
-    /// The bounds of each pair that its induction was last read for, so that
-    /// an arm that narrows neither is not told it again.
-    inducted: Vec<[Bounds; 2]>,
+    inducted: &'a mut Vec<[Bounds; 2]>,
     length: Option<Bounds>,
     numeric: &'a Numeric,
     plan: &'a Plan,
@@ -301,16 +365,17 @@ struct FunctionWalk<'a> {
     scope: Scope,
     state: State,
     phase: Phase,
-    implied: Vec<Option<Rc<Implications>>>,
-    /// A record is available only when all paths construct it alike.
-    records: Vec<Option<Rc<Record>>>,
+    implied: &'a mut Vec<Option<Rc<Implications>>>,
+    records: &'a mut Vec<Option<Rc<Record>>>,
     result_record: Option<Rc<Record>>,
-    destructured: Vec<Destructured>,
+    destructured: &'a mut Vec<Destructured>,
     result_bounds: &'a [Shape],
-    defined: Vec<Option<Defined>>,
-    coordinates: grid::Coordinates,
+    defined: &'a mut Vec<Option<Defined>>,
+    coordinates: &'a mut grid::Coordinates,
     result_implications: Option<Rc<Implications>>,
-    exact: Vec<Option<u128>>,
+    exact: &'a mut Vec<Option<u128>>,
+    snapshots: &'a mut Snapshots,
+    reads: &'a mut super::Reads,
     record_terms: bool,
     arguments: Option<&'a mut Vec<Argument>>,
 }
@@ -418,7 +483,9 @@ impl FunctionWalk<'_> {
             self.defined.push(None);
         } else {
             self.define(level, term);
-            self.relate(level, term);
+            if place.is_some() || matches!(term.kind, Kind::Match { .. }) {
+                self.relate(level, term);
+            }
         }
         self.record(term.expr, self.state.values[level]);
         self.checked_length(term, level)
@@ -504,14 +571,13 @@ impl FunctionWalk<'_> {
 
     fn push(&mut self, stored: Bounds, place: Option<PackPosition>) {
         self.state.values.push(stored);
+        if self.state.packs.is_empty() {
+            return;
+        }
         self.scope.push(place);
         self.state.fresh.push(true);
         if let Some(PackPosition { pack, slot: at }) = place {
-            let domain = self.state.pack(pack);
-            domain.forget(at);
-            if !stored.is_nothing() {
-                domain.introduce(at, stored);
-            }
+            self.state.pack(pack).introduce(at, stored);
         }
     }
 
@@ -537,8 +603,10 @@ impl FunctionWalk<'_> {
         if x == y {
             return bound >= 0;
         }
-        self.state.fresh.set(x, false);
-        self.state.fresh.set(y, false);
+        if !self.state.packs.is_empty() {
+            self.state.fresh[x] = false;
+            self.state.fresh[y] = false;
+        }
         let (first, second) = (self.state.values[x], self.state.values[y]);
         if first.is_nothing() || second.is_nothing() {
             return false;
@@ -582,23 +650,18 @@ impl FunctionWalk<'_> {
         }
         // A fresh value has no relations to preserve, so assigning it from an
         // existing one can use the fast path.
-        if self.state.fresh.get(x).unwrap_or(false) {
-            self.state.fresh.set(x, false);
+        if self.state.fresh[x] {
+            self.state.fresh[x] = false;
             if self.state.pack(pack).assign(at, other, least, most) {
                 self.state.sync(pack, &self.scope);
             }
             return;
         }
-        self.state.fresh.set(x, false);
-        self.state.fresh.set(y, false);
-        let mut said = Vec::with_capacity(2);
-        if let Some(most) = most {
-            said.push(Constraint::difference(at, other, most));
-        }
-        if let Some(least) = least {
-            said.push(Constraint::difference(other, at, -least));
-        }
-        if self.state.pack(pack).add_all(&said) {
+        self.state.fresh[y] = false;
+        let domain = self.state.pack(pack);
+        if most.is_none_or(|bound| domain.add(Constraint::difference(at, other, bound)))
+            && least.is_none_or(|bound| domain.add(Constraint::difference(other, at, -bound)))
+        {
             self.state.sync(pack, &self.scope);
         }
     }
@@ -735,14 +798,20 @@ impl FunctionWalk<'_> {
     }
 
     fn apply(&mut self, said: &[Said]) -> bool {
-        let mut packed: Vec<Vec<Constraint>> = vec![Vec::new(); self.state.packs.len()];
+        if let [Said::Holds(constraint)] = said {
+            return self.constrain(*constraint);
+        }
+        let mut packed: Vec<Vec<Constraint>> = Vec::new();
         for &said in said {
             let holds = match said {
                 Said::Holds(constraint) => {
                     let Constraint { x, y, .. } = constraint;
                     if let Some(pair) = self.constraint_pack(x, y) {
-                        self.state.fresh.set(x, false);
-                        self.state.fresh.set(y, false);
+                        self.state.fresh[x] = false;
+                        self.state.fresh[y] = false;
+                        if packed.len() <= pair.pack {
+                            packed.resize_with(pair.pack + 1, Vec::new);
+                        }
                         packed[pair.pack].push(constraint.renamed(pair.first, pair.second));
                         true
                     } else {
@@ -764,16 +833,10 @@ impl FunctionWalk<'_> {
                 return false;
             }
         }
-        for (pack, constraints) in packed.into_iter().enumerate() {
-            if constraints.is_empty() {
-                continue;
-            }
-            let holds = self.state.pack(pack).add_all(&constraints);
-            if !holds || !self.state.sync(pack, &self.scope) {
-                return false;
-            }
-        }
-        true
+        packed.iter().enumerate().all(|(pack, constraints)| {
+            constraints.is_empty()
+                || self.state.pack(pack).add_all(constraints) && self.state.sync(pack, &self.scope)
+        })
     }
 
     fn differ(&mut self, a: Var, b: Var) -> bool {
@@ -921,7 +984,7 @@ impl FunctionWalk<'_> {
             } => {
                 self.found.built.extend_from_slice(stores);
                 self.found.resets.extend_from_slice(resets);
-                self.result_record = self.constant_record(term.expr, record.as_ref());
+                self.result_record = self.constant_record(term.expr, record.as_deref());
                 *value
             }
             Kind::Build {
@@ -997,9 +1060,12 @@ impl FunctionWalk<'_> {
     fn call(&mut self, call: &Call, after: Continuation) -> Bounds {
         let callee = call.callee;
         let args = &call.args;
-        let float = call.float.as_ref();
+        let float = call.float.as_deref();
         let arithmetic = call.recognition.arithmetic;
-        let stored: Vec<Bounds> = args.iter().map(|&at| self.state.values[at]).collect();
+        let mut values = std::mem::take(&mut self.found.calls.values);
+        let start = values.len();
+        values.extend(args.iter().map(|&at| self.state.values[at]));
+        let stored = &values[start..];
         let mut computed = match (arithmetic, call.recognition.sequence) {
             (
                 Some(ArithmeticRecognition {
@@ -1010,40 +1076,43 @@ impl FunctionWalk<'_> {
             ) => operation(op, tags, stored[0], stored[1]),
             (None, Some(op)) => {
                 self.sequence_elements(callee, op, args);
-                self.sequence(op, &stored)
+                self.sequence(op, stored)
             }
             (None, None)
                 if let Evaluation::Capped(cap) = &self.numeric.functions[callee].evaluation =>
             {
                 stored[0].and(*cap)
             }
-            (None, None) if let Some(Some(radix)) = self.plan.digit_builds.get(callee) => radix
-                .length(&stored)
-                .and(self.length.unwrap_or(Bounds::ANY)),
+            (None, None) if let Some(Some(radix)) = self.plan.digit_builds.get(callee) => {
+                radix.length(stored).and(self.length.unwrap_or(Bounds::ANY))
+            }
             (None, None) if let Some(length) = &self.plan.counted_results[callee] => {
                 self.result_record =
-                    if self.tracks_list_result(callee) && self.covered(callee, args, &stored) {
+                    if self.tracks_list_result(callee) && self.covered(callee, args, stored) {
                         self.called_record(callee)
                     } else {
                         None
                     };
-                self.counted_call_bounds(callee, length, &stored)
+                self.counted_call_bounds(callee, length, stored)
             }
             (None, None)
                 if float.is_none()
                     && let Some((computed, record)) =
-                        self.try_specialize_call(callee, args, &stored) =>
+                        self.try_specialize_call(callee, args, stored) =>
             {
                 self.result_record = record;
-                return if call.exit == CallExit::Diverges {
+                let answer = if call.exit == CallExit::Diverges {
                     Bounds::NOTHING
                 } else {
-                    self.returned_lengths(callee, &stored, computed)
+                    self.returned_lengths(callee, stored, computed)
                 };
+                values.truncate(start);
+                self.found.calls.values = values;
+                return answer;
             }
             // The callee's entry may exclude calls analyzed separately, so its
             // result tells us nothing about those calls.
-            (None, None) if !self.covered(callee, args, &stored) => {
+            (None, None) if !self.covered(callee, args, stored) => {
                 self.result_record = None;
                 Bounds::ANY
             }
@@ -1085,13 +1154,13 @@ impl FunctionWalk<'_> {
             computed = computed.and(Bounds::new(0, Some(greatest)));
         }
         if let Some(count) = call.count
-            && let [input] = stored.as_slice()
+            && let [input] = stored
             && let Some(bounds) = count.bounds(*input)
         {
             computed = computed.and(bounds);
         }
         if let Some(format) = call.truncation
-            && let [input] = stored.as_slice()
+            && let [input] = stored
             && let Some(bounds) = format.truncated_bounds(*input)
         {
             computed = computed.and(bounds);
@@ -1105,7 +1174,7 @@ impl FunctionWalk<'_> {
             slots,
         }) = float
         {
-            let finite = operation.nonnegative(&stored);
+            let finite = operation.nonnegative(stored);
             for &slot in slots {
                 self.found.built.push(SlotBounds {
                     slot,
@@ -1122,9 +1191,10 @@ impl FunctionWalk<'_> {
         {
             self.result_implications = Some(Rc::new(self.comparison(compare, tags, args)));
         }
-        computed = self.returned_lengths(callee, &stored, computed);
-        let inputs = self.build_call_inputs(callee, args, stored);
-        self.found.calls.push(PendingCall { callee, inputs });
+        computed = self.returned_lengths(callee, stored, computed);
+        let inputs = self.build_call_inputs(callee, args, &mut values[start..]);
+        self.found.calls.values = values;
+        self.found.calls.push(callee, args.len(), inputs);
         if call.exit == CallExit::Diverges {
             Bounds::NOTHING
         } else {
@@ -1153,7 +1223,10 @@ impl FunctionWalk<'_> {
         result
     }
 
-    fn called_record(&self, callee: usize) -> Option<Rc<Record>> {
+    fn called_record(&mut self, callee: usize) -> Option<Rc<Record>> {
+        // Ordinary calls consult the result and its shape together. A counted
+        // list call can also ask for the shape alone.
+        self.reads.result_bounds.push(callee);
         if let Some(Some(record)) = self.numeric.external_records.get(callee) {
             return Some(Rc::new(Record::of(record.ctor, record.fields.clone())));
         }
@@ -1185,7 +1258,12 @@ impl FunctionWalk<'_> {
 
     /// Propagate only changed extrema on monotone recursive arguments so caller
     /// bounds settle without one update per iteration.
-    fn build_call_inputs(&self, called: usize, atoms: &[usize], values: Vec<Bounds>) -> CallInputs {
+    fn build_call_inputs(
+        &self,
+        called: usize,
+        atoms: &[usize],
+        values: &mut [Bounds],
+    ) -> CallInputs {
         let mut inputs = self.unmodified_inputs(called, atoms, values);
         // Specialized inputs may be outside the general entry's bounds, so
         // propagate them unchanged.
@@ -1200,7 +1278,6 @@ impl FunctionWalk<'_> {
                 {
                     inputs.set_elements(at, Bounds::NOTHING);
                 }
-                let values = &mut inputs.values;
                 if atom == at {
                     values[at] = Bounds::NOTHING;
                 } else if self.no_more(atom, at) && !values[at].is_nothing() {
@@ -1219,12 +1296,25 @@ impl FunctionWalk<'_> {
                 Bounds::NOTHING
             } else {
                 self.elements(atoms[at])
-                    .and_then(|seed| growth.bound(&inputs.values, seed, self.numeric.length))
+                    .and_then(|seed| growth.bound(values, seed, self.numeric.length))
                     .unwrap_or(Bounds::ANY)
             };
             inputs.set_elements(at, elements);
         }
         inputs
+    }
+
+    /// A call to itself can only continue an existing specialization
+    /// with a smaller count.
+    fn small_countdown(&self, callee: usize, stored: &[Bounds]) -> bool {
+        self.counts_down[callee].iter().any(|&at| {
+            let Some(count) = stored[at].high else {
+                return false;
+            };
+            let shrinks =
+                |context: &[Bounds]| context[at].high.is_some_and(|previous| count < previous);
+            count <= COUNTED && (callee != self.id || self.context.as_deref().is_some_and(shrinks))
+        })
     }
 
     /// A decreasing count bounds recursion during specialization, so it does
@@ -1235,17 +1325,11 @@ impl FunctionWalk<'_> {
         args: &[Var],
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
-        // Specialize after the general result has settled so narrowing discards
-        // only unreachable results.
-        if self.phase != Phase::Specializing {
+        if !self.small_countdown(callee, stored) {
             return None;
         }
         // If the joined result already fits in half a word, specialization has
         // little to gain.
-        let counted = &self.counts_down[callee];
-        if counted.is_empty() {
-            return None;
-        }
         // The budget cannot prevent specialization of a call outside the
         // general entry's bounds.
         let forced = !self.covered(callee, args, stored);
@@ -1259,20 +1343,11 @@ impl FunctionWalk<'_> {
         {
             return None;
         }
-        let small = |at: usize| stored[at].high.is_some_and(|high| high <= COUNTED);
-        let goes = if callee == self.id {
-            let context = self.context.as_ref()?;
-            counted.iter().any(|&at| {
-                small(at)
-                    && stored[at]
-                        .high
-                        .zip(context[at].high)
-                        .is_some_and(|(x, y)| x < y)
-            })
-        } else {
-            counted.iter().any(|&at| small(at))
-        };
-        if !goes || (self.budget.get() == 0 && !forced) {
+        if self.budget.get() == 0 && !forced {
+            return None;
+        }
+        if self.phase != Phase::Specializing {
+            self.found.can_specialize = true;
             return None;
         }
         self.plan.specialized_sites.borrow_mut()[self.site] = true;
@@ -1292,26 +1367,23 @@ impl FunctionWalk<'_> {
         args: &[Var],
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
-        let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
+        let inputs = self.unmodified_inputs(callee, args, stored);
         let mut entry = Entry::new(args.len(), &self.layouts[callee]);
-        entry.merge_inputs(&inputs, None, None);
+        entry.merge_inputs(stored, &inputs, None, None);
         entry.merge_induction(
-            &inputs.values,
+            stored,
             inputs.relations.as_ref(),
             &inputs.products,
             self.plan.loops[callee].as_ref(),
             None,
         );
-        let read = self.plan.read(
-            callee,
-            Known {
-                results: self.results,
-                result_shape: self.result_bounds,
-                fields: self.fields,
-                entries: self.entries,
-            },
-        );
-        if let Some(kept) = self.plan.kept(callee, &entry, &read) {
+        let known = Known {
+            results: self.results,
+            result_shape: self.result_bounds,
+            fields: self.fields,
+            entries: self.entries,
+        };
+        if let Some(kept) = self.plan.kept(callee, &entry, known) {
             return Some(self.record_specialization(&kept));
         }
         // Only a cache miss consumes budget.
@@ -1324,11 +1396,12 @@ impl FunctionWalk<'_> {
         let InitialState::Reachable { state, scope } = initial else {
             return Some((Bounds::NOTHING, Some(Rc::new(Record::empty()))));
         };
-        let count = state.values.len();
+        let mut scratch = Scratch::default();
+        scratch.begin(state.values.len(), &entry);
         let walk = FunctionWalk {
             id: callee,
             induction: &entry.induction,
-            inducted: Vec::new(),
+            inducted: &mut scratch.inducted,
             length: self.length,
             numeric: self.numeric,
             plan: self.plan,
@@ -1341,15 +1414,17 @@ impl FunctionWalk<'_> {
             results: self.results,
             fields: self.fields,
             found: Found::default(),
-            implied: vec![None; count],
-            records: entry.records.iter().map(Shape::record).collect(),
+            implied: &mut scratch.implied,
+            records: &mut scratch.records,
             result_record: None,
-            destructured: Vec::new(),
+            destructured: &mut scratch.destructured,
             result_bounds: self.result_bounds,
-            defined: vec![None; count],
-            coordinates: grid::Coordinates::default(),
+            defined: &mut scratch.defined,
+            coordinates: &mut scratch.coordinates,
             result_implications: None,
-            exact: vec![None; count],
+            exact: &mut scratch.exact,
+            snapshots: &mut scratch.snapshots,
+            reads: &mut scratch.reads,
             phase: self.phase,
             record_terms: self.record_terms,
             arguments: self.arguments.as_deref_mut(),
@@ -1363,7 +1438,7 @@ impl FunctionWalk<'_> {
         let kept = Rc::new(Kept {
             callee,
             entry,
-            read,
+            read: self.plan.reads[callee].snapshot(known),
             computed,
             taken,
             found,
@@ -1384,15 +1459,16 @@ impl FunctionWalk<'_> {
         {
             return true;
         }
-        let inputs = self.build_call_inputs(callee, args, stored.to_vec());
+        let mut values = stored.to_vec();
+        let inputs = self.build_call_inputs(callee, args, &mut values);
         let mut entry = self.entries[callee].clone();
-        !entry.merge_inputs(&inputs, None, self.plan.loops[callee].as_ref())
+        !entry.merge_inputs(&values, &inputs, None, self.plan.loops[callee].as_ref())
     }
 
-    fn unmodified_inputs(&self, called: usize, atoms: &[usize], values: Vec<Bounds>) -> CallInputs {
+    fn unmodified_inputs(&self, called: usize, atoms: &[usize], values: &[Bounds]) -> CallInputs {
         let (relations, unknown) = if self.layouts[called].relates_parameters {
             let unknown = values.iter().map(|stored| stored.is_nothing()).collect();
-            (Some(self.related(atoms, &values)), unknown)
+            (Some(self.related(atoms, values)), unknown)
         } else {
             (None, Vec::new())
         };
@@ -1405,7 +1481,6 @@ impl FunctionWalk<'_> {
         }
         CallInputs {
             products: self.product_limits(called, atoms),
-            values,
             records,
             relations,
             unknown,
@@ -1783,11 +1858,16 @@ impl FunctionWalk<'_> {
         let level = self.state.values.len();
         let mut outer = None;
         while let Some(arm) = arms.next() {
-            if let Some(saved) = &outer {
-                self.state.clone_from(saved);
+            if let Some(saved) = outer.take() {
+                if arms.peek().is_none() {
+                    self.snapshots.restore(&mut self.state, saved);
+                } else {
+                    self.state.clone_from(&saved);
+                    outer = Some(saved);
+                }
                 self.truncate(level);
             } else if arms.peek().is_some() {
-                outer = Some(self.state.clone());
+                outer = Some(self.snapshots.save(&self.state));
             }
             if self.enter(on, arm) {
                 let found = self.block(&arm.body, Continuation::Return);
@@ -1803,7 +1883,7 @@ impl FunctionWalk<'_> {
         mode: MatchImplications,
         joined: &mut Joined,
     ) -> Implications {
-        let outer = self.state.clone();
+        let outer = self.snapshots.save(&self.state);
         let level = outer.values.len();
         let mut surviving: Option<State> = None;
         let mut implications = Vec::new();
@@ -1823,25 +1903,20 @@ impl FunctionWalk<'_> {
                 continue;
             }
             if matches!(mode, MatchImplications::Track) {
-                let outer = &outer;
-                let mut said = self.gather(found, result_shape, Left { on, arm, outer });
-                // An arm whose result cannot occur adds nothing.
-                if let Some((_, said)) = said.last_mut() {
-                    said.extend(self.collect_implications(&arm.body.tail, level));
-                }
-                implications.append(&mut said);
+                self.arm_implications(found, result_shape, on, arm, &outer, &mut implications);
             }
             self.state.truncate(level);
             if let Some(surviving) = &mut surviving {
                 surviving.join(&self.state);
             } else if arms.peek().is_some() {
-                surviving = Some(self.state.clone());
+                surviving = Some(self.snapshots.save(&self.state));
             } else {
+                self.snapshots.recycle(outer);
                 self.truncate(level);
                 return implications;
             }
         }
-        self.state = surviving.unwrap_or(outer);
+        self.snapshots.resume(&mut self.state, outer, surviving);
         self.truncate(level);
         implications
     }
@@ -1853,8 +1928,10 @@ impl FunctionWalk<'_> {
         self.defined.truncate(level);
         self.coordinates.truncate(level);
         self.exact.truncate(level);
-        self.destructured
-            .retain(|arm| arm.fields.iter().all(|&field| field < level));
+        self.destructured.truncate(
+            self.destructured
+                .partition_point(|arm| arm.fields.end <= level),
+        );
     }
 
     fn record_of(&self, value: Var) -> Option<Rc<Record>> {
@@ -1864,45 +1941,50 @@ impl FunctionWalk<'_> {
             .rev()
             .find(|arm| arm.scrutinee == value)
         else {
-            let mut record = self.records[value].clone();
+            let mut record = self.records[value].clone()?;
             for field in self.state.cases.iter() {
-                if field.value == value
-                    && let Some(record) = &mut record
-                {
-                    Rc::make_mut(record).narrow_field(field.ctor, field.at, field.bounds);
+                if field.value == value {
+                    Rc::make_mut(&mut record).narrow_field(field.ctor, field.at, field.bounds);
                 }
             }
-            return record;
+            return Some(record);
         };
-        let mut record = self.record_with_fields(*ctor, fields);
+        let mut record = self.record_with_fields(*ctor, fields.clone());
         record.elements = self.elements(value);
         Some(Rc::new(record))
     }
 
     /// What each result `arm` can have says, where it answers `found`.
-    fn gather(
+    fn arm_implications(
         &self,
         found: Bounds,
-        result_shape: Option<Rc<Implications>>,
-        Left { on, arm, outer }: Left<'_>,
-    ) -> Implications {
+        shape: Option<Rc<Implications>>,
+        on: Var,
+        arm: &Arm,
+        outer: &State,
+        implications: &mut Implications,
+    ) {
         let level = outer.values.len();
         let said = self.said_since(outer, level);
-        let Some(result_shape) = result_shape else {
-            return vec![(found, said)];
-        };
-        let mut implications = Vec::new();
-        for (tags, inner) in result_shape.iter() {
-            let tags = tags.and(found);
-            if tags.is_nothing() {
-                continue;
+        let start = implications.len();
+        if let Some(shape) = shape {
+            for (tags, inner) in shape.iter() {
+                let tags = tags.and(found);
+                if tags.is_nothing() {
+                    continue;
+                }
+                let inner = inner
+                    .iter()
+                    .filter_map(|&said| self.outlasting(said, on, arm, level));
+                implications.push((tags, both_said(&said, inner)));
             }
-            let inner = inner
-                .iter()
-                .filter_map(|&said| self.outlasting(said, on, arm, level));
-            implications.push((tags, both_said(&said, inner)));
+        } else {
+            implications.push((found, said));
         }
-        implications
+        // An arm whose result cannot occur adds nothing.
+        if let Some((_, last)) = implications[start..].last_mut() {
+            last.extend(self.collect_implications(&arm.body.tail, level));
+        }
     }
 
     fn collect_implications(&self, tail: &Term, level: usize) -> Vec<Said> {
@@ -2043,14 +2125,17 @@ impl FunctionWalk<'_> {
         let Some(implications) = self.implied[on].clone() else {
             return true;
         };
-        let mut chosen: Option<Vec<Said>> = None;
-        for (tags, said) in implications.iter() {
-            if tags.low <= tag && tags.high.is_none_or(|high| tag <= high) {
-                chosen =
-                    Some(chosen.map_or_else(|| said.clone(), |chosen| join_said(&chosen, said)));
-            }
-        }
-        if !chosen.is_some_and(|said| self.apply(&said)) {
+        let mut choices = implications
+            .iter()
+            .filter(|(tags, _)| tags.low <= tag && tags.high.is_none_or(|high| tag <= high));
+        let Some((_, first)) = choices.next() else {
+            return false;
+        };
+        let chosen = choices.fold(
+            std::borrow::Cow::Borrowed(first.as_slice()),
+            |known, (_, said)| std::borrow::Cow::Owned(join_said(&known, said)),
+        );
+        if !self.apply(&chosen) {
             return false;
         }
         if let Some(Defined::Operation(
@@ -2078,7 +2163,7 @@ impl FunctionWalk<'_> {
         if !is_told {
             return true;
         }
-        let saved = self.state.clone();
+        let saved = self.snapshots.save(&self.state);
         let mut chosen: Option<Vec<Said>> = None;
         for (result_shape, said) in arms.iter() {
             self.state.clone_from(&saved);
@@ -2087,30 +2172,36 @@ impl FunctionWalk<'_> {
                     Some(chosen.map_or_else(|| said.clone(), |chosen| join_said(&chosen, said)));
             }
         }
-        self.state = saved;
+        self.snapshots.restore(&mut self.state, saved);
         chosen.is_some_and(|said| self.apply(&said))
     }
 
     fn bind_fields(&mut self, on: Var, arm: &Arm, whole: Bounds, rest: Bounds) {
+        if arm.fields.is_empty() {
+            return;
+        }
         let record = self.record_of(on);
         let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
-        for (at, &FieldBinding { site, field }) in arm.fields.iter().enumerate() {
+        for (at, binding) in arm.fields.iter().enumerate() {
+            let field = binding.field;
             let nested = self.destructured_record(on, arm, at, field, record.as_deref());
             let stored = match field {
                 Field::Whole => whole,
                 Field::Rest => rest,
-                Field::Slot { slot, tags, within } => {
+                Field::Slot { slot, tags } => {
                     let built = built
                         .and_then(|fields| fields.get(at))
                         .copied()
-                        .or(within)
+                        .or_else(|| binding.within.as_deref().copied())
                         .unwrap_or_else(|| self.slot_bounds(on, arm, at, slot));
-                    tags.map_or(built, |count| built.and(Bounds::new(0, Some(count - 1))))
+                    tags.map_or(built, |count| {
+                        built.and(Bounds::new(0, Some(count.get() - 1)))
+                    })
                 }
             };
             let stored = self.state.case_field((on, arm.ctor, at), stored);
-            let place = self.layout().place(site);
+            let place = self.layout().place(binding.site);
             self.push(stored, place);
             self.records.push(nested);
         }
@@ -2119,8 +2210,8 @@ impl FunctionWalk<'_> {
             .fields
             .iter()
             .all(|binding| matches!(binding.field, Field::Slot { .. }));
-        if slots && !arm.fields.is_empty() {
-            let fields = (first..first + arm.fields.len()).collect();
+        if slots {
+            let fields = first..first + arm.fields.len();
             self.destructured.push(Destructured {
                 scrutinee: on,
                 ctor: arm.ctor,

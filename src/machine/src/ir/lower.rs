@@ -121,9 +121,10 @@ pub(crate) fn lower_reporting(
     let unread = barb::FloatRanges::default();
     let splits = splits(optimized, &callees).unwrap_or(&unread);
     let lowering = lowering(demand, splits, routines, callees, &mut machine, &stored);
+    let mut batch = machine.batch();
     for ids in lowered_functions(program, &lowering.callees) {
         if let Some(body) = program.function(ids.source).body() {
-            lowering.function(&mut machine, ids, body)?;
+            lowering.function(&mut batch, ids, body)?;
         }
     }
     validate_between_passes(&machine)?;
@@ -1270,7 +1271,7 @@ impl Lowering<'_> {
 
     fn function(
         &self,
-        machine: &mut Program,
+        machine: &mut super::builder::Batch<'_>,
         ids: FunctionIds,
         body: barb::Body,
     ) -> Result<(), String> {

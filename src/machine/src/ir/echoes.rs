@@ -18,8 +18,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::program::Within;
-use super::rewrite::{self, Rebuild};
-use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
+use super::rewrite::Replacements;
+use super::{Exit, Op, Program, RegionId, Terminator, ValueId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Echo {
@@ -46,24 +46,40 @@ impl Echo {
 /// [`Echo::Other`].
 const MOST_STEPS: usize = 512;
 
-/// Replaces each call result that echoes an argument with the argument. Returns
-/// `None` if there is no such result.
-///
-/// It does nothing once layouts are chosen. Claims are placed after this pass,
-/// so they account for a value that is now held across a call.
-#[must_use]
-pub(crate) fn forward_echoes(source: &Program) -> Option<Program> {
+/// Redirect reads of echoed results. Calls still define all their original
+/// results until pruning changes the signature. Visiting callers in definition
+/// order within each body resolves chains of echoes in one pass.
+pub(crate) fn forward_echoes(source: &mut Program) {
     if source.layout.is_some() {
-        return None;
+        return;
     }
-    let mut pass = Forward {
-        echoes: echoes(source),
-        kept: cycle_results(source),
-    };
-    let mut calls = source.ops.iter().zip(&source.results);
-    calls
-        .any(|(&op, &results)| !pass.echoed(source, op, source.values(results)).is_empty())
-        .then(|| rewrite::rebuild(source, &mut pass))
+    let echoes = echoes(source);
+    if !echoes
+        .iter()
+        .flatten()
+        .any(|echo| matches!(echo, Echo::Param(_)))
+    {
+        return;
+    }
+    let kept = cycle_results(source);
+    let mut reads = Replacements::default();
+    for body in source.bodies() {
+        for (op, results) in source.walk_within(body) {
+            let Op::Call { function, args, .. } = *op else {
+                continue;
+            };
+            let args = source.values(args);
+            for (&echo, &result) in echoes[function.index()].iter().zip(results) {
+                if let Echo::Param(param) = echo
+                    && source.class(result) == source.class(args[param])
+                    && !kept.contains(&result)
+                {
+                    reads.record(result, args[param]);
+                }
+            }
+        }
+    }
+    reads.redirect(source);
 }
 
 /// Returns the results of each tail call that is part of a cycle of tail calls.
@@ -74,49 +90,6 @@ fn cycle_results(source: &Program) -> HashSet<ValueId> {
         .flat_map(|(_, results)| results)
         .copied()
         .collect()
-}
-
-struct Forward {
-    echoes: Vec<Vec<Echo>>,
-    kept: HashSet<ValueId>,
-}
-
-impl Forward {
-    /// Returns the results of `op` that echo an argument, each with that
-    /// argument.
-    fn echoed(&self, source: &Program, op: Op, results: &[ValueId]) -> Vec<(ValueId, ValueId)> {
-        let Op::Call { function, args, .. } = op else {
-            return Vec::new();
-        };
-        let args = source.values(args);
-        self.echoes[function.index()]
-            .iter()
-            .zip(results)
-            .filter_map(|(&echo, &result)| match echo {
-                Echo::Param(param)
-                    if source.class(result) == source.class(args[param])
-                        && !self.kept.contains(&result) =>
-                {
-                    Some((result, args[param]))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-impl rewrite::Pass for Forward {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let echoed = self.echoed(rebuild.source(), op, results);
-        if echoed.is_empty() {
-            return false;
-        }
-        rebuild.plain(b, op, results);
-        for (result, arg) in echoed {
-            rebuild.stands_for(result, rebuild.value(arg));
-        }
-        true
-    }
 }
 
 /// Returns the echo of each result of each function. It repeats until no
@@ -371,6 +344,29 @@ mod tests {
     }
 
     #[test]
+    fn forwards_through_two_calls_without_renaming_their_results() {
+        let (mut program, main) = Program::new("main");
+        let identity = program.declare("identity", &[Class::Word], &[Class::Word]);
+        program.define(identity, |b, params| b.ret(&[params[0]]));
+        program.define(main, |b, _| {
+            let seven = b.constant(Class::Word, 7);
+            let first = b.call_one(identity, &[seven]);
+            let second = b.call_one(identity, &[first]);
+            b.ret(&[second]);
+        });
+        forward_echoes(&mut program);
+        validate(&program).unwrap();
+        let body = program.function(main).body().unwrap();
+        let answer = program.outgoing(body)[0];
+        assert_eq!(program.constant_value(answer), Some(7));
+        for op in program.ops(body) {
+            if let Op::Call { args, .. } = *op {
+                assert_eq!(program.values(args), &[answer]);
+            }
+        }
+    }
+
+    #[test]
     fn keeps_the_results_of_tail_calls_on_a_cycle() {
         let (mut program, main) = Program::new("main");
         let word = [Class::Word];
@@ -398,7 +394,8 @@ mod tests {
         validate(&program).unwrap();
         assert_eq!(echoes(&program)[first.index()], [Echo::Param(0)]);
 
-        let forwarded = forward_echoes(&program).expect("the call from main");
+        let mut forwarded = program;
+        forward_echoes(&mut forwarded);
         validate(&forwarded).unwrap();
         assert_eq!(super::super::tail::sites(&forwarded).len(), 2);
     }

@@ -40,8 +40,6 @@
 //! unless it costs little. A target with a 16-bit word has no room for
 //! copies, so there every recursion returns its leaves and no more.
 
-use std::collections::BTreeSet;
-
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::program::FunctionBody;
@@ -84,7 +82,7 @@ fn rewrite(program: &mut Program, recursions: Recursions) {
     };
     let mut changes = Vec::new();
     let mut unfolded_in = Vec::new();
-    for cycle in &graph.rounds {
+    for cycle in graph.rounds.iter() {
         let Some(unfolded) = Unfolded::of(program, &calls, cycle) else {
             continue;
         };
@@ -158,23 +156,20 @@ struct Site {
 
 /// Whether one descent of `id` can reach more than one leaf: a round calls
 /// it back twice, or a loop does each round.
-fn branches(program: &Program, sites: &[Site], id: FnId) -> bool {
-    let within: BTreeSet<FnId> = sites
-        .iter()
-        .filter(|site| site.called == id)
-        .map(|site| site.within)
-        .collect();
-    let calls_back = |expr: ExprId| {
-        sites
-            .iter()
-            .any(|site| site.call == expr && site.called == id)
-    };
-    let at_most = |&within: &FnId| {
-        let body = program.function(within).body();
-        body.map_or(0, |body| most_on_one_path(program, body, &calls_back))
-    };
-    within.iter().map(at_most).sum::<usize>() > 1
-        || within.iter().any(|&id| calls_itself_last(program, id))
+fn branches(program: &Program, sites: &[Site], first: Site) -> bool {
+    let mut calls = HashSet::default();
+    for site in sites.iter().filter(|site| site.called == first.called) {
+        // Each caller contributes at least one call on some path.
+        if site.within != first.within {
+            return true;
+        }
+        calls.insert(site.call);
+    }
+    calls_itself_last(program, first.within)
+        || program
+            .function(first.within)
+            .body()
+            .is_some_and(|body| most_on_one_path(program, body, &|expr| calls.contains(&expr)) > 1)
 }
 
 /// The most expressions `counted` that one evaluation of `body` reaches: a
@@ -343,14 +338,22 @@ struct Unfolded {
 impl Unfolded {
     /// What to write of `cycle`, unless its recursion does not branch.
     fn of(program: &Program, calls: &Calls<'_>, cycle: &[FnId]) -> Option<Self> {
+        if !calls.recursive[cycle[0].index()] {
+            return None;
+        }
         let recognised = calls.recognised;
         let sites: Vec<Site> = (cycle.iter())
             .filter(|&&id| !recognised.is_recognised(id))
             .flat_map(|&within| calls_back(program, within, cycle))
             .filter(|site| !recognised.is_recognised(site.called))
             .collect();
+        let mut branching = HashMap::default();
         let sites: HashMap<_, _> = (sites.iter())
-            .filter(|site| branches(program, &sites, site.called))
+            .filter(|&&site| {
+                *branching
+                    .entry(site.called)
+                    .or_insert_with(|| branches(program, &sites, site))
+            })
             .map(|site| (site.call, *site))
             .collect();
         if sites.is_empty() || cycle.iter().any(|&id| rebuilds(program, id)) {
