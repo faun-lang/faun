@@ -29,7 +29,7 @@ impl Code {
             Loc::Reg(r) | Loc::Xmm(r) => Rm::Reg(r),
             Loc::Slot(n) => Rm::Mem(RBP, n),
             Loc::Num(n) => Rm::Const(n.into()),
-            Loc::Wide(i) => Rm::Const(self.homes.wide[i as usize]),
+            Loc::Wide(i) => Rm::Const(self.homes.wide[super::wide(i)]),
             Loc::None => unreachable!("reading a value that has no home"),
         }
     }
@@ -102,7 +102,7 @@ impl Code {
         }
         if matches!(rm, Rm::Const(_) | Rm::Image) {
             self.literals.push(self.out.len().try_into().unwrap());
-            self.bytes(self.data.len() as u64, 4);
+            self.bytes(u64::try_from(self.data.len()).unwrap(), 4);
             if let Rm::Const(n) = rm {
                 self.data.extend(n.to_le_bytes());
             }
@@ -129,15 +129,15 @@ impl Code {
     /// Push or pop each register in a mask.
     pub(super) fn save(&mut self, mut registers: u32) {
         while registers != 0 {
-            self.stack(0x50, registers.trailing_zeros() as u8);
+            self.stack(0x50, u8::try_from(registers.trailing_zeros()).unwrap());
             registers &= registers - 1;
         }
     }
 
     pub(super) fn restore(&mut self, mut registers: u32) {
         while registers != 0 {
-            let r = 31 - registers.leading_zeros();
-            self.stack(0x58, r as u8);
+            let r = registers.ilog2();
+            self.stack(0x58, u8::try_from(r).unwrap());
             registers &= !(1 << r);
         }
     }
@@ -181,7 +181,7 @@ impl Code {
         match (to, from) {
             (Loc::None, _) => {}
             (Loc::Reg(r), Loc::Num(n)) => self.number(r, n.into()),
-            (Loc::Reg(r), Loc::Wide(i)) => self.number(r, self.homes.wide[i as usize]),
+            (Loc::Reg(r), Loc::Wide(i)) => self.number(r, self.homes.wide[super::wide(i)]),
             (Loc::Reg(r), Loc::Xmm(x)) => self.movq(0x7e, x, r),
             (Loc::Reg(r), _) => self.op(LOAD, r, self.rm(from)),
             (_, Loc::Reg(r)) if matches!(to, Loc::Slot(_)) => self.op(STORE, r, self.rm(to)),

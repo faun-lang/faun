@@ -83,7 +83,7 @@ impl Code {
             || *at != index
             || *target != id
             || *answer != result
-            || set != &[list, wide(index), *flag]
+            || set != [list, wide(index), *flag]
             || args.get(list) != Some(updated)
             || args.get(wide(index)) != Some(next)
             || args.get(stride) != Some(&stride)

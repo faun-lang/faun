@@ -22,7 +22,7 @@ const _: () = assert!(size_of::<Loc>() == 8);
 
 /// Masks and owners number 16 general registers, then 16 for doubles.
 impl Loc {
-    fn register(self) -> Option<u8> {
+    const fn register(self) -> Option<u8> {
         match self {
             Self::Reg(r) => Some(r),
             Self::Xmm(x) => Some(x + 16),
@@ -36,10 +36,12 @@ struct Home {
     loc: Loc,
     uses: u32,
     /// Registers of other values that live across this call.
-    live: u32,
+    live: u16,
     hint: u8,
     double: bool,
 }
+
+const _: () = assert!(size_of::<Home>() == 16);
 
 struct Loop {
     /// Values below the header's first parameter come from outside.
@@ -90,7 +92,7 @@ impl Homes {
     }
 
     pub(super) fn live(&self, call: usize) -> u32 {
-        self.values[call].live
+        u32::from(self.values[call].live)
     }
 
     /// Put the first values in the registers that arguments use.
@@ -155,7 +157,7 @@ impl Homes {
                     if target < ARG_NAT || target == COUNT {
                         self.keep_doubles();
                     }
-                    self.values[v].live = !self.free & WORDS;
+                    self.values[v].live = u16::try_from(!self.free & WORDS).unwrap();
                     self.calls.push(v);
                     for (i, &x) in args.get(&f.operands).iter().enumerate() {
                         if let Some(&r) = REGS[..ARGS].get(i) {
@@ -254,7 +256,6 @@ impl Homes {
         // ends, so nothing later in the loop can have used that register.
         let outside = self.loops.iter().find(|l| v < l.first);
         let open = class & self.free & !outside.map_or(0, |l| l.touched);
-        let calls = outside.map_or(self.calls.len(), |l| l.calls);
         let r = if open >> near & 1 != 0 {
             near
         } else if open >> hint & 1 != 0 {
@@ -271,8 +272,10 @@ impl Homes {
         };
         self.owners[usize::from(r)] = v;
         self.free &= !(1 << r);
-        for &call in &self.calls[calls..] {
-            self.values[call].live |= (1 << r) & WORDS;
+        if let Some(l) = outside {
+            for &call in &self.calls[l.calls..] {
+                self.values[call].live |= u16::try_from((1 << r) & WORDS).unwrap();
+            }
         }
         for l in &mut self.loops {
             l.touched |= 1 << r;
@@ -289,7 +292,7 @@ impl Homes {
         let mut held = DOUBLES & !self.free;
         while held != 0 {
             let r = held.trailing_zeros();
-            self.spill(self.owners[r as usize]);
+            self.spill(self.owners[wide(r)]);
             held &= held - 1;
         }
         self.free |= DOUBLES;

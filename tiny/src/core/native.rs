@@ -195,7 +195,7 @@ impl Code {
     fn item(&mut self, list: usize, index: usize) -> Rm {
         let list = self.input(list, RAX);
         if let Loc::Num(n @ 0..1024) = self.homes.loc(index) {
-            return Rm::Mem(list, field(n as usize));
+            return Rm::Mem(list, 8 + 8 * n);
         }
         Rm::Index(list, self.input(index, R14), 3, 8)
     }
@@ -452,24 +452,26 @@ impl Code {
     ) {
         if !tail {
             self.save(saved);
-        }
-        if !tail {
             for &arg in args.iter().skip(ARGS).rev() {
                 self.push_value(arg);
             }
         }
-        for (i, &arg) in args.iter().enumerate() {
-            // A copy of this function starts with its parameters in place.
-            let to = if inline.is_some() || (tail && restart.is_some()) {
-                self.homes.loc(i)
-            } else if tail || i < ARGS {
-                argument(i)
+        // An expanded or restarted body already has homes for its parameters.
+        let local = inline.is_some() || (tail && restart.is_some());
+        let target = |homes: &Homes, i| if local { homes.loc(i) } else { argument(i) };
+        if let [arg] = args {
+            self.copy(target(&self.homes, 0), self.homes.loc(*arg));
+        } else {
+            let count = if local || tail {
+                args.len()
             } else {
-                break;
+                args.len().min(ARGS)
             };
-            self.queue(to, self.homes.loc(arg));
+            for (i, &arg) in args[..count].iter().enumerate() {
+                self.queue(target(&self.homes, i), self.homes.loc(arg));
+            }
+            self.shuffle();
         }
-        self.shuffle();
         if tail {
             if restart.is_none() && self.frame {
                 self.out.push(0xc9);
@@ -537,7 +539,7 @@ impl Inst {
                 mark(wide(*b));
             }
             Self::Call(_, args) | Self::Alloc(args, _) => {
-                args.get(operands).iter().copied().for_each(mark)
+                args.get(operands).iter().copied().for_each(mark);
             }
             Self::Length(v)
             | Self::Retain(v)

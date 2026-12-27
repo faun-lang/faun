@@ -3,7 +3,7 @@ use super::x86::{LEA, R14, RAX, Rm};
 use super::{ARG_NAT, Bin, Code, homes::Loc};
 
 impl Bin {
-    pub(crate) fn floating(self) -> bool {
+    pub(crate) const fn floating(self) -> bool {
         matches!(
             self,
             Self::FCompare(_)
@@ -17,7 +17,7 @@ impl Bin {
     }
 
     /// The condition code of a comparison.
-    pub(super) fn condition(self) -> Option<u8> {
+    pub(super) const fn condition(self) -> Option<u8> {
         Some(match self {
             Self::Ult => 2,
             Self::Uge => 3,
@@ -156,7 +156,7 @@ impl Code {
             if (0..64).contains(&n) {
                 self.copy(Loc::Reg(out), self.homes.loc(a));
                 self.op(0xc1, extension, Rm::Reg(out));
-                self.out.push(n as u8);
+                self.out.push(u8::try_from(n).unwrap());
             } else {
                 self.number(out, 0);
             }
