@@ -2,13 +2,13 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Front, INT, Value};
 use crate::Inst;
-use crate::check::{F64, U64};
+use crate::check::{BOOL, F64, U64};
 use crate::facts::Op;
 use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
 use crate::standard::ty;
 use faun_syntax::lex::Kind::{
-    Bar, Ident, InterpolationEnd, InterpolationStart, LBrace, LParen, RBrace, RParen, StrEnd,
-    StrStart, StrText, TypeIdent,
+    Bar, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen, LBrace, LParen, RBrace,
+    RParen, StrEnd, StrStart, StrText, TypeIdent,
 };
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
@@ -32,6 +32,21 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     }
 
     pub(super) fn print(&mut self) -> Option<()> {
+        if self.take(KwIf).is_none() {
+            return self.print_value();
+        }
+        let test = self.typed(BOOL, 128)?;
+        self.take(KwThen)?;
+        let yes = self.ssa.start(None);
+        self.print_value()?;
+        self.take(KwElse)?;
+        let no = self.ssa.start(None);
+        self.print_value()?;
+        self.ssa.join(test, yes, test, no, test);
+        Some(())
+    }
+
+    fn print_value(&mut self) -> Option<()> {
         if self.kind() != StrStart {
             let v = self.typed(F64, 128)?;
             self.print_fixed(v)?;

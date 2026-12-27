@@ -147,6 +147,8 @@ impl<'a> Rules<'a> {
             ("U64", "", Some(Wrap), "f(x) -> U64(r_mod64(x.r_integer()))"),
             ("U8", "byte", Some(ToNat), "f(U8(x)) -> x"),
             ("U64", "", Some(ToNat), "f(U64(x)) -> x"),
+            ("U64", "", Some(ToNat), "f(U64(x)) -> Int.r_positive(x)"),
+            ("U64", "", Some(Wrap), "f(x) -> U64(U8.r_byte(x))"),
             ("U8", "digit", None, "f(U8('0'..'9')) -> True; f(_) -> False"),
             ("nat", "decimal", None, "f([],n) -> Ok(n); f([x,*t],n) if x.r_digit() then f(t,n*10+(x.r_byte()-'0')); f(_,_) -> Error(Malformed)"),
             ("nat", "unsigned", None, "f([]) -> Error(Malformed); f(x) -> r_decimal(x,0)"),

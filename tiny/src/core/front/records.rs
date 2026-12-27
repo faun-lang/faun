@@ -4,7 +4,7 @@ use crate::{
     Inst,
     check::{INT, RECORD, U64},
 };
-use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace};
+use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn record_space(&mut self) -> Option<usize> {
@@ -24,7 +24,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         while self.kind() != RBrace {
             let name = self.take(Ident)?;
             let i = fields.iter().position(|f| f.0 == name)?;
-            self.take(Colon)?;
+            if self.take(Colon).is_none() {
+                self.frame.at -= 1; // A shorthand field reads the local of the same name.
+            }
             let (v, t) = self.expr(0, next)?;
             if !(fields[i].1 == U64 && t == INT) {
                 self.types.unify(fields[i].1, t)?;
@@ -66,6 +68,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.take(LBrace)?;
         let base = self.locals.len();
         while self.kind() != RBrace {
+            if self.take(Star).is_some() {
+                self.take(RBrace)?;
+                return Some(());
+            }
             let name = self.take(Ident)?;
             let (field, ty) = self.field(v, name)?;
             if self.locals[base..].iter().any(|f| f.0 == name) {
