@@ -1,0 +1,53 @@
+"""Compare the production parser + tiny semantic pass with stock Faun on Linux."""
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+import os
+import sys
+
+stock, tiny = sys.argv[1:]
+here = Path(__file__).parent
+modes = ("front-ssa", "front-barb")
+
+
+def check(source, folder, cases):
+    executables = []
+    for mode in ("build", *modes):
+        image = folder / mode
+        compiler = stock if mode == "build" else tiny
+        p = run([compiler, mode, source, "-o", image], capture_output=True,
+                env=dict(os.environ, TINY_TIME="1", FAUN_CACHE=str(folder / "cache")))
+        assert p.returncode == 0, (source, mode, p.stderr)
+        if mode in modes and source.name == "main.fn":
+            # main!, score, increment, double, two identities, two apply instances.
+            assert int(p.stderr.split()[-1]) == 8, p.stderr
+        executables.append(image)
+    assert executables[1].read_bytes() == executables[2].read_bytes()
+    for count in cases:
+        outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5)
+                   for exe in executables]
+        assert outputs[0].returncode >= 0
+        assert len({(p.returncode, p.stdout, p.stderr) for p in outputs}) == 1, (source, outputs)
+
+
+for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn"]:
+    with TemporaryDirectory() as work:
+        check(path, Path(work), [0, 1, 2, 3, 6, 10])
+        print(path, "ok")
+
+with TemporaryDirectory() as work:
+    folder = Path(work)
+    source = folder / "main.fn"
+    (folder / "ops.fn").write_text((here / "semantic/ops.fn").read_text() + "\nprivate(x) -> x\n")
+    for call in ["identity(True) + 1", "apply(add, True)", "identity(1, 2)",
+                 "apply(1, 2)", "apply(unknown, 2)", "if 1 then 2 else 3",
+                 "if True then 1 else False", "True | 2", "False & 3", "missing(2)",
+                 "private(2)"]:
+        names = "private" if call == "private(2)" else "apply, identity"
+        source.write_text(f"import ops {{{names}}}\nadd(x) -> x + 1\n"
+                          f"main!(h) -> h.exit!(U8.wrap({call}))\n")
+        for mode in modes:
+            out = folder / "invalid"
+            p = run([tiny, mode, source, "-o", out], capture_output=True)
+            assert p.returncode == 1 and not out.exists() and b"panicked" not in p.stderr, (call, p)
+    print("import, callback, arity and type errors ok")

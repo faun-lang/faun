@@ -91,3 +91,52 @@ subcommand times repeated parses of preloaded files. The separate
 over preloaded source, including destruction of tokens and trees. Its
 worker count applies to independent files. It leaves the stock CLI's
 scheduling unchanged.
+
+## Production syntax and demand-driven specialization
+
+Use `front-ssa` or `front-barb` with one root file. Both modes use
+`faun_syntax`, read sibling imports, and pass the same resolved expressions
+to the two lowerings described above.
+
+```sh
+cargo build --release --locked -p faun -p faun-tiny --features faun-tiny/barb
+out=$(mktemp -d)
+TINY_TIME=1 target/release/tiny-core front-ssa tiny/semantic/main.fn -o "$out/example"
+python3 tiny/semantic.py target/release/faun target/release/tiny-core
+target/release/semantic-bench tiny/semantic/main.fn
+```
+
+In [the example](semantic/main.fn), `ops` exports `identity` and `apply`.
+Checking starts at `main!`. The compiler makes two copies of `identity`,
+one for integers and one for Booleans. It specializes `apply` once for
+`increment` and once for `double`. Each copy calls its target directly and
+takes only the integer argument at runtime. The entry, `score` and the two
+callbacks bring the total to eight functions. Guards and short-circuit
+Boolean operators become conditional expressions.
+
+Each source definition keeps its list of instances. A call with the same
+argument types and callback targets reuses the instance. A recursive call
+can constrain its result before the body finishes. Import names and
+exports are checked in every loaded file. Only reachable bodies are checked.
+
+This experiment accepts a subset. Use explicit sibling imports such as
+`import ops {apply}`, exported functions with a single clause, named
+parameters, and named callbacks. The integer and Boolean rules are those of
+the tiny compiler. General packages, written signatures, captured lambdas,
+data declarations and general patterns still require the full compiler.
+The prototype limits nested checking to 256 expressions across calls and
+128 guards per clause. Loading and checking use one thread. Lowering can
+use `TINY_JOBS`.
+
+With `TINY_TIME=1`, the first three cumulative nanosecond readings end
+after reading the root, parsing all files including import reads, and
+checking and specializing reachable functions. The next three end after
+lowering, building the image and closing the output. The last number is
+the number of emitted functions.
+
+`semantic-bench` measures the existing full compiler separately. It prints
+four CSV fields. The first three are elapsed nanoseconds for library setup
+through resolution and desugaring, type checking, and lowering through
+unoptimized Barb. The last stage includes monomorphization, callback
+lowering, resource checks and pattern compilation. The fourth field is
+the number of Barb functions.

@@ -1,6 +1,7 @@
 mod check;
 #[path = "../header.rs"]
 mod elf;
+mod front;
 mod lower;
 mod native;
 mod parallel;
@@ -101,32 +102,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [inputs @ .., flag, path] = paths.as_slice() else {
         return Err("expected SOURCES -o OUTPUT".into());
     };
-    if inputs.is_empty() || flag != "-o" || !matches!(mode.as_str(), "barb" | "ssa") {
-        return Err("expected (barb|ssa) SOURCES -o OUTPUT".into());
+    if inputs.is_empty() || flag != "-o" {
+        return Err("expected [front-](barb|ssa) SOURCES -o OUTPUT".into());
     }
-    build(inputs, path, jobs, mode == "barb")
+    build(inputs, path, jobs, &mode)
 }
 
 fn build(
     inputs: &[String],
     path: &str,
     jobs: usize,
-    barb: bool,
+    mode: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let barb = match mode {
+        "barb" | "front-barb" => true,
+        "ssa" | "front-ssa" => false,
+        _ => return Err("expected [front-](barb|ssa)".into()),
+    };
     let start = Instant::now();
-    let files = read(inputs)?;
-    let read = start.elapsed();
-    let mut modules = parse_all(&files, jobs)?;
-    let parsed = start.elapsed();
-    let reachable = check::check(&mut modules)?;
+    let files;
+    let package;
+    let (modules, reachable, read, parsed) = if mode.starts_with("front-") {
+        let [root] = inputs else {
+            return Err("expected one root source".into());
+        };
+        let text = fs::read_to_string(root)?;
+        let read = start.elapsed();
+        package = front::load(root, text)?;
+        let parsed = start.elapsed();
+        let module = front::check(&package)?;
+        let reachable = (0..module.funs.len()).map(|i| (0, i)).collect();
+        (vec![module], reachable, read, parsed)
+    } else {
+        files = read(inputs)?;
+        let read = start.elapsed();
+        let mut modules = parse_all(&files, jobs)?;
+        let parsed = start.elapsed();
+        let reachable = check::check(&mut modules)?;
+        (modules, reachable, read, parsed)
+    };
     let checked = start.elapsed();
     let functions = parallel::map(
         &reachable,
         if reachable.len() < 256 { 1 } else { jobs },
         |&(m, i)| lower::lower(&modules[m], &modules[m].funs[i], barb),
     );
+    emit(&functions, path, start, [read, parsed, checked])
+}
+
+fn emit(
+    functions: &[Ssa],
+    path: &str,
+    start: Instant,
+    [read, parsed, checked]: [std::time::Duration; 3],
+) -> Result<(), Box<dyn std::error::Error>> {
     let lowered = start.elapsed();
-    let image = native::emit(&functions, 0);
+    let image = native::emit(functions, 0);
     let compiled = start.elapsed();
     fs::OpenOptions::new()
         .write(true)

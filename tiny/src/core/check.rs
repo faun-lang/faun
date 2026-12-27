@@ -3,21 +3,21 @@
 use super::{Bin, Expr, Fun, Module};
 use std::collections::HashMap;
 
-const INT: usize = 0;
-const BOOL: usize = 1;
+pub(super) const INT: usize = 0;
+pub(super) const BOOL: usize = 1;
 type Source = (usize, usize);
 
 struct Check<'a> {
     names: HashMap<&'a str, (Source, usize, Option<usize>)>,
     queue: Vec<(Source, usize)>, // result variable, followed by parameters
-    types: Vec<usize>,
+    types: Types,
 }
 
 pub(crate) fn check(modules: &mut [Module<'_>]) -> Result<Vec<Source>, String> {
     let mut c = Check {
         names: HashMap::with_capacity(modules.iter().map(|m| m.funs.len()).sum()),
         queue: vec![],
-        types: vec![INT, BOOL],
+        types: Types::new(),
     };
     for (m, module) in modules.iter().enumerate() {
         for (i, f) in module.funs.iter().enumerate() {
@@ -37,7 +37,7 @@ pub(crate) fn check(modules: &mut [Module<'_>]) -> Result<Vec<Source>, String> {
         let f = &mut module.funs[index];
         if i == 0 {
             entry(&module.exprs, f)?;
-            c.unify(result, INT)?;
+            c.types.unify(result, INT)?;
         }
         for (j, param) in f.params.iter().enumerate() {
             if f.params[..j].contains(param) {
@@ -47,7 +47,7 @@ pub(crate) fn check(modules: &mut [Module<'_>]) -> Result<Vec<Source>, String> {
         let ty = c
             .expr(&mut module.exprs, f.body, f, result)
             .map_err(|e| format!("{}: {e}", f.name))?;
-        c.unify(result, ty)?;
+        c.types.unify(result, ty)?;
         if i == 0 {
             f.params.clear();
         }
@@ -76,41 +76,10 @@ impl Check<'_> {
             return Err(format!("{name} expects {arity} arguments"));
         }
         Ok(*seen.get_or_insert_with(|| {
-            let result = self.types.len();
-            self.types.extend(result..=result + arity);
+            let result = self.types.fresh(arity);
             self.queue.push((source, result));
             self.queue.len() - 1
         }))
-    }
-
-    fn root(&mut self, mut t: usize) -> usize {
-        while self.types[t] != t {
-            self.types[t] = self.types[self.types[t]];
-            t = self.types[t];
-        }
-        t
-    }
-
-    fn unify(&mut self, a: usize, b: usize) -> Result<(), String> {
-        let a = self.root(a);
-        let b = self.root(b);
-        if a != b && a.max(b) == BOOL {
-            return Err("cannot mix Bool and integer".into());
-        }
-        self.types[a.max(b)] = a.min(b);
-        Ok(())
-    }
-
-    fn binary(&mut self, op: Bin, a: usize, b: usize) -> Result<usize, String> {
-        self.unify(a, b)?;
-        if !matches!(op, Bin::Eq | Bin::Ne) {
-            self.unify(a, INT)?;
-        }
-        Ok(if matches!(op, Bin::Add | Bin::Sub | Bin::Mul) {
-            INT
-        } else {
-            BOOL
-        })
     }
 
     fn expr(
@@ -136,14 +105,14 @@ impl Check<'_> {
             Expr::Binary(op, left, right) => {
                 let a = self.expr(nodes, left, f, ret)?;
                 let b = self.expr(nodes, right, f, ret)?;
-                self.binary(op, a, b)
+                self.types.binary(op, a, b)
             }
             Expr::If(test, yes, no) => {
                 let cond = self.expr(nodes, test, f, ret)?;
-                self.unify(cond, BOOL)?;
+                self.types.unify(cond, BOOL)?;
                 let a = self.expr(nodes, yes, f, ret)?;
                 let b = self.expr(nodes, no, f, ret)?;
-                self.unify(a, b)?;
+                self.types.unify(a, b)?;
                 Ok(a)
             }
             Expr::Call(name, ref mut args) if name != "main!" && !f.params.contains(&name) => {
@@ -152,12 +121,53 @@ impl Check<'_> {
                 let args = std::mem::take(args);
                 for (i, &arg) in args.iter().enumerate() {
                     let ty = self.expr(nodes, arg, f, ret)?;
-                    self.unify(ty, result + 1 + i)?;
+                    self.types.unify(ty, result + 1 + i)?;
                 }
                 nodes[id] = Expr::Resolved(target, args);
                 Ok(result)
             }
             _ => Err("invalid host or function use".into()),
         }
+    }
+}
+
+pub(super) struct Types(Vec<usize>);
+impl Types {
+    pub(super) fn new() -> Self {
+        Self(vec![INT, BOOL])
+    }
+    pub(super) fn fresh(&mut self, arity: usize) -> usize {
+        let result = self.0.len();
+        self.0.extend(result..=result + arity);
+        result
+    }
+    pub(super) fn root(&mut self, mut t: usize) -> usize {
+        while self.0[t] != t {
+            self.0[t] = self.0[self.0[t]];
+            t = self.0[t];
+        }
+        t
+    }
+
+    pub(super) fn unify(&mut self, a: usize, b: usize) -> Result<(), String> {
+        let a = self.root(a);
+        let b = self.root(b);
+        if a != b && a.max(b) == BOOL {
+            return Err("cannot mix Bool and integer".into());
+        }
+        self.0[a.max(b)] = a.min(b);
+        Ok(())
+    }
+
+    pub(super) fn binary(&mut self, op: Bin, a: usize, b: usize) -> Result<usize, String> {
+        self.unify(a, b)?;
+        if !matches!(op, Bin::Eq | Bin::Ne) {
+            self.unify(a, INT)?;
+        }
+        Ok(if matches!(op, Bin::Add | Bin::Sub | Bin::Mul) {
+            INT
+        } else {
+            BOOL
+        })
     }
 }

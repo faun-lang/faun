@@ -34,3 +34,8 @@ path = "src/core/main.rs"
 [[bin]]
 name = "syntax-bench"
 path = "src/syntax-bench.rs"
+
+[[bin]]
+name = "semantic-bench"
+path = "src/semantic-bench.rs"
+required-features = ["barb"]
