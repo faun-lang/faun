@@ -71,12 +71,22 @@ fn ample_word(program: &Program) -> Option<u16> {
     (word >= UNROLLING_WORD).then_some(word)
 }
 
+/// Runs only for 64-bit words. The pieces are added one at a time, and there
+/// the total length of several lists always fits in a word.
+fn unnest_joins(program: Program) -> Program {
+    rewritten(program, |p| {
+        let is_wide = p.word().bits() == 64;
+        is_wide.then(|| super::unnest_joins::unnest_joins(p))?
+    })
+}
+
 const SHAPES: &[Pass<Lowered>] = &[
     ("unbuilt-joins", |program, machine| {
         rewritten(program, |p| {
             super::unbuilt_joins::limit_lengths(p, machine.longest_list)
         })
     }),
+    ("unnest-joins", |program, _| unnest_joins(program)),
     ("fronts", |program, machine| {
         rewritten(program, |p| {
             super::fronts::fronts(p, p.word().bits(), machine.longest_list)
@@ -179,6 +189,11 @@ const REDUCTION: &[Pass<Lowered>] = &[
             super::whole_rounds::ask_totals(p)
         })
     }),
+    // A clamped value that is compared with a number is replaced by the value
+    // before the clamp, if the clamp can't produce that number.
+    ("select-compares", |program, _| {
+        super::select_compare::select_compares(program)
+    }),
 ];
 
 /// Which passes of [`REDUCTION`] find enough work after writing out
@@ -278,6 +293,8 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
                 program = pass(program, &machine);
             }
         }
+        // Unrolling a loop over a few pieces leaves one join for each piece.
+        program = prune(unnest_joins(program));
     }
     super::drop_unwritten(&mut program);
     watch("reduce", &program);

@@ -27,6 +27,8 @@ mod decimal;
 mod joins;
 mod signed;
 
+pub(super) use joins::{PAYING_PIECES, observable};
+
 use super::{BufferMove, BufferSlice};
 use rustc_hash::FxHashMap as HashMap;
 
