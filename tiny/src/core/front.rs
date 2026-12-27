@@ -4,7 +4,7 @@ mod data;
 mod flags;
 mod host;
 mod lists;
-mod loops;
+pub(super) mod loops;
 mod pairs;
 mod parse;
 mod patterns;

@@ -1,4 +1,5 @@
-//! Check register classes with both caller and callee available in tests.
+//! Check SSA with both caller and callee available in tests.
+use super::check::{BOOL, DATA, DOUBLES, EMPTY, INT, NAT, RECORD, RECORDS, STATUS, WORDS};
 use super::{Bin, End, Inst, Repr, front, modules, wide};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -10,7 +11,14 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
         functions.insert(id, f.clone());
     })?;
     for (&id, f) in &functions {
+        let ty = |v: usize| u32::from(f.repr[v].0);
         let double = |v: usize| f.repr[v] == Repr::DOUBLE;
+        let literal = |v, n| {
+            f.code
+                .iter()
+                .any(|&(x, op)| x == v && matches!(op, Inst::Num(k) if k == n))
+        };
+        assert!(f.open.is_empty());
         assert!(!f.repr.contains(&Repr::PENDING), "{name} function {id}");
         for block in &f.blocks {
             let code = &f.code[block.range()];
@@ -20,22 +28,40 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                         let (a, b) = (double(wide(a)), double(wide(b)));
                         match op {
                             Bin::Float => !a && !b && double(v),
-                            _ if op.condition().is_some() => a == b && !double(v),
+                            _ if op.condition().is_some() => {
+                                a == b && matches!(ty(v), BOOL | STATUS)
+                            }
                             Bin::Xor => a == double(v) && !b, // includes changing the sign bit
                             _ if op.floating() => a && b && double(v),
                             _ => !a && !b && !double(v),
                         }
                     }
                     Inst::Read(list, at) => {
+                        !double(wide(at)) && front::loops::item(ty(wide(list))) == Some(ty(v))
+                    }
+                    Inst::Store(list, at, x) => {
+                        let list = ty(wide(list));
+                        // Records have mixed fields. Slot -1 holds the list length.
                         !double(wide(at))
-                            && double(v) == (f.repr[wide(list)] == Repr::of(crate::check::DOUBLES))
+                            && (list == RECORD
+                                || double(wide(x)) == (list == DOUBLES && !literal(wide(at), -1)))
                     }
                     Inst::Call(target, args) if target < crate::native::ARG_NAT => {
                         let g = &functions[&target];
                         let args = args.get(&f.operands);
-                        let agrees = |x: usize, y: usize| double(x) == (g.repr[y] == Repr::DOUBLE);
+                        let agrees = |x: usize, y: usize| {
+                            let returned = u32::from(g.repr[y].0);
+                            ty(x) == returned
+                                || matches!(
+                                    (ty(x), returned),
+                                    (INT | NAT, INT | NAT) | (WORDS..=RECORDS, EMPTY)
+                                )
+                        };
                         args.len() == g.arity
-                            && args.iter().enumerate().all(|(p, &a)| agrees(a, p))
+                            && args
+                                .iter()
+                                .enumerate()
+                                .all(|(p, &a)| double(a) == (g.repr[p] == Repr::DOUBLE))
                             && match g.blocks.last().unwrap().end {
                                 End::Return(x) => agrees(v, x),
                                 End::ReturnPair(x, y) => {
@@ -50,6 +76,13 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                 assert!(ok, "{name} function {id}, value {v}, {inst:?}, {f:?}");
             }
             let (to, args) = match block.end {
+                End::Branch(test, ..) => {
+                    assert!(
+                        matches!(ty(test), BOOL | STATUS | DATA),
+                        "{name} function {id}, {test}: {f:?}"
+                    );
+                    continue;
+                }
                 End::Jump(to, a) => (to, vec![a]),
                 End::Pair(to, a, b) => (to, vec![a, b]),
                 End::Triple(to, a, b, c) => (to, vec![a, b, c]),
@@ -57,19 +90,30 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
             };
             for (p, v) in (f.blocks[to].param.unwrap()..).zip(args) {
                 // The loop seed can use the all-zero bits of 0.0.
-                let zero = || {
-                    f.code
-                        .iter()
-                        .any(|&(x, op)| x == v && matches!(op, Inst::Num(0)))
-                };
                 assert!(
-                    double(p) == double(v) || zero(),
+                    double(p) == double(v) || double(p) && ty(v) == INT && literal(v, 0),
                     "{name} function {id}, {v} -> {p}, {f:?}"
                 );
             }
         }
     }
     Ok(())
+}
+
+#[test]
+fn forward_results() {
+    verify(
+        "main.fn",
+        r#"main!(h) -> h.run!(|{args}| (
+  x = f(0)
+  y = f(1)
+  "${(x == y).select(1, 0)} ${(flag(0) == flag(1)).select(1, 0)}"
+))
+f(i) -> g(i)
+g(i) -> if i == 0 then -0.0 else 0.0
+flag(i) -> i == 0"#,
+    )
+    .unwrap();
 }
 
 #[test]

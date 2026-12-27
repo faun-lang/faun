@@ -18,7 +18,7 @@ use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
 };
 
-pub(super) fn item(t: Ty) -> Option<Ty> {
+pub(crate) fn item(t: Ty) -> Option<Ty> {
     match t {
         RANGE => Some(NAT),
         WORDS | NAT | INT => Some(INT),
