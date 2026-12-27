@@ -5,10 +5,11 @@ use crate::native::{ARG_NAT, REPEAT};
 use crate::{Bin, Inst};
 use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, EffectIdent, Ident, RParen, TypeIdent};
 
-const REPEAT_WORD: usize = ARG_NAT + 12;
+pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
 const CHECKPOINT: usize = ARG_NAT + 13;
 const RESTORE: usize = ARG_NAT + 14;
 const FLATTEN: usize = ARG_NAT + 15;
+const ARRAY: usize = ARG_NAT + 17;
 
 fn item(t: usize) -> Option<usize> {
     match t {
@@ -129,10 +130,17 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             _ => return None,
         };
         let output = matches!(op, "map" | "keep_if" | "map2" | "flat_map" | "running_fold")
-            .then(|| self.ssa.bind(Inst::Call(REPEAT_WORD, vec![zero, bound])));
+            .then(|| self.ssa.bind(Inst::Call(ARRAY, vec![zero, bound])));
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
         let array = |t| matches!(t, WORDS..=LONGS | EMPTY);
-        let checkpoint = (op == "try_each!"
+        let record = self.types.root(a.1) == crate::check::RECORD;
+        let dest = if record {
+            Some(self.record_space()?)
+        } else {
+            None
+        };
+        let checkpoint = (record
+            || op == "try_each!"
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
         .then(|| self.ssa.bind(Inst::Call(CHECKPOINT, vec![])));
@@ -194,14 +202,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let op = if ty == F64 { Bin::FAdd } else { Bin::Add };
                 (self.ssa.bind(Inst::Binary(op, acc.0, x.0)), ty)
             }
-            "times" => self.apply(&[acc], next)?,
+            "times" => self.apply_into(&[acc], next, dest)?,
             "try_each!" | "flat_map" => self.apply(&[x], next)?,
             "map2" => {
                 let (p, u) = other?;
                 let y = self.ssa.bind(Inst::Read(p, i));
                 self.apply(&[x, (y, u)], next)?
             }
-            _ => self.apply(&[acc, x], next)?,
+            _ => self.apply_into(&[acc, x], next, dest)?,
         };
         self.end_args()?;
         if let Some(dst) = output {
@@ -252,6 +260,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn apply(&mut self, args: &[Value], next: u16) -> Option<Value> {
+        self.apply_into(args, next, None)
+    }
+
+    fn apply_into(&mut self, args: &[Value], next: u16, dest: Option<usize>) -> Option<Value> {
         if self.take(Bar).is_some() {
             let base = self.locals.len();
             for (i, &v) in args.iter().enumerate() {
@@ -261,7 +273,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.pattern(v)?;
             }
             self.take(Bar)?;
-            let result = self.expr(0, next)?;
+            let result = if dest.is_some() && self.kind() == faun_syntax::lex::Kind::LBrace {
+                self.record(next, dest)?
+            } else {
+                self.expr(0, next)?
+            };
             self.locals.truncate(base);
             return Some(result);
         }

@@ -5,7 +5,7 @@ table:
   .long arg_nat-table, print_nat-table, print_int-table, print_text-table
   .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, fill-table
   .long print_fixed-table, signed_div-table, unsigned_div-table
-  .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table
+  .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -363,27 +363,38 @@ allocate:
 # Word arrays store the allocation size, previous array and element count.
 repeat_word:
   mov r12, rdi
+  call array
+  mov rax, r12
+  add rdi, 8
+  mov rcx, r13
+  rep stosq
+  mov rax, [r15-40]
+  ret
+
+array:
   mov r13, rsi
   mov rax, rsi
   shr rax, 59
   jnz failed
   lea rsi, [24+rsi*8]
+  mov rdi, [r15-48]
+  test rdi, rdi
+  jz 1f
+  cmp [rdi], rsi
+  jne 1f
+  mov rax, [rdi+8]
+  mov [r15-48], rax
+  jmp 2f
+1:
   call allocate
   mov [rdi], rsi
-  add rdi, 8
+2:
   mov rax, [r15-40]
-  mov [rdi], rax
-  add rdi, 8
+  mov [rdi+8], rax
+  add rdi, 16
   mov [r15-40], rdi
   mov [rdi], r13
-  test r12, r12
-  jz 1f
-  mov rax, r12
-  add rdi, 8
-  mov rcx, r13
-  rep stosq
-1:
-  mov rax, [r15-40]
+  mov rax, rdi
   ret
 
 # At each fold step only the next accumulator can refer to new arrays.
@@ -412,6 +423,16 @@ restore:
 3:
   lea rdi, [rax-16]
   mov rsi, [rdi]
+  # Recycle mappings of a single size. Other sizes go back to Linux.
+  mov rcx, [r15-48]
+  jrcxz 5f
+  cmp [rcx], rsi
+  jne 6f
+5:
+  mov [rdi+8], rcx
+  mov [r15-48], rdi
+  jmp 1b
+6:
   mov eax, 11
   syscall
   jmp 1b
@@ -431,8 +452,7 @@ flatten:
   dec rcx
   jnz 1b
 2:
-  xor edi, edi
-  call repeat_word
+  call array
   lea rdi, [rax+8]
 3:
   cmp rbx, r14
