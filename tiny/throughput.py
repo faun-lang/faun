@@ -11,17 +11,23 @@ from tempfile import TemporaryDirectory
 from adt import MEASURE, compile_one, measure, scaled
 
 
-def scalar(levels):
+def scalar(levels, case="scalar"):
     leaves = 1 << (levels - 1)
-    lines = []
+    lines = ["apply(f, x) -> f(x)"] if case == "lambdas" else []
     for i in reversed(range(1, 2 * leaves)):
         expr = (f"if x < {i % 9} then x + {i} else x - {i}" if i >= leaves else
                 f"p{2*i}(x + 1) + p{2*i+1}(x - 1)")
+        if case == "bindings":
+            expr = f"(y = x + 1 x = y - 1 {expr})"
+        if case == "lambdas" and i >= leaves:
+            expr = f"apply(|y| x + y + {i}, 1)"
         lines.append(f"p{i}(x) -> {expr}")
     lines.append("main!(h) -> h.exit!(U8.wrap(p1(h.args!().size())))")
 
     def value(i, x):
         if i >= leaves:
+            if case == "lambdas":
+                return x + 1 + i
             return x + i if x < i % 9 else x - i
         return value(2*i, x + 1) + value(2*i+1, x - 1)
 
@@ -101,7 +107,10 @@ def main():
                         help="append unused definitions, by default one per body line before main!")
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
-    parser.add_argument("--callbacks", action="store_true", help="exercise two calls per specialization of apply")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--bindings", action="store_true", help="bind and shadow locals in every body")
+    cases.add_argument("--lambdas", action="store_true", help="pass a capturing lambda at every leaf")
+    cases.add_argument("--callbacks", action="store_true", help="exercise two calls per specialization of apply")
     parser.add_argument("--runs", type=int, default=27)
     args = parser.parse_args()
     if args.unused is not None and args.unused < 0:
@@ -118,6 +127,10 @@ def main():
         writer.writerow("case,types,mode,trial,lines,wall_ns,cpu_ns,rss_kib".split(","))
         if args.callbacks:
             compare(args, writer, "apply", callbacks(args.levels), "Int")
+            return
+        if args.bindings or args.lambdas:
+            case = "bindings" if args.bindings else "lambdas"
+            compare(args, writer, case, scalar(args.levels, case), "Int")
             return
         compare(args, writer, "scalar", scalar(args.levels), "Int")
         compare(args, writer, "tree", scaled(args.levels), "Tree")

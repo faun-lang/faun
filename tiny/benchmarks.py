@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 from adt import MEASURE, measure, order
 
 
-
 def execute(image, *args):
     p = run([image, *args], capture_output=True, timeout=120, check=True)
     assert not p.stderr, p
