@@ -2645,6 +2645,50 @@ fn consecutive_appends_reserve_only_an_unobserved_run() {
     }
 }
 
+/// Swap two elements by appending to an empty list. Writing the first
+/// element before the second read would clobber the original first element.
+#[test]
+fn rebuilding_a_dying_list_reads_before_overwriting() {
+    for shared in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        let buffer = Class::Buffer(BUFFERS);
+        let alias = p.declare("alias", &[buffer], &[buffer]);
+        p.define(alias, |b, args| b.ret(&[args[0]]));
+        p.define(main, |b, _| {
+            let w = Class::Word;
+            let shape = b.shape(&[w]);
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [zero, one, seven, nine] = [0, 1, 7, 9].map(|n| b.constant(w, n));
+            let blank = BufferSlice::new(empty, zero, zero);
+            let [a, start] = b.buffer_append(blank, shape, &[seven]);
+            let [old, from] = b.buffer_append(BufferSlice::new(a, start, one), shape, &[nine]);
+            let kept_list = shared.then(|| b.call_one(alias, &[old]));
+            let end = b.binary(Binary::Add, from, one);
+            let last = b.buffer_field(w, shape, [old, end].into(), 0);
+            let [a, at] = b.buffer_append(blank, shape, &[last]);
+            let first = b.buffer_field(w, shape, [old, from].into(), 0);
+            let [new, to] = b.buffer_append(BufferSlice::new(a, at, one), shape, &[first]);
+            let second = b.binary(Binary::Add, to, one);
+            let kept = b.buffer_field(w, shape, [new, second].into(), 0);
+            let other = kept_list.map_or([new, to], |list| [list, from]);
+            let head = b.buffer_field(w, shape, other.into(), 0);
+            let sum = b.binary(Binary::Add, kept, head);
+            b.ret(&[sum]);
+        });
+        let config = fixed_heap(64, 512);
+        let program = legalize(&p, config).unwrap();
+        validate(&program).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        let expected = if shared { 14u8 } else { 16 };
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(expected)]);
+        assert_eq!(
+            calls_to(&program, &evaluation, "nat.allocate"),
+            if shared { 2 } else { 1 }
+        );
+        no_live_objects(&program, &evaluation, config);
+    }
+}
+
 /// The work that a test does between two appends to a list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Between {

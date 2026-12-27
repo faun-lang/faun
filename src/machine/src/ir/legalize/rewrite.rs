@@ -1479,8 +1479,93 @@ impl Pass<'_> {
         if self.write_digits(b, ops) {
             return Some(1);
         }
-        self.write_pieces(b, ops)
+        self.rebuild_list(b, ops)
+            .or_else(|| self.write_pieces(b, ops))
             .or_else(|| self.write_sum(b, &self.source.ops[ops.start..ops.end], results))
+    }
+
+    /// A run that rebuilds a scalar list from a dying list can write back
+    /// into its storage. Read every element first, so permutations and
+    /// repeated reads see the original values. The ordinary reservation
+    /// still checks for other owners and for enough room.
+    fn rebuild_list(&self, b: &mut Builder, ops: Instructions<'_>) -> Option<usize> {
+        let (&Op::BufferAppend { operands, shape }, results) = ops.get(0)? else {
+            return None;
+        };
+        let &count = self.reserved.batches.get(&results[0])?;
+        let first = BufferInsertion::read(self.source.values(operands));
+        let root = first.slice.buffer;
+        // Bound the number of fields kept live across the reservation.
+        let fields = self.source.shaped(shape).len();
+        if fields > 32 / usize::from(count)
+            || !self.starts_empty(b, root, self.rename.value(first.slice.len))
+        {
+            return None;
+        }
+        let (last, old) = Self::dying_list(ops, shape, count)?;
+        if self.families.find(old) != self.families.find(root) {
+            return None;
+        }
+        let run = || ops.iter().take(last + 1);
+        for (&op, results) in run() {
+            if !matches!(op, Op::BufferAppend { .. } | Op::Release { .. }) {
+                self.op(b, op, results);
+            }
+        }
+        let zero = b.constant(Class::Word, 0);
+        let empty = BufferSlice::new(self.rename.value(old), zero, zero);
+        let count = b.constant(Class::Word, u64::from(count));
+        self.record_change(b, Storage::Reserve, old);
+        let [buffer, start] =
+            self.reserve(b, old, self.element(old, shape), empty, count, End::Back);
+        let slice = BufferSlice::new(buffer, start, zero);
+        let layout = (shape, self.list_form(root));
+        let fields = self.rename.values(first.fields);
+        let out = self.write_reserved(b, slice, End::Back, layout, &fields);
+        self.rename.stand(results, &out);
+        for (&op, results) in run().skip(1) {
+            if matches!(op, Op::BufferAppend { .. }) {
+                self.op(b, op, results);
+            }
+        }
+        Some(last)
+    }
+
+    /// The batch analysis already proved single-use intermediates, plain
+    /// elements and consecutive lengths. Require a single release immediately
+    /// after a read of the same element layout, with no intervening branches.
+    fn dying_list(
+        ops: Instructions<'_>,
+        shape: ShapeId,
+        mut count: u8,
+    ) -> Option<(usize, ValueId)> {
+        let mut old = None;
+        for (at, (&op, _)) in ops.iter().enumerate() {
+            match op {
+                Op::BufferAppend { .. } => {
+                    count -= 1;
+                    if count == 0 {
+                        return Some((at, old?));
+                    }
+                }
+                Op::Release { value } if old.is_none() => {
+                    let (previous, _) = ops.get(at - 1)?;
+                    if !matches!(*previous, Op::BufferField { buffer, shape: read, .. }
+                        if read == shape && buffer == value)
+                    {
+                        return None;
+                    }
+                    old = Some(value);
+                }
+                Op::Constant { .. }
+                | Op::Binary { .. }
+                | Op::Convert { .. }
+                | Op::BufferField { .. }
+                | Op::Compare { .. } => {}
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Appends one after another need only one capacity check. A slice
