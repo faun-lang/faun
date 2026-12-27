@@ -420,7 +420,7 @@ impl<'a> Front<'a, '_> {
         if !sig.args.iter().any(|t| variable(*t).is_some()) {
             return Some(());
         }
-        let mut origin = vec![None; self.ssa.types.len()];
+        let mut origin = vec![None; self.ssa.repr.len()];
         let mut slot = 0;
         for (&arg, ty) in args.iter().zip(sig.args) {
             if matches!(arg, Arg::Data(_)) {
@@ -504,7 +504,7 @@ impl<'a> Front<'a, '_> {
             self.parameter(self.args[i]);
         }
         self.parameter(Arg::Callback(def));
-        let arity = self.ssa.types.len();
+        let arity = self.ssa.repr.len();
         self.ssa.arity = arity;
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
         self.pairs.clear();
@@ -577,10 +577,10 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
-        // Fusion can discard a suffix of the original values.
-        for &v in &self.ssa.open {
-            if let Some(ty) = self.ssa.types.get_mut(v) {
-                *ty = self.types.root(*ty);
+        // A rewrite can replace a pending value or drop its block.
+        for &(v, t) in self.ssa.open.iter().rev() {
+            if let Some(slot @ crate::Repr::Pending) = self.ssa.repr.get_mut(wide(v)) {
+                *slot = crate::Repr::of(self.types.root(t));
             }
         }
         (self.sink)(id, &self.ssa);

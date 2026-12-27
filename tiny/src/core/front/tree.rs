@@ -81,7 +81,7 @@ impl Ssa {
     // An unused local can still fail or diverge. Summaries must account
     // for every instruction except the fields unpacked by a pattern.
     fn complete(&self) -> bool {
-        if self.types.len() > 64 {
+        if self.repr.len() > 64 {
             return false;
         }
         let mut used = 0u64;
@@ -358,7 +358,7 @@ impl Front<'_, '_> {
                 let first = inputs[1];
                 let s = &mut self.ssa;
                 s.code.truncate(at);
-                s.types.truncate(input);
+                s.repr.truncate(input);
                 let one = s.int(1);
                 let last = s.binary(Sub, n, one, INT);
                 let stride = s.int(step);
@@ -369,7 +369,7 @@ impl Front<'_, '_> {
         };
         let s = &mut self.ssa;
         s.code.truncate(at);
-        s.types.truncate(input);
+        s.repr.truncate(input);
         Some(s.levels(n, width, a, b))
     }
 }

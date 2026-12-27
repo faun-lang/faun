@@ -2,7 +2,7 @@
 //! The first use met is the last to run, so a register is taken there and
 //! is free again above the definition. A bit mask holds the free registers.
 use super::{ARG_NAT, ARGS, COUNT, End, Inst, REGS, Ssa, returning, wide};
-use crate::check::F64;
+use crate::Repr;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Loc {
@@ -105,8 +105,8 @@ impl Homes {
     /// Also find the blocks that return. Return how many times to expand recursive calls in place.
     pub(super) fn assign(&mut self, id: usize, f: &Ssa, returns: &mut [bool]) -> usize {
         self.values.clear();
-        self.values.extend(f.types.iter().map(|&ty| Home {
-            double: ty == F64,
+        self.values.extend(f.repr.iter().map(|&ty| Home {
+            double: ty == Repr::Double,
             ..Home::default()
         }));
         self.free = WORDS | DOUBLES;
@@ -132,7 +132,7 @@ impl Homes {
         // Expanding a recursive constructor would duplicate the allocation path.
         let (mut copies, mut calls) = (4, 0);
         // Parameters are numbered just before the values that follow them.
-        let mut first = f.types.len();
+        let mut first = f.repr.len();
         for (i, block) in f.blocks.iter().enumerate().rev() {
             returns[i] = returning(f, i, returns);
             self.leave(f, &block.end, i, returns[i]);

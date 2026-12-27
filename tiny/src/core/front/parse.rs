@@ -903,7 +903,10 @@ impl<'a> Front<'a, '_> {
             self.pending = true;
         }
         if self.consumes(id) {
-            self.inputs[base] = self.copy_list(self.inputs[base]);
+            let Arg::Data(ty) = self.args[self.instances[id].args().start] else {
+                return None;
+            };
+            self.inputs[base] = self.copy_list(self.inputs[base], ty);
         }
         let t = self.types.root(t);
         let pair = if t == crate::check::PAIR {

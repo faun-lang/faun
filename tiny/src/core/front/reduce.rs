@@ -25,7 +25,7 @@ impl Front<'_, '_> {
         let result = self.types.root(self.instances[id].result);
         if result == DATA
             && owned == 0
-            && s.types.len() <= 24
+            && s.repr.len() <= 24
             && s.blocks.len() <= 16
             && s.code
                 .iter()
@@ -90,7 +90,7 @@ impl Front<'_, '_> {
         }
         s.code.truncate(s.code.len() - 2);
         s.operands.truncate(wide(args.0));
-        s.types.truncate(tree);
+        s.repr.truncate(tree);
         let rename = |v| tree + wide(v) - 1;
         for inst in view {
             match inst {
@@ -98,7 +98,7 @@ impl Front<'_, '_> {
                 _ => s.bind(inst, INT),
             };
         }
-        Some(s.types.len() - 1)
+        Some(s.repr.len() - 1)
     }
 }
 

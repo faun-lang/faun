@@ -1,6 +1,6 @@
 pub(crate) mod owned;
 
-use super::{Args, Bin, Block, End, Inst, Ssa, Ty, wide};
+use super::{Args, Bin, Block, End, Inst, Repr, Ssa, Ty, wide};
 use super::{
     check::{BOOL, INT, LAST, U64},
     front::Data,
@@ -26,6 +26,21 @@ impl Args {
 
 fn id(n: usize) -> u32 {
     n.try_into().unwrap()
+}
+
+impl Repr {
+    #[inline]
+    pub(super) fn of(ty: Ty) -> Self {
+        use crate::check::*;
+        match ty {
+            F64 => Self::Double,
+            DOUBLES => Self::Doubles,
+            DATA | FLAGS | WORDS..=RECORDS | EMPTY | RECORD | TEXT | TEXTS | TRY_WORDS => {
+                Self::Pointer
+            }
+            _ => Self::Word,
+        }
+    }
 }
 
 impl Ssa {
@@ -74,7 +89,7 @@ impl Ssa {
         self.arity = 0;
         self.copies = false;
         self.loops = 0;
-        self.types.clear();
+        self.repr.clear();
         self.open.clear();
         self.start(None);
     }
@@ -139,12 +154,24 @@ impl Ssa {
     }
 
     #[inline]
-    pub(super) fn value(&mut self, ty: Ty) -> usize {
-        let value = self.types.len();
+    fn layout(&mut self, value: usize, ty: Ty) -> Repr {
         if ty > LAST {
-            self.open.push(value);
+            self.open.push((id(value), ty));
+            Repr::Pending
+        } else {
+            Repr::of(ty)
         }
-        self.types.push(ty);
+    }
+
+    pub(super) fn refine(&mut self, value: usize, ty: Ty) {
+        self.repr[value] = self.layout(value, ty);
+    }
+
+    #[inline]
+    pub(super) fn value(&mut self, ty: Ty) -> usize {
+        let value = self.repr.len();
+        let repr = self.layout(value, ty);
+        self.repr.push(repr);
         value
     }
 

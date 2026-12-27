@@ -120,12 +120,12 @@ impl Front<'_, '_> {
                 let i = self.typed(INT, next)?;
                 self.take(Comma)?;
                 let j = self.typed(INT, next)?;
-                let list = self.copy_list(v);
+                let list = self.copy_list(v, t);
                 self.ssa.call(ARG_NAT + 21, &[list, i, j], t)
             } else {
                 let (x, u) = self.expr(next)?;
                 (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
-                let list = self.copy_list(v);
+                let list = self.copy_list(v, t);
                 self.ssa.call(ARG_NAT + 22, &[list, x], t)
             };
             self.end_args()?;
@@ -153,7 +153,7 @@ impl Front<'_, '_> {
             };
             self.end_args()?;
             (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
-            let list = self.copy_list(v);
+            let list = self.copy_list(v, t);
             return Some((self.ssa.call(ARG_NAT + 29, &[list, i, x], t), t));
         }
         let mut bound = if t == EMPTY {
@@ -309,7 +309,7 @@ impl Front<'_, '_> {
         // Each loop slot starts with its own copy, even in a fold over (xs, xs).
         let mut initial = |(v, t): Value| {
             if matches!(self.types.root(t), WORDS..=LONGS) {
-                (self.copy_list(v), t)
+                (self.copy_list(v, t), t)
             } else {
                 (v, t)
             }
@@ -377,7 +377,7 @@ impl Front<'_, '_> {
                     before.code.end -= 1;
                     debug_assert_eq!(self.ssa.code[crate::wide(before.code.end)].0, dst);
                 }
-                self.ssa.types[acc.0] = ty;
+                self.ssa.refine(acc.0, ty);
                 let add = if ty == F64 { Bin::FAdd } else { Bin::Add };
                 let sum = self.ssa.binary(add, acc.0, x.0, ty);
                 if ty == crate::check::U32 {
@@ -398,13 +398,13 @@ impl Front<'_, '_> {
                 let no = self.ssa.start(None);
                 step = self
                     .ssa
-                    .join(test, yes, step, no, acc.0, self.ssa.types[acc.0]);
+                    .join(test, yes, step, no, acc.0, if op == Sum { ty } else { INT });
             }
             self.ssa.loop_end(header, i, step, None);
             if op == Sum {
                 return Some((acc.0, ty));
             }
-            self.ssa.types[output?] = list;
+            self.ssa.refine(output?, list);
             if filtered {
                 let length = self.ssa.int(-1);
                 self.ssa.store(output?, length, acc.0);
@@ -446,7 +446,7 @@ impl Front<'_, '_> {
                 let length = self.ssa.int(-1);
                 self.ssa.store(output?, length, acc.0);
                 let list = list_of(ty)?;
-                self.ssa.types[output?] = list;
+                self.ssa.refine(output?, list);
                 return Some((output?, list));
             }
             return Some(acc);
@@ -468,8 +468,8 @@ impl Front<'_, '_> {
                 let (state, value) = self.split(result)?;
                 let ty = self.types.common(init.1, state.1)?;
                 let list = list_of(self.types.root(value.1))?;
-                self.ssa.types[i + 1] = ty;
-                self.ssa.types[dst] = list;
+                self.ssa.refine(i + 1, ty);
+                self.ssa.refine(dst, list);
                 self.ssa.store(dst, i, value.0);
                 if let Some(mark) = checkpoint
                     && !matches!(list, RECORDS | TEXTS)
@@ -482,7 +482,7 @@ impl Front<'_, '_> {
             let ty = self.types.root(result.1);
             self.ssa.store(dst, i, result.0);
             if op == RunningFold {
-                self.ssa.types[i + 1] = self.types.common(ty, init.1)?;
+                self.ssa.refine(i + 1, self.types.common(ty, init.1)?);
                 self.ssa.loop_end(header, i, result.0, None);
             } else {
                 self.ssa.loop_end(header, i, i + 1, None);
@@ -494,18 +494,18 @@ impl Front<'_, '_> {
                 return Some((self.ssa.call(FLATTEN, &[dst], ty), ty));
             }
             let list = list_of(ty)?;
-            self.ssa.types[dst] = list;
+            self.ssa.refine(dst, list);
             return Some((dst, list));
         }
         let (x, y) = self
             .split(result)
             .map_or((result, None), |(x, y)| (x, Some(y)));
         let t = self.types.common(a.1, x.1)?;
-        self.ssa.types[i + 1] = t;
+        self.ssa.refine(i + 1, t);
         let value = match (b, y) {
             (Some(b), Some(y)) => {
                 let u = self.types.common(b.1, y.1)?;
-                self.ssa.types[i + 2] = u;
+                self.ssa.refine(i + 2, u);
                 self.pair((i + 1, t), (i + 2, u))?
             }
             (None, None) => (i + 1, t),

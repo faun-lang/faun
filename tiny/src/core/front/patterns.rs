@@ -122,7 +122,7 @@ impl<'a> Front<'a, '_> {
             self.ssa.literals.extend(words);
             self.ssa.code.truncate(start);
             self.inputs.truncate(base);
-            self.ssa.types.truncate(self.ssa.types.len() - len);
+            self.ssa.repr.truncate(self.ssa.repr.len() - len);
             let end = self.ssa.literals.len().try_into().ok()?;
             let dst = self.ssa.bind(Inst::Literal(first, end), t);
             self.bounds.insert(dst, Length::Exact(len));

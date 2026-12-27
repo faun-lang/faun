@@ -134,9 +134,9 @@ impl Code {
 // Every recursive call must refer to a seeded or earlier value. The only
 // other work allowed in a step is arithmetic on those values.
 fn step(id: usize, body: &Ssa, width: usize, result: usize) -> Option<(Vec<Operation>, usize)> {
-    let mut numbers = vec![None; body.types.len()];
-    let mut offsets = vec![None; body.types.len()];
-    let mut slots = vec![None; body.types.len()];
+    let mut numbers = vec![None; body.repr.len()];
+    let mut offsets = vec![None; body.repr.len()];
+    let mut slots = vec![None; body.repr.len()];
     let mut ops = vec![];
     let mut calls = 0;
     for (value, inst) in &body.code[body.blocks[2].range()] {

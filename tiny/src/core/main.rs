@@ -50,14 +50,26 @@ pub(crate) enum Bin {
     Uge,
 }
 
+// Registers and memory use one word per value. Floating-point lists
+// have the same stride but supply values to the floating-point registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Repr {
+    Word,
+    Double,
+    Pointer,
+    Doubles,
+    Pending,
+}
+
 // Entry block 0. Parameters occupy first arity values. Other blocks
 // take one parameter from Jump, or consecutive parameters from Pair or Triple.
 // Each instruction defines one value.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Ssa {
     arity: usize,
-    types: Vec<Ty>,
-    open: Vec<usize>, // values with a type the rest of the function can decide
+    repr: Vec<Repr>,
+    open: Vec<(u32, Ty)>, // deferred type constraints for this function
     blocks: Vec<Block>,
     operands: Vec<usize>,
     literals: Vec<i64>,
