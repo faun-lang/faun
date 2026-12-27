@@ -72,7 +72,7 @@ impl Code {
             ..Self::default()
         };
         code.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
-        for _ in 0..5 {
+        for _ in 0..6 {
             code.out.extend([0x6a, 0]); // heap state below argc
         }
         code.external(0xe8, entry);
