@@ -11,7 +11,13 @@ pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut impl Build) -
         input = *source;
     }
     let source = match module.exprs[input] {
-        Expr::Items(v) => Source::Items(expression(module, v, out, None)),
+        Expr::Items(v, length) => {
+            let ptr = expression(module, v, out, None);
+            if length == Some(0) {
+                return out.bind(Inst::Num(0));
+            }
+            Source::Items(ptr, length)
+        }
         _ => Source::Range(expression(module, input, out, None)),
     };
     out.fold(source, |out, item, acc| {

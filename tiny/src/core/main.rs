@@ -33,7 +33,7 @@ pub(crate) enum Expr<'a> {
     Param(usize),
     Resolved(usize, Vec<usize>),
     Range(usize),
-    Items(usize),
+    Items(usize, Option<usize>),
     Literal(Vec<i64>),
     Map(usize, usize),
     Filter(usize, usize),
@@ -89,7 +89,9 @@ use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, time::Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
-    let mode = args.next().ok_or("expected ssa, barb or parse")?;
+    let mode = args
+        .next()
+        .ok_or("expected [front-](barb|ssa), front-stream[-barb] or parse")?;
     let jobs = env::var("TINY_JOBS").map_or(Ok(1), |v| v.parse::<usize>())?;
     if !(1..=64).contains(&jobs) {
         return Err("TINY_JOBS must be 1..64".into());
@@ -115,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected SOURCES -o OUTPUT".into());
     };
     if inputs.is_empty() || flag != "-o" {
-        return Err("expected [front-](barb|ssa) SOURCES -o OUTPUT".into());
+        return Err("expected a mode and SOURCES -o OUTPUT".into());
     }
     build(inputs, path, jobs, &mode)
 }
@@ -127,9 +129,9 @@ fn build(
     mode: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let barb = match mode {
-        "barb" | "front-barb" => true,
-        "ssa" | "front-ssa" => false,
-        _ => return Err("expected [front-](barb|ssa)".into()),
+        "barb" | "front-barb" | "front-stream-barb" => true,
+        "ssa" | "front-ssa" | "front-stream" => false,
+        _ => return Err("expected [front-](barb|ssa) or front-stream[-barb]".into()),
     };
     let start = Instant::now();
     let files;
@@ -142,7 +144,10 @@ fn build(
         let read = start.elapsed();
         package = front::load(root, text)?;
         let parsed = start.elapsed();
-        let module = front::check(&package)?;
+        if mode.starts_with("front-stream") {
+            return stream(&package, barb, path, start, [read, parsed]);
+        }
+        let module = front::check(&package, None)?;
         let reachable = (0..module.funs.len()).map(|i| (0, i)).collect();
         (vec![module], reachable, read, parsed)
     } else {
@@ -162,6 +167,31 @@ fn build(
     emit(&functions, path, start, [read, parsed, checked])
 }
 
+fn stream(
+    files: &[front::File],
+    barb: bool,
+    path: &str,
+    start: Instant,
+    [read, parsed]: [std::time::Duration; 2],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut code = native::Code::new(0);
+    front::check(
+        files,
+        Some(&mut |id, module, fun| {
+            code.push(id, &lower::lower(module, fun, barb));
+        }),
+    )?;
+    let done = start.elapsed();
+    let count = code.count();
+    write_image(
+        &code.finish(),
+        count,
+        path,
+        start,
+        [read, parsed, done, done],
+    )
+}
+
 fn emit(
     functions: &[Ssa],
     path: &str,
@@ -170,13 +200,29 @@ fn emit(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let lowered = start.elapsed();
     let image = native::emit(functions, 0);
+    write_image(
+        &image,
+        functions.len(),
+        path,
+        start,
+        [read, parsed, checked, lowered],
+    )
+}
+
+fn write_image(
+    image: &[u8],
+    count: usize,
+    path: &str,
+    start: Instant,
+    [read, parsed, checked, lowered]: [std::time::Duration; 4],
+) -> Result<(), Box<dyn std::error::Error>> {
     let compiled = start.elapsed();
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o755)
         .open(path)?
-        .write_all(&image)?;
+        .write_all(image)?;
     let written = start.elapsed();
     if env::var_os("TINY_TIME").is_some() {
         eprintln!(
@@ -187,7 +233,7 @@ fn emit(
             lowered.as_nanos(),
             compiled.as_nanos(),
             written.as_nanos(),
-            functions.len()
+            count
         );
     }
     Ok(())
@@ -231,7 +277,33 @@ fn parse_all(files: &[String], jobs: usize) -> Result<Vec<Module<'_>>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_all;
+    use super::{Inst, front, lower, parse_all};
+
+    #[test]
+    fn keep_length_facts_after_releasing_the_callee() {
+        for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 0))] {
+            let path = format!("{}/stream/{name}.fn", env!("CARGO_MANIFEST_DIR"));
+            let files = front::load(&path, std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut loads = (0, 0);
+            let module = front::check(
+                &files,
+                Some(&mut |_, module, fun| {
+                    for block in lower::lower(module, fun, false).blocks {
+                        for (_, inst) in block.code {
+                            match inst {
+                                Inst::Length(_) => loads.0 += 1,
+                                Inst::Read(..) => loads.1 += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+            assert!(module.exprs.is_empty() && module.funs.is_empty());
+            assert_eq!(loads, expected, "{name}");
+        }
+    }
 
     #[test]
     fn retry_when_a_chunk_ends_inside_a_definition() {

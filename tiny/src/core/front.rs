@@ -62,6 +62,14 @@ enum Arg {
     Callback(Def),
 }
 
+// A completed specialization can tell the caller how long its list is,
+// even after its expression tree has been released.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Length {
+    Exact(usize),
+    Parameter(usize),
+}
+
 type Scope<'a> = HashMap<&'a str, Def>;
 
 // Most functions have just one instance. Look only at the other signatures
@@ -69,10 +77,14 @@ type Scope<'a> = HashMap<&'a str, Def>;
 struct Instance {
     args: Vec<Arg>,
     result: usize,
+    length: Option<Length>,
     previous: Option<usize>,
 }
 
-struct Front<'a> {
+type Sink<'s> = &'s mut dyn FnMut(usize, &Module<'_>, &Fun<'_>);
+
+struct Front<'a, 's> {
+    sink: Option<Sink<'s>>,
     files: &'a [File],
     names: Vec<Scope<'a>>,
     heads: Vec<Vec<Option<usize>>>,
@@ -82,7 +94,7 @@ struct Front<'a> {
     out: Module<'a>,
 }
 
-pub(super) fn check(files: &[File]) -> Result<Module<'_>> {
+pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Module<'a>> {
     let mut names = vec![Scope::new(); files.len()];
     let mut exports = vec![Scope::new(); files.len()];
     for (m, file) in files.iter().enumerate() {
@@ -96,6 +108,7 @@ pub(super) fn check(files: &[File]) -> Result<Module<'_>> {
         .filter(|(m, _)| *m == 0)
         .ok_or("missing main!")?;
     let mut front = Front {
+        sink,
         files,
         names,
         heads: files
@@ -119,7 +132,7 @@ struct Frame<'a, 's> {
     instance: usize,
 }
 
-impl<'a> Front<'a> {
+impl<'a> Front<'a, '_> {
     fn instance(&mut self, (file, item): Def, args: Vec<Arg>) -> Result<Value> {
         let head = &mut self.heads[file][item];
         let mut next = *head;
@@ -135,6 +148,7 @@ impl<'a> Front<'a> {
         self.instances.push(Instance {
             args,
             result: self.types.fresh(0),
+            length: None,
             previous: head.replace(id),
         });
         self.compile((file, item), id)?;
@@ -149,32 +163,55 @@ impl<'a> Front<'a> {
         };
         let name = c.name.text(&file.source);
         let mut params = file.parameters(c.patterns)?;
-        let entry = id == 0;
-        let arity = if entry {
-            1
-        } else {
-            self.instances[id].args.len()
-        };
-        if params.len() != arity || (!entry && name.ends_with('!')) {
+        let arity = self.instances[id].args.len() + usize::from(id == 0);
+        if params.len() != arity || (id != 0 && name.ends_with('!')) {
             return Err(format!("invalid call to {name}"));
         }
-        self.out.funs.push(Fun {
-            name,
-            params: vec![],
-            body: 0,
-        });
+        let start = self.out.exprs.len();
+        if self.sink.is_none() {
+            self.out.funs.push(Fun {
+                name,
+                params: vec![],
+                body: 0,
+            });
+        }
         let frame = Frame {
             file: m,
             params: &params,
             element: None,
             instance: id,
         };
-        self.out.funs[id].body = self.body(&frame, c.results, ty)?;
+        let body = self.body(&frame, c.results, ty)?;
         // Parameters with known targets generate direct calls. Erase those parameters.
         let mut kinds = self.instances[id].args.iter();
         params.retain(|_| matches!(kinds.next(), Some(Arg::Data(_))));
-        self.out.funs[id].params = params;
+        if self.types.root(ty) == ITEMS {
+            self.instances[id].length = self.length(body);
+        }
+        let fun = Fun { name, params, body };
+        if let Some(send) = &mut self.sink {
+            send(id, &self.out, &fun);
+            self.out.exprs.truncate(start);
+        } else {
+            self.out.funs[id] = fun;
+        }
         Ok(())
+    }
+
+    fn length(&self, value: usize) -> Option<Length> {
+        match &self.out.exprs[value] {
+            Expr::Literal(values) => Some(Length::Exact(values.len())),
+            Expr::Param(i) => Some(Length::Parameter(*i)),
+            Expr::If(_, yes, no) => {
+                let left = self.length(*yes)?;
+                (self.length(*no) == Some(left)).then_some(left)
+            }
+            Expr::Resolved(fun, args) => match self.instances[*fun].length? {
+                Length::Parameter(i) => self.length(args[i]),
+                exact @ Length::Exact(_) => Some(exact),
+            },
+            _ => None,
+        }
     }
 
     fn body(&mut self, frame: &Frame<'_, 'a>, results: ast::Results, ty: usize) -> Result<usize> {
@@ -314,7 +351,11 @@ impl<'a> Front<'a> {
         }
         let (input, ty) = self.expr(f, id)?;
         if self.types.root(ty) == ITEMS {
-            return Ok(self.add(Expr::Items(input)));
+            let length = match self.length(input) {
+                Some(Length::Exact(n)) => Some(n),
+                _ => None,
+            };
+            return Ok(self.add(Expr::Items(input, length)));
         }
         self.types.unify(ty, RANGE)?;
         Ok(match self.out.exprs[input] {

@@ -123,8 +123,8 @@ fn body(terms: &mut impl Iterator<Item = Term>, ssa: &mut Ssa) -> usize {
 
 #[derive(Clone, Copy)]
 enum Source {
-    Range(usize), // exclusive bound
-    Items(usize), // pointer to length followed by signed words
+    Range(usize),                // exclusive bound
+    Items(usize, Option<usize>), // pointer to length followed by signed words
 }
 
 // Barb numbers its bindings before lowering. Reserve the same SSA names
@@ -138,7 +138,7 @@ struct Fold {
 
 impl Fold {
     fn new(start: usize, source: Source) -> Self {
-        let load = usize::from(matches!(source, Source::Items(_)));
+        let load = usize::from(matches!(source, Source::Items(..)));
         let index = start + load + 1;
         Self {
             index,
@@ -178,7 +178,8 @@ impl Build for Ssa {
         let ids = Fold::new(self.values, source);
         let bound = match source {
             Source::Range(n) => n,
-            Source::Items(ptr) => self.bind(Inst::Length(ptr)),
+            Source::Items(ptr, None) => self.bind(Inst::Length(ptr)),
+            Source::Items(_, Some(n)) => self.bind(Inst::Num(i64::try_from(n).unwrap())),
         };
         let zero = self.bind(Inst::Num(0));
         let header = self.blocks.len();
@@ -187,7 +188,7 @@ impl Build for Ssa {
         self.values += 2;
         let test = self.bind(Inst::Binary(Bin::Lt, ids.index, bound));
         let work = self.start(None);
-        if let Source::Items(ptr) = source {
+        if let Source::Items(ptr, _) = source {
             let item = self.bind(Inst::Read(ptr, ids.index));
             debug_assert_eq!(ids.item, item);
         }

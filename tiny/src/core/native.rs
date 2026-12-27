@@ -8,47 +8,18 @@ const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 
 pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
-    let mut x = Code {
-        out: vec![0; HEADERS],
-        labels: vec![0; functions.len()],
-        links: Vec::new(),
-        data: Vec::new(),
-        arity: 0,
-        frame: false,
-        rax: None,
-    };
-    x.out.extend([0x41, 0x5f]); // pop r15
-    x.link(0xe8, entry);
-    x.out.extend([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
+    let mut code = Code::new(entry);
     for (id, f) in functions.iter().enumerate() {
-        let calls = f
-            .blocks
-            .iter()
-            .flat_map(|b| &b.code)
-            .filter(|(_, i)| matches!(i, Inst::Call(target, _) if *target == id))
-            .count();
-        x.function(id, f, 0, if calls <= 2 { 4 } else { 1 });
+        code.push(id, f);
     }
-    for (at, target) in x.links {
-        let delta = x.labels[target].wrapping_sub(at + 4);
-        x.out[at..at + 4].copy_from_slice(&delta.to_le_bytes()[..4]);
-    }
-    // Keep literal lists in the read-only image. Each LEA points to the
-    // length word, so passing a list takes one register.
-    for (at, items) in x.data {
-        let offset = x.out.len() - at - 4;
-        x.out[at..at + 4].copy_from_slice(&offset.to_le_bytes()[..4]);
-        x.out.extend(items.len().to_le_bytes());
-        for item in items {
-            x.out.extend(item.to_le_bytes());
-        }
-    }
-    headers(&mut x.out, BASE + HEADERS);
-    x.out
+    code.finish()
 }
 
-struct Code {
+#[derive(Default)]
+pub(crate) struct Code {
     out: Vec<u8>,
+    starts: Vec<usize>,
+    calls: Vec<(usize, usize)>,
     labels: Vec<usize>,
     links: Vec<(usize, usize)>,
     data: Vec<(usize, Vec<i64>)>,
@@ -57,7 +28,71 @@ struct Code {
     rax: Option<usize>,
 }
 
+fn patch(out: &mut [u8], at: usize, target: usize) {
+    let delta = target.wrapping_sub(at + 4);
+    out[at..at + 4].copy_from_slice(&delta.to_le_bytes()[..4]);
+}
+
 impl Code {
+    pub(crate) fn new(entry: usize) -> Self {
+        let mut code = Self {
+            out: vec![0; HEADERS],
+            ..Self::default()
+        };
+        code.out.extend([0x41, 0x5f]); // pop r15
+        code.external(0xe8, entry);
+        code.out.extend([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
+        code
+    }
+
+    // Resolve local branches now. Calls can refer to functions whose
+    // signatures are known but whose bodies are still being checked.
+    pub(crate) fn push(&mut self, id: usize, f: &Ssa) {
+        if self.starts.len() <= id {
+            self.starts.resize(id + 1, 0);
+        }
+        self.starts[id] = self.out.len();
+        let calls = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.code)
+            .filter(|(_, i)| matches!(i, Inst::Call(target, _) if *target == id))
+            .count();
+        self.function(id, f, 0, if calls <= 2 { 4 } else { 1 });
+        for (at, target) in self.links.drain(..) {
+            patch(&mut self.out, at, self.labels[target]);
+        }
+        self.labels.clear();
+    }
+
+    pub(crate) const fn count(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub(crate) fn finish(mut self) -> Vec<u8> {
+        for (at, target) in self.calls {
+            patch(&mut self.out, at, self.starts[target]);
+        }
+        // Keep literal lists in the read-only image. Each LEA points to the
+        // length word, so passing a list takes one register.
+        for (at, items) in self.data {
+            let offset = self.out.len() - at - 4;
+            self.out[at..at + 4].copy_from_slice(&offset.to_le_bytes()[..4]);
+            self.out.extend(items.len().to_le_bytes());
+            for item in items {
+                self.out.extend(item.to_le_bytes());
+            }
+        }
+        headers(&mut self.out, BASE + HEADERS);
+        self.out
+    }
+
+    fn external(&mut self, opcode: u8, target: usize) {
+        self.out.push(opcode);
+        self.calls.push((self.out.len(), target));
+        self.out.extend([0; 4]);
+    }
+
     fn link(&mut self, opcode: u8, target: usize) {
         self.out.push(opcode);
         self.links.push((self.out.len(), target));
@@ -100,9 +135,6 @@ impl Code {
     )]
     // Expand small recursive functions up to four levels before making a call.
     fn function(&mut self, id: usize, f: &Ssa, depth: usize, limit: usize) {
-        if depth == 0 {
-            self.labels[id] = self.out.len();
-        }
         self.arity = f.arity;
         let shared = loop_uses(f);
         // A back edge can read a capture again. Preserve the earlier registers
@@ -352,12 +384,16 @@ impl Code {
             if restart.is_none() && self.frame {
                 self.out.push(0xc9);
             }
-            self.link(0xe9, restart.unwrap_or(fun));
+            if let Some(start) = restart {
+                self.link(0xe9, start);
+            } else {
+                self.external(0xe9, fun);
+            }
         } else {
             if let Some((body, depth, limit)) = inline {
                 self.function(fun, body, depth, limit);
             } else {
-                self.link(0xe8, fun);
+                self.external(0xe8, fun);
             }
             if args.len() > ARGS {
                 self.out.extend([0x48, 0x81, 0xc4]);

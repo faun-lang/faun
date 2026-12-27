@@ -7,7 +7,7 @@ import sys
 
 stock, tiny = sys.argv[1:]
 here = Path(__file__).parent
-modes = ("front-ssa", "front-barb")
+modes = ("front-ssa", "front-barb", "front-stream", "front-stream-barb")
 
 
 def check(source, folder, cases):
@@ -23,6 +23,7 @@ def check(source, folder, cases):
             assert int(p.stderr.split()[-1]) == 8, p.stderr
         executables.append(image)
     assert executables[1].read_bytes() == executables[2].read_bytes()
+    assert executables[3].read_bytes() == executables[4].read_bytes()
     for count in cases:
         outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5)
                    for exe in executables]
@@ -30,7 +31,10 @@ def check(source, folder, cases):
         assert len({(p.returncode, p.stdout, p.stderr) for p in outputs}) == 1, (source, outputs)
 
 
-for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn"]:
+for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn",
+             *sorted((here / "stream").glob("*.fn"))]:
+    if path.name == "inputs.fn":
+        continue
     with TemporaryDirectory() as work:
         check(path, Path(work), [0, 1, 2, 3, 6, 10])
         print(path, "ok")
@@ -51,3 +55,12 @@ with TemporaryDirectory() as work:
             p = run([tiny, mode, source, "-o", out], capture_output=True)
             assert p.returncode == 1 and not out.exists() and b"panicked" not in p.stderr, (call, p)
     print("import, callback, arity and type errors ok")
+
+# A failed check after a callee was emitted must leave no partial executable.
+with TemporaryDirectory() as work:
+    folder = Path(work)
+    source = folder / "late.fn"
+    source.write_text("twice(x) -> x * 2\nmain!(h) -> h.exit!(U8.wrap(twice(1) + False))\n")
+    image = folder / "late"
+    p = run([tiny, "front-stream", source, "-o", image], capture_output=True)
+    assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p

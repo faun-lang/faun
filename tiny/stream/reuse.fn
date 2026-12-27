@@ -1,0 +1,5 @@
+import inputs {forward}
+
+score(flag) -> forward([7]).sum() + forward(if flag then [4, 5] else [8, 9, 10]).sum()
+
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size() > 2)))

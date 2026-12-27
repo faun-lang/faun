@@ -189,3 +189,40 @@ elements. A separate generated program has 4,093 pipelines in 8,186
 reachable functions. The harness times both tiny paths on that program
 and checks the resulting images. Subtract `check_ns` from `lower_ns` in
 the CSV files to get the time spent lowering.
+
+## Finishing one specialization at a time
+
+In [fixed.fn](stream/fixed.fn), the imported function `fixed` returns
+three elements on either branch. Another import, `forward`, returns its
+argument. The caller can use 3 as a loop bound even after the checker has
+discarded both resolved bodies.
+
+```sh
+out=$(mktemp -d)
+cargo build --release --locked -p faun-tiny --bin tiny-core
+target/release/tiny-core front-stream tiny/stream/fixed.fn -o "$out/ssa"
+target/release/tiny-core front-stream-barb tiny/stream/fixed.fn -o "$out/barb"
+cmp "$out/ssa" "$out/barb"
+```
+
+The compiler registers a specialization before checking its body. This
+gives recursive calls a function number. Once a body checks, the compiler
+saves the result length if it knows it. The length can be a constant or
+the length of a particular parameter. Callers substitute their own argument
+for that parameter. If two branches disagree or a recursive call has no
+summary yet, the caller reads the length at runtime. A known empty input
+still evaluates its producer and skips the loop.
+
+Both streaming modes emit code as each body finishes. `front-stream`
+builds SSA directly. `front-stream-barb` goes through structured terms
+first. Each mode then releases that body's resolved expressions and SSA.
+The emitter patches local branches immediately. Calls and references to
+literal data wait until final assembly. The output file is created only
+after the whole check succeeds.
+
+Streaming runs on one thread and keeps the parsed files, signatures,
+summaries and unfinished callers in memory. In `TINY_TIME` output the
+third and fourth timestamps coincide at the end of combined checking,
+lowering and function emission. The fifth includes the final patching.
+The two schedules order functions differently. Compare the two IR paths
+within a schedule when checking for identical executable bytes.

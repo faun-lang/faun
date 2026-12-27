@@ -101,7 +101,7 @@ def verify(args):
             sources.append((path.stem + "/filter", text.replace(".keep_if(", ".filter("), MODES[1:]))
         for label, source, modes in sources:
             images = []
-            for mode in modes:
+            for mode in (*modes, "front-stream", "front-stream-barb"):
                 with TemporaryDirectory() as work:
                     image, _ = build(args, mode, label, source, Path(work))
                     if mode != "stock":
@@ -109,9 +109,10 @@ def verify(args):
                     for count in (1, 2, 3, 7, 17):
                         execute(image, path.stem, count)
                         checked += 1
-            (same if images[0] == images[1] else different).append(label)
+            identical = images[0] == images[1] and images[2] == images[3]
+            (same if identical else different).append(label)
     print(f"{checked} exit codes and empty output streams verified, including tiny's filter alias")
-    print(f"Tiny images identical for {len(same)} cases, different for {len(different)}", *different)
+    print(f"Tiny images identical within each schedule for {len(same)} cases, different for {len(different)}", *different)
     if different:
         raise ValueError("the paths emitted different code")
     for invalid in ("xs.keep_if(|x| x + 1).sum()", "xs.map(|x| x > 0).sum()",
@@ -119,7 +120,7 @@ def verify(args):
                     "xs.map(|x| [x]).sum()", "xs.keep_if(|x, y| True).sum()",
                     "List.range(False).sum()", "xs.map(|x| x + 1)"):
         text = f"result(xs) -> {invalid}\nmain!(h) -> h.exit!(U8.wrap(result(List.range(5))))\n"
-        for mode in MODES[1:]:
+        for mode in (*MODES[1:], "front-stream", "front-stream-barb"):
             with TemporaryDirectory() as work:
                 build(args, mode, invalid, text, Path(work), reject=True)
 
