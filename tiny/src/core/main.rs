@@ -23,6 +23,7 @@ pub(crate) enum Bin {
     URem,
     Xor,
     And,
+    Or,
     Shl,
     Shr,
     FCompare(u8),

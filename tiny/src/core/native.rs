@@ -323,7 +323,13 @@ impl Code {
                             && !op.floating()
                             && !matches!(
                                 op,
-                                Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem | Bin::Xor | Bin::And
+                                Bin::Div
+                                    | Bin::Rem
+                                    | Bin::UDiv
+                                    | Bin::URem
+                                    | Bin::Xor
+                                    | Bin::And
+                                    | Bin::Or
                             )
                             && once
                             && *b == *value
@@ -690,6 +696,7 @@ impl Code {
         } else {
             let code = match op {
                 Bin::And => 0x23,
+                Bin::Or => 0x0b,
                 Bin::Xor => 0x33,
                 Bin::Add => 3,
                 Bin::Sub => 0x2b,

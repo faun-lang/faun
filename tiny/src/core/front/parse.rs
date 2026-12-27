@@ -271,7 +271,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(match self.kind() {
             Number | Minus | Kind::Decimal => {
                 let start = self.frame.at;
-                self.take(Minus);
+                if self.take(Minus).is_some() && !matches!(self.kind(), Number | Kind::Decimal) {
+                    let (v, t) = self.expr(6, next)?;
+                    self.types.unify(t, INT)?;
+                    let zero = self.emit(Expr::Num(0));
+                    return Some((self.emit(Expr::Binary(Bin::Sub, zero, v)), INT));
+                }
                 if DIRECT && self.take(Kind::Decimal).is_some() {
                     let n = self
                         .frame
@@ -344,6 +349,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             remaining = remaining.checked_sub(1)?;
             self.frame.at += 1;
+            let op = match op {
+                None if matches!(self.types.root(v.1), U64 | INT) => {
+                    Some(if prec == 1 { Bin::Or } else { Bin::And })
+                }
+                _ => op,
+            };
             if let Some(op) = op {
                 if prec == 3 && comparison {
                     return None;
