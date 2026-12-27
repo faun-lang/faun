@@ -304,20 +304,19 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(())
     }
 
-    fn constrain<'b>(&mut self, id: usize, sig: &'b super::index::Signature) -> Option<()> {
-        let mut bindings = FxHashMap::default();
-        let mut resolve = |ty: &'b Type, actual: Option<Ty>| match ty {
-            Type::Data(t) => Some(*t),
+    fn constrain(&mut self, id: usize, sig: super::index::Signature<'_>) -> Option<()> {
+        let mut bindings = Vec::new();
+        let mut resolve = |ty: Type, actual: Option<Ty>| match ty {
+            Type::Data(t) => Some(Ty::from(t)),
             Type::Variable(name, list) => {
-                let value = if let Some(&t) = bindings.get(name) {
-                    t
-                } else {
+                // Variables are numbered in order of first use.
+                let i = usize::from(name);
+                if i == bindings.len() {
                     let t = actual?;
-                    let t = if *list { loops::item(t)? } else { t };
-                    bindings.insert(name, t);
-                    t
-                };
-                if *list {
+                    bindings.push(if list { loops::item(t)? } else { t });
+                }
+                let value = *bindings.get(i)?;
+                if list {
                     loops::list_of(value)
                 } else {
                     Some(value)
@@ -325,27 +324,31 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             _ => None,
         };
-        for (p, ty) in sig.args.iter().enumerate() {
+        for (p, &ty) in sig.args.iter().enumerate() {
             let arg = &mut self.args[self.instances[id].args().start + p];
             match (*arg, ty) {
-                (Arg::Data(INT), Type::Data(t @ U64))
-                | (Arg::Data(EMPTY), Type::Data(t @ WORDS..=LONGS)) => *arg = Arg::Data(*t),
+                (Arg::Data(t), Type::Data(u))
+                    if matches!((t, Ty::from(u)), (INT, U64) | (EMPTY, WORDS..=LONGS)) =>
+                {
+                    *arg = Arg::Data(u.into())
+                }
                 (Arg::Pair(a, b), Type::Pair(x, y)) => {
-                    self.types.unify(a, *x)?;
-                    self.types.unify(b, *y)?;
+                    self.types.unify(a, x.into())?;
+                    self.types.unify(b, y.into())?;
                 }
                 (Arg::Data(t), _) => {
                     let expected = resolve(ty, Some(self.types.root(t)))?;
                     self.types.unify(t, expected)?;
                 }
-                (Arg::Callback(def), Type::Callback(params, result)) => {
+                (Arg::Callback(def), Type::Callback(start, n)) => {
+                    let (params, result) = sig.callback(start, n);
                     let args = params
                         .iter()
-                        .map(|t| resolve(t, None).map(Arg::Data))
+                        .map(|&t| resolve(t, None).map(Arg::Data))
                         .collect::<Option<Vec<_>>>()?;
                     let fresh = self.instances.len();
                     let (id, actual) = self.instance(def, &args)?;
-                    if DIRECT && id == fresh && matches!(**result, Type::Variable(..)) {
+                    if DIRECT && id == fresh && matches!(result, Type::Variable(..)) {
                         self.force(id)?;
                     }
                     let expected = resolve(result, Some(self.types.root(actual)))?;
@@ -355,23 +358,23 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
         }
         let result = if let Type::Pair(a, b) = sig.result {
-            self.results.insert(id, (a, b));
+            self.results.insert(id, (a.into(), b.into()));
             PAIR
         } else {
-            resolve(&sig.result, None)?
+            resolve(sig.result, None)?
         };
         self.types.unify(self.instances[id].result, result)
     }
 
     // Specialization can give two distinct type variables the same machine
     // type. Keep their identities through parameters, list heads and calls.
-    fn check_callbacks(&mut self, id: usize, sig: &super::index::Signature) -> Option<()> {
+    fn check_callbacks(&mut self, id: usize, sig: super::index::Signature<'_>) -> Option<()> {
         use crate::Inst;
-        fn variable(ty: &Type) -> Option<&str> {
+        fn variable(ty: &Type) -> Option<u16> {
             let Type::Variable(name, _) = ty else {
                 return None;
             };
-            Some(name)
+            Some(*name)
         }
         let args = &self.args[self.instances[id].args()];
         if !sig.args.iter().any(|t| variable(t).is_some()) {
@@ -379,7 +382,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         let mut origin = vec![None; self.ssa.values];
         let mut slot = 0;
-        for (&arg, ty) in args.iter().zip(&sig.args) {
+        for (&arg, ty) in args.iter().zip(sig.args) {
             if matches!(arg, Arg::Data(_)) {
                 origin[slot] = variable(ty);
             }
@@ -392,14 +395,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if let Inst::Call(callee, values) = inst
                 && let Some(f) = self.instances.get(*callee)
                 && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
-                && let Type::Callback(params, output) = &sig.args[p]
+                && let Type::Callback(start, n) = sig.args[p]
             {
+                let (params, output) = sig.callback(start, n);
                 for (&x, ty) in values.iter().zip(params) {
                     if origin[x] != variable(ty) {
                         return self.types.fail("wrong generic callback argument");
                     }
                 }
-                origin[*v] = variable(output);
+                origin[*v] = variable(&output);
             }
         }
         Some(())

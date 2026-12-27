@@ -16,7 +16,6 @@ use faun_syntax::{
 };
 use rustc_hash::FxHashMap;
 pub(crate) use signature::{Signature, Type};
-use std::cell::OnceCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(u32);
@@ -41,7 +40,7 @@ pub(crate) struct Index<'a> {
     pub(crate) natural: Option<peano::Natural<'a>>,
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, Ty)>,
-    signatures: Vec<(usize, OnceCell<Option<Signature>>)>,
+    signatures: Vec<Type>,
     validated: bool,
 }
 
@@ -334,7 +333,7 @@ impl<'a> Index<'a> {
             *cursor
         };
         let signature = sig.map(|s| token_at(s.span.start));
-        let d = Def {
+        let mut d = Def {
             matched: module.tree[clause.patterns]
                 .iter()
                 .any(|&p| match module.tree[p] {
@@ -356,11 +355,11 @@ impl<'a> Index<'a> {
                 .map_err(|_| "too many parameters")?,
             ..Def::default()
         };
-        self.declare(d, signature, continues)?;
         if let Some(sig) = sig {
-            let resolved = self.types(self.source, &module.tree, sig);
-            self.signatures.last_mut().unwrap().1 = OnceCell::from(resolved);
+            // A signature outside the native subset only matters if called.
+            d.signature = self.types(&module.tree, sig).unwrap_or(u32::MAX);
         }
+        self.declare(d, signature, continues)?;
         Ok(clause.results.otherwise.is_none()
             || module.tree[clause.patterns]
                 .iter()
@@ -403,8 +402,11 @@ impl<'a> Index<'a> {
             (start + 2 < d.start() && self.tokens[start].text(self.source) == name)
                 .then_some(())
                 .ok_or_else(|| format!("signature does not match {name}"))?;
-            self.signatures.push((start, OnceCell::new()));
-            d.signature = u32::try_from(self.signatures.len()).unwrap();
+            if !self.validated {
+                d.signature = self
+                    .simple_signature(start, d)
+                    .ok_or("expected a simple signature")?;
+            }
         }
         let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
         if self.names.insert(name, id).is_some() {
