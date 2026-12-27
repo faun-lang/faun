@@ -68,6 +68,12 @@ struct Reader<'a> {
 impl Domain for Reader<'_> {
     type Value = Rc<Term>;
 
+    // The arithmetic limit counts expressions. Reading a shared term
+    // never expands it, even if the same term occurs on both sides.
+    fn read(&mut self, value: &Rc<Term>, _: &mut usize) -> Option<Rc<Term>> {
+        Some(Rc::clone(value))
+    }
+
     fn constant(&mut self, id: ConstId) -> Option<Rc<Term>> {
         let value = self
             .evaluator

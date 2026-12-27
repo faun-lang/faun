@@ -31,9 +31,7 @@ pub(crate) fn step(
 ) -> Option<Vec<usize>> {
     let params = program.params(walk).len();
     let fields = program.fields(arm.ctor).len();
-    let remaining = super::STEP_WORK.checked_sub(params + fields)?;
-    let mut args = vec![None; params];
-    args.extend((0..fields).map(Some));
+    let args = (0..params + fields).map(|at| at.checked_sub(params));
     let mut step = Step {
         walk,
         subject,
@@ -42,7 +40,7 @@ pub(crate) fn step(
         children: vec![],
         helper: &mut helper,
     };
-    super::run(program, &mut step, arm.body, args, remaining, 0)?;
+    super::inspect(program, &mut step, arm.body, args)?;
     if matches!(step.input, Input::Fold(_))
         && (step.reads == 0 || step.reads != step.children.len())
     {

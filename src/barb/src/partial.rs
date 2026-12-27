@@ -12,6 +12,7 @@ pub(super) use step::{Input, step};
 
 use super::{
     Arm, Atom, Body, ConstId, Constant, ConstantView, CtorId, Expr, ExprId, FnId, Program, Range,
+    TypeId,
 };
 
 /// Eight steps and a final case, as for a fold over eight elements.
@@ -75,13 +76,25 @@ pub(super) enum Branch<V> {
     /// Inspect reachable arms for calls. The tag can be known even
     /// when the fields bound by its arm are all unknown.
     Visit(Option<CtorId>, V),
+    /// Keep a fact about a match only if every arm returns it.
+    Agree {
+        field: fn(TypeId) -> V,
+        same: fn(&V, &V) -> bool,
+    },
+}
+
+impl<V: PartialEq> Branch<V> {
+    pub(super) fn agree(field: fn(TypeId) -> V) -> Self {
+        Self::Agree { field, same: V::eq }
+    }
 }
 
 pub(super) trait Domain {
     type Value: Clone;
 
     /// Trees charge for copying their nodes. Shared values copy a reference.
-    fn read(&mut self, value: &Self::Value, _remaining: &mut usize) -> Option<Self::Value> {
+    fn read(&mut self, value: &Self::Value, remaining: &mut usize) -> Option<Self::Value> {
+        *remaining = remaining.checked_sub(1)?;
         Some(value.clone())
     }
 
@@ -94,6 +107,18 @@ pub(super) trait Domain {
         depth: usize,
     ) -> Option<Call<Self::Value>>;
     fn branch(&mut self, value: &Self::Value, arms: &[Arm]) -> Option<Branch<Self::Value>>;
+}
+
+/// Check a single body without expanding callees. Charge its inputs
+/// before building the scope, even when the body never reads them.
+pub(super) fn inspect<D: Domain>(
+    program: &Program,
+    domain: &mut D,
+    body: Body,
+    args: impl ExactSizeIterator<Item = D::Value>,
+) -> Option<D::Value> {
+    let remaining = STEP_WORK.checked_sub(args.len())?;
+    run(program, domain, body, args.collect(), remaining, 0)
 }
 
 pub(super) fn run<D: Domain>(
@@ -172,46 +197,58 @@ impl<'a, D: Domain> Evaluation<'a, D> {
         }
     }
 
-    fn matched(&mut self, on: Atom, arms: Range, scope: &mut Vec<D::Value>) -> Option<D::Value> {
+    /// Each arm sees the same outer bindings. In particular a field cannot
+    /// inherit a fact about a binding at the same level in an earlier arm.
+    fn arm(
+        &mut self,
+        arm: &Arm,
+        scope: &mut Vec<D::Value>,
+        fields: impl ExactSizeIterator<Item = D::Value>,
+    ) -> Option<D::Value> {
         let mark = scope.len();
+        self.remaining = self.remaining.checked_sub(fields.len())?;
+        scope.extend(fields);
+        let result = self.body(arm.body, scope);
+        scope.truncate(mark);
+        result
+    }
+
+    fn matched(&mut self, on: Atom, arms: Range, scope: &mut Vec<D::Value>) -> Option<D::Value> {
         let value = &scope[on.0.index()];
-        let selected = |ctor| self.program.arm(arms, ctor);
-        let arms = self.program.arms(arms);
-        let result = match self.domain.branch(value, arms)? {
-            Branch::Take(ctor, fields) => {
-                let arm = selected(ctor)?;
-                scope.extend(fields);
-                self.body(arm.body, scope)?
+        let p = self.program;
+        let selected = |ctor| p.arm(arms, ctor);
+        let fields = |arm: &Arm| p.fields(arm.ctor).iter().copied();
+        let arms = p.arms(arms);
+        match self.domain.branch(value, arms)? {
+            Branch::Take(ctor, values) => self.arm(selected(ctor)?, scope, values.into_iter()),
+            Branch::Visit(Some(tag), unknown) => {
+                let arm = selected(tag)?;
+                self.arm(arm, scope, fields(arm).map(|_| unknown.clone()))
             }
-            Branch::Visit(tag, unknown) => {
-                let reachable = match tag {
-                    Some(ctor) => std::slice::from_ref(selected(ctor)?),
-                    None => arms,
-                };
-                let mut result = unknown.clone();
-                for arm in reachable {
-                    let fields = self.program.fields(arm.ctor).len();
-                    self.remaining = self.remaining.checked_sub(fields)?;
-                    scope.resize(mark + fields, unknown.clone());
-                    result = self.body(arm.body, scope)?;
-                    scope.truncate(mark);
+            Branch::Visit(None, unknown) => {
+                for arm in arms {
+                    self.arm(arm, scope, fields(arm).map(|_| unknown.clone()))?;
                 }
-                if tag.is_some() { result } else { unknown }
+                Some(unknown)
+            }
+            Branch::Agree { field, same } => {
+                let (first, rest) = arms.split_first()?;
+                let value = self.arm(first, scope, fields(first).map(field))?;
+                for arm in rest {
+                    same(&value, &self.arm(arm, scope, fields(arm).map(field))?).then_some(())?;
+                }
+                Some(value)
             }
             Branch::Cases(build) => {
                 let subject = Box::new(self.domain.read(value, &mut self.remaining)?);
                 let mut cases = Vec::new();
                 for arm in arms {
-                    if !self.program.fields(arm.ctor).is_empty() {
-                        return None;
-                    }
-                    cases.push((arm.ctor, self.body(arm.body, scope)?));
-                    scope.truncate(mark);
+                    p.fields(arm.ctor).is_empty().then_some(())?;
+                    let body = self.arm(arm, scope, std::iter::empty())?;
+                    cases.push((arm.ctor, body));
                 }
-                build(subject, cases)
+                Some(build(subject, cases))
             }
-        };
-        scope.truncate(mark);
-        Some(result)
+        }
     }
 }

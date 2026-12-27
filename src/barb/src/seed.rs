@@ -21,8 +21,9 @@
 //! A parameter is a seed if every read of it appends to it, joins it before
 //! another list, passes it to another seed, or returns it.
 
+use super::partial::{self, Branch, Call, Domain};
 use super::recognised::Recognised;
-use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
+use super::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, SequenceOperation};
 use super::{Scope, copy};
 
 /// Rewrites calls that build a list from an empty seed to start from the list
@@ -76,12 +77,13 @@ impl Builders {
                 let Some(seed) = builders.seed(id) else {
                     continue;
                 };
-                let check = Check {
-                    program,
+                let mut check = Check {
                     recognised,
                     builders: &builders,
                 };
-                if !check.builds_onto(id, seed) {
+                let args = (0..program.params(id).len()).map(|at| at == seed);
+                let body = program.function(id).body().expect("a candidate");
+                if partial::inspect(program, &mut check, body, args) != Some(true) {
                     candidates[id.index()].remove(0);
                     dropped = true;
                 }
@@ -117,92 +119,38 @@ fn candidates(program: &Program, recognised: &Recognised, id: FnId) -> Vec<usize
         .collect()
 }
 
-#[derive(PartialEq, Eq)]
-enum Reading {
-    Unread,
-    /// Returns one of the lists, possibly with more elements after it.
-    Extended,
-    Otherwise,
-}
-
+/// A true value starts with the original seed. Keep that fact through
+/// a conditional only when all arms agree. Inspecting the seed, storing
+/// it in a constructor, or passing it anywhere else invalidates the proof.
 struct Check<'a> {
-    program: &'a Program,
     recognised: &'a Recognised,
     builders: &'a Builders,
 }
 
-impl Check<'_> {
-    fn builds_onto(&self, id: FnId, seed: usize) -> bool {
-        let body = self.program.function(id).body().expect("a candidate");
-        let arity = self.program.params(id).len();
-        self.returns_built(body, arity, &mut vec![seed])
+impl Domain for Check<'_> {
+    type Value = bool;
+
+    fn constant(&mut self, _: ConstId) -> Option<bool> {
+        Some(false)
     }
 
-    /// Returns whether `body` returns one of the lists in `built`, extended at
-    /// its end, and uses them in no other way. The first binding of `body` is
-    /// at level `base`.
-    fn returns_built(&self, body: Body, base: usize, built: &mut Vec<usize>) -> bool {
-        let outer = built.len();
-        let bindings = self.program.bindings(body.bindings);
-        let mut holds = true;
-        for (at, &binding) in bindings.iter().enumerate() {
-            match self.reading(binding, built) {
-                Reading::Unread => {}
-                Reading::Extended => built.push(base + at),
-                Reading::Otherwise => {
-                    holds = false;
-                    break;
-                }
-            }
-        }
-        holds = holds
-            && match self.program.expr(body.tail) {
-                Expr::Match(on, arms) if !built.contains(&on.0.index()) => {
-                    let level = base + bindings.len();
-                    self.program.arms(arms).iter().all(|arm| {
-                        let fields = self.program.fields(arm.ctor).len();
-                        self.returns_built(arm.body, level + fields, built)
-                    })
-                }
-                _ => self.reading(body.tail, built) == Reading::Extended,
-            };
-        built.truncate(outer);
-        holds
+    fn construct(&mut self, _: CtorId, fields: Vec<bool>) -> Option<bool> {
+        (!fields.contains(&true)).then_some(false)
     }
 
-    fn reading(&self, expr: ExprId, built: &[usize]) -> Reading {
-        let is_built = |atom: &Atom| built.contains(&atom.0.index());
-        match self.program.expr(expr) {
-            Expr::Atom(atom) if is_built(&atom) => Reading::Extended,
-            Expr::Call(callee, args) => {
-                let args = self.program.atoms(args);
-                let read = args.iter().filter(|atom| is_built(atom)).count();
-                let onto = extended(self.recognised, self.builders, callee);
-                match (read, onto) {
-                    (0, _) => Reading::Unread,
-                    (1, Some(onto)) if is_built(&args[onto]) => Reading::Extended,
-                    _ => Reading::Otherwise,
-                }
-            }
-            Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) | Expr::Match(..) => {
-                let read = super::walk::nested(self.program, [expr])
-                    .flat_map(|inner| super::walk::operands(self.program, inner))
-                    .any(|atom| is_built(&atom));
-                if read {
-                    Reading::Otherwise
-                } else {
-                    Reading::Unread
-                }
-            }
-        }
+    fn call(&mut self, callee: FnId, args: Vec<bool>, _: usize) -> Option<Call<bool>> {
+        let Some(read) = args.iter().position(|&built| built) else {
+            return Some(Call::Return(false));
+        };
+        let onto = match self.recognised.sequence(callee) {
+            Some(SequenceOperation::Append | SequenceOperation::Prepend) => 0,
+            _ => self.builders.seed(callee)?,
+        };
+        (read == onto && !args[read + 1..].contains(&true)).then_some(Call::Return(true))
     }
-}
 
-/// Returns the parameter that the result of `callee` starts with.
-fn extended(recognised: &Recognised, builders: &Builders, callee: FnId) -> Option<usize> {
-    match recognised.sequence(callee) {
-        Some(SequenceOperation::Append | SequenceOperation::Prepend) => Some(0),
-        _ => builders.seed(callee),
+    fn branch(&mut self, &built: &bool, _: &[Arm]) -> Option<Branch<bool>> {
+        (!built).then(|| Branch::agree(|_| false))
     }
 }
 
@@ -430,28 +378,13 @@ impl Seeding<'_> {
         let Some(seed) = self.builders.seed(callee) else {
             return false;
         };
-        let definition = |atom: Atom| {
-            let level = atom.0.index();
-            level
-                .checked_sub(base)
-                .map_or_else(
-                    || self.written.get(level).copied().flatten(),
-                    |at| Some(bindings[at]),
-                )
-                .map(|id| self.program.expr(id))
-        };
-        let args = self.program.atoms(args);
-        self.is_empty_list(self.program.params(callee)[seed], definition(args[seed]))
-    }
-
-    fn is_empty_list(&self, list: super::TypeId, value: Option<Expr>) -> bool {
-        let Some(shape) = super::sequence::sequence(self.program, list) else {
-            return false;
-        };
-        match value {
-            Some(Expr::Con(ctor, _)) => ctor == shape.empty,
-            Some(Expr::Static(id)) => self.program.constant(id).constructor() == shape.empty,
-            _ => false,
-        }
+        let level = self.program.atoms(args)[seed].0.index();
+        let definition = level.checked_sub(base).map_or_else(
+            || self.written.get(level).copied().flatten(),
+            |at| bindings.get(at).copied(),
+        );
+        let list = self.program.params(callee)[seed];
+        let shape = super::sequence::sequence(self.program, list).expect("a builder seed");
+        definition.and_then(|id| self.program.constructor_of(id)) == Some(shape.empty)
     }
 }

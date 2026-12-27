@@ -3074,3 +3074,66 @@ fn dropping_a_constant_prefix_reuses_existing_cells_only_on_short_lists() {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum Otherwise {
+    Keep,
+    Drop,
+    Double,
+}
+fn conditional_builder(
+    p: &mut Program,
+    w: &Walks,
+    append: FnId,
+    join: FnId,
+    other: Otherwise,
+) -> FnId {
+    let build = p.declare("build", &[w.bool_, w.list, w.nat], w.list);
+    p.define(build, |b, args| {
+        let chosen = b.match_(args[0], w.bool_, |b, ctor, _| {
+            if ctor == w.true_ {
+                return b.call(append, &[args[1], args[2]]);
+            }
+            match other {
+                Otherwise::Keep => args[1],
+                Otherwise::Drop => b.con(w.nil, &[]),
+                Otherwise::Double => b.call(join, &[args[1], args[1]]),
+            }
+        });
+        b.call(append, &[chosen, args[2]])
+    });
+    build
+}
+
+/// A conditional binding can carry the seed through to the next append.
+/// If one branch drops it or reads it twice, the join must stay outside.
+#[test]
+fn passes_a_prefix_through_agreeing_builder_arms_only() {
+    for other in [Otherwise::Keep, Otherwise::Drop, Otherwise::Double] {
+        let (mut p, w) = walks();
+        let append = lists::append(&mut p, w.list);
+        let join = lists::prepend(&mut p, w.list);
+        let build = conditional_builder(&mut p, &w, append, join, other);
+        let caller = p.declare("caller", &[w.bool_, w.list, w.nat], w.list);
+        p.define(caller, |b, args| {
+            let empty = b.con(w.nil, &[]);
+            let suffix = b.call(build, &[args[0], empty, args[2]]);
+            b.call(join, &[args[1], suffix])
+        });
+        crate::fixture::enter(&mut p, &[caller]);
+        let original = p.clone();
+        crate::seed::seed(&mut p);
+        validate(&p).unwrap();
+        let retained = usize::from(!matches!(other, Otherwise::Keep));
+        assert_eq!(super::calls_to(&p, caller, join), retained);
+        for tag in [w.true_, w.false_] {
+            let args = vec![
+                Value(tag, vec![]),
+                w.list_of(&p, &[3, 5]),
+                crate::tests::nat(&p, w.nat, 7),
+            ];
+            let expected = run(&original, caller, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, caller, args, &mut vec![]), expected);
+        }
+    }
+}

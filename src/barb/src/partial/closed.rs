@@ -60,7 +60,6 @@ pub(crate) fn closed(
     expr: ExprId,
     scope: &mut Vec<Level>,
 ) -> Level {
-    let mark = scope.len();
     let mut deps = Dependencies {
         program,
         pure,
@@ -69,8 +68,6 @@ pub(crate) fn closed(
         given: false,
     };
     let result = Evaluation::new(program, &mut deps, super::STEP_WORK, 0).expr(expr, scope);
-    // A failing arm can leave its locals in scope.
-    scope.truncate(mark);
     result.map_or(Level::Open, |_| deps.value())
 }
 

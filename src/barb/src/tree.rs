@@ -1,5 +1,6 @@
 //! Recognize recursive functions that build or read trees.
-use super::{Atom, Body, Expr, FnId, Program, TypeId, TypeShape, type_shape};
+use super::partial::{self, Branch, Call, Domain};
+use super::{Arm, ConstId, CtorId, FnId, Program, TypeId, TypeShape, type_shape};
 
 /// What a definition does with a recursive tree whose other fields are scalars.
 ///
@@ -117,7 +118,7 @@ pub(super) fn role(
         recurses: false,
         constructs: false,
     };
-    if scan.body(body, params.to_vec()).is_some()
+    if partial::inspect(program, &mut scan, body, params.iter().copied()).is_some()
         && (role == TreeRole::Reader || scan.recurses && scan.constructs)
     {
         role
@@ -136,70 +137,43 @@ struct Scan<'a> {
     constructs: bool,
 }
 
-impl Scan<'_> {
-    fn body(&mut self, body: Body, mut scope: Vec<TypeId>) -> Option<TypeId> {
-        for &id in self.program.bindings(body.bindings) {
-            scope.push(self.expr(self.program.expr(id), &scope)?);
-        }
-        self.expr(self.program.expr(body.tail), &scope)
+impl Domain for Scan<'_> {
+    type Value = TypeId;
+
+    fn constant(&mut self, value: ConstId) -> Option<TypeId> {
+        let value = self.program.constant(value);
+        let owner = value.owner();
+        // A builder may store a constant tree. A reader must only read
+        // descendants of its argument.
+        (owner != self.tree
+            || self.role == TreeRole::Builder
+            || self.program.fields(value.constructor()).is_empty())
+        .then_some(owner)
     }
 
-    fn match_(&mut self, on: Atom, arms: super::Range, scope: &[TypeId]) -> Option<TypeId> {
-        if scope[on.0.index()] == self.tree && self.role != TreeRole::Reader {
-            return None;
-        }
-        let mut result = None;
-        for arm in self.program.arms(arms) {
-            let mut inner = scope.to_vec();
-            inner.extend_from_slice(self.program.fields(arm.ctor));
-            let found = self.body(arm.body, inner)?;
-            if result.is_some_and(|other| other != found) {
+    fn construct(&mut self, ctor: CtorId, fields: Vec<TypeId>) -> Option<TypeId> {
+        let owner = self.program.ctor(ctor).owner;
+        if owner == self.tree {
+            if self.role != TreeRole::Builder {
                 return None;
             }
-            result = Some(found);
+            self.constructs = true;
+        } else if fields.contains(&self.tree) {
+            return None;
         }
-        result
+        Some(owner)
     }
 
-    fn expr(&mut self, expr: Expr, scope: &[TypeId]) -> Option<TypeId> {
-        let ty = |atom: Atom| scope[atom.0.index()];
-        match expr {
-            Expr::Atom(atom) => Some(ty(atom)),
-            Expr::Static(value) => {
-                let value = self.program.constant(value);
-                let owner = value.owner();
-                // A constant tree is laid out at compile time with all its
-                // descendants, so a builder may store or return one. A reader
-                // may not use one, because it would read a tree that it wasn't
-                // passed.
-                (owner != self.tree
-                    || self.role == TreeRole::Builder
-                    || self.program.fields(value.constructor()).is_empty())
-                .then_some(owner)
-            }
-            Expr::Con(ctor, args) => {
-                let owner = self.program.ctor(ctor).owner;
-                if owner == self.tree {
-                    if self.role != TreeRole::Builder {
-                        return None;
-                    }
-                    self.constructs = true;
-                } else if self.program.atoms(args).iter().any(|&a| ty(a) == self.tree) {
-                    return None;
-                }
-                Some(owner)
-            }
-            Expr::Call(callee, args) => {
-                if callee == self.id {
-                    self.recurses = true;
-                } else if !self.recognized.is_recognised(callee)
-                    || self.program.atoms(args).iter().any(|&a| ty(a) == self.tree)
-                {
-                    return None;
-                }
-                Some(self.program.function(callee).result)
-            }
-            Expr::Match(on, arms) => self.match_(on, arms, scope),
+    fn call(&mut self, callee: FnId, args: Vec<TypeId>, _: usize) -> Option<Call<TypeId>> {
+        if callee == self.id {
+            self.recurses = true;
+        } else if !self.recognized.is_recognised(callee) || args.contains(&self.tree) {
+            return None;
         }
+        Some(Call::Return(self.program.function(callee).result))
+    }
+
+    fn branch(&mut self, &ty: &TypeId, _: &[Arm]) -> Option<Branch<TypeId>> {
+        (ty != self.tree || self.role == TreeRole::Reader).then(|| Branch::agree(|ty| ty))
     }
 }
