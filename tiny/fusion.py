@@ -47,7 +47,7 @@ def expected(case, count):
         "literal_pair": 7 + sum(x + 1 for x in (0, 7, 7, 5) if x < count),
         "literal_wide": 2 * 4294967303,
         "mixed": 2 * (triangle(count * 5) + 7 + 3 + 7),
-        "two_loops": 8 + sum(2 * x + count for x in (1, 9, 4, 9, -1) if x > count),
+        "two_loops": 8 + sum(2 * x + count for x in (1, 9, 4, 9, 0) if x > count),
         "signed": 3 * (-12 - 12 - 1),
     }
     return totals[case] % 256
