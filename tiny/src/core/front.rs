@@ -415,22 +415,33 @@ impl<'a> Front<'a, '_> {
             }
             slot += self.slots(arg);
         }
-        for (v, inst) in &self.ssa.code {
-            if let Inst::Read(list, _) = inst {
-                origin[*v] = origin[wide(*list)];
-            }
-            if let Inst::Call(callee, values) = inst
-                && let Some(f) = self.instances.get(*callee)
-                && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
-                && let Type::Callback(start, n) = sig.args[p]
-            {
-                let (params, output) = sig.callback(start, n);
-                for (&x, ty) in values.get(&self.ssa.operands).iter().zip(params) {
-                    if origin[x] != variable(*ty) {
-                        return self.types.fail("wrong generic callback argument");
-                    }
+        for (i, block) in self.ssa.blocks.iter().enumerate() {
+            for (v, inst) in &self.ssa.code[block.range()] {
+                if let Inst::Read(list, _) = inst {
+                    origin[*v] = origin[wide(*list)];
                 }
-                origin[*v] = variable(output);
+                if let Inst::Call(callee, values) = inst
+                    && let Some(f) = self.instances.get(*callee)
+                    && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
+                    && let Type::Callback(start, n) = sig.args[p]
+                {
+                    let (params, output) = sig.callback(start, n);
+                    for (&x, ty) in values.get(&self.ssa.operands).iter().zip(params) {
+                        if origin[x] != variable(*ty) {
+                            return self.types.fail("wrong generic callback argument");
+                        }
+                    }
+                    origin[*v] = variable(output);
+                }
+            }
+            if let crate::End::Jump(join, value) = block.end {
+                let param = self.ssa.blocks[join].param?;
+                // The second arm ends immediately before its join.
+                origin[param] = if join == i + 1 && origin[param] != origin[value] {
+                    None
+                } else {
+                    origin[value]
+                };
             }
         }
         if let Type::Variable(name, false) = sig.result
@@ -481,6 +492,7 @@ impl<'a> Front<'a, '_> {
         } else {
             crate::End::Return(body)
         };
+        self.ssa.finish(end);
         if d.signature != 0
             && self.args[self.instances[id].args()]
                 .iter()
@@ -488,7 +500,6 @@ impl<'a> Front<'a, '_> {
         {
             self.check_callbacks(id, body, file.signature(d)?)?;
         }
-        self.ssa.finish(end);
         if self.fuse && id == 0 {
             // Finish all reachable instances before assigning IDs to fused builders.
             let entry = std::mem::take(&mut self.ssa);

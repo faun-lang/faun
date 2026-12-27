@@ -204,3 +204,15 @@ apply(f, x) -> {body}
 main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
 """)
         reject(source)
+
+with TemporaryDirectory() as work:
+    source = Path(work) / "conditional.fn"
+    source.write_text("""choose : (a, a, a -> b, Bool) -> b
+choose(x, y, f, test) -> if test then f(x) else f(y)
+main!(h) -> h.exit!(U8.wrap(choose(3, 7, |n| n + 1, h.args!().size() > 1)))
+""")
+    check(source, Path(work), [0, 1])
+    valid = source.read_text()
+    for name in ("x", "y"):
+        source.write_text(valid.replace(f"f({name})", name))
+        reject(source)
