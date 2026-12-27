@@ -39,6 +39,15 @@ enum Expression {
     Truncate(barb::float::Format, ValueId),
 }
 
+/// Only the lookup key changes. Keep the instruction's operand order.
+fn ordered(a: ValueId, b: ValueId, commutative: bool) -> [ValueId; 2] {
+    if commutative && a.index() > b.index() {
+        [b, a]
+    } else {
+        [a, b]
+    }
+}
+
 pub(crate) fn common(mut program: Program) -> Program {
     let mut pass = Common {
         canonical: (0..program.values_count()).map(ValueId::at).collect(),
@@ -284,12 +293,27 @@ impl Common {
         let value = |value: ValueId| self.canonical[value.index()];
         let expression = match op {
             Op::AddressOf(data) => Expression::Address(data),
-            Op::Binary { op, left, right } => Expression::Binary(op, value(left), value(right)),
+            Op::Binary { op, left, right } => {
+                let swap = matches!(
+                    op,
+                    Binary::Add
+                        | Binary::Mul
+                        | Binary::MulHigh
+                        | Binary::And
+                        | Binary::Or
+                        | Binary::Xor
+                );
+                let [a, b] = ordered(value(left), value(right), swap);
+                Expression::Binary(op, a, b)
+            }
             Op::Compare {
                 relation,
                 left,
                 right,
-            } => Expression::Compare(relation, value(left), value(right)),
+            } => {
+                let [a, b] = ordered(value(left), value(right), relation == Relation::Equal);
+                Expression::Compare(relation, a, b)
+            }
             Op::Convert { value: from } => Expression::Convert(value(from)),
             Op::Shift {
                 direction,

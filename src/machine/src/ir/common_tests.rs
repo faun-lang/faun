@@ -390,3 +390,34 @@ fn clearing_a_full_table_in_one_arm_keeps_its_values_local() {
     });
     validate(&common(p)).unwrap();
 }
+
+#[test]
+fn shares_swapped_operands_only_for_commutative_operations() {
+    for (op, expected) in [(Binary::Mul, 1), (Binary::Xor, 1), (Binary::Monus, 2)] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::Word, 7);
+            let y = b.constant(Class::Word, 3);
+            let first = b.binary(op, x, y);
+            let second = b.binary(op, y, x);
+            let sum = b.binary(Binary::Add, first, second);
+            b.ret(&[sum]);
+        });
+        assert_eq!(count_binary(&checked(&p), op), expected);
+    }
+    for (relation, expected) in [(super::Relation::Equal, 1), (super::Relation::Less, 2)] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::Word, 7);
+            let y = b.constant(Class::Word, 3);
+            let first = b.compare(relation, x, y);
+            let second = b.compare(relation, y, x);
+            let sum = b.binary(Binary::Add, first, second);
+            b.ret(&[sum]);
+        });
+        assert_eq!(
+            count(&checked(&p), |o| matches!(o, Op::Compare { .. })),
+            expected
+        );
+    }
+}
