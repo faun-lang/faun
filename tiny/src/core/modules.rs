@@ -130,6 +130,9 @@ impl<'a> Package<'a> {
             return Err("only one recursive type is supported".into());
         }
 
+        if scopes.iter().filter(|s| s.record.is_some()).count() > 1 {
+            return Err("only one record layout is supported".into());
+        }
         self.link(&mut scopes)?;
         Ok(scopes)
     }

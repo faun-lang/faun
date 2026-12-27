@@ -1,4 +1,4 @@
-//! Read a clause once per specialization. Values are SSA numbers during
+//! Values are SSA numbers during
 //! direct emission and expression indices when a caller needs a summary.
 use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
 use crate::{
@@ -161,6 +161,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 (self.take(TypeIdent)? == "U8").then_some(())?;
                 self.method(Ident, "wrap")?;
                 let v = self.expr(0, if DIRECT { 128 } else { 512 })?;
+                self.types.scalar(v.1)?;
                 self.end_args()?;
                 v
             }
@@ -581,6 +582,41 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return None;
         }
         let (id, t) = self.instance(def, args)?;
+        // Inline small array readers. A call inside a loop otherwise saves
+        // every live register for each element.
+        if DIRECT
+            && self.depth == 0
+            && id != self.frame.id
+            && self.data.is_none()
+            && matches!(self.types.root(t), INT | U64 | F64)
+            && args
+                .iter()
+                .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | WORDS..=LONGS)))
+            && args.iter().any(|a| matches!(a, Arg::Data(WORDS..=LONGS)))
+        {
+            let (file, d) = self.definition(def);
+            if d.end - d.start <= 32
+                && d.signature != 0
+                && file.tokens[d.start + 2 * arity + 2].kind == Arrow
+                && !file.tokens[d.start..d.end]
+                    .iter()
+                    .any(|t| t.kind == Kind::KwReturn)
+            {
+                let caller = self.frame;
+                self.frame = super::Frame::new(file, d.start + 2, id, self.locals.len(), 0);
+                let start = self.instances[id].args.start;
+                for (p, &slot) in values.iter().enumerate() {
+                    self.local(p, self.args[start + p], slot)?;
+                }
+                self.depth += 1;
+                let v = self.body(d.end, next)?;
+                self.depth -= 1;
+                self.locals.truncate(self.frame.base);
+                self.frame = caller;
+                self.types.unify(t, v.1)?;
+                return Some(v);
+            }
+        }
         if !DIRECT
             && self.fuse
             && self.frame.element.is_none()
