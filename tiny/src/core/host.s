@@ -6,6 +6,8 @@ table:
   .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, fill-table
   .long print_fixed-table, signed_div-table, unsigned_div-table
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
+  .long cons-table, concat-table, slice-table
+  .long swap-table, append-table
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -466,6 +468,40 @@ flatten:
 4:
   ret
 
+swap:
+  mov rax, rdi
+  cmp rsi, [rdi]
+  jae 1f
+  cmp rdx, [rdi]
+  jae 1f
+  mov rbx, rsi
+  mov r14, rdx
+  mov rsi, [rdi]
+  call copy_words
+  mov rcx, [rax+rbx*8+8]
+  mov rdx, [rax+r14*8+8]
+  mov [rax+rbx*8+8], rdx
+  mov [rax+r14*8+8], rcx
+1:
+  ret
+
+append:
+  mov rbx, rsi
+  mov rsi, [rdi]
+  inc rsi
+  call copy_words
+  mov [rdi], rbx
+  ret
+
+copy_words:
+  mov r12, rdi
+  call array
+  add rdi, 8
+  lea rsi, [r12+8]
+  mov rcx, [r12]
+  rep movsq
+  ret
+
 # Pack one byte from each word. A shared list must survive the write.
 write_bytes:
   mov r8, [rdi]
@@ -491,4 +527,40 @@ write_bytes:
 3:
   add rsp, 4096
   xor eax, eax
+  ret
+
+# Immutable word lists. The shared copy loop leaves rax pointing to the result.
+cons:
+  mov r12, rdi
+  mov rbx, rsi
+  mov rsi, [rbx]
+  inc rsi
+  call array
+  mov [rdi+8], r12
+  add rdi, 16
+  jmp copy_right
+concat:
+  mov r12, rdi
+  mov rbx, rsi
+  mov rsi, [rbx]
+  add rsi, [r12]
+  call array
+  add rdi, 8
+  mov rcx, [r12]
+  lea rsi, [r12+8]
+  rep movsq
+copy_right:
+  mov rcx, [rbx]
+  lea rsi, [rbx+8]
+  rep movsq
+  ret
+slice:
+  mov r12, rdi
+  mov rsi, [rdi]
+  dec rsi
+  call array
+  add rdi, 8
+  mov rcx, r13
+  lea rsi, [r12+16]
+  rep movsq
   ret

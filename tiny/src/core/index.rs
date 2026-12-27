@@ -100,7 +100,7 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 });
             }
             Comma if depth == 1 && tokens[i + 1].kind != RParen => arity += 1,
-            CallParen if depth > 1 => depth -= 1,
+            CallParen | faun_syntax::lex::Kind::LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
         }
