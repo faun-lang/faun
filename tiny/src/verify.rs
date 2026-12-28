@@ -402,6 +402,22 @@ flag(i) -> i == 0"#,
 }
 
 #[test]
+fn projected_record_needs_no_pointer() {
+    let text = include_str!("../tests/programs/records/projected_fold.fn");
+    let program = build("main.fn", text).unwrap();
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+        for &(v, op) in &f.code {
+            assert!(!matches!(op, Inst::Host(Host::Record, _) | Inst::Field(..)));
+            if matches!(op, Inst::Record(..)) {
+                // The emitter only needs an address if a use survives.
+                assert!(!f.operands.contains(&v));
+            }
+        }
+    }
+}
+
+#[test]
 fn filtered_sum_joins_doubles() {
     assert!(verify(
         "main.fn",

@@ -624,8 +624,7 @@ impl Front<'_, '_> {
     ) -> Option<Loop> {
         let folding = matches!(op, Fold | FoldRight | Times);
         let base = self.members.len();
-        let record =
-            (folding && self.flat_record(init.1).is_some() && self.kind() == Bar).then_some(init.1);
+        let record = self.record_seed(init, op);
         match init.1 {
             _ if record.is_some() => {
                 self.record_members(init.0, init.1)?;
@@ -662,6 +661,17 @@ impl Front<'_, '_> {
             checkpoint,
             rows,
         })
+    }
+
+    // Splitting an existing pointer can force us to rebuild it on every call.
+    // Keep the fields if the seed is local or the lambda unpacks its state.
+    fn record_seed(&self, (v, t): Value, op: Op) -> Option<Ty> {
+        matches!(op, Fold | FoldRight | Times).then_some(())?;
+        self.flat_record(t)?;
+        (self.kind() == Bar).then_some(())?;
+        let first = self.frame.file.tokens.get(self.frame.at + 1)?;
+        let unpacked = op != FoldRight && first.kind == faun_syntax::lex::Kind::LBrace;
+        (unpacked || self.ssa.fields(v).is_some()).then_some(t)
     }
 
     // A lambda sees a record. The loop carries its scalar fields like a tuple.

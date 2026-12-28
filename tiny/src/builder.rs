@@ -164,6 +164,7 @@ impl Builder {
         debug_assert!((-SMALL..SMALL).contains(&n));
         self.bind(Inst::Num(n), NUM)
     }
+
     pub(crate) fn fields(&self, v: Val) -> Option<Args> {
         let i = self.records.binary_search_by_key(&v, |r| r.0).ok()?;
         Some(self.records[i].1)

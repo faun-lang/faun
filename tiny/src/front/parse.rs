@@ -525,6 +525,7 @@ impl<'a> Front<'a, '_> {
         );
         Some((Val::new(start), ty))
     }
+
     pub(super) fn branch(&mut self, limit: u16) -> Option<Value> {
         self.expression(limit, false)
     }
