@@ -37,7 +37,7 @@ table:
   entries host_start, floor, sort, trim, copy_state, keep_state
   entries host_start, extend, equal_numbers
   entries collect_start, cell
-  entries host_start, sort_numbers
+  entries host_start, claim, sort_numbers
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
@@ -813,6 +813,14 @@ copy_state:
   mov [r14+rcx*8], rax
   loop 1b
   mov rax, r14
+  ret
+
+claim:
+  test rsi, rsi
+  jz copy_list
+  cmp qword ptr [rdi-8], -1
+  je copy_list
+  mov rax, rdi
   ret
 
 copy_list:

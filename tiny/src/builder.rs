@@ -32,6 +32,7 @@ pub(crate) struct Builder {
     pub(crate) copies: bool,
     /// Whether a pattern names the end of a list.
     pub(crate) suffixes: bool,
+    pub(crate) moves: bool,
 }
 
 #[derive(Debug)]
@@ -94,6 +95,7 @@ impl Builder {
         self.loops = 0;
         self.copies = false;
         self.suffixes = false;
+        self.moves = false;
         self.start();
     }
 

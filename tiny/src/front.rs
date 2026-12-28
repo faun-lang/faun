@@ -9,6 +9,7 @@ mod host;
 mod lists;
 pub(super) mod loops;
 mod methods;
+mod moves;
 mod pairs;
 mod parse;
 mod patterns;
@@ -591,6 +592,10 @@ impl<'a, 's> Front<'a, 's> {
                 self.parameter(arg);
             }
         }
+        if matches!(transfer, Some(update::Transfer::Move(_))) {
+            self.ssa.moves = true;
+            self.ssa.value(NUM);
+        }
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
@@ -694,6 +699,9 @@ impl<'a, 's> Front<'a, 's> {
         self.summarize_length(id, result);
         if self.ssa.copies {
             self.updates(id);
+        }
+        if self.ssa.moves {
+            self.moves(id);
         }
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;

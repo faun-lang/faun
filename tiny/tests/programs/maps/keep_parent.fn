@@ -1,0 +1,15 @@
+# run: 1, 40
+State = {table: Map(Nat, Nat)}
+
+keep : (State, Nat) -> State
+keep(state, n) -> (
+  _ = state.table.insert(0, n)
+  state
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  before = List.range(n).fold(Map.empty, |m, k| m.insert(k, k))
+  state = keep({table: before}, n)
+  "${state.table.get(0).ok_or(1)}"
+))

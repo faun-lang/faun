@@ -467,5 +467,6 @@ routines! {
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
     Cell(INDEX) -> ANY,
+    Claim(LIST, INDEX) -> LIST,
     SortNumbers(LIST, NATS) -> LIST,
 }

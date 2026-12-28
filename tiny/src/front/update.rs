@@ -34,24 +34,26 @@ struct Ownership {
 // Unclassified calls can return any of their inputs.
 #[derive(Clone, Copy)]
 pub(super) enum Transfer {
+    Fill(u128),         // private accumulators, but the result can come from a list element
     Lists(u128, usize), // argument mask and result slot
     Pair([Ty; 2]),
     State(usize, Ty),
     Fields,
     Borrow,
+    // The last argument grants the callee permission to move the first.
+    Move(bool), // whether the result then owns its buffers too
 }
-use Transfer::{Borrow, Fields, Lists, Pair, State};
-
-fn list_slots(args: &[Arg]) -> Option<u128> {
-    (args.len() <= 128).then_some(())?;
-    args.iter().rev().try_fold(0, |mask, arg| match arg {
-        Arg::Data(INTS..=FLAGS) => Some(mask << 1 | 1),
-        Arg::Data(INT..=BOOL) => Some(mask << 1),
-        _ => None,
-    })
-}
+use Transfer::{Borrow, Fields, Fill, Lists, Move, Pair, State};
 
 impl Front<'_, '_> {
+    fn list_slots(&self, args: &[Arg]) -> Option<u128> {
+        args.iter().rev().try_fold(0, |mask, arg| match *arg {
+            Arg::Data(INTS..=FLAGS) => Some(mask << 1 | 1),
+            Arg::Data(t) if self.plain(t) => Some(mask << 1),
+            _ => None,
+        })
+    }
+
     // A record can't contain a list of its own type, even through another
     // record, but a type with constructors can.
     fn is_item(&self, t: Ty, list: Ty) -> bool {
@@ -73,12 +75,17 @@ impl Front<'_, '_> {
             return (matches && a != b && plain).then_some(Pair([*a, *b]));
         }
         if let [Arg::Data(list @ INTS..=END_RECORDS), rest @ ..] = args {
-            if *list <= FLAGS
-                && matches!(out, INTS..=FLAGS)
+            if matches!(out, INTS..=FLAGS)
                 && second.is_none()
-                && let Some(mask) = list_slots(args)
+                && args.len() <= 128
+                && let Some(mask) = self.list_slots(rest)
             {
-                return Some(Lists(mask, 0));
+                if *list <= FLAGS {
+                    return Some(Lists(mask << 1 | 1, 0));
+                }
+                if mask != 0 {
+                    return Some(Fill(mask << 1));
+                }
             }
             if rest
                 .iter()
@@ -105,7 +112,7 @@ impl Front<'_, '_> {
         scalar(t) || self.types.undecided(t)
     }
 
-    fn plain(&self, t: Ty) -> bool {
+    pub(super) fn plain(&self, t: Ty) -> bool {
         scalar(t)
             || matches!(t, RECORD..=END_RECORD)
                 && self
@@ -150,7 +157,7 @@ impl Front<'_, '_> {
         let copy =
             |f: &mut Self, i: usize, t| f.inputs[base + i] = f.copy_buffer(f.inputs[base + i], t);
         match transfer {
-            Lists(mut mask, _) => {
+            Lists(mut mask, _) | Fill(mut mask) => {
                 let start = self.instances[id].args().start;
                 while mask != 0 {
                     let i = crate::ssa::wide(mask.trailing_zeros());
@@ -167,6 +174,16 @@ impl Front<'_, '_> {
             }
             State(i, t) => copy(self, i, t),
             Fields => self.pass_fields(id, base)?,
+            Move(_) => {
+                self.ssa.moves |= self.frame.arity == 0;
+                if self.ssa.moves
+                    && self.instances[id].state & super::STARTED == 0
+                    && self.depth < 96
+                {
+                    self.force(id)?;
+                }
+                self.inputs.push(self.ssa.int(0));
+            }
             Borrow => (),
         }
         self.aggregates.get(&id)
@@ -216,7 +233,10 @@ impl Front<'_, '_> {
                 Some(Lists(_, i)) => proof.fresh |= bit(v + i),
                 Some(Pair(_)) => proof.fresh |= bit(v) | bit(v + 1),
                 Some(State(..)) => proof.fresh |= bit(v),
-                None if !scalar(self.instances[f.index()].result) => proof.shared |= inputs,
+                Some(Move(_) | Fill(_)) => proof.shared |= inputs,
+                None if !scalar(self.instances[f.index()].result) => {
+                    proof.shared |= inputs;
+                }
                 _ => (),
             },
             _ => (),
@@ -265,7 +285,7 @@ impl Front<'_, '_> {
     /// Whether a function can change a parameter in place or return it as its own.
     pub(super) fn owns(&self, id: usize, slot: usize) -> bool {
         match self.aggregates.get(&id).and_then(|a| a.transfer) {
-            Some(Lists(mask, _)) => mask & bit(Val::new(slot)) != 0,
+            Some(Lists(mask, _) | Fill(mask)) => mask & bit(Val::new(slot)) != 0,
             Some(Pair(_)) => slot < 2,
             _ => false,
         }
@@ -275,6 +295,7 @@ impl Front<'_, '_> {
         let (fresh, mut borrowed) = match self.aggregates.get(&id).and_then(|a| a.transfer) {
             Some(Lists(mask, _)) => (mask, if mask > 1 { mask } else { 0 }),
             Some(Pair(_)) => (3, 0),
+            Some(Fill(mask)) => (mask, 0),
             _ => (0, 0),
         };
         let proof = self.owners(fresh);

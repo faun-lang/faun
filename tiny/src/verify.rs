@@ -456,15 +456,45 @@ fill([x, *xs], ys) -> (
 )
 main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
     let program = build("main.fn", text).unwrap();
-    let f = &program.functions[&1];
+    let f = program.functions.values().find(|f| f.arity() == 3).unwrap();
     program.function(f).unwrap();
-    assert_eq!(f.arity(), 3);
     for b in &f.blocks {
         for &(_, op) in &f.code[b.range()] {
-            assert!(!matches!(op, Inst::Host(Host::Slice | Host::CopyList, _)));
+            assert!(!matches!(
+                op,
+                Inst::Host(Host::Suffix | Host::Sublist | Host::CopyList, _)
+            ));
             if let Inst::Call(_, args) = op {
                 assert_eq!(f.args(args)[0], Val::new(0));
             }
+        }
+    }
+}
+
+#[test]
+fn a_fold_can_move_a_table_until_the_caller_keeps_a_copy() {
+    for (ty, args) in [("Map", "i, i"), ("Set", "i")] {
+        for (result, owned) in [("after", 1), ("before", 0)] {
+            let text = format!(
+                "main!(h) -> (
+  before = List.range(40).fold({ty}.empty, |m, i| m.insert({args}))
+  i = 99
+  after = before.insert({args})
+  h.exit!(U8.wrap({result}.size()))
+)"
+            );
+            let program = build("main.fn", &text).unwrap();
+            let entry = &program.functions[&0];
+            let mut calls = 0;
+            for &(_, op) in &entry.code {
+                if let Inst::Call(_, a) = op
+                    && a.len() >= 3
+                {
+                    assert!(entry.number(*entry.args(a).last().unwrap(), owned));
+                    calls += 1;
+                }
+            }
+            assert_eq!(calls, 2);
         }
     }
 }

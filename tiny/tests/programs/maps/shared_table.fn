@@ -1,0 +1,11 @@
+# run: 1, 40
+base : Map(Nat, Nat)
+base = Map.empty.insert(0, 7)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  table = base.insert(0, n)
+  changes = List.range(n).map(|k| table.insert(0, k))
+  first = changes.get(0).ok_or(base)
+  "${base.get(0).ok_or(9)} ${table.get(0).ok_or(9)} ${first.get(0).ok_or(9)}"
+))

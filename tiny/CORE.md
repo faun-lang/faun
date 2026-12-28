@@ -819,8 +819,20 @@ tests. It keeps the tokens it already read to find module dependencies.
 A program that names one of these types compiles its module, and those
 that the module uses, like the program's own files.
 
-An insert copies the lists in a `Map` or `Set`, so filling one takes time
-proportional to the square of its size.
+A fold that inserts numbers into a `Map` or `Set` can pass its backing
+lists from step to step. A function that takes a record and returns
+another of the same type can take an extra word. It is zero by default,
+so that each update still copies its input.
+
+The [checker](src/front/moves.rs) follows the first argument and its fields
+through calls, constructors and jumps. Moving a field consumes the parent
+on that path. A list owns its buffer but shares its elements. A loop must
+leave every capture available for the next iteration. If all transfers
+succeed, the caller can grant ownership by passing one. Passing the word
+on to nested calls lets a record containing a map use the same rule.
+The proof is limited to functions of up to 128 SSA values. A function
+that keeps an earlier map or returns an alias can still copy on every
+insert.
 
 ## Checking signatures and scheduling work
 
