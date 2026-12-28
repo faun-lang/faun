@@ -280,17 +280,7 @@ impl Code {
         }
     }
 
-    #[inline]
     pub(super) fn copy(&mut self, to: Loc, from: Loc) {
-        match (to, from) {
-            (Loc::Reg(to), Loc::Reg(from)) if to == from => {}
-            (Loc::Reg(to), Loc::Reg(from)) => self.op(LOAD, to, Rm::Reg(from)),
-            _ => self.transfer(to, from),
-        }
-    }
-
-    // Copies other than those between general registers.
-    fn transfer(&mut self, to: Loc, from: Loc) {
         if to == from {
             return;
         }
@@ -333,41 +323,21 @@ impl Code {
     /// Carry out the queued copies as if they all happened at once.
     #[inline]
     pub(super) fn shuffle(&mut self) {
-        match self.moves[..] {
-            [] => {}
-            [(to, from)] => {
-                self.moves.clear();
-                self.copy(to, from);
-            }
-            _ => self.order(),
-        }
-    }
-
-    // Move the copies to `moves[..done]` in the order they run.
-    fn order(&mut self) {
-        let mut moves = std::mem::take(&mut self.moves);
-        let mut done = 0;
-        while done < moves.len() {
-            let left = &mut moves[done..];
-            let ready = (0..left.len()).find(|&i| left.iter().all(|m| m.1 != left[i].0));
+        while !self.moves.is_empty() {
+            // We emit backwards, so first write the move that must run
+            // last. Its source cannot be overwritten by any earlier move.
+            let ready = self
+                .moves
+                .iter()
+                .position(|&(_, src)| self.moves.iter().all(|&(dst, _)| dst != src));
             if let Some(i) = ready {
-                left.swap(0, i);
+                let (to, from) = self.moves.swap_remove(i);
+                self.copy(to, from);
             } else {
-                // Only cycles are left. Hold one value in r14.
-                let held = left[0].1;
-                for m in left {
-                    if m.1 == held {
-                        m.1 = Loc::Reg(R14);
-                    }
-                }
-                moves.insert(done, (Loc::Reg(R14), held));
+                // Break a cycle by sending one result through r14.
+                let to = std::mem::replace(&mut self.moves[0].0, Loc::Reg(R14));
+                self.copy(to, Loc::Reg(R14));
             }
-            done += 1;
         }
-        for &(to, from) in moves.iter().rev() {
-            self.copy(to, from);
-        }
-        moves.clear();
-        self.moves = moves;
     }
 }
