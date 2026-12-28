@@ -944,10 +944,7 @@ impl<'a> Front<'a, '_> {
             }
             self.pending = true;
         }
-        if self.consumes(id) {
-            let Arg::Data(ty) = self.args[self.instances[id].args().start] else {
-                return None;
-            };
+        if let Some(ty) = self.consumes(id) {
             self.inputs[base] = self.copy_list(self.inputs[base], ty);
         }
         let t = self.types.root(t);

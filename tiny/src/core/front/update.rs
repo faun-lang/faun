@@ -1,7 +1,7 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, F64, FLAGS, INT, NAT, Ty, U32, U64, WORDS};
+use crate::check::{BOOL, END_RECORDS, F64, INT, NAT, RECORDS, Ty, U16, U32, U64, WORDS};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
@@ -14,6 +14,16 @@ fn bit(v: Val) -> u128 {
     if v < 128 { 1 << v } else { 0 }
 }
 
+fn scalar(t: Ty) -> bool {
+    matches!(t, INT | NAT | U16 | U32 | U64 | F64 | BOOL)
+}
+
+// Layouts are closed before use. An element cannot contain the outer
+// list of its own type, even through an intermediate record.
+fn element(t: Ty, list: Ty) -> bool {
+    matches!(list, RECORDS..=END_RECORDS) && super::loops::item(list) == Some(t)
+}
+
 impl Front<'_, '_> {
     fn returns(&self, id: usize) -> Option<(Ty, Option<Ty>)> {
         let (file, d) = self.definition(self.instances[id].def);
@@ -23,21 +33,31 @@ impl Front<'_, '_> {
             _ => None,
         }
     }
-    pub(super) fn consumes(&self, id: usize) -> bool {
+
+    pub(super) fn consumes(&self, id: usize) -> Option<Ty> {
         let args = &self.args[self.instances[id].args()];
-        let [Arg::Data(WORDS..=FLAGS), rest @ ..] = args else {
+        let [Arg::Data(list @ WORDS..=END_RECORDS), rest @ ..] = args else {
+            return None;
+        };
+        let (out, second) = self.returns(id)?;
+        (out == *list
+            && second.is_none_or(scalar)
+            && rest
+                .iter()
+                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(t, *list))))
+        .then_some(out)
+    }
+
+    fn borrows(&self, id: usize) -> bool {
+        let Some((out, None)) = self.returns(id) else {
             return false;
         };
-        rest.iter()
-            .all(|a| matches!(a, Arg::Data(INT | NAT | U32 | U64 | F64 | BOOL)))
-            && matches!(
-                self.returns(id),
-                Some((
-                    WORDS..=FLAGS,
-                    None | Some(INT | NAT | U32 | U64 | BOOL | F64)
-                ))
-            )
+        scalar(out)
+            || self.args[self.instances[id].args()]
+                .iter()
+                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(out, t)))
     }
+
     pub(super) fn copy_list(&mut self, v: Val, t: Ty) -> Val {
         self.ssa.copies = true;
         self.ssa.host(Host::Copy, &[v], t)
@@ -45,7 +65,7 @@ impl Front<'_, '_> {
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.
     fn owners(&self, id: usize) -> u128 {
-        let mut fresh = u128::from(self.consumes(id));
+        let mut fresh = u128::from(self.consumes(id).is_some());
         let (mut shared, mut used, mut initial, mut loops) = (0, 0, 0, 0);
         let ssa = self.ssa.ssa();
         for (i, b) in ssa.blocks.iter().enumerate() {
@@ -65,13 +85,8 @@ impl Front<'_, '_> {
                         inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
                     Inst::Host(..) => fresh |= bit(v),
-                    Inst::Call(f, _) if self.consumes(f.index()) => fresh |= bit(v),
-                    Inst::Call(f, _)
-                        if !matches!(
-                            self.returns(f.index()),
-                            Some((INT | NAT | U32 | U64 | BOOL | F64, None))
-                        ) =>
-                    {
+                    Inst::Call(f, _) if self.consumes(f.index()).is_some() => fresh |= bit(v),
+                    Inst::Call(f, _) if !self.borrows(f.index()) => {
                         inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
                     _ => (),
