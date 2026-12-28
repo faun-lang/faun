@@ -191,6 +191,11 @@ impl Front<'_, '_> {
                 self.types.scalar(t.into())?;
                 Some(Output::Array(loops::list_of(t.into())?, n))
             }
+            // Constants occupy one global slot.
+            Type::Data(t) if self.instances[id].count != 0 => self
+                .flat_record(t.into())
+                .filter(|fields| fields.len() <= 3)
+                .map(|fields| Output::Record(fields[0].1)),
             Type::Data(_) => None,
             _ => return None,
         };

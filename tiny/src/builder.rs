@@ -88,7 +88,7 @@ impl Builder {
     }
 
     /// Return from the last block.
-    pub(crate) fn finish<const N: usize>(&mut self, results: [Val; N]) {
+    pub(crate) fn finish(&mut self, results: impl IntoIterator<Item = Val>) {
         let end = End::Return(self.arguments(results));
         let code = narrow(self.ssa.code.len());
         let block = self.current();

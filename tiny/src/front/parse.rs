@@ -998,13 +998,20 @@ impl<'a> Front<'a, '_> {
         };
         let t = self.types.root(t);
         let first = match output {
-            Some(Output::Pair(x, _) | Output::Array(x, _)) => x,
+            Some(Output::Pair(x, _) | Output::Array(x, _) | Output::Record(x)) => x,
             _ if matches!(t, PAIR | TRY_PAIR | TUPLE) => return None,
             _ => t,
         };
         let v = self.ssa.call(id, &self.inputs[base..], first);
         self.inputs.truncate(base);
         match output {
+            Some(Output::Record(_)) => {
+                let fields = self.fields(t)?;
+                for (&(_, ty), read) in fields[1..].iter().zip([Inst::Second, Inst::Third]) {
+                    self.ssa.bind(read, ty);
+                }
+                Some((self.ssa.record((0..fields.len()).map(|i| v + i), 0, t), t))
+            }
             Some(Output::Array(list, n)) => {
                 let ty = super::loops::item(list)?;
                 let start = self.members.len();

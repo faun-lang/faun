@@ -71,6 +71,7 @@ struct Aggregate {
 #[derive(Clone, Copy)]
 enum Output {
     Pair(Ty, Ty),
+    Record(Ty),
     Array(Ty, u16),
     List(Length),
 }
@@ -560,6 +561,15 @@ impl<'a, 's> Front<'a, 's> {
             let ((a, _), (b, _)) = self.parts(body);
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
+        } else if matches!(expected, RECORD..=crate::check::END_RECORD)
+            && let Some(Output::Record(_)) = self.aggregates.get(&id).and_then(|a| a.output)
+        {
+            let fields = self.fields(expected)?;
+            let mut values = [Val::NONE; 3];
+            for (i, &(_, t)) in fields.iter().enumerate() {
+                values[i] = self.ssa.field(body, i, t);
+            }
+            self.ssa.finish(values.into_iter().take(fields.len()));
         } else {
             self.ssa.finish([body]);
         }
