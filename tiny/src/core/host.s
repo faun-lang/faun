@@ -788,9 +788,18 @@ slice:
 # Records and short arrays have separate slabs. The first three words
 # of a page link to the next page, the first free slot and the pool.
 record:
-  mov esi, 136  # Shared slots hold the header and up to 14 fields.
   mov r13, rdi
-  lea rdi, [r15-56]
+  # One slab pool per record size. The byte size indexes its pool pointer.
+  mov rdi, [r15-56]
+  test rdi, rdi
+  jnz 1f
+  push rsi
+  mov esi, 4096
+  call allocate
+  pop rsi
+  mov [r15-56], rdi
+1:
+  add rdi, rsi
 slab:
   push r12
   mov r12, rdi

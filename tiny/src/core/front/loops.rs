@@ -433,6 +433,9 @@ impl Front<'_, '_> {
         } else {
             (i + 1, a.1)
         };
+        if self.frame.narrow == Some(init.0) && matches!(init.1, RECORD..=END_RECORD) {
+            self.frame.narrow = Some(acc.0);
+        }
         let at = if op == FoldRight {
             let one = self.ssa.int(1);
             let end = self.ssa.binary(Bin::Sub, bound, one, INT);
@@ -714,6 +717,16 @@ impl Front<'_, '_> {
         let base = self.inputs.len();
         let types = args.map(|v| self.pass(v));
         let (id, t) = self.instance(def, &types)?;
+        if let Some(v) = self.frame.narrow
+            && let Some(i) = args
+                .iter()
+                .position(|a| a.0 == v && matches!(a.1, RECORD..=END_RECORD))
+        {
+            let (file, d) = self.definition(def);
+            if matches!(file.signature(d)?.args[i], super::Type::Data(_)) {
+                self.frame.narrow = None;
+            }
+        }
         self.invoke(id, t, base)
     }
 }

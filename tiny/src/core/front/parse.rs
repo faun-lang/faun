@@ -906,6 +906,7 @@ impl<'a> Front<'a, '_> {
                 };
                 self.depth -= 1;
                 self.locals.truncate(self.frame.base);
+                let v = self.check_context(v, t)?;
                 self.frame = caller;
                 self.types.unify(t, v.1)?;
                 return Some(v);
