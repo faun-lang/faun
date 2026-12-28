@@ -54,9 +54,13 @@ Nat : [Zero, Succ(Nat)].(
   # `Error(Malformed)` unless there is at least one byte and every byte is a
   # digit below the base.
   #
-  # The digits after 9 are the ASCII letters from `a` to `z`, in either case, so
-  # the largest useful base is 36. Accepts leading zeros but no sign. See also
-  # `from_utf8`.
+  # The digits after 9 are the ASCII letters from `a` to `z`, in either case.
+  # The base is used as supplied: base 0 accepts no digits, base 1 accepts only
+  # `0`, and bases above 36 provide no additional digits. For example, `"10"`
+  # in base 37 gives `Ok(37)`. Check that the base is between 2 and 36 first if
+  # it comes from input and you only support those bases.
+  #
+  # Accepts leading zeros but no sign. See also `from_utf8`.
   from_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
   from_digits([], _) -> Error(Malformed)
   from_digits(digits, base) -> digits.try_fold(0, |value, byte|
