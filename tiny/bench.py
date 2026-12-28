@@ -229,6 +229,14 @@ def pipelines(levels):
     return text, sum(2 * sum(range(i % 5 + 1, 9)) for i, _ in leaf_inputs(levels))
 
 
+def records(levels):
+    """Each leaf updates a local record and reads both fields."""
+    def leaf(i):
+        return f"(p = {{left: x, right: x + {i}}} q = {{left: p.left + 1, *p}} q.left + q.right)"
+    text = calls(levels, leaf, before=["Point = {left: Int, right: Int}"])
+    return text, sum(2 * x + 1 + i for i, x in leaf_inputs(levels))
+
+
 def trees(levels):
     """A match on a tree in every function."""
     leaves = 1 << (levels - 1)
@@ -259,6 +267,7 @@ SCALE = {
     "scalar": scalar, "declared": declared, "unused": unused, "bindings": bindings,
     "arguments": lambda levels: scalar(levels, "a, b, c, x"), "lambdas": lambdas,
     "callbacks": callbacks, "folds": folds, "pipelines": pipelines, "trees": trees,
+    "records": records,
 }
 
 
