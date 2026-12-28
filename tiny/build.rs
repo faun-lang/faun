@@ -4,22 +4,16 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     catalogue::generate();
-    assemble("heap", &["heap"]);
-    assemble("host", &["host", "big"]);
-}
-
-// Join the sources into one file of machine code.
-fn assemble(name: &str, sources: &[&str]) {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let sources: Vec<_> = sources.iter().map(|s| format!("src/core/{s}.s")).collect();
-    for source in &sources {
+    let sources = ["src/core/host.s", "src/core/big.s", "src/core/heap.s"];
+    for source in sources {
         println!("cargo:rerun-if-changed={source}");
     }
-    let obj = out.join(format!("{name}.o"));
+    let obj = out.join("host.o");
     assert!(
         Command::new("as")
             .arg("--64")
-            .args(&sources)
+            .args(sources)
             .arg("-o")
             .arg(&obj)
             .status()
@@ -30,7 +24,7 @@ fn assemble(name: &str, sources: &[&str]) {
         Command::new("objcopy")
             .args(["-O", "binary", "-j", ".text"])
             .arg(obj)
-            .arg(out.join(format!("{name}.bin")))
+            .arg(out.join("host.bin"))
             .status()
             .unwrap()
             .success()

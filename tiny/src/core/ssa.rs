@@ -305,6 +305,11 @@ macro_rules! routines {
 }
 
 routines! {
+    EqualWords(ANY, ANY) -> BOOL,
+    Alloc,
+    Retain,
+    Release,
+    Recycle,
     ArgNat(INDEX, NAT) -> NAT,
     PrintWord(U64) -> U64,
     PrintInt(INT) -> U64,
@@ -343,7 +348,6 @@ routines! {
     Trim(LIST, INDEX, INDEX) -> LIST,
     CopyState(ANY) -> ANY,
     KeepState(ANY, U64) -> U64,
-    EqualWords(ANY, ANY) -> BOOL,
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
     SortNumbers(LIST, NATS) -> LIST,

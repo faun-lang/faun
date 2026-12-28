@@ -17,11 +17,10 @@ use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 9;
+const HEAP_WORDS: i32 = 7;
 
-// In an unresolved call the last 256 numbers refer to the tables in host.s and heap.s.
+// In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
-const HEAP: usize = HOST + 128;
 
 #[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
 const fn host(routine: Host) -> usize {
@@ -77,7 +76,7 @@ impl Code {
     fn startup(&mut self) {
         self.put([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
         // A nonzero live node count at exit is a compiler bug.
-        self.put([0x49, 0x83, 0x7f, 0xe0, 0, 0x74, 2, 0x0f, 0x0b]);
+        self.put([0x49, 0x83, 0x7f, 0xf0, 0, 0x74, 2, 0x0f, 0x0b]);
         self.external(0xe8, 0);
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
@@ -123,28 +122,23 @@ impl Code {
     /// Return the image and its size. It ends where the buffer does.
     pub(crate) fn finish(mut self) -> Image {
         const HOST_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
-        const HEAP_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
         self.startup();
         let entry = self.out.position();
         fits(entry);
         let mut host = None;
-        let mut heap = None;
         for at in self.calls {
             let at = wide(at);
             let target = wide(self.out.read(at));
             let start = if target < HOST {
                 wide(self.starts[target])
             } else {
-                let (pos, code, first, skip) = if target < HEAP {
-                    (&mut host, HOST_CODE, HOST, 0)
-                } else {
-                    (&mut heap, HEAP_CODE, HEAP, 16)
-                };
-                let base = pos.get_or_insert_with(|| {
-                    self.out.slice(&code[skip..]);
+                let base = host.get_or_insert_with(|| {
+                    // The first entry follows the table. Only copy the code.
+                    let skip = word(HOST_CODE, 0);
+                    self.out.slice(&HOST_CODE[skip..]);
                     self.out.position() + skip
                 });
-                *base - word(code, 4 * (target - first))
+                *base - word(HOST_CODE, 4 * (target - HOST))
             };
             self.out.patch(at, start);
         }
@@ -173,7 +167,7 @@ impl Code {
         }
         self.put([1, 0, 0, 0, 0xc6, 0x40, 4, mask]);
         self.op(0xc7, 0, Rm::Mem(RAX, 0)); // one reference
-        self.external(0xe8, HEAP);
+        self.external(0xe8, host(Host::Alloc));
     }
 
     fn external(&mut self, opcode: u8, target: usize) {
@@ -477,9 +471,9 @@ impl Code {
         };
         self.homes.release(home);
         match inst {
-            Inst::Retain(x) => self.reference(x, 1),
-            Inst::Release(x) => self.reference(x, 2),
-            Inst::Recycle(x) => self.reference(x, 3),
+            Inst::Retain(x) => self.reference(x, Host::Retain),
+            Inst::Release(x) => self.reference(x, Host::Release),
+            Inst::Recycle(x) => self.reference(x, Host::Recycle),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 self.call(value, target.index(), f.args(args), WORDS | DOUBLES);
@@ -505,9 +499,9 @@ impl Code {
         }
     }
 
-    fn reference(&mut self, input: Val, op: usize) {
+    fn reference(&mut self, input: Val, op: Host) {
         let from = self.homes.read(input, 0);
-        self.external(0xe8, HEAP + op);
+        self.external(0xe8, host(op));
         self.copy(Loc::Reg(RAX), from);
     }
 

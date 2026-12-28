@@ -1,14 +1,50 @@
-# Linux x86-64. Only rax and r14 are scratch. r15 points to argc on
-# the initial stack. The four words below it start at zero.
-.intel_syntax noprefix
-.text
-.set free, -8
-.set cursor, -16
-.set limit, -24
-.set live, -32
-table:
-  .long alloc-table, retain-table, release-table, recycle-table
+# Small arrays, records, recursive cells and large integers share one arena.
+# Allocate rcx words plus a header. Return its address in rdi. The caller
+# may overwrite the count, or shorten the most recent allocation.
+allocate_words:
+  call reserve_words
+  mov [r15+cursor], rax
+  mov [rdi], rcx
+  ret
+reserve_words:
+  mov rdi, [r15+cursor]
+  lea rax, [rdi+rcx*8+8]
+  cmp rax, [r15+limit]
+  ja 1f
+  ret
+1:
+  .irp reg, rsi,rdx,rcx,r8,r9,r10,r11
+    push \reg
+  .endr
+  mov rax, rcx
+  shr rax, 40
+  jnz failed
+  lea rsi, [rcx*8+8+4095]
+  and rsi, -4096
+  mov eax, 1<<20
+  cmp rsi, rax
+  cmovb rsi, rax
+  call allocate
+  mov [r15+cursor], rdi
+  add rdi, rsi
+  mov [r15+limit], rdi
+  .irp reg, r11,r10,r9,r8,rcx,rdx,rsi
+    pop \reg
+  .endr
+  jmp reserve_words
 
+zero_words:
+  call allocate_words
+  push rdi
+  push rcx
+  add rdi, 8
+  xor eax, eax
+  rep stosq
+  pop rcx
+  pop rdi
+  ret
+
+# Only rax and r14 are scratch.
 # A cell is a count, a child bitmap and up to three payload words.
 # Freed cells link through the first field. The caller sets the header.
 alloc:
@@ -20,33 +56,14 @@ alloc:
   mov [r15+free], r14
   ret
 bump:
-  mov rax, [r15+cursor]
-  cmp rax, [r15+limit]
-  je grow
-advance:
-  lea r14, [rax+32]
-  mov [r15+cursor], r14
+  push rdi
+  push rcx
+  mov ecx, 3
+  call allocate_words
+  mov rax, rdi
+  pop rcx
+  pop rdi
   ret
-grow:
-  .irp reg, rdi,rsi,rdx,rcx,r8,r9,r10,r11
-    push \reg
-  .endr
-  mov eax, 9
-  xor edi, edi
-  mov esi, 65536
-  mov edx, 3
-  mov r10d, 0x8022  # MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE
-  mov r8, -1
-  xor r9d, r9d
-  syscall
-  .irp reg, r11,r10,r9,r8,rcx,rdx,rsi,rdi
-    pop \reg
-  .endr
-  test rax, rax
-  js invalid
-  lea r14, [rax+65536]
-  mov [r15+limit], r14
-  jmp advance
 
 # Opening a unique node transfers its children. For a shared node,
 # each extracted child needs another reference.

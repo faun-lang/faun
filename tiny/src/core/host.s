@@ -1,7 +1,16 @@
 # Linux x86-64. Ordinary calls save live registers. r15 points to argc.
 .intel_syntax noprefix
 .text
+# Seven words of allocator state below argc.
+.set free, -8
+.set live, -16
+.set recent, -24
+.set large, -32
+.set slots, -40
+.set cursor, -48
+.set limit, -56
 table:
+  .long equal_words-table, alloc-table, retain-table, release-table, recycle-table
   .long arg_nat-table, print_word-table, print_int-table, print_text-table
   .long copy_list-table
   .long print_fixed-table, unsigned_div-table
@@ -13,7 +22,7 @@ table:
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
   .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table
-  .long equal_words-table, extend-table, equal_numbers-table, sort_numbers-table
+  .long extend-table, equal_numbers-table, sort_numbers-table
   # Operations on numbers of any size, in big.s
   .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
   .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
@@ -224,8 +233,8 @@ compare_f64:
 # Detach all allocations of this initializer, including lists inside records.
 # Like image literals they must be copied before any destructive update.
 freeze:
-  mov rcx, [r15-40]
-  mov qword ptr [r15-40], 0
+  mov rcx, [r15+recent]
+  mov qword ptr [r15+recent], 0
 1:
   jrcxz 2f
   mov rdx, [rcx-8]
@@ -635,7 +644,7 @@ repeat_word:
   add rdi, 8
   mov rcx, r13
   rep stosq
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
   ret
 
 array:
@@ -655,34 +664,34 @@ array:
   jnz failed
   lea rsi, [24+4095+rsi*8]
   and rsi, -4096  # Reuse all words in the last mapped page.
-  mov rdi, [r15-48]
+  mov rdi, [r15+large]
   test rdi, rdi
   jz 1f
   cmp [rdi], rsi
   jne 1f
   mov rax, [rdi+8]
-  mov [r15-48], rax
+  mov [r15+large], rax
   jmp 2f
 1:
   call allocate
   mov [rdi], rsi
 2:
 link_array:
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
   mov [rdi+8], rax
   add rdi, 16
-  mov [r15-40], rdi
+  mov [r15+recent], rdi
   mov [rdi], r13
   mov rax, rdi
   ret
 
 # At each fold step only the next accumulator can refer to new arrays.
 checkpoint:
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
   ret
 restore:
-  mov r8, [r15-40]
-  mov [r15-40], rdi
+  mov r8, [r15+recent]
+  mov [r15+recent], rdi
   mov r9, rdi
   mov r10, rsi
 1:
@@ -697,29 +706,29 @@ restore:
   cmp rax, rdx
   jne 3f
 2:
-  mov rdi, [r15-40]
+  mov rdi, [r15+recent]
   mov [rax-8], rdi
-  mov [r15-40], rax
+  mov [r15+recent], rax
   jmp 1b
 3:
   lea rdi, [rax-16]
   mov rsi, [rdi]
   cmp rsi, 4096
   jae 7f
-  mov rcx, [r15-56]
+  mov rcx, [r15+slots]
   mov rax, [rcx+rsi]
   mov [rdi+8], rax
   mov [rcx+rsi], rdi
   jmp 1b
 7:
   # Recycle mappings of a single size. Other sizes go back to Linux.
-  mov rcx, [r15-48]
+  mov rcx, [r15+large]
   jrcxz 5f
   cmp [rcx], rsi
   jne 6f
 5:
   mov [rdi+8], rcx
-  mov [r15-48], rdi
+  mov [r15+large], rdi
   jmp 1b
 6:
   mov eax, 11
@@ -909,11 +918,12 @@ slice:
 # One free list per size. Each slot holds its size and the next free slot.
 record:
   mov r13, rdi
-  mov rdi, [r15-56]
+  mov rdi, [r15+slots]
   test rdi, rdi
   jnz 1f
-  call page
-  mov [r15-56], rdi
+  mov ecx, 128
+  call zero_words
+  mov [r15+slots], rdi
 1:
   add rdi, rsi
   mov rcx, [rdi]
@@ -923,31 +933,12 @@ record:
   mov rdi, rcx
   jmp link_array
 2:
-  push rdi
-  call page
-  lea rcx, [rdi+4096]
-  xor edx, edx
-3:
-  sub rcx, rsi
-  mov [rcx], rsi
-  mov rax, rcx
-  sub rax, rsi
-  cmp rax, rdi
-  jb 4f
-  mov [rcx+8], rdx
-  mov rdx, rcx
-  jmp 3b
-4:
-  pop rdi
-  mov [rdi], rdx
-  mov rdi, rcx
+  mov rcx, rsi
+  shr rcx, 3
+  dec rcx
+  call allocate_words
+  mov [rdi], rsi
   jmp link_array
-page:
-  push rsi
-  mov esi, 4096
-  call allocate
-  pop rsi
-  ret
 
 # A flat state holds lists of scalars and lists of plain records. When
 # little has been allocated since the checkpoint, keep all recent plain
@@ -968,7 +959,7 @@ keep_state:
   cmp rcx, 24
   ja 1b
   shr rdx, 5
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
 3:
   cmp rax, rsi
   je 4f
@@ -978,7 +969,7 @@ keep_state:
   and rax, -2
   jmp 3b
 4:
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
 7:
   cmp rax, rsi
   je 5f
