@@ -329,4 +329,6 @@ routines! {
     Trim(LIST, INT, INT) -> LIST,
     CopyState(ANY) -> ANY,
     KeepState(ANY, INT) -> INT,
+    EqualWords(ANY, ANY) -> BOOL,
+    Extend(LIST, LIST) -> LIST,
 }

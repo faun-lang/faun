@@ -287,6 +287,7 @@ impl Program {
                 };
                 let args = f.args(args);
                 let related = match routine {
+                    Host::EqualWords => list(f.ty(args[0])) && is(args[1], f.ty(args[0])),
                     // A flat_map collects lists as words.
                     Host::Flatten => {
                         let lists = f.ty(args[0]);

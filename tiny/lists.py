@@ -43,6 +43,12 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''a = U8.wrap(n)
+  word = U32.of_le_bytes(a, 0x11, 0x80, 0xff)
+  xs = List.repeat(n, 3)
+  same = xs == [n, n, n]
+  changed = xs != xs.set(1, n + 1)
+  "${word} ${a.to_nat()} ${same.select(1, 0)} ${changed.select(1, 0)}"''')
     check(stock, tiny, '''seed = List.repeat([], 3)
   rows = List.range(n).fold(seed, |r, i| (
     j = i % 4

@@ -214,9 +214,21 @@ impl<'a> Front<'a, '_> {
         let before = self.frame.at;
         while self.take(LParen).is_some() {}
         let groups = self.frame.at - before;
-        let method = loop {
+        let mut exits = Vec::new();
+        let mut result = loop {
             if groups > 0 {
                 self.bindings(EXPR_DEPTH)?;
+                if self.take(KwIf).is_some() {
+                    let test = self.typed(BOOL, EXPR_DEPTH)?;
+                    self.take(Kind::KwReturn)?;
+                    let yes = self.ssa.start();
+                    (self.take(Ident)? == host).then_some(())?;
+                    self.expect_method(ty::HOST, Op::Exit)?;
+                    let code = self.exit_code()?;
+                    self.end_args()?;
+                    exits.push((test, yes, code, self.ssa.start()));
+                    continue;
+                }
             }
             let receiver = self.take(Ident)?;
             if receiver != host && groups > 0 {
@@ -228,41 +240,44 @@ impl<'a> Front<'a, '_> {
             }
             (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
-            if groups == 0 || !matches!(method, Op::Print | Op::Println | Op::PrintLines) {
-                break method;
+            match method {
+                Op::Run | Op::RunStdin => {
+                    self.run_host(method == Op::RunStdin)?;
+                    break (self.ssa.int(0), INT);
+                }
+                Op::Exit => break self.exit_code()?,
+                _ if groups == 0 => return None,
+                Op::PrintLines => {
+                    self.print_lines()?;
+                    self.end_args()?;
+                }
+                _ => self.print_call(method)?,
             }
-            if method == Op::PrintLines {
-                self.print_lines()?;
-                self.end_args()?;
-            } else {
-                self.print_call(method)?;
-            }
-        };
-        let result = match method {
-            Op::Run | Op::RunStdin => {
-                self.run_host(method == Op::RunStdin)?;
-                (self.ssa.int(0), INT)
-            }
-            Op::Exit if self.kind() == Number => {
-                let n = self.take(Number)?.parse::<u8>().ok()?;
-                (self.ssa.int(n.into()), INT)
-            }
-            Op::Exit if self.kind() == KwIf => (self.typed(INT, EXPR_DEPTH)?, INT),
-            Op::Exit => {
-                (self.take(TypeIdent)? == ty::U8).then_some(())?;
-                self.expect_method(ty::U8, Op::Wrap)?;
-                let v = self.expr(EXPR_DEPTH)?;
-                self.types.scalar(v.1)?;
-                self.end_args()?;
-                v
-            }
-            _ => return None,
         };
         self.end_args()?;
+        for (test, yes, code, no) in exits.into_iter().rev() {
+            result = self.join(test, yes, code, no, result)?;
+        }
         for _ in 0..groups {
             self.take(RParen)?;
         }
         Some(result)
+    }
+
+    fn exit_code(&mut self) -> Option<Value> {
+        let code = if let Some(digits) = self.take(Number) {
+            self.ssa.int(digits.parse::<u8>().ok()?.into())
+        } else if self.kind() == KwIf {
+            self.typed(INT, EXPR_DEPTH)?
+        } else {
+            (self.take(TypeIdent)? == ty::U8).then_some(())?;
+            self.expect_method(ty::U8, Op::Wrap)?;
+            let v = self.expr(EXPR_DEPTH)?;
+            self.types.scalar(v.1)?;
+            self.end_args()?;
+            return Some(v);
+        };
+        Some((code, INT))
     }
 
     fn case(&mut self, d: Def, data: Data<'a>) -> Option<Value> {
@@ -792,12 +807,19 @@ impl<'a> Front<'a, '_> {
         if let Some(v) = receiver {
             args[0] = self.pass(v);
         }
-        for (i, arg) in args[usize::from(receiver.is_some())..]
-            .iter_mut()
-            .enumerate()
-        {
-            self.separator(i)?;
+        let first = usize::from(receiver.is_some());
+        for (i, arg) in args.iter_mut().enumerate().skip(first) {
+            self.separator(i - first)?;
+            let start = self.ssa.ssa().repr.len();
             *arg = self.argument(next)?;
+            if *arg == Arg::Data(WORDS)
+                && d.signature != 0
+                && let super::Type::Data(t) = file.signature(d)?.args[i]
+                && let v = *self.inputs.last()?
+                && v.index() >= start
+            {
+                *arg = Arg::Data(self.contextual_list((v, WORDS), t.into())?);
+            }
         }
         self.end_args()?;
         let eager = d.matched
@@ -922,7 +944,7 @@ impl<'a> Front<'a, '_> {
                 Some(Arg::Pair(..) | Arg::Data(WORDS..=crate::check::FLAGS))
             )
         {
-            self.copy_args(id, base);
+            self.copy_args(id, base)?;
         }
         let t = self.types.root(t);
         let pair = if matches!(t, PAIR | TRY_PAIR) {
@@ -974,6 +996,18 @@ impl<'a> Front<'a, '_> {
             self.take(CallParen)?;
             if tag == ty::LIST {
                 return self.list(op, next);
+            }
+            if op == Op::PackLittle {
+                let mut v = self.typed(INT, next)?;
+                for bits in [8, 16, 24] {
+                    self.take(Comma)?;
+                    let byte = self.typed(INT, next)?;
+                    let shift = self.ssa.int(bits);
+                    let high = self.ssa.binary(Bin::Shl, byte, shift, U32);
+                    v = self.ssa.binary(Bin::Or, v, high, U32);
+                }
+                self.end_args()?;
+                return Some((v, U32));
             }
             let (v, t) = self.expr(next)?;
             self.end_args()?;
@@ -1121,7 +1155,12 @@ impl<'a> Front<'a, '_> {
             _ => return None,
         };
         let entry = crate::standard::lookup(owner, name).or_else(|| {
-            crate::standard::lookup(ty::INT, name).filter(|e| ty == INT && e.op == Some(Op::Abs))
+            if ty != INT {
+                return None;
+            }
+            crate::standard::lookup(ty::INT, name)
+                .filter(|e| e.op == Some(Op::Abs))
+                .or_else(|| crate::standard::lookup(ty::U8, name).filter(|e| e.op == Some(ToNat)))
         })?;
         let Some(op) = entry.op else {
             let def = self.library_def(entry)?;
@@ -1330,6 +1369,15 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f
                 .invoke_values(*owner.names.get(name).ok_or(())?, &[left, b])
                 .ok_or(());
+        }
+        if matches!(op, Bin::Eq | Bin::Ne)
+            && matches!(f.types.root(left.1), WORDS..=crate::check::FLAGS)
+            && f.types.root(left.1) != crate::check::DOUBLES
+        {
+            f.types.common(left.1, b.1).ok_or(())?;
+            let expect = f.ssa.int(i64::from(op == Bin::Eq));
+            let equal = f.ssa.host(Host::EqualWords, &[left.0, b.0], BOOL);
+            return Ok((f.ssa.binary(Bin::Eq, equal, expect, BOOL), BOOL));
         }
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
         let value = (f.ssa.binary(op, left.0, b.0, ty), ty);

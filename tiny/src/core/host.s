@@ -13,6 +13,16 @@ table:
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table, trim-table, copy_state-table, keep_state-table
 
+  .long equal_words-table, extend-table
+
+equal_words:
+  mov rcx, [rdi]
+  inc rcx
+  xor eax, eax
+  repe cmpsq
+  sete al
+  ret
+
 # Round down and restore the caller's x87 rounding mode.
 floor:
   mov [rsp-16], rdi
@@ -784,16 +794,30 @@ cons:
   mov [rdi+8], r12
   add rdi, 16
   jmp copy_right
+extend:
+  cmp rdi, rsi
+  je concat
+  cmp qword ptr [rdi-8], -1
+  je concat
+  mov rbx, rsi
+  mov r14, [rdi]
+  add r14, [rsi]
+  lea rcx, [r14*8+24]
+  mov rax, rdi
+  cmp rcx, [rdi-16]
+  jbe 1f
+  lea rsi, [r14*2]
+  call copy_words
+1:
+  mov [rax], r14
+  sub r14, [rbx]
+  lea rdi, [rax+r14*8+8]
+  jmp copy_right
 concat:
-  mov r12, rdi
   mov rbx, rsi
   mov rsi, [rbx]
-  add rsi, [r12]
-  call array
-  add rdi, 8
-  mov rcx, [r12]
-  lea rsi, [r12+8]
-  rep movsq
+  add rsi, [rdi]
+  call copy_words
 copy_right:
   mov rcx, [rbx]
   lea rsi, [rbx+8]

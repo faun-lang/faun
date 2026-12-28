@@ -122,6 +122,7 @@ struct Front<'a, 's> {
     environment: Vec<(&'a str, Arg)>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>,
+    borrowed: FxHashMap<usize, u128>,
     bounds: FxHashMap<Val, Length>, // numeric list SSA value to its length
     lengths: Vec<Option<Length>>,
     ssa: Builder,
@@ -163,6 +164,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         environment: vec![],
         pairs: vec![],
         results: FxHashMap::default(),
+        borrowed: FxHashMap::default(),
         bounds: FxHashMap::default(),
         lengths: vec![],
         ssa: Builder::default(),
