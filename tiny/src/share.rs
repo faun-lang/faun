@@ -183,41 +183,30 @@ impl Program {
 
 /// Only a few values are usually live, even in a large function.
 #[derive(Default)]
-struct Set(Vec<u32>);
+struct Set(Vec<Val>);
 
 impl Set {
-    fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    fn insert(&mut self, i: usize) {
-        let x = narrow(i);
-        if let Err(at) = self.0.binary_search(&x) {
-            self.0.insert(at, x);
+    fn insert(&mut self, v: Val) {
+        if let Err(at) = self.0.binary_search(&v) {
+            self.0.insert(at, v);
         }
     }
 
-    fn remove(&mut self, i: usize) {
-        if let Ok(at) = self.0.binary_search(&narrow(i)) {
+    fn remove(&mut self, v: Val) -> bool {
+        if let Ok(at) = self.0.binary_search(&v) {
             self.0.remove(at);
+            return true;
         }
+        false
     }
 
-    fn contains(&self, i: usize) -> bool {
-        self.0.binary_search(&narrow(i)).is_ok()
-    }
-
-    fn extend(&mut self, other: &[u32]) {
+    fn extend(&mut self, other: &[Val]) {
         if self.0.is_empty() {
             return self.0.extend_from_slice(other);
         }
-        for &x in other {
-            self.insert(wide(x));
+        for &v in other {
+            self.insert(v);
         }
-    }
-
-    fn iter(&self) -> impl Iterator<Item = usize> {
-        self.0.iter().copied().map(wide)
     }
 }
 
@@ -232,7 +221,7 @@ struct Live<T = Set> {
 }
 
 impl Live {
-    fn save(&self, buffer: &mut Vec<u32>) -> Live<Range<usize>> {
+    fn save(&self, buffer: &mut Vec<Val>) -> Live<Range<usize>> {
         let mut save = |s: &Set| {
             let at = buffer.len();
             buffer.extend_from_slice(&s.0);
@@ -246,15 +235,15 @@ impl Live {
     }
 
     fn clear(&mut self) {
-        self.values.clear();
-        self.places.clear();
+        self.values.0.clear();
+        self.places.0.clear();
         self.hole = None;
     }
 
-    fn merge(&mut self, saved: &Live<Range<usize>>, buffer: &[u32]) {
+    fn merge(&mut self, saved: &Live<Range<usize>>, buffer: &[Val]) {
         let values = &buffer[saved.values.clone()];
-        let keep = |a: Option<(Val, Val)>, b, set: &[u32]| {
-            a.filter(|(v, _)| a == b || set.binary_search(&narrow(v.index())).is_err())
+        let keep = |a: Option<(Val, Val)>, b, set: &[Val]| {
+            a.filter(|(v, _)| a == b || set.binary_search(v).is_err())
         };
         self.hole = keep(self.hole, saved.hole, values)
             .or_else(|| keep(saved.hole, self.hole, &self.values.0));
@@ -287,7 +276,7 @@ struct Found {
     /// Values that are given away if what they were read from has one owner.
     moved: Set,
     before: Vec<Live<Range<usize>>>,
-    saved: Vec<u32>,
+    saved: Vec<Val>,
     /// Instructions to add before a position, or to replace the one that
     /// defines the same value there.
     edits: Vec<(usize, (Val, Inst))>,
@@ -465,7 +454,7 @@ impl<'p, 's> Scan<'p, 's> {
         self.kept = 0;
         self.joined.set(false);
         self.found.edits.clear();
-        self.found.moved.clear();
+        self.found.moved.0.clear();
         self.found.saved.clear();
         self.settled = true;
         for i in (0..self.ssa.blocks.len()).rev() {
@@ -482,7 +471,7 @@ impl<'p, 's> Scan<'p, 's> {
                 self.instruction(j);
             }
             for p in block.params() {
-                self.live.values.remove(p.index());
+                self.live.values.remove(p);
             }
             if i != 0 {
                 self.found.before[i] = self.live.save(&mut self.found.saved);
@@ -523,40 +512,38 @@ impl<'p, 's> Scan<'p, 's> {
         // Every iteration defines the values of the loop again.
         let first = wide(self.ssa.blocks[header].params.start);
         let outside = |x: Val| x.index() < first;
-        live.values.0.retain(|&v| wide(v) < first);
+        live.values.0.retain(|&v| outside(v));
         for i in header..=last {
             for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
                 if let Inst::Field(..) | Inst::Read(..) = inst
                     && v != Val::NONE
                     && self.tracked(v)
                 {
-                    live.places.insert(v.index());
+                    live.places.insert(v);
                     if let Inst::Field(..) = inst {
                         continue;
                     }
                 }
                 inst.inputs(&self.ssa.operands, |x| {
                     if self.tracked(x) && outside(x) {
-                        live.values.insert(x.index());
+                        live.values.insert(x);
                     }
                 });
             }
             if let End::Jump(_, args) = self.ssa.blocks[i].end {
                 for &x in self.ssa.args(args) {
                     if self.tracked(x) && outside(x) {
-                        live.values.insert(x.index());
+                        live.values.insert(x);
                     }
                 }
             }
         }
-        live.places
-            .0
-            .retain(|&p| outside(self.path(Val::new(wide(p))).0));
+        live.places.0.retain(|&p| outside(self.path(p).0));
     }
 
     fn borrow(&mut self, v: Val) {
         if self.tracked(v) {
-            self.live.values.insert(v.index());
+            self.live.values.insert(v);
             if self.live.hole.is_some_and(|h| h.0 == v) {
                 self.live.hole = None;
             }
@@ -635,17 +622,22 @@ impl<'p, 's> Scan<'p, 's> {
     fn conflicts(&self, v: Val) -> (bool, Vec<Val>) {
         let mut inside = vec![];
         let mut found = false;
-        for i in self.live.values.iter() {
-            let (outside, within) = self.relation(Val::new(i), v);
+        for &x in &self.live.values.0 {
+            let (outside, within) = self.relation(x, v);
             if outside {
-                let hole = self.live.hole.is_some_and(|h| h.0.index() == i);
+                let hole = self.live.hole.is_some_and(|h| h.0 == x);
                 found |= !(hole && self.replaced(v));
             }
-            if within && i != v.index() {
-                inside.push(Val::new(i));
+            if within && x != v {
+                inside.push(x);
             }
         }
-        found |= (self.live.places.iter()).any(|i| self.relation(Val::new(i), v) != (false, false));
+        found |= self
+            .live
+            .places
+            .0
+            .iter()
+            .any(|&x| self.relation(x, v) != (false, false));
         (found, inside)
     }
 
@@ -695,14 +687,14 @@ impl<'p, 's> Scan<'p, 's> {
         }
         let (found, inside) = self.conflicts(v);
         if self.moves(v, found, how) {
-            self.found.moved.insert(v.index());
+            self.moved(v);
         } else {
             self.share(at, v, Val::NONE);
         }
         for x in inside {
             self.share(at, x, Val::NONE);
         }
-        self.live.values.insert(v.index());
+        self.live.values.insert(v);
     }
 
     /// Mark a value, or mark it if `parent` is marked.
@@ -717,7 +709,7 @@ impl<'p, 's> Scan<'p, 's> {
     fn instruction(&mut self, j: usize) {
         let (v, inst) = self.ssa.code[j];
         if v != Val::NONE && self.tracked(v) {
-            self.live.values.remove(v.index());
+            self.live.values.remove(v);
         }
         match inst {
             Inst::Field(base, _) | Inst::Read(base, _) => {
@@ -751,13 +743,20 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
+    // Only a field or item needs to inherit a sharing bit from its parent.
+    fn moved(&mut self, v: Val) {
+        if self.found.source[v.index()] < BORROWED {
+            self.found.moved.insert(v);
+        }
+    }
+
     fn read(&mut self, j: usize, v: Val, base: Val) {
         if self.found.source[v.index()] < BORROWED {
-            if self.found.moved.contains(v.index()) {
-                self.found.moved.insert(base.index());
+            if self.found.moved.remove(v) {
+                self.moved(base);
                 self.share(j + 1, v, base);
             }
-            self.live.places.insert(v.index());
+            self.live.places.insert(v);
         }
     }
 
@@ -860,7 +859,7 @@ impl<'p, 's> Scan<'p, 's> {
             self.items(j, v, Host::CopyItems, list, own);
         }
         if moves {
-            self.found.moved.insert(list.index());
+            self.moved(list);
             for x in inside {
                 self.share(j, x, Val::NONE);
             }
