@@ -170,18 +170,40 @@ impl Def {
     }
 }
 
-// Keep deferred definitions first and lambda spans last.
 pub(crate) fn index<'a>(
+    path: &'a Path,
     source: &'a str,
     tokens: &'a [Token],
-    base: usize,
-    path: &'a Path,
-    record_base: Ty,
+    parsed: Option<&Module>,
+    (base, record_base): (usize, Ty),
     general: bool,
     prelude: &Prelude<'a>,
-) -> Option<Index<'a>> {
-    let prelude = prelude.clone();
-    let mut file = Index::new(path, source, tokens, base, record_base, general, prelude);
+) -> Result<Index<'a>, Diagnostic> {
+    let new = || Index {
+        general,
+        prelude: prelude.clone(),
+        path: Some(path),
+        source,
+        base,
+        record_base,
+        tokens: tokens.into(),
+        defs: Vec::with_capacity(tokens.len() / 16),
+        ..Index::default()
+    };
+    if parsed.is_none()
+        && let Some(file) = defer(new(), tokens)
+    {
+        return Ok(file);
+    }
+    let mut file = new();
+    file.names.reserve(tokens.len() / 16);
+    file.read(tokens, parsed, Vec::new())?;
+    Ok(file)
+}
+
+// Keep deferred definitions first and lambda spans last.
+fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
+    let source = file.source;
     let (mut lambdas, literals) = file.scan(tokens)?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
@@ -194,7 +216,8 @@ pub(crate) fn index<'a>(
     file.names.reserve(file.defs.len());
     for (i, d) in file.defs.iter().enumerate() {
         let name = tokens[d.start()].text(source);
-        if file.names.insert(name, DefId::new(base + i)?).is_some() {
+        let id = DefId::new(file.base + i)?;
+        if file.names.insert(name, id).is_some() {
             return None;
         }
     }
@@ -570,29 +593,7 @@ impl<'a> Index<'a> {
         first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
-    pub(super) fn new(
-        path: &'a Path,
-        source: &'a str,
-        tokens: &'a [Token],
-        base: usize,
-        record_base: Ty,
-        general: bool,
-        prelude: Prelude<'a>,
-    ) -> Self {
-        Self {
-            general,
-            prelude,
-            path: Some(path),
-            source,
-            base,
-            record_base,
-            tokens: tokens.into(),
-            defs: Vec::with_capacity(tokens.len() / 16),
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn read(
+    fn read(
         &mut self,
         tokens: &[Token],
         module: Option<&Module>,

@@ -17,6 +17,7 @@ pub(crate) struct Module {
     /// The module of each imported function, and its name.
     pub(crate) imports: &'static [(usize, &'static str)],
     pub(crate) source: &'static str,
+    pub(crate) tokens: &'static [Token],
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -3,7 +3,7 @@
 use super::{File, imported, representation};
 use faun_syntax::{
     ast::{Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl},
-    lex::Kind,
+    lex::{Kind, Token, lex},
 };
 use std::{collections::BTreeSet, fmt::Write, ops::Range};
 
@@ -85,7 +85,7 @@ impl File {
     }
 
     /// The exported names, and those that their definitions use.
-    fn used<'a, T: Iterator<Item = &'a faun_syntax::lex::Token>>(
+    fn used<'a, T: Iterator<Item = &'a Token>>(
         &'a self,
         parts: &[Part<'a>],
         inside: impl Fn(&Part<'a>) -> T,
@@ -144,6 +144,7 @@ impl File {
 struct Module<'a> {
     file: &'a File,
     source: String,
+    tokens: Vec<Token>,
     /// The names that the prelude exports.
     names: Vec<&'a str>,
     /// Whether they include the constructors.
@@ -157,9 +158,11 @@ impl<'a> Module<'a> {
         let types = file.types(prelude);
         (representation(&file.module).is_none() && !types.is_empty()).then_some(())?;
         let exposed = prelude.imports().find(|i| i.0 == file.module)?.1;
+        let source = file.packed();
         Some(Self {
             file,
-            source: file.packed(),
+            tokens: lex(&source).unwrap(),
+            source,
             names: types,
             open: exposed.iter().any(|e| e.constructors),
             needs: file.imports().map(|i| i.0).collect(),
@@ -193,8 +196,11 @@ fn sorted<'a>(files: &'a [File], prelude: &File) -> Vec<Module<'a>> {
         })
         .collect();
     for module in &mut waiting {
-        let tokens = faun_syntax::lex::lex(&module.source).unwrap();
-        let words: BTreeSet<_> = tokens.iter().map(|t| t.text(&module.source)).collect();
+        let words: BTreeSet<_> = module
+            .tokens
+            .iter()
+            .map(|t| t.text(&module.source))
+            .collect();
         let used = names.iter().filter(|n| words.contains(n.1)).map(|n| n.0);
         module.needs.extend(used);
         module.needs.remove(module.file.module.as_str());
@@ -219,23 +225,25 @@ pub(super) fn write(source: &mut String, files: &[File], prelude: &File) {
         for (from, names) in module.file.imports() {
             if let Some(from) = position(from) {
                 let names = names.iter().map(|n| n.exported.text(&module.file.text));
-                imports.extend(
-                    names
-                        .filter(|n| !n.starts_with(char::is_uppercase))
-                        .map(|n| (from, n)),
-                );
+                let functions = names.filter(|n| !n.starts_with(char::is_uppercase));
+                imports.extend(functions.map(|n| (from, n)));
             }
         }
         writeln!(
             source,
             "Module {{ name: {:?}, types: &{:?}, constructors: &{:?}, needs: &{needs:?}, \
-            imports: &{imports:?}, source: {:?} }},",
+            imports: &{imports:?}, source: {:?}, tokens: &[",
             module.file.module,
             module.names,
             module.constructors().collect::<Vec<_>>(),
             module.source,
         )
         .unwrap();
+        for Token { kind, start, end } in &module.tokens {
+            let token = format_args!("kind: Kind::{kind:?}, start: {start}, end: {end}");
+            writeln!(source, "Token {{ {token} }},").unwrap();
+        }
+        source.push_str("]},\n");
     }
     source.push_str("];\n");
     // Matching bytes needs no comparison with every name.

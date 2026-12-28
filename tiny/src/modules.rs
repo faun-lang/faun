@@ -1,9 +1,7 @@
 //! Load each sibling once. Link imports after indexing every module so
 //! cycles can refer to functions whose bodies have not yet been read.
 use crate::{
-    Diagnostic, Emitter, Target,
-    check::Ty,
-    front,
+    Diagnostic, Emitter, Target, front,
     index::{Index, Prelude, index},
     standard::{MODULES, module},
 };
@@ -26,7 +24,7 @@ pub(super) struct Package<'a> {
     files: Vec<File<'a>>,
     imports: Vec<(usize, usize, Name, Exposure)>,
     exports: Vec<(usize, Export)>,
-    library: Vec<(usize, File<'a>)>,
+    library: Vec<usize>,
 }
 
 struct File<'a> {
@@ -62,7 +60,7 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         package.add(Cow::Owned(text))?;
     }
-    package.read_library()?;
+    package.read_library();
     Ok(package)
 }
 
@@ -79,7 +77,7 @@ impl<'a> Package<'a> {
     }
 
     /// Read the library modules whose types the program names.
-    fn read_library(&mut self) -> Result<()> {
+    fn read_library(&mut self) {
         let mut used = [false; MODULES.len()];
         for file in &self.files {
             for t in file.tokens.iter().filter(|t| t.kind == Kind::TypeIdent) {
@@ -93,16 +91,7 @@ impl<'a> Package<'a> {
                 module.needs.iter().for_each(|&n| used[n] = true);
             }
         }
-        for (i, module) in MODULES.iter().enumerate().filter(|m| used[m.0]) {
-            let file = File {
-                source: Cow::Borrowed(module.source),
-                tokens: lex::lex(module.source).map_err(|e| e.to_string())?,
-                body: 0,
-                parsed: None,
-            };
-            self.library.push((i, file));
-        }
-        Ok(())
+        self.library.extend((0..MODULES.len()).filter(|&i| used[i]));
     }
 
     fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
@@ -172,12 +161,21 @@ impl<'a> Package<'a> {
         scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), crate::check::RECORD);
         let mut prelude = Prelude::default();
-        for (i, file) in &self.library {
-            let module = &MODULES[*i];
-            let mut scope = file.index(Path::new(module.name), next, true, &prelude)?;
+        for &i in &self.library {
+            let module = &MODULES[i];
+            let path = Path::new(module.name);
+            let mut scope = index(
+                path,
+                module.source,
+                module.tokens,
+                None,
+                next,
+                true,
+                &prelude,
+            )?;
             scope.library = true;
             for &(from, name) in module.imports {
-                let from = 1 + self.library.iter().position(|m| m.0 == from).unwrap_or(0);
+                let from = 1 + self.library.iter().position(|&m| m == from).unwrap_or(0);
                 let imported: &Index<'_> = &scopes[from];
                 scope.names.insert(name, imported.names[name]);
             }
@@ -187,7 +185,9 @@ impl<'a> Package<'a> {
         }
         let first = scopes.len();
         for (file, path) in self.files.iter().zip(&self.paths) {
-            let scope = file.index(path, next, general, &prelude)?;
+            let tokens = &file.tokens[file.body..];
+            let parsed = file.parsed.as_deref();
+            let scope = index(path, &file.source, tokens, parsed, next, general, &prelude)?;
             next = scope.end();
             scopes.push(scope);
         }
@@ -225,36 +225,6 @@ impl<'a> Package<'a> {
             }
         }
         Ok(())
-    }
-}
-
-impl File<'_> {
-    fn index<'a>(
-        &'a self,
-        path: &'a Path,
-        (base, record_base): (usize, Ty),
-        general: bool,
-        prelude: &Prelude<'a>,
-    ) -> Result<Index<'a>> {
-        let source = &self.source;
-        let tokens = &self.tokens[self.body..];
-        if self.parsed.is_none()
-            && let Some(scope) = index(source, tokens, base, path, record_base, general, prelude)
-        {
-            return Ok(scope);
-        }
-        let mut scope = Index::new(
-            path,
-            source,
-            tokens,
-            base,
-            record_base,
-            general,
-            prelude.clone(),
-        );
-        scope.names.reserve(tokens.len() / 16);
-        scope.read(tokens, self.parsed.as_deref(), Vec::new())?;
-        Ok(scope)
     }
 }
 
