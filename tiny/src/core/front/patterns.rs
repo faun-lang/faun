@@ -178,7 +178,7 @@ impl Front<'_, '_> {
                 } else {
                     t
                 };
-                if !matches!(list, WORDS..=RECORDS) {
+                if !matches!(list, WORDS..=END_LIST) {
                     return self.types.fail("expected a list");
                 }
                 let ty = item(list)?;
@@ -249,7 +249,7 @@ impl Front<'_, '_> {
             self.guards(EXPR_DEPTH, end, covered)?
         };
         self.hint(id, a)?;
-        if matches!(self.types.root(a.1), WORDS..=RECORDS) {
+        if matches!(self.types.root(a.1), WORDS..=END_LIST) {
             self.types.unify(self.instances[id].result, a.1)?;
         }
         if self.frame.at == end {
@@ -318,7 +318,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             (test, yes)
         } else {
-            matches!(t, RANGE | WORDS..=RECORDS | TEXTS).then_some(())?;
+            matches!(t, RANGE | WORDS..=END_LIST | TEXTS).then_some(())?;
             let ty = item(t)?;
             let (v, _) = self.materialize((v, t));
             self.take(LBracket)?;

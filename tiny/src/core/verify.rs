@@ -1,6 +1,6 @@
 //! Check SSA with both caller and callee available in tests.
 use super::{
-    check::{BOOL, DATA, DOUBLES, EMPTY, INT, NAT, RECORD, RECORDS, STATUS, WORDS},
+    check::{BOOL, DATA, DOUBLES, EMPTY, END_LIST, END_RECORD, INT, NAT, RECORD, STATUS, WORDS},
     front, modules,
     ssa::{Bin, End, Inst, Repr, Val},
 };
@@ -45,7 +45,7 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                         let list = ty(list);
                         // Records have mixed fields. Slot -1 holds the list length.
                         !double(at)
-                            && (list == RECORD
+                            && (matches!(list, RECORD..=END_RECORD)
                                 || double(x) == (list == DOUBLES && !literal(at, -1)))
                     }
                     Inst::Call(target, args) => {
@@ -56,7 +56,7 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                             ty(x) == returned
                                 || matches!(
                                     (ty(x), returned),
-                                    (INT | NAT, INT | NAT) | (WORDS..=RECORDS, EMPTY)
+                                    (INT | NAT, INT | NAT) | (WORDS..=END_LIST, EMPTY)
                                 )
                         };
                         args.len() == g.arity()

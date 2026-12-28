@@ -2,8 +2,8 @@
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::Ty;
 use crate::check::{
-    BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, NAT, PAIR, RANGE, RECORD, RECORDS, TEXTS, U64,
-    WORDS,
+    BOOL, DOUBLES, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, LONGS, NAT, PAIR,
+    RANGE, RECORD, RECORDS, SHORTS, STRIDE, TEXTS, U16, U64, WORDS,
 };
 use crate::standard::ty;
 use crate::{
@@ -22,18 +22,22 @@ pub(crate) fn item(t: Ty) -> Option<Ty> {
         LONGS => Some(U64),
         TEXTS => Some(crate::check::TEXT),
         crate::check::DWORDS => Some(crate::check::U32),
-        RECORDS => Some(RECORD),
+        SHORTS => Some(U16),
+        RECORDS..=END_RECORDS => Some(t - RECORDS + RECORD),
+        WORDS..=END_LIST => Some(t - STRIDE),
         _ => None,
     }
 }
-pub(super) fn list_of(t: Ty) -> Option<Ty> {
+pub(crate) fn list_of(t: Ty) -> Option<Ty> {
     match t {
         INT | NAT => Some(WORDS),
         F64 => Some(DOUBLES),
         U64 => Some(LONGS),
         crate::check::TEXT => Some(TEXTS),
         crate::check::U32 => Some(crate::check::DWORDS),
-        RECORD => Some(RECORDS),
+        U16 => Some(SHORTS),
+        RECORD..=END_RECORD => Some(t - RECORD + RECORDS),
+        WORDS..=END_LIST if t + STRIDE <= END_LIST => Some(t + STRIDE),
         _ => None,
     }
 }
@@ -108,7 +112,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             return Some((out, t));
         }
-        if matches!(op, Swap | Append) && matches!(t, WORDS..=RECORDS) {
+        if matches!(op, Swap | Append) && matches!(t, WORDS..=END_LIST) {
             let update = if op == Swap {
                 let i = self.typed(INT, next)?;
                 self.take(Comma)?;
@@ -124,7 +128,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             return Some((update, t));
         }
-        if matches!(op, Set | Update) && matches!(t, WORDS..=LONGS) {
+        if matches!(op, Set | Update) && matches!(t, WORDS..=END_LIST) {
             let i = self.typed(INT, next)?;
             self.take(Comma)?;
             let (x, u) = if op == Set {
@@ -234,7 +238,7 @@ impl Front<'_, '_> {
         if matches!(op, Zip | Map2) {
             let (p, u) = self.expr(next)?;
             let u = self.types.root(u);
-            if !matches!(u, WORDS..=RECORDS) {
+            if !matches!(u, WORDS..=END_LIST) {
                 return None;
             }
             other = Some((p, item(u)?));
@@ -251,7 +255,7 @@ impl Front<'_, '_> {
                 self.take(Comma)?;
             }
         } else if op == Blocks {
-            matches!(t, WORDS..=RECORDS).then_some(())?;
+            matches!(t, WORDS..=END_LIST).then_some(())?;
             let width = self.typed(INT, next)?;
             self.end_args()?;
             self.take(Dot)?;
@@ -294,14 +298,14 @@ impl Front<'_, '_> {
             return None;
         }
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
-        let array = |t| matches!(t, WORDS..=RECORDS | EMPTY | RECORD);
+        let array = |t| matches!(t, WORDS..=END_LIST | EMPTY | RECORD..=END_RECORD);
         let checkpoint = (op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
         .then(|| self.ssa.host(Host::Checkpoint, &[], U64));
         // Each loop slot starts with its own copy, even in a fold over (xs, xs).
         let mut initial = |(v, t): Value| {
-            if matches!(self.types.root(t), WORDS..=LONGS) {
+            if matches!(self.types.root(t), WORDS..=SHORTS) {
                 (self.copy_list(v, t), t)
             } else {
                 (v, t)
@@ -465,7 +469,7 @@ impl Front<'_, '_> {
                 self.ssa.refine(dst, list);
                 self.ssa.store(dst, i, value.0);
                 if let Some(mark) = checkpoint
-                    && !matches!(list, RECORDS | TEXTS)
+                    && !matches!(list, RECORDS..=END_LIST | TEXTS)
                 {
                     self.restore(mark, (state.0, ty), (zero, INT));
                 }
@@ -481,7 +485,7 @@ impl Front<'_, '_> {
                 self.ssa.loop_end(header, i, [i + 1]);
             }
             if op == FlatMap {
-                if !matches!(ty, WORDS..=RECORDS) {
+                if !matches!(ty, WORDS..=END_LIST) {
                     return None;
                 }
                 return Some((self.ssa.host(Host::Flatten, &[dst], ty), ty));
@@ -521,8 +525,8 @@ impl Front<'_, '_> {
         }
         for (v, t) in [x, y] {
             match self.types.root(t) {
-                RECORD => self.ssa.host(Host::KeepRecord, &[v], U64),
-                RECORDS => self.ssa.host(Host::KeepRecords, &[v], U64),
+                RECORD..=END_RECORD => self.ssa.host(Host::KeepRecord, &[v], U64),
+                RECORDS..=END_RECORDS => self.ssa.host(Host::KeepRecords, &[v], U64),
                 _ => continue,
             };
         }
@@ -549,7 +553,7 @@ impl Front<'_, '_> {
         }
         if let [v] = &args[..] {
             if self.kind() == Dot {
-                if matches!(self.types.root(v.1), WORDS..=RECORDS | RANGE | EMPTY) {
+                if matches!(self.types.root(v.1), WORDS..=END_LIST | RANGE | EMPTY) {
                     return self.list_method(*v, next);
                 }
                 return self.numeric_method(*v, next);

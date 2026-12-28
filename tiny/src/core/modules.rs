@@ -113,26 +113,32 @@ impl<'a> Package<'a> {
     pub(super) fn index(&self) -> Result<Vec<Index<'_>>> {
         let mut scopes = Vec::with_capacity(self.files.len());
         let mut base = 0;
+        let mut record_base = crate::check::RECORD;
         for (file, path) in self.files.iter().zip(&self.paths) {
             let source = &file.source;
             let tokens = &file.tokens[file.body..];
             let scope = if file.parsed.is_none()
-                && let Some(scope) = index(source, tokens, base, path)
+                && let Some(scope) = index(source, tokens, base, path, record_base)
             {
                 scope
             } else {
-                Index::parsed(source, tokens, base, file.parsed.as_deref(), path)?
+                Index::parsed(
+                    source,
+                    tokens,
+                    base,
+                    file.parsed.as_deref(),
+                    path,
+                    record_base,
+                )?
             };
             base += scope.defs.len();
+            record_base += crate::ssa::narrow(scope.records.len());
             scopes.push(scope);
         }
         if scopes.iter().filter(|s| s.data.is_some()).count() > 1 {
             return Err("only one recursive type is supported".into());
         }
 
-        if scopes.iter().filter(|s| s.record.is_some()).count() > 1 {
-            return Err("only one record layout is supported".into());
-        }
         self.link(&mut scopes)?;
         Ok(scopes)
     }

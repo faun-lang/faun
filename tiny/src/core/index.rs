@@ -36,8 +36,8 @@ pub(crate) struct Index<'a> {
     pub(crate) names: FxHashMap<&'a str, DefId>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
-    pub(crate) record: Option<&'a str>,
-    pub(crate) fields: Vec<(&'a str, Ty)>,
+    pub(crate) record_base: Ty,
+    pub(crate) records: Vec<Vec<(&'a str, Ty)>>,
     aliases: Vec<(&'a str, Ty)>,
     pub(crate) error_tag: Option<&'a str>,
     signatures: Vec<Type>,
@@ -76,9 +76,11 @@ pub(crate) fn index<'a>(
     tokens: &'a [Token],
     base: usize,
     path: &'a Path,
+    record_base: Ty,
 ) -> Option<Index<'a>> {
     use faun_syntax::lex::Kind::{Amp, Caret, KwReturn, Shl, Shr};
     let mut file = Index::new(source, tokens, base);
+    file.record_base = record_base;
     let mut depth = 0usize;
     let mut signature = None;
     let mut guarded = false;
@@ -224,6 +226,23 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
 }
 
 impl<'a> Index<'a> {
+    fn add_record(&mut self, name: &'a str, fields: Vec<(&'a str, Ty)>) -> Result<(), String> {
+        let layout = self
+            .records
+            .iter()
+            .position(|f| *f == fields)
+            .unwrap_or(self.records.len());
+        let ty = self.record_base + narrow(layout);
+        if ty > crate::check::END_RECORD {
+            return Err("too many record layouts".into());
+        }
+        if layout == self.records.len() {
+            self.records.push(fields);
+        }
+        self.aliases.push((name, ty));
+        Ok(())
+    }
+
     pub(crate) fn text(&self, start: usize, end: usize) -> &'a str {
         let first = self.tokens[start].span();
         first.through(self.tokens[end - 1].span()).text(self.source)
@@ -246,8 +265,10 @@ impl<'a> Index<'a> {
         base: usize,
         module: Option<&Module>,
         path: &Path,
+        record_base: Ty,
     ) -> Result<Self, String> {
         let mut file = Self::new(source, tokens, base);
+        file.record_base = record_base;
         file.names.reserve(tokens.len() / 16);
         file.read(tokens, module, path)?;
         Ok(file)
@@ -356,7 +377,6 @@ impl<'a> Index<'a> {
                             open: false,
                             ..
                         } = module.tree[alias.ty]
-                        && self.record.is_none()
                         && fields.len() <= 14
                     {
                         let fields = module.tree[fields]
@@ -368,18 +388,17 @@ impl<'a> Index<'a> {
                                     return None;
                                 };
                                 let t = Ty::from(t);
-                                use crate::check::{BOOL, F64, INT, LONGS, NAT, U64, WORDS};
+                                use crate::check::*;
                                 matches!(
                                     t,
-                                    INT | NAT | crate::check::U32 | U64 | BOOL | F64 | WORDS
-                                        ..=LONGS
+                                    INT | NAT | U32 | U16 | U64 | BOOL | F64 | TEXT | TEXTS | RECORD
+                                        ..=END_LIST
                                 )
                                 .then_some((f.name.text(source), t))
                             })
                             .collect::<Option<Vec<_>>>();
                         if let Some(fields) = fields {
-                            self.record = Some(alias.name.text(source));
-                            self.fields = fields;
+                            self.add_record(alias.name.text(source), fields)?;
                         }
                     }
                     if let Item::Data(decl) = item

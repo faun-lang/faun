@@ -4,7 +4,7 @@ use super::{
 use crate::standard::ty;
 use crate::{
     check::{
-        F64, FLAGS, NAT, RANGE, RECORDS, STATUS, TEXT, TEXTS, TRY_NAT, TRY_WORDS, Ty, U32, U64,
+        END_LIST, F64, FLAGS, NAT, RANGE, STATUS, TEXT, TEXTS, TRY_NAT, TRY_WORDS, Ty, U32, U64,
         WORDS,
     },
     facts::Op,
@@ -377,7 +377,7 @@ impl<'a> Front<'a, '_> {
         let mut v = self.atom(next)?;
         while self.kind() == Dot {
             v = match self.types.root(v.1) {
-                crate::check::RECORD => self.project(v.0)?,
+                t @ crate::check::RECORD..=crate::check::END_RECORD => self.project(v.0, t)?,
                 TEXT => self.text_method(v.0, next)?,
                 t @ (TRY_NAT | TRY_WORDS) => self.result_method(v.0, t, next)?,
                 STATUS => {
@@ -386,7 +386,7 @@ impl<'a> Front<'a, '_> {
                     (v.0, BOOL)
                 }
                 FLAGS => self.flags_method(v.0, next)?,
-                crate::check::EMPTY | RANGE | WORDS..=RECORDS | TEXTS => {
+                crate::check::EMPTY | RANGE | WORDS..=END_LIST | TEXTS => {
                     self.list_method(v, next)?
                 }
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
@@ -421,7 +421,7 @@ impl<'a> Front<'a, '_> {
             return self.pair((v, x), (v + 1, y));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
-        if matches!(ty, WORDS..=RECORDS | crate::check::EMPTY) {
+        if matches!(ty, WORDS..=END_LIST | crate::check::EMPTY) {
             self.join_length(id, a.0, b.0);
         }
         Some((id, ty))
@@ -814,7 +814,7 @@ impl<'a> Front<'a, '_> {
             && matches!(self.types.root(t), INT | NAT | U64 | F64)
             && args
                 .iter()
-                .all(|a| matches!(a, Arg::Data(INT | NAT | U64 | F64 | WORDS..=RECORDS)));
+                .all(|a| matches!(a, Arg::Data(INT | NAT | U64 | F64 | WORDS..=END_LIST)));
         if !spill.is_empty() {
             self.spill = spill;
         }

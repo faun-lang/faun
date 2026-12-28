@@ -1,6 +1,6 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index};
-use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, NAT, Ty, U64, WORDS};
+use crate::check::{BOOL, DATA, F64, FLAGS, INT, NAT, Ty, U64, WORDS};
 use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
@@ -44,7 +44,6 @@ impl<'a> Index<'a> {
             ty::U32 => Some(crate::check::U32),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
-            _ if self.record == Some(name) => Some(crate::check::RECORD),
             _ if self.data.is_some_and(|d| d.name == name) => Some(DATA),
             _ => self.aliases.iter().find(|a| a.0 == name).map(|a| a.1),
         }
@@ -84,14 +83,24 @@ impl<'a> Index<'a> {
         let (name, list) = match tree[arguments] {
             [] => (name.text(self.source), false),
             [item] if name.text(self.source) == ty::LIST => {
-                let ast::Type::Named {
+                if let ast::Type::Named {
                     name, arguments, ..
                 } = tree[item]
-                else {
-                    return None;
-                };
-                arguments.is_empty().then_some(())?;
-                (name.text(self.source), true)
+                    && arguments.is_empty()
+                    && name.text(self.source).starts_with(char::is_lowercase)
+                {
+                    (name.text(self.source), true)
+                } else {
+                    let Type::Data(t) = self.atom(tree, item, vars)? else {
+                        return None;
+                    };
+                    let list = if Ty::from(t) == BOOL {
+                        FLAGS
+                    } else {
+                        crate::front::loops::list_of(t.into())?
+                    };
+                    return Some(Type::Data(list.try_into().ok()?));
+                }
             }
             _ => return None,
         };
@@ -102,17 +111,7 @@ impl<'a> Index<'a> {
             });
             return Some(Type::Variable(i.try_into().ok()?, list));
         }
-        let ty = match (list, self.scalar(name)?) {
-            (false, t) => t,
-            (true, BOOL) => FLAGS,
-            (true, INT | NAT) => WORDS,
-            (true, U64) => LONGS,
-            (true, crate::check::U32) => crate::check::DWORDS,
-            (true, F64) => DOUBLES,
-            (true, crate::check::TEXT) => crate::check::TEXTS,
-            (true, crate::check::RECORD) => crate::check::RECORDS,
-            _ => return None,
-        };
+        let ty = self.scalar(name)?;
         Some(Type::Data(ty.try_into().ok()?))
     }
 

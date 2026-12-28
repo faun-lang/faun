@@ -1,6 +1,6 @@
 // A pair names two SSA values. Its fields cross calls and branches separately.
 use super::{Arg, Front, Value};
-use crate::check::{FLAGS, PAIR, RANGE, RECORD, TUPLE};
+use crate::check::{FLAGS, PAIR, RANGE, TUPLE};
 use crate::ssa::Val;
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
@@ -88,7 +88,7 @@ impl Front<'_, '_> {
         }
         self.available(name, self.frame.outer)?;
         let ty = self.types.root(value.1);
-        if !matches!(ty, PAIR | RANGE | FLAGS | RECORD) {
+        if !matches!(ty, PAIR | RANGE | FLAGS) {
             self.types.field(ty, true)?;
         }
         self.locals.push((name, Arg::Data(ty), value.0));
