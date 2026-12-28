@@ -239,11 +239,8 @@ impl Code {
             let by = Self::source(y, X17);
             if signed {
                 self.divide_signed(quotient, reg, left, by);
-            } else if quotient {
-                self.op(DIV_UNSIGNED, reg, left, by);
             } else {
-                self.multiply_subtract(reg, X16, by, left);
-                self.op(DIV_UNSIGNED, X16, left, by);
+                self.divide_unsigned(quotient, reg, left, by);
             }
             self.bring(y, X17);
         }
@@ -256,6 +253,15 @@ impl Code {
         });
         self.bring(x, X0);
         self.leave_fast(routine, [x, y], Loc::Reg(reg), end, tests);
+    }
+
+    fn divide_unsigned(&mut self, quotient: bool, reg: u8, left: u8, by: u8) {
+        if quotient {
+            self.op(DIV_UNSIGNED, reg, left, by);
+        } else {
+            self.multiply_subtract(reg, X16, by, left);
+            self.op(DIV_UNSIGNED, X16, left, by);
+        }
     }
 
     // The machine rounds towards zero, but the remainder must not be negative.

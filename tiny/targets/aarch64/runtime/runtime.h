@@ -2,9 +2,9 @@
 // C without a library, built once for each system.
 //
 // The first argument of each routine is the heap, which compiled code keeps in
-// x28. The program's stack ends where it starts. Everything else is a 64-bit word. A list points to
-// its length, and its items follow. The word before holds the previous allocation, and the one
-// before that the size in bytes.
+// x28. The program's stack ends where it starts. Everything else is a 64-bit
+// word. A list points to its length, and its items follow. The word before holds
+// the previous allocation, and the one before that the size in bytes.
 typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
@@ -19,8 +19,8 @@ typedef unsigned __int128 u128;
 #define HEADER 2        // words before the length of a list
 #define SMALL_MAX 4096  // larger allocations have their own pages
 
-// Compiled code calls these, through the table in runtime.c. Those that return nothing
-// useful are void.
+// Compiled code calls these, through the table in runtime.c. Those that return
+// nothing useful are void.
 #define ROUTINE static __attribute__((used))
 // These also keep x9 to x15, like Host::Cell and the others in emit.rs.
 #define QUICK static __attribute__((used, preserve_most))
