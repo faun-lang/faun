@@ -1,4 +1,4 @@
-//! Compiles and runs the programs in `tiny/tests`, on Linux x86-64.
+//! Compiles and runs the programs in `tiny/tests`.
 //!
 //! Every file in `programs` that defines `main!` is a test, and the files
 //! beside it are modules that it can import. Comments at the top say how to run
@@ -14,9 +14,11 @@
 //!
 //! `FAUN_BLESS=1` writes the expected results. `COMPILER=target/release/faun`
 //! runs `programs` with the full compiler instead, to check or write them.
+//! `TARGET=aarch64-linux RUNNER=qemu-aarch64` compiles for another machine and
+//! runs the programs in an emulator.
 #![cfg_attr(
-    not(all(target_os = "linux", target_arch = "x86_64")),
-    allow(dead_code, unused_imports, reason = "the programs only run on Linux")
+    not(unix),
+    allow(dead_code, unused_imports, reason = "the programs only run on Unix")
 )]
 
 mod support;
@@ -27,7 +29,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::Write as _,
-    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -35,7 +36,7 @@ use std::{
 
 type Check<T = ()> = Result<T, Failed>;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(unix)]
 fn main() {
     let arguments = Arguments::from_args();
     let mut trials = Vec::new();
@@ -57,7 +58,7 @@ fn main() {
     libtest_mimic::run(&arguments, trials).exit();
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(unix))]
 fn main() {}
 
 fn tests() -> PathBuf {
@@ -121,6 +122,7 @@ impl Folder {
             .current_dir(&self.0)
             .env("FAUN_CACHE", self.0.join("cache"))
             .args(["build", source, "-o", "program"])
+            .args(env::var("TARGET").map(|name| format!("--target={name}")))
             .output()?;
         match (result.status.code(), image.exists()) {
             (Some(0), true) => Ok(Ok(image)),
@@ -143,8 +145,10 @@ impl Drop for Folder {
 }
 
 fn execute(image: &Path, args: &[String], input: &[u8]) -> Check<Output> {
-    let mut child = Command::new("timeout")
-        .arg("20")
+    // This limit works on every system.
+    let mut child = Command::new("sh")
+        .args(["-c", "ulimit -t 20; exec \"$@\"", "sh"])
+        .args(env::var_os("RUNNER"))
         .arg(image)
         .args(args)
         .stdin(Stdio::piped())
@@ -159,8 +163,8 @@ fn execute(image: &Path, args: &[String], input: &[u8]) -> Check<Output> {
         });
         child.wait_with_output()
     })?;
-    // `timeout` passes on the signal that ended a program.
-    if result.status.signal().is_some() {
+    // A signal ended the program.
+    if result.status.code().is_none() {
         return Err(format!("the program failed: {result:?}").into());
     }
     Ok(result)

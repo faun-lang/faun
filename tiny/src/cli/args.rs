@@ -125,6 +125,12 @@ fn find_target<'a>(targets: &[&'a dyn Target], name: Option<OsString>) -> Result
     found.copied().ok_or_else(|| {
         let names: Vec<_> = targets.iter().map(|target| target.name()).collect();
         let name = name.to_string_lossy();
-        format!("unknown target `{name}`, expected {}", names.join(" or ")).into()
+        let expected = match &*names {
+            [before @ .., last] if !before.is_empty() => {
+                format!("{} or {last}", before.join(", "))
+            }
+            names => names.concat(),
+        };
+        format!("unknown target `{name}`, expected {expected}").into()
     })
 }

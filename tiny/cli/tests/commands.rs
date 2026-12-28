@@ -1,10 +1,19 @@
-//! Runs the commands as a shell does, on Linux x86-64.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+//! Runs the commands as a shell does.
+#![cfg(unix)]
 
 use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+};
+
+/// The target for the machine that runs the tests.
+const HOST: &str = if cfg!(target_os = "macos") {
+    "aarch64-macos"
+} else if cfg!(target_arch = "aarch64") {
+    "aarch64-linux"
+} else {
+    "x86_64-linux"
 };
 
 /// Exits with the number of its arguments, which include its own name.
@@ -67,7 +76,7 @@ fn run_passes_on_arguments_and_the_exit_status() {
         (&["run", "."], 1),
         (&["run", "main.fn", "a", "--help"], 3),
         (&["run", "main.fn", "--", "a"], 3),
-        (&["run", "--target=x86_64-linux", "main.fn", "-o"], 2),
+        (&["run", "--target", HOST, "main.fn", "-o"], 2),
     ] {
         let expected = (status, String::new(), String::new());
         assert_eq!(folder.run(args), expected, "{args:?}");
@@ -87,10 +96,7 @@ fn build_names_and_replaces_the_executable() {
         (&["build", "hello.fn"], "hello"),
         (&["build", "-o", "x", "hello.fn"], "x"),
         (&["build", "hello.fn", "--output=y"], "y"),
-        (
-            &["build", "hello.fn", "-oz", "--target", "x86_64-linux"],
-            "z",
-        ),
+        (&["build", "hello.fn", "-oz", "--target", HOST], "z"),
     ] {
         let expected = (0, format!("wrote {output}\n"), String::new());
         assert_eq!(folder.run(args), expected, "{args:?}");
@@ -201,7 +207,7 @@ fn wrong_arguments_exit_with_2() {
         (&["build", "-o"], "missing argument for option '-o'", help),
         (
             &["build", "--target", "vax"],
-            "unknown target `vax`, expected x86_64-linux",
+            "unknown target `vax`, expected x86_64-linux, aarch64-macos or aarch64-linux",
             "",
         ),
     ] {
