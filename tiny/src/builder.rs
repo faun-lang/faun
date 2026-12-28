@@ -262,11 +262,11 @@ impl Builder {
         self.host(Host::Checkpoint, &[], U64)
     }
 
-    /// Leave what a loop allocates to the collector, not to its checkpoint.
-    pub(crate) fn collect(&mut self, mark: Val) {
+    /// Call another routine before a loop than the one that saves a checkpoint.
+    pub(crate) fn start_with(&mut self, mark: Val, routine: Host) {
         let mut code = self.ssa.code.iter_mut().rev();
         if let Some((_, inst)) = code.find(|c| c.0 == mark) {
-            *inst = Inst::Host(Host::Collects, Args::default());
+            *inst = Inst::Host(routine, Args::default());
         }
     }
 

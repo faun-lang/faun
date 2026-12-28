@@ -1,7 +1,7 @@
 # Linux x86-64. Ordinary calls save live registers. r15 points to argc.
 .intel_syntax noprefix
 .text
-# Twelve words of allocator state below argc. The last five are for collect.s.
+# Allocator state below argc. The words from region on are for collect.s.
 .set free, -8
 .set live, -16
 .set recent, -24
@@ -15,6 +15,7 @@
 .set chunks, -88  # how many are in use
 .set empty, -96  # no chunk before this one is empty
 .set frozen, -104  # the last allocation that a constant has
+.set total, -112  # bytes of lists and records allocated so far
 # Each entry gives the routine and the start of the code it needs.
 # host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg
@@ -38,7 +39,7 @@ table:
   entries host_start, floor, sort, trim, copy_state, keep_state
   entries host_start, extend, equal_numbers
   entries collect_start, cell
-  entries collect_start, collects
+  entries collect_start, collects, mark, reclaim
   entries host_start, own_list, copy_items, share_items
   entries host_start, sort_numbers
   # Operations on numbers of any size, in big.s
@@ -678,6 +679,7 @@ array:
   mov [rdi], rsi
 2:
 link_array:
+  add [r15+total], rsi
   mov rax, [r15+recent]
   mov [rdi+8], rax
   add rdi, 16
@@ -695,6 +697,7 @@ restore:
   mov [r15+recent], rdi
   mov r9, rdi
   mov r10, rsi
+  xor r11d, r11d
 1:
   cmp r8, r9
   je 4f
@@ -710,6 +713,7 @@ restore:
   cmp rax, rdx
   jne 3f
 2:
+  add r11, [rax-16]
   add rcx, [r15+recent]
   mov [rax-8], rcx
   mov [r15+recent], rax

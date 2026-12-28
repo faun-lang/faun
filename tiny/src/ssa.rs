@@ -481,6 +481,8 @@ routines! {
     EqualNumbers(ANY, ANY) -> BOOL,
     Cell(INDEX) -> ANY,
     Collects() -> U64,
+    Mark() -> U64,
+    Reclaim(U64, ITEM, ITEM, INDEX, INDEX) -> U64,
     OwnList(LIST, INDEX) -> LIST,
     CopyItems(LIST, INDEX) -> LIST,
     ShareItems(ANY, INDEX) -> U64,

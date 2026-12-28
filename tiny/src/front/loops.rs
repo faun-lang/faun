@@ -1124,15 +1124,19 @@ impl Front<'_, '_> {
 
     fn restore(&mut self, mark: Val, x: Value, y: Value) {
         // A list that starts empty can end up with values for the collector.
-        for (_, t) in [x, y] {
-            let t = self.types.layout(t);
-            // Tracing a list that a step updates in place can take longer
-            // than the step.
-            let traced = !self.owns_state(t) && self.nested(t);
-            if traced || self.is_linked(t) {
-                self.ssa.collect(mark);
-                return;
-            }
+        let layouts = [x, y].map(|v| self.types.layout(v.1));
+        if layouts.iter().any(|&t| self.is_linked(t)) {
+            return self.ssa.start_with(mark, Host::Collects);
+        }
+        // Tracing a list that a step updates in place can take longer than
+        // the step.
+        let traced = |&t: &Ty| !self.owns_state(t) && self.nested(t);
+        if layouts.iter().any(traced) {
+            self.ssa.start_with(mark, Host::Mark);
+            let shapes = layouts.map(|t| self.ssa.int(super::records::shape(t)));
+            let args = [mark, x.0, y.0, shapes[0], shapes[1]];
+            self.ssa.host(Host::Reclaim, &args, U64);
+            return;
         }
         for (v, t) in [x, y] {
             let t = self.types.layout(t);

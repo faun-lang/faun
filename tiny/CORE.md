@@ -539,7 +539,9 @@ since the checkpoint. An `each!` loop that only prints can reclaim
 temporary storage after each iteration.
 
 If the accumulator contains a list of lists or records, tracing it can take
-longer than the step itself. The loop then leaves its garbage to the collector.
+longer than the step itself. The loop then waits until it has allocated as much
+as the accumulator contained the last time, plus 4 KiB. The time to trace is
+then proportional to what the loop allocates.
 
 Records and arrays of up to 125 words share 4 KiB pages by size and
 reuse free slots. Short arrays round up to a power of two including the
@@ -792,9 +794,10 @@ another size.
 
 The heap can grow to 2 MiB plus twice what is in use before the next
 collection. A list that a loop frees doesn't count. If a loop's accumulator can
-contain cells or [takes long to trace](#reclaiming-loop-allocations), the loop
-leaves all of its garbage to the collector. A program without cells or such
-loops never collects, because scanning its long lists would make it slower.
+contain cells, the loop leaves all of its garbage to the collector. If it can
+[take long to trace](#reclaiming-loop-allocations), the collector frees what the
+steps leave in between. A program without cells or such loops never collects,
+because scanning its long lists would make it slower.
 
 Set `TINY_STRESS=1` when building `tiny-core` to collect at every small
 allocation. A pointer that the collector can't find then fails in the first
