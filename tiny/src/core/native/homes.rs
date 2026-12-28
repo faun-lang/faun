@@ -3,7 +3,7 @@
 //! there and is free again above the definition.
 use super::{ARGS, Inst, REGS, Ssa, Val};
 use crate::{
-    check::{BOOL, NUM, U8, U32, U64},
+    check::{BOOL, NUM, U8, U16, U32, U64},
     ssa::Repr,
 };
 
@@ -92,6 +92,7 @@ impl Homes {
             (Loc::Num(n), _) => 32 - n.unsigned_abs().leading_zeros(),
             (_, BOOL) => 1,
             (_, U8) => 8,
+            (_, U16) => 16,
             (_, U32) => 32,
             // A length or an index, which the address space limits.
             (_, U64) => 48,

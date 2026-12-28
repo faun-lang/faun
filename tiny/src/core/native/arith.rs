@@ -3,7 +3,7 @@
 use super::x86::{LEA, LOAD, R14, RAX, Rm};
 use super::{Bin, Code, HOST, Host, LESS, Val, homes::Loc};
 use crate::{
-    check::{INT, U8, U32},
+    check::{INT, U8, U16, U32},
     ssa::{Exact, Repr},
 };
 
@@ -101,6 +101,7 @@ impl Code {
     pub(super) fn truncate(&mut self, ty: Repr, r: u8) {
         match ty.ty() {
             U8 => self.group(4, Rm::Reg(r), 255),
+            U16 => self.group(4, Rm::Reg(r), 0xffff),
             U32 => self.encode(0x40, LOAD, r, Rm::Reg(r)),
             _ => {}
         }

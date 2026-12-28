@@ -26,7 +26,6 @@ impl<'a> Data<'a> {
             std::mem::swap(&mut empty, &mut node);
         }
         if !decl.params.is_empty()
-            || !decl.methods.is_empty()
             || !empty.fields.is_empty()
             || !(1..=3).contains(&node.fields.len())
             || matches!(name, ty::BOOL | ty::NAT | ty::INT | ty::LIST)

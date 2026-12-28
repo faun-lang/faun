@@ -508,10 +508,7 @@ impl Code {
                 return self.call(v, target.index(), f.args(args), WORDS | DOUBLES);
             }
             Inst::Host(routine, args) => {
-                // Other host routines keep the registers for doubles.
-                let counts = routine == Host::Count;
-                let changed = if counts { WORDS | DOUBLES } else { WORDS };
-                return self.call(v, HOST + routine as usize, f.args(args), changed);
+                return self.call(v, HOST + routine as usize, f.args(args), WORDS);
             }
             _ => {}
         }

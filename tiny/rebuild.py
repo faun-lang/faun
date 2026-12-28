@@ -6,10 +6,11 @@ from shutil import copy, copytree
 from subprocess import run
 from tempfile import TemporaryDirectory
 
+from benchmarks import PROGRAMS
 from lists import output, source
 
 methods = "range get map sum select from_utf8 try_map ok_or times size wrap".split()
-types = "List Nil Cons Nat Zero Succ Bool True False Int Pos NegSucc U8 U32 U64 F64 Result Ok Error Host Stdout Stdin Str".split()
+types = "List Nil Cons Nat Zero Succ Bool True False Int Pos NegSucc U8 U16 U32 U64 F64 Result Ok Error Host Stdout Stdin Str".split()
 program = source('''xs = List.range(n).map(|x| x + 1)
   head = xs.first().ok_or(0)
   selected = (n > 3).select(9, 8)
@@ -21,6 +22,9 @@ indices = source('''xs = List.range(n).with_index().map(|(i, _)| i)
 def rename(text, calls_only=False):
     names = "(" + "|".join(renamed + ["range_from"]) + r")(?![a-zA-Z_0-9!])"
     if calls_only:
+        # Rename declarations too if a user method shares a library name.
+        for name in re.findall(r"^  " + names + r" +:", text, re.M):
+            text = re.sub(r"^  " + name + r"\b", "  new_" + name, text, flags=re.M)
         # Keep user record fields, bindings and literal text intact.
         text = re.sub(r"(\b[A-Z]\w*\.)" + names, r"\1new_\2", text)
         text = re.sub(r"(?<=\.)" + names + r"(?=\()", r"new_\1", text)
@@ -81,7 +85,7 @@ def images(work, transform):
     if len(sys.argv) == 1:
         return []
     result = []
-    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot quicksort varint nl-means particles bilateral-grid run-length edit-distance crc32 sha256 blake3 sudoku shortest-path".split():
+    for program in PROGRAMS:
         original = Path(sys.argv[1]) / "programs" / program / "main.fn"
         root = work / "main.fn"
         root.write_text(transform(original.read_text()))

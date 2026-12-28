@@ -8,55 +8,108 @@ pub(super) const BOOL: Ty = 1;
 pub(super) const U64: Ty = 2;
 pub(super) const RANGE: Ty = 3;
 pub(super) const NAT: Ty = 4;
-pub(super) const FLAGS: Ty = 5;
-pub(super) const FOUND: Ty = 6;
-pub(super) const DATA: Ty = 7;
-
-pub(super) const F64: Ty = 8;
-// Lists of words. Those of integers come first.
-pub(super) const INTS: Ty = 9;
-pub(super) const NATS: Ty = 10;
-pub(super) const BYTES: Ty = 11;
-pub(super) const DWORDS: Ty = 12;
-pub(super) const LONGS: Ty = 13;
-/// A list of numerals that fits any integer type.
-pub(super) const NUMS: Ty = 14;
-pub(super) const DOUBLES: Ty = 15;
-pub(super) const RECORDS: Ty = 16;
-pub(super) const PAIR: Ty = 17;
-pub(super) const EMPTY: Ty = 18;
-pub(super) const RECORD: Ty = 19;
-pub(super) const TEXT: Ty = 20;
-pub(super) const TEXTS: Ty = 21;
-pub(super) const STATUS: Ty = 22;
-pub(super) const U32: Ty = 23;
-pub(super) const U8: Ty = 24;
+pub(super) const FOUND: Ty = 5;
+pub(super) const DATA: Ty = 6;
+pub(super) const F64: Ty = 7;
+pub(super) const PAIR: Ty = 8;
+pub(super) const EMPTY: Ty = 9;
+pub(super) const TEXT: Ty = 10;
+pub(super) const TEXTS: Ty = 11;
+pub(super) const STATUS: Ty = 12;
+pub(super) const U32: Ty = 13;
+pub(super) const U16: Ty = 14;
+pub(super) const U8: Ty = 15;
 /// A numeral below 2^61, which has the same bits at every integer type.
-pub(super) const NUM: Ty = 25;
-pub(super) const TUPLE: Ty = 26;
-// A missing index or list uses -1, outside the range of either payload.
-pub(super) const TRY_NAT: Ty = 27;
-pub(super) const TRY_INTS: Ty = 28;
-pub(super) const TRY_NATS: Ty = 29;
-pub(super) const TRY_BYTES: Ty = 30;
-pub(super) const LAST: Ty = TRY_BYTES;
+pub(super) const NUM: Ty = 16;
+pub(super) const TUPLE: Ty = 17;
+// A missing index, list or record uses -1, outside the range of these payloads.
+pub(super) const TRY_NAT: Ty = 18;
+pub(super) const TRY_INTS: Ty = 19;
+pub(super) const TRY_NATS: Ty = 20;
+pub(super) const TRY_BYTES: Ty = 21;
+pub(super) const TRY_PAIR: Ty = 22;
+
+// Each nesting level has one slot per kind of word or record layout.
+pub(super) const RECORD: Ty = 24;
+pub(super) const END_RECORD: Ty = RECORD + 31;
+// Lists of integers come first.
+pub(super) const INTS: Ty = END_RECORD + 1;
+pub(super) const NATS: Ty = INTS + 1;
+pub(super) const BYTES: Ty = INTS + 2;
+pub(super) const SHORTS: Ty = INTS + 3;
+pub(super) const DWORDS: Ty = INTS + 4;
+pub(super) const LONGS: Ty = INTS + 5;
+/// A list of numerals that fits any integer type.
+pub(super) const NUMS: Ty = INTS + 6;
+pub(super) const DOUBLES: Ty = INTS + 7;
+pub(super) const FLAGS: Ty = INTS + 8;
+pub(super) const RECORDS: Ty = FLAGS + 1;
+pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
+pub(super) const STRIDE: Ty = END_RECORDS + 1 - INTS;
+pub(super) const END_LIST: Ty = INTS + 4 * STRIDE - 1;
+pub(super) const ROWS: Ty = END_LIST + 1;
+pub(super) const TRY_RECORD: Ty = ROWS + 1;
+pub(super) const LAST: Ty = TRY_RECORD + END_RECORD - RECORD;
+const _: () = assert!(LAST < 254);
+
+/// The first type of a record whose uses can still decide its numerals.
+const OPEN: Ty = 1 << 30;
 
 /// Numerals of at least this size, and other numbers outside
 /// `-SMALL..SMALL`, are pointers.
 pub(super) const SMALL: i64 = 1 << 61;
 
 pub(super) const fn integer(t: Ty) -> bool {
-    matches!(t, INT | NAT | U64 | U32 | U8 | NUM)
+    matches!(t, INT | NAT | U64 | U32 | U16 | U8 | NUM)
 }
 
-/// The list in a successful result.
-pub(super) const fn payload(t: Ty) -> Ty {
+/// A list without its outer layers, and how many it had.
+pub(super) const fn inner(t: Ty) -> Option<(Ty, Ty)> {
     match t {
+        INTS..=END_LIST => Some((INTS + (t - INTS) % STRIDE, (t - INTS) / STRIDE)),
+        _ => None,
+    }
+}
+
+/// Whether a list, or the lists in it, hold numerals.
+pub(super) const fn numerals(t: Ty) -> bool {
+    matches!(inner(t), Some((NUMS, _)))
+}
+
+// Whether a list of numerals can have type `t`.
+pub(super) fn holds_numerals(list: Ty, t: Ty) -> bool {
+    match (inner(list), inner(t)) {
+        (Some((NUMS, m)), Some((INTS..=LONGS, n))) => m == n,
+        _ => false,
+    }
+}
+
+/// The type of what a list holds in its innermost layer. Other types are
+/// their own.
+pub(super) fn leaf(t: Ty) -> Ty {
+    inner(t).map_or(t, |(list, _)| crate::front::loops::item(list).unwrap())
+}
+
+pub(super) const fn result(t: Ty) -> Option<Ty> {
+    Some(match t {
+        NAT | NUM => TRY_NAT,
+        INTS => TRY_INTS,
+        NATS => TRY_NATS,
+        BYTES => TRY_BYTES,
+        RECORD..=END_RECORD => t - RECORD + TRY_RECORD,
+        _ => return None,
+    })
+}
+
+pub(super) const fn payload(t: Ty) -> Option<Ty> {
+    Some(match t {
         TRY_NAT => NAT,
         TRY_INTS => INTS,
         TRY_NATS => NATS,
-        _ => BYTES,
-    }
+        TRY_BYTES => BYTES,
+        TRY_RECORD..=LAST => t - TRY_RECORD + RECORD,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -68,7 +121,19 @@ struct Var {
     owner: u32,
 }
 
+// A record with numerals takes the only layout that has its field names, but
+// its fields don't need the declared types unless something else asks for them.
+struct Open {
+    parent: Ty,
+    layout: Ty,
+    /// The type of each field, or of what a list holds, and the declared one.
+    fields: Vec<(Ty, Ty)>,
+    /// Some value uses the declared types, so the others must agree in the end.
+    strict: bool,
+}
+
 pub(super) struct Types {
+    records: Vec<Open>,
     vars: Vec<Var>,
     empty: Vec<Ty>,
     scalars: Vec<(Ty, bool)>,
@@ -79,6 +144,7 @@ pub(super) struct Types {
 impl Types {
     pub(super) fn new() -> Self {
         Self {
+            records: vec![],
             empty: vec![],
             vars: (0..=LAST)
                 .map(|parent| Var {
@@ -119,7 +185,7 @@ impl Types {
     }
     /// Whether only its uses decide the type of an integer.
     pub(super) fn undecided(&self, root: Ty) -> bool {
-        root > LAST && self.vars[wide(root)].numeral
+        root > LAST && root < OPEN && self.vars[wide(root)].numeral
     }
     pub(super) fn owner(&self, root: Ty) -> usize {
         wide(self.vars[wide(root)].owner)
@@ -127,7 +193,7 @@ impl Types {
     /// Let a later function decide a type.
     pub(super) fn defer(&mut self, t: Ty, owner: usize) {
         let root = self.root(t);
-        if root > LAST {
+        if root > LAST && root < OPEN {
             let var = &mut self.vars[wide(root)];
             var.owner = var.owner.max(narrow(owner));
         }
@@ -140,15 +206,101 @@ impl Types {
     #[inline]
     pub(super) fn root(&mut self, mut t: Ty) -> Ty {
         while t > LAST {
+            if t >= OPEN {
+                let parent = self.records[wide(t - OPEN)].parent;
+                if parent == t {
+                    break;
+                }
+                t = parent;
+                continue;
+            }
             let i = wide(t);
-            let parent = self.vars[i].parent;
+            let mut parent = self.vars[i].parent;
             if parent == t {
                 break;
             }
-            t = self.vars[wide(parent)].parent;
-            self.vars[i].parent = t;
+            if parent < OPEN {
+                parent = self.vars[wide(parent)].parent;
+                self.vars[i].parent = parent;
+            }
+            t = parent;
         }
         t
+    }
+
+    /// A record type with a layout, given what each field holds and the
+    /// declared type of that.
+    pub(super) fn open_record(&mut self, layout: Ty, fields: Vec<(Ty, Ty)>) -> Ty {
+        let parent = OPEN + narrow(self.records.len());
+        self.records.push(Open {
+            parent,
+            layout,
+            fields,
+            strict: false,
+        });
+        parent
+    }
+    pub(super) const fn is_open(root: Ty) -> bool {
+        root >= OPEN
+    }
+    /// The type that decides how a value is stored.
+    pub(super) fn layout(&mut self, t: Ty) -> Ty {
+        let root = self.root(t);
+        if root >= OPEN {
+            self.records[wide(root - OPEN)].layout
+        } else {
+            root
+        }
+    }
+    /// Use the declared types from now on.
+    pub(super) fn declared(&mut self, t: Ty) -> Ty {
+        let root = self.root(t);
+        if root >= OPEN {
+            self.records[wide(root - OPEN)].strict = true;
+        }
+        self.layout(root)
+    }
+    pub(super) fn open_field(&self, root: Ty, i: usize) -> Ty {
+        self.records[wide(root - OPEN)].fields[i].0
+    }
+
+    fn unify_record(&mut self, low: Ty, high: Ty) -> Option<()> {
+        let i = wide(high - OPEN);
+        if low > LAST && low < OPEN {
+            let var = &mut self.vars[wide(low)];
+            if var.numeral {
+                return self.fail("expected an integer");
+            }
+            var.parent = high;
+            return Some(());
+        }
+        if self.layout(low) != self.records[i].layout {
+            return self.fail("expected a record");
+        }
+        self.records[i].parent = low;
+        let fields = std::mem::take(&mut self.records[i].fields);
+        for (j, (t, declared)) in fields.into_iter().enumerate() {
+            let other = if low >= OPEN {
+                self.open_field(low, j)
+            } else {
+                declared
+            };
+            self.unify(t, other)?;
+        }
+        if low >= OPEN {
+            let strict = self.records[i].strict;
+            self.records[wide(low - OPEN)].strict |= strict;
+        }
+        Some(())
+    }
+
+    fn agrees(&mut self, t: Ty, declared: Ty) -> bool {
+        let root = self.root(t);
+        if root >= OPEN {
+            let fields = std::mem::take(&mut self.records[wide(root - OPEN)].fields);
+            return fields.into_iter().all(|(t, d)| self.agrees(t, d));
+        }
+        root == declared || declared == NAT && self.undecided(root)
     }
 
     #[cold]
@@ -159,7 +311,7 @@ impl Types {
 
     pub(super) fn argument(&mut self, actual: Ty, expected: Ty) -> Option<()> {
         match (actual, expected) {
-            (EMPTY, INTS..=RECORDS) => Some(()),
+            (EMPTY, INTS..=END_LIST) => Some(()),
             _ => self.unify(actual, expected),
         }
     }
@@ -174,6 +326,9 @@ impl Types {
         if low == high {
             return Some(());
         }
+        if high >= OPEN {
+            return self.unify_record(low, high);
+        }
         if high > LAST {
             let var = self.vars[wide(high)];
             if low > LAST {
@@ -187,25 +342,27 @@ impl Types {
                 return self.fail("expected an integer");
             }
             // Other uses of the variable can hold more than numerals.
-            self.vars[wide(high)].parent = if low == NUMS { NATS } else { low };
+            let list = if numerals(low) { low - NUMS + NATS } else { low };
+            self.vars[wide(high)].parent = list;
             return Some(());
         }
         if a == NUM && integer(b)
             || b == NUM && integer(a)
-            || a == NUMS && matches!(b, INTS..=LONGS)
-            || b == NUMS && matches!(a, INTS..=LONGS)
+            || holds_numerals(a, b)
+            || holds_numerals(b, a)
         {
             return Some(());
         }
         self.fail(match high {
-            TRY_NAT..=TRY_BYTES => "incompatible result",
+            TRY_NAT..=TRY_PAIR | TRY_RECORD..=LAST => "incompatible result",
             TEXT..=STATUS => "incompatible text or stream type",
             DATA => "incompatible recursive type",
             F64 => "expected F64",
-            RECORD => "expected a record",
+            RECORD..=END_RECORD => "expected a record",
             PAIR => "expected a pair",
-            RANGE | FLAGS | FOUND | INTS..=RECORDS | EMPTY => "incompatible list types",
+            RANGE | FOUND | INTS..=ROWS | EMPTY => "incompatible list types",
             U32 => "expected U32",
+            U16 => "expected U16",
             U8 => "expected U8",
             TUPLE => "expected a tuple",
             U64 => "expected U64",
@@ -219,8 +376,9 @@ impl Types {
     /// Give a function its result type once every clause is known.
     pub(super) fn result(&mut self, var: Ty, ty: Ty) -> Option<()> {
         let root = self.root(var);
-        if root > LAST && self.root(ty) == NUMS {
-            self.vars[wide(root)].parent = NUMS;
+        let ty = self.root(ty);
+        if root > LAST && numerals(ty) {
+            self.vars[wide(root)].parent = ty;
             return Some(());
         }
         self.unify(root, ty)
@@ -234,10 +392,13 @@ impl Types {
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
-            INT | NAT | BOOL | U8 | U32 | U64 | NUM | F64 | FOUND => (),
-            INTS..=RECORDS | EMPTY | RECORD | TEXT..=STATUS | TRY_NAT..=TRY_BYTES if lists => (),
+            BOOL | F64 | FOUND => (),
+            t if integer(t) => (),
+            RECORD..=ROWS | EMPTY | TEXT..=STATUS | TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST
+                if lists => {}
             ..=LAST => return self.fail("expected a scalar value"),
-            var if self.undecided(var) => (),
+            var if self.undecided(var) || lists && var >= OPEN => (),
+            OPEN.. => return self.fail("expected a scalar value"),
             _ => self.scalars.push((ty, lists)),
         }
         Some(())
@@ -245,20 +406,27 @@ impl Types {
 
     pub(super) fn finish(&mut self) -> Option<()> {
         while let Some(t) = self.empty.pop() {
-            if !matches!(self.root(t), INTS..=RECORDS | EMPTY) {
+            if !matches!(self.root(t), INTS..=END_LIST | EMPTY) {
                 return self.fail("expected a list");
             }
         }
         while let Some((var, lists)) = self.scalars.pop() {
-            let ty = self.root(var);
+            let ty = self.layout(var);
             if ty <= LAST {
                 self.field(ty, lists)?;
             }
         }
         while let Some((var, doubles)) = self.numbers.pop() {
-            let ty = self.root(var);
+            let ty = self.layout(var);
             if ty <= LAST && !(integer(ty) || doubles && ty == F64) {
                 return self.fail("expected a number");
+            }
+        }
+        for i in 0..self.records.len() {
+            let t = OPEN + narrow(i);
+            let record = &self.records[i];
+            if record.strict && record.parent == t && !self.agrees(t, record.layout) {
+                return self.fail("a record of numerals needs a type");
             }
         }
         Some(())
@@ -276,12 +444,14 @@ impl Types {
         }
         let (a, b) = (self.root(a), self.root(b));
         match (a, b) {
-            (EMPTY, INTS..=RECORDS) => return Some(b),
-            (INTS..=RECORDS, EMPTY) => return Some(a),
+            (EMPTY, TEXTS | INTS..=END_LIST) => return Some(b),
+            (TEXTS | INTS..=END_LIST, EMPTY) => return Some(a),
+            // An empty row fits any list of lists.
+            (ROWS, t) | (t, ROWS) if t > END_RECORDS && t <= END_LIST => return Some(t),
             _ => self.unify(a, b)?,
         }
         let (a, b) = (self.root(a), self.root(b));
-        Some(if matches!(a, NUM | NUMS) { b } else { a })
+        Some(if a == NUM || numerals(a) { b } else { a })
     }
 
     /// The result type of an operator. Numerals give a numeral.
@@ -311,7 +481,7 @@ impl Types {
     }
 
     fn number(&mut self, ty: Ty, doubles: bool) -> Option<()> {
-        if ty > LAST {
+        if ty > LAST && ty < OPEN {
             if !self.undecided(ty) {
                 self.numbers.push((ty, doubles));
             }

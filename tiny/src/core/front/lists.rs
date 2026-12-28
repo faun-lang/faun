@@ -1,7 +1,7 @@
 //! A caller can reuse a constant length or substitute the corresponding argument.
 use super::{Front, Length, Length::*, Value};
 use crate::{
-    check::{EMPTY, INTS, RECORDS, U64},
+    check::{EMPTY, END_LIST, INTS, U64},
     ssa::{Inst, Val},
 };
 
@@ -15,7 +15,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn summarize_length(&mut self, id: usize, (v, t): Value) {
-        if matches!(self.types.root(t), INTS..=RECORDS | EMPTY)
+        if matches!(self.types.root(t), INTS..=END_LIST | EMPTY)
             && let Some(n @ (Exact(_) | Parameter(_))) = self.length(v)
         {
             if id >= self.lengths.len() {

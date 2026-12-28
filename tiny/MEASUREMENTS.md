@@ -1,5 +1,74 @@
 # Native benchmark measurements
 
+## Multiple record layouts and nested lists
+
+From `19c5af805` to `2263b9245`, native coverage grew from **20 to 30
+of 81** unchanged roots. Camera Pipe and Dijkstra now pass, as do
+Bedcov, Binary Trees, Conjugate Gradient, Graph, Local Laplacian,
+N-body, Raytrace and Union-find. The default benchmark run compared
+547 outputs against stock, including the saved check answers. We did
+not run full inputs. The parser gave identical counts on 404 files.
+Renaming 82 library methods preserved all 30 executable images.
+All 72 release tests passed. The verifier checked 47 local programs and
+30 benchmark roots. The register and calling convention stress run
+matched stock on 292 generated programs with 17 inputs each.
+
+The compiler grew from 9,605 to **10,400 physical lines**. This counts
+the files under `tiny/src/core`, including assembly and the verifier,
+plus `tiny/src/header.rs`, `tiny/build.rs`, `tiny/catalogue.rs` and
+`tiny/intrinsics.rs`. The release binary grew from 2,450,024 to
+2,493,688 bytes. The SSA representation still takes one byte per value.
+
+### Cold compilation
+
+Linux x86-64, Rust 1.99.1, locked release builds, stock `8035d5461`,
+benchmarks `88f7d1b`. Each trial shuffled fresh processes on one logical
+CPU. Each build wrote a new output and stock got an empty cache directory.
+We discarded a warm-up trial per input. The OS page cache stayed warm.
+The table gives the median of per-program medians. Compare within a row.
+
+| Unchanged roots | Trials per root | Earlier compiler | New compiler | Stock |
+|---|---:|---:|---:|---:|
+| Original 20 | 41 | 1.022 ms | 0.971 ms | |
+| All 30 | 7 | | 1.115 ms | 33.073 ms |
+
+On the original 20, median compiler CPU time went from 0.955 to
+0.888 ms and peak RSS from 2,008 to 2,104 KiB. The differences are
+small enough that process startup and machine load matter.
+
+We ran `tiny/throughput.py` with 31 trials of each generated input.
+Rates count physical source lines, including signatures when present.
+The median wall time ratio over the ten cases was 0.973.
+
+| Workload | Types | Earlier ms | New ms | New million lines/s |
+|---|---|---:|---:|---:|
+| Scalar | inferred | 6.856 | 6.801 | 1.20 |
+| Scalar | declared | 7.758 | 7.650 | 2.14 |
+| Tree | inferred | 9.917 | 9.537 | 1.72 |
+| Tree | declared | 10.593 | 10.703 | 2.30 |
+| Apply | inferred | 12.732 | 12.556 | 1.30 |
+| Apply | declared | 14.098 | 13.563 | 1.81 |
+| Bindings | inferred | 10.405 | 10.033 | 0.82 |
+| Bindings | declared | 11.132 | 10.776 | 1.52 |
+| Lambdas | inferred | 7.767 | 7.596 | 1.08 |
+| Lambdas | declared | 9.490 | 9.092 | 1.80 |
+
+We tried omitting concrete types from the union-find array. This saved
+about a kilobyte at startup but required translating variable indices.
+Over 15 trials the median generated time ratio was 1.017. We kept
+direct indexing.
+
+### Runtime costs
+
+Dijkstra took 93.9 ms on the check input, Graph 138.4 ms and Camera Pipe
+2.25 ms. Stock took 0.32, 0.42 and 0.30 ms respectively. These are
+medians of three timed runs including startup. Copies of nested lists
+and traversals of live aggregates at fold checkpoints remain expensive.
+Separate slab pools per record size reduced peak RSS for Dijkstra at
+1,000 nodes from about 117 to 111 MiB in a separate check. Boolean lists
+now pay for a full machine word per element in exchange for using the
+same update and ownership logic as other lists.
+
 ## Writing code during register allocation
 
 We compared `13de4fe2c` with a back end that assigns registers and writes

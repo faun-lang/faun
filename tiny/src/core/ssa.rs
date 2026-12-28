@@ -1,6 +1,6 @@
 //! One finished function. Every block takes parameters, and the entry
 //! block's are the function's. Each instruction defines one value.
-use crate::check::{F64, INT, LAST, NAT, Ty, U8, U32, U64};
+use crate::check::{F64, INT, LAST, NAT, Ty, U8, U16, U32, U64};
 use std::ops::{Add, Range};
 
 macro_rules! index {
@@ -95,7 +95,7 @@ impl Repr {
 
     /// An integer that wraps at a fixed width.
     pub(crate) const fn wraps(self) -> bool {
-        matches!(self.ty(), U8 | U32 | U64)
+        matches!(self.ty(), U8 | U16 | U32 | U64)
     }
 }
 
@@ -266,10 +266,6 @@ pub(crate) enum Host {
     PrintWord,
     PrintInt,
     PrintText,
-    Repeat,
-    Set,
-    Get,
-    Count,
     Copy,
     PrintFixed,
     UDivide,
@@ -287,8 +283,7 @@ pub(crate) enum Host {
     RoundWord,
     IntegerPart,
     RecordAlloc,
-    KeepRecord,
-    KeepRecords,
+    Keep,
     SetWord,
     FromAscii,
     NumberText,
@@ -300,6 +295,9 @@ pub(crate) enum Host {
     Sublist,
     Freeze,
     CompareF64,
+    Floor,
+    Sort,
+    SortNumbers,
 }
 
 /// Operations on numbers of any size, in the order of the table in big.s.

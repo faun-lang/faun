@@ -32,10 +32,10 @@ def check(stock, tiny, body, definitions=""):
             assert got == expected, (body, n, got, expected)
 
 
-def reject(tiny, expr):
+def reject(tiny, expr, definitions=""):
     with TemporaryDirectory() as folder:
         root = Path(folder) / "main.fn"
-        root.write_text(source('"${' + expr + '}"'))
+        root.write_text(definitions + source('"${' + expr + '}"'))
         image = root.with_name("demand")
         p = run([tiny, "demand", root, "-o", image], capture_output=True)
         assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
@@ -43,6 +43,55 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''seed = {cells: [[{items: [1], id: 0}]], last: {id: 0, items: [2]}}
+  grid = List.range(n).fold(seed, |g, i| (
+    cell = {items: [i, i + 1], id: i}
+    {cells: [[cell], [g.last]], last: {id: i, *cell}}
+  ))
+  a = grid.cells.flatten().map(|c| c.items.sum()).sum()
+  "${a} ${grid.last.id} ${grid.last.items.sum()} ${seed.last.items.sum()}"''',
+          '''Cell = {id: Nat, items: List(Nat)}
+Grid = {last: Cell, cells: List(List(Cell))}
+''')
+    check(stock, tiny, '''xs = List.repeat([1, 2], 3)
+  ys = xs.update(n % 3, .append(n))
+  (old, zs) = ys.replace(n, [9])
+  "${xs.flatten().sum()} ${ys.flatten().sum()} ${old.sum()} ${zs.flatten().sum()}"''')
+    check(stock, tiny, '''xs = List.range(n).map(|i| i % 3 == 0)
+  (old, ys) = xs.replace(n / 2, True)
+  picked = List.range(11).step_by(n)
+  "${xs.count(|x| x)} ${ys.count(|x| x)} ${old.select(1, 0)} ${picked.sum()}"''')
+    reject(tiny, "count(n)", """Counter = {limits: List(U16)}
+count(n) -> (
+  x = {limits: [65535, 2]}
+  x.limits.sum()
+)
+""")
+    check(stock, tiny, '''counters = make(n)
+  "${counters.words.sum()} ${counters.limits.sum()}"''',
+          '''Counters = {words: List(U32), limits: List(U16)}
+make : Nat -> Counters
+make(n) -> {words: List.repeat(1, n), limits: [65535, 2]}
+''')
+    check(stock, tiny, '''xs = List.range(n).map(|i| {key: U64.wrap(i % 9), index: i})
+  order = xs.sort_on(.key).fold(0, |s, row| s * 17 % 99991 + row.index)
+  ranks = [1, 0, -1, 3, -7].sort()
+  direct = List.range(n).sort_on(|i| Int.of_nat(i % 8) - 5)
+  "${order} ${ranks.first().ok_or(0)} ${direct.last().ok_or(0)} ${xs.size()}"''',
+          '''Item = {key: U64, index: Nat}
+''')
+    check(stock, tiny, '''a = U16.wrap(n * 256)
+  b = U16.wrap(Int.of_nat(n) - 3)
+  (u, v, w) = ((a + b).to_nat(), (a - b).to_nat(), (b * b).to_nat())
+  "${u} ${v} ${w} ${a.max(b)} ${!a} ${U32.wrap(n)}"''')
+    check(stock, tiny, '''xs = List.range(n).map(U16.wrap)
+  count = Nat.from_int(Int.of_nat(n) - 3).ok_or(7)
+  value = F64.sqrt(F64.round_of_nat(count))
+  "${total(xs, n)} ${count} ${value.to_fixed(3)}"''', '''words : List(U16)
+words = [65535, 2, 3]
+total : (List(U16), Nat) -> Nat
+total(xs, i) -> (xs.sum() + words.get(i).ok_or(0)).to_nat()
+''')
     check(stock, tiny, '''ys = pick([5]).set(0, n)
   "${ys.sum()} ${items.sum()} ${base.sum()}"''', '''items = List.range(4).map(add)
 add : Nat -> Nat
@@ -92,6 +141,22 @@ count(text is [x, *]) -> (
   1 + count(text.drop(run.size()))
 )
 count([]) -> 0
+''')
+    check(stock, tiny, '''xs = List.range(n).map(|i| {index: i, bytes: [U64.of_u32(U32.wrap(i)), U64.zero.not()]})
+  lower = take(xs) is (
+    Ok((x, _)) then x.bytes.min().ok_or(3)
+    Error(_) then 77
+  )
+  "${sum(xs)} ${lower}"''', '''Item = {index: Nat, bytes: List(U64)}
+take : List(Item) -> Result((Item, List(Item)), [Empty])
+take([]) -> Error(Empty)
+take([only]) -> Ok((only, []))
+take([*rest, last]) -> Ok((last, rest))
+sum : List(Item) -> U64
+sum(xs) -> (
+  take(xs) is Ok(({index, bytes}, rest)) else return 999
+  bytes.max().ok_or(42) + U64.wrap(index + rest.size())
+)
 ''')
     check(stock, tiny, '''xs = List.range(n).map(|x| x + 2)
   (state, ys) = xs.map_with_state(3, |s, x| (s + x, s * 2 + x))
@@ -217,10 +282,20 @@ split(x) -> (
         steps = "  x = x * 0.5 + 1.0\n" * count
         check(stock, tiny, '''"${scale(F64.round_of_nat(n)).to_fixed(12)}"''',
               "scale : F64 -> F64\nscale(x) -> (\n" + steps + "  x\n)\n")
+    check(stock, tiny, '''(a, b, c) = List.range(n).fold((0, 1, 2), |(a, b, c), i|
+    if i % 2 == 0 then (b, c, a + 1) else (a + i, b + 3, c + 4)
+  )
+  (d, e, f, g) = n.times((a, b, c, 1.0), |(d, e, f, g)| (f, d + 1, e, g + 0.5))
+  "${a} ${b} ${c} ${d} ${e} ${f} ${g.to_fixed(2)}"''')
     for expr in ("List.range(n).keep_if(|x| x).size()",
                  "List.range(n).keep_while(|x| x).size()",
                  "List.range(n).fold(0, |s, i| True)",
                  "n.times((0, 1), |(x, y)| x)",
+                 "n.times((0, 1, 2), |(x, y, z)| (y, z, x))",
+                 "( (a, b, c) = n.times((0, 1, 2), |(x, y, z)| (y, z)) a )",
+                 "( (a, b, c) = if n == 0 then (1, 2, 3) else (4, 5, 6, 7) a )",
+                 "(U16.wrap(n) + U32.wrap(n)).to_nat()",
+                 "U16.wrap(1.5).to_nat()",
                  "List.repeat(1, n).get(0).ok_or(True)",
                  "List.range(n).map(|(x, y)| x).size()"):
         reject(tiny, expr)

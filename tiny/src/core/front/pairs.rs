@@ -1,6 +1,6 @@
 // A pair names two SSA values. Its fields cross calls and branches separately.
 use super::{Arg, DefId, Front, Type, Value};
-use crate::check::{FLAGS, NATS, NUM, NUMS, PAIR, RANGE, RECORD, TUPLE};
+use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
 use crate::ssa::Val;
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
@@ -21,8 +21,25 @@ impl Front<'_, '_> {
         Some(tail)
     }
 
+    pub(super) fn tuple_values(&mut self, mut value: Value) -> Option<Vec<Value>> {
+        let mut fields = Vec::new();
+        while value.1 == TUPLE {
+            let (x, rest) = self.pairs[value.0.index()];
+            self.types.scalar(x.1)?;
+            fields.push(x);
+            value = rest;
+        }
+        self.types.scalar(value.1)?;
+        fields.push(value);
+        Some(fields)
+    }
+
     pub(super) fn split(&self, (v, t): Value) -> Option<(Value, Value)> {
         (t == PAIR).then(|| self.pairs[v.index()])
+    }
+
+    pub(super) fn parts(&self, (v, t): Value) -> Option<(Value, Value)> {
+        matches!(t, PAIR | TRY_PAIR).then(|| self.pairs[v.index()])
     }
 
     /// Pass a value as argument `i` of a definition.
@@ -34,7 +51,7 @@ impl Front<'_, '_> {
         }
         self.inputs.push(v.0);
         let mut t = self.types.root(v.1);
-        if t == NUMS {
+        if self.open(v.0, t) {
             let (file, d) = self.definition(def);
             let expected = match file.signature(d).map(|s| s.args[i]) {
                 Some(Type::Data(t)) => t.into(),
@@ -47,18 +64,21 @@ impl Front<'_, '_> {
 
     // A base clause can establish both result slots before a recursive call.
     pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
-        if let Some((a, b)) = self.split(value) {
+        if let Some((a, b)) = self.parts(value) {
             let expected = self.results.get(&id).map_or((NUM, NUM), |&r| r);
             let (a, b) = (self.settle(a, expected.0)?, self.settle(b, expected.1)?);
-            self.types.unify(self.instances[id].result, PAIR)?;
+            self.types.unify(self.instances[id].result, value.1)?;
             if let Some((x, y)) = self.results.get_mut(&id) {
                 *x = self.types.common(*x, a)?;
                 *y = self.types.common(*y, b)?;
             } else if self.depth > 0 {
                 // Another clause can return a list of any integers here.
-                let open = |types: &mut crate::check::Types, t| match t {
-                    NUMS => NATS,
-                    t => types.open(t),
+                let open = |types: &mut crate::check::Types, t| {
+                    if numerals(t) {
+                        t - NUMS + NATS
+                    } else {
+                        types.open(t)
+                    }
                 };
                 let open = (open(&mut self.types, a), open(&mut self.types, b));
                 self.results.insert(id, open);
@@ -106,7 +126,21 @@ impl Front<'_, '_> {
         }
         self.available(name, self.frame.outer)?;
         let ty = self.types.root(value.1);
-        if !matches!(ty, PAIR | RANGE | FLAGS | RECORD) {
+        if ty == crate::check::DATA {
+            // Only parameters and unpacked children participate in reference counting.
+            let (_, d) = self.definition(self.instances[self.frame.id].def);
+            let f = self.frame;
+            if f.file
+                .tokens
+                .get(f.at..d.end())?
+                .iter()
+                .filter(|t| t.kind == Ident && t.text(f.file.source) == name)
+                .nth(1)
+                .is_some()
+            {
+                return self.types.fail("recursive local used more than once");
+            }
+        } else if !matches!(ty, PAIR | RANGE) {
             self.types.field(ty, true)?;
         }
         self.locals.push((name, Arg::Data(ty), value.0));

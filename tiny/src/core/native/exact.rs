@@ -77,7 +77,7 @@ impl Code {
 
     pub(super) fn routine(&mut self, routine: Exact) {
         // Their table follows the one in host.s.
-        let first = HOST + Host::CompareF64 as usize + 1;
+        let first = HOST + Host::SortNumbers as usize + 1;
         self.external(0xe8, first + routine as usize);
     }
 

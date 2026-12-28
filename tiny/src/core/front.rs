@@ -1,7 +1,6 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! A caller finishes a callee first when its result picks a representation.
 mod data;
-mod flags;
 mod host;
 mod lists;
 pub(super) mod loops;
@@ -12,7 +11,7 @@ mod records;
 mod update;
 
 use super::check::{
-    BOOL, DATA, EMPTY, INT, INTS, LAST, LONGS, NAT, NUM, NUMS, PAIR, RECORDS, Types, U8, integer,
+    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, Types, U8, holds_numerals, integer, numerals,
 };
 use super::index::{Def, DefId, Index, Type};
 use crate::{
@@ -103,7 +102,6 @@ struct Front<'a, 's> {
     constants: u16,
     initializing: bool,
     pending: bool,
-    flags: u128,
     lambdas: Vec<DefId>,
     variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
     captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
@@ -123,7 +121,7 @@ struct Front<'a, 's> {
 /// The type of a value that an unfinished function holds. A numeral that
 /// nothing else decides is a `Nat`.
 fn decide(types: &mut Types, instances: &[Instance], t: Ty, used: bool) -> Option<Repr> {
-    let ty = types.root(t);
+    let ty = types.layout(t);
     if ty <= LAST {
         return Some(Repr::of(ty));
     }
@@ -167,7 +165,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         constants: 0,
         initializing: false,
         pending: false,
-        flags: 0,
         lambdas: vec![],
         variants: vec![],
         captures: vec![],
@@ -245,7 +242,7 @@ impl<'a> Front<'a, '_> {
             // Only a call that never returns still has no type.
             let types = &mut self.types;
             if let Some(ssa) = body.resolve(|t, _| {
-                let ty = types.root(t);
+                let ty = types.layout(t);
                 Some(match ty {
                     ..=LAST => Repr::of(ty),
                     _ if types.undecided(ty) => Repr::of(NAT),
@@ -305,7 +302,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Two arguments that are the same integer type once their uses decide it.
-    fn link(&mut self, a: Arg, b: Arg) -> Option<()> {
+    fn unify_args(&mut self, a: Arg, b: Arg) -> Option<()> {
         match (a, b) {
             (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y),
             (Arg::Pair(x, y), Arg::Pair(z, w)) => {
@@ -338,7 +335,7 @@ impl<'a> Front<'a, '_> {
         for (i, (&arg, key)) in args.iter().zip(keys).enumerate() {
             if arg != key {
                 let param = self.args[self.instances[id].args().start + i];
-                self.link(arg, param)?;
+                self.unify_args(arg, param)?;
             }
         }
         Some((id, t))
@@ -355,8 +352,8 @@ impl<'a> Front<'a, '_> {
                 numeral(a, p) || {
                     let coerces = match a {
                         NUM => integer(p),
-                        NUMS => matches!(p, INTS..=LONGS),
-                        EMPTY => matches!(p, INTS..=RECORDS),
+                        a if numerals(a) => holds_numerals(a, p),
+                        EMPTY => matches!(p, INTS..=END_LIST),
                         _ => false,
                     };
                     let (file, d) = self.definition(def);
@@ -377,7 +374,7 @@ impl<'a> Front<'a, '_> {
             let first = wide(first);
             let current = &self.instances[self.frame.id];
             // A list of numerals can become a list of one integer type.
-            let widens = |(&a, &b): (&Arg, &Arg)| a == Arg::Data(NUMS) && a != b;
+            let widens = |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
             if current.def == def && !self.args[current.args()].iter().zip(args).any(widens) {
                 return self.recursive(args);
             }
@@ -531,9 +528,13 @@ impl<'a> Front<'a, '_> {
                 _ => return self.types.fail("expected a pure callback signature"),
             }
         }
-        let result = if let Type::Pair(a, b) = sig.result {
+        let result = if let Type::Pair(a, b) | Type::TryPair(a, b) = sig.result {
             self.results.insert(id, (a.into(), b.into()));
-            PAIR
+            if matches!(sig.result, Type::Pair(..)) {
+                PAIR
+            } else {
+                TRY_PAIR
+            }
         } else {
             resolve(&mut self.types, sig.result, None)?
         };
@@ -661,15 +662,16 @@ impl<'a> Front<'a, '_> {
         if self.types.root(ty) == crate::check::TUPLE {
             return None;
         }
-        let expected = self.types.root(self.instances[id].result);
+        let result = self.instances[id].result;
+        let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
-        self.types.result(self.instances[id].result, ty)?;
+        self.types.result(result, ty)?;
         let owned = self.owned(id)?;
         let pattern = file
             .data
             .filter(|_| d.second() != 0)
             .map(|t| (t.mask, t.fields));
-        if let Some(((a, _), (b, _))) = self.split((body, ty)) {
+        if let Some(((a, _), (b, _))) = self.parts((body, ty)) {
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
         } else {
@@ -686,7 +688,7 @@ impl<'a> Front<'a, '_> {
         if owned != 0 {
             self.ssa.count_references(owned, pattern);
         }
-        if self.ssa.copies || self.flags != 0 {
+        if self.ssa.copies {
             self.updates(id)?;
         }
         if !self.pending && !constant {
