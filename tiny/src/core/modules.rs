@@ -231,6 +231,8 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   b(x) -> (y = a(x) y * 2)
                   c : (Int, Int) -> Int
                   c(x, y) -> x + y
+                  keep([], _) -> []
+                  keep([x, *xs], f) if f(x) then [x, *keep(xs, f)] else keep(xs, f)
                   unused(x) -> missing(x)
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
     let package = load("test.fn", source).unwrap();
@@ -249,6 +251,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     build(source).unwrap();
     for bad in [
         source.replace("missing(x)", "(x + )"),
+        source.replace("keep(xs, f)", "keep(xs, +)"),
         source.replace("y * 2", "y *"),
         source.replace("(Int, Int)", "(Int, Int, Int)"),
         source.replace("b(x)", "b(x) -> x b(x)"),
