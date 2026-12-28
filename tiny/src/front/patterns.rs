@@ -166,10 +166,11 @@ impl Front<'_, '_> {
 impl<'a> Front<'a, '_> {
     // An unannotated callee can determine the representation used by the caller.
     pub(super) fn force(&mut self, id: usize) -> Option<()> {
-        use std::mem::take;
+        use std::mem::{replace, take};
         (self.depth < 96).then_some(())?;
+        let next = self.spare.pop().unwrap_or_default();
+        let caller = replace(&mut self.ssa, next);
         let saved = (
-            take(&mut self.ssa),
             take(&mut self.members),
             take(&mut self.lists),
             take(&mut self.known),
@@ -177,7 +178,8 @@ impl<'a> Front<'a, '_> {
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
-        (self.ssa, self.members, self.lists, self.known) = saved;
+        (self.members, self.lists, self.known) = saved;
+        self.spare.push(replace(&mut self.ssa, caller));
         Some(())
     }
 

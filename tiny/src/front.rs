@@ -189,6 +189,8 @@ struct Front<'a, 's> {
     aggregates: FxHashMap<usize, Aggregate>,
     lists: FxHashMap<Val, ListFacts>,
     ssa: Builder,
+    /// Builders to use again, so that they keep their buffers.
+    spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
     emitter: &'s mut dyn Emitter,
 }
@@ -267,6 +269,7 @@ impl<'a, 's> Front<'a, 's> {
             aggregates: FxHashMap::default(),
             lists: FxHashMap::default(),
             ssa: Builder::default(),
+            spare: vec![],
             deferred: vec![],
             emitter,
         }
@@ -292,7 +295,6 @@ impl<'a, 's> Front<'a, 's> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
-        let mut spare = Builder::default();
         let mut next = 0;
         let mut id = 0;
         while next < self.instances.len() {
@@ -302,19 +304,16 @@ impl<'a, 's> Front<'a, 's> {
                 self.function(id)?;
                 // Follow one call chain to settle a suspended caller's type.
                 // Other callees keep their registration order.
-                if self.deferred.last().is_some_and(|p| p.0 == id) {
-                    self.ssa = std::mem::take(&mut spare);
-                    if first < self.instances.len() {
-                        id = first;
-                        continue;
-                    }
+                if self.deferred.last().is_some_and(|p| p.0 == id) && first < self.instances.len() {
+                    id = first;
+                    continue;
                 }
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
                     body.resolve(&mut self.types, Resolution::Defer)
                         .map(|ssa| self.emitter.function(FunId::new(*id), ssa))
                         .is_some()
                 }) {
-                    spare = body;
+                    self.spare.push(body);
                 }
             }
             id = next;
@@ -675,7 +674,9 @@ impl<'a, 's> Front<'a, 's> {
         if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
             self.emitter.function(FunId::new(id), ssa);
         } else {
-            self.deferred.push((id, std::mem::take(&mut self.ssa)));
+            let next = self.spare.pop().unwrap_or_default();
+            self.deferred
+                .push((id, std::mem::replace(&mut self.ssa, next)));
         }
         self.locals.truncate(self.frame.base);
         self.frame = old;
