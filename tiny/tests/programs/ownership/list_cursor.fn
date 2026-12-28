@@ -1,0 +1,18 @@
+fill : (List(Nat), List(Nat)) -> List(Nat)
+fill([], ys) -> ys
+fill([x, *xs], ys) -> (
+  more = if x == 0 then ys else ys.set(0, x)
+  next = more.set(0, more.get(0).ok_or(0) + ys.get(0).ok_or(0))
+  fill(xs, next)
+)
+
+after : (List(Nat), Nat) -> List(Nat)
+after([], _) -> []
+after([x, *xs], n) -> if x == n then xs else after(xs, n)
+
+main!(h) -> h.run!(|{args}| (
+  xs = [1, 2, 0, 4, 3]
+  ys = fill(xs, xs)
+  zs = after(xs, 2)
+  "${xs.get(0).ok_or(0)} ${ys.get(0).ok_or(0)} ${zs.size()} ${zs.get(1).ok_or(0)}"
+))

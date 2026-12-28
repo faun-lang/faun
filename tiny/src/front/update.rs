@@ -23,6 +23,8 @@ struct Ownership {
     used: u128,
     initial: u128,
     loops: u128,
+    incoming: u128,
+    joined: u128,
     fields: u128,
     records: u128,
     stored: u128,
@@ -238,6 +240,16 @@ impl Front<'_, '_> {
             proof.jump(ssa, i);
         }
 
+        // A jump and its parameter name the same list. Keep the names
+        // together for the last-use check, including across other arms.
+        let group = proof.incoming | proof.joined;
+        if proof.incoming & !proof.fresh == 0
+            && group & (proof.shared | proof.stored | proof.fields) == 0
+        {
+            proof.fresh |= proof.joined;
+        } else {
+            proof.shared |= group;
+        }
         // A moved record takes all of its children. Never move a child
         // separately or while its parent can still be observed.
         if parent & proof.shared == 0 && parent != 0 {
@@ -272,7 +284,10 @@ impl Front<'_, '_> {
         for i in (0..ssa.blocks.len()).rev() {
             let needed = live_out(ssa, &mut live, i, &mut borrowed);
             let unique = |v, needed| {
-                let aliases = if proof.records & bit(v) != 0 {
+                let group = proof.incoming | proof.joined;
+                let aliases = if group & bit(v) != 0 {
+                    group
+                } else if proof.records & bit(v) != 0 {
                     proof.stored | parent
                 } else if proof.fields & bit(v) != 0 {
                     parent
@@ -347,6 +362,7 @@ fn update_block(
     for j in (0..code.len()).rev() {
         hoist_length(code, &ssa.operands, j);
         let inst = code[j].1;
+        needed &= !bit(code[j].0);
         if let Inst::Host(op @ (Host::Sublist | Host::Concat), args) = inst
             && let [x, y, ..] = ssa.operands[args.range()]
             && x != y
@@ -376,7 +392,7 @@ fn update_block(
         code.swap(j, kept);
     }
     block.code.start += u32::try_from(kept).unwrap();
-    needed
+    needed & bit(Val::new(crate::ssa::wide(block.params.start))).wrapping_sub(1)
 }
 
 // A recursive call may forward a read-only buffer in its original
@@ -411,6 +427,20 @@ impl Ownership {
         }
         let (to, values) = (to.index(), ssa.args(values));
         for (p, &v) in target.params().zip(values) {
+            if i < to
+                && values.len() == 1
+                && !matches!(target.end, Branch(..))
+                && matches!(ssa.repr[p.index()].ty(), INTS..=FLAGS)
+                && bit(p) != 0
+            {
+                self.joined |= bit(p);
+                self.incoming |= bit(v);
+                if bit(v) == 0 {
+                    self.shared |= bit(p);
+                }
+                self.used |= bit(v);
+                continue;
+            }
             // An empty or privately copied loop slot can take ownership of a new
             // list produced in the body and handed only to this slot.
             if i < to && self.initial & bit(v) != 0 {

@@ -467,6 +467,12 @@ SSA values. Higher values keep their copies. A loop borrows its captures
 for the entire body. A loop parameter can own a buffer when both the
 initial value and the value on the back edge give it exclusive access.
 
+In `if x == 0 then ys else ys.set(0, x)`, each arm can give the
+next step a private list. For joins with one scalar list parameter,
+the checker groups the incoming names and parameters together. It
+keeps the copies if any input could be shared or if another name
+in the group stays live.
+
 A function can take a list and an element of the same list. The element
 cannot contain the outer list because the checker closes each record
 layout before use. Transferring the outer buffer leaves the elements

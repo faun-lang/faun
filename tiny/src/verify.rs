@@ -447,6 +447,29 @@ fn no_record_pointer(text: &str) {
 }
 
 #[test]
+fn pass_list_tail_by_index_and_move_the_accumulator() {
+    let text = "fill : (List(Nat), List(Nat)) -> List(Nat)
+fill([], ys) -> ys
+fill([x, *xs], ys) -> (
+  next = if x == 0 then ys else ys.set(0, x)
+  fill(xs, next)
+)
+main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
+    let program = build("main.fn", text).unwrap();
+    let f = &program.functions[&1];
+    program.function(f).unwrap();
+    assert_eq!(f.arity(), 3);
+    for b in &f.blocks {
+        for &(_, op) in &f.code[b.range()] {
+            assert!(!matches!(op, Inst::Host(Host::Slice | Host::CopyList, _)));
+            if let Inst::Call(_, args) = op {
+                assert_eq!(f.args(args)[0], Val::new(0));
+            }
+        }
+    }
+}
+
+#[test]
 fn only_changed_fields_need_join_parameters() {
     let text = "Point = {x: Nat, y: Nat, z: Nat}
 move : (Point, Bool) -> Point
