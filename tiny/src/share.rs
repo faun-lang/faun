@@ -619,8 +619,9 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Whether later code can reach a value through another one, and the
     /// values inside it that later code still has.
-    fn conflicts(&self, v: Val) -> (bool, Vec<Val>) {
-        let mut inside = vec![];
+    fn conflicts(&mut self, v: Val) -> (bool, usize) {
+        // Use the end of the live sets until we know which values to mark.
+        let inside = self.found.saved.len();
         let mut found = false;
         for &x in &self.live.values.0 {
             let (outside, within) = self.relation(x, v);
@@ -629,7 +630,7 @@ impl<'p, 's> Scan<'p, 's> {
                 found |= !(hole && self.replaced(v));
             }
             if within && x != v {
-                inside.push(x);
+                self.found.saved.push(x);
             }
         }
         found |= self
@@ -691,10 +692,15 @@ impl<'p, 's> Scan<'p, 's> {
         } else {
             self.share(at, v, Val::NONE);
         }
-        for x in inside {
-            self.share(at, x, Val::NONE);
-        }
+        self.share_inside(at, inside);
         self.live.values.insert(v);
+    }
+
+    fn share_inside(&mut self, at: usize, start: usize) {
+        for i in start..self.found.saved.len() {
+            self.share(at, self.found.saved[i], Val::NONE);
+        }
+        self.found.saved.truncate(start);
     }
 
     /// Mark a value, or mark it if `parent` is marked.
@@ -860,9 +866,9 @@ impl<'p, 's> Scan<'p, 's> {
         }
         if moves {
             self.moved(list);
-            for x in inside {
-                self.share(j, x, Val::NONE);
-            }
+            self.share_inside(j, inside);
+        } else {
+            self.found.saved.truncate(inside);
         }
         self.borrow(list);
         if moves
