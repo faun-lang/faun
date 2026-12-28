@@ -383,7 +383,13 @@ impl Front<'_, '_> {
             }
             dst
         });
-        if matches!(init.1, crate::check::TRY_PAIR | crate::check::TUPLE)
+        let mut fields = if init.1 == crate::check::TUPLE {
+            (matches!(op, Fold | FoldRight | Times) && self.kind() == Bar).then_some(())?;
+            Some(self.tuple_values(init)?)
+        } else {
+            None
+        };
+        if init.1 == crate::check::TRY_PAIR
             || matches!(op, RunningFold | MapWithState) && init.1 == PAIR
         {
             return None;
@@ -412,11 +418,17 @@ impl Front<'_, '_> {
         } else {
             bound
         };
-        let (header, i) = match second {
-            Some(second) => self.ssa.loop_start(trips, zero, [first, second]),
-            None => self.ssa.loop_start(trips, zero, [first]),
+        let (header, i) = match (second, &fields) {
+            (Some(second), _) => self.ssa.loop_start(trips, zero, [first, second]),
+            (_, Some(xs)) => self.ssa.loop_start(trips, zero, xs),
+            _ => self.ssa.loop_start(trips, zero, [first]),
         };
-        let acc = if let Some(b) = b {
+        let acc = if let Some(xs) = &mut fields {
+            for (n, x) in xs.iter_mut().enumerate() {
+                x.0 = i + 1 + n;
+            }
+            self.tuple(xs)?
+        } else if let Some(b) = b {
             self.pair((i + 1, a.1), (i + 2, b.1))?
         } else {
             (i + 1, a.1)
@@ -607,6 +619,16 @@ impl Front<'_, '_> {
             let list = list_of(ty)?;
             self.ssa.refine(dst, list);
             return Some((dst, list));
+        }
+        if let Some(mut xs) = fields {
+            let ys = self.tuple_values(result)?;
+            (xs.len() == ys.len()).then_some(())?;
+            for (x, y) in xs.iter_mut().zip(&ys) {
+                x.1 = self.types.common(x.1, y.1)?;
+                self.ssa.refine(x.0, x.1);
+            }
+            self.ssa.loop_end(header, i, ys.iter().map(|x| x.0));
+            return self.tuple(&xs);
         }
         let (x, y) = self
             .split(result)

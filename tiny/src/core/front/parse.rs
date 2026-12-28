@@ -445,7 +445,24 @@ impl<'a> Front<'a, '_> {
         b: Value,
     ) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
-        (ty != crate::check::TUPLE).then_some(())?;
+        if ty == crate::check::TUPLE {
+            let mut a = self.tuple_values(a)?;
+            let b = self.tuple_values(b)?;
+            (a.len() == b.len()).then_some(())?;
+            for (x, y) in a.iter_mut().zip(&b) {
+                x.1 = self.types.common(x.1, y.1)?;
+            }
+            let first = self.ssa.join(
+                test,
+                (yes, a.iter().map(|x| x.0)),
+                (no, b.iter().map(|x| x.0)),
+                a.iter().map(|x| x.1),
+            );
+            for (i, x) in a.iter_mut().enumerate() {
+                x.0 = first + i;
+            }
+            return self.tuple(&a);
+        }
         if matches!(ty, PAIR | TRY_PAIR) {
             let ((first, x), (second, y)) = self.parts(a)?;
             let ((c, t), (d, u)) = self.parts(b)?;

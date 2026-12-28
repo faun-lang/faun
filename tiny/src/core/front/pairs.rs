@@ -21,6 +21,19 @@ impl Front<'_, '_> {
         Some(tail)
     }
 
+    pub(super) fn tuple_values(&mut self, mut value: Value) -> Option<Vec<Value>> {
+        let mut fields = Vec::new();
+        while value.1 == TUPLE {
+            let (x, rest) = self.pairs[value.0.index()];
+            self.types.scalar(x.1)?;
+            fields.push(x);
+            value = rest;
+        }
+        self.types.scalar(value.1)?;
+        fields.push(value);
+        Some(fields)
+    }
+
     pub(super) fn split(&self, (v, t): Value) -> Option<(Value, Value)> {
         (t == PAIR).then(|| self.pairs[v.index()])
     }

@@ -252,11 +252,18 @@ split(x) -> (
         steps = "  x = x * 0.5 + 1.0\n" * count
         check(stock, tiny, '''"${scale(F64.round_of_nat(n)).to_fixed(12)}"''',
               "scale : F64 -> F64\nscale(x) -> (\n" + steps + "  x\n)\n")
+    check(stock, tiny, '''(a, b, c) = List.range(n).fold((0, 1, 2), |(a, b, c), i|
+    if i % 2 == 0 then (b, c, a + 1) else (a + i, b + 3, c + 4)
+  )
+  (d, e, f, g) = n.times((a, b, c, 1.0), |(d, e, f, g)| (f, d + 1, e, g + 0.5))
+  "${a} ${b} ${c} ${d} ${e} ${f} ${g.to_fixed(2)}"''')
     for expr in ("List.range(n).keep_if(|x| x).size()",
                  "List.range(n).keep_while(|x| x).size()",
                  "List.range(n).fold(0, |s, i| True)",
                  "n.times((0, 1), |(x, y)| x)",
                  "n.times((0, 1, 2), |(x, y, z)| (y, z, x))",
+                 "( (a, b, c) = n.times((0, 1, 2), |(x, y, z)| (y, z)) a )",
+                 "( (a, b, c) = if n == 0 then (1, 2, 3) else (4, 5, 6, 7) a )",
                  "(U16.wrap(n) + U32.wrap(n)).to_nat()",
                  "U16.wrap(1.5).to_nat()",
                  "List.repeat(1, n).get(0).ok_or(True)",
