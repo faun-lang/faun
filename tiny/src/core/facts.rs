@@ -33,6 +33,7 @@ pub(crate) enum Op {
     Last,
     WithIndex,
     FlatMap,
+    Flatten,
     Sum,
     TryEach,
     Count,

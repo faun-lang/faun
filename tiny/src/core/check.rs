@@ -39,7 +39,8 @@ pub(super) const RECORDS: Ty = SHORTS + 1;
 pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
 pub(super) const STRIDE: Ty = END_RECORDS + 1 - WORDS;
 pub(super) const END_LIST: Ty = WORDS + 4 * STRIDE - 1;
-pub(super) const LAST: Ty = END_LIST;
+pub(super) const ROWS: Ty = END_LIST + 1;
+pub(super) const LAST: Ty = ROWS;
 const _: () = assert!(LAST < 254);
 
 pub(super) struct Types {
@@ -109,7 +110,7 @@ impl Types {
                 F64 => return self.fail("expected F64"),
                 RECORD..=END_RECORD => return self.fail("expected a record"),
                 PAIR => return self.fail("expected a pair"),
-                RANGE..=FOUND | WORDS..=END_LIST | EMPTY => {
+                RANGE..=FOUND | WORDS..=ROWS | EMPTY => {
                     return self.fail("incompatible list types");
                 }
                 U32 => return self.fail("expected U32"),
@@ -131,12 +132,7 @@ impl Types {
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
             INT | NAT | BOOL | U32 | U64 | F64 | FOUND => (),
-            WORDS..=END_LIST
-            | EMPTY
-            | RECORD..=END_RECORD
-            | TEXT..=STATUS
-            | TRY_NAT
-            | TRY_WORDS
+            WORDS..=ROWS | EMPTY | RECORD..=END_RECORD | TEXT..=STATUS | TRY_NAT | TRY_WORDS
                 if lists =>
             {
                 ()
@@ -174,6 +170,9 @@ impl Types {
             (EMPTY, WORDS..=END_LIST) | (WORDS..=END_LIST, EMPTY)
         ) {
             return Some(a.max(b));
+        }
+        if a.max(b) == ROWS && (END_RECORDS + 1..=END_LIST).contains(&a.min(b)) {
+            return Some(a.min(b));
         }
         if matches!((a, b), (INT, NAT) | (NAT, INT)) {
             return Some(NAT);

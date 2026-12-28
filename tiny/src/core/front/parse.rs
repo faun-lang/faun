@@ -386,7 +386,7 @@ impl<'a> Front<'a, '_> {
                     (v.0, BOOL)
                 }
                 FLAGS => self.flags_method(v.0, next)?,
-                crate::check::EMPTY | RANGE | WORDS..=END_LIST | TEXTS => {
+                crate::check::EMPTY | RANGE | WORDS..=crate::check::ROWS | TEXTS => {
                     self.list_method(v, next)?
                 }
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,

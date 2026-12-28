@@ -147,6 +147,8 @@ impl<'a> Rules<'a> {
                 [] then a)"),
             ("List", "", Some(Count), "f(x,p) -> r_tally(x,p,0)"),
             ("List", "", Some(WithIndex), "f(x) -> r_enumerate(x,0)"),
+            ("list", "flatten", None, "f([],b) -> b; f([x,*t],b) -> f(t,b.r_append(x))"),
+            ("List", "", Some(Flatten), "f(x) -> r_flatten(x,[])"),
             ("List", "flat_map", Some(FlatMap), "f(x,g) -> r_flat(x,g,[])"),
             ("List", "", Some(Sum), "f(x) -> x.r_fold(a.zero,|s,y|s+y)"),
             ("List", "", Some(TryEach), "f!([],_) -> Ok({}); f!([x,*t],g!) -> (g!(x)? f!(t,g!))"),

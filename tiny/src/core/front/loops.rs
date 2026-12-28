@@ -1,10 +1,10 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value};
-use crate::check::Ty;
 use crate::check::{
     BOOL, DOUBLES, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, LONGS, NAT, PAIR,
     RANGE, RECORD, RECORDS, SHORTS, STRIDE, TEXTS, U16, U64, WORDS,
 };
+use crate::check::{ROWS, Ty};
 use crate::standard::ty;
 use crate::{
     facts::{Length, Op, Op::*},
@@ -16,6 +16,7 @@ use faun_syntax::lex::Kind::{
 
 pub(crate) fn item(t: Ty) -> Option<Ty> {
     match t {
+        ROWS => Some(EMPTY),
         RANGE => Some(NAT),
         WORDS | NAT | INT => Some(INT),
         DOUBLES => Some(F64),
@@ -30,6 +31,7 @@ pub(crate) fn item(t: Ty) -> Option<Ty> {
 }
 pub(crate) fn list_of(t: Ty) -> Option<Ty> {
     match t {
+        EMPTY => Some(ROWS),
         INT | NAT => Some(WORDS),
         F64 => Some(DOUBLES),
         U64 => Some(LONGS),
@@ -75,7 +77,8 @@ impl Front<'_, '_> {
         self.take(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.op
-            && (self.types.root(v.1) != EMPTY || matches!(op, Map | KeepIf | KeepWhile | Sum))
+            && (self.types.root(v.1) != EMPTY
+                || matches!(op, Append | Map | KeepIf | KeepWhile | Sum))
         {
             return self.sequence_call(v, op, next);
         }
@@ -86,6 +89,17 @@ impl Front<'_, '_> {
     pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {
         let t = self.types.root(t);
         let ty = if t == EMPTY { INT } else { item(t)? };
+        if op == Flatten && matches!(ty, WORDS..=END_LIST) {
+            self.end_args()?;
+            return Some((self.ssa.host(Host::Flatten, &[v], ty), ty));
+        }
+        if op == Append && t == EMPTY {
+            let (x, u) = self.expr(next)?;
+            self.end_args()?;
+            let list = list_of(self.types.root(u))?;
+            let copy = self.copy_list(v, list);
+            return Some((self.ssa.host(Host::Append, &[copy, x], list), list));
+        }
         if matches!(op, Keep | Drop | Slice | Concat) {
             let (v, mut t) = self.materialize((v, t));
             let out = if op == Concat {
@@ -128,7 +142,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             return Some((update, t));
         }
-        if matches!(op, Set | Update) && matches!(t, WORDS..=END_LIST) {
+        if matches!(op, Set | Update) && matches!(t, WORDS..=ROWS) {
             let i = self.typed(INT, next)?;
             self.take(Comma)?;
             let (x, u) = if op == Set {
@@ -149,7 +163,8 @@ impl Front<'_, '_> {
                 (self.ssa.join(test, (yes, [x]), (no, [missing]), [ty]), u)
             };
             self.end_args()?;
-            (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
+            let result = list_of(self.types.common(ty, u)?)?;
+            let t = self.types.common(t, result)?;
             let list = self.copy_list(v, t);
             return Some((self.ssa.host(Host::SetWord, &[list, i, x], t), t));
         }
@@ -298,7 +313,7 @@ impl Front<'_, '_> {
             return None;
         }
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
-        let array = |t| matches!(t, WORDS..=END_LIST | EMPTY | RECORD..=END_RECORD);
+        let array = |t| matches!(t, WORDS..=ROWS | EMPTY | RECORD..=END_RECORD);
         let checkpoint = (op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
@@ -551,6 +566,10 @@ impl Front<'_, '_> {
             if self.kind() == Dot {
                 if matches!(self.types.root(v.1), WORDS..=END_LIST | RANGE | EMPTY) {
                     return self.list_method(*v, next);
+                }
+                let t = self.types.root(v.1);
+                if matches!(t, RECORD..=END_RECORD) {
+                    return self.project(v.0, t);
                 }
                 return self.numeric_method(*v, next);
             }
