@@ -1,26 +1,26 @@
-# error: main.fn at byte 23: expected a new line, found `->`
+# error: expected a new line, found `->` at main.fn:1:24
 bad(x) -> x + main!(h) -> h.exit!(1)
 
-# error: main.fn at byte 2: this `(` cannot have a space before it
+# error: this `(` cannot have a space before it at main.fn:1:3
 f (x) -> x main!(h) -> h.exit!(U8.wrap(f(1)))
 
-# error: main.fn at byte 11: `<` cannot compare the result of `<`
+# error: `<` cannot compare the result of `<` at main.fn:1:12
 f(x) -> x<x<x main!(h) -> h.exit!(U8.wrap(f(1)))
 
-# error: main.fn at byte 10: this `(` cannot have a space before it
+# error: this `(` cannot have a space before it at main.fn:1:11
 f(x) -> f (x) main!(h) -> h.exit!(U8.wrap(f(1)))
 
-# error: invalid or unsupported expression in main! at byte 31
+# error: invalid or unsupported expression at main.fn:1:32
 main!(h) -> h.exit!(U8.wrap(f(0)))
 f(x,x) -> x
 
-# error: duplicate or incompatible clause for f
+# error: duplicate or incompatible clause for f at main.fn:3:1
 main!(h) -> h.exit!(U8.wrap(f(0)))
 f(x) -> x
 f(y) -> 2
 
-# error: main.fn at byte 47: expected `)` or an expression, found `,`
+# error: expected `)` or an expression, found `,` at main.fn:1:48
 main!(h) -> h.exit!(U8.wrap(List.range(2).size(,)))
 
-# error: main.fn at byte 26: expected a new line, found `->`
+# error: expected a new line, found `->` at main.fn:1:27
 unused(x) -> x + main!(h) -> h.exit!(1)

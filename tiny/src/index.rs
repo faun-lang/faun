@@ -3,14 +3,15 @@
 mod signature;
 
 pub(crate) use crate::front::Data;
-use crate::{check::Ty, ssa::narrow, standard, wide};
+use crate::{Diagnostic, check::Ty, modules, ssa::narrow, standard, wide};
+use faun_diagnostics::Span;
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Char, Colon, Comma, Decimal, EffectIdent, Eq, Ident, KwElse, KwExpect,
     KwIf, KwIs, KwReturn, KwWhere, LBrace, LBracket, LParen, Number, RBrace, RBracket, RParen,
     Star, StrText, TypeIdent, Wild,
 };
 use faun_syntax::{
-    Module,
+    Module, SyntaxError,
     ast::{self, Clause, DataRepresentation, Item, MethodItem, Pattern, SignatureDecl},
     lex::Token,
 };
@@ -53,6 +54,8 @@ pub(crate) const SCHEMA: Ty = 1 << 31;
 pub(crate) struct Index<'a> {
     /// Whether the one recursive type is stored like any other.
     pub(crate) general: bool,
+    /// The file that `source` is from, unless `origin` is set.
+    pub(crate) path: Option<&'a Path>,
     pub(crate) source: &'a str,
     pub(crate) origin: Option<&'static standard::Entry>,
     pub(crate) base: usize,
@@ -70,7 +73,8 @@ pub(crate) struct Index<'a> {
     pub(crate) error_tag: Option<&'a str>,
     signatures: Vec<Type>,
     pub(super) lambda_start: usize,
-    pub(super) unchecked: Option<(&'a Path, usize)>,
+    /// How many definitions, from the first, can have unchecked syntax.
+    pub(super) unchecked: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -155,7 +159,7 @@ pub(crate) fn index<'a>(
     record_base: Ty,
     general: bool,
 ) -> Option<Index<'a>> {
-    let mut file = Index::new(source, tokens, base, record_base, general);
+    let mut file = Index::new(path, source, tokens, base, record_base, general);
     let (mut lambdas, literals) = file.scan(tokens)?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
@@ -173,10 +177,10 @@ pub(crate) fn index<'a>(
         }
     }
     file.defs.first()?;
-    file.unchecked = Some((path, file.defs.len()));
+    file.unchecked = Some(file.defs.len());
     if mixed {
         lambdas.retain(|&d| file.enclosing(d).is_some());
-        file.read(tokens, None, path, lambdas).ok()?;
+        file.read(tokens, None, lambdas).ok()?;
     } else {
         // Batches already check every token. Comments can contain directional controls.
         if literals || !source.is_ascii() {
@@ -382,7 +386,7 @@ impl<'a> Index<'a> {
     // Name every sum before reading any fields, because types can refer to
     // each other. A file with a single small recursive type can count
     // references to it instead.
-    fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), String> {
+    fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
         let sums = sums(tokens, skip);
         let Some(&(first, parameters)) = sums.first() else {
             return Ok(());
@@ -402,7 +406,7 @@ impl<'a> Index<'a> {
         for (i, parameters) in sums {
             let name = tokens[i].text(self.source);
             if self.aliases.iter().any(|a| a.0 == name) {
-                return Err(format!("duplicate type {name}"));
+                return Err(self.error(i, format!("duplicate type {name}")));
             }
             // The empty names keep a record literal from having this type.
             let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
@@ -460,7 +464,7 @@ impl<'a> Index<'a> {
         name: &'a str,
         fields: Vec<(&'a str, Ty)>,
         nominal: bool,
-    ) -> Result<Ty, String> {
+    ) -> Result<Ty, Diagnostic> {
         let ty = self
             .layout(fields, nominal)
             .ok_or("too many record layouts")?;
@@ -480,12 +484,41 @@ impl<'a> Index<'a> {
         Some(new)
     }
 
+    /// An error at a token.
+    #[cold]
+    pub(crate) fn error(&self, token: usize, message: impl Into<String>) -> Diagnostic {
+        self.at(self.tokens[token].span(), message)
+    }
+
+    #[cold]
+    pub(super) fn at(&self, span: Span, message: impl Into<String>) -> Diagnostic {
+        let error = Diagnostic::new(message);
+        match (self.path, self.origin) {
+            (Some(path), _) => error.at(&modules::source(path, self.source), span),
+            (None, Some(entry)) => error.note(format!(
+                "this is in `{}`, a function of the standard library",
+                entry.key()
+            )),
+            (None, None) => error,
+        }
+    }
+
+    #[cold]
+    pub(super) fn syntax(&self, errors: Vec<SyntaxError>) -> Diagnostic {
+        modules::diagnostic(
+            self.path.unwrap_or_else(|| "".as_ref()),
+            self.source,
+            errors,
+        )
+    }
+
     pub(crate) fn text(&self, start: usize, end: usize) -> &'a str {
         let first = self.tokens[start].span();
         first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
     pub(super) fn new(
+        path: &'a Path,
         source: &'a str,
         tokens: &'a [Token],
         base: usize,
@@ -494,6 +527,7 @@ impl<'a> Index<'a> {
     ) -> Self {
         Self {
             general,
+            path: Some(path),
             source,
             base,
             record_base,
@@ -507,9 +541,8 @@ impl<'a> Index<'a> {
         &mut self,
         tokens: &[Token],
         module: Option<&Module>,
-        path: &Path,
         mut lambdas: Vec<Def>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Diagnostic> {
         let source = self.source;
         // Merge consecutive definitions so sparse exceptions need few ranges.
         let skip: Vec<_> = self
@@ -544,7 +577,7 @@ impl<'a> Index<'a> {
             }
         } else {
             faun_syntax::parse_batches(source, tokens, visit)
-                .map_err(|errors| crate::modules::diagnostic(path, &errors))?;
+                .map_err(|errors| self.syntax(errors))?;
         }
         result?;
         self.lambda_start = self.defs.len();
@@ -553,7 +586,7 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), String> {
+    fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
         let tree = &module.tree;
         let mut continues = false;
         let mut items = module.items.iter();
@@ -566,7 +599,7 @@ impl<'a> Index<'a> {
                 Item::Signature(sig) => {
                     if !self.attach_signature(tree, sig)? {
                         let Some(&Item::Clause(c)) = items.next() else {
-                            return Err("signature without a definition".into());
+                            return Err(self.at(sig.span, "signature without a definition"));
                         };
                         continues = self.clause(module, cursor, c, Some(sig), continues)?;
                     }
@@ -592,8 +625,12 @@ impl<'a> Index<'a> {
     }
 
     // A signature can need the grammar even when its body doesn't.
-    fn attach_signature(&mut self, tree: &ast::Tree, sig: SignatureDecl) -> Result<bool, String> {
-        let Some((_, count)) = self.unchecked else {
+    fn attach_signature(
+        &mut self,
+        tree: &ast::Tree,
+        sig: SignatureDecl,
+    ) -> Result<bool, Diagnostic> {
+        let Some(count) = self.unchecked else {
             return Ok(false);
         };
         let i = match self.names.get(sig.name.text(self.source)) {
@@ -606,7 +643,7 @@ impl<'a> Index<'a> {
             || d.start() == 0
             || self.tokens[d.start() - 1].end != sig.span.end
         {
-            return Err("mismatched signature".into());
+            return Err(self.at(sig.span, "mismatched signature"));
         }
         self.defs[i].signature = self.types(tree, sig).unwrap_or(u32::MAX);
         Ok(true)
@@ -617,7 +654,7 @@ impl<'a> Index<'a> {
         module: &Module,
         cursor: &mut usize,
         d: ast::DataDecl,
-    ) -> Result<(), String> {
+    ) -> Result<(), Diagnostic> {
         let tree = &module.tree;
         let name = d.name.text(self.source);
         let ty = match d.representation {
@@ -659,7 +696,7 @@ impl<'a> Index<'a> {
     }
 
     pub(crate) fn enclosing(&self, lambda: Def) -> Option<usize> {
-        let deferred = &self.defs[..self.unchecked?.1];
+        let deferred = &self.defs[..self.unchecked?];
         let i = deferred.partition_point(|d| d.end <= lambda.start);
         (deferred.get(i)?.start < lambda.start).then_some(self.base + i)
     }
@@ -708,12 +745,12 @@ impl<'a> Index<'a> {
         clause: Clause,
         sig: Option<SignatureDecl>,
         continues: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, Diagnostic> {
         let source = self.source;
         let patterns = &module.tree[clause.patterns];
         if sig.is_some_and(|s| s.ty.parameters.len() != patterns.len()) {
             let name = clause.name.text(source);
-            return Err(format!("mismatched signature for {name}"));
+            return Err(self.at(clause.name.0, format!("mismatched signature for {name}")));
         }
         // Items are ordered. Each token is visited at most once.
         let mut token_at = |byte| {
@@ -743,7 +780,8 @@ impl<'a> Index<'a> {
             // A signature outside the native subset only matters if called.
             d.signature = self.types(&module.tree, sig).unwrap_or(u32::MAX);
         }
-        self.declare(d, signature, continues)?;
+        self.declare(d, signature, continues)
+            .map_err(|message| self.error(d.start(), message))?;
         Ok(clause.results.otherwise.is_none()
             || patterns
                 .iter()

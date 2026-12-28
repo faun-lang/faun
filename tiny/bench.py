@@ -105,11 +105,7 @@ def compiled(tiny, sources, work):
         error = result.stderr.decode().strip()
         if result.returncode != 1 or "panicked" in error:
             raise SystemExit(f"{source}: {error}")
-        if match := re.search(r"at byte (\d+)", error):
-            at, text = int(match[1]), source.read_bytes()
-            near = text[max(0, at - 20):at] + b"^" + text[at:at + 20]
-            error += ": " + " ".join(near.decode(errors="replace").split())
-        print(f"{source.parent.name:20} {error}")
+        print(f"{source.parent.name}\n{error}\n")
 
 
 def invocation(repo, settings, size):

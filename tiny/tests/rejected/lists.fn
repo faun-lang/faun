@@ -1,4 +1,4 @@
-# error: invalid or unsupported expression in head at byte 7
+# error: invalid or unsupported expression at main.fn:1:8
 head([0, *]) -> 1
 head(_) -> 2
 main!(host) -> host.run!(|{args}| (
@@ -6,71 +6,71 @@ main!(host) -> host.run!(|{args}| (
   "${head([n])}"
 ))
 
-# error: cannot mix Bool and integer in main! at byte 119
+# error: cannot mix Bool and integer at main.fn:3:34
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${List.range(n).keep_if(|x| x).size()}"
 ))
 
-# error: cannot mix Bool and integer in main! at byte 121
+# error: cannot mix Bool and integer at main.fn:3:36
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${List.range(n).keep_while(|x| x).size()}"
 ))
 
-# error: expected an integer in main! at byte 125
+# error: expected an integer at main.fn:3:40
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${List.range(n).fold(0, |s, i| True)}"
 ))
 
-# error: invalid or unsupported expression in main! at byte 118
+# error: invalid or unsupported expression at main.fn:3:33
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${n.times((0, 1), |(x, y)| x)}"
 ))
 
-# error: expected Nat in main! at byte 133
+# error: expected Nat at main.fn:3:48
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${n.times((0, 1, 2), |(x, y, z)| (y, z, x))}"
 ))
 
-# error: invalid or unsupported expression in main! at byte 144
+# error: invalid or unsupported expression at main.fn:3:59
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${( (a, b, c) = n.times((0, 1, 2), |(x, y, z)| (y, z)) a )}"
 ))
 
-# error: invalid or unsupported expression in main! at byte 148
+# error: invalid or unsupported expression at main.fn:3:63
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${( (a, b, c) = if n == 0 then (1, 2, 3) else (4, 5, 6, 7) a )}"
 ))
 
-# error: invalid or unsupported expression in main! at byte 112
+# error: invalid or unsupported expression at main.fn:3:27
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${List.range(n).map(|(x, y)| x).size()}"
 ))
 
-# error: expected an integer in main! at byte 116
+# error: expected an integer at main.fn:3:31
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${[1, 2].update(1, |x| True).size()}"
 ))
 
-# error: expected a scalar value in main! at byte 0
+# error: expected a scalar value
 make(n) -> List.repeat(True, n)
 main!(h) -> h.run!(|{args}| if make(1) == make(1) then "1" else "2")
 
-# error: invalid or unsupported expression in main! at byte 147
+# error: invalid or unsupported expression at main.fn:3:62
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${( (a, b, c) = if n == 0 then (1, 2, 3) else (4, (5, 6)) a )}"
 ))
 
-# error: invalid or unsupported expression in main! at byte 149
+# error: invalid or unsupported expression at main.fn:3:64
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${( (a, b, c) = n.times((1, 2, 3), |(x, y, z)| (x, (y, z))) a )}"

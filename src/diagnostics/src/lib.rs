@@ -1,6 +1,7 @@
 //! The text of every message the compiler prints, and the code that renders it.
 
 pub mod calls;
+mod color;
 pub mod commands;
 pub mod constructors;
 pub mod conversions;
@@ -31,6 +32,7 @@ pub mod syntax;
 pub mod types;
 pub mod warnings;
 
+pub use color::colors;
 pub use diagnostic::Diagnostic;
 pub use pass_errors::{ERRORS_SHOWN, PassErrors};
 pub use source::{BYTE_ORDER_MARK, ModuleId, Source, SourceId, Span};

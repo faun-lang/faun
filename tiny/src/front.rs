@@ -14,6 +14,7 @@ mod records;
 mod signature;
 mod update;
 
+use super::Diagnostic;
 use super::check::{
     BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLE, Types,
     U8, holds_numerals, integer, numerals,
@@ -171,7 +172,10 @@ struct Front<'a, 's> {
     emitter: &'s mut dyn Emitter,
 }
 
-pub(super) fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> Result<Vec<u32>, String> {
+pub(super) fn check(
+    files: &[Index<'_>],
+    emitter: &mut dyn Emitter,
+) -> Result<Vec<u32>, Diagnostic> {
     let file = &files[0];
     let entry = *file
         .names
@@ -238,19 +242,21 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     #[cold]
-    fn error(&self) -> String {
-        let f = self.frame;
-        let offset = f.file.tokens[f.at].start;
+    fn error(&self) -> Diagnostic {
         let reason = self
             .types
             .error
             .as_deref()
             .unwrap_or("invalid or unsupported expression");
-        let name = self.instances.get(f.id).map_or("main!", |instance| {
-            let (file, d) = self.definition(instance.def);
-            file.tokens[d.start()].text(file.source)
-        });
-        format!("{reason} in {name} at byte {offset}")
+        let Frame { file, at, .. } = self.frame;
+        if at == 0 {
+            // This error comes after every function.
+            return Diagnostic::new(reason);
+        }
+        // The next token is on another line if the last one was the problem.
+        let between = wide(file.tokens[at - 1].end)..wide(file.tokens[at].start);
+        let ended = at + 1 == file.tokens.len() || file.source[between].contains('\n');
+        file.error(at - usize::from(ended), reason)
     }
 
     fn run(&mut self, entry: DefId) -> Option<()> {
@@ -617,6 +623,10 @@ fn limit_specializations_with_unresolved_arguments() {
          main!(h) -> h.exit!(U8.wrap(f((1, 2))))",
     ] {
         let error = build(cycle).unwrap_err();
-        assert!(error.starts_with("too many unresolved specializations"));
+        assert!(
+            error
+                .message
+                .starts_with("too many unresolved specializations")
+        );
     }
 }

@@ -1,10 +1,10 @@
 //! Prints diagnostics and the results of expectations.
 
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
-use faun_diagnostics::{Diagnostic, commands};
+use faun_diagnostics::{Diagnostic, colors, commands};
 use faun_driver::Report;
 use faun_frontend::highlight::highlight;
 use faun_frontend::{Failure, WithWarnings};
@@ -49,34 +49,6 @@ pub(crate) fn colors_stdout() -> bool {
     colors(&io::stdout())
 }
 
-fn colors(output: &impl IsTerminal) -> bool {
-    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let output = if output.is_terminal() {
-        Output::Terminal
-    } else {
-        Output::Elsewhere
-    };
-    is_colored(variable, output)
-}
-
-/// Returns whether to colour the output. `variable` must return only variables
-/// that aren't empty.
-///
-/// `CLICOLOR_FORCE` and `FORCE_COLOR` win over `NO_COLOR`, as in the `anstream`
-/// crate, which cargo uses.
-fn is_colored(variable: impl Fn(&str) -> Option<std::ffi::OsString>, output: Output) -> bool {
-    let forced = ["CLICOLOR_FORCE", "FORCE_COLOR"]
-        .into_iter()
-        .any(|name| variable(name).is_some_and(|value| value != "0"));
-    forced || (variable("NO_COLOR").is_none() && output == Output::Terminal)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Output {
-    Terminal,
-    Elsewhere,
-}
-
 /// Prints the warnings, then returns an error if there are any and
 /// `on_warnings` is `Fail`.
 pub(crate) fn report_warnings<T>(
@@ -106,34 +78,4 @@ pub(crate) fn report_tests(report: Report) -> Result<(), Diagnostic> {
         report_line("");
     }
     print_line(report.summary?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Output, is_colored};
-    use std::ffi::OsString;
-
-    #[test]
-    fn environment_sets_colour() {
-        let set = |names: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                names
-                    .iter()
-                    .find(|(set, _)| *set == name)
-                    .map(|(_, value)| OsString::from(value))
-            }
-        };
-        assert!(is_colored(set(&[]), Output::Terminal));
-        assert!(!is_colored(set(&[]), Output::Elsewhere));
-        assert!(!is_colored(set(&[("NO_COLOR", "1")]), Output::Terminal));
-        assert!(is_colored(
-            set(&[("CLICOLOR_FORCE", "1")]),
-            Output::Elsewhere
-        ));
-        assert!(is_colored(
-            set(&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]),
-            Output::Elsewhere
-        ));
-        assert!(!is_colored(set(&[("FORCE_COLOR", "0")]), Output::Elsewhere));
-    }
 }

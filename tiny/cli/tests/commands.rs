@@ -128,6 +128,33 @@ fn check_writes_no_executable() {
 }
 
 #[test]
+fn errors_show_the_source() {
+    let folder = Folder::new("errors");
+    folder.write(
+        "main.fn",
+        "f(x) -> x + True\nmain!(h) -> h.exit!(U8.wrap(f(1)))\n",
+    );
+    folder.write("broken.fn", "main!(h) ->\n    h.exit!(1\n");
+    for (file, error) in [("main.fn", MIXED), ("broken.fn", UNCLOSED)] {
+        folder.rejects(&["check", file], 1, error);
+    }
+    let colored = folder.command(&["check"]).env("FORCE_COLOR", "1").output();
+    assert!(colored.unwrap().stderr.contains(&b'\x1b'));
+}
+
+const MIXED: &str = "expected an integer
+ --> main.fn:1:13
+  |
+1 | f(x) -> x + True
+  |             ^^^^";
+
+const UNCLOSED: &str = "this `(` needs a closing `)`
+ --> broken.fn:2:12
+  |
+2 |     h.exit!(1
+  |            ^";
+
+#[test]
 fn a_missing_source_file_is_explained() {
     let folder = Folder::new("missing");
     folder.write("hello.fn", COUNT);

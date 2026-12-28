@@ -619,6 +619,18 @@ impl Diagnostic {
 
 impl std::error::Error for Diagnostic {}
 
+impl From<String> for Diagnostic {
+    fn from(message: String) -> Self {
+        Self::new(message)
+    }
+}
+
+impl From<&str> for Diagnostic {
+    fn from(message: &str) -> Self {
+        Self::new(message)
+    }
+}
+
 impl From<Diagnostic> for String {
     fn from(diagnostic: Diagnostic) -> Self {
         diagnostic.to_string()

@@ -55,6 +55,7 @@ mod target;
 #[cfg(test)]
 mod verify;
 
+pub use faun_diagnostics::Diagnostic;
 use ssa::wide;
 pub use ssa::{FunId, Ssa};
 pub use target::{Emitter, Target};
@@ -63,7 +64,11 @@ pub use target::{Emitter, Target};
 ///
 /// # Errors
 /// If a file can't be read, or the program is invalid or unsupported.
-pub fn compile(target: &dyn Target, path: &str, text: &str) -> Result<Box<dyn Emitter>, String> {
+pub fn compile(
+    target: &dyn Target,
+    path: &str,
+    text: &str,
+) -> Result<Box<dyn Emitter>, Diagnostic> {
     modules::load(path, text)?.compile(target)
 }
 
