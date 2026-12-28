@@ -1,10 +1,24 @@
 // A closed record has one word per field in declaration order.
 use super::{Arg, Front, Value};
 use crate::{
-    check::{END_LIST, RECORD, TEXT, TEXTS, Ty},
+    check::{END_LIST, END_RECORD, RECORD, RECORDS, STRIDE, TEXT, TEXTS, Ty, WORDS},
     ssa::{Host, Val, narrow, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
+
+// One nibble per field. Low bits count list layers, bit 3 ends in a record.
+pub(super) fn shape(t: Ty) -> i64 {
+    match t {
+        TEXT => 1,
+        TEXTS => 2,
+        RECORD..=END_RECORD => 8,
+        WORDS..=END_LIST => {
+            let n = t - WORDS;
+            i64::from(1 + n / STRIDE) + if n % STRIDE >= RECORDS - WORDS { 8 } else { 0 }
+        }
+        _ => 0,
+    }
+}
 
 impl<'a> Front<'a, '_> {
     pub(super) fn record(&mut self, next: u16) -> Option<Value> {
@@ -50,13 +64,12 @@ impl<'a> Front<'a, '_> {
             }
         };
         let fields = self.fields(ty)?;
-        let mask = fields.iter().rev().fold(0, |bits, &(_, t)| {
-            2 * bits + i64::from(matches!(t, RECORD..=END_LIST | TEXT | TEXTS))
-        });
+        let mask = fields
+            .iter()
+            .rev()
+            .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
         let bitmap = self.ssa.int(mask);
-        // All layouts share a free list.
-        let bytes = self.ssa.int(24 + 8 * 14);
-        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], ty);
+        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap], ty);
         for (i, &(name, t)) in fields.iter().enumerate() {
             let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
                 self.types.argument(u, t)?;

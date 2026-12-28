@@ -519,16 +519,12 @@ impl Front<'_, '_> {
     }
 
     fn restore(&mut self, mark: Val, x: Value, y: Value) {
-        // A list of strings can keep any number of new byte arrays alive.
-        if self.types.root(x.1) == TEXTS || self.types.root(y.1) == TEXTS {
-            return;
-        }
         for (v, t) in [x, y] {
-            match self.types.root(t) {
-                RECORD..=END_RECORD => self.ssa.host(Host::KeepRecord, &[v], U64),
-                RECORDS..=END_RECORDS => self.ssa.host(Host::KeepRecords, &[v], U64),
-                _ => continue,
-            };
+            let shape = super::records::shape(self.types.root(t));
+            if shape > 1 {
+                let kind = self.ssa.int(shape);
+                self.ssa.host(Host::Keep, &[v, kind], U64);
+            }
         }
         self.ssa.host(Host::Restore, &[mark, x.0, y.0], U64);
     }

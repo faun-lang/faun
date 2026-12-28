@@ -9,7 +9,7 @@ table:
   .long cons-table, concat-table, slice-table
   .long swap-table, append-table
   .long round_word-table, integer_part-table
-  .long record-table, keep_record-table, keep_records-table, set_word-table
+  .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
 
@@ -765,6 +765,7 @@ slice:
 # Records and short arrays have separate slabs. The first three words
 # of a page link to the next page, the first free slot and the pool.
 record:
+  mov esi, 136  # Shared slots hold the header and up to 14 fields.
   mov r13, rdi
   lea rdi, [r15-56]
 slab:
@@ -806,33 +807,46 @@ slab:
   pop r12
   jmp link_array
 
-keep_records:
-  mov rcx, [rdi]
-  jrcxz 2f
-1:
-  push rdi
-  mov rdi, [rdi+rcx*8]
-  call keep_record
-  pop rdi
-  loop 1b
-2:
-  ret
-
-# Mark the low bit of the link until restore visits the allocation.
-keep_record:
+# Mark the low bit of each allocation link until restore visits it.
+# Static and frozen data can only refer to other permanent allocations.
+keep:
+  cmp qword ptr [rdi-8], -1
+  je 4f
   or byte ptr [rdi-8], 1
-  mov rax, [rdi]
+  cmp esi, 1
+  je 4f
+  mov rcx, [rdi]
+  cmp esi, 8
+  je 2f
+  dec esi
 1:
-  test rax, rax
+  jrcxz 4f
+  push rcx
+  push rdi
+  push rsi
+  mov rdi, [rdi+rcx*8]
+  call keep
+  pop rsi
+  pop rdi
+  pop rcx
+  loop 1b
+  ret
+2:
+  jrcxz 4f
+  add rdi, 8
+  mov esi, ecx
+  and esi, 15
   jz 3f
-  bsf rdx, rax
-  btr rax, rdx
-  mov rdx, [rdi+rdx*8+8]
-  cmp qword ptr [rdx-8], -1  # static list
-  je 1b
-  or byte ptr [rdx-8], 1
-  jmp 1b
+  push rcx
+  push rdi
+  mov rdi, [rdi]
+  call keep
+  pop rdi
+  pop rcx
 3:
+  shr rcx, 4
+  jmp 2b
+4:
   ret
 
 from_ascii:
