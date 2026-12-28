@@ -191,28 +191,28 @@ impl Types {
         self.pending.push((t, Need::List));
         t
     }
-    fn parent(&self, t: Ty) -> Ty {
-        match t {
-            ..=LAST => t,
-            FIRST..OPEN => self.vars[slot(t)].parent,
-            _ => self.records[wide(t - OPEN)].parent,
-        }
-    }
     #[inline]
     pub(super) fn root(&mut self, t: Ty) -> Ty {
         if t <= LAST { t } else { self.find(t) }
     }
     fn find(&mut self, mut t: Ty) -> Ty {
-        while t > LAST {
-            let parent = self.parent(t);
+        while variable(t) {
+            let parent = self.vars[slot(t)].parent;
             if parent == t {
-                break;
+                return t;
             }
-            let next = self.parent(parent);
-            if variable(t) {
-                self.vars[slot(t)].parent = next;
+            if variable(parent) {
+                self.vars[slot(t)].parent = self.vars[slot(parent)].parent;
             }
-            t = next;
+            t = parent;
+        }
+        // The parent of a record is another record or a declared type.
+        while t >= OPEN {
+            let parent = self.records[wide(t - OPEN)].parent;
+            if parent == t {
+                return t;
+            }
+            t = parent;
         }
         t
     }
