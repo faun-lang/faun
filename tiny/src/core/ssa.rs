@@ -250,46 +250,64 @@ pub(crate) enum Bin {
     Uge,
 }
 
-/// Routines in host.s, in the order of its table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Host {
-    ArgNat,
-    PrintNat,
-    PrintInt,
-    PrintText,
-    Copy,
-    PrintFixed,
+// Keep the test verifier's signatures in the order of the table in host.s.
+// Routines without a signature can only be called by the back end.
+macro_rules! routines {
+    ($($name:ident $(( $($arg:ident),* ) -> $result:ident)?),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Host { $($name),* }
+        #[cfg(test)]
+        impl Host {
+            pub(crate) fn signature(self) -> (&'static [Ty], Ty) {
+                use crate::check::{BOOL, INT, TEXT, TEXTS, U32, WORDS};
+                use crate::verify::{ANY, ITEM, LIST};
+                match self {
+                    $($(Self::$name => (&[$($arg),*], $result),)?)*
+                    _ => unreachable!("only the back end calls {self:?}"),
+                }
+            }
+        }
+    };
+}
+
+routines! {
+    ArgNat(INT, INT) -> INT,
+    PrintNat(INT) -> INT,
+    PrintInt(INT) -> INT,
+    PrintText(WORDS, INT) -> INT,
+    Copy(LIST) -> LIST,
+    PrintFixed(F64, INT) -> INT,
     Divide,
     UDivide,
-    RepeatWord,
-    Checkpoint,
-    Restore,
-    Flatten,
-    WriteBytes,
-    Array,
-    Cons,
-    Concat,
-    Slice,
-    Swap,
-    Append,
-    RoundWord,
-    IntegerPart,
-    RecordAlloc,
-    Keep,
-    SetWord,
-    FromAscii,
-    NumberText,
-    SplitText,
-    ReadLine,
-    ReadAll,
-    HexText,
-    RotateRight,
-    Sublist,
+    RepeatWord(ITEM, INT) -> LIST,
+    Checkpoint() -> INT,
+    Restore(INT, ANY, ANY) -> INT,
+    Flatten(ANY) -> LIST,
+    WriteBytes(WORDS) -> INT,
+    Array(INT, INT) -> LIST,
+    Cons(ITEM, LIST) -> LIST,
+    Concat(LIST, LIST) -> LIST,
+    Slice(LIST) -> LIST,
+    Swap(LIST, INT, INT) -> LIST,
+    Append(LIST, ITEM) -> LIST,
+    RoundWord(INT) -> F64,
+    IntegerPart(F64, INT, BOOL) -> INT,
+    RecordAlloc(INT, INT) -> ANY,
+    Keep(ANY, INT) -> INT,
+    SetWord(LIST, INT, ITEM) -> LIST,
+    FromAscii(WORDS, TEXT) -> TEXT,
+    NumberText(INT, BOOL) -> TEXT,
+    SplitText(TEXT, TEXT) -> TEXTS,
+    ReadLine(WORDS) -> TEXT,
+    ReadAll(WORDS) -> WORDS,
+    HexText(WORDS) -> TEXT,
+    RotateRight(U32, INT) -> U32,
+    Sublist(LIST, INT, INT) -> LIST,
     Freeze,
     CompareF64,
-    Floor,
-    Sort,
-    Trim,
-    CopyState,
-    KeepState,
+    Floor(F64) -> F64,
+    Sort(LIST, WORDS) -> LIST,
+    Trim(LIST, INT, INT) -> LIST,
+    CopyState(ANY) -> ANY,
+    KeepState(ANY, INT) -> INT,
 }

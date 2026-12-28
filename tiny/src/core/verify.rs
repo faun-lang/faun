@@ -6,7 +6,7 @@ use super::{
     },
     front::{self, loops::item},
     modules,
-    ssa::{Args, Bin, Block, BlockId, End, Host, Inst, Repr, Ssa, Val},
+    ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -15,18 +15,16 @@ use std::{
 
 type Check<T = ()> = Result<T, String>;
 
-struct Program {
-    functions: BTreeMap<usize, Ssa>,
+#[derive(Default)]
+pub(super) struct Program {
+    pub(super) functions: BTreeMap<usize, Ssa>,
     /// The functions that compute constants, in the order of their slots.
     constants: Vec<usize>,
 }
 
-fn build(name: &str, text: &str) -> Check<Program> {
+pub(super) fn build(name: &str, text: &str) -> Check<Program> {
     let package = modules::load(name, text)?;
-    let mut program = Program {
-        functions: BTreeMap::new(),
-        constants: vec![],
-    };
+    let mut program = Program::default();
     front::check(&package.index()?, &mut |id, f| {
         if f.constant {
             program.constants.push(id);
@@ -49,8 +47,10 @@ fn verify(name: &str, text: &str) -> bool {
     true
 }
 
-fn ensure(ok: bool, error: impl FnOnce() -> String) -> Check {
-    if ok { Ok(()) } else { Err(error()) }
+macro_rules! require {
+    ($ok:expr, $($msg:tt)*) => {
+        if !$ok { return Err(format!($($msg)*)); }
+    };
 }
 
 /// Whether a value of one type can be used as another. All integers are one
@@ -82,99 +82,21 @@ fn record(t: Ty) -> bool {
     matches!(payload(t).unwrap_or(t), RECORD..=END_RECORD)
 }
 
-const ANY: Ty = LAST + 1;
+pub(super) const ANY: Ty = LAST + 1;
 /// The list type that a routine returns, and the type of its items.
-const LIST: Ty = LAST + 2;
-const ITEM: Ty = LAST + 3;
-
-fn signature(routine: Host) -> (&'static [Ty], Ty) {
-    match routine {
-        Host::ArgNat => (&[INT, INT], INT),
-        Host::PrintNat | Host::PrintInt => (&[INT], INT),
-        Host::PrintText => (&[WORDS, INT], INT),
-        Host::PrintFixed => (&[F64, INT], INT),
-        Host::WriteBytes => (&[WORDS], INT),
-        Host::Copy | Host::Slice => (&[LIST], LIST),
-        Host::RepeatWord => (&[ITEM, INT], LIST),
-        Host::Array => (&[INT, INT], LIST),
-        Host::Cons => (&[ITEM, LIST], LIST),
-        Host::Concat => (&[LIST, LIST], LIST),
-        Host::Swap | Host::Sublist | Host::Trim => (&[LIST, INT, INT], LIST),
-        Host::Append => (&[LIST, ITEM], LIST),
-        Host::SetWord => (&[LIST, INT, ITEM], LIST),
-        Host::Sort => (&[LIST, WORDS], LIST),
-        Host::Checkpoint => (&[], INT),
-        Host::Restore => (&[INT, ANY, ANY], INT),
-        // `Program::fits` checks that the states are records.
-        Host::CopyState => (&[ANY], ANY),
-        Host::KeepState | Host::Keep => (&[ANY, INT], INT),
-        Host::Floor => (&[F64], F64),
-        Host::RoundWord => (&[INT], F64),
-        Host::IntegerPart => (&[F64, INT, BOOL], INT),
-        Host::RotateRight => (&[U32, INT], U32),
-        Host::FromAscii => (&[WORDS, TEXT], TEXT),
-        Host::NumberText => (&[INT, BOOL], TEXT),
-        Host::SplitText => (&[TEXT, TEXT], TEXTS),
-        Host::HexText | Host::ReadLine => (&[WORDS], TEXT),
-        Host::ReadAll => (&[WORDS], WORDS),
-        // `Program::fits` compares the two types.
-        Host::Flatten => (&[ANY], LIST),
-        Host::RecordAlloc => (&[INT, INT], ANY),
-        Host::Divide | Host::UDivide | Host::Freeze | Host::CompareF64 => {
-            unreachable!("only the back end calls {routine:?}")
-        }
-    }
-}
-
-/// The values defined on every path to the start of each block, or None if
-/// no path reaches it.
-fn available(f: &Ssa) -> Vec<Option<HashSet<Val>>> {
-    let mut starts = vec![None; f.blocks.len()];
-    starts[0] = Some(HashSet::new());
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (i, block) in f.blocks.iter().enumerate() {
-            let Some(mut values) = starts[i].clone() else {
-                continue;
-            };
-            values.extend(definitions(f, block));
-            let next = match block.end {
-                End::Return(_) => vec![],
-                End::Jump(to, _) => vec![to],
-                End::Branch(_, yes, no) => vec![yes, no],
-            };
-            for to in next {
-                if let Some(old) = &mut starts[to.index()] {
-                    let size = old.len();
-                    old.retain(|v| values.contains(v));
-                    changed |= old.len() != size;
-                } else {
-                    starts[to.index()] = Some(values.clone());
-                    changed = true;
-                }
-            }
-        }
-    }
-    starts
-}
-
-fn definitions(f: &Ssa, block: &Block) -> impl Iterator<Item = Val> {
-    let code = f.code[block.range()].iter().map(|c| c.0);
-    block.params().chain(code).filter(|&v| v != Val::NONE)
-}
+pub(super) const LIST: Ty = LAST + 2;
+pub(super) const ITEM: Ty = LAST + 3;
 
 impl Ssa {
     fn ty(&self, v: Val) -> Ty {
         self.repr[v.index()].ty()
     }
 
-    /// The last block returns, and no other does.
-    fn results(&self) -> Check<&[Val]> {
-        match self.blocks.last().map(|b| b.end) {
-            Some(End::Return(args)) => Ok(self.args(args)),
-            _ => Err("the last block doesn't return".into()),
-        }
+    fn result(&self, i: usize) -> Option<Ty> {
+        let End::Return(args) = self.blocks.last()?.end else {
+            return None;
+        };
+        self.args(args).get(i).map(|&v| self.ty(v))
     }
 
     fn number(&self, v: Val, n: i64) -> bool {
@@ -201,109 +123,120 @@ impl Ssa {
 }
 
 impl Program {
+    // The builder emits forward edges and structured loops. Intersect
+    // incoming definitions at joins. Every back edge must preserve all
+    // definitions that the loop header inherited on entry.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Check edges alongside their definitions."
+    )]
     fn function(&self, f: &Ssa) -> Check {
-        ensure(!f.repr.contains(&Repr::PENDING), || "an open type".into())?;
-        f.results()?;
+        require!(!f.repr.contains(&Repr::PENDING), "an open type");
+        require!(f.result(0).is_some(), "the last block must return a value");
         let mut all = HashSet::new();
-        for v in f.blocks.iter().flat_map(|b| definitions(f, b)) {
-            ensure(all.insert(v), || format!("{v:?} is defined twice"))?;
+        for b in &f.blocks {
+            let values = f.code[b.range()].iter().map(|c| c.0);
+            for v in b.params().chain(values) {
+                require!(v == Val::NONE || all.insert(v), "{v:?} is defined twice");
+            }
         }
-        for (i, (block, start)) in f.blocks.iter().zip(available(f)).enumerate() {
-            let known = start.ok_or_else(|| format!("no path reaches block {i}"))?;
-            self.block(f, block, known)
-                .map_err(|error| format!("block {i}: {error}"))?;
+        let mut starts = vec![None; f.blocks.len()];
+        starts[0] = Some(HashSet::new());
+        for (i, b) in f.blocks.iter().enumerate() {
+            let mut known = starts[i]
+                .clone()
+                .ok_or_else(|| format!("no path reaches block {i}"))?;
+            let code = &f.code[b.range()];
+            known.extend(b.params());
+            self.instructions(f, code, &mut known)?;
+            let defined = |v| -> Check {
+                require!(known.contains(&v), "{v:?} is used before its definition");
+                Ok(())
+            };
+            let mut edge = |to: BlockId| -> Check {
+                let j = to.index();
+                require!(j != 0, "edge to entry block");
+                match &mut starts[j] {
+                    None => starts[j] = Some(known.clone()),
+                    Some(s) if j > i => s.retain(|v| known.contains(v)),
+                    Some(s) => require!(s.is_subset(&known), "invalid back edge to {to:?}"),
+                }
+                Ok(())
+            };
+            match b.end {
+                End::Return(args) => {
+                    require!(i + 1 == f.blocks.len(), "returns before the last block");
+                    for &v in f.args(args) {
+                        defined(v)?;
+                    }
+                }
+                End::Branch(test, a, b) => {
+                    defined(test)?;
+                    let tag = matches!(f.ty(test), BOOL | STATUS | DATA)
+                        || f.repr[test.index()] == Repr::NEVER;
+                    require!(tag, "{test:?} is not a condition");
+                    for to in [a, b] {
+                        require!(
+                            f.blocks[to.index()].params.is_empty(),
+                            "branch passes no values"
+                        );
+                        edge(to)?;
+                    }
+                }
+                End::Jump(to, args) => {
+                    let params = &f.blocks[to.index()];
+                    let n = args.len();
+                    require!(n == params.params.len(), "passes {n} values to {to:?}");
+                    for (p, &v) in params.params().zip(f.args(args)) {
+                        defined(v)?;
+                        // Sums may start at integer zero. On a miss SetWord ignores the index passed as the item.
+                        let zero = f.ty(p) == F64 && f.number(v, 0);
+                        let unused = fits(f.ty(v), INT) && f.replaces(p);
+                        let (a, b) = (f.ty(v), f.ty(p));
+                        require!(
+                            fits(a, b) || zero || unused,
+                            "passes {v:?} of type {a} as {p:?} of type {b}"
+                        );
+                    }
+                    edge(to)?;
+                }
+            }
         }
         Ok(())
     }
 
-    #[expect(clippy::too_many_lines, reason = "One pass checks a block in order.")]
-    fn block(&self, f: &Ssa, block: &Block, mut known: HashSet<Val>) -> Check {
-        known.extend(block.params());
-        let defined = |known: &HashSet<Val>, v: Val| {
-            ensure(known.contains(&v), || {
-                format!("{v:?} is used before its definition")
-            })
-        };
-        let code = &f.code[block.range()];
-        for (i, &(v, inst)) in code.iter().enumerate() {
-            let mut inputs = vec![];
-            inst.inputs(&f.operands, |x| inputs.push(x));
-            inputs.iter().try_for_each(|&x| defined(&known, x))?;
+    fn instructions(&self, f: &Ssa, code: &[(Val, Inst)], known: &mut HashSet<Val>) -> Check {
+        let mut second = None;
+        for &(v, inst) in code {
+            let mut valid = true;
+            inst.inputs(&f.operands, |x| valid &= known.contains(&x));
+            require!(valid, "operand used before its definition in {inst:?}");
             let effect = matches!(inst, Inst::Retain(_) | Inst::Release(_) | Inst::Recycle(_));
-            let ok = effect == (v == Val::NONE)
-                && self.fits(f, v, inst)
-                && self.second(f, &code[i..], i.checked_sub(1).map(|p| code[p].1));
-            ensure(ok, || {
-                let types: Vec<_> = inputs.iter().map(|&x| f.ty(x)).collect();
-                format!("{v:?} = {inst:?} has inputs of types {types:?}")
-            })?;
-            known.insert(v);
-        }
-        match block.end {
-            End::Return(args) => {
-                ensure(
-                    std::ptr::eq(block, &raw const f.blocks[f.blocks.len() - 1]),
-                    || "returns before the last block".into(),
-                )?;
-                f.args(args).iter().try_for_each(|&v| defined(&known, v))
+            require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
+            let read = matches!(inst, Inst::Second);
+            require!(
+                read == second.is_some(),
+                "misplaced second result at {inst:?}"
+            );
+            require!(
+                second.is_none_or(|t| fits(t, f.ty(v))),
+                "wrong second result {v:?}"
+            );
+            if !self.fits(f, v, inst) {
+                let mut types = vec![];
+                inst.inputs(&f.operands, |x| types.push(f.ty(x)));
+                return Err(format!("{v:?} = {inst:?} has inputs of types {types:?}"));
             }
-            End::Branch(test, yes, no) => {
-                defined(&known, test)?;
-                let tag = matches!(f.ty(test), BOOL | STATUS | DATA)
-                    || f.repr[test.index()] == Repr::NEVER;
-                ensure(tag, || format!("{test:?} is not a condition"))?;
-                ensure(
-                    [yes, no]
-                        .iter()
-                        .all(|b| f.blocks[b.index()].params.is_empty()),
-                    || "a branch passes no values".into(),
-                )
-            }
-            End::Jump(to, args) => {
-                ensure(to.index() != 0, || "jumps to the entry block".into())?;
-                let (args, params) = (f.args(args), &f.blocks[to.index()]);
-                ensure(args.len() == params.params.len(), || {
-                    format!(
-                        "passes {} values to {to:?}, which takes {}",
-                        args.len(),
-                        params.params.len()
-                    )
-                })?;
-                for (p, &v) in params.params().zip(args) {
-                    defined(&known, v)?;
-                    // The start of a sum of doubles is the integer 0.
-                    let zero = f.ty(p) == F64 && f.number(v, 0);
-                    // An update of a missing item passes its index, which SetWord ignores.
-                    let unused = fits(f.ty(v), INT) && f.replaces(p);
-                    ensure(fits(f.ty(v), f.ty(p)) || zero || unused, || {
-                        format!(
-                            "passes {v:?} of type {} as {p:?} of type {}",
-                            f.ty(v),
-                            f.ty(p)
-                        )
-                    })?;
-                }
-                Ok(())
+            second = match inst {
+                Inst::Call(id, _) => self.functions[&id.index()].result(1),
+                _ => None,
+            };
+            if !effect {
+                known.insert(v);
             }
         }
-    }
-
-    /// Whether the second result is read right after a call with two, and
-    /// nowhere else.
-    fn second(&self, f: &Ssa, code: &[(Val, Inst)], previous: Option<Inst>) -> bool {
-        let result = |inst: Inst| match inst {
-            Inst::Call(callee, _) => {
-                let g = &self.functions[&callee.index()];
-                g.results().ok()?.get(1).map(|&y| g.ty(y))
-            }
-            _ => None,
-        };
-        let read = matches!(code.get(1), Some((_, Inst::Second)));
-        read == result(code[0].1).is_some()
-            && (!matches!(code[0].1, Inst::Second)
-                || previous
-                    .and_then(result)
-                    .is_some_and(|t| fits(t, f.ty(code[0].0))))
+        require!(second.is_none(), "missing second result");
+        Ok(())
     }
 
     /// Whether an instruction's operands and result have the right types.
@@ -346,7 +279,7 @@ impl Program {
                 _ => is(a, INT) && is(b, INT) && is(v, INT),
             },
             Inst::Host(routine, args) => {
-                let (params, result) = signature(routine);
+                let (params, result) = routine.signature();
                 let expected = |t| match t {
                     LIST => f.ty(v),
                     ITEM => item(f.ty(v)).unwrap_or(ANY),
@@ -393,9 +326,7 @@ impl Program {
 
     /// Whether a function's first result can be used as `t`.
     fn returns(&self, id: usize, t: Ty) -> bool {
-        let g = &self.functions[&id];
-        g.results()
-            .is_ok_and(|r| r.first().is_some_and(|&x| fits(g.ty(x), t)))
+        self.functions[&id].result(0).is_some_and(|x| fits(x, t))
     }
 }
 
