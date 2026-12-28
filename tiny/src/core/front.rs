@@ -23,8 +23,8 @@ mod records;
 mod update;
 
 use super::check::{
-    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, TUPLE, Types, U8,
-    holds_numerals, integer, numerals,
+    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLE, Types,
+    U8, holds_numerals, integer, numerals,
 };
 use super::index::{Def, DefId, Index, Type};
 use crate::{
@@ -188,7 +188,10 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         linked: records::linked(files),
         consumers: vec![],
         locals: vec![],
-        types: Types::default(),
+        types: Types::with_generics(
+            files.iter().flat_map(|f| &f.generics).copied().collect(),
+            RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
+        ),
         library: &patterns::Library::default(),
         loaded: vec![],
         heads: vec![0; n],
@@ -350,6 +353,17 @@ impl<'a> Front<'a, '_> {
     // An argument whose uses haven't decided its type takes the instance for
     // numerals, and then they share one type.
     fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+        if args
+            .iter()
+            .any(|a| matches!(*a, Arg::Data(t) if self.types.has_arguments(t)))
+        {
+            let args = self.declared_arguments(def, args)?;
+            return self.keyed(def, &args);
+        }
+        self.keyed(def, args)
+    }
+
+    fn keyed(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         let undecided = |t: Ty| self.types.undecided(t);
         let key = |arg: Arg| match arg {
             Arg::Data(t) if undecided(t) => Arg::Data(NUM),
@@ -498,9 +512,45 @@ impl<'a> Front<'a, '_> {
         Some((id, result))
     }
 
-    fn constrain(&mut self, id: usize, sig: &super::index::Signature<'_>) -> Option<()> {
-        let mut bindings = Vec::new();
-        let mut resolve = |types: &mut Types, ty: Type, actual: Option<Ty>| match ty {
+    /// Match the types of arguments with a signature that names a generic type.
+    fn declared_arguments(&mut self, def: DefId, args: &[Arg]) -> Option<Vec<Arg>> {
+        let (file, d) = self.definition(def);
+        let mut args = args.to_vec();
+        if d.signature != 0 {
+            let sig = file.signature(d)?;
+            let mut bindings = Vec::new();
+            let mut expected = Vec::with_capacity(args.len());
+            for (&arg, &ty) in args.iter().zip(sig.args) {
+                expected.push(if let Arg::Data(t) = arg {
+                    let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
+                    self.types.argument(t, u)?;
+                    Some(u)
+                } else {
+                    None
+                });
+            }
+            for (arg, t) in args.iter_mut().zip(expected) {
+                *arg = t.map_or(*arg, Arg::Data);
+            }
+        }
+        for arg in &mut args {
+            if let Arg::Data(t) = arg {
+                *t = self.types.fix(*t)?;
+            }
+        }
+        Some(args)
+    }
+
+    /// The type that a signature gives a value. `actual` is the value's own type,
+    /// which binds the type variables.
+    fn resolve(
+        &mut self,
+        sig: &super::index::Signature<'_>,
+        ty: Type,
+        actual: Option<Ty>,
+        bindings: &mut Vec<Option<Ty>>,
+    ) -> Option<Ty> {
+        match ty {
             Type::Data(t) => Some(Ty::from(t)),
             Type::Variable(name, list) => {
                 let i = usize::from(name);
@@ -511,48 +561,92 @@ impl<'a> Front<'a, '_> {
                     let t = actual?;
                     bindings[i] = Some(if list { loops::item(t)? } else { t });
                 }
-                let value = types.root(bindings[i]?);
+                let value = self.types.root(bindings[i]?);
                 if list
                     && value > LAST
                     && let Some(items) = actual.and_then(loops::item)
                 {
-                    types.unify(value, items)?;
+                    self.types.unify(value, items)?;
                 }
-                let value = types.root(value);
+                let value = self.types.root(value);
                 if list {
                     loops::list_of(value)
                 } else {
                     Some(value)
                 }
             }
+            Type::List(at) => {
+                let item = actual.and_then(|t| loops::item(self.types.root(t)));
+                let item = self.resolve(sig, sig.inner(at), item, bindings)?;
+                self.known_list(item)
+            }
+            Type::Applied(start, n) => {
+                let (template, params) = sig.applied(start, n);
+                let given = match actual {
+                    Some(t) => self.types.arguments(t, template, self.frame.id)?,
+                    None => vec![],
+                };
+                let mut args = Vec::with_capacity(params.len());
+                for (i, &param) in params.iter().enumerate() {
+                    let actual = match (given.get(i), param) {
+                        (Some(&t), _) => Some(t),
+                        (None, Type::Variable(name, false))
+                            if bindings.get(usize::from(name)).is_none_or(Option::is_none) =>
+                        {
+                            Some(self.types.fresh(self.frame.id))
+                        }
+                        _ => None,
+                    };
+                    let t = self.resolve(sig, param, actual, bindings)?;
+                    if let Some(actual) = actual {
+                        self.types.unify(actual, t)?;
+                    }
+                    args.push(t);
+                }
+                Some(self.types.apply(template, &args))
+            }
             _ => None,
-        };
+        }
+    }
+
+    /// The type of a list whose items are all known to have type `item`.
+    fn known_list(&mut self, item: Ty) -> Option<Ty> {
+        let t = self.types.layout(item);
+        (t <= LAST && !self.types.is_generic(t)).then_some(())?;
+        loops::list_of(t)
+    }
+
+    fn constrain(&mut self, id: usize, sig: &super::index::Signature<'_>) -> Option<()> {
+        let mut bindings = Vec::new();
         // In (a -> b, a) -> b the second argument supplies the callback input.
-        for (&ty, &arg) in sig.args.iter().zip(&self.args[self.instances[id].args()]) {
-            if let (Type::Variable(..), Arg::Data(t)) = (ty, arg) {
+        for (p, &ty) in sig.args.iter().enumerate() {
+            let arg = self.args[self.instances[id].args().start + p];
+            if let (Type::Variable(..) | Type::Applied(..) | Type::List(_), Arg::Data(t)) =
+                (ty, arg)
+            {
                 let actual = self.types.root(t);
-                resolve(&mut self.types, ty, Some(actual))?;
+                self.resolve(sig, ty, Some(actual), &mut bindings)?;
             }
         }
         for (p, &ty) in sig.args.iter().enumerate() {
-            let arg = &mut self.args[self.instances[id].args().start + p];
-            match (*arg, ty) {
+            let at = self.instances[id].args().start + p;
+            match (self.args[at], ty) {
                 (Arg::Pair(a, b), Type::Pair(x, y)) => {
                     self.types.argument(a, x.into())?;
                     self.types.argument(b, y.into())?;
-                    *arg = Arg::Pair(x.into(), y.into());
+                    self.args[at] = Arg::Pair(x.into(), y.into());
                 }
                 (Arg::Data(t), _) => {
                     let actual = self.types.root(t);
-                    let expected = resolve(&mut self.types, ty, Some(actual))?;
+                    let expected = self.resolve(sig, ty, Some(actual), &mut bindings)?;
                     self.types.argument(t, expected)?;
-                    *arg = Arg::Data(expected);
+                    self.args[at] = Arg::Data(expected);
                 }
                 (Arg::Callback(def), Type::Callback(start, n)) => {
                     let (params, result) = sig.callback(start, n);
                     let args = params
                         .iter()
-                        .map(|&t| resolve(&mut self.types, t, None).map(Arg::Data))
+                        .map(|&t| self.resolve(sig, t, None, &mut bindings).map(Arg::Data))
                         .collect::<Option<Vec<_>>>()?;
                     let fresh = self.instances.len();
                     let (id, actual) = self.instance(def, &args)?;
@@ -560,7 +654,7 @@ impl<'a> Front<'a, '_> {
                         self.force(id)?;
                     }
                     let actual = self.types.root(actual);
-                    let expected = resolve(&mut self.types, result, Some(actual))?;
+                    let expected = self.resolve(sig, result, Some(actual), &mut bindings)?;
                     self.types.unify(actual, expected)?;
                 }
                 _ => return self.types.fail("expected a pure callback signature"),
@@ -581,7 +675,7 @@ impl<'a> Front<'a, '_> {
                     .insert(id, (loops::list_of(t.into())?, n.into()));
                 TUPLE
             }
-            ty => resolve(&mut self.types, ty, None)?,
+            ty => self.resolve(sig, ty, None, &mut bindings)?,
         };
         self.types.unify(self.instances[id].result, result)
     }
@@ -602,7 +696,12 @@ impl<'a> Front<'a, '_> {
             Some(name)
         }
         let args = &self.args[self.instances[id].args()];
-        if !sig.args.iter().any(|t| variable(*t).is_some()) {
+        if !sig.args.iter().any(|t| variable(*t).is_some())
+            || sig
+                .args
+                .iter()
+                .any(|t| matches!(t, Type::Applied(..) | Type::List(_)))
+        {
             return Some(());
         }
         let ssa = self.ssa.ssa();

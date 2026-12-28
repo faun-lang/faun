@@ -122,6 +122,7 @@ struct Open {
     parent: Ty,
     layout: Ty,
     /// The type of each field, or of what a list holds, and the declared one.
+    /// For a generic type, the arguments.
     fields: Vec<(Ty, Ty)>,
     /// Some value uses the declared types, so the others must agree in the end.
     strict: bool,
@@ -133,8 +134,20 @@ enum Need {
     Number(bool), // allow doubles
 }
 
+/// `Tree(Nat)` has a type of its own once its arguments are known. Before that
+/// it is an open record with the layout of `Tree`.
+#[derive(Default)]
+struct Generics {
+    /// Each generic type, and how many parameters it has.
+    declared: Vec<(Ty, usize)>,
+    /// The type after those that the program declares.
+    first: Ty,
+    applied: Vec<(Ty, Vec<Ty>)>,
+}
+
 #[derive(Default)]
 pub(super) struct Types {
+    generics: Generics,
     records: Vec<Open>,
     vars: Vec<Var>,
     pending: Vec<(Ty, Need)>,
@@ -226,11 +239,106 @@ impl Types {
     /// The type that decides how a value is stored.
     pub(super) fn layout(&mut self, t: Ty) -> Ty {
         let root = self.root(t);
-        if root >= OPEN {
-            self.records[wide(root - OPEN)].layout
-        } else {
-            root
+        if root < OPEN {
+            return root;
         }
+        let i = wide(root - OPEN);
+        let layout = self.records[i].layout;
+        if self.is_generic(layout)
+            && let Some(t) = self.applied(root)
+        {
+            self.records[i].parent = t;
+            return t;
+        }
+        layout
+    }
+
+    pub(super) fn with_generics(declared: Vec<(Ty, usize)>, first: Ty) -> Self {
+        let applied = vec![];
+        Self {
+            generics: Generics {
+                declared,
+                first,
+                applied,
+            },
+            ..Self::default()
+        }
+    }
+    pub(super) fn is_generic(&self, layout: Ty) -> bool {
+        self.generics.declared.iter().any(|g| g.0 == layout)
+    }
+    pub(super) fn has_arguments(&self, t: Ty) -> bool {
+        let made = self.generics.first..=END_RECORD;
+        made.contains(&t) || t >= OPEN && self.is_generic(self.records[wide(t - OPEN)].layout)
+    }
+    /// The declared type that has the constructors and methods of `t`.
+    pub(super) fn template(&mut self, t: Ty) -> Ty {
+        let t = self.layout(t);
+        let i = wide(t.wrapping_sub(self.generics.first));
+        self.generics.applied.get(i).map_or(t, |a| a.0)
+    }
+    // The type for a generic one whose arguments are known.
+    fn applied(&mut self, root: Ty) -> Option<Ty> {
+        let i = wide(root - OPEN);
+        let mut args = Vec::with_capacity(self.records[i].fields.len());
+        for j in 0..self.records[i].fields.len() {
+            let t = self.layout(self.records[i].fields[j].0);
+            (t <= LAST && !self.is_generic(t)).then_some(())?;
+            args.push(t);
+        }
+        let key = (self.records[i].layout, args);
+        let all = &mut self.generics.applied;
+        let at = all.iter().position(|a| *a == key).unwrap_or_else(|| {
+            all.push(key);
+            all.len() - 1
+        });
+        let t = self.generics.first + narrow(at);
+        (t <= END_RECORD).then_some(t)
+    }
+    pub(super) fn apply(&mut self, template: Ty, args: &[Ty]) -> Ty {
+        let t = self.open_record(template, args.iter().map(|&a| (a, a)).collect());
+        self.layout(t);
+        self.root(t)
+    }
+    /// The arguments of a value with a generic type.
+    pub(super) fn arguments(&mut self, t: Ty, template: Ty, owner: usize) -> Option<Vec<Ty>> {
+        let declared = self.generics.declared.iter().find(|g| g.0 == template)?;
+        let count = declared.1;
+        let root = self.root(t);
+        if variable(root) {
+            let args: Vec<_> = (0..count).map(|_| self.fresh(owner)).collect();
+            let t = self.open_record(template, args.iter().map(|&a| (a, a)).collect());
+            self.unify(root, t)?;
+            return Some(args);
+        }
+        if self.template(root) != template {
+            return self.fail("expected another type");
+        }
+        self.given(root)
+    }
+    fn given(&self, root: Ty) -> Option<Vec<Ty>> {
+        if root >= OPEN {
+            let fields = &self.records[wide(root - OPEN)].fields;
+            return Some(fields.iter().map(|f| f.0).collect());
+        }
+        let i = root.checked_sub(self.generics.first)?;
+        Some(self.generics.applied.get(wide(i))?.1.clone())
+    }
+    /// Numerals that decide an argument of a generic type are naturals.
+    pub(super) fn fix(&mut self, t: Ty) -> Option<Ty> {
+        let root = self.root(t);
+        if root >= OPEN && self.is_generic(self.records[wide(root - OPEN)].layout) {
+            for t in self.given(root)? {
+                let t = self.root(t);
+                if self.undecided(t) {
+                    self.unify(t, NAT)?;
+                } else {
+                    self.fix(t)?;
+                }
+            }
+            self.layout(root);
+        }
+        Some(self.root(t))
     }
     /// Use the declared types from now on.
     pub(super) fn declared(&mut self, t: Ty) {
@@ -245,7 +353,19 @@ impl Types {
 
     fn unify_record(&mut self, low: Ty, high: Ty) -> Option<()> {
         let i = wide(high - OPEN);
-        if self.layout(low) != self.records[i].layout {
+        let layout = self.records[i].layout;
+        if self.is_generic(layout) {
+            if self.template(low) != layout || low == layout {
+                return self.fail("expected another type");
+            }
+            let pairs = self.given(low)?.into_iter().zip(self.given(high)?);
+            self.records[i].parent = low;
+            for (a, b) in pairs {
+                self.unify(a, b)?;
+            }
+            return Some(());
+        }
+        if self.layout(low) != layout {
             return self.fail("expected a record");
         }
         self.records[i].parent = low;
@@ -268,6 +388,9 @@ impl Types {
     fn agrees(&mut self, t: Ty, declared: Ty) -> bool {
         let root = self.root(t);
         if root >= OPEN {
+            if self.is_generic(self.records[wide(root - OPEN)].layout) {
+                return true;
+            }
             let fields = std::mem::take(&mut self.records[wide(root - OPEN)].fields);
             return fields.into_iter().all(|(t, d)| self.agrees(t, d));
         }

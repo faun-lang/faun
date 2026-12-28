@@ -10,7 +10,7 @@ use crate::{
         BOOL, EMPTY, END_LIST, INT, INTS, LAST, NAT, NATS, PAIR, RANGE, TEXTS, TRY_PAIR, TUPLE, Ty,
         U64, integer, numerals, payload,
     },
-    index::Constructor,
+    index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
     standard::ty,
 };
@@ -594,7 +594,7 @@ impl<'a> Front<'a, '_> {
         }
         self.frame.at = start;
         let c = self.constructor()?;
-        self.types.unify(t, c.ty)?;
+        let types = self.field_types(c, t)?;
         let (test, count) = self.has_tag(v, c);
         if count > 1 {
             self.check(test, failed);
@@ -602,12 +602,13 @@ impl<'a> Front<'a, '_> {
         let mut fields = Vec::with_capacity(c.fields.len());
         if !c.fields.is_empty() {
             self.eat(CallParen)?;
-            for (i, &t) in c.fields.iter().enumerate() {
+            for (i, t) in types.into_iter().enumerate() {
                 self.separator(i)?;
                 if self.eat(Wild).is_some() {
                     fields.push(Pat::Any);
                     continue;
                 }
+                let t = t?;
                 let field = self.field_of(v, i + 1, t);
                 fields.push(self.alternatives((field, t), failed)?);
             }
@@ -783,7 +784,7 @@ impl<'a> Front<'a, '_> {
             if !matches!(name, ty::TRUE | ty::FALSE | ty::OK | ty::ERROR)
                 && let Some(c) = self.constructor()
             {
-                self.types.unify(ty, c.ty)?;
+                self.field_types(c, ty)?;
                 let (test, _) = self.has_tag(v, c);
                 if !c.fields.is_empty() {
                     self.eat(CallParen)?;
@@ -859,7 +860,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn has_constructors(&mut self, t: Ty) -> bool {
-        let t = self.types.root(t);
+        let t = self.types.template(t);
         self.frame.file.constructors.iter().any(|c| c.ty == t)
     }
 
@@ -889,15 +890,15 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Build a value from fields that are already checked.
-    fn build(&mut self, c: &Constructor<'a>, fields: &[Val]) -> Option<Value> {
+    fn build(&mut self, c: &Constructor<'a>, fields: &[Val], ty: Ty) -> Option<Value> {
         if fields.is_empty() {
-            return Some((self.ssa.literal([c.index.into()], c.ty), c.ty));
+            return Some((self.ssa.literal([c.index.into()], ty), ty));
         }
         (fields.len() < 511).then_some(())?;
         let words = i64::try_from(fields.len()).ok()? + 1;
         let dst = if self.is_linked(c.ty) {
             let bytes = self.ssa.int(8 * words);
-            self.ssa.host(Host::Cell, &[bytes], c.ty)
+            self.ssa.host(Host::Cell, &[bytes], ty)
         } else {
             let bitmap = self.ssa.int(0);
             let bytes = self.ssa.int(24 + 8 * words);
@@ -908,33 +909,90 @@ impl<'a> Front<'a, '_> {
             let at = self.ssa.int(i.try_into().ok()?);
             self.ssa.store(dst, at, v);
         }
-        Some((dst, c.ty))
+        Some((dst, ty))
     }
 
     pub(super) fn construct(&mut self, c: &Constructor<'a>, next: u16) -> Option<Value> {
+        if self.types.is_generic(c.ty) {
+            let mut fields = Vec::with_capacity(c.fields.len());
+            if !c.fields.is_empty() {
+                self.eat(CallParen)?;
+                for i in 0..c.fields.len() {
+                    self.separator(i)?;
+                    fields.push(self.expr(next)?);
+                }
+                self.end_args()?;
+            }
+            return self.construct_from(c, &fields);
+        }
         let mut fields = Vec::with_capacity(c.fields.len());
         if !c.fields.is_empty() {
             self.eat(CallParen)?;
             for (i, &t) in c.fields.iter().enumerate() {
                 self.separator(i)?;
+                let t = self.schema(t, &[])?;
                 fields.push(self.typed(t, next)?);
             }
             self.end_args()?;
         }
-        self.build(c, &fields)
+        self.build(c, &fields, c.ty)
     }
 
     /// Call a constructor as a function.
     pub(super) fn construct_from(&mut self, c: &Constructor<'a>, args: &[Value]) -> Option<Value> {
         (args.len() == c.fields.len()).then_some(())?;
         let mut fields = Vec::with_capacity(args.len());
-        for (&v, &t) in args.iter().zip(&c.fields) {
+        let ty = if self.types.is_generic(c.ty) {
+            self.types.fresh(self.frame.id)
+        } else {
+            c.ty
+        };
+        for (i, &v) in args.iter().enumerate() {
             let v = self.materialize(v);
-            let actual = self.settle(v, t)?;
-            self.types.unify(actual, t)?;
+            // An earlier field can decide the type of a later one.
+            let expected = self.field_types(c, ty)?[i];
+            let actual = self.types.root(v.1);
+            match expected {
+                None => (actual == EMPTY).then_some(())?,
+                Some(t) if actual == EMPTY && self.types.root(t) > LAST => {
+                    let list = self.types.empty_list();
+                    self.types.unify(t, list)?;
+                }
+                Some(t) => {
+                    (!matches!(actual, PAIR | TRY_PAIR | TUPLE)).then_some(())?;
+                    let actual = self.settle(v, t)?;
+                    self.types.argument(actual, t)?;
+                }
+            }
             fields.push(v.0);
         }
-        self.build(c, &fields)
+        if fields.is_empty() {
+            self.field_types(c, ty)?;
+        }
+        self.types.layout(ty);
+        let ty = self.types.root(ty);
+        self.build(c, &fields, ty)
+    }
+
+    /// The types of a constructor's fields in a value of type `t`. One is
+    /// missing if it's a list whose items could still have any type.
+    fn field_types(&mut self, c: &Constructor<'a>, t: Ty) -> Option<Vec<Option<Ty>>> {
+        let args = if self.types.is_generic(c.ty) {
+            self.types.arguments(t, c.ty, self.frame.id)?
+        } else {
+            self.types.unify(t, c.ty)?;
+            vec![]
+        };
+        Some(c.fields.iter().map(|&t| self.schema(t, &args)).collect())
+    }
+
+    fn schema(&mut self, t: Ty, args: &[Ty]) -> Option<Ty> {
+        if t < SCHEMA {
+            return Some(t);
+        }
+        let file = self.frame.file;
+        let mut bindings = args.iter().map(|&t| Some(t)).collect();
+        self.resolve(&file.all_types(), file.schema_type(t), None, &mut bindings)
     }
 }
 

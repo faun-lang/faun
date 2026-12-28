@@ -122,6 +122,12 @@ impl Front<'_, '_> {
     /// naturals.
     pub(super) fn settle(&mut self, (v, t): Value, expected: Ty) -> Option<Ty> {
         let t = self.types.root(t);
+        if self.types.has_arguments(t) {
+            if !matches!(expected, NUM) {
+                self.types.unify(t, expected)?;
+            }
+            return self.types.fix(t);
+        }
         if Types::is_open(t) {
             if matches!(expected, RECORD..=END_RECORD) || Types::is_open(expected) {
                 self.types.unify(t, expected)?;

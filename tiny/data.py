@@ -141,6 +141,61 @@ truth(n) -> if n % 3 == 1 then Set(n % 2 == 0) else Many(n, 18446744073709551616
 
 """
 
+TREE = """Tree(a) : [Empty, Node(Tree(a), a, Tree(a))].(
+  insert : (Tree(a), a) -> Tree(a) where Ordered(a)
+  insert(Empty, item) -> Node(Empty, item, Empty)
+  insert(tree is Node(left, here, right), item)
+    if item < here then Node(left.insert(item), here, right)
+    if item > here then Node(left, here, right.insert(item))
+    else tree
+
+  size : Tree(a) -> Nat
+  size(Empty) -> 0
+  size(Node(left, _, right)) -> left.size() + 1 + right.size()
+
+  height : Tree(a) -> Nat
+  height(Empty) -> 0
+  height(Node(left, _, right)) -> 1 + left.height().max(right.height())
+)
+sum : Tree(Nat) -> Nat
+sum(Empty) -> 0
+sum(Node(a, x, b)) -> sum(a) + x + sum(b)
+
+"""
+
+GENERIC = """Option(a) : [None, Some(a)]
+Pair(a, b) : [Pair(a, b)].(
+  swap : Pair(a, b) -> Pair(b, a)
+  swap(Pair(x, y)) -> Pair(y, x)
+)
+Stack(a) : [Bottom, Push(a, Stack(a))].(
+  fold : (Stack(a), b, (b, a) -> b) -> b
+  fold(Bottom, state, _) -> state
+  fold(Push(x, rest), state, step) -> rest.fold(step(state, x), step)
+
+  of_list : List(a) -> Stack(a)
+  of_list(xs) -> xs.fold(Bottom, |s, x| Push(x, s))
+
+  map : (Stack(a), a -> b) -> Stack(b)
+  map(Bottom, _) -> Bottom
+  map(Push(x, rest), change) -> Push(change(x), rest.map(change))
+)
+Rose(a) : [Rose(a, List(Rose(a)))]
+
+or(None, y) -> y
+or(Some(x), _) -> x
+
+find : (Stack(a), a -> Bool) -> Option(a)
+find(Bottom, _) -> None
+find(Push(x, rest), test) -> if test(x) then Some(x) else find(rest, test)
+
+rose : Nat -> Rose(Nat)
+rose(n) -> Rose(n, List.range(n).map(rose))
+
+total(Rose(x, children)) -> x + children.map(total).sum()
+
+"""
+
 PROGRAMS = [
     (EQUAL, """${truth(n) == Free} ${truth(n) == Set(True)} ${truth(n) != Many(2, 36893488147419103232)} ${
       List.range(n).map(truth).count(|t| t == truth(n + 3))} ${Rest(n) == Zero} ${Rest(n) != Rest(6)}""",
@@ -156,7 +211,26 @@ PROGRAMS = [
      [0, 3, 4000, 60000]),
 ]
 
+# Programs with bindings before the text
+BLOCKS = [
+    (TREE, """t = List.range(n).fold(Empty, |v, i| v.insert(i * 7919 % 1009))
+  u = List.range(n).fold(Empty, |v, i| v.insert(U32.wrap(i * 31 % 17)))
+  "${t.size()} ${t.height()} ${u.size()} ${sum(t)} ${sum(Empty)}"
+""", [0, 1, 5, 100, 1000]),
+    (GENERIC, """s = Stack.of_list(List.range(n))
+  texts = s.map(|x| "<${x}>")
+  halves = s.map(|x| F64.round_of_nat(x) / 2.0)
+  Pair(a, b) = Pair(n, "text").swap()
+  joined = texts.fold("", |t, x| "${t}${x}")
+  big = halves.fold(0.0, |t, x| t + x)
+  "${s.fold(0, |t, x| t + x)} ${joined} ${big.to_fixed(2)} ${a} ${b} ${or(find(s, |x| x % 7 == 3), 99)} ${total(rose(n % 9))}"
+""", [0, 1, 5, 12, 100]),
+]
+
 REJECTED = [
+    (TREE, '${Node(Empty, 1, Empty).insert("a").size()}'),
+    (TREE, '${sum(Node(Empty, "a", Empty))}'),
+    (GENERIC, "${or(Some(1), Some(2))}"),
     ("Shape : [Circle(Nat), Square(Nat)]\nScene : [Blank, Layer(Shape, Scene)]\n"
      "f : Scene -> Nat\nf(Blank) -> 0\nf(Layer(Circle(r), _)) -> r\n", "${f(Blank)}"),
     ("A : [One(Nat)]\nB : [Two(Nat)]\nf : A -> Nat\nf(One(n)) -> n\n", "${f(Two(n))}"),
@@ -164,10 +238,11 @@ REJECTED = [
 
 
 def main(stock, tiny):
-    for definitions, text, counts in PROGRAMS:
+    programs = [(d, f'"{text}"', counts) for d, text, counts in PROGRAMS] + BLOCKS
+    for definitions, text, counts in programs:
         with TemporaryDirectory() as work:
             file = Path(work) / "main.fn"
-            file.write_text(definitions + source(f'"{text}"'))
+            file.write_text(definitions + source(text))
             images = [file.with_name(mode) for mode in ("build", "demand")]
             for compiler, image in zip((stock, tiny), images):
                 run([compiler, image.name, file, "-o", image], check=True)

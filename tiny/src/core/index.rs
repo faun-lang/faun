@@ -47,8 +47,12 @@ pub(crate) struct Constructor<'a> {
     pub(crate) name: &'a str,
     pub(crate) ty: Ty,
     pub(crate) index: u32,
+    /// A field that uses a type parameter has `SCHEMA` and then its place in the
+    /// file's signature types.
     pub(crate) fields: Vec<Ty>,
 }
+
+pub(crate) const SCHEMA: Ty = 1 << 31;
 
 #[derive(Default)]
 pub(crate) struct Index<'a> {
@@ -64,6 +68,8 @@ pub(crate) struct Index<'a> {
     pub(crate) records: Vec<Vec<(&'a str, Ty)>>,
     pub(crate) methods: Vec<Methods<'a>>,
     pub(crate) constructors: Vec<Constructor<'a>>,
+    /// Types with parameters, and how many.
+    pub(crate) generics: Vec<(Ty, usize)>,
     aliases: Vec<(&'a str, Ty)>,
     pub(crate) error_tag: Option<&'a str>,
     signatures: Vec<Type>,
@@ -290,15 +296,23 @@ impl<'a> Index<'a> {
     // each other. A file with a single small recursive type can count
     // references to it instead.
     fn declare_types(&mut self, tokens: &[Token]) -> Result<(), String> {
-        let mut sums = tokens
-            .windows(3)
-            .enumerate()
-            .filter(|(_, t)| (t[0].kind, t[1].kind, t[2].kind) == (TypeIdent, Colon, LBracket));
-        let Some((first, _)) = sums.next() else {
+        // `Tree : [` or `Tree(a) : [`
+        let sum = |i: usize| {
+            (tokens[i].kind == TypeIdent).then_some(())?;
+            let mut rest = tokens[i + 1..].iter();
+            let at = rest.position(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen));
+            let at = i + 1 + at?;
+            let kinds = [tokens.get(at)?.kind, tokens.get(at + 1)?.kind];
+            let parameters = tokens[i..at].iter().filter(|t| t.kind == Ident).count();
+            let whole = at == i + 1 || tokens[at - 1].kind == RParen && parameters > 0;
+            (kinds == [Colon, LBracket] && whole).then_some((i, parameters))
+        };
+        let mut sums = (0..tokens.len()).filter_map(sum);
+        let Some((first, parameters)) = sums.next() else {
             return Ok(());
         };
-        let others: Vec<_> = sums.map(|(i, _)| i).collect();
-        if others.is_empty() && !self.general {
+        let others: Vec<_> = sums.collect();
+        if others.is_empty() && parameters == 0 && !self.general {
             if self.data.is_some() {
                 return Ok(());
             }
@@ -310,13 +324,16 @@ impl<'a> Index<'a> {
                 return Ok(());
             }
         }
-        for i in once(first).chain(others) {
+        for (i, parameters) in once((first, parameters)).chain(others) {
             let name = tokens[i].text(self.source);
             if self.aliases.iter().any(|a| a.0 == name) {
                 return Err(format!("duplicate type {name}"));
             }
             // The empty names keep a record literal from having this type.
-            self.add_record(name, vec![("", crate::check::U64)], true)?;
+            let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
+            if parameters > 0 {
+                self.generics.push((ty, parameters));
+            }
         }
         Ok(())
     }
@@ -330,7 +347,7 @@ impl<'a> Index<'a> {
         for (i, c) in tree[d.constructors()].iter().enumerate() {
             let fields = tree[c.fields]
                 .iter()
-                .map(|&t| self.concrete(tree, t).map(Ty::from))
+                .map(|&t| self.schema(tree, t, d.params))
                 .collect::<Option<Vec<_>>>()?;
             (fields.len() <= 100).then_some(())?;
             pointer |= fields.iter().any(|&t| !crate::check::scalar(t));
@@ -509,7 +526,10 @@ impl<'a> Index<'a> {
                         self.aliases.push((name, t.into()));
                     }
                 }
-                Item::Data(d) if d.params.is_empty() => {
+                Item::Data(d)
+                    if d.params.is_empty()
+                        || matches!(d.representation, DataRepresentation::Sum(_)) =>
+                {
                     let name = d.name.text(source);
                     let ty = match d.representation {
                         DataRepresentation::Wrapper(t) => self

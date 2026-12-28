@@ -1515,7 +1515,8 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return Ok((f.ssa.binary(Bin::Eq, equal, expect, BOOL), BOOL));
         }
         let methods = &f.frame.file.methods;
-        if let Some(owner) = methods.iter().find(|m| m.ty == f.types.root(left.1)) {
+        let template = f.types.template(left.1);
+        if let Some(owner) = methods.iter().find(|m| m.ty == template) {
             let name = match op {
                 Bin::Add => "add",
                 Bin::Sub => "sub",

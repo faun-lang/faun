@@ -23,7 +23,9 @@ pub(super) fn shape(t: Ty) -> i64 {
 }
 
 fn contains(linked: &[bool], t: Ty) -> bool {
-    matches!(leaf(t), RECORD..=END_RECORD) && linked[wide(leaf(t) - RECORD)]
+    // The rest are generic types.
+    matches!(leaf(t), RECORD..=END_RECORD)
+        && linked.get(wide(leaf(t) - RECORD)).copied().unwrap_or(true)
 }
 
 /// Which record types a loop can't free precisely. The collector frees values
@@ -34,7 +36,8 @@ pub(super) fn linked(files: &[Index<'_>]) -> Vec<bool> {
         let mut changed = false;
         for file in files {
             for c in &file.constructors {
-                if c.fields.iter().any(|&t| !scalar(t)) {
+                let generic = file.generics.iter().any(|g| g.0 == c.ty);
+                if generic || c.fields.iter().any(|&t| !scalar(t)) {
                     linked[wide(c.ty - RECORD)] = true;
                 }
             }
@@ -219,7 +222,8 @@ impl<'a> Front<'a, '_> {
         self.eat(Dot)?;
         let name = self.take(Ident)?;
         if self.take(faun_syntax::lex::Kind::CallParen).is_some() {
-            let method = self.frame.file.methods.iter().find(|m| m.ty == t)?;
+            let owner = self.types.template(t);
+            let method = self.frame.file.methods.iter().find(|m| m.ty == owner)?;
             return self.call(*method.names.get(name)?, Some((v, t)), next);
         }
         let (_, field) = self.field(v, t, name)?;
