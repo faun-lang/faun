@@ -1,5 +1,9 @@
 //! A caller can reuse a constant length or substitute the corresponding argument.
-use super::{Front, Length, Length::*, Value};
+use super::{
+    Front, Length,
+    Length::{Exact, Local, Parameter},
+    Value,
+};
 use crate::{
     check::{EMPTY, END_LIST, INT, WORDS},
     ssa::{Inst, Val},

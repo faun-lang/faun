@@ -119,7 +119,7 @@ fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Resu
             .filter(|(_, head)| **head == 0)
             .map(|(d, _)| d.start()..d.end());
         let mut start = 0;
-        let checked = missing.chain([end..end]).filter_map(|body| {
+        let checked = missing.chain(std::iter::once(end..end)).filter_map(|body| {
             let skip = start..body.start;
             start = body.end;
             (!skip.is_empty()).then_some(skip)

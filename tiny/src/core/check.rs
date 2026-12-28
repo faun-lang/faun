@@ -1,4 +1,10 @@
 //! Scalar and recursive type constraints for a compilation.
+
+#![expect(
+    clippy::too_many_lines,
+    reason = "functions here predate the limits and are still to split"
+)]
+
 use super::ssa::{Bin, wide};
 
 pub(crate) type Ty = u32;
@@ -44,7 +50,7 @@ pub(super) const ROWS: Ty = END_LIST + 1;
 pub(super) const TRY_RECORD: Ty = ROWS + 1;
 pub(super) const LAST: Ty = TRY_RECORD + END_RECORD - RECORD;
 
-pub(super) fn result(t: Ty) -> Option<Ty> {
+pub(super) const fn result(t: Ty) -> Option<Ty> {
     Some(match t {
         NAT => TRY_NAT,
         WORDS => TRY_WORDS,
@@ -53,7 +59,7 @@ pub(super) fn result(t: Ty) -> Option<Ty> {
     })
 }
 
-pub(super) fn payload(t: Ty) -> Option<Ty> {
+pub(super) const fn payload(t: Ty) -> Option<Ty> {
     Some(match t {
         TRY_NAT => NAT,
         TRY_WORDS => WORDS,
@@ -162,10 +168,7 @@ impl Types {
             | TRY_NAT
             | TRY_WORDS
             | TRY_RECORD..=LAST
-                if lists =>
-            {
-                ()
-            }
+                if lists => {}
             ..=LAST => {
                 return self.fail("expected a scalar value");
             }

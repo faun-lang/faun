@@ -1,4 +1,10 @@
 //! Check SSA with both caller and callee available in tests.
+
+#![expect(
+    clippy::too_many_lines,
+    reason = "functions here predate the limits and are still to split"
+)]
+
 use super::{
     check::{
         BOOL, DATA, DOUBLES, EMPTY, END_LIST, END_RECORD, INT, NAT, RECORD, STATUS, U16, U32, U64,
@@ -83,10 +89,10 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
             }
             let (to, args) = match block.end {
                 End::Jump(to, args) => (to, args),
-                End::Branch(test, ..) => {
+                End::Branch(cond, ..) => {
                     assert!(
-                        matches!(ty(test), BOOL | STATUS | DATA),
-                        "{name} function {id}, {test:?}: {f:?}"
+                        matches!(ty(cond), BOOL | STATUS | DATA),
+                        "{name} function {id}, {cond:?}: {f:?}"
                     );
                     continue;
                 }

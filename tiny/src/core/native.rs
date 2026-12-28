@@ -1,6 +1,15 @@
-//! Private calling convention: first five arguments in registers, results in rax and r14, argc at [r15].
+//! Private calling convention: first five arguments in registers, results in rax and r14, argc at `[r15]`.
 //! Each value gets its own register or frame slot. The caller saves live registers.
 //! One walk over each function, from its end to its start, assigns registers and writes code.
+
+#![expect(
+    clippy::too_many_lines,
+    reason = "functions here predate the limits and are still to split"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "names follow their roles in SSA, such as `v` for a value"
+)]
 
 mod arith;
 mod carry;
@@ -20,6 +29,11 @@ const HEAP_WORDS: i32 = 7;
 // In an unresolved call the last 256 numbers refer to the tables in host.s and heap.s.
 const HOST: usize = 0xffff_ff00;
 const HEAP: usize = HOST + 128;
+
+#[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
+const fn host(routine: Host) -> usize {
+    HOST + routine as usize
+}
 
 /// A loop, from its last block until its header is written.
 struct Loop {
@@ -77,7 +91,7 @@ impl Code {
         self.external(0xe8, 0);
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
-            self.external(0xe8, HOST + Host::Freeze as usize);
+            self.external(0xe8, host(Host::Freeze));
             self.put([0x50]); // push rax
             self.external(0xe8, id);
         }
@@ -502,7 +516,7 @@ impl Code {
                 return self.call(v, target.index(), f.args(args), WORDS | DOUBLES);
             }
             Inst::Host(routine, args) => {
-                return self.call(v, HOST + routine as usize, f.args(args), WORDS);
+                return self.call(v, host(routine), f.args(args), WORDS);
             }
             _ => {}
         }
@@ -585,12 +599,11 @@ impl Code {
         self.arguments(registers);
         self.shuffle();
         for &x in stack {
-            match self.homes.read(x, 0) {
-                loc @ Loc::Slot(_) => self.encode(0x40, 0xff, 6, self.rm(loc)),
-                _ => {
-                    self.stack(0x50, self.input(x, R14));
-                    self.fetch(x, R14);
-                }
+            if let loc @ Loc::Slot(_) = self.homes.read(x, 0) {
+                self.encode(0x40, 0xff, 6, self.rm(loc));
+            } else {
+                self.stack(0x50, self.input(x, R14));
+                self.fetch(x, R14);
             }
         }
         self.save(saved);
@@ -629,7 +642,7 @@ fn tail<'a>(f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Option<(Insts<'a>, 
     let (i, &(v, inst)) = last.next()?;
     let (target, args) = match inst {
         Inst::Call(fun, args) => (fun.index(), args),
-        Inst::Host(routine, args) => (HOST + routine as usize, args),
+        Inst::Host(routine, args) => (host(routine), args),
         _ => return None,
     };
     (v == results[0] && args.len() <= f.arity()).then(|| (&code[..i], target, f.args(args)))

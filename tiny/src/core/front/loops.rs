@@ -5,16 +5,18 @@ use crate::check::{
     RANGE, RECORD, RECORDS, SHORTS, STRIDE, TEXTS, U16, U64, WORDS,
 };
 use crate::check::{ROWS, Ty};
+#[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
+use crate::facts::Op::*;
 use crate::standard::ty;
 use crate::{
-    facts::{Length, Op, Op::*},
+    facts::{Length, Op},
     ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val},
 };
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
 };
 
-pub(crate) fn item(t: Ty) -> Option<Ty> {
+pub(crate) const fn item(t: Ty) -> Option<Ty> {
     match t {
         ROWS => Some(EMPTY),
         RANGE => Some(NAT),
@@ -30,7 +32,7 @@ pub(crate) fn item(t: Ty) -> Option<Ty> {
         _ => None,
     }
 }
-pub(crate) fn list_of(t: Ty) -> Option<Ty> {
+pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
     match t {
         EMPTY => Some(ROWS),
         INT | NAT => Some(WORDS),
@@ -146,9 +148,7 @@ impl Front<'_, '_> {
         if matches!(op, Set | Update | Replace) && matches!(t, WORDS..=ROWS) {
             let i = self.typed(INT, next)?;
             self.take(Comma)?;
-            let (x, u) = if op != Update {
-                self.expr(next)?
-            } else {
+            let (x, u) = if op == Update {
                 let length = self.bound(v);
                 let test = self.ssa.binary(Bin::Ult, i, length, BOOL);
                 let yes = self.ssa.start();
@@ -164,26 +164,21 @@ impl Front<'_, '_> {
                     i
                 };
                 (self.ssa.join(test, (yes, [x]), (no, [missing]), [ty]), u)
+            } else {
+                self.expr(next)?
             };
             self.end_args()?;
             let result = list_of(self.types.common(ty, u)?)?;
             let t = self.types.common(t, result)?;
-            let found = if op == Replace {
+            let found = (op == Replace).then(|| {
                 let n = self.bound(v);
                 let test = self.ssa.binary(Bin::Ult, i, n, BOOL);
-                Some(
-                    self.ssa
-                        .branch(test, u, |s, yes| if yes { s.read(v, i, u) } else { x }),
-                )
-            } else {
-                None
-            };
+                self.ssa
+                    .branch(test, u, |s, yes| if yes { s.read(v, i, u) } else { x })
+            });
             let list = self.copy_list(v, t);
             let new = (self.ssa.host(Host::SetWord, &[list, i, x], t), t);
-            return match found {
-                Some(old) => self.pair((old, u), new),
-                None => Some(new),
-            };
+            return found.map_or(Some(new), |old| self.pair((old, u), new));
         }
         let mut bound = if t == EMPTY {
             self.ssa.int(0)
@@ -843,7 +838,7 @@ fn append_rows(f: &mut Ssa, header: BlockId, mut table: Val, out: Val, one: Val)
         let mut shared = false;
         for &(_, op) in prefix.iter().chain(middle) {
             op.inputs(&f.operands, |v| {
-                shared |= v == row || f.repr.get(v.index()) == Some(&layout)
+                shared |= v == row || f.repr.get(v.index()) == Some(&layout);
             });
         }
         (!shared).then_some(())?;
