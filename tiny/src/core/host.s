@@ -65,32 +65,96 @@ floor:
   mov rax, [rsp-16]
   ret
 
-# Stable bottom-up merge sort. Sort indices by the callback's keys, then
-# gather the original values once. Keys are either unsigned words or exact.
-sort:
-  xor eax, eax
-  jmp merge_sort
-sort_numbers:
-  mov eax, 1
-merge_sort:
-  cmp qword ptr [rdi], 1
-  jbe copy_list
-  push rdi
-  push rax
+# Both stable sorts move indices between two buffers, then gather the
+# original values once. r12 points to the callback's keys.
+sort_indices:
+  mov rbx, rdi
   lea r12, [rsi+8]
   mov rsi, [rdi]
   call array
-  push rax
+  lea r14, [rax+8]
   mov rsi, r13
   call array
-  pop r10
-  add r10, 8
+  mov r10, r14
   lea r11, [rax+8]
   mov rcx, r13
 1:
   dec rcx
   mov [r10+rcx*8], rcx
   jnz 1b
+  ret
+
+# Sort by keys that are numbers of any size. Small ones become sortable words
+# when their sign bit flips.
+sort_numbers:
+  cmp qword ptr [rdi], 1
+  jbe copy_list  # The key of a single element isn't known.
+  mov rcx, [rdi]
+1:
+  imul rax, [rsi+rcx*8], 4
+  jo merge_sort
+  dec rcx
+  jnz 1b
+  mov rcx, [rdi]
+2:
+  btc qword ptr [rsi+rcx*8], 63
+  dec rcx
+  jnz 2b
+
+# Bytewise radix sort for word keys.
+sort:
+  cmp qword ptr [rdi], 1
+  jbe copy_list
+  call sort_indices
+  sub rsp, 2048
+  mov r8d, 8
+2:
+  mov rdi, rsp
+  xor eax, eax
+  mov ecx, 256
+  rep stosq
+  mov rcx, r13
+3:
+  dec rcx
+  movzx edx, byte ptr [r12+rcx*8]
+  inc qword ptr [rsp+rdx*8]
+  test rcx, rcx
+  jnz 3b
+  # Prefix sums give the next free slot in each bucket.
+4:
+  mov rdx, [rsp+rcx*8]
+  mov [rsp+rcx*8], rax
+  add rax, rdx
+  inc ecx
+  cmp ecx, 256
+  jb 4b
+  xor ecx, ecx
+5:
+  mov rdi, [r10+rcx*8]
+  movzx edx, byte ptr [r12+rdi*8]
+  mov rax, [rsp+rdx*8]
+  inc qword ptr [rsp+rdx*8]
+  mov [r11+rax*8], rdi
+  inc rcx
+  cmp rcx, r13
+  jb 5b
+  xchg r10, r11
+  inc r12
+  dec r8d
+  jnz 2b
+  add rsp, 2048
+gather:
+  dec rcx
+  mov rdx, [r10+rcx*8]
+  mov rax, [rbx+rdx*8+8]
+  mov [r11+rcx*8], rax
+  jnz gather
+  lea rax, [r11-8]
+  ret
+
+# Merge ever longer runs when some keys have more than one word.
+merge_sort:
+  call sort_indices
   mov r8d, 1
 2:
   # The runs start at rdi and rdx and end before rcx and r9.
@@ -113,21 +177,8 @@ merge_sort:
   mov rax, [r12+rax*8]
   mov r14, [r10+rdx*8]
   mov r14, [r12+r14*8]
-  cmp byte ptr [rsp], 0
-  je compare_unsigned
-  # A small signed key compares directly even against a tagged pointer.
-  imul rbx, rax, 4
-  jo compare_big
-  cmp rax, r14
-  jg 8f
-  jmp 5f
-compare_big:
   call exact_compare
   jg 8f
-  jmp 5f
-compare_unsigned:
-  cmp rax, r14
-  ja 8f
 5:
   mov rax, [r10+rdi*8]
   inc rdi
@@ -149,17 +200,8 @@ compare_unsigned:
   add r8, r8
   cmp r8, r13
   jb 2b
-  pop rax
-  pop rbx
   mov rcx, r13
-gather:
-  dec rcx
-  mov rdx, [r10+rcx*8]
-  mov rax, [rbx+rdx*8+8]
-  mov [r11+rcx*8], rax
-  jnz gather
-  lea rax, [r11-8]
-  ret
+  jmp gather
 
 # Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.
 compare_f64:
