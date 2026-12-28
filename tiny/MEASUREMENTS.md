@@ -1,5 +1,134 @@
 # Native benchmark measurements
 
+## Keeping ordinary functions out of the syntax tree
+
+We compared `d3a2413eb` and `b102bb14b`. A leading constant or record
+declaration often used to send every function in a file through the tree
+parser. Now the parser can handle that declaration and skip the next
+function. The checker reads its body directly into SSA when called.
+The grammar still checks the syntax of unused bodies.
+
+We counted definitions between indexing and checking in a separate
+build. Each count includes constants and methods and excludes lambdas.
+The last row counts tokens in the deferred ranges, starting at the
+function name. The denominator includes signatures and declarations.
+
+| Across the 34 native roots | Before | Now |
+|---|---:|---:|
+| Roots with at least one deferred body | 7 | 34 |
+| Definitions deferred out of 271 | 25 | 170 |
+| Tokens in deferred bodies out of 23,040 | 1,675 | 14,020 |
+
+Of the remaining 101 definitions, 39 were constants. Sixteen contained
+early returns and ten more used `is`. Early returns alone account for
+1,981 tokens. The parser checks where a return is allowed.
+
+### Cold compilation
+
+Locked release builds used Rust 1.99.1 on Linux x86-64, benchmarks
+`88f7d1b` and stock main `8035d5461`. Each build starts a fresh process
+on CPU 0 with an empty cache and a fresh output path. Compiler order
+is shuffled and we exclude one warm-up. Filesystem pages can be warm.
+
+On the 34 roots with 61 trials, the median of the per-program medians
+went from 1.139 to 1.133 ms. The median of paired time ratios was
+0.997 for wall time and 0.999 for CPU time. Peak compiler RSS was
+2,194 and 2,192 KiB. These differences are small.
+
+A separate 41-trial run with `TINY_TIME=1` isolates work inside the
+compiler. Summing per-root medians, lexing and indexing fell from
+2.191 to 1.772 ms (19.1%). The time from finishing the source read to
+finishing the executable in memory fell from 5.270 to 4.834 ms (8.3%).
+The savings average about 13 microseconds per build.
+
+In a separate seven-trial comparison on the same 34 roots, stock
+took 41.60 ms and Tiny 1.43 ms by the median of program medians.
+Tiny supports a subset of Faun. At the programs' check sizes the
+median paired execution time ratio was 3.60 in stock's favor over
+three timed runs. These small inputs include process startup.
+
+The generated workloads use 13 levels and 41 trials per compiler. Rates
+count physical lines including signatures. The two columns of times
+give median wall milliseconds.
+
+| Workload | Before | Now | Now, thousands of lines/s |
+|---|---:|---:|---:|
+| scalar inferred | 12.279 | 11.571 | 708 |
+| scalar declared | 11.985 | 11.413 | 1436 |
+| tree inferred | 13.462 | 13.763 | 1190 |
+| tree declared | 14.530 | 14.306 | 1718 |
+| apply inferred | 22.148 | 20.772 | 789 |
+| apply declared | 21.532 | 21.649 | 1135 |
+| bindings inferred | 18.438 | 17.232 | 475 |
+| bindings declared | 17.235 | 17.327 | 945 |
+| lambdas inferred | 17.170 | 13.955 | 587 |
+| lambdas declared | 14.821 | 14.705 | 1114 |
+
+The median of the ten paired ratios was 0.968. Inferred lambdas showed
+the largest gain, with peak RSS down from 9,976 to 7,616 KiB. Inferred
+trees took 2.2% longer. The callback differences varied between runs.
+In another 23 trials the inferred apply case took 2.4% longer.
+In 31 trials at 12 levels the inferred repeated fold took 7.05 ms
+against 8.07 ms before. With signatures it took 6.90 against 6.70 ms.
+
+Five cases reached one million lines per second. Excluding signatures
+only the two tree cases did. The declared scalar workload processed
+718,000 body lines per second. Inferred bindings reached 475,000.
+
+The new `--arity` option supplies extra parameters to each function
+and passes a literal for each one. On declared scalar functions with
+two parameters, the median time spent lexing and indexing fell from
+5.946 to 2.866 ms. With four parameters it fell from 8.550 to 4.419 ms.
+These are separate 31-trial samples of the index phase. Times for
+checking and emission stayed within 2% in both cases. This is where
+handling flat signatures in the head scan helps most.
+
+### Which types keep a body alive
+
+In [late-integer.fn](cases/late-integer.fn) a call in a later branch
+constrains an earlier subtraction to `Int`. The previous compiler
+chose `Nat` too soon and rejected the program. Stock and Tiny now
+both exit with status 4. We removed the function number that tried to
+predict the last use of each type variable. If the caller has to wait,
+the checker follows one chain of new calls before resuming queue order.
+
+The first implementation held on to a whole function if arithmetic
+and an unrelated open integer parameter appeared together. The builder
+now records the values used by arithmetic in one machine word. Here
+are medians from 19 interleaved trials on inferred scalar functions
+with two arguments. The additional parameter takes the literal `1`.
+
+| Revision | Cold ms | Peak KiB |
+|---|---:|---:|
+| Starting revision | 13.93 | 8,660 |
+| Before the mask, `3876565d9` | 16.00 | 10,220 |
+| With the mask | 12.34 | 6,828 |
+
+```sh
+python3 tiny/throughput.py "$before" /tmp/two.csv --baseline "$intermediate" --baseline "$after" --arity 2 --cpu 0 --runs 19
+```
+
+### Correctness and size
+
+The same 34 of 81 unchanged roots compiled and their executables
+matched the starting revision byte for byte. All 609 output checks
+against stock passed. Renaming 86 library methods preserved all 34
+images. The syntax results matched on 404 files. All 75 release
+tests passed. A separate test applied single-token edits to the native
+roots and checked that Tiny rejected syntax errors caught by the full
+parser. The final record change repeated that test on the three roots
+whose deferred ranges changed.
+
+Of 500 generated programs from seed 1000, 464 matched stock on five
+inputs each. Tiny rejected 27 and accepted nine that stock rejected,
+as before. The verifier passed on 473 generated programs and 34 real
+ones. Function emission order can change on the generated programs.
+
+The native compiler went from 13,387 to 13,380 physical lines, including
+tests in the core, assembly and build machinery. The shared syntax crate
+grew by two lines. The release binary shrank from 2,579,216 to 2,572,232
+bytes.
+
 ## Recognizing traversals at the clause boundary
 
 We compared `2ceabf624` with `1382a8706`. The earlier compiler tried

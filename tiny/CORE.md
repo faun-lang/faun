@@ -79,6 +79,13 @@ cycles can keep bodies until the queue empties. A result
 that still has no type then gets a separate marker for a call that
 never returns.
 
+An unknown integer can already travel through a call in one machine
+word. Arithmetic may still need its sign and width. The builder marks
+the inputs and outputs of binary instructions and large literals in a
+64-bit mask. It can then finish an unrelated parameter without waiting
+for that arithmetic. Value numbers 64 apart share a bit, so a long body
+can still wait on more types than necessary.
+
 The emitter uses the resolved operand type to select the comparison.
 For doubles, `compare_f64` in [host.s](src/core/host.s) orders negative
 zero below positive zero and treats all NaNs as one value above infinity.
