@@ -794,7 +794,14 @@ impl<'a> Index<'a> {
         // The front end writes the bodies of these methods.
         let source = "equals compare hash_into _ _";
         let methods = crate::front::Derived::ALL.len();
-        let mut file = Self {
+        let constructor = |n| Constructor {
+            name: "",
+            ty: TUPLES + n,
+            index: 0,
+            fields: (0..n).map(|i| SCHEMA | i).collect(),
+            names: vec![],
+        };
+        Self {
             library: true,
             source,
             tokens: faun_syntax::lex::lex(source).unwrap_or_default().into(),
@@ -802,21 +809,9 @@ impl<'a> Index<'a> {
             lambda_start: methods,
             record_base: TUPLES,
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
+            constructors: (0..=8).map(constructor).collect(),
             ..Self::default()
-        };
-        let mut add = |name, ty, index, fields| {
-            file.constructors.push(Constructor {
-                name,
-                ty,
-                index,
-                fields: (0..fields).map(|i| SCHEMA | i).collect(),
-                names: vec![],
-            });
-        };
-        for n in 0..=8 {
-            add("", TUPLES + n, 0, n);
         }
-        file
     }
 
     // The build script has already parsed and indexed the library clauses.
