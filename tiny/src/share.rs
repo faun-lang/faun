@@ -177,104 +177,68 @@ impl Program {
     }
 }
 
-/// A set of numbers. The first word needs no allocation.
-#[derive(Clone, Default, PartialEq, Eq)]
-struct Bits(u64, Vec<u64>);
+/// Only a few values are usually live, even in a large function.
+#[derive(Default)]
+struct Set(Vec<u32>);
 
-impl Bits {
+impl Set {
     fn clear(&mut self) {
-        self.0 = 0;
-        self.1.clear();
-    }
-
-    fn copy(&mut self, other: &Self) {
-        self.clear();
-        self.extend(other);
+        self.0.clear();
     }
 
     fn insert(&mut self, i: usize) {
-        if i < 64 {
-            self.0 |= 1 << i;
-            return;
+        let x = narrow(i);
+        if let Err(at) = self.0.binary_search(&x) {
+            self.0.insert(at, x);
         }
-        let at = i / 64 - 1;
-        if self.1.len() <= at {
-            self.1.resize(at + 1, 0);
-        }
-        self.1[at] |= 1 << (i % 64);
     }
 
     fn remove(&mut self, i: usize) {
-        if i < 64 {
-            self.0 &= !(1 << i);
-        } else if let Some(word) = self.1.get_mut(i / 64 - 1) {
-            *word &= !(1 << (i % 64));
-        }
-    }
-
-    /// Remove the numbers from `end`.
-    fn truncate(&mut self, end: usize) {
-        let kept = (1 << (end % 64)) - 1;
-        if end < 64 {
-            self.0 &= kept;
-            return self.1.clear();
-        }
-        self.1.truncate(end / 64);
-        if let Some(word) = self.1.get_mut(end / 64 - 1) {
-            *word &= kept;
+        if let Ok(at) = self.0.binary_search(&narrow(i)) {
+            self.0.remove(at);
         }
     }
 
     fn contains(&self, i: usize) -> bool {
-        let word = if i < 64 {
-            Some(&self.0)
-        } else {
-            self.1.get(i / 64 - 1)
-        };
-        word.is_some_and(|w| w >> (i % 64) & 1 != 0)
+        self.0.binary_search(&narrow(i)).is_ok()
     }
 
-    fn extend(&mut self, other: &Self) {
-        self.0 |= other.0;
-        if other.1.is_empty() {
-            return;
+    fn extend(&mut self, other: &[u32]) {
+        if self.0.is_empty() {
+            return self.0.extend_from_slice(other);
         }
-        if self.1.len() < other.1.len() {
-            self.1.resize(other.1.len(), 0);
-        }
-        for (a, b) in self.1.iter_mut().zip(&other.1) {
-            *a |= b;
+        for &x in other {
+            self.insert(wide(x));
         }
     }
 
     fn iter(&self) -> impl Iterator<Item = usize> {
-        let words = std::iter::once(&self.0).chain(&self.1);
-        words.enumerate().flat_map(|(i, &word)| {
-            std::iter::successors((word != 0).then_some(word), |w| {
-                let rest = w & (w - 1);
-                (rest != 0).then_some(rest)
-            })
-            .map(move |w| i * 64 + wide(w.trailing_zeros()))
-        })
+        self.0.iter().copied().map(wide)
     }
 }
 
 /// What the code after a point still needs.
 #[derive(Default)]
-struct Live {
-    values: Bits,
+struct Live<T = Set> {
+    values: T,
     /// The places that it reads a pointer from.
-    places: Bits,
+    places: T,
     /// A list and the position of an item that it replaces without reading it.
     hole: Option<(Val, Val)>,
 }
 
 impl Live {
-    /// Reuse the memory of the sets.
-    fn copy(&mut self, other: &Self) {
-        self.values.copy(&other.values);
-        self.places.copy(&other.places);
-        self.hole = other.hole;
+    fn save(&self, buffer: &mut Vec<u32>) -> Live<Range<usize>> {
+        let mut save = |s: &Set| {
+            let at = buffer.len();
+            buffer.extend_from_slice(&s.0);
+            at..buffer.len()
+        };
+        Live {
+            values: save(&self.values),
+            places: save(&self.places),
+            hole: self.hole,
+        }
     }
 
     fn clear(&mut self) {
@@ -283,14 +247,15 @@ impl Live {
         self.hole = None;
     }
 
-    fn merge(&mut self, other: &Self) {
-        let kept = |a: &Self, b: &Self| match a.hole {
-            Some((list, _)) if a.hole == b.hole || !b.values.contains(list.index()) => a.hole,
-            _ => None,
+    fn merge(&mut self, saved: &Live<Range<usize>>, buffer: &[u32]) {
+        let values = &buffer[saved.values.clone()];
+        let keep = |a: Option<(Val, Val)>, b, set: &[u32]| {
+            a.filter(|(v, _)| a == b || set.binary_search(&narrow(v.index())).is_err())
         };
-        self.hole = kept(self, other).or_else(|| kept(other, self));
-        self.values.extend(&other.values);
-        self.places.extend(&other.places);
+        self.hole = keep(self.hole, saved.hole, values)
+            .or_else(|| keep(saved.hole, self.hole, &self.values.0));
+        self.values.extend(values);
+        self.places.extend(&buffer[saved.places.clone()]);
     }
 }
 
@@ -325,14 +290,15 @@ struct Found {
     base: Vec<Val>,
     places: Vec<Place>,
     /// Values that this function doesn't own, such as constants.
-    foreign: Bits,
+    foreign: Set,
     /// Each block parameter with what it can be, in order.
     joins: Vec<(Val, Val)>,
     /// The ones that only read their values.
-    readers: Bits,
+    readers: Set,
     /// Values that are given away if what they were read from has one owner.
-    moved: Bits,
-    before: Vec<Live>,
+    moved: Set,
+    before: Vec<Live<Range<usize>>>,
+    saved: Vec<u32>,
     /// The instructions with a value that has a bit, and the end of each
     /// block's.
     steps: Vec<u32>,
@@ -561,6 +527,7 @@ impl<'p, 's> Scan<'p, 's> {
         self.joined.set(false);
         self.found.edits.clear();
         self.found.moved.clear();
+        self.found.saved.clear();
         self.settled = true;
         for i in (0..self.ssa.blocks.len()).rev() {
             self.found.starts[i] = self.found.edits.len();
@@ -578,18 +545,24 @@ impl<'p, 's> Scan<'p, 's> {
             for p in block.params() {
                 self.live.values.remove(p.index());
             }
-            std::mem::swap(&mut self.found.before[i], &mut self.live);
+            if i != 0 {
+                self.found.before[i] = self.live.save(&mut self.found.saved);
+            }
         }
     }
 
     fn after(&mut self, i: usize, end: End) {
+        self.live.clear();
+        let merge = |live: &mut Live, b: BlockId| {
+            live.merge(&self.found.before[b.index()], &self.found.saved)
+        };
         match end {
-            End::Return(_) => self.live.clear(),
+            End::Return(_) => (),
             End::Branch(_, yes, no) => {
-                self.live.copy(&self.found.before[yes.index()]);
-                self.live.merge(&self.found.before[no.index()]);
+                merge(&mut self.live, yes);
+                merge(&mut self.live, no);
             }
-            End::Jump(to, _) if to.index() > i => self.live.copy(&self.found.before[to.index()]),
+            End::Jump(to, _) if to.index() > i => merge(&mut self.live, to),
             End::Jump(to, _) => {
                 let mut live = std::mem::take(&mut self.live);
                 self.repeated(&mut live, to.index(), i);
@@ -602,14 +575,16 @@ impl<'p, 's> Scan<'p, 's> {
     /// code after the loop needs.
     fn repeated(&self, live: &mut Live, header: usize, last: usize) {
         match self.ssa.blocks[header].end {
-            End::Branch(_, _, done) => live.copy(&self.found.before[done.index()]),
+            End::Branch(_, _, done) => {
+                live.merge(&self.found.before[done.index()], &self.found.saved)
+            }
             _ => live.clear(),
         }
         live.hole = None;
         // Every iteration defines the values of the loop again.
         let first = wide(self.ssa.blocks[header].params.start);
         let outside = |x: Val| x.index() < first;
-        live.values.truncate(first);
+        live.values.0.retain(|&v| wide(v) < first);
         for i in header..=last {
             for &step in &self.found.steps[self.steps(i)] {
                 let (v, inst) = self.ssa.code[wide(step)];
@@ -636,11 +611,9 @@ impl<'p, 's> Scan<'p, 's> {
                 }
             }
         }
-        for (i, place) in self.found.places.iter().enumerate() {
-            if !outside(place.root) {
-                live.places.remove(i);
-            }
-        }
+        live.places
+            .0
+            .retain(|&p| outside(self.found.places[wide(p)].root));
     }
 
     fn borrow(&mut self, v: Val) {
