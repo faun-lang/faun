@@ -100,6 +100,26 @@ fn build_names_and_replaces_the_executable() {
 }
 
 #[test]
+fn build_prints_the_time_of_each_stage() {
+    let folder = Folder::new("time");
+    folder.write("main.fn", COUNT);
+    let (status, _, times) = folder.run(&["build", "--time"]);
+    assert_eq!(status, 0);
+    let stages: Vec<_> = times
+        .lines()
+        .map(|line| {
+            let [stage, time, "ms"] = line.split_whitespace().collect::<Vec<_>>()[..] else {
+                panic!("{line}");
+            };
+            time.parse::<f64>().unwrap();
+            stage
+        })
+        .collect();
+    let expected = ["read", "load", "compile", "finish", "write", "total"];
+    assert_eq!(stages, expected);
+}
+
+#[test]
 fn build_keeps_sources_and_folders() {
     let folder = Folder::new("keep");
     folder.write("main.fn", COUNT);

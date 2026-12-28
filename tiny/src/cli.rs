@@ -7,7 +7,6 @@ use args::{Command, Invocation};
 use faun_diagnostics::colors;
 use faun_syntax::highlight::highlight;
 use std::{
-    env,
     fmt::Display,
     fs,
     io::{self, ErrorKind, Write},
@@ -47,10 +46,11 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
         target,
         source,
         output,
+        time,
         args,
     } = invocation;
     match command {
-        Command::Build => build(target, source, output),
+        Command::Build => build(target, source, output, time),
         Command::Run => {
             let (path, text) = read(source)?;
             let mut emitter = modules::load(&path, &text)?.compile(target)?;
@@ -64,7 +64,12 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
     }
 }
 
-fn build(target: &dyn Target, source: PathBuf, output: Option<PathBuf>) -> Result<ExitCode> {
+fn build(
+    target: &dyn Target,
+    source: PathBuf,
+    output: Option<PathBuf>,
+    time: bool,
+) -> Result<ExitCode> {
     let start = Instant::now();
     let (source, text) = read(source)?;
     let read = start.elapsed();
@@ -76,15 +81,28 @@ fn build(target: &dyn Target, source: PathBuf, output: Option<PathBuf>) -> Resul
     let finished = start.elapsed();
     let output = output.unwrap_or_else(|| image::name(&source).into());
     image::write(&source, &output, image)?;
-    if env::var_os("TINY_TIME").is_some() {
-        let times = [read, loaded, compiled, finished, start.elapsed()];
-        report(format_args!("{}\n", times.map(nanoseconds).join(" ")));
+    if time {
+        report_times([read, loaded, compiled, finished, start.elapsed()]);
     }
     print(format_args!("wrote {}\n", output.display()))
 }
 
-fn nanoseconds(time: Duration) -> String {
-    time.as_nanos().to_string()
+/// Prints how long each stage took, from the times at which they ended.
+fn report_times(ends: [Duration; 5]) {
+    let mut start = Duration::ZERO;
+    for (stage, end) in ["read", "load", "compile", "finish", "write"]
+        .iter()
+        .zip(ends)
+    {
+        report_time(stage, end.saturating_sub(start));
+        start = end;
+    }
+    report_time("total", start);
+}
+
+fn report_time(stage: &str, time: Duration) {
+    let milliseconds = time.as_secs_f64() * 1e3;
+    report(format_args!("{stage:7} {milliseconds:8.3} ms\n"));
 }
 
 const ROOT_MODULE: &str = "main.fn";

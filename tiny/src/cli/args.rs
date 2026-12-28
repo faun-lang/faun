@@ -33,6 +33,7 @@ Options:
                          file here, named after the source file, or after its
                          folder for a `main.fn`
         --target TARGET  Machine to compile for
+        --time           Print how long each stage of `build` took
     -h, --help           Print this help
 ";
 
@@ -48,6 +49,7 @@ pub(super) struct Invocation<'a> {
     pub(super) target: &'a dyn Target,
     pub(super) source: PathBuf,
     pub(super) output: Option<PathBuf>,
+    pub(super) time: bool,
     /// The program's own arguments, for `run`.
     pub(super) args: Vec<OsString>,
 }
@@ -61,13 +63,14 @@ pub(super) fn parse<'a>(targets: &[&'a dyn Target]) -> Result<Option<Invocation<
         Some(option) => return Err(wrong(option.unexpected())),
     };
     let (mut source, mut output, mut target) = (None, None, None);
-    let mut args = Vec::new();
+    let (mut time, mut args) = (false, Vec::new());
     while let Some(arg) = parser.next().map_err(wrong)? {
         match arg {
             Short('h') | Long("help") => return Ok(None),
             Short('o') | Long("output") if command == Command::Build => {
                 output = Some(parser.value().map_err(wrong)?.into());
             }
+            Long("time") if command == Command::Build => time = true,
             Long("target") if command != Command::Check => {
                 target = Some(parser.value().map_err(wrong)?);
             }
@@ -85,6 +88,7 @@ pub(super) fn parse<'a>(targets: &[&'a dyn Target]) -> Result<Option<Invocation<
         target: find_target(targets, target)?,
         source: source.unwrap_or_else(|| ROOT_MODULE.into()),
         output,
+        time,
         args,
     }))
 }
