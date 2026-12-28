@@ -393,12 +393,13 @@ its fields together in declaration order in the SSA operand array.
 For `q = {left: x, *p}`, reading `q.left` gives the value number of `x`.
 The builder also remembers where it would allocate `q`.
 
-When a function has constructors, the builder checks which records
-need an address. Storing `q` in a list needs one. Storing it in another
-record only needs one if that outer record needs an address too. The
-builder follows these uses from outer to inner records. It inserts the
-needed `Record` instructions at their original positions in one backward
-walk, so a use inside a loop can share a record built outside it.
+As the builder writes a call, jump, return, store or tag-dependent field
+load, it marks the records that need an address. Storing `q` in a list
+needs one. Storing it in another record only needs one when that outer
+record first needs an address. The builder follows nested fields once
+at that point. If no address is needed, the function is ready. Otherwise
+a single backward walk inserts the marked `Record` instructions at their
+original positions, so a loop can share a record built outside it.
 
 A signature can carry a record of up to three scalar fields across a
 call. The [checker](src/front/records.rs) decides this once per

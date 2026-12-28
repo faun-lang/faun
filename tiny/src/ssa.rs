@@ -163,6 +163,13 @@ impl Ssa {
         &self.operands[args.range()]
     }
 
+    #[inline]
+    pub(crate) fn arguments(&mut self, values: impl IntoIterator<Item = Val>) -> Args {
+        let start = self.operands.len();
+        self.operands.extend(values);
+        Args::new(start..self.operands.len())
+    }
+
     /// Read the inputs of a function or loop, last block first.
     /// This leaves out the arguments of the jump back.
     pub fn inputs(&self, header: usize, last: usize, mut read: impl FnMut(Val)) {

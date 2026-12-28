@@ -447,6 +447,26 @@ fn no_record_pointer(text: &str) {
 }
 
 #[test]
+fn storing_an_outer_record_needs_its_shared_child_once() {
+    let text = "Point = {x: Nat}
+Edge = {a: Point, b: Point}
+main!(h) -> (
+  p = {x: h.args!().size()}
+  e = {a: p, b: p}
+  xs = [e, e]
+  h.exit!(U8.wrap(xs.get(0).ok_or(e).b.x))
+)";
+    let program = build("main.fn", text).unwrap();
+    let f = &program.functions[&0];
+    program.function(f).unwrap();
+    let records = f
+        .code
+        .iter()
+        .filter(|(_, inst)| matches!(inst, Inst::Record(..)));
+    assert_eq!(records.count(), 2);
+}
+
+#[test]
 fn lookup_returns_the_existing_record() {
     let text = "Point = {x: Nat, y: Nat}
 at : (List(Point), Nat) -> Point
@@ -527,9 +547,7 @@ main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
     );
     rejects(
         &|f| {
-            let double = Val::new(1);
-            f.operands.push(double);
-            let args = Args::new(f.operands.len() - 1..f.operands.len());
+            let args = f.arguments([Val::new(1)]);
             f.blocks[1].end = End::Jump(BlockId::new(f.blocks.len() - 1), args);
         },
         &format!("of type {F64} as"),

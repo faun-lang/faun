@@ -1265,9 +1265,8 @@ fn apply_row_edits(f: &mut Ssa, start: usize, edits: Vec<(Val, Args, Args, Args)
         f.code[k].1 = Inst::Host(Host::Append, append);
         let row = f.code[k].0;
         f.operands[pass.range().start] = row;
-        let args = f.operands.len();
-        f.operands.extend([row, one]);
-        f.code[k + 1].1 = Inst::Host(Host::Keep, Args::new(args..args + 2));
+        let args = f.arguments([row, one]);
+        f.code[k + 1].1 = Inst::Host(Host::Keep, args);
         f.repr[f.code[k + 1].0.index()] = Repr::of(U64);
         f.blocks[yes + 2].code.start += 1;
         f.operands[set.range().start] = old;

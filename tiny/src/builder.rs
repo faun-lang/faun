@@ -16,6 +16,8 @@ pub(crate) struct Builder {
     open: Vec<(Val, Ty)>,
     /// Local constructors in value order. Fields live in the SSA operand array.
     records: Vec<Record>,
+    /// How many of them need an address.
+    needed: usize,
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     edits: owned::Edits,
@@ -36,6 +38,7 @@ struct Record {
     block: BlockId,
     at: u32,
     mask: i64,
+    needed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +85,7 @@ impl Builder {
         ssa.constant = constant;
         self.open.clear();
         self.records.clear();
+        self.needed = 0;
         self.row_updates = 0;
         self.arithmetic = 0;
         self.loops = 0;
@@ -103,7 +107,7 @@ impl Builder {
         let block = self.current();
         block.end = end;
         block.code.end = code;
-        if !self.records.is_empty() {
+        if self.needed != 0 {
             self.emit_records();
         }
         fits(self.ssa.repr.len().max(self.ssa.code.len()));
@@ -160,6 +164,11 @@ impl Builder {
 
     #[inline]
     pub(crate) fn bind(&mut self, inst: Inst, ty: Ty) -> Val {
+        // Calls, allocations and control flow use arguments(). A tagged
+        // pattern can also read a field through an address.
+        if let Inst::Field(v, _) | Inst::Store(_, _, v) = inst {
+            self.require(v);
+        }
         let value = self.value(ty);
         self.ssa.code.push((value, inst));
         value
@@ -178,8 +187,11 @@ impl Builder {
     }
 
     pub(crate) fn fields(&self, v: Val) -> Option<Args> {
-        let i = self.records.binary_search_by_key(&v, |r| r.value).ok()?;
-        Some(self.records[i].fields)
+        Some(self.records[self.record_index(v)?].fields)
+    }
+
+    fn record_index(&self, v: Val) -> Option<usize> {
+        self.records.binary_search_by_key(&v, |r| r.value).ok()
     }
 
     #[inline]
@@ -196,11 +208,37 @@ impl Builder {
         self.bind(Inst::Store(base, index, value), U64)
     }
 
+    // Only uses of the whole record need an address. Fields precede
+    // their enclosing record, so nested uses always walk backwards.
+    fn require(&mut self, v: Val) {
+        let Some(i) = self.record_index(v) else {
+            return;
+        };
+        let r = &mut self.records[i];
+        if r.needed {
+            return;
+        }
+        r.needed = true;
+        self.needed += 1;
+        if r.mask != 0 {
+            let fields = r.fields;
+            self.require_args(fields);
+        }
+    }
+
+    fn require_args(&mut self, args: Args) {
+        for i in args.range() {
+            self.require(self.ssa.operands[i]);
+        }
+    }
+
     #[inline]
     fn arguments(&mut self, values: impl IntoIterator<Item = Val>) -> Args {
-        let start = self.ssa.operands.len();
-        self.ssa.operands.extend(values);
-        Args::new(start..self.ssa.operands.len())
+        let args = self.ssa.arguments(values);
+        if !self.records.is_empty() {
+            self.require_args(args);
+        }
+        args
     }
 
     pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty) -> Val {
@@ -243,7 +281,7 @@ impl Builder {
         mask: i64,
         ty: Ty,
     ) -> Val {
-        let fields = self.arguments(fields);
+        let fields = self.ssa.arguments(fields);
         let value = self.value(ty);
         self.records.push(Record {
             value,
@@ -251,6 +289,7 @@ impl Builder {
             block: self.block(),
             at: narrow(self.ssa.code.len()),
             mask,
+            needed: false,
         });
         value
     }
@@ -259,41 +298,23 @@ impl Builder {
     // constructors at their definitions. Each instruction moves at most once.
     fn emit_records(&mut self) {
         let s = &mut self.ssa;
-        let mut local = [false; 256];
-        let used = if s.repr.len() <= local.len() {
-            &mut local[..]
-        } else {
-            &mut vec![false; s.repr.len()][..]
-        };
-        s.inputs(0, s.blocks.len() - 1, |v| used[v.index()] = true);
-        // An outer constructor can be the only use of an inner one.
-        for r in self.records.iter().rev() {
-            if used[r.value.index()] && r.mask != 0 {
-                for &v in s.args(r.fields) {
-                    used[v.index()] = true;
-                }
-            }
-        }
-        self.records.retain(|r| used[r.value.index()]);
-        let n = self.records.len();
-        if n == 0 {
-            return;
-        }
+        let mut n = self.needed;
         let mut end = s.code.len();
         let mut block = s.blocks.len() - 1;
         s.code.resize(end + n, (Val::NONE, Inst::Num(0)));
         s.blocks[block].code.end += narrow(n);
-        for (i, r) in self.records.iter().enumerate().rev() {
+        for r in self.records.iter().rev().filter(|r| r.needed) {
             while block > r.block.index() {
-                s.blocks[block].code.start += narrow(i + 1);
+                s.blocks[block].code.start += narrow(n);
                 block -= 1;
-                s.blocks[block].code.end += narrow(i + 1);
+                s.blocks[block].code.end += narrow(n);
             }
+            n -= 1;
             let at = wide(r.at);
-            s.code.copy_within(at..end, at + i + 1);
+            s.code.copy_within(at..end, at + n + 1);
             let mask = narrow(s.literals.len());
             s.literals.push(r.mask);
-            s.code[at + i] = (r.value, Inst::Record(r.fields, mask));
+            s.code[at + n] = (r.value, Inst::Record(r.fields, mask));
             end = at;
         }
     }
