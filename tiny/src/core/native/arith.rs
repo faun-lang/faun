@@ -1,7 +1,7 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
 use super::x86::{LEA, R14, RAX, Rm};
-use super::{Bin, Code, HOST, Host, Val, homes::Loc};
+use super::{Bin, Code, Host, Val, homes::Loc, host};
 
 impl Bin {
     pub(crate) const fn floating(self) -> bool {
@@ -79,7 +79,7 @@ impl Code {
         let double = self.homes.double(a);
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         if double {
-            self.external(0xe8, HOST + Host::CompareF64 as usize);
+            self.external(0xe8, host(Host::CompareF64));
             self.copy(Loc::Xmm(1), b);
             self.copy(Loc::Xmm(0), a);
         } else {
@@ -212,7 +212,7 @@ impl Code {
         self.give(v, if quotient { RAX } else { R14 });
         if !ready {
             let routine = if signed { Host::Divide } else { Host::UDivide };
-            self.external(0xe8, HOST + routine as usize);
+            self.external(0xe8, host(routine));
             self.copy(Loc::Reg(RAX), a);
             self.copy(Loc::Reg(R14), b);
         }

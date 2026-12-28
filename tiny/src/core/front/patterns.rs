@@ -3,18 +3,31 @@ use super::{
     Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value,
     loops::{item, list_of},
 };
+#[allow(clippy::wildcard_imports, reason = "one name for each type")]
+use crate::check::*;
 use crate::{
-    check::*,
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, STANDARD, ty},
 };
+#[allow(clippy::enum_glob_use, reason = "a pattern can hold most tokens")]
 use faun_syntax::lex::Kind::*;
 use std::cell::OnceCell;
 
 #[derive(Default)]
 pub(super) struct Library(OnceCell<Vec<OnceCell<Box<Index<'static>>>>>);
 
-impl<'a> Front<'a, '_> {
+/// Six values can each be empty or not. One bit stands for each of the 64
+/// cases, and each mask has those in which one value isn't empty.
+const MASKS: [u64; 6] = [
+    0xaaaa_aaaa_aaaa_aaaa,
+    0xcccc_cccc_cccc_cccc,
+    0xf0f0_f0f0_f0f0_f0f0,
+    0xff00_ff00_ff00_ff00,
+    0xffff_0000_ffff_0000,
+    0xffff_ffff_0000_0000,
+];
+
+impl Front<'_, '_> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
         (entry.pure && entry.arity > 0 && entry.clauses > 0).then_some(())?;
         if let Some((_, f)) = self.loaded.iter().find(|(e, _)| std::ptr::eq(*e, entry)) {
@@ -207,8 +220,8 @@ impl Front<'_, '_> {
                 let more = self.kind() != RBracket;
                 let size = self.ssa.bind(Inst::Length(v), INT);
                 if more {
-                    let last = self.take(Star).is_some();
-                    let (head, tail) = if last {
+                    let suffix = self.take(Star).is_some();
+                    let (head, tail) = if suffix {
                         let init = self.take(Ident).unwrap_or("_");
                         self.take(Comma)?;
                         (self.take(Ident).or_else(|| self.take(Wild))?, init)
@@ -224,7 +237,7 @@ impl Front<'_, '_> {
                             },
                         )
                     };
-                    fields.push((v, ty, list, head, tail, last, size));
+                    fields.push((v, ty, list, head, tail, suffix, size));
                 }
                 self.take(RBracket)?;
                 (size, more)
@@ -235,10 +248,7 @@ impl Front<'_, '_> {
                     ty::OK if matches!(self.kind(), Ident | Wild) => self.pattern((v, value))?,
                     ty::ERROR
                         if self.take(Wild).is_some()
-                            || self.take(TypeIdent)? == self.frame.file.error_tag? =>
-                    {
-                        ()
-                    }
+                            || self.take(TypeIdent)? == self.frame.file.error_tag? => {}
                     _ => return None,
                 }
                 self.end_args()?;
@@ -269,14 +279,6 @@ impl Front<'_, '_> {
                     (v, true)
                 }
             };
-            const MASKS: [u64; 6] = [
-                0xaaaa_aaaa_aaaa_aaaa,
-                0xcccc_cccc_cccc_cccc,
-                0xf0f0_f0f0_f0f0_f0f0,
-                0xff00_ff00_ff00_ff00,
-                0xffff_0000_ffff_0000,
-                0xffff_ffff_0000_0000u64,
-            ];
             let mask = MASKS.get(i)?;
             covered &= if nonempty { *mask } else { !mask };
             if single {
@@ -297,8 +299,8 @@ impl Front<'_, '_> {
             return self.types.fail("unreachable clause");
         }
         let yes = (literal || covered != remaining).then(|| self.ssa.start());
-        for (v, t, list, head, tail, last, size) in fields {
-            let at = if last {
+        for (v, t, list, head, tail, suffix, size) in fields {
+            let at = if suffix {
                 let one = self.ssa.int(1);
                 self.ssa.binary(Bin::Sub, size, one, INT)
             } else {
@@ -310,7 +312,7 @@ impl Front<'_, '_> {
                 self.locals.push((head, Arg::Data(t), x));
             }
             if tail != "_" {
-                let xs = if last {
+                let xs = if suffix {
                     let zero = self.ssa.int(0);
                     self.ssa.host(Host::Sublist, &[v, zero, at], list)
                 } else {

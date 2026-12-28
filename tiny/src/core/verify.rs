@@ -99,13 +99,15 @@ fn signature(routine: Host) -> (&'static [Ty], Ty) {
         Host::Array => (&[INT, INT], LIST),
         Host::Cons => (&[ITEM, LIST], LIST),
         Host::Concat => (&[LIST, LIST], LIST),
-        Host::Swap | Host::Sublist => (&[LIST, INT, INT], LIST),
+        Host::Swap | Host::Sublist | Host::Trim => (&[LIST, INT, INT], LIST),
         Host::Append => (&[LIST, ITEM], LIST),
         Host::SetWord => (&[LIST, INT, ITEM], LIST),
         Host::Sort => (&[LIST, WORDS], LIST),
         Host::Checkpoint => (&[], INT),
         Host::Restore => (&[INT, ANY, ANY], INT),
-        Host::Keep => (&[ANY, INT], INT),
+        // `Program::fits` checks that the states are records.
+        Host::CopyState => (&[ANY], ANY),
+        Host::KeepState | Host::Keep => (&[ANY, INT], INT),
         Host::Floor => (&[F64], F64),
         Host::RoundWord => (&[INT], F64),
         Host::IntegerPart => (&[F64, INT, BOOL], INT),
@@ -358,6 +360,8 @@ impl Program {
                         lists == WORDS || item(lists).is_some_and(|t| is(v, t))
                     }
                     Host::RecordAlloc => record(f.ty(v)),
+                    Host::CopyState => record(f.ty(v)) && is(args[0], f.ty(v)),
+                    Host::KeepState => record(f.ty(args[0])),
                     _ => true,
                 };
                 related
