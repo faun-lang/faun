@@ -946,6 +946,10 @@ impl<'a> Front<'a, '_> {
         }
         if let Some(ty) = self.consumes(id) {
             self.inputs[base] = self.copy_list(self.inputs[base], ty);
+        } else if let Some(pair) = self.pair_state(id) {
+            for (i, ty) in pair.into_iter().enumerate() {
+                self.inputs[base + i] = self.copy_list(self.inputs[base + i], ty);
+            }
         }
         let t = self.types.root(t);
         let pair = if matches!(t, PAIR | TRY_PAIR) {

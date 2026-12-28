@@ -1,7 +1,7 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, END_RECORDS, F64, INT, NAT, RECORDS, Ty, U16, U32, U64, WORDS};
+use crate::check::{BOOL, END_RECORDS, F64, FLAGS, INT, NAT, RECORDS, Ty, U16, U32, U64, WORDS};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
@@ -48,11 +48,29 @@ impl Front<'_, '_> {
         .then_some(out)
     }
 
+    // Distinct element types prevent the two results from sharing a buffer.
+    pub(super) fn pair_state(&self, id: usize) -> Option<[Ty; 2]> {
+        let [Arg::Pair(a @ WORDS..=FLAGS, b @ WORDS..=FLAGS), rest @ ..] =
+            &self.args[self.instances[id].args()]
+        else {
+            return None;
+        };
+        (a != b
+            && self.returns(id)? == (*a, Some(*b))
+            && rest
+                .iter()
+                .all(|arg| matches!(*arg, Arg::Data(t) if scalar(t))))
+        .then_some([*a, *b])
+    }
+
     fn borrows(&self, id: usize) -> bool {
         let Some((out, None)) = self.returns(id) else {
             return false;
         };
         scalar(out)
+            || self
+                .fields(out)
+                .is_some_and(|fields| fields.iter().all(|f| scalar(f.1)))
             || self.args[self.instances[id].args()]
                 .iter()
                 .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(out, t)))
@@ -65,7 +83,11 @@ impl Front<'_, '_> {
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.
     fn owners(&self, id: usize) -> u128 {
-        let mut fresh = u128::from(self.consumes(id).is_some());
+        let mut fresh = if self.pair_state(id).is_some() {
+            3
+        } else {
+            u128::from(self.consumes(id).is_some())
+        };
         let (mut shared, mut used, mut initial, mut loops) = (0, 0, 0, 0);
         let ssa = self.ssa.ssa();
         for (i, b) in ssa.blocks.iter().enumerate() {
@@ -86,6 +108,9 @@ impl Front<'_, '_> {
                     }
                     Inst::Host(..) => fresh |= bit(v),
                     Inst::Call(f, _) if self.consumes(f.index()).is_some() => fresh |= bit(v),
+                    Inst::Call(f, _) if self.pair_state(f.index()).is_some() => {
+                        fresh |= bit(v) | bit(v + 1)
+                    }
                     Inst::Call(f, _) if !self.borrows(f.index()) => {
                         inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
@@ -119,7 +144,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn updates(&mut self, id: usize) -> Option<()> {
-        let owners = if self.ssa.copies { self.owners(id) } else { 0 };
+        let owners = self.owners(id);
         let ssa = self.ssa.edit();
         let blocks = &mut ssa.blocks;
         let mut live = vec![0; blocks.len()];
@@ -151,11 +176,14 @@ impl Front<'_, '_> {
                 if let Inst::Host(Host::Copy, args) = inst
                     && let v = ssa.operands[args.range()][0]
                     && owners & !needed & bit(v) != 0
-                    && let Some((_, Inst::Call(_, dest) | Inst::Host(_, dest))) = code.get(kept)
-                    && let Some(first) = ssa.operands[dest.range()].first_mut()
-                    && *first == code[j].0
+                    && let Some((_, Inst::Call(_, dest) | Inst::Host(_, dest))) = code[kept..]
+                        .iter()
+                        .find(|(_, op)| !matches!(op, Inst::Host(Host::Copy, _)))
+                    && let Some(slot) = ssa.operands[dest.range()]
+                        .iter_mut()
+                        .find(|x| **x == code[j].0)
                 {
-                    *first = v;
+                    *slot = v;
                     needed |= bit(v);
                     continue;
                 }

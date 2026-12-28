@@ -102,7 +102,7 @@ impl<'a> Front<'a, '_> {
         (count == 0).then_some((dst, ty))
     }
 
-    fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+    pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         self.files.iter().find_map(|file| {
             file.records
                 .get(wide(t.checked_sub(file.record_base)?))
