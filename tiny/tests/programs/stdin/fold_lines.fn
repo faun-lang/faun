@@ -1,0 +1,16 @@
+# Fold the lines of standard input with states of several types.
+# input: "2\n30\n\n4"
+Tally = {total: Nat, bad: Nat}
+
+add : (Tally, Str) -> Tally
+add(tally, line) -> Nat.from_str(line) is (
+  Ok(n) then {total: tally.total + n, *tally}
+  Error(_) then {bad: tally.bad + 1, *tally}
+)
+
+main!(host) -> (
+  host.stdin.fold_lines!({total: 0, bad: 0}, add) is Ok({total, bad})
+    else return host.exit!(1)
+  host.println!("${total} ${bad}")
+  host.exit!(0)
+)

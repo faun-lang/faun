@@ -1,0 +1,12 @@
+# The state of a fold over lines is a pair.
+# input: "a\nbcd\nef\n"
+# input: ""
+# input: "ok\n\xff"
+main!(host) -> (
+  folded = host.stdin.fold_lines!((0, "none"), |(count, longest), line|
+    (count + 1, if line.size() > longest.size() then line else longest)
+  )
+  folded is Ok((count, longest)) else return host.exit!(1)
+  host.println!("${count} ${longest}")
+  host.exit!(0)
+)

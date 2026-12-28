@@ -1,0 +1,63 @@
+# Patterns for text, characters, ranges and numbers after others.
+area : List(Str) -> Str
+area(["square", side]) -> "square ${side}"
+area(["circle"]) -> "circle"
+area([]) -> "nothing"
+area(_) -> "other"
+
+kind : Nat -> Str
+kind(0) -> "zero"
+kind('a'..'z' | '_') -> "name"
+kind(0x7f | 200) -> "special"
+kind(400.._) -> "large"
+kind(_) -> "else"
+
+sign : Int -> Str
+sign(_..-1) -> "negative"
+sign(0) -> "zero"
+sign(1..99) -> "small"
+sign(_) -> "large"
+
+same : (List(Nat), List(Nat)) -> Str
+same([a, *_], [==a, *rest]) -> "same, then ${rest.size()}"
+same(_, _) -> "different"
+
+without_return : List(U8) -> List(U8)
+without_return([*line, '\r']) -> line
+without_return(line) -> line
+
+greet : Str -> Str
+greet("bob") -> "hello bob"
+greet(name) if name.size() > 3 then "good day ${name}"
+greet(_) -> "who?"
+
+next : (Bool, Nat) -> Bool
+next(cell, 2) -> cell
+next(_, 3) -> True
+next(_, _) -> False
+
+below : List(Nat) -> List(Nat)
+below([first, *rest]) if first < 3 then below(rest)
+below(values) -> values
+
+word : Str -> Str
+word(text) -> text is (
+  "hi" | "hello" then "greeting"
+  _ then "unknown"
+)
+
+main!(host) -> (
+  line = "ab\r"
+  size = without_return(line.to_utf8()).size()
+  host.print_lines!([
+    area(["square", "a"]), area(["circle"]), area([]), area(["x", "y", "z"]),
+    kind(0), kind('a'), kind('_'), kind(0x7f), kind(200), kind(400), kind(399),
+    sign(-5), sign(0), sign(99), sign(100),
+    same([1, 2], [1, 3]), same([1], [2]), same([], []),
+    "${size}", greet("bob"), greet("alice"), greet("al"),
+    "${next(True, 2)} ${next(False, 2)} ${next(False, 3)} ${next(True, 4)}",
+    "${below([1, 2, 5, 1]).size()} ${below([]).size()}",
+    word("hello"), word("bye"),
+  ])
+  host.exit!(0)
+)

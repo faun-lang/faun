@@ -2,10 +2,10 @@
 use super::{Aggregate, Arg, Front, Output, Value};
 use crate::{
     check::{
-        EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RANGE, RECORD, ROWS, STRIDE, TEXT, TEXTS,
-        TRY, Ty, Types, inner, integer, leaf, numerals, scalar,
+        EMPTY, END_RECORD, FLAGS, LAST, NAMED, NAT, NUM, NUMS, RANGE, RECORD, RESULT, ROWS, STRIDE,
+        TEXT, TEXTS, TRY, Ty, Types, inner, integer, leaf, numerals, scalar,
     },
-    index::{Index, SCHEMA},
+    index::{Constructor, Index, SCHEMA},
     share::Layouts,
     ssa::{Owned, Val, narrow, wide},
 };
@@ -187,12 +187,37 @@ impl<'a> Front<'a, '_> {
                     fields.len() == count
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
                 });
-                let (ty, _) = layouts.next()?;
+                let Some((ty, _)) = layouts.next() else {
+                    return self.named_record(values);
+                };
                 layouts.next().is_none().then_some(ty)?
             }
         };
         self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())
     }
+
+    /// A record whose fields are those of a library function's result.
+    fn named_record(&mut self, values: &mut [(&str, Value)]) -> Option<Value> {
+        values.sort_unstable_by_key(|v| v.0);
+        let mut all = self.files[0].constructors.iter();
+        let c = all.find(|c| {
+            c.names.len() == values.len()
+                && c.names
+                    .iter()
+                    .all(|n| values.binary_search_by_key(n, |v| v.0).is_ok())
+        })?;
+        let value = |n| Some(values[values.binary_search_by_key(n, |v| v.0).ok()?].1);
+        let args = c.names.iter().map(value).collect::<Option<Vec<_>>>()?;
+        self.construct_from(c, &args)
+    }
+
+    /// The constructor of a record that a library function returns.
+    fn named_shape(&mut self, t: Ty) -> Option<&'a Constructor<'a>> {
+        let t = self.types.template(t);
+        let mut all = (NAMED..RESULT).contains(&t).then(|| self.constructors(t))?;
+        all.next()
+    }
+
     fn fill_record(
         &mut self,
         ty: Ty,
@@ -360,6 +385,11 @@ impl<'a> Front<'a, '_> {
     }
 
     fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<(usize, Value)> {
+        if let Some(c) = self.named_shape(t) {
+            let i = c.names.iter().position(|&n| n == name)?;
+            let t = self.field_types(c, t)?[i]?;
+            return Some((i, (self.field_of(v, i + 1, t), t)));
+        }
         let layout = self.types.layout(t);
         let fields = self.fields(layout)?;
         let i = fields.iter().position(|f| f.0 == name)?;
@@ -369,8 +399,12 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {
-        let layout = self.types.layout(t);
-        let fields = self.fields(layout)?;
+        let count = if let Some(c) = self.named_shape(t) {
+            c.names.len()
+        } else {
+            let layout = self.types.layout(t);
+            self.fields(layout)?.len()
+        };
         self.eat(LBrace)?;
         let base = self.locals.len();
         let mut seen = 0u16;
@@ -397,6 +431,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.eat(RBrace)?;
-        (self.locals.len() - base == fields.len()).then_some(())
+        (self.locals.len() - base == count).then_some(())
     }
 }

@@ -42,6 +42,7 @@ mod builder;
 #[expect(dead_code, reason = "the tests read the library themselves")]
 mod catalogue;
 mod check;
+mod clauses;
 pub mod cli;
 mod front;
 mod hash;

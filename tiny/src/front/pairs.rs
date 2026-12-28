@@ -4,8 +4,9 @@ use super::{Arg, DefId, Front, Output, Type, Value};
 use crate::check::{FAILED, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, integer, numerals};
 use crate::ssa::{Inst, Val, narrow, wide};
 use faun_syntax::lex::Kind::{
-    CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, TypeIdent, Wild,
+    CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, TypeIdent, Wild,
 };
+use faun_syntax::lex::Token;
 
 // A group starts at its first field. Its width includes any group
 // nested on the right. For example (a, (b, c, d)) has widths 4, 3, 0, 0.
@@ -13,6 +14,15 @@ use faun_syntax::lex::Kind::{
 pub(super) struct Member {
     pub(super) value: Value,
     pub(super) width: u32,
+}
+
+/// Where the bracket that `tokens` starts with closes.
+fn closing(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0;
+    tokens.iter().position(|t| {
+        depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
+        depth == 0
+    })
 }
 
 impl Front<'_, '_> {
@@ -229,21 +239,10 @@ impl Front<'_, '_> {
             let tokens = &self.frame.tokens[start..];
             let width = match self.kind() {
                 Ident | Wild => 1,
-                TypeIdent if tokens.get(1)?.kind == CallParen => {
-                    let mut depth = 0;
-                    let end = tokens[1..].iter().position(|t| {
-                        depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
-                        depth == 0
-                    });
-                    end? + 2
-                }
+                TypeIdent if tokens.get(1)?.kind == CallParen => closing(&tokens[1..])? + 2,
                 LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
                 LParen if tokens.get(2)?.kind == Comma || tokens[1].kind == LParen => {
-                    let mut depth = 0;
-                    tokens.iter().position(|t| {
-                        depth += i32::from(t.kind == LParen) - i32::from(t.kind == RParen);
-                        depth == 0
-                    })? + 1
+                    closing(tokens)? + 1
                 }
                 _ => break,
             };
@@ -255,6 +254,9 @@ impl Front<'_, '_> {
             let value = self.expr(next)?;
             if tokens[0].kind == Wild && self.scalar(value.1) {
                 self.discard_call(first, value.0);
+            }
+            if width > 1 {
+                self.resolve_argument(value)?;
             }
             let end = self.frame.at;
             self.frame.at = start;

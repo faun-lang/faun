@@ -168,9 +168,11 @@ ROUTINE u64 *split_text(Heap *h, u64 *text, u64 *separator) {
 }
 
 // What a program keeps while it reads its input. This is a list that is large
-// enough. A program changes `lines` only to read every byte as it is.
+// enough. `read_all` replaces its length, which is above these, with BYTES,
+// TRY_BYTES to return -1 instead of exiting on an error, or TEXT for UTF-8.
+enum { BYTES, TRY_BYTES, TEXT };
 typedef struct {
-  u64 lines, next, end;
+  u64 mode, next, end;
   u8 bytes[8192];
 } Input;
 
@@ -197,18 +199,18 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
   while (1) {
     if (input->next == input->end) {
       i64 n = read_input(input->bytes, sizeof input->bytes);
-      if (n < 0 && !input->lines) failed();
+      if (n < 0 && input->mode == BYTES) failed();
       if (n < 0) return -1;
       if (n == 0) {
-        if (!input->lines) return (u64)line;
-        if (!*line) return 0;
+        if (input->mode < TEXT) return (u64)line;
+        if (input->mode > TEXT && !*line) return 0;
         break;
       }
       input->next = 0;
       input->end = n;
     }
     u8 byte = input->bytes[input->next++];
-    if (byte == '\n' && input->lines) {
+    if (byte == '\n' && input->mode > TEXT) {
       if (*line && line[*line] == '\r') --*line;
       break;
     }
@@ -222,7 +224,7 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
   return (u64)line;
 }
 
-ROUTINE u64 read_all(Heap *h, Input *input) {
-  input->lines = 0;
+ROUTINE u64 read_all(Heap *h, Input *input, u64 mode) {
+  input->mode = mode;
   return read_line(h, input);
 }

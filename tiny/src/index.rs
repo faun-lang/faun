@@ -5,7 +5,8 @@ mod signature;
 pub(crate) use crate::front::Data;
 use crate::{
     Diagnostic,
-    check::{TUPLES, Ty},
+    check::{NAMED, TUPLES, Ty},
+    clauses::needs_cases,
     modules,
     ssa::narrow,
     standard, wide,
@@ -90,6 +91,8 @@ pub(crate) struct Index<'a> {
     aliases: Vec<(&'a str, Ty)>,
     /// The names of types such as `Map(Str, Nat)`.
     synonyms: Vec<(&'a str, Type)>,
+    /// Aliases with parameters, and how many each has.
+    templates: Vec<(&'a str, usize, Type)>,
     pub(crate) error_tags: Vec<&'a str>,
     signatures: Vec<Type>,
     pub(super) lambda_start: usize,
@@ -661,22 +664,27 @@ impl<'a> Index<'a> {
                     }
                     continue;
                 }
-                Item::Alias(a) if a.params.is_empty() => {
-                    let name = a.name.text(self.source);
-                    match self.atom(tree, a.ty, &mut Vec::new()) {
-                        Some(Type::Data(t)) => self.aliases.push((name, t.into())),
-                        Some(t @ (Type::Applied(..) | Type::List(_))) => {
-                            self.synonyms.push((name, t));
-                        }
-                        _ => {}
-                    }
-                }
+                Item::Alias(a) => self.add_alias(tree, a),
                 Item::Data(d) => self.add_data(module, cursor, d)?,
                 _ => (),
             }
             continues = false;
         }
         Ok(())
+    }
+
+    fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
+        let name = a.name.text(self.source);
+        let params = &tree[a.params];
+        let mut vars = params.iter().map(|p| p.text(self.source)).collect();
+        match self.atom(tree, a.ty, &mut vars) {
+            Some(t) if !params.is_empty() && vars.len() == params.len() => {
+                self.templates.push((name, params.len(), t));
+            }
+            Some(Type::Data(t)) => self.aliases.push((name, t.into())),
+            Some(t @ (Type::Applied(..) | Type::List(_))) => self.synonyms.push((name, t)),
+            _ => {}
+        }
     }
 
     // A signature can need the grammar even when its body doesn't.
@@ -805,6 +813,14 @@ impl<'a> Index<'a> {
             fields: Cow::Borrowed(&FIELDS[..n]),
             names: vec![],
         };
+        let named = standard::SHAPES.iter().enumerate();
+        let named = named.map(|(i, names)| Constructor {
+            name: "",
+            ty: NAMED + narrow(i),
+            index: 0,
+            fields: Cow::Borrowed(&FIELDS[..names.len()]),
+            names: names.to_vec(),
+        });
         Self {
             library: true,
             source,
@@ -813,7 +829,7 @@ impl<'a> Index<'a> {
             lambda_start: methods,
             record_base: TUPLES,
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
-            constructors: (0..=FIELDS.len()).map(tuple).collect(),
+            constructors: (0..=FIELDS.len()).map(tuple).chain(named).collect(),
             ..Self::default()
         }
     }
@@ -871,15 +887,12 @@ impl<'a> Index<'a> {
             token_at(clause.span.end),
             arity,
         );
-        let matched = patterns.iter().any(|&p| match module.tree[p] {
-            Pattern::As { .. } | Pattern::List { .. } | Pattern::Number { .. } => true,
-            Pattern::Constructor { name, .. } => {
-                use crate::standard::ty::{ERROR, FALSE, OK, SUCC, TRUE};
-                matches!(name.text(source), TRUE | FALSE | OK | ERROR | SUCC)
-            }
-            _ => false,
-        });
-        let cases = patterns.iter().any(|&p| self.has_cases(&module.tree, p));
+        let matched = patterns.iter().any(|&p| tests(module.tree[p], source));
+        let declared = |name: &str| {
+            self.constructors.iter().any(|c| c.name == name)
+                || self.prelude.constructors.iter().any(|c| c.0 == name)
+        };
+        let cases = needs_cases(&module.tree, source, &clause, &declared);
         d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
         if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
@@ -891,31 +904,6 @@ impl<'a> Index<'a> {
             || patterns
                 .iter()
                 .any(|&p| !matches!(module.tree[p], Pattern::Bind(_) | Pattern::Wild(_))))
-    }
-
-    fn has_cases(&self, tree: &ast::Tree, p: ast::PatternId) -> bool {
-        match tree[p] {
-            Pattern::Constructor { name, fields, .. } => {
-                let name = name.text(self.source);
-                self.constructors.iter().any(|c| c.name == name)
-                    || self.prelude.constructors.iter().any(|c| c.0 == name)
-                    || tree[fields].iter().any(|&p| self.has_cases(tree, p))
-            }
-            Pattern::Tuple { members, .. } => tree[members].iter().any(|&p| {
-                !matches!(tree[p], Pattern::Bind(_) | Pattern::Wild(_)) || self.has_cases(tree, p)
-            }),
-            Pattern::As { pattern, .. } | Pattern::Paren { pattern, .. } => {
-                self.has_cases(tree, pattern)
-            }
-            // Built-in tags in a list need these clauses too.
-            Pattern::List { elements, .. } if elements.len() > 1 => true,
-            Pattern::List { elements, .. } => tree[elements].iter().any(|&p| {
-                matches!(tree[p], Pattern::Constructor { .. } | Pattern::Tuple { .. })
-                    || self.has_cases(tree, p)
-            }),
-            Pattern::Or { .. } => true,
-            _ => false,
-        }
     }
 
     fn declare(
@@ -976,5 +964,17 @@ impl<'a> Index<'a> {
             return None;
         };
         Data::read(text, &ast.tree, decl)
+    }
+}
+
+/// Whether a pattern without nested ones can fail to match.
+fn tests(pattern: Pattern, source: &str) -> bool {
+    use crate::standard::ty::{ERROR, FALSE, OK, SUCC, TRUE};
+    match pattern {
+        Pattern::As { .. } | Pattern::List { .. } | Pattern::Number { .. } => true,
+        Pattern::Constructor { name, .. } => {
+            matches!(name.text(source), TRUE | FALSE | OK | ERROR | SUCC)
+        }
+        _ => false,
     }
 }

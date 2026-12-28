@@ -2,7 +2,7 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, NAT, Value};
 use crate::check::{
-    BOOL, BYTES, END_LIST, F64, INTS, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64,
+    BOOL, BYTES, END_LIST, F64, FAILED, INTS, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64,
 };
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
@@ -20,7 +20,8 @@ impl Front<'_, '_> {
             self.eat(Comma)?;
             self.eat(faun_syntax::lex::Kind::Star)?;
             let stream = self.stream();
-            let bytes = self.ssa.host(Host::ReadAll, &[stream], BYTES);
+            let mode = self.ssa.int(0);
+            let bytes = self.ssa.host(Host::ReadAll, &[stream, mode], BYTES);
             self.locals.push((field, Arg::Data(BYTES), bytes));
         } else {
             (field == "args").then_some(())?;
@@ -71,15 +72,19 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn print_call(&mut self, op: Op) -> Option<()> {
-        matches!(op, Op::Print | Op::Println).then_some(())?;
-        self.print()?;
-        if op == Op::Println {
-            self.write("\n");
+        match op {
+            Op::Print => self.print()?,
+            Op::Println => {
+                self.print()?;
+                self.write("\n");
+            }
+            Op::PrintLines => self.print_lines()?,
+            _ => return None,
         }
         self.end_args()
     }
 
-    pub(super) fn print(&mut self) -> Option<()> {
+    fn print(&mut self) -> Option<()> {
         if self.eat(KwIf).is_none() {
             return self.print_value();
         }
@@ -107,7 +112,7 @@ impl Front<'_, '_> {
     }
 
     // Stream a literal list directly. A formatted float need not become a string.
-    pub(super) fn print_lines(&mut self) -> Option<()> {
+    fn print_lines(&mut self) -> Option<()> {
         use faun_syntax::lex::Kind::{LBracket, RBracket};
         if self.kind() != LBracket || !self.closes_argument() {
             let list = self.typed(TEXTS, EXPR_DEPTH)?;
@@ -248,7 +253,49 @@ impl Front<'_, '_> {
 
     pub(super) fn stdin(&mut self, host: &str, next: u16) -> Option<Value> {
         self.expect([Dot, Ident])?;
-        self.expect_method(ty::STDIN, Op::MapLines)?;
+        let op = self.method(ty::STDIN)?;
+        if op == Op::MapLines {
+            return self.map_lines(host, next);
+        }
+        let stream = self.stream();
+        let (value, read) = match op {
+            Op::ReadAll | Op::ReadText => {
+                let (mode, t) = if op == Op::ReadText {
+                    (2, TEXT)
+                } else {
+                    (1, BYTES)
+                };
+                let mode = self.ssa.int(mode);
+                let all = self.ssa.host(Host::ReadAll, &[stream, mode], t);
+                ((all, t), self.succeeds(all, true))
+            }
+            Op::ReadLines | Op::FoldLines => {
+                let (state, line) = self.fold_lines(stream, op, next)?;
+                let end = self.ssa.int(0);
+                (state, self.ssa.binary(Bin::Eq, line, end, BOOL))
+            }
+            _ => return None,
+        };
+        self.end_args()?;
+        let yes = self.ssa.start();
+        let known = self.known.len();
+        let value = self.boxed(value)?;
+        let result = self.succeed(value, FAILED)?;
+        self.known.truncate(known);
+        let no = self.ssa.start();
+        let missing = self.missing();
+        self.join(read, (yes, result), (no, missing))
+    }
+
+    /// Read the next line, and whether there is none. A positive pointer is a
+    /// line. Zero is the end of the input and -1 is an error.
+    pub(super) fn next_line(&mut self, stream: Val) -> (Val, Val) {
+        let line = self.ssa.host(Host::ReadLine, &[stream], TEXT);
+        let zero = self.ssa.int(0);
+        (line, self.ssa.binary(Bin::Le, line, zero, BOOL))
+    }
+
+    fn map_lines(&mut self, host: &str, next: u16) -> Option<Value> {
         (self.take(Ident)? == host).then_some(())?;
         self.eat(Dot)?;
         (self.take(Ident)? == "stdout").then_some(())?;
@@ -257,9 +304,7 @@ impl Front<'_, '_> {
         let one = self.ssa.int(1);
         let stream = self.stream();
         let mark = self.ssa.checkpoint();
-        // A positive pointer is a line. Zero is EOF and -1 is an input error.
-        let line = self.ssa.host(Host::ReadLine, &[stream], TEXT);
-        let done = self.ssa.binary(Bin::Le, line, zero, BOOL);
+        let (line, done) = self.next_line(stream);
         let (header, i) = self.ssa.loop_start(one, done, [(line, TEXT)]);
         let (out, ty) = self.apply(&[(i + 1, TEXT)], next)?;
         self.types.unify(ty, TEXT)?;
@@ -267,8 +312,7 @@ impl Front<'_, '_> {
         self.ssa.host(Host::WriteBytes, &[out], U64);
         self.write("\n");
         self.ssa.host(Host::Restore, &[mark, zero, zero], U64);
-        let line = self.ssa.host(Host::ReadLine, &[stream], TEXT);
-        let done = self.ssa.binary(Bin::Le, line, zero, BOOL);
+        let (line, done) = self.next_line(stream);
         self.ssa.loop_jump(header, done, [line]);
         Some((self.ssa.binary(Bin::Eq, i + 1, zero, STATUS), STATUS))
     }

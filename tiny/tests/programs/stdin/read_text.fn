@@ -1,0 +1,11 @@
+# Read everything as text, with its line endings.
+# input: "one\r\n\ntwo é🦌\n"
+# input: ""
+# input: "\x80"
+# input: "a\xe0\x80\x80"
+main!(host) -> (
+  host.stdin.read_text!() is Ok(text) else return host.exit!(1)
+  host.println!("${text.size()} ${text.lines().size()}")
+  host.print!(text)
+  host.exit!(0)
+)

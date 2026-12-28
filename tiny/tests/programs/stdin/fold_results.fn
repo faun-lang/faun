@@ -1,0 +1,16 @@
+# A step can return an error, which each later step passes on.
+# input: "1\n2\n30\n"
+# input: "1\nx\n30\n"
+# input: ""
+insert : (List(Nat), Nat) -> List(Nat)
+insert(all, n) -> all.append(n * 2)
+
+main!(host) -> (
+  read = host.stdin.fold_lines!(Ok([]), |all, line|
+    Ok(insert(all?, Nat.from_str(line)?))
+  )
+  read is Ok(result) else return host.exit!(1)
+  result is Ok(all) else return host.exit!(3)
+  host.println!("${all.size()} ${all.sum()}")
+  host.exit!(0)
+)
