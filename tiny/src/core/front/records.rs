@@ -158,7 +158,7 @@ impl<'a> Front<'a, '_> {
                 }
                 v
             } else {
-                self.ssa.field(spread?.0, i, t)
+                self.project_slot(spread?.0, i, t)
             };
             let at = self.ssa.int(i64::try_from(i).ok()?);
             self.ssa.store(dst, at, value);
@@ -179,7 +179,7 @@ impl<'a> Front<'a, '_> {
         Some((dst, ty))
     }
 
-    fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+    pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         self.files.iter().find_map(|file| {
             file.records
                 .get(wide(t.checked_sub(file.record_base)?))
@@ -201,8 +201,16 @@ impl<'a> Front<'a, '_> {
         let layout = self.types.layout(t);
         let i = self.fields(layout)?.iter().position(|f| f.0 == name)?;
         let (ty, link) = self.field_type(t, i)?;
-        let field = self.ssa.field(v, i, ty);
+        let field = self.project_slot(v, i, ty);
         Some(self.with_items(field, ty, link))
+    }
+
+    fn project_slot(&mut self, v: Val, i: usize, ty: Ty) -> Val {
+        if v == self.frame.state {
+            Val::new(self.frame.arity + i)
+        } else {
+            self.ssa.field(v, i, ty)
+        }
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {

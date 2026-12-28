@@ -302,6 +302,34 @@ impl Builder {
         result
     }
 
+    // Move just the fresh fallback allocation and its stores past the
+    // bounds check. All expressions for its fields still run eagerly.
+    pub(crate) fn sink_record(&mut self, record: Val) {
+        let s = &mut self.ssa;
+        let [.., before, missing] = &mut s.blocks[..] else {
+            return;
+        };
+        let code = &mut s.code[before.range()];
+        let Some(i) = code.iter().position(|&(v, _)| v == record) else {
+            return;
+        };
+        if let [
+            (_, Inst::Host(Host::RecordAlloc, _)),
+            stores @ ..,
+            (_, Inst::Binary(Bin::Ge, _, _)),
+        ] = &code[i..]
+            && stores.iter().all(|&(_, op)| match op {
+                Inst::Num(_) | Inst::Field(_, _) => true,
+                Inst::Store(p, _, _) => p == record,
+                _ => false,
+            })
+        {
+            code[i..].rotate_right(1);
+            before.code.end = before.code.start + narrow(i + 1);
+            missing.code.start = before.code.end;
+        }
+    }
+
     pub(crate) fn branch(
         &mut self,
         test: Val,

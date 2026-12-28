@@ -124,11 +124,12 @@ fn signature(routine: Host) -> (&'static [Ty], Ty) {
         Host::PrintFixed => (&[F64, INDEX], U64),
         Host::WriteBytes => (&[BYTES], U64),
         Host::Copy | Host::Slice => (&[LIST], LIST),
+        Host::CopyState => (&[ANY], ANY),
         Host::RepeatWord => (&[ITEM, INDEX], LIST),
         Host::Array => (&[INDEX, INDEX], LIST),
         Host::Cons => (&[ITEM, LIST], LIST),
         Host::Concat => (&[LIST, LIST], LIST),
-        Host::Swap | Host::Sublist => (&[LIST, INDEX, INDEX], LIST),
+        Host::Swap | Host::Sublist | Host::Trim => (&[LIST, INDEX, INDEX], LIST),
         Host::Append => (&[LIST, ITEM], LIST),
         Host::SetWord => (&[LIST, INDEX, ITEM], LIST),
         Host::Sort => (&[LIST, LONGS], LIST),
@@ -136,6 +137,7 @@ fn signature(routine: Host) -> (&'static [Ty], Ty) {
         Host::Checkpoint => (&[], U64),
         Host::Restore => (&[U64, ANY, ANY], U64),
         Host::Keep => (&[ANY, INDEX], U64),
+        Host::KeepState => (&[ANY, U64], U64),
         Host::Floor => (&[F64], F64),
         Host::RoundWord => (&[U64], F64),
         Host::IntegerPart => (&[F64, INT, BOOL], INT),
@@ -394,6 +396,7 @@ impl Program {
                         lists == NUMS || item(lists).is_some_and(|t| is(v, t))
                     }
                     Host::RecordAlloc => record(f.ty(v)),
+                    Host::CopyState => record(f.ty(v)) && is(args[0], f.ty(v)),
                     _ => true,
                 };
                 related

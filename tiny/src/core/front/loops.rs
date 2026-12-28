@@ -8,7 +8,7 @@ use crate::check::{
 use crate::standard::ty;
 use crate::{
     facts::{Length, Op, Op::*},
-    ssa::{Bin, Host, Inst, Val},
+    ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val},
 };
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
@@ -463,12 +463,16 @@ impl Front<'_, '_> {
                 return Some((result, BOOL));
             }
             self.expect_method(ty::RESULT, OkOr)?;
+            let start = self.ssa.ssa().repr.len();
             let (fallback, u) = self.expr(next)?;
             let (ty, link) = self.with((v, t), (fallback, u))?;
             self.end_args()?;
-            let test = self.ssa.binary(Bin::Lt, at, bound, BOOL);
-            let val = self.ssa.branch(test, ty, |s, yes| {
-                if !yes {
+            let test = self.ssa.binary(Bin::Ge, at, bound, BOOL);
+            let val = self.ssa.branch(test, ty, |s, missing| {
+                if missing {
+                    if matches!(ty, RECORD..=END_RECORD) && fallback.index() >= start {
+                        s.sink_record(fallback);
+                    }
                     fallback
                 } else if t == RANGE {
                     at
@@ -564,10 +568,23 @@ impl Front<'_, '_> {
             || array(self.types.layout(a.1))
             || b.is_some_and(|b| array(self.types.layout(b.1))))
         .then(|| self.ssa.host(Host::Checkpoint, &[], U64));
+        let rows = match (a, b) {
+            ((_, ROWS), None) => Some((a.0, 1)),
+            ((_, ROWS), Some((_, t))) if self.scalar(t) => Some((a.0, 1)),
+            ((_, t), Some((v, ROWS))) if self.scalar(t) => Some((v, 2)),
+            _ => None,
+        }
+        .filter(|&(v, _)| matches!(op, Fold | FoldRight | Times) && empty_rows(self.ssa.ssa(), v));
         // Each loop slot starts with its own copy, even in a fold over (xs, xs).
         let mut initial = |(v, t): Value| {
-            if matches!(self.types.root(t), INTS..=FLAGS) {
+            if matches!(self.types.root(t), INTS..=FLAGS) || t == ROWS && rows.is_some() {
                 (self.copy_list(v, t), t)
+            } else if matches!(t, RECORD..=END_RECORD)
+                && matches!(op, Fold | FoldRight | Times)
+                && b.is_none()
+                && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t)
+            {
+                (self.copy_state(v, t), t)
             } else {
                 (v, t)
             }
@@ -587,6 +604,7 @@ impl Front<'_, '_> {
             (_, Some(xs)) => self.ssa.loop_start(trips, zero, xs),
             _ => self.ssa.loop_start(trips, zero, [first]),
         };
+        let rows = rows.map(|(_, slot)| (slot, self.ssa.host(Host::Checkpoint, &[], U64)));
         for (slot, (v, t)) in [(i + 1, a)].into_iter().chain(b.map(|b| (i + 2, b))) {
             let t = self.types.root(t);
             if self.open(v, t) {
@@ -805,7 +823,22 @@ impl Front<'_, '_> {
             _ => return None,
         };
         if let Some(mark) = checkpoint {
-            self.restore(mark, x, y.unwrap_or((zero, U64)));
+            let y = y.unwrap_or((zero, U64));
+            if let Some((slot, step)) = rows
+                && let (table, other) = if slot == 1 { (x, y) } else { (y, x) }
+                && self.scalar(other.1)
+                && matches!(item(self.types.layout(table.1)), Some(INTS..=FLAGS))
+                && append_rows(self.ssa.edit(), header, i + slot, table.0, mark).is_some()
+            {
+                // The original checkpoint becomes the shape of one numeric list.
+                self.ssa.set_int(mark, 1);
+                self.ssa.host(Host::Restore, &[step, table.0, table.0], U64);
+            } else {
+                if rows.is_some() {
+                    self.ssa.edit().blocks[header.index() + 1].code.start += 1;
+                }
+                self.restore(mark, x, y);
+            }
         }
         match y {
             Some(y) => self.ssa.loop_end(header, i, [x.0, y.0]),
@@ -824,8 +857,11 @@ impl Front<'_, '_> {
 
     fn restore(&mut self, mark: Val, x: Value, y: Value) {
         for (v, t) in [x, y] {
-            let shape = super::records::shape(self.types.layout(t));
-            if shape > 1 {
+            let t = self.types.layout(t);
+            let shape = super::records::shape(t);
+            if shape == 8 && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t) {
+                self.ssa.host(Host::KeepState, &[v, mark], U64);
+            } else if shape > 1 {
                 let kind = self.ssa.int(shape);
                 self.ssa.host(Host::Keep, &[v, kind], U64);
             }
@@ -887,4 +923,110 @@ impl Front<'_, '_> {
         let (id, t) = self.instance(def, &types)?;
         self.invoke(id, t, base)
     }
+}
+
+// A shallow copy owns every nonempty row when all the rows start empty.
+fn empty_rows(f: &Ssa, v: Val) -> bool {
+    let def = |v| f.code.iter().rev().find(|x| x.0 == v).map(|x| x.1);
+    matches!(def(v), Some(Inst::Host(Host::RepeatWord, a))
+        if matches!(def(f.args(a)[0]), Some(Inst::Literal(i, j)) if i == j))
+}
+
+// Prove an unbroken chain of checked row appends. Each update reads a row
+// only to append one scalar and writes it back to the same slot. No earlier
+// version may escape. The accumulator then owns every row across the back edge.
+fn append_rows(f: &mut Ssa, header: BlockId, mut table: Val, out: Val, one: Val) -> Option<()> {
+    let start = header.index() + 1;
+    let body = &f.blocks[start..];
+    let (changes, tail) = body[1..].as_chunks::<3>();
+    if changes.is_empty() || !tail.is_empty() {
+        return None;
+    }
+    let mut edits = Vec::with_capacity(changes.len());
+    let layout = f.repr[out.index()];
+    let mut before = &body[0];
+    let mut from = before.range().start;
+    for [yes, no, join] in changes {
+        let End::Branch(test, left, right) = before.end else {
+            return None;
+        };
+        let End::Jump(target, pass) = yes.end else {
+            return None;
+        };
+        let End::Jump(other, skip) = no.end else {
+            return None;
+        };
+        let i = start + edits.len() * 3;
+        (left.index() == i + 1
+            && right.index() == i + 2
+            && target.index() == i + 3
+            && target == other
+            && matches!(f.code[no.range()], [(v, Inst::Num(_))] if f.args(skip) == [v]))
+        .then_some(())?;
+        let &[
+            (row, Inst::Read(t, at)),
+            ref middle @ ..,
+            (copy, Inst::Host(Host::Copy, a)),
+            (new, Inst::Host(Host::Append, b)),
+        ] = &f.code[yes.range()]
+        else {
+            return None;
+        };
+        let j = join.range().start;
+        let [
+            (outer, Inst::Host(Host::Copy, c)),
+            (next, Inst::Host(Host::SetWord, d)),
+        ] = *f.code.get(j..j + 2)?
+        else {
+            return None;
+        };
+        let [
+            prefix @ ..,
+            (len, Inst::Length(base)),
+            (cond, Inst::Binary(Bin::Lt, index, n)),
+        ] = f.code.get(from..before.range().end)?
+        else {
+            return None;
+        };
+        ((*base, *cond, *index, *n) == (table, test, at, *len)
+            && table == t
+            && f.repr[t.index()] == layout
+            && f.args(a) == [row]
+            && f.args(b)[0] == copy
+            && f.args(pass) == [new]
+            && f.args(c) == [table]
+            && f.args(d) == [outer, at, join.params().next()?])
+        .then_some(())?;
+        // An extra use could save an alias to this row or any earlier table.
+        let mut shared = false;
+        for &(_, op) in prefix.iter().chain(middle) {
+            op.inputs(&f.operands, |v| {
+                shared |= v == row || f.repr.get(v.index()) == Some(&layout)
+            });
+        }
+        (!shared).then_some(())?;
+        edits.push((table, b, pass, d));
+        table = next;
+        before = join;
+        from = j + 2;
+    }
+    (out == table && from == f.code.len()).then_some(())?;
+    // Keep only the changed rows at this iteration's checkpoint. Reuse the
+    // two calls in the success arm and drop the outer copy at each join.
+    for (i, (old, append, pass, set)) in edits.into_iter().enumerate() {
+        let yes = start + 3 * i + 1;
+        let arm = f.blocks[yes].range();
+        let k = arm.end - 2;
+        f.operands[append.range().start] = f.code[arm.start].0;
+        f.code[k].1 = Inst::Host(Host::Append, append);
+        let row = f.code[k].0;
+        f.operands[pass.range().start] = row;
+        let args = f.operands.len();
+        f.operands.extend([row, one]);
+        f.code[k + 1].1 = Inst::Host(Host::Keep, Args::new(args..args + 2));
+        f.repr[f.code[k + 1].0.index()] = Repr::of(U64);
+        f.blocks[yes + 2].code.start += 1;
+        f.operands[set.range().start] = old;
+    }
+    Some(())
 }

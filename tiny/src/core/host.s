@@ -12,7 +12,7 @@ table:
   .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
-  .long floor-table, sort-table, sort_numbers-table
+  .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table, sort_numbers-table
   # Operations on numbers of any size, in big.s
   .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
   .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
@@ -215,6 +215,19 @@ freeze:
   and rcx, -2
   jmp 1b
 2:
+  ret
+
+# A prefix of a dead private list can keep its storage.
+trim:
+  test rsi, rsi
+  jnz sublist
+  cmp qword ptr [rdi-8], -1
+  je sublist
+  mov rax, rdi
+  cmp rdx, [rax]
+  jae 1f
+  mov [rax], rdx
+1:
   ret
 
 sublist:
@@ -614,13 +627,17 @@ repeat_word:
   ret
 
 array:
-  mov r13, rsi
-  cmp rsi, 29
+  cmp rsi, 125
   ja 1f
-  lea rdi, [r15-64]
-  mov esi, 256
-  jmp slab
+  # Round the 24-byte header and payload up to a power of two.
+  mov rdi, rsi
+  lea rcx, [rsi*8+23]
+  bsr rcx, rcx
+  mov esi, 2
+  shl esi, cl
+  jmp record
 1:
+  mov r13, rsi
   mov rax, rsi
   shr rax, 59
   jnz failed
@@ -770,10 +787,11 @@ swap:
   ret
 
 append:
-  call writable
   mov rbx, rsi
   mov rcx, [rdi]
   jrcxz 1f
+  call writable
+  mov rcx, [rdi]
   lea rsi, [rcx*8+24]
   cmp rsi, [rdi-16]
   mov rax, rdi
@@ -786,6 +804,27 @@ append:
   mov [rax+rcx*8+8], rbx
   inc rcx
   mov [rax], rcx
+  ret
+
+# The state layout contains only lists. Copy their buffers, sharing
+# immutable elements, and use the original record's descriptor and size.
+copy_state:
+  mov rbx, rdi
+  mov rsi, [rbx-16]
+  mov rdi, [rbx]
+  call record
+  mov r14, rax
+  mov rcx, [rbx-16]
+  sub rcx, 24
+  shr rcx, 3
+1:
+  push rcx
+  mov rdi, [rbx+rcx*8]
+  call copy_list
+  pop rcx
+  mov [r14+rcx*8], rax
+  loop 1b
+  mov rax, r14
   ret
 
 copy_list:
@@ -862,7 +901,7 @@ slice:
   rep movsq
   ret
 
-# Records and short arrays have separate slabs. The first three words
+# Records and short arrays share slabs by size. The first three words
 # of a page link to the next page, the first free slot and the pool.
 record:
   mov r13, rdi
@@ -915,6 +954,53 @@ slab:
 1:
   pop r12
   jmp link_array
+
+# A flat state holds lists of scalars and lists of plain records. When
+# little has been allocated since the checkpoint, keep all recent plain
+# records instead of tracing every element. Bound that slack by list size.
+keep_state:
+  cmp qword ptr [rdi-8], -1
+  je 5f
+  mov rcx, [rdi-16]
+  xor edx, edx
+1:
+  mov rax, [rdi+rcx-24]
+  cmp qword ptr [rax-8], -1
+  je 2f
+  or byte ptr [rax-8], 1
+  add rdx, [rax]
+2:
+  sub rcx, 8
+  cmp rcx, 24
+  ja 1b
+  shr rdx, 5
+  mov rax, [r15-40]
+3:
+  cmp rax, rsi
+  je 4f
+  sub rdx, 1
+  jc 6f
+  mov rax, [rax-8]
+  and rax, -2
+  jmp 3b
+4:
+  mov rax, [r15-40]
+7:
+  cmp rax, rsi
+  je 5f
+  cmp qword ptr [rax-16], 256
+  jae 8f
+  cmp qword ptr [rax], 0
+  jne 8f
+  or byte ptr [rax-8], 1
+8:
+  mov rax, [rax-8]
+  and rax, -2
+  jmp 7b
+5:
+  ret
+6:
+  mov esi, 8
 
 # Mark the low bit of each allocation link until restore visits it.
 # Static and frozen data can only refer to other permanent allocations.

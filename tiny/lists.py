@@ -43,6 +43,21 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''seed = List.repeat([], 3)
+  rows = List.range(n).fold(seed, |r, i| (
+    j = i % 4
+    r.update(j, .append(i)).update(j, .append(i))
+  ))
+  old = seed.update(1, .append(n))
+  "${old.flatten().sum()} ${rows.flatten().sum()} ${rows.flatten().size()}"''')
+    check(stock, tiny, '''seed = List.repeat([], 3)
+  rows = List.range(n).fold(seed, |r, i| (
+    a = r.update(i % 3, .append(i))
+    b = a.update(i % 3, .append(i))
+    old = a.get(i % 3).ok_or([]).size()
+    b.update(i % 3, .append(old))
+  ))
+  "${rows.flatten().sum()}"''')
     check(stock, tiny, '''seed = {cells: [[{items: [1], id: 0}]], last: {id: 0, items: [2]}}
   grid = List.range(n).fold(seed, |g, i| (
     cell = {items: [i, i + 1], id: i}
@@ -92,6 +107,25 @@ make(n) -> {words: List.repeat(1, n), limits: [65535, 2]}
 words = [65535, 2, 3]
 total : (List(U16), Nat) -> Nat
 total(xs, i) -> (xs.sum() + words.get(i).ok_or(0)).to_nat()
+''')
+    # A record can hide an alias to the list or to one of its fields.
+    check(stock, tiny, '''xs = List.repeat({value: n, tags: [n]}, 2)
+  box = hold(xs)
+  ys = change(xs, {value: 1, tags: [n + 1]})
+  zs = change(select(ys, box), {value: 2, tags: [n + 2]})
+  edits = tags(zs).set(0, 77)
+  "${head(box.entries).value} ${head(ys).value} ${head(zs).value} ${tags(zs).sum()} ${edits.sum()}"''', '''Entry = {value: Nat, tags: List(Nat)}
+Box = {entries: List(Entry)}
+hold : List(Entry) -> Box
+hold(xs) -> {entries: xs}
+select : (List(Entry), Box) -> List(Entry)
+select(_, box) -> box.entries
+head : List(Entry) -> Entry
+head(xs) -> xs.first().ok_or({value: 0, tags: []})
+tags : List(Entry) -> List(Nat)
+tags(xs) -> head(xs).tags
+change : (List(Entry), Entry) -> List(Entry)
+change(xs, item) -> xs.set(0, {value: head(xs).value + item.value, *item})
 ''')
     check(stock, tiny, '''ys = pick([5]).set(0, n)
   "${ys.sum()} ${items.sum()} ${base.sum()}"''', '''items = List.range(4).map(add)

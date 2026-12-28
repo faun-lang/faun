@@ -302,6 +302,9 @@ pub(crate) enum Host {
     CompareF64,
     Floor,
     Sort,
+    Trim,
+    CopyState,
+    KeepState,
     SortNumbers,
 }
 

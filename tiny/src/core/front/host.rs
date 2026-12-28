@@ -48,6 +48,8 @@ impl Front<'_, '_> {
         self.expect_method(ty::LIST, Op::Each)?;
         let n = self.bound(v);
         let zero = self.ssa.int(0);
+        // The only result of each iteration is the text already written.
+        let mark = self.ssa.host(Host::Checkpoint, &[], U64);
         let (header, i) = self.ssa.loop_start(n, zero, []);
         let x = self.read((v, t), i)?;
         let base = self.locals.len();
@@ -66,6 +68,7 @@ impl Front<'_, '_> {
         }
         self.locals.truncate(base);
         self.end_args()?;
+        self.ssa.host(Host::Restore, &[mark, zero, zero], U64);
         self.ssa.loop_end(header, i, []);
         Some(())
     }

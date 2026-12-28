@@ -1001,11 +1001,13 @@ impl<'a> Front<'a, '_> {
             }
             self.pending = true;
         }
-        if self.consumes(id) {
-            let Arg::Data(ty) = self.args[self.instances[id].args().start] else {
-                return None;
-            };
-            self.inputs[base] = self.copy_list(self.inputs[base], ty);
+        if self.records
+            || matches!(
+                self.args[self.instances[id].args()].first(),
+                Some(Arg::Pair(..) | Arg::Data(INTS..=crate::check::FLAGS))
+            )
+        {
+            self.copy_args(id, base);
         }
         let t = self.types.root(t);
         let pair = if matches!(t, PAIR | TRY_PAIR) {

@@ -5,8 +5,8 @@
 #
 # Operands arrive in rax and r14 and the result leaves in rax. All other
 # registers keep their values, so compiled code can call these from anywhere.
-.set big_cursor, -72
-.set big_limit, -80
+.set big_cursor, -64
+.set big_limit, -72
 .set positive, 4  # the four highest bits of a pointer
 .set negative, 9
 
