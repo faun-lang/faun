@@ -95,9 +95,9 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
-        self.take(LBracket)?;
+        self.eat(LBracket)?;
         let list = self.list_items(next)?;
-        self.take(RBracket)?;
+        self.eat(RBracket)?;
         Some(list)
     }
 
@@ -110,15 +110,15 @@ impl Front<'_, '_> {
             let list = list_of(self.types.root(u))?;
             t = self.types.common(t, list)?;
             self.inputs.push(x);
-            if self.take(Comma).is_none() {
+            if self.eat(Comma).is_none() {
                 break;
             }
         }
-        let tail = if self.take(Star).is_some() {
+        let tail = if self.eat(Star).is_some() {
             let v = self.expr(next)?;
             let (v, u) = self.materialize(v);
             t = self.types.common(t, u)?;
-            if self.take(Comma).is_some() && self.kind() != RBracket {
+            if self.eat(Comma).is_some() && self.kind() != RBracket {
                 let (rest, ty) = self.list_items(next.checked_sub(1)?)?;
                 t = self.types.common(t, ty)?;
                 Some(self.concat(v, rest, t))
@@ -196,14 +196,14 @@ impl Front<'_, '_> {
             if matches!(self.kind(), Ident | Wild | LParen | LBrace) {
                 self.frame.at = at;
                 self.local(i, arg, v)?;
-                if self.take(KwIs).is_none() {
+                if self.eat(KwIs).is_none() {
                     continue;
                 }
             }
             let Arg::Data(t) = arg else { return None };
             let t = self.types.root(t);
             let mut single = false;
-            let (x, nonempty) = if self.take(LBracket).is_some() {
+            let (x, nonempty) = if self.eat(LBracket).is_some() {
                 let list = if t > LAST || t == EMPTY {
                     self.types.common(t, WORDS)?
                 } else {
@@ -217,7 +217,7 @@ impl Front<'_, '_> {
                 let mut size = self.ssa.bind(Inst::Length(v), INT);
                 if let Some(number) = self.take(Number) {
                     // Only read a head after earlier clauses excluded empty.
-                    (ty == INT && remaining & !MASKS.get(i)? == 0).then_some(())?;
+                    (ty == INT && remaining == *MASKS.get(i)?).then_some(())?;
                     self.expect([Comma, Star])?;
                     let zero = self.ssa.int(0);
                     let word = self.ssa.int(number.parse().ok()?);
@@ -225,28 +225,28 @@ impl Front<'_, '_> {
                     size = self.ssa.binary(Bin::Eq, head, word, BOOL);
                     single = true;
                 } else if more {
-                    let suffix = self.take(Star).is_some();
+                    let suffix = self.eat(Star).is_some();
                     let (head, tail) = if suffix {
                         let init = self.take(Ident).unwrap_or("_");
-                        self.take(Comma)?;
+                        self.eat(Comma)?;
                         (self.take(Ident).or_else(|| self.take(Wild))?, init)
                     } else {
                         let head = self.take(Ident).or_else(|| self.take(Wild))?;
-                        single = self.take(Comma).is_none() || self.take(Star).is_none();
+                        single = self.eat(Comma).is_none() || self.eat(Star).is_none();
                         let tail = (!single).then(|| self.take(Ident)).flatten();
                         (head, tail.unwrap_or("_"))
                     };
                     fields.push((v, ty, list, head, tail, suffix, size));
                 }
-                self.take(RBracket)?;
+                self.eat(RBracket)?;
                 (size, more)
             } else if let Some(value) = payload(t) {
                 let tag = self.take(TypeIdent)?;
-                self.take(CallParen)?;
+                self.eat(CallParen)?;
                 match tag {
                     ty::OK if matches!(self.kind(), Ident | Wild) => self.pattern((v, value))?,
                     ty::ERROR
-                        if self.take(Wild).is_some()
+                        if self.eat(Wild).is_some()
                             || self.take(TypeIdent)? == self.frame.file.error_tag? => {}
                     _ => return None,
                 }
@@ -270,7 +270,7 @@ impl Front<'_, '_> {
                     }
                 } else {
                     (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
-                    self.take(CallParen)?;
+                    self.eat(CallParen)?;
                     let one = self.ssa.int(1);
                     let n = self.ssa.binary(Bin::Sub, v, one, INT);
                     self.pattern((n, INT))?;
@@ -318,7 +318,7 @@ impl Front<'_, '_> {
                 self.locals.push((tail, Arg::Data(list), xs));
             }
         }
-        let a = if self.take(Arrow).is_some() {
+        let a = if self.eat(Arrow).is_some() {
             self.expr(EXPR_DEPTH)?
         } else {
             self.guards(EXPR_DEPTH, end, covered)?
@@ -374,9 +374,9 @@ impl Front<'_, '_> {
     }
 
     fn sum_arm(&mut self, value: Value, tag: Val, next: u16, arms: bool) -> Option<Value> {
-        let (test, fields) = if arms && self.take(Wild).is_some() {
-            if self.take(KwIf).is_none() {
-                self.take(KwThen)?;
+        let (test, fields) = if arms && self.eat(Wild).is_some() {
+            if self.eat(KwIf).is_none() {
+                self.eat(KwThen)?;
                 return self.expr(next);
             }
             (self.typed(BOOL, next)?, &[][..])
@@ -394,7 +394,7 @@ impl Front<'_, '_> {
         let base = self.locals.len();
         let outer = self.frame.outer;
         if !fields.is_empty() {
-            self.take(CallParen)?;
+            self.eat(CallParen)?;
             for (i, &t) in fields.iter().enumerate() {
                 self.separator(i)?;
                 self.frame.outer = self.locals.len();
@@ -403,7 +403,7 @@ impl Front<'_, '_> {
             }
             self.end_args()?;
         }
-        self.take(KwThen)?;
+        self.eat(KwThen)?;
         let a = self.expr(next)?;
         self.locals.truncate(base);
         self.frame.outer = outer;
@@ -415,13 +415,13 @@ impl Front<'_, '_> {
     // A fixed list or successful result, with a fallback arm.
     pub(super) fn match_value(&mut self, (v, t): Value, next: u16) -> Option<Value> {
         let t = self.types.root(t);
-        self.take(KwIs)?;
-        let arms = self.take(LParen).is_some();
+        self.eat(KwIs)?;
+        let arms = self.eat(LParen).is_some();
         if self.frame.file.constructors.iter().any(|v| v.1 == t) {
             let tag = self.ssa.field(v, 0, INT);
             let result = self.sum_arm((v, t), tag, next, arms)?;
             if arms {
-                self.take(RParen)?;
+                self.eat(RParen)?;
             }
             return Some(result);
         }
@@ -434,7 +434,7 @@ impl Front<'_, '_> {
         self.frame.outer = base;
         let (test, yes) = if let Some(value) = payload {
             (self.take(TypeIdent)? == ty::OK).then_some(())?;
-            self.take(CallParen)?;
+            self.eat(CallParen)?;
             if !arms {
                 let sentinel = self.ssa.int(-1);
                 let missing = self.ssa.binary(Bin::Eq, code, sentinel, BOOL);
@@ -470,7 +470,7 @@ impl Front<'_, '_> {
             (arms && matches!(t, RANGE | WORDS..=END_LIST | TEXTS)).then_some(())?;
             let ty = item(t)?;
             let (v, _) = self.materialize((v, t));
-            self.take(LBracket)?;
+            self.eat(LBracket)?;
             let size = self.bound(v);
             let n = self.ssa.int(0);
             let test = self.ssa.binary(Bin::Eq, size, n, BOOL);
@@ -481,31 +481,31 @@ impl Front<'_, '_> {
                 let x = self.ssa.read(v, at, ty);
                 self.pattern((x, ty))?;
                 len += 1;
-                if self.take(Comma).is_none() {
+                if self.eat(Comma).is_none() {
                     break;
                 }
             }
             self.ssa.set_int(n, len);
-            self.take(RBracket)?;
+            self.eat(RBracket)?;
             (test, yes)
         };
-        self.take(KwThen)?;
+        self.eat(KwThen)?;
         let a = self.expr(next)?;
         self.frame.outer = outer;
         self.locals.truncate(base);
         if payload.is_some() && self.kind() == TypeIdent {
             (self.take(TypeIdent)? == ty::ERROR).then_some(())?;
-            self.take(CallParen)?;
-            (self.take(Wild).is_some() || self.take(TypeIdent)? == self.frame.file.error_tag?)
+            self.eat(CallParen)?;
+            (self.eat(Wild).is_some() || self.take(TypeIdent)? == self.frame.file.error_tag?)
                 .then_some(())?;
             self.end_args()?;
         } else {
-            self.take(Wild)?;
+            self.eat(Wild)?;
         }
-        self.take(KwThen)?;
+        self.eat(KwThen)?;
         let no = self.ssa.start();
         let b = self.expr(next)?;
-        self.take(RParen)?;
+        self.eat(RParen)?;
         self.join(test, yes, a, no, b)
     }
 }

@@ -65,7 +65,7 @@ impl Front<'_, '_> {
         }
         (op == Repeat).then_some(())?;
         let (v, t) = self.expr(next)?;
-        self.take(Comma)?;
+        self.eat(Comma)?;
         let n = self.typed(INT, next)?;
         self.end_args()?;
         let ty = self.types.root(t);
@@ -76,11 +76,11 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
-        self.take(Dot)?;
+        self.eat(Dot)?;
         let name = self
             .take(Ident)
             .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
-        self.take(CallParen)?;
+        self.eat(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY
@@ -128,7 +128,7 @@ impl Front<'_, '_> {
                     Keep | SplitAt => (self.ssa.int(0), n),
                     Drop => (n, self.bound(v)),
                     _ => {
-                        self.take(Comma)?;
+                        self.eat(Comma)?;
                         (n, self.typed(INT, next)?)
                     }
                 };
@@ -146,7 +146,7 @@ impl Front<'_, '_> {
         }
         if op == Swap && matches!(t, WORDS..=END_LIST) {
             let i = self.typed(INT, next)?;
-            self.take(Comma)?;
+            self.eat(Comma)?;
             let j = self.typed(INT, next)?;
             self.end_args()?;
             let list = self.copy_list(v, t);
@@ -154,7 +154,7 @@ impl Front<'_, '_> {
         }
         if matches!(op, Set | Update | Replace) && matches!(t, WORDS..=ROWS) {
             let i = self.typed(INT, next)?;
-            self.take(Comma)?;
+            self.eat(Comma)?;
             let (x, u) = if op == Update {
                 let length = self.bound(v);
                 let test = self.ssa.binary(Bin::Ult, i, length, BOOL);
@@ -218,7 +218,7 @@ impl Front<'_, '_> {
         }
         let indexed = op == WithIndex;
         if indexed {
-            self.take(RParen)?;
+            self.eat(RParen)?;
             op = self.method(ty::LIST)?;
         }
         let times = op == Times;
@@ -267,7 +267,7 @@ impl Front<'_, '_> {
                 let equal = self.kind() == EqEq;
                 self.frame.at += 1;
                 (self.take(TypeIdent)? == ty::OK).then_some(())?;
-                self.take(CallParen)?;
+                self.eat(CallParen)?;
                 let wanted = self.typed(ty, next)?;
                 self.end_args()?;
                 // The comparison consumed here also counts for the chain limit.
@@ -321,7 +321,7 @@ impl Front<'_, '_> {
                 matches!(op, Fold | Map | Map2 | FlatMap).then_some(())?;
                 zipped = other.take();
             } else {
-                self.take(Comma)?;
+                self.eat(Comma)?;
                 break;
             }
         }
@@ -329,7 +329,7 @@ impl Front<'_, '_> {
             matches!(t, WORDS..=END_LIST).then_some(())?;
             let width = self.typed(INT, next)?;
             self.end_args()?;
-            self.take(Dot)?;
+            self.eat(Dot)?;
             (self.take(Ident)? == "complete").then_some(())?;
             op = self.method(ty::LIST)?;
             matches!(op, Fold | Map | FlatMap).then_some(())?;
@@ -350,7 +350,7 @@ impl Front<'_, '_> {
             }
             TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
                 let x = self.expr(next)?;
-                self.take(Comma)?;
+                self.eat(Comma)?;
                 let (v, t) = self.materialize(x);
                 match (op, self.types.root(t)) {
                     (TryFold, EMPTY) => (v, WORDS),
@@ -699,7 +699,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
-        if self.take(Bar).is_some() {
+        if self.eat(Bar).is_some() {
             let base = self.locals.len();
             let outer = self.frame.outer;
             for (i, &v) in args.iter().enumerate() {
@@ -708,7 +708,7 @@ impl Front<'_, '_> {
                 self.pattern(v)?;
             }
             self.frame.outer = base;
-            self.take(Bar)?;
+            self.eat(Bar)?;
             let result = self.expr(next)?;
             self.locals.truncate(base);
             self.frame.outer = outer;

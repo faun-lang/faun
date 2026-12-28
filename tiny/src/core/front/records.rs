@@ -30,12 +30,12 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
-        self.take(LBrace)?;
+        self.eat(LBrace)?;
         let mut values = [("", (Val::new(0), 0)); 14];
         let mut count = 0;
         let mut spread = None;
         while self.kind() != RBrace {
-            if self.take(Star).is_some() {
+            if self.eat(Star).is_some() {
                 let (v, t) = self.expr(next)?;
                 spread = Some((v, self.types.root(t)));
                 self.take(Comma);
@@ -43,16 +43,16 @@ impl<'a> Front<'a, '_> {
             }
             let name = self.take(Ident)?;
             (values[..count].iter().all(|x| x.0 != name)).then_some(())?;
-            if self.take(Colon).is_none() {
+            if self.eat(Colon).is_none() {
                 self.frame.at -= 1;
             }
             *values.get_mut(count)? = (name, self.expr(next)?);
             count += 1;
-            if self.take(Comma).is_none() {
+            if self.eat(Comma).is_none() {
                 break;
             }
         }
-        self.take(RBrace)?;
+        self.eat(RBrace)?;
         let values = &values[..count];
         let file = self.frame.file;
         let ty = match (owner, spread) {
@@ -103,7 +103,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
-        self.take(Dot)?;
+        self.eat(Dot)?;
         let name = self.take(Ident)?;
         if self.take(faun_syntax::lex::Kind::CallParen).is_some() {
             let method = self.frame.file.methods.iter().find(|m| m.ty == t)?;
@@ -132,12 +132,12 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {
         let t = self.types.root(t);
-        self.take(LBrace)?;
+        self.eat(LBrace)?;
         let base = self.locals.len();
         let mut seen = 0u16;
         while self.kind() != RBrace {
-            if self.take(Star).is_some() {
-                self.take(RBrace)?;
+            if self.eat(Star).is_some() {
+                self.eat(RBrace)?;
                 return Some(());
             }
             let name = self.take(Ident)?;
@@ -145,7 +145,7 @@ impl<'a> Front<'a, '_> {
             let bit = 1 << i;
             (seen & bit == 0).then_some(())?;
             seen |= bit;
-            let name = if self.take(Colon).is_some() {
+            let name = if self.eat(Colon).is_some() {
                 self.take(Ident)?
             } else {
                 name
@@ -153,11 +153,11 @@ impl<'a> Front<'a, '_> {
             self.available(name, self.frame.outer)?;
             (self.locals[base..].iter().all(|f| f.0 != name)).then_some(())?;
             self.locals.push((name, Arg::Data(ty), field));
-            if self.take(Comma).is_none() {
+            if self.eat(Comma).is_none() {
                 break;
             }
         }
-        self.take(RBrace)?;
+        self.eat(RBrace)?;
         (self.locals.len() - base == self.fields(t)?.len()).then_some(())
     }
 }

@@ -22,24 +22,29 @@ impl<'a> Front<'a, '_> {
     }
 
     #[inline]
+    pub(super) fn eat(&mut self, k: Kind) -> Option<()> {
+        (self.kind() == k).then_some(())?;
+        self.frame.at += 1;
+        Some(())
+    }
+
+    #[inline]
     pub(super) fn take(&mut self, k: Kind) -> Option<&'a str> {
-        let f = &mut self.frame;
-        let token = f.file.tokens[f.at];
-        (token.kind == k).then_some(())?;
-        f.at += 1;
-        Some(token.text(f.file.source))
+        self.eat(k)?;
+        let f = &self.frame;
+        Some(f.file.tokens[f.at - 1].text(f.file.source))
     }
 
     pub(super) fn expect<const N: usize>(&mut self, kinds: [Kind; N]) -> Option<()> {
         for kind in kinds {
-            self.take(kind)?;
+            self.eat(kind)?;
         }
         Some(())
     }
 
     pub(super) fn separator(&mut self, position: usize) -> Option<()> {
         if position != 0 {
-            self.take(Comma)?;
+            self.eat(Comma)?;
         }
         Some(())
     }
@@ -61,7 +66,7 @@ impl<'a> Front<'a, '_> {
             }
             self.frame.outer = self.locals.len();
             self.params(0)?;
-            self.take(Bar)?;
+            self.eat(Bar)?;
             let body = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(body);
         }
@@ -139,12 +144,12 @@ impl<'a> Front<'a, '_> {
             if let Some(name) = self.take(TypeIdent) {
                 let method = self.frame.file.methods.iter().find(|m| m.name == name)?;
                 self.types.unify(method.ty, t)?;
-                self.take(CallParen)?;
+                self.eat(CallParen)?;
                 self.record_pattern((slot, t))?;
                 return self.end_args();
             }
         }
-        let name = if self.take(Wild).is_some() {
+        let name = if self.eat(Wild).is_some() {
             ""
         } else {
             let name = self.take(Ident)?;
@@ -165,7 +170,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn body(&mut self, end: usize, limit: u16) -> Option<Value> {
         self.end_args()?;
-        let result = if self.take(Arrow).is_some() {
+        let result = if self.eat(Arrow).is_some() {
             self.expr(EXPR_DEPTH)?
         } else {
             self.guards(limit, end, 0)?
@@ -177,7 +182,7 @@ impl<'a> Front<'a, '_> {
         if self.kind() == Comma && self.frame.file.tokens[self.frame.at - 1].kind != CallParen {
             self.frame.at += 1;
         }
-        self.take(RParen)?;
+        self.eat(RParen)?;
         Some(())
     }
 
@@ -198,7 +203,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn method(&mut self, owner: &str) -> Option<Op> {
         let op = self.reference(owner)?;
-        self.take(CallParen)?;
+        self.eat(CallParen)?;
         Some(op)
     }
 
@@ -210,17 +215,17 @@ impl<'a> Front<'a, '_> {
         let host = self.take(Ident)?;
         self.frame.host = Some(host);
         self.end_args()?;
-        self.take(Arrow)?;
+        self.eat(Arrow)?;
         let before = self.frame.at;
-        while self.take(LParen).is_some() {}
+        while self.eat(LParen).is_some() {}
         let groups = self.frame.at - before;
         let mut exits = Vec::new();
         let mut result = loop {
             if groups > 0 {
                 self.bindings(EXPR_DEPTH)?;
-                if self.take(KwIf).is_some() {
+                if self.eat(KwIf).is_some() {
                     let test = self.typed(BOOL, EXPR_DEPTH)?;
-                    self.take(Kind::KwReturn)?;
+                    self.eat(Kind::KwReturn)?;
                     let yes = self.ssa.start();
                     (self.take(Ident)? == host).then_some(())?;
                     self.expect_method(ty::HOST, Op::Exit)?;
@@ -259,7 +264,7 @@ impl<'a> Front<'a, '_> {
             result = self.join(test, yes, code, no, result)?;
         }
         for _ in 0..groups {
-            self.take(RParen)?;
+            self.eat(RParen)?;
         }
         Some(result)
     }
@@ -319,11 +324,11 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Value> {
         self.frame.at = start;
         self.locals.truncate(self.frame.base);
-        if start != second + 2 || self.take(Wild).is_none() {
+        if start != second + 2 || self.eat(Wild).is_none() {
             let tag = if node { data.node } else { data.empty };
             (self.take(TypeIdent)? == tag).then_some(())?;
             if node {
-                self.take(CallParen)?;
+                self.eat(CallParen)?;
                 for i in 0..usize::from(data.fields) {
                     self.local(i, Arg::Data(data.field(i)), Val::new(self.frame.arity + i))?;
                 }
@@ -340,7 +345,7 @@ impl<'a> Front<'a, '_> {
             Number | Minus | Kind::Decimal => {
                 let start = self.frame.at;
                 // A method call binds more tightly than unary minus.
-                if self.take(Minus).is_some()
+                if self.eat(Minus).is_some()
                     && (!matches!(self.kind(), Number | Kind::Decimal)
                         || self.frame.file.tokens[start + 2].kind == Dot)
                 {
@@ -396,13 +401,13 @@ impl<'a> Front<'a, '_> {
                 self.bindings(next)?;
                 let block = self.frame.at != start;
                 let mut v = self.expr(next)?;
-                if !block && self.take(Comma).is_some() {
+                if !block && self.eat(Comma).is_some() {
                     let b = self.expr(next)?;
-                    if self.take(Comma).is_some() && self.kind() != RParen {
+                    if self.eat(Comma).is_some() && self.kind() != RParen {
                         let mut fields = vec![v, b];
                         loop {
                             fields.push(self.expr(next)?);
-                            if self.take(Comma).is_none() || self.kind() == RParen {
+                            if self.eat(Comma).is_none() || self.kind() == RParen {
                                 break;
                             }
                         }
@@ -412,7 +417,7 @@ impl<'a> Front<'a, '_> {
                     }
                 }
                 self.locals.truncate(base);
-                self.take(RParen)?;
+                self.eat(RParen)?;
                 v
             }
             _ => return None,
@@ -495,15 +500,15 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn guards(&mut self, limit: u16, end: usize, remaining: u64) -> Option<Value> {
         let next = limit.checked_sub(1)?;
-        self.take(KwIf)?;
+        self.eat(KwIf)?;
         let (test, ty) = self.branch(next)?;
         self.types.unify(ty, BOOL)?;
-        let early = end == 0 && self.take(Kind::KwReturn).is_some();
+        let early = end == 0 && self.eat(Kind::KwReturn).is_some();
         let yes = self.ssa.start();
         let a = if early {
             self.expr(next)?
         } else {
-            self.take(KwThen)?;
+            self.eat(KwThen)?;
             self.branch(next)?
         };
         let no = self.ssa.start();
@@ -512,7 +517,7 @@ impl<'a> Front<'a, '_> {
             self.expr(next)?
         } else if self.kind() == KwIf {
             self.guards(next, end, remaining)?
-        } else if self.take(KwElse).is_some() {
+        } else if self.eat(KwElse).is_some() {
             self.branch(next)?
         } else if self.frame.at < end {
             // The next clause binds its own names to the same parameters.
@@ -616,7 +621,7 @@ impl<'a> Front<'a, '_> {
         match self.method(ty::LIST)? {
             Op::Get => self.arg_nat(next),
             Op::Size => {
-                self.take(RParen)?;
+                self.eat(RParen)?;
                 Some((self.ssa.bind(Inst::Argc, NAT), NAT))
             }
             _ => None,
@@ -642,7 +647,7 @@ impl<'a> Front<'a, '_> {
                 return Some((self.ssa.host(Host::WriteBytes, &[bytes], INT), INT));
             }
             self.expect_method(ty::HOST, Op::Args)?;
-            self.take(RParen)?;
+            self.eat(RParen)?;
             return self.arguments(next);
         }
         let Some((arg, v)) = self.lookup(name) else {
@@ -789,7 +794,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
         if receiver.is_none() {
-            self.take(CallParen)?;
+            self.eat(CallParen)?;
         }
         let (file, d) = self.definition(def);
         let arity = d.arity();
@@ -894,7 +899,7 @@ impl<'a> Front<'a, '_> {
                 self.inputs.truncate(base);
                 self.depth += 1;
                 let v = if lambda {
-                    self.take(Bar)?;
+                    self.eat(Bar)?;
                     self.expr(next)?
                 } else {
                     self.body(d.end(), next)?
@@ -974,7 +979,7 @@ impl<'a> Front<'a, '_> {
             return self.literal(TypeIdent, tag);
         }
         if BUILTINS.contains(&tag) {
-            self.take(Dot)?;
+            self.eat(Dot)?;
             let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
             if entry.arity == 0 && tag == ty::F64 {
                 let (_, body) = entry.code().1.split_once('=')?;
@@ -993,14 +998,14 @@ impl<'a> Front<'a, '_> {
             if op == Op::Zero {
                 return Some((self.ssa.bind(Inst::Num(0), U64), U64));
             }
-            self.take(CallParen)?;
+            self.eat(CallParen)?;
             if tag == ty::LIST {
                 return self.list(op, next);
             }
             if op == Op::PackLittle {
                 let mut v = self.typed(INT, next)?;
                 for bits in [8, 16, 24] {
-                    self.take(Comma)?;
+                    self.eat(Comma)?;
                     let byte = self.typed(INT, next)?;
                     let shift = self.ssa.int(bits);
                     let high = self.ssa.binary(Bin::Shl, byte, shift, U32);
@@ -1054,7 +1059,7 @@ impl<'a> Front<'a, '_> {
             });
         }
         if tag == ty::OK {
-            self.take(CallParen)?;
+            self.eat(CallParen)?;
             let (v, t) = self.expr(next)?;
             self.end_args()?;
             let result = match self.types.root(t) {
@@ -1068,7 +1073,7 @@ impl<'a> Front<'a, '_> {
             return Some((v, result));
         }
         if tag == ty::ERROR {
-            self.take(CallParen)?;
+            self.eat(CallParen)?;
             (self.take(TypeIdent)? == self.frame.file.error_tag?).then_some(())?;
             self.end_args()?;
             let t = self.types.root(self.instances[self.frame.id].result);
@@ -1084,12 +1089,12 @@ impl<'a> Front<'a, '_> {
             return Some((self.ssa.bind(Inst::Num(-1), t), t));
         }
         if let Some(owner) = self.frame.file.methods.iter().find(|m| m.name == tag) {
-            if self.take(CallParen).is_some() {
+            if self.eat(CallParen).is_some() {
                 let value = self.record(next, Some(owner.ty))?;
                 self.end_args()?;
                 return Some(value);
             }
-            self.take(Dot)?;
+            self.eat(Dot)?;
             let name = self.take(Ident)?;
             let def = *owner.names.get(name)?;
             return match self.named(def)? {
@@ -1105,7 +1110,7 @@ impl<'a> Front<'a, '_> {
             let tag = self.ssa.int(index);
             self.ssa.store(dst, zero, tag);
             if !fields.is_empty() {
-                self.take(CallParen)?;
+                self.eat(CallParen)?;
                 for (i, &t) in fields.iter().enumerate() {
                     self.separator(i)?;
                     let (v, u) = self.expr(next)?;
@@ -1122,7 +1127,7 @@ impl<'a> Front<'a, '_> {
             return Some((self.ssa.bind(Inst::Num(0), DATA), DATA));
         }
         (tag == data.node).then_some(())?;
-        self.take(CallParen)?;
+        self.eat(CallParen)?;
         self.node(data, next)
     }
 
@@ -1141,9 +1146,9 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
         use Op::{Add, Max, Min, Mul, OfNat, Select, Sqrt, Sub, Times, ToNat};
-        self.take(Dot)?;
+        self.eat(Dot)?;
         let name = self.take(Ident)?;
-        self.take(CallParen)?;
+        self.eat(CallParen)?;
         let ty = self.types.root(t);
         let owner = match ty {
             INT | NAT => ty::NAT,
@@ -1219,7 +1224,7 @@ impl<'a> Front<'a, '_> {
             Sqrt => (self.ssa.binary(Bin::Sqrt, v, v, F64), F64),
             Select => {
                 let a = self.expr(next)?;
-                self.take(Comma)?;
+                self.eat(Comma)?;
                 let b = self.expr(next)?;
                 let yes = self.ssa.start();
                 let no = self.ssa.start();
@@ -1330,10 +1335,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             B::Or => Bin::Or,
             B::Xor => Bin::Xor,
         };
-        let comparison = matches!(
-            op,
-            Bin::Eq | Bin::Ne | Bin::Gt | Bin::Ge | Bin::Lt | Bin::Le
-        );
+        let comparison = op.condition().is_some();
         if comparison && self.comparison {
             return Err(());
         }

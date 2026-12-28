@@ -70,13 +70,13 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn pattern(&mut self, value: Value) -> Option<()> {
-        if self.take(Wild).is_some() {
+        if self.eat(Wild).is_some() {
             return Some(());
         }
         if self.kind() == LBrace {
             return self.record_pattern(value);
         }
-        if self.take(LParen).is_some() {
+        if self.eat(LParen).is_some() {
             let base = self.locals.len();
             let mut rest = value;
             loop {
@@ -86,7 +86,7 @@ impl Front<'_, '_> {
                     self.split(rest)?
                 };
                 self.pattern(a)?;
-                self.take(Comma)?;
+                self.eat(Comma)?;
                 if b.1 != TUPLE {
                     self.pattern(b)?;
                     break;
@@ -147,7 +147,7 @@ impl Front<'_, '_> {
             let end = self.frame.at;
             self.frame.at = start;
             self.pattern(value)?;
-            self.take(Eq)?;
+            self.eat(Eq)?;
             self.frame.at = end;
         }
         Some(())
