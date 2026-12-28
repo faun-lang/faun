@@ -33,12 +33,8 @@ pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
 
 impl Front<'_, '_> {
     pub(super) fn numeral_item(&mut self, v: Val) -> Ty {
-        *self
-            .lists
-            .entry(v)
-            .or_default()
-            .item
-            .get_or_insert_with(|| self.types.numeral())
+        let leaf = &mut self.lists.entry(v).or_default().item;
+        *leaf.get_or_insert_with(|| self.types.numeral())
     }
 
     /// The type of the items that a list has from now on.
@@ -74,19 +70,18 @@ impl Front<'_, '_> {
         Some(at)
     }
 
-    /// The type of the numerals in a list, if anything has read or computed
-    /// them.
+    /// Leaf constraint, or NUM until a use supplies one.
     pub(super) fn link(&self, v: Val) -> Ty {
         self.lists.get(&v).and_then(|f| f.item).unwrap_or(NUM)
     }
 
     pub(super) fn list_type(&mut self, item: Ty) -> Option<Ty> {
         let item = self.types.layout(item);
-        if self.types.undecided(item) {
-            Some(NUMS)
+        list_of(if self.types.undecided(item) {
+            NUM
         } else {
-            list_of(item)
-        }
+            item
+        })
     }
 
     pub(super) fn with_items(&mut self, v: Val, t: Ty, link: Ty) -> Value {
@@ -113,28 +108,28 @@ impl Front<'_, '_> {
     /// Resolve a record or the leaf type of a nested list at a call boundary.
     pub(super) fn settle(&mut self, (v, t): Value, expected: Ty) -> Option<Ty> {
         let t = self.types.root(t);
-        let (link, target) = if Types::is_open(t) {
-            (t, expected)
-        } else if let Some(link) = self.lists.get(&v).and_then(|f| f.item) {
-            let target = if t == expected || numerals(t) && inner(expected).is_some() {
-                leaf(expected)
-            } else {
-                NUM
-            };
-            (self.types.root(link), target)
+        let link = if Types::is_open(t) {
+            t
+        } else if inner(t).is_some() {
+            self.types.root(self.link(v))
         } else {
             return Some(t);
         };
         if Types::is_open(link) {
-            if matches!(target, RECORD..=END_RECORD) || Types::is_open(target) {
-                self.types.unify(link, target)?;
+            if Types::is_open(t)
+                && (matches!(expected, RECORD..=END_RECORD) || Types::is_open(expected))
+            {
+                self.types.unify(t, expected)?;
+            } else if t == expected {
+                self.types.unify(link, leaf(t))?;
             } else {
                 self.types.declared(link);
             }
             return Some(self.types.layout(t));
         }
-        if numerals(t) {
-            if integer(target) && target != NUM {
+        if link != NUM && numerals(t) {
+            let target = leaf(expected);
+            if expected != target && integer(target) {
                 self.types.unify(link, target)?;
             } else if self.types.undecided(link) {
                 self.types.unify(link, NAT)?;
@@ -152,27 +147,23 @@ impl Front<'_, '_> {
         let Some((_, layers)) = inner(ty) else {
             return Some((ty, ty));
         };
-        let mut link = NUM;
-        for (list, constraint) in [(u, self.link(value)), (t, other)] {
-            if inner(list).is_some() {
-                let x = if constraint == NUM {
-                    leaf(list)
-                } else {
-                    constraint
-                };
-                if link == NUM {
-                    link = x;
-                } else if x != NUM {
-                    link = self.types.common(link, x)?;
-                }
-            }
-        }
+        let known = |list, link| match list {
+            INTS..=END_LIST if link == NUM => leaf(list),
+            INTS..=END_LIST => link,
+            _ => NUM,
+        };
+        let link = match (known(u, self.link(value)), known(t, other)) {
+            (NUM, x) | (x, NUM) => x,
+            (a, b) => self.types.common(a, b)?,
+        };
         Some((self.list_type(link)? + layers * STRIDE, link))
     }
 
     /// Whether something can still decide the type of the numerals in a value.
     pub(super) fn open(&mut self, v: Val, t: Ty) -> bool {
-        numerals(t) || Types::is_open(t) || Types::is_open(self.types.root(self.link(v)))
+        Types::is_open(t)
+            || numerals(t)
+            || inner(t).is_some() && Types::is_open(self.types.root(self.link(v)))
     }
 
     pub(super) fn either(&mut self, a: Value, b: Value) -> Option<(Ty, Ty)> {
