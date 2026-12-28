@@ -43,6 +43,12 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''counters = make(n)
+  "${counters.words.sum()} ${counters.limits.sum()}"''',
+          '''Counters = {words: List(U32), limits: List(U16)}
+make : Nat -> Counters
+make(n) -> {words: List.repeat(1, n), limits: [65535, 2]}
+''')
     check(stock, tiny, '''xs = List.range(n).map(|i| {key: U64.wrap(i % 9), index: i})
   order = xs.sort_on(.key).fold(0, |s, row| s * 17 % 99991 + row.index)
   ranks = [1, 0, -1, 3, -7].sort()

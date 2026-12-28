@@ -536,6 +536,7 @@ impl<'a> Front<'a, '_> {
             return None;
         }
         let result = self.instances[id].result;
+        let ty = self.contextual_list((body, ty), result)?;
         self.types.unify(result, ty)?;
         let owned = self.owned(id)?;
         let pattern = file

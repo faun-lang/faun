@@ -52,6 +52,38 @@ impl<'a> Front<'a, '_> {
         (dst, WORDS)
     }
 
+    // The declared list element type can constrain unadorned integer literals.
+    pub(super) fn contextual_list(&mut self, (v, t): Value, expected: Ty) -> Option<Ty> {
+        if t != WORDS {
+            return Some(t);
+        }
+        let expected = self.types.root(expected);
+        let max = match expected {
+            SHORTS => i64::from(u16::MAX),
+            DWORDS => i64::from(u32::MAX),
+            LONGS => i64::MAX,
+            _ => return Some(t),
+        };
+        let ssa = self.ssa.ssa();
+        let value = |v| ssa.code.iter().rev().find(|i| i.0 == v).map(|i| i.1);
+        let fits = |n| (0..=max).contains(&n);
+        let ok = match value(v)? {
+            Inst::Literal(i, j) => ssa.literals[crate::wide(i)..crate::wide(j)]
+                .iter()
+                .copied()
+                .all(fits),
+            Inst::Host(Host::RepeatWord, args) => {
+                matches!(value(ssa.args(args)[0]), Some(Inst::Num(n)) if fits(n))
+            }
+            _ => false,
+        };
+        if !ok {
+            return self.types.fail("expected unsigned list literals");
+        }
+        self.ssa.refine(v, expected);
+        Some(expected)
+    }
+
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
         self.take(LBracket)?;
         let list = self.list_items(next)?;
@@ -99,24 +131,6 @@ impl<'a> Front<'a, '_> {
             && let Some(dst) = self.ssa.pack(mark, values, t)
         {
             self.inputs.truncate(base);
-            let ssa = self.ssa.ssa();
-            if ssa.constant
-                && t == WORDS
-                && let expected @ (SHORTS | DWORDS) =
-                    self.types.root(self.instances[self.frame.id].result)
-            {
-                let max = if expected == SHORTS {
-                    i64::from(u16::MAX)
-                } else {
-                    i64::from(u32::MAX)
-                };
-                ssa.literals[ssa.literals.len() - len..]
-                    .iter()
-                    .all(|&n| (0..=max).contains(&n))
-                    .then_some(())?;
-                t = expected;
-                self.ssa.refine(dst, t);
-            }
             self.bounds.insert(dst, Length::Exact(len));
             return Some((dst, t));
         }

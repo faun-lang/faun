@@ -77,6 +77,7 @@ impl<'a> Front<'a, '_> {
         let dst = self.ssa.host(Host::RecordAlloc, &[bitmap], ty);
         for (i, &(name, t)) in fields.iter().enumerate() {
             let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
+                let u = self.contextual_list((v, u), t)?;
                 self.types.argument(u, t)?;
                 count -= 1;
                 v
