@@ -1,10 +1,5 @@
 //! Scalar and recursive type constraints for a compilation.
 
-#![expect(
-    clippy::too_many_lines,
-    reason = "functions here predate the limits and are still to split"
-)]
-
 use super::ssa::{Bin, wide};
 
 pub(crate) type Ty = u32;
@@ -69,6 +64,7 @@ pub(super) const fn payload(t: Ty) -> Option<Ty> {
 }
 const _: () = assert!(LAST < 254);
 
+#[derive(Default)]
 pub(super) struct Types {
     parent: Vec<Ty>,
     empty: Vec<Ty>,
@@ -78,10 +74,8 @@ pub(super) struct Types {
 impl Types {
     pub(super) fn new() -> Self {
         Self {
-            empty: vec![],
             parent: (0..=LAST).collect(),
-            error: None,
-            scalars: vec![],
+            ..Self::default()
         }
     }
     pub(super) fn fresh(&mut self) -> Ty {
@@ -127,27 +121,24 @@ impl Types {
         }
         let a = self.root(a);
         let b = self.root(b);
-        if a != b {
-            match a.max(b) {
-                NAT if a.min(b) == INT => (),
-                TRY_NAT | TRY_WORDS | TRY_PAIR | TRY_RECORD..=LAST => {
-                    return self.fail("incompatible result");
-                }
-                TEXT..=STATUS => return self.fail("incompatible text or stream type"),
-                DATA => return self.fail("incompatible recursive type"),
-                F64 => return self.fail("expected F64"),
-                RECORD..=END_RECORD => return self.fail("expected a record"),
-                PAIR => return self.fail("expected a pair"),
-                RANGE..=FOUND | WORDS..=ROWS | EMPTY => {
-                    return self.fail("incompatible list types");
-                }
-                U16 => return self.fail("expected U16"),
-                U32 => return self.fail("expected U32"),
-                TUPLE => return self.fail("expected a tuple"),
-                U64 => return self.fail("expected U64"),
-                BOOL => return self.fail("cannot mix Bool and integer"),
-                var => self.parent[wide(var)] = a.min(b),
-            }
+        let (lo, hi) = (a.min(b), a.max(b));
+        if hi > LAST {
+            self.parent[wide(hi)] = lo;
+        } else if lo != hi && !matches!((lo, hi), (INT, NAT)) {
+            return self.fail(match hi {
+                TRY_NAT | TRY_WORDS | TRY_PAIR | TRY_RECORD..=LAST => "incompatible result",
+                TEXT..=STATUS => "incompatible text or stream type",
+                DATA => "incompatible recursive type",
+                F64 => "expected F64",
+                RECORD..=END_RECORD => "expected a record",
+                PAIR => "expected a pair",
+                U16 => "expected U16",
+                U32 => "expected U32",
+                TUPLE => "expected a tuple",
+                U64 => "expected U64",
+                BOOL => "cannot mix Bool and integer",
+                _ => "incompatible list types",
+            });
         }
         Some(())
     }
@@ -197,69 +188,44 @@ impl Types {
             return Some(a);
         }
         let (a, b) = (self.root(a), self.root(b));
-        if matches!(
-            (a, b),
-            (EMPTY, TEXTS | WORDS..=END_LIST) | (TEXTS | WORDS..=END_LIST, EMPTY)
-        ) {
-            return Some(a.max(b));
+        match (a, b) {
+            (EMPTY, t @ (TEXTS | WORDS..=END_LIST)) | (t @ (TEXTS | WORDS..=END_LIST), EMPTY) => {
+                Some(t)
+            }
+            (ROWS, t) | (t, ROWS) if (END_RECORDS + 1..=END_LIST).contains(&t) => Some(t),
+            (INT, NAT) | (NAT, INT) => Some(NAT),
+            (INT | NAT, t @ (U16 | U32 | U64)) | (t @ (U16 | U32 | U64), INT | NAT) => Some(t),
+            _ => self.unify(a, b).map(|()| a.min(b)),
         }
-        if a.max(b) == ROWS && (END_RECORDS + 1..=END_LIST).contains(&a.min(b)) {
-            return Some(a.min(b));
-        }
-        if matches!((a, b), (INT, NAT) | (NAT, INT)) {
-            return Some(NAT);
-        }
-        if let (INT | NAT, t @ (U16 | U32 | U64)) | (t @ (U16 | U32 | U64), INT | NAT) = (a, b) {
-            return Some(t);
-        }
-        if a != b {
-            self.unify(a, b)?;
-        }
-        Some(a.min(b))
     }
 
     pub(super) fn binary(&mut self, op: Bin, a: Ty, b: Ty) -> Option<(Bin, Ty)> {
-        let operand = self.common(a, b)?;
-        if operand == F64 {
-            let op = match op {
-                Bin::Eq | Bin::Ne | Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge => {
-                    return Some((op, BOOL));
-                }
-                Bin::Add => Bin::FAdd,
-                Bin::Sub => Bin::FSub,
-                Bin::Mul => Bin::FMul,
-                Bin::Div => Bin::FDiv,
-                _ => return self.fail("unsupported F64 operator"),
-            };
-            return Some((op, F64));
-        }
-        if matches!(op, Bin::Eq | Bin::Ne) {
-            self.scalar(operand)?;
+        use Bin::{Add, Div, Eq, Mul, Ne, Sub};
+        let t = self.common(a, b)?;
+        if matches!(op, Eq | Ne) {
+            self.scalar(t)?;
             return Some((op, BOOL));
         }
-        let (op, ty) = if matches!(operand, U16 | U32 | U64) {
-            let unsigned = match op {
-                Bin::Div => Bin::UDiv,
-                Bin::Rem => Bin::URem,
-                Bin::Lt => Bin::Ult,
-                Bin::Le => Bin::Ule,
-                Bin::Gt => Bin::Ugt,
-                Bin::Ge => Bin::Uge,
-                _ => op,
-            };
-            (unsigned, operand)
-        } else if operand == NAT {
-            (if op == Bin::Sub { Bin::NatSub } else { op }, NAT)
-        } else {
-            if operand != INT {
-                self.unify(operand, INT)?;
+        let (op, ty) = match t {
+            F64 => (
+                match op {
+                    Add => Bin::FAdd,
+                    Sub => Bin::FSub,
+                    Mul => Bin::FMul,
+                    Div => Bin::FDiv,
+                    _ if op.condition().is_some() => op,
+                    _ => return self.fail("unsupported F64 operator"),
+                },
+                F64,
+            ),
+            U16 | U32 | U64 => (op.unsigned(), t),
+            NAT if op == Sub => (Bin::NatSub, NAT),
+            INT | NAT => (op, t),
+            _ => {
+                self.unify(t, INT)?;
+                (op, INT)
             }
-            (op, INT)
         };
-        let arithmetic = !matches!(
-            op,
-            Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge | Bin::Ult | Bin::Ule | Bin::Ugt | Bin::Uge
-        );
-        Some((op, if arithmetic { ty } else { BOOL }))
+        Some((op, if op.condition().is_some() { BOOL } else { ty }))
     }
 }

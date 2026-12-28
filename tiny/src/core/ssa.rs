@@ -1,5 +1,10 @@
 //! One finished function. Every block takes parameters, and the entry
 //! block's are the function's. Each instruction defines one value.
+#![expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Indices are bounded by fits and type tags by LAST, including in const functions."
+)]
 use crate::check::{F64, LAST, Ty};
 use std::ops::{Add, Range};
 
@@ -46,20 +51,11 @@ impl Add<usize> for Val {
 
 /// Whoever fills an array checks its final length once with `fits`.
 #[inline]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "`fits` checks the range."
-)]
 pub(crate) const fn narrow(index: usize) -> u32 {
     debug_assert!(index <= u32::MAX as usize);
     index as u32
 }
 
-#[expect(
-    clippy::as_conversions,
-    reason = "`From` can't be called in a const fn."
-)]
 pub(crate) const fn fits(len: usize) {
     assert!(len <= u32::MAX as usize, "the program is too large");
 }
@@ -78,11 +74,6 @@ impl Repr {
     pub(crate) const NEVER: Self = Self(254);
     pub(crate) const PENDING: Self = Self(255);
 
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "`LAST` fits a byte."
-    )]
     pub(crate) const fn of(ty: Ty) -> Self {
         debug_assert!(ty <= LAST);
         Self(ty as u8)
@@ -218,7 +209,19 @@ impl Inst {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Bin {
+    // Comparisons have the x86 condition code used for the jump.
+    Ult = 2,
+    Uge = 3,
+    Eq = 4,
+    Ne = 5,
+    Ule = 6,
+    Ugt = 7,
+    Lt = 12,
+    Ge = 13,
+    Le = 14,
+    Gt = 15,
     Add,
     Sub,
     NatSub,
@@ -238,16 +241,32 @@ pub(crate) enum Bin {
     FDiv,
     Sqrt,
     Float,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Ult,
-    Ugt,
-    Ule,
-    Uge,
+}
+
+impl Bin {
+    pub(crate) fn condition(self) -> Option<u8> {
+        let code = self as u8;
+        (code < 16).then_some(code)
+    }
+
+    pub(crate) const fn unsigned(self) -> Self {
+        match self {
+            Self::Div => Self::UDiv,
+            Self::Rem => Self::URem,
+            Self::Lt => Self::Ult,
+            Self::Le => Self::Ule,
+            Self::Gt => Self::Ugt,
+            Self::Ge => Self::Uge,
+            _ => self,
+        }
+    }
+
+    pub(crate) const fn floating(self) -> bool {
+        matches!(
+            self,
+            Self::FAdd | Self::FSub | Self::FMul | Self::FDiv | Self::Float | Self::Sqrt
+        )
+    }
 }
 
 // Keep the test verifier's signatures in the order of the table in host.s.

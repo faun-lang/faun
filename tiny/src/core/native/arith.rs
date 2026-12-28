@@ -3,32 +3,6 @@
 use super::x86::{LEA, R14, RAX, Rm};
 use super::{Bin, Code, Host, Val, homes::Loc, host};
 
-impl Bin {
-    pub(crate) const fn floating(self) -> bool {
-        matches!(
-            self,
-            Self::FAdd | Self::FSub | Self::FMul | Self::FDiv | Self::Float | Self::Sqrt
-        )
-    }
-
-    /// The condition code of a comparison.
-    pub(crate) const fn condition(self) -> Option<u8> {
-        Some(match self {
-            Self::Ult => 2,
-            Self::Uge => 3,
-            Self::Eq => 4,
-            Self::Ne => 5,
-            Self::Ule => 6,
-            Self::Ugt => 7,
-            Self::Lt => 12,
-            Self::Ge => 13,
-            Self::Le => 14,
-            Self::Gt => 15,
-            _ => return None,
-        })
-    }
-}
-
 impl Code {
     /// The general register that will hold the value, once it's fetched.
     pub(super) fn input(&self, v: Val, scratch: u8) -> u8 {
@@ -66,12 +40,10 @@ impl Code {
     /// The condition code to test after `compare`.
     pub(super) fn condition(&self, op: Bin, a: Val) -> Option<u8> {
         // The operand type can become known after we emit the comparison.
-        match op {
-            Bin::Lt if self.homes.double(a) => Some(2),
-            Bin::Ge if self.homes.double(a) => Some(3),
-            Bin::Le if self.homes.double(a) => Some(6),
-            Bin::Gt if self.homes.double(a) => Some(7),
-            _ => op.condition(),
+        if self.homes.double(a) {
+            op.unsigned().condition()
+        } else {
+            op.condition()
         }
     }
 
