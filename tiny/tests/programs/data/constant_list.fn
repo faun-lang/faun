@@ -1,0 +1,21 @@
+# A constant keeps the values in its lists while the program allocates.
+# run: 0, 1, 60000
+Shape : [Empty, Box(Nat, List(Nat)), Pair(Shape, Shape)]
+
+shapes : List(Shape)
+shapes = List.range(6).map(|i| if i % 2 == 0 then Box(i, [i, 3]) else Pair(Box(i, []), Empty))
+
+ages : Map(Nat, Nat)
+ages = List.range(9).fold(Map.empty, |map, i| map.insert(i, i * i))
+
+area : Shape -> Nat
+area(Empty) -> 1
+area(Box(width, sides)) -> width + sides.sum()
+area(Pair(left, right)) -> area(left) + area(right)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  last = List.range(n).fold(Empty, |shape, i| Box(i + area(shape) % 7, [i, i, i, i]))
+  sum = shapes.map(area).sum()
+  "${area(last)} ${sum} ${ages.fold(0, |all, key, value| all + key * value)}"
+))

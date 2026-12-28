@@ -49,6 +49,7 @@ mod index;
 mod modules;
 #[cfg(test)]
 mod oracle;
+mod share;
 pub mod ssa;
 mod standard;
 mod target;

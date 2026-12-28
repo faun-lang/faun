@@ -260,7 +260,10 @@ impl Program {
             let mut valid = true;
             inst.inputs(&f.operands, |x| valid &= known.contains(&x));
             require!(valid, "operand used before its definition in {inst:?}");
-            let effect = matches!(inst, Inst::Retain(_) | Inst::Release(_) | Inst::Recycle(_));
+            let effect = matches!(
+                inst,
+                Inst::Retain(_) | Inst::Release(_) | Inst::Recycle(_) | Inst::Share(..)
+            );
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
             match (inst, pending) {
                 (Inst::Second, [Some(t), _]) => {
@@ -336,6 +339,9 @@ impl Program {
                 f.args(args).iter().enumerate().all(field) && is(v, DATA)
             }
             Inst::Retain(x) | Inst::Release(x) | Inst::Recycle(x) => is(x, DATA),
+            Inst::Share(x, parent, ..) => [x, parent]
+                .into_iter()
+                .all(|v| v == Val::NONE || record(f.ty(v)) || list(f.ty(v))),
             Inst::Binary(op, a, b) => match op {
                 _ if op.compares() => {
                     // A missing line is 0. A missing list or record and a failed read are -1.
@@ -489,34 +495,6 @@ main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
 }
 
 #[test]
-fn a_fold_can_move_a_table_until_the_caller_keeps_a_copy() {
-    for (ty, args) in [("Map", "i, i"), ("Set", "i")] {
-        for (result, owned) in [("after", 1), ("before", 0)] {
-            let text = format!(
-                "main!(h) -> (
-  before = List.range(40).fold({ty}.empty, |m, i| m.insert({args}))
-  i = 99
-  after = before.insert({args})
-  h.exit!(U8.wrap({result}.size()))
-)"
-            );
-            let program = build("main.fn", &text).unwrap();
-            let entry = &program.functions[&0];
-            let mut calls = 0;
-            for &(_, op) in &entry.code {
-                if let Inst::Call(_, a) = op
-                    && a.len() >= 3
-                {
-                    assert!(entry.number(*entry.args(a).last().unwrap(), owned));
-                    calls += 1;
-                }
-            }
-            assert_eq!(calls, 2);
-        }
-    }
-}
-
-#[test]
 fn only_changed_fields_need_join_parameters() {
     let text = "Point = {x: Nat, y: Nat, z: Nat}
 move : (Point, Bool) -> Point
@@ -545,10 +523,8 @@ main!(h) -> (
     let program = build("main.fn", text).unwrap();
     let f = &program.functions[&0];
     program.function(f).unwrap();
-    let records = f
-        .code
-        .iter()
-        .filter(|(_, inst)| matches!(inst, Inst::Record(..)));
+    let code = f.blocks.iter().flat_map(|b| &f.code[b.range()]);
+    let records = code.filter(|(_, inst)| matches!(inst, Inst::Record(..)));
     assert_eq!(records.count(), 2);
 }
 

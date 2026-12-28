@@ -1,0 +1,25 @@
+# One path keeps the rest of the list and the others only walk it.
+# run: 0, 1, 2, 5, 30
+split : (List(Nat), Nat, List(Nat)) -> (List(Nat), List(Nat))
+split([], _, kept) -> (kept, [])
+split([x, *rest], n, kept) -> (
+  if x == n return (kept.append(x), rest.append(n))
+  if x % 7 == 6 return split(rest, n, kept)
+  if x > 20 then (kept.concat(rest), rest)
+  else split(rest, n, kept.append(x))
+)
+
+joined : Nat -> (Nat, List(Nat))
+joined(n) -> n.times((1, []), |(seed, all)| (
+  (seed * 5 + 1) % 64,
+  all.concat([seed, seed + 1]),
+))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  list = List.range(n)
+  (a, b) = split(list, n / 2, [])
+  (c, d) = split(list, 100, [])
+  (_, all) = joined(n)
+  "${a.sum()} ${b.sum()} ${c.sum()} ${d.sum()} ${all.sum()} ${list.sum()}"
+))

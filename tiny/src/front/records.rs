@@ -2,11 +2,12 @@
 use super::{Aggregate, Arg, Front, Output, Value, update::Transfer};
 use crate::{
     check::{
-        EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RECORD, ROWS, STRIDE, TEXT, TEXTS, TRY, Ty,
-        Types, inner, integer, leaf, numerals, scalar,
+        EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RANGE, RECORD, ROWS, STRIDE, TEXT, TEXTS,
+        TRY, Ty, Types, inner, integer, leaf, numerals, scalar,
     },
     index::{Index, SCHEMA},
-    ssa::{Val, wide},
+    share::Layouts,
+    ssa::{Owned, Val, narrow, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
@@ -57,6 +58,24 @@ pub(super) fn linked(files: &[Index<'_>]) -> Vec<bool> {
             return linked;
         }
     }
+}
+
+/// Where the values of each record type have a bit for sharing, unless the
+/// program counts references.
+pub(super) fn layouts(files: &[Index<'_>], linked: &[bool]) -> Option<Layouts> {
+    let files = &files[1..];
+    let cells = files.iter().flat_map(|f| &f.constructors).map(|c| c.ty);
+    let cells: Vec<_> = cells.filter(|&t| linked[wide(t - RECORD)]).collect();
+    files.iter().all(|f| f.data.is_none()).then_some(())?;
+    let records = files.iter().flat_map(|f| &f.records).enumerate();
+    let layout = |(i, fields): (usize, &Vec<(&str, Ty)>)| {
+        if cells.contains(&(RECORD + narrow(i))) {
+            return Some(Owned::Tag);
+        }
+        let plain = fields.iter().all(|f| scalar(f.1) || f.1 == RANGE);
+        (!plain).then_some(Owned::Header)
+    };
+    Some(Layouts(records.map(layout).collect()))
 }
 
 impl<'a> Front<'a, '_> {

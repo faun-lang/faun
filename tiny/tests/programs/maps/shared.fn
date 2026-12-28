@@ -1,0 +1,19 @@
+# A `Map` keeps its value when a copy of it changes.
+# run: 0, 1, 5, 40
+insert_all : (Map(Nat, Nat), Nat) -> Map(Nat, Nat)
+insert_all(map, n) -> List.range(n).fold(map, |m, i| m.insert(i, i * i))
+
+total : Map(Nat, Nat) -> Nat
+total(map) -> map.to_list().fold(0, |sum, (key, value)| sum + 100 * key + value)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  first = insert_all(Map.empty, n)
+  second = first.insert(0, 7).insert(n + 1, 1)
+  third = if n > 3 then second.remove(2) else first
+  (_, history) = List.range(n).map_with_state(first, |map, i| (
+    next = map.insert(i, 0)
+    (next, total(map))
+  ))
+  "${total(first)} ${total(second)} ${total(third)} ${history.sum()} ${total(first)}"
+))

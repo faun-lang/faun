@@ -9,7 +9,6 @@ mod host;
 mod lists;
 pub(super) mod loops;
 mod methods;
-mod moves;
 mod pairs;
 mod parse;
 mod patterns;
@@ -27,7 +26,8 @@ use crate::{
     Emitter,
     builder::{Builder, Resolution},
     check::Ty,
-    ssa::{FunId, Val, narrow, wide},
+    share::Program,
+    ssa::{FunId, Ssa, Val, narrow, wide},
 };
 pub(crate) use data::Data;
 pub(crate) use derive::Derived;
@@ -193,6 +193,8 @@ struct Front<'a, 's> {
     /// Builders to use again, so that they keep their buffers.
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
+    /// The finished functions, unless the program counts references.
+    program: Option<Program>,
     emitter: &'s mut dyn Emitter,
 }
 
@@ -227,6 +229,22 @@ pub(super) fn check(
     Ok(p.heads)
 }
 
+fn types(files: &[Index<'_>]) -> Types {
+    Types::with_generics(
+        files.iter().flat_map(|f| &f.generics).copied().collect(),
+        RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
+    )
+}
+
+/// Emit a function, or keep it until the functions that it calls are known.
+fn output(program: &mut Option<Program>, emitter: &mut dyn Emitter, id: usize, ssa: &mut Ssa) {
+    if let Some(program) = program {
+        program.add(id, ssa, emitter);
+    } else {
+        emitter.function(FunId::new(id), ssa);
+    }
+}
+
 impl<'a, 's> Front<'a, 's> {
     fn new(
         files: &'a [Index<'a>],
@@ -235,7 +253,8 @@ impl<'a, 's> Front<'a, 's> {
         layouts: &'a Layouts<'a>,
     ) -> Self {
         let n = files.iter().map(|f| f.defs.len()).sum();
-        let data = files.iter().find_map(|f| f.data);
+        let linked = records::linked(files);
+        let program = records::layouts(files, &linked).map(Program::new);
         Self {
             files: files.iter().collect(),
             sources: files.len(),
@@ -244,16 +263,13 @@ impl<'a, 's> Front<'a, 's> {
             spill: vec![],
             known: vec![],
             rests: vec![],
-            linked: records::linked(files),
+            linked,
             boxes: FxHashSet::default(),
             varied: FxHashSet::default(),
             loose: false,
             consumers: vec![],
             locals: vec![],
-            types: Types::with_generics(
-                files.iter().flat_map(|f| &f.generics).copied().collect(),
-                RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
-            ),
+            types: types(files),
             library,
             layouts,
             heads: vec![0; n],
@@ -261,7 +277,7 @@ impl<'a, 's> Front<'a, 's> {
             args: Vec::with_capacity(n),
             instances: Vec::with_capacity(n),
             depth: 0,
-            data,
+            data: files.iter().find_map(|f| f.data),
             constants: 0,
             resolution: Resolution::Defer,
             closures: FxHashMap::default(),
@@ -272,6 +288,7 @@ impl<'a, 's> Front<'a, 's> {
             ssa: Builder::default(),
             spare: vec![],
             deferred: vec![],
+            program,
             emitter,
         }
     }
@@ -311,7 +328,7 @@ impl<'a, 's> Front<'a, 's> {
                 }
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
                     body.resolve(&mut self.types, Resolution::Defer)
-                        .map(|ssa| self.emitter.function(FunId::new(*id), ssa))
+                        .map(|ssa| output(&mut self.program, self.emitter, *id, ssa))
                         .is_some()
                 }) {
                     self.spare.push(body);
@@ -322,8 +339,11 @@ impl<'a, 's> Front<'a, 's> {
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
-                self.emitter.function(FunId::new(id), ssa);
+                output(&mut self.program, self.emitter, id, ssa);
             }
+        }
+        if let Some(program) = &mut self.program {
+            program.emit(self.emitter);
         }
         Some(())
     }
@@ -592,20 +612,9 @@ impl<'a, 's> Front<'a, 's> {
                 self.parameter(arg);
             }
         }
-        if matches!(transfer, Some(update::Transfer::Move(_))) {
-            self.ssa.moves = Some(self.ssa.value(NUM));
-        }
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
-        self.bind_state(transfer)?;
-        self.known.clear();
-        self.members.clear();
-        self.lists.clear();
-        Some(())
-    }
-
-    fn bind_state(&mut self, transfer: Option<update::Transfer>) -> Option<()> {
         // Give each owned field one name, including across repeated projections.
         if let Some(update::Transfer::State(slot, t)) = transfer {
             self.frame.state = Val::new(slot);
@@ -613,6 +622,9 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.field(self.frame.state, i, ty);
             }
         }
+        self.known.clear();
+        self.members.clear();
+        self.lists.clear();
         Some(())
     }
 
@@ -658,7 +670,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn emit(&mut self, id: usize) {
         if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
-            self.emitter.function(FunId::new(id), ssa);
+            output(&mut self.program, self.emitter, id, ssa);
         } else {
             let next = self.spare.pop().unwrap_or_default();
             self.deferred
@@ -703,9 +715,6 @@ impl<'a, 's> Front<'a, 's> {
         self.summarize_length(id, result);
         if self.ssa.copies {
             self.updates(id);
-        }
-        if let Some(flag) = self.ssa.moves {
-            self.moves(id, flag);
         }
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;

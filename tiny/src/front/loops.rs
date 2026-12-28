@@ -225,7 +225,7 @@ impl Front<'_, '_> {
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY
-                || matches!(op, Append | Map | KeepIf | KeepWhile | Sum | Fold))
+                || matches!(op, Append | Concat | Map | KeepIf | KeepWhile | Sum | Fold))
         {
             return self.sequence_call(v, op, next);
         }
@@ -1114,11 +1114,23 @@ impl Front<'_, '_> {
             && self.ssa.ssa().repr.get(self.frame.state.index()) == Some(&Repr::of(t))
     }
 
+    /// Whether a value contains a list whose items are pointers.
+    fn nested(&self, t: Ty) -> bool {
+        let fields = self.fields(t).filter(|_| t <= END_RECORD);
+        t == TEXTS
+            || inner(t).is_some_and(|(list, layers)| layers > 0 || list > FLAGS)
+            || fields.is_some_and(|fs| fs.iter().any(|f| self.nested(f.1)))
+    }
+
     fn restore(&mut self, mark: Val, x: Value, y: Value) {
         // A list that starts empty can end up with values for the collector.
         for (_, t) in [x, y] {
             let t = self.types.layout(t);
-            if self.is_linked(t) {
+            // Tracing a list that a step updates in place can take longer
+            // than the step.
+            let traced = !self.owns_state(t) && self.nested(t);
+            if traced || self.is_linked(t) {
+                self.ssa.collect(mark);
                 return;
             }
         }

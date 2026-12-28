@@ -18,7 +18,7 @@
 # It starts with 16 bytes per cell size, for the next free cell and the end of
 # the free cells that follow it. A size is odd in CHUNKS once its free cells
 # are in use.
-.set LEAST, 1024
+.set LEAST, 512
 .set UNTIL_CELLS, 1 << 30  # more pages than a program can allocate
 
 collect_start:
@@ -38,6 +38,19 @@ reserve:
   movabs rcx, SMALL
   add rax, rcx
   mov [r15+pages], rax
+  ret
+
+# Let the collector run. A program calls this before it leaves allocations to
+# the collector, and the first cell does too.
+collects:
+  cmp qword ptr [r15+region], 0
+  jne 1f
+  call reserve
+1:
+  cmp qword ptr [r15+budget], UNTIL_CELLS / 2
+  jl 1f
+  sub qword ptr [r15+budget], UNTIL_CELLS
+1:
   ret
 
 # Allocate a cell of rdi bytes. This changes only rax, rcx, rsi and rdi.
@@ -162,10 +175,7 @@ free_cells:
   cmp rcx, (END - CELLS) >> 16
   jae failed
   inc qword ptr [r15+chunks]
-  cmp qword ptr [r15+chunks], 1
-  jne 1f
-  sub qword ptr [r15+budget], UNTIL_CELLS
-1:
+  call collects
   push rdi
   push rsi
   mov rdi, r11
@@ -228,15 +238,18 @@ collect:
   mov rbx, [r15+region]
 
   # Bit 1 of a link marks an allocation in use and bit 0 one to keep. A loop
-  # can leave bit 0 behind. List the large ones from r12 to r13.
+  # can leave bit 0 behind. Bit 2 marks one that is shared. List the
+  # large ones from r12 to r13.
   lea r12, [rbx+LARGE]
   mov r13, r12
   mov rdi, [r15+recent]
   jmp 3f
 1:
-  mov rax, [rdi-8]
-  and rax, -4
-  lea rcx, [rax+2]
+  mov rcx, [rdi-8]
+  mov rax, rcx
+  and rax, -8
+  and rcx, -4
+  or rcx, 2
   mov [rdi-8], rcx
   cmp qword ptr [rdi-16], 4096
   jb 2f
@@ -284,6 +297,19 @@ collect:
   mov rsi, rsp
   mov r10, r15
   call visit
+  # A constant's lists can contain the only pointer to a cell.
+  mov rdi, [r15+frozen]
+  jmp 2f
+1:
+  push [rdi-16]
+  lea rsi, [rdi+8]
+  mov r10, [rdi]
+  lea r10, [rsi+r10*8]
+  call visit
+  pop rdi
+2:
+  test rdi, rdi
+  jnz 1b
 1:
   sub rbp, 8
   mov rsi, [rbp]
@@ -317,19 +343,22 @@ collect:
   mov r9, r15
   sub r9, rsp
   lea r8, [r15+recent+8]
-  mov r10, [r15+recent]
+  xor r10d, r10d
+  xchg r10, [r15+recent]
 1:
   test r10, r10
   jz 5f
   mov rax, r10
   mov rdx, [rax-8]
   mov r10, rdx
-  and r10, -4
+  and r10, -8
   lea rdi, [rax-16]
   mov rsi, [rdi]
   test dl, 1
   jz 3f
-  mov [r8-8], rax
+  or [r8-8], rax
+  and edx, 4
+  mov [rax-8], rdx
   mov r8, rax
   add r9, rsi
   jmp 1b
@@ -346,7 +375,6 @@ collect:
   syscall
   jmp 1b
 5:
-  mov [r8-8], r10
   # Count the cells. A chunk without any can take cells of another size.
   xor ecx, ecx
 1:

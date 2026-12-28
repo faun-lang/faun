@@ -32,8 +32,6 @@ pub(crate) struct Builder {
     pub(crate) copies: bool,
     /// Whether a pattern names the end of a list.
     pub(crate) suffixes: bool,
-    /// Permission to update nested buffers. A caller with no inputs needs no flag.
-    pub(crate) moves: Option<Val>,
 }
 
 #[derive(Debug)]
@@ -96,7 +94,6 @@ impl Builder {
         self.loops = 0;
         self.copies = false;
         self.suffixes = false;
-        self.moves = None;
         self.start();
     }
 
@@ -124,7 +121,7 @@ impl Builder {
 
     /// The function, once every type is known. A queued callee can settle a
     /// type after its caller finishes. Recursive values get reference counts.
-    pub(crate) fn resolve(&mut self, types: &mut Types, mode: Resolution) -> Option<&Ssa> {
+    pub(crate) fn resolve(&mut self, types: &mut Types, mode: Resolution) -> Option<&mut Ssa> {
         while let Some(&(v, t)) = self.open.last() {
             let slot = &mut self.ssa.repr[v.index()];
             if *slot == Repr::PENDING {
@@ -135,7 +132,7 @@ impl Builder {
         if self.trees {
             owned::insert(&mut self.ssa, &mut self.edits);
         }
-        Some(&self.ssa)
+        Some(&mut self.ssa)
     }
 
     pub(crate) const fn ssa(&self) -> &Ssa {
@@ -263,6 +260,14 @@ impl Builder {
     }
     pub(crate) fn checkpoint(&mut self) -> Val {
         self.host(Host::Checkpoint, &[], U64)
+    }
+
+    /// Leave what a loop allocates to the collector, not to its checkpoint.
+    pub(crate) fn collect(&mut self, mark: Val) {
+        let mut code = self.ssa.code.iter_mut().rev();
+        if let Some((_, inst)) = code.find(|c| c.0 == mark) {
+            *inst = Inst::Host(Host::Collects, Args::default());
+        }
     }
 
     /// The value of a number that the program states.

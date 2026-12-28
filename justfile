@@ -24,6 +24,11 @@ bless:
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test refused
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test compiler barb_recognition::float_table_matches_standard
 
+# Build target/tiny/tiny-core with static linking, which makes it start faster
+tiny-core:
+    cargo rustc --locked --profile tiny -p faun-tiny-cli --bin tiny-core -- \
+        -C target-feature=+crt-static -C relocation-model=static
+
 # Compare random programs across targets (see src/fuzz/README.md)
 [positional-arguments]
 fuzz *args:

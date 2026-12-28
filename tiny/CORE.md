@@ -202,7 +202,8 @@ The entry block's parameters are the function's, and a jump passes a value
 for each parameter of its target. A [builder](src/builder.rs) emits
 the instructions and closes the blocks. It also holds the types that are
 still undecided and the edits for reference counts. The back end reads
-only the finished function.
+only the finished function. A function that has to wait for [what its callees
+take](#marking-shared-values) keeps a copy of its code until then.
 
 Each SSA instruction occupies 16 bytes, or 24 with its result number.
 Calls, constructors, jumps and returns refer to a run of the function's
@@ -495,6 +496,33 @@ checker counts these updates as it emits them. If they account for all
 the branches in the loop, it checks that no old row or table escapes.
 The fold copies the table once and retains each changed row.
 
+### Marking shared values
+
+`graph.update_or(node, [], .append(edge))` changes one list inside a `Map`.
+The check above can't tell whether another value also contains that list, so
+it leaves a copy before the update.
+
+Each list, record and cell has a bit that says whether it's shared. It's clear
+in a new value. When a program stores a value that it also uses later, the
+[pass over the finished functions](src/share.rs) sets the bit there. It then
+replaces the copy before an update with a call that copies only a shared list.
+A copy has the same items as the original, so the call marks them too.
+
+Reading `r.items` from a shared `r` gives a shared list. The generated code
+only tests this where the program changes the list or gives it away. To know
+what is still in use, the pass follows each value back to the parameter, field
+and item that it came from. An update that replaces the item it has just read
+moves that item without marking it.
+
+A function can take a parameter or only read it. The pass decides this for a
+function after the functions that it calls. In a cycle, it assumes that one of
+them takes every parameter. A program that [counts
+references](#counting-references) keeps its copies.
+
+After `next = {clauses, *solver}`, code that uses `clauses` again [reads
+`next.clauses`](src/share/fields.rs). The list then has one owner on every path
+that uses only one of the two.
+
 ### Reclaiming loop allocations
 
 For an array or record accumulator the compiler saves the allocation
@@ -509,6 +537,9 @@ the heap for each edge in Dijkstra. It traces the contents instead when
 more than one allocation per 32 mutable list elements has accumulated
 since the checkpoint. An `each!` loop that only prints can reclaim
 temporary storage after each iteration.
+
+If the accumulator contains a list of lists or records, tracing it can take
+longer than the step itself. The loop then leaves its garbage to the collector.
 
 Records and arrays of up to 125 words share 4 KiB pages by size and
 reuse free slots. Short arrays round up to a power of two including the
@@ -610,8 +641,7 @@ Builds use one thread. The `tiny` profile and static linking make tiny-core
 itself faster. The other commands here use the ordinary release build.
 
 ```sh
-cargo rustc --profile tiny --locked -p faun-tiny-cli --bin tiny-core -- \
-    -C target-feature=+crt-static -C relocation-model=static
+just tiny-core
 target/tiny/tiny-core build tiny/tests/programs/basics/fib.fn -o "$out/fib"
 ```
 
@@ -750,8 +780,8 @@ because every other value has matched by then.
 
 A program that has allocated enough since the last collection frees the
 allocations that nothing can reach. [The collector](targets/x86-64/runtime/collect.s) treats
-every word on the stack and in a register as a possible pointer. It then
-follows the words in each allocation that it finds. It never moves an
+every word on the stack, in a register and in a constant's lists as a possible
+pointer. It then follows the words in each allocation that it finds. It never moves an
 allocation, so generated code doesn't have to describe its frames.
 
 Cells of one size share chunks of 64 KiB. A table outside the chunks marks the
@@ -760,11 +790,11 @@ run of free ones. After a collection the allocator looks for runs in the old
 chunks before it takes a new one. A chunk without any used cells can switch to
 another size.
 
-The heap can grow to 4 MiB plus twice what is in use before the next
+The heap can grow to 2 MiB plus twice what is in use before the next
 collection. A list that a loop frees doesn't count. If a loop's accumulator can
-contain cells, the loop leaves all of its garbage to the collector. A program
-that never creates a cell never collects, because scanning its long lists would
-make it slower.
+contain cells or [takes long to trace](#reclaiming-loop-allocations), the loop
+leaves all of its garbage to the collector. A program without cells or such
+loops never collects, because scanning its long lists would make it slower.
 
 Set `TINY_STRESS=1` when building `tiny-core` to collect at every small
 allocation. A pointer that the collector can't find then fails in the first
@@ -819,20 +849,8 @@ tests. It keeps the tokens it already read to find module dependencies.
 A program that names one of these types compiles its module, and those
 that the module uses, like the program's own files.
 
-A fold that inserts numbers into a `Map` or `Set` can pass its backing
-lists from step to step. A function that takes a record and returns
-another of the same type can take an extra word. It is zero by default,
-so that each update still copies its input.
-
-The [checker](src/front/moves.rs) follows the first argument and its fields
-through calls, constructors and jumps. Moving a field consumes the parent
-on that path. A list owns its buffer but shares its elements. A loop must
-leave every capture available for the next iteration. If all transfers
-succeed, the caller can grant ownership by passing one. Passing the word
-on to nested calls lets a record containing a map use the same rule.
-The proof is limited to functions of up to 128 SSA values. A function
-that keeps an earlier map or returns an alias can still copy on every
-insert.
+An insert changes the lists of a `Map` in place unless [another value
+shares them](#marking-shared-values).
 
 ## Checking signatures and scheduling work
 

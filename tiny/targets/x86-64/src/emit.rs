@@ -10,7 +10,9 @@ mod x86;
 
 use crate::elf::{BASE, HEADERS, headers};
 use faun_tiny::Emitter;
-use faun_tiny::ssa::{Bin, BlockId, End, FunId, Host, Inst, Ssa, Val, fits, narrow, wide};
+use faun_tiny::ssa::{
+    Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, narrow, wide,
+};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
@@ -19,7 +21,7 @@ const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 6;
 const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Xmm(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 12;
+const HEAP_WORDS: i32 = 13;
 
 // In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
@@ -475,16 +477,14 @@ impl Code {
 
     fn instruction(&mut self, f: &Ssa, code: Insts<'_>, index: usize) {
         let (value, inst) = code[index];
-        let home = if value == Val::NONE {
-            Loc::None
-        } else {
-            self.homes.loc(value)
-        };
+        let home = (value != Val::NONE).then(|| self.homes.loc(value));
+        let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
             Inst::Retain(x) => self.reference(x, Host::Retain),
             Inst::Release(x) => self.reference(x, Host::Release),
             Inst::Recycle(x) => self.reference(x, Host::Recycle),
+            Inst::Share(x, parent, own, outer) => self.share((x, own), (parent, outer)),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 self.call(value, target.index(), f.args(args), WORDS | DOUBLES);
@@ -522,9 +522,46 @@ impl Code {
         self.copy(Loc::Reg(RAX), from);
     }
 
+    /// Set a value's bit, unless it's an error or it's already set. A
+    /// literal's bit is always set.
+    fn share(&mut self, (x, own): (Val, Owned), (parent, outer): (Val, Owned)) {
+        let end = self.out.position();
+        self.homes.read(x, 0);
+        let r = self.input(x, RAX);
+        self.put([4]);
+        self.encode(0x40, 0x80, 1, Rm::Mem(r, own.offset()));
+        self.skip_to(end, 0x75);
+        self.put([4]);
+        self.encode(0x40, 0xf6, 0, Rm::Mem(r, own.offset()));
+        self.skip_to(end, 0x7e);
+        self.op(0x85, r, Rm::Reg(r));
+        self.fetch(x, RAX);
+        if parent != Val::NONE {
+            self.skip_to(end, 0x74);
+            self.homes.read(parent, 0);
+            self.put([4]);
+            let outside = Rm::Mem(self.input(parent, RAX), outer.offset());
+            self.encode(0x40, 0xf6, 0, outside);
+            self.fetch(parent, RAX);
+        }
+    }
+
+    /// A short conditional jump to code that is already written.
+    fn skip_to(&mut self, end: usize, opcode: u8) {
+        let distance = self.out.position() - end;
+        self.put([opcode, u8::try_from(distance).unwrap()]);
+    }
+
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
         self.homes.read(base, 0);
-        self.load(value, Rm::Mem(self.input(base, RAX), offset));
+        let from = Rm::Mem(self.input(base, RAX), offset);
+        if self.homes.ty(value) == Repr::HALF {
+            let r = self.output(value);
+            self.give(value, r);
+            self.encode(0x40, LOAD, r, from);
+        } else {
+            self.load(value, from);
+        }
         self.fetch(base, RAX);
     }
 

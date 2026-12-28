@@ -1,0 +1,34 @@
+# A list can be used again after it's stored in a record.
+# run: 0, 1, 2, 9
+Solver = {clauses: List(Nat), watches: List(List(Nat)), steps: Nat}
+
+size : Solver -> Nat
+size(solver) -> solver.clauses.size() + solver.watches.size()
+
+step : (Solver, Nat) -> Solver
+step(solver, i) -> (
+  clauses = if i % 3 == 0 then solver.clauses.swap(0, 1) else solver.clauses
+  next = {clauses, *solver}
+  if size(next) % 2 == 1 return {clauses: clauses.append(i), steps: next.steps + 1, *next}
+  if i % 2 == 0 return
+    {clauses: clauses.set(0, i), watches: next.watches.update(1, .append(i)), *next}
+  {steps: next.steps + clauses.sum(), clauses: next.clauses.append(3), *next}
+)
+
+both : (Solver, List(Nat)) -> (Solver, Solver)
+both(solver, clauses) -> (
+  first = {clauses, *solver}
+  second = {clauses: clauses.append(1), steps: first.clauses.size(), *solver}
+  (first, second)
+)
+
+show : Solver -> Str
+show(s) -> "${s.clauses.sum()} ${s.watches.map(.sum()).sum()} ${s.steps}"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  start = {clauses: [1, 2, n], watches: List.repeat([n], 3), steps: 0}
+  end = List.range(n).fold(start, step)
+  (first, second) = both(end, end.clauses)
+  "${show(start)}, ${show(end)}, ${show(first)}, ${show(second)}"
+))
