@@ -1,9 +1,11 @@
 //! Load each sibling once. Link imports after indexing every module so
 //! cycles can refer to functions whose bodies have not yet been read.
 use crate::{
-    Diagnostic, Emitter, Target, front,
+    Diagnostic, Emitter, Target,
+    check::{RECORD, Ty},
+    front,
     index::{Index, Prelude, index},
-    standard::{MODULES, module},
+    standard::{EXPORTS, MODULES, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
@@ -25,7 +27,10 @@ pub(super) struct Package<'a> {
     imports: Vec<(usize, usize, Name, Exposure)>,
     exports: Vec<(usize, Export)>,
     library: Vec<usize>,
-    /// The library modules whose types the program names.
+    /// What each file imports from the library, and the module if the prelude
+    /// doesn't have it.
+    library_imports: Vec<(usize, Option<usize>, Exposure)>,
+    /// The library modules that the program names a type of or imports.
     used: [bool; MODULES.len()],
 }
 
@@ -142,11 +147,17 @@ impl<'a> Package<'a> {
                     .exports
                     .extend(ast.tree[list.exports].iter().map(|&e| (id, e))),
                 Item::Import(import) => {
-                    let [name] = ast.tree[import.path] else {
-                        return Err("expected a sibling import".into());
-                    };
+                    let path = &ast.tree[import.path];
                     let Imported::Names(names) = import.imported else {
                         return Err("expected an explicit list of imported names".into());
+                    };
+                    let names = &ast.tree[names];
+                    if path[0].text(source) == "faun" {
+                        self.link_library(id, source, &path[1..], names)?;
+                        continue;
+                    }
+                    let &[name] = path else {
+                        return Err("expected a sibling import".into());
                     };
                     let path = self.paths[0].with_file_name(format!("{}.fn", name.text(source)));
                     let paths = &mut self.paths;
@@ -155,7 +166,7 @@ impl<'a> Package<'a> {
                         paths.len() - 1
                     });
                     self.imports
-                        .extend(ast.tree[names].iter().map(|&e| (id, from, name, e)));
+                        .extend(names.iter().map(|&e| (id, from, name, e)));
                 }
                 _ => {}
             }
@@ -163,12 +174,66 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
-    /// `general` stores every declared type in the same way.
-    pub(super) fn index(&self, general: bool) -> Result<Vec<Index<'_>>> {
-        let general = general || !self.library.is_empty();
+    fn link_library(
+        &mut self,
+        id: usize,
+        source: &str,
+        path: &[Name],
+        names: &[Exposure],
+    ) -> Result<()> {
+        let path = path.first().map_or("", |name| name.text(source));
+        for &item in names {
+            let name = item.exported.text(source);
+            let exported = EXPORTS.iter().find(|e| (e.0, e.1) == (path, name));
+            let Some(&(_, _, module)) = exported else {
+                let message = format!("can't import {name} from the library");
+                let file = self::source(&self.paths[id], source);
+                return Err(Diagnostic::new(message).at(&file, item.exported.0));
+            };
+            if let Some(module) = module {
+                self.used[module] = true;
+            }
+            self.library_imports.push((id, module, item));
+        }
+        Ok(())
+    }
+
+    /// The library types and constructors that a file can use.
+    fn prelude<'s, 'p>(
+        &'s self,
+        id: usize,
+        scopes: &[Index<'s>],
+        shared: &'p Prelude<'s>,
+    ) -> Result<Cow<'p, Prelude<'s>>> {
+        let mut prelude = Cow::Borrowed(shared);
+        for &(_, module, item) in self.library_imports.iter().filter(|i| i.0 == id) {
+            let source: &str = &self.files[id].source;
+            let [name, local] = [item.exported, item.local].map(|n| n.text(source));
+            if !name.starts_with(char::is_uppercase) {
+                continue;
+            }
+            prelude
+                .to_mut()
+                .import(self.packed(scopes, module), name, local, item.constructors);
+            if name != local && !prelude.has(local) {
+                return Err(format!("can't rename {name}").into());
+            }
+        }
+        Ok(prelude)
+    }
+
+    /// The index of a library module, or of the built-in types.
+    fn packed<'s, 'f>(&self, scopes: &'f [Index<'s>], module: Option<usize>) -> &'f Index<'s> {
+        let at = module.and_then(|m| self.library.iter().position(|&l| l == m));
+        &scopes[at.map_or(0, |at| at + 1)]
+    }
+
+    /// Index the library modules, after the built-in types. Return what later
+    /// files can use, and the first definition and type of the next file.
+    fn library(&self) -> Result<(Vec<Index<'_>>, Prelude<'_>, (usize, Ty))> {
         let mut scopes = Vec::with_capacity(1 + self.library.len() + self.files.len());
         scopes.push(Index::builtin());
-        let mut next = (scopes[0].defs.len(), crate::check::RECORD);
+        let mut next = (scopes[0].defs.len(), RECORD);
         let mut prelude = Prelude::default();
         for &i in &self.library {
             let module = &MODULES[i];
@@ -184,16 +249,25 @@ impl<'a> Package<'a> {
             )?;
             scope.library = true;
             for &(from, name) in module.imports {
-                let from = 1 + self.library.iter().position(|&m| m == from).unwrap_or(0);
-                let imported: &Index<'_> = &scopes[from];
+                let imported = self.packed(&scopes, Some(from));
                 scope.names.insert(name, imported.names[name]);
             }
-            scope.publish(module, &mut prelude);
+            if module.global {
+                scope.publish(module, &mut prelude);
+            }
             next = scope.end();
             scopes.push(scope);
         }
+        Ok((scopes, prelude, next))
+    }
+
+    /// `general` stores every declared type in the same way.
+    pub(super) fn index(&self, general: bool) -> Result<Vec<Index<'_>>> {
+        let general = general || !self.library.is_empty();
+        let (mut scopes, prelude, mut next) = self.library()?;
         let first = scopes.len();
-        for (file, path) in self.files.iter().zip(&self.paths) {
+        for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
+            let prelude = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
             let scope = index(path, &file.source, tokens, parsed, next, general, &prelude)?;
@@ -204,8 +278,25 @@ impl<'a> Package<'a> {
             return self.index(true);
         }
 
+        self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;
         Ok(scopes)
+    }
+
+    fn link_functions(&self, scopes: &mut [Index<'_>], first: usize) -> Result<()> {
+        for &(id, module, item) in &self.library_imports {
+            let scope = &scopes[first + id];
+            let [name, local] = [item.exported, item.local].map(|n| n.text(scope.source));
+            let function = self.packed(scopes, module).names.get(name).copied();
+            let taken = scope.declares(local) || scope.names.contains_key(local);
+            if taken {
+                return Err(scope.at(item.local.0, format!("invalid import {local}")));
+            }
+            if let Some(def) = function {
+                scopes[first + id].names.insert(local, def);
+            }
+        }
+        Ok(())
     }
 
     fn link(&self, scopes: &mut [Index<'_>]) -> Result<()> {

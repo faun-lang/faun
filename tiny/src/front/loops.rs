@@ -3,7 +3,7 @@ use super::{Arg, Front, Length::Local, Value, pairs::Member};
 use crate::check::{
     BOOL, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FAILED, FLAGS, INT, INTS, LAST, NAT, NUM,
     NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty,
-    Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
+    Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload, variable,
 };
 use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
@@ -255,8 +255,12 @@ impl Front<'_, '_> {
             return self.join_lists(xs, ty, next);
         }
         match op {
-            Swap | Append if matches!(t, INTS..=END_LIST) => self.extend_or_swap(xs, op, next),
-            Set | Update | Replace if matches!(t, INTS..=ROWS) => self.change_item(xs, op, next),
+            Swap | Append if matches!(t, INTS..=END_LIST | TEXTS) => {
+                self.extend_or_swap(xs, op, next)
+            }
+            Set | Update | Replace if matches!(t, INTS..=ROWS | TEXTS) => {
+                self.change_item(xs, op, next)
+            }
             _ => self.traverse(xs, ty, op, next),
         }
     }
@@ -596,17 +600,16 @@ impl Front<'_, '_> {
     fn pipeline(&mut self, mut input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
         let zero = self.ssa.int(0);
         let op = self.inputs_for_loop(&mut input, op, next)?;
-        let bound = input.bound;
         let (op, init, wanted) = self.loop_seed(op, ty, zero, next)?;
         let output = op.length().map(|length| {
-            let dst = self.ssa.host(Host::Array, &[zero, bound], NUMS);
+            let dst = self.ssa.host(Host::Array, &[zero, input.bound], NUMS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
-                self.set_length(dst, Local(bound));
+                self.set_length(dst, Local(input.bound));
             }
             dst
         });
 
-        let body = self.begin_loop(init, op, bound, zero, output, None)?;
+        let body = self.begin_loop(init, op, input.bound, zero, output, None)?;
         let acc = self.loop_value(&body);
         let x = self.loop_item(input, op, body.i)?;
         if input.collect {
@@ -632,6 +635,7 @@ impl Front<'_, '_> {
 
         match (op, output) {
             (TryFold, _) => self.try_fold(&body, result),
+            (Attempt, Some(dst)) => self.try_map(&body, dst, result),
             (Sort | SortOn, Some(dst)) => self.sort(&body, input.list, dst, result),
             (_, Some(dst)) => self.collect_loop(&body, op, dst, result),
             _ => self.finish_fold(&body, result),
@@ -642,13 +646,13 @@ impl Front<'_, '_> {
         match op {
             Times => self.apply(&[acc], next),
             FoldRight => self.apply(&[x, acc], next),
-            SortOn | TryEach | FlatMap => self.apply(&[x], next),
+            SortOn | TryEach | FlatMap | Attempt => self.apply(&[x], next),
             _ => self.apply(&[acc, x], next),
         }
     }
 
     fn blocks(&mut self, mut input: Input, ty: Ty, next: u16) -> Option<Value> {
-        matches!(input.list.1, INTS..=END_LIST).then_some(())?;
+        matches!(input.list.1, INTS..=END_LIST | TEXTS).then_some(())?;
         let width = self.typed(NAT, next)?;
         self.end_args()?;
         let Some(op) = self.each_block() else {
@@ -730,7 +734,7 @@ impl Front<'_, '_> {
                     _ => (v, t),
                 }
             }
-            Reverse | Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf
+            Reverse | Sort | SortOn | Map2 | Count | TryEach | Attempt | Map | FlatMap | KeepIf
             | KeepWhile => (zero, U64),
             Sum => (zero, ty),
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All)), BOOL), BOOL),
@@ -766,7 +770,7 @@ impl Front<'_, '_> {
         let dynamic = init.1 == TUPLE || op == TryEach || record.is_some() || stream.is_some();
         let checkpoint = self.restores(base, dynamic).then(|| self.ssa.checkpoint());
         let rows = self.row_slot(&self.members[base..]).filter(|_| folding);
-        let (header, i) = self.loop_header(base, op, (bound, zero, stream), rows.is_some(), init);
+        let (header, i) = self.loop_header(base, (bound, zero, stream), rows.is_some(), init);
         let line = i + 1 + (self.members.len() - base);
         let rows = rows.map(|slot| (slot, self.ssa.checkpoint(), self.ssa.row_updates));
         let acc = if record.is_some() {
@@ -848,7 +852,6 @@ impl Front<'_, '_> {
     fn loop_header(
         &mut self,
         base: usize,
-        op: Op,
         (bound, zero, stream): (Val, Val, Option<Val>),
         rows: bool,
         init: Value,
@@ -862,19 +865,11 @@ impl Front<'_, '_> {
                 }
             }
         }
-        // A singleton is already sorted and never calls its key function.
-        let trips = if op == SortOn {
-            let one = self.ssa.int(1);
-            let singleton = self.ssa.binary(Bin::Eq, bound, one, BOOL);
-            self.ssa.select(singleton, zero, bound, NAT)
-        } else {
-            bound
-        };
         let line = stream.map(|s| self.next_line(s));
         let start = line.map_or(zero, |l| l.1);
         let carried = self.members[base..].iter().map(|m| m.value);
         let carried = carried.chain(line.map(|l| (l.0, TEXT)));
-        let (header, i) = self.ssa.loop_start(trips, start, carried);
+        let (header, i) = self.ssa.loop_start(bound, start, carried);
         for (n, k) in slots.enumerate() {
             let slot = i + 1 + n;
             let t = self.types.root(self.members[k].value.1);
@@ -1068,8 +1063,41 @@ impl Front<'_, '_> {
         Some((body.acc.0, ty))
     }
 
+    /// Collect the values until a result is an error.
+    fn try_map(&mut self, body: &Loop, dst: Val, result: Value) -> Option<Value> {
+        let (v, t) = self.boxed(result)?;
+        self.payload(t)?;
+        let one = self.ssa.int(1);
+        let advanced = self.ssa.binary(Bin::Add, body.i, one, U64);
+        let test = self.succeeds(v, true);
+        let yes = self.ssa.start();
+        let value = self.success((v, t))?;
+        let value = self.boxed(value)?;
+        self.ssa.store(dst, body.i, value.0);
+        let no = self.ssa.start();
+        let length = self.ssa.int(-1);
+        self.ssa.store(dst, length, body.i);
+        let next = ((yes, [advanced, body.zero]), (no, [body.bound, one]));
+        let step = self.ssa.join(test, next.0, next.1, [U64, U64]);
+        self.ssa.loop_jump(body.header, step, [step + 1]);
+
+        let test = self.ssa.binary(Bin::Eq, body.acc.0, body.zero, BOOL);
+        let yes = self.ssa.start();
+        let list = self.list_with(dst, value)?;
+        let list = self.succeed(list, FAILED)?;
+        let no = self.ssa.start();
+        let missing = self.missing();
+        self.join(test, (yes, list), (no, missing))
+    }
+
     fn sort(&mut self, body: &Loop, (v, t): Value, dst: Val, result: Value) -> Option<Value> {
         let key = self.types.root(result.1);
+        if !integer(key) && !variable(key) {
+            self.types.fix(key)?;
+            let keys = self.collect_loop(body, Map, dst, result)?;
+            let def = self.library_def(crate::standard::lookup("list", "sort_by_keys")?)?;
+            return self.invoke_values(def, &[(v, t), keys]);
+        }
         let sort = if matches!(key, U8 | U16 | U32 | U64) {
             Host::Sort
         } else {
@@ -1111,7 +1139,7 @@ impl Front<'_, '_> {
             self.ssa.loop_end(body.header, body.i, [body.i + 1]);
         }
         if op == FlatMap {
-            matches!(ty, INTS..=END_LIST).then_some(())?;
+            matches!(ty, INTS..=END_LIST | TEXTS).then_some(())?;
             let list = self.ssa.host(Host::Flatten, &[dst], ty);
             return Some(self.with_items(list, ty, self.link(result.0)));
         }
@@ -1293,7 +1321,7 @@ impl Front<'_, '_> {
             return self.referenced(args, next);
         }
         let name = self.take(Ident)?;
-        let (Arg::Callback(def), _) = self.lookup(name)? else {
+        let (Arg::Callback(def), _) = self.argument_named(name)? else {
             return None;
         };
         self.invoke_values(def, args)

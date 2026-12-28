@@ -1,0 +1,6 @@
+# A function that only the new compiler uses, compiled as part of `list.fn`.
+
+# Sorts by keys that have already been computed, one for each value.
+sort_by_keys : (List(a), List(k)) -> List(a) where Ordered(k)
+sort_by_keys(values, keys) ->
+  merge_sort(keys.zip(values), |(key, _)| key).map(|(_, value)| value)

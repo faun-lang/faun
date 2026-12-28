@@ -200,8 +200,9 @@ impl Front<'_, '_> {
                 self.types.argument(t, U32)?;
                 (v, U64)
             }
-            Op::RoundWord => {
-                self.types.unify(t, U64)?;
+            Op::RoundWord | Op::RoundU32 => {
+                let word = if op == Op::RoundWord { U64 } else { U32 };
+                self.types.argument(t, word)?;
                 (self.ssa.host(Host::RoundWord, &[v], F64), F64)
             }
             Op::FromInt => {

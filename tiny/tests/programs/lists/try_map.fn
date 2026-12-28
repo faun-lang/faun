@@ -1,0 +1,28 @@
+# Collect results until the first error
+Row = {name: Str, size: Nat}
+
+row : Str -> Result(Row, [Malformed])
+row(text) -> (
+  text.split("=") is [name, size] else return Error(Malformed)
+  Ok({name, size: Nat.from_str(size)?})
+)
+
+total : List(Str) -> Nat
+total(lines) -> lines.try_map(row) is (
+  Ok(rows) then rows.map(.size).sum()
+  Error(_) then 1000
+)
+
+main!(host) -> (
+  a = total(["a=1", "b=20"])
+  b = total(["a=1", "b", "c=3"])
+  c = total([])
+  host.println!("${a} ${b} ${c}")
+  ["x", "y"].try_map(|text| Ok(text.concat("!"))) is Ok(texts) else return host.exit!(1)
+  host.print_lines!(texts)
+  numbers = List.range(5).keep_if(|n| n > 1)
+  numbers.try_map(|n| if n < 9 then Ok((n, n + 1)) else Error(Malformed)) is Ok(pairs)
+    else return host.exit!(1)
+  host.println!("${pairs.map(|(n, next)| n * next).sum()}")
+  host.exit!(0)
+)

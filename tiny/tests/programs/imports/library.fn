@@ -1,0 +1,14 @@
+# Names from the library that aren't in the prelude
+import faun {Reverse: Down, Map: Table, Ip.*}
+import faun.combinatorics {product2: pairs, permutations}
+
+main!(host) -> (
+  text = Down("b") < Down("a")
+  host.println!("${Down(1) < Down(2)} ${text}")
+  host.print_lines!(pairs([1, 2], ["a", "b"]).map(|(n, letter)| "${n}${letter}"))
+  host.println!("${permutations([1, 2, 3], 2).size()}")
+  host.println!("${Table.empty.insert(1, 2).size()} ${Map.empty.insert(3, 4).size()}")
+  home = V4(0x7f000001)
+  host.println!("${home == V4(1)} ${home == V4(0x7f000001)}")
+  host.exit!(0)
+)

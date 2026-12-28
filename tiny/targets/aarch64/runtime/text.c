@@ -35,17 +35,17 @@ ROUTINE u64 write_bytes(Heap *h, u64 *list) {
   return 0;
 }
 
-// Print a double with this many digits after the decimal point. Multiply the
-// significand by 2^e, or by 5^-e and move the decimal point.
-ROUTINE u64 print_fixed(Heap *h, u64 bits, i64 places) {
-  u8 text[2048], *at = text + sizeof text;
+// Write a double with this many digits after the decimal point, and return where
+// it starts. Multiply the significand by 2^e, or by 5^-e and move the decimal
+// point.
+static u8 *write_fixed(u8 *at, u64 bits, i64 places) {
   u64 significand = bits << 12 >> 12;
   i64 exponent = bits << 1 >> 53, point = places;
   if (exponent == 2047) {
     u64 infinity = 0x7974696e69666e49;  // "Infinity"
     if (significand) {
       *--at = 'N', *--at = 'a', *--at = 'N';
-      return write_all(at, 3);
+      return at;
     }
     for (int i = 56; i >= 0; i -= 8) *--at = infinity >> i;
   } else {
@@ -92,7 +92,17 @@ ROUTINE u64 print_fixed(Heap *h, u64 bits, i64 places) {
     }
   }
   if (bits >> 63) *--at = '-';
-  return write_all(at, text + sizeof text - at);
+  return at;
+}
+
+ROUTINE u64 print_fixed(Heap *h, u64 bits, i64 places) {
+  u8 buffer[2048], *end = buffer + sizeof buffer, *at = write_fixed(end, bits, places);
+  return write_all(at, end - at);
+}
+
+ROUTINE u64 *fixed_text(Heap *h, u64 bits, i64 places) {
+  u8 buffer[2048], *end = buffer + sizeof buffer, *at = write_fixed(end, bits, places);
+  return text_of(h, at, end - at);
 }
 
 // -0 is below +0, and every NaN is equal and above the rest. Compiled code has

@@ -6,11 +6,14 @@ mod shape;
 type Pattern = &'static [(Kind, u8)];
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
-/// A library module that a program compiles if it names one of the types.
+/// A library module that a program compiles if it names one of the types, or
+/// imports something from the module.
 pub(crate) struct Module {
     pub(crate) name: &'static str,
+    /// Whether every program can use the types without an import.
+    pub(crate) global: bool,
     pub(crate) types: &'static [&'static str],
-    /// The constructors that every program can use without an import.
+    /// The constructors that programs can use.
     pub(crate) constructors: &'static [&'static str],
     /// The modules that this one uses. They come before it.
     pub(crate) needs: &'static [usize],
@@ -30,9 +33,11 @@ pub(crate) enum Length {
 
 impl Op {
     pub(crate) const fn length(self) -> Option<Length> {
-        use Op::{Map, MapWithState, Reverse, RunningFold, Sort, SortOn};
+        use Op::{Attempt, Map, MapWithState, Reverse, RunningFold, Sort, SortOn};
         match self {
-            Map | Reverse | Sort | SortOn | RunningFold | MapWithState => Some(Length::Input),
+            Attempt | Map | Reverse | Sort | SortOn | RunningFold | MapWithState => {
+                Some(Length::Input)
+            }
             Self::Map2 => Some(Length::Minimum),
             Self::KeepIf | Self::KeepWhile => Some(Length::AtMostInput),
             Self::FlatMap => Some(Length::SumOfLengths),

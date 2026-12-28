@@ -60,7 +60,7 @@ const OPEN: Ty = 1 << 30;
 
 // Concrete types never need a union-find entry.
 const FIRST: Ty = LAST + 1;
-const fn variable(t: Ty) -> bool {
+pub(super) const fn variable(t: Ty) -> bool {
     t >= FIRST && t < OPEN
 }
 fn slot(t: Ty) -> usize {

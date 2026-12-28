@@ -700,7 +700,9 @@ Two private callbacks with the same spelling keep distinct numbers.
 Only unresolved argument types, including either member of a pair,
 trigger the guard against an unbounded cycle of new specializations.
 All loaded files have their imports and exports checked. Use explicit
-sibling imports such as `import ops {apply}` or `import ops {apply: run}`.
+sibling imports such as `import ops {apply}` or `import ops {apply: run}`. `import faun {Reverse}`
+and `import faun.combinatorics {product2}` import from the [packed
+library](#library-types).
 Loading and checking use one thread.
 
 ## Filter, map and sum
@@ -866,6 +868,12 @@ the type declares its own.
 tests. It keeps the tokens it already read to find module dependencies.
 A program that names one of these types compiles its module, and those
 that the module uses, like the program's own files.
+
+A module that the prelude doesn't have, such as the one with `Reverse`, is
+packed too. Only the files that import its names can use them.
+
+Sorting by numbers calls a routine of the runtime. Any other key goes through
+[sort.fn](library/sort.fn), which uses the library's merge sort.
 
 An insert changes the lists of a `Map` in place unless [another value
 shares them](#marking-shared-values).

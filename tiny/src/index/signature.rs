@@ -313,6 +313,12 @@ impl<'a> Index<'a> {
         let &[value, errors] = args else {
             return None;
         };
+        // No value stores its error, so a function with any error is the same.
+        if let Some((name, _)) = named(self.source, tree[errors])
+            && name.starts_with(char::is_lowercase)
+        {
+            return Some(value);
+        }
         let ast::Type::Variants {
             constructors,
             open: false,
@@ -385,11 +391,11 @@ impl<'a> Index<'a> {
                     arrow: ast::Arrow::Pure,
                     ..
                 } if !returns => {
+                    // The arguments of a generic type go before all of these.
+                    let mut types = self.atoms(tree, &tree[parameters], &mut vars)?;
+                    types.push(self.atom(tree, result, &mut vars)?);
                     let offset = self.signatures.len().try_into().ok()?;
-                    for &param in tree[parameters].iter().chain([&result]) {
-                        let t = self.atom(tree, param, &mut vars)?;
-                        self.signatures.push(t);
-                    }
+                    self.signatures.extend(types);
                     Type::Callback(offset, parameters.len().try_into().ok()?)
                 }
                 _ => self.atom(tree, id, &mut vars)?,

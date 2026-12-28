@@ -1,0 +1,17 @@
+# error: can't import Missing from the library at main.fn:1:14
+import faun {Missing}
+main!(h) -> h.exit!(0)
+
+# error: can't import Host from the library at main.fn:1:19
+import faun.host {Host}
+main!(h) -> h.exit!(0)
+
+# error: invalid import Reverse at main.fn:1:14
+import faun {Reverse}
+Reverse : [Up, Down]
+main!(h) -> h.exit!(0)
+
+# error: invalid import product2 at main.fn:1:28
+import faun.combinatorics {product2}
+product2(a) -> a
+main!(h) -> h.exit!(0)
