@@ -117,7 +117,7 @@ fn signature(routine: Host) -> (&'static [Ty], Ty) {
         Host::ReadAll => (&[WORDS], WORDS),
         // `Program::fits` compares the two types.
         Host::Flatten => (&[ANY], LIST),
-        Host::RecordAlloc => (&[INT], ANY),
+        Host::RecordAlloc => (&[INT, INT], ANY),
         Host::Divide | Host::UDivide | Host::Freeze | Host::CompareF64 => {
             unreachable!("only the back end calls {routine:?}")
         }
