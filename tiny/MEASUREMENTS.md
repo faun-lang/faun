@@ -1,5 +1,29 @@
 # Native benchmark measurements
 
+Each section describes the revision that it was written for. The commands, scripts
+and paths in the older sections are from before the compiler was split into crates.
+[The README](README.md) has the current ones.
+
+## Splitting the compiler into crates
+
+The compiler now calls its target through a trait object, once for each function.
+We compared it with `0ac3a46b4`, the revision before the split. Both compilers
+write the same bytes for the 223 programs that they can build among this
+repository's Faun files and the benchmarks at `88f7d1b`.
+
+We built each of the 40 supported benchmark programs 120 times with the `tiny`
+profile and static linking, in random order on one logical CPU. We also built ten
+generated programs of 4,000 to 8,000 lines 101 times each.
+
+| Input | Ratio of build times |
+|---|---:|
+| 40 benchmark programs, median | 0.997 |
+| 10 generated programs, median | 1.000 |
+| 10 generated programs, range | 0.996 to 1.008 |
+
+A second copy of the old compiler took 0.995 times as long as the first on the
+benchmark programs.
+
 ## Several data types
 
 The compiler can now build programs with several data types, fields of any
@@ -286,7 +310,7 @@ handling flat signatures in the head scan helps most.
 
 ### Which types keep a body alive
 
-In [late-integer.fn](cases/late-integer.fn) a call in a later branch
+In [late_integer.fn](tests/programs/basics/late_integer.fn) a call in a later branch
 constrains an earlier subtraction to `Int`. The previous compiler
 chose `Nat` too soon and rejected the program. Stock and Tiny now
 both exit with status 4. We removed the function number that tried to
@@ -385,7 +409,7 @@ lines per second, counting signatures. A separate 31-trial run gave a
 median ratio of 0.997. That run included a third build with the traversal
 call path marked cold. Its ratio was 1.005, so we left out the hint.
 
-The new workloads in [throughput.py](throughput.py) use 51 trials and
+The new workloads in `throughput.py` use 51 trials and
 12 levels. Times below are milliseconds. The first pair isolates one
 unused two-clause definition.
 The second pair calls the same function at 2,048 leaves. Exchanging
@@ -418,7 +442,7 @@ to 13,387 physical lines and from 2,578,376 to 2,579,216 bytes.
 
 ## User-defined list loops
 
-At `4f8a6fd7a`, [the traversal suite](traversals.py) compares 16 pairs of
+At `4f8a6fd7a`, the traversal suite compares 16 pairs of
 programs twice, with generic signatures and with inferred types. All 32
 pairs produce byte-identical executables. Each runs on seven inputs against
 stock. At `454f61768` we tested the first nine pairs in both
@@ -881,7 +905,7 @@ program medians rose from **0.928 to 0.936 ms**. The pooled median
 over 1,220 builds per compiler fell from 0.958 to 0.951 ms. These
 small differences went in opposite directions.
 
-On the ten generated workloads in [throughput.py](throughput.py) we
+On the ten generated workloads in `throughput.py` we
 kept 41 trials each. The median ratio of new to old wall time was
 0.991. Inferred trees took 5.1% longer and declared named callbacks
 took 3.8% less time. Throughput ranged from 728 thousand to 1.95
@@ -963,7 +987,7 @@ and Particles from 24.33 to 16.89 ms. Shortest Path went from 0.29 to
 
 ### Generated workloads
 
-Run [throughput.py](throughput.py) once with the defaults and once
+Run `throughput.py` once with the defaults and once
 each with `--callbacks`, `--bindings` and `--lambdas`. We used 31 trials
 with the other builds passed as repeated `--baseline` arguments. Each
 image ran with its expected exit status. The table shows milliseconds
@@ -990,7 +1014,7 @@ bindings remain the slowest workload per line.
 The differential suites also passed with the new allocator. An extra
 stress run checked 292 programs on 17 inputs each against stock,
 including register spills, pair returns, tail calls and wide arguments.
-[lists.py](lists.py) keeps two of these cases. The stress inputs kept
+`lists.py` keeps two of these cases. The stress inputs kept
 integer intermediates within one machine word. Squaring 4,294,967,296
 as an `Int` still gives zero where stock prints 18,446,744,073,709,551,616.
 We did not run the full-size benchmark inputs in this comparison.
@@ -1005,7 +1029,7 @@ CRC32, SHA-256 and BLAKE3 use the new word operations and list traversals.
 
 The benchmark checkout was `88f7d1bce`. We used the same separate
 stock build from main at `8035d5461`, Rust 1.99.1 and locked release
-builds on Linux x86-64. Run [benchmarks.py](benchmarks.py) with
+builds on Linux x86-64. Run `benchmarks.py` with
 `--census` to check all roots and with `--runs 9` for the comparisons
 and timings. The harness checks each program's saved answer and compares
 additional inputs with stock. It generates stdin with the benchmark
@@ -1049,7 +1073,7 @@ Sudoku took 52.8 ms to run against 1.3 ms for stock and BLAKE3 took
 
 ### Generated workloads
 
-[throughput.py](throughput.py) ran the same three builds in shuffled
+`throughput.py` ran the same three builds in shuffled
 order for 31 trials. Each row shows median wall milliseconds and the
 current rate in thousands of physical lines per second. Pass the
 recovered binary as the first `--baseline` and the previous branch as
@@ -1085,7 +1109,7 @@ passed with optional recognition disabled. Renaming 70 library methods
 in a private rebuild preserved all 20 images byte for byte. The checks
 for changes to method bodies and helper dependencies passed.
 
-[Text tests](text.py) compare stdout, stderr and exit status on raw
+Text tests compare stdout, stderr and exit status on raw
 bytes, malformed UTF-8, CRLF across buffer boundaries, long lines and
 a final line without a newline. One test exposed a wrong answer during
 development. Updating an array of three letters changed a string to
@@ -1177,7 +1201,7 @@ The table gives median wall milliseconds for 31 shuffled trials per
 generated workload, followed by the new rate in thousands of physical
 lines per second. Every emitted program ran and returned the expected
 result. To reproduce the comparison, pass `--baseline` twice to
-[throughput.py](throughput.py), first with the recovered compiler and
+`throughput.py`, first with the recovered compiler and
 then the verified one. Run it with `--runs 31` alone and again with
 each of `--callbacks`, `--bindings` and `--lambdas`.
 
@@ -1999,7 +2023,7 @@ script and its three modules `catalogue.rs`, `intrinsics.rs` and
 `recipes.rs`. That is 448 more lines than the previous build. The
 binary grew by 3,608 bytes to 2,089,560 bytes.
 
-The [library checks](rebuild.py) use a private copy of the workspace.
+The library checks use a private copy of the workspace.
 After the first build, only Faun files change. The original catalogue
 contains 1,790 entries. It has 46 recognized operations and 11 compiled
 scalar expressions, including some identities. The other entries have
