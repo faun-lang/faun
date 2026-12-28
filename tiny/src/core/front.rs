@@ -508,7 +508,8 @@ impl<'a, 's> Front<'a, 's> {
             }
             let result = self.array(base, list)?;
             self.ssa.finish([result]);
-        } else if let Some(((a, _), (b, _))) = self.parts((body, ty)) {
+        } else if matches!(ty, PAIR | TRY_PAIR) {
+            let ((a, _), (b, _)) = self.parts(body);
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
         } else {

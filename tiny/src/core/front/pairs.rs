@@ -24,46 +24,37 @@ impl Front<'_, '_> {
 
     pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
         let start = self.members.len();
-        let (&tail, head) = fields.split_last()?;
-        let pair = fields.len() == 2 && tail.1 != TUPLE;
-        for &value in head {
-            self.types.field(value.1, pair)?;
-            self.members.push(Member { value, width: 0 });
-        }
-        if tail.1 == TUPLE {
-            self.members.extend_from_within(self.components(tail.0));
-        } else {
-            self.types.field(tail.1, pair)?;
-            self.members.push(Member {
-                value: tail,
-                width: 0,
-            });
+        let tail = fields.last()?;
+        let pair = fields.len() == 2 && !matches!(tail.1, PAIR | TUPLE);
+        for (i, &value) in fields.iter().enumerate() {
+            if i + 1 == fields.len() && matches!(value.1, PAIR | TUPLE) {
+                let nested = self.components(value.0);
+                for field in &self.members[nested.clone()] {
+                    self.types.scalar(field.value.1)?;
+                }
+                self.members.extend_from_within(nested);
+            } else {
+                self.types.field(value.1, pair)?;
+                self.members.push(Member { value, width: 0 });
+            }
         }
         self.members[start].width = narrow(self.members.len() - start);
         Some((Val::new(start), if pair { PAIR } else { TUPLE }))
     }
 
-    pub(super) fn split(&self, v: Value) -> Option<(Value, Value)> {
-        (v.1 == PAIR).then_some(())?;
-        self.parts(v)
-    }
-
-    pub(super) fn parts(&self, (v, t): Value) -> Option<(Value, Value)> {
-        matches!(t, PAIR | TRY_PAIR).then(|| {
-            (
-                self.members[v.index()].value,
-                self.members[v.index() + 1].value,
-            )
-        })
+    pub(super) fn parts(&self, v: Val) -> (Value, Value) {
+        let i = v.index();
+        (self.members[i].value, self.members[i + 1].value)
     }
 
     /// Pass a value as argument `i` of a definition. One that names its types
     /// needs a list in place of a range.
     pub(super) fn pass(&mut self, v: Value, def: DefId, i: usize, concrete: bool) -> Option<Arg> {
         let v = if concrete { self.materialize(v) } else { v };
-        if let Some((a, b)) = self.split(v) {
-            self.inputs.extend([a.0, b.0]);
-            let (x, y) = (self.settle(a, NUM)?, self.settle(b, NUM)?);
+        if v.1 == PAIR {
+            let (left, right) = self.parts(v.0);
+            self.inputs.extend([left.0, right.0]);
+            let (x, y) = (self.settle(left, NUM)?, self.settle(right, NUM)?);
             return Some(Arg::Pair(self.types.root(x), self.types.root(y)));
         }
         self.inputs.push(v.0);
@@ -81,7 +72,8 @@ impl Front<'_, '_> {
 
     // A base clause can establish both result slots before a recursive call.
     pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
-        if let Some((a, b)) = self.parts(value) {
+        if matches!(value.1, PAIR | TRY_PAIR) {
+            let (a, b) = self.parts(value.0);
             let expected = self.results.get(&id).map_or((NUM, NUM), |&r| r);
             let (a, b) = (self.settle(a, expected.0)?, self.settle(b, expected.1)?);
             self.types.unify(self.instances[id].result, value.1)?;
@@ -135,7 +127,12 @@ impl Front<'_, '_> {
         for (i, k) in self.components(v).enumerate() {
             self.separator(i)?;
             if i > 0 && self.members[k].width != 0 {
-                self.pattern((Val::new(k), TUPLE))?;
+                let nested = if self.members[k].width == 2 {
+                    PAIR
+                } else {
+                    TUPLE
+                };
+                self.pattern((Val::new(k), nested))?;
                 break;
             }
             self.pattern(self.members[k].value)?;

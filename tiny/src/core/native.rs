@@ -424,10 +424,12 @@ impl Code {
         // Parameters that nothing reads need none.
         let mut used = 0_u32;
         let homes = &mut self.homes;
-        f.loop_inputs(header, index, |v| match v.index().checked_sub(first.index()) {
-            None => homes.outside(v),
-            Some(p) if p < params => used |= 1 << p.min(31),
-            Some(_) => {}
+        f.loop_inputs(header, index, |v| {
+            match v.index().checked_sub(first.index()) {
+                None => homes.outside(v),
+                Some(p) if p < params => used |= 1 << p.min(31),
+                Some(_) => {}
+            }
         });
         used
     }

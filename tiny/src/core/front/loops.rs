@@ -1,5 +1,5 @@
 //! A range travels as its length. A materialized list starts with its length.
-use super::{Arg, Front, Length::Local, Value};
+use super::{Arg, Front, Length::Local, Value, pairs::Member};
 use crate::check::{
     BOOL, BYTES, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS, LAST, NAT, NUM,
     NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty,
@@ -503,7 +503,6 @@ struct Loop {
     output: Option<Val>,
     checkpoint: Option<Val>,
     rows: Option<(usize, Val, usize)>,
-    fields: std::ops::Range<usize>,
 }
 
 impl Front<'_, '_> {
@@ -637,25 +636,23 @@ impl Front<'_, '_> {
             TRY_PAIR => return None,
             PAIR if !folding => return None,
             PAIR | TUPLE => self.members.extend_from_within(self.components(init.0)),
-            _ => self.members.push(super::pairs::Member {
+            _ => self.members.push(Member {
                 value: init,
                 width: 1,
             }),
         }
-        let fields = base..self.members.len();
+        let slots = &mut self.members[base..];
         let mut dynamic = init.1 == TUPLE || op == TryEach;
-        for field in &mut self.members[fields.clone()] {
-            let (_, t) = &mut field.value;
-            *t = self.types.open(*t);
-            dynamic |= matches!(self.types.layout(*t), RECORD..=ROWS | EMPTY);
+        for field in slots {
+            field.value.1 = self.types.open(field.value.1);
+            dynamic |= matches!(self.types.layout(field.value.1), RECORD..=ROWS | EMPTY);
         }
         let checkpoint = dynamic.then(|| self.ssa.checkpoint());
-        let slots = &self.members[fields.clone()];
-        let rows = self.row_slot(slots).filter(|_| folding);
-        let (header, i) = self.loop_header(fields.clone(), op, bound, zero, rows.is_some());
+        let rows = self.row_slot(&self.members[base..]).filter(|_| folding);
+        let (header, i) = self.loop_header(base, op, bound, zero, rows.is_some(), init);
         let rows = rows.map(|slot| (slot, self.ssa.checkpoint(), self.ssa.row_updates));
-        let acc = if fields.len() == 1 {
-            self.members[base].value
+        let acc = if self.members.len() == base + 1 {
+            self.members.pop()?.value
         } else {
             (Val::new(base), init.1)
         };
@@ -668,11 +665,10 @@ impl Front<'_, '_> {
             output,
             checkpoint,
             rows,
-            fields,
         })
     }
 
-    fn row_slot(&self, slots: &[super::pairs::Member]) -> Option<usize> {
+    fn row_slot(&self, slots: &[Member]) -> Option<usize> {
         let (v, slot) = match slots {
             [x] if x.value.1 == ROWS => (x.value.0, 1),
             [x, y] if x.value.1 == ROWS && self.scalar(y.value.1) => (x.value.0, 1),
@@ -684,25 +680,23 @@ impl Front<'_, '_> {
 
     fn loop_header(
         &mut self,
-        slots: std::ops::Range<usize>,
+        base: usize,
         op: Op,
         bound: Val,
         zero: Val,
         rows: bool,
+        init: Value,
     ) -> (BlockId, Val) {
         // Each list slot needs a distinct copy, even for a fold over (xs, xs).
+        let slots = base..self.members.len();
         let state = slots.len() == 1 && matches!(op, Fold | FoldRight | Times);
-        let mut sources = [Val::NONE; 2];
-        for (n, k) in slots.clone().enumerate() {
+        for k in slots.clone() {
             let (v, t) = self.members[k].value;
             if matches!(self.types.root(t), INTS..=FLAGS)
                 || t == ROWS && rows
                 || state && self.owns_state(t)
             {
                 self.members[k].value.0 = self.copy_buffer(v, t);
-            }
-            if let Some(source) = sources.get_mut(n) {
-                *source = v;
             }
         }
         // A singleton is already sorted and never calls its key function.
@@ -713,17 +707,18 @@ impl Front<'_, '_> {
         } else {
             bound
         };
-        let (header, i) = self.ssa.loop_start(
-            trips,
-            zero,
-            self.members[slots.clone()].iter().map(|m| m.value),
-        );
+        let (header, i) =
+            self.ssa
+                .loop_start(trips, zero, self.members[base..].iter().map(|m| m.value));
         for (n, k) in slots.enumerate() {
             let slot = i + 1 + n;
             let t = self.types.root(self.members[k].value.1);
-            if let Some(&source) = sources.get(n)
-                && self.open(source, t)
-            {
+            let source = if init.1 == PAIR {
+                self.members[init.0.index() + n].value.0
+            } else {
+                init.0
+            };
+            if init.1 != TUPLE && self.open(source, t) {
                 self.item(source, t);
                 self.with_items(slot, t, self.link(source));
             }
@@ -890,8 +885,7 @@ impl Front<'_, '_> {
 
     fn try_fold(&mut self, body: &Loop, result: Value) -> Option<Value> {
         let ty = self.types.root(result.1);
-        let first = body.acc;
-        let state = self.state(body.i + 1, first.1, (result.0, payload(ty)?))?;
+        let state = self.state(body.acc, (result.0, payload(ty)?))?;
         (crate::check::result(self.types.root(state))? == ty).then_some(())?;
         let missing = self.ssa.int(-1);
         let failed = self.ssa.binary(Bin::Eq, result.0, missing, BOOL);
@@ -924,8 +918,9 @@ impl Front<'_, '_> {
 
     fn collect_loop(&mut self, body: &Loop, op: Op, dst: Val, result: Value) -> Option<Value> {
         if op == MapWithState {
-            let (state, value) = self.split(result)?;
-            let ty = self.state(body.i + 1, body.acc.1, state)?;
+            (result.1 == PAIR).then_some(())?;
+            let (state, value) = self.parts(result.0);
+            let ty = self.state(body.acc, state)?;
             self.ssa.store(dst, body.i, value.0);
             let (_, list) = self.list_with(dst, value)?;
             if let Some(mark) = body.checkpoint
@@ -939,7 +934,7 @@ impl Front<'_, '_> {
         let mut ty = self.types.root(result.1);
         self.ssa.store(dst, body.i, result.0);
         if op == RunningFold {
-            ty = self.state(body.i + 1, body.acc.1, result)?;
+            ty = self.state(body.acc, result)?;
             self.ssa.loop_end(body.header, body.i, [result.0]);
         } else {
             self.ssa.loop_end(body.header, body.i, [body.i + 1]);
@@ -953,44 +948,36 @@ impl Front<'_, '_> {
     }
 
     fn finish_fold(&mut self, body: &Loop, result: Value) -> Option<Value> {
-        let fields = body.fields.clone();
-        let next = match result.1 {
-            PAIR | TUPLE if result.1 == body.acc.1 => self.components(result.0),
-            PAIR | TUPLE | TRY_PAIR => return None,
-            _ => {
-                self.members.push(super::pairs::Member {
-                    value: result,
-                    width: 1,
-                });
-                self.members.len() - 1..self.members.len()
+        if matches!(body.acc.1, PAIR | TUPLE) {
+            (result.1 == body.acc.1).then_some(())?;
+            let next = self.components(result.0);
+            let current = self.components(body.acc.0);
+            (current.len() == next.len()).then_some(())?;
+            for (x, y) in current.zip(next.clone()) {
+                let (start, end) = (self.members[x], self.members[y]);
+                (start.width == end.width).then_some(())?;
+                self.members[x].value.1 = self.state(start.value, end.value)?;
             }
-        };
-        (fields.len() == next.len()).then_some(())?;
-        for (x, y) in fields.clone().zip(next.clone()) {
-            let a = self.members[x];
-            let b = self.members[y];
-            (a.width == b.width).then_some(())?;
-            self.members[x].value.1 = self.state(a.value.0, a.value.1, b.value)?;
+            if let Some(mark) = body.checkpoint {
+                let zero = (body.zero, U64);
+                let (x, y) = if result.1 == PAIR {
+                    self.parts(result.0)
+                } else {
+                    (zero, zero)
+                };
+                self.restore_fold(body, mark, x, y);
+            }
+            let args = self.members[next].iter().map(|m| m.value.0);
+            self.ssa.loop_end(body.header, body.i, args);
+            return Some(body.acc);
         }
+        (!matches!(result.1, PAIR | TRY_PAIR | TUPLE)).then_some(())?;
+        let ty = self.state(body.acc, result)?;
         if let Some(mark) = body.checkpoint {
-            let zero = (body.zero, U64);
-            let (x, y) = match &self.members[next.clone()] {
-                [a] => (a.value, zero),
-                [a, b] => (a.value, b.value),
-                _ => (zero, zero), // Wide tuples only hold scalars.
-            };
-            self.restore_fold(body, mark, x, y);
+            self.restore_fold(body, mark, result, (body.zero, U64));
         }
-        self.ssa.loop_end(
-            body.header,
-            body.i,
-            self.members[next].iter().map(|m| m.value.0),
-        );
-        Some(if fields.len() == 1 {
-            self.members[fields.start].value
-        } else {
-            body.acc
-        })
+        self.ssa.loop_end(body.header, body.i, [result.0]);
+        Some((body.acc.0, ty))
     }
 
     fn restore_fold(&mut self, body: &Loop, mark: Val, x: Value, y: Value) {
@@ -1018,7 +1005,7 @@ impl Front<'_, '_> {
     }
 
     // The type of a loop's state after a step.
-    fn state(&mut self, slot: Val, start: Ty, next: Value) -> Option<Ty> {
+    fn state(&mut self, (slot, start): Value, next: Value) -> Option<Ty> {
         let (t, link) = self.either((slot, start), next)?;
         self.ssa.refine(slot, t);
         self.with_items(slot, t, link);
