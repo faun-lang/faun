@@ -43,11 +43,11 @@ impl Front<'_, '_> {
         let t = self.types.root(t);
         matches!(t, INTS..=END_LIST | TEXTS).then_some(())?;
         self.expect_method(ty::LIST, Op::Each)?;
-        let n = self.bound(v);
+        let length = self.bound(v);
         let zero = self.ssa.int(0);
         // The only result of each iteration is the text already written.
         let mark = self.ssa.host(Host::Checkpoint, &[], U64);
-        let (header, i) = self.ssa.loop_start(n, zero, []);
+        let (header, i) = self.ssa.loop_start(length, zero, []);
         let x = self.read((v, t), i)?;
         let base = self.locals.len();
         self.eat(Bar)?;
@@ -157,27 +157,11 @@ impl Front<'_, '_> {
                     continue;
                 }
                 self.eat(InterpolationEnd)?;
-                let print = match t {
-                    TEXT => Host::WriteBytes,
-                    U64 | U32 | U16 | U8 => Host::PrintWord,
-                    INT => Host::PrintInt,
-                    _ => {
-                        self.types.unify(t, NAT)?;
-                        Host::PrintInt
-                    }
-                };
+                let part = self.interpolation(v, t, direct)?;
                 if direct {
-                    self.ssa.host(print, &[v], U64);
                     continue;
                 }
-                if t == TEXT {
-                    v
-                } else {
-                    let signed = self
-                        .ssa
-                        .bind(Inst::Num(i64::from(print == Host::PrintInt)), BOOL);
-                    self.ssa.host(Host::NumberText, &[v, signed], TEXT)
-                }
+                part
             };
             result = Some(result.map_or(part, |v| self.ssa.host(Host::Concat, &[v, part], TEXT)));
         }
@@ -185,6 +169,28 @@ impl Front<'_, '_> {
             Val::NONE
         } else {
             result.unwrap_or_else(|| self.ssa.literal([], TEXT))
+        })
+    }
+
+    fn interpolation(&mut self, v: Val, t: Ty, direct: bool) -> Option<Val> {
+        let print = match t {
+            TEXT => Host::WriteBytes,
+            U64 | U32 | U16 | U8 => Host::PrintWord,
+            INT => Host::PrintInt,
+            _ => {
+                self.types.unify(t, NAT)?;
+                Host::PrintInt
+            }
+        };
+        Some(if direct {
+            self.ssa.host(print, &[v], U64)
+        } else if t == TEXT {
+            v
+        } else {
+            let signed = self
+                .ssa
+                .bind(Inst::Num(i64::from(print == Host::PrintInt)), BOOL);
+            self.ssa.host(Host::NumberText, &[v, signed], TEXT)
         })
     }
 

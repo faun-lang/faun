@@ -113,7 +113,7 @@ impl<'a> Front<'a, '_> {
         self.eat(RBrace)?;
         let values = &values[..count];
         let file = self.frame.file;
-        let mut ty = match (owner, spread) {
+        let ty = match (owner, spread) {
             (Some(t), None) | (None, Some((_, t))) => t,
             (Some(_), Some(_)) => return None,
             (None, None) => {
@@ -125,21 +125,25 @@ impl<'a> Front<'a, '_> {
                 layouts.next().is_none().then_some(ty)?
             }
         };
+        self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())
+    }
+    fn fill_record(
+        &mut self,
+        ty: Ty,
+        values: &[(&str, Value)],
+        spread: Option<Value>,
+        infer: bool,
+    ) -> Option<Value> {
+        let mut count = values.len();
         let layout = self.types.layout(ty);
         let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
-        let mask = fields
-            .iter()
-            .rev()
-            .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
-        let bitmap = self.ssa.int(mask);
-        let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
-        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], ty);
+        let dst = self.allocate_record(ty, fields)?;
         let mut held = Vec::new();
         for (i, &(name, t)) in fields.iter().enumerate() {
             let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
                 count -= 1;
-                if owner.is_none() && spread.is_none() {
+                if infer {
                     held.push((self.holds((v, u), t)?, leaf(t)));
                 } else {
                     let (t, link) = self.field_type(ty, i)?;
@@ -157,6 +161,18 @@ impl<'a> Front<'a, '_> {
             self.ssa.store(dst, at, value);
         }
         (count == 0).then_some(())?;
+        self.finish_record(dst, ty, held)
+    }
+    fn allocate_record(&mut self, ty: Ty, fields: &[(&str, Ty)]) -> Option<Val> {
+        let mask = fields
+            .iter()
+            .rev()
+            .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
+        let bitmap = self.ssa.int(mask);
+        let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
+        Some(self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], ty))
+    }
+    fn finish_record(&mut self, dst: Val, mut ty: Ty, held: Vec<(Ty, Ty)>) -> Option<Value> {
         // A numeral is a natural unless something else decides its type.
         if held
             .iter()
