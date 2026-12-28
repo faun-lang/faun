@@ -15,7 +15,7 @@ use crate::declarations as n;
 use crate::diagnostic::{HasAdvice, ModuleSite, PassError, Rewrite};
 use crate::hir as h;
 use crate::spelling;
-use crate::spelling::closest;
+use faun_diagnostics::closest;
 use faun_diagnostics::conversions::{Conversion, concatenation};
 use faun_diagnostics::methods;
 use faun_diagnostics::methods::{Derived, NatOrigin, TypeMemberKind};

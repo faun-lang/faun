@@ -425,7 +425,9 @@ dependencies = [
 name = "faun-tiny"
 version = "0.1.0"
 dependencies = [
+ "faun-diagnostics",
  "faun-syntax",
+ "lexopt",
  "rustc-hash",
 ]
 
@@ -557,6 +559,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "lexopt"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "803ec87c9cfb29b9d2633f20cba1f488db3fd53f2158b1024cbefb47ba05d413"
 
 [[package]]
 name = "libc"

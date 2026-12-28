@@ -6,8 +6,8 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use crate::declarations as n;
 use crate::diagnostic::PassError;
 use crate::hir as h;
-use crate::spelling::closest;
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::closest;
 use faun_diagnostics::signatures;
 
 /// Some readers expect `inspect` to be called `to_str`, so the error for a

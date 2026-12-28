@@ -1,6 +1,7 @@
 //! Immutable library facts. No library source or deserialization on startup.
 use crate::hash::hash;
 use faun_syntax::lex::{Kind, Token};
+use std::fmt::Write as _;
 #[path = "shape.rs"]
 mod shape;
 type Pattern = &'static [(Kind, u8)];
@@ -96,13 +97,15 @@ impl Entry {
     }
 }
 
-pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
+pub(crate) fn report(key: Option<&str>) -> Result<String, String> {
+    let mut text = String::new();
     if let Some(key) = key {
         let i = STANDARD
             .binary_search_by_key(&key, |row| row.key())
             .map_err(|_| format!("unknown library definition {key}"))?;
         let e = &STANDARD[i];
-        println!(
+        let _ = writeln!(
+            text,
             "{}\n{}\narity {} clauses {} pure {} callbacks {} cost {}\n{}",
             e.key(),
             e.signature(),
@@ -114,20 +117,21 @@ pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
             e.recipe()
         );
         if let Some(length) = e.op.and_then(Op::length) {
-            println!("result length {length:?}");
+            let _ = writeln!(text, "result length {length:?}");
         }
     } else {
         let compiled = STANDARD.iter().filter(|e| e.op.is_some());
-        println!(
+        let _ = writeln!(
+            text,
             "{} definitions, {} lowering recipes",
             STANDARD.len(),
             compiled.clone().count()
         );
         for e in compiled {
-            println!("{} {}", e.key(), e.recipe());
+            let _ = writeln!(text, "{} {}", e.key(), e.recipe());
         }
     }
-    Ok(())
+    Ok(text)
 }
 
 #[test]

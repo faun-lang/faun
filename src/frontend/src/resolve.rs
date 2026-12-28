@@ -22,11 +22,11 @@ use super::literal;
 use super::modules::{
     Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, TypeKind, name_clash,
 };
-use super::spelling::closest;
 use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
 use super::warnings::Warnings;
 use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
+use faun_diagnostics::closest;
 use faun_diagnostics::coverage::Alone;
 use faun_diagnostics::names::{
     Again, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind,

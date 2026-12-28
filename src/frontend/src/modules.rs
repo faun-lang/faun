@@ -26,8 +26,8 @@ use super::ast::{
 };
 use super::diagnostic::Diagnostic;
 use super::packages::{self, DependencySpec, PackageUrl, Packages};
-use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
+use faun_diagnostics::closest;
 use order::{Line, reject_apart};
 
 pub use faun_diagnostics::ModuleId;
