@@ -53,6 +53,7 @@ pub(crate) struct Index<'a> {
     pub(crate) record_base: Ty,
     pub(crate) records: Vec<Vec<(&'a str, Ty)>>,
     pub(crate) methods: Vec<Methods<'a>>,
+    pub(crate) constructors: Vec<(&'a str, Ty, Vec<Ty>)>,
     aliases: Vec<(&'a str, Ty)>,
     pub(crate) error_tag: Option<&'a str>,
     signatures: Vec<Type>,
@@ -259,6 +260,39 @@ impl<'a> Index<'a> {
             .collect()
     }
 
+    // Finite sums use a nominal record with an inaccessible tag followed
+    // by scalar fields. Only the successful branch reads those fields.
+    fn sum(&mut self, tree: &ast::Tree, d: ast::DataDecl) -> Result<(), String> {
+        use crate::check::{BOOL, F64, INT, NAT, U16, U32, U64};
+        let base = self.constructors.len();
+        let ty = self.record_base + narrow(self.records.len());
+        for c in &tree[d.constructors()] {
+            let name = c.name.text(self.source);
+            if self.constructors.iter().any(|v| v.0 == name) {
+                return Err("duplicate constructor".into());
+            }
+            let mut fields = Vec::new();
+            for &field in &tree[c.fields] {
+                let Some(t @ (BOOL | F64 | INT | NAT | U16 | U32 | U64)) =
+                    self.concrete(tree, field).map(Ty::from)
+                else {
+                    self.constructors.truncate(base);
+                    return Ok(());
+                };
+                fields.push(t);
+            }
+            self.constructors.push((name, ty, fields));
+        }
+        self.add_record(d.name.text(self.source), vec![("", INT)], true)?;
+        Ok(())
+    }
+
+    pub(crate) fn constructor(&self, name: &str) -> Option<(i64, Ty, &[Ty])> {
+        let i = self.constructors.iter().position(|v| v.0 == name)?;
+        let (_, ty, fields) = &self.constructors[i];
+        (fields.len() < 14).then_some((i.try_into().ok()?, *ty, fields))
+    }
+
     fn add_record(
         &mut self,
         name: &'a str,
@@ -415,6 +449,9 @@ impl<'a> Index<'a> {
                                     .transpose()?,
                                 DataRepresentation::Sum(_) if self.data.is_none() => {
                                     self.data = Data::read(source, tree, d).ok();
+                                    if self.data.is_none() && d.methods.is_empty() {
+                                        self.sum(tree, d)?;
+                                    }
                                     self.data
                                         .filter(|_| !d.methods.is_empty())
                                         .map(|_| crate::check::DATA)

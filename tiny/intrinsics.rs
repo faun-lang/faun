@@ -161,6 +161,7 @@ impl<'a> Rules<'a> {
             ("List", "flat_map", Some("FlatMap"), "f(x,g) -> r_flat(x,g,[])"),
             ("U64", "zero", Some("Zero"), "f = U64(0)"),
             ("List", "", Some("Sum"), "f(x) -> x.r_fold(a.r_zero,|s,y|s+y)"),
+            ("List", "", Some("TryFold"), "f([],s,_) -> Ok(s); f([x,*t],s,g) -> (n=g(s,x)? f(t,n,g))"),
             ("List", "", Some("TryEach"), "f!([],_) -> Ok({}); f!([x,*t],g!) -> (g!(x)? f!(t,g!))"),
             ("List", "all", Some("All"), "f([],_) -> True; f([x,*t],p) if p(x) then f(t,p); f(_,_) -> False"),
             ("Result", "", Some("TryMap"), "f(Ok(x),g) -> g(x); f(Error(e),_) -> Error(e)"),

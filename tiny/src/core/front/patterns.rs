@@ -364,15 +364,62 @@ impl Front<'_, '_> {
         Some(value)
     }
 
+    fn sum_arm(&mut self, value: Value, tag: Val, next: u16, arms: bool) -> Option<Value> {
+        let (test, fields) = if arms && self.take(Wild).is_some() {
+            if self.take(KwIf).is_none() {
+                self.take(KwThen)?;
+                return self.expr(next);
+            }
+            (self.typed(BOOL, next)?, &[][..])
+        } else {
+            let name = self.take(TypeIdent)?;
+            let (index, ty, fields) = self.frame.file.constructor(name)?;
+            self.types.unify(value.1, ty)?;
+            let variant = self.ssa.int(index);
+            (self.ssa.binary(Bin::Eq, tag, variant, BOOL), fields)
+        };
+        if !arms {
+            return fields.is_empty().then_some((test, BOOL));
+        }
+        let yes = self.ssa.start();
+        let base = self.locals.len();
+        let outer = self.frame.outer;
+        if !fields.is_empty() {
+            self.take(CallParen)?;
+            for (i, &t) in fields.iter().enumerate() {
+                self.separator(i)?;
+                self.frame.outer = self.locals.len();
+                let v = self.ssa.field(value.0, i + 1, t);
+                self.pattern((v, t))?;
+            }
+            self.end_args()?;
+        }
+        self.take(KwThen)?;
+        let a = self.expr(next)?;
+        self.locals.truncate(base);
+        self.frame.outer = outer;
+        let no = self.ssa.start();
+        let b = self.sum_arm(value, tag, next.checked_sub(1)?, true)?;
+        self.join(test, yes, a, no, b)
+    }
+
     // A fixed list or successful result, with a fallback arm.
     pub(super) fn match_value(&mut self, (v, t): Value, next: u16) -> Option<Value> {
         let t = self.types.root(t);
         self.take(KwIs)?;
+        let arms = self.take(LParen).is_some();
+        if self.frame.file.constructors.iter().any(|v| v.1 == t) {
+            let tag = self.ssa.field(v, 0, INT);
+            let result = self.sum_arm((v, t), tag, next, arms)?;
+            if arms {
+                self.take(RParen)?;
+            }
+            return Some(result);
+        }
         let (payload, code) = match t {
             TRY_PAIR => (Some((v, PAIR)), self.pairs[v.index()].0.0),
             _ => (payload(t).map(|t| (v, t)), v),
         };
-        let arms = self.take(LParen).is_some();
         let base = self.locals.len();
         let outer = self.frame.outer;
         self.frame.outer = base;
@@ -439,7 +486,9 @@ impl Front<'_, '_> {
         self.locals.truncate(base);
         if payload.is_some() && self.kind() == TypeIdent {
             (self.take(TypeIdent)? == ty::ERROR).then_some(())?;
-            self.expect([CallParen, Wild])?;
+            self.take(CallParen)?;
+            (self.take(Wild).is_some() || self.take(TypeIdent)? == self.frame.file.error_tag?)
+                .then_some(())?;
             self.end_args()?;
         } else {
             self.take(Wild)?;

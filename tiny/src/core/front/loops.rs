@@ -341,10 +341,15 @@ impl Front<'_, '_> {
                 op = Any;
                 (zero, BOOL)
             }
-            Fold | FoldRight | Times | RunningFold | MapWithState => {
+            TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
                 let x = self.expr(next)?;
                 self.take(Comma)?;
-                self.materialize(x)
+                let (v, t) = self.materialize(x);
+                match (op, self.types.root(t)) {
+                    (TryFold, EMPTY) => (v, WORDS),
+                    (TryFold, INT) => (v, NAT),
+                    _ => (v, t),
+                }
             }
             Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf | KeepWhile => {
                 (zero, INT)
@@ -370,7 +375,8 @@ impl Front<'_, '_> {
 
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
         let array = |t| matches!(t, WORDS..=ROWS | EMPTY | RECORD..=END_RECORD);
-        let checkpoint = (op == TryEach
+        let checkpoint = (fields.is_some()
+            || op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
         .then(|| self.ssa.host(Host::Checkpoint, &[], U64));
@@ -561,6 +567,20 @@ impl Front<'_, '_> {
             _ => self.apply(&[acc, x], next)?,
         };
         self.end_args()?;
+        if op == TryFold {
+            let ty = crate::check::result(self.types.root(init.1))?;
+            self.types.unify(result.1, ty)?;
+            let missing = self.ssa.int(-1);
+            let failed = self.ssa.binary(Bin::Eq, result.0, missing, BOOL);
+            let one = self.ssa.int(1);
+            let advanced = self.ssa.binary(Bin::Add, i, one, INT);
+            let step = self.ssa.select(failed, bound, advanced, INT);
+            if let Some(mark) = checkpoint {
+                self.restore(mark, result, (zero, INT));
+            }
+            self.ssa.loop_jump(header, step, [result.0]);
+            return Some((acc.0, ty));
+        }
         if let Some(dst) = output {
             if matches!(op, Sort | SortOn) {
                 let key = match self.types.root(result.1) {
@@ -615,6 +635,8 @@ impl Front<'_, '_> {
                 x.1 = self.types.common(x.1, y.1)?;
                 self.ssa.refine(x.0, x.1);
             }
+            // A tuple carries only scalars. All temporaries die on this edge.
+            self.restore(checkpoint?, (zero, INT), (zero, INT));
             self.ssa.loop_end(header, i, ys.iter().map(|x| x.0));
             return self.tuple(&xs);
         }
@@ -697,7 +719,11 @@ impl Front<'_, '_> {
                 }
                 return self.numeric_method(*v, next);
             }
-            if let Some(tag @ (ty::U8 | ty::U16 | ty::U32)) = self.take(TypeIdent) {
+            if let Some(tag @ (ty::U8 | ty::U16 | ty::U32 | ty::STR)) = self.take(TypeIdent) {
+                if tag == ty::STR {
+                    self.types.unify(v.1, crate::check::TEXT)?;
+                    return (self.reference(tag)? == ToUtf8).then_some((v.0, WORDS));
+                }
                 (self.reference(tag)? == Wrap).then_some(())?;
                 return self.wrap(*v, self.frame.file.scalar(tag)?);
             }

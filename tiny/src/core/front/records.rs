@@ -73,6 +73,7 @@ impl<'a> Front<'a, '_> {
             }
         };
         let fields = self.fields(ty)?;
+        (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
         let mask = fields
             .iter()
             .rev()

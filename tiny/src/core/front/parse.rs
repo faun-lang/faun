@@ -1071,6 +1071,25 @@ impl<'a> Front<'a, '_> {
                 _ => None,
             };
         }
+        if let Some((index, ty, fields)) = self.frame.file.constructor(tag) {
+            let zero = self.ssa.int(0);
+            let bytes = self.ssa.int(32 + 8 * i64::try_from(fields.len()).ok()?);
+            let dst = self.ssa.host(Host::RecordAlloc, &[zero, bytes], ty);
+            let tag = self.ssa.int(index);
+            self.ssa.store(dst, zero, tag);
+            if !fields.is_empty() {
+                self.take(CallParen)?;
+                for (i, &t) in fields.iter().enumerate() {
+                    self.separator(i)?;
+                    let (v, u) = self.expr(next)?;
+                    self.types.argument(u, t)?;
+                    let slot = self.ssa.int((i + 1).try_into().ok()?);
+                    self.ssa.store(dst, slot, v);
+                }
+                self.end_args()?;
+            }
+            return Some((dst, ty));
+        }
         let data = self.frame.file.data?;
         if tag == data.empty {
             return Some((self.ssa.bind(Inst::Num(0), DATA), DATA));
