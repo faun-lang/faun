@@ -92,6 +92,25 @@ words = [65535, 2, 3]
 total : (List(U16), Nat) -> Nat
 total(xs, i) -> (xs.sum() + words.get(i).ok_or(0)).to_nat()
 ''')
+    # A record can hide an alias to the list or to one of its fields.
+    check(stock, tiny, '''xs = List.repeat({value: n, tags: [n]}, 2)
+  box = hold(xs)
+  ys = change(xs, {value: 1, tags: [n + 1]})
+  zs = change(select(ys, box), {value: 2, tags: [n + 2]})
+  edits = tags(zs).set(0, 77)
+  "${head(box.entries).value} ${head(ys).value} ${head(zs).value} ${tags(zs).sum()} ${edits.sum()}"''', '''Entry = {value: Nat, tags: List(Nat)}
+Box = {entries: List(Entry)}
+hold : List(Entry) -> Box
+hold(xs) -> {entries: xs}
+select : (List(Entry), Box) -> List(Entry)
+select(_, box) -> box.entries
+head : List(Entry) -> Entry
+head(xs) -> xs.first().ok_or({value: 0, tags: []})
+tags : List(Entry) -> List(Nat)
+tags(xs) -> head(xs).tags
+change : (List(Entry), Entry) -> List(Entry)
+change(xs, item) -> xs.set(0, {value: head(xs).value + item.value, *item})
+''')
     check(stock, tiny, '''ys = pick([5]).set(0, n)
   "${ys.sum()} ${items.sum()} ${base.sum()}"''', '''items = List.range(4).map(add)
 add : Nat -> Nat
