@@ -36,6 +36,11 @@ index! {
 }
 
 impl Val {
+    // For a conservative set of values. Numbers 64 apart share a bit.
+    pub(crate) const fn bit(self) -> u64 {
+        1u64.wrapping_shl(self.0)
+    }
+
     /// Marks an instruction without a result.
     pub(crate) const NONE: Self = Self(u32::MAX);
 }

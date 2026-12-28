@@ -227,6 +227,12 @@ fn validate_reached_bodies() {
 #[test]
 fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let source = "export {a}
+                  Row = {value: Nat}
+                  Rows = List(Row)
+                  size : Nat
+                  size = 3
+                  read : Row -> Nat
+                  read(row) -> row.value
                   a(x) -> x + 1
                   b(x) -> (y = a(x) y * 2)
                   c : (Int, Int) -> Int
@@ -239,17 +245,16 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let files = package.index().unwrap();
     let file = &files[0];
     let (_, deferred) = file.unchecked.unwrap();
-    assert_eq!(deferred, 5);
+    assert_eq!(deferred, 6);
+    let signature = |name: &str| file.signature(file.defs[file.names[name].index()]).unwrap();
+    assert_eq!(signature("read").args.len(), 1);
+    assert_eq!(signature("c").args.len(), 2);
     assert!(file.names["b"].index() < deferred);
-    assert_eq!(
-        file.signature(file.defs[file.names["c"].index()])
-            .unwrap()
-            .args
-            .len(),
-        2
-    );
     build(source).unwrap();
     for bad in [
+        source.replace("value: Nat", "value:"),
+        source.replace("size = 3", "size = 3 +"),
+        source.replace("row.value", "row."),
         source.replace("missing(x)", "(x + )"),
         source.replace("keep(xs, f)", "keep(xs, +)"),
         source.replace("y * 2", "y *"),
@@ -257,6 +262,21 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
         source.replace("b(x)", "b(x) -> x b(x)"),
     ] {
         assert!(build(&bad).is_err());
+    }
+}
+
+#[test]
+fn reject_bad_literals_in_deferred_bodies() {
+    for bad in [
+        r#""\q""#,
+        r#""a${1}\q""#,
+        r"'\q'",
+        "1e10001",
+        "1 # \u{202e}",
+    ] {
+        let source = format!("unused(x) -> {bad}\nmain!(h) -> h.exit!(1)");
+        let expected = syntax(Path::new("test.fn"), &source).unwrap_err();
+        assert_eq!(build(&source).unwrap_err(), expected);
     }
 }
 

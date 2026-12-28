@@ -627,7 +627,7 @@ impl<'a> Front<'a, '_> {
         {
             return (self.ssa.int(n.cast_signed()), NUM);
         }
-        let ty = if negative { INT } else { self.types.numeral(0) };
+        let ty = if negative { INT } else { self.types.numeral() };
         let v = self
             .ssa
             .numeral(digits.into_iter().map(u64::cast_signed), ty);
@@ -730,17 +730,13 @@ impl<'a> Front<'a, '_> {
                 continue;
             }
             let name = tokens[i].text(file.source);
-            if tokens[..bar].iter().any(|t| t.text(file.source) == name)
-                || self.environment[start..].iter().any(|&(n, _)| n == name)
+            // Parameters cannot shadow locals, so only a local can be captured.
+            if let Some((mut arg, v)) = self.binding(name)
+                && !self.environment[start..].iter().any(|&(n, _)| n == name)
             {
-                continue;
-            }
-            if let Some((mut arg, v)) = self.binding(name) {
                 if let Arg::Data(t) = arg {
                     let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
-                    // The lambda is checked later and can decide the type.
-                    self.types.defer(t, self.instances.len());
                     arg = Arg::Data(self.types.root(t));
                 }
                 self.environment.push((name, arg));
@@ -1369,7 +1365,7 @@ struct Reader<'r, 'a, 's> {
     front: &'r mut Front<'a, 's>,
     next: u16,
     remaining: u16,
-    comparison: bool,
+    previous: Option<BinaryOp>,
 }
 
 impl<'r, 'a, 's> Reader<'r, 'a, 's> {
@@ -1379,7 +1375,7 @@ impl<'r, 'a, 's> Reader<'r, 'a, 's> {
             front,
             next,
             remaining: next.min(254),
-            comparison: false,
+            previous: None,
         })
     }
 }
@@ -1431,14 +1427,20 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             B::Or => Bin::Or,
             B::Xor => Bin::Xor,
         };
-        let comparison = op.condition().is_some();
-        if comparison && self.comparison {
+        let conflicts = move |other| faun_syntax::have_no_order(infix.op, other);
+        if self.previous.replace(infix.op).is_some_and(conflicts) {
             return Err(());
         }
-        self.comparison = comparison;
         self.remaining -= 1;
         let f = &mut *self.front;
-        let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
+        let rhs = |f: &mut Front<'_, '_>| {
+            let mut right = Reader::new(f, self.next).ok_or(())?;
+            let value = infix.right(&mut right)?;
+            if right.previous.is_some_and(conflicts) {
+                return Err(());
+            }
+            Ok(value)
+        };
         if matches!(op, Bin::And | Bin::Or) && {
             let t = f.types.root(left.1);
             !integer(t) && !f.types.undecided(t)

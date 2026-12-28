@@ -107,8 +107,6 @@ struct Var {
     parent: Ty,
     /// An integer that is a `Nat` unless its uses say otherwise.
     numeral: bool,
-    /// The last function whose body can still decide the type.
-    owner: u32,
 }
 
 // A record with numerals takes the only layout that has its field names, but
@@ -136,45 +134,29 @@ pub(super) struct Types {
     pub(super) error: Option<String>,
 }
 impl Types {
-    /// A type that function `owner` decides.
-    pub(super) fn fresh(&mut self, owner: usize) -> Ty {
-        self.var(narrow(owner), false)
+    pub(super) fn fresh(&mut self) -> Ty {
+        self.var(false)
     }
-    fn var(&mut self, owner: u32, numeral: bool) -> Ty {
+    fn var(&mut self, numeral: bool) -> Ty {
         let parent = FIRST + narrow(self.vars.len());
         assert!(parent < OPEN, "too many type variables");
-        self.vars.push(Var {
-            parent,
-            numeral,
-            owner,
-        });
+        self.vars.push(Var { parent, numeral });
         parent
     }
     /// The type of an integer that isn't a numeral, but was computed from some.
-    pub(super) fn numeral(&mut self, owner: usize) -> Ty {
-        self.var(narrow(owner), true)
+    pub(super) fn numeral(&mut self) -> Ty {
+        self.var(true)
     }
     /// Give a value that varies its own type if it starts as a numeral.
     pub(super) fn open(&mut self, t: Ty) -> Ty {
-        if t == NUM { self.numeral(0) } else { t }
+        if t == NUM { self.numeral() } else { t }
     }
     /// A variable that started as a numeral. On a root its type is still open.
     pub(super) fn undecided(&self, t: Ty) -> bool {
         variable(t) && self.vars[slot(t)].numeral
     }
-    pub(super) fn owner(&self, root: Ty) -> usize {
-        wide(self.vars[slot(root)].owner)
-    }
-    /// Let a later function decide a type.
-    pub(super) fn defer(&mut self, t: Ty, owner: usize) {
-        let root = self.root(t);
-        if variable(root) {
-            let var = &mut self.vars[slot(root)];
-            var.owner = var.owner.max(narrow(owner));
-        }
-    }
     pub(super) fn empty_list(&mut self) -> Ty {
-        let t = self.fresh(0);
+        let t = self.fresh();
         self.pending.push((t, Need::List));
         t
     }
@@ -291,9 +273,7 @@ impl Types {
             return Some(());
         }
         if variable(t) {
-            let other = &mut self.vars[slot(t)];
-            other.numeral |= v.numeral;
-            other.owner = other.owner.max(v.owner);
+            self.vars[slot(t)].numeral |= v.numeral;
         } else if v.numeral && !integer(t) {
             return self.fail("expected an integer");
         }

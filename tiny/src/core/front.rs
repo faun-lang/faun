@@ -135,29 +135,21 @@ struct Front<'a, 's> {
     sink: Sink<'s>,
 }
 
-/// The type of a value that an unfinished function holds. A numeral that
-/// nothing else decides is a `Nat`.
+// Arithmetic on a numeral can still become signed in a later callee.
+// Only a constant initializer must settle its dependencies immediately.
 #[expect(
     clippy::fn_params_excessive_bools,
-    reason = "both describe the function that holds the value"
+    reason = "one flag for the value and one for the caller"
 )]
-fn decide(
-    types: &mut Types,
-    instances: &[Instance],
-    t: Ty,
-    used: bool,
-    finished: bool,
-) -> Option<Repr> {
+fn decide(types: &mut Types, t: Ty, used: bool, initializing: bool) -> Option<Repr> {
     let ty = types.layout(t);
     if ty <= LAST {
         return Some(Repr::of(ty));
     }
-    if !types.undecided(ty) {
+    if !types.undecided(ty) || used && !initializing {
         return None;
     }
     if used {
-        let owner = instances.get(types.owner(ty))?;
-        (finished && owner.state & STARTED != 0).then_some(())?;
         types.unify(ty, NAT)?;
     }
     Some(Repr::of(NAT))
@@ -241,43 +233,38 @@ impl<'a> Front<'a, '_> {
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
         let mut spare = Builder::default();
+        let mut next = 0;
         let mut id = 0;
-        while id < self.instances.len() {
+        while next < self.instances.len() {
+            next += usize::from(id == next);
             if self.instances[id].state & STARTED == 0 {
                 let first = self.instances.len();
                 self.function(id)?;
-                // Try the new callees before retaining another caller.
+                // Follow one call chain to settle a suspended caller's type.
+                // Other callees keep their registration order.
                 if self.deferred.last().is_some_and(|p| p.0 == id) {
                     self.ssa = std::mem::take(&mut spare);
-                    for callee in first..self.instances.len() {
-                        if self.instances[callee].state & STARTED == 0 {
-                            self.function(callee)?;
-                        }
-                    }
-                    while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
-                        let ssa = body.resolve(|t, used| {
-                            decide(&mut self.types, &self.instances, t, used, true)
-                        });
-                        ssa.map(|ssa| (self.sink)(*id, ssa)).is_some()
-                    }) {
-                        spare = body;
+                    if first < self.instances.len() {
+                        id = first;
+                        continue;
                     }
                 }
+                while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
+                    body.resolve(|t, used| decide(&mut self.types, t, used, false))
+                        .map(|ssa| (self.sink)(*id, ssa))
+                        .is_some()
+                }) {
+                    spare = body;
+                }
             }
-            id += 1;
+            id = next;
         }
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
             // Only a call that never returns still has no type.
-            let types = &mut self.types;
-            if let Some(ssa) = body.resolve(|t, _| {
-                let ty = types.layout(t);
-                Some(match ty {
-                    ..=LAST => Repr::of(ty),
-                    _ if types.undecided(ty) => Repr::of(NAT),
-                    _ => Repr::NEVER,
-                })
-            }) {
+            if let Some(ssa) =
+                body.resolve(|t, _| decide(&mut self.types, t, false, false).or(Some(Repr::NEVER)))
+            {
                 (self.sink)(id, ssa);
             }
         }
@@ -307,66 +294,35 @@ impl<'a> Front<'a, '_> {
         self.definition(self.variants[i].1)
     }
 
-    fn recursive(&mut self, args: &[Arg]) -> Option<(usize, Ty)> {
-        let id = self.frame.id;
-        let current = &self.instances[id];
-        let prior = &self.args[current.args()];
-        (prior.len() == args.len()).then_some(())?;
-        for (&a, &b) in prior.iter().zip(args) {
+    // A numeral and an argument whose uses have yet to decide its type
+    // share a specialization. Keep the actual types for checking the body.
+    fn key(types: &Types, arg: Arg) -> Arg {
+        let key = |t| if types.undecided(t) { NUM } else { t };
+        match arg {
+            Arg::Data(t) => Arg::Data(key(t)),
+            Arg::Pair(a, b) => Arg::Pair(key(a), key(b)),
+            Arg::Callback(_) => arg,
+        }
+    }
+
+    fn reuse(&mut self, id: usize, args: &[Arg], recursive: bool) -> Option<(usize, Ty)> {
+        let instance = &self.instances[id];
+        let prior = &self.args[instance.args()];
+        (args.len() == prior.len()).then_some(())?;
+        for (&a, &b) in args.iter().zip(prior) {
+            if a == b || !recursive && a == Self::key(&self.types, a) {
+                continue;
+            }
             match (a, b) {
                 (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
                 (Arg::Pair(x, y), Arg::Pair(z, w)) => {
                     self.types.unify(x, z)?;
                     self.types.unify(y, w)?;
                 }
-                _ if a == b => (),
                 _ => return None,
             }
         }
-        Some((id, current.result))
-    }
-
-    /// Two arguments that are the same integer type once their uses decide it.
-    fn unify_args(&mut self, a: Arg, b: Arg) -> Option<()> {
-        match (a, b) {
-            (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y),
-            (Arg::Pair(x, y), Arg::Pair(z, w)) => {
-                self.types.unify(x, z)?;
-                self.types.unify(y, w)
-            }
-            _ => Some(()),
-        }
-    }
-
-    // An argument whose uses haven't decided its type takes the instance for
-    // numerals, and then they share one type.
-    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
-        let undecided = |t: Ty| self.types.undecided(t);
-        let key = |arg: Arg| match arg {
-            Arg::Data(t) if undecided(t) => Arg::Data(NUM),
-            Arg::Pair(a, b) if undecided(a) || undecided(b) => {
-                let [a, b] = [a, b].map(|t| if undecided(t) { NUM } else { t });
-                Arg::Pair(a, b)
-            }
-            arg => arg,
-        };
-        if self
-            .instances
-            .get(self.frame.id)
-            .is_some_and(|i| i.def == def)
-            || args.iter().all(|&a| key(a) == a)
-        {
-            return self.specialize(def, args);
-        }
-        let keys: Vec<_> = args.iter().map(|&a| key(a)).collect();
-        let (id, t) = self.specialize(def, &keys)?;
-        for (i, (&arg, key)) in args.iter().zip(keys).enumerate() {
-            if arg != key {
-                let param = self.args[self.instances[id].args().start + i];
-                self.unify_args(arg, param)?;
-            }
-        }
-        Some((id, t))
+        Some((id, instance.result))
     }
 
     /// Whether an argument needs no other instance than one that has `prior`.
@@ -394,58 +350,65 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    // The common case is one instance per definition. Only additional
-    // specializations need a hash table keyed by types and callback targets.
-    fn specialize(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
-        let id = self.instances.len();
-        if let Some(first) = self.heads[def.index()].checked_sub(1) {
-            let first = wide(first);
-            let current = &self.instances[self.frame.id];
-            // A list of numerals can become a list of one integer type.
-            let widens =
-                |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
-            if current.def == def && !self.args[current.args()].iter().zip(args).any(widens) {
-                return self.recursive(args);
-            }
-            let initial = &self.instances[first];
-            let prior = &self.args[initial.args()];
-            if prior.len() != args.len() {
-                return self.register(id, def, args);
-            }
-            let same = |(i, (&a, &b))| self.fits(def, i, a, b);
-            let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
-                return Some((first, initial.result));
-            };
-            // A signature may still coerce an argument while checking a callback.
-            let last = if self.definition(def).1.signature == 0 {
-                last
-            } else {
-                args.len() - 1
-            };
-            // Suffixes matching the first instance use the position of the last difference.
-            let mut suffix = u32::try_from(last).ok()?;
-            for &arg in args[1..=last].iter().rev() {
-                let next = u32::try_from(self.extra.len() + args.len()).ok()?;
-                suffix = *self.extra.entry((def, suffix, arg)).or_insert(next);
-            }
-            let slot = self.extra.entry((def, suffix, args[0]));
-            let old = wide(*slot.or_insert(id.try_into().ok()?));
-            if old != id {
-                return Some((old, self.instances[old].result));
-            }
-            // Unresolved results in a mutual cycle can keep creating fresh keys.
-            let initial = &mut self.instances[first];
-            if initial.state % FORWARD < 256 {
-                initial.state += 1;
-            } else if args.iter().any(|&arg| match arg {
-                Arg::Data(t) => t > LAST,
-                Arg::Pair(x, y) => x.max(y) > LAST,
-                Arg::Callback(_) => false,
-            }) {
-                return self.types.fail("too many unresolved specializations");
-            }
-        } else {
+    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+        // The first call can share its argument types directly.
+        let Some(first) = self.heads[def.index()].checked_sub(1) else {
+            let id = self.instances.len();
             self.heads[def.index()] = narrow(id + 1);
+            return self.register(id, def, args);
+        };
+        let first = wide(first);
+        let current = &self.instances[self.frame.id];
+        // A list of numerals can become a list of one integer type.
+        let widens = |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
+        let recursive = current.def == def;
+        if recursive && !self.args[current.args()].iter().zip(args).any(widens) {
+            return self.reuse(self.frame.id, args, true);
+        }
+        let key = |a| {
+            if recursive {
+                a
+            } else {
+                Self::key(&self.types, a)
+            }
+        };
+        let id = self.instances.len();
+        let initial = &self.instances[first];
+        let prior = &self.args[initial.args()];
+        if prior.len() != args.len() {
+            return self.register(id, def, args);
+        }
+        let same = |(i, (&a, &b))| self.fits(def, i, key(a), b);
+        let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
+            return self.reuse(first, args, false);
+        };
+        // A signature may still coerce an argument while checking a callback.
+        let last = if self.definition(def).1.signature == 0 {
+            last
+        } else {
+            args.len() - 1
+        };
+        // Suffixes matching the first instance use the position of the last difference.
+        let mut suffix = u32::try_from(last).ok()?;
+        for &arg in args[1..=last].iter().rev() {
+            let next = u32::try_from(self.extra.len() + args.len()).ok()?;
+            suffix = *self.extra.entry((def, suffix, key(arg))).or_insert(next);
+        }
+        let slot = self.extra.entry((def, suffix, key(args[0])));
+        let old = wide(*slot.or_insert(id.try_into().ok()?));
+        if old != id {
+            return self.reuse(old, args, false);
+        }
+        // Unresolved results in a mutual cycle can keep creating fresh keys.
+        let initial = &mut self.instances[first];
+        if initial.state % FORWARD < 256 {
+            initial.state += 1;
+        } else if args.iter().any(|&arg| match arg {
+            Arg::Data(t) => t > LAST,
+            Arg::Pair(x, y) => x.max(y) > LAST,
+            Arg::Callback(_) => false,
+        }) {
+            return self.types.fail("too many unresolved specializations");
         }
         self.register(id, def, args)
     }
@@ -458,14 +421,13 @@ impl<'a> Front<'a, '_> {
                 file.tokens[d.start()].text(file.source)
             ));
         }
-        let result = if id == 0 { U8 } else { self.types.fresh(id) };
+        let result = if id == 0 { U8 } else { self.types.fresh() };
         let start = self.args.len();
         // The uses of a numeral decide its type in the whole instance.
         for &arg in args {
-            let mut open = |t| if t == NUM { self.types.numeral(id) } else { t };
             self.args.push(match arg {
-                Arg::Data(t) => Arg::Data(open(t)),
-                Arg::Pair(a, b) => Arg::Pair(open(a), open(b)),
+                Arg::Data(t) => Arg::Data(self.types.open(t)),
+                Arg::Pair(a, b) => Arg::Pair(self.types.open(a), self.types.open(b)),
                 arg @ Arg::Callback(_) => arg,
             });
         }
@@ -741,11 +703,9 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
-        // An unfinished caller can still decide the types in a forced callee.
-        let finished = self.depth == 0 || self.initializing;
         if let Some(ssa) = self
             .ssa
-            .resolve(|t, used| decide(&mut self.types, &self.instances, t, used, finished))
+            .resolve(|t, used| decide(&mut self.types, t, used, self.initializing))
         {
             (self.sink)(id, ssa);
         } else {

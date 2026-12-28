@@ -33,6 +33,7 @@ mod code;
 mod discarded;
 mod error;
 mod grammar;
+pub use grammar::operators::have_no_order;
 pub use grammar::{ExpressionParser, Infix, expression, module_header};
 pub mod highlight;
 mod joints;
