@@ -125,9 +125,10 @@ impl<'a> Front<'a, '_> {
         let range = self.instances[id].args();
         for i in start..range.len() {
             let arg = self.args[range.start + i];
-            if let Arg::Data(t) = arg
-                && let Some(fields) = self.split_fields(id, arg)
+            if self.frame.fields
+                && let Arg::Data(t @ RECORD..=END_RECORD) = arg
             {
+                let fields = self.fields(t)?;
                 let v = self.ssa.record((0..fields.len()).map(|i| slot + i), 0, t);
                 self.local(i, arg, v)?;
                 slot = slot + fields.len();

@@ -112,6 +112,7 @@ struct Frame<'a> {
     arity: usize,
     state: Val,
     outer: usize,  // end of locals a lambda cannot rebind
+    fields: bool,  // small record parameters arrive one field at a time
     pending: bool, // a callee still has unresolved dependencies
     host: Option<&'a str>,
 }
@@ -128,6 +129,7 @@ impl<'a> Frame<'a> {
             outer: base,
             host: None,
             pending: false,
+            fields: false,
         }
     }
 }
@@ -500,18 +502,6 @@ impl<'a, 's> Front<'a, 's> {
         }
     }
 
-    fn split_fields(&self, id: usize, arg: Arg) -> Option<&'a [(&'a str, Ty)]> {
-        if let Arg::Data(t @ RECORD..=END_RECORD) = arg
-            && matches!(
-                self.aggregates.get(&id)?.transfer,
-                Some(update::Transfer::Fields)
-            )
-        {
-            return self.fields(t);
-        }
-        None
-    }
-
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
         let constant =
@@ -519,10 +509,12 @@ impl<'a, 's> Front<'a, 's> {
         self.ssa.begin(constant);
         self.ssa.trees = self.data.is_some();
         let def = inst.def;
+        let transfer = self.aggregates.get(&id).and_then(|a| a.transfer);
+        let split = matches!(transfer, Some(update::Transfer::Fields));
         for i in inst.args() {
             let arg = self.args[i];
-            if let Some(fields) = self.split_fields(id, arg) {
-                for &(_, ty) in fields {
+            if split && let Arg::Data(t @ RECORD..=END_RECORD) = arg {
+                for &(_, ty) in self.fields(t)? {
                     self.ssa.value(ty);
                 }
             } else {
@@ -540,10 +532,9 @@ impl<'a, 's> Front<'a, 's> {
         }
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
+        self.frame.fields = split;
         // Give each owned field one name, including across repeated projections.
-        if let Some(update::Transfer::State(slot, t)) =
-            self.aggregates.get(&id).and_then(|a| a.transfer)
-        {
+        if let Some(update::Transfer::State(slot, t)) = transfer {
             self.frame.state = Val::new(slot);
             for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
                 self.ssa.field(self.frame.state, i, ty);
