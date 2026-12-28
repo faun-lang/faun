@@ -243,23 +243,21 @@ fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
         return;
     };
     let imported = imported_names(prelude, module);
+    let exported = |name| {
+        imported
+            .iter()
+            .any(|n| n.exported.text(&prelude.text) == name)
+    };
     let tree = &ast.tree;
     for item in &ast.items {
         let Item::Data(d) = item else { continue };
         let name = d.name.text(text);
-        if role != "Host"
-            && !imported
-                .iter()
-                .any(|n| n.exported.text(&prelude.text) == name)
-        {
+        if role != "Host" && !exported(name) {
             continue;
         }
         let constructors = &tree[d.constructors()];
-        if !constructors
-            .iter()
-            .map(|c| c.fields.len())
-            .eq(tags.iter().map(|t| t.1))
-        {
+        let arities = constructors.iter().map(|c| c.fields.len());
+        if !arities.eq(tags.iter().map(|t| t.1)) {
             continue;
         }
         if role == "Host" && host_streams(file, d.representation, rules).is_none() {
