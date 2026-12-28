@@ -2,18 +2,23 @@
 .intel_syntax noprefix
 .text
 table:
-  .long arg_nat-table, print_nat-table, print_int-table, print_text-table
+  .long arg_nat-table, print_word-table, print_int-table, print_text-table
   .long copy_list-table
-  .long print_fixed-table, signed_div-table, unsigned_div-table
+  .long print_fixed-table, unsigned_div-table
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
   .long cons-table, concat-table, slice-table
   .long swap-table, append-table
   .long round_word-table, integer_part-table
   .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table, trim-table, copy_state-table, keep_state-table
-
-  .long equal_words-table, extend-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
+  .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table
+  .long equal_words-table, extend-table, equal_numbers-table, sort_numbers-table
+  # Operations on numbers of any size, in big.s
+  .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
+  .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
+  .long exact_and-table, exact_or-table, exact_xor-table, exact_shl-table, exact_shr-table
+  .long exact_compare-table, low_word-table, word_natural-table, exact_double-table
 
 equal_words:
   mov rcx, [rdi]
@@ -21,6 +26,27 @@ equal_words:
   xor eax, eax
   repe cmpsq
   sete al
+  ret
+
+# Large numbers can be equal at different addresses.
+equal_numbers:
+  mov rcx, [rdi]
+  cmp rcx, [rsi]
+  jne 2f
+1:
+  jrcxz 3f
+  mov rax, [rdi+rcx*8]
+  mov r14, [rsi+rcx*8]
+  dec rcx
+  cmp rax, r14
+  je 1b
+  call exact_compare
+  je 1b
+2:
+  xor eax, eax
+  ret
+3:
+  mov eax, 1
   ret
 
 # Round down and restore the caller's x87 rounding mode.
@@ -94,14 +120,99 @@ sort:
   dec r10d
   jnz 2b
   add rsp, 2048
-6:
+gather:
   dec rcx
   mov rdx, [r14+rcx*8+8]
   mov rax, [rbx+rdx*8+8]
   mov [r9+rcx*8+8], rax
-  jnz 6b
+  jnz gather
   mov rax, r9
   ret
+
+# Sort by keys that are numbers of any size. Small ones become sortable words
+# when their sign bit flips.
+sort_numbers:
+  cmp qword ptr [rdi], 1
+  jbe copy_list  # The key of a single element isn't known.
+  mov rcx, [rdi]
+1:
+  imul rax, [rsi+rcx*8], 4
+  jo merge_sort
+  dec rcx
+  jnz 1b
+  mov rcx, [rdi]
+2:
+  btc qword ptr [rsi+rcx*8], 63
+  dec rcx
+  jnz 2b
+  jmp sort
+
+# Merge ever longer sorted runs of indices.
+merge_sort:
+  mov rbx, rdi
+  lea r12, [rsi+8]
+  mov rsi, [rdi]
+  call array
+  push rax
+  mov rsi, r13
+  call array
+  pop r10
+  add r10, 8
+  lea r11, [rax+8]
+  mov rcx, r13
+1:
+  dec rcx
+  mov [r10+rcx*8], rcx
+  jnz 1b
+  mov r8d, 1
+2:
+  # The runs start at rdi and rdx and end before rcx and r9.
+  xor esi, esi
+3:
+  mov rdi, rsi
+  lea rcx, [rsi+r8]
+  cmp rcx, r13
+  cmova rcx, r13
+  mov rdx, rcx
+  lea r9, [rcx+r8]
+  cmp r9, r13
+  cmova r9, r13
+4:
+  cmp rdi, rcx
+  jae 7f
+  cmp rdx, r9
+  jae 5f
+  mov rax, [r10+rdi*8]
+  mov rax, [r12+rax*8]
+  mov r14, [r10+rdx*8]
+  mov r14, [r12+r14*8]
+  call exact_compare
+  jg 8f
+5:
+  mov rax, [r10+rdi*8]
+  inc rdi
+6:
+  mov [r11+rsi*8], rax
+  inc rsi
+  jmp 4b
+7:
+  cmp rdx, r9
+  jae 9f
+8:
+  mov rax, [r10+rdx*8]
+  inc rdx
+  jmp 6b
+9:
+  cmp rsi, r13
+  jb 3b
+  xchg r10, r11
+  add r8, r8
+  cmp r8, r13
+  jb 2b
+  lea r14, [r10-8]
+  lea r9, [r11-8]
+  mov rcx, r13
+  jmp gather
 
 # Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.
 compare_f64:
@@ -213,7 +324,7 @@ round_word:
   movq rax, xmm0
   ret
 
-# Truncate the significand to a machine word. rdx requests a Nat result.
+# Truncate a double to an integer. rdx requests a Nat result.
 integer_part:
   xor eax, eax
   mov rcx, rdi
@@ -229,8 +340,6 @@ integer_part:
   jnz fallback
 1:
   sub ecx, 52
-  cmp ecx, 64
-  jge 3f
   mov rax, rdi
   shl rax, 12
   shr rax, 12
@@ -241,6 +350,8 @@ integer_part:
   shr rax, cl
   jmp 4f
 2:
+  cmp ecx, 8  # The significand has 53 bits.
+  ja scaled_integer
   shl rax, cl
 4:
   test rdi, rdi
@@ -259,16 +370,19 @@ arg_nat:
   inc rdi
 digits:
   xor eax, eax
+  xor r8d, r8d
 1:
-  movzx edx, byte ptr [rdi]
+  movzx edx, byte ptr [rdi+r8]
   sub edx, '0'
   cmp edx, 9
   ja fallback
   imul rax, rax, 10
   add rax, rdx
-  inc rdi
-  cmp byte ptr [rdi], 0
+  inc r8
+  cmp byte ptr [rdi+r8], 0
   jne 1b
+  cmp r8, 18
+  ja parse_digits
   ret
 fallback:
   mov rax, rsi
@@ -279,7 +393,7 @@ number_text:
   test rsi, rsi
   jnz signed_decimal
   jmp unsigned_decimal
-print_nat:
+print_word:
   xor r9d, r9d
 unsigned_decimal:
   xor r8d, r8d
@@ -287,6 +401,8 @@ unsigned_decimal:
 print_int:
   xor r9d, r9d
 signed_decimal:
+  imul rax, rdi, 4
+  jo large_decimal
   mov r8, rdi
   test rdi, rdi
   jns decimal
@@ -311,6 +427,7 @@ sign:
 2:
   mov rdx, rsp
   sub rdx, rsi
+decimal_ready:
   test r9d, r9d
   jz write_all
   mov r12, rsi
@@ -324,6 +441,10 @@ sign:
   loop 3b
   add rsp, 32
   ret
+
+large_decimal:
+  call big_decimal
+  jmp decimal_ready
 
 # Skip the literal's word count. The second argument counts UTF-8 bytes.
 print_text:
@@ -353,30 +474,6 @@ failed:
   syscall
 
 # rax / r14 returns the quotient in rax and the remainder in r14.
-signed_div:
-  test r14, r14
-  jz zero_divisor
-  cmp r14, -1
-  je negate
-  push rdx
-  cqo
-  idiv r14
-  test rdx, rdx
-  jns quotient
-  # Faun's remainder is nonnegative for either sign of the divisor.
-  test r14, r14
-  js 1f
-  add rdx, r14
-  dec rax
-  jmp quotient
-1:
-  sub rdx, r14
-  inc rax
-  jmp quotient
-negate:
-  neg rax
-  xor r14d, r14d
-  ret
 zero_divisor:
   xchg rax, r14
   ret
@@ -386,7 +483,7 @@ unsigned_div:
   push rdx
   xor edx, edx
   div r14
-quotient:
+quotient_ready:
   mov r14, rdx
   pop rdx
   ret

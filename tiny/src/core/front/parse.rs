@@ -1,11 +1,12 @@
 use super::{
-    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, READY, STARTED, Value,
+    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, READY, STARTED, Value,
 };
 use crate::standard::ty;
 use crate::{
     check::{
-        EMPTY, END_LIST, END_RECORD, F64, LAST, NAT, PAIR, RANGE, RECORD, ROWS, STATUS, TEXT,
-        TEXTS, TRY_NAT, TRY_PAIR, TRY_RECORD, TRY_WORDS, TUPLE, Ty, U16, U32, U64, WORDS,
+        BYTES, EMPTY, END_LIST, END_RECORD, F64, FLAGS, FOUND, INTS, LAST, NAT, NUMS, PAIR, RANGE,
+        RECORD, ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_BYTES, TRY_NAT, TRY_PAIR, TRY_RECORD, TUPLE,
+        Ty, Types, U8, U16, U32, U64, integer, numerals, payload, result,
     },
     facts::Op,
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
@@ -247,7 +248,7 @@ impl<'a> Front<'a, '_> {
             match method {
                 Op::Run | Op::RunStdin => {
                     self.run_host(method == Op::RunStdin)?;
-                    break (self.ssa.int(0), INT);
+                    break (self.ssa.int(0), NUM);
                 }
                 Op::Exit => break self.exit_code()?,
                 _ if groups == 0 => return None,
@@ -270,18 +271,17 @@ impl<'a> Front<'a, '_> {
 
     fn exit_code(&mut self) -> Option<Value> {
         let code = if let Some(digits) = self.take(Number) {
-            self.ssa.int(digits.parse::<u8>().ok()?.into())
+            (self.ssa.int(digits.parse::<u8>().ok()?.into()), NUM)
         } else if self.kind() == KwIf {
-            self.typed(INT, EXPR_DEPTH)?
+            (self.typed(U8, EXPR_DEPTH)?, U8)
         } else {
             (self.take(TypeIdent)? == ty::U8).then_some(())?;
             self.expect_method(ty::U8, Op::Wrap)?;
             let v = self.expr(EXPR_DEPTH)?;
-            self.types.scalar(v.1)?;
             self.end_args()?;
-            return Some(v);
+            self.wrap(v, U8)?
         };
-        Some((code, INT))
+        Some(code)
     }
 
     fn case(&mut self, d: Def, data: Data<'a>) -> Option<Value> {
@@ -292,10 +292,9 @@ impl<'a> Front<'a, '_> {
         };
         self.types.unify(t, DATA)?;
         for a in &args[1..] {
-            if let Arg::Data(t) = *a
-                && self.types.root(t) > BOOL
-            {
-                return None;
+            if let Arg::Data(t) = *a {
+                let ty = self.types.root(t);
+                (ty == BOOL || integer(ty) || self.types.undecided(ty)).then_some(())?;
             }
         }
         let first = (d.start() + 2, d.second());
@@ -350,7 +349,7 @@ impl<'a> Front<'a, '_> {
                 {
                     let (v, t) = self.operand(next.checked_sub(1)?)?;
                     if self.types.root(t) == F64 {
-                        let sign = self.ssa.int(i64::MIN);
+                        let sign = self.ssa.bind(Inst::Num(i64::MIN), U64);
                         return Some((self.ssa.binary(Bin::Xor, v, sign, F64), F64));
                     }
                     self.types.unify(t, INT)?;
@@ -364,14 +363,15 @@ impl<'a> Front<'a, '_> {
             Kind::Bang => {
                 self.frame.at += 1;
                 let (v, t) = self.operand(next.checked_sub(1)?)?;
-                let mask = match self.types.root(t) {
-                    BOOL => 1,
-                    U16 => i64::from(u16::MAX),
-                    U32 => i64::from(u32::MAX),
-                    U64 => -1,
+                let (mask, ty) = match self.types.root(t) {
+                    BOOL => (1, BOOL),
+                    U8 => (255, U8),
+                    U16 => (0xffff, U16),
+                    U32 => (i64::from(u32::MAX), U32),
+                    U64 => (-1, U64),
                     _ => return None,
                 };
-                let mask = self.ssa.int(mask);
+                let mask = self.ssa.bind(Inst::Num(mask), ty);
                 (self.ssa.binary(Bin::Xor, v, mask, t), t)
             }
             Ident => self.name(next)?,
@@ -388,7 +388,7 @@ impl<'a> Front<'a, '_> {
                     self.frame.file.source,
                 )
                 .ok()?;
-                (self.ssa.int(i64::from(u32::from(c))), INT)
+                (self.ssa.int(i64::from(u32::from(c))), NUM)
             }
             Kind::StrStart => (self.string(next, false)?, TEXT),
             Kind::LBrace => self.record(next, None)?,
@@ -429,8 +429,9 @@ impl<'a> Front<'a, '_> {
         while self.kind() == Dot {
             v = match self.types.root(v.1) {
                 t @ (DATA | RECORD..=END_RECORD) => self.project(v.0, t, next)?,
+                t if Types::is_open(t) => self.project(v.0, t, next)?,
                 TEXT => self.text_method(v.0, next)?,
-                t @ (TRY_NAT | TRY_WORDS | TRY_RECORD..=LAST) => {
+                t @ (TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST) => {
                     self.result_method(v.0, t, next)?
                 }
                 STATUS => {
@@ -438,7 +439,7 @@ impl<'a> Front<'a, '_> {
                     self.end_args()?;
                     (v.0, BOOL)
                 }
-                EMPTY | RANGE | WORDS..=ROWS | TEXTS => self.list_method(v, next)?,
+                EMPTY | RANGE | INTS..=ROWS | TEXTS => self.list_method(v, next)?,
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
                 _ => self.numeric_method(v, next)?,
             };
@@ -452,40 +453,44 @@ impl<'a> Front<'a, '_> {
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
-        let ty = self.types.common(a.1, b.1)?;
+        let (ty, item) = self.either(a, b)?;
         if ty == TUPLE {
-            let (mut a, groups) = self.tuple_values(a)?;
+            let (a, groups) = self.tuple_values(a)?;
             let (b, other) = self.tuple_values(b)?;
             (a.len() == b.len() && groups == other).then_some(())?;
-            for (x, y) in a.iter_mut().zip(&b) {
-                x.1 = self.types.common(x.1, y.1)?;
+            let mut types = Vec::with_capacity(a.len());
+            for (&x, &y) in a.iter().zip(&b) {
+                types.push(self.either(x, y)?.0);
             }
             let first = self.ssa.join(
                 test,
                 (yes, a.iter().map(|x| x.0)),
                 (no, b.iter().map(|x| x.0)),
-                a.iter().map(|x| x.1),
+                types.iter().copied(),
             );
-            for (i, x) in a.iter_mut().enumerate() {
-                x.0 = first + i;
-            }
-            return self.tuple(&a, &groups);
+            let fields: Vec<_> = types
+                .iter()
+                .enumerate()
+                .map(|(i, &t)| (first + i, t))
+                .collect();
+            return self.tuple(&fields, &groups);
         }
         if matches!(ty, PAIR | TRY_PAIR) {
             let ((first, x), (second, y)) = self.parts(a)?;
             let ((c, t), (d, u)) = self.parts(b)?;
-            let x = self.types.common(x, t)?;
-            let y = self.types.common(y, u)?;
+            let (x, p) = self.either((first, x), (c, t))?;
+            let (y, q) = self.either((second, y), (d, u))?;
             let v = self
                 .ssa
                 .join(test, (yes, [first, second]), (no, [c, d]), [x, y]);
-            return Some((self.pair((v, x), (v + 1, y))?.0, ty));
+            let (a, b) = (self.with_items(v, x, p), self.with_items(v + 1, y, q));
+            return Some((self.pair(a, b)?.0, ty));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
-        if matches!(ty, WORDS..=END_LIST | EMPTY) {
+        if matches!(ty, INTS..=END_LIST | EMPTY) {
             self.join_length(id, a.0, b.0);
         }
-        Some((id, ty))
+        Some(self.with_items(id, ty, item))
     }
 
     fn branch(&mut self, limit: u16) -> Option<Value> {
@@ -578,7 +583,7 @@ impl<'a> Front<'a, '_> {
             let super::Type::Data(t) = file.signature(d)?.result else {
                 return None;
             };
-            (self.types.common(ty, t.into())? == Ty::from(t)).then_some(())?;
+            self.types.unify(ty, t.into())?;
             ty = t.into();
         }
         Some((Arg::Data(ty), v))
@@ -592,16 +597,61 @@ impl<'a> Front<'a, '_> {
         Some((arg, v))
     }
 
+    // The digits of a numeral in base 2^64, least significant first.
+    fn digits(word: &str) -> Vec<u64> {
+        let (text, base) = match word.get(..2) {
+            Some("0x") => (&word[2..], 16),
+            Some("0b") => (&word[2..], 2),
+            _ => (word, 10),
+        };
+        let low = |n: u128| u64::try_from(n & u128::from(u64::MAX)).unwrap();
+        let mut digits = vec![];
+        for digit in text.chars().filter_map(|c| c.to_digit(16)) {
+            let mut carry = u128::from(digit);
+            for d in &mut digits {
+                let sum = u128::from(*d) * base + carry;
+                *d = low(sum);
+                carry = sum >> 64;
+            }
+            if carry != 0 {
+                digits.push(low(carry));
+            }
+        }
+        digits
+    }
+
+    fn number(&mut self, word: &str) -> Value {
+        let (negative, word) = word.strip_prefix('-').map_or((false, word), |w| (true, w));
+        if let Ok(n) = word.parse::<i64>()
+            && n < SMALL
+        {
+            return if negative {
+                (self.ssa.bind(Inst::Num(-n), INT), INT)
+            } else {
+                (self.ssa.int(n), NUM)
+            };
+        }
+        let digits = Self::digits(word);
+        if let &[n] = &digits[..]
+            && !negative
+            && n < SMALL.cast_unsigned()
+        {
+            return (self.ssa.int(n.cast_signed()), NUM);
+        }
+        let ty = if negative { INT } else { self.types.numeral(0) };
+        let v = self
+            .ssa
+            .numeral(digits.into_iter().map(u64::cast_signed), ty);
+        if !negative {
+            return (v, ty);
+        }
+        let zero = self.ssa.int(0);
+        (self.ssa.binary(Bin::Sub, zero, v, INT), INT)
+    }
+
     fn literal(&mut self, kind: Kind, word: &str) -> Option<Value> {
         let (bits, ty) = match kind {
-            Number if word.starts_with("0x") => {
-                let n = u64::from_str_radix(&word[2..], 16).ok()?;
-                (
-                    n.cast_signed(),
-                    if u32::try_from(n).is_ok() { INT } else { U64 },
-                )
-            }
-            Number => (word.parse().ok()?, INT),
+            Number => return Some(self.number(word)),
             Kind::Decimal => (word.parse::<f64>().ok()?.to_bits().cast_signed(), F64),
             TypeIdent if matches!(word, ty::TRUE | ty::FALSE) => {
                 (i64::from(word == ty::TRUE), BOOL)
@@ -616,7 +666,7 @@ impl<'a> Front<'a, '_> {
             Op::Get => self.arg_nat(next),
             Op::Size => {
                 self.eat(RParen)?;
-                Some((self.ssa.bind(Inst::Argc, NAT), NAT))
+                Some((self.ssa.bind(Inst::Argc, U64), NAT))
             }
             _ => None,
         }
@@ -636,9 +686,9 @@ impl<'a> Front<'a, '_> {
             if field == "stdout" {
                 self.expect([Dot, Ident])?;
                 self.expect_method(ty::STDOUT, Op::Write)?;
-                let bytes = self.typed(WORDS, next)?;
+                let bytes = self.typed(BYTES, next)?;
                 self.end_args()?;
-                return Some((self.ssa.host(Host::WriteBytes, &[bytes], INT), INT));
+                return Some((self.ssa.host(Host::WriteBytes, &[bytes], U64), U64));
             }
             self.expect_method(ty::HOST, Op::Args)?;
             self.eat(RParen)?;
@@ -672,7 +722,10 @@ impl<'a> Front<'a, '_> {
 
     fn local_value(&mut self, t: Ty, v: Val) -> Option<Value> {
         let ty = self.types.root(t);
-        if self.data.is_some() && self.ssa.loops != 0 && (ty == DATA || ty > LAST) {
+        if self.data.is_some()
+            && self.ssa.loops != 0
+            && (ty == DATA || ty > LAST && !self.types.undecided(ty))
+        {
             return self
                 .types
                 .fail("cannot capture an owned value in a list callback");
@@ -708,7 +761,10 @@ impl<'a> Front<'a, '_> {
             }
             if let Some((mut arg, v)) = self.binding(name) {
                 if let Arg::Data(t) = arg {
+                    let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
+                    // The lambda is checked later and can decide the type.
+                    self.types.defer(t, self.instances.len());
                     arg = Arg::Data(self.types.root(t));
                 }
                 self.environment.push((name, arg));
@@ -758,7 +814,7 @@ impl<'a> Front<'a, '_> {
     }
 
     #[inline]
-    fn argument(&mut self, next: u16, concrete: bool) -> Option<Arg> {
+    fn argument(&mut self, def: DefId, i: usize, next: u16, concrete: bool) -> Option<Arg> {
         if self.kind() == Bar {
             return self.lambda();
         }
@@ -776,14 +832,15 @@ impl<'a> Front<'a, '_> {
                 self.expr(next)?
             };
         // An argument's representation is part of the callee's specialization.
-        if self.types.root(value.1) > LAST
+        if self.unknown(value.1)
             && let Some((id, _)) = self.ssa.call_args(value.0)
             && self.instances.get(id)?.state & STARTED == 0
         {
             self.force(id)?;
             self.call_length(id, value.0);
         }
-        (!matches!(value.1, TUPLE | TRY_PAIR)).then(|| self.pass(value, concrete))
+        (!matches!(value.1, TUPLE | TRY_PAIR)).then_some(())?;
+        self.pass(value, def, i, concrete)
     }
 
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
@@ -810,23 +867,14 @@ impl<'a> Front<'a, '_> {
                 .first()
                 .is_some_and(|(_, f)| file.base >= f.base);
         for (i, arg) in args.iter_mut().enumerate() {
-            let start = self.ssa.ssa().repr.len();
             *arg = if let (0, Some(v)) = (i, receiver) {
-                self.pass(v, true)
+                self.pass(v, def, 0, true)?
             } else {
                 self.separator(i - usize::from(receiver.is_some()))?;
-                self.argument(next, eager || d.signature != 0)?
+                self.argument(def, i, next, eager || d.signature != 0)?
             };
             if eager && *arg == Arg::Data(EMPTY) {
                 *arg = Arg::Data(self.types.empty_list());
-            }
-            if *arg == Arg::Data(WORDS)
-                && d.signature != 0
-                && let super::Type::Data(t) = file.signature(d)?.args[i]
-                && let v = *self.inputs.last()?
-                && v.index() >= start
-            {
-                *arg = Arg::Data(self.contextual_list((v, WORDS), t.into())?);
             }
         }
         self.end_args()?;
@@ -839,7 +887,7 @@ impl<'a> Front<'a, '_> {
             && args
                 .iter()
                 .enumerate()
-                .all(|(j, a)| j == i || matches!(a, Arg::Data(INT | NAT | U64 | F64 | BOOL)))
+                .all(|(j, a)| j == i || matches!(*a, Arg::Data(t) if self.word(t) || t == BOOL))
             && !self.definition(target).1.matched
         {
             // Captures travel after the ordinary parameters of a direct call.
@@ -877,7 +925,8 @@ impl<'a> Front<'a, '_> {
         // A queued callee could still introduce another constant.
         if self.instances[id].state & STARTED == 0
             && (self.initializing
-                || (self.ssa.loops != 0 || self.kind() == Dot) && self.types.root(t) > LAST)
+                || (self.ssa.loops != 0 || matches!(self.kind(), Dot | Kind::InterpolationEnd))
+                    && self.unknown(t))
         {
             self.force(id)?;
         }
@@ -890,7 +939,7 @@ impl<'a> Front<'a, '_> {
         if self.records
             || matches!(
                 self.args[self.instances[id].args()].first(),
-                Some(Arg::Pair(..) | Arg::Data(WORDS..=crate::check::FLAGS))
+                Some(Arg::Pair(..) | Arg::Data(INTS..=FLAGS))
             )
         {
             self.copy_args(id, base)?;
@@ -956,10 +1005,12 @@ impl<'a> Front<'a, '_> {
                 return self.list(op, next);
             }
             if op == Op::PackLittle {
-                let mut v = self.typed(INT, next)?;
+                let byte = self.typed(U8, next)?;
+                let mut v = self.wrap((byte, U8), U32)?.0;
                 for bits in [8, 16, 24] {
                     self.eat(Comma)?;
-                    let byte = self.typed(INT, next)?;
+                    let byte = self.typed(U8, next)?;
+                    let byte = self.wrap((byte, U8), U32)?.0;
                     let shift = self.ssa.int(bits);
                     let high = self.ssa.binary(Bin::Shl, byte, shift, U32);
                     v = self.ssa.binary(Bin::Or, v, high, U32);
@@ -971,16 +1022,16 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             return Some(match op {
                 Op::Hex => {
-                    self.types.common(t, WORDS)?;
+                    self.types.argument(t, BYTES)?;
                     (self.ssa.host(Host::HexText, &[v], TEXT), TEXT)
                 }
-                Op::Wrap if tag != ty::U64 => self.wrap((v, t), self.frame.file.scalar(tag)?)?,
+                Op::Wrap => self.wrap((v, t), self.frame.file.scalar(tag)?)?,
                 Op::Sqrt => {
                     self.types.unify(t, F64)?;
                     (self.ssa.binary(Bin::Sqrt, v, v, F64), F64)
                 }
                 Op::FromAscii => {
-                    self.types.common(t, WORDS)?;
+                    self.types.argument(t, BYTES)?;
                     self.expect_method(ty::RESULT, Op::OkOr)?;
                     let fallback = self.typed(TEXT, next)?;
                     self.end_args()?;
@@ -991,37 +1042,47 @@ impl<'a> Front<'a, '_> {
                     (v, U64)
                 }
                 Op::RoundWord => {
-                    self.types.common(t, U64)?;
+                    self.types.unify(t, U64)?;
                     (self.ssa.host(Host::RoundWord, &[v], F64), F64)
                 }
-                _ => {
+                Op::FromInt => {
                     self.types.unify(t, INT)?;
-                    match op {
-                        Op::FromInt => {
-                            let zero = self.ssa.int(0);
-                            let neg = self.ssa.binary(Bin::Lt, v, zero, BOOL);
-                            let bad = self.ssa.int(-1);
-                            (self.ssa.select(neg, bad, v, TRY_NAT), TRY_NAT)
-                        }
-                        Op::Wrap => (v, U64),
-                        Op::OfNat => (v, INT),
-                        Op::Round => (self.ssa.binary(Bin::Float, v, v, F64), F64),
-                        _ => return None,
-                    }
+                    let zero = self.ssa.int(0);
+                    let neg = self.ssa.binary(Bin::Lt, v, zero, BOOL);
+                    let bad = self.ssa.bind(Inst::Num(-1), TRY_NAT);
+                    (self.ssa.select(neg, bad, v, TRY_NAT), TRY_NAT)
                 }
+                Op::OfNat => {
+                    self.types.unify(t, NAT)?;
+                    (v, INT)
+                }
+                Op::Round => {
+                    if self.types.root(t) != INT {
+                        self.types.unify(t, NAT)?;
+                    }
+                    (self.ssa.binary(Bin::To, v, v, F64), F64)
+                }
+                _ => return None,
             });
         }
         if tag == ty::OK {
             self.eat(CallParen)?;
             let (v, t) = self.expr(next)?;
             self.end_args()?;
+            let expected = self.types.root(self.instances[self.frame.id].result);
+            let t = self.settle((v, t), payload(expected).unwrap_or(NUM))?;
             let result = match self.types.root(t) {
-                BOOL => crate::check::FOUND,
+                BOOL => FOUND,
                 PAIR => {
                     let head = self.types.root(self.pairs[v.index()].0.1);
                     matches!(head, RECORD..=END_LIST).then_some(TRY_PAIR)?
                 }
-                t => crate::check::result(t)?,
+                // The signature names the payload.
+                t if numerals(t) => {
+                    self.types.unify(t, payload(expected)?)?;
+                    expected
+                }
+                t => result(t)?,
             };
             return Some((v, result));
         }
@@ -1038,7 +1099,7 @@ impl<'a> Front<'a, '_> {
                 let unused = self.ssa.bind(Inst::Num(0), b);
                 return Some((self.pair((bad, a), (unused, b))?.0, t));
             }
-            crate::check::payload(t)?;
+            payload(t)?;
             return Some((self.ssa.bind(Inst::Num(-1), t), t));
         }
         if let Some(owner) = self.frame.file.methods.iter().find(|m| m.name == tag) {
@@ -1066,8 +1127,7 @@ impl<'a> Front<'a, '_> {
                 self.eat(CallParen)?;
                 for (i, &t) in fields.iter().enumerate() {
                     self.separator(i)?;
-                    let (v, u) = self.expr(next)?;
-                    self.types.argument(u, t)?;
+                    let v = self.typed(t, next)?;
                     let slot = self.ssa.int((i + 1).try_into().ok()?);
                     self.ssa.store(dst, slot, v);
                 }
@@ -1085,16 +1145,36 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {
-        if !matches!(self.types.root(t), U16 | U32) {
-            self.types.common(t, U64)?;
+        let t = self.types.root(t);
+        let number = if t == NUM {
+            self.ssa.number(v)
+        } else {
+            self.ssa.low_digit(v)
+        };
+        if let Some(n) = number {
+            let mask = match out {
+                U8 => 255,
+                U16 => 0xffff,
+                U32 => i64::from(u32::MAX),
+                _ => -1,
+            };
+            return Some((self.ssa.bind(Inst::Num(n & mask), out), out));
         }
-        let mask = self.ssa.int(match out {
-            INT => 255,
-            U16 => i64::from(u16::MAX),
-            U32 => i64::from(u32::MAX),
-            _ => return None,
-        });
-        Some((self.ssa.binary(Bin::And, v, mask, out), out))
+        if !integer(t) {
+            self.types.unify(t, NAT)?;
+        }
+        Some((self.ssa.binary(Bin::To, v, v, out), out))
+    }
+
+    /// Whether a call hasn't returned enough to tell how to use its result.
+    fn unknown(&mut self, t: Ty) -> bool {
+        let ty = self.types.root(t);
+        ty > LAST && !self.types.undecided(ty)
+    }
+
+    /// Whether a type is a number with a known layout.
+    fn word(&self, t: Ty) -> bool {
+        integer(t) || t == F64 || self.types.undecided(t)
     }
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
@@ -1104,44 +1184,58 @@ impl<'a> Front<'a, '_> {
         self.eat(CallParen)?;
         let ty = self.types.root(t);
         let owner = match ty {
-            INT | NAT => ty::NAT,
+            INT => ty::INT,
+            NAT | NUM => ty::NAT,
             BOOL => ty::BOOL,
             U64 => ty::U64,
             U16 => ty::U16,
             U32 => ty::U32,
+            U8 => ty::U8,
             F64 => ty::F64,
+            _ if self.types.undecided(ty) => ty::NAT,
             _ => return None,
         };
-        let entry = crate::standard::lookup(owner, name).or_else(|| {
-            if ty != INT {
-                return None;
-            }
-            crate::standard::lookup(ty::INT, name)
-                .filter(|e| e.op == Some(Op::Abs))
-                .or_else(|| crate::standard::lookup(ty::U8, name).filter(|e| e.op == Some(ToNat)))
-        })?;
+        let shared = if ty == INT {
+            crate::standard::lookup(ty::NAT, name)
+        } else {
+            None
+        };
+        let entry = shared
+            .filter(|e| matches!(e.op, Some(Add | Sub | Mul | Min | Max)))
+            .or_else(|| crate::standard::lookup(owner, name))?;
         let Some(op) = entry.op else {
             let def = self.library_def(entry)?;
             return self.call(def, Some((v, t)), next);
         };
         let result = match op {
-            Times => return self.sequence_call((v, ty), Times, next),
+            Times => {
+                self.types.unify(ty, NAT)?;
+                return self.sequence_call((v, NAT), Times, next);
+            }
+            // A narrower word has the same bits as a natural.
+            ToNat if ty == U64 => (self.ssa.binary(Bin::To, v, v, NAT), NAT),
             ToNat => (v, NAT),
-            OfNat => (v, INT),
+            OfNat if ty == U64 => (self.ssa.binary(Bin::To, v, v, INT), INT),
+            OfNat => {
+                if !integer(ty) {
+                    self.types.unify(ty, NAT)?;
+                }
+                (v, INT)
+            }
             Op::Not => {
-                let mask = self.ssa.int(-1);
+                let mask = self.ssa.bind(Inst::Num(-1), ty);
                 (self.ssa.binary(Bin::Xor, v, mask, ty), ty)
             }
             Op::RotateRight => {
-                let n = self.typed(INT, next)?;
+                let n = self.typed(NAT, next)?;
                 (self.ssa.host(Host::RotateRight, &[v, n], U32), U32)
             }
             Op::LittleBytes | Op::BigBytes => {
-                let mut bytes = [(v, INT); 4];
+                let mut bytes = [(v, U8); 4];
                 for (i, byte) in bytes.iter_mut().enumerate() {
                     let shift = self.ssa.int(i64::try_from(i * 8).ok()?);
                     let v = self.ssa.binary(Bin::Shr, v, shift, U32);
-                    *byte = self.wrap((v, U32), INT)?;
+                    *byte = self.wrap((v, U32), U8)?;
                 }
                 if op == Op::BigBytes {
                     bytes.reverse();
@@ -1164,9 +1258,9 @@ impl<'a> Front<'a, '_> {
                     self.end_args()?;
                 }
                 self.expect_method(ty::RESULT, Op::OkOr)?;
-                let default = self.typed(INT, next)?;
-                let flag = self.ssa.bind(Inst::Num(natural.into()), BOOL);
                 let result = if natural { NAT } else { INT };
+                let default = self.typed(result, next)?;
+                let flag = self.ssa.bind(Inst::Num(natural.into()), BOOL);
                 (
                     self.ssa
                         .host(Host::IntegerPart, &[v, default, flag], result),
@@ -1186,20 +1280,20 @@ impl<'a> Front<'a, '_> {
             op @ (Min | Max) => {
                 let (b, u) = self.expr(next)?;
                 let cmp = if op == Max { Bin::Gt } else { Bin::Lt };
-                let (test, _) = self.types.binary(cmp, ty, u)?;
-                let cond = self.ssa.binary(test, v, b, BOOL);
+                self.types.binary(cmp, ty, u)?;
+                let cond = self.ssa.binary(cmp, v, b, BOOL);
                 let yes = self.ssa.start();
                 let no = self.ssa.start();
                 self.join(cond, (yes, (v, t)), (no, (b, u)))?
             }
             Add | Sub | Mul => {
-                let b = self.typed(INT, next)?;
+                let b = self.expr(next)?;
                 let bin = match op {
                     Add => Bin::Add,
-                    Sub => Bin::NatSub,
+                    Sub => Bin::Sub,
                     _ => Bin::Mul,
                 };
-                (self.ssa.binary(bin, v, b, NAT), NAT)
+                self.arithmetic(bin, (v, ty), b)?
             }
             _ => return None,
         };
@@ -1218,6 +1312,43 @@ impl<'a> Front<'a, '_> {
         let v = self.ssa.alloc(&self.inputs[base..], data.mask, DATA);
         self.inputs.truncate(base);
         Some((v, DATA))
+    }
+}
+
+impl Front<'_, '_> {
+    pub(super) fn arithmetic(&mut self, op: Bin, a: Value, b: Value) -> Option<Value> {
+        let mut ty = self.types.binary(op, a.1, b.1)?;
+        if ty == NUM {
+            // Arithmetic between numerals is exact, so the value is known.
+            if let Some(n) = self.fold(op, a.0, b.0) {
+                return Some(if n < 0 {
+                    (self.ssa.bind(Inst::Num(n), INT), INT)
+                } else {
+                    (self.ssa.int(n), NUM)
+                });
+            }
+            ty = self.types.open(ty);
+        }
+        Some((self.ssa.binary(op, a.0, b.0, ty), ty))
+    }
+
+    // Leave a result that isn't small to the running program.
+    fn fold(&self, op: Bin, a: Val, b: Val) -> Option<i64> {
+        let (a, b) = (self.ssa.number(a)?, self.ssa.number(b)?);
+        let n = match op {
+            Bin::Add => a.checked_add(b),
+            Bin::Sub => a.checked_sub(b),
+            Bin::Mul => a.checked_mul(b),
+            Bin::Div => Some(a.checked_div_euclid(b).unwrap_or(0)),
+            Bin::Rem => Some(a.checked_rem_euclid(b).unwrap_or(a)),
+            Bin::And => Some(a & b),
+            Bin::Or => Some(a | b),
+            Bin::Xor => Some(a ^ b),
+            Bin::Shl if b < 61 => a.checked_mul(1 << b),
+            Bin::Shr => Some(if b < 64 { a >> b } else { 0 }),
+            _ => None,
+        }?;
+        (-SMALL..SMALL).contains(&n).then_some(n)
     }
 }
 
@@ -1296,9 +1427,10 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         self.remaining -= 1;
         let f = &mut *self.front;
         let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
-        if matches!(op, Bin::And | Bin::Or)
-            && !matches!(f.types.root(left.1), INT | NAT | U16 | U32 | U64)
-        {
+        if matches!(op, Bin::And | Bin::Or) && {
+            let t = f.types.root(left.1);
+            !integer(t) && !f.types.undecided(t)
+        } {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.ssa.start();
             let (a, no, b) = if op == Bin::Or {
@@ -1325,17 +1457,17 @@ impl ExpressionParser for Reader<'_, '_, '_> {
                 .invoke_values(*owner.names.get(name).ok_or(())?, &[left, b])
                 .ok_or(());
         }
-        if matches!(op, Bin::Eq | Bin::Ne) && crate::check::word_equality(f.types.root(left.1)) {
-            f.types.common(left.1, b.1).ok_or(())?;
+        if matches!(op, Bin::Eq | Bin::Ne) && matches!(f.types.root(left.1), INTS..=NUMS | FLAGS) {
+            let (ty, _) = f.either(left, b).ok_or(())?;
+            let routine = if crate::check::word_equality(ty) {
+                Host::EqualWords
+            } else {
+                Host::EqualNumbers
+            };
             let expect = f.ssa.int(i64::from(op == Bin::Eq));
-            let equal = f.ssa.host(Host::EqualWords, &[left.0, b.0], BOOL);
+            let equal = f.ssa.host(routine, &[left.0, b.0], BOOL);
             return Ok((f.ssa.binary(Bin::Eq, equal, expect, BOOL), BOOL));
         }
-        let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
-        let value = (f.ssa.binary(op, left.0, b.0, ty), ty);
-        if matches!(ty, U16 | U32) && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Shl) {
-            return f.wrap(value, ty).ok_or(());
-        }
-        Ok(value)
+        f.arithmetic(op, left, b).ok_or(())
     }
 }

@@ -207,6 +207,8 @@ impl<'a> Rules<'a> {
             ("U8", "byte", Some("ToNat"), "f(U8(x)) -> x"),
             ("U64", "word", Some("ToNat"), "f(U64(x)) -> x"),
             ("U64", "", Some("OfNat"), "f(U64(x)) -> Int.r_positive(x)"),
+            ("U16", "", Some("OfNat"), "f(U16(x)) -> Int.r_positive(x)"),
+            ("U8", "", Some("OfNat"), "f(U8(x)) -> Int.r_positive(x)"),
             ("U64", "", Some("Wrap"), "f(x) -> U64(U8.r_byte(x))"),
             ("u16", "mod16", None, "f(Pos(n)) -> n%65536; f(NegSucc(n)) -> 65535-n%65536"),
             ("U16", "", Some("Wrap"), "f(x) -> U16(r_mod16(x.r_integer()))"),

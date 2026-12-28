@@ -5,7 +5,7 @@ use super::{
     Value,
 };
 use crate::{
-    check::{EMPTY, END_LIST, INT, WORDS},
+    check::{EMPTY, END_LIST, INTS, U64},
     ssa::{Inst, Val},
 };
 
@@ -19,7 +19,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn summarize_length(&mut self, id: usize, (v, t): Value) {
-        if matches!(self.types.root(t), WORDS..=END_LIST | EMPTY)
+        if matches!(self.types.root(t), INTS..=END_LIST | EMPTY)
             && let Some(n @ (Exact(_) | Parameter(_))) = self.length(v)
         {
             if id >= self.lengths.len() {
@@ -54,7 +54,7 @@ impl Front<'_, '_> {
         match self.length(v) {
             Some(Local(n)) => n,
             Some(Exact(n)) => self.ssa.int(n.try_into().unwrap()),
-            _ => self.ssa.bind(Inst::Length(v), INT),
+            _ => self.ssa.bind(Inst::Length(v), U64),
         }
     }
 }

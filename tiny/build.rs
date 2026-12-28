@@ -4,19 +4,23 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     catalogue::generate();
-    for name in ["heap", "host"] {
-        assemble(name);
-    }
+    assemble("heap", &["heap"]);
+    assemble("host", &["host", "big"]);
 }
 
-fn assemble(name: &str) {
+// Join the sources into one file of machine code.
+fn assemble(name: &str, sources: &[&str]) {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let source = format!("src/core/{name}.s");
-    println!("cargo:rerun-if-changed={source}");
+    let sources: Vec<_> = sources.iter().map(|s| format!("src/core/{s}.s")).collect();
+    for source in &sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
     let obj = out.join(format!("{name}.o"));
     assert!(
         Command::new("as")
-            .args(["--64", &source, "-o"])
+            .arg("--64")
+            .args(&sources)
+            .arg("-o")
             .arg(&obj)
             .status()
             .unwrap()
@@ -34,4 +38,6 @@ fn assemble(name: &str) {
 }
 
 mod catalogue;
+#[path = "src/core/hash.rs"]
+mod hash;
 mod intrinsics;

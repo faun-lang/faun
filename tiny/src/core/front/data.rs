@@ -1,6 +1,6 @@
 //! One recursive sum type with a nullary tag and a payload tag.
 
-use super::{DATA, INT};
+use super::{DATA, INT, NAT};
 use crate::check::Ty;
 use crate::standard::ty;
 use faun_syntax::ast;
@@ -11,6 +11,7 @@ pub(crate) struct Data<'a> {
     pub(crate) empty: &'a str,
     pub(crate) node: &'a str,
     pub(crate) mask: u8,
+    naturals: u8,
     pub(crate) fields: u8,
 }
 
@@ -33,13 +34,14 @@ impl<'a> Data<'a> {
             return None;
         }
         let empty = empty.name.text(text);
-        let mut mask = 0;
+        let (mut mask, mut naturals) = (0, 0);
         for (i, &field) in fields.iter().enumerate() {
             let (ty, arguments) = crate::index::named(text, tree[field])?;
             arguments.is_empty().then_some(())?;
             match ty {
                 t if t == name => mask |= 1 << i,
-                ty::INT | ty::NAT => (),
+                ty::NAT => naturals |= 1 << i,
+                ty::INT => (),
                 _ => return None,
             }
         }
@@ -49,15 +51,18 @@ impl<'a> Data<'a> {
             empty,
             node,
             mask,
+            naturals,
             fields: fields.len().try_into().ok()?,
         })
     }
 
     pub(crate) const fn field(self, index: usize) -> Ty {
-        if self.mask & (1 << index) == 0 {
-            INT
-        } else {
+        if self.mask >> index & 1 != 0 {
             DATA
+        } else if self.naturals >> index & 1 != 0 {
+            NAT
+        } else {
+            INT
         }
     }
 }

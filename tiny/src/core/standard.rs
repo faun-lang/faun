@@ -1,15 +1,18 @@
 //! Immutable library facts. No library source or deserialization on startup.
+use crate::hash::hash;
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
-    let i = STANDARD
-        .binary_search_by(|row| {
-            row.key()
-                .bytes()
-                .cmp(owner.bytes().chain(*b".").chain(name.bytes()))
-        })
-        .ok()?;
-    Some(&STANDARD[i])
+    let last = SLOTS.len() - 1;
+    let mut slot = crate::wide(hash(owner, name) >> 16) & last;
+    loop {
+        let entry = &STANDARD[usize::from(SLOTS[slot]).checked_sub(1)?];
+        let key = entry.key().strip_prefix(owner);
+        if key.and_then(|k| k.strip_prefix('.')) == Some(name) {
+            return Some(entry);
+        }
+        slot = (slot + 1) & last;
+    }
 }
 
 #[derive(Debug)]

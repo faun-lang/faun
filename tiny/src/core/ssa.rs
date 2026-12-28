@@ -5,7 +5,7 @@
     clippy::cast_possible_truncation,
     reason = "Indices are bounded by fits and type tags by LAST, including in const functions."
 )]
-use crate::check::{F64, LAST, Ty};
+use crate::check::{F64, INT, LAST, NAT, Ty, U8, U16, U32, U64};
 use std::ops::{Add, Range};
 
 macro_rules! index {
@@ -69,19 +69,37 @@ pub(crate) fn wide(index: u32) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Repr(u8);
 
+impl Default for Repr {
+    fn default() -> Self {
+        Self::WORD
+    }
+}
+
 impl Repr {
     pub(crate) const DOUBLE: Self = Self::of(F64);
     pub(crate) const NEVER: Self = Self(254);
     pub(crate) const PENDING: Self = Self(255);
+    /// A wrapping machine word, including a length or an index that the
+    /// compiler counts itself. A value of a narrower type is one too.
+    pub(crate) const WORD: Self = Self::of(U64);
 
     pub(crate) const fn of(ty: Ty) -> Self {
         debug_assert!(ty <= LAST);
         Self(ty as u8)
     }
 
-    #[cfg(test)]
     pub(crate) fn ty(self) -> Ty {
         self.0.into()
+    }
+
+    /// A number of any size.
+    pub(crate) fn exact(self) -> bool {
+        matches!(self.ty(), INT | NAT)
+    }
+
+    /// An integer that wraps at a fixed width.
+    pub(crate) fn wraps(self) -> bool {
+        matches!(self.ty(), U8 | U16 | U32 | U64)
     }
 }
 
@@ -176,6 +194,8 @@ pub(crate) enum Inst {
     Read(Val, Val),
     Store(Val, Val, Val),
     Num(i64),
+    /// The digits of a numeral of at least 2^61, in base 2^64 in `literals`.
+    Numeral(u32, u32),
     Argc,
     Global(u16),
     Binary(Bin, Val, Val),
@@ -203,44 +223,42 @@ impl Inst {
             | Self::Release(v)
             | Self::Recycle(v)
             | Self::Field(v, _) => mark(v),
-            Self::Literal(..) | Self::Num(_) | Self::Argc | Self::Global(_) | Self::Second => {}
+            Self::Literal(..)
+            | Self::Numeral(..)
+            | Self::Num(_)
+            | Self::Argc
+            | Self::Global(_)
+            | Self::Second => {}
         }
     }
 }
 
+/// The type of the result decides whether arithmetic is exact, wraps or
+/// rounds. A comparison looks at the types of its operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Bin {
-    // Comparisons have the x86 condition code used for the jump.
-    Ult = 2,
-    Uge = 3,
+    // Comparisons have the x86 condition code used for a signed jump.
     Eq = 4,
     Ne = 5,
-    Ule = 6,
-    Ugt = 7,
     Lt = 12,
     Ge = 13,
     Le = 14,
     Gt = 15,
     Add,
     Sub,
-    NatSub,
     Mul,
     Div,
     Rem,
-    UDiv,
-    URem,
     Xor,
     And,
     Or,
     Shl,
     Shr,
-    FAdd,
-    FSub,
-    FMul,
-    FDiv,
+    /// The square root of the first operand, which is also the second.
     Sqrt,
-    Float,
+    /// The first operand as a number of the result's type.
+    To,
 }
 
 impl Bin {
@@ -249,23 +267,8 @@ impl Bin {
         (code < 16).then_some(code)
     }
 
-    pub(crate) const fn unsigned(self) -> Self {
-        match self {
-            Self::Div => Self::UDiv,
-            Self::Rem => Self::URem,
-            Self::Lt => Self::Ult,
-            Self::Le => Self::Ule,
-            Self::Gt => Self::Ugt,
-            Self::Ge => Self::Uge,
-            _ => self,
-        }
-    }
-
-    pub(crate) const fn floating(self) -> bool {
-        matches!(
-            self,
-            Self::FAdd | Self::FSub | Self::FMul | Self::FDiv | Self::Float | Self::Sqrt
-        )
+    pub(crate) fn compares(self) -> bool {
+        self.condition().is_some()
     }
 }
 
@@ -278,8 +281,8 @@ macro_rules! routines {
         #[cfg(test)]
         impl Host {
             pub(crate) fn signature(self) -> (&'static [Ty], Ty) {
-                use crate::check::{BOOL, INT, TEXT, TEXTS, U32, WORDS};
-                use crate::verify::{ANY, ITEM, LIST};
+                use crate::check::{BOOL, BYTES, LONGS, NATS, TEXT, TEXTS};
+                use crate::verify::{ANY, INDEX, ITEM, LIST};
                 match self {
                     $($(Self::$name => (&[$($arg),*], $result),)?)*
                     _ => unreachable!("only the back end calls {self:?}"),
@@ -290,45 +293,72 @@ macro_rules! routines {
 }
 
 routines! {
-    ArgNat(INT, INT) -> INT,
-    PrintNat(INT) -> INT,
-    PrintInt(INT) -> INT,
-    PrintText(WORDS, INT) -> INT,
+    ArgNat(INDEX, NAT) -> NAT,
+    PrintWord(U64) -> U64,
+    PrintInt(INT) -> U64,
+    PrintText(LONGS, INDEX) -> U64,
     Copy(LIST) -> LIST,
-    PrintFixed(F64, INT) -> INT,
-    Divide,
+    PrintFixed(F64, INDEX) -> U64,
     UDivide,
-    RepeatWord(ITEM, INT) -> LIST,
-    Checkpoint() -> INT,
-    Restore(INT, ANY, ANY) -> INT,
+    RepeatWord(ITEM, INDEX) -> LIST,
+    Checkpoint() -> U64,
+    Restore(U64, ANY, ANY) -> U64,
     Flatten(ANY) -> LIST,
-    WriteBytes(WORDS) -> INT,
-    Array(INT, INT) -> LIST,
+    WriteBytes(BYTES) -> U64,
+    Array(INDEX, INDEX) -> LIST,
     Cons(ITEM, LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
     Slice(LIST) -> LIST,
-    Swap(LIST, INT, INT) -> LIST,
+    Swap(LIST, INDEX, INDEX) -> LIST,
     Append(LIST, ITEM) -> LIST,
-    RoundWord(INT) -> F64,
+    RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
-    RecordAlloc(INT, INT) -> ANY,
-    Keep(ANY, INT) -> INT,
-    SetWord(LIST, INT, ITEM) -> LIST,
-    FromAscii(WORDS, TEXT) -> TEXT,
+    RecordAlloc(INDEX, INDEX) -> ANY,
+    Keep(ANY, INDEX) -> U64,
+    SetWord(LIST, INDEX, ITEM) -> LIST,
+    FromAscii(BYTES, TEXT) -> TEXT,
     NumberText(INT, BOOL) -> TEXT,
     SplitText(TEXT, TEXT) -> TEXTS,
-    ReadLine(WORDS) -> TEXT,
-    ReadAll(WORDS) -> WORDS,
-    HexText(WORDS) -> TEXT,
-    RotateRight(U32, INT) -> U32,
-    Sublist(LIST, INT, INT) -> LIST,
+    ReadLine(LONGS) -> TEXT,
+    ReadAll(LONGS) -> BYTES,
+    HexText(BYTES) -> TEXT,
+    RotateRight(U32, INDEX) -> U32,
+    Sublist(LIST, INDEX, INDEX) -> LIST,
     Freeze,
     CompareF64,
     Floor(F64) -> F64,
-    Sort(LIST, WORDS) -> LIST,
-    Trim(LIST, INT, INT) -> LIST,
+    Sort(LIST, LONGS) -> LIST,
+    Trim(LIST, INDEX, INDEX) -> LIST,
     CopyState(ANY) -> ANY,
-    KeepState(ANY, INT) -> INT,
+    KeepState(ANY, U64) -> U64,
     EqualWords(ANY, ANY) -> BOOL,
     Extend(LIST, LIST) -> LIST,
+    EqualNumbers(ANY, ANY) -> BOOL,
+    SortNumbers(LIST, NATS) -> LIST,
+}
+
+/// Operations on numbers of any size, in the order of the table in big.s.
+/// That follows the one in host.s. They change only rax and r14.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exact {
+    Add,
+    Sub,
+    NatSub,
+    Mul,
+    /// The quotient, and the remainder in r14.
+    Div,
+    NatDiv,
+    Rem,
+    NatRem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Compare,
+    /// The low 64 bits.
+    Word,
+    /// A machine word as a natural.
+    Nat,
+    Double,
 }

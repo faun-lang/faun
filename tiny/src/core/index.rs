@@ -255,7 +255,7 @@ impl<'a> Index<'a> {
     // Finite sums use a nominal record with an inaccessible tag followed
     // by scalar fields. Only the successful branch reads those fields.
     fn sum(&mut self, tree: &ast::Tree, d: ast::DataDecl) -> Result<(), String> {
-        use crate::check::{BOOL, F64, INT, NAT, U16, U32, U64};
+        use crate::check::{BOOL, F64, INT, NAT, U8, U16, U32, U64};
         let base = self.constructors.len();
         let ty = self.record_base + narrow(self.records.len());
         for c in &tree[d.constructors()] {
@@ -265,7 +265,7 @@ impl<'a> Index<'a> {
             }
             let mut fields = Vec::new();
             for &field in &tree[c.fields] {
-                let Some(t @ (BOOL | F64 | INT | NAT | U16 | U32 | U64)) =
+                let Some(t @ (BOOL | F64 | INT | NAT | U8 | U16 | U32 | U64)) =
                     self.concrete(tree, field).map(Ty::from)
                 else {
                     self.constructors.truncate(base);
@@ -275,7 +275,7 @@ impl<'a> Index<'a> {
             }
             self.constructors.push((name, ty, fields));
         }
-        self.add_record(d.name.text(self.source), vec![("", INT)], true)?;
+        self.add_record(d.name.text(self.source), vec![("", U64)], true)?;
         Ok(())
     }
 

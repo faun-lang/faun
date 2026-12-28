@@ -1,5 +1,42 @@
 # Native benchmark measurements
 
+## Integers of any size
+
+At `855a64d2`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
+any size. We compared that revision with this change on Linux x86-64 with
+Rust 1.99.1 and benchmarks `88f7d1b`.
+
+To measure builds, we ran two static `tiny` profile compilers 100 times on
+each of the 34 programs, in alternating order on one logical CPU, and added
+up the medians per program. The total fell from 29.65 to 28.91 ms, and from
+29.93 to 29.19 ms in a second run. Callgrind counted 1.6% fewer instructions
+as a geometric mean. Library definitions are now found in a hash table
+instead of by binary search, which saves more than exact numbers cost.
+
+To measure the generated programs, we ran each one on its check input for
+1.2 seconds in alternating order and compared the fastest times. The
+geometric mean of the ratios was 1.014. These changed by more than 5%:
+
+| Program | Time after / before |
+|---|---:|
+| Shortest Path | 1.17 |
+| Bilateral grid | 1.10 |
+| Binary Trees | 1.07 |
+| Matmul | 1.07 |
+| Varint | 1.07 |
+| Blur | 0.85 |
+
+The inner loop of Matmul reads the element at `k * n + j`. Testing both the
+product and the sum for the range of small numbers made it 1.31 times as
+slow. An index of 2^61 or more is past the end of any list, so the loop now
+only tests the product for overflow. This took NL-means from 1.20 to 1.02.
+Bilateral grid subtracts to find its index, and still tests each step.
+Shortest Path finishes in 0.26 ms, most of it startup.
+
+Each executable grew by about 3 KB, mostly the routines for large numbers.
+The release compiler grew from 2,510,480 to 2,582,704 bytes, and its source
+to **13,341 physical lines**, including 891 lines of assembly.
+
 ## Simplification and four more native programs
 
 The starting point was `050a50e4b`. The simplification pass through

@@ -2,7 +2,10 @@
 //! backwards. The first use met is the last to run, so a register is taken
 //! there and is free again above the definition.
 use super::{ARGS, Inst, REGS, Ssa, Val};
-use crate::ssa::Repr;
+use crate::{
+    check::{BOOL, NUM, U8, U16, U32, U64},
+    ssa::Repr,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Loc {
@@ -35,7 +38,7 @@ impl Loc {
 struct Home {
     loc: Loc,
     hint: u8,
-    double: bool,
+    ty: Repr,
 }
 
 #[derive(Default)]
@@ -74,7 +77,31 @@ impl Homes {
     }
 
     pub(super) fn double(&self, v: Val) -> bool {
-        self.values[v.index()].double
+        self.ty(v) == Repr::DOUBLE
+    }
+
+    pub(super) fn ty(&self, v: Val) -> Repr {
+        self.values[v.index()].ty
+    }
+
+    /// Whether a value can't be a pointer to a large number.
+    pub(super) fn small(&self, v: Val) -> bool {
+        !self.ty(v).exact() || matches!(self.loc(v), Loc::Num(_) | Loc::Wide(_))
+    }
+
+    /// The most bits that a number can have, or 64 if it can be a pointer.
+    pub(super) fn bits(&self, v: Val) -> u32 {
+        match (self.loc(v), self.ty(v).ty()) {
+            (Loc::Num(n), _) => 32 - n.unsigned_abs().leading_zeros(),
+            (_, BOOL) => 1,
+            (_, U8) => 8,
+            (_, U16) => 16,
+            (_, U32) => 32,
+            // A length or an index, which the address space limits.
+            (_, U64) => 48,
+            (Loc::Wide(_), _) | (_, NUM) => 61,
+            _ => 64,
+        }
     }
 
     pub(super) fn set(&mut self, v: Val, loc: Loc) {
@@ -99,7 +126,7 @@ impl Homes {
     pub(super) fn begin(&mut self, f: &Ssa) {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
-            double: ty == Repr::DOUBLE,
+            ty,
             ..Home::default()
         }));
         self.free = WORDS | DOUBLES;
@@ -155,9 +182,9 @@ impl Homes {
     /// Find a home for a value from outside a loop that is read inside it.
     /// Leave registers for the values that the loop computes.
     pub(super) fn outside(&mut self, v: Val) {
-        let Home { loc, double, .. } = self.values[v.index()];
+        let Home { loc, ty, .. } = self.values[v.index()];
         if loc == Loc::None {
-            let open = self.free & if double { DOUBLES } else { WORDS };
+            let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
             if open.count_ones() > SPARE {
                 self.take(v, 0);
             } else {
@@ -167,8 +194,8 @@ impl Homes {
     }
 
     fn take(&mut self, v: Val, near: u8) -> Loc {
-        let Home { hint, double, .. } = self.values[v.index()];
-        let open = self.free & if double { DOUBLES } else { WORDS };
+        let Home { hint, ty, .. } = self.values[v.index()];
+        let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
         let r = if open >> near & 1 != 0 {
             near
         } else if open >> hint & 1 != 0 {
@@ -201,7 +228,7 @@ impl Homes {
         }
         if let Some(r) = from.register()
             && inside
-            && self.values[p.index()].double == self.values[v.index()].double
+            && self.double(p) == self.double(v)
             && !taken.contains(&from)
         {
             self.values[p.index()].hint = r;

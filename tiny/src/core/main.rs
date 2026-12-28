@@ -4,6 +4,7 @@ mod check;
 mod elf;
 mod facts;
 mod front;
+mod hash;
 mod index;
 mod modules;
 mod native;

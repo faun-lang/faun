@@ -1,8 +1,5 @@
 //! Ordinary calls to library definitions share the user's specialization queue.
-use super::{
-    Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value,
-    loops::{item, list_of},
-};
+use super::{Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value};
 #[allow(clippy::wildcard_imports, reason = "one name for each type")]
 use crate::check::*;
 use crate::{
@@ -45,8 +42,10 @@ impl Front<'_, '_> {
         DefId::new(base)
     }
 
-    pub(super) fn concat(&mut self, a: Val, b: Val, ty: Ty) -> Val {
-        self.ssa.host(Host::Concat, &[a, b], ty)
+    pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {
+        let (t, item) = self.either(a, b)?;
+        let v = self.ssa.host(Host::Concat, &[a.0, b.0], t);
+        Some(self.with_items(v, t, item))
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
@@ -54,44 +53,12 @@ impl Front<'_, '_> {
             return v;
         }
         let z = self.ssa.int(0);
-        let dst = self.ssa.host(Host::Array, &[z, v.0], WORDS);
-        let (header, i) = self.ssa.loop_start(v.0, z, [(z, INT)]);
+        let dst = self.ssa.host(Host::Array, &[z, v.0], NATS);
+        let (header, i) = self.ssa.loop_start(v.0, z, [(z, NUM)]);
         self.ssa.store(dst, i, i);
         self.ssa.loop_end(header, i, [i + 1]);
         self.bounds.insert(dst, Length::Local(v.0));
-        (dst, WORDS)
-    }
-
-    // The declared list element type can constrain unadorned integer literals.
-    pub(super) fn contextual_list(&mut self, (v, t): Value, expected: Ty) -> Option<Ty> {
-        if t != WORDS {
-            return Some(t);
-        }
-        let expected = self.types.root(expected);
-        let max = match expected {
-            SHORTS => i64::from(u16::MAX),
-            DWORDS => i64::from(u32::MAX),
-            LONGS => i64::MAX,
-            _ => return Some(t),
-        };
-        let ssa = self.ssa.ssa();
-        let value = |v| ssa.code.iter().rev().find(|i| i.0 == v).map(|i| i.1);
-        let fits = |n| (0..=max).contains(&n);
-        let ok = match value(v)? {
-            Inst::Literal(i, j) => ssa.literals[crate::wide(i)..crate::wide(j)]
-                .iter()
-                .copied()
-                .all(fits),
-            Inst::Host(Host::RepeatWord, args) => {
-                matches!(value(ssa.args(args)[0]), Some(Inst::Num(n)) if fits(n))
-            }
-            _ => false,
-        };
-        if !ok {
-            return self.types.fail("expected unsigned list literals");
-        }
-        self.ssa.refine(v, expected);
-        Some(expected)
+        (dst, NATS)
     }
 
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
@@ -105,26 +72,37 @@ impl Front<'_, '_> {
         let mark = self.ssa.mark();
         let base = self.inputs.len();
         let mut t = EMPTY;
+        let mut item = NUM;
+        let mut link = NUM; // of the lists in it
         while self.kind() != RBracket && self.kind() != Star {
             let (x, u) = self.expr(next)?;
-            let list = list_of(self.types.root(u))?;
-            t = self.types.common(t, list)?;
+            let u = self.types.root(u);
+            if t == EMPTY {
+                item = u;
+                link = self.link(x);
+            } else if matches!(u, INTS..=ROWS | EMPTY) {
+                (item, link) = self.lists((x, u), item, link)?;
+            } else if u != NUM || item != NUM {
+                item = self.types.common(item, u)?;
+            }
+            t = self.list_type(item)?;
             self.inputs.push(x);
             if self.eat(Comma).is_none() {
                 break;
             }
         }
+        if matches!(t, NUMS | RECORDS..=END_RECORDS) {
+            link = item;
+        }
         let tail = if self.eat(Star).is_some() {
             let v = self.expr(next)?;
-            let (v, u) = self.materialize(v);
-            t = self.types.common(t, u)?;
+            let mut tail = self.materialize(v);
             if self.eat(Comma).is_some() && self.kind() != RBracket {
-                let (rest, ty) = self.list_items(next.checked_sub(1)?)?;
-                t = self.types.common(t, ty)?;
-                Some(self.concat(v, rest, t))
-            } else {
-                Some(v)
+                let rest = self.list_items(next.checked_sub(1)?)?;
+                tail = self.concat(tail, rest)?;
             }
+            (t, link) = self.lists(tail, t, link)?;
+            Some(tail.0)
         } else {
             None
         };
@@ -135,20 +113,19 @@ impl Front<'_, '_> {
         {
             let head = values.first().copied();
             self.inputs.truncate(base);
-            return Some((
-                head.map_or(tail, |x| self.ssa.host(Host::Cons, &[x, tail], t)),
-                t,
-            ));
+            let list = head.map_or(tail, |x| self.ssa.host(Host::Cons, &[x, tail], t));
+            return Some(self.with_items(list, t, link));
         }
         if tail.is_none()
             && let Some(dst) = self.ssa.pack(mark, values, t)
         {
             self.inputs.truncate(base);
             self.bounds.insert(dst, Length::Exact(len));
-            return Some((dst, t));
+            return Some(self.with_items(dst, t, link));
         }
         let dst = self.array(base, t)?;
-        Some((tail.map_or(dst, |v| self.concat(dst, v, t)), t))
+        let list = tail.map_or(dst, |v| self.ssa.host(Host::Concat, &[dst, v], t));
+        Some(self.with_items(list, t, link))
     }
 
     pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {
@@ -176,11 +153,12 @@ impl Front<'_, '_> {
             take(&mut self.ssa),
             take(&mut self.pairs),
             take(&mut self.bounds),
+            take(&mut self.items),
         );
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
-        (self.ssa, self.pairs, self.bounds) = saved;
+        (self.ssa, self.pairs, self.bounds, self.items) = saved;
         Some(())
     }
 
@@ -212,23 +190,27 @@ impl Front<'_, '_> {
             let mut single = false;
             let (x, nonempty) = if self.eat(LBracket).is_some() {
                 let list = if t > LAST || t == EMPTY {
-                    self.types.common(t, WORDS)?
+                    self.types.common(t, NATS)?
                 } else {
                     t
                 };
-                if !matches!(list, WORDS..=END_LIST) {
+                if !matches!(list, INTS..=END_LIST) {
                     return self.types.fail("expected a list");
                 }
-                let ty = item(list)?;
+                self.item(v, list)?;
                 let more = self.kind() != RBracket;
-                let mut size = self.ssa.bind(Inst::Length(v), INT);
+                let mut size = self.ssa.bind(Inst::Length(v), U64);
                 if let Some(number) = self.take(Number) {
                     // Only read a head after earlier clauses excluded empty.
-                    (ty == INT && remaining == *MASKS.get(i)?).then_some(())?;
+                    (remaining == *MASKS.get(i)?).then_some(())?;
                     self.expect([Comma, Star])?;
                     let zero = self.ssa.int(0);
-                    let word = self.ssa.int(number.parse().ok()?);
-                    let head = self.ssa.read(v, zero, ty);
+                    let (head, ty) = self.read((v, list), zero)?;
+                    if self.types.root(ty) != INT {
+                        self.types.unify(ty, NAT)?;
+                    }
+                    let n = number.parse::<i64>().ok().filter(|&n| n < SMALL)?;
+                    let word = self.ssa.int(n);
                     size = self.ssa.binary(Bin::Eq, head, word, BOOL);
                     single = true;
                 } else if more {
@@ -243,7 +225,7 @@ impl Front<'_, '_> {
                         let tail = (!single).then(|| self.take(Ident)).flatten();
                         (head, tail.unwrap_or("_"))
                     };
-                    fields.push((v, ty, list, head, tail, suffix, size));
+                    fields.push((v, list, head, tail, suffix, size));
                 }
                 self.eat(RBracket)?;
                 (size, more)
@@ -264,9 +246,11 @@ impl Front<'_, '_> {
                 matches!(tag, ty::TRUE | ty::FALSE).then_some(())?;
                 (v, tag == ty::TRUE)
             } else {
-                self.types.unify(t, INT)?;
+                if !integer(t) {
+                    self.types.unify(t, NAT)?;
+                }
                 if let Some(n) = self.take(Number) {
-                    let n = n.parse::<i64>().ok()?;
+                    let n = n.parse::<i64>().ok().filter(|&n| n < SMALL)?;
                     if n == 0 {
                         (v, false)
                     } else {
@@ -279,8 +263,8 @@ impl Front<'_, '_> {
                     (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
                     self.eat(CallParen)?;
                     let one = self.ssa.int(1);
-                    let n = self.ssa.binary(Bin::Sub, v, one, INT);
-                    self.pattern((n, INT))?;
+                    let n = self.ssa.binary(Bin::Sub, v, one, NAT);
+                    self.pattern((n, NAT))?;
                     self.end_args()?;
                     (v, true)
                 }
@@ -302,15 +286,15 @@ impl Front<'_, '_> {
             return self.types.fail("unreachable clause");
         }
         let yes = (literal || covered != remaining).then(|| self.ssa.start());
-        for (v, t, list, head, tail, suffix, size) in fields {
+        for (v, list, head, tail, suffix, size) in fields {
             let at = if suffix {
                 let one = self.ssa.int(1);
-                self.ssa.binary(Bin::Sub, size, one, INT)
+                self.ssa.binary(Bin::Sub, size, one, U64)
             } else {
                 self.ssa.int(0)
             };
             if head != "_" {
-                let x = self.ssa.read(v, at, t);
+                let (x, t) = self.read((v, list), at)?;
                 self.available(head, self.locals.len())?;
                 self.locals.push((head, Arg::Data(t), x));
             }
@@ -322,6 +306,7 @@ impl Front<'_, '_> {
                     self.ssa.host(Host::Slice, &[v], list)
                 };
                 self.available(tail, self.locals.len())?;
+                self.with_items(xs, list, self.link(v));
                 self.locals.push((tail, Arg::Data(list), xs));
             }
         }
@@ -331,7 +316,9 @@ impl Front<'_, '_> {
             self.guards(EXPR_DEPTH, end, covered)?
         };
         self.hint(id, a)?;
-        if matches!(self.types.root(a.1), WORDS..=END_LIST) {
+        // Other clauses can return a list of one type instead.
+        let t = self.types.root(a.1);
+        if matches!(t, INTS..=END_LIST) && !numerals(t) {
             self.types.unify(self.instances[id].result, a.1)?;
         }
         if self.frame.at == end {
@@ -425,7 +412,7 @@ impl Front<'_, '_> {
         self.eat(KwIs)?;
         let arms = self.eat(LParen).is_some();
         if self.frame.file.constructors.iter().any(|v| v.1 == t) {
-            let tag = self.ssa.field(v, 0, INT);
+            let tag = self.ssa.field(v, 0, U64);
             let result = self.sum_arm((v, t), tag, next, arms)?;
             if arms {
                 self.eat(RParen)?;
@@ -474,9 +461,8 @@ impl Front<'_, '_> {
             self.end_args()?;
             (test, yes)
         } else {
-            (arms && matches!(t, RANGE | WORDS..=END_LIST | TEXTS)).then_some(())?;
-            let ty = item(t)?;
-            let (v, _) = self.materialize((v, t));
+            (arms && matches!(t, RANGE | INTS..=END_LIST | TEXTS)).then_some(())?;
+            let (v, t) = self.materialize((v, t));
             self.eat(LBracket)?;
             let size = self.bound(v);
             let n = self.ssa.int(0);
@@ -485,8 +471,8 @@ impl Front<'_, '_> {
             let mut len = 0;
             while self.kind() != RBracket {
                 let at = self.ssa.int(len);
-                let x = self.ssa.read(v, at, ty);
-                self.pattern((x, ty))?;
+                let x = self.read((v, t), at)?;
+                self.pattern(x)?;
                 len += 1;
                 if self.eat(Comma).is_none() {
                     break;

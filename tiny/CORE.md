@@ -91,8 +91,9 @@ the definitions on incoming forward edges. It checks that each back edge
 still has every definition available on entry to the loop. A jump must
 pass as many values as its target takes, with types that fit. Each
 instruction, call and runtime routine must get operands of the right type
-and return the right one. The types `Int`, `Nat`, `Bool`, `U32` and `U64`
-all fit each other, because each is one machine word. Run it on another
+and return the right one. A machine word such as a `U32` or a length can
+be used as an `Int` or a `Nat`. An `Int` can't be used as a word without a
+conversion, because it can point to a larger number. Run it on another
 source tree with
 `CASES=../benchmarks/programs cargo test --release --locked -p faun-tiny --bin tiny-core verify:: -- --nocapture`.
 It checks programs that compile. Use `benchmarks.py --census` to
@@ -100,7 +101,8 @@ check coverage separately.
 
 [fuzz.py](fuzz.py) generates random programs from the part of Faun that
 tiny-core supports. It builds each one with both compilers, compares the
-results on five inputs and shrinks any program that differs. About 3% use
+results on five inputs and shrinks any program that differs. Its numbers
+include values around 2^61 and up to 10^25. About 10% of the programs use
 something that tiny-core rejects.
 
 ```sh
@@ -203,8 +205,8 @@ The direct path supports named functions and callbacks, pure signatures with
 some type variables, local bindings, guards, conditional returns, decimal and
 hexadecimal integers, Booleans, arithmetic, shifts, comparisons,
 short-circuit `&` and `|`, parentheses, calls and `if … then … else …`. The entry can read `h.args!().size()` and
-exit with `h.exit!(U8.wrap(expression))` or a literal byte. Machine
-arithmetic wraps at 64 bits. Full Faun can give different numeric results.
+exit with `h.exit!(U8.wrap(expression))` or a literal byte. `Int` and `Nat`
+have no size limit, as in full Faun.
 
 One recursive type may have an empty tag and a tag with one to three
 integer or recursive fields. Direct checking supports two-clause matches
@@ -378,7 +380,8 @@ record lists nest up to four levels. Each level has the same sequence
 of type tags, so adding or removing one level takes a fixed offset.
 All concrete SSA representations still fit in one byte. Boolean lists
 now use one word per element and share the ordinary list operations.
-Integer sorting uses stable bytewise passes over indices.
+Sorting by integers uses stable bytewise passes over indices. If a key is
+outside `-2^61..2^61`, it merges sorted runs of indices instead.
 
 ### Who can update a list
 
@@ -434,13 +437,35 @@ The allocator links free slots of the same size across 4 KiB pages.
 The allocator recycles larger arrays of the same size. Other temporary
 arrays can live until process exit.
 
-`Nat`, `Int` and bytes share a machine representation. Byte wrapping is
-explicit. Subtraction saturates at zero for known natural operands,
-including range indices, list sizes and declared natural parameters.
-Numeric inference remains incomplete. Lists of integers and naturals
-share one type, so reading a natural back from a list can lose this
-distinction. The prototype also lacks general closures. Ownership of nested
-aggregates still depends on the shapes above.
+The prototype lacks general closures. Ownership of nested aggregates
+depends on the shapes above.
+
+### Integers
+
+An `Int` or a `Nat` between `-2^61` and `2^61` is stored as a machine word.
+A larger one points to its 64-bit digits, with its sign in the four highest
+bits of the pointer. To add two numbers, the program adds the words and
+tests whether the result is in range. Adding anything to a pointer gives a
+result out of range, so this test also covers the operands. When it fails,
+code after the end of the function calls a routine in
+[big.s](src/core/big.s). The emitter omits the test when the operands are
+known to be small, such as a list length plus one. It also omits the test on
+a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
+an index out of range is past the end of the list.
+
+The program reclaims large numbers only when it exits. A loop that
+computes many of them can use a lot of memory.
+
+`Int`, `Nat` and each machine word are separate types, also inside lists and
+records. `2 - 5` is 0 for a `Nat` and -3 for an `Int`. The type of a numeral
+stays open until something else in the function decides it, and is `Nat`
+otherwise. With `Shape = {count: Nat, delta: Int}` declared, the record
+`{count: 0, delta: 0}` only becomes a `Shape` when it is used as one.
+
+Some programs that stock Faun accepts don't compile. A function without a
+signature can't take the same numerals as both `Nat` and `Int`. A record
+of numerals can need a declared type when it is passed to such a function.
+A callback treats a numeral that it captures as a `Nat`.
 
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
@@ -630,7 +655,7 @@ Each program may declare one local monomorphic sum type with one empty
 constructor and one constructor taking one to three integer or recursive
 fields. Match the first argument with two consecutive exhaustive clauses.
 Fields can bind names or use `_`. There are no nested patterns or owned
-callback captures. The same wrapping machine arithmetic as above applies.
+callback captures.
 
 An empty value is zero. Nonempty values use 32-byte cells allocated from
 64 KiB mappings. Each cell stores a reference count and a child bitmap.
@@ -660,9 +685,7 @@ cache directories and outputs, and checks exit status and output streams.
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](stream/typed.fn). The
 supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
-`F64`, `Str`, lists, records and the local recursive type. `U64` uses
-unsigned comparisons. `Nat` and `Int` share
-the same signed machine representation. This subset
+`F64`, `Str`, lists, records and the local recursive type. This subset
 does not implement generic constraints or effect signatures.
 
 The checker reserves the result variable and function number before

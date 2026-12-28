@@ -13,6 +13,7 @@
 
 mod arith;
 mod carry;
+mod exact;
 mod homes;
 mod x86;
 
@@ -24,7 +25,8 @@ use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
-const HEAP_WORDS: i32 = 7;
+const LESS: u8 = 12; // the condition code of a signed comparison
+const HEAP_WORDS: i32 = 9;
 
 // In an unresolved call the last 256 numbers refer to the tables in host.s and heap.s.
 const HOST: usize = 0xffff_ff00;
@@ -61,6 +63,7 @@ pub(crate) struct Code {
     data: Vec<u8>,
     literals: Vec<u32>,
     frame: bool,
+    slow: Vec<exact::Slow>,
 }
 
 fn word(bytes: &[u8], at: usize) -> usize {
@@ -75,7 +78,7 @@ impl Code {
     /// The code is usually about as long as the source.
     pub(crate) fn new(source: usize) -> Self {
         Self {
-            out: Image::new(4096 + source + source / 4),
+            out: Image::new(8192 + source + source / 4),
             ..Self::default()
         }
     }
@@ -114,10 +117,12 @@ impl Code {
                 || f.blocks
                     .iter()
                     .enumerate()
-                    .any(|(i, b)| matches!(b.end,End::Jump(to,_) if to.index() <= i));
+                    .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
+            self.slow.clear();
             self.function(f);
         }
         self.starts[id] = narrow(self.out.position());
+        self.slow_paths();
     }
 
     pub(crate) const fn count(&self) -> usize {
@@ -343,7 +348,7 @@ impl Code {
         if let Some((&(v, Inst::Binary(op, a, b)), before)) = code.split_last()
             && v == test
             && self.homes.loc(v) == Loc::None
-            && let Some(cc) = self.condition(op, a)
+            && let Some(cc) = self.condition(op, a, b)
         {
             self.jump(Some(cc ^ 1), self.labels[no.index()]);
             self.homes.read(a, 0);
@@ -425,7 +430,7 @@ impl Code {
         }
         let arrivals = self.arrivals.len();
         arrive(&mut self.homes, first, values, used, &mut self.arrivals);
-        let back = self.back(Bin::Lt.condition());
+        let back = self.back(Some(LESS));
         self.loops.push(Loop {
             header,
             body: body.index(),
@@ -494,18 +499,24 @@ impl Code {
                 self.homes.read(a, home.register().unwrap_or(0));
                 self.homes.read(b, 0);
                 match op {
-                    _ if op.floating() => self.float(op, a, b, v),
-                    Bin::Shl | Bin::Shr => self.shift(op, a, b, v),
-                    Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem => {
+                    _ if op.compares() => self.comparison(op, a, b, v),
+                    Bin::To if !self.homes.double(v) => self.convert(a, v),
+                    _ if self.homes.double(v) && op != Bin::Xor => self.float(op, a, b, v),
+                    Bin::Div | Bin::Rem => {
                         // Adjacent / and % need only one divide.
                         let ready = i > 0
                             && matches!(code[i - 1].1, Inst::Binary(prev, x, y)
                                 if (x, y) == (a, b) && matches!((prev, op),
-                                    (Bin::Div, Bin::Rem) | (Bin::Rem, Bin::Div)
-                                    | (Bin::UDiv, Bin::URem) | (Bin::URem, Bin::UDiv)))
+                                    (Bin::Div, Bin::Rem) | (Bin::Rem, Bin::Div)))
                             && self.homes.loc(code[i - 1].0) != Loc::None;
                         self.divide(op, a, b, v, ready);
                     }
+                    _ if self.homes.ty(v).exact() => self.exact(op, a, b, v),
+                    // A product that only adds to an index.
+                    Bin::Mul if self.homes.ty(a).exact() || self.homes.ty(b).exact() => {
+                        self.exact(op, a, b, v);
+                    }
+                    Bin::Shl | Bin::Shr => self.shift(op, a, b, v),
                     _ => self.binary(op, a, b, v),
                 }
             }
@@ -526,6 +537,16 @@ impl Code {
                 self.fetch(base, RAX);
             }
             Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, v),
+            Inst::Numeral(first, end) => {
+                let r = self.output(v);
+                self.give(v, r);
+                let digits = &f.literals[wide(first)..wide(end)];
+                if self.homes.ty(v).exact() {
+                    self.numeral(r, digits);
+                } else {
+                    self.number(r, digits[0]);
+                }
+            }
             Inst::Literal(first, end) => {
                 let r = self.output(v);
                 self.give(v, r);

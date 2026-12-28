@@ -1,6 +1,6 @@
 // A pair names two SSA values. Its fields cross calls and branches separately.
-use super::{Arg, Front, Value};
-use crate::check::{PAIR, RANGE, TUPLE};
+use super::{Arg, DefId, Front, Type, Value};
+use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
 use crate::ssa::Val;
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
@@ -54,29 +54,51 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn parts(&self, (v, t): Value) -> Option<(Value, Value)> {
-        matches!(t, PAIR | crate::check::TRY_PAIR).then(|| self.pairs[v.index()])
+        matches!(t, PAIR | TRY_PAIR).then(|| self.pairs[v.index()])
     }
 
-    pub(super) fn pass(&mut self, v: Value, concrete: bool) -> Arg {
+    /// Pass a value as argument `i` of a definition. One that names its types
+    /// needs a list in place of a range.
+    pub(super) fn pass(&mut self, v: Value, def: DefId, i: usize, concrete: bool) -> Option<Arg> {
         let v = if concrete { self.materialize(v) } else { v };
-        if let Some(((a, x), (b, y))) = self.split(v) {
-            self.inputs.extend([a, b]);
-            Arg::Pair(self.types.root(x), self.types.root(y))
-        } else {
-            self.inputs.push(v.0);
-            Arg::Data(self.types.root(v.1))
+        if let Some((a, b)) = self.split(v) {
+            self.inputs.extend([a.0, b.0]);
+            let (x, y) = (self.settle(a, NUM)?, self.settle(b, NUM)?);
+            return Some(Arg::Pair(self.types.root(x), self.types.root(y)));
         }
+        self.inputs.push(v.0);
+        let mut t = self.types.root(v.1);
+        if self.open(v.0, t) {
+            let (file, d) = self.definition(def);
+            let expected = match file.signature(d).map(|s| s.args[i]) {
+                Some(Type::Data(t)) => t.into(),
+                _ => NUM,
+            };
+            t = self.settle((v.0, t), expected)?;
+        }
+        Some(Arg::Data(t))
     }
 
     // A base clause can establish both result slots before a recursive call.
     pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
-        if let Some(((_, a), (_, b))) = self.parts(value) {
+        if let Some((a, b)) = self.parts(value) {
+            let expected = self.results.get(&id).map_or((NUM, NUM), |&r| r);
+            let (a, b) = (self.settle(a, expected.0)?, self.settle(b, expected.1)?);
             self.types.unify(self.instances[id].result, value.1)?;
             if let Some((x, y)) = self.results.get_mut(&id) {
                 *x = self.types.common(*x, a)?;
                 *y = self.types.common(*y, b)?;
             } else if self.depth > 0 {
-                self.results.insert(id, (a, b));
+                // Another clause can return a list of any integers here.
+                let open = |types: &mut crate::check::Types, t| {
+                    if numerals(t) {
+                        t - NUMS + NATS
+                    } else {
+                        types.open(t)
+                    }
+                };
+                let open = (open(&mut self.types, a), open(&mut self.types, b));
+                self.results.insert(id, open);
             } else {
                 return self.types.fail("a forward pair return needs a signature");
             }

@@ -1,23 +1,21 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{
-    BOOL, END_RECORD, END_RECORDS, F64, FLAGS, INT, NAT, RECORD, RECORDS, Ty, U16, U32, U64, WORDS,
-};
+use crate::check::{BOOL, END_RECORD, END_RECORDS, F64, FLAGS, INTS, RECORD, RECORDS, Ty, integer};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
     Host, Inst, Val,
 };
 
+const fn scalar(t: Ty) -> bool {
+    integer(t) || matches!(t, BOOL | F64)
+}
+
 // Higher values keep their copy. A loop back edge borrows every capture.
 fn bit(v: Val) -> u128 {
     let v = v.index();
     if v < 128 { 1 << v } else { 0 }
-}
-
-pub(super) const fn scalar(t: Ty) -> bool {
-    matches!(t, INT | NAT | U16 | U32 | U64 | F64 | BOOL)
 }
 
 // Layouts are closed before use. An element cannot contain the outer
@@ -38,15 +36,15 @@ impl Front<'_, '_> {
 
     fn consumes(&self, id: usize) -> Option<u128> {
         let args = &self.args[self.instances[id].args()];
-        let [Arg::Data(list @ WORDS..=END_RECORDS), rest @ ..] = args else {
+        let [Arg::Data(list @ INTS..=END_RECORDS), rest @ ..] = args else {
             return None;
         };
         let (out, second) = self.returns(id)?;
-        if matches!(out, WORDS..=FLAGS) && second.is_none() && *list <= FLAGS && args.len() <= 128 {
+        if matches!(out, INTS..=FLAGS) && second.is_none() && *list <= FLAGS && args.len() <= 128 {
             let mut mask = 1;
             for (i, arg) in rest.iter().enumerate() {
                 match arg {
-                    Arg::Data(WORDS..=FLAGS) => mask |= 2u128 << i,
+                    Arg::Data(INTS..=FLAGS) => mask |= 2u128 << i,
                     Arg::Data(t) if scalar(*t) => (),
                     _ => return None,
                 }
@@ -63,7 +61,7 @@ impl Front<'_, '_> {
 
     // Distinct element types prevent the two results from sharing a buffer.
     fn pair_state(&self, id: usize) -> Option<[Ty; 2]> {
-        let [Arg::Pair(a @ WORDS..=FLAGS, b @ WORDS..=FLAGS), rest @ ..] =
+        let [Arg::Pair(a @ INTS..=FLAGS, b @ INTS..=FLAGS), rest @ ..] =
             &self.args[self.instances[id].args()]
         else {
             return None;
@@ -74,6 +72,11 @@ impl Front<'_, '_> {
                 .iter()
                 .all(|arg| matches!(*arg, Arg::Data(t) if scalar(t))))
         .then_some([*a, *b])
+    }
+
+    // The type of a numeral can still be open. It becomes a number.
+    pub(super) fn scalar(&self, t: Ty) -> bool {
+        scalar(t) || self.types.undecided(t)
     }
 
     fn plain(&self, t: Ty) -> bool {
@@ -94,7 +97,7 @@ impl Front<'_, '_> {
         let Arg::Data(t) = args[i] else { return None };
         let fields = self.fields(t)?;
         let flat = |u| {
-            matches!(u, WORDS..=FLAGS)
+            matches!(u, INTS..=FLAGS)
                 || matches!(u, RECORDS..=END_RECORDS) && self.plain(super::loops::item(u).unwrap())
         };
         if fields.is_empty()

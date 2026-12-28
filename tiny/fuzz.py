@@ -14,34 +14,32 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 INPUTS = (0, 1, 2, 7, 33)
-# Stock Faun has unbounded integers and tiny-core wraps at 64 bits. Every
-# expression has a bound on its magnitude, so no program can tell.
-SMALL, LARGE, HUGE = 1000, 10**6, 2**62
+# Every expression has a bound on its magnitude. A loop can then square its
+# state without filling memory. SMALL bounds counts, positions and recursion.
+SMALL, LARGE, HUGE = 1000, 10**40, 10**400
+# tiny-core stores numbers from -2**61 up to 2**61 in a word.
+EDGES = [2**61 - 1, 2**61, 2**61 + 1, 2**62, 2**63, 2**64 - 1, 2**64, 10**25]
 LENGTH = 40
-SCALARS = ["Nat", "Int", "Bool", "U64", "U32", "F64"]
-ITEMS = ["Nat", "Int", "U64", "F64"]
+SCALARS = ["Nat", "Int", "Bool", "U64", "U32", "U8", "F64"]
+ITEMS = ["Nat", "Int", "U64", "U8", "F64"]
 LISTS = [f"List({t})" for t in ITEMS]
 PAIRS = [("Nat", "Int"), ("F64", "Nat"), ("Nat", "List(Nat)"), ("U64", "F64")]
 FIELDS = {"count": "Nat", "delta": "Int", "scale": "F64", "items": "List(Nat)"}
 
 
 class Node:
-    """An expression as text and nested expressions.
+    """An expression as text and nested expressions."""
 
-    natural says that tiny-core knows the value is a Nat, so that
-    subtraction stops at zero. It loses this for items of a list.
-    """
-
-    def __init__(self, ty, *parts, bound=0, size=0, natural=False):
+    def __init__(self, ty, *parts, bound=0, size=0):
         self.ty, self.parts = ty, list(parts)
-        self.bound, self.size, self.natural = bound, size, natural
+        self.bound, self.size = bound, size
 
     def __str__(self):
         return "".join(map(str, self.parts))
 
     def fits(self, old):
         return (self.ty == old.ty and self.bound <= old.bound
-                and self.size <= old.size and self.natural >= old.natural)
+                and self.size <= old.size)
 
 
 def show(ty):
@@ -70,8 +68,8 @@ class Generator:
         self.names += 1
         return f"v{self.names}"
 
-    def variable(self, ty, bound=SMALL, natural=False, size=LENGTH):
-        return Node(ty, self.name(), bound=bound, natural=natural,
+    def variable(self, ty, bound=LARGE, size=LENGTH):
+        return Node(ty, self.name(), bound=bound,
                     size=size if str(ty).startswith("List") else 0)
 
     def type(self):
@@ -82,7 +80,7 @@ class Generator:
     def limit(self, x, bound, size=LENGTH):
         """Reduce a value to a bound that its next use can rely on."""
         if x.ty in ("Nat", "Int") and x.bound > bound:
-            return Node(x.ty, "(", x, f" % {bound})", bound=bound, natural=x.natural)
+            return Node(x.ty, "(", x, f" % {bound})", bound=bound)
         if str(x.ty).startswith("List"):
             if x.size > size:
                 x = Node(x.ty, x, f".keep({size})", bound=x.bound, size=size)
@@ -91,7 +89,7 @@ class Generator:
                 return Node(x.ty, x, f".map(|{v}| {v} % {bound})", bound=bound, size=x.size)
         return x
 
-    def small(self, ty, depth, scope, bound=SMALL):
+    def small(self, ty, depth, scope, bound=LARGE):
         return self.limit(self.expr(ty, depth, scope), bound)
 
     def expr(self, ty, depth, scope):
@@ -119,12 +117,12 @@ class Generator:
     def leaf(self, ty):
         if isinstance(ty, tuple):
             a, b = map(self.leaf, ty)
-            return Node(ty, "(", a, ", ", b, ")", bound=SMALL, size=LENGTH)
+            return Node(ty, "(", a, ", ", b, ")", bound=LARGE, size=LENGTH)
         if ty == "Nat":
-            n = self.pick([0, 1, 2, 3, 7, 8, 255, 999])
+            n = self.pick([0, 1, 2, 3, 7, 8, 255, 999] * 2 + EDGES)
             return Node(ty, str(n), bound=n)
         if ty == "Int":
-            n = self.pick([-999, -8, -1, 0, 1, 5, 64])
+            n = self.pick([-999, -8, -1, 0, 1, 5, 64] * 2 + EDGES + [-n for n in EDGES])
             return Node(ty, f"({n})" if n < 0 else str(n), bound=abs(n))
         if ty == "Bool":
             return Node(ty, self.pick(["True", "False"]))
@@ -132,6 +130,8 @@ class Generator:
             return Node(ty, f"U64.wrap({self.pick([0, 1, 9, 4294967296, 9223372036854775807])})")
         if ty == "U32":
             return Node(ty, f"U32.wrap({self.pick([0, 1, 31, 65536, 4294967295])})")
+        if ty == "U8":
+            return Node(ty, f"U8.wrap({self.pick([0, 1, 7, 128, 255])})")
         if ty == "F64":
             return Node(ty, self.pick(["0.0", "1.0", "0.5", "2.25", "(-3.75)", "1000.125"]))
         if ty == "Str":
@@ -142,7 +142,7 @@ class Generator:
             parts = [Node(ty, "{")]
             for field, t in FIELDS.items():
                 parts += [f"{field}: ", self.leaf(t), ", "]
-            return Node(ty, *parts[:-1], "}", bound=SMALL)
+            return Node(ty, *parts[:-1], "}", bound=LARGE)
         item = ty[5:-1]
         parts = [self.leaf(item) for _ in range(self.rng.randrange(1, 5))]
         return self.literal(ty, parts)
@@ -157,8 +157,7 @@ class Generator:
         return Node(ty, "[", *text, "]", bound=max(x.bound for x in items), size=len(items))
 
     def join(self, ty, a, b, *parts):
-        return Node(ty, *parts, bound=max(a.bound, b.bound), size=max(a.size, b.size),
-                    natural=a.natural and b.natural)
+        return Node(ty, *parts, bound=max(a.bound, b.bound), size=max(a.size, b.size))
 
     def conditional(self, ty, depth, scope):
         test = self.expr("Bool", depth, scope)
@@ -174,30 +173,32 @@ class Generator:
             v = [self.variable(u, x.bound) for u in t]
             pattern = f"({v[0]}, {v[1]})"
         else:
-            v = [self.variable(t, x.bound, x.natural, x.size)]
+            v = [self.variable(t, x.bound, x.size)]
             pattern = str(v[0])
         body = self.expr(ty, depth, scope + v)
         return Node(ty, f"(\n{pattern} = ", x, "\n", body, "\n)", bound=body.bound,
-                    size=body.size, natural=body.natural)
+                    size=body.size)
 
     def project(self, ty, depth, scope):
         for field, t in FIELDS.items():
             if t == ty and not self.trees:
                 record = self.expr("Shape", depth, scope)
-                return Node(ty, record, f".{field}", bound=SMALL, size=LENGTH)
+                return Node(ty, record, f".{field}", bound=LARGE, size=LENGTH)
 
     def call(self, ty, depth, scope):
         name, params, _ = self.pick([f for f in self.functions if f[2] == ty])
         parts = [f"{name}("]
-        for t in params:
-            parts += [self.argument(t, depth, scope), ", "]
-        # A declared result is a Nat even if the body lost track of it.
+        for i, t in enumerate(params):
+            # The first one can count the steps of a recursion.
+            count = i == 0 and t in ("Nat", "Int")
+            x = self.small(t, depth, scope, SMALL) if count else self.argument(t, depth, scope)
+            parts += [x, ", "]
         return Node(ty, *parts[:-1], ")", bound=LARGE, size=LENGTH)
 
     def argument(self, ty, depth, scope):
         if isinstance(ty, tuple):
             a, b = (self.argument(t, depth, scope) for t in ty)
-            return Node(ty, "(", a, ", ", b, ")", bound=SMALL, size=LENGTH)
+            return Node(ty, "(", a, ", ", b, ")", bound=LARGE, size=LENGTH)
         return self.small(ty, depth, scope)
 
     def fold(self, ty, depth, scope):
@@ -214,7 +215,7 @@ class Generator:
             n = self.small("Nat", depth, scope, LENGTH)
             body = self.argument(ty, depth, scope + state)
             return Node(ty, n, ".times(", init, f", |{pattern}| ", body, ")",
-                        bound=SMALL, size=LENGTH)
+                        bound=LARGE, size=LENGTH)
         item = self.pick(ITEMS)
         xs = self.small(f"List({item})", depth, scope)
         x = self.variable(item)
@@ -222,7 +223,14 @@ class Generator:
         body = self.argument(ty, depth, scope + state + [x])
         binders = f"{pattern}, {x}" if method == "fold" else f"{x}, {pattern}"
         return Node(ty, xs, f".{method}(", init, f", |{binders}| ", body, ")",
-                    bound=SMALL, size=LENGTH)
+                    bound=LARGE, size=LENGTH)
+
+    def index(self, depth, scope):
+        """Return a position, sometimes from a product that can be large."""
+        if self.rng.random() < 0.5:
+            return self.small("Nat", depth, scope)
+        a, b, c = (self.limit(self.expr("Nat", depth - 1, scope), HUGE) for _ in range(3))
+        return Node("Nat", a, " * ", b, " + ", c, bound=a.bound * b.bound + c.bound)
 
     def reduce(self, ty, depth, scope):
         """Reduce a list to one of its items."""
@@ -233,29 +241,35 @@ class Generator:
         if self.rng.random() < 0.5:
             at = [self.pick([".first()", ".last()"])]
         else:
-            at = [".get(", self.small("Nat", depth, scope), ")"]
+            at = [".get(", self.index(depth, scope), ")"]
         return Node(ty, xs, *at, ".ok_or(", other, ")", bound=max(xs.bound, other.bound))
 
     def arithmetic(self, ty, depth, scope):
         a, b = self.expr(ty, depth, scope), self.expr(ty, depth, scope)
-        natural = a.natural or b.natural
         op = self.pick("+-*/%")
-        if op == "-" and ty == "Nat" and not natural:
-            op = "+"
-        if op == "*":
-            a, b = self.limit(a, LARGE), self.limit(b, LARGE)
-            bound = a.bound * b.bound
-        else:
-            a, b = self.limit(a, HUGE // 4), self.limit(b, HUGE // 4)
-            bound = max(a.bound, b.bound) if op == "%" else a.bound + b.bound
-        return Node(ty, "(", a, f" {op} ", b, ")", bound=bound, natural=natural)
+        if ty == "Nat" and self.rng.random() < 0.2:
+            op = self.pick(["&", "|", "^", "<<", ">>"])
+        a = self.limit(a, HUGE)
+        if op in ("<<", ">>"):
+            n = self.pick([0, 1, 3, 31, 59, 60, 61, 63, 64, 65, 130])
+            bound = a.bound << n if op == "<<" else a.bound
+            return Node(ty, "(", a, f" {op} {n})", bound=bound)
+        b = self.limit(b, HUGE)
+        bound = a.bound * b.bound if op == "*" else 2 * max(a.bound, b.bound)
+        return Node(ty, "(", a, f" {op} ", b, ")", bound=bound)
 
     def nat(self, ty, depth, scope):
-        choice = self.rng.randrange(7)
+        choice = self.rng.randrange(8)
         if choice < 3:
             return self.arithmetic(ty, depth, scope)
         if choice == 3:
             return Node(ty, self.expr("Bool", depth, scope), ".to_nat()", bound=1)
+        if choice == 7:
+            if self.trees or self.rng.random() < 0.5:
+                x = self.expr("Int", depth, scope)
+                return Node(ty, x, ".abs()", bound=x.bound)
+            t = self.pick(["U8", "U32", "U64"])
+            return Node(ty, self.expr(t, depth, scope), ".to_nat()", bound=2**64)
         if self.trees:
             return None
         if choice == 4:
@@ -264,7 +278,7 @@ class Generator:
             t = self.pick(LISTS)
             xs = self.small(t, depth, scope)
             if self.rng.random() < 0.5:
-                return Node(ty, xs, ".size()", bound=LENGTH, natural=True)
+                return Node(ty, xs, ".size()", bound=LENGTH)
             x = self.variable(t[5:-1])
             test = self.expr("Bool", depth, scope + [x])
             return Node(ty, xs, f".count(|{x}| ", test, ")", bound=LENGTH)
@@ -282,6 +296,9 @@ class Generator:
             return None
         if choice == 3:
             return self.reduce(ty, depth, scope)
+        if choice == 4 and self.rng.random() < 0.5:
+            t = self.pick(["U8", "U32", "U64"])
+            return Node(ty, self.expr(t, depth, scope), ".to_int()", bound=2**64)
         x = self.expr("Nat", depth, scope)
         return Node(ty, "Int.of_nat(", x, ")", bound=x.bound)
 
@@ -305,11 +322,14 @@ class Generator:
 
     def word(self, ty, depth, scope):
         if self.rng.random() < 0.2:
-            return Node(ty, f"{ty}.wrap(", self.expr("Nat", depth, scope), ")")
+            return Node(ty, f"{ty}.wrap(", self.expr(self.pick(["Nat", "Int"]), depth, scope), ")")
         op = self.pick(["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"])
-        right = (Node("Nat", str(self.rng.randrange(32)), bound=31) if op in ("<<", ">>")
+        right = (Node("Nat", str(self.rng.randrange(70)), bound=70) if op in ("<<", ">>")
                  else self.expr(ty, depth, scope))
         return Node(ty, "(", self.expr(ty, depth, scope), f" {op} ", right, ")")
+
+    def u8(self, ty, depth, scope):
+        return self.word(ty, depth, scope)
 
     def u32(self, ty, depth, scope):
         return self.word(ty, depth, scope)
@@ -342,7 +362,7 @@ class Generator:
             parts += [f"{field}: ", self.small(FIELDS[field], depth, scope), ", "]
         if len(fields) < len(FIELDS):
             parts += ["*", self.expr(ty, depth, scope), ", "]
-        return Node(ty, *parts[:-1], "}", bound=SMALL)
+        return Node(ty, *parts[:-1], "}", bound=LARGE)
 
     def tree(self, ty, depth, scope):
         return Node("Tree", "Node(", self.small("Int", depth, scope), ", ",
@@ -350,7 +370,7 @@ class Generator:
 
     def list(self, ty, depth, scope):
         item = ty[5:-1]
-        choice = self.rng.randrange(13)
+        choice = self.rng.randrange(14)
         if choice == 0:
             count = self.rng.randrange(1, 4)
             return self.literal(ty, [self.expr(item, depth, scope) for _ in range(count)])
@@ -369,8 +389,16 @@ class Generator:
         if choice == 4:
             return self.traversal(ty, item, depth, scope)
         xs = self.expr(ty, depth, scope)
+        if choice == 13:
+            if item == "F64":
+                return None
+            if self.rng.random() < 0.5:
+                return Node(ty, xs, ".sort()", bound=xs.bound, size=xs.size)
+            x = self.variable(item, xs.bound)
+            key = self.expr(self.pick(["Nat", "Int", "U64"]), depth, scope + [x])
+            return Node(ty, xs, f".sort_on(|{x}| ", key, ")", bound=xs.bound, size=xs.size)
         if choice in (5, 6):
-            xs = self.limit(xs, SMALL)
+            xs = self.limit(xs, LARGE)
             x = self.variable(item)
             method = self.pick(["keep_if", "keep_while"])
             return Node(ty, xs, f".{method}(|{x}| ", self.expr("Bool", depth, scope + [x]), ")",
@@ -416,9 +444,9 @@ class Generator:
         if method == "running_fold":
             init = self.small(item, depth, scope)
             z = self.small(item, depth, scope + [x, y])
-            return Node(ty, xs, ".running_fold(", init, f", |{y}, {x}| ", z, ")", bound=SMALL,
+            return Node(ty, xs, ".running_fold(", init, f", |{y}, {x}| ", z, ")", bound=LARGE,
                         size=xs.size)
-        xs = self.limit(xs, SMALL, 5)
+        xs = self.limit(xs, LARGE, 5)
         zs = self.limit(self.expr(ty, depth, scope + [x]), HUGE, 5)
         return Node(ty, xs, f".flat_map(|{x}| ", zs, ")", bound=zs.bound, size=25)
 
@@ -436,11 +464,11 @@ class Generator:
         params, heads = [], []
         for t in types:
             if isinstance(t, tuple):
-                parts = [self.variable(u, natural=u == "Nat") for u in t]
+                parts = [self.variable(u) for u in t]
                 heads.append(f"({parts[0]}, {parts[1]})")
                 params += parts
             else:
-                params.append(self.variable(t, natural=t == "Nat"))
+                params.append(self.variable(t))
                 heads.append(str(params[-1]))
         head = f"{name}({', '.join(heads)}) -> "
         base = self.limit(self.expr(result, depth, params), LARGE)
@@ -458,7 +486,9 @@ class Generator:
                 again = self.limit(step, LARGE)
             base = Node(result, f"if {first} <= 0 then ", base, " else ", again)
         self.functions.append((name, types, result))
-        self.items.append(Node("item", signature(name, types, result), head, base, "\n"))
+        # Without a signature the uses of a numeral decide its type.
+        declared = signature(name, types, result) if self.rng.random() < 0.8 else ""
+        self.items.append(Node("item", declared, head, base, "\n"))
 
     def match(self, name, result, types, depth):
         # A clause on a Tree can take only words besides it.
@@ -494,7 +524,7 @@ class Generator:
             return ["${", x, "}"]
         if t == "F64":
             return ["${", x, ".to_fixed(3)}"]
-        if t in ("Bool", "U32"):
+        if t in ("Bool", "U32", "U8"):
             return ["${", x, ".to_nat()}"]
         if t == "Shape":
             return [y for f, u in FIELDS.items()
@@ -507,7 +537,7 @@ class Generator:
         for _ in range(self.rng.randrange(1, 5)):
             self.definition()
         head = "Shape = {" + ", ".join(f"{f}: {t}" for f, t in FIELDS.items()) + "}\n"
-        n = Node("Nat", "n", bound=33, natural=True)
+        n = Node("Nat", "n", bound=33)
         if self.trees:
             head = "Tree : [Empty, Node(Int, Tree, Tree)]\n"
             n = Node("Int", "n", bound=34)
@@ -518,7 +548,7 @@ class Generator:
                 t = self.type()
             x = self.expr(t, self.pick([2, 3, 5]), scope)
             v = ([self.variable(u, x.bound) for u in t] if isinstance(t, tuple)
-                 else [self.variable(t, x.bound, x.natural, x.size)])
+                 else [self.variable(t, x.bound, x.size)])
             pattern = f"({v[0]}, {v[1]})" if len(v) == 2 else str(v[0])
             body += [f"  {pattern} = ", x, "\n"]
             scope += v

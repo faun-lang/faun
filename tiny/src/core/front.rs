@@ -21,12 +21,15 @@ mod patterns;
 mod records;
 mod update;
 
-use super::check::{BOOL, DATA, INT, LAST, PAIR, TRY_PAIR, TUPLE, Types};
+use super::check::{
+    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, TUPLE, Types, U8,
+    holds_numerals, integer, numerals,
+};
 use super::index::{Def, DefId, Index, Type};
 use crate::{
     builder::Builder,
     check::Ty,
-    ssa::{Ssa, Val, narrow, wide},
+    ssa::{Repr, Ssa, Val, narrow, wide},
 };
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
@@ -78,7 +81,6 @@ struct Frame<'a> {
     state: Val,
     outer: usize, // end of locals a lambda cannot rebind
     host: Option<&'a str>,
-    narrow: Option<Val>, // an anonymous record whose literals still need a type context
 }
 
 impl<'a> Frame<'a> {
@@ -92,7 +94,6 @@ impl<'a> Frame<'a> {
             state: Val::NONE,
             outer: base,
             host: None,
-            narrow: None,
         }
     }
 }
@@ -124,10 +125,41 @@ struct Front<'a, 's> {
     results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
     borrowed: FxHashMap<usize, u128>,
     bounds: FxHashMap<Val, Length>, // numeric list SSA value to its length
+    // The items of a NUMS value once something reads or computes them. The
+    // others hold only numerals.
+    items: FxHashMap<Val, Ty>,
     lengths: Vec<Option<Length>>,
     ssa: Builder,
     deferred: Vec<(usize, Builder)>,
     sink: Sink<'s>,
+}
+
+/// The type of a value that an unfinished function holds. A numeral that
+/// nothing else decides is a `Nat`.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "both describe the function that holds the value"
+)]
+fn decide(
+    types: &mut Types,
+    instances: &[Instance],
+    t: Ty,
+    used: bool,
+    finished: bool,
+) -> Option<Repr> {
+    let ty = types.layout(t);
+    if ty <= LAST {
+        return Some(Repr::of(ty));
+    }
+    if !types.undecided(ty) {
+        return None;
+    }
+    if used {
+        let owner = instances.get(types.owner(ty))?;
+        (finished && owner.state & STARTED != 0).then_some(())?;
+        types.unify(ty, NAT)?;
+    }
+    Some(Repr::of(NAT))
 }
 
 pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, String> {
@@ -166,6 +198,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         results: FxHashMap::default(),
         borrowed: FxHashMap::default(),
         bounds: FxHashMap::default(),
+        items: FxHashMap::default(),
         lengths: vec![],
         ssa: Builder::default(),
         deferred: vec![],
@@ -220,7 +253,9 @@ impl<'a> Front<'a, '_> {
                         }
                     }
                     while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
-                        let ssa = body.resolve(|t| self.types.root(t), false);
+                        let ssa = body.resolve(|t, used| {
+                            decide(&mut self.types, &self.instances, t, used, true)
+                        });
                         ssa.map(|ssa| (self.sink)(*id, ssa)).is_some()
                     }) {
                         spare = body;
@@ -231,7 +266,16 @@ impl<'a> Front<'a, '_> {
         }
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
-            if let Some(ssa) = body.resolve(|t| self.types.root(t), true) {
+            // Only a call that never returns still has no type.
+            let types = &mut self.types;
+            if let Some(ssa) = body.resolve(|t, _| {
+                let ty = types.layout(t);
+                Some(match ty {
+                    ..=LAST => Repr::of(ty),
+                    _ if types.undecided(ty) => Repr::of(NAT),
+                    _ => Repr::NEVER,
+                })
+            }) {
                 (self.sink)(id, ssa);
             }
         }
@@ -268,8 +312,11 @@ impl<'a> Front<'a, '_> {
         (prior.len() == args.len()).then_some(())?;
         for (&a, &b) in prior.iter().zip(args) {
             match (a, b) {
-                (Arg::Data(crate::check::U16 | crate::check::U32), Arg::Data(INT)) => (),
                 (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
+                (Arg::Pair(x, y), Arg::Pair(z, w)) => {
+                    self.types.unify(x, z)?;
+                    self.types.unify(y, w)?;
+                }
                 _ if a == b => (),
                 _ => return None,
             }
@@ -277,13 +324,85 @@ impl<'a> Front<'a, '_> {
         Some((id, current.result))
     }
 
+    /// Two arguments that are the same integer type once their uses decide it.
+    fn unify_args(&mut self, a: Arg, b: Arg) -> Option<()> {
+        match (a, b) {
+            (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y),
+            (Arg::Pair(x, y), Arg::Pair(z, w)) => {
+                self.types.unify(x, z)?;
+                self.types.unify(y, w)
+            }
+            _ => Some(()),
+        }
+    }
+
+    // An argument whose uses haven't decided its type takes the instance for
+    // numerals, and then they share one type.
+    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+        let undecided = |t: Ty| self.types.undecided(t);
+        let key = |arg: Arg| match arg {
+            Arg::Data(t) if undecided(t) => Arg::Data(NUM),
+            Arg::Pair(a, b) if undecided(a) || undecided(b) => {
+                let [a, b] = [a, b].map(|t| if undecided(t) { NUM } else { t });
+                Arg::Pair(a, b)
+            }
+            arg => arg,
+        };
+        if self
+            .instances
+            .get(self.frame.id)
+            .is_some_and(|i| i.def == def)
+            || args.iter().all(|&a| key(a) == a)
+        {
+            return self.specialize(def, args);
+        }
+        let keys: Vec<_> = args.iter().map(|&a| key(a)).collect();
+        let (id, t) = self.specialize(def, &keys)?;
+        for (i, (&arg, key)) in args.iter().zip(keys).enumerate() {
+            if arg != key {
+                let param = self.args[self.instances[id].args().start + i];
+                self.unify_args(arg, param)?;
+            }
+        }
+        Some((id, t))
+    }
+
+    /// Whether an argument needs no other instance than one that has `prior`.
+    fn fits(&self, def: DefId, i: usize, arg: Arg, prior: Arg) -> bool {
+        if arg == prior {
+            return true;
+        }
+        let numeral = |a, p| a == p || a == NUM && p > LAST && self.types.numeral_at(p);
+        match (arg, prior) {
+            (Arg::Data(a), Arg::Data(p)) => {
+                numeral(a, p) || {
+                    let coerces = match a {
+                        NUM => integer(p),
+                        a if numerals(a) => holds_numerals(a, p),
+                        EMPTY => matches!(p, INTS..=END_LIST),
+                        _ => false,
+                    };
+                    let (file, d) = self.definition(def);
+                    let declared = || file.signature(d).map(|s| s.args[i]);
+                    coerces && matches!(declared(), Some(Type::Data(_)))
+                }
+            }
+            (Arg::Pair(a, b), Arg::Pair(p, q)) => numeral(a, p) && numeral(b, q),
+            _ => false,
+        }
+    }
+
     // The common case is one instance per definition. Only additional
     // specializations need a hash table keyed by types and callback targets.
-    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+    fn specialize(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         let id = self.instances.len();
         if let Some(first) = self.heads[def.index()].checked_sub(1) {
             let first = wide(first);
-            if self.instances[self.frame.id].def == def {
+            let current = &self.instances[self.frame.id];
+            // A list of numerals can become a list of one integer type.
+            let widens =
+                |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
+            if current.def == def && !self.args[current.args()].iter().zip(args).any(widens) {
                 return self.recursive(args);
             }
             let initial = &self.instances[first];
@@ -291,7 +410,8 @@ impl<'a> Front<'a, '_> {
             if prior.len() != args.len() {
                 return self.register(id, def, args);
             }
-            let Some(last) = args.iter().zip(prior).rposition(|(a, b)| a != b) else {
+            let same = |(i, (&a, &b))| self.fits(def, i, a, b);
+            let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
                 return Some((first, initial.result));
             };
             // A signature may still coerce an argument while checking a callback.
@@ -336,9 +456,17 @@ impl<'a> Front<'a, '_> {
                 file.tokens[d.start()].text(file.source)
             ));
         }
-        let result = if id == 0 { INT } else { self.types.fresh() };
+        let result = if id == 0 { U8 } else { self.types.fresh(id) };
         let start = self.args.len();
-        self.args.extend_from_slice(args);
+        // The uses of a numeral decide its type in the whole instance.
+        for &arg in args {
+            let mut open = |t| if t == NUM { self.types.numeral(id) } else { t };
+            self.args.push(match arg {
+                Arg::Data(t) => Arg::Data(open(t)),
+                Arg::Pair(a, b) => Arg::Pair(open(a), open(b)),
+                arg @ Arg::Callback(_) => arg,
+            });
+        }
         self.instances.push(Instance {
             def,
             start: narrow(start),
@@ -361,7 +489,7 @@ impl<'a> Front<'a, '_> {
 
     fn constrain(&mut self, id: usize, sig: &super::index::Signature<'_>) -> Option<()> {
         let mut bindings = Vec::new();
-        let mut resolve = |ty: Type, actual: Option<Ty>| match ty {
+        let mut resolve = |types: &mut Types, ty: Type, actual: Option<Ty>| match ty {
             Type::Data(t) => Some(Ty::from(t)),
             Type::Variable(name, list) => {
                 let i = usize::from(name);
@@ -372,7 +500,14 @@ impl<'a> Front<'a, '_> {
                     let t = actual?;
                     bindings[i] = Some(if list { loops::item(t)? } else { t });
                 }
-                let value = bindings[i]?;
+                let value = types.root(bindings[i]?);
+                if list
+                    && value > LAST
+                    && let Some(items) = actual.and_then(loops::item)
+                {
+                    types.unify(value, items)?;
+                }
+                let value = types.root(value);
                 if list {
                     loops::list_of(value)
                 } else {
@@ -384,7 +519,8 @@ impl<'a> Front<'a, '_> {
         // In (a -> b, a) -> b the second argument supplies the callback input.
         for (&ty, &arg) in sig.args.iter().zip(&self.args[self.instances[id].args()]) {
             if let (Type::Variable(..), Arg::Data(t)) = (ty, arg) {
-                resolve(ty, Some(self.types.root(t)))?;
+                let actual = self.types.root(t);
+                resolve(&mut self.types, ty, Some(actual))?;
             }
         }
         for (p, &ty) in sig.args.iter().enumerate() {
@@ -396,7 +532,8 @@ impl<'a> Front<'a, '_> {
                     *arg = Arg::Pair(x.into(), y.into());
                 }
                 (Arg::Data(t), _) => {
-                    let expected = resolve(ty, Some(self.types.root(t)))?;
+                    let actual = self.types.root(t);
+                    let expected = resolve(&mut self.types, ty, Some(actual))?;
                     self.types.argument(t, expected)?;
                     *arg = Arg::Data(expected);
                 }
@@ -404,14 +541,15 @@ impl<'a> Front<'a, '_> {
                     let (params, result) = sig.callback(start, n);
                     let args = params
                         .iter()
-                        .map(|&t| resolve(t, None).map(Arg::Data))
+                        .map(|&t| resolve(&mut self.types, t, None).map(Arg::Data))
                         .collect::<Option<Vec<_>>>()?;
                     let fresh = self.instances.len();
                     let (id, actual) = self.instance(def, &args)?;
                     if id == fresh && matches!(result, Type::Variable(..)) {
                         self.force(id)?;
                     }
-                    let expected = resolve(result, Some(self.types.root(actual)))?;
+                    let actual = self.types.root(actual);
+                    let expected = resolve(&mut self.types, result, Some(actual))?;
                     self.types.unify(actual, expected)?;
                 }
                 _ => return self.types.fail("expected a pure callback signature"),
@@ -432,7 +570,7 @@ impl<'a> Front<'a, '_> {
                     .insert(id, (loops::list_of(t.into())?, n.into()));
                 TUPLE
             }
-            ty => resolve(ty, None)?,
+            ty => resolve(&mut self.types, ty, None)?,
         };
         self.types.unify(self.instances[id].result, result)
     }
@@ -561,11 +699,13 @@ impl<'a> Front<'a, '_> {
         }
         self.pairs.clear();
         self.bounds.clear();
+        self.items.clear();
         let pending = std::mem::take(&mut self.pending);
         let (body, ty) = self.clauses(d)?;
         let result = self.instances[id].result;
-        let (body, ty) = self.check_context((body, ty), result)?;
-        self.types.unify(result, ty)?;
+        let expected = self.types.root(result);
+        let ty = self.settle((body, ty), expected)?;
+        self.types.result(result, ty)?;
         let owned = self.owned(id)?;
         let pattern = file
             .data
@@ -606,7 +746,12 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
-        if let Some(ssa) = self.ssa.resolve(|t| self.types.root(t), false) {
+        // An unfinished caller can still decide the types in a forced callee.
+        let finished = self.depth == 0 || self.initializing;
+        if let Some(ssa) = self
+            .ssa
+            .resolve(|t, used| decide(&mut self.types, &self.instances, t, used, finished))
+        {
             (self.sink)(id, ssa);
         } else {
             self.deferred.push((id, std::mem::take(&mut self.ssa)));
@@ -625,7 +770,8 @@ impl<'a> Front<'a, '_> {
         for arg in &self.args[self.instances[id].args()] {
             if let Arg::Data(t) = *arg {
                 let ty = self.types.root(t);
-                (index < 64 && ty <= DATA).then_some(())?;
+                let word = ty <= DATA || integer(ty) || self.types.undecided(ty);
+                (index < 64 && word).then_some(())?;
                 if ty == DATA {
                     owned |= 1 << index;
                 }

@@ -99,10 +99,11 @@ Grid = {last: Cell, cells: List(List(Cell))}
   (old, ys) = xs.replace(n / 2, True)
   picked = List.range(11).step_by(n)
   "${xs.count(|x| x)} ${ys.count(|x| x)} ${old.select(1, 0)} ${picked.sum()}"''')
-    reject(tiny, "count(n)", """Counter = {limits: List(U16)}
+    # A record that nothing declares holds naturals.
+    check(stock, tiny, '"${count(n)}"', """Counter = {limits: List(U16)}
 count(n) -> (
   x = {limits: [65535, 2]}
-  x.limits.sum()
+  x.limits.sum() - n
 )
 """)
     check(stock, tiny, '''counters = make(n)
@@ -387,6 +388,57 @@ pick(_) -> items
     right.update(i % 3, |x| x + left.get(i % 3).ok_or(0)),
   ))
   "${a.sum()} ${b.sum()} ${xs.sum()}"''')
+    # These indices pass 2^61, 2^63 and 2^64.
+    check(stock, tiny, '''xs = List.range(9).map(|k| k + n)
+  big = 1152921504606846976
+  sizes = [0, 1, 2, 3, big, big * 2, big * 8, big * 15, big * 16, big * big * n]
+  total = List.range(100).fold(0, |sum, i| (
+    a = sizes.get(i / 10).ok_or(0)
+    b = sizes.get(i % 10).ok_or(0)
+    product = a * b
+    ys = xs.set(a * b + 1, 50).update(b * 3 + a * n, |x| x + 7)
+    sum * 31 + ys.sum() + xs.get(a * b + a).ok_or(77) + xs.get(product + 2).ok_or(product)
+  ))
+  "${total}"''')
+    # Large numbers in sums, tuples, fallible folds and compared lists.
+    check(stock, tiny, '''big = 4000000000000000000 * n
+  xs = [big, n, big * big]
+  ys = List.range(3).map(|i| if i == 0 then big if i == 1 then n else big * big)
+  zs = ys.set(2, big * big + 1)
+  items = [Gap, One(big), Two(Int.of_nat(0) - Int.of_nat(big), 200), Gap]
+  a = items.try_fold(big, step).ok_or(3)
+  b = items.try_fold(big * big, step).ok_or(3)
+  c = items.map(signed).sum()
+  (k, (p, q, r)) = n.times((1, (0, 0, 0)), |(i, (x, y, z))| (
+    (u, v, w) = three(i)
+    (i + 1, (x + u, y + v, z + w))
+  ))
+  same = (xs == ys).select(1, 0) + (xs == zs).select(2, 0) + (xs != zs).select(4, 0)
+  "${same} ${a} ${b} ${c} ${k} ${p} ${q} ${r} ${head(xs.reverse())} ${head(ys)}"''',
+          '''Item : [Gap, One(Nat), Two(Int, U8), Real(F64)]
+
+step : (Nat, Item) -> Result(Nat, [Limit])
+step(total, x) -> x is (
+  One(k) then Ok(total * total + k)
+  Two(a, b) then Ok(total + b.to_nat())
+  _ if total > 1000000000000000000000000000000000000000 then Error(Limit)
+  _ then Ok(total + 1)
+)
+
+signed : Item -> Int
+signed(x) -> x is (
+  Two(a, b) then a * a * a - 5
+  _ then 0
+)
+
+three : Nat -> (Nat, Nat, Nat)
+three(i) -> (i * 3000000000000000000, i, i * i * 5000000000000000000)
+
+head : List(Nat) -> Nat
+head([]) -> 7
+head([0, *]) -> 8
+head([x, *]) -> x
+''')
     token = "Token : [Gap, One(Nat), Two(Nat, Nat)]\n"
     check(stock, tiny, '''xs = [Gap, One(n), Two(7, 9), Gap]
   answer = xs.try_fold(0, step).ok_or(3)

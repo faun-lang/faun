@@ -1,7 +1,10 @@
 // A closed record has one word per field in declaration order.
 use super::{Arg, Front, Value};
 use crate::{
-    check::{END_LIST, END_RECORD, RECORD, RECORDS, STRIDE, TEXT, TEXTS, Ty, WORDS},
+    check::{
+        EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RECORD, ROWS, STRIDE, TEXT, TEXTS,
+        TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals,
+    },
     ssa::{Host, Val, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
@@ -9,24 +12,78 @@ use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 // One nibble per field. Low bits count list layers, bit 3 ends in a record.
 pub(super) fn shape(t: Ty) -> i64 {
     match t {
-        TEXT | crate::check::TRY_WORDS => 1,
+        TEXT | TRY_INTS..=TRY_BYTES => 1,
         TEXTS => 2,
-        RECORD..=END_RECORD | crate::check::TRY_RECORD..=crate::check::LAST => 8,
-        WORDS..=END_LIST => {
-            let n = t - WORDS;
-            i64::from(1 + n / STRIDE) + if n % STRIDE >= RECORDS - WORDS { 8 } else { 0 }
-        }
-        _ => 0,
+        RECORD..=END_RECORD | TRY_RECORD..=LAST => 8,
+        _ => inner(t).map_or(0, |(list, layers)| {
+            i64::from(1 + layers) + if list > FLAGS { 8 } else { 0 }
+        }),
     }
 }
 
 impl<'a> Front<'a, '_> {
-    pub(super) fn check_context(&mut self, (v, t): Value, result: Ty) -> Option<Value> {
-        if let Some(record) = self.frame.narrow {
-            (v == record && matches!(t, RECORD..=END_RECORD) && self.types.root(result) == t)
-                .then_some(())?;
+    // What a field holds, or a list in it, with the type that the value alone
+    // gives it. The field was declared with type `t`.
+    fn holds(&mut self, (v, u): Value, t: Ty) -> Option<Ty> {
+        let u = self.types.root(u);
+        let declared = leaf(t);
+        if t != declared && matches!(u, EMPTY | ROWS) {
+            return Some(self.loosen(declared));
         }
-        Some((v, self.contextual_list((v, t), result)?))
+        if u == NUM || self.types.undecided(u) {
+            integer(t).then_some(())?;
+            return Some(self.types.open(u));
+        }
+        if Types::is_open(u) {
+            return (self.types.layout(u) == t).then_some(u);
+        }
+        self.types.unify(u, t)?;
+        if numerals(u) {
+            self.items.entry(v).or_insert_with(|| self.types.numeral(0));
+        }
+        let link = self.types.root(self.link(v));
+        let open = Types::is_open(link) || self.types.undecided(link);
+        Some(if open && t != declared {
+            link
+        } else {
+            declared
+        })
+    }
+
+    // The type of values that haven't been seen yet.
+    fn loosen(&mut self, declared: Ty) -> Ty {
+        if integer(declared) {
+            return self.types.numeral(0);
+        }
+        let Some(fields) = self.fields(declared) else {
+            return declared;
+        };
+        let fields = fields
+            .iter()
+            .map(|&(_, t)| (self.loosen(leaf(t)), leaf(t)))
+            .collect();
+        self.types.open_record(declared, fields)
+    }
+
+    /// The type of field `i` in a record, and of the numerals in it.
+    fn field_type(&mut self, t: Ty, i: usize) -> Option<(Ty, Ty)> {
+        let root = self.types.root(t);
+        let layout = self.types.layout(root);
+        let declared = self.fields(layout)?[i].1;
+        if !Types::is_open(root) {
+            return Some((declared, NUM));
+        }
+        let link = self.types.open_field(root, i);
+        let link = self.types.root(link);
+        let Some((list, layers)) = inner(declared) else {
+            return Some((link, NUM));
+        };
+        let list = if self.types.undecided(link) {
+            NUMS
+        } else {
+            list
+        };
+        Some((list + layers * STRIDE, link))
     }
 
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
@@ -55,7 +112,7 @@ impl<'a> Front<'a, '_> {
         self.eat(RBrace)?;
         let values = &values[..count];
         let file = self.frame.file;
-        let ty = match (owner, spread) {
+        let mut ty = match (owner, spread) {
             (Some(t), None) | (None, Some((_, t))) => t,
             (Some(_), Some(_)) => return None,
             (None, None) => {
@@ -67,7 +124,8 @@ impl<'a> Front<'a, '_> {
                 layouts.next().is_none().then_some(ty)?
             }
         };
-        let fields = self.fields(ty)?;
+        let layout = self.types.layout(ty);
+        let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
         let mask = fields
             .iter()
@@ -76,14 +134,20 @@ impl<'a> Front<'a, '_> {
         let bitmap = self.ssa.int(mask);
         let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
         let dst = self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], ty);
+        let mut held = Vec::new();
         for (i, &(name, t)) in fields.iter().enumerate() {
             let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
-                let field = self.contextual_list((v, u), t)?;
-                if field != u && owner.is_none() && spread.is_none() {
-                    (*self.frame.narrow.get_or_insert(dst) == dst).then_some(())?;
-                }
-                self.types.argument(field, t)?;
                 count -= 1;
+                if owner.is_none() && spread.is_none() {
+                    held.push((self.holds((v, u), t)?, leaf(t)));
+                } else {
+                    let (t, link) = self.field_type(ty, i)?;
+                    if inner(t).is_some() {
+                        self.lists((v, u), t, link)?;
+                    } else {
+                        self.types.unify(u, t)?;
+                    }
+                }
                 v
             } else {
                 self.project_slot(spread?.0, i, t)
@@ -91,7 +155,20 @@ impl<'a> Front<'a, '_> {
             let at = self.ssa.int(i64::try_from(i).ok()?);
             self.ssa.store(dst, at, value);
         }
-        (count == 0).then_some((dst, ty))
+        (count == 0).then_some(())?;
+        // A numeral is a natural unless something else decides its type.
+        if held
+            .iter()
+            .any(|&(t, declared)| t != declared && !(declared == NAT && self.types.undecided(t)))
+        {
+            ty = self.types.open_record(ty, held);
+            self.ssa.refine(dst, ty);
+        } else {
+            for (t, declared) in held {
+                self.types.unify(t, declared)?;
+            }
+        }
+        Some((dst, ty))
     }
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
@@ -114,12 +191,11 @@ impl<'a> Front<'a, '_> {
     }
 
     fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<(usize, Value)> {
-        let (i, &(_, ty)) = self
-            .fields(t)?
-            .iter()
-            .enumerate()
-            .find(|(_, f)| f.0 == name)?;
-        Some((i, (self.project_slot(v, i, ty), ty)))
+        let layout = self.types.layout(t);
+        let i = self.fields(layout)?.iter().position(|f| f.0 == name)?;
+        let (ty, link) = self.field_type(t, i)?;
+        let field = self.project_slot(v, i, ty);
+        Some((i, self.with_items(field, ty, link)))
     }
 
     fn project_slot(&mut self, v: Val, i: usize, ty: Ty) -> Val {
@@ -132,6 +208,8 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {
         let t = self.types.root(t);
+        let fields = self.types.layout(t);
+        let fields = self.fields(fields)?;
         self.eat(LBrace)?;
         let base = self.locals.len();
         let mut seen = 0u16;
@@ -158,6 +236,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.eat(RBrace)?;
-        (self.locals.len() - base == self.fields(t)?.len()).then_some(())
+        (self.locals.len() - base == fields.len()).then_some(())
     }
 }
