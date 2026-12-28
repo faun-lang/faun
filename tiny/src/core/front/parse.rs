@@ -944,14 +944,13 @@ impl<'a> Front<'a, '_> {
             }
             self.pending = true;
         }
-        if let Some(ty) = self.consumes(id) {
-            self.inputs[base] = self.copy_list(self.inputs[base], ty);
-        } else if let Some(pair) = self.pair_state(id) {
-            for (i, ty) in pair.into_iter().enumerate() {
-                self.inputs[base + i] = self.copy_list(self.inputs[base + i], ty);
-            }
-        } else if let Some((i, ty)) = self.state_arg(id) {
-            self.inputs[base + i] = self.copy_state(self.inputs[base + i], ty);
+        if self.records
+            || matches!(
+                self.args[self.instances[id].args()].first(),
+                Some(Arg::Pair(..) | Arg::Data(WORDS..=crate::check::FLAGS))
+            )
+        {
+            self.copy_args(id, base);
         }
         let t = self.types.root(t);
         let pair = if matches!(t, PAIR | TRY_PAIR) {

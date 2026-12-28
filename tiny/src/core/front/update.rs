@@ -36,7 +36,7 @@ impl Front<'_, '_> {
         }
     }
 
-    pub(super) fn consumes(&self, id: usize) -> Option<Ty> {
+    fn consumes(&self, id: usize) -> Option<Ty> {
         let args = &self.args[self.instances[id].args()];
         let [Arg::Data(list @ WORDS..=END_RECORDS), rest @ ..] = args else {
             return None;
@@ -51,7 +51,7 @@ impl Front<'_, '_> {
     }
 
     // Distinct element types prevent the two results from sharing a buffer.
-    pub(super) fn pair_state(&self, id: usize) -> Option<[Ty; 2]> {
+    fn pair_state(&self, id: usize) -> Option<[Ty; 2]> {
         let [Arg::Pair(a @ WORDS..=FLAGS, b @ WORDS..=FLAGS), rest @ ..] =
             &self.args[self.instances[id].args()]
         else {
@@ -103,6 +103,21 @@ impl Front<'_, '_> {
                 i == j || matches!(a, Arg::Data(u) if self.plain(*u) || flat(*u) && !field(*u))
             }))
         .then_some((i, t))
+    }
+
+    #[inline(never)]
+    pub(super) fn copy_args(&mut self, id: usize, base: usize) {
+        if let Some(ty) = self.consumes(id) {
+            self.inputs[base] = self.copy_list(self.inputs[base], ty);
+        } else if let Some(pair) = self.pair_state(id) {
+            for (i, ty) in pair.into_iter().enumerate() {
+                self.inputs[base + i] = self.copy_list(self.inputs[base + i], ty);
+            }
+        } else if self.records
+            && let Some((i, ty)) = self.state_arg(id)
+        {
+            self.inputs[base + i] = self.copy_state(self.inputs[base + i], ty);
+        }
     }
 
     pub(super) fn copy_state(&mut self, v: Val, t: Ty) -> Val {

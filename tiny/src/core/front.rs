@@ -104,6 +104,7 @@ struct Front<'a, 's> {
     constants: u16,
     initializing: bool,
     pending: bool,
+    records: bool,
     lambdas: Vec<DefId>,
     variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
     captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
@@ -144,6 +145,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         constants: 0,
         initializing: false,
         pending: false,
+        records: files.iter().any(|f| !f.records.is_empty()),
         lambdas: vec![],
         variants: vec![],
         captures: vec![],
@@ -533,7 +535,9 @@ impl<'a> Front<'a, '_> {
         let arity = self.ssa.entry();
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
         // Give each owned field one name, including across repeated projections.
-        if let Some((slot, t)) = self.state_arg(id) {
+        if self.records
+            && let Some((slot, t)) = self.state_arg(id)
+        {
             self.frame.state = Val::new(slot);
             for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
                 self.ssa.field(self.frame.state, i, ty);
