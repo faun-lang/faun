@@ -1,10 +1,9 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::{
-    BOOL, BYTES, DOUBLES, DWORDS, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS,
-    LAST, LONGS, NAT, NATS, NUM, NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, SHORTS, STRIDE, TEXT,
-    TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals,
-    payload,
+    BOOL, BYTES, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS, LAST, NAT, NUM,
+    NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty,
+    Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
 };
 use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
@@ -17,36 +16,17 @@ use faun_syntax::lex::Kind::{
 pub(crate) const fn item(t: Ty) -> Option<Ty> {
     Some(match t {
         ROWS => EMPTY,
-        RANGE | NATS => NAT,
-        INTS => INT,
-        BYTES => U8,
-        SHORTS => U16,
-        DWORDS => U32,
-        LONGS => U64,
-        NUMS => NUM,
-        DOUBLES => F64,
-        FLAGS => BOOL,
+        RANGE => NAT,
         TEXTS => TEXT,
-        RECORDS..=END_RECORDS => t - RECORDS + RECORD,
-        t if t > END_RECORDS && t <= END_LIST => t - STRIDE,
+        INTS..=END_LIST => t - STRIDE,
         _ => return None,
     })
 }
 pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
     Some(match t {
         EMPTY => ROWS,
-        INT => INTS,
-        NAT => NATS,
-        U8 => BYTES,
-        U16 => SHORTS,
-        U32 => DWORDS,
-        U64 => LONGS,
-        NUM => NUMS,
-        F64 => DOUBLES,
-        BOOL => FLAGS,
         TEXT => TEXTS,
-        RECORD..=END_RECORD => t - RECORD + RECORDS,
-        INTS..=END_LIST if t + STRIDE <= END_LIST => t + STRIDE,
+        INT..=END_LIST if t + STRIDE <= END_LIST => t + STRIDE,
         _ => return None,
     })
 }
