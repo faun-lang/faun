@@ -85,10 +85,8 @@ impl Front<'_, '_> {
             if self.inputs.len() == base {
                 item = u;
                 link = self.link(x);
-            } else if matches!(u, INTS..=ROWS | EMPTY) {
-                (item, link) = self.lists((x, u), item, link)?;
             } else if u != NUM || item != NUM {
-                item = self.types.common(item, u)?;
+                (item, link) = self.lists((x, u), item, link)?;
             }
             self.inputs.push(x);
             if self.eat(Comma).is_none() {

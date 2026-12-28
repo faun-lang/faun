@@ -110,70 +110,61 @@ impl Front<'_, '_> {
         Some(self.with_items(v, list, link))
     }
 
-    /// The type of a list that is known to be `expected`, or else a list of
-    /// naturals.
+    /// Resolve a record or the leaf type of a nested list at a call boundary.
     pub(super) fn settle(&mut self, (v, t): Value, expected: Ty) -> Option<Ty> {
         let t = self.types.root(t);
-        if Types::is_open(t) {
-            if matches!(expected, RECORD..=END_RECORD) || Types::is_open(expected) {
-                self.types.unify(t, expected)?;
+        let (link, target) = if Types::is_open(t) {
+            (t, expected)
+        } else if let Some(link) = self.lists.get(&v).and_then(|f| f.item) {
+            let target = if t == expected || numerals(t) && inner(expected).is_some() {
+                leaf(expected)
             } else {
-                self.types.declared(t);
+                NUM
+            };
+            (self.types.root(link), target)
+        } else {
+            return Some(t);
+        };
+        if Types::is_open(link) {
+            if matches!(target, RECORD..=END_RECORD) || Types::is_open(target) {
+                self.types.unify(link, target)?;
+            } else {
+                self.types.declared(link);
             }
             return Some(self.types.layout(t));
         }
-        let Some(link) = self.lists.get(&v).and_then(|f| f.item) else {
-            return Some(t);
-        };
-        if !numerals(t) {
-            let link = self.types.root(link);
-            if Types::is_open(link) {
-                if inner(expected).is_some() && t == expected {
-                    self.types.unify(link, leaf(expected))?;
-                } else {
-                    self.types.declared(link);
-                }
+        if numerals(t) {
+            if integer(target) && target != NUM {
+                self.types.unify(link, target)?;
+            } else if self.types.undecided(link) {
+                self.types.unify(link, NAT)?;
             }
-            return Some(t);
+            return Some(t - NUMS + list_of(self.types.root(link))?);
         }
-        let root = self.types.root(link);
-        let target = leaf(expected);
-        if expected != target && integer(target) {
-            self.types.unify(root, target)?;
-        } else if self.types.undecided(root) {
-            self.types.unify(root, NAT)?;
-        }
-        Some(t - NUMS + list_of(self.types.root(link))?)
+        Some(t)
     }
 
-    /// The type of a value that can also be another of type `t` with numerals
-    /// of type `other`. Return the type of its numerals too.
+    /// A list contributes either its open leaf or the type in its layout.
+    /// Empty lists and lists of empty rows contribute no constraint.
     pub(super) fn lists(&mut self, (value, u): Value, t: Ty, other: Ty) -> Option<(Ty, Ty)> {
         let u = self.types.root(u);
         let ty = self.types.common(t, u)?;
-        let Some((list, layers)) = inner(ty) else {
+        let Some((_, layers)) = inner(ty) else {
             return Some((ty, ty));
         };
-        if list >= RECORDS {
-            // A list without a link has the declared types.
-            let declared = |x| if x == NUM { leaf(ty) } else { x };
-            let link = match (inner(u), inner(t)) {
-                (None, None) => return None,
-                (None, _) => declared(other),
-                (_, None) => declared(self.link(value)),
-                _ => self
-                    .types
-                    .common(declared(other), declared(self.link(value)))?,
-            };
-            return Some((ty, link));
-        }
-        if list > NUMS {
-            return Some((ty, NUM));
-        }
-        let mut link = item(list)?;
-        for x in [self.link(value), other] {
-            if self.types.root(x) != NUM {
-                link = self.types.common(link, x)?;
+        let mut link = NUM;
+        for (list, constraint) in [(u, self.link(value)), (t, other)] {
+            if inner(list).is_some() {
+                let x = if constraint == NUM {
+                    leaf(list)
+                } else {
+                    constraint
+                };
+                if link == NUM {
+                    link = x;
+                } else if x != NUM {
+                    link = self.types.common(link, x)?;
+                }
             }
         }
         Some((self.list_type(link)? + layers * STRIDE, link))
@@ -193,11 +184,7 @@ impl Front<'_, '_> {
     /// numerals.
     fn with(&mut self, (v, t): Value, (x, u): Value) -> Option<(Ty, Ty)> {
         let ty = self.item(v, t)?;
-        if ty == EMPTY || inner(ty).is_some() {
-            return self.lists((x, u), ty, self.link(v));
-        }
-        self.types.unify(ty, u)?;
-        Some((ty, ty))
+        self.lists((x, u), ty, self.link(v))
     }
 
     pub(super) fn list(&mut self, op: Op, next: u16) -> Option<Value> {
