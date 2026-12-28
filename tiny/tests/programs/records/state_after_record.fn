@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 3
+Point = {x: Nat, y: Nat}
+State = {values: List(Nat), flags: List(Bool)}
+mark : (Point, State, Nat) -> State
+mark(p, s, i) -> {
+  values: s.values.set(i, p.x + 2 * p.y),
+  flags: s.flags.set(i, True),
+}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  before = {values: List.repeat(7, 3), flags: List.repeat(False, 3)}
+  after = mark({x: 8, y: n}, before, n)
+  "${before.values.sum()} ${after.values.sum()} ${after.flags.count(|x| x)}"
+))

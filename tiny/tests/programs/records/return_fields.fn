@@ -1,0 +1,19 @@
+# run: 0, 1, 2, 5
+Point = {x: Nat, y: Nat}
+Sample = {weight: F64, point: Nat, index: Nat}
+origin : Point
+origin = {x: 4, y: 9}
+
+move : (Point, Nat) -> Point
+move({x, y}, n) -> {x: y + n, y: x + 2 * n}
+
+sample : (Point, F64, Point) -> Sample
+sample(a, weight, b) -> {weight: weight + 0.25, point: a.x + b.y, index: a.y + b.x}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = move(origin, n)
+  b = sample(a, 2.0, move(a, 1))
+  c = [b, sample(origin, b.weight, a)].get(n).ok_or(b)
+  "${c.index} ${c.point} ${c.weight.to_fixed(2)} ${b.index + b.index}"
+))

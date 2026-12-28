@@ -1,0 +1,16 @@
+# run: 0, 1, 2, 3, 11
+Triple = {x: F64, y: F64, z: F64}
+rotate : (Triple, Nat) -> Triple
+rotate(p, n) -> if n == 0 then p else rotate({x: p.y, y: p.z, z: p.x}, n - 1)
+
+combine : (Triple, F64, Triple) -> Triple
+combine(a, k, b) -> {x: k * a.x + b.z, y: a.y - b.x, z: a.z + b.y}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = {x: 1.0, y: 2.5, z: 4.0}
+  b = combine(a, 1.5, rotate(a, n))
+  c = combine(b, 2.0, b)
+  z = rotate(c, n).z
+  "${b.y.to_fixed(1)} ${c.x.to_fixed(1)} ${z.to_fixed(1)}"
+))
