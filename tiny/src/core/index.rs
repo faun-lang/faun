@@ -9,7 +9,7 @@
 mod signature;
 
 pub(crate) use crate::front::Data;
-use crate::{check::Ty, ssa::narrow, wide};
+use crate::{check::Ty, ssa::narrow, standard, wide};
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
     LBracket, Number, RBrace, RBracket, RParen, TypeIdent, Wild,
@@ -64,7 +64,7 @@ pub(crate) struct Index<'a> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
     pub(crate) matched: bool,
-    pub(crate) traversal: Option<crate::standard::Op>,
+    pub(crate) traversal: Option<standard::Op>,
     start: u32,
     end: u32,
     arity: u16,
@@ -208,15 +208,17 @@ pub(crate) fn index<'a>(
 
 // Walk back over the parameter list, including constructor patterns.
 fn head(tokens: &[Token], guard: bool) -> Option<Def> {
+    use faun_syntax::lex::Kind::{LParen, Star};
     let mut d = Def::new(0, 0, 1);
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
         match token.kind {
-            RParen | RBracket => {
-                d.matched |= token.kind == RBracket;
+            RParen => depth += 1,
+            RBracket => {
+                d.matched = true;
                 depth += 1;
             }
-            faun_syntax::lex::Kind::Star if d.matched && depth > 1 => (),
+            Star if d.matched && depth > 1 => (),
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
                 // In `then f(x) if ...`, the call belongs to the previous
@@ -233,7 +235,7 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
             Comma if depth == 1 && tokens[i + 1].kind != RParen => {
                 d.arity = d.arity.checked_add(1)?;
             }
-            LBracket | CallParen | faun_syntax::lex::Kind::LParen if depth > 1 => depth -= 1,
+            LBracket | CallParen | LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
         }
@@ -518,7 +520,7 @@ impl<'a> Index<'a> {
     }
 
     // The build script has already parsed and indexed the library clauses.
-    pub(crate) fn library(entry: &crate::standard::Entry, base: usize) -> Option<Self> {
+    pub(crate) fn library(entry: &standard::Entry, base: usize) -> Option<Self> {
         let source = entry.code().1;
         let tokens = faun_syntax::lex::lex(source).ok()?;
         let mut def = Def::new(0, tokens.len() - 1, entry.arity.into());
@@ -616,12 +618,9 @@ impl<'a> Index<'a> {
                 if !scan {
                     // A further clause invalidates any earlier match.
                     if prev.matched {
+                        let split = prev.end() - prev.start();
                         let body = &self.tokens[prev.start()..d.end()];
-                        prev.traversal = crate::standard::traversal(
-                            self.source,
-                            body,
-                            prev.end() - prev.start(),
-                        );
+                        prev.traversal = standard::traversal(self.source, body, split);
                     }
                     prev.end = d.end;
                 }

@@ -115,6 +115,7 @@ with TemporaryDirectory() as folder:
     same_loop("change(xs, |i| change(xs, |j| i + j).sum()).sum()",
               "xs.map(|i| xs.map(|j| i + j).sum()).sum()")
 
+    same_loop(f"reduce([], {step})", f"[].fold({step})")
     same_loop("change(values(n), inc).sum()", "values(n).map(inc).sum()")
     same_loop("reduce(retain(xs, odd), n, plus)", "xs.keep_if(odd).fold(n, plus)")
     same_loop(f"retain({mapped}.reverse(), {test}).sum()", f"{mapped_call}.reverse().keep_if({test}).sum()")
