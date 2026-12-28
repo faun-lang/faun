@@ -405,9 +405,13 @@ impl<'a> Front<'a, '_> {
                 _ => return self.types.fail("expected a pure callback signature"),
             }
         }
-        let result = if let Type::Pair(a, b) = sig.result {
+        let result = if let Type::Pair(a, b) | Type::TryPair(a, b) = sig.result {
             self.results.insert(id, (a.into(), b.into()));
-            PAIR
+            if matches!(sig.result, Type::Pair(..)) {
+                PAIR
+            } else {
+                crate::check::TRY_PAIR
+            }
         } else {
             resolve(sig.result, None)?
         };
@@ -541,7 +545,7 @@ impl<'a> Front<'a, '_> {
             .data
             .filter(|_| d.second() != 0)
             .map(|t| (t.mask, t.fields));
-        if let Some(((a, _), (b, _))) = self.split((body, ty)) {
+        if let Some(((a, _), (b, _))) = self.parts((body, ty)) {
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
         } else {

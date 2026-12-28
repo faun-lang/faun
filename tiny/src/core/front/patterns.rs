@@ -344,21 +344,58 @@ impl Front<'_, '_> {
     pub(super) fn match_value(&mut self, (v, t): Value, next: u16) -> Option<Value> {
         let t = self.types.root(t);
         self.take(KwIs)?;
-        self.take(LParen)?;
+        let payload = match t {
+            TRY_NAT => Some((v, NAT)),
+            TRY_WORDS => Some((v, WORDS)),
+            TRY_PAIR => Some((v, PAIR)),
+            _ => None,
+        };
+        let code = if t == TRY_PAIR {
+            self.pairs[v.index()].0.0
+        } else {
+            v
+        };
+        let arms = self.take(LParen).is_some();
         let base = self.locals.len();
         let outer = self.frame.outer;
         self.frame.outer = base;
-        let result = matches!(t, TRY_NAT | TRY_WORDS);
-        let (test, yes) = if result {
+        let (test, yes) = if let Some(value) = payload {
             (self.take(TypeIdent)? == ty::OK).then_some(())?;
             self.take(CallParen)?;
-            let test = self.success(v);
+            if !arms {
+                let sentinel = self.ssa.int(-1);
+                let missing = self.ssa.binary(Bin::Eq, code, sentinel, BOOL);
+                // Parse the early return first so only the success path
+                // can see or project fields of the payload.
+                let at = self.frame.at;
+                self.frame.at += self.frame.file.tokens[at..]
+                    .iter()
+                    .position(|t| t.kind == KwElse)?;
+                let end = self.frame.at;
+                self.take(KwElse)?;
+                self.take(KwReturn)?;
+                let no = self.ssa.start();
+                let failed = self.expr(next)?;
+                let rest = self.frame.at;
+                let yes = self.ssa.start();
+                self.frame.at = at;
+                self.pattern(value)?;
+                self.end_args()?;
+                (self.frame.at == end).then_some(())?;
+                self.frame.at = rest;
+                self.bindings(next)?;
+                let success = self.expr(next)?;
+                self.frame.outer = outer;
+                self.locals.truncate(base);
+                return self.join(missing, no, failed, yes, success);
+            }
+            let test = self.success(code);
             let yes = self.ssa.start();
-            self.pattern((v, if t == TRY_NAT { NAT } else { WORDS }))?;
+            self.pattern(value)?;
             self.end_args()?;
             (test, yes)
         } else {
-            matches!(t, RANGE | WORDS..=END_LIST | TEXTS).then_some(())?;
+            (arms && matches!(t, RANGE | WORDS..=END_LIST | TEXTS)).then_some(())?;
             let ty = item(t)?;
             let (v, _) = self.materialize((v, t));
             self.take(LBracket)?;
@@ -384,7 +421,7 @@ impl Front<'_, '_> {
         let a = self.expr(next)?;
         self.frame.outer = outer;
         self.locals.truncate(base);
-        if result && self.kind() == TypeIdent {
+        if payload.is_some() && self.kind() == TypeIdent {
             (self.take(TypeIdent)? == ty::ERROR).then_some(())?;
             self.take(CallParen)?;
             self.take(Wild)?;

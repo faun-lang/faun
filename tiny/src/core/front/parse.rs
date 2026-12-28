@@ -4,8 +4,8 @@ use super::{
 use crate::standard::ty;
 use crate::{
     check::{
-        END_LIST, F64, FLAGS, NAT, RANGE, STATUS, TEXT, TEXTS, TRY_NAT, TRY_WORDS, Ty, U16, U32,
-        U64, WORDS,
+        END_LIST, F64, FLAGS, NAT, PAIR, RANGE, STATUS, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TRY_WORDS,
+        Ty, U16, U32, U64, WORDS,
     },
     facts::Op,
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
@@ -421,15 +421,15 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
         (ty != crate::check::TUPLE).then_some(())?;
-        if ty == crate::check::PAIR {
-            let ((first, x), (second, y)) = self.split(a)?;
-            let ((c, t), (d, u)) = self.split(b)?;
+        if matches!(ty, PAIR | TRY_PAIR) {
+            let ((first, x), (second, y)) = self.parts(a)?;
+            let ((c, t), (d, u)) = self.parts(b)?;
             let x = self.types.common(x, t)?;
             let y = self.types.common(y, u)?;
             let v = self
                 .ssa
                 .join(test, (yes, [first, second]), (no, [c, d]), [x, y]);
-            return self.pair((v, x), (v + 1, y));
+            return Some((self.pair((v, x), (v + 1, y))?.0, ty));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         if matches!(ty, WORDS..=END_LIST | crate::check::EMPTY) {
@@ -735,7 +735,7 @@ impl<'a> Front<'a, '_> {
             self.force(id)?;
             self.call_length(id, value.0);
         }
-        (value.1 != crate::check::TUPLE).then(|| self.pass(value))
+        (!matches!(value.1, crate::check::TUPLE | TRY_PAIR)).then(|| self.pass(value))
     }
 
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
@@ -900,7 +900,7 @@ impl<'a> Front<'a, '_> {
             self.inputs[base] = self.copy_list(self.inputs[base], ty);
         }
         let t = self.types.root(t);
-        let pair = if t == crate::check::PAIR {
+        let pair = if matches!(t, PAIR | TRY_PAIR) {
             Some(*self.results.get(&id)?)
         } else {
             None
@@ -912,7 +912,7 @@ impl<'a> Front<'a, '_> {
         self.inputs.truncate(base);
         if let Some((x, y)) = pair {
             let w = self.ssa.bind(Inst::Second, y);
-            return self.pair((v, x), (w, y));
+            return Some((self.pair((v, x), (w, y))?.0, t));
         }
         Some((v, t))
     }
@@ -1005,6 +1005,13 @@ impl<'a> Front<'a, '_> {
                     BOOL => crate::check::FOUND,
                     NAT => TRY_NAT,
                     WORDS => TRY_WORDS,
+                    PAIR if matches!(
+                        self.types.root(self.pairs[v.index()].0.1),
+                        crate::check::RECORD..=END_LIST
+                    ) =>
+                    {
+                        TRY_PAIR
+                    }
                     _ => return None,
                 },
             ));
@@ -1014,6 +1021,14 @@ impl<'a> Front<'a, '_> {
             (self.take(TypeIdent)? == self.frame.file.error_tag?).then_some(())?;
             self.end_args()?;
             let t = self.types.root(self.instances[self.frame.id].result);
+            if t == TRY_PAIR {
+                // The first field is always a pointer. Its missing sentinel
+                // makes the second register irrelevant on the error path.
+                let &(a, b) = self.results.get(&self.frame.id)?;
+                let bad = self.ssa.bind(Inst::Num(-1), a);
+                let unused = self.ssa.bind(Inst::Num(0), b);
+                return Some((self.pair((bad, a), (unused, b))?.0, t));
+            }
             matches!(t, TRY_NAT | TRY_WORDS).then_some(())?;
             return Some((self.ssa.bind(Inst::Num(-1), t), t));
         }

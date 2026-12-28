@@ -333,7 +333,7 @@ impl Front<'_, '_> {
             }
             dst
         });
-        if init.1 == crate::check::TUPLE
+        if matches!(init.1, crate::check::TRY_PAIR | crate::check::TUPLE)
             || matches!(op, RunningFold | MapWithState) && init.1 == PAIR
         {
             return None;

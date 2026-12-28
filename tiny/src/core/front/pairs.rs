@@ -25,6 +25,10 @@ impl Front<'_, '_> {
         (t == PAIR).then(|| self.pairs[v.index()])
     }
 
+    pub(super) fn parts(&self, (v, t): Value) -> Option<(Value, Value)> {
+        matches!(t, PAIR | crate::check::TRY_PAIR).then(|| self.pairs[v.index()])
+    }
+
     pub(super) fn pass(&mut self, v: Value) -> Arg {
         if let Some(((a, x), (b, y))) = self.split(v) {
             self.inputs.extend([a, b]);
@@ -37,8 +41,8 @@ impl Front<'_, '_> {
 
     // A base clause can establish both result slots before a recursive call.
     pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
-        if let Some(((_, a), (_, b))) = self.split(value) {
-            self.types.unify(self.instances[id].result, PAIR)?;
+        if let Some(((_, a), (_, b))) = self.parts(value) {
+            self.types.unify(self.instances[id].result, value.1)?;
             if let Some((x, y)) = self.results.get_mut(&id) {
                 *x = self.types.common(*x, a)?;
                 *y = self.types.common(*y, b)?;

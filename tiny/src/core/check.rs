@@ -25,6 +25,7 @@ pub(super) const TUPLE: Ty = 21;
 // A missing index or list uses -1, outside the range of either payload.
 pub(super) const TRY_NAT: Ty = 22;
 pub(super) const TRY_WORDS: Ty = 23;
+pub(super) const TRY_PAIR: Ty = 24;
 pub(super) const U16: Ty = 25;
 
 // Each nesting level has one slot per numeric or record layout.
@@ -104,7 +105,7 @@ impl Types {
         if a != b {
             match a.max(b) {
                 NAT if a.min(b) == INT => (),
-                TRY_NAT | TRY_WORDS => return self.fail("incompatible result"),
+                TRY_NAT | TRY_WORDS | TRY_PAIR => return self.fail("incompatible result"),
                 TEXT..=STATUS => return self.fail("incompatible text or stream type"),
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),

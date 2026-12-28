@@ -14,6 +14,7 @@ pub(crate) struct Signature<'a> {
 pub(crate) enum Type {
     Data(u8),
     Pair(u8, u8),
+    TryPair(u8, u8),
     Variable(u16, bool), // a or List(a)
     Callback(u32, u16),
 }
@@ -124,28 +125,55 @@ impl<'a> Index<'a> {
             .resize(start + args.len() + 1, Type::Data(0));
         let mut vars = Vec::new();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
+            let (id, fallible) = if let ast::Type::Named {
+                name, arguments, ..
+            } = tree[id]
+                && name.text(self.source) == ty::RESULT
+            {
+                let [value, errors] = tree[arguments] else {
+                    return None;
+                };
+                let ast::Type::Variants {
+                    constructors,
+                    open: false,
+                    ..
+                } = tree[errors]
+                else {
+                    return None;
+                };
+                let [error] = tree[constructors] else {
+                    return None;
+                };
+                let tag = error.name.text(self.source);
+                (error.fields.is_empty() && *self.error_tag.get_or_insert(tag) == tag)
+                    .then_some(())?;
+                (value, true)
+            } else {
+                (id, false)
+            };
             let t = match tree[id] {
-                ast::Type::Named {
-                    name, arguments, ..
-                } if name.text(self.source) == ty::RESULT => {
-                    let [value, errors] = tree[arguments] else {
+                ast::Type::Tuple { members, .. } => {
+                    let [a, b] = tree[members] else { return None };
+                    let (Type::Data(a), Type::Data(b)) = (
+                        self.atom(tree, a, &mut vars)?,
+                        self.atom(tree, b, &mut vars)?,
+                    ) else {
                         return None;
                     };
-                    let ast::Type::Variants {
-                        constructors,
-                        open: false,
-                        ..
-                    } = tree[errors]
-                    else {
-                        return None;
-                    };
-                    let [error] = tree[constructors] else {
-                        return None;
-                    };
-                    let tag = error.name.text(self.source);
-                    (error.fields.is_empty() && *self.error_tag.get_or_insert(tag) == tag)
+                    if fallible {
+                        (i == args.len()
+                            && matches!(
+                                Ty::from(a),
+                                crate::check::RECORD..=crate::check::END_LIST
+                            ))
                         .then_some(())?;
-                    let Type::Data(t) = self.atom(tree, value, &mut vars)? else {
+                        Type::TryPair(a, b)
+                    } else {
+                        Type::Pair(a, b)
+                    }
+                }
+                _ if fallible => {
+                    let Type::Data(t) = self.atom(tree, id, &mut vars)? else {
                         return None;
                     };
                     Type::Data(
@@ -157,16 +185,6 @@ impl<'a> Index<'a> {
                         .try_into()
                         .ok()?,
                     )
-                }
-                ast::Type::Tuple { members, .. } => {
-                    let [a, b] = tree[members] else { return None };
-                    let (Type::Data(a), Type::Data(b)) = (
-                        self.atom(tree, a, &mut vars)?,
-                        self.atom(tree, b, &mut vars)?,
-                    ) else {
-                        return None;
-                    };
-                    Type::Pair(a, b)
                 }
                 ast::Type::Function {
                     parameters,
