@@ -642,11 +642,12 @@ impl Front<'_, '_> {
                 let x = self.expr(next)?;
                 self.eat(Comma)?;
                 let (v, t) = self.materialize(x);
-                // A step has to return a result, so its list can't stay open.
-                if op == TryFold && self.types.root(t) == EMPTY {
-                    (v, NUMS)
-                } else {
-                    (v, t)
+                match t {
+                    // Give the loop a result whose payload the step can determine.
+                    FAILED => self.boxed(x)?,
+                    // A step must return a result, so its list can't stay open.
+                    _ if op == TryFold && self.types.root(t) == EMPTY => (v, NUMS),
+                    _ => (v, t),
                 }
             }
             Reverse | Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf

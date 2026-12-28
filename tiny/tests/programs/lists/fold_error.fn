@@ -1,0 +1,15 @@
+Hit = {position: Nat}
+
+step : (Result(Hit, [Missing]), Nat) -> Result(Hit, [Missing])
+step(best, x) if x == 0 then best else Ok({position: x})
+
+last : List(Nat) -> Nat
+last(xs) -> (
+  hit = xs.fold(Error(Missing), |best, x| step(best, x))
+  hit is Ok(h) else return 99
+  h.position
+)
+
+main!(host) -> host.run!(|{args}| (
+  "${last([])} ${last([0, 0])} ${last([4, 0, 8, 0])}"
+))
