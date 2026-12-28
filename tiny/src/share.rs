@@ -265,21 +265,10 @@ impl Live {
     }
 }
 
-/// A value, a field of a place or any item of the list in it.
-#[derive(Clone, Copy)]
-struct Place {
-    parent: u32,
-    root: Val,
-    /// Whether the path from the root reads an item.
-    item: bool,
-    /// The field that it is, its last child and the child before it.
-    key: u32,
-    child: u32,
-    sibling: u32,
-}
-
+/// Values with no read instruction.
 const NONE: u32 = u32::MAX;
-const ITEM: u32 = u32::MAX - 1;
+const LOCAL: u32 = NONE - 1;
+const FOREIGN: u32 = NONE - 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
@@ -290,13 +279,8 @@ enum Use {
 /// What a scan finds. The next one uses the same memory.
 #[derive(Default)]
 struct Found {
-    kinds: Vec<Option<Owned>>,
-    /// The place of each value, and what it was read from.
-    place: Vec<u32>,
-    base: Vec<Val>,
-    places: Vec<Place>,
-    /// Values that this function doesn't own, such as constants.
-    foreign: Set,
+    /// For a field or list item, the instruction that read it.
+    source: Vec<u32>,
     /// Each block parameter with what it can be, in order.
     joins: Vec<(Val, Val)>,
     /// The ones that only read their values.
@@ -312,17 +296,9 @@ struct Found {
 }
 
 impl Found {
-    fn reset(&mut self, ssa: &Ssa, layouts: &Layouts) {
-        let n = ssa.repr.len();
-        self.kinds.clear();
-        self.kinds
-            .extend(ssa.repr.iter().map(|t| layouts.of(t.ty())));
-        self.place.clear();
-        self.place.resize(n, NONE);
-        self.base.clear();
-        self.base.resize(n, Val::NONE);
-        self.places.clear();
-        self.foreign.clear();
+    fn reset(&mut self, ssa: &Ssa) {
+        self.source.clear();
+        self.source.resize(ssa.repr.len(), NONE);
         self.joins.clear();
         self.readers.clear();
         self.starts.clear();
@@ -355,7 +331,7 @@ impl<'p, 's> Scan<'p, 's> {
         let layouts = &program.layouts;
         fields::read(ssa, layouts);
         let (mut found, live) = std::mem::take(&mut program.spare);
-        found.reset(ssa, &program.layouts);
+        found.reset(ssa);
         let mut scan = Scan {
             program,
             ssa,
@@ -369,7 +345,9 @@ impl<'p, 's> Scan<'p, 's> {
         };
         for i in 0..scan.ssa.blocks.len() {
             for p in scan.ssa.blocks[i].params() {
-                scan.root(p);
+                if scan.tracked(p) {
+                    scan.found.source[p.index()] = LOCAL;
+                }
             }
             let range = scan.ssa.blocks[i].range();
             let end = range.end;
@@ -412,7 +390,7 @@ impl<'p, 's> Scan<'p, 's> {
             for (p, &x) in params.zip(self.ssa.args(args)) {
                 if to.index() <= i {
                     self.found.readers.remove(p.index());
-                } else if self.found.kinds[p.index()].is_some() {
+                } else if self.tracked(p) {
                     self.found.readers.insert(p.index());
                     self.found.joins.push((p, x));
                 }
@@ -432,25 +410,10 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn tracked(&self, v: Val) -> bool {
-        self.found.kinds[v.index()].is_some()
-    }
-
-    fn root(&mut self, v: Val) {
-        if self.tracked(v) {
-            self.found.place[v.index()] = self.add(Place {
-                parent: NONE,
-                root: v,
-                item: false,
-                key: NONE,
-                child: NONE,
-                sibling: NONE,
-            });
-        }
-    }
-
-    fn add(&mut self, place: Place) -> u32 {
-        self.found.places.push(place);
-        narrow(self.found.places.len() - 1)
+        self.program
+            .layouts
+            .of(self.ssa.repr[v.index()].ty())
+            .is_some()
     }
 
     fn define(&mut self, j: usize) {
@@ -458,55 +421,54 @@ impl<'p, 's> Scan<'p, 's> {
         if v == Val::NONE || !self.tracked(v) {
             return;
         }
-        let (base, key) = match inst {
-            Inst::Field(base, i) => (base, i),
-            Inst::Read(list, _) => (list, ITEM),
-            Inst::Num(_) | Inst::Literal(..) => return,
-            _ => {
-                if matches!(inst, Inst::Global(_)) {
-                    self.found.foreign.insert(v.index());
-                }
-                return self.root(v);
+        self.found.source[v.index()] = match inst {
+            Inst::Field(x, _) | Inst::Read(x, _) if self.found.source[x.index()] != NONE => {
+                narrow(j)
             }
+            Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => FOREIGN,
+            Inst::Num(_) | Inst::Literal(..) => NONE,
+            _ => LOCAL,
         };
-        let parent = self.found.place[base.index()];
-        if parent == NONE {
-            self.found.foreign.insert(v.index());
-            return self.root(v);
-        }
-        self.found.base[v.index()] = base;
-        self.found.place[v.index()] = self.child(parent, key);
     }
 
-    /// The place of a field or an item, which can be known already.
-    fn child(&mut self, parent: u32, key: u32) -> u32 {
-        let outer = self.found.places[wide(parent)];
-        let mut place = outer.child;
-        while place != NONE {
-            let known = self.found.places[wide(place)];
-            if known.key == key {
-                return place;
+    /// Follow a path through the instructions that read fields and items.
+    fn parent(&self, v: Val) -> (Val, u32) {
+        match self.ssa.code[wide(self.found.source[v.index()])].1 {
+            Inst::Field(v, i) => (v, i),
+            Inst::Read(v, _) => (v, NONE),
+            _ => unreachable!(),
+        }
+    }
+
+    fn path(&self, mut v: Val) -> (Val, usize, bool) {
+        let mut depth = 0;
+        let mut item = false;
+        while self.found.source[v.index()] < FOREIGN {
+            let (parent, key) = self.parent(v);
+            item |= key == NONE;
+            v = parent;
+            depth += 1;
+        }
+        (v, depth, item)
+    }
+
+    /// Two paths from the same root may read the same field at different sites.
+    fn paths(&self, mut a: Val, mut b: Val, x: usize, y: usize) -> (bool, bool) {
+        for _ in y..x {
+            a = self.parent(a).0;
+        }
+        for _ in x..y {
+            b = self.parent(b).0;
+        }
+        while a != b {
+            let (p, i) = self.parent(a);
+            let (q, j) = self.parent(b);
+            if i != j {
+                return (false, false);
             }
-            place = known.sibling;
+            (a, b) = (p, q);
         }
-        let place = self.add(Place {
-            parent,
-            item: outer.item || key == ITEM,
-            key,
-            child: NONE,
-            sibling: outer.child,
-            ..outer
-        });
-        self.found.places[wide(parent)].child = place;
-        place
-    }
-
-    /// Whether the value in one place contains another.
-    fn contains(&self, outer: u32, mut inner: u32) -> bool {
-        while inner > outer && inner != NONE {
-            inner = self.found.places[wide(inner)].parent;
-        }
-        inner == outer
+        (x <= y, y <= x)
     }
 
     /// Find what to mark.
@@ -577,9 +539,9 @@ impl<'p, 's> Scan<'p, 's> {
             for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
                 if let Inst::Field(..) | Inst::Read(..) = inst
                     && v != Val::NONE
-                    && self.found.place[v.index()] != NONE
+                    && self.found.source[v.index()] != NONE
                 {
-                    live.places.insert(wide(self.found.place[v.index()]));
+                    live.places.insert(v.index());
                     if let Inst::Field(..) = inst {
                         continue;
                     }
@@ -600,7 +562,7 @@ impl<'p, 's> Scan<'p, 's> {
         }
         live.places
             .0
-            .retain(|&p| outside(self.found.places[wide(p)].root));
+            .retain(|&p| outside(self.path(Val::new(wide(p))).0));
     }
 
     fn borrow(&mut self, v: Val) {
@@ -638,42 +600,39 @@ impl<'p, 's> Scan<'p, 's> {
         let Some((list, at)) = self.live.hole else {
             return false;
         };
-        while self.found.base[v.index()] != Val::NONE {
-            let base = self.found.base[v.index()];
-            if base == list {
-                let mut code = self.ssa.code.iter();
-                return code
-                    .find(|c| c.0 == v)
-                    .is_some_and(|c| matches!(c.1, Inst::Read(_, i) if i == at));
-            }
-            v = base;
+        while self.found.source[v.index()] < FOREIGN {
+            v = match self.ssa.code[wide(self.found.source[v.index()])].1 {
+                Inst::Read(base, i) if base == list => return i == at,
+                Inst::Read(base, _) | Inst::Field(base, _) => base,
+                _ => unreachable!(),
+            };
         }
         false
     }
 
     /// Whether one place can contain another, and the other way around.
-    fn relation(&self, a: u32, b: u32) -> (bool, bool) {
-        if a == NONE || b == NONE {
+    fn relation(&self, a: Val, b: Val) -> (bool, bool) {
+        if self.found.source[a.index()] == NONE || self.found.source[b.index()] == NONE {
             return (false, false);
         }
-        let roots = [a, b].map(|p| self.found.places[wide(p)].root);
-        if roots[0] == roots[1] {
-            return (self.contains(a, b), self.contains(b, a));
+        let (p, x, _) = self.path(a);
+        let (q, y, _) = self.path(b);
+        if p == q {
+            return self.paths(a, b, x, y);
         }
-        if !roots.iter().any(|r| self.found.readers.contains(r.index())) {
+        if !self.found.readers.contains(p.index()) && !self.found.readers.contains(q.index()) {
             return (false, false);
         }
-        let meets = |place: u32, other: u32| {
-            let Place { root, parent, .. } = self.found.places[wide(place)];
+        let meets = |root: Val, depth: usize, other: Val| {
             let mut found = (false, false);
             for (_, x) in self.reads(root).into_iter().flatten() {
-                let (outside, within) = self.relation(self.found.place[x.index()], other);
-                let either = parent != NONE && (outside || within);
+                let (outside, within) = self.relation(*x, other);
+                let either = depth != 0 && (outside || within);
                 found = (found.0 || outside || either, found.1 || within || either);
             }
             found
         };
-        let (x, y) = (meets(a, b), meets(b, a));
+        let (x, y) = (meets(p, x, b), meets(q, y, a));
         let found = (x.0 || y.1, x.1 || y.0);
         self.joined
             .set(self.joined.get() || found != (false, false));
@@ -683,11 +642,10 @@ impl<'p, 's> Scan<'p, 's> {
     /// Whether later code can reach a value through another one, and the
     /// values inside it that later code still has.
     fn conflicts(&self, v: Val) -> (bool, Vec<Val>) {
-        let place = self.found.place[v.index()];
         let mut inside = vec![];
         let mut found = false;
         for i in self.live.values.iter() {
-            let (outside, within) = self.relation(self.found.place[i], place);
+            let (outside, within) = self.relation(Val::new(i), v);
             if outside {
                 let hole = self.live.hole.is_some_and(|h| h.0.index() == i);
                 found |= !(hole && self.replaced(v));
@@ -696,16 +654,15 @@ impl<'p, 's> Scan<'p, 's> {
                 inside.push(Val::new(i));
             }
         }
-        found |=
-            (self.live.places.iter()).any(|i| self.relation(narrow(i), place) != (false, false));
+        found |= (self.live.places.iter()).any(|i| self.relation(Val::new(i), v) != (false, false));
         (found, inside)
     }
 
     /// Whether the function can give away a value without marking it. A
     /// parameter that would allow this should come from the caller for good.
     fn moves(&mut self, v: Val, found: bool, how: Use) -> bool {
-        let Place { root, item, .. } = self.found.places[wide(self.found.place[v.index()])];
-        if found || self.found.foreign.contains(root.index()) {
+        let (root, _, item) = self.path(v);
+        if found || self.found.source[root.index()] == FOREIGN {
             return false;
         }
         let wanted = !item && (how == Use::Give || v == root);
@@ -742,7 +699,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Give a value to another owner.
     fn give(&mut self, at: usize, v: Val, how: Use) {
-        if v == Val::NONE || self.found.place[v.index()] == NONE {
+        if v == Val::NONE || self.found.source[v.index()] == NONE {
             return;
         }
         let (found, inside) = self.conflicts(v);
@@ -759,7 +716,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Mark a value, or mark it if `parent` is marked.
     fn share(&mut self, at: usize, v: Val, parent: Val) {
-        let kind = |v: Val| self.found.kinds.get(v.index()).copied().flatten();
+        let kind = |v: Val| self.program.layouts.of(self.ssa.repr.get(v.index())?.ty());
         if let Some(own) = kind(v) {
             let inst = Inst::Share(v, parent, own, kind(parent).unwrap_or(own));
             self.found.edits.push((at, (Val::NONE, inst)));
@@ -773,7 +730,7 @@ impl<'p, 's> Scan<'p, 's> {
         }
         match inst {
             Inst::Field(base, _) | Inst::Read(base, _) => {
-                if self.found.place[v.index()] != NONE {
+                if self.found.source[v.index()] != NONE {
                     self.read(j, v, base);
                 }
                 if matches!(inst, Inst::Read(..)) {
@@ -806,12 +763,12 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn read(&mut self, j: usize, v: Val, base: Val) {
-        if self.found.base[v.index()] != Val::NONE {
+        if self.found.source[base.index()] != NONE {
             if self.found.moved.contains(v.index()) {
                 self.found.moved.insert(base.index());
                 self.share(j + 1, v, base);
             }
-            self.live.places.insert(wide(self.found.place[v.index()]));
+            self.live.places.insert(v.index());
         }
     }
 
@@ -898,7 +855,7 @@ impl<'p, 's> Scan<'p, 's> {
     /// A trim or extension checks the sharing bit itself. Other updates
     /// need a private copy when the list has another owner.
     fn update(&mut self, j: usize, v: Val, list: Val, change: Option<Inst>) {
-        if self.found.place[list.index()] == NONE {
+        if self.found.source[list.index()] == NONE {
             return;
         }
         let (found, inside) = self.conflicts(list);
