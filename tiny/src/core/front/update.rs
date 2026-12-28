@@ -142,7 +142,11 @@ impl Front<'_, '_> {
                 match inst {
                     Inst::Literal(a, b) if a == b => initial |= bit(v),
                     Inst::Host(Host::Copy | Host::CopyState, _) => initial |= bit(v),
-                    Inst::Field(p, j) if p == parent && v.index()==ssa.arity()+crate::ssa::wide(j) => fields |= bit(v),
+                    Inst::Field(p, j)
+                        if p == parent && v.index() == ssa.arity() + crate::ssa::wide(j) =>
+                    {
+                        fields |= bit(v)
+                    }
                     Inst::Field(p, _) => shared |= bit(p),
                     Inst::Host(Host::RecordAlloc, _) => {
                         if state == Some(&ssa.repr[v.index()]) {
@@ -150,7 +154,9 @@ impl Front<'_, '_> {
                         }
                     }
                     Inst::Store(p, _, x) if records & bit(p) != 0 => {
-                        if bit(x)==0 { shared |= bit(p); }
+                        if bit(x) == 0 {
+                            shared |= bit(p);
+                        }
                         shared |= stored & bit(x);
                         stored |= bit(x);
                     }
@@ -262,6 +268,19 @@ impl Front<'_, '_> {
             let code = &mut ssa.code[block.range()];
             let mut kept = code.len();
             for j in (0..code.len()).rev() {
+                // Read the old length before the update so it need not
+                // keep a second copy of the whole list alive.
+                if let Inst::Length(v) = code[j].1
+                    && j >= 2
+                    && let Inst::Host(Host::Copy, args) = code[j - 2].1
+                    && ssa.operands[args.range()][0] == v
+                    && matches!(
+                        code[j - 1].1,
+                        Inst::Host(Host::Append | Host::SetWord | Host::Swap, _)
+                    )
+                {
+                    code[j - 2..=j].rotate_right(1);
+                }
                 let inst = code[j].1;
                 if let Inst::Host(Host::Sublist, args) = inst
                     && unique(ssa.operands[args.range()][0], needed)
