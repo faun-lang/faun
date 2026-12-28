@@ -92,12 +92,13 @@ impl<'a> Frame<'a> {
     }
 }
 
-#[derive(Default)]
-struct Closures<'a> {
-    uses: Vec<DefId>,
-    variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
-    captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
-    environment: Vec<(&'a str, Arg)>,
+// Only lambdas passed as arguments have an environment. Different
+// specializations of the enclosing function can need different captures.
+struct Closure {
+    source: DefId,
+    next: Option<DefId>,
+    env: std::ops::Range<u32>,
+    slots: u32,
 }
 
 struct Front<'a, 's> {
@@ -119,7 +120,8 @@ struct Front<'a, 's> {
     constants: u16,
     resolution: Resolution,
     records: bool,
-    closures: Closures<'a>,
+    closures: FxHashMap<DefId, Closure>,
+    environment: Vec<(&'a str, Arg)>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
     borrowed: FxHashMap<usize, u128>,
@@ -146,7 +148,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         return Err(p.error());
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
-    for &id in &p.closures.uses {
+    for &id in p.closures.keys() {
         if p.heads[id.index()] == 0 {
             let (file, d) = p.definition(id);
             if let Some(outer) = file.enclosing(d) {
@@ -180,7 +182,8 @@ impl<'a, 's> Front<'a, 's> {
             constants: 0,
             resolution: Resolution::Defer,
             records: files.iter().any(|f| !f.records.is_empty()),
-            closures: Closures::default(),
+            closures: FxHashMap::default(),
+            environment: vec![],
             pairs: vec![],
             results: FxHashMap::default(),
             borrowed: FxHashMap::default(),
@@ -254,10 +257,11 @@ impl<'a, 's> Front<'a, 's> {
         if let Some(&d) = file.defs.get(def.index().wrapping_sub(file.base)) {
             return (file, d);
         }
-        self.external(def.index())
+        self.external(def)
     }
 
-    fn external(&self, def: usize) -> (&'a Index<'a>, Def) {
+    fn external(&self, id: DefId) -> (&'a Index<'a>, Def) {
+        let def = id.index();
         let file = if let Some(&(_, f)) = self.loaded.iter().rev().find(|(_, f)| def >= f.base) {
             f
         } else {
@@ -266,11 +270,7 @@ impl<'a, 's> Front<'a, 's> {
         if let Some(&d) = file.defs.get(def - file.base) {
             return (file, d);
         }
-        let i = self
-            .closures
-            .variants
-            .partition_point(|(id, _)| id.index() < def);
-        self.definition(self.closures.variants[i].1)
+        self.definition(self.closures[&id].source)
     }
 
     // A numeral and an argument whose uses have yet to decide its type
@@ -444,11 +444,7 @@ impl<'a, 's> Front<'a, 's> {
         match arg {
             Arg::Data(_) => 1,
             Arg::Pair(..) => 2,
-            Arg::Callback(def) => self
-                .closures
-                .captures
-                .get(def.index())
-                .map_or(0, |c| wide(c.1)),
+            Arg::Callback(def) => self.closures.get(&def).map_or(0, |c| wide(c.slots)),
         }
     }
 
@@ -466,9 +462,9 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn capture_parameters(&mut self, def: DefId) {
-        if let Some((env, _)) = self.closures.captures.get(def.index()) {
-            for i in env.clone() {
-                self.parameter(self.closures.environment[wide(i)].1);
+        if let Some(c) = self.closures.get(&def) {
+            for i in c.env.clone() {
+                self.parameter(self.environment[wide(i)].1);
             }
         }
     }

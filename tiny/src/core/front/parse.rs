@@ -61,16 +61,12 @@ impl<'a> Front<'a, '_> {
         }
         if self.frame.file.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
-            if let Some((env, slots)) = self
-                .closures
-                .captures
-                .get(self.instances[self.frame.id].def.index())
-            {
-                let mut slot = Val::new(self.frame.arity - wide(*slots));
-                for &(name, arg) in &self.closures.environment[wide(env.start)..wide(env.end)] {
-                    self.locals.push((name, arg, slot));
-                    slot = slot + self.slots(arg);
-                }
+            let c = &self.closures[&self.instances[self.frame.id].def];
+            let mut slot = Val::new(self.frame.arity - wide(c.slots));
+            for i in c.env.clone() {
+                let (name, arg) = self.environment[wide(i)];
+                self.locals.push((name, arg, slot));
+                slot = slot + self.slots(arg);
             }
             self.frame.outer = self.locals.len();
             self.params(0)?;
@@ -726,7 +722,7 @@ impl<'a> Front<'a, '_> {
         let file = self.frame.file;
         let id = file.callback(self.frame.at)?;
         let d = file.defs[id];
-        let mut def = DefId::new(file.base + id)?;
+        let def = DefId::new(file.base + id)?;
         let tokens = &file.tokens[d.start() + 1..d.end()];
         let bar = tokens.iter().position(|t| t.kind == Bar)?;
         for t in &tokens[..bar] {
@@ -734,7 +730,7 @@ impl<'a> Front<'a, '_> {
                 self.available(t.text(file.source), self.locals.len())?;
             }
         }
-        let start = self.closures.environment.len();
+        let start = self.environment.len();
         let base = self.inputs.len();
         for i in bar + 1..tokens.len() {
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
@@ -743,62 +739,50 @@ impl<'a> Front<'a, '_> {
             let name = tokens[i].text(file.source);
             // Parameters cannot shadow locals, so only a local can be captured.
             if let Some((mut arg, v)) = self.binding(name)
-                && !self.closures.environment[start..]
-                    .iter()
-                    .any(|&(n, _)| n == name)
+                && !self.environment[start..].iter().any(|&(n, _)| n == name)
             {
                 if let Arg::Data(t) = arg {
                     let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
                     arg = Arg::Data(self.types.root(t));
                 }
-                self.closures.environment.push((name, arg));
+                self.environment.push((name, arg));
                 self.push_slots(v, self.slots(arg));
             }
         }
-        if start < self.closures.environment.len() {
-            def = self.capture(def, start, self.inputs.len() - base)?;
-        }
-        self.closures.uses.push(def);
         self.frame.at = d.end();
-        Some(Arg::Callback(def))
+        self.capture(def, start, self.inputs.len() - base)
+            .map(Arg::Callback)
     }
 
-    // The same lambda can close over different values in different specializations.
     fn capture(&mut self, source: DefId, start: usize, slots: usize) -> Option<DefId> {
-        let mut def = source;
-        if let Some((prior, _)) = self.closures.captures.get(source.index())
-            && !prior.is_empty()
-        {
-            let mut variants = 0;
-            for id in std::iter::once(source).chain(
-                self.closures
-                    .variants
-                    .iter()
-                    .filter_map(|&(id, d)| (d == source).then_some(id)),
-            ) {
-                let (r, _) = &self.closures.captures[id.index()];
-                if self.closures.environment[wide(r.start)..wide(r.end)]
-                    == self.closures.environment[start..]
-                {
-                    self.closures.environment.truncate(start);
-                    return Some(id);
-                }
-                variants += 1;
+        let mut id = source;
+        for _ in 0..256 {
+            let Some(c) = self.closures.get_mut(&id) else {
+                let env = start.try_into().ok()?..self.environment.len().try_into().ok()?;
+                let slots = slots.try_into().ok()?;
+                self.closures.insert(
+                    id,
+                    super::Closure {
+                        source,
+                        next: None,
+                        env,
+                        slots,
+                    },
+                );
+                return Some(id);
+            };
+            if self.environment[wide(c.env.start)..wide(c.env.end)] == self.environment[start..] {
+                self.environment.truncate(start);
+                return Some(id);
             }
-            if variants >= 256 {
-                return self.types.fail("too many capture variants");
+            if c.next.is_none() {
+                c.next = Some(DefId::new(self.heads.len())?);
+                self.heads.push(0);
             }
-            def = DefId::new(self.heads.len())?;
-            self.heads.push(0);
-            self.closures.variants.push((def, source));
+            id = c.next?;
         }
-        if self.closures.captures.len() <= def.index() {
-            self.closures.captures.resize(self.heads.len(), (0..0, 0));
-        }
-        let range = start.try_into().ok()?..self.closures.environment.len().try_into().ok()?;
-        self.closures.captures[def.index()] = (range, slots.try_into().ok()?);
-        Some(def)
+        self.types.fail("too many capture variants")
     }
 
     #[inline]
