@@ -14,6 +14,8 @@ pub(crate) struct Builder {
     ssa: Ssa,
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
+    /// Local constructors in value order. Fields live in the SSA operand array.
+    records: Vec<(Val, Args)>,
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     edits: owned::Edits,
@@ -70,6 +72,7 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
+        self.records.clear();
         self.row_updates = 0;
         self.arithmetic = 0;
         self.loops = 0;
@@ -163,6 +166,9 @@ impl Builder {
     }
     #[inline]
     pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
+        if let Ok(i) = self.records.binary_search_by_key(&base, |r| r.0) {
+            return self.ssa.args(self.records[i].1)[index];
+        }
         self.bind(Inst::Field(base, narrow(index)), ty)
     }
     pub(crate) fn read(&mut self, base: Val, index: Val, ty: Ty) -> Val {
@@ -213,6 +219,14 @@ impl Builder {
         self.arithmetic |= v.bit();
         v
     }
+    pub(crate) fn record(&mut self, fields: &[Val], mask: i64, ty: Ty) -> Val {
+        let bitmap = self.int(mask);
+        let args = self.arguments(fields.iter().copied());
+        let value = self.bind(Inst::Record(args, bitmap), ty);
+        self.records.push((value, args));
+        value
+    }
+
     pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
         let args = self.arguments(fields.iter().copied());
         self.bind(Inst::Alloc(args, mask), ty)
@@ -451,7 +465,7 @@ impl Builder {
         let code = &mut s.code[before.range()];
         if let Some(i) = code.iter().position(|&(v, _)| v == record)
             && let [
-                (_, Inst::Host(Host::Record, _)),
+                (_, Inst::Record(..) | Inst::Host(Host::Record, _)),
                 stores @ ..,
                 (_, Inst::Binary(Bin::Ge, _, _)),
             ] = &code[i..]

@@ -253,6 +253,9 @@ pub enum Inst {
     /// A counted node with these fields. Bit `i` of the mask is set if field
     /// `i` is a counted node too.
     Alloc(Args, u8),
+    /// A record in declaration order and the bitmap describing its fields.
+    /// Only a use of the whole value needs an address.
+    Record(Args, Val),
     /// A field of a record or a node.
     Field(Val, u32),
     /// Add a reference to a node.
@@ -295,6 +298,10 @@ impl Inst {
             Self::Read(a, b) | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
+            }
+            Self::Record(fields, shape) => {
+                mark(shape);
+                operands[fields.range()].iter().copied().for_each(mark);
             }
             Self::Call(_, args) | Self::Host(_, args) | Self::Alloc(args, _) => {
                 operands[args.range()].iter().copied().for_each(mark);

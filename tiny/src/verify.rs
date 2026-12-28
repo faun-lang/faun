@@ -308,6 +308,7 @@ impl Program {
                 fits && is(at, INDEX)
             }
             Inst::Field(x, _) => record(f.ty(x)) || f.ty(x) == DATA,
+            Inst::Record(args, mask) => args.len() <= 14 && record(f.ty(v)) && is(mask, INDEX),
             Inst::Alloc(args, mask) => {
                 let field = |(i, &x)| is(x, if mask >> i & 1 == 1 { DATA } else { INT });
                 f.args(args).iter().enumerate().all(field) && is(v, DATA)

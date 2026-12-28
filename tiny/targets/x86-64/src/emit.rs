@@ -143,7 +143,7 @@ impl Code {
         self.out.written()
     }
 
-    fn alloc(&mut self, fields: &[Val], mask: u8, v: Val) {
+    fn fill(&mut self, fields: &[Val], v: Val) {
         for &x in fields {
             self.homes.read(x, 0);
         }
@@ -152,6 +152,23 @@ impl Code {
             self.op(STORE, self.input(x, R14), Rm::Mem(RAX, field(i)));
             self.fetch(x, R14);
         }
+    }
+
+    fn record(&mut self, fields: &[Val], mask: Val, v: Val) {
+        self.fill(fields, v);
+        let saved = self.homes.held() & ALLOCATE;
+        self.restore(saved);
+        self.external(0xe8, host(Host::Record));
+        self.copy(
+            argument(1),
+            Loc::Num(24 + 8 * i32::try_from(fields.len()).unwrap()),
+        );
+        self.arguments(&[mask]);
+        self.save(saved);
+    }
+
+    fn alloc(&mut self, fields: &[Val], mask: u8, v: Val) {
+        self.fill(fields, v);
         self.put([1, 0, 0, 0, 0xc6, 0x40, 4, mask]);
         self.op(0xc7, 0, Rm::Mem(RAX, 0)); // one reference
         self.external(0xe8, host(Host::Alloc));
@@ -488,6 +505,7 @@ impl Code {
             Inst::Argc => self.load(value, Rm::Mem(R15, 0)),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
             Inst::Length(base) => self.load_field(value, base, 0),
+            Inst::Record(fields, mask) => self.record(f.args(fields), mask, value),
             Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
