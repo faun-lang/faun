@@ -86,6 +86,24 @@ and Iterators also improved in a shorter 15-trial run. Varint was within
 | Dijkstra | 20,000 | 24.557 | 23.863 |
 | Camera Pipe | 240 | 22.689 | 23.231 |
 
+### With the new command line
+
+We repeated the comparison with the CLI changes on both sides, from
+`671488da0` to `7f2b5378d`. This takes the line count from 16,890 to
+17,036 and the compiler from 2,833,944 to 2,845,152 bytes. All 301 release
+tests passed, along with workspace formatting and strict Clippy in both
+profiles. Merging the CLI changes into the record experiment preserved
+every executable byte for 40 benchmarks, 184 test programs and 473
+random programs.
+
+Over 61 cold builds per compiler and root, the median of program medians
+went from 1.259 to 1.288 ms. The median per-program ratios were 1.013
+for wall time, 1.000 for CPU time and 1.003 for peak RSS. Across 41
+trials of the generated programs, the ten original cases had a median
+wall time ratio of 1.006. The record case fell from 8.644 to 7.798 ms.
+These runs show a gain on record-heavy code and a small wall time cost
+on the real programs.
+
 ## Splitting the compiler into crates
 
 The compiler now calls its target through a trait object, once for each function.
