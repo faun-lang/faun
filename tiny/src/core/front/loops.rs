@@ -1,5 +1,5 @@
 //! A range travels as its length. A materialized list starts with its length.
-use super::{Arg, Front, Length::Local, Value};
+use super::{Arg, Front, Length::Local, Value, update::scalar};
 use crate::check::{
     BOOL, DOUBLES, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, LONGS, NAT, PAIR,
     RANGE, RECORD, RECORDS, SHORTS, STRIDE, TEXTS, U16, U64, WORDS,
@@ -411,6 +411,12 @@ impl Front<'_, '_> {
         let mut initial = |(v, t): Value| {
             if matches!(self.types.root(t), WORDS..=FLAGS) || t == ROWS && rows.is_some() {
                 (self.copy_list(v, t), t)
+            } else if matches!(t, RECORD..=END_RECORD)
+                && matches!(op, Fold | FoldRight | Times)
+                && b.is_none()
+                && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t)
+            {
+                (self.copy_state(v, t), t)
             } else {
                 (v, t)
             }
@@ -752,10 +758,6 @@ impl Front<'_, '_> {
         }
         self.invoke(id, t, base)
     }
-}
-
-fn scalar(t: Ty) -> bool {
-    matches!(t, INT | NAT | BOOL | U64 | U16 | crate::check::U32 | F64)
 }
 
 // A shallow copy owns every nonempty row when all the rows start empty.

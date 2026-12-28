@@ -145,4 +145,93 @@ check(stock, tiny, '''rows = List.range(n).fold(List.repeat([], 4), |grid, i| (
   ))
   "${rows.flatten().sum()} ${rows.flatten().size()}"''')
 
+
+# The last use of a record need not be the last use of a field.
+check(stock, tiny, '''initial = {values: List.repeat(n, 4), flags: List.repeat(False, 4)}
+  first = mark(initial, 0)
+  saved_values = first.values
+  second = mark(first, 1)
+  saved_flags = second.flags
+  last = mark(second, 2)
+  "${saved_values.sum()} ${saved_flags.count(|x| x)} ${last.values.sum()} ${last.flags.count(|x| x)}"''',
+      '''State = {values: List(Nat), flags: List(Bool)}
+mark : (State, Nat) -> State
+mark({values, flags}, i) -> {values: values.set(i, i + 10), flags: flags.set(i, True)}
+''')
+
+# Each call can forward one field unchanged across the loop back edge.
+check(stock, tiny, '''initial = {values: List.repeat(n, 4), flags: List.repeat(False, 4)}
+  state = List.range(n).fold(initial, advance)
+  saved = state.flags
+  final = List.range(7).fold(state, advance)
+  "${saved.count(|x| x)} ${final.values.sum()} ${final.flags.count(|x| x)} ${initial.values.sum()}"''',
+      '''State = {values: List(Nat), flags: List(Bool)}
+advance : (State, Nat) -> State
+advance(s, i) ->
+  if i % 2 == 0 then {values: s.values.set(i % 4, i + 1), *s}
+  else {flags: s.flags.set((i / 2) % 4, i % 3 == 1), *s}
+''')
+
+# A callback can return a saved version of the state on several iterations.
+check(stock, tiny, '''start = {values: List.repeat(n, 3), flags: List.repeat(False, 3)}
+  state = List.range(6).fold(start, |s, i| (
+    picked = apply(|j| if j % 2 == 0 then start else s, i)
+    mark(picked, i % 3)
+  ))
+  "${state.values.sum()} ${state.flags.count(|x| x)} ${start.values.sum()} ${start.flags.count(|x| x)}"''',
+      '''State = {values: List(Nat), flags: List(Bool)}
+apply : (Nat -> State, Nat) -> State
+apply(f, i) -> f(i)
+mark : (State, Nat) -> State
+mark(s, i) -> {values: s.values.append(i + 5), flags: s.flags.set(i, True)}
+''')
+
+# One call can expose an inner list while a later call changes both fields.
+check(stock, tiny, '''seed = {counts: List.repeat(n, 4), items: List.repeat({key: n}, 4)}
+  before = step(seed, 0)
+  old = items(before)
+  next = List.range(4).fold(before, step)
+  edits = old.set(1, {key: n + 11})
+  "${old.map(.key).sum()} ${edits.map(.key).sum()} ${next.items.map(.key).sum()} ${next.counts.sum()}"''',
+      '''Entry = {key: Nat}
+State = {counts: List(Nat), items: List(Entry)}
+items : State -> List(Entry)
+items(s) -> s.items
+step : (State, Nat) -> State
+step(s, i) -> {counts: s.counts.append(i), items: s.items.set(i, {key: i + 3})}
+''')
+
+# Earlier states returned from a loop keep their list storage alive.
+check(stock, tiny, '''seed = {counts: List.repeat(n, 3), items: List.repeat({key: n}, 3)}
+  (state, history) = List.range(5).map_with_state(seed, |s, i| (step(s, i), s))
+  counts = history.map(|s| s.counts.sum()).sum()
+  sizes = history.map(|s| s.items.size()).sum()
+  "${counts} ${sizes} ${state.counts.sum()} ${state.items.size()}"''',
+      '''Entry = {key: Nat}
+State = {counts: List(Nat), items: List(Entry)}
+step : (State, Nat) -> State
+step(s, i) -> {counts: s.counts.set(i % 3, i + 1), items: s.items.append({key: i})}
+''')
+
+# A capture's last lexical use still executes once per iteration.
+check(stock, tiny, '''seed = {values: List.repeat(n, 4), flags: List.repeat(False, 4)}
+  outputs = List.range(4).map(|i| mark(seed, i))
+  total = outputs.map(|s| s.values.sum()).sum()
+  marked = outputs.map(|s| s.flags.count(|x| x)).sum()
+  "${total} ${marked}"''',
+      '''State = {values: List(Nat), flags: List(Bool)}
+mark : (State, Nat) -> State
+mark(s, i) -> {values: s.values.set(i, i + 7), flags: s.flags.set(i, True)}
+''')
+
+# Separate records share one field. Updating each must keep the other intact.
+check(stock, tiny, '''a = {values: List.repeat(n, 3), flags: List.repeat(False, 3)}
+  b = {values: a.values, flags: List.repeat(True, 3)}
+  x = bump(a, 0)
+  y = bump(b, 1)
+  "${x.values.sum()} ${y.values.sum()} ${x.flags.count(|z| z)} ${y.flags.count(|z| z)}"''',
+      '''State = {values: List(Nat), flags: List(Bool)}
+bump : (State, Nat) -> State
+bump({values, flags}, i) -> {values: values.append(i + 1), flags: flags.set(i, False)}
+''')
 print("list aliases, calls and nested updates ok")

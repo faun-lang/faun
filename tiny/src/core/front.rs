@@ -64,6 +64,7 @@ struct Frame<'a> {
     id: usize,
     base: usize,
     arity: usize,
+    state: Val,
     outer: usize, // end of locals a lambda cannot rebind
     host: Option<&'a str>,
     narrow: Option<Val>, // an anonymous record whose literals still need a type context
@@ -77,6 +78,7 @@ impl<'a> Frame<'a> {
             id,
             base,
             arity,
+            state: Val::NONE,
             outer: base,
             host: None,
             narrow: None,
@@ -530,6 +532,13 @@ impl<'a> Front<'a, '_> {
         self.capture_parameters(def);
         let arity = self.ssa.entry();
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
+        // Give each owned field one name, including across repeated projections.
+        if let Some((slot, t)) = self.state_arg(id) {
+            self.frame.state = Val::new(slot);
+            for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
+                self.ssa.field(self.frame.state, i, ty);
+            }
+        }
         self.pairs.clear();
         self.bounds.clear();
         let pending = std::mem::take(&mut self.pending);

@@ -94,7 +94,7 @@ impl<'a> Front<'a, '_> {
                 count -= 1;
                 v
             } else {
-                self.ssa.field(spread?.0, i, t)
+                self.project_slot(spread?.0, i, t)
             };
             let at = self.ssa.int(i64::try_from(i).ok()?);
             self.ssa.store(dst, at, value);
@@ -124,7 +124,15 @@ impl<'a> Front<'a, '_> {
         let fields = self.fields(t)?;
         let i = fields.iter().position(|f| f.0 == name)?;
         let ty = fields[i].1;
-        Some((self.ssa.field(v, i, ty), ty))
+        Some((self.project_slot(v, i, ty), ty))
+    }
+
+    fn project_slot(&mut self, v: Val, i: usize, ty: Ty) -> Val {
+        if v == self.frame.state {
+            Val::new(self.frame.arity + i)
+        } else {
+            self.ssa.field(v, i, ty)
+        }
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {

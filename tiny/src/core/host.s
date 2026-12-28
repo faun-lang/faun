@@ -11,7 +11,7 @@ table:
   .long round_word-table, integer_part-table
   .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table, trim-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table, trim-table, copy_state-table
 
 # Round down and restore the caller's x87 rounding mode.
 floor:
@@ -722,6 +722,27 @@ append:
   mov [rax+rcx*8+8], rbx
   inc rcx
   mov [rax], rcx
+  ret
+
+# The state layout contains only lists. Copy their buffers, sharing
+# immutable elements, and use the original record's descriptor and size.
+copy_state:
+  mov rbx, rdi
+  mov rsi, [rbx-16]
+  mov rdi, [rbx]
+  call record
+  mov r14, rax
+  mov rcx, [rbx-16]
+  sub rcx, 24
+  shr rcx, 3
+1:
+  push rcx
+  mov rdi, [rbx+rcx*8]
+  call copy_list
+  pop rcx
+  mov [r14+rcx*8], rax
+  loop 1b
+  mov rax, r14
   ret
 
 copy_list:

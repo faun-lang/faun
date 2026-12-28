@@ -950,6 +950,8 @@ impl<'a> Front<'a, '_> {
             for (i, ty) in pair.into_iter().enumerate() {
                 self.inputs[base + i] = self.copy_list(self.inputs[base + i], ty);
             }
+        } else if let Some((i, ty)) = self.state_arg(id) {
+            self.inputs[base + i] = self.copy_state(self.inputs[base + i], ty);
         }
         let t = self.types.root(t);
         let pair = if matches!(t, PAIR | TRY_PAIR) {
