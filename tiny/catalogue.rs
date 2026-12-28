@@ -87,7 +87,7 @@ fn facts(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules) 
     }
     cost.lambdas.sort_unstable();
     let op = rules.ops.get(&(owner, name));
-    let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
+    let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
     let metadata = format!(
         "arity:{arity}, pure:{pure}, callbacks:{callbacks}, \
              clauses:{}, cost:{}, op:{op}, matched:{matched}",
@@ -265,7 +265,7 @@ pub(crate) fn generate() {
     for file in &files {
         collect(file, &mut rules, &mut pending);
     }
-    rules.analyze();
+    let variants = rules.analyze();
     let mut rows = Vec::new();
     for (file, owner, name, def) in pending {
         let (fields, lambdas) = facts(owner, name, &file.ast.tree, &def, &rules);
@@ -300,7 +300,16 @@ pub(crate) fn generate() {
     }
     rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     assert!(rows.windows(2).all(|w| w[0].key < w[1].key));
-    let mut source = HEADER.to_owned();
+    let mut source = String::from(
+        r#"#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "A changed library can omit any recognized operation")]
+pub(crate) enum Op {
+"#,
+    );
+    for op in variants {
+        writeln!(source, "{op},").unwrap();
+    }
+    source.push_str("}\npub(crate) static STANDARD: &[Entry] = &[\n");
     // Keep lookup keys together and all three tables free of relocations.
     let mut text = String::new();
     let mut keys = String::new();
@@ -343,37 +352,3 @@ pub(crate) fn generate() {
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("standard.rs");
     fs::write(output, source).unwrap();
 }
-
-const HEADER: &str = r"
-#[derive(Debug)]
-pub(crate) struct Entry {
-    start: u32,
-    key: u32,
-    name_len: u16,
-    signature_len: u16,
-    module_len: u16,
-    source_len: u16,
-    pub(crate) op: Option<Op>,
-    pub(crate) matched:bool,
-    lambdas: std::ops::Range<u16>,
-    pub(crate) arity: u8,
-    pub(crate) clauses: u16,
-    pub(crate) cost: u16,
-    pub(crate) callbacks: u8,
-    pub(crate) pure: bool,
-}
-impl Entry {
-    pub(crate) fn key(&self) -> &'static str {
-        let i = crate::wide(self.key);
-        &KEYS[i..i + usize::from(self.name_len)]
-    }
-    pub(crate) fn lambdas(&self) -> &'static [(u16,u16,u8)] {
-        &SPANS[usize::from(self.lambdas.start)..usize::from(self.lambdas.end)]
-    }
-    pub(crate) fn signature(&self) -> &'static str {
-        let i = crate::wide(self.start);
-        &TEXT[i..i + usize::from(self.signature_len)]
-    }
-}
-pub(crate) static STANDARD: &[Entry] = &[
-";

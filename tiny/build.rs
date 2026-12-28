@@ -34,7 +34,4 @@ fn assemble(name: &str) {
 }
 
 mod catalogue;
-#[allow(dead_code, reason = "Length facts are consumed by the compiler")]
-#[path = "src/core/facts.rs"]
-mod facts;
 mod intrinsics;

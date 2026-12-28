@@ -1,5 +1,4 @@
 //! Immutable library facts. No library source or deserialization on startup.
-use crate::facts::Op;
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
@@ -13,7 +12,35 @@ pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
     Some(&STANDARD[i])
 }
 
+#[derive(Debug)]
+pub(crate) struct Entry {
+    start: u32,
+    key: u32,
+    name_len: u16,
+    signature_len: u16,
+    module_len: u16,
+    source_len: u16,
+    pub(crate) op: Option<Op>,
+    pub(crate) matched: bool,
+    lambdas: std::ops::Range<u16>,
+    pub(crate) arity: u8,
+    pub(crate) clauses: u16,
+    pub(crate) cost: u16,
+    pub(crate) callbacks: u8,
+    pub(crate) pure: bool,
+}
 impl Entry {
+    pub(crate) fn key(&self) -> &'static str {
+        let i = crate::wide(self.key);
+        &KEYS[i..i + usize::from(self.name_len)]
+    }
+    pub(crate) fn lambdas(&self) -> &'static [(u16, u16, u8)] {
+        &SPANS[usize::from(self.lambdas.start)..usize::from(self.lambdas.end)]
+    }
+    pub(crate) fn signature(&self) -> &'static str {
+        let i = crate::wide(self.start);
+        &TEXT[i..i + usize::from(self.signature_len)]
+    }
     pub(crate) fn code(&self) -> (&'static str, &'static str) {
         let start = crate::wide(self.start) + usize::from(self.signature_len);
         let end = start + usize::from(self.module_len);
