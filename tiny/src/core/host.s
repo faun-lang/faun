@@ -65,91 +65,18 @@ floor:
   mov rax, [rsp-16]
   ret
 
-# Stable bytewise radix sort. Move indices, then gather the original values
-# once. The key callback has put the keys in unsigned order.
+# Stable bottom-up merge sort. Sort indices by the callback's keys, then
+# gather the original values once. Keys are either unsigned words or exact.
 sort:
+  xor eax, eax
+  jmp merge_sort
+sort_numbers:
+  mov eax, 1
+merge_sort:
   cmp qword ptr [rdi], 1
   jbe copy_list
-  mov rbx, rdi
-  lea r12, [rsi+8]
-  mov rsi, [rdi]
-  call array
-  mov r14, rax
-  mov rsi, r13
-  call array
-  mov r9, rax
-  mov rcx, r13
-1:
-  dec rcx
-  mov [r14+rcx*8+8], rcx
-  jnz 1b
-  sub rsp, 2048
-  mov r10d, 8
-2:
-  mov rdi, rsp
-  xor eax, eax
-  mov ecx, 256
-  rep stosq
-  mov rcx, r13
-3:
-  dec rcx
-  movzx edx, byte ptr [r12+rcx*8]
-  inc qword ptr [rsp+rdx*8]
-  test rcx, rcx
-  jnz 3b
-  # Prefix sums give the next free slot in each bucket.
-4:
-  mov rdx, [rsp+rcx*8]
-  mov [rsp+rcx*8], rax
-  add rax, rdx
-  inc ecx
-  cmp ecx, 256
-  jb 4b
-  xor ecx, ecx
-5:
-  mov rdi, [r14+rcx*8+8]
-  movzx edx, byte ptr [r12+rdi*8]
-  mov rax, [rsp+rdx*8]
-  inc qword ptr [rsp+rdx*8]
-  mov [r9+rax*8+8], rdi
-  inc rcx
-  cmp rcx, r13
-  jb 5b
-  xchg r14, r9
-  inc r12
-  dec r10d
-  jnz 2b
-  add rsp, 2048
-gather:
-  dec rcx
-  mov rdx, [r14+rcx*8+8]
-  mov rax, [rbx+rdx*8+8]
-  mov [r9+rcx*8+8], rax
-  jnz gather
-  mov rax, r9
-  ret
-
-# Sort by keys that are numbers of any size. Small ones become sortable words
-# when their sign bit flips.
-sort_numbers:
-  cmp qword ptr [rdi], 1
-  jbe copy_list  # The key of a single element isn't known.
-  mov rcx, [rdi]
-1:
-  imul rax, [rsi+rcx*8], 4
-  jo merge_sort
-  dec rcx
-  jnz 1b
-  mov rcx, [rdi]
-2:
-  btc qword ptr [rsi+rcx*8], 63
-  dec rcx
-  jnz 2b
-  jmp sort
-
-# Merge ever longer sorted runs of indices.
-merge_sort:
-  mov rbx, rdi
+  push rdi
+  push rax
   lea r12, [rsi+8]
   mov rsi, [rdi]
   call array
@@ -186,8 +113,21 @@ merge_sort:
   mov rax, [r12+rax*8]
   mov r14, [r10+rdx*8]
   mov r14, [r12+r14*8]
+  cmp byte ptr [rsp], 0
+  je compare_unsigned
+  # A small signed key compares directly even against a tagged pointer.
+  imul rbx, rax, 4
+  jo compare_big
+  cmp rax, r14
+  jg 8f
+  jmp 5f
+compare_big:
   call exact_compare
   jg 8f
+  jmp 5f
+compare_unsigned:
+  cmp rax, r14
+  ja 8f
 5:
   mov rax, [r10+rdi*8]
   inc rdi
@@ -209,10 +149,17 @@ merge_sort:
   add r8, r8
   cmp r8, r13
   jb 2b
-  lea r14, [r10-8]
-  lea r9, [r11-8]
+  pop rax
+  pop rbx
   mov rcx, r13
-  jmp gather
+gather:
+  dec rcx
+  mov rdx, [r10+rcx*8]
+  mov rax, [rbx+rdx*8+8]
+  mov [r11+rcx*8], rax
+  jnz gather
+  lea rax, [r11-8]
+  ret
 
 # Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.
 compare_f64:
