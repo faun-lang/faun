@@ -1,0 +1,13 @@
+# Each callee gets the last use of its parameter. The caller keeps an alias.
+# run: 0, 1, 2, 3, 14
+prefix : List(Nat) -> List(Nat)
+prefix(xs) -> xs.keep(2)
+extend : List(Nat) -> List(Nat)
+extend(xs) -> xs.concat([9])
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  short = prefix(xs)
+  long = extend(xs)
+  "${short.size()} ${long.sum()} ${xs.size()} ${xs.sum()}"
+))
