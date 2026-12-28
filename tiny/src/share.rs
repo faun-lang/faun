@@ -282,6 +282,8 @@ enum Use {
 struct Found {
     /// For a field or list item, the instruction that read it.
     source: Vec<u32>,
+    /// Forward jump arguments grouped by the parameter they reach.
+    joins: Vec<(Val, Val)>,
     /// Values that are given away if what they were read from has one owner.
     moved: Set,
     before: Vec<Live<Range<usize>>>,
@@ -295,6 +297,7 @@ struct Found {
 impl Found {
     fn reset(&mut self, ssa: &Ssa) {
         assert!(ssa.code.len() <= wide(BORROWED));
+        self.joins.clear();
         self.source.clear();
         self.source.resize(ssa.repr.len(), NONE);
         self.starts.clear();
@@ -337,32 +340,41 @@ impl<'p, 's> Scan<'p, 's> {
             joined: Cell::default(),
             settled: true,
         };
-        for i in 0..scan.ssa.blocks.len() {
-            for p in scan.ssa.blocks[i].params() {
-                if scan.pointer(p) {
-                    scan.found.source[p.index()] = if i == 0 { LOCAL } else { BORROWED };
-                }
+        for p in scan.ssa.blocks[0].params() {
+            if scan.pointer(p) {
+                scan.found.source[p.index()] = LOCAL;
             }
-            let range = scan.ssa.blocks[i].range();
+        }
+        scan.sources();
+        scan
+    }
+
+    fn sources(&mut self) {
+        for i in 0..self.ssa.blocks.len() {
+            let range = self.ssa.blocks[i].range();
             let end = range.end;
             for j in range {
-                if j + 2 < end && matches!(scan.ssa.code[j].1, Inst::Host(Host::CopyList, _)) {
-                    hoist_length(&mut scan.ssa.code, &scan.ssa.operands, j + 2);
+                if j + 2 < end && matches!(self.ssa.code[j].1, Inst::Host(Host::CopyList, _)) {
+                    hoist_length(&mut self.ssa.code, &self.ssa.operands, j + 2);
                 }
-                scan.define(j);
+                self.define(j);
             }
-            // A loop owns its state across iterations.
-            if let End::Jump(to, _) = scan.ssa.blocks[i].end
-                && to.index() <= i
-            {
-                for p in scan.ssa.blocks[to.index()].params() {
-                    if scan.tracked(p) {
-                        scan.found.source[p.index()] = LOCAL;
+            if let End::Jump(to, args) = self.ssa.blocks[i].end {
+                let params = self.ssa.blocks[to.index()].params();
+                for (p, &x) in params.zip(self.ssa.args(args)) {
+                    if self.pointer(p) {
+                        if to.index() > i {
+                            self.found.joins.push((p, x));
+                            self.found.source[p.index()] = BORROWED;
+                        } else {
+                            // A loop owns its state across iterations.
+                            self.found.source[p.index()] = LOCAL;
+                        }
                     }
                 }
             }
         }
-        scan
+        self.found.joins.sort_unstable();
     }
 
     /// Decide which parameters the function takes, and write the edits.
@@ -382,20 +394,6 @@ impl<'p, 's> Scan<'p, 's> {
         rebuild(self.ssa, &self.found.starts, &mut self.found.edits);
         self.program.spare = (self.found, self.live);
         self.mask
-    }
-
-    /// Which values can reach a borrowed parameter.
-    fn inputs(&self, v: Val) -> impl Iterator<Item = Val> {
-        self.ssa.blocks.iter().filter_map(move |block| {
-            let End::Jump(to, args) = block.end else {
-                return None;
-            };
-            let start = wide(self.ssa.blocks[to.index()].params.start);
-            self.ssa
-                .args(args)
-                .get(v.index().checked_sub(start)?)
-                .copied()
-        })
     }
 
     fn tracked(&self, v: Val) -> bool {
@@ -495,7 +493,7 @@ impl<'p, 's> Scan<'p, 's> {
     fn after(&mut self, i: usize, end: End) {
         self.live.clear();
         let merge = |live: &mut Live, b: BlockId| {
-            live.merge(&self.found.before[b.index()], &self.found.saved)
+            live.merge(&self.found.before[b.index()], &self.found.saved);
         };
         match end {
             End::Return(_) => (),
@@ -517,7 +515,7 @@ impl<'p, 's> Scan<'p, 's> {
     fn repeated(&self, live: &mut Live, header: usize, last: usize) {
         match self.ssa.blocks[header].end {
             End::Branch(_, _, done) => {
-                live.merge(&self.found.before[done.index()], &self.found.saved)
+                live.merge(&self.found.before[done.index()], &self.found.saved);
             }
             _ => live.clear(),
         }
@@ -616,7 +614,9 @@ impl<'p, 's> Scan<'p, 's> {
             if self.found.source[root.index()] != BORROWED {
                 return found;
             }
-            for x in self.inputs(root) {
+            let joins = &self.found.joins;
+            let start = joins.partition_point(|j| j.0 < root);
+            for &(_, x) in joins[start..].iter().take_while(|j| j.0 == root) {
                 let (outside, within) = self.relation(x, other);
                 let either = depth != 0 && (outside || within);
                 found = (found.0 || outside || either, found.1 || within || either);
