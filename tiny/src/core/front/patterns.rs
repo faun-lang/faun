@@ -214,8 +214,17 @@ impl Front<'_, '_> {
                 }
                 let ty = item(list)?;
                 let more = self.kind() != RBracket;
-                let size = self.ssa.bind(Inst::Length(v), INT);
-                if more {
+                let mut size = self.ssa.bind(Inst::Length(v), INT);
+                if let Some(number) = self.take(Number) {
+                    // Only read a head after earlier clauses excluded empty.
+                    (ty == INT && remaining & !MASKS.get(i)? == 0).then_some(())?;
+                    self.expect([Comma, Star])?;
+                    let zero = self.ssa.int(0);
+                    let word = self.ssa.int(number.parse().ok()?);
+                    let head = self.ssa.read(v, zero, ty);
+                    size = self.ssa.binary(Bin::Eq, head, word, BOOL);
+                    single = true;
+                } else if more {
                     let suffix = self.take(Star).is_some();
                     let (head, tail) = if suffix {
                         let init = self.take(Ident).unwrap_or("_");

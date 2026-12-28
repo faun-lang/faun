@@ -43,6 +43,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn pass(&mut self, v: Value) -> Arg {
+        let v = self.materialize(v);
         if let Some(((a, x), (b, y))) = self.split(v) {
             self.inputs.extend([a, b]);
             Arg::Pair(self.types.root(x), self.types.root(y))

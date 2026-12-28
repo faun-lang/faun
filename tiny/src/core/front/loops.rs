@@ -115,7 +115,7 @@ impl Front<'_, '_> {
             let copy = self.copy_list(v, list);
             return Some((self.ssa.host(Host::Append, &[copy, x], list), list));
         }
-        if matches!(op, Keep | Drop | Slice | Concat) {
+        if matches!(op, Keep | Drop | Slice | SplitAt | Concat) {
             let (v, mut t) = self.materialize((v, t));
             let out = if op == Concat {
                 let other = self.expr(next)?;
@@ -125,14 +125,21 @@ impl Front<'_, '_> {
             } else {
                 let n = self.typed(INT, next)?;
                 let (from, count) = match op {
-                    Keep => (self.ssa.int(0), n),
+                    Keep | SplitAt => (self.ssa.int(0), n),
                     Drop => (n, self.bound(v)),
                     _ => {
                         self.take(Comma)?;
                         (n, self.typed(INT, next)?)
                     }
                 };
-                self.ssa.host(Host::Sublist, &[v, from, count], t)
+                let front = self.ssa.host(Host::Sublist, &[v, from, count], t);
+                if op == SplitAt {
+                    self.end_args()?;
+                    let end = self.bound(v);
+                    let rest = self.ssa.host(Host::Sublist, &[v, n, end], t);
+                    return self.pair((front, t), (rest, t));
+                }
+                front
             };
             self.end_args()?;
             return Some((out, t));
@@ -351,9 +358,8 @@ impl Front<'_, '_> {
                     _ => (v, t),
                 }
             }
-            Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf | KeepWhile => {
-                (zero, INT)
-            }
+            Reverse | Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf
+            | KeepWhile => (zero, INT),
             Sum => (zero, ty),
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All)), BOOL), BOOL),
             _ => return None,
@@ -429,7 +435,7 @@ impl Front<'_, '_> {
         if self.frame.narrow == Some(init.0) && matches!(init.1, RECORD..=END_RECORD) {
             self.frame.narrow = Some(acc.0);
         }
-        let at = if op == FoldRight {
+        let at = if matches!(op, FoldRight | Reverse) {
             let one = self.ssa.int(1);
             let end = self.ssa.binary(Bin::Sub, bound, one, INT);
             self.ssa.binary(Bin::Sub, end, i, INT)
@@ -557,7 +563,7 @@ impl Front<'_, '_> {
         let result = match op {
             Times => self.apply(&[acc], next)?,
             FoldRight => self.apply(&[x, acc], next)?,
-            Sort => x,
+            Sort | Reverse => x,
             SortOn | TryEach | FlatMap => self.apply(&[x], next)?,
             Map2 => {
                 let (p, u) = other?;

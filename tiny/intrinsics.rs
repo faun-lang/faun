@@ -144,6 +144,7 @@ impl<'a> Rules<'a> {
             ("List", "push", Some("Append"), "f(a,b) -> r_append(a,[b])"),
             ("list", "keep_into", None, "f([x,*t],Succ(n),b) -> f(t,n,[x,*b]); f(_,_,b) -> r_reverse(b,[])"),
             ("List", "keep", Some("Keep"), "f(x,n) -> r_keep_into(x,n,[])"),
+            ("List", "split", Some("SplitAt"), "f(x,n) -> (r_keep(x,n), r_skip(x,n))"),
             ("List", "", Some("Slice"), "f(x,i,n) -> x.r_skip(i).r_keep(n)"),
             ("List", "", Some("StepBy"), "f(x,0) -> r_keep(x,1); f([],_) -> []; f([h,*t],n) -> [h,*f(r_skip(t,n-1),n)]"),
             ("List", "", Some("Zip"), "f(x,y) -> r_map2(x,y,|a,b| (a,b))"),
@@ -172,7 +173,7 @@ impl<'a> Rules<'a> {
             ("Int", "positive", Some("OfNat"), "f(x) -> Pos(x)"),
             ("Nat", "integer", Some("OfNat"), "f(x) -> Int.r_positive(x)"),
             ("Nat", "low", Some("Min"), "f(x,y) -> (x<=y).r_choose(x,y)"),
-            ("List", "reversed", None, "f(x) -> r_reverse(x,[])"),
+            ("List", "reversed", Some("Reverse"), "f(x) -> r_reverse(x,[])"),
             ("list", "copy_run", None, "f(a,b,i,n,d) -> (
                 i<n & a.r_get(i) is Ok(x) else return b
                 f(a,b.r_set(i+d,x),i+1,n,d))"),
@@ -217,6 +218,9 @@ impl<'a> Rules<'a> {
             ("U32", "", Some("Wrap"), "f(x) -> U32(r_mod32(x.r_integer()))"),
             ("U32", "", Some("Wrap"), "f(x) -> U32(U8.r_byte(x))"),
             ("U32", "dword", Some("ToNat"), "f(U32(x)) -> x"),
+            ("U32", "", Some("OfNat"), "f(U32(x)) -> Int.r_positive(x)"),
+            ("U32", "", Some("Min"), "f(U32(x),U32(y)) -> U32(x.r_low(y))"),
+            ("U32", "", Some("Max"), "f(U32(x),U32(y)) -> U32(x.r_high(y))"),
             ("U64", "", Some("OfU32"), "f(x) -> U64(U32.r_dword(x))"),
             ("U64", "", Some("Not"), "f(U64(x)) -> U64(18446744073709551615-x)"),
             ("nat", "pow_into", None, "f(_,0,p) -> p; f(b,1,p) -> p*b; f(b,n,p) -> (x = (n%2==1).r_choose(p*b,p) f(b*b,n/2,x))"),

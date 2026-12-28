@@ -826,17 +826,10 @@ impl<'a> Front<'a, '_> {
             return self.call_bound(id, t, base);
         }
         if eager {
-            let mut pos = base;
             for arg in args.iter_mut() {
                 if *arg == Arg::Data(EMPTY) {
                     *arg = Arg::Data(self.types.empty_list());
                 }
-                if *arg == Arg::Data(RANGE) {
-                    let v = self.materialize((self.inputs[pos], RANGE));
-                    self.inputs[pos] = v.0;
-                    *arg = Arg::Data(v.1);
-                }
-                pos += self.slots(*arg);
             }
         }
 
