@@ -1,0 +1,8 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (x, (y, z)) = n.times((1, (2, 3)), |(a, (b, c))|
+    if a % 2 == 0 then (b, (c + 1, a)) else (c, (a, b + 2))
+  )
+  "${x} ${y} ${z}"
+))

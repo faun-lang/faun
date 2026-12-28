@@ -28,7 +28,7 @@ use crate::{
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
 
-type Value = (Val, Ty); // the number of a pair or tuple indexes `pairs`
+type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Arg {
@@ -54,9 +54,31 @@ impl Arg {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Length {
-    Exact(usize),
-    Parameter(usize),
+    Exact(u32),
+    Parameter(Val),
     Local(Val),
+}
+
+// A specialization can pass ownership, return several values or
+// preserve a list length. Scalar functions need no entry.
+#[derive(Default)]
+struct Aggregate {
+    transfer: Option<update::Transfer>,
+    output: Option<Output>,
+}
+
+#[derive(Clone, Copy)]
+enum Output {
+    Pair(Ty, Ty),
+    Array(Ty, u16),
+    List(Length),
+}
+
+#[derive(Default)]
+struct ListFacts {
+    length: Option<Length>,
+    // The leaf type shared by all nested lists once a use constrains it.
+    item: Option<Ty>,
 }
 
 const EXPR_DEPTH: u16 = 512;
@@ -139,17 +161,11 @@ struct Front<'a, 's> {
     data: Option<Data<'a>>,
     constants: u16,
     resolution: Resolution,
-    records: bool,
     closures: FxHashMap<DefId, Closure>,
     environment: Vec<(&'a str, Arg)>,
-    pairs: Vec<(Value, Value)>,
-    results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
-    borrowed: FxHashMap<usize, u128>,
-    bounds: FxHashMap<Val, Length>, // numeric list SSA value to its length
-    // The items of a NUMS value once something reads or computes them. The
-    // others hold only numerals.
-    items: FxHashMap<Val, Ty>,
-    lengths: Vec<Option<Length>>,
+    members: Vec<pairs::Member>,
+    aggregates: FxHashMap<usize, Aggregate>,
+    lists: FxHashMap<Val, ListFacts>,
     ssa: Builder,
     deferred: Vec<(usize, Builder)>,
     emitter: &'s mut dyn Emitter,
@@ -210,15 +226,11 @@ impl<'a, 's> Front<'a, 's> {
             data,
             constants: 0,
             resolution: Resolution::Defer,
-            records: files.iter().any(|f| !f.records.is_empty()),
             closures: FxHashMap::default(),
             environment: vec![],
-            pairs: vec![],
-            results: FxHashMap::default(),
-            borrowed: FxHashMap::default(),
-            bounds: FxHashMap::default(),
-            items: FxHashMap::default(),
-            lengths: vec![],
+            members: vec![],
+            aggregates: FxHashMap::default(),
+            lists: FxHashMap::default(),
             ssa: Builder::default(),
             deferred: vec![],
             emitter,
@@ -429,6 +441,9 @@ impl<'a, 's> Front<'a, 's> {
         let result = match sig.as_ref().map(|s| s.result) {
             _ if id == 0 => U8,
             Some(Type::Data(t)) => t.into(),
+            Some(Type::Pair(..)) => PAIR,
+            Some(Type::TryPair(..)) => TRY_PAIR,
+            Some(Type::Tuple(..)) => TUPLE,
             _ => self.types.fresh(),
         };
         let start = self.args.len();
@@ -500,8 +515,8 @@ impl<'a, 's> Front<'a, 's> {
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         // Give each owned field one name, including across repeated projections.
-        if self.records
-            && let Some((slot, t)) = self.state_arg(id)
+        if let Some(update::Transfer::State(slot, t)) =
+            self.aggregates.get(&id).and_then(|a| a.transfer)
         {
             self.frame.state = Val::new(slot);
             for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
@@ -509,9 +524,8 @@ impl<'a, 's> Front<'a, 's> {
             }
         }
         self.known.clear();
-        self.pairs.clear();
-        self.bounds.clear();
-        self.items.clear();
+        self.members.clear();
+        self.lists.clear();
         Some(())
     }
 
@@ -522,17 +536,22 @@ impl<'a, 's> Front<'a, 's> {
         let ty = self.settle((body, ty), expected)?;
         self.types.result(result, ty)?;
         if self.types.root(ty) == TUPLE {
-            let (list, n) = *self.results.get(&id)?;
-            let (fields, groups) = self.tuple_values((body, ty))?;
-            (groups.is_empty() && fields.len() == wide(n)).then_some(())?;
+            let Output::Array(list, n) = self.aggregates.get(&id)?.output? else {
+                return None;
+            };
+            let fields = self.components(body);
+            (fields.len() == usize::from(n)).then_some(())?;
             let base = self.inputs.len();
-            for (v, t) in fields {
-                self.types.argument(t, loops::item(list)?)?;
-                self.inputs.push(v);
+            for i in fields {
+                let field = self.members[i];
+                (i == body.index() || field.width == 0).then_some(())?;
+                self.types.argument(field.value.1, loops::item(list)?)?;
+                self.inputs.push(field.value.0);
             }
             let result = self.array(base, list)?;
             self.ssa.finish([result]);
-        } else if let Some(((a, _), (b, _))) = self.parts((body, ty)) {
+        } else if matches!(ty, PAIR | TRY_PAIR) {
+            let ((a, _), (b, _)) = self.parts(body);
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
         } else {

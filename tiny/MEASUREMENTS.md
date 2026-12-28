@@ -7,8 +7,8 @@ and paths in the older sections are from before the compiler was split into crat
 ## Splitting the compiler into crates
 
 The compiler now calls its target through a trait object, once for each function.
-We compared it with `0ac3a46b4`, the revision before the split. Both compilers
-write the same bytes for the 223 programs that they can build among this
+We compared it with `2aa4ae1c1`, the revision before the split. Both compilers
+write the same bytes for the 224 programs that they can build among this
 repository's Faun files and the benchmarks at `88f7d1b`.
 
 We built each of the 40 supported benchmark programs 120 times with the `tiny`
@@ -17,11 +17,11 @@ generated programs of 4,000 to 8,000 lines 101 times each.
 
 | Input | Ratio of build times |
 |---|---:|
-| 40 benchmark programs, median | 0.997 |
-| 10 generated programs, median | 1.000 |
-| 10 generated programs, range | 0.996 to 1.008 |
+| 40 benchmark programs, median | 1.005 |
+| 10 generated programs, median | 0.990 |
+| 10 generated programs, range | 0.984 to 0.999 |
 
-A second copy of the old compiler took 0.995 times as long as the first on the
+A second copy of the old compiler took 1.000 times as long as the first on the
 benchmark programs.
 
 ## Several data types
@@ -45,23 +45,110 @@ allocate more memory than stock because freed cells wait for the
 | Rbtree | 1,000,000 | 352 | 1,186 | 3.4 | 39 and 246 |
 | Merge Sort | 1,000,000 | 145 | 634 | 4.4 | 14 and 241 |
 
-We also built each of the other 34 programs 120 times with `99969761c` and with
+We also built each of the other 34 programs 120 times with `6497b8655` and with
 data types merged into it, using the `tiny` profile, and the matching functions
 60 times. The order was random and the times are medians in milliseconds on one
-logical CPU. Two shorter runs gave ratios of 1.014 and 1.016 for the programs.
+logical CPU. A shorter run also gave a ratio of 1.005 for the programs.
 
 | Input | Before | After | Median ratio |
 |---|---:|---:|---:|
-| 34 benchmark programs | 1.635 | 1.651 | 1.011 |
-| 2,047 functions that match a tree | 4.188 | 4.326 | 1.033 |
+| 34 benchmark programs | 1.736 | 1.748 | 1.005 |
+| 2,047 functions that match a tree | 7.208 | 7.420 | 1.029 |
 
-We ran each of those 34 programs 15 times. Regex NFA, Fannkuch, Sudoku and CRC32
-take 19% to 56% less time than before. The largest increase is 0.33 ms, in
-Particles, which takes 22 ms.
+We ran each of those 34 programs 11 times, and 31 times where that showed a
+large change. Regex NFA takes less than half as long as before, and CRC32 takes
+10% less time. The repeat didn't confirm any of the increases.
 
 Of 500 random programs from seeds 500000 and 510000, 454 ran like stock, 40
 were unsupported and 6 were invalid. For the last 200 the compiler was built
 with `TINY_STRESS=1`, which collects at every small allocation.
+
+## Sharing aggregate layouts and storage
+
+We compared `99969761c` with `0cd5d9c1d` on Linux x86-64 with Rust
+1.99.1, locked release builds, benchmarks `88f7d1b` and a separate
+stock compiler from main at `8035d5461`.
+
+The core, assembly and build machinery shrank from 13,754 to 13,649
+physical lines. The 105-line net reduction fell short of the 500–800
+line goal. The release compiler went from 2,590,152 to 2,580,440 bytes.
+
+* Branches, patterns and folds read consecutive tuple fields. A width
+  at the start of each group preserves nesting. A fold can now carry
+  `(a, (b, c))` and reject a step returning `(a, b, c)`.
+* A specialization records its return layout and ownership rule together.
+  The checker allocates field constraints only for open records. Each
+  list value can record its length and leaf type in the same entry.
+* Looking up a returned length at every use made a stress case with
+  5,000 calls to `.size()` take 11.2 ms instead of 3.5 ms. Propagating
+  lengths when emitting list-valued calls brought it back to 3.1 ms.
+* Ownership analysis and register allocation share a loop operand walk.
+  Small arrays, records, recursive cells and large integers draw from
+  the same arena. The emitter includes runtime routines starting at the
+  earliest group needed by any call.
+
+Both versions accepted the same 559 inputs across 81 benchmark roots,
+500 generated programs, 51 Tiny cases and 219 examples. All 34 supported
+benchmarks matched stock on 609 checks. Renaming 86 library methods
+and rebuilding produced 34 identical images. Syntax results matched on
+404 files. All 75 release tests passed. The verifier checked 34 roots and
+473 generated programs. Workspace formatting and strict Clippy passed
+for both crates with all targets in dev and release.
+
+Differential tests caught 11 cases where allocating a string overwrote
+large integer digits in the new shared arena. The formatter now reserves
+the destination before borrowing scratch space. After the fix, across
+500 programs each from seeds 1000 and 310000, 914 matched stock, Tiny
+rejected 76 and stock rejected 10 that Tiny accepted. We also checked
+interpolation with inputs from 19 to 1,024 digits.
+
+We shuffled compiler order on one logical CPU with a fresh process and
+output path per build. Over 61 trials per compiler and root the median
+of the 34 program medians went from 1.238 to 1.207 ms. The median of
+the per-program ratios was 0.995 for wall time, 1.002 for CPU time and
+1.053 for peak RSS. Median compiler peak RSS rose from 2,172 to 2,292
+KiB. Total executable size fell from 288,363 to 287,718 bytes.
+
+For 13 levels and 41 trials per compiler in `throughput.py`, the
+median wall time ratio across ten workloads was 0.965. Times are in
+milliseconds. Rates include signatures.
+
+| Workload | Before | After | After, thousands of lines/s |
+|---|---:|---:|---:|
+| scalar inferred | 10.616 | 11.091 | 739 |
+| scalar declared | 12.974 | 12.257 | 1337 |
+| tree inferred | 14.605 | 14.061 | 1165 |
+| tree declared | 14.981 | 14.248 | 1725 |
+| apply inferred | 28.712 | 27.446 | 597 |
+| apply declared | 28.445 | 29.449 | 834 |
+| bindings inferred | 17.147 | 17.058 | 480 |
+| bindings declared | 16.488 | 16.567 | 989 |
+| lambdas inferred | 14.009 | 13.030 | 629 |
+| lambdas declared | 15.137 | 14.626 | 1120 |
+
+At 12 levels and 31 trials, inferred fold went from 6.114 to 6.108 ms
+and declared fold from 7.023 to 6.737 ms.
+
+The eight larger runs below produced the same output on both versions.
+Times are median process times in ms over 20 shuffled trials after two
+warmups, including startup.
+
+| Program | Input | Before | After |
+|---|---:|---:|---:|
+| matmul | 240 | 17.270 | 21.430 |
+| local-laplacian | 192 | 40.069 | 37.580 |
+| nl-means | 96 | 32.739 | 32.158 |
+| regex-nfa | 2000 | 16.919 | 16.874 |
+| jacobi-2d | 70 | 12.639 | 13.153 |
+| raytrace | 192 | 29.135 | 28.303 |
+| graph | 20000 | 22.810 | 23.115 |
+| dijkstra | 20000 | 31.791 | 27.982 |
+
+Matrix multiplication slowed down. In a separate 31-trial experiment
+it took 18.94 ms before and 21.98 ms after. Moving the new image's code
+and data 16 bytes later without changing instructions brought it to
+17.70 ms. That shift also increased Graph from 21.98 to 23.81 ms and
+Dijkstra from 28.41 to 30.28 ms. We kept the original placement rule.
 
 ## Keeping less work between stages
 

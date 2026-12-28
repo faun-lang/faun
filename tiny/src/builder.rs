@@ -220,10 +220,10 @@ impl Builder {
 
     /// The function and arguments of the call that produced a value.
     pub(crate) fn call_args(&self, v: Val) -> Option<(usize, &[Val])> {
-        let &(_, Inst::Call(fun, args)) = self.ssa.code.iter().rev().find(|c| c.0 <= v)? else {
+        let &(out, Inst::Call(fun, args)) = self.ssa.code.iter().rev().find(|c| c.0 <= v)? else {
             return None;
         };
-        Some((fun.index(), self.ssa.args(args)))
+        (out == v).then(|| (fun.index(), self.ssa.args(args)))
     }
 
     pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>, ty: Ty) -> Val {
@@ -490,17 +490,16 @@ impl Builder {
         &mut self,
         bound: Val,
         zero: Val,
-        carried: impl AsRef<[(Val, Ty)]>,
+        carried: impl IntoIterator<Item = (Val, Ty)> + Clone,
     ) -> (BlockId, Val) {
-        let carried = carried.as_ref();
         self.loops += 1;
-        let args = self.arguments(once(zero).chain(carried.iter().map(|c| c.0)));
+        let args = self.arguments(once(zero).chain(carried.clone().into_iter().map(|c| c.0)));
         self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
         let index = self.value(U64);
-        for &(_, ty) in carried {
+        for (_, ty) in carried {
             self.value(ty);
         }
-        let header = self.open_block(narrow(1 + carried.len()));
+        let header = self.open_block(narrow(args.len()));
         let test = self.binary(Bin::Lt, index, bound, BOOL);
         let body = self.start();
         // The end of the loop sets the exit.

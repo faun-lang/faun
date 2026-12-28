@@ -18,11 +18,10 @@ use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 14;
+const HEAP_WORDS: i32 = 12;
 
-// In an unresolved call the last 256 numbers refer to the tables in host.s and heap.s.
+// In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
-const HEAP: usize = HOST + 128;
 
 // The registers that allocating a record changes: rax, rcx, rsi, rdi and r13.
 const ALLOCATE: u32 = 1 << 13 | 1 << 7 | 1 << 6 | 1 << 1 | 1;
@@ -89,7 +88,7 @@ impl Code {
     fn startup(&mut self) {
         self.put([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
         // A nonzero live node count at exit is a compiler bug.
-        self.put([0x49, 0x83, 0x7f, 0xe0, 0, 0x74, 2, 0x0f, 0x0b]);
+        self.put([0x49, 0x83, 0x7f, 0xf0, 0, 0x74, 2, 0x0f, 0x0b]);
         self.external(0xe8, 0);
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
@@ -110,31 +109,26 @@ impl Code {
     /// Add the startup code and the runtime, and return the executable.
     fn link(&mut self) -> &[u8] {
         const HOST_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
-        const HEAP_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
+        const _: () = assert!(HOST_CODE.len() <= 65535);
         self.startup();
         let entry = self.out.position();
         fits(entry);
-        let mut host = None;
-        let mut heap = None;
+        let mut skip = HOST_CODE.len();
         for at in std::mem::take(&mut self.calls) {
             let at = wide(at);
             let target = wide(self.out.read(at));
             let start = if target < HOST {
                 wide(self.starts[target])
             } else {
-                let (pos, code, first, skip) = if target < HEAP {
-                    (&mut host, HOST_CODE, HOST, 0)
-                } else {
-                    (&mut heap, HEAP_CODE, HEAP, 16)
-                };
-                let base = pos.get_or_insert_with(|| {
-                    self.out.slice(&code[skip..]);
-                    self.out.position() + skip
-                });
-                *base - word(code, 4 * (target - first))
+                // Positions count from the end, so the call displacement
+                // stays valid if a later call needs a longer runtime suffix.
+                let routine = word(HOST_CODE, 4 * (target - HOST));
+                skip = skip.min(routine >> 16);
+                entry + HOST_CODE.len() - (routine & 0xffff)
             };
             self.out.patch(at, start);
         }
+        self.out.slice(&HOST_CODE[skip..]);
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
         self.out.slice(&self.data);
@@ -160,7 +154,7 @@ impl Code {
         }
         self.put([1, 0, 0, 0, 0xc6, 0x40, 4, mask]);
         self.op(0xc7, 0, Rm::Mem(RAX, 0)); // one reference
-        self.external(0xe8, HEAP);
+        self.external(0xe8, host(Host::Alloc));
     }
 
     fn external(&mut self, opcode: u8, target: usize) {
@@ -437,24 +431,13 @@ impl Code {
         // Parameters that nothing reads need none.
         let mut used = 0_u32;
         let homes = &mut self.homes;
-        let mut read = |v: Val| match v.index().checked_sub(first.index()) {
-            None => homes.outside(v),
-            Some(p) if p < params => used |= 1 << p.min(31),
-            Some(_) => {}
-        };
-        for i in (header..=index).rev() {
-            let block = &f.blocks[i];
-            for (_, inst) in &f.code[block.range()] {
-                inst.inputs(&f.operands, &mut read);
+        f.loop_inputs(header, index, |v| {
+            match v.index().checked_sub(first.index()) {
+                None => homes.outside(v),
+                Some(p) if p < params => used |= 1 << p.min(31),
+                Some(_) => {}
             }
-            match block.end {
-                End::Branch(v, ..) => read(v),
-                End::Jump(_, args) | End::Return(args) if i != index => {
-                    f.args(args).iter().copied().for_each(&mut read);
-                }
-                _ => {}
-            }
-        }
+        });
         used
     }
 
@@ -484,9 +467,9 @@ impl Code {
         };
         self.homes.release(home);
         match inst {
-            Inst::Retain(x) => self.reference(x, 1),
-            Inst::Release(x) => self.reference(x, 2),
-            Inst::Recycle(x) => self.reference(x, 3),
+            Inst::Retain(x) => self.reference(x, Host::Retain),
+            Inst::Release(x) => self.reference(x, Host::Release),
+            Inst::Recycle(x) => self.reference(x, Host::Recycle),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 self.call(value, target.index(), f.args(args), WORDS | DOUBLES);
@@ -514,9 +497,9 @@ impl Code {
         }
     }
 
-    fn reference(&mut self, input: Val, op: usize) {
+    fn reference(&mut self, input: Val, op: Host) {
         let from = self.homes.read(input, 0);
-        self.external(0xe8, HEAP + op);
+        self.external(0xe8, host(op));
         self.copy(Loc::Reg(RAX), from);
     }
 
@@ -674,9 +657,11 @@ fn destination(f: &Ssa, mut target: BlockId) -> BlockId {
 #[test]
 fn table_has_every_routine_in_order() {
     let source = include_str!("../runtime/host.s");
+    // Each line lists the start of the code, then the routines.
     let entries = source
-        .split("-table")
-        .map(|s| s.rsplit([' ', ',']).next().unwrap());
+        .lines()
+        .filter_map(|line| line.strip_prefix("  entries "))
+        .flat_map(|line| line.split(", ").skip(1));
     let snake = |routine: &Host| {
         let mut name = String::new();
         for c in format!("{routine:?}").chars() {

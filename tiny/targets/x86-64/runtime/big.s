@@ -5,8 +5,6 @@
 #
 # Operands arrive in rax and r14 and the result leaves in rax. Apart from xmm0, other
 # registers keep their values, so compiled code can call these from anywhere.
-.set big_cursor, -64
-.set big_limit, -72
 .set positive, 4  # the four highest bits of a pointer
 .set negative, 9
 
@@ -16,6 +14,7 @@
   lea rdi, [rip+\name\()_body]
   jmp operate
 .endm
+big_start:
 operation exact_add
 operation exact_sub
 operation natural_sub
@@ -41,17 +40,9 @@ operation exact_double
 .set shift, 64
 .set divisor, 72
 operate:
-  push rsi
-  push rdx
-  push rcx
-  push rbx
-  push rbp
-  push r8
-  push r9
-  push r10
-  push r11
-  push r12
-  push r13
+  .irp reg, rsi,rdx,rcx,rbx,rbp,r8,r9,r10,r11,r12,r13
+    push \reg
+  .endr
   sub rsp, 128
   mov rbp, rsp
   mov [rbp+left], rax
@@ -67,18 +58,9 @@ operate:
   mov r9, rdx
   call rdi
   lea rsp, [rsp+128]  # Keep the flags of a comparison.
-  pop r13
-  pop r12
-  pop r11
-  pop r10
-  pop r9
-  pop r8
-  pop rbp
-  pop rbx
-  pop rcx
-  pop rdx
-  pop rsi
-  pop rdi
+  .irp reg, r13,r12,r11,r10,r9,r8,rbp,rbx,rcx,rdx,rsi,rdi
+    pop \reg
+  .endr
   ret
 
 # Return the digits of rax, stored at rcx if it's small, and its sign in rdx.
@@ -103,59 +85,6 @@ unpack:
   adc eax, 0
   mov [rcx], rax
   mov rax, rcx
-  ret
-
-# Make room for rcx digits at rdi. Changes rax. The next allocation starts
-# after them unless `finish` finds that they need less.
-allocate_digits:
-  call reserve_digits
-  mov [r15+big_cursor], rax
-  mov [rdi], rcx
-  ret
-reserve_digits:
-  mov rdi, [r15+big_cursor]
-  lea rax, [rdi+rcx*8+8]
-  cmp rax, [r15+big_limit]
-  ja 1f
-  ret
-1:
-  push rsi
-  push rdx
-  push rcx
-  push r8
-  push r9
-  push r10
-  push r11
-  mov rax, rcx
-  shr rax, 40
-  jnz failed
-  lea rsi, [rcx*8+8+4095]
-  and rsi, -4096
-  mov eax, 1<<20
-  cmp rsi, rax
-  cmovb rsi, rax
-  call allocate
-  mov [r15+big_cursor], rdi
-  add rdi, rsi
-  mov [r15+big_limit], rdi
-  pop r11
-  pop r10
-  pop r9
-  pop r8
-  pop rcx
-  pop rdx
-  pop rsi
-  jmp reserve_digits
-
-zero_digits:
-  call allocate_digits
-  push rdi
-  push rcx
-  add rdi, 8
-  xor eax, eax
-  rep stosq
-  pop rcx
-  pop rdi
   ret
 
 # Return the number with the digits at rdi and the sign rdx. Changes rcx.
@@ -203,7 +132,7 @@ finish:
   mov rcx, [rdi]
   lea rcx, [rdi+rcx*8+8]
 1:
-  mov [r15+big_cursor], rcx
+  mov [r15+cursor], rcx
   ret
 
 zero:
@@ -228,7 +157,7 @@ exact_add_body:
 1:
   # The left number has the larger magnitude.
   mov rcx, [rsi]
-  call allocate_digits
+  call allocate_words
   mov r11, [rbx]
   sub rcx, r11
   xor edx, edx
@@ -262,7 +191,7 @@ add_digits:
   mov rcx, [rsi]
 1:
   inc rcx
-  call allocate_digits
+  call allocate_words
   dec rcx
   mov r11, [rbx]
   sub rcx, r11
@@ -334,7 +263,7 @@ exact_mul_body:
   jz zero
   xor r8, r9
   lea rcx, [r10+r11]
-  call zero_digits
+  call zero_words
   xor r12d, r12d
 1:
   mov rcx, [rsi+r12*8+8]
@@ -411,12 +340,12 @@ divide_big_body:
   jz zero
   lea rcx, [r10+r11+4]
   add rcx, rcx
-  call reserve_digits  # Keep all of these in one block.
+  call reserve_words  # Keep all of these in one block.
   lea rcx, [r10+1]
-  call zero_digits
+  call zero_words
   mov [rbp+quotient], rdi
   lea rcx, [r10+r11+1]
-  call zero_digits
+  call zero_words
   mov [rbp+remainder], rdi
   cmp r10, r11
   jb smaller
@@ -453,7 +382,7 @@ long_division:
   mov r12, r10
   call shift_digits
   lea rcx, [r11+1]
-  call allocate_digits
+  call allocate_words
   mov rcx, [rbp+shift]
   mov r9, rbx
   mov r12, r11
@@ -578,7 +507,7 @@ divided:
   jo 6f
   imul rcx, r14, 4
   jo 6f
-  mov [r15+big_cursor], rsi
+  mov [r15+cursor], rsi
 6:
   ret
 
@@ -628,7 +557,7 @@ align_digits:
 1:
   mov r11, [rbx]
   xor edx, edx
-  jmp allocate_digits
+  jmp allocate_words
 
 exact_shl_body:
   mov r10, [rsi]
@@ -640,7 +569,7 @@ exact_shl_body:
   jnz failed
   shr r11, 6
   lea rcx, [r10+r11+1]
-  call zero_digits
+  call zero_words
   mov rbx, rdi
   lea rdi, [rdi+r11*8]
   mov rcx, [rbp+right]
@@ -658,7 +587,7 @@ exact_shr_body:
   mov rcx, [rsi]
   sub rcx, r11
   jbe zero
-  call allocate_digits
+  call allocate_words
   lea rsi, [rsi+r11*8+8]
   mov r10, rcx
   mov rcx, [rbp+right]
@@ -692,7 +621,7 @@ word_natural:
   push rcx
   mov r14, rax
   mov ecx, 1
-  call allocate_digits
+  call allocate_words
   mov [rdi+8], r14
   mov eax, positive
   shl rax, 60
@@ -756,7 +685,7 @@ parse_digits:
   mov rax, r8
   shr rax, 4
   lea rcx, [rax+1]
-  call allocate_digits
+  call allocate_words
   xor r10d, r10d
   mov r12d, 10
 1:
@@ -790,24 +719,21 @@ parse_digits:
 # Write all but the leading group of digits in chunks of 19. Return that
 # group in rax, the sign in r8 and the written bytes in rsi..r13.
 big_decimal:
-  mov r8, rdi
-  shl rdi, 16
-  shr rdi, 16
   mov rsi, rdi
   mov r10, [rsi]
   lea rcx, [r10+r10*2+3]
   add rcx, r10
-  call reserve_digits
+  call reserve_words
   mov rbx, rdi  # Nothing is left to keep at the end.
   mov rcx, r10
-  call allocate_digits
+  call allocate_words
   push rdi
   add rdi, 8
   add rsi, 8
   rep movsq
   pop r12
   lea rcx, [r10+r10*2+1]
-  call allocate_digits
+  call allocate_words
   lea rsi, [rdi+rcx*8+8]
   mov r13, rsi
   movabs r11, 10000000000000000000
@@ -836,5 +762,37 @@ big_decimal:
   loop 3b
   jmp 1b
 4:
-  mov [r15+big_cursor], rbx
+  mov [r15+cursor], rbx
+  ret
+
+# Above 2^63, halve with a sticky low bit so ties still round to even.
+round_word:
+  test rdi, rdi
+  jns 1f
+  mov rax, rdi
+  shr rdi, 1
+  and eax, 1
+  or rdi, rax
+  cvtsi2sd xmm0, rdi
+  addsd xmm0, xmm0
+  jmp 2f
+1:
+  cvtsi2sd xmm0, rdi
+2:
+  movq rax, xmm0
+  ret
+
+# rax / r14 returns the quotient in rax and the remainder in r14.
+zero_divisor:
+  xchg rax, r14
+  ret
+unsigned_div:
+  test r14, r14
+  jz zero_divisor
+  push rdx
+  xor edx, edx
+  div r14
+quotient_ready:
+  mov r14, rdx
+  pop rdx
   ret
