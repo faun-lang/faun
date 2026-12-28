@@ -15,7 +15,7 @@ use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
-const HEAP_WORDS: i32 = 8;
+const HEAP_WORDS: i32 = 7;
 
 // In an unresolved call the last 256 numbers refer to the tables in host.s and heap.s.
 const HOST: usize = 0xffff_ff00;

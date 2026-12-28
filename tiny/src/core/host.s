@@ -550,13 +550,17 @@ repeat_word:
   ret
 
 array:
-  mov r13, rsi
-  cmp rsi, 29
+  cmp rsi, 125
   ja 1f
-  lea rdi, [r15-64]
-  mov esi, 256
-  jmp slab
+  # Round the 24-byte header and payload up to a power of two.
+  mov rdi, rsi
+  lea rcx, [rsi*8+23]
+  bsr rcx, rcx
+  mov esi, 2
+  shl esi, cl
+  jmp record
 1:
+  mov r13, rsi
   mov rax, rsi
   shr rax, 59
   jnz failed
@@ -706,10 +710,11 @@ swap:
   ret
 
 append:
-  call writable
   mov rbx, rsi
   mov rcx, [rdi]
   jrcxz 1f
+  call writable
+  mov rcx, [rdi]
   lea rsi, [rcx*8+24]
   cmp rsi, [rdi-16]
   mov rax, rdi
@@ -819,7 +824,7 @@ slice:
   rep movsq
   ret
 
-# Records and short arrays have separate slabs. The first three words
+# Records and short arrays share slabs by size. The first three words
 # of a page link to the next page, the first free slot and the pool.
 record:
   mov r13, rdi
