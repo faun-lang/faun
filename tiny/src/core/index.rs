@@ -85,11 +85,12 @@ impl Def {
     pub(crate) fn start(self) -> usize {
         wide(self.start)
     }
-    // The grammar can skip a simple signature (`f : A -> B`) with its body.
+    // The grammar can skip `f : A -> B` or `f : (A, ...) -> B` with its body.
     fn begin(self) -> usize {
         match self.signature {
             0 | u32::MAX => self.start(),
-            _ => self.start() - 5,
+            _ if self.arity == 1 => self.start() - 5,
+            _ => self.start() - 5 - 2 * self.arity(),
         }
     }
     pub(crate) fn end(self) -> usize {
