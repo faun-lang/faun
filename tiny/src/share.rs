@@ -66,6 +66,7 @@ impl Layouts {
 enum Mode {
     #[default]
     New,
+    Waiting(usize),
     Open,
     /// A function that this one calls took every parameter to be given away.
     Assumed,
@@ -75,9 +76,8 @@ enum Mode {
 #[derive(Default)]
 pub(crate) struct Program {
     layouts: Layouts,
-    functions: Vec<Ssa>,
-    /// The functions in the order in which they were compiled.
-    order: Vec<usize>,
+    /// Only the bodies waiting for a callee, in compilation order.
+    pending: Vec<(usize, Ssa)>,
     /// Whether a constant waits. The next ones do too, to keep their order.
     waits: bool,
     modes: Vec<Mode>,
@@ -99,7 +99,6 @@ impl Program {
 
     pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
         if self.modes.len() <= id {
-            self.functions.resize_with(id + 1, Ssa::default);
             self.modes.resize(id + 1, Mode::New);
         }
         let waits = ssa.constant && self.waits;
@@ -109,9 +108,9 @@ impl Program {
             let mask = Scan::new(self, id, ssa).run();
             self.modes[id] = Mode::Done(mask);
         } else {
-            self.functions[id] = ssa.clone();
+            self.modes[id] = Mode::Waiting(self.pending.len());
             self.waits |= ssa.constant;
-            return self.order.push(id);
+            return self.pending.push((id, ssa.clone()));
         }
         emitter.function(FunId::new(id), ssa);
     }
@@ -180,40 +179,33 @@ impl Program {
 
     /// Mark the shared values of every function and emit it.
     pub(crate) fn emit(&mut self, emitter: &mut dyn Emitter) {
-        for id in std::mem::take(&mut self.order) {
-            self.scan(id);
-            emitter.function(FunId::new(id), &self.functions[id]);
-        }
-    }
-
-    /// Scan a function after the ones that it calls.
-    fn scan(&mut self, id: usize) {
-        let mut waiting = vec![id];
-        while let Some(&id) = waiting.last() {
-            match self.modes[id] {
-                Mode::New => {
-                    self.modes[id] = Mode::Open;
-                    let ssa = &self.functions[id];
+        let mut pending = std::mem::take(&mut self.pending);
+        let mut stack = vec![];
+        for i in 0..pending.len() {
+            stack.push(i);
+            while let Some(&slot) = stack.last() {
+                let (id, ssa) = &mut pending[slot];
+                if matches!(self.modes[*id], Mode::Waiting(_)) {
+                    self.modes[*id] = Mode::Open;
                     for block in &ssa.blocks {
                         for &(_, inst) in &ssa.code[block.range()] {
                             if let Inst::Call(f, _) = inst
-                                && matches!(self.modes[f.index()], Mode::New)
+                                && let Mode::Waiting(next) = self.modes[f.index()]
                             {
-                                waiting.push(f.index());
+                                stack.push(next);
                             }
                         }
                     }
                     continue;
                 }
-                Mode::Done(_) => {}
-                Mode::Open | Mode::Assumed => {
-                    let mut ssa = std::mem::take(&mut self.functions[id]);
-                    let mask = Scan::new(self, id, &mut ssa).run();
-                    self.functions[id] = ssa;
-                    self.modes[id] = Mode::Done(mask);
+                if !matches!(self.modes[*id], Mode::Done(_)) {
+                    let mask = Scan::new(self, *id, ssa).run();
+                    self.modes[*id] = Mode::Done(mask);
                 }
+                stack.pop();
             }
-            waiting.pop();
+            let (id, ssa) = &pending[i];
+            emitter.function(FunId::new(*id), ssa);
         }
     }
 
