@@ -82,7 +82,8 @@ impl<'a> Front<'a, '_> {
             .rev()
             .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
         let bitmap = self.ssa.int(mask);
-        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap], ty);
+        let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
+        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], ty);
         for (i, &(name, t)) in fields.iter().enumerate() {
             let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
                 let field = self.contextual_list((v, u), t)?;
