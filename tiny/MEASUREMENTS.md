@@ -1,5 +1,88 @@
 # Native benchmark measurements
 
+## Keeping less work between stages
+
+We compared `26cea5e4c` with `fe99d0b53` on Linux x86-64 using Rust
+1.99.1, locked release builds, benchmarks `88f7d1b` and a separate
+stock build from main at `8035d5461`.
+
+The compiler shrank from 14,038 to 13,754 physical lines including
+assembly, tests in the core and build machinery. The release binary
+went from 2,601,192 to 2,590,152 bytes. The 284-line net reduction
+fell short of the 500–800 line target.
+
+* Library calls use catalogue slots and the same file index as user
+  calls. A concrete declared result needs no fresh type variable.
+* Only lambdas passed as arguments enter the closure table. The
+  checker binds captured names as it creates the SSA parameters.
+* A list layer adds a fixed stride to the type tag. This also works
+  for records, so wrapping and unwrapping need no conversion tables.
+* The builder counts simple checked row updates during emission.
+  The ownership walk tracks the next consumer while computing liveness.
+  The emitter chooses register homes for loop inputs in one reverse scan.
+* Word and large integer routines share allocation and conversions.
+  The two sorts share their indices and the final gather. Replacing
+  the word radix passes with the general merge made a 100,000-key run
+  take 12.3 ms instead of 4.4 ms. We kept the radix passes.
+
+Both revisions accepted the same 559 inputs across 81 benchmark
+roots, 500 generated programs, 51 Tiny cases and 219 examples. All
+34 supported benchmarks matched stock on 609 checks. Renaming 86
+library methods and rebuilding produced identical executables for
+all 34. Syntax results matched on 404 files. All 75 release tests
+passed. The verifier checked the 34 roots and 473 generated programs.
+Workspace formatting and strict Clippy passed, including all targets
+of both crates in dev and release.
+
+Across 500 programs each from seeds 1000 and 310000, 914 matched
+stock, Tiny rejected 76 and stock rejected 10 that Tiny accepted.
+There were no differences on programs accepted by both.
+
+We shuffled compiler order on one logical CPU, with a fresh process
+and output path per build. Across 61 trials per compiler and root,
+the median of the 34 program medians went from 1.140 to 1.137 ms.
+The median per-program ratios were 0.997 for wall time, 0.994 for
+CPU time and 0.968 for peak RSS. The 34 executables together shrank
+from 296,000 to 288,363 bytes.
+
+For 13 levels and 41 trials per compiler in `throughput.py`, the
+median wall time ratio across ten workloads was 0.997. Times are
+milliseconds. Rates include signatures.
+
+| Workload | Before | After | After, thousands of lines/s |
+|---|---:|---:|---:|
+| scalar inferred | 11.010 | 11.126 | 736 |
+| scalar declared | 11.500 | 11.084 | 1478 |
+| tree inferred | 13.838 | 14.164 | 1157 |
+| tree declared | 13.964 | 13.536 | 1816 |
+| apply inferred | 21.944 | 21.674 | 756 |
+| apply declared | 21.203 | 21.325 | 1152 |
+| bindings inferred | 17.178 | 18.479 | 443 |
+| bindings declared | 16.949 | 16.299 | 1005 |
+| lambdas inferred | 13.379 | 13.110 | 625 |
+| lambdas declared | 12.257 | 12.393 | 1322 |
+
+The largest change was inferred bindings. An independent 83-trial
+repeat went from 15.934 to 16.278 ms, a 2.2% slowdown. Declared
+bindings were within 0.2% on that repeat. In a separate 12-level
+traversal run with 31 trials, inferred fold went from 6.103 to
+5.861 ms and declared fold from 6.300 to 6.148 ms.
+
+We also ran eight generated executables on larger inputs. Outputs
+matched between revisions. These are median process times in ms over
+20 shuffled trials after two warmups, including startup.
+
+| Program | Input | Before | After |
+|---|---:|---:|---:|
+| matmul | 240 | 17.302 | 17.608 |
+| local-laplacian | 192 | 40.372 | 39.614 |
+| nl-means | 96 | 32.480 | 32.295 |
+| regex-nfa | 2000 | 18.630 | 15.406 |
+| jacobi-2d | 70 | 12.262 | 12.552 |
+| raytrace | 192 | 29.934 | 30.801 |
+| graph | 20000 | 23.285 | 24.122 |
+| dijkstra | 20000 | 28.219 | 28.622 |
+
 ## Splitting long functions
 
 We compared `3be65d0e6` with `5aa4d5103` on Linux x86-64 using Rust
