@@ -714,7 +714,7 @@ impl Front<'_, '_> {
         matches!(op, Fold | FoldRight | Times).then_some(())?;
         self.flat_record(t)?;
         (self.kind() == Bar).then_some(())?;
-        let first = self.frame.file.tokens.get(self.frame.at + 1)?;
+        let first = self.frame.tokens.get(self.frame.at + 1)?;
         let unpacked = op != FoldRight && first.kind == faun_syntax::lex::Kind::LBrace;
         (unpacked || self.ssa.fields(v).is_some()).then_some(t)
     }

@@ -97,7 +97,7 @@ impl Front<'_, '_> {
     // Whether the bracket here closes just before the call does.
     fn closes_argument(&self) -> bool {
         let mut depth = 0usize;
-        let rest = &self.frame.file.tokens[self.frame.at..];
+        let rest = &self.frame.tokens[self.frame.at..];
         let end = rest.iter().position(|t| {
             depth += usize::from(t.kind.is_opening());
             depth -= usize::from(t.kind.is_closing());

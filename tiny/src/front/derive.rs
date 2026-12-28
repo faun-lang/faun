@@ -49,7 +49,7 @@ impl<'a> Front<'a, '_> {
     /// result if this is another method.
     #[expect(clippy::option_option, reason = "reading the argument can fail")]
     pub(super) fn derived_method(&mut self, v: Value, next: u16) -> Option<Option<Value>> {
-        let tokens = &self.frame.file.tokens[self.frame.at..];
+        let tokens = &self.frame.tokens[self.frame.at..];
         if tokens[1].kind != Ident || tokens.get(2).is_none_or(|t| t.kind != CallParen) {
             return Some(None);
         }

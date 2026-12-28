@@ -30,6 +30,7 @@ use crate::{
 };
 pub(crate) use data::Data;
 pub(crate) use derive::Derived;
+use faun_syntax::lex::Token;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
@@ -109,6 +110,7 @@ impl Instance {
 #[derive(Clone, Copy)]
 struct Frame<'a> {
     file: &'a Index<'a>,
+    tokens: &'a [Token],
     at: usize,
     id: usize,
     base: usize,
@@ -123,9 +125,10 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    const fn new(file: &'a Index<'a>, at: usize, id: usize, base: usize, arity: usize) -> Self {
+    fn new(file: &'a Index<'a>, at: usize, id: usize, base: usize, arity: usize) -> Self {
         Self {
             file,
+            tokens: &file.tokens,
             at,
             id,
             base,
