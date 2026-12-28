@@ -121,9 +121,9 @@ static u64 *page(Heap *h, u64 size) {
 
 typedef struct {
   Heap *heap;
-  u64 cells, small;       // bytes in use
-  u64 **large, **last;    // the large allocations, and the end of those
-  u64 **pending;          // the end of the stack of those to visit
+  u64 cells, small;     // bytes in use
+  u64 **large, **last;  // the large allocations, and the end of those
+  u64 **pending;        // the end of the stack of those to visit
 } Marker;
 
 static inline void mark_list(Marker *m, u64 *list) {

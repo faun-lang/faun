@@ -23,9 +23,7 @@ ROUTINE u64 print_int(Heap *h, u64 number) {
 }
 
 // The bytes follow the length word of a constant.
-ROUTINE u64 print_text(Heap *h, u64 *text, u64 size) {
-  return write_all((u8 *)(text + 1), size);
-}
+ROUTINE u64 print_text(Heap *h, u64 *text, u64 size) { return write_all((u8 *)(text + 1), size); }
 
 ROUTINE u64 write_bytes(Heap *h, u64 *list) {
   u8 buffer[4096];
@@ -181,9 +179,9 @@ static inline u64 character(const u64 *text, u64 left) {
   u64 first = text[0], second = left > 1 ? text[1] : 0;
   if (first < 0x80) return 1;
   if (first < 0xc2 || first > 0xf4) return 0;
-  if (first == 0xe0 && second < 0xa0) return 0;  // also written with 2 bytes
+  if (first == 0xe0 && second < 0xa0) return 0;   // also written with 2 bytes
   if (first == 0xed && second >= 0xa0) return 0;  // half of a pair
-  if (first == 0xf0 && second < 0x90) return 0;  // also written with 3 bytes
+  if (first == 0xf0 && second < 0x90) return 0;   // also written with 3 bytes
   if (first == 0xf4 && second >= 0x90) return 0;  // above U+10FFFF
   u64 size = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
   if (size > left) return 0;

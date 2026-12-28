@@ -192,8 +192,8 @@ static u64 *merge_sort(Heap *h, u64 *list, u64 *keys) {
       if (middle > n + 1) j = middle = n + 1;
       if (end > n + 1) end = n + 1;
       for (u64 at = start; at < end; at++) {
-        int left = i < middle &&
-                   (j == end || exact_compare(h, keys[from[i] + 1], keys[from[j] + 1]) < 2);
+        int left =
+            i < middle && (j == end || exact_compare(h, keys[from[i] + 1], keys[from[j] + 1]) < 2);
         to[at] = from[left ? i++ : j++];
       }
     }

@@ -1,4 +1,4 @@
-# What the macOS target builds, run on an Apple Silicon Mac: the target's
+# What the macOS target of the full compiler builds, run on an Apple Silicon Mac: the target's
 # conformance cases, which run what it builds in place there, and the CLI's
 # programs. It runs on main each night, or when asked, apart from the other
 # checks: GitHub is short of Macs, and a job that gets none in 15 minutes is

@@ -32,6 +32,9 @@ pub(super) const C: u64 = WORDS & 0xffff | 0xffff_00ff << 32;
 /// The ones that a routine marked `QUICK` can change.
 const QUICK: u64 = C & !0xfe00;
 
+/// The routine then collects before it allocates a cell.
+const STRESS: bool = option_env!("TINY_STRESS").is_some();
+
 const fn changes(routine: Host) -> u64 {
     match routine {
         Host::Alloc | Host::Retain | Host::Release | Host::Recycle | Host::Record | Host::Cell => {
@@ -572,7 +575,9 @@ impl Code {
 
     fn host(&mut self, routine: Host, value: Val, args: &[Val]) {
         match (routine, args) {
-            (Host::Cell, &[size]) if let Loc::Num(size @ 0..=248) = self.homes.loc(size) => {
+            (Host::Cell, &[size])
+                if !STRESS && let Loc::Num(size @ 0..=248) = self.homes.loc(size) =>
+            {
                 self.cell(value, size);
             }
             (Host::Floor, &[x]) => {

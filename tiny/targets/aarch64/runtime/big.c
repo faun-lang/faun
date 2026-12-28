@@ -229,7 +229,8 @@ static Division divide(Heap *h, u64 left, u64 right) {
     u64 any = 0;
     for (u64 i = 1; i <= m; i++) any |= rest[i];
     if (any) {
-      for (u64 i = 1; !++quotient[i]; i++) {}
+      for (u64 i = 1; !++quotient[i]; i++) {
+      }
       unsigned long long borrow = 0;
       for (u64 i = 1; i <= m; i++) {
         rest[i] = __builtin_subcll(b.digits[i], rest[i], borrow, &borrow);
@@ -246,15 +247,15 @@ ROUTINE u64 exact_div(Heap *h, u64 left, u64 right) { return divide(h, left, rig
 ROUTINE u64 exact_rem(Heap *h, u64 left, u64 right) { return divide(h, left, right).rest; }
 
 // Naturals. Unlike above, one of the operands isn't small.
-#define BITWISE(name, operator)                                             \
-  ROUTINE u64 name(Heap *h, u64 left, u64 right) {                          \
-    OPERANDS;                                                               \
-    u64 n = count(&a) > count(&b) ? count(&a) : count(&b);                  \
-    u64 *result = words(h, n);                                              \
-    for (u64 i = 1; i <= n; i++) {                                          \
-      result[i] = digit(a.digits, i) operator digit(b.digits, i);           \
-    }                                                                       \
-    return finish(h, result, 0);                                            \
+#define BITWISE(name, operator)                                   \
+  ROUTINE u64 name(Heap *h, u64 left, u64 right) {                \
+    OPERANDS;                                                     \
+    u64 n = count(&a) > count(&b) ? count(&a) : count(&b);        \
+    u64 *result = words(h, n);                                    \
+    for (u64 i = 1; i <= n; i++) {                                \
+      result[i] = digit(a.digits, i) operator digit(b.digits, i); \
+    }                                                             \
+    return finish(h, result, 0);                                  \
   }
 BITWISE(exact_and, &)
 BITWISE(exact_or, |)

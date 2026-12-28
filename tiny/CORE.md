@@ -14,8 +14,7 @@ target/release/tiny-core build tiny/tests/programs/basics/fib.fn -o "$out/fib"
 echo $?
 ```
 
-Building tiny-core needs GNU `as` and `objcopy` for the
-[runtime](targets/x86-64/runtime). The compiler writes the executable directly.
+Building tiny-core needs clang for the runtimes. The compiler writes the executable directly.
 If the output already exists, it writes a new file and renames it, so that an
 older program can keep running.
 
@@ -602,6 +601,27 @@ Runtime calls keep their general registers. Results use `rax`, `r14`
 and `xmm0` in order. The caller saves live registers across the call.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
+
+### The arm64 target
+
+The [emitter for arm64](targets/aarch64/src/emit.rs) works the same way, with 24
+registers for values. Results use `x0`, `x17` and `d0`, and none of these holds a
+value between instructions. A call changes the link register, so the caller
+saves it with its live registers, unless the function has a frame.
+
+The [runtime](targets/aarch64/runtime/runtime.h) is C. Its routines take the heap
+first and then their arguments, and the emitter passes values in the same
+registers. A routine that programs call often, such as the one for records, keeps
+more registers than other C functions. Compiled code takes a free cell itself.
+
+The build script compiles the runtime once for each system. It checks that all of
+the runtime is in one section without relocations, and the emitter then copies
+those bytes into the executable.
+
+macOS only runs signed programs that `dyld` loads. The
+[emitter signs them itself](targets/aarch64/src/macho.rs). They don't call libSystem
+and make their own system calls. The main thread's stack can't grow on macOS, so a
+program starts by moving to one that it has reserved.
 
 ### Checking changes
 
