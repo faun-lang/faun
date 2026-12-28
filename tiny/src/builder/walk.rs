@@ -4,7 +4,7 @@
 //! The body moves to a second function, which also takes the position where
 //! each such list starts. `f` calls it with zeros, so its callers don't change.
 
-use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow};
+use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow, wide};
 use crate::ssa::{Args, Bin, FunId, Repr};
 
 /// A value that is the end of a parameter's list, or a copy of the whole list.
@@ -16,12 +16,15 @@ struct View {
 
 struct Plan {
     views: Vec<Option<View>>,
-    /// The values that something needs as a list of their own.
-    escapes: Vec<bool>,
+    /// The views to copy where they start, because the same block or a loop
+    /// needs a list. Other blocks copy the views that they need as lists.
+    early: Vec<bool>,
     /// The parameters that get the end of their own list in a call.
     passed: Vec<bool>,
     /// The parameters that change in place, or that a loop would copy.
     kept: Vec<bool>,
+    /// The first value of the block.
+    first: usize,
 }
 
 impl Plan {
@@ -29,9 +32,10 @@ impl Plan {
         let arity = ssa.arity();
         let mut plan = Self {
             views: vec![None; ssa.repr.len()],
-            escapes: vec![false; ssa.repr.len()],
+            early: vec![false; ssa.repr.len()],
             passed: vec![false; arity],
             kept: vec![false; arity],
+            first: 0,
         };
         for (param, slot) in plan.views[..arity].iter_mut().enumerate() {
             let shorter = false;
@@ -47,6 +51,7 @@ impl Plan {
             .collect();
         for (i, block) in blocks {
             let looped = loops.iter().any(|l| l.contains(&i));
+            plan.first = wide(block.params.start);
             for &(v, inst) in &ssa.code[block.range()] {
                 plan.instruction(ssa, this, (v, inst), looped);
             }
@@ -60,7 +65,7 @@ impl Plan {
     }
 
     fn escape(&mut self, v: Val, looped: bool) {
-        self.escapes[v.index()] = true;
+        self.early[v.index()] |= looped || v.index() >= self.first;
         if looped && let Some(kept) = self.kept.get_mut(v.index()) {
             *kept = true;
         }
@@ -102,11 +107,11 @@ struct Walk<'b, F> {
     walker: FunId,
     /// Whether the function can return or change a parameter as its own.
     owned: F,
-    escapes: Vec<bool>,
+    early: Vec<bool>,
     lists: Vec<Val>,
     /// The parameter and the start of each view of it.
     views: Vec<Option<(Val, Val)>>,
-    /// The walked parameters that this block has copied.
+    /// The views that this block has copied.
     copies: Vec<(Val, Val)>,
 }
 
@@ -140,7 +145,7 @@ impl Builder {
             this,
             walker,
             owned,
-            escapes: plan.escapes,
+            early: plan.early,
             lists,
             views,
             copies: vec![],
@@ -266,7 +271,7 @@ impl<F: Fn(usize) -> bool> Walk<'_, F> {
                     return Some(Inst::Host(op, args));
                 }
                 self.views[v.index()] = Some((list, start));
-                return self.escapes[v.index()].then(|| self.rest(list, start));
+                return self.early[v.index()].then(|| self.rest(list, start));
             }
             Inst::Call(f, args) if f == self.this => return Some(self.recur(args)),
             _ => {}
@@ -297,19 +302,24 @@ impl<F: Fn(usize) -> bool> Walk<'_, F> {
         Inst::Host(Host::Sublist, self.builder.arguments([list, start, size]))
     }
 
+    /// Whether a value needs a copy where it escapes.
+    fn copied(&self, v: Val) -> bool {
+        self.lists.contains(&v) || self.view(v).is_some() && !self.early[v.index()]
+    }
+
     /// A value to use as a list of its own.
     fn list(&mut self, v: Val) -> Val {
-        if !self.lists.contains(&v) {
+        if !self.copied(v) {
             return v;
         }
         if let Some(copy) = self.copies.iter().find(|c| c.0 == v) {
             return copy.1;
         }
-        let Some((_, start)) = self.view(v) else {
-            unreachable!("a walked parameter has a start")
+        let Some((list, start)) = self.view(v) else {
+            unreachable!("a view has a start")
         };
-        let inst = if (self.owned)(v.index()) {
-            self.rest(v, start)
+        let inst = if list != v || (self.owned)(v.index()) {
+            self.rest(list, start)
         } else {
             Inst::Host(Host::Suffix, self.builder.arguments([v, start]))
         };
@@ -320,7 +330,7 @@ impl<F: Fn(usize) -> bool> Walk<'_, F> {
 
     fn arguments(&mut self, args: Args) -> Args {
         let values = self.builder.ssa.args(args);
-        if !values.iter().any(|v| self.lists.contains(v)) {
+        if !values.iter().any(|&v| self.copied(v)) {
             return args;
         }
         let values: Vec<_> = args

@@ -5,6 +5,8 @@
 use crate::check::{BOOL, DATA, F64, INT, LAST, NAT, NUM, Ty, U8, U16, U32, U64};
 use std::ops::{Add, Range};
 
+pub use crate::share::Owned;
+
 macro_rules! index {
     ($(#[$doc:meta] $name:ident)*) => {$(
         #[$doc]
@@ -108,6 +110,8 @@ impl Repr {
     /// A wrapping machine word, including a length or an index that the
     /// compiler counts itself. A value of a narrower type is one too.
     pub const WORD: Self = Self::of(U64);
+    /// Half a word, including the tag of a cell.
+    pub const HALF: Self = Self::of(U32);
 
     #[expect(
         clippy::as_conversions,
@@ -271,6 +275,9 @@ pub enum Inst {
     /// Drop a reference to a node after reading its fields. They keep the
     /// node's references to them, or get new ones if the node has other owners.
     Recycle(Val),
+    /// Mark a value as shared, if a second value is marked or missing. The
+    /// rest says where they have the bit.
+    Share(Val, Val, Owned, Owned),
     /// A read-only list of the words in this range of `literals`: start, length.
     Literal(u32, u32),
     /// The number of items in a list.
@@ -306,6 +313,12 @@ impl Inst {
             Self::Read(a, b) | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
+            }
+            Self::Share(v, parent, ..) => {
+                mark(v);
+                if parent != Val::NONE {
+                    mark(parent);
+                }
             }
             Self::Record(args, _)
             | Self::Call(_, args)
@@ -467,6 +480,9 @@ routines! {
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
     Cell(INDEX) -> ANY,
-    Claim(LIST, INDEX) -> LIST,
+    Collects() -> U64,
+    OwnList(LIST, INDEX) -> LIST,
+    CopyItems(LIST, INDEX) -> LIST,
+    ShareItems(ANY, INDEX) -> U64,
     SortNumbers(LIST, NATS) -> LIST,
 }

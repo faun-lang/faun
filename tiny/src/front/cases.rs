@@ -8,9 +8,10 @@ use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member};
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, TEXTS,
-        TRY_PAIR, TUPLE, Ty, U64, integer, numerals,
+        TRY_PAIR, TUPLE, Ty, U32, U64, integer, numerals,
     },
     index::{Constructor, SCHEMA},
+    share::SHARED,
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
     standard::ty,
 };
@@ -559,7 +560,7 @@ impl<'a> Front<'a, '_> {
     /// Whether a value has a constructor, with the number of its case.
     fn has_tag(&mut self, v: Val, c: &Constructor<'a>) -> (Val, usize) {
         let count = self.constructors(c.ty).count();
-        let tag = self.field_of(v, 0, U64);
+        let tag = self.field_of(v, 0, U32);
         let index = self.ssa.int(c.index.into());
         (self.ssa.binary(Bin::Eq, tag, index, BOOL), count)
     }
@@ -1024,7 +1025,8 @@ impl<'a> Front<'a, '_> {
     /// Build a value from fields that are already checked.
     fn build(&mut self, c: &Constructor<'a>, fields: &[Val], ty: Ty) -> Option<Value> {
         if fields.is_empty() {
-            return Some((self.ssa.literal([c.index.into()], ty), ty));
+            let tag = SHARED | i64::from(c.index);
+            return Some((self.ssa.literal([tag], ty), ty));
         }
         (fields.len() < 511).then_some(())?;
         let words = i64::try_from(fields.len()).ok()? + 1;

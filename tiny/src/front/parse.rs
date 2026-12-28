@@ -1056,15 +1056,11 @@ impl<'a> Front<'a, '_> {
 
     fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
         self.resolve_callee(id, t)?;
-        let mut borrowed = false;
         let output = match self.aggregates.get(&id) {
             Some(&super::Aggregate {
                 transfer: Some(transfer),
                 ..
-            }) => {
-                borrowed = matches!(transfer, super::update::Transfer::Fill(_));
-                self.copy_args(id, base, transfer)?.output
-            }
+            }) => self.copy_args(id, base, transfer)?.output,
             other => other.and_then(|a| a.output),
         };
         let t = self.types.root(t);
@@ -1074,12 +1070,6 @@ impl<'a> Front<'a, '_> {
             _ => t,
         };
         let v = self.ssa.call(id, &self.inputs[base..], first);
-        // A moved record must own the list even if the call read it from an element.
-        let v = if borrowed && self.ssa.moves.is_some() && self.frame.arity != 0 {
-            self.copy_buffer(v, first)
-        } else {
-            v
-        };
         self.inputs.truncate(base);
         self.call_result(v, t, output)
     }

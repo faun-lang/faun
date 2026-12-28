@@ -244,12 +244,7 @@ impl Front<'_, '_> {
             if self.loose {
                 self.varied.insert(id);
             }
-            self.types.unify(result, ty)?;
-            if matches!(sig.result, Type::Applied(..)) && self.movable(id, ty) {
-                self.aggregates.entry(id).or_default().transfer =
-                    Some(super::update::Transfer::Move(false));
-            }
-            return Some(());
+            return self.types.unify(result, ty);
         }
         if !self.linked.is_empty()
             && let Some(call) = self.field_call(id, result)
@@ -272,15 +267,7 @@ impl Front<'_, '_> {
             Type::Data(_) => None,
             _ => return None,
         };
-        let transfer = self.transfer(id, result).or_else(|| {
-            let t = match result {
-                Type::Pair(x, y) if self.immutable(y.into()) => x.into(),
-                Type::Data(t) => t.into(),
-                _ => return None,
-            };
-            self.movable(id, t)
-                .then_some(super::update::Transfer::Move(false))
-        });
+        let transfer = self.transfer(id, result);
         if transfer.is_some() || output.is_some() {
             self.aggregates
                 .insert(id, super::Aggregate { transfer, output });

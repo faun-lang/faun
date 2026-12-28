@@ -14,6 +14,7 @@
 .set budget, -80  # pages to allocate before the next collection
 .set chunks, -88  # how many are in use
 .set empty, -96  # no chunk before this one is empty
+.set frozen, -104  # the last allocation that a constant has
 # Each entry gives the routine and the start of the code it needs.
 # host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg
@@ -37,7 +38,9 @@ table:
   entries host_start, floor, sort, trim, copy_state, keep_state
   entries host_start, extend, equal_numbers
   entries collect_start, cell
-  entries host_start, claim, sort_numbers
+  entries collect_start, collects
+  entries host_start, own_list, copy_items, share_items
+  entries host_start, sort_numbers
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
@@ -249,6 +252,7 @@ compare_f64:
 
 # Detach all allocations of this initializer, including lists inside records.
 # Like image literals they must be copied before any destructive update.
+# The collector finds them through their sizes, which nothing else reads.
 freeze:
   mov rcx, [r15+recent]
   mov qword ptr [r15+recent], 0
@@ -256,8 +260,11 @@ freeze:
   jrcxz 2f
   mov rdx, [rcx-8]
   mov qword ptr [rcx-8], -1
+  mov rdi, [r15+frozen]
+  mov [rcx-16], rdi
+  mov [r15+frozen], rcx
   mov rcx, rdx
-  and rcx, -2
+  and rcx, -8
   jmp 1b
 2:
   ret
@@ -693,15 +700,18 @@ restore:
   je 4f
   mov rax, r8
   mov r8, [rax-8]
-  btr r8, 0
+  mov ecx, r8d
+  and r8, -8
+  and ecx, 5
+  btr ecx, 0
   jc 2f
   cmp rax, r10
   je 2f
   cmp rax, rdx
   jne 3f
 2:
-  mov rdi, [r15+recent]
-  mov [rax-8], rdi
+  add rcx, [r15+recent]
+  mov [rax-8], rcx
   mov [r15+recent], rax
   jmp 1b
 3:
@@ -815,18 +825,40 @@ copy_state:
   mov rax, r14
   ret
 
-claim:
-  test rsi, rsi
-  jz copy_list
-  cmp qword ptr [rdi-8], -1
-  je copy_list
-  mov rax, rdi
-  ret
-
 copy_list:
   lea r12, [rdi+8]
   mov rsi, [rdi]
   jmp copy_range
+
+# Bit 2 of a list's link says whether it's shared. rsi is the distance from
+# an item to the byte that says this about the item, or 0 if none does.
+own_list:
+  mov rax, rdi
+  test byte ptr [rdi-8], 4
+  jnz copy_items
+  ret
+copy_items:
+  push rsi
+  call copy_list
+  pop rsi
+  mov rdi, rax
+  test rsi, rsi
+  jz 3f
+share_items:
+  mov rcx, [rdi]
+  jrcxz 3f
+1:
+  mov rdx, [rdi+rcx*8]
+  test rdx, rdx
+  jle 2f
+  test byte ptr [rdx+rsi], 4
+  jnz 2f
+  or byte ptr [rdx+rsi], 4
+2:
+  dec rcx
+  jnz 1b
+3:
+  ret
 
 # Pack one byte from each word. A shared list must survive the write.
 write_bytes:
@@ -1010,7 +1042,7 @@ keep_state:
   sub rdx, 1
   jc 6f
   mov rax, [rax-8]
-  and rax, -2
+  and rax, -8
   jmp 3b
 4:
   mov rax, [r15+recent]
@@ -1024,7 +1056,7 @@ keep_state:
   or byte ptr [rax-8], 1
 8:
   mov rax, [rax-8]
-  and rax, -2
+  and rax, -8
   jmp 7b
 5:
   ret
