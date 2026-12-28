@@ -7,8 +7,8 @@
 use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member};
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_LIST, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, TEXTS, TRY_PAIR,
-        TUPLE, Ty, U64, integer, numerals,
+        BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, TEXTS,
+        TRY_PAIR, TUPLE, Ty, U64, integer, numerals,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -139,8 +139,7 @@ struct Exits {
     /// The function that returns the value.
     function: Option<usize>,
     blocks: Vec<BlockId>,
-    only: Option<Value>,
-    kind: Ty,
+    first: Option<Value>,
     /// The type, link and width of each word.
     fields: Vec<(Ty, Ty, u32)>,
 }
@@ -328,13 +327,16 @@ impl<'a> Front<'a, '_> {
 
     fn leave(&mut self, value: Value, exits: &mut Exits) -> Option<()> {
         let value = self.materialize(value);
-        let (mut v, mut t) = match exits.function {
+        let value = match exits.function {
             Some(id) => self.returned(id, value)?,
             None => value,
         };
-        if !exits.blocks.is_empty() {
-            (v, t) = self.agree((v, exits.kind), (v, t))?;
-        }
+        let (v, t) = match exits.first {
+            Some(first) => self.agree(first, value)?,
+            // A later arm can decide the payload of an initial Error.
+            None if value.1 == FAILED => self.boxed(value)?,
+            None => value,
+        };
         let t = self.types.root(t);
         if let Some(id) = exits.function {
             self.hint(id, (v, t))?;
@@ -344,24 +346,23 @@ impl<'a> Front<'a, '_> {
             }
         }
         let fields = self.words((v, t));
-        if exits.blocks.is_empty() {
-            exits.only = Some((v, t));
-            exits.kind = t;
-            for field in &fields {
-                let (v, t) = field.value;
-                let t = self.types.root(t);
-                exits.fields.push((t, self.link(v), field.width));
-            }
-        } else {
+        if let Some((_, kind)) = exits.first {
             let several = |t| matches!(t, TUPLE | PAIR | TRY_PAIR);
             let widths = fields.iter().map(|f| f.width);
-            if (several(t) || several(exits.kind))
-                && (t != exits.kind || !widths.eq(exits.fields.iter().map(|f| f.2)))
+            if (several(t) || several(kind))
+                && (t != kind || !widths.eq(exits.fields.iter().map(|f| f.2)))
             {
                 return self.types.fail("arms of different types");
             }
             for (field, (t, link, _)) in fields.iter().zip(&mut exits.fields) {
                 (*t, *link) = self.lists(field.value, *t, *link)?;
+            }
+        } else {
+            exits.first = Some((v, t));
+            for field in &fields {
+                let (v, t) = field.value;
+                let t = self.types.root(t);
+                exits.fields.push((t, self.link(v), field.width));
             }
         }
         let block = self.ssa.exit(fields.iter().map(|f| f.value.0));
@@ -378,8 +379,9 @@ impl<'a> Front<'a, '_> {
     }
 
     fn finish(&mut self, exits: &Exits) -> Option<Value> {
+        let (v, kind) = exits.first?;
         if exits.blocks.len() == 1 {
-            return exits.only;
+            return Some((v, kind));
         }
         let types = exits.fields.iter().map(|f| f.0);
         let first = self.ssa.meet(&exits.blocks, types);
@@ -388,8 +390,8 @@ impl<'a> Front<'a, '_> {
             let value = self.with_items(first + i, t, link);
             self.members.push(Member { value, width });
         }
-        if matches!(exits.kind, TUPLE | PAIR | TRY_PAIR) {
-            return Some((Val::new(start), exits.kind));
+        if matches!(kind, TUPLE | PAIR | TRY_PAIR) {
+            return Some((Val::new(start), kind));
         }
         Some(self.members[start].value)
     }

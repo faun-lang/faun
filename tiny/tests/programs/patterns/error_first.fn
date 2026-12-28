@@ -1,0 +1,13 @@
+collect : List(Nat) -> Result(List(Nat), [Stop])
+collect(xs) -> xs.try_fold([], |seen, x| x is (
+  0 then Error(Stop)
+  1 then Error(Stop)
+  _ then Ok(seen.append(x))
+))
+
+main!(host) -> host.run!(|{args}| (
+  a = collect([args.size() + 1, 3]).ok_or([]).sum()
+  b = collect([2, 0]).ok_or([]).sum()
+  c = collect([1]).ok_or([]).sum()
+  "${a} ${b} ${c}"
+))
