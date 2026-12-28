@@ -1,5 +1,89 @@
 # Native benchmark measurements
 
+## User-defined list loops
+
+At `4f8a6fd7a`, [the traversal suite](traversals.py) compares 16 pairs of
+programs twice, with generic signatures and with inferred types. All 32
+pairs produce byte-identical executables. Each runs on seven inputs against
+stock. At `454f61768` we tested the first nine pairs in both
+modes. None of the 18 matched byte for byte. Both spellings computed
+the right answers.
+
+The unchanged benchmarks still give **34 of 81** native builds and **609**
+matching outputs. All 34 executables match the previous revision byte for
+byte. Renaming 86 library methods also preserved all 34 images. Syntax
+results matched across 404 files. The locked release tests passed 74 cases.
+The SSA verifier checked the 34 benchmarks and 473 generated programs.
+Of 500 random programs starting at seed 1000, 464 ran like stock, 27 were
+unsupported and 9 compiled only in Tiny. The baseline accepted the same
+nine. Tiny now accepts one more valid program, seed 1455.
+
+### Cost of a local map
+
+We timed a fresh process nine times on one CPU with `n = 4000`.
+
+```faun
+change : (List(a), a -> b) -> List(b)
+change([], _) -> []
+change([x, *xs], g) -> [g(x), *change(xs, g)]
+
+total(n) -> change(List.range(n), |x| x + 1).sum()
+```
+
+The timed program put the expression in `main!`, binding the range to
+`xs` first. All versions printed 8002000. The recursive version made a
+copy for each tail. Its three functions took 69.04 ms and reached 137.4 MiB
+peak RSS. Both spellings now emit the same single function. The local
+version took 0.164 ms and the library version 0.154 ms. The kernel reported
+zero peak KiB for both short runs, below the resolution of this measurement.
+
+### Cold compilation
+
+Linux x86-64, Rust 1.99.1, locked release builds, benchmarks `88f7d1b`
+and stock main `8035d5461`. Each trial starts a fresh process on CPU 0 with
+a new output path and empty cache. Compiler order is shuffled and one
+warm-up is discarded. Filesystem pages may be warm.
+
+Across 34 programs and 61 trials per compiler, the median of per-program
+medians went from **1.175 to 1.153 ms**. The median of the paired wall
+time ratios was 0.993 and the CPU time ratio was 0.995. Peak compiler RSS
+went from 2,164 to 2,176 KiB. In a separate
+nine-trial comparison on the same 34 programs, stock took 41.616 ms and
+Tiny took 1.389 ms. Stock supports much more of the language.
+
+The generated programs exposed an earlier bug. `U8.wrap` required a
+forward call to return `Nat` even when its body gave `Int`. For this
+comparison alone, the baseline includes the integer constraint fix from
+`eea0e7cd4`. The inferred and declared programs can emit functions in
+different orders as types become known. The harness checks exit codes
+and equal image sizes across annotations and identical bytes on every
+repeat of the same source.
+
+We ran `tiny/throughput.py` for 41 trials per case. Times are wall
+milliseconds. Rates count physical lines including signatures.
+
+| Workload | Inferred before | Inferred now | Declared before | Declared now | Now, kLOC/s inferred / declared |
+|---|---:|---:|---:|---:|---:|
+| Scalar | 11.307 | 10.929 | 11.634 | 11.061 | 750 / 1,481 |
+| Tree | 12.724 | 12.285 | 14.173 | 13.514 | 1,334 / 1,818 |
+| Callbacks | 18.036 | 18.051 | 20.393 | 20.076 | 908 / 1,224 |
+| Bindings | 17.491 | 16.853 | 16.035 | 15.577 | 486 / 1,052 |
+| Lambdas | 14.698 | 14.648 | 12.764 | 12.801 | 559 / 1,280 |
+
+The median of the ten ratios fell by 3.1% for wall time and 2.9% for CPU
+time. A separate 25-trial comparison included the intermediate compiler
+at `07d2dfc51`. Its median wall time ratio was 1.012 against the fixed
+baseline. Skipping type variable lookups for concrete types and avoiding
+unification of integer literals with known integers brought it to 0.990.
+
+Physical lines rose from **13,341 to 13,369** including assembly, the
+verifier and build machinery. The exact integer merge had already put the
+branch over the 11,000 line goal. The release compiler shrank from
+2,582,744 to 2,578,376 bytes. The matcher works on tokens with five
+binding slots. It recognizes the two-clause forms described in
+[the core notes](CORE.md#library-facts-and-user-definitions). Equivalent
+algorithms with different recursion still pay for ordinary list tails.
+
 ## Integers of any size
 
 At `855a64d2`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
