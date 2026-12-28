@@ -1,4 +1,4 @@
-//! Private calling convention: first five arguments in registers, results in rax, r14 and xmm0, argc at `[r15]`.
+//! Private calling convention: first six arguments in registers, results in rax, r14 and xmm0, argc at `[r15]`.
 //! Each value gets its own register or frame slot. The caller saves live registers.
 //! One walk over each function, from its end to its start, assigns registers and writes code.
 
@@ -16,7 +16,7 @@ use x86::Image;
 use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
-const ARGS: usize = 5;
+const ARGS: usize = 6;
 const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Xmm(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const HEAP_WORDS: i32 = 12;
