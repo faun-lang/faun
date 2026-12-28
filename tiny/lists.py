@@ -364,6 +364,19 @@ pick(_) -> items
     right.update(i % 3, |x| x + left.get(i % 3).ok_or(0)),
   ))
   "${a.sum()} ${b.sum()} ${xs.sum()}"''')
+    token = "Token : [Gap, One(Nat), Two(Nat, Nat)]\n"
+    check(stock, tiny, '''xs = [Gap, One(n), Two(7, 9), Gap]
+  answer = xs.try_fold(0, step).ok_or(3)
+  "${answer} ${xs.any(|x| x is Gap).select(1, 0)}"''', token + '''step : (Nat, Token) -> Result(Nat, [Limit])
+step(total, x) -> x is (
+  One(k) then Ok(total + k)
+  Two(a, b) then Ok(total + a * 10 + b)
+  _ if total > 80 then Error(Limit)
+  _ then Ok(total)
+)
+''')
+    reject(tiny, "Two(2, 3) is (Two(a, a) then a _ then 9)", token)
+    reject(tiny, "Two(2, 3) is (One(a) then a)", token)
     # Release a parameter just before the division.
     check(stock, tiny, '"${left(Empty, 7, Int.of_nat(n) + 3)}"', '''Tree : [Empty, Node(Int, Tree, Tree)]
 left : (Tree, Int, Int) -> Int
