@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+steps = 4
+Point = {left: Nat, right: Nat}
+move : Point -> Point
+move(p) -> {left: p.left + p.right, *p}
+total : List(Point) -> Nat
+total(points) -> points.map(|p| p.left + p.right).sum()
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (_, initial) = List.range(n).map_with_state(0, |a, i|
+    (a + i, {left: a, right: i})
+  )
+  after = steps.times(initial, .map(move))
+  "${total(initial)} ${total(after)}"
+))

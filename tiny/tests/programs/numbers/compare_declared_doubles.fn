@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+zero : Nat -> F64
+zero(i) -> if i == 0 then -0.0 else 0.0
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  x = zero(n)
+  y = zero(1)
+  "${(x == y).select(1, 0)} ${(x != y).select(1, 0)}"
+))

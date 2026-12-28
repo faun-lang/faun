@@ -1,0 +1,5 @@
+# count: 0, 2, 5
+pass(x, f, y) -> f(x, y)
+add(a, b) -> a + b
+score(n) -> pass(n, add, 1) + pass(3, |x, y| n * x + y, 2)
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))

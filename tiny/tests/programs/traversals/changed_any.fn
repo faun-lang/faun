@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 7, 11, 25
+find([], _) -> False
+find([x, *xs], p) -> p(x) & find(xs, p)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  "${find(xs, |x| x < 10).to_nat()}"
+))

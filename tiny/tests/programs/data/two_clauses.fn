@@ -1,0 +1,6 @@
+# Two clauses, repeated computed children and operator precedence.
+Tree : [E, N(Tree, Nat, Tree)]
+root(N(_, x, _)) -> x
+root(E) -> 0
+build(n) -> if n == 0 then E else N(build(n-1), n, build(n - 1))
+main!(h) -> ((h.exit!(U8.wrap(root(build(18)) + 2 * 12))))

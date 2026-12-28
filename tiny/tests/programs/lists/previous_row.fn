@@ -1,0 +1,8 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(7, n)
+  (a, b) = 5.times((xs, xs), |(prev, _)| (prev.map(|x| x + 1), prev))
+  combined = 3.times(a, |row| row.with_index().map(|(i, x)| x + b.get(i).ok_or(0)))
+  "${a.sum()} ${b.sum()} ${xs.sum()} ${combined.sum()}"
+))

@@ -1,0 +1,28 @@
+# The program checks at exit that every node was released once.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Tree : [Empty, Node(Nat, Tree, Tree)]
+make : Nat -> Tree
+make(n) -> if n == 0 then Empty else Node(n, make(n - 1), make(n - 2))
+total : Tree -> Nat
+total(Empty) -> 0
+total(Node(n, a, b)) -> n + total(a) + total(b)
+last : (Nat, Tree) -> Nat
+last(n, _) -> n
+apply(f, n) -> f(n) + f(n + 1)
+later(n) -> wrap(n)
+wrap(n) -> Node(n, make(n % 6), Empty)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  k = n % 7
+  _ = make(k)
+  _ = if k > 3 then make(k) else make(2)
+  s = make(k)
+  t = later(k)
+  one = if k > 2 then total(s) else 7
+  both = Node(1, t, Node(k, s, t))
+  grown = List.range(k).fold(Empty, |old, i| Node(i, old, s))
+  kept = List.range(k).fold(s, |old, _| old)
+  nested = List.range(3).map(|i| List.range(k).map(|j| i * j + total(t)).sum()).sum()
+  sums = "${one} ${total(both)} ${total(grown)} ${total(kept)} ${nested}"
+  "${sums} ${apply(|x| x + total(s), k)} ${last(k, both)}"
+))

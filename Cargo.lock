@@ -425,12 +425,24 @@ dependencies = [
 name = "faun-tiny"
 version = "0.1.0"
 dependencies = [
- "faun-barb",
- "faun-driver",
- "faun-frontend",
  "faun-syntax",
- "mimalloc",
  "rustc-hash",
+]
+
+[[package]]
+name = "faun-tiny-cli"
+version = "0.1.0"
+dependencies = [
+ "faun-tiny",
+ "faun-tiny-x86-64",
+ "libtest-mimic",
+]
+
+[[package]]
+name = "faun-tiny-x86-64"
+version = "0.1.0"
+dependencies = [
+ "faun-tiny",
 ]
 
 [[package]]

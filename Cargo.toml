@@ -1,6 +1,8 @@
 [workspace]
 members = [
   "tiny",
+  "tiny/cli",
+  "tiny/targets/*",
   "src/barb",
   "src/cli",
   "src/diagnostics",
@@ -43,6 +45,8 @@ faun-machine = { path = "src/machine", version = "0.1.0" }
 faun-mos6502 = { path = "src/targets/mos6502", version = "0.1.0" }
 faun-regalloc = { path = "src/regalloc", version = "0.1.0" }
 faun-syntax = { path = "src/syntax", version = "0.1.0" }
+faun-tiny = { path = "tiny", version = "0.1.0" }
+faun-tiny-x86-64 = { path = "tiny/targets/x86-64", version = "0.1.0" }
 faun-wasm32 = { path = "src/targets/wasm32", version = "0.1.0" }
 faun-x86-64 = { path = "src/targets/x86-64", version = "0.1.0" }
 

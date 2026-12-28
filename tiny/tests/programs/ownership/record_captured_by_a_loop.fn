@@ -1,0 +1,13 @@
+# A capture's last lexical use still executes once per iteration.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+State = {values: List(Nat), flags: List(Bool)}
+mark : (State, Nat) -> State
+mark(s, i) -> {values: s.values.set(i, i + 7), flags: s.flags.set(i, True)}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  seed = {values: List.repeat(n, 4), flags: List.repeat(False, 4)}
+  outputs = List.range(4).map(|i| mark(seed, i))
+  total = outputs.map(|s| s.values.sum()).sum()
+  marked = outputs.map(|s| s.flags.count(|x| x)).sum()
+  "${total} ${marked}"
+))

@@ -1,0 +1,37 @@
+# error: duplicate binding x in | at byte 71
+apply(f, x) -> f(x)
+main!(h) -> h.exit!(U8.wrap(apply(|x| apply(|y| (x = x + y x), 2), 1)))
+
+# error: duplicate binding x in | at byte 64
+apply(f, x) -> f(x)
+main!(h) -> h.exit!(U8.wrap(apply(|x| apply(|x| x, 2), 1)))
+
+# error: wrong generic callback result in apply at byte 42
+apply : (a -> b, a) -> b
+apply(f, x) -> x
+main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
+
+# error: wrong generic callback argument in apply at byte 45
+apply : (a -> b, a) -> b
+apply(f, x) -> f(0)
+main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
+
+# error: wrong generic callback result in apply at byte 49
+apply : (a -> b, a) -> b
+apply(f, x) -> f(x) + x
+main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
+
+# error: wrong generic callback argument in apply at byte 48
+apply : (a -> b, a) -> b
+apply(f, x) -> f(f(x))
+main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
+
+# error: wrong generic callback result in choose at byte 85
+choose : (a, a, a -> b, Bool) -> b
+choose(x, y, f, test) -> if test then x else f(y)
+main!(h) -> h.exit!(U8.wrap(choose(3, 7, |n| n + 1, h.args!().size() > 1)))
+
+# error: wrong generic callback result in choose at byte 85
+choose : (a, a, a -> b, Bool) -> b
+choose(x, y, f, test) -> if test then f(x) else y
+main!(h) -> h.exit!(U8.wrap(choose(3, 7, |n| n + 1, h.args!().size() > 1)))

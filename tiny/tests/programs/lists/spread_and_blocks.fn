@@ -1,0 +1,10 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|i| i + 1)
+  zs = [*xs.keep(4), 8, *xs.slice(2, 3), *xs.drop(1024)]
+  total = zs.fold_right(0, |x, s| x + 2 * s)
+  paired = zs.zip([3, 2]).fold(0, |s, (x, y)| s + x * y)
+  complete = zs.blocks(n % 5).complete.fold(0, |s, block| s + block.sum())
+  "${total} ${paired} ${complete} ${zs.concat(xs).size()}"
+))

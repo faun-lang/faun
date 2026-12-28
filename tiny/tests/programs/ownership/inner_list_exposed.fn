@@ -1,0 +1,17 @@
+# One call can expose an inner list while a later call changes both fields.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Entry = {key: Nat}
+State = {counts: List(Nat), items: List(Entry)}
+items : State -> List(Entry)
+items(s) -> s.items
+step : (State, Nat) -> State
+step(s, i) -> {counts: s.counts.append(i), items: s.items.set(i, {key: i + 3})}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  seed = {counts: List.repeat(n, 4), items: List.repeat({key: n}, 4)}
+  before = step(seed, 0)
+  old = items(before)
+  next = List.range(4).fold(before, step)
+  edits = old.set(1, {key: n + 11})
+  "${old.map(.key).sum()} ${edits.map(.key).sum()} ${next.items.map(.key).sum()} ${next.counts.sum()}"
+))

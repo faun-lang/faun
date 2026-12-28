@@ -1,0 +1,41 @@
+> ""
+> "\n"
+
+> "\n\n"
+
+
+> "one\ntwo\r\n\nend\r"
+one
+two
+
+end\r
+> "a\0b\nc"
+a\0b
+c
+> "🦌🐾\ncafé"
+🦌🐾
+café
+> "ok\n\x80\nlater"
+ok
+exit 1
+> "ok\n\xc0\x80\nlater"
+ok
+exit 1
+> "ok\n\xc2\nlater"
+ok
+exit 1
+> "ok\n\xe0\x80\x80\nlater"
+ok
+exit 1
+> "ok\n\xed\xa0\x80\nlater"
+ok
+exit 1
+> "ok\n\xf0\x80\x80\x80\nlater"
+ok
+exit 1
+> "ok\n\xf4\x90\x80\x80\nlater"
+ok
+exit 1
+> "ok\n\xff\nlater"
+ok
+exit 1

@@ -1,0 +1,28 @@
+> ""
+0
+> "\n"
+1
+> "\n\n"
+2
+> "one\ntwo\r\n\nend\r"
+14
+> "a\0b\nc"
+5
+> "🦌🐾\ncafé"
+14
+> "ok\n\x80\nlater"
+10
+> "ok\n\xc0\x80\nlater"
+11
+> "ok\n\xc2\nlater"
+10
+> "ok\n\xe0\x80\x80\nlater"
+12
+> "ok\n\xed\xa0\x80\nlater"
+12
+> "ok\n\xf0\x80\x80\x80\nlater"
+13
+> "ok\n\xf4\x90\x80\x80\nlater"
+13
+> "ok\n\xff\nlater"
+10

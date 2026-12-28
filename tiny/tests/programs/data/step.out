@@ -1,0 +1,11 @@
+> 0 arguments
+> 1 arguments
+exit 1
+> 2 arguments
+exit 2
+> 3 arguments
+exit 3
+> 6 arguments
+exit 6
+> 8 arguments
+exit 8

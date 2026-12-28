@@ -1,0 +1,10 @@
+# input: ""
+# input: "\n"
+# input: "\n\n"
+# input: "one\ntwo\r\n\nend\r"
+# input: "a\0b\nc"
+# input: "🦌🐾\ncafé"
+main!(host) -> (
+  done = host.stdin.map_lines!(host.stdout, |s| "[${s}] ${s.size()} ${-12}")
+  host.exit!(if done.is_ok() then 0 else 1)
+)

@@ -1,0 +1,13 @@
+# count: 0, 1, 2, 3, 6, 8, 25
+Tree : [Empty, Node(Nat, Tree, Tree)]
+
+grow(n, seed) -> if n == 0 then Empty else branch(n, seed)
+branch(n, seed) -> Node(seed, grow(n - 1, seed + 7), if n == 1 then Empty else grow(n - 2, seed + 2))
+mix(x, a, b) -> if a < b + 1000 then x + a + 2 * b else x + b + 3 * a
+digest(Empty) -> 0
+digest(Node(x, l, r)) -> mix(x, digest(l), digest(r))
+spine(Empty) -> 0
+spine(Node(x, _, r)) -> x + spine(r)
+score(t) -> digest(t) + 7 * spine(t)
+
+main!(h) -> h.exit!(U8.wrap(score(grow(h.args!().size(), 1))))

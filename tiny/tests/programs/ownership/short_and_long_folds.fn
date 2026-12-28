@@ -1,0 +1,18 @@
+# Short and long folds exercise both ways of keeping new entries alive.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Entry = {key: Nat}
+State = {counts: List(Nat), items: List(Entry)}
+walk : (State, Nat) -> State
+walk(s, n) -> List.range(n).fold(s, step)
+step : (State, Nat) -> State
+step(s, i) -> (
+  old = s.items.get(i).ok_or({key: i})
+  {counts: s.counts.set(i, old.key), items: s.items.append({key: old.key + 3})}
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  seed = {counts: List.repeat(n, 2048), items: List.repeat({key: n}, 4)}
+  a = walk(seed, n)
+  b = walk(a, 3)
+  "${a.items.map(.key).sum()} ${b.items.map(.key).sum()} ${b.counts.sum()} ${seed.counts.sum()}"
+))

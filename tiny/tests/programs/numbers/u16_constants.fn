@@ -1,0 +1,12 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+words : List(U16)
+words = [65535, 2, 3]
+total : (List(U16), Nat) -> Nat
+total(xs, i) -> (xs.sum() + words.get(i).ok_or(0)).to_nat()
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(U16.wrap)
+  count = Nat.from_int(Int.of_nat(n) - 3).ok_or(7)
+  value = F64.sqrt(F64.round_of_nat(count))
+  "${total(xs, n)} ${count} ${value.to_fixed(3)}"
+))

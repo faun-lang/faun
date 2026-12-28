@@ -1,0 +1,14 @@
+> 0
+True False True 0 True True
+> 1
+False False True 0 False False
+> 2
+False False False 0 False True
+> 4
+False True True 1 False True
+> 5
+False False True 0 True True
+> 10
+False True True 2 True True
+> 11
+False False True 0 False False

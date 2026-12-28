@@ -1,0 +1,15 @@
+# The last use of a record need not be the last use of a field.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+State = {values: List(Nat), flags: List(Bool)}
+mark : (State, Nat) -> State
+mark({values, flags}, i) -> {values: values.set(i, i + 10), flags: flags.set(i, True)}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  initial = {values: List.repeat(n, 4), flags: List.repeat(False, 4)}
+  first = mark(initial, 0)
+  saved_values = first.values
+  second = mark(first, 1)
+  saved_flags = second.flags
+  last = mark(second, 2)
+  "${saved_values.sum()} ${saved_flags.count(|x| x)} ${last.values.sum()} ${last.flags.count(|x| x)}"
+))

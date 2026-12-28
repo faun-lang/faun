@@ -1,0 +1,28 @@
+# run: 0, 1, 5, 100, 1000
+Tree(a) : [Empty, Node(Tree(a), a, Tree(a))].(
+  insert : (Tree(a), a) -> Tree(a) where Ordered(a)
+  insert(Empty, item) -> Node(Empty, item, Empty)
+  insert(tree is Node(left, here, right), item)
+    if item < here then Node(left.insert(item), here, right)
+    if item > here then Node(left, here, right.insert(item))
+    else tree
+
+  size : Tree(a) -> Nat
+  size(Empty) -> 0
+  size(Node(left, _, right)) -> left.size() + 1 + right.size()
+
+  height : Tree(a) -> Nat
+  height(Empty) -> 0
+  height(Node(left, _, right)) -> 1 + left.height().max(right.height())
+)
+sum : Tree(Nat) -> Nat
+sum(Empty) -> 0
+sum(Node(a, x, b)) -> sum(a) + x + sum(b)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  t = List.range(n).fold(Empty, |v, i| v.insert(i * 7919 % 1009))
+  u = List.range(n).fold(Empty, |v, i| v.insert(U32.wrap(i * 31 % 17)))
+  "${t.size()} ${t.height()} ${u.size()} ${sum(t)} ${sum(Empty)}"
+
+))

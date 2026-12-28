@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 4, 5, 16, 32, 255
+mark : (Nat, List(Bool), Nat) -> List(Bool)
+mark(_, xs, i) if i >= xs.size() then xs
+mark(step, xs, i) -> mark(step, xs.set(i, True), i + step)
+main!(h) -> h.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = mark(3, List.repeat(False, n), 1)
+  "${xs.count(|x| x)}"
+))

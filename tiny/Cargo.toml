@@ -4,42 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-
-[[bin]]
-name = "tiny"
-path = "src/main.rs"
-
-[[bin]]
-name = "tiny-barb"
-path = "src/checked.rs"
-required-features = ["barb"]
-
-[features]
-barb = ["dep:faun-barb", "dep:faun-frontend", "dep:faun-driver", "dep:mimalloc"]
+build = "build/main.rs"
 
 [dependencies]
 faun-syntax.workspace = true
 rustc-hash.workspace = true
-faun-barb = { workspace = true, optional = true }
-faun-frontend = { workspace = true, optional = true }
-faun-driver = { workspace = true, optional = true }
-mimalloc = { workspace = true, optional = true }
-
-[lints]
-workspace = true
-
-[[bin]]
-name = "tiny-core"
-path = "src/core/main.rs"
-
-[[bin]]
-name = "syntax-bench"
-path = "src/syntax-bench.rs"
-
-[[bin]]
-name = "semantic-bench"
-path = "src/semantic-bench.rs"
-required-features = ["barb"]
 
 [build-dependencies]
 faun-syntax.workspace = true
+
+[lints]
+workspace = true

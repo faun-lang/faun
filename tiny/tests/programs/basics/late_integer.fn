@@ -1,0 +1,8 @@
+# count: 0, 1, 2, 3, 6, 10
+score(x) -> left(x) + right(x)
+left(x) -> identity(x - 2) + two(3)
+right(x) -> signed(x)
+identity(x) -> x
+two(_) -> 2
+signed(_) -> Int.of_nat(3)
+main!(h) -> h.exit!(U8.wrap(score(1)))

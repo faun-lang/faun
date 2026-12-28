@@ -1,0 +1,13 @@
+# An update can receive the very row it replaces, through a separate argument.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Rows = List(List(Nat))
+change : (Rows, List(Nat), Nat) -> Rows
+change(rows, row, i) -> rows.update(i, |old| old.append(row.sum()))
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  row = List.repeat(n, 3)
+  rows = List.repeat(row, 3)
+  next = change(rows, row, n % 3)
+  ys = row.set(1, 23)
+  "${next.flatten().sum()} ${ys.sum()}"
+))

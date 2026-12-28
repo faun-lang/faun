@@ -1,0 +1,8 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = U16.wrap(n * 256)
+  b = U16.wrap(Int.of_nat(n) - 3)
+  (u, v, w) = ((a + b).to_nat(), (a - b).to_nat(), (b * b).to_nat())
+  "${u} ${v} ${w} ${a.max(b)} ${!a} ${U32.wrap(n)}"
+))

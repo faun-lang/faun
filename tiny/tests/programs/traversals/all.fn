@@ -1,0 +1,52 @@
+# Each traversal uses the library's loop.
+# run: 0, 1, 2, 3, 7, 11, 25
+length : List(a) -> Nat
+length([]) -> 0
+length([_, *more]) -> 1 + length(more)
+
+vacant([]) -> True
+vacant([_, *]) -> False
+
+change : (List(a), a -> b) -> List(b)
+change([], _) -> []
+change([x, *xs], g) -> [g(x), *change(xs, g)]
+
+combine([x, *xs], [y, *ys], g) -> [g(x, y), *combine(xs, ys, g)]
+combine(_, _, _) -> []
+
+retain : (List(a), a -> Bool) -> List(a)
+retain([], _) -> []
+retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
+
+reduce : (List(a), b, (b, a) -> b) -> b
+reduce([], initial, _) -> initial
+reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
+
+find([], _) -> False
+find([x, *xs], p) -> p(x) | find(xs, p)
+
+run([], init, _) -> (init, [])
+run([x, *xs], s, g) -> (
+  (next, v) = g(s, x)
+  (last, vs) = run(xs, next, g)
+  (last, [v, *vs])
+)
+
+scan([], _, _) -> []
+scan([x, *xs], s, g) -> (
+  step = g(s, x)
+  [step, *scan(xs, step, g)]
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  ys = change(xs, |x| x + n)
+  zs = retain(ys, |x| x % 3 != 0)
+  pairs = combine(xs, zs, |x, y| x + 2 * y)
+  sums = scan(pairs, 1, |s, x| s + x)
+  (last, seq) = run(sums, 0, |a, b| (a + b, a + 1))
+  found = find(seq, |x| x > 10)
+  value = reduce(sums, 2, |s, x| 2 * s + x)
+  empty = if vacant(sums) then 1 else 0
+  "${length(sums)} ${value} ${empty} ${last} ${found.to_nat()}"
+))

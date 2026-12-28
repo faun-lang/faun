@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (a, b, c) = List.range(n).fold((0, 1, 2), |(a, b, c), i|
+    if i % 2 == 0 then (b, c, a + 1) else (a + i, b + 3, c + 4)
+  )
+  (d, e, f, g) = n.times((a, b, c, 1.0), |(d, e, f, g)| (f, d + 1, e, g + 0.5))
+  "${a} ${b} ${c} ${d} ${e} ${f} ${g.to_fixed(2)}"
+))

@@ -1,0 +1,10 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Pair = {a: List(Nat), b: List(Nat)}
+shift : (Pair, Nat) -> Pair
+shift(pair, i) -> {a: pair.b, b: pair.a.map(|x| x + i)}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(7, 3)
+  r = List.range(n).fold({a: xs, b: xs}, shift)
+  "${r.a.sum()} ${r.b.sum()} ${xs.sum()}"
+))

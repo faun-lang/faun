@@ -1,0 +1,9 @@
+# count: 0, 1, 5
+f(n) -> n + 9
+apply(g, x) -> g(x)
+score(f, n) -> apply(|y| f(y) + n, 2)
+main!(h) -> (
+  a = h.args!().size()
+  b = a + 2
+  h.exit!(U8.wrap(score(|v| v + a + b, 3)))
+)

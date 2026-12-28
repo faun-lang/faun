@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|x| x + 2)
+  (state, ys) = xs.map_with_state(3, |s, x| (s + x, s * 2 + x))
+  a = xs.any(|x| x > 10)
+  b = xs.all(|x| x < 10)
+  "${state} ${ys.sum()} ${xs.first().ok_or(8)} ${xs.last().ok_or(9)} ${xs.is_empty().select(1, 0)} ${xs.count(|x| x % 2 == 0)} ${a.to_nat()} ${b.to_nat()}"
+))

@@ -1,0 +1,11 @@
+# Both fields of the input point at the same buffer.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+State = {left: List(Nat), right: List(Nat)}
+split : State -> State
+split(s) -> {left: s.left.set(0, 7), right: s.right.append(8)}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(n, 4)
+  s = split({left: xs, right: xs})
+  "${s.left.sum()} ${s.right.sum()} ${xs.sum()}"
+))

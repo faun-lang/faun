@@ -1,0 +1,14 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+count : List(U8) -> Nat
+count(text is [x, *]) -> (
+  run = text.keep_while(|y| x == y)
+  1 + count(text.drop(run.size()))
+)
+count([]) -> 0
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  groups = count([1, 1, 2, 1])
+  prefix = List.range(n).keep_while(|i| i < 4)
+  row = [1, 2].fold(List.range(n), |xs, x| xs.append(x))
+  "${groups} ${prefix.sum()} ${row.size()} ${row.last().ok_or(0)}"
+))

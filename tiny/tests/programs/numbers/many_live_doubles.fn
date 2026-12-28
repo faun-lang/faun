@@ -1,0 +1,30 @@
+# Keep more doubles live than there are XMM registers.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+split : F64 -> (F64, F64)
+split(x) -> (
+  a0 = (x + 0.0) * 0.25
+  a1 = (x + 1.0) * 0.25
+  a2 = (x + 2.0) * 0.25
+  a3 = (x + 3.0) * 0.25
+  a4 = (x + 4.0) * 0.25
+  a5 = (x + 5.0) * 0.25
+  a6 = (x + 6.0) * 0.25
+  a7 = (x + 7.0) * 0.25
+  a8 = (x + 8.0) * 0.25
+  a9 = (x + 9.0) * 0.25
+  a10 = (x + 10.0) * 0.25
+  a11 = (x + 11.0) * 0.25
+  a12 = (x + 12.0) * 0.25
+  a13 = (x + 13.0) * 0.25
+  a14 = (x + 14.0) * 0.25
+  a15 = (x + 15.0) * 0.25
+  a16 = (x + 16.0) * 0.25
+  a17 = (x + 17.0) * 0.25
+  sum = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17
+  (sum + a17, sum - a17)
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (a, b) = split(F64.round_of_nat(n))
+  "${a.to_fixed(5)} ${b.to_fixed(5)}"
+))

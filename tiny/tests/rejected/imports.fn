@@ -1,0 +1,250 @@
+# error: expected an integer in identity at byte 65
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(identity(True) + 1))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: cannot mix Bool and integer in add at byte 45
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(apply(add, True)))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: invalid or unsupported expression in main! at byte 85
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(identity(1, 2)))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: invalid or unsupported expression in apply at byte 42
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(apply(1, 2)))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: invalid or unsupported expression in main! at byte 79
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(apply(unknown, 2)))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: cannot mix Bool and integer in main! at byte 78
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(if 1 then 2 else 3))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: cannot mix Bool and integer in main! at byte 98
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(if True then 1 else False))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: cannot mix Bool and integer in main! at byte 81
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(True | 2))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: cannot mix Bool and integer in main! at byte 82
+import ops {apply, identity}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(False & 3))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: ops does not export private
+import ops {private}
+add(x) -> x + 1
+main!(h) -> h.exit!(U8.wrap(private(2)))
+# file: ops.fn
+export {apply, identity}
+
+apply(f, x) -> f(x)
+
+identity(x) -> x
+
+private(x) -> x
+
+# error: invalid import step
+import loop {repeat: step}
+import lib {base}
+step(x) -> x * 2
+wait(n) -> if n == 0 then False else wait(n)
+score(n) if n == 0 & wait(n) then 0
+         if n > 0 | wait(n) then apply(step, n, base(n))
+         else 1
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+# file: lib.fn
+export {base}
+import loop {repeat}
+step(x) -> x + 1
+base(n) -> repeat(step, n, 2)
+# file: loop.fn
+export {repeat}
+repeat : (Nat -> Nat, Nat, Nat) -> Nat
+repeat(f, n, x) -> if n == 0 then x else repeat(f, n - 1, f(x))
+
+# error: lib does not export step
+import loop {repeat: apply}
+import lib {base, step}
+step(x) -> x * 2
+wait(n) -> if n == 0 then False else wait(n)
+score(n) if n == 0 & wait(n) then 0
+         if n > 0 | wait(n) then apply(step, n, base(n))
+         else 1
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+# file: lib.fn
+export {base}
+import loop {repeat}
+step(x) -> x + 1
+base(n) -> repeat(step, n, 2)
+# file: loop.fn
+export {repeat}
+repeat : (Nat -> Nat, Nat, Nat) -> Nat
+repeat(f, n, x) -> if n == 0 then x else repeat(f, n - 1, f(x))
+
+# error: cannot mix Bool and integer in step at byte 64
+import loop {repeat: apply}
+import lib {base}
+step(x) -> x == 2
+wait(n) -> if n == 0 then False else wait(n)
+score(n) if n == 0 & wait(n) then 0
+         if n > 0 | wait(n) then apply(step, n, base(n))
+         else 1
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+# file: lib.fn
+export {base}
+import loop {repeat}
+step(x) -> x + 1
+base(n) -> repeat(step, n, 2)
+# file: loop.fn
+export {repeat}
+repeat : (Nat -> Nat, Nat, Nat) -> Nat
+repeat(f, n, x) -> if n == 0 then x else repeat(f, n - 1, f(x))
+
+# error: invalid call to step in score at byte 213
+import loop {repeat: apply}
+import lib {base}
+step(x, y) -> x * 2
+wait(n) -> if n == 0 then False else wait(n)
+score(n) if n == 0 & wait(n) then 0
+         if n > 0 | wait(n) then apply(step, n, base(n))
+         else 1
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+# file: lib.fn
+export {base}
+import loop {repeat}
+step(x) -> x + 1
+base(n) -> repeat(step, n, 2)
+# file: loop.fn
+export {repeat}
+repeat : (Nat -> Nat, Nat, Nat) -> Nat
+repeat(f, n, x) -> if n == 0 then x else repeat(f, n - 1, f(x))
+
+# error: cannot mix Bool and integer in main! at byte 66
+import lib {inc}
+main!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))
+# file: lib.fn
+export {inc}
+inc : Bool -> Nat
+inc(n) -> n + 1
+
+# error: cannot mix Bool and integer in main! at byte 67
+import lib {inc}
+main!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))
+# file: lib.fn
+export {inc}
+inc : Nat -> Bool
+inc(n) -> n + 1
+
+# error: mismatched signature for inc
+import lib {inc}
+main!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))
+# file: lib.fn
+export {inc}
+inc : (Nat, Nat) -> Nat
+inc(n) -> n + 1
+
+# error: signature does not match inc
+import lib {inc}
+main!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))
+# file: lib.fn
+export {inc}
+bad : Nat -> Nat
+inc(n) -> n + 1
+
+# error: unsupported or mismatched signature in main! at byte 66
+import lib {inc}
+main!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))
+# file: lib.fn
+export {inc}
+inc : Missing -> Nat
+inc(n) -> n + 1
+
+# error: missing main!
+import lib {main!} f(x) -> x
+# file: lib.fn
+export {main!} main!(h) -> h.exit!(1)

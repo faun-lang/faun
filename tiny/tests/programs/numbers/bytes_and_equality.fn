@@ -1,0 +1,10 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = U8.wrap(n)
+  word = U32.of_le_bytes(a, 0x11, 0x80, 0xff)
+  xs = List.repeat(n, 3)
+  same = xs == [n, n, n]
+  changed = xs != xs.set(1, n + 1)
+  "${word} ${a.to_nat()} ${same.select(1, 0)} ${changed.select(1, 0)}"
+))

@@ -1,0 +1,13 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Cell = {id: Nat, items: List(Nat)}
+Grid = {last: Cell, cells: List(List(Cell))}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  seed = {cells: [[{items: [1], id: 0}]], last: {id: 0, items: [2]}}
+  grid = List.range(n).fold(seed, |g, i| (
+    cell = {items: [i, i + 1], id: i}
+    {cells: [[cell], [g.last]], last: {id: i, *cell}}
+  ))
+  a = grid.cells.flatten().map(|c| c.items.sum()).sum()
+  "${a} ${grid.last.id} ${grid.last.items.sum()} ${seed.last.items.sum()}"
+))

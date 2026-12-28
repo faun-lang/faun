@@ -1,0 +1,16 @@
+# A callback can return a saved version of the state on several iterations.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+State = {values: List(Nat), flags: List(Bool)}
+apply : (Nat -> State, Nat) -> State
+apply(f, i) -> f(i)
+mark : (State, Nat) -> State
+mark(s, i) -> {values: s.values.append(i + 5), flags: s.flags.set(i, True)}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  start = {values: List.repeat(n, 3), flags: List.repeat(False, 3)}
+  state = List.range(6).fold(start, |s, i| (
+    picked = apply(|j| if j % 2 == 0 then start else s, i)
+    mark(picked, i % 3)
+  ))
+  "${state.values.sum()} ${state.flags.count(|x| x)} ${start.values.sum()} ${start.flags.count(|x| x)}"
+))

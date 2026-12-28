@@ -1,0 +1,10 @@
+# run: 0, 2, 3, 7, 14
+other : U64 -> U64
+other(n) -> n + 1
+term : U64 -> U64
+term(n) if n < 3 then U64.wrap(7)
+term(n) -> term(n - 1) + other(n - 2)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${term(U64.wrap(n))}"
+))

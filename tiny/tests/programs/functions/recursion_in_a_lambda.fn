@@ -1,0 +1,4 @@
+# count: 0
+apply(g, x) -> g(x)
+f(n) -> List.range(n).map(|x| apply(|y| x + f(x), 3)).sum()
+main!(h) -> h.exit!(U8.wrap(f(4)))

@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Token : [Gap, One(Nat), Two(Nat, Nat)]
+step : (Nat, Token) -> Result(Nat, [Limit])
+step(total, x) -> x is (
+  One(k) then Ok(total + k)
+  Two(a, b) then Ok(total + a * 10 + b)
+  _ if total > 80 then Error(Limit)
+  _ then Ok(total)
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = [Gap, One(n), Two(7, 9), Gap]
+  answer = xs.try_fold(0, step).ok_or(3)
+  "${answer} ${xs.any(|x| x is Gap).select(1, 0)}"
+))

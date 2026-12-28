@@ -1,0 +1,14 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+many : (Nat, Nat, Nat, Nat, Nat, Nat) -> (Nat, Nat)
+many(n, a, b, c, d, e) -> if n == 0 then (d, a + b + e) else many(n - 1, b, c, d, e, a + 1)
+sum : Nat -> (Nat, Nat)
+sum(n) -> if n == 0 then (1, 1) else (
+  (a, b) = sum(n - 1)
+  (a + b, a)
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (x, y) = many(n, 3, 4, 5, 6, 7)
+  (f, g) = sum(n % 16)
+  "${x} ${y} ${f} ${g}"
+))

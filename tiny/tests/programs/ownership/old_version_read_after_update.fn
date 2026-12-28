@@ -1,0 +1,12 @@
+# An update cannot discard an earlier version still readable in the same step.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  rows = List.range(n).fold(List.repeat([], 4), |grid, i| (
+    row = i % 4
+    next = grid.update(row, .append(i))
+    old = grid.get(row).ok_or([])
+    next.update(row, .append(old.size()))
+  ))
+  "${rows.flatten().sum()} ${rows.flatten().size()}"
+))

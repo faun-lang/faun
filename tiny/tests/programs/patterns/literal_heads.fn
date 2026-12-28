@@ -1,0 +1,11 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+head : List(Nat) -> Nat
+head([]) -> 7
+head([0, *]) -> 8
+head([x, *]) -> x
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = [0, 1, 2]
+  (left, right) = xs.split_at(n)
+  "${head(left)} ${head(right)} ${head(left.reverse())} ${left.concat(right).sum()}"
+))
