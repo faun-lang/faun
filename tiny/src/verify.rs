@@ -1,7 +1,7 @@
 //! Check finished SSA in tests, where every caller and callee is available.
 
 use super::{
-    Emitter,
+    Diagnostic, Emitter,
     check::{
         BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FLAGS, FOUND, INT, INTS, LAST, LONGS, NAT, NATS,
         NUM, NUMS, RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TRY_BYTES, TRY_INTS,
@@ -25,7 +25,7 @@ pub(super) struct Program {
     constants: Vec<usize>,
 }
 
-pub(super) fn build(name: &str, text: &str) -> Check<Program> {
+pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
     let package = modules::load(name, text)?;
     let files = package.index(false)?;
     let mut program = Program::default();

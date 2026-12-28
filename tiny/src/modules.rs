@@ -1,9 +1,11 @@
 //! Load each sibling once. Link imports after indexing every module so
 //! cycles can refer to functions whose bodies have not yet been read.
 use crate::{
-    Emitter, Target, front,
+    Diagnostic, Emitter, Target, front,
     index::{Index, index},
 };
+use faun_diagnostics::Source;
+use faun_syntax::SyntaxError;
 use faun_syntax::ast::{Export, Exposure, Imported, Item, Module, Name};
 use faun_syntax::lex::{self, Kind, Token};
 use rustc_hash::FxHashMap;
@@ -13,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, Diagnostic>;
 
 #[derive(Default)]
 pub(super) struct Package<'a> {
@@ -32,13 +34,19 @@ struct File<'a> {
 
 #[cfg(test)]
 fn syntax(path: &Path, source: &str) -> Result<(Module, Vec<Token>)> {
-    faun_syntax::parse_with_tokens(source).map_err(|errors| diagnostic(path, &errors))
+    faun_syntax::parse_with_tokens(source).map_err(|errors| diagnostic(path, source, errors))
 }
 
-pub(super) fn diagnostic(path: &Path, errors: &[faun_syntax::SyntaxError]) -> String {
-    let error = &errors[0];
-    let pos = error.span.start;
-    format!("{} at byte {pos}: {}", path.display(), error.message.text)
+/// Shows the first of a file's syntax errors.
+#[cold]
+pub(super) fn diagnostic(path: &Path, text: &str, errors: Vec<SyntaxError>) -> Diagnostic {
+    let first = errors.into_iter().next().expect("a syntax error");
+    let error = first.into_inner();
+    error.message.at_source(&source(path, text), error.span)
+}
+
+pub(super) fn source(path: &Path, text: &str) -> Source {
+    Source::detached(path, text.to_owned())
 }
 
 pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> {
@@ -82,7 +90,7 @@ impl<'a> Package<'a> {
             } else {
                 // Directives interleaved with definitions need the full grammar.
                 let (module, original) = faun_syntax::parse_tokens(&source, tokens)
-                    .map_err(|errors| diagnostic(&self.paths[id], &errors))?;
+                    .map_err(|errors| diagnostic(&self.paths[id], &source, errors))?;
                 self.link_names(id, &source, &module)?;
                 tokens = original;
                 parsed = Some(Box::new(module));
@@ -138,9 +146,9 @@ impl<'a> Package<'a> {
             {
                 scope
             } else {
-                let mut scope = Index::new(source, tokens, base, record_base, general);
+                let mut scope = Index::new(path, source, tokens, base, record_base, general);
                 scope.names.reserve(tokens.len() / 16);
-                scope.read(tokens, file.parsed.as_deref(), path, Vec::new())?;
+                scope.read(tokens, file.parsed.as_deref(), Vec::new())?;
                 scope
             };
             base += scope.defs.len();
@@ -163,20 +171,21 @@ impl<'a> Package<'a> {
             let def = *scope
                 .names
                 .get(name)
-                .ok_or_else(|| format!("unknown export {name}"))?;
+                .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
             if export.constructors || public.insert((id, name), def).is_some() {
-                return Err(format!("invalid export {name}"));
+                return Err(scope.at(export.name.0, format!("invalid export {name}")));
             }
         }
         for &(id, from, origin, item) in &self.imports {
             let scope = &mut scopes[id];
             let local = item.local.text(scope.source);
             let name = item.exported.text(scope.source);
-            let def = *public
-                .get(&(from, name))
-                .ok_or_else(|| format!("{} does not export {name}", origin.text(scope.source)))?;
+            let def = *public.get(&(from, name)).ok_or_else(|| {
+                let module = origin.text(scope.source);
+                scope.at(item.exported.0, format!("{module} does not export {name}"))
+            })?;
             if item.constructors || scope.names.insert(local, def).is_some() {
-                return Err(format!("invalid import {local}"));
+                return Err(scope.at(item.local.0, format!("invalid import {local}")));
             }
         }
         Ok(())
@@ -197,7 +206,7 @@ pub(super) fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> Result<()
 // Check any syntax the checker did not reach, including after a type error.
 fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
     for file in files {
-        let Some((path, count)) = file.unchecked else {
+        let Some(count) = file.unchecked else {
             continue;
         };
         if let Ok(heads) = &result {
@@ -222,7 +231,7 @@ fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
             }
         }
         faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
-            .map_err(|errors| diagnostic(path, &errors))?;
+            .map_err(|errors| file.syntax(errors))?;
     }
     result.map(|_| ())
 }
@@ -249,7 +258,7 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
 #[test]
 fn validate_skipped_clauses_and_prioritize_syntax_errors() {
     let duplicate = "f(x) if True then x else 0 f(y) -> y main!(h) -> h.exit!(1)";
-    assert!(build(duplicate).unwrap_err().contains("duplicate"));
+    assert!(build(duplicate).unwrap_err().message.contains("duplicate"));
     let invalid = "f(x) -> (x + ) main!(h) -> h.exit!(U8.wrap(missing(1)))";
     let expected = syntax(Path::new("test.fn"), invalid).err().unwrap();
     assert_eq!(build(invalid).unwrap_err(), expected);
@@ -301,7 +310,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let package = load("test.fn", source).unwrap();
     let files = package.index(false).unwrap();
     let file = &files[0];
-    let (_, deferred) = file.unchecked.unwrap();
+    let deferred = file.unchecked.unwrap();
     assert_eq!(deferred, 6);
     let signature = |name: &str| file.signature(file.defs[file.names[name].index()]).unwrap();
     assert_eq!(signature("read").args.len(), 1);
@@ -354,7 +363,7 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
     let package = load("test.fn", source).unwrap();
     let files = package.index(false).unwrap();
-    assert_eq!(files[0].unchecked.unwrap().1, 4);
+    assert_eq!(files[0].unchecked, Some(4));
     assert_eq!(files[0].defs.len(), 7);
     build(source).unwrap();
     assert!(build(&source.replace("missing(z)", "z + ")).is_err());

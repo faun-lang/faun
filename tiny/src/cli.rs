@@ -3,8 +3,10 @@ mod args;
 mod help;
 mod image;
 
-use crate::{Emitter, FunId, Ssa, Target, modules, standard};
+use crate::{Diagnostic, Emitter, FunId, Ssa, Target, modules, standard};
 use args::{Command, Parsed};
+use faun_diagnostics::colors;
+use faun_syntax::highlight::highlight;
 use std::{
     env,
     fmt::Display,
@@ -39,7 +41,7 @@ pub fn main(targets: &[&dyn Target]) -> ExitCode {
         )),
     };
     result.unwrap_or_else(|error| {
-        report(format_args!("error: {error}\n"));
+        report_error(&error);
         ExitCode::FAILURE
     })
 }
@@ -48,7 +50,7 @@ pub fn main(targets: &[&dyn Target]) -> ExitCode {
 /// with 1.
 const MISUSED: u8 = 2;
 
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, Diagnostic>;
 
 fn run(command: Command<'_>) -> Result<ExitCode> {
     match command {
@@ -117,7 +119,7 @@ impl Source {
         let Some(path) = given else {
             return Self::open(ROOT_MODULE.into()).map_err(|(path, error)| match error.kind() {
                 ErrorKind::NotFound => {
-                    "this folder has no `main.fn`, so a source file is needed".to_owned()
+                    Diagnostic::new("this folder has no `main.fn`, so a source file is needed")
                 }
                 _ => cannot_read(&path, &error),
             });
@@ -126,16 +128,17 @@ impl Source {
             ErrorKind::IsADirectory => {
                 Self::open(path.join(ROOT_MODULE)).map_err(|(file, error)| match error.kind() {
                     ErrorKind::NotFound => {
-                        format!("folder `{}` has no `main.fn`", path.display())
+                        Diagnostic::new(format!("folder `{}` has no `main.fn`", path.display()))
                     }
                     _ => cannot_read(&file, &error),
                 })
             }
             ErrorKind::NotFound => {
-                let help = with_suffix(&path).map_or_else(String::new, |meant| {
-                    format!("\n  = help: did you mean `{}`?", meant.display())
-                });
-                Err(format!("{}{help}", cannot_read(&path, &error)))
+                let error = cannot_read(&path, &error);
+                Err(match with_suffix(&path) {
+                    Some(meant) => error.help(format!("did you mean `{}`?", meant.display())),
+                    None => error,
+                })
             }
             _ => Err(cannot_read(&path, &error)),
         })
@@ -149,8 +152,8 @@ impl Source {
     }
 }
 
-fn cannot_read(path: &Path, error: &io::Error) -> String {
-    format!("cannot read `{}`: {error}", path.display())
+fn cannot_read(path: &Path, error: &io::Error) -> Diagnostic {
+    Diagnostic::new(format!("cannot read `{}`: {error}", path.display()))
 }
 
 /// Returns `hello.fn` for `hello`, if that file exists.
@@ -186,9 +189,17 @@ impl Emitter for Unwritten {
 fn print(text: impl Display) -> Result<ExitCode> {
     match write!(io::stdout(), "{text}") {
         Err(error) if error.kind() != ErrorKind::BrokenPipe => {
-            Err(format!("cannot write standard output: {error}"))
+            Err(format!("cannot write standard output: {error}").into())
         }
         _ => Ok(ExitCode::SUCCESS),
+    }
+}
+
+fn report_error(error: &Diagnostic) {
+    if colors(&io::stderr()) {
+        report(format_args!("{}\n", error.colored(highlight)));
+    } else {
+        report(format_args!("{error}\n"));
     }
 }
 

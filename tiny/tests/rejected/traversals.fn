@@ -1,58 +1,58 @@
-# error: invalid or unsupported expression in main! at byte 157
+# error: invalid or unsupported expression at main.fn:4:51
 change : (List(a), a -> b) -> List(b)
 change([], _) -> []
 change([x, *xs], g) -> [g(g(x)), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: wrong generic callback argument in reduce at byte 123
+# error: wrong generic callback argument at main.fn:3:48
 reduce : (List(a), b, (b, a) -> b) -> b
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(x, s), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: invalid or unsupported expression in main! at byte 142
+# error: invalid or unsupported expression at main.fn:4:36
 change : (List(a), a -> b) -> List(Bool)
 change([], _) -> []
 change([x, *xs], g) -> [g(x), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: invalid or unsupported expression in main! at byte 139
+# error: invalid or unsupported expression at main.fn:4:36
 change : (List(a), a -> b) -> List(a)
 change([], _) -> []
 change([x, *xs], g) -> [g(x), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: invalid or unsupported expression in main! at byte 168
+# error: invalid or unsupported expression at main.fn:4:36
 retain : (List(a), a -> Bool) -> List(b)
 retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
 main!(h) -> h.exit!(U8.wrap(retain([1], |x| x > 0).sum()))
 
-# error: invalid or unsupported expression in main! at byte 167
+# error: invalid or unsupported expression at main.fn:4:36
 retain : (List(a), a -> Nat) -> List(a)
 retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
 main!(h) -> h.exit!(U8.wrap(retain([1], |x| x > 0).sum()))
 
-# error: invalid or unsupported expression in main! at byte 158
+# error: invalid or unsupported expression at main.fn:4:36
 reduce : (List(a), b, (b, a) -> b) -> a
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: invalid or unsupported expression in main! at byte 158
+# error: invalid or unsupported expression at main.fn:4:36
 reduce : (List(a), b, (a, b) -> b) -> b
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: cannot mix Bool and integer in length at byte 80
+# error: cannot mix Bool and integer at main.fn:3:38
 length : List(a) -> Bool
 length([]) -> 0
 length([_, *more]) -> 1 + length(more)
 main!(h) -> h.exit!(U8.wrap(length([1])))
 
-# error: missing clause in length at byte 63
+# error: missing clause at main.fn:2:38
 length : List(a) -> Nat
 length([_, *more]) -> 1 + length(more)
 main!(h) -> h.exit!(U8.wrap(length([1])))

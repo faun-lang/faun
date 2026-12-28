@@ -8,7 +8,8 @@
 //! its exit status if that isn't 0.
 //!
 //! Each file in `rejected` has several programs. A line `# error:` starts each
-//! and has the message that the compiler must give. After `# file: ops.fn`
+//! and has the message that the compiler must give and its place, which counts
+//! lines from the next one. After `# file: ops.fn`
 //! comes a module that the program can import.
 //!
 //! `FAUN_BLESS=1` writes the expected results. `COMPILER=target/release/faun`
@@ -266,6 +267,17 @@ fn same(expected: &str, actual: &str) -> Check {
     Err(format!("expected\n{expected}\nbut got\n{actual}").into())
 }
 
+/// The message of an error, and the place in the source file if it has one.
+fn summary(error: &str) -> String {
+    let mut lines = error.lines();
+    let message = lines.next().unwrap_or_default();
+    let message = message.strip_prefix("error: ").unwrap_or(message);
+    let place = lines
+        .next()
+        .and_then(|l| l.trim_start().strip_prefix("--> "));
+    place.map_or_else(|| message.to_owned(), |at| format!("{message} at {at}"))
+}
+
 fn rejected(path: &Path) -> Check {
     let text = fs::read_to_string(path)?;
     let mut actual = String::new();
@@ -281,8 +293,7 @@ fn rejected(path: &Path) -> Check {
         let Err(error) = folder.compile("main.fn")? else {
             return Err(format!("this compiles:\n{program}").into());
         };
-        let error = error.strip_prefix("error: ").unwrap_or(&error).trim_end();
-        write!(actual, "# error: {error}\n{program}")?;
+        write!(actual, "# error: {}\n{program}", summary(&error))?;
     }
     if blessing() {
         return Ok(fs::write(path, actual)?);

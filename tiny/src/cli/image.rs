@@ -1,5 +1,6 @@
 //! Writes executables and runs them.
 use super::{Result, report};
+use crate::Diagnostic;
 use std::{
     env,
     ffi::OsString,
@@ -38,13 +39,10 @@ pub(super) fn write(source: &Path, output: &Path, image: &[u8]) -> Result<()> {
     result.map_err(|error| match error.kind() {
         ErrorKind::IsADirectory => {
             let inside = output.join(output.file_name().unwrap_or_else(|| "program".as_ref()));
-            format!(
-                "output `{}` is a folder\n  = help: write to another path: `-o {}`",
-                output.display(),
-                inside.display()
-            )
+            Diagnostic::new(format!("output `{}` is a folder", output.display()))
+                .help(format!("write to another path: `-o {}`", inside.display()))
         }
-        _ => format!("cannot write `{}`: {error}", output.display()),
+        _ => format!("cannot write `{}`: {error}", output.display()).into(),
     })
 }
 
@@ -82,10 +80,8 @@ fn keep_sources(source: &Path, output: &Path) -> Result<()> {
     let is_main = fs::canonicalize(source).is_ok_and(|source| source == replaced);
     let is_module = replaced.is_file() && replaced.extension() == Some("fn".as_ref());
     if is_main || is_module {
-        return Err(format!(
-            "output `{}` is a source file\n  = help: write to another path",
-            output.display()
-        ));
+        let error = Diagnostic::new(format!("output `{}` is a source file", output.display()));
+        return Err(error.help("write to another path"));
     }
     Ok(())
 }
