@@ -123,7 +123,28 @@ copy(One(a, rest)) -> One(a, copy(rest))
 
 """
 
+EQUAL = """Truth : [Free, Set(Bool), Many(Nat, Nat)].(
+  equals : (Truth, Truth) -> Bool
+)
+Mod : [Zero, Rest(Nat)].(
+  equals : (Mod, Mod) -> Bool
+  equals(a, b) -> a.value() % 5 == b.value() % 5
+
+  value : Mod -> Nat
+  value(Zero) -> 0
+  value(Rest(n)) -> n
+)
+
+truth : Nat -> Truth
+truth(n) if n % 3 == 0 then Free
+truth(n) -> if n % 3 == 1 then Set(n % 2 == 0) else Many(n, 18446744073709551616 * n)
+
+"""
+
 PROGRAMS = [
+    (EQUAL, """${truth(n) == Free} ${truth(n) == Set(True)} ${truth(n) != Many(2, 36893488147419103232)} ${
+      List.range(n).map(truth).count(|t| t == truth(n + 3))} ${Rest(n) == Zero} ${Rest(n) != Rest(6)}""",
+     [0, 1, 2, 4, 5, 10, 11]),
     (SHAPES, "${total(scene(n))} ${total(Both(scene(n + 1), Layer(Dot, scene(n + 2))))}", [0, 1, 7, 30, 95]),
     (SHAPES + SIDE, "${List.range(n).map(shape).map(side).sum()} ${area(List.range(n).fold(Dot, larger))}",
      [0, 1, 9, 40]),

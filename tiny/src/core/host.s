@@ -13,7 +13,7 @@ table:
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
   .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table
-  .long equal_words-table, extend-table, equal_numbers-table, cell-table, sort_numbers-table
+  .long equal_words-table, extend-table, equal_numbers-table, equal_values-table, cell-table, sort_numbers-table
   # Operations on numbers of any size, in big.s
   .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
   .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
@@ -28,11 +28,37 @@ equal_words:
   sete al
   ret
 
+# Values of a type whose fields are all scalars. If rdx is set, the fields are
+# numbers of any size.
+equal_values:
+  mov rax, [rdi+8]
+  cmp rax, [rsi+8]
+  jne 2f
+  cmp qword ptr [rdi-8], -1  # a constructor without fields
+  je 3f
+  mov rcx, [rdi-16]
+  sub rcx, 24
+  shr rcx, 3
+  test edx, edx
+  jnz equal_digits
+1:
+  mov rax, [rdi+rcx*8]
+  cmp rax, [rsi+rcx*8]
+  jne 2f
+  loop 1b
+3:
+  mov eax, 1
+  ret
+2:
+  xor eax, eax
+  ret
+
 # Large numbers can be equal at different addresses.
 equal_numbers:
   mov rcx, [rdi]
   cmp rcx, [rsi]
   jne 2f
+equal_digits:
 1:
   jrcxz 3f
   mov rax, [rdi+rcx*8]

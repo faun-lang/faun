@@ -21,10 +21,10 @@ pub(crate) struct Signature<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Type {
-    Data(u8),
-    Pair(u8, u8),
-    Tuple(u8, u16),
-    TryPair(u8, u8),
+    Data(u16),
+    Pair(u16, u16),
+    Tuple(u16, u16),
+    TryPair(u16, u16),
     Variable(u16, bool), // a or List(a)
     Callback(u32, u16),
 }
@@ -105,7 +105,7 @@ impl<'a> Index<'a> {
         Some(index)
     }
 
-    pub(super) fn concrete(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<u8> {
+    pub(super) fn concrete(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<u16> {
         match self.atom(tree, id, &mut Vec::new())? {
             Type::Data(t) => Some(t),
             _ => None,

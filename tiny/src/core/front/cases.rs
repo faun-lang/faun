@@ -7,8 +7,8 @@
 use super::{Arg, EXPR_DEPTH, Front, Value};
 use crate::{
     check::{
-        BOOL, EMPTY, END_LIST, INTS, LAST, NAT, NATS, PAIR, RANGE, TEXTS, TRY_PAIR, TUPLE, Ty, U64,
-        integer, numerals, payload,
+        BOOL, EMPTY, END_LIST, INT, INTS, LAST, NAT, NATS, PAIR, RANGE, TEXTS, TRY_PAIR, TUPLE, Ty,
+        U64, integer, numerals, payload,
     },
     index::Constructor,
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -856,6 +856,36 @@ impl<'a> Front<'a, '_> {
         let b = self.ssa.bind(Inst::Num(0), BOOL);
         let v = self.ssa.join(Val::NONE, (yes, [a]), (no, [b]), [BOOL]);
         Some((v, BOOL))
+    }
+
+    pub(super) fn has_constructors(&mut self, t: Ty) -> bool {
+        let t = self.types.root(t);
+        self.frame.file.constructors.iter().any(|c| c.ty == t)
+    }
+
+    /// `a == b` for a type whose fields are all scalars, with the `equals` that
+    /// the compiler derives.
+    pub(super) fn equal_values(&mut self, a: Value, b: Value) -> Option<Val> {
+        let t = self.types.root(a.1);
+        self.types.unify(b.1, t)?;
+        let file = self.frame.file;
+        let mut owners = file.methods.iter().filter(|m| m.ty == t);
+        if let Some(&own) = owners.find_map(|m| m.names.get("equals")) {
+            let (v, t) = self.invoke_values(own, &[a, b])?;
+            self.types.unify(t, BOOL)?;
+            return Some(v);
+        }
+        let fields = || {
+            file.constructors
+                .iter()
+                .filter(|c| c.ty == t)
+                .flat_map(|c| &c.fields)
+        };
+        let exact = fields().any(|t| matches!(*t, INT | NAT));
+        let fits = |t: Ty| t == BOOL || integer(t) && exact == matches!(t, INT | NAT);
+        fields().all(|&t| fits(t)).then_some(())?;
+        let exact = self.ssa.int(exact.into());
+        Some(self.ssa.host(Host::EqualValues, &[a.0, b.0, exact], BOOL))
     }
 
     /// Build a value from fields that are already checked.

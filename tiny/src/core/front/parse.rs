@@ -1511,6 +1511,11 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f.join(left.0, (yes, a), (no, b)).ok_or(());
         }
         let b = rhs(f)?;
+        if matches!(op, Bin::Eq | Bin::Ne) && f.has_constructors(left.1) {
+            let equal = f.equal_values(left, b).ok_or(())?;
+            let expect = f.ssa.int(i64::from(op == Bin::Eq));
+            return Ok((f.ssa.binary(Bin::Eq, equal, expect, BOOL), BOOL));
+        }
         let methods = &f.frame.file.methods;
         if let Some(owner) = methods.iter().find(|m| m.ty == f.types.root(left.1)) {
             let name = match op {

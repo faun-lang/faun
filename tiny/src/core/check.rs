@@ -23,7 +23,7 @@ tags!(TRY_INTS + (BYTES - INTS); TRY_BYTES, TRY_PAIR);
 
 // Each nesting level has one slot per kind of word or record layout.
 pub(super) const RECORD: Ty = 24;
-pub(super) const END_RECORD: Ty = RECORD + 31;
+pub(super) const END_RECORD: Ty = RECORD + 2047;
 tags!(END_RECORD + 1; INTS, NATS, BYTES, SHORTS, DWORDS, LONGS, NUMS, DOUBLES, FLAGS, RECORDS);
 pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
 pub(super) const STRIDE: Ty = END_RECORDS + 1 - INTS;
@@ -31,7 +31,7 @@ pub(super) const END_LIST: Ty = INTS + 4 * STRIDE - 1;
 pub(super) const ROWS: Ty = END_LIST + 1;
 pub(super) const TRY_RECORD: Ty = ROWS + 1;
 pub(super) const LAST: Ty = TRY_RECORD + END_RECORD - RECORD;
-const _: () = assert!(LAST < 254);
+const _: () = assert!(LAST < 0xfffe);
 
 /// The first type of a record whose uses can still decide its numerals.
 const OPEN: Ty = 1 << 30;

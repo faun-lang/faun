@@ -67,7 +67,7 @@ pub(crate) fn wide(index: u32) -> usize {
 
 /// A concrete checker type, or a marker for a forward or diverging call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Repr(u8);
+pub(crate) struct Repr(u16);
 
 impl Default for Repr {
     fn default() -> Self {
@@ -78,15 +78,15 @@ impl Default for Repr {
 impl Repr {
     pub(crate) const DOUBLE: Self = Self::of(F64);
     pub(crate) const TREE: Self = Self::of(DATA);
-    pub(crate) const NEVER: Self = Self(254);
-    pub(crate) const PENDING: Self = Self(255);
+    pub(crate) const NEVER: Self = Self(0xfffe);
+    pub(crate) const PENDING: Self = Self(0xffff);
     /// A wrapping machine word, including a length or an index that the
     /// compiler counts itself. A value of a narrower type is one too.
     pub(crate) const WORD: Self = Self::of(U64);
 
     pub(crate) const fn of(ty: Ty) -> Self {
         debug_assert!(ty <= LAST);
-        Self(ty as u8)
+        Self(ty as u16)
     }
 
     pub(crate) fn ty(self) -> Ty {
@@ -335,6 +335,7 @@ routines! {
     EqualWords(ANY, ANY) -> BOOL,
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
+    EqualValues(ANY, ANY, INDEX) -> BOOL,
     Cell(INDEX) -> ANY,
     SortNumbers(LIST, NATS) -> LIST,
 }

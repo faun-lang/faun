@@ -6,7 +6,7 @@ use crate::{
         TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals, scalar,
     },
     index::Index,
-    ssa::{Host, Val, narrow, wide},
+    ssa::{Host, Val, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
@@ -22,29 +22,31 @@ pub(super) fn shape(t: Ty) -> i64 {
     }
 }
 
-/// One bit for each record type that a loop can't free precisely. The
-/// collector frees values that can contain others of their own type.
-pub(super) fn linked(files: &[Index<'_>]) -> u32 {
-    let bit = |t: Ty| match leaf(t) {
-        t @ RECORD..=END_RECORD => 1 << (t - RECORD),
-        _ => 0,
-    };
-    let mut linked = 0;
+fn contains(linked: &[bool], t: Ty) -> bool {
+    matches!(leaf(t), RECORD..=END_RECORD) && linked[wide(leaf(t) - RECORD)]
+}
+
+/// Which record types a loop can't free precisely. The collector frees values
+/// that can contain others of their own type.
+pub(super) fn linked(files: &[Index<'_>]) -> Vec<bool> {
+    let mut linked = vec![false; files.iter().map(|f| f.records.len()).sum()];
     loop {
-        let before = linked;
+        let mut changed = false;
         for file in files {
             for c in &file.constructors {
                 if c.fields.iter().any(|&t| !scalar(t)) {
-                    linked |= bit(c.ty);
+                    linked[wide(c.ty - RECORD)] = true;
                 }
             }
             for (i, fields) in file.records.iter().enumerate() {
-                if fields.iter().any(|f| linked & bit(f.1) != 0) {
-                    linked |= bit(file.record_base + narrow(i));
+                let slot = wide(file.record_base - RECORD) + i;
+                if !linked[slot] && fields.iter().any(|f| contains(&linked, f.1)) {
+                    linked[slot] = true;
+                    changed = true;
                 }
             }
         }
-        if linked == before {
+        if !changed {
             return linked;
         }
     }
@@ -52,7 +54,7 @@ pub(super) fn linked(files: &[Index<'_>]) -> u32 {
 
 impl<'a> Front<'a, '_> {
     pub(super) fn is_linked(&self, t: Ty) -> bool {
-        matches!(leaf(t), RECORD..=END_RECORD) && self.linked >> (leaf(t) - RECORD) & 1 != 0
+        contains(&self.linked, t)
     }
 
     // What a field holds, or a list in it, with the type that the value alone

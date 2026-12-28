@@ -330,7 +330,7 @@ python3 tiny/ownership.py "$stock" "$tiny"
 
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
-The output checks compare 39 unchanged programs with stock Faun on
+The output checks compare 40 unchanged programs with stock Faun on
 small inputs. Those stop at eight for Deriv, Fannkuch Redux and N-Queens,
 which take many times longer for each larger size. The checks also compare the saved answer at each program's
 check size. For stdin programs the harness calls the benchmark
@@ -382,7 +382,7 @@ the right the checker keeps the grouping and passes the scalar fields
 as separate loop parameters. A function can return a longer tuple of
 one scalar type in an array. The caller reads out the fields.
 
-The index assigns up to 32 record layouts across the package. Each has
+The index assigns up to 2,048 record layouts across the package. Each has
 up to 14 word-sized fields. Aliases can share a layout. A nominal
 wrapper gets its own layout and method scope. A record literal evaluates
 its fields in source order and stores them in declaration order. A spread
@@ -677,8 +677,8 @@ simple(e) -> e
 
 A program can declare several types like this one, and they can refer to each
 other. A constructor takes up to 100 fields. A field can be a number, a
-string, a list, a record or another data type. Each type uses one of the 32
-record layouts.
+string, a list, a record or another data type. `==` compares values if the
+fields are all integers and Booleans, or calls the type's own `equals`.
 
 A value is a pointer to a cell with the constructor's index and then the
 fields. A constructor without fields is a constant in the executable. A type

@@ -18,7 +18,7 @@ bedcov bilateral-grid binary-trees blake3 blur camera-pipe conjugate-gradient cr
 dijkstra edit-distance expression-problem fannkuch-redux fibonacci graph histogram iterators
 jacobi-2d local-laplacian lz77 mandelbrot matmul merge-sort n-body nl-means nqueens
 particles primes quicksort raytrace rbtree regex-nfa run-length sha256 shortest-path
-spectral-norm sudoku union-find varint
+sort-shapes spectral-norm sudoku union-find varint
 """.split()
 
 

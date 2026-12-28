@@ -108,7 +108,7 @@ struct Front<'a, 's> {
     known: Vec<((Val, u32), Val)>,
     rests: Vec<cases::Rest<'a>>,
     /// Types with a constructor that contains a pointer, or that contain one.
-    linked: u32,
+    linked: Vec<bool>,
     consumers: Vec<(usize, u16, crate::standard::Op)>,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
