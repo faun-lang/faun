@@ -3,8 +3,9 @@ use super::{Arg, Front, Value};
 use crate::{
     check::{
         EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RECORD, ROWS, STRIDE, TEXT, TEXTS,
-        TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals,
+        TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals, scalar,
     },
+    index::Index,
     ssa::{Host, Val, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
@@ -21,7 +22,44 @@ pub(super) fn shape(t: Ty) -> i64 {
     }
 }
 
+fn contains(linked: &[bool], t: Ty) -> bool {
+    // The rest are generic types.
+    matches!(leaf(t), RECORD..=END_RECORD)
+        && linked.get(wide(leaf(t) - RECORD)).copied().unwrap_or(true)
+}
+
+/// Which record types a loop can't free precisely. The collector frees values
+/// that can contain others of their own type.
+pub(super) fn linked(files: &[Index<'_>]) -> Vec<bool> {
+    let mut linked = vec![false; files.iter().map(|f| f.records.len()).sum()];
+    loop {
+        let mut changed = false;
+        for file in files {
+            for c in &file.constructors {
+                let generic = file.generics.iter().any(|g| g.0 == c.ty);
+                if generic || c.fields.iter().any(|&t| !scalar(t)) {
+                    linked[wide(c.ty - RECORD)] = true;
+                }
+            }
+            for (i, fields) in file.records.iter().enumerate() {
+                let slot = wide(file.record_base - RECORD) + i;
+                if !linked[slot] && fields.iter().any(|f| contains(&linked, f.1)) {
+                    linked[slot] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return linked;
+        }
+    }
+}
+
 impl<'a> Front<'a, '_> {
+    pub(super) fn is_linked(&self, t: Ty) -> bool {
+        contains(&self.linked, t)
+    }
+
     // What a field holds, or a list in it, with the type that the value alone
     // gives it. The field was declared with type `t`.
     fn holds(&mut self, (v, u): Value, t: Ty) -> Option<Ty> {
@@ -55,7 +93,8 @@ impl<'a> Front<'a, '_> {
         if integer(declared) {
             return self.types.numeral();
         }
-        let Some(fields) = self.fields(declared) else {
+        // Constructors name the types of their fields.
+        let Some(fields) = self.fields(declared).filter(|f| !f[0].0.is_empty()) else {
             return declared;
         };
         let fields = fields
@@ -197,7 +236,8 @@ impl<'a> Front<'a, '_> {
         self.eat(Dot)?;
         let name = self.take(Ident)?;
         if self.take(faun_syntax::lex::Kind::CallParen).is_some() {
-            let method = self.frame.file.methods.iter().find(|m| m.ty == t)?;
+            let owner = self.types.template(t);
+            let method = self.frame.file.methods.iter().find(|m| m.ty == owner)?;
             return self.call(*method.names.get(name)?, Some((v, t)), next);
         }
         self.field(v, t, name).map(|(_, field)| field)

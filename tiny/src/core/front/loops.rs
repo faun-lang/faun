@@ -104,6 +104,12 @@ impl Front<'_, '_> {
     /// Resolve a record or the leaf type of a nested list at a call boundary.
     pub(super) fn settle(&mut self, (v, t): Value, expected: Ty) -> Option<Ty> {
         let t = self.types.root(t);
+        if self.types.has_arguments(t) {
+            if !matches!(expected, NUM) {
+                self.types.unify(t, expected)?;
+            }
+            return self.types.fix(t);
+        }
         let link = if Types::is_open(t) {
             t
         } else if inner(t).is_some() {
@@ -627,13 +633,8 @@ impl Front<'_, '_> {
                 width: 1,
             }),
         }
-        let slots = &mut self.members[base..];
-        let mut dynamic = init.1 == TUPLE || op == TryEach;
-        for field in slots {
-            field.value.1 = self.types.open(field.value.1);
-            dynamic |= matches!(self.types.layout(field.value.1), RECORD..=ROWS | EMPTY);
-        }
-        let checkpoint = dynamic.then(|| self.ssa.checkpoint());
+        let dynamic = init.1 == TUPLE || op == TryEach;
+        let checkpoint = self.restores(base, dynamic).then(|| self.ssa.checkpoint());
         let rows = self.row_slot(&self.members[base..]).filter(|_| folding);
         let (header, i) = self.loop_header(base, op, bound, zero, rows.is_some(), init);
         let rows = rows.map(|slot| (slot, self.ssa.checkpoint(), self.ssa.row_updates));
@@ -652,6 +653,20 @@ impl Front<'_, '_> {
             checkpoint,
             rows,
         })
+    }
+
+    /// Whether each step can free what it allocated. Only the collector can
+    /// free values that link to others of their type.
+    fn restores(&mut self, base: usize, mut dynamic: bool) -> bool {
+        let mut linked = false;
+        for i in base..self.members.len() {
+            let t = self.types.open(self.members[i].value.1);
+            self.members[i].value.1 = t;
+            let layout = self.types.layout(t);
+            dynamic |= matches!(layout, RECORD..=ROWS | EMPTY);
+            linked |= self.is_linked(layout);
+        }
+        dynamic && !linked
     }
 
     fn row_slot(&self, slots: &[Member]) -> Option<usize> {
@@ -1036,14 +1051,10 @@ impl Front<'_, '_> {
         }
         if let [v] = &args[..] {
             if self.kind() == Dot {
-                let t = self.types.root(v.1);
-                if matches!(t, INTS..=END_LIST | RANGE | EMPTY) {
-                    return self.list_method(*v, next);
-                }
-                if matches!(self.types.layout(t), RECORD..=END_RECORD) {
-                    return self.project(v.0, t, next);
-                }
-                return self.numeric_method(*v, next);
+                return self.method_of(*v, next);
+            }
+            if let Some(c) = self.constructor() {
+                return self.construct_from(c, args);
             }
             if let Some(tag @ (ty::U8 | ty::U16 | ty::U32 | ty::STR)) = self.take(TypeIdent) {
                 if tag == ty::STR {
@@ -1059,6 +1070,17 @@ impl Front<'_, '_> {
             return None;
         };
         self.invoke_values(def, args)
+    }
+
+    fn method_of(&mut self, (v, t): Value, next: u16) -> Option<Value> {
+        let t = self.types.root(t);
+        if matches!(t, INTS..=END_LIST | RANGE | EMPTY) {
+            return self.list_method((v, t), next);
+        }
+        if matches!(self.types.layout(t), RECORD..=END_RECORD) {
+            return self.project(v, t, next);
+        }
+        self.numeric_method((v, t), next)
     }
 
     pub(super) fn invoke_values<const N: usize>(

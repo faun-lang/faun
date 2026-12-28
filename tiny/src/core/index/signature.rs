@@ -1,7 +1,7 @@
 //! Parameter types and the result occupy consecutive slots in the file.
-use super::{Def, Index};
+use super::{Def, Index, SCHEMA};
 use crate::check::{BOOL, DATA, END_LIST, F64, INT, NAT, RECORD, TEXT, Ty, U8, U16, U32, U64};
-use crate::{standard::ty, wide};
+use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
     ast,
     ast::{Tree, TypeId},
@@ -25,15 +25,27 @@ pub(crate) struct Signature<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Type {
-    Data(u8),
-    Pair(u8, u8),
-    Tuple(u8, u16),
-    TryPair(u8, u8),
+    Data(u16),
+    Pair(u16, u16),
+    Tuple(u16, u16),
+    TryPair(u16, u16),
     Variable(u16, bool), // a or List(a)
     Callback(u32, u16),
+    /// A list of another type.
+    List(u32),
+    /// A generic type, followed by its arguments.
+    Applied(u32, u16),
 }
 
 impl Signature<'_> {
+    pub(crate) fn applied(&self, start: u32, count: u16) -> (Ty, &[Type]) {
+        applied(self.types, start, count)
+    }
+
+    pub(crate) fn inner(&self, at: u32) -> Type {
+        self.types[wide(at)]
+    }
+
     pub(crate) fn traversal(&self, op: crate::standard::Op) -> Option<bool> {
         use crate::standard::Op::{Fold, KeepIf, Map};
         use Type::{Callback, Data, Variable as V};
@@ -65,6 +77,14 @@ impl Signature<'_> {
         let types = &self.types[wide(start)..];
         (&types[..usize::from(n)], types[usize::from(n)])
     }
+}
+
+fn applied(types: &[Type], start: u32, count: u16) -> (Ty, &[Type]) {
+    let types = &types[wide(start)..][..=usize::from(count)];
+    let Type::Data(ty) = types[0] else {
+        unreachable!("the first is the generic type");
+    };
+    (ty.into(), &types[1..])
 }
 
 impl<'a> Index<'a> {
@@ -117,14 +137,17 @@ impl<'a> Index<'a> {
         Some(index)
     }
 
-    pub(super) fn concrete(&self, tree: &Tree, id: TypeId) -> Option<u8> {
+    pub(super) fn concrete(&mut self, tree: &Tree, id: TypeId) -> Option<u16> {
         match self.atom(tree, id, &mut Vec::new())? {
             Type::Data(t) => Some(t),
             _ => None,
         }
     }
 
-    fn atom(&self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+    fn atom(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+        if let Some(fields) = self.record_fields(tree, id) {
+            return Some(Type::Data(self.layout(fields, false)?.try_into().ok()?));
+        }
         let (name, arguments) = named(self.source, tree[id])?;
         if let [item] = tree[arguments]
             && name == ty::LIST
@@ -135,10 +158,24 @@ impl<'a> Index<'a> {
                     let list = crate::front::loops::list_of(t.into())?;
                     Some(Type::Data(list.try_into().ok()?))
                 }
-                _ => None,
+                inner => {
+                    self.signatures.push(inner);
+                    Some(Type::List(narrow(self.signatures.len() - 1)))
+                }
             };
         }
-        arguments.is_empty().then_some(())?;
+        if !arguments.is_empty() {
+            let ty = self.scalar(name)?;
+            let parameters = self.generics.iter().find(|g| g.0 == ty)?.1;
+            (arguments.len() == parameters).then_some(())?;
+            let mut args = vec![Type::Data(ty.try_into().ok()?)];
+            for &id in &tree[arguments] {
+                args.push(self.atom(tree, id, vars)?);
+            }
+            let start = narrow(self.signatures.len());
+            self.signatures.extend(args);
+            return Some(Type::Applied(start, parameters.try_into().ok()?));
+        }
         if name.starts_with(char::is_lowercase) {
             let i = vars.iter().position(|&v| v == name).unwrap_or_else(|| {
                 vars.push(name);
@@ -148,6 +185,37 @@ impl<'a> Index<'a> {
         }
         let ty = self.scalar(name)?;
         Some(Type::Data(ty.try_into().ok()?))
+    }
+
+    /// The type of a constructor's field.
+    pub(super) fn schema(
+        &mut self,
+        tree: &Tree,
+        id: TypeId,
+        params: ast::Run<ast::Name>,
+    ) -> Option<Ty> {
+        let mut vars: Vec<_> = tree[params].iter().map(|p| p.text(self.source)).collect();
+        let declared = vars.len();
+        let t = self.atom(tree, id, &mut vars)?;
+        (vars.len() == declared).then_some(())?;
+        if let Type::Data(t) = t {
+            return Some(t.into());
+        }
+        self.signatures.push(t);
+        Some(SCHEMA | narrow(self.signatures.len() - 1))
+    }
+
+    pub(crate) fn schema_type(&self, t: Ty) -> Type {
+        self.signatures[wide(t & !SCHEMA)]
+    }
+
+    /// The types that signatures and constructors refer to.
+    pub(crate) fn all_types(&self) -> Signature<'_> {
+        Signature {
+            args: &[],
+            result: Type::Data(0),
+            types: &self.signatures,
+        }
     }
 
     // All Result signatures share one nullary error constructor.
@@ -181,7 +249,7 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn tuple(&self, tree: &Tree, fields: &[TypeId], result: bool) -> Option<Type> {
+    fn tuple(&mut self, tree: &Tree, fields: &[TypeId], result: bool) -> Option<Type> {
         let &[a, b, ref rest @ ..] = fields else {
             return None;
         };
@@ -199,7 +267,8 @@ impl<'a> Index<'a> {
     }
 
     pub(super) fn types(&mut self, tree: &Tree, sig: ast::SignatureDecl) -> Option<u32> {
-        (sig.constraints.is_empty() && sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
+        // Each instance checks the operations that a constraint allows.
+        (sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
         let start = self.signatures.len();
         let args = &tree[sig.ty.parameters];
         self.signatures

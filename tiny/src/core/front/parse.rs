@@ -1,6 +1,7 @@
 use super::{
     Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, Output, READY,
     Resolution, STARTED, Value,
+    cases::{Checks, Failed},
 };
 use crate::standard::{Op, ty};
 use crate::{
@@ -71,7 +72,10 @@ impl<'a> Front<'a, '_> {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
-        if d.matched {
+        if d.cases() && self.data.is_none() {
+            return self.cases(d.end());
+        }
+        if d.matched() {
             return self.matching(d.end(), u64::MAX);
         }
         if d.second() != 0 {
@@ -383,7 +387,7 @@ impl<'a> Front<'a, '_> {
         let start = self.frame.at;
         self.bindings(next)?;
         let block = self.frame.at != start;
-        let mut v = self.expr(next)?;
+        let mut v = self.lines(next)?;
         if !block && self.eat(Comma).is_some() {
             let b = self.expr(next)?;
             if self.eat(Comma).is_some() && self.kind() != RParen {
@@ -402,7 +406,39 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn expr(&mut self, limit: u16) -> Option<Value> {
-        faun_syntax::expression(&mut Reader::new(self, limit)?, true).ok()
+        self.expression(limit, true)
+    }
+
+    fn expression(&mut self, limit: u16, conditional: bool) -> Option<Value> {
+        let base = self.locals.len();
+        let mut reader = Reader::new(self, limit)?;
+        let value = faun_syntax::expression(&mut reader, conditional).ok()?;
+        let failed = reader.failed;
+        self.checked(value, failed, base)
+    }
+
+    /// The last expression of a block, or a condition before `else return`.
+    pub(super) fn line(&mut self, limit: u16, failed: &mut Failed) -> Option<Value> {
+        let mut reader = Reader::new(self, limit)?;
+        let value = faun_syntax::expression(&mut reader, true).ok()?;
+        if let Some(checks) = reader.failed {
+            failed.append(*checks);
+        }
+        Some(value)
+    }
+
+    /// Go on only if a condition holds, with the names it binds.
+    pub(super) fn condition(&mut self, limit: u16, failed: &mut Failed) -> Option<()> {
+        let mut reader = Reader::new(self, limit)?;
+        let (test, ty) = faun_syntax::expression(&mut reader, false).ok()?;
+        if let Some(checks) = reader.failed {
+            failed.append(*checks);
+        }
+        if test != Val::NONE {
+            self.types.unify(ty, BOOL)?;
+            self.check(test, failed);
+        }
+        Some(())
     }
 
     fn operand(&mut self, next: u16) -> Option<Value> {
@@ -468,27 +504,28 @@ impl<'a> Front<'a, '_> {
         Some(self.with_items(id, ty, item))
     }
 
-    fn branch(&mut self, limit: u16) -> Option<Value> {
-        faun_syntax::expression(&mut Reader::new(self, limit)?, false).ok()
+    pub(super) fn branch(&mut self, limit: u16) -> Option<Value> {
+        self.expression(limit, false)
     }
 
     pub(super) fn guards(&mut self, limit: u16, end: usize, remaining: u64) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.eat(KwIf)?;
-        let (test, ty) = self.branch(next)?;
-        self.types.unify(ty, BOOL)?;
+        let (base, known) = (self.locals.len(), self.known.len());
+        let mut failed = Failed::default();
+        self.condition(next, &mut failed)?;
         let early = end == 0 && self.eat(Kind::KwReturn).is_some();
-        let yes = self.ssa.start();
+        let yes = self.ssa.block();
         let a = if early {
             self.expr(next)?
         } else {
             self.eat(KwThen)?;
             self.branch(next)?
         };
-        let no = self.ssa.start();
+        self.locals.truncate(base);
+        let no = self.otherwise(&failed)?;
         let b = if early {
-            self.bindings(next)?;
-            self.expr(next)?
+            self.lines(next)?
         } else if self.kind() == KwIf {
             self.guards(next, end, remaining)?
         } else if self.eat(KwElse).is_some() {
@@ -506,7 +543,8 @@ impl<'a> Front<'a, '_> {
         } else {
             return self.types.fail("missing else or final clause");
         };
-        self.join(test, (yes, a), (no, b))
+        self.known.truncate(known);
+        self.join(Val::NONE, (yes, a), (no, b))
     }
 
     pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, Val)> {
@@ -576,7 +614,7 @@ impl<'a> Front<'a, '_> {
         Some((arg, v))
     }
 
-    fn literal(&mut self, token: Token, source: &str, negative: bool) -> Option<Value> {
+    pub(super) fn literal(&mut self, token: Token, source: &str, negative: bool) -> Option<Value> {
         let word = token.text(source);
         let numeral = |kind| Numeral {
             span: token.span(),
@@ -810,8 +848,8 @@ impl<'a> Front<'a, '_> {
                 return Some(v);
             }
             self.consumers.pop();
-            if self.kind() == Kind::KwIs {
-                v = self.match_value(v, depth)?;
+            if self.eat(Kind::KwIs).is_some() {
+                v = self.arms(v, depth)?;
             }
             self.eat(Comma)?;
             v
@@ -841,7 +879,7 @@ impl<'a> Front<'a, '_> {
             spill.resize(arity, Arg::Data(INT));
             &mut spill[..]
         };
-        let eager = receiver.is_some() || d.matched || file.origin.is_some();
+        let eager = receiver.is_some() || d.matched() || file.origin.is_some();
         let base = self.inputs.len();
         for (i, arg) in args.iter_mut().enumerate() {
             *arg = if let (0, Some(v)) = (i, receiver) {
@@ -879,7 +917,7 @@ impl<'a> Front<'a, '_> {
                 .iter()
                 .enumerate()
                 .all(|(j, a)| j == i || matches!(*a, Arg::Data(t) if self.word(t) || t == BOOL))
-            && !self.definition(target).1.matched
+            && !self.definition(target).1.matched()
         {
             // Captures travel after the ordinary parameters of a direct call.
             let captured = self.slots(args[i]);
@@ -1036,6 +1074,7 @@ struct Reader<'r, 'a, 's> {
     next: u16,
     remaining: u16,
     previous: Option<BinaryOp>,
+    failed: Checks,
 }
 
 impl<'r, 'a, 's> Reader<'r, 'a, 's> {
@@ -1046,6 +1085,7 @@ impl<'r, 'a, 's> Reader<'r, 'a, 's> {
             next,
             remaining: next.min(254),
             previous: None,
+            failed: None,
         })
     }
 }
@@ -1069,7 +1109,12 @@ impl ExpressionParser for Reader<'_, '_, '_> {
     }
 
     fn is_pattern(&mut self, v: Value) -> Result<Value, ()> {
-        self.front.match_value(v, self.next).ok_or(())
+        let f = &mut *self.front;
+        f.frame.at += 1;
+        if f.has_arms() {
+            return f.arms(v, self.next).ok_or(());
+        }
+        f.matches(v, self.failed.get_or_insert_default()).ok_or(())
     }
 
     #[inline]
@@ -1085,33 +1130,68 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         }
         self.remaining -= 1;
         let f = &mut *self.front;
-        let rhs = |f: &mut Front<'_, '_>| {
-            let mut right = Reader::new(f, self.next).ok_or(())?;
-            let value = infix.right(&mut right)?;
-            if right.previous.is_some_and(conflicts) {
-                return Err(());
+        if op == Bin::And && f.types.root(left.1) == BOOL {
+            if left.0 != Val::NONE {
+                f.check(left.0, self.failed.get_or_insert_default());
             }
-            Ok(value)
-        };
-        if matches!(op, Bin::And | Bin::Or) && {
+            let (value, failed) = right(f, self.next, infix)?;
+            if let Some(checks) = failed {
+                self.failed.get_or_insert_default().append(*checks);
+            }
+            f.types.unify(value.1, BOOL).ok_or(())?;
+            return Ok((value.0, BOOL));
+        }
+        // Only `&` can follow a test whose names stay in scope.
+        let base = f.locals.len();
+        let left = f.checked(left, self.failed.take(), base).ok_or(())?;
+        let logical = matches!(op, Bin::And | Bin::Or) && {
             let t = f.types.root(left.1);
             !integer(t) && !f.types.undecided(t)
-        } {
-            f.types.unify(left.1, BOOL).ok_or(())?;
-            let yes = f.ssa.start();
-            let (a, no, b) = if op == Bin::Or {
-                let a = (f.ssa.bind(Inst::Num(1), BOOL), BOOL);
-                (a, f.ssa.start(), rhs(f)?)
-            } else {
-                let a = rhs(f)?;
-                let no = f.ssa.start();
-                (a, no, (f.ssa.bind(Inst::Num(0), BOOL), BOOL))
-            };
-            return f.join(left.0, (yes, a), (no, b)).ok_or(());
+        };
+        if logical {
+            return either_side(f, (op, left), self.next, infix);
         }
-        let b = rhs(f)?;
+        let b = operand(f, self.next, infix)?;
         f.infix(op, left, b).ok_or(())
     }
+}
+
+/// `a & b` or `a | b`, which reads `b` only if `a` doesn't decide it.
+fn either_side(
+    f: &mut Front<'_, '_>,
+    (op, left): (Bin, Value),
+    next: u16,
+    infix: Infix,
+) -> Result<Value, ()> {
+    f.types.unify(left.1, BOOL).ok_or(())?;
+    let yes = f.ssa.start();
+    let (a, no, b) = if op == Bin::Or {
+        let a = (f.ssa.bind(Inst::Num(1), BOOL), BOOL);
+        (a, f.ssa.start(), operand(f, next, infix)?)
+    } else {
+        let a = operand(f, next, infix)?;
+        let no = f.ssa.start();
+        (a, no, (f.ssa.bind(Inst::Num(0), BOOL), BOOL))
+    };
+    f.join(left.0, (yes, a), (no, b)).ok_or(())
+}
+
+fn operand(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<Value, ()> {
+    let base = f.locals.len();
+    let (value, failed) = right(f, next, infix)?;
+    f.checked(value, failed, base).ok_or(())
+}
+
+/// The operand after an operator, with the checks that it depends on.
+fn right(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<(Value, Checks), ()> {
+    let mut reader = Reader::new(f, next).ok_or(())?;
+    let op = infix.op;
+    let value = infix.right(&mut reader)?;
+    let conflicts = |other| faun_syntax::have_no_order(op, other);
+    if reader.previous.is_some_and(conflicts) {
+        return Err(());
+    }
+    Ok((value, reader.failed))
 }
 
 impl From<BinaryOp> for Bin {
@@ -1141,8 +1221,14 @@ impl From<BinaryOp> for Bin {
 impl Front<'_, '_> {
     #[inline]
     fn infix(&mut self, op: Bin, left: Value, b: Value) -> Option<Value> {
+        if matches!(op, Bin::Eq | Bin::Ne) && self.has_constructors(left.1) {
+            let equal = self.equal_values(left, b)?;
+            let expect = self.ssa.int(i64::from(op == Bin::Eq));
+            return Some((self.ssa.binary(Bin::Eq, equal, expect, BOOL), BOOL));
+        }
         let methods = &self.frame.file.methods;
-        if let Some(owner) = methods.iter().find(|m| m.ty == self.types.root(left.1)) {
+        let template = self.types.template(left.1);
+        if let Some(owner) = methods.iter().find(|m| m.ty == template) {
             let name = match op {
                 Bin::Add => "add",
                 Bin::Sub => "sub",

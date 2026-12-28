@@ -94,10 +94,22 @@ impl Front<'_, '_> {
         Some(())
     }
 
+    // Whether the bracket here closes just before the call does.
+    fn closes_argument(&self) -> bool {
+        let mut depth = 0usize;
+        let rest = &self.frame.file.tokens[self.frame.at..];
+        let end = rest.iter().position(|t| {
+            depth += usize::from(t.kind.is_opening());
+            depth -= usize::from(t.kind.is_closing());
+            depth == 0
+        });
+        end.is_some_and(|i| matches!(rest[i + 1].kind, RParen | Comma))
+    }
+
     // Stream a literal list directly. A formatted float need not become a string.
     pub(super) fn print_lines(&mut self) -> Option<()> {
         use faun_syntax::lex::Kind::{LBracket, RBracket};
-        if self.kind() != LBracket {
+        if self.kind() != LBracket || !self.closes_argument() {
             let list = self.typed(TEXTS, EXPR_DEPTH)?;
             let n = self.bound(list);
             let zero = self.ssa.int(0);
@@ -150,7 +162,14 @@ impl Front<'_, '_> {
             } else {
                 self.eat(InterpolationStart)?;
                 let (v, t) = self.expr(next)?;
-                let t = self.types.root(t);
+                let (v, t) = match self.types.root(t) {
+                    BOOL => {
+                        let [yes, no] = ["True", "False"]
+                            .map(|s| self.ssa.literal(s.bytes().map(i64::from), TEXT));
+                        (self.ssa.select(v, yes, no, TEXT), TEXT)
+                    }
+                    t => (v, t),
+                };
                 if direct && t == F64 {
                     self.print_fixed(v)?;
                     self.eat(InterpolationEnd)?;

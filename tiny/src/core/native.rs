@@ -17,10 +17,21 @@ use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 7;
+const HEAP_WORDS: i32 = 12;
 
 // In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
+
+// The registers that allocating a record changes: rax, rcx, rsi, rdi and r13.
+const ALLOCATE: u32 = 1 << 13 | 1 << 7 | 1 << 6 | 1 << 1 | 1;
+
+const fn changes(routine: Host) -> u32 {
+    if matches!(routine, Host::RecordAlloc | Host::Cell) {
+        ALLOCATE
+    } else {
+        WORDS
+    }
+}
 
 #[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
 const fn host(routine: Host) -> usize {
@@ -87,6 +98,10 @@ impl Code {
         for _ in 0..HEAP_WORDS {
             self.put([0x6a, 0]); // heap state below argc
         }
+        // Let the stack grow to 128 MB: setrlimit(RLIMIT_STACK, [limit, limit]).
+        self.put([0x5e, 0x5e]); // pop rsi twice
+        self.put([0x54, 0x5e, 0x6a, 3, 0x5f, 0xb0, 160, 0x0f, 0x05]);
+        self.put([0xb8, 0, 0, 0, 8, 0x50, 0x50, 0x31, 0xc0]);
         self.put([0x49, 0x89, 0xe7]); // mov r15,rsp
     }
 
@@ -225,6 +240,10 @@ impl Code {
         match self.homes.loc(item) {
             Loc::Xmm(x) => self.sse(0xf2, STORE_DOUBLE, x, to),
             Loc::Reg(r) => self.op(STORE, r, to),
+            Loc::Num(n) => {
+                self.put(n.to_le_bytes());
+                self.op(0xc7, 0, to);
+            }
             _ => {
                 self.op(STORE, RAX, Rm::Mem(R14, 0));
                 self.fetch(item, RAX);
@@ -238,11 +257,7 @@ impl Code {
         self.homes.begin(f);
         self.labels.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
-            // Jumps skip a join that only forwards its values.
-            if index > 0
-                && f.forwards(block)
-                && !matches!(block.end, End::Jump(to, _) if to.index() < index)
-            {
+            if index > 0 && self.skips(f, index) {
                 self.labels[index] = self.out.position();
                 continue;
             }
@@ -274,6 +289,21 @@ impl Code {
         }
     }
 
+    /// Whether jumps skip a block, because it only forwards its values.
+    fn skips(&self, f: &Ssa, index: usize) -> bool {
+        let block = &f.blocks[index];
+        f.forwards(block)
+            && match block.end {
+                // Only a branch can go to a block without parameters. The code
+                // that follows then has to be what the block jumps to.
+                End::Jump(to, _) => {
+                    to.index() > index
+                        && (!block.params.is_empty() || self.falls_through(destination(f, to)))
+                }
+                _ => true,
+            }
+    }
+
     // Emit the terminator first. A branch can consume a comparison, and
     // a return can consume a call. Emit the instructions that remain.
     fn block(&mut self, f: &Ssa, index: usize) {
@@ -281,7 +311,7 @@ impl Code {
         let code = &f.code[block.range()];
         let code = match block.end {
             End::Return(args) => self.leave(f, code, f.args(args)),
-            End::Branch(test, yes, no) => self.branch(index, code, test, yes, no),
+            End::Branch(test, yes, no) => self.branch(index, code, test, yes, destination(f, no)),
             End::Jump(to, args) => {
                 let to = destination(f, to);
                 let target = &f.blocks[to.index()];
@@ -367,12 +397,17 @@ impl Code {
         code
     }
 
+    /// Whether the code written last, which runs next, belongs to a block.
+    fn falls_through(&self, to: BlockId) -> bool {
+        self.labels[to.index()] == self.out.position()
+    }
+
     fn edge(&mut self, f: &Ssa, index: usize, to: BlockId, values: &[Val]) {
         let target = &f.blocks[to.index()];
         if to.index() < index {
             return self.repeat(f, index, to.index(), values);
         }
-        if !falls_through(f, index, to.index()) {
+        if !self.falls_through(to) {
             self.jump(None, self.labels[to.index()]);
         }
         for (p, &v) in target.params().zip(values) {
@@ -467,7 +502,9 @@ impl Code {
             Inst::Call(target, args) => {
                 self.call(value, target.index(), f.args(args), WORDS | DOUBLES);
             }
-            Inst::Host(routine, args) => self.call(value, host(routine), f.args(args), WORDS),
+            Inst::Host(routine, args) => {
+                self.call(value, host(routine), f.args(args), changes(routine));
+            }
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
@@ -613,11 +650,4 @@ fn destination(f: &Ssa, mut target: BlockId) -> BlockId {
             _ => return target,
         }
     }
-}
-
-// No jump is needed when the blocks in between have no code.
-fn falls_through(f: &Ssa, index: usize, target: usize) -> bool {
-    f.blocks[index + 1..target]
-        .iter()
-        .all(|b| matches!(b.end, End::Jump(to, _) if to.index() > index) && f.forwards(b))
 }

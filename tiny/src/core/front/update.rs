@@ -1,27 +1,19 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, END_RECORD, END_RECORDS, FLAGS, INT, INTS, RECORD, RECORDS, STRIDE, Ty};
+use crate::check::{
+    BOOL, END_RECORD, END_RECORDS, FLAGS, INT, INTS, RECORD, RECORDS, STRIDE, Ty, scalar,
+};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
     Host, Inst, Ssa, Val,
 };
 
-const fn scalar(t: Ty) -> bool {
-    matches!(t, INT..=BOOL)
-}
-
 // Higher values keep their copy. A loop back edge borrows every capture.
 fn bit(v: Val) -> u128 {
     let v = v.index();
     if v < 128 { 1 << v } else { 0 }
-}
-
-// Layouts are closed before use. An element cannot contain the outer
-// list of its own type, even through an intermediate record.
-const fn element(t: Ty, list: Ty) -> bool {
-    matches!(list, RECORDS..=END_RECORDS) && list - STRIDE == t
 }
 
 #[derive(Default)]
@@ -57,6 +49,12 @@ fn list_slots(args: &[Arg]) -> Option<u128> {
 }
 
 impl Front<'_, '_> {
+    // A record can't contain a list of its own type, even through another
+    // record, but a type with constructors can.
+    fn is_item(&self, t: Ty, list: Ty) -> bool {
+        matches!(list, RECORDS..=END_RECORDS) && list - STRIDE == t && !self.is_linked(t)
+    }
+
     pub(super) fn transfer(&self, id: usize, result: Type) -> Option<Transfer> {
         let args = &self.args[self.instances[id].args()];
         let (out, second) = match result {
@@ -81,18 +79,18 @@ impl Front<'_, '_> {
             }
             if rest
                 .iter()
-                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(t, *list)))
+                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || self.is_item(t, *list)))
             {
                 if out == *list && second.is_none_or(scalar) {
                     return Some(Lists(1, 0));
                 }
-                if element(out, *list) && second == Some(*list) {
+                if self.is_item(out, *list) && second == Some(*list) {
                     return Some(Lists(1, 1));
                 }
             }
         }
         second.is_none().then_some(())?;
-        let read_only = |a: &Arg| matches!(*a, Arg::Data(t) if scalar(t) || element(out, t));
+        let read_only = |a: &Arg| matches!(*a, Arg::Data(t) if scalar(t) || self.is_item(out, t));
         if self.plain(out) || args.iter().all(read_only) {
             return Some(Borrow);
         }

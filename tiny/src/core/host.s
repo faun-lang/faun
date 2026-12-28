@@ -1,7 +1,7 @@
 # Linux x86-64. Ordinary calls save live registers. r15 points to argc.
 .intel_syntax noprefix
 .text
-# Seven words of allocator state below argc.
+# Twelve words of allocator state below argc. The last five are for collect.s.
 .set free, -8
 .set live, -16
 .set recent, -24
@@ -9,8 +9,13 @@
 .set slots, -40
 .set cursor, -48
 .set limit, -56
+.set region, -64
+.set pages, -72  # the next free page
+.set budget, -80  # pages to allocate before the next collection
+.set chunks, -88  # how many are in use
+.set empty, -96  # no chunk before this one is empty
 # Each entry gives the routine and the start of the code it needs.
-# host.s uses big.s and heap.s. Big integers need only the heap.
+# host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg
   .irp name, \names
     .short \name-table, \first-table
@@ -30,7 +35,9 @@ table:
   entries host_start, from_ascii, number_text, split_text, read_line, read_all
   entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
   entries host_start, floor, sort, trim, copy_state, keep_state
-  entries host_start, extend, equal_numbers, sort_numbers
+  entries host_start, extend, equal_numbers, equal_values
+  entries collect_start, cell
+  entries host_start, sort_numbers
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
@@ -46,11 +53,37 @@ equal_words:
   sete al
   ret
 
+# Values of a type whose fields are all scalars. If rdx is set, the fields are
+# numbers of any size.
+equal_values:
+  mov rax, [rdi+8]
+  cmp rax, [rsi+8]
+  jne 2f
+  cmp qword ptr [rdi-8], -1  # a constructor without fields
+  je 3f
+  mov rcx, [rdi-16]
+  sub rcx, 24
+  shr rcx, 3
+  test edx, edx
+  jnz equal_digits
+1:
+  mov rax, [rdi+rcx*8]
+  cmp rax, [rsi+rcx*8]
+  jne 2f
+  loop 1b
+3:
+  mov eax, 1
+  ret
+2:
+  xor eax, eax
+  ret
+
 # Large numbers can be equal at different addresses.
 equal_numbers:
   mov rcx, [rdi]
   cmp rcx, [rsi]
   jne 2f
+equal_digits:
 1:
   jrcxz 3f
   mov rax, [rdi+rcx*8]
@@ -651,6 +684,14 @@ array:
   mov [r15+large], rax
   jmp 2f
 1:
+  mov rax, rsi
+  shr rax, 12
+  sub [r15+budget], rax
+  jns 1f
+  cmp qword ptr [r15+region], 0
+  je 1f
+  call collect
+1:
   call allocate
   mov [rdi], rsi
 2:
@@ -709,6 +750,9 @@ restore:
   mov [r15+large], rdi
   jmp 1b
 6:
+  mov rax, rsi
+  shr rax, 12
+  add [r15+budget], rax
   mov eax, 11
   syscall
   jmp 1b
@@ -894,6 +938,7 @@ slice:
   jmp copy_range
 
 # One free list per size. Each slot holds its size and the next free slot.
+# This changes only rax, rcx, rsi, rdi and r13.
 record:
   mov r13, rdi
   mov rdi, [r15+slots]
@@ -904,6 +949,12 @@ record:
   mov [r15+slots], rdi
 1:
   add rdi, rsi
+.ifdef STRESS
+  cmp qword ptr [r15+region], 0
+  je 4f
+  call collect
+4:
+.endif
   mov rcx, [rdi]
   jrcxz 2f
   mov rax, [rcx+8]
@@ -911,12 +962,38 @@ record:
   mov rdi, rcx
   jmp link_array
 2:
-  mov rcx, rsi
-  shr rcx, 3
-  dec rcx
-  call allocate_words
-  mov [rdi], rsi
-  jmp link_array
+  .irp reg, rdx,r8,r9,r10,r11
+    push \reg
+  .endr
+  dec qword ptr [r15+budget]
+  jns 4f
+  cmp qword ptr [r15+region], 0
+  je 4f
+  call collect
+  cmp qword ptr [rdi], 0
+  jne 7f
+4:
+  push rdi
+  call page
+  lea rcx, [rdi+4096]
+  xor edx, edx
+5:
+  sub rcx, rsi
+  mov [rcx], rsi
+  mov rax, rcx
+  sub rax, rsi
+  cmp rax, rdi
+  mov [rcx+8], rdx
+  mov rdx, rcx
+  jae 5b
+  pop rdi
+  mov [rdi], rdx
+7:
+  .irp reg, r11,r10,r9,r8,rdx
+    pop \reg
+  .endr
+  sub rdi, rsi
+  jmp 1b
 
 # A flat state holds lists of scalars and lists of plain records. When
 # little has been allocated since the checkpoint, keep all recent plain

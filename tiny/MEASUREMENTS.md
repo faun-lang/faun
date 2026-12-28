@@ -1,5 +1,44 @@
 # Native benchmark measurements
 
+## Several data types
+
+The compiler can now build programs with several data types, fields of any
+type, type parameters and nested patterns. That adds six benchmarks to the 34
+that `a045f445c` builds: Deriv, Expression Problem, Merge Sort, N-Queens, Rbtree
+and Sort Shapes. All 699 outputs on small inputs match stock Faun. We used Linux
+x86-64, Rust 1.99.1, release builds and benchmarks `88f7d1b`.
+
+The table gives median times of five or nine runs in milliseconds. These programs
+allocate more memory than stock because freed cells wait for the
+[collector](CORE.md#collecting-garbage), while stock reuses them immediately.
+
+| Program | Size | Stock | tiny-core | Ratio | Peak memory, MB |
+|---|---:|---:|---:|---:|---:|
+| Deriv | 10 | 1,090 | 1,618 | 1.5 | 383 and 535 |
+| Expression Problem | 22 | 311 | 492 | 1.6 | 161 and 280 |
+| N-Queens | 11 | 24 | 45 | 1.9 | 14 and 17 |
+| Sort Shapes | 1,000,000 | 155 | 293 | 1.9 | 15 and 122 |
+| Rbtree | 1,000,000 | 352 | 1,186 | 3.4 | 39 and 246 |
+| Merge Sort | 1,000,000 | 145 | 634 | 4.4 | 14 and 241 |
+
+We also built each of the other 34 programs 120 times with `6497b8655` and with
+data types merged into it, using the `tiny` profile, and the matching functions
+60 times. The order was random and the times are medians in milliseconds on one
+logical CPU. A shorter run also gave a ratio of 1.005 for the programs.
+
+| Input | Before | After | Median ratio |
+|---|---:|---:|---:|
+| 34 benchmark programs | 1.736 | 1.748 | 1.005 |
+| 2,047 functions that match a tree | 7.208 | 7.420 | 1.029 |
+
+We ran each of those 34 programs 11 times, and 31 times where that showed a
+large change. Regex NFA takes less than half as long as before, and CRC32 takes
+10% less time. The repeat didn't confirm any of the increases.
+
+Of 500 random programs from seeds 500000 and 510000, 454 ran like stock, 40
+were unsupported and 6 were invalid. For the last 200 the compiler was built
+with `TINY_STRESS=1`, which collects at every small allocation.
+
 ## Sharing aggregate layouts and storage
 
 We compared `99969761c` with `0cd5d9c1d` on Linux x86-64 with Rust

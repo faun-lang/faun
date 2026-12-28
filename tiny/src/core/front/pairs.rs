@@ -2,7 +2,9 @@
 use super::{Arg, DefId, Front, Output, Type, Value};
 use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
 use crate::ssa::{Val, narrow, wide};
-use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
+use faun_syntax::lex::Kind::{
+    CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, TypeIdent, Wild,
+};
 
 // A group starts at its first field. Its width includes any group
 // nested on the right. For example (a, (b, c, d)) has widths 4, 3, 0, 0.
@@ -105,6 +107,11 @@ impl Front<'_, '_> {
         if self.kind() == LBrace {
             return self.record_pattern(value);
         }
+        if !matches!(self.kind(), Ident | LParen)
+            || self.kind() == LParen && !matches!(value.1, TUPLE | PAIR)
+        {
+            return self.certainly(value);
+        }
         if self.eat(LParen).is_some() {
             return self.tuple_pattern(value);
         }
@@ -121,21 +128,27 @@ impl Front<'_, '_> {
         Some(())
     }
 
+    /// Field `i` of a tuple, stored at `at`, and whether it is a group that
+    /// contains the remaining fields.
+    pub(super) fn member(&self, i: usize, at: usize) -> (Value, bool) {
+        let Member { value, width } = self.members[at];
+        if i == 0 || width == 0 {
+            return (value, false);
+        }
+        let t = if width == 2 { PAIR } else { TUPLE };
+        ((Val::new(at), t), true)
+    }
+
     fn tuple_pattern(&mut self, (v, t): Value) -> Option<()> {
         matches!(t, TUPLE | PAIR).then_some(())?;
         let base = self.locals.len();
         for (i, k) in self.components(v).enumerate() {
             self.separator(i)?;
-            if i > 0 && self.members[k].width != 0 {
-                let nested = if self.members[k].width == 2 {
-                    PAIR
-                } else {
-                    TUPLE
-                };
-                self.pattern((Val::new(k), nested))?;
+            let (value, last) = self.member(i, k);
+            self.pattern(value)?;
+            if last {
                 break;
             }
-            self.pattern(self.members[k].value)?;
         }
         for i in base..self.locals.len() {
             if self.locals[base..i].iter().any(|x| x.0 == self.locals[i].0) {
@@ -151,6 +164,14 @@ impl Front<'_, '_> {
             let tokens = &self.frame.file.tokens[start..];
             let width = match self.kind() {
                 Ident | Wild => 1,
+                TypeIdent if tokens.get(1)?.kind == CallParen => {
+                    let mut depth = 0;
+                    let end = tokens[1..].iter().position(|t| {
+                        depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
+                        depth == 0
+                    });
+                    end? + 2
+                }
                 LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
                 LParen if tokens.get(2)?.kind == Comma => {
                     let mut depth = 0;

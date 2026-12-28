@@ -16,7 +16,7 @@ use faun_syntax::{
 };
 use rustc_hash::FxHashMap;
 pub(crate) use signature::{Signature, Type, named};
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, iter::once, ops::Range, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(u32);
@@ -33,12 +33,26 @@ impl DefId {
 pub(crate) struct Methods<'a> {
     pub(crate) name: &'a str,
     pub(crate) ty: Ty,
-    pub(crate) body: std::ops::Range<usize>,
+    pub(crate) body: Range<usize>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
 }
 
+/// A value has its constructor's place in the type, then the fields.
+pub(crate) struct Constructor<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) ty: Ty,
+    pub(crate) index: u32,
+    /// A field that uses a type parameter has `SCHEMA` and then its place in the
+    /// file's signature types.
+    pub(crate) fields: Vec<Ty>,
+}
+
+pub(crate) const SCHEMA: Ty = 1 << 31;
+
 #[derive(Default)]
 pub(crate) struct Index<'a> {
+    /// Whether the one recursive type is stored like any other.
+    pub(crate) general: bool,
     pub(crate) source: &'a str,
     pub(crate) origin: Option<&'static standard::Entry>,
     pub(crate) base: usize,
@@ -49,7 +63,9 @@ pub(crate) struct Index<'a> {
     pub(crate) record_base: Ty,
     pub(crate) records: Vec<Vec<(&'a str, Ty)>>,
     pub(crate) methods: Vec<Methods<'a>>,
-    pub(crate) constructors: Vec<(&'a str, Ty, Vec<Ty>)>,
+    pub(crate) constructors: Vec<Constructor<'a>>,
+    /// Types with parameters, and how many.
+    pub(crate) generics: Vec<(Ty, usize)>,
     aliases: Vec<(&'a str, Ty)>,
     pub(crate) error_tag: Option<&'a str>,
     signatures: Vec<Type>,
@@ -59,7 +75,7 @@ pub(crate) struct Index<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
-    pub(crate) matched: bool,
+    patterns: u8, // MATCHED and CASES
     pub(crate) traversal: Option<standard::Op>,
     start: u32,
     end: u32,
@@ -67,6 +83,11 @@ pub(crate) struct Def {
     second: u32,               // second constructor clause, or zero
     pub(crate) signature: u32, // signature index plus one, or zero
 }
+
+// Whether a clause has a pattern for a list, a number or a built-in tag, and
+// whether one has a declared constructor or alternatives.
+const MATCHED: u8 = 1;
+const CASES: u8 = 2;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -78,16 +99,24 @@ impl Def {
         }
     }
 
+    pub(crate) const fn matched(self) -> bool {
+        self.patterns & MATCHED != 0
+    }
+    pub(crate) const fn cases(self) -> bool {
+        self.patterns & CASES != 0
+    }
+
     fn extend(&mut self, source: &str, tokens: &[Token], clause: Self, constructor: bool) {
         if self.second == 0 && constructor {
             self.second = clause.start;
         }
+        self.patterns |= clause.patterns & CASES;
         if clause.end == 0 {
             return;
         }
 
         // A further clause invalidates any earlier match.
-        if self.matched {
+        if self.matched() {
             let split = self.end() - self.start();
             let body = &tokens[self.start()..clause.end()];
             self.traversal = standard::traversal(source, body, split);
@@ -124,8 +153,9 @@ pub(crate) fn index<'a>(
     base: usize,
     path: &'a Path,
     record_base: Ty,
+    general: bool,
 ) -> Option<Index<'a>> {
-    let mut file = Index::new(source, tokens, base, record_base);
+    let mut file = Index::new(source, tokens, base, record_base, general);
     let (mut lambdas, literals) = file.scan(tokens)?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
@@ -200,11 +230,11 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
         match token.kind {
             RParen | RBrace => depth += 1,
             RBracket => {
-                d.matched = true;
+                d.patterns |= MATCHED;
                 depth += 1;
             }
             Star | Colon if depth > 1 => (),
-            Number | KwIs if depth > 0 => d.matched = true,
+            Number | KwIs if depth > 0 => d.patterns |= MATCHED,
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
                 // In `then f(x) if ...`, the call belongs to the previous
@@ -227,6 +257,31 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
         }
     }
     None
+}
+
+/// The name and number of parameters of each sum, as in `Tree : [` or
+/// `Tree(a) : [`. The tokens in `skip` contain only functions.
+fn sums(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
+    let sum = |colon: usize| {
+        let head = &tokens[..colon];
+        let i = head
+            .iter()
+            .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
+        let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
+        let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
+        (head[i].kind == TypeIdent && whole).then_some((i, parameters))
+    };
+    let mut found = Vec::new();
+    let mut start = 0;
+    for body in skip.iter().chain(once(&(tokens.len()..0))) {
+        for (i, pair) in tokens[start..body.start].windows(2).enumerate() {
+            if pair[1].kind == LBracket && pair[0].kind == Colon {
+                found.extend(sum(start + i));
+            }
+        }
+        start = body.end;
+    }
+    found
 }
 
 impl<'a> Index<'a> {
@@ -285,22 +340,26 @@ impl<'a> Index<'a> {
             // A parenthesized type before an arrow has no clause head.
             return (guard || signature.is_some()).then_some(guarded);
         };
-        self.declare(d, signature.take(), guarded || d.matched)
+        self.declare(d, signature.take(), guarded || d.matched())
             .ok()?;
         let first = self.tokens[d.start() + 2];
-        if d.matched
+        if d.matched()
             || first.kind == TypeIdent
                 && !self.data.is_some_and(|data| {
                     let tag = first.text(self.source);
                     tag == data.empty || tag == data.node
                 })
+            || self.data.is_none()
+                && self.tokens[d.start()..i]
+                    .iter()
+                    .any(|t| t.kind == TypeIdent)
         {
             self.defs.last_mut()?.end = 0;
         }
         Some(guard)
     }
 
-    fn record_fields(&self, tree: &ast::Tree, id: ast::TypeId) -> Option<Vec<(&'a str, Ty)>> {
+    fn record_fields(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<Vec<(&'a str, Ty)>> {
         let ast::Type::Record {
             fields,
             open: false,
@@ -320,37 +379,71 @@ impl<'a> Index<'a> {
             .collect()
     }
 
-    // Finite sums use a nominal record with an inaccessible tag followed
-    // by scalar fields. Only the successful branch reads those fields.
-    fn sum(&mut self, tree: &ast::Tree, d: ast::DataDecl) -> Result<(), String> {
-        use crate::check::{BOOL, F64, INT, NAT, U8, U16, U32, U64};
-        let base = self.constructors.len();
-        let ty = self.record_base + narrow(self.records.len());
-        for c in &tree[d.constructors()] {
-            let name = c.name.text(self.source);
-            if self.constructors.iter().any(|v| v.0 == name) {
-                return Err("duplicate constructor".into());
+    // Name every sum before reading any fields, because types can refer to
+    // each other. A file with a single small recursive type can count
+    // references to it instead.
+    fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), String> {
+        let sums = sums(tokens, skip);
+        let Some(&(first, parameters)) = sums.first() else {
+            return Ok(());
+        };
+        if sums.len() == 1 && parameters == 0 && !self.general {
+            if self.data.is_some() {
+                return Ok(());
             }
-            let mut fields = Vec::new();
-            for &field in &tree[c.fields] {
-                let Some(t @ (BOOL | F64 | INT | NAT | U8 | U16 | U32 | U64)) =
-                    self.concrete(tree, field).map(Ty::from)
-                else {
-                    self.constructors.truncate(base);
-                    return Ok(());
-                };
-                fields.push(t);
+            let end = tokens[first..].iter().position(|t| t.kind == RBracket);
+            let end = first + end.ok_or("unclosed type")? + 1;
+            let text = tokens[first].span().through(tokens[end - 1].span());
+            self.data = Self::recursive(text.text(self.source));
+            if self.data.is_some() {
+                return Ok(());
             }
-            self.constructors.push((name, ty, fields));
         }
-        self.add_record(d.name.text(self.source), vec![("", U64)], true)?;
+        for (i, parameters) in sums {
+            let name = tokens[i].text(self.source);
+            if self.aliases.iter().any(|a| a.0 == name) {
+                return Err(format!("duplicate type {name}"));
+            }
+            // The empty names keep a record literal from having this type.
+            let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
+            if parameters > 0 {
+                self.generics.push((ty, parameters));
+            }
+        }
         Ok(())
     }
 
-    pub(crate) fn constructor(&self, name: &str) -> Option<(i64, Ty, &[Ty])> {
-        let i = self.constructors.iter().position(|v| v.0 == name)?;
-        let (_, ty, fields) = &self.constructors[i];
-        (fields.len() < 14).then_some((i.try_into().ok()?, *ty, fields))
+    // Leave out a type with an unsupported field until something uses it.
+    fn sum(&mut self, tree: &ast::Tree, d: ast::DataDecl) -> Option<Ty> {
+        let name = d.name.text(self.source);
+        let ty = self.aliases.iter().find(|a| a.0 == name)?.1;
+        let mut constructors = Vec::new();
+        let mut pointer = false;
+        for (i, c) in tree[d.constructors()].iter().enumerate() {
+            let fields = tree[c.fields]
+                .iter()
+                .map(|&t| self.schema(tree, t, d.params))
+                .collect::<Option<Vec<_>>>()?;
+            (fields.len() <= 100).then_some(())?;
+            pointer |= fields.iter().any(|&t| !crate::check::scalar(t));
+            constructors.push(Constructor {
+                name: c.name.text(self.source),
+                ty,
+                index: narrow(i),
+                fields,
+            });
+        }
+        if pointer {
+            let slot = wide(ty - self.record_base);
+            self.records[slot].push(("", ty));
+        }
+        self.constructors.extend(constructors);
+        Some(ty)
+    }
+
+    pub(crate) fn constructor(&self, name: &str) -> Option<&Constructor<'a>> {
+        let mut found = self.constructors.iter().filter(|c| c.name == name);
+        found.next().filter(|_| found.next().is_none())
     }
 
     // Named wrappers have distinct layouts, even when their fields match.
@@ -368,19 +461,23 @@ impl<'a> Index<'a> {
         fields: Vec<(&'a str, Ty)>,
         nominal: bool,
     ) -> Result<Ty, String> {
-        let new = self.record_base + narrow(self.records.len());
         let ty = self
-            .layouts()
-            .find(|&(_, f)| !nominal && f == fields)
-            .map_or(new, |(ty, _)| ty);
-        if ty > crate::check::END_RECORD {
-            return Err("too many record layouts".into());
-        }
-        if ty == new {
-            self.records.push(fields);
-        }
+            .layout(fields, nominal)
+            .ok_or("too many record layouts")?;
         self.aliases.push((name, ty));
         Ok(ty)
+    }
+
+    fn layout(&mut self, fields: Vec<(&'a str, Ty)>, nominal: bool) -> Option<Ty> {
+        let new = self.record_base + narrow(self.records.len());
+        let mut layouts = self.layouts();
+        if !nominal && let Some((ty, _)) = layouts.find(|&(_, f)| f == fields) {
+            return Some(ty);
+        }
+        drop(layouts);
+        (new <= crate::check::END_RECORD).then_some(())?;
+        self.records.push(fields);
+        Some(new)
     }
 
     pub(crate) fn text(&self, start: usize, end: usize) -> &'a str {
@@ -388,8 +485,15 @@ impl<'a> Index<'a> {
         first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
-    pub(super) fn new(source: &'a str, tokens: &'a [Token], base: usize, record_base: Ty) -> Self {
+    pub(super) fn new(
+        source: &'a str,
+        tokens: &'a [Token],
+        base: usize,
+        record_base: Ty,
+        general: bool,
+    ) -> Self {
         Self {
+            general,
             source,
             base,
             record_base,
@@ -413,6 +517,7 @@ impl<'a> Index<'a> {
             .chunk_by(|a, b| a.end() == b.begin())
             .map(|group| group[0].begin()..group.last().unwrap().end())
             .collect();
+        self.declare_types(tokens, &skip)?;
         let mut cursor = 0;
         let mut result = Ok(());
         let callbacks = source.contains('|');
@@ -471,11 +576,14 @@ impl<'a> Index<'a> {
                     let name = a.name.text(self.source);
                     if let Some(t) = self.concrete(tree, a.ty) {
                         self.aliases.push((name, t.into()));
-                    } else if let Some(fields) = self.record_fields(tree, a.ty) {
-                        self.add_record(name, fields, false)?;
                     }
                 }
-                Item::Data(d) if d.params.is_empty() => self.add_data(module, cursor, d)?,
+                Item::Data(d)
+                    if d.params.is_empty()
+                        || matches!(d.representation, DataRepresentation::Sum(_)) =>
+                {
+                    self.add_data(module, cursor, d)?;
+                }
                 _ => (),
             }
             continues = false;
@@ -520,16 +628,13 @@ impl<'a> Index<'a> {
                 self.add_record(name, fields, true)?
             }
             DataRepresentation::Sum(_) if self.data.is_none() => {
-                self.data = Data::read(self.source, tree, d);
-                if self.data.is_none() && d.methods.is_empty() {
-                    return self.sum(tree, d);
-                }
-                if self.data.is_none() || d.methods.is_empty() {
+                let Some(ty) = self.sum(tree, d) else {
                     return Ok(());
-                }
-                crate::check::DATA
+                };
+                ty
             }
-            DataRepresentation::Sum(_) => return Ok(()),
+            DataRepresentation::Sum(_) if d.methods.is_empty() => return Ok(()),
+            DataRepresentation::Sum(_) => crate::check::DATA,
         };
         // Methods share the file's definition IDs with ordinary functions.
         let begin = *cursor;
@@ -576,7 +681,7 @@ impl<'a> Index<'a> {
         let source = entry.code().1;
         let tokens = faun_syntax::lex::lex(source).ok()?;
         let mut def = Def::new(0, tokens.len() - 1, entry.arity.into());
-        def.matched = entry.matched;
+        def.patterns = u8::from(entry.matched) * MATCHED;
         let mut file = Self {
             base,
             source,
@@ -624,7 +729,7 @@ impl<'a> Index<'a> {
             token_at(clause.span.end),
             arity,
         );
-        d.matched = patterns.iter().any(|&p| match module.tree[p] {
+        let matched = patterns.iter().any(|&p| match module.tree[p] {
             Pattern::As { .. } | Pattern::List { .. } | Pattern::Number { .. } => true,
             Pattern::Constructor { name, .. } => {
                 use crate::standard::ty::{ERROR, FALSE, OK, SUCC, TRUE};
@@ -632,6 +737,8 @@ impl<'a> Index<'a> {
             }
             _ => false,
         });
+        let cases = patterns.iter().any(|&p| self.has_cases(&module.tree, p));
+        d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
         if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
             d.signature = self.types(&module.tree, sig).unwrap_or(u32::MAX);
@@ -641,6 +748,28 @@ impl<'a> Index<'a> {
             || patterns
                 .iter()
                 .any(|&p| !matches!(module.tree[p], Pattern::Bind(_) | Pattern::Wild(_))))
+    }
+
+    fn has_cases(&self, tree: &ast::Tree, p: ast::PatternId) -> bool {
+        match tree[p] {
+            Pattern::Constructor { name, fields, .. } => {
+                let name = name.text(self.source);
+                self.constructors.iter().any(|c| c.name == name)
+                    || tree[fields].iter().any(|&p| self.has_cases(tree, p))
+            }
+            Pattern::Tuple { members, .. } => tree[members].iter().any(|&p| {
+                !matches!(tree[p], Pattern::Bind(_) | Pattern::Wild(_)) || self.has_cases(tree, p)
+            }),
+            Pattern::As { pattern, .. } | Pattern::Paren { pattern, .. } => {
+                self.has_cases(tree, pattern)
+            }
+            // Built-in tags in a list need these clauses too.
+            Pattern::List { elements, .. } => tree[elements].iter().any(|&p| {
+                matches!(tree[p], Pattern::Constructor { .. }) || self.has_cases(tree, p)
+            }),
+            Pattern::Or { .. } => true,
+            _ => false,
+        }
     }
 
     fn declare(
@@ -656,7 +785,7 @@ impl<'a> Index<'a> {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
             {
                 let constructor = self.tokens[prev.start() + 2].kind == TypeIdent;
-                let more = continues || scan && (prev.matched || constructor && prev.second == 0);
+                let more = continues || scan && (prev.matched() || constructor && prev.second == 0);
                 if signature.is_some() || prev.arity != d.arity || !more {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
@@ -690,8 +819,12 @@ impl<'a> Index<'a> {
     }
 
     fn leading_type(&self, first: usize) -> Option<Data<'a>> {
-        (self.tokens[1].kind == Colon && self.tokens[first - 1].kind == RBracket).then_some(())?;
-        let text = self.text(0, first);
+        let sum = self.tokens[1].kind == Colon && self.tokens[first - 1].kind == RBracket;
+        (sum && !self.general).then_some(())?;
+        Self::recursive(self.text(0, first))
+    }
+
+    fn recursive(text: &'a str) -> Option<Data<'a>> {
         let ast = faun_syntax::parse(text).ok()?;
         let [Item::Data(decl)] = ast.items[..] else {
             return None;

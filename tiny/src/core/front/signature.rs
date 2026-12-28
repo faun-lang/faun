@@ -1,43 +1,12 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, Front, LAST, Output, Ty, Type, Types, Val, loops, wide};
+use super::{Arg, DefId, Front, LAST, Output, Ty, Type, Val, loops, wide};
 use crate::{
     index::Signature,
     ssa::{End, Inst},
 };
 
-struct Bindings(Vec<Option<Ty>>);
-
-impl Bindings {
-    fn resolve(&mut self, types: &mut Types, ty: Type, actual: Option<Ty>) -> Option<Ty> {
-        match ty {
-            Type::Data(t) => Some(Ty::from(t)),
-            Type::Variable(name, list) => {
-                let i = usize::from(name);
-                if i >= self.0.len() {
-                    self.0.resize(i + 1, None);
-                }
-                if self.0[i].is_none() {
-                    let t = actual?;
-                    self.0[i] = Some(if list { loops::item(t)? } else { t });
-                }
-                let value = types.root(self.0[i]?);
-                if list
-                    && value > LAST
-                    && let Some(items) = actual.and_then(loops::item)
-                {
-                    types.unify(value, items)?;
-                }
-                let value = types.root(value);
-                if list {
-                    loops::list_of(value)
-                } else {
-                    Some(value)
-                }
-            }
-            _ => None,
-        }
-    }
-}
+/// What each type variable of a signature stands for, if known.
+type Bindings = Vec<Option<Ty>>;
 
 const fn variable(ty: Type) -> Option<u16> {
     match ty {
@@ -47,23 +16,135 @@ const fn variable(ty: Type) -> Option<u16> {
 }
 
 impl Front<'_, '_> {
+    /// Match the types of arguments with a signature that names a generic type.
+    pub(super) fn declared_arguments(&mut self, def: DefId, args: &[Arg]) -> Option<Vec<Arg>> {
+        let (file, d) = self.definition(def);
+        let mut args = args.to_vec();
+        if d.signature != 0 {
+            let sig = file.signature(d)?;
+            let mut bindings = Vec::new();
+            let mut expected = Vec::with_capacity(args.len());
+            for (&arg, &ty) in args.iter().zip(sig.args) {
+                expected.push(if let Arg::Data(t) = arg {
+                    let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
+                    self.types.argument(t, u)?;
+                    Some(u)
+                } else {
+                    None
+                });
+            }
+            for (arg, t) in args.iter_mut().zip(expected) {
+                *arg = t.map_or(*arg, Arg::Data);
+            }
+        }
+        for arg in &mut args {
+            if let Arg::Data(t) = arg {
+                *t = self.types.fix(*t)?;
+            }
+        }
+        Some(args)
+    }
+
+    /// The type that a signature gives a value. `actual` is the value's own type,
+    /// which binds the type variables.
+    pub(super) fn resolve(
+        &mut self,
+        sig: &Signature<'_>,
+        ty: Type,
+        actual: Option<Ty>,
+        bindings: &mut Bindings,
+    ) -> Option<Ty> {
+        match ty {
+            Type::Data(t) => Some(Ty::from(t)),
+            Type::Variable(name, list) => {
+                let i = usize::from(name);
+                if i >= bindings.len() {
+                    bindings.resize(i + 1, None);
+                }
+                if bindings[i].is_none() {
+                    let t = actual?;
+                    bindings[i] = Some(if list { loops::item(t)? } else { t });
+                }
+                let value = self.types.root(bindings[i]?);
+                if list
+                    && value > LAST
+                    && let Some(items) = actual.and_then(loops::item)
+                {
+                    self.types.unify(value, items)?;
+                }
+                let value = self.types.root(value);
+                if list {
+                    loops::list_of(value)
+                } else {
+                    Some(value)
+                }
+            }
+            Type::List(at) => {
+                let item = actual.and_then(|t| loops::item(self.types.root(t)));
+                let item = self.resolve(sig, sig.inner(at), item, bindings)?;
+                self.known_list(item)
+            }
+            Type::Applied(start, n) => self.resolve_applied(sig, (start, n), actual, bindings),
+            _ => None,
+        }
+    }
+
+    fn resolve_applied(
+        &mut self,
+        sig: &Signature<'_>,
+        (start, n): (u32, u16),
+        actual: Option<Ty>,
+        bindings: &mut Bindings,
+    ) -> Option<Ty> {
+        let (template, params) = sig.applied(start, n);
+        let given = match actual {
+            Some(t) => self.types.arguments(t, template)?,
+            None => vec![],
+        };
+        let mut args = Vec::with_capacity(params.len());
+        for (i, &param) in params.iter().enumerate() {
+            let actual = match (given.get(i), param) {
+                (Some(&t), _) => Some(t),
+                (None, Type::Variable(name, false))
+                    if bindings.get(usize::from(name)).is_none_or(Option::is_none) =>
+                {
+                    Some(self.types.fresh())
+                }
+                _ => None,
+            };
+            let t = self.resolve(sig, param, actual, bindings)?;
+            if let Some(actual) = actual {
+                self.types.unify(actual, t)?;
+            }
+            args.push(t);
+        }
+        Some(self.types.apply(template, &args))
+    }
+
+    /// The type of a list whose items are all known to have type `item`.
+    fn known_list(&mut self, item: Ty) -> Option<Ty> {
+        let t = self.types.layout(item);
+        (t <= LAST && !self.types.is_generic(t)).then_some(())?;
+        loops::list_of(t)
+    }
+
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
-        let mut bindings = Bindings(Vec::new());
+        let mut bindings = Bindings::new();
         let mut callbacks = false;
         let range = self.instances[id].args();
         for (p, &ty) in sig.args.iter().enumerate() {
-            let arg = &mut self.args[range.start + p];
-            match (*arg, ty) {
+            let at = range.start + p;
+            match (self.args[at], ty) {
                 (Arg::Pair(a, b), Type::Pair(x, y)) => {
                     self.types.argument(a, x.into())?;
                     self.types.argument(b, y.into())?;
-                    *arg = Arg::Pair(x.into(), y.into());
+                    self.args[at] = Arg::Pair(x.into(), y.into());
                 }
                 (Arg::Data(t), _) => {
                     let actual = self.types.root(t);
-                    let expected = bindings.resolve(&mut self.types, ty, Some(actual))?;
+                    let expected = self.resolve(sig, ty, Some(actual), &mut bindings)?;
                     self.types.argument(t, expected)?;
-                    *arg = Arg::Data(expected);
+                    self.args[at] = Arg::Data(expected);
                 }
                 (Arg::Callback(_), Type::Callback(..)) => callbacks = true,
                 _ => return self.types.fail("expected a pure callback signature"),
@@ -74,13 +155,26 @@ impl Front<'_, '_> {
             for (i, &ty) in range.zip(sig.args) {
                 if let (Arg::Callback(def), Type::Callback(start, n)) = (self.args[i], ty) {
                     let (params, result) = sig.callback(start, n);
-                    self.constrain_callback(def, params, result, &mut bindings)?;
+                    self.constrain_callback(sig, def, (params, result), &mut bindings)?;
                 }
             }
         }
+        self.constrain_result(id, sig, &mut bindings)
+    }
+
+    fn constrain_result(
+        &mut self,
+        id: usize,
+        sig: &Signature<'_>,
+        bindings: &mut Bindings,
+    ) -> Option<()> {
         let result = self.instances[id].result;
-        if matches!(sig.result, Type::Variable(..)) || id == 0 {
-            let ty = bindings.resolve(&mut self.types, sig.result, None)?;
+        let open = matches!(
+            sig.result,
+            Type::Variable(..) | Type::Applied(..) | Type::List(_)
+        );
+        if open || id == 0 {
+            let ty = self.resolve(sig, sig.result, None, bindings)?;
             return self.types.unify(result, ty);
         }
         if !matches!(result, super::INT..=super::BOOL) {
@@ -110,14 +204,14 @@ impl Front<'_, '_> {
 
     fn constrain_callback(
         &mut self,
-        def: super::DefId,
-        params: &[Type],
-        result: Type,
+        sig: &Signature<'_>,
+        def: DefId,
+        (params, result): (&[Type], Type),
         bindings: &mut Bindings,
     ) -> Option<()> {
         let args = params
             .iter()
-            .map(|&t| bindings.resolve(&mut self.types, t, None).map(Arg::Data))
+            .map(|&t| self.resolve(sig, t, None, bindings).map(Arg::Data))
             .collect::<Option<Vec<_>>>()?;
         let fresh = self.instances.len();
         let (id, actual) = self.instance(def, &args)?;
@@ -125,7 +219,7 @@ impl Front<'_, '_> {
             self.force(id)?;
         }
         let actual = self.types.root(actual);
-        let expected = bindings.resolve(&mut self.types, result, Some(actual))?;
+        let expected = self.resolve(sig, result, Some(actual), bindings)?;
         self.types.unify(actual, expected)
     }
 
@@ -138,7 +232,8 @@ impl Front<'_, '_> {
         sig: &Signature<'_>,
     ) -> Option<()> {
         let args = &self.args[self.instances[id].args()];
-        if !sig.args.iter().any(|t| variable(*t).is_some()) {
+        let applied = |t: &Type| matches!(t, Type::Applied(..) | Type::List(_));
+        if !sig.args.iter().any(|t| variable(*t).is_some()) || sig.args.iter().any(applied) {
             return Some(());
         }
         let ssa = self.ssa.ssa();
@@ -152,7 +247,7 @@ impl Front<'_, '_> {
         }
         self.trace_variables(id, sig, &mut origin)?;
         if let Type::Variable(name, false) = sig.result
-            && !self.definition(self.instances[id].def).1.matched
+            && !self.definition(self.instances[id].def).1.matched()
             && origin[body.index()] != Some(name)
         {
             return self.types.fail("wrong generic callback result");

@@ -1,6 +1,7 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! A caller finishes a callee first when its result picks a representation.
 
+mod cases;
 mod data;
 mod host;
 mod lists;
@@ -14,8 +15,8 @@ mod signature;
 mod update;
 
 use super::check::{
-    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, TUPLE, Types, U8,
-    holds_numerals, integer, numerals,
+    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLE, Types,
+    U8, holds_numerals, integer, numerals,
 };
 use super::index::{Def, DefId, Index, Type};
 use crate::{
@@ -143,6 +144,11 @@ struct Front<'a, 's> {
     frame: Frame<'a>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
+    /// Fields that are already read on every path to this point.
+    known: Vec<((Val, u32), Val)>,
+    rests: Vec<cases::Rest<'a>>,
+    /// Types with a constructor that contains a pointer, or that contain one.
+    linked: Vec<bool>,
     consumers: Vec<(usize, u16, crate::standard::Op)>,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
@@ -198,9 +204,15 @@ impl<'a, 's> Front<'a, 's> {
             frame: Frame::new(&files[0], 0, 0, 0, 0),
             inputs: vec![],
             spill: vec![],
+            known: vec![],
+            rests: vec![],
+            linked: records::linked(files),
             consumers: vec![],
             locals: vec![],
-            types: Types::default(),
+            types: Types::with_generics(
+                files.iter().flat_map(|f| &f.generics).copied().collect(),
+                RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
+            ),
             library,
             heads: vec![0; n],
             extra: FxHashMap::default(),
@@ -334,6 +346,17 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+        if args
+            .iter()
+            .any(|a| matches!(*a, Arg::Data(t) if self.types.has_arguments(t)))
+        {
+            let args = self.declared_arguments(def, args)?;
+            return self.keyed(def, &args);
+        }
+        self.keyed(def, args)
+    }
+
+    fn keyed(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         // The first call can share its argument types directly.
         let Some(first) = self.heads[def.index()].checked_sub(1) else {
             let id = self.instances.len();
@@ -496,6 +519,7 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.field(self.frame.state, i, ty);
             }
         }
+        self.known.clear();
         self.members.clear();
         self.lists.clear();
         Some(())
@@ -569,7 +593,7 @@ fn limit_specializations_with_unresolved_arguments() {
     use std::fmt::Write;
     let build = |text: &str| {
         let package = crate::modules::load("test.fn", text)?;
-        check(&package.index()?, &mut |id, _| assert!(id < 1024))
+        check(&package.index(false)?, &mut |id, _| assert!(id < 1024))
     };
     let mut defs = String::new();
     let mut calls = String::new();

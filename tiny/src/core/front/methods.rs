@@ -27,6 +27,11 @@ impl Front<'_, '_> {
         if matches!(tag, ty::OK | ty::ERROR) {
             return self.result_constructor(tag, next);
         }
+        self.frame.at -= 1;
+        if let Some(c) = self.constructor() {
+            return self.construct(c, next);
+        }
+        self.frame.at += 1;
         if let Some(owner) = self.frame.file.methods.iter().find(|m| m.name == tag) {
             if self.eat(CallParen).is_some() {
                 let value = self.record(next, Some(owner.ty))?;
@@ -42,28 +47,10 @@ impl Front<'_, '_> {
                 _ => None,
             };
         }
-        self.constructor(tag, next)
+        self.counted(tag, next)
     }
 
-    fn constructor(&mut self, tag: &str, next: u16) -> Option<Value> {
-        if let Some((index, ty, fields)) = self.frame.file.constructor(tag) {
-            let zero = self.ssa.int(0);
-            let bytes = self.ssa.int(32 + 8 * i64::try_from(fields.len()).ok()?);
-            let dst = self.ssa.host(Host::RecordAlloc, &[zero, bytes], ty);
-            let tag = self.ssa.int(index);
-            self.ssa.store(dst, zero, tag);
-            if !fields.is_empty() {
-                self.eat(CallParen)?;
-                for (i, &t) in fields.iter().enumerate() {
-                    self.separator(i)?;
-                    let v = self.typed(t, next)?;
-                    let slot = self.ssa.int((i + 1).try_into().ok()?);
-                    self.ssa.store(dst, slot, v);
-                }
-                self.end_args()?;
-            }
-            return Some((dst, ty));
-        }
+    fn counted(&mut self, tag: &str, next: u16) -> Option<Value> {
         let data = self.frame.file.data?;
         if tag == data.empty {
             return Some((self.ssa.bind(Inst::Num(0), DATA), DATA));

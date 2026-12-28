@@ -106,14 +106,16 @@ impl Kind {
         )
     }
 
-    pub(crate) const fn is_opening(self) -> bool {
+    #[must_use]
+    pub const fn is_opening(self) -> bool {
         matches!(
             self,
             Self::LParen | Self::CallParen | Self::LBracket | Self::LBrace
         )
     }
 
-    pub(crate) const fn is_closing(self) -> bool {
+    #[must_use]
+    pub const fn is_closing(self) -> bool {
         matches!(self, Self::RParen | Self::RBracket | Self::RBrace)
     }
 
