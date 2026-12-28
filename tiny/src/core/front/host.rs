@@ -2,7 +2,7 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, Value};
 use crate::check::Ty;
-use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U64, WORDS};
+use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U16, U32, U64, WORDS};
 use crate::facts::Op;
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::ty;
@@ -96,7 +96,7 @@ impl Front<'_, '_> {
                 self.take(InterpolationEnd)?;
                 let print = match t {
                     TEXT => Host::WriteBytes,
-                    U64 => Host::PrintNat,
+                    U16 | U32 | U64 => Host::PrintNat,
                     _ => {
                         self.types.unify(t, INT)?;
                         Host::PrintInt
@@ -109,7 +109,9 @@ impl Front<'_, '_> {
                 if t == TEXT {
                     v
                 } else {
-                    let signed = self.ssa.bind(Inst::Num(i64::from(t != U64)), BOOL);
+                    let signed = self
+                        .ssa
+                        .bind(Inst::Num(i64::from(print == Host::PrintInt)), BOOL);
                     self.ssa.host(Host::NumberText, &[v, signed], TEXT)
                 }
             };

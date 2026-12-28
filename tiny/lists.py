@@ -46,7 +46,7 @@ if __name__ == "__main__":
     check(stock, tiny, '''a = U16.wrap(n * 256)
   b = U16.wrap(Int.of_nat(n) - 3)
   (u, v, w) = ((a + b).to_nat(), (a - b).to_nat(), (b * b).to_nat())
-  "${u} ${v} ${w} ${a.max(b).to_nat()} ${(!a).to_nat()}"''')
+  "${u} ${v} ${w} ${a.max(b)} ${!a} ${U32.wrap(n)}"''')
     check(stock, tiny, '''xs = List.range(n).map(U16.wrap)
   count = Nat.from_int(Int.of_nat(n) - 3).ok_or(7)
   value = F64.sqrt(F64.round_of_nat(count))
@@ -233,6 +233,9 @@ split(x) -> (
                  "List.range(n).keep_while(|x| x).size()",
                  "List.range(n).fold(0, |s, i| True)",
                  "n.times((0, 1), |(x, y)| x)",
+                 "n.times((0, 1, 2), |(x, y, z)| (y, z, x))",
+                 "(U16.wrap(n) + U32.wrap(n)).to_nat()",
+                 "U16.wrap(1.5).to_nat()",
                  "List.repeat(1, n).get(0).ok_or(True)",
                  "List.range(n).map(|(x, y)| x).size()"):
         reject(tiny, expr)

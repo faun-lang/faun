@@ -309,7 +309,9 @@ impl Front<'_, '_> {
             }
             dst
         });
-        if matches!(op, RunningFold | MapWithState) && init.1 == PAIR {
+        if init.1 == crate::check::TUPLE
+            || matches!(op, RunningFold | MapWithState) && init.1 == PAIR
+        {
             return None;
         }
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
@@ -393,7 +395,7 @@ impl Front<'_, '_> {
                 self.ssa.refine(acc.0, ty);
                 let add = if ty == F64 { Bin::FAdd } else { Bin::Add };
                 let sum = self.ssa.binary(add, acc.0, x.0, ty);
-                if matches!(ty, crate::check::U16 | crate::check::U32) {
+                if matches!(ty, U16 | crate::check::U32) {
                     self.wrap((sum, ty), ty)?.0
                 } else {
                     sum
