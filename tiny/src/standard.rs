@@ -1,7 +1,6 @@
 //! Immutable library facts. No library source or deserialization on startup.
 use crate::hash::hash;
 use faun_syntax::lex::{Kind, Token};
-use std::fmt::Write as _;
 #[path = "shape.rs"]
 mod shape;
 type Pattern = &'static [(Kind, u8)];
@@ -55,17 +54,12 @@ pub(crate) struct Entry {
     key: u32,
     pub(crate) slot: u16,
     name_len: u16,
-    signature_len: u16,
     module_len: u16,
     source_len: u16,
     pub(crate) op: Option<Op>,
     pub(crate) matched: bool,
     lambdas: std::ops::Range<u16>,
     pub(crate) arity: u8,
-    pub(crate) clauses: u16,
-    pub(crate) cost: u16,
-    pub(crate) callbacks: u8,
-    pub(crate) pure: bool,
 }
 impl Entry {
     pub(crate) fn key(&self) -> &'static str {
@@ -75,63 +69,14 @@ impl Entry {
     pub(crate) fn lambdas(&self) -> &'static [(u16, u16, u8)] {
         &SPANS[usize::from(self.lambdas.start)..usize::from(self.lambdas.end)]
     }
-    pub(crate) fn signature(&self) -> &'static str {
-        let i = crate::wide(self.start);
-        &TEXT[i..i + usize::from(self.signature_len)]
-    }
     pub(crate) fn code(&self) -> (&'static str, &'static str) {
-        let start = crate::wide(self.start) + usize::from(self.signature_len);
+        let start = crate::wide(self.start);
         let end = start + usize::from(self.module_len);
         (
             &TEXT[start..end],
             &TEXT[end..end + usize::from(self.source_len)],
         )
     }
-
-    fn recipe(&self) -> String {
-        match self.op {
-            Some(op) => format!("{op:?}"),
-            None if self.clauses == 0 => "declaration".to_owned(),
-            None => "ordinary body".to_owned(),
-        }
-    }
-}
-
-pub(crate) fn report(key: Option<&str>) -> Result<String, String> {
-    let mut text = String::new();
-    if let Some(key) = key {
-        let i = STANDARD
-            .binary_search_by_key(&key, |row| row.key())
-            .map_err(|_| format!("unknown library definition {key}"))?;
-        let e = &STANDARD[i];
-        let _ = writeln!(
-            text,
-            "{}\n{}\narity {} clauses {} pure {} callbacks {} cost {}\n{}",
-            e.key(),
-            e.signature(),
-            e.arity,
-            e.clauses,
-            e.pure,
-            e.callbacks,
-            e.cost,
-            e.recipe()
-        );
-        if let Some(length) = e.op.and_then(Op::length) {
-            let _ = writeln!(text, "result length {length:?}");
-        }
-    } else {
-        let compiled = STANDARD.iter().filter(|e| e.op.is_some());
-        let _ = writeln!(
-            text,
-            "{} definitions, {} lowering recipes",
-            STANDARD.len(),
-            compiled.clone().count()
-        );
-        for e in compiled {
-            let _ = writeln!(text, "{} {}", e.key(), e.recipe());
-        }
-    }
-    Ok(text)
 }
 
 #[test]
@@ -139,10 +84,9 @@ fn all_definitions_are_addressable() {
     for row in STANDARD {
         let (owner, name) = row.key().rsplit_once('.').unwrap();
         assert!(std::ptr::eq(lookup(owner, name).unwrap(), row));
-        if row.clauses == 0 {
+        if row.code().1.is_empty() {
             assert!(row.op.is_none());
         }
-        assert_eq!(row.code().1.is_empty(), row.clauses == 0);
     }
     assert!(lookup("List", "does_not_exist").is_none());
 }

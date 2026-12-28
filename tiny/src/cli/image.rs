@@ -1,6 +1,5 @@
 //! Writes executables and runs them.
 use super::{Result, report};
-use crate::Diagnostic;
 use std::{
     env,
     ffi::OsString,
@@ -36,14 +35,7 @@ pub(super) fn write(source: &Path, output: &Path, image: &[u8]) -> Result<()> {
         }
         created => created.and_then(|mut file| file.write_all(image)),
     };
-    result.map_err(|error| match error.kind() {
-        ErrorKind::IsADirectory => {
-            let inside = output.join(output.file_name().unwrap_or_else(|| "program".as_ref()));
-            Diagnostic::new(format!("output `{}` is a folder", output.display()))
-                .help(format!("write to another path: `-o {}`", inside.display()))
-        }
-        _ => format!("cannot write `{}`: {error}", output.display()).into(),
-    })
+    result.map_err(|error| format!("cannot write `{}`: {error}", output.display()).into())
 }
 
 fn create(path: &Path) -> io::Result<File> {
@@ -80,8 +72,7 @@ fn keep_sources(source: &Path, output: &Path) -> Result<()> {
     let is_main = fs::canonicalize(source).is_ok_and(|source| source == replaced);
     let is_module = replaced.is_file() && replaced.extension() == Some("fn".as_ref());
     if is_main || is_module {
-        let error = Diagnostic::new(format!("output `{}` is a source file", output.display()));
-        return Err(error.help("write to another path"));
+        return Err(format!("output `{}` is a source file", output.display()).into());
     }
     Ok(())
 }
@@ -112,17 +103,12 @@ pub(super) fn run(name: &str, image: &[u8], args: &[OsString]) -> Result<ExitCod
 
 /// Creates a folder that only this user can read.
 fn temporary_folder() -> io::Result<PathBuf> {
+    let path = env::temp_dir().join(format!("faun-run-{}", process::id()));
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    let mut attempt = 0;
-    loop {
-        let path = env::temp_dir().join(format!("faun-run-{}-{attempt}", process::id()));
-        match builder.create(&path) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
-            created => return created.map(|()| path),
-        }
-    }
+    builder.create(&path)?;
+    Ok(path)
 }
 
 #[cfg(unix)]

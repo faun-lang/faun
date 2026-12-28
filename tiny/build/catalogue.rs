@@ -43,32 +43,29 @@ struct Row<'a> {
     op: Option<&'static str>,
 }
 
-struct Cost<'a> {
-    expressions: usize,
-    lambdas: &'a mut Spans,
+struct Lambdas<'a> {
+    spans: &'a mut Spans,
     original: u32,
     packed: u32,
 }
 
-impl Visit for Cost<'_> {
+impl Visit for Lambdas<'_> {
     fn expr(&mut self, tree: &Tree, id: ExprId) {
-        self.expressions += 1;
         if let faun_syntax::ast::ExprKind::Lambda(params, _) = tree[id].kind {
             let span = tree[id].span;
             let at = |i| i - self.original + self.packed;
-            self.lambdas
+            self.spans
                 .push((at(span.start), at(span.end), params.len()));
         }
         visit::walk_expr(self, tree, id);
     }
 }
 
-fn pack_body(row: &Row, text: &mut String, spans: &mut Spans, arity: usize) -> usize {
+fn pack_body(row: &Row, text: &mut String, spans: &mut Spans, arity: usize) {
     let file = row.file;
     let body = text.len();
-    let mut cost = Cost {
-        expressions: 0,
-        lambdas: spans,
+    let mut lambdas = Lambdas {
+        spans,
         original: 0,
         packed: 0,
     };
@@ -76,13 +73,12 @@ fn pack_body(row: &Row, text: &mut String, spans: &mut Spans, arity: usize) -> u
         if text.len() > body {
             text.push('\n');
         }
-        cost.original = clause.span.start;
-        cost.packed = u32::try_from(text.len() - body).unwrap();
+        lambdas.original = clause.span.start;
+        lambdas.packed = u32::try_from(text.len() - body).unwrap();
         text.push_str(clause.span.text(&file.text));
         assert_eq!(clause.patterns.len(), arity);
-        cost.clause(&file.ast.tree, clause);
+        lambdas.clause(&file.ast.tree, clause);
     }
-    cost.expressions
 }
 
 fn matches_head(tree: &Tree, clause: &Clause) -> bool {
@@ -106,21 +102,15 @@ fn write_entry(
     let clauses = row.clauses.as_slice();
     let pure = sig.map_or_else(|| !row.name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
     let params = sig.map_or(&[][..], |s| &tree[s.ty.parameters]);
-    let callbacks = params
-        .iter()
-        .filter(|&&id| matches!(tree[id], Type::Function { .. }))
-        .count();
     let arity = clauses.first().map_or(params.len(), |c| c.patterns.len());
     let callable = pure && arity > 0 && !clauses.is_empty();
     let slot = if callable { id } else { 0 };
     let matched = clauses.first().is_some_and(|c| matches_head(tree, c));
     let start = text.len();
-    let signature = sig.map_or("", |s| s.span.text(&file.text));
-    text.push_str(signature);
     text.push_str(&file.module);
     let body = text.len();
     let first = spans.len();
-    let expressions = pack_body(row, text, spans, arity);
+    pack_body(row, text, spans, arity);
     spans[first..].sort_unstable();
     let op = row
         .op
@@ -128,15 +118,13 @@ fn write_entry(
     writeln!(
         source,
         "Entry {{ slot:{slot}, lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
-        signature_len:{}, module_len:{}, source_len:{}, arity:{arity}, pure:{pure}, \
-        callbacks:{callbacks}, clauses:{}, cost:{expressions}, op:{op}, matched:{matched} }},",
+        module_len:{}, source_len:{}, arity:{arity}, op:{op}, \
+        matched:{matched} }},",
         spans.len(),
         keys.len(),
         row.key.len(),
-        signature.len(),
         file.module.len(),
-        text.len() - body,
-        clauses.len()
+        text.len() - body
     )
     .unwrap();
     keys.push_str(&row.key);

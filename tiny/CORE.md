@@ -302,22 +302,9 @@ current module layout, constructor order, host record fields and language
 operator conventions. It does not verify the entire dependency graph or
 support arbitrary user packages as a replacement for the prelude.
 
-```sh
-target/release/tiny-core library
-target/release/tiny-core library List.map
-target/release/tiny-core library Nat.distance
-target/release/tiny-core library Nat.gcd
-```
-
-An entry records the signature when available, arity, clause count,
-number of callback parameters and number of expressions in the clauses.
-Purity comes from the arrow in a signature. For the two declarations
-without signatures, the build checks the name for a trailing `!`.
-Purity gives no guarantee of termination. Both `Nat.distance` and
-`Nat.gcd` use their ordinary Faun definitions. The build does not type
-check or compile the entire library. A catalogue entry marked
-`ordinary body` means its source is available. It does not certify that
-the current checker can lower it.
+Both `Nat.distance` and `Nat.gcd` use their ordinary Faun definitions. The
+build does not type check or compile the entire library, so the checker may
+not support every definition in it.
 
 The general clause path supports empty, singleton, head and suffix
 list patterns, wildcards, Boolean tags, zero and successor. A nonzero
