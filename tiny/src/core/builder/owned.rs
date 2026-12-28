@@ -37,12 +37,10 @@ struct Window {
 impl Window {
     fn insert(self, ssa: &mut Ssa, edits: &mut Edits) {
         let mut local = [Plan::default(); 8];
-        let mut spill;
         let plan = if ssa.blocks.len() <= local.len() {
             &mut local[..]
         } else {
-            spill = vec![Plan::default(); ssa.blocks.len()];
-            &mut spill[..]
+            &mut vec![Plan::default(); ssa.blocks.len()][..]
         };
         for (i, block) in ssa.blocks.iter().enumerate().rev() {
             plan[i].start = edits.len();
@@ -100,33 +98,23 @@ impl Window {
     }
 
     fn instructions(self, ssa: &Ssa, block: &Block, edits: &mut Edits, live: &mut u64) {
+        // Release a dead result after the whole operation. A call can
+        // produce two results, and unpacking a node ends at Recycle.
+        let mut after = wide(block.code.end);
         for j in block.range().rev() {
             let (value, inst) = ssa.code[j];
+            let result = self.bit(value);
+            self.release(edits, after, result & !*live);
+            *live &= !result;
             match inst {
-                // The fields belong to the node until it is recycled.
-                Inst::Field(..) => continue,
-                Inst::Recycle(node) => {
-                    let fields = ssa.code[wide(block.code.start)..j].iter().rev();
-                    let children = fields
-                        .take_while(|c| matches!(c.1, Inst::Field(..)))
-                        .fold(0, |bits, c| bits | self.bit(c.0));
-                    self.release(edits, j + 1, children & !*live);
-                    *live &= !children;
-                    self.consume(edits, j, live, &[node]);
-                    continue;
+                Inst::Second | Inst::Recycle(_) | Inst::Field(_, 1..) => continue,
+                Inst::Field(node, 0) => self.consume(edits, j, live, &[node]),
+                Inst::Alloc(args, _) | Inst::Call(_, args) | Inst::Host(_, args) => {
+                    self.consume(edits, j, live, ssa.args(args));
                 }
                 _ => (),
             }
-            let result = self.bit(value);
-            if result & !*live != 0 {
-                // The second result of a call must come right after it.
-                let second = matches!(ssa.code.get(j + 1), Some((_, Inst::Second)));
-                self.release(edits, j + 1 + usize::from(second), result);
-            }
-            *live &= !result;
-            if let Inst::Alloc(args, _) | Inst::Call(_, args) | Inst::Host(_, args) = inst {
-                self.consume(edits, j, live, ssa.args(args));
-            }
+            after = j;
         }
     }
 
@@ -138,16 +126,9 @@ impl Window {
         };
         let mut used = plan[done.index()].live;
         let mut mark = |v| used |= self.bit(v);
-        for block in &ssa.blocks[header..=last] {
-            for (_, inst) in &ssa.code[block.range()] {
-                inst.inputs(&ssa.operands, &mut mark);
-            }
-            match block.end {
-                End::Branch(test, ..) => mark(test),
-                End::Jump(_, args) | End::Return(args) => {
-                    ssa.args(args).iter().copied().for_each(&mut mark);
-                }
-            }
+        ssa.loop_inputs(header, last, &mut mark);
+        if let End::Jump(_, args) = ssa.blocks[last].end {
+            ssa.args(args).iter().copied().for_each(mark);
         }
         // Values are numbered in order, so the loop's own come later.
         let outside = wide(ssa.blocks[header].params.start).saturating_sub(self.base);

@@ -424,24 +424,11 @@ impl Code {
         // Parameters that nothing reads need none.
         let mut used = 0_u32;
         let homes = &mut self.homes;
-        let mut read = |v: Val| match v.index().checked_sub(first.index()) {
+        f.loop_inputs(header, index, |v| match v.index().checked_sub(first.index()) {
             None => homes.outside(v),
             Some(p) if p < params => used |= 1 << p.min(31),
             Some(_) => {}
-        };
-        for i in (header..=index).rev() {
-            let block = &f.blocks[i];
-            for (_, inst) in &f.code[block.range()] {
-                inst.inputs(&f.operands, &mut read);
-            }
-            match block.end {
-                End::Branch(v, ..) => read(v),
-                End::Jump(_, args) | End::Return(args) if i != index => {
-                    f.args(args).iter().copied().for_each(&mut read);
-                }
-                _ => {}
-            }
-        }
+        });
         used
     }
 
