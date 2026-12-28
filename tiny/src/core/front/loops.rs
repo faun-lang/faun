@@ -257,18 +257,14 @@ impl Front<'_, '_> {
             };
             self.end_args()?;
             if matches!(self.kind(), EqEq | Ne) && matches!(t, WORDS | FLAGS) {
-                let equal = self.take(EqEq).is_some();
-                if !equal {
-                    self.take(Ne)?;
-                }
+                let equal = self.kind() == EqEq;
+                self.frame.at += 1;
                 (self.take(TypeIdent)? == ty::OK).then_some(())?;
                 self.take(CallParen)?;
                 let wanted = self.typed(ty, next)?;
                 self.end_args()?;
                 // The comparison consumed here also counts for the chain limit.
-                if matches!(self.kind(), EqEq | Ne | Lt | Le | Gt | Ge) {
-                    return None;
-                }
+                (!matches!(self.kind(), EqEq | Ne | Lt | Le | Gt | Ge)).then_some(())?;
                 let test = self.ssa.binary(Bin::Ult, at, bound, BOOL);
                 let result = self.ssa.branch(test, BOOL, |s, valid| {
                     if valid {
@@ -283,9 +279,7 @@ impl Front<'_, '_> {
             self.expect_method(ty::RESULT, OkOr)?;
             let start = self.ssa.ssa().repr.len();
             let (fallback, u) = self.expr(next)?;
-            if list_of(self.types.common(ty, u)?)? != list_of(ty)? {
-                return None;
-            }
+            (list_of(self.types.common(ty, u)?)? == list_of(ty)?).then_some(())?;
             self.end_args()?;
             let test = self.ssa.binary(Bin::Uge, at, bound, BOOL);
             let val = self.ssa.branch(test, ty, |s, missing| {
@@ -309,9 +303,7 @@ impl Front<'_, '_> {
         while matches!(op, Zip | Map2) {
             let (p, u) = self.expr(next)?;
             let u = self.types.root(u);
-            if !matches!(u, WORDS..=END_LIST) {
-                return None;
-            }
+            matches!(u, WORDS..=END_LIST).then_some(())?;
             other = Some((p, item(u)?));
             let n = self.bound(p);
             let test = self.ssa.binary(Bin::Lt, n, bound, BOOL);
@@ -369,17 +361,13 @@ impl Front<'_, '_> {
             dst
         });
         let folding = matches!(op, Fold | FoldRight | Times);
-        let mut fields = if init.1 == crate::check::TUPLE {
-            (folding && self.kind() == Bar).then_some(())?;
-            Some(self.tuple_values(init)?)
-        } else {
-            None
+        let mut fields = match init.1 {
+            crate::check::TUPLE if folding && self.kind() == Bar => Some(self.tuple_values(init)?),
+            crate::check::TUPLE | crate::check::TRY_PAIR => return None,
+            PAIR if matches!(op, RunningFold | MapWithState) => return None,
+            _ => None,
         };
-        if init.1 == crate::check::TRY_PAIR
-            || matches!(op, RunningFold | MapWithState) && init.1 == PAIR
-        {
-            return None;
-        }
+
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
         let array = |t| matches!(t, WORDS..=ROWS | EMPTY | RECORD..=END_RECORD);
         let checkpoint = (op == TryEach
@@ -613,9 +601,7 @@ impl Front<'_, '_> {
                 self.ssa.loop_end(header, i, [i + 1]);
             }
             if op == FlatMap {
-                if !matches!(ty, WORDS..=END_LIST) {
-                    return None;
-                }
+                matches!(ty, WORDS..=END_LIST).then_some(())?;
                 return Some((self.ssa.host(Host::Flatten, &[dst], ty), ty));
             }
             let list = list_of(ty)?;
@@ -759,30 +745,20 @@ fn append_rows(f: &mut Ssa, header: BlockId, mut table: Val, out: Val, one: Val)
     let start = header.index() + 1;
     let body = &f.blocks[start..];
     let (changes, tail) = body[1..].as_chunks::<3>();
-    if changes.is_empty() || !tail.is_empty() {
-        return None;
-    }
+    (!changes.is_empty() && tail.is_empty()).then_some(())?;
     let mut edits = Vec::with_capacity(changes.len());
     let layout = f.repr[out.index()];
     let mut before = &body[0];
     let mut from = before.range().start;
     for [yes, no, join] in changes {
-        let End::Branch(test, left, right) = before.end else {
-            return None;
-        };
-        let End::Jump(target, pass) = yes.end else {
-            return None;
-        };
-        let End::Jump(other, skip) = no.end else {
+        let (End::Branch(test, left, right), End::Jump(target, pass), End::Jump(other, skip)) =
+            (before.end, yes.end, no.end)
+        else {
             return None;
         };
         let i = start + edits.len() * 3;
-        (left.index() == i + 1
-            && right.index() == i + 2
-            && target.index() == i + 3
-            && target == other
-            && no.code.is_empty())
-        .then_some(())?;
+        let arms = [left.index(), right.index(), target.index()];
+        (arms == [i + 1, i + 2, i + 3] && target == other && no.code.is_empty()).then_some(())?;
         let &[
             (row, Inst::Read(t, at)),
             ref middle @ ..,

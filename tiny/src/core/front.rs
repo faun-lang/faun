@@ -263,9 +263,7 @@ impl<'a> Front<'a, '_> {
         let id = self.frame.id;
         let current = &self.instances[id];
         let prior = &self.args[current.args()];
-        if prior.len() != args.len() {
-            return None;
-        }
+        (prior.len() == args.len()).then_some(())?;
         for (&a, &b) in prior.iter().zip(args) {
             match (a, b) {
                 (Arg::Data(crate::check::U16 | crate::check::U32), Arg::Data(INT)) => (),
@@ -556,9 +554,7 @@ impl<'a> Front<'a, '_> {
         self.bounds.clear();
         let pending = std::mem::take(&mut self.pending);
         let (body, ty) = self.clauses(d)?;
-        if self.types.root(ty) == crate::check::TUPLE {
-            return None;
-        }
+        (self.types.root(ty) != crate::check::TUPLE).then_some(())?;
         let result = self.instances[id].result;
         let (body, ty) = self.check_context((body, ty), result)?;
         self.types.unify(result, ty)?;
@@ -610,9 +606,7 @@ impl<'a> Front<'a, '_> {
         for arg in &self.args[self.instances[id].args()] {
             if let Arg::Data(t) = *arg {
                 let ty = self.types.root(t);
-                if index >= 64 || ty > DATA {
-                    return None;
-                }
+                (index < 64 && ty <= DATA).then_some(())?;
                 if ty == DATA {
                     owned |= 1 << index;
                 }

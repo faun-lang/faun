@@ -25,9 +25,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn take(&mut self, k: Kind) -> Option<&'a str> {
         let f = &mut self.frame;
         let token = f.file.tokens[f.at];
-        if token.kind != k {
-            return None;
-        }
+        (token.kind == k).then_some(())?;
         f.at += 1;
         Some(token.text(f.file.source))
     }
@@ -67,9 +65,7 @@ impl<'a> Front<'a, '_> {
             let body = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(body);
         }
-        if self.frame.file.tokens[d.start()].kind != Ident {
-            return None;
-        }
+        (self.frame.file.tokens[d.start()].kind == Ident).then_some(())?;
         if d.arity() == 0 {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
@@ -520,9 +516,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, Val)> {
-        if self.frame.host == Some(name) {
-            return None;
-        }
+        (self.frame.host != Some(name)).then_some(())?;
         if let Some(local) = self.binding(name) {
             return Some(local);
         }
@@ -637,9 +631,7 @@ impl<'a> Front<'a, '_> {
             return self.arguments(next);
         }
         let Some((arg, v)) = self.lookup(name) else {
-            if self.types.error.is_some() {
-                return None;
-            }
+            (self.types.error.is_none()).then_some(())?;
             if let Some(&(entry, _)) = self
                 .loaded
                 .iter()
@@ -786,9 +778,7 @@ impl<'a> Front<'a, '_> {
         }
         let (file, d) = self.definition(def);
         let arity = d.arity();
-        if arity == 0 {
-            return None;
-        }
+        (arity > 0).then_some(())?;
         let base = self.inputs.len();
         let mut local = [Arg::Data(INT); 4];
         let mut spill = Vec::new();
