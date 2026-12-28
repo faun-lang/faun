@@ -872,9 +872,7 @@ impl<'a> Front<'a, '_> {
             self.eat(CallParen)?;
         }
         let (file, d) = self.definition(def);
-        if d.matched
-            && let Some(op) =
-                crate::standard::traversal(file.source, &file.tokens[d.start()..d.end()])
+        if let Some(op) = d.traversal
             && (d.signature == 0 || file.signature(d)?.traversal(op)?)
         {
             return self.traversal_call(receiver, op, next);

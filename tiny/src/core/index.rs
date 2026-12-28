@@ -64,6 +64,7 @@ pub(crate) struct Index<'a> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
     pub(crate) matched: bool,
+    pub(crate) traversal: Option<crate::standard::Op>,
     start: u32,
     end: u32,
     arity: u16,
@@ -230,7 +231,7 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 return Some(d);
             }
             Comma if depth == 1 && tokens[i + 1].kind != RParen => {
-                d.arity = d.arity.checked_add(1)?
+                d.arity = d.arity.checked_add(1)?;
             }
             LBracket | CallParen | faun_syntax::lex::Kind::LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
@@ -613,6 +614,15 @@ impl<'a> Index<'a> {
                     prev.second = d.start;
                 }
                 if !scan {
+                    // A further clause invalidates any earlier match.
+                    if prev.matched {
+                        let body = &self.tokens[prev.start()..d.end()];
+                        prev.traversal = crate::standard::traversal(
+                            self.source,
+                            body,
+                            prev.end() - prev.start(),
+                        );
+                    }
                     prev.end = d.end;
                 }
                 return Ok(());

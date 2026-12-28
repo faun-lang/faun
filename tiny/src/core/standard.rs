@@ -27,15 +27,11 @@ impl Op {
     }
 }
 
-pub(crate) fn traversal(source: &str, tokens: &[Token]) -> Option<Op> {
-    let matches =
-        |pattern, body: &[Token]| shape::clause::<5>(source, body, pattern, |_, _, _| true);
+pub(crate) fn traversal(source: &str, tokens: &[Token], split: usize) -> Option<Op> {
+    let (first, rest) = tokens.split_at(split);
+    let matches = |body: &[Token], rule| shape::clause::<5>(source, body, rule, |_, _, _| true);
     TRAVERSALS.iter().find_map(|&(op, base, step)| {
-        (tokens.len() == base.len() + step.len()
-            && tokens[0].text(source) == tokens[base.len()].text(source)
-            && matches(base, &tokens[..base.len()])
-            && matches(step, &tokens[base.len()..]))
-        .then_some(op)
+        (rest.len() == step.len() && matches(first, base) && matches(rest, step)).then_some(op)
     })
 }
 
@@ -162,11 +158,13 @@ fn packed_lambda_spans_point_into_their_own_clauses() {
 fn traversal_names() {
     let map = "go([],_) -> [] go([x,*t],p) -> [p(x),*go(t,p)]";
     let op = |s: &str| {
-        let mut tokens = faun_syntax::lex::lex(s).unwrap();
-        tokens.pop();
-        traversal(s, &tokens)
+        let package = crate::modules::load("test.fn", s).unwrap();
+        let files = package.index().unwrap();
+        files[0].defs[0].traversal
     };
+    assert_eq!(size_of::<crate::index::Def>(), 20);
     assert_eq!(op(map), Some(Op::Map));
+    assert_eq!(op(&format!("{map} go(_, _) -> []")), None);
     assert_eq!(op(&map.replace('p', "go")), None);
     assert_eq!(op(&map.replace('p', "x")), None);
     assert_eq!(op(&map.replace("go(t", "f(t")), None);
