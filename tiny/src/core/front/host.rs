@@ -117,8 +117,7 @@ impl Front<'_, '_> {
                 break;
             }
         }
-        self.eat(RBracket)?;
-        Some(())
+        self.eat(RBracket)
     }
 
     fn print_value(&mut self) -> Option<()> {

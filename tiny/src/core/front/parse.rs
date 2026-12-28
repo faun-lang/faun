@@ -182,8 +182,7 @@ impl<'a> Front<'a, '_> {
         if self.kind() == Comma && self.frame.file.tokens[self.frame.at - 1].kind != CallParen {
             self.frame.at += 1;
         }
-        self.eat(RParen)?;
-        Some(())
+        self.eat(RParen)
     }
 
     pub(super) fn peek_method(&self, owner: &str) -> Option<Op> {
@@ -540,7 +539,7 @@ impl<'a> Front<'a, '_> {
         if let Some(local) = self.binding(name) {
             return Some(local);
         }
-        let f = self.frame;
+        let f = &self.frame;
         let def = f
             .file
             .methods
