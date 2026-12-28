@@ -309,7 +309,7 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn run(&mut self, entry: DefId) -> Option<()> {
-        self.instance(entry, &[])?;
+        self.instance(entry, &mut [])?;
         let mut next = 0;
         let mut id = 0;
         while next < self.instances.len() {
@@ -431,13 +431,13 @@ impl<'a, 's> Front<'a, 's> {
             .is_some_and(|sig| matches!(sig.args[i], Type::Data(_)))
     }
 
-    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+    fn instance(&mut self, def: DefId, args: &mut [Arg]) -> Option<(usize, Ty)> {
         if args
             .iter()
             .any(|a| matches!(*a, Arg::Data(t) if self.types.has_arguments(t)))
         {
-            let args = self.declared_arguments(def, args)?;
-            return self.keyed(def, &args);
+            self.declared_arguments(def, args)?;
+            return self.keyed(def, args);
         }
         let (id, t) = self.keyed(def, args)?;
         if self.varied.contains(&id) {

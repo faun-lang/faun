@@ -31,7 +31,7 @@ impl Front<'_, '_> {
         }
         if t == FAILED {
             let value = self.types.fresh();
-            let t = self.types.apply(RESULT, &[value]);
+            let t = self.types.open_record(RESULT, vec![(value, value)]);
             self.ssa.refine(v, t);
             return Some((v, t));
         }

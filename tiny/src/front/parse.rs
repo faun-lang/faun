@@ -655,7 +655,7 @@ impl<'a> Front<'a, '_> {
 
     /// A constant that the program computes when it starts.
     fn global(&mut self, def: DefId) -> Option<(Arg, Val)> {
-        let (id, t) = self.instance(def, &[])?;
+        let (id, t) = self.instance(def, &mut [])?;
         if self.instances[id].state == STARTED {
             return self.types.fail("recursive constant");
         }
@@ -1012,7 +1012,7 @@ impl<'a> Front<'a, '_> {
             let captured = self.slots(args[i]);
             self.inputs[base + i..].rotate_left(captured);
             args[i..].rotate_left(1);
-            let (id, t) = self.instance(target, &args[..args.len() - 1])?;
+            let (id, t) = self.instance(target, args.split_last_mut()?.1)?;
             return self.call_bound(id, t, base);
         }
         let (id, t) = self.instance(def, args)?;

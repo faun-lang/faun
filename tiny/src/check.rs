@@ -303,8 +303,11 @@ impl Types {
             (t <= LAST && !self.is_generic(t)).then_some(())?;
             args.push(t);
         }
-        if self.records[i].layout != RESULT {
-            return self.instance((self.records[i].layout, args));
+        self.closed(self.records[i].layout, args)
+    }
+    fn closed(&mut self, layout: Ty, args: Vec<Ty>) -> Option<Ty> {
+        if layout != RESULT {
+            return self.instance((layout, args));
         }
         // A number that can have any bits needs a place of its own.
         result(args[0]).or_else(|| result(self.instance((TUPLES + 1, args))?))
@@ -318,10 +321,13 @@ impl Types {
         let t = self.generics.first + narrow(at);
         (t < TUPLES).then_some(t)
     }
-    pub(super) fn apply(&mut self, template: Ty, args: &[Ty]) -> Ty {
-        let t = self.open_record(template, args.iter().map(|&a| (a, a)).collect());
+    pub(super) fn apply(&mut self, template: Ty, args: Vec<Ty>) -> Option<Ty> {
+        if args.iter().all(|&t| t <= LAST && !self.is_generic(t)) {
+            return self.closed(template, args);
+        }
+        let t = self.open_record(template, args.into_iter().map(|a| (a, a)).collect());
         self.layout(t);
-        self.root(t)
+        Some(self.root(t))
     }
     /// Whether an argument of a type is a number of any type, or isn't known.
     pub(super) fn unsettled(&mut self, t: Ty) -> bool {

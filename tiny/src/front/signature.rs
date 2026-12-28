@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// What each type variable of a signature stands for, if known.
-type Bindings = Vec<Option<Ty>>;
+pub(super) type Bindings = Vec<Option<Ty>>;
 
 const fn variable(ty: Type) -> Option<u16> {
     match ty {
@@ -22,37 +22,29 @@ fn bind(bindings: &mut Bindings, i: usize, t: Ty) {
 
 impl Front<'_, '_> {
     /// Match the types of arguments with a signature that names a generic type.
-    pub(super) fn declared_arguments(&mut self, def: DefId, args: &[Arg]) -> Option<Vec<Arg>> {
+    pub(super) fn declared_arguments(&mut self, def: DefId, args: &mut [Arg]) -> Option<()> {
         let (file, d) = self.definition(def);
-        let mut args = args.to_vec();
         if d.signature != 0 {
             let sig = file.signature(d)?;
             let mut bindings = Vec::new();
-            let mut expected = Vec::with_capacity(args.len());
-            for (&arg, &ty) in args.iter().zip(sig.args) {
-                if let Arg::Data(t) = arg
-                    && let Some(name) = variable(ty)
-                {
-                    self.grown(&sig, &args, (name, t), &mut bindings)?;
+            for (i, &ty) in sig.args.iter().enumerate() {
+                let Arg::Data(t) = *args.get(i)? else {
+                    continue;
+                };
+                if let Some(name) = variable(ty) {
+                    self.grown(&sig, args, (name, t), &mut bindings)?;
                 }
-                expected.push(if let Arg::Data(t) = arg {
-                    let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
-                    self.types.argument(t, u)?;
-                    Some(u)
-                } else {
-                    None
-                });
-            }
-            for (arg, t) in args.iter_mut().zip(expected) {
-                *arg = t.map_or(*arg, Arg::Data);
+                let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
+                self.types.argument(t, u)?;
+                args[i] = Arg::Data(u);
             }
         }
-        for arg in &mut args {
+        for arg in args {
             if let Arg::Data(t) = arg {
                 *t = self.types.fix(*t)?;
             }
         }
-        Some(args)
+        Some(())
     }
 
     /// Find the type of a list that starts empty, as in `update_or(k, [], .append(v))`.
@@ -161,13 +153,12 @@ impl Front<'_, '_> {
         bindings: &mut Bindings,
     ) -> Option<Ty> {
         let (template, params) = sig.applied(start, n);
-        let given = match actual {
+        let mut args = match actual {
             Some(t) => self.types.arguments(t, template)?,
-            None => vec![],
+            None => Vec::with_capacity(params.len()),
         };
-        let mut args = Vec::with_capacity(params.len());
         for (i, &param) in params.iter().enumerate() {
-            let actual = match (given.get(i), param) {
+            let actual = match (args.get(i), param) {
                 (Some(&t), _) => Some(t),
                 (None, Type::Variable(name, false))
                     if bindings.get(usize::from(name)).is_none_or(Option::is_none) =>
@@ -181,9 +172,13 @@ impl Front<'_, '_> {
             if let Some(actual) = actual {
                 self.types.unify(actual, t)?;
             }
-            args.push(t);
+            if let Some(slot) = args.get_mut(i) {
+                *slot = t;
+            } else {
+                args.push(t);
+            }
         }
-        Some(self.types.apply(template, &args))
+        self.types.apply(template, args)
     }
 
     /// The type of a list whose items are all known to have type `item`.
@@ -278,13 +273,13 @@ impl Front<'_, '_> {
         (params, result): (&[Type], Type),
         bindings: &mut Bindings,
     ) -> Option<()> {
-        let args = params
+        let mut args = params
             .iter()
             .map(|&t| self.resolve(sig, t, None, bindings).map(Arg::Data))
             .collect::<Option<Vec<_>>>()?;
         let fresh = self.instances.len();
         self.boxes.insert(def);
-        let (id, actual) = self.instance(def, &args)?;
+        let (id, actual) = self.instance(def, &mut args)?;
         if id == fresh && matches!(result, Type::Variable(..)) {
             self.force(id)?;
         }

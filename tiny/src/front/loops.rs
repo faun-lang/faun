@@ -1212,7 +1212,7 @@ impl Front<'_, '_> {
         for (i, &v) in args.iter().enumerate() {
             types[i] = self.pass(v, def, i, true)?;
         }
-        let (id, t) = self.instance(def, &types)?;
+        let (id, t) = self.instance(def, &mut types)?;
         self.invoke(id, t, base)
     }
 }
