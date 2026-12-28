@@ -21,14 +21,15 @@ allocate more memory than stock because freed cells wait for the
 | Rbtree | 1,000,000 | 352 | 1,186 | 3.4 | 39 and 246 |
 | Merge Sort | 1,000,000 | 145 | 634 | 4.4 | 14 and 241 |
 
-We also built each of the other 34 programs 120 times with both compilers and
-the matching functions 60 times, in random order on one logical CPU. The times
-are medians in milliseconds.
+We also built each of the other 34 programs 120 times with `99969761c` and with
+data types merged into it, using the `tiny` profile, and the matching functions
+60 times. The order was random and the times are medians in milliseconds on one
+logical CPU. Two shorter runs gave ratios of 1.014 and 1.016 for the programs.
 
 | Input | Before | After | Median ratio |
 |---|---:|---:|---:|
-| 34 benchmark programs | 1.413 | 1.401 | 0.989 |
-| 2,047 functions that match a tree | 4.302 | 4.393 | 1.021 |
+| 34 benchmark programs | 1.635 | 1.651 | 1.011 |
+| 2,047 functions that match a tree | 4.188 | 4.326 | 1.033 |
 
 We ran each of those 34 programs 15 times. Regex NFA, Fannkuch, Sudoku and CRC32
 take 19% to 56% less time than before. The largest increase is 0.33 ms, in
