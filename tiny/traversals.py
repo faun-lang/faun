@@ -20,6 +20,7 @@ change([x, *xs], g) -> [g(x), *change(xs, g)]
 combine([x, *xs], [y, *ys], g) -> [g(x, y), *combine(xs, ys, g)]
 combine(_, _, _) -> []
 
+retain : (List(a), a -> Bool) -> List(a)
 retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
 
@@ -75,13 +76,45 @@ with TemporaryDirectory() as folder:
             return
         assert result.returncode == 0, (text, result.stderr)
         assert [output(image, n) for n in inputs] == expected, text
+        code = image.read_bytes()
         image.unlink()
+        return code
+
+    # A user traversal should generate exactly the library loop, including fusion.
+    inferred = "\n".join(line for line in functions.split("\n") if " : " not in line)
+
+    def same_loop(local, library, result="value"):
+        def program(expr):
+            return source(f'xs = List.range(n)\n  value = {expr}\n  "${{{result}}}"')
+
+        expected = compare(program(library))
+        for mode, definitions in (("generic", functions), ("inferred", inferred)):
+            actual = compare(definitions + program(local))
+            assert actual == expected, (mode, local, library)
+
+    f = "|i| i + n"
+    test = "|v| (v + n) % 3 != 0"
+    step = "n, |total, value| 3 * total + value + n"
+    mapped, mapped_call = f"change(xs, {f})", f"xs.map({f})"
+    kept, kept_call = f"retain(xs, {test})", f"xs.keep_if({test})"
+    nested, chain = f"retain({mapped}, {test})", f"{mapped_call}.keep_if({test})"
+    same_loop(mapped, mapped_call, "value.sum()")
+    same_loop(kept, kept_call, "value.sum()")
+    same_loop(f"change(xs, {test})", f"xs.map({test})", "value.count(|x| x)")
+    same_loop(f"reduce(xs, {step})", f"xs.fold({step})")
+    same_loop(f"{mapped}.sum()", f"{mapped_call}.sum()")
+    same_loop(f"{kept}.sum()", f"{kept_call}.sum()")
+    same_loop(f"{nested}.sum()", f"{chain}.sum()")
+    same_loop(f"{kept}.map({f}).sum()", f"{kept_call}.map({f}).sum()")
+    same_loop(f"reduce({nested}, {step})", f"{chain}.fold({step})")
 
     compare(functions + main)
     for old, new in [
         ("1 + length(more)", "2 + length(more)"),
         ("-> False", "-> True"),
         ("g(x, y)", "g(y, x)"),
+        ("[g(x),", "[g(x), g(x),"),
+        ("g(s, x), g", "s, g"),
         ("else retain(xs, p)", "else []"),
         ("p(x) | find", "p(x) & find"),
         ("last, [v, *vs]", "next, [v, *vs]"),
@@ -94,9 +127,12 @@ with TemporaryDirectory() as folder:
     for old, new in [
         ("[g(x),", "[g(g(x)),"),
         ("g(s, x), g", "g(x, s), g"),
+        ("a -> b) -> List(b)", "a -> b) -> List(Bool)"),
+        ("a -> Bool) -> List(a)", "a -> Nat) -> List(a)"),
+        ("(b, a) -> b", "(a, b) -> b"),
         ("List(a) -> Nat", "List(a) -> Bool"),
         ("length([]) -> 0", ""),
     ]:
         compare(functions.replace(old, new) + main, False)
 
-print("nine traversals, changed bodies, ordinary methods and invalid clauses checked")
+print("nine traversals, identical loops, changed bodies, ordinary methods and invalid clauses checked")
