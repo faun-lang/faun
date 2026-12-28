@@ -10,19 +10,12 @@ use crate::{
 };
 
 impl Front<'_, '_> {
-    // Follow a returned parameter back through the calls that supplied it.
-    fn length(&self, mut v: Val) -> Option<Length> {
-        while v.index() >= self.frame.arity {
-            if let Some(n) = self.lists.get(&v).and_then(|f| f.length) {
-                return Some(n);
-            }
-            let (id, args) = self.ssa.call_args(v)?;
-            match *self.lengths.get(&id)? {
-                Parameter(i) => v = args[i.index()],
-                n => return Some(n),
-            }
+    fn length(&self, v: Val) -> Option<Length> {
+        if v.index() < self.frame.arity {
+            Some(Parameter(v))
+        } else {
+            self.lists.get(&v)?.length
         }
-        Some(Parameter(v))
     }
 
     pub(super) fn set_length(&mut self, v: Val, n: Length) {
@@ -34,6 +27,19 @@ impl Front<'_, '_> {
             && let Some(n @ (Exact(_) | Parameter(_))) = self.length(v)
         {
             self.lengths.insert(id, n);
+        }
+    }
+
+    pub(super) fn call_length(&mut self, id: usize, v: Val) {
+        let n = match self.lengths.get(&id).copied() {
+            Some(Parameter(i)) => self
+                .ssa
+                .call_args(v)
+                .and_then(|(_, args)| self.length(args[i.index()])),
+            n => n,
+        };
+        if let Some(n) = n {
+            self.set_length(v, n);
         }
     }
 
