@@ -43,6 +43,13 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''xs = List.range(n).map(|i| {key: U64.wrap(i % 9), index: i})
+  order = xs.sort_on(.key).fold(0, |s, row| s * 17 % 99991 + row.index)
+  ranks = [1, 0, -1, 3, -7].sort()
+  direct = List.range(n).sort_on(|i| Int.of_nat(i % 8) - 5)
+  "${order} ${ranks.first().ok_or(0)} ${direct.last().ok_or(0)} ${xs.size()}"''',
+          '''Item = {key: U64, index: Nat}
+''')
     check(stock, tiny, '''a = U16.wrap(n * 256)
   b = U16.wrap(Int.of_nat(n) - 3)
   (u, v, w) = ((a + b).to_nat(), (a - b).to_nat(), (b * b).to_nat())

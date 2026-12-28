@@ -275,4 +275,5 @@ pub(crate) enum Host {
     Freeze,
     CompareF64,
     Floor,
+    Sort,
 }

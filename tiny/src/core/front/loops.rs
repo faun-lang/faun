@@ -83,6 +83,11 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {
+        let (v, t) = if matches!(op, Sort | SortOn) {
+            self.materialize((v, t))
+        } else {
+            (v, t)
+        };
         let t = self.types.root(t);
         let ty = if t == EMPTY { INT } else { item(t)? };
         if op == Flatten && matches!(ty, WORDS..=END_LIST) {
@@ -364,7 +369,9 @@ impl Front<'_, '_> {
                 self.take(Comma)?;
                 self.materialize(x)
             }
-            Map2 | Count | TryEach | Map | FlatMap | KeepIf | KeepWhile => (zero, INT),
+            Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf | KeepWhile => {
+                (zero, INT)
+            }
             Sum => (zero, ty),
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All)), BOOL), BOOL),
             _ => return None,
@@ -396,9 +403,18 @@ impl Front<'_, '_> {
             }
         };
         let (first, second) = (initial(a), b.map(initial));
+        // A singleton is already sorted and never calls its key function.
+        let trips = if op == SortOn {
+            let one = self.ssa.int(1);
+            let singleton = self.ssa.binary(Bin::Eq, bound, one, BOOL);
+            self.ssa
+                .branch(singleton, INT, |_, skip| if skip { zero } else { bound })
+        } else {
+            bound
+        };
         let (header, i) = match second {
-            Some(second) => self.ssa.loop_start(bound, zero, [first, second]),
-            None => self.ssa.loop_start(bound, zero, [first]),
+            Some(second) => self.ssa.loop_start(trips, zero, [first, second]),
+            None => self.ssa.loop_start(trips, zero, [first]),
         };
         let acc = if let Some(b) = b {
             self.pair((i + 1, a.1), (i + 2, b.1))?
@@ -533,7 +549,8 @@ impl Front<'_, '_> {
         let result = match op {
             Times => self.apply(&[acc], next)?,
             FoldRight => self.apply(&[x, acc], next)?,
-            TryEach | FlatMap => self.apply(&[x], next)?,
+            Sort => x,
+            SortOn | TryEach | FlatMap => self.apply(&[x], next)?,
             Map2 => {
                 let (p, u) = other?;
                 let y = self.ssa.read(p, i, u);
@@ -543,6 +560,21 @@ impl Front<'_, '_> {
         };
         self.end_args()?;
         if let Some(dst) = output {
+            if matches!(op, Sort | SortOn) {
+                let key = match self.types.root(result.1) {
+                    INT => {
+                        let sign = self.ssa.int(i64::MIN);
+                        self.ssa.binary(Bin::Xor, result.0, sign, U64)
+                    }
+                    NAT | U16 | crate::check::U32 | U64 => result.0,
+                    _ => return None,
+                };
+                self.ssa.store(dst, i, key);
+                self.ssa.loop_end(header, i, [i + 1]);
+                let sorted = self.ssa.host(Host::Sort, &[v, dst], t);
+                self.bounds.insert(sorted, Local(bound));
+                return Some((sorted, t));
+            }
             if op == MapWithState {
                 let (state, value) = self.split(result)?;
                 let ty = self.types.common(init.1, state.1)?;

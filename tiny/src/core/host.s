@@ -11,7 +11,7 @@ table:
   .long round_word-table, integer_part-table
   .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table
 
 # Round down and restore the caller's x87 rounding mode.
 floor:
@@ -27,6 +27,70 @@ floor:
   fstp qword ptr [rsp-16]
   fldcw [rsp-2]
   mov rax, [rsp-16]
+  ret
+
+# Stable bytewise radix sort. Move indices, then gather the original values
+# once. The key callback has put the keys in unsigned order.
+sort:
+  cmp qword ptr [rdi], 1
+  jbe copy_list
+  mov rbx, rdi
+  lea r12, [rsi+8]
+  mov rsi, [rdi]
+  call array
+  mov r14, rax
+  mov rsi, r13
+  call array
+  mov r9, rax
+  mov rcx, r13
+1:
+  dec rcx
+  mov [r14+rcx*8+8], rcx
+  jnz 1b
+  sub rsp, 2048
+  mov r10d, 8
+2:
+  mov rdi, rsp
+  xor eax, eax
+  mov ecx, 256
+  rep stosq
+  mov rcx, r13
+3:
+  dec rcx
+  movzx edx, byte ptr [r12+rcx*8]
+  inc qword ptr [rsp+rdx*8]
+  test rcx, rcx
+  jnz 3b
+  # Prefix sums give the next free slot in each bucket.
+4:
+  mov rdx, [rsp+rcx*8]
+  mov [rsp+rcx*8], rax
+  add rax, rdx
+  inc ecx
+  cmp ecx, 256
+  jb 4b
+  xor ecx, ecx
+5:
+  mov rdi, [r14+rcx*8+8]
+  movzx edx, byte ptr [r12+rdi*8]
+  mov rax, [rsp+rdx*8]
+  inc qword ptr [rsp+rdx*8]
+  mov [r9+rax*8+8], rdi
+  inc rcx
+  cmp rcx, r13
+  jb 5b
+  xchg r14, r9
+  inc r12
+  dec r10d
+  jnz 2b
+  add rsp, 2048
+6:
+  dec rcx
+  mov rdx, [r14+rcx*8+8]
+  mov rax, [rbx+rdx*8+8]
+  mov [r9+rcx*8+8], rax
+  jnz 6b
+  mov rax, r9
   ret
 
 # Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.

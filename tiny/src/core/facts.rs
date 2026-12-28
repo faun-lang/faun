@@ -10,6 +10,8 @@ pub(crate) enum Op {
     IsEmpty,
     Map,
     Map2,
+    Sort,
+    SortOn,
     KeepIf,
     KeepWhile,
     Keep,
@@ -101,7 +103,9 @@ pub(crate) enum Length {
 impl Op {
     pub(crate) const fn length(self) -> Option<Length> {
         match self {
-            Self::Map | Self::RunningFold | Self::MapWithState => Some(Length::Input),
+            Self::Map | Self::Sort | Self::SortOn | Self::RunningFold | Self::MapWithState => {
+                Some(Length::Input)
+            }
             Self::Map2 => Some(Length::Minimum),
             Self::KeepIf | Self::KeepWhile => Some(Length::AtMostInput),
             Self::FlatMap => Some(Length::SumOfLengths),

@@ -164,6 +164,30 @@ impl<'a> Rules<'a> {
             ("Int", "positive", Some(OfNat), "f(x) -> Pos(x)"),
             ("Nat", "integer", Some(OfNat), "f(x) -> Int.r_positive(x)"),
             ("Nat", "low", Some(Min), "f(x,y) -> (x<=y).r_choose(x,y)"),
+            ("List", "reversed", None, "f(x) -> r_reverse(x,[])"),
+            ("list", "copy_run", None, "f(a,b,i,n,d) -> (
+                i<n & a.r_get(i) is Ok(x) else return b
+                f(a,b.r_set(i+d,x),i+1,n,d))"),
+            ("list", "merge_pair", None, "f(a,b,k,l,m,r,e) -> (
+                l<m & a.r_get(l) is Ok(x) else return r_copy_run(a,b,r,e,0)
+                r<e & a.r_get(r) is Ok(y) else return r_copy_run(a,b,l,m,e-m)
+                if k(x)<=k(y) then f(a,b.r_set(l+r-m,x),k,l+1,m,r,e)
+                else f(a,b.r_set(l+r-m,y),k,l,m,r+1,e))"),
+            ("list", "merge_pass", None, "f(a,b,_,_,i) if i>=a.r_size() then b;
+                f(a,b,k,w,i) -> (m=(i+w).r_low(a.r_size()) e=(m+w).r_low(a.r_size())
+                f(a,r_merge_pair(a,b,k,i,m,m,e),k,w,e))"),
+            ("list", "merge_runs", None, "f(a,_,_,w) if w>=a.r_size() then a;
+                f(a,b,k,w) -> f(r_merge_pass(a,b,k,w,0),a,k,2*w)"),
+            ("list", "merge_pairs", None, "f(a,b,k,i) -> (
+                a.r_get(i) is Ok(x) & a.r_get(i+1) is Ok(y) else return b
+                b=if k(x)>k(y) then b.r_set(i,y).r_set(i+1,x) else b f(a,b,k,i+2))"),
+            ("list", "ordered", None, "f(a,k,d) -> (
+                a is [x,y,*] else return True (k(x)>k(y))==d & f(a.r_skip(1),k,d))"),
+            ("list", "merge_sort", None, "f(a,k) -> (a is [x,y,*] else return a d=k(x)>k(y)
+                if r_ordered(a.r_skip(1),k,d) return (if d then a.r_reversed() else a)
+                r_merge_runs(r_merge_pairs(a,a,k,0),a,k,2))"),
+            ("List", "sort_on", Some(SortOn), "f(a,k) -> r_merge_sort(a,k)"),
+            ("List", "", Some(Sort), "f(a) -> r_sort_on(a,|x| x)"),
             ("Nat", "high", Some(Max), "f(x,y) -> (x<=y).r_choose(y,x)"),
             ("U64", "", Some(Min), "f(U64(x),U64(y)) -> U64(x.r_low(y))"),
             ("U64", "", Some(Max), "f(U64(x),U64(y)) -> U64(x.r_high(y))"),
