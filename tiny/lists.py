@@ -43,6 +43,14 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''(k, (a, b, c)) = n.times((1, (0, 0, 0)), |(i, (x, y, z))| (
+    (u, v, w) = step(i)
+    (i + 1, (x + u, y + v, z + w))
+  ))
+  "${k} ${a} ${b} ${c}"''',
+          '''step : Nat -> (Nat, Nat, Nat)
+step(i) -> (i, i * 2, i * 3)
+''')
     check(stock, tiny, '''a = U8.wrap(n)
   word = U32.of_le_bytes(a, 0x11, 0x80, 0xff)
   xs = List.repeat(n, 3)

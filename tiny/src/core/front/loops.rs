@@ -418,15 +418,15 @@ impl Front<'_, '_> {
         };
         let (header, i) = match (second, &fields) {
             (Some(second), _) => self.ssa.loop_start(trips, zero, [first, second]),
-            (_, Some(xs)) => self.ssa.loop_start(trips, zero, xs),
+            (_, Some((xs, _))) => self.ssa.loop_start(trips, zero, xs),
             _ => self.ssa.loop_start(trips, zero, [first]),
         };
         let rows = rows.map(|(_, slot)| (slot, self.ssa.host(Host::Checkpoint, &[], U64)));
-        let acc = if let Some(xs) = &mut fields {
+        let acc = if let Some((xs, groups)) = &mut fields {
             for (n, x) in xs.iter_mut().enumerate() {
                 x.0 = i + 1 + n;
             }
-            self.tuple(xs)?
+            self.tuple(xs, groups)?
         } else if let Some(b) = b {
             self.pair((i + 1, a.1), (i + 2, b.1))?
         } else {
@@ -634,9 +634,9 @@ impl Front<'_, '_> {
             self.ssa.refine(dst, list);
             return Some((dst, list));
         }
-        if let Some(mut xs) = fields {
-            let ys = self.tuple_values(result)?;
-            (xs.len() == ys.len()).then_some(())?;
+        if let Some((mut xs, groups)) = fields {
+            let (ys, other) = self.tuple_values(result)?;
+            (xs.len() == ys.len() && groups == other).then_some(())?;
             for (x, y) in xs.iter_mut().zip(&ys) {
                 x.1 = self.types.common(x.1, y.1)?;
                 self.ssa.refine(x.0, x.1);
@@ -644,7 +644,7 @@ impl Front<'_, '_> {
             // A tuple carries only scalars. All temporaries die on this edge.
             self.restore(checkpoint?, (zero, INT), (zero, INT));
             self.ssa.loop_end(header, i, ys.iter().map(|x| x.0));
-            return self.tuple(&xs);
+            return self.tuple(&xs, &groups);
         }
         let (x, y) = self
             .split(result)

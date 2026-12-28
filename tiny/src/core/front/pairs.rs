@@ -7,23 +7,39 @@ use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, W
 impl Front<'_, '_> {
     pub(super) fn pair(&mut self, a: Value, b: Value) -> Option<Value> {
         self.types.field(a.1, true)?;
+        if b.1 == TUPLE {
+            return self.tuple(&[a, b], &[]);
+        }
         self.types.field(b.1, true)?;
         self.pairs.push((a, b));
         Some((Val::new(self.pairs.len() - 1), PAIR))
     }
 
-    pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
+    pub(super) fn tuple(&mut self, fields: &[Value], mut groups: &[usize]) -> Option<Value> {
         let mut tail = *fields.last()?;
-        for &v in fields[..fields.len() - 1].iter().rev() {
+        // A pair tag within the chain starts a nested tuple.
+        if tail.1 == TUPLE {
+            tail.1 = PAIR;
+        }
+        for (i, &v) in fields[..fields.len() - 1].iter().enumerate().rev() {
+            if groups.last() == Some(&(i + 1)) {
+                groups = &groups[..groups.len() - 1];
+                tail.1 = PAIR;
+            }
             self.pairs.push((v, tail));
             tail = (Val::new(self.pairs.len() - 1), TUPLE);
         }
         Some(tail)
     }
 
-    pub(super) fn tuple_values(&mut self, mut value: Value) -> Option<Vec<Value>> {
+    pub(super) fn tuple_values(&mut self, mut value: Value) -> Option<(Vec<Value>, Vec<usize>)> {
         let mut fields = Vec::new();
-        while value.1 == TUPLE {
+        let mut groups = Vec::new();
+        (value.1 == TUPLE).then_some(())?;
+        while matches!(value.1, TUPLE | PAIR) {
+            if value.1 == PAIR {
+                groups.push(fields.len());
+            }
             let (x, rest) = self.pairs[value.0.index()];
             self.types.scalar(x.1)?;
             fields.push(x);
@@ -31,7 +47,7 @@ impl Front<'_, '_> {
         }
         self.types.scalar(value.1)?;
         fields.push(value);
-        Some(fields)
+        Some((fields, groups))
     }
 
     pub(super) fn split(&self, (v, t): Value) -> Option<(Value, Value)> {
@@ -80,14 +96,14 @@ impl Front<'_, '_> {
             let base = self.locals.len();
             let mut rest = value;
             loop {
-                let (a, b) = if rest.1 == TUPLE {
-                    self.pairs[rest.0.index()]
-                } else {
-                    self.split(rest)?
-                };
+                matches!(rest.1, TUPLE | PAIR).then_some(())?;
+                let (a, mut b) = self.pairs[rest.0.index()];
                 self.pattern(a)?;
                 self.eat(Comma)?;
                 if b.1 != TUPLE {
+                    if b.1 == PAIR && rest.1 == TUPLE {
+                        b.1 = TUPLE;
+                    }
                     self.pattern(b)?;
                     break;
                 }
@@ -135,7 +151,11 @@ impl Front<'_, '_> {
                 Ident | Wild => 1,
                 LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
                 LParen if tokens.get(2)?.kind == Comma => {
-                    tokens.iter().position(|t| t.kind == RParen)? + 1
+                    let mut depth = 0;
+                    tokens.iter().position(|t| {
+                        depth += i32::from(t.kind == LParen) - i32::from(t.kind == RParen);
+                        depth == 0
+                    })? + 1
                 }
                 _ => break,
             };

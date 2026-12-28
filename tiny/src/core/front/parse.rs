@@ -410,7 +410,7 @@ impl<'a> Front<'a, '_> {
                                 break;
                             }
                         }
-                        v = self.tuple(&fields)?;
+                        v = self.tuple(&fields, &[])?;
                     } else {
                         v = self.pair(v, b)?;
                     }
@@ -459,9 +459,9 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
         if ty == TUPLE {
-            let mut a = self.tuple_values(a)?;
-            let b = self.tuple_values(b)?;
-            (a.len() == b.len()).then_some(())?;
+            let (mut a, groups) = self.tuple_values(a)?;
+            let (b, other) = self.tuple_values(b)?;
+            (a.len() == b.len() && groups == other).then_some(())?;
             for (x, y) in a.iter_mut().zip(&b) {
                 x.1 = self.types.common(x.1, y.1)?;
             }
@@ -474,7 +474,7 @@ impl<'a> Front<'a, '_> {
             for (i, x) in a.iter_mut().enumerate() {
                 x.0 = first + i;
             }
-            return self.tuple(&a);
+            return self.tuple(&a, &groups);
         }
         if matches!(ty, PAIR | TRY_PAIR) {
             let ((first, x), (second, y)) = self.parts(a)?;
@@ -906,7 +906,7 @@ impl<'a> Front<'a, '_> {
             self.copy_args(id, base)?;
         }
         let t = self.types.root(t);
-        let pair = if matches!(t, PAIR | TRY_PAIR) {
+        let pair = if matches!(t, PAIR | TRY_PAIR | TUPLE) {
             Some(*self.results.get(&id)?)
         } else {
             None
@@ -917,6 +917,15 @@ impl<'a> Front<'a, '_> {
         self.call_length(id, v);
         self.inputs.truncate(base);
         if let Some((x, y)) = pair {
+            if t == TUPLE {
+                let ty = super::loops::item(x)?;
+                let mut fields = Vec::with_capacity(wide(y));
+                for i in 0..y {
+                    let at = self.ssa.int(i.into());
+                    fields.push((self.ssa.read(v, at, ty), ty));
+                }
+                return self.tuple(&fields, &[]);
+            }
             let w = self.ssa.bind(Inst::Second, y);
             return Some((self.pair((v, x), (w, y))?.0, t));
         }
@@ -1147,7 +1156,7 @@ impl<'a> Front<'a, '_> {
                 if op == Op::BigBytes {
                     bytes.reverse();
                 }
-                self.tuple(&bytes)?
+                self.tuple(&bytes, &[])?
             }
             Op::Abs => {
                 let zero = self.ssa.int(0);

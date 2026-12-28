@@ -147,6 +147,13 @@ impl Front<'_, '_> {
             self.bounds.insert(dst, Length::Exact(len));
             return Some((dst, t));
         }
+        let dst = self.array(base, t)?;
+        Some((tail.map_or(dst, |v| self.concat(dst, v, t)), t))
+    }
+
+    pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {
+        let values = &self.inputs[base..];
+        let len = values.len();
         let zero = self.ssa.int(0);
         let n = self.ssa.int(len.try_into().ok()?);
         let dst = self.ssa.host(Host::Array, &[zero, n], t);
@@ -156,7 +163,7 @@ impl Front<'_, '_> {
             self.ssa.store(dst, at, x);
         }
         self.inputs.truncate(base);
-        Some((tail.map_or(dst, |v| self.concat(dst, v, t)), t))
+        Some(dst)
     }
 }
 

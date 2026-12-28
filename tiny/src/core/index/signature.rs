@@ -23,6 +23,7 @@ pub(crate) struct Signature<'a> {
 pub(crate) enum Type {
     Data(u8),
     Pair(u8, u8),
+    Tuple(u8, u16),
     TryPair(u8, u8),
     Variable(u16, bool), // a or List(a)
     Callback(u32, u16),
@@ -142,10 +143,18 @@ impl<'a> Index<'a> {
             };
             let t = match tree[id] {
                 ast::Type::Tuple { members, .. } => {
-                    let [a, b] = tree[members] else { return None };
+                    let [a, b, ref rest @ ..] = tree[members] else {
+                        return None;
+                    };
                     let a = self.concrete(tree, a)?;
                     let b = self.concrete(tree, b)?;
-                    if fallible {
+                    if !rest.is_empty() {
+                        (i == args.len() && !fallible && a == b).then_some(())?;
+                        for &id in rest {
+                            (self.concrete(tree, id)? == a).then_some(())?;
+                        }
+                        Type::Tuple(a, members.len().try_into().ok()?)
+                    } else if fallible {
                         (i == args.len() && matches!(Ty::from(a), RECORD..=END_LIST))
                             .then_some(())?;
                         Type::TryPair(a, b)

@@ -15,7 +15,7 @@ from adt import MEASURE, measure, order
 
 PROGRAMS = """
 bedcov bilateral-grid binary-trees blake3 blur camera-pipe
-conjugate-gradient crc32 dijkstra edit-distance fannkuch-redux fibonacci graph
+conjugate-gradient crc32 dijkstra edit-distance fannkuch-redux fibonacci graph histogram
 iterators jacobi-2d local-laplacian lz77 mandelbrot matmul n-body
 nl-means particles primes quicksort raytrace regex-nfa run-length
 sha256 shortest-path spectral-norm sudoku union-find varint
