@@ -234,8 +234,9 @@ exit with `h.exit!(U8.wrap(expression))` or a literal byte. `Int` and `Nat`
 have no size limit, as in full Faun.
 
 A program can declare several [data types](#data-types), with or without type
-parameters. General packages, effects, escaping lambdas and the library's `Map`,
-`Set` and `SortedMap` still require the stock compiler.
+parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
+General packages, effects, escaping lambdas and lists of `Result`s still require
+the stock compiler.
 
 ### Library facts and user definitions
 
@@ -701,8 +702,7 @@ simple(e) -> e
 
 A program can declare several types like this one, and they can refer to each
 other. A constructor takes up to 100 fields. A field can be a number, a
-string, a list, a record or another data type. `==` compares values if the
-fields are all integers and Booleans, or calls the type's own `equals`.
+string, a list, a tuple, a record or another data type.
 
 A type can have parameters, such as `Tree(a) : [Empty, Node(Tree(a), a,
 Tree(a))]`. A program that uses `Tree(Nat)` and `Tree(Str)` gets a separate copy
@@ -768,6 +768,34 @@ loop's exit releases it. Opening a unique cell transfers its children.
 Opening a shared one retains them.
 The free list recycles cells until exit. The runtime traps on an invalid
 count or a nonzero live cell count at exit.
+
+### Tuples and results as one value
+
+A tuple in a local variable or a call has a register for each member. A list,
+a field or a type variable needs one word, so `[("a", 1), ("b", 2)]` stores each
+tuple in a cell, like a constructor with two fields. The
+[front end](src/front/boxed.rs) makes the cell when a tuple goes into the list
+and reads the members when it comes out.
+
+A `Result` is its value, or -1 for the error. The value goes into a cell if -1
+could be one of its values, as in `Result(Int, [Missing])`.
+
+### Comparing and hashing
+
+`x == y`, `x < y` and `x.hash_into(hasher)` work on numbers, strings, lists,
+tuples, records and data types. The compiler [writes these
+functions](src/front/derive.rs) for each type that a program compares, unless
+the type declares its own.
+
+### Library types
+
+`Map`, `Set` and `SortedMap` are ordinary Faun code. The build script
+[packs](build/packed.rs) their modules into the compiler without comments and
+tests. A program that names one of these types compiles its module, and those
+that the module uses, like the program's own files.
+
+An insert copies the lists in a `Map` or `Set`, so filling one takes time
+proportional to the square of its size.
 
 ## Checking signatures and scheduling work
 

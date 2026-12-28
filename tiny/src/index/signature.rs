@@ -1,6 +1,8 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index, SCHEMA};
-use crate::check::{BOOL, DATA, END_LIST, F64, INT, NAT, RECORD, TEXT, Ty, U8, U16, U32, U64};
+use crate::check::{
+    BOOL, DATA, END_LIST, F64, INT, NAT, RECORD, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
+};
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
     ast,
@@ -38,6 +40,12 @@ pub(crate) enum Type {
 }
 
 impl Signature<'_> {
+    /// Whether a type with arguments is part of it.
+    pub(crate) fn names_types(&self) -> bool {
+        let mut all = self.args.iter().chain([&self.result]);
+        all.any(|t| matches!(t, Type::Applied(..) | Type::List(_)))
+    }
+
     pub(crate) fn applied(&self, start: u32, count: u16) -> (Ty, &[Type]) {
         applied(self.types, start, count)
     }
@@ -109,8 +117,26 @@ impl<'a> Index<'a> {
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
             _ if self.data.is_some_and(|d| d.name == name) => Some(DATA),
-            _ => self.aliases.iter().find(|a| a.0 == name).map(|a| a.1),
+            _ => {
+                let alias = self.aliases.iter().find(|a| a.0 == name);
+                let library = || self.prelude.types.iter().find(|t| t.0 == name);
+                alias.map(|a| a.1).or_else(|| library().map(|t| t.1))
+            }
         }
+    }
+
+    /// How many parameters a type has.
+    pub(super) fn parameters(&self, ty: Ty) -> usize {
+        let own = self.generics.iter().find(|g| g.0 == ty).map(|g| g.1);
+        let library = || self.prelude.types.iter().find(|t| t.1 == ty).map(|t| t.2);
+        own.or_else(library).unwrap_or(0)
+    }
+
+    fn apply(&mut self, template: Ty, args: &[Type]) -> Option<Type> {
+        let start = narrow(self.signatures.len());
+        self.signatures.push(Type::Data(template.try_into().ok()?));
+        self.signatures.extend(args);
+        Some(Type::Applied(start, args.len().try_into().ok()?))
     }
 
     pub(super) fn simple_signature(&mut self, start: usize, d: Def) -> Option<u32> {
@@ -144,37 +170,61 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn atom(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+    fn list_type(&mut self, item: Type) -> Option<Type> {
+        Some(match item {
+            Type::Variable(i, false) => Type::Variable(i, true),
+            Type::Data(t) => {
+                let list = crate::front::loops::list_of(t.into())?;
+                Type::Data(list.try_into().ok()?)
+            }
+            inner => {
+                self.signatures.push(inner);
+                Type::List(narrow(self.signatures.len() - 1))
+            }
+        })
+    }
+
+    fn result_type(&mut self, value: Type) -> Option<Type> {
+        if let Type::Data(t) = value
+            && let Some(t) = crate::check::result(t.into())
+        {
+            return Some(Type::Data(t.try_into().ok()?));
+        }
+        self.apply(RESULT, &[value])
+    }
+
+    pub(super) fn atom(
+        &mut self,
+        tree: &Tree,
+        id: TypeId,
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
         if let Some(fields) = self.record_fields(tree, id) {
+            if fields.is_empty() {
+                return Some(Type::Data(TUPLES.try_into().ok()?));
+            }
             return Some(Type::Data(self.layout(fields, false)?.try_into().ok()?));
+        }
+        if let ast::Type::Tuple { members, .. } = tree[id] {
+            let args = self.atoms(tree, &tree[members], vars)?;
+            return self.apply(tuple(args.len())?, &args);
         }
         let (name, arguments) = named(self.source, tree[id])?;
         if let [item] = tree[arguments]
             && name == ty::LIST
         {
-            return match self.atom(tree, item, vars)? {
-                Type::Variable(i, false) => Some(Type::Variable(i, true)),
-                Type::Data(t) => {
-                    let list = crate::front::loops::list_of(t.into())?;
-                    Some(Type::Data(list.try_into().ok()?))
-                }
-                inner => {
-                    self.signatures.push(inner);
-                    Some(Type::List(narrow(self.signatures.len() - 1)))
-                }
-            };
+            return self.atom(tree, item, vars).and_then(|t| self.list_type(t));
+        }
+        if name == ty::RESULT {
+            let value = self.succeeds(tree, &tree[arguments])?;
+            let value = self.atom(tree, value, vars)?;
+            return self.result_type(value);
         }
         if !arguments.is_empty() {
             let ty = self.scalar(name)?;
-            let parameters = self.generics.iter().find(|g| g.0 == ty)?.1;
-            (arguments.len() == parameters).then_some(())?;
-            let mut args = vec![Type::Data(ty.try_into().ok()?)];
-            for &id in &tree[arguments] {
-                args.push(self.atom(tree, id, vars)?);
-            }
-            let start = narrow(self.signatures.len());
-            self.signatures.extend(args);
-            return Some(Type::Applied(start, parameters.try_into().ok()?));
+            (arguments.len() == self.parameters(ty)).then_some(())?;
+            let args = self.atoms(tree, &tree[arguments], vars)?;
+            return self.apply(ty, &args);
         }
         if name.starts_with(char::is_lowercase) {
             let i = vars.iter().position(|&v| v == name).unwrap_or_else(|| {
@@ -183,8 +233,16 @@ impl<'a> Index<'a> {
             });
             return Some(Type::Variable(i.try_into().ok()?, false));
         }
+        if let Some(t) = self.synonyms.iter().find(|a| a.0 == name) {
+            return Some(t.1);
+        }
         let ty = self.scalar(name)?;
+        (self.parameters(ty) == 0).then_some(())?;
         Some(Type::Data(ty.try_into().ok()?))
+    }
+
+    fn atoms(&mut self, tree: &Tree, ids: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Vec<Type>> {
+        ids.iter().map(|&id| self.atom(tree, id, vars)).collect()
     }
 
     /// The type of a constructor's field.
@@ -218,8 +276,8 @@ impl<'a> Index<'a> {
         }
     }
 
-    // All Result signatures share one nullary error constructor.
-    fn fallible(&mut self, tree: &Tree, args: &[TypeId], returns: bool) -> Option<Type> {
+    // An error is one constructor without fields, so no value stores its name.
+    fn succeeds(&mut self, tree: &Tree, args: &[TypeId]) -> Option<TypeId> {
         let &[value, errors] = args else {
             return None;
         };
@@ -235,18 +293,24 @@ impl<'a> Index<'a> {
             return None;
         };
         let tag = error.name.text(self.source);
-        (error.fields.is_empty() && *self.error_tag.get_or_insert(tag) == tag).then_some(())?;
-        if let ast::Type::Tuple { members, .. } = tree[value] {
-            let Type::Pair(a, b) = self.tuple(tree, &tree[members], false)? else {
-                return None;
-            };
-            (returns && matches!(Ty::from(a), RECORD..=END_LIST)).then_some(Type::TryPair(a, b))
-        } else {
-            let t = self.concrete(tree, value)?;
-            Some(Type::Data(
-                crate::check::result(Ty::from(t))?.try_into().ok()?,
-            ))
+        if !self.error_tags.contains(&tag) {
+            self.error_tags.push(tag);
         }
+        error.fields.is_empty().then_some(value)
+    }
+
+    // A pair that starts with a pointer needs no cell for its result.
+    fn try_pair(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
+        let (name, args) = named(self.source, tree[id])?;
+        (name == ty::RESULT).then_some(())?;
+        let value = self.succeeds(tree, &tree[args])?;
+        let ast::Type::Tuple { members, .. } = tree[value] else {
+            return None;
+        };
+        let Type::Pair(a, b) = self.tuple(tree, &tree[members], false)? else {
+            return None;
+        };
+        matches!(Ty::from(a), RECORD..=END_LIST).then_some(Type::TryPair(a, b))
     }
 
     fn tuple(&mut self, tree: &Tree, fields: &[TypeId], result: bool) -> Option<Type> {
@@ -277,12 +341,12 @@ impl<'a> Index<'a> {
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let returns = i == args.len();
             self.signatures[start + i] = match tree[id] {
-                ast::Type::Named {
-                    name, arguments, ..
-                } if name.text(self.source) == ty::RESULT => {
-                    self.fallible(tree, &tree[arguments], returns)?
+                ast::Type::Named { .. } if returns && let Some(t) = self.try_pair(tree, id) => t,
+                ast::Type::Tuple { members, .. }
+                    if let Some(t) = self.tuple(tree, &tree[members], returns) =>
+                {
+                    t
                 }
-                ast::Type::Tuple { members, .. } => self.tuple(tree, &tree[members], returns)?,
                 ast::Type::Function {
                     parameters,
                     result,

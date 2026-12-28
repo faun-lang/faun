@@ -80,7 +80,13 @@ impl Front<'_, '_> {
         let mut item = NUM;
         let mut link = NUM; // of the lists in it
         while self.kind() != RBracket && self.kind() != Star {
-            let (x, u) = self.expr(next)?;
+            let x = self.expr(next)?;
+            let (x, u) = if self.inputs.len() == base || item == NUM {
+                x
+            } else {
+                self.like(x, item)?
+            };
+            let (x, u) = self.boxed((x, u))?;
             let u = self.types.root(u);
             if self.inputs.len() == base {
                 item = u;
@@ -99,12 +105,7 @@ impl Front<'_, '_> {
             self.list_layout(item, link)?
         };
         let tail = if self.eat(Star).is_some() {
-            let v = self.expr(next)?;
-            let mut tail = self.materialize(v);
-            if self.eat(Comma).is_some() && self.kind() != RBracket {
-                let rest = self.list_items(next.checked_sub(1)?)?;
-                tail = self.concat(tail, rest)?;
-            }
+            let tail = self.rest(next)?;
             (t, link) = self.lists(tail, t, link)?;
             Some(tail.0)
         } else {
@@ -112,6 +113,17 @@ impl Front<'_, '_> {
         };
         let dst = self.finish_list(mark, base, t, tail)?;
         Some(self.with_items(dst, t, link))
+    }
+
+    /// The list after `*`, and any items after it.
+    fn rest(&mut self, next: u16) -> Option<Value> {
+        let v = self.expr(next)?;
+        let tail = self.materialize(v);
+        if self.eat(Comma).is_some() && self.kind() != RBracket {
+            let rest = self.list_items(next.checked_sub(1)?)?;
+            return self.concat(tail, rest);
+        }
+        Some(tail)
     }
 
     fn finish_list(&mut self, mark: usize, base: usize, t: Ty, tail: Option<Val>) -> Option<Val> {
@@ -323,9 +335,7 @@ impl<'a> Front<'a, '_> {
             self.eat(CallParen)?;
             match tag {
                 ty::OK if matches!(self.kind(), Ident | Wild) => self.pattern((v, value))?,
-                ty::ERROR
-                    if self.eat(Wild).is_some()
-                        || self.take(TypeIdent)? == self.frame.file.error_tag? => {}
+                ty::ERROR if self.eat(Wild).is_some() || self.error_tag().is_some() => {}
                 _ => return None,
             }
             self.end_args()?;
@@ -396,27 +406,5 @@ impl<'a> Front<'a, '_> {
         let missing = self.ssa.int(-1);
         let op = if ok { Bin::Ne } else { Bin::Eq };
         self.ssa.binary(op, v, missing, BOOL)
-    }
-
-    pub(super) fn result_method(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
-        let test = self.succeeds(v, true);
-        let value = match self.method(ty::RESULT)? {
-            crate::standard::Op::IsOk => (test, BOOL),
-            crate::standard::Op::OkOr => {
-                let payload = payload(t)?;
-                let alt = self.typed(payload, next)?;
-                (self.ssa.select(test, v, alt, payload), payload)
-            }
-            crate::standard::Op::OrElse => {
-                self.expect([Bar, Wild, Bar])?;
-                let yes = self.ssa.start();
-                let no = self.ssa.start();
-                let alt = self.typed(t, next)?;
-                (self.ssa.join(test, (yes, [v]), (no, [alt]), [t]), t)
-            }
-            _ => return None,
-        };
-        self.end_args()?;
-        Some(value)
     }
 }

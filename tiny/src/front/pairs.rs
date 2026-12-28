@@ -1,6 +1,7 @@
 //! Tuple fields cross calls, branches and loop edges in source order.
+use super::boxed::spread;
 use super::{Arg, DefId, Front, Output, Type, Value};
-use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
+use crate::check::{FAILED, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, integer, numerals};
 use crate::ssa::{Val, narrow, wide};
 use faun_syntax::lex::Kind::{
     CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, TypeIdent, Wild,
@@ -25,6 +26,16 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
+        let whole;
+        let fields = if let Some(fields) = self.whole_fields(fields)? {
+            if fields.len() > 2 {
+                return self.construct_tuple(&fields);
+            }
+            whole = fields;
+            &whole
+        } else {
+            fields
+        };
         let start = self.members.len();
         let tail = fields.last()?;
         let pair = fields.len() == 2 && !matches!(tail.1, PAIR | TUPLE);
@@ -44,6 +55,27 @@ impl Front<'_, '_> {
         Some((Val::new(start), if pair { PAIR } else { TUPLE }))
     }
 
+    /// The fields of a tuple that needs some of them, or all of them if it has
+    /// more than two, in one place. `None` if every one can have its own words.
+    #[expect(clippy::option_option, reason = "making a tuple can fail")]
+    fn whole_fields(&mut self, fields: &[Value]) -> Option<Option<Vec<Value>>> {
+        let (&tail, rest) = fields.split_last()?;
+        let mut pointers = false;
+        for &(_, t) in fields {
+            let t = self.types.root(t);
+            pointers |= !(crate::check::scalar(t) || self.types.undecided(t) || t == TUPLE);
+        }
+        if !pointers {
+            return Some(None);
+        }
+        let nested = |t| spread(t) || t == RANGE || t == FAILED;
+        if fields.len() == 2 && !nested(rest[0].1) && (!nested(tail.1)) {
+            return Some(None);
+        }
+        let all = fields.iter().map(|&v| self.boxed(v));
+        Some(Some(all.collect::<Option<_>>()?))
+    }
+
     pub(super) fn parts(&self, v: Val) -> (Value, Value) {
         let i = v.index();
         (self.members[i].value, self.members[i + 1].value)
@@ -53,6 +85,11 @@ impl Front<'_, '_> {
     /// needs a list in place of a range.
     pub(super) fn pass(&mut self, v: Value, def: DefId, i: usize, concrete: bool) -> Option<Arg> {
         let v = if concrete { self.materialize(v) } else { v };
+        if integer(v.1) && v.1 != NUM {
+            self.inputs.push(v.0);
+            return Some(Arg::Data(v.1));
+        }
+        let v = self.sent(v, def, i)?;
         if v.1 == PAIR {
             let (left, right) = self.parts(v.0);
             self.inputs.extend([left.0, right.0]);
@@ -61,7 +98,7 @@ impl Front<'_, '_> {
         }
         self.inputs.push(v.0);
         let mut t = self.types.root(v.1);
-        if self.open(v.0, t) {
+        if self.open(v.0, t) && !self.types.has_arguments(t) {
             let (file, d) = self.definition(def);
             let expected = match file.signature(d).map(|s| s.args[i]) {
                 Some(Type::Data(t)) => t.into(),
@@ -70,6 +107,34 @@ impl Front<'_, '_> {
             t = self.settle((v.0, t), expected)?;
         }
         Some(Arg::Data(t))
+    }
+
+    /// Store an argument in the way that the callee reads it.
+    fn sent(&mut self, v: Value, def: DefId, i: usize) -> Option<Value> {
+        let t = self.types.root(v.1);
+        if !spread(t) && t != FAILED && self.width(t).is_none() {
+            return Some(v);
+        }
+        let (file, d) = self.definition(def);
+        match file.signature(d).map(|s| s.args[i]) {
+            Some(Type::Pair(..)) => self.like(v, PAIR),
+            Some(Type::Data(t)) => {
+                let v = self.like(v, t.into())?;
+                self.boxed(v)
+            }
+            None if t == PAIR => Some(v),
+            None if t == FAILED
+                && let Some(id) = self.heads[def.index()].checked_sub(1) =>
+            {
+                let at = self.instances[wide(id)].args().start + i;
+                let v = match self.args[at] {
+                    Arg::Data(t) => self.like(v, t)?,
+                    _ => v,
+                };
+                self.boxed(v)
+            }
+            _ => self.boxed(v),
+        }
     }
 
     // A base clause can establish both result slots before a recursive call.
@@ -173,7 +238,7 @@ impl Front<'_, '_> {
                     end? + 2
                 }
                 LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
-                LParen if tokens.get(2)?.kind == Comma => {
+                LParen if tokens.get(2)?.kind == Comma || tokens[1].kind == LParen => {
                     let mut depth = 0;
                     tokens.iter().position(|t| {
                         depth += i32::from(t.kind == LParen) - i32::from(t.kind == RParen);

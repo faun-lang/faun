@@ -1,0 +1,14 @@
+# run: 0, 3, 40
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  graph = List.range(n).fold(Map.empty, |graph, i|
+    graph.update_or(i % 5, Set.empty, |edges| edges.insert(i * i % 11))
+  )
+  sizes = graph.fold(0, |sum, node, edges| sum + (node + 1) * edges.size())
+  lists = List.range(n).fold(Map.empty, |map, i| map.update_or(i % 3, [], .append(i)))
+  sum = lists.fold(0, |sum, key, items| sum + key * items.sum() + items.size())
+  names = Map.of_list([("a", ["x", "y"]), ("b", [])])
+  first = names.get("a").ok_or([]).fold("", |text, part| text.concat(part))
+  found = names.get("c").is_ok()
+  "${graph.size()} ${sizes} ${sum} ${first} ${found}"
+))

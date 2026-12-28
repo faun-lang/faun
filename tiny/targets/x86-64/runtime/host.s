@@ -35,7 +35,7 @@ table:
   entries host_start, from_ascii, number_text, split_text, read_line, read_all
   entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
   entries host_start, floor, sort, trim, copy_state, keep_state
-  entries host_start, extend, equal_numbers, equal_values
+  entries host_start, extend, equal_numbers
   entries collect_start, cell
   entries host_start, sort_numbers
   # Operations on numbers of any size, in big.s
@@ -51,31 +51,6 @@ equal_words:
   xor eax, eax
   repe cmpsq
   sete al
-  ret
-
-# Values of a type whose fields are all scalars. If rdx is set, the fields are
-# numbers of any size.
-equal_values:
-  mov rax, [rdi+8]
-  cmp rax, [rsi+8]
-  jne 2f
-  cmp qword ptr [rdi-8], -1  # a constructor without fields
-  je 3f
-  mov rcx, [rdi-16]
-  sub rcx, 24
-  shr rcx, 3
-  test edx, edx
-  jnz equal_digits
-1:
-  mov rax, [rdi+rcx*8]
-  cmp rax, [rsi+rcx*8]
-  jne 2f
-  loop 1b
-3:
-  mov eax, 1
-  ret
-2:
-  xor eax, eax
   ret
 
 # Large numbers can be equal at different addresses.

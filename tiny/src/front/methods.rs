@@ -2,8 +2,8 @@
 use super::{Arg, Front, Value};
 use crate::{
     check::{
-        BOOL, BYTES, DATA, END_LIST, F64, FOUND, INT, NAT, NUM, PAIR, RECORD, TEXT, TRY_NAT,
-        TRY_PAIR, Ty, U8, U16, U32, U64, integer, numerals, payload, result,
+        BOOL, BYTES, DATA, END_RECORD, F64, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16, U32,
+        U64, integer,
     },
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, Op, ty},
@@ -25,22 +25,24 @@ impl Front<'_, '_> {
             return self.builtin(tag, next);
         }
         if matches!(tag, ty::OK | ty::ERROR) {
-            return self.result_constructor(tag, next);
+            return self.result_constructor(tag == ty::OK, next);
         }
         self.frame.at -= 1;
         if let Some(c) = self.constructor() {
             return self.construct(c, next);
         }
         self.frame.at += 1;
-        if let Some(owner) = self.frame.file.methods.iter().find(|m| m.name == tag) {
+        if let Some(ty) = self.frame.file.scalar(tag)
+            && matches!(ty, DATA | RECORD..=END_RECORD)
+        {
             if self.eat(CallParen).is_some() {
-                let value = self.record(next, Some(owner.ty))?;
+                let value = self.record(next, Some(ty))?;
                 self.end_args()?;
                 return Some(value);
             }
             self.eat(Dot)?;
             let name = self.take(Ident)?;
-            let def = *owner.names.get(name)?;
+            let def = self.method_named(ty, name)?;
             return match self.named(def)? {
                 (Arg::Callback(_), _) => self.call(def, None, next),
                 (Arg::Data(t), v) => Some((v, t)),
@@ -60,47 +62,20 @@ impl Front<'_, '_> {
         self.node(data, next)
     }
 
-    fn result_constructor(&mut self, tag: &str, next: u16) -> Option<Value> {
-        self.eat(CallParen)?;
-        if tag == ty::OK {
-            let (v, t) = self.expr(next)?;
-            self.end_args()?;
-            let expected = self.types.root(self.instances[self.frame.id].result);
-            let t = self.settle((v, t), payload(expected).unwrap_or(NUM))?;
-            let result = match self.types.root(t) {
-                BOOL => FOUND,
-                PAIR => {
-                    let head = self.types.root(self.members[v.index()].value.1);
-                    matches!(head, RECORD..=END_LIST).then_some(TRY_PAIR)?
-                }
-                // The signature names the payload.
-                t if numerals(t) => {
-                    self.types.unify(t, payload(expected)?)?;
-                    expected
-                }
-                t => result(t)?,
-            };
-            return Some((v, result));
-        }
-
-        (self.take(TypeIdent)? == self.frame.file.error_tag?).then_some(())?;
-        self.end_args()?;
-        let t = self.types.root(self.instances[self.frame.id].result);
-        if t == TRY_PAIR {
-            // The first field is always a pointer. Its missing sentinel
-            // makes the second register irrelevant on the error path.
-            let super::Output::Pair(a, b) = self.aggregates.get(&self.frame.id)?.output? else {
-                return None;
-            };
-            let bad = self.ssa.bind(Inst::Num(-1), a);
-            let unused = self.ssa.bind(Inst::Num(0), b);
-            return Some((self.pair((bad, a), (unused, b))?.0, t));
-        }
-        payload(t)?;
-        Some((self.ssa.bind(Inst::Num(-1), t), t))
-    }
-
     fn builtin(&mut self, tag: &str, next: u16) -> Option<Value> {
+        if tag == ty::STR && self.frame.file.origin.is_some() && self.eat(CallParen).is_some() {
+            let bytes = self.typed(BYTES, next)?;
+            self.end_args()?;
+            return Some((bytes, TEXT));
+        }
+        if let ty::U8 | ty::U16 | ty::U32 | ty::U64 = tag
+            && self.frame.file.origin.is_some()
+            && self.eat(CallParen).is_some()
+        {
+            let n = self.typed(NAT, next)?;
+            self.end_args()?;
+            return self.wrap((n, NAT), self.frame.file.scalar(tag)?);
+        }
         self.eat(Dot)?;
         let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
         if entry.arity == 0 && tag == ty::F64 {
@@ -159,7 +134,7 @@ impl Front<'_, '_> {
         ))
     }
 
-    fn conversion(&mut self, op: Op, tag: &str, next: u16) -> Option<Value> {
+    pub(super) fn conversion(&mut self, op: Op, tag: &str, next: u16) -> Option<Value> {
         let (v, t) = self.expr(next)?;
         self.end_args()?;
         Some(match op {
@@ -169,6 +144,7 @@ impl Front<'_, '_> {
                 self.types.unify(t, F64)?;
                 (self.ssa.binary(Bin::Sqrt, v, v, F64), F64)
             }
+            Op::ToNat => self.numeric_unary(op, v, t, next)?,
             Op::OfU32 => {
                 self.types.argument(t, U32)?;
                 (v, U64)
@@ -219,12 +195,23 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
-        use Op::{Add, Max, Min, Mul, Select, Sub, Times};
         self.eat(Dot)?;
         let name = self.take(Ident)?;
         self.eat(CallParen)?;
         let ty = self.types.root(t);
         let entry = self.numeric_entry(ty, name)?;
+        self.numeric_operation(entry, (v, ty), next)
+    }
+
+    /// Call a method of a number whose first argument is already read.
+    pub(super) fn numeric_operation(
+        &mut self,
+        entry: &'static Entry,
+        (v, t): Value,
+        next: u16,
+    ) -> Option<Value> {
+        use Op::{Add, Max, Min, Mul, Select, ShiftLeft, ShiftRight, Sub, Times};
+        let ty = self.types.root(t);
         let Some(op) = entry.op else {
             let def = self.library_def(entry)?;
             return self.call(def, Some((v, t)), next);
@@ -235,9 +222,11 @@ impl Front<'_, '_> {
                 return self.sequence_call((v, NAT), Times, next);
             }
             Select | Min | Max => self.choose(op, (v, t), next)?,
-            Add | Sub | Mul => {
+            Add | Sub | Mul | ShiftLeft | ShiftRight => {
                 let b = self.expr(next)?;
                 let bin = match op {
+                    ShiftLeft => Bin::Shl,
+                    ShiftRight => Bin::Shr,
                     Add => Bin::Add,
                     Sub => Bin::Sub,
                     _ => Bin::Mul,
@@ -267,7 +256,7 @@ impl Front<'_, '_> {
         self.join(test, (yes, left), (no, right))
     }
 
-    fn numeric_entry(&self, ty: Ty, name: &str) -> Option<&'static Entry> {
+    pub(super) fn numeric_entry(&self, ty: Ty, name: &str) -> Option<&'static Entry> {
         use Op::{Add, Max, Min, Mul, Sub};
         let owner = match ty {
             INT => ty::INT,

@@ -1,5 +1,5 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, DefId, Front, LAST, Output, Ty, Type, Val, loops, wide};
+use super::{Arg, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops, wide};
 use crate::{
     index::Signature,
     ssa::{End, Inst},
@@ -15,6 +15,11 @@ const fn variable(ty: Type) -> Option<u16> {
     }
 }
 
+fn bind(bindings: &mut Bindings, i: usize, t: Ty) {
+    bindings.resize(bindings.len().max(i + 1), None);
+    bindings[i] = Some(t);
+}
+
 impl Front<'_, '_> {
     /// Match the types of arguments with a signature that names a generic type.
     pub(super) fn declared_arguments(&mut self, def: DefId, args: &[Arg]) -> Option<Vec<Arg>> {
@@ -25,6 +30,11 @@ impl Front<'_, '_> {
             let mut bindings = Vec::new();
             let mut expected = Vec::with_capacity(args.len());
             for (&arg, &ty) in args.iter().zip(sig.args) {
+                if let Arg::Data(t) = arg
+                    && let Some(name) = variable(ty)
+                {
+                    self.grown(&sig, &args, (name, t), &mut bindings)?;
+                }
                 expected.push(if let Arg::Data(t) = arg {
                     let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
                     self.types.argument(t, u)?;
@@ -45,6 +55,57 @@ impl Front<'_, '_> {
         Some(args)
     }
 
+    /// Find the type of a list that starts empty, as in `update_or(k, [], .append(v))`.
+    /// A callback that takes it returns a list that has an item.
+    fn grown(
+        &mut self,
+        sig: &Signature<'_>,
+        args: &[Arg],
+        (name, start): (u16, Ty),
+        bindings: &mut Bindings,
+    ) -> Option<()> {
+        let start = self.types.root(start);
+        let number = start == NUM || self.types.undecided(start) || self.types.unsettled(start);
+        let i = usize::from(name);
+        let bound = bindings.get(i).and_then(|&t| Some(self.types.root(t?)));
+        if !number && start != EMPTY || bound.is_some_and(|t| t <= LAST) {
+            return Some(());
+        }
+        let start = self.types.open(start);
+        for (&arg, &ty) in args.iter().zip(sig.args) {
+            let (Arg::Callback(def), Type::Callback(first, n)) = (arg, ty) else {
+                continue;
+            };
+            let (params, result) = sig.callback(first, n);
+            if result != Type::Variable(name, false) || !params.contains(&result) {
+                continue;
+            }
+            let mut empty = bindings.clone();
+            bind(&mut empty, i, start);
+            let params = params.iter();
+            let args = params.map(|&t| self.resolve(sig, t, None, &mut empty).map(Arg::Data));
+            let Some(args) = args.collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            self.boxes.insert(def);
+            let (id, t) = self.keyed(def, &args)?;
+            if self.instances[id].state & super::STARTED == 0 {
+                self.force(id)?;
+            }
+            if number {
+                self.types.unify(start, t)?;
+                if let Some(bound) = bound {
+                    return self.types.unify(bound, start);
+                }
+                bind(bindings, i, start);
+                return Some(());
+            }
+            let t = self.types.fix(t)?;
+            return self.types.unify(bound?, t);
+        }
+        Some(())
+    }
+
     /// The type that a signature gives a value. `actual` is the value's own type,
     /// which binds the type variables.
     pub(super) fn resolve(
@@ -63,7 +124,10 @@ impl Front<'_, '_> {
                 }
                 if bindings[i].is_none() {
                     let t = actual?;
-                    bindings[i] = Some(if list { loops::item(t)? } else { t });
+                    let t = if list { loops::item(t)? } else { t };
+                    // The arguments of a type can't be numerals.
+                    let decided = t == NUM && sig.names_types();
+                    bindings[i] = Some(if decided { NAT } else { t });
                 }
                 let value = self.types.root(bindings[i]?);
                 if list
@@ -108,6 +172,7 @@ impl Front<'_, '_> {
                 (None, Type::Variable(name, false))
                     if bindings.get(usize::from(name)).is_none_or(Option::is_none) =>
                 {
+                    self.loose = true;
                     Some(self.types.fresh())
                 }
                 _ => None,
@@ -174,7 +239,11 @@ impl Front<'_, '_> {
             Type::Variable(..) | Type::Applied(..) | Type::List(_)
         );
         if open || id == 0 {
+            self.loose = false;
             let ty = self.resolve(sig, sig.result, None, bindings)?;
+            if self.loose {
+                self.varied.insert(id);
+            }
             return self.types.unify(result, ty);
         }
         if !self.linked.is_empty()
@@ -218,6 +287,7 @@ impl Front<'_, '_> {
             .map(|&t| self.resolve(sig, t, None, bindings).map(Arg::Data))
             .collect::<Option<Vec<_>>>()?;
         let fresh = self.instances.len();
+        self.boxes.insert(def);
         let (id, actual) = self.instance(def, &args)?;
         if id == fresh && matches!(result, Type::Variable(..)) {
             self.force(id)?;
