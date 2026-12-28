@@ -99,7 +99,13 @@ impl Program {
 
     pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
         let waits = ssa.constant && self.waits;
-        if !waits && !ssa.repr.iter().any(|t| self.layouts.of(t.ty()).is_some()) {
+        // Calls, updates, constructors and returns put their inputs in the
+        // operand array. A list built and read locally can stay private.
+        let tracked = |v: Val| self.layouts.of(ssa.repr[v.index()].ty()).is_some();
+        if !waits
+            && !ssa.blocks[0].params().any(tracked)
+            && !ssa.operands.iter().copied().any(tracked)
+        {
             return emitter.function(FunId::new(id), ssa);
         }
         if self.modes.len() <= id {
