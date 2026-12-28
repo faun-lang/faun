@@ -664,7 +664,8 @@ fn tail<'a>(f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Option<(Insts<'a>, 
         Inst::Host(routine, args) => (host(routine), args),
         _ => return None,
     };
-    (v == results[0] && args.len() <= f.arity()).then(|| (&code[..i], target, f.args(args)))
+    (v == results[0] && args.len() <= f.arity().max(ARGS))
+        .then(|| (&code[..i], target, f.args(args)))
 }
 
 // Follow joins that only forward their values.

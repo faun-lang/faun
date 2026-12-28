@@ -1,0 +1,51 @@
+# run: 0, 1, 2, 4, 9
+Color : [Red, Green(Nat), Mixed(Color, Color)]
+
+count : (List(a), a -> Bool, Nat) -> Nat
+count([], _, n) -> n
+count([x, *rest], test, n) -> count(rest, test, if test(x) then n + 1 else n)
+
+folded : (List(a), b, (b, a) -> b) -> b
+folded([], state, _) -> state
+folded([x, *rest], state, f) -> folded(rest, f(state, x), f)
+
+last_of : (List(a), a) -> a
+last_of([], x) -> x
+last_of([x, *rest], _) -> last_of(rest, x)
+
+flat : (List(List(Nat)), Nat) -> Nat
+flat([[], *rows], n) -> flat(rows, n)
+flat([[_, last], *rows], n) -> flat(rows, n + last)
+flat([[x, *_], *rows], n) -> flat(rows, n + x)
+flat([], n) -> n
+
+deep : (List(List(Nat)), Nat) -> Nat
+deep([], n) -> n
+deep([row, *rows], n) -> deep(rows, along(row, n))
+along([], n) -> n
+along([x, *row], n) -> along(row, n * 2 % 1009 + x)
+
+weight : (List(Color), Nat) -> Nat
+weight([], n) -> n
+weight([Red, *rest], n) -> weight(rest, n + 1)
+weight([Green(g), *rest], n) -> weight(rest, n + g)
+weight([Mixed(a, b), *rest], n) -> weight(rest, weight([a, b], n))
+
+split : (List((Nat, Str)), Nat, Str) -> (Nat, Str)
+split([], n, text) -> (n, text)
+split([(k, name), *rest], n, text) -> split(rest, n + k, "${text}${name}")
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  rows = xs.map(|i| List.range(i).map(|j| i + j))
+  halves = xs.map(|i| F64.round_of_nat(i) / 2.0)
+  colors = xs.map(|i| if i % 3 == 0 then Red else Mixed(Green(i), Mixed(Red, Green(2))))
+  (sum, text) = split(xs.map(|i| (i, "${i};")), 0, "")
+  above = if folded(halves, 0.0, |s, x| s + x) > 2.5 then 1 else 0
+  tail = if last_of(halves, 0.25) > 0.3 then 1 else 0
+  a = "${count(xs, |x| x > 2, 0)} ${count(rows, |row| row.size() > 1, 0)} ${count(halves, |x| x > 0.6, 0)}"
+  b = "${folded(rows, 0, |m, row| 2 * m + row.sum())} ${above}"
+  c = "${tail} ${last_of(xs, 77)} ${last_of(rows, [5]).sum()}"
+  "${a} ${b} ${c} ${flat(rows, 0)} ${deep(rows, 1)} ${weight(colors, 0)} ${sum} ${text}"
+))

@@ -647,6 +647,33 @@ impl<'a, 's> Front<'a, 's> {
         Some((body, ty))
     }
 
+    fn emit(&mut self, id: usize) {
+        if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
+            self.emitter.function(FunId::new(id), ssa);
+        } else {
+            let next = self.spare.pop().unwrap_or_default();
+            self.deferred
+                .push((id, std::mem::replace(&mut self.ssa, next)));
+        }
+    }
+
+    /// Pass the end of a list back to the function as a position in it.
+    fn walk(&mut self, id: usize) {
+        let walker = self.instances.len();
+        let mut body = std::mem::take(&mut self.ssa);
+        let ids = (FunId::new(id), FunId::new(walker));
+        let caller = body.walk(ids.0, ids.1, |slot| self.owns(id, slot));
+        self.ssa = body;
+        if let Some(caller) = caller {
+            self.instances.push(Instance {
+                state: STARTED | READY,
+                ..self.instances[id]
+            });
+            self.emit(walker);
+            self.ssa = caller;
+        }
+    }
+
     fn function(&mut self, id: usize) -> Option<()> {
         self.instances[id].state |= STARTED;
         let old = self.frame;
@@ -671,13 +698,10 @@ impl<'a, 's> Front<'a, 's> {
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }
-        if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
-            self.emitter.function(FunId::new(id), ssa);
-        } else {
-            let next = self.spare.pop().unwrap_or_default();
-            self.deferred
-                .push((id, std::mem::replace(&mut self.ssa, next)));
+        if self.ssa.suffixes {
+            self.walk(id);
         }
+        self.emit(id);
         self.locals.truncate(self.frame.base);
         self.frame = old;
         Some(())

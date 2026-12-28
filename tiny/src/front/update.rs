@@ -250,6 +250,15 @@ impl Front<'_, '_> {
         proof
     }
 
+    /// Whether a function can change a parameter in place or return it as its own.
+    pub(super) fn owns(&self, id: usize, slot: usize) -> bool {
+        match self.aggregates.get(&id).and_then(|a| a.transfer) {
+            Some(Lists(mask, _)) => mask & bit(Val::new(slot)) != 0,
+            Some(Pair(_)) => slot < 2,
+            _ => false,
+        }
+    }
+
     pub(super) fn updates(&mut self, id: usize) {
         let (fresh, mut borrowed) = match self.aggregates.get(&id).and_then(|a| a.transfer) {
             Some(Lists(mask, _)) => (mask, if mask > 1 { mask } else { 0 }),
@@ -375,7 +384,9 @@ fn update_block(
 fn read_only(ssa: &Ssa, i: usize, id: usize, mut borrowed: u128) -> u128 {
     for &(_, op) in &ssa.code[ssa.blocks[i].range()] {
         match op {
-            Inst::Length(_) | Inst::Read(..) | Inst::Host(Host::Sublist | Host::CopyList, _) => (),
+            Inst::Length(_)
+            | Inst::Read(..)
+            | Inst::Host(Host::Suffix | Host::Sublist | Host::CopyList, _) => (),
             Inst::Call(f, a) if f.index() == id => {
                 for (p, &v) in ssa.operands[a.range()].iter().enumerate() {
                     if v.index() != p {

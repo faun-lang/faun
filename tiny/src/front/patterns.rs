@@ -391,7 +391,8 @@ impl<'a> Front<'a, '_> {
                 let zero = self.ssa.int(0);
                 self.ssa.host(Host::Sublist, &[v, zero, at], list)
             } else {
-                self.ssa.host(Host::Slice, &[v], list)
+                let one = self.ssa.int(1);
+                self.ssa.suffix(v, one, list)
             };
             self.available(field.tail, self.locals.len())?;
             self.with_items(xs, list, self.link(v));

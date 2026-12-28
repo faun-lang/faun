@@ -28,7 +28,7 @@ table:
   entries host_start, copy_list
   entries host_start, print_fixed, unsigned_div
   entries host_start, repeat_word, checkpoint, restore, flatten, write_bytes, array
-  entries host_start, cons, concat, slice
+  entries host_start, cons, concat, suffix
   entries host_start, swap, append
   entries host_start, round_word, integer_part
   entries host_start, record, keep, set_word
@@ -906,11 +906,17 @@ copy_right:
   lea rsi, [rbx+8]
   rep movsq
   ret
-slice:
-  lea r12, [rdi+16]
-  mov rsi, [rdi]
-  dec rsi
+# A list without its first rsi items. Without 0 items it's the same list.
+suffix:
+  mov rax, rdi
+  test rsi, rsi
+  jz 1f
+  lea r12, [rdi+rsi*8+8]
+  neg rsi
+  add rsi, [rdi]
   jmp copy_range
+1:
+  ret
 
 # One free list per size. Each slot holds its size and the next free slot.
 # This changes only rax, rcx, rsi, rdi and r13.

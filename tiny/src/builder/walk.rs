@@ -1,0 +1,385 @@
+//! Walk a list by its position instead of copying its tail.
+//!
+//! In `f([x, *rest], n) -> f(rest, n + x)` the tail only goes back to `f`.
+//! The body moves to a second function, which also takes the position where
+//! each such list starts. `f` calls it with zeros, so its callers don't change.
+
+use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow};
+use crate::ssa::{Args, Bin, FunId, Repr};
+
+/// A value that is the end of a parameter's list, or a copy of the whole list.
+#[derive(Clone, Copy)]
+struct View {
+    param: usize,
+    shorter: bool,
+}
+
+struct Plan {
+    views: Vec<Option<View>>,
+    /// The values that something needs as a list of their own.
+    escapes: Vec<bool>,
+    /// The parameters that get the end of their own list in a call.
+    passed: Vec<bool>,
+    /// The parameters that change in place, or that a loop would copy.
+    kept: Vec<bool>,
+}
+
+impl Plan {
+    fn new(ssa: &Ssa, this: FunId) -> Self {
+        let arity = ssa.arity();
+        let mut plan = Self {
+            views: vec![None; ssa.repr.len()],
+            escapes: vec![false; ssa.repr.len()],
+            passed: vec![false; arity],
+            kept: vec![false; arity],
+        };
+        for (param, slot) in plan.views[..arity].iter_mut().enumerate() {
+            let shorter = false;
+            *slot = Some(View { param, shorter });
+        }
+        let blocks = ssa.blocks.iter().enumerate();
+        let loops: Vec<_> = blocks
+            .clone()
+            .filter_map(|(last, b)| match b.end {
+                End::Jump(to, _) if to.index() <= last => Some(to.index()..=last),
+                _ => None,
+            })
+            .collect();
+        for (i, block) in blocks {
+            let looped = loops.iter().any(|l| l.contains(&i));
+            for &(v, inst) in &ssa.code[block.range()] {
+                plan.instruction(ssa, this, (v, inst), looped);
+            }
+            if let End::Jump(_, args) | End::Return(args) = block.end {
+                for &x in ssa.args(args) {
+                    plan.escape(x, looped);
+                }
+            }
+        }
+        plan
+    }
+
+    fn escape(&mut self, v: Val, looped: bool) {
+        self.escapes[v.index()] = true;
+        if looped && let Some(kept) = self.kept.get_mut(v.index()) {
+            *kept = true;
+        }
+    }
+
+    fn instruction(&mut self, ssa: &Ssa, this: FunId, (v, inst): (Val, Inst), looped: bool) {
+        match inst {
+            Inst::Length(_) | Inst::Read(..) | Inst::Host(Host::Sublist, _) => {}
+            Inst::Host(op @ (Host::Suffix | Host::CopyList), args) => {
+                let view = self.views[ssa.args(args)[0].index()];
+                self.views[v.index()] = view.map(|view| View {
+                    shorter: view.shorter || op == Host::Suffix,
+                    ..view
+                });
+            }
+            Inst::Call(f, args) if f == this => {
+                for (param, &x) in ssa.args(args).iter().enumerate() {
+                    match self.views[x.index()] {
+                        Some(v) if v.param == param => self.passed[param] |= v.shorter,
+                        _ => self.escape(x, looped),
+                    }
+                }
+            }
+            _ => {
+                if let Inst::Store(list, ..) = inst
+                    && let Some(view) = self.views[list.index()]
+                {
+                    self.kept[view.param] = true;
+                }
+                inst.inputs(&ssa.operands, |x| self.escape(x, looped));
+            }
+        }
+    }
+}
+
+struct Walk<'b, F> {
+    builder: &'b mut Builder,
+    this: FunId,
+    walker: FunId,
+    /// Whether the function can return or change a parameter as its own.
+    owned: F,
+    escapes: Vec<bool>,
+    lists: Vec<Val>,
+    /// The parameter and the start of each view of it.
+    views: Vec<Option<(Val, Val)>>,
+    /// The walked parameters that this block has copied.
+    copies: Vec<(Val, Val)>,
+}
+
+impl Builder {
+    /// Move the body to `walker` if it can walk a parameter. Return the
+    /// function that calls it. No call has changed yet.
+    pub(crate) fn walk(
+        &mut self,
+        this: FunId,
+        walker: FunId,
+        owned: impl Fn(usize) -> bool,
+    ) -> Option<Self> {
+        let plan = Plan::new(&self.ssa, this);
+        let arity = self.ssa.arity();
+        let lists: Vec<_> = (0..arity)
+            .filter(|&p| plan.passed[p] && !plan.kept[p])
+            .map(Val::new)
+            .collect();
+        if lists.is_empty() {
+            return None;
+        }
+        let caller = self.caller(walker, lists.len());
+        let values = self.ssa.repr.len();
+        let mut views = vec![None; values];
+        for &p in &lists {
+            views[p.index()] = Some((p, self.value(U64)));
+        }
+        let count = lists.len();
+        let mut walk = Walk {
+            builder: self,
+            this,
+            walker,
+            owned,
+            escapes: plan.escapes,
+            lists,
+            views,
+            copies: vec![],
+        };
+        for block in 0..walk.builder.ssa.blocks.len() {
+            walk.block(block);
+        }
+        self.add_parameters(arity, values, count);
+        Some(caller)
+    }
+
+    /// The type of a value, which the checker can still have to decide.
+    fn ty(&self, v: Val) -> Ty {
+        let repr = self.ssa.repr[v.index()];
+        let open = self.open.iter().rev().find(|o| o.0 == v);
+        open.filter(|_| repr == Repr::PENDING)
+            .map_or_else(|| repr.ty(), |o| o.1)
+    }
+
+    /// A function that calls `walker` with its parameters and `count` zeros.
+    fn caller(&self, walker: FunId, count: usize) -> Self {
+        let mut caller = Self {
+            trees: self.trees,
+            ..Self::default()
+        };
+        caller.begin(false);
+        let mut args: Vec<_> = self.ssa.blocks[0]
+            .params()
+            .map(|p| caller.value(self.ty(p)))
+            .collect();
+        caller.entry();
+        args.resize(args.len() + count, caller.int(0));
+        let last = self.ssa.blocks.last().map(|b| b.end);
+        let Some(End::Return(results)) = last else {
+            unreachable!("a function returns from its last block")
+        };
+        let results = self.ssa.args(results).iter().map(|&v| self.ty(v));
+        let args = caller.arguments(args);
+        let reads = [Inst::Call(walker, args), Inst::Second, Inst::Third];
+        let results: Vec<_> = reads
+            .into_iter()
+            .zip(results)
+            .map(|(read, ty)| caller.bind(read, ty))
+            .collect();
+        caller.finish(results);
+        caller
+    }
+
+    /// Number the `count` values from `first` as parameters after `arity`.
+    fn add_parameters(&mut self, arity: usize, first: usize, count: usize) {
+        let end = first + count;
+        let to = |v: Val| match v.index() {
+            i if i < arity || i >= end => v,
+            i if i < first => v + count,
+            i => Val::new(i - first + arity),
+        };
+        let ssa = &mut self.ssa;
+        ssa.repr[arity..end].rotate_right(count);
+        for (v, inst) in &mut ssa.code {
+            *v = to(*v);
+            inst.rename(to);
+        }
+        for v in &mut ssa.operands {
+            *v = to(*v);
+        }
+        for block in &mut ssa.blocks {
+            block.params.start += narrow(count);
+            block.params.end += narrow(count);
+            if let End::Branch(test, ..) = &mut block.end {
+                *test = to(*test);
+            }
+        }
+        ssa.blocks[0].params.start = 0;
+        for (v, _) in &mut self.open {
+            *v = to(*v);
+        }
+        self.arithmetic |= self.arithmetic.rotate_left(narrow(count));
+    }
+}
+
+impl<F: Fn(usize) -> bool> Walk<'_, F> {
+    fn block(&mut self, i: usize) {
+        self.copies.clear();
+        let first = self.builder.ssa.code.len();
+        for j in self.builder.ssa.blocks[i].range() {
+            let (v, inst) = self.builder.ssa.code[j];
+            if let Some(inst) = self.instruction(v, inst) {
+                self.builder.ssa.code.push((v, inst));
+            }
+        }
+        let end = match self.builder.ssa.blocks[i].end {
+            End::Jump(to, args) => End::Jump(to, self.arguments(args)),
+            End::Return(args) => End::Return(self.arguments(args)),
+            end @ End::Branch(..) => end,
+        };
+        let block = &mut self.builder.ssa.blocks[i];
+        block.end = end;
+        block.code = narrow(first)..narrow(self.builder.ssa.code.len());
+    }
+
+    /// What computes a value now, unless nothing needs it.
+    fn instruction(&mut self, v: Val, mut inst: Inst) -> Option<Inst> {
+        match inst {
+            Inst::Length(x) if let Some((list, start)) = self.view(x) => {
+                let size = self.builder.bind(Inst::Length(list), U64);
+                return Some(Inst::Binary(Bin::Sub, size, start));
+            }
+            Inst::Read(x, at) if let Some((list, start)) = self.view(x) => {
+                return Some(Inst::Read(list, self.after(start, at)));
+            }
+            Inst::Host(op @ (Host::Suffix | Host::CopyList | Host::Sublist), args)
+                if let args = args.range()
+                    && let Some((list, mut start)) =
+                        self.view(self.builder.ssa.operands[args.start]) =>
+            {
+                if op != Host::CopyList {
+                    let more = self.builder.ssa.operands[args.start + 1];
+                    start = self.after(start, more);
+                }
+                if op == Host::Sublist {
+                    let size = self.builder.ssa.operands[args.start + 2];
+                    let args = self.builder.arguments([list, start, size]);
+                    return Some(Inst::Host(op, args));
+                }
+                self.views[v.index()] = Some((list, start));
+                return self.escapes[v.index()].then(|| self.rest(list, start));
+            }
+            Inst::Call(f, args) if f == self.this => return Some(self.recur(args)),
+            _ => {}
+        }
+        if let Some(args) = inst.args() {
+            *args = self.arguments(*args);
+        } else {
+            inst.rename(|x| self.list(x));
+        }
+        Some(inst)
+    }
+
+    fn view(&self, v: Val) -> Option<(Val, Val)> {
+        self.views[v.index()]
+    }
+
+    /// The position `n` items after `start`.
+    fn after(&mut self, start: Val, n: Val) -> Val {
+        match self.builder.ssa.code.last() {
+            Some(&(v, Inst::Num(0))) if v == n => start,
+            _ => self.builder.bind(Inst::Binary(Bin::Add, start, n), U64),
+        }
+    }
+
+    /// Copy the items of a list from `start`.
+    fn rest(&mut self, list: Val, start: Val) -> Inst {
+        let size = self.builder.bind(Inst::Length(list), U64);
+        Inst::Host(Host::Sublist, self.builder.arguments([list, start, size]))
+    }
+
+    /// A value to use as a list of its own.
+    fn list(&mut self, v: Val) -> Val {
+        if !self.lists.contains(&v) {
+            return v;
+        }
+        if let Some(copy) = self.copies.iter().find(|c| c.0 == v) {
+            return copy.1;
+        }
+        let Some((_, start)) = self.view(v) else {
+            unreachable!("a walked parameter has a start")
+        };
+        let inst = if (self.owned)(v.index()) {
+            self.rest(v, start)
+        } else {
+            Inst::Host(Host::Suffix, self.builder.arguments([v, start]))
+        };
+        let copy = self.builder.bind(inst, self.builder.ty(v));
+        self.copies.push((v, copy));
+        copy
+    }
+
+    fn arguments(&mut self, args: Args) -> Args {
+        let values = self.builder.ssa.args(args);
+        if !values.iter().any(|v| self.lists.contains(v)) {
+            return args;
+        }
+        let values: Vec<_> = args
+            .range()
+            .map(|i| self.list(self.builder.ssa.operands[i]))
+            .collect();
+        self.builder.arguments(values)
+    }
+
+    /// A call to the function itself, with the start of each list it walks.
+    fn recur(&mut self, args: Args) -> Inst {
+        let mut values = self.builder.ssa.args(args).to_vec();
+        let mut starts = vec![];
+        for (i, v) in values.iter_mut().enumerate() {
+            let param = Val::new(i);
+            match self.view(*v) {
+                Some((list, start)) if list == param => {
+                    *v = list;
+                    starts.push(start);
+                }
+                _ => {
+                    *v = self.list(*v);
+                    if self.lists.contains(&param) {
+                        starts.push(self.builder.int(0));
+                    }
+                }
+            }
+        }
+        values.extend(starts);
+        Inst::Call(self.walker, self.builder.arguments(values))
+    }
+}
+
+#[test]
+fn copy_only_what_escapes() {
+    let copies = |functions: &str| {
+        let text = format!(
+            "{functions}\nmain!(h) -> h.exit!(U8.wrap(f(List.range(3).map(|i| i * 2), 4)))"
+        );
+        let program = crate::verify::build("main.fn", &text).unwrap();
+        let blocks = program.functions.values();
+        let blocks = blocks.flat_map(|f| f.blocks.iter().map(|b| &f.code[b.range()]));
+        let copy = |c: &&_| matches!(c, (_, Inst::Host(Host::Suffix | Host::Sublist, _)));
+        blocks.flatten().filter(copy).count()
+    };
+    for walks in [
+        "f([], n) -> n\nf([x, *rest], n) -> f(rest, n + x)",
+        "f(xs, n) -> g(n, xs)\ng(n, xs) -> xs is ([] then n [x, *ys] then x + g(n, ys))",
+        "f([a, b, *rest], n) -> f(rest, n + a * b)\nf([a], n) -> n + a\nf([], n) -> n",
+        "f([x, *rest], n) -> if x > 2 then rest.size() + n else f(rest, n + 1)\nf([], n) -> n",
+        "f([x, *rest], n) -> rest is ([y, *more] then f(more, n + x * y) _ then n)\nf([], n) -> n",
+        "f(xs, n) -> g(xs, xs, n)\ng([x, *xs], [y, *ys], n) -> g(xs, ys, n + x * y)\ng(_, _, n) -> n",
+    ] {
+        assert_eq!(copies(walks), 0, "{walks}");
+    }
+    for keeps in [
+        "f([], n) -> n\nf([x, *rest], n) -> g(rest, n + x)\ng(xs, n) -> f(xs, n)",
+        "f([x, *rest], n) -> f(rest, n + x) + rest.append(n).size()\nf([], n) -> n",
+    ] {
+        assert_ne!(copies(keeps), 0, "{keeps}");
+    }
+}
