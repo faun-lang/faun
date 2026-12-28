@@ -19,9 +19,9 @@ use super::check::{
 };
 use super::index::{Def, DefId, Index, Type};
 use crate::{
-    builder::Builder,
+    builder::{Builder, Resolution},
     check::Ty,
-    ssa::{Repr, Ssa, Val, narrow, wide},
+    ssa::{Ssa, Val, narrow, wide},
 };
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
@@ -117,7 +117,7 @@ struct Front<'a, 's> {
     depth: usize,
     data: Option<Data<'a>>,
     constants: u16,
-    initializing: bool,
+    resolution: Resolution,
     records: bool,
     closures: Closures<'a>,
     pairs: Vec<(Value, Value)>,
@@ -131,26 +131,6 @@ struct Front<'a, 's> {
     ssa: Builder,
     deferred: Vec<(usize, Builder)>,
     sink: Sink<'s>,
-}
-
-// Arithmetic on a numeral can still become signed in a later callee.
-// Only a constant initializer must settle its dependencies immediately.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "one flag for the value and one for the caller"
-)]
-fn decide(types: &mut Types, t: Ty, used: bool, initializing: bool) -> Option<Repr> {
-    let ty = types.layout(t);
-    if ty <= LAST {
-        return Some(Repr::of(ty));
-    }
-    if !types.undecided(ty) || used && !initializing {
-        return None;
-    }
-    if used {
-        types.unify(ty, NAT)?;
-    }
-    Some(Repr::of(NAT))
 }
 
 pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, String> {
@@ -198,7 +178,7 @@ impl<'a, 's> Front<'a, 's> {
             depth: 0,
             data,
             constants: 0,
-            initializing: false,
+            resolution: Resolution::Defer,
             records: files.iter().any(|f| !f.records.is_empty()),
             closures: Closures::default(),
             pairs: vec![],
@@ -249,7 +229,7 @@ impl<'a, 's> Front<'a, 's> {
                     }
                 }
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
-                    body.resolve(|t, used| decide(&mut self.types, t, used, false))
+                    body.resolve(&mut self.types, Resolution::Defer)
                         .map(|ssa| (self.sink)(*id, ssa))
                         .is_some()
                 }) {
@@ -260,10 +240,7 @@ impl<'a, 's> Front<'a, 's> {
         }
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
-            // Only a call that never returns still has no type.
-            if let Some(ssa) =
-                body.resolve(|t, _| decide(&mut self.types, t, false, false).or(Some(Repr::NEVER)))
-            {
+            if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
                 (self.sink)(id, ssa);
             }
         }
@@ -571,10 +548,7 @@ impl<'a, 's> Front<'a, 's> {
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }
-        if let Some(ssa) = self
-            .ssa
-            .resolve(|t, used| decide(&mut self.types, t, used, self.initializing))
-        {
+        if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
             (self.sink)(id, ssa);
         } else {
             self.deferred.push((id, std::mem::take(&mut self.ssa)));

@@ -1,5 +1,6 @@
 use super::{
-    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, READY, STARTED, Value,
+    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, READY, Resolution,
+    STARTED, Value,
 };
 use crate::standard::{Op, ty};
 use crate::{
@@ -578,10 +579,10 @@ impl<'a> Front<'a, '_> {
                 return self.types.fail("recursive constant");
             }
             if self.instances[id].state == 0 {
-                let prior = self.initializing;
-                self.initializing = true;
+                let prior = self.resolution;
+                self.resolution = Resolution::Initializer;
                 self.force(id)?;
-                self.initializing = prior;
+                self.resolution = prior;
                 // Constants have one instance. Its variant count stores the stack slot.
                 self.constants += 1;
                 (self.constants < STARTED).then_some(())?;
@@ -986,14 +987,14 @@ impl<'a> Front<'a, '_> {
         // Initializers must see all dependencies before claiming a global slot.
         // A queued callee could still introduce another constant.
         if self.instances[id].state & STARTED == 0
-            && (self.initializing
+            && (self.resolution == Resolution::Initializer
                 || (self.ssa.loops != 0 || matches!(self.kind(), Dot | Kind::InterpolationEnd))
                     && self.unknown(t))
         {
             self.force(id)?;
         }
         if id != self.frame.id && self.instances[id].state & READY == 0 {
-            if self.initializing {
+            if self.resolution == Resolution::Initializer {
                 return self.types.fail("unresolved constant dependency");
             }
             self.frame.pending = true;
