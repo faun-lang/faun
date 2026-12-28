@@ -117,4 +117,32 @@ check(stock, tiny, '''xs = List.repeat(n, 3)
   (last, rows) = List.range(5).map_with_state(xs, |row, i| (row.append(i), row))
   "${rows.flatten().sum()} ${rows.flatten().size()} ${last.sum()} ${last.size()}"''')
 
+# The two inputs may die at different calls, even when the results travel together.
+check(stock, tiny, '''flags = List.repeat(False, 4)
+  values = List.repeat(n, 4)
+  (a, b) = mark((flags, values), 1)
+  (c, d) = mark((a, values), 2)
+  (e, f) = mark((a, b), 3)
+  "${c.count(|x| x)} ${d.sum()} ${e.count(|x| x)} ${f.sum()} ${flags.count(|x| x)}"''',
+      '''mark : ((List(Bool), List(Nat)), Nat) -> (List(Bool), List(Nat))
+mark((flags, values), i) -> (flags.set(i, True), values.append(i))
+''')
+
+# The same row can grow twice in one step. A missing row stays missing.
+check(stock, tiny, '''blank = List.repeat([], 4)
+  rows = List.range(n).fold(blank, |grid, i|
+    grid.update(i % 5, .append(i)).update(i % 5, .append(i + 1))
+  )
+  touched = blank.update(1, .append(n))
+  "${touched.flatten().sum()} ${rows.flatten().sum()} ${rows.flatten().size()} ${rows.get(2).ok_or([]).sum()}"''')
+
+# An update cannot discard an earlier version still readable in the same step.
+check(stock, tiny, '''rows = List.range(n).fold(List.repeat([], 4), |grid, i| (
+    row = i % 4
+    next = grid.update(row, .append(i))
+    old = grid.get(row).ok_or([])
+    next.update(row, .append(old.size()))
+  ))
+  "${rows.flatten().sum()} ${rows.flatten().size()}"''')
+
 print("list aliases, calls and nested updates ok")
