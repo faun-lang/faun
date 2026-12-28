@@ -80,11 +80,10 @@ impl Front<'_, '_> {
         Some(self.with_items(x, ty, self.link(v)))
     }
 
-    /// An index that is only used to find an element.
     fn index(&mut self, next: u16) -> Option<Val> {
-        let mark = self.ssa.position();
+        let mark = self.ssa.mark();
         let at = self.typed(NAT, next)?;
-        self.ssa.loosen(at, mark);
+        self.ssa.index(mark, at);
         Some(at)
     }
 

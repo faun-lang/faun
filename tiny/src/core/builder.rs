@@ -237,11 +237,6 @@ impl Builder {
         self.ssa.code.push((Val::NONE, Inst::Recycle(node)));
     }
 
-    /// Start of the next instruction and its operands.
-    pub(crate) const fn position(&self) -> (usize, usize) {
-        (self.mark(), self.ssa.operands.len())
-    }
-
     pub(crate) const fn mark(&self) -> usize {
         self.ssa.code.len()
     }
@@ -266,39 +261,35 @@ impl Builder {
         Some(self.bind(Inst::Literal(start, end), ty))
     }
 
-    /// Skip range checks on an index if the code since `mark` ends by adding
-    /// it up. The caller only compares it with a length and reads there. An
-    /// index of 2^61 or more is past the end, and the words of two naturals
-    /// are below 2^63, so their sum can't wrap. A product in the sum still
-    /// has to test for overflow.
-    pub(crate) fn loosen(&mut self, index: Val, (mark, args): (usize, usize)) {
-        let ssa = &mut self.ssa;
-        let code = &ssa.code[mark..];
-        let Some(&(sum, Inst::Binary(Bin::Add, a, b))) = code.last() else {
+    /// A sum used only as a list index need not be boxed. The two natural
+    /// operands fit in 63 bits each and any large sum is out of range.
+    /// Scan back to each operand's first use or definition in this block.
+    /// A product still checks for machine overflow.
+    pub(crate) fn index(&mut self, mark: usize, index: Val) {
+        let s = &mut self.ssa;
+        let start = mark.max(s.blocks.last().unwrap().range().start);
+        let [prior @ .., (sum, Inst::Binary(Bin::Add, a, b))] = &s.code[start..] else {
             return;
         };
-        if sum != index {
+        if *sum != index {
             return;
         }
-        ssa.repr[sum.index()] = Repr::WORD;
-        for x in [a, b] {
-            if ssa.operands[args..].contains(&x) {
-                continue;
-            }
-            let natural = |factor: Val| {
-                let repr = ssa.repr[factor.index()];
-                repr.exact() || repr == Repr::PENDING
-            };
-            let mut uses = 0;
-            let mut product = false;
-            for &(v, inst) in code {
-                inst.inputs(&ssa.operands, |input| uses += u32::from(input == x));
-                product |= v == x
-                    && matches!(inst, Inst::Binary(Bin::Mul, left, right)
-                        if natural(left) || natural(right));
-            }
-            if product && uses == 1 {
-                ssa.repr[x.index()] = Repr::WORD;
+        s.repr[index.index()] = Repr::WORD;
+        for target in [*a, *b] {
+            let natural = |v: Val| s.repr[v.index()].exact() || s.repr[v.index()] == Repr::PENDING;
+            for &(v, op) in prior.iter().rev() {
+                if v == target
+                    && let Inst::Binary(Bin::Mul, x, y) = op
+                    && (natural(x) || natural(y))
+                {
+                    s.repr[v.index()] = Repr::WORD;
+                    break;
+                }
+                let mut used = v == target;
+                op.inputs(&s.operands, |x| used |= x == target);
+                if used {
+                    break;
+                }
             }
         }
     }
