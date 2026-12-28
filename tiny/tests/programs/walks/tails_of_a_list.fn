@@ -1,0 +1,57 @@
+# run: 0, 1, 2, 5, 300
+total : (List(Nat), Nat) -> Nat
+total([], sum) -> sum
+total([x, *rest], sum) -> total(rest, sum + x)
+
+scaled(_, []) -> 0
+scaled(k, [first, *others]) -> k * first + scaled(k, others)
+
+length(xs) -> xs is (
+  [] then 0
+  [_, *tail] then 1 + length(tail)
+)
+
+evens : List(Nat) -> Nat
+evens([x, *rest]) if x % 2 == 0 then 1 + evens(rest)
+  if x % 3 == 0 then evens(rest)
+  else 2 + evens(rest)
+evens([]) -> 0
+
+pairs : (List(Nat), Nat) -> Nat
+pairs([a, b, *rest], n) -> pairs(rest, n + a * b)
+pairs([a], n) -> n + a
+pairs([], n) -> n
+
+overlapping : List(Nat) -> Nat
+overlapping([a, *rest]) -> rest is (
+  [b, *] then a * b + overlapping(rest)
+  _ then a
+)
+overlapping([]) -> 0
+
+dot : (List(Nat), List(Int), Int) -> Int
+dot([x, *xs], [y, *ys], sum) -> dot(xs, ys, sum + Int.of_nat(x) * y)
+dot(_, _, sum) -> sum
+
+inside : (List(Nat), Nat) -> Nat
+inside([], n) -> n
+inside([x, *rest], n) ->
+  if x == 3 then List.range(2).fold(n, |m, i| inside(rest, m + i)) else inside(rest, n + x)
+
+even_places : (List(Nat), Nat) -> Nat
+even_places([], n) -> n
+even_places([x, *rest], n) -> odd_places(rest, n + x)
+odd_places : (List(Nat), Nat) -> Nat
+odd_places([], n) -> n
+odd_places([_, *rest], n) -> even_places(rest, n)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|i| i * 5 % 11)
+  ys = xs.map(|x| 4 - Int.of_nat(x))
+  short = xs.keep(9)
+  sums = "${total(xs, 0)} ${scaled(3, xs)} ${length(xs)} ${evens(xs)}"
+  more = "${pairs(xs, 0)} ${overlapping(xs)} ${dot(xs, ys, 0)} ${dot(short, ys, 1)}"
+  last = "${inside(short, 0)} ${even_places(xs, 0)} ${length(ys)} ${xs.sum()}"
+  "${sums} ${more} ${last}"
+))

@@ -22,8 +22,8 @@ use faun_syntax::{
 };
 
 impl<'a> Front<'a, '_> {
-    pub(super) fn kind(&self) -> Kind {
-        self.frame.file.tokens[self.frame.at].kind
+    pub(super) const fn kind(&self) -> Kind {
+        self.frame.tokens[self.frame.at].kind
     }
 
     #[inline]
@@ -37,7 +37,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn take(&mut self, k: Kind) -> Option<&'a str> {
         self.eat(k)?;
         let f = &self.frame;
-        Some(f.file.tokens[f.at - 1].text(f.file.source))
+        Some(f.tokens[f.at - 1].text(f.file.source))
     }
 
     pub(super) fn expect<const N: usize>(&mut self, kinds: [Kind; N]) -> Option<()> {
@@ -59,14 +59,14 @@ impl<'a> Front<'a, '_> {
             let v = self.entry()?;
             return (d.second() == 0 && self.frame.at == d.end()).then_some(v);
         }
-        if self.frame.file.tokens[d.start()].kind == Bar {
+        if self.frame.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
             self.params(0)?;
             self.eat(Bar)?;
             let body = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(body);
         }
-        if self.frame.file.tokens[d.start()].kind == Dot {
+        if self.frame.tokens[d.start()].kind == Dot {
             // A section such as `.append(x)` starts with its parameter.
             self.frame.at = d.start();
             let Arg::Data(t) = self.args[self.instances[self.frame.id].args().start] else {
@@ -75,7 +75,7 @@ impl<'a> Front<'a, '_> {
             let value = self.methods((Val::new(0), t), EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
-        (self.frame.file.tokens[d.start()].kind == Ident).then_some(())?;
+        (self.frame.tokens[d.start()].kind == Ident).then_some(())?;
         if d.arity() == 0 {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
@@ -199,7 +199,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn end_args(&mut self) -> Option<()> {
-        if self.kind() == Comma && self.frame.file.tokens[self.frame.at - 1].kind != CallParen {
+        if self.kind() == Comma && self.frame.tokens[self.frame.at - 1].kind != CallParen {
             self.frame.at += 1;
         }
         self.eat(RParen)
@@ -207,7 +207,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn peek_method(&self, owner: &str) -> Option<Op> {
         let f = &self.frame;
-        let name = f.file.tokens.get(f.at + 1)?;
+        let name = f.tokens.get(f.at + 1)?;
         if self.kind() != Dot || !matches!(name.kind, Ident | EffectIdent) {
             return None;
         }
@@ -313,7 +313,7 @@ impl<'a> Front<'a, '_> {
         self.types.unify(t, DATA)?;
         let first = (d.start() + 2, d.second());
         let second = (d.second() + 2, d.end());
-        let node_first = self.frame.file.tokens[first.0].text(self.frame.file.source) == data.node;
+        let node_first = self.frame.tokens[first.0].text(self.frame.file.source) == data.node;
         let [present, absent] = if node_first {
             [first, second]
         } else {
@@ -372,7 +372,7 @@ impl<'a> Front<'a, '_> {
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
             Kind::StrStart => (self.string(next, false)?, TEXT),
-            Kind::LBrace if self.frame.file.tokens[self.frame.at + 1].kind == Kind::RBrace => {
+            Kind::LBrace if self.frame.tokens[self.frame.at + 1].kind == Kind::RBrace => {
                 self.expect([Kind::LBrace, Kind::RBrace])?;
                 self.construct_tuple(&[])?
             }
@@ -389,7 +389,7 @@ impl<'a> Front<'a, '_> {
         // A method call binds more tightly than unary minus.
         if negative
             && (!matches!(self.kind(), Number | Kind::Decimal)
-                || self.frame.file.tokens[self.frame.at + 1].kind == Dot)
+                || self.frame.tokens[self.frame.at + 1].kind == Dot)
         {
             let (v, t) = self.operand(next.checked_sub(1)?)?;
             if self.types.root(t) == F64 {
@@ -400,7 +400,7 @@ impl<'a> Front<'a, '_> {
             let zero = self.ssa.int(0);
             return Some((self.ssa.binary(Bin::Sub, zero, v, INT), INT));
         }
-        let token = self.frame.file.tokens[self.frame.at];
+        let token = self.frame.tokens[self.frame.at];
         self.frame.at += 1;
         self.literal(token, self.frame.file.source, negative)
     }
@@ -893,18 +893,17 @@ impl<'a> Front<'a, '_> {
             return self.lambda();
         }
         let f = &self.frame;
-        let value =
-            if self.kind() == Ident && matches!(f.file.tokens[f.at + 1].kind, Comma | RParen) {
-                let (arg, slot) = self.lookup(f.file.tokens[f.at].text(f.file.source))?;
-                self.frame.at += 1;
-                let Arg::Data(t) = arg else {
-                    self.push_slots(slot, self.slots(arg));
-                    return Some(arg);
-                };
-                (slot, t)
-            } else {
-                self.expr(next)?
+        let value = if self.kind() == Ident && matches!(f.tokens[f.at + 1].kind, Comma | RParen) {
+            let (arg, slot) = self.lookup(f.tokens[f.at].text(f.file.source))?;
+            self.frame.at += 1;
+            let Arg::Data(t) = arg else {
+                self.push_slots(slot, self.slots(arg));
+                return Some(arg);
             };
+            (slot, t)
+        } else {
+            self.expr(next)?
+        };
         self.resolve_argument(value)?;
         self.pass(value, def, i, concrete)
     }

@@ -30,6 +30,7 @@ use crate::{
 };
 pub(crate) use data::Data;
 pub(crate) use derive::Derived;
+use faun_syntax::lex::Token;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
@@ -109,6 +110,7 @@ impl Instance {
 #[derive(Clone, Copy)]
 struct Frame<'a> {
     file: &'a Index<'a>,
+    tokens: &'a [Token],
     at: usize,
     id: usize,
     base: usize,
@@ -123,9 +125,10 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    const fn new(file: &'a Index<'a>, at: usize, id: usize, base: usize, arity: usize) -> Self {
+    fn new(file: &'a Index<'a>, at: usize, id: usize, base: usize, arity: usize) -> Self {
         Self {
             file,
+            tokens: &file.tokens,
             at,
             id,
             base,
@@ -186,6 +189,8 @@ struct Front<'a, 's> {
     aggregates: FxHashMap<usize, Aggregate>,
     lists: FxHashMap<Val, ListFacts>,
     ssa: Builder,
+    /// Builders to use again, so that they keep their buffers.
+    spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
     emitter: &'s mut dyn Emitter,
 }
@@ -264,6 +269,7 @@ impl<'a, 's> Front<'a, 's> {
             aggregates: FxHashMap::default(),
             lists: FxHashMap::default(),
             ssa: Builder::default(),
+            spare: vec![],
             deferred: vec![],
             emitter,
         }
@@ -289,7 +295,6 @@ impl<'a, 's> Front<'a, 's> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
-        let mut spare = Builder::default();
         let mut next = 0;
         let mut id = 0;
         while next < self.instances.len() {
@@ -299,19 +304,16 @@ impl<'a, 's> Front<'a, 's> {
                 self.function(id)?;
                 // Follow one call chain to settle a suspended caller's type.
                 // Other callees keep their registration order.
-                if self.deferred.last().is_some_and(|p| p.0 == id) {
-                    self.ssa = std::mem::take(&mut spare);
-                    if first < self.instances.len() {
-                        id = first;
-                        continue;
-                    }
+                if self.deferred.last().is_some_and(|p| p.0 == id) && first < self.instances.len() {
+                    id = first;
+                    continue;
                 }
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
                     body.resolve(&mut self.types, Resolution::Defer)
                         .map(|ssa| self.emitter.function(FunId::new(*id), ssa))
                         .is_some()
                 }) {
-                    spare = body;
+                    self.spare.push(body);
                 }
             }
             id = next;
@@ -645,6 +647,33 @@ impl<'a, 's> Front<'a, 's> {
         Some((body, ty))
     }
 
+    fn emit(&mut self, id: usize) {
+        if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
+            self.emitter.function(FunId::new(id), ssa);
+        } else {
+            let next = self.spare.pop().unwrap_or_default();
+            self.deferred
+                .push((id, std::mem::replace(&mut self.ssa, next)));
+        }
+    }
+
+    /// Pass the end of a list back to the function as a position in it.
+    fn walk(&mut self, id: usize) {
+        let walker = self.instances.len();
+        let mut body = std::mem::take(&mut self.ssa);
+        let ids = (FunId::new(id), FunId::new(walker));
+        let caller = body.walk(ids.0, ids.1, |slot| self.owns(id, slot));
+        self.ssa = body;
+        if let Some(caller) = caller {
+            self.instances.push(Instance {
+                state: STARTED | READY,
+                ..self.instances[id]
+            });
+            self.emit(walker);
+            self.ssa = caller;
+        }
+    }
+
     fn function(&mut self, id: usize) -> Option<()> {
         self.instances[id].state |= STARTED;
         let old = self.frame;
@@ -669,11 +698,10 @@ impl<'a, 's> Front<'a, 's> {
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }
-        if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
-            self.emitter.function(FunId::new(id), ssa);
-        } else {
-            self.deferred.push((id, std::mem::take(&mut self.ssa)));
+        if self.ssa.suffixes {
+            self.walk(id);
         }
+        self.emit(id);
         self.locals.truncate(self.frame.base);
         self.frame = old;
         Some(())

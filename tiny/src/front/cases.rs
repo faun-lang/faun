@@ -870,10 +870,10 @@ impl<'a> Front<'a, '_> {
     fn rests(&mut self) -> Option<()> {
         for rest in take(&mut self.rests) {
             let (v, t) = rest.list;
-            let xs = if (rest.before, rest.after) == (1, 0) {
-                self.ssa.host(Host::Slice, &[v], t)
+            let start = self.ssa.int(rest.before.try_into().ok()?);
+            let xs = if rest.before > 0 && rest.after == 0 {
+                self.ssa.suffix(v, start, t)
             } else {
-                let start = self.ssa.int(rest.before.try_into().ok()?);
                 let others = self.ssa.int((rest.before + rest.after).try_into().ok()?);
                 let size = self.ssa.binary(Bin::Sub, rest.size, others, U64);
                 self.ssa.host(Host::Sublist, &[v, start, size], t)

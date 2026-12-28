@@ -1,6 +1,7 @@
 //! Build one function at a time. The builder owns everything that is still
 //! undecided. Passes and the back end read the finished [`Ssa`].
 mod owned;
+mod walk;
 
 use crate::{
     check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64},
@@ -29,6 +30,8 @@ pub(crate) struct Builder {
     pub(crate) loops: u32,
     /// Whether a list was copied for an update.
     pub(crate) copies: bool,
+    /// Whether a pattern names the end of a list.
+    pub(crate) suffixes: bool,
 }
 
 #[derive(Debug)]
@@ -90,6 +93,7 @@ impl Builder {
         self.arithmetic = 0;
         self.loops = 0;
         self.copies = false;
+        self.suffixes = false;
         self.start();
     }
 
@@ -248,6 +252,11 @@ impl Builder {
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
+    }
+    /// The items of a list after the first `count`, which is at least 1.
+    pub(crate) fn suffix(&mut self, list: Val, count: Val, ty: Ty) -> Val {
+        self.suffixes = true;
+        self.host(Host::Suffix, &[list, count], ty)
     }
     pub(crate) fn checkpoint(&mut self) -> Val {
         self.host(Host::Checkpoint, &[], U64)

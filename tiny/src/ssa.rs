@@ -327,6 +327,33 @@ impl Inst {
             | Self::Third => {}
         }
     }
+
+    /// Change the operands that aren't in a run.
+    pub(crate) fn rename(&mut self, mut to: impl FnMut(Val) -> Val) {
+        match self {
+            Self::Store(a, b, c) => [a, b, c].into_iter().for_each(|v| *v = to(*v)),
+            Self::Read(a, b) | Self::Binary(_, a, b) => {
+                *a = to(*a);
+                *b = to(*b);
+            }
+            Self::Length(v)
+            | Self::Retain(v)
+            | Self::Release(v)
+            | Self::Recycle(v)
+            | Self::Field(v, _) => *v = to(*v),
+            _ => {}
+        }
+    }
+
+    pub(crate) const fn args(&mut self) -> Option<&mut Args> {
+        match self {
+            Self::Record(args, _)
+            | Self::Call(_, args)
+            | Self::Host(_, args)
+            | Self::Alloc(args, _) => Some(args),
+            _ => None,
+        }
+    }
 }
 
 /// The type of the result decides whether arithmetic is exact, wraps or
@@ -414,7 +441,7 @@ routines! {
     Array(INDEX, INDEX) -> LIST,
     Cons(ITEM, LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
-    Slice(LIST) -> LIST,
+    Suffix(LIST, INDEX) -> LIST,
     Swap(LIST, INDEX, INDEX) -> LIST,
     Append(LIST, ITEM) -> LIST,
     RoundWord(U64) -> F64,

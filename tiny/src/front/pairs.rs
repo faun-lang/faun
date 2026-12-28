@@ -226,7 +226,7 @@ impl Front<'_, '_> {
     pub(super) fn bindings(&mut self, next: u16) -> Option<()> {
         loop {
             let start = self.frame.at;
-            let tokens = &self.frame.file.tokens[start..];
+            let tokens = &self.frame.tokens[start..];
             let width = match self.kind() {
                 Ident | Wild => 1,
                 TypeIdent if tokens.get(1)?.kind == CallParen => {

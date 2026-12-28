@@ -1,0 +1,67 @@
+# run: 0, 1, 2, 3, 7, 40
+# The end of the list is needed itself, or the function changes the list.
+from_item : (List(Nat), Nat) -> List(Nat)
+from_item(xs is [x, *rest], n) -> if x == n then xs else from_item(rest, n)
+from_item([], _) -> []
+
+without : (List(Nat), Nat) -> List(Nat)
+without(xs, 0) -> xs
+without([], _) -> []
+without([_, *rest], n) -> without(rest, n - 1)
+
+marked : (List(Nat), Nat) -> List(Nat)
+marked([], _) -> []
+marked(xs is [x, *rest], n) -> (
+  first = xs.set(1, 100)
+  second = xs.set(0, n)
+  [first.sum() + second.sum() + x, *marked(rest, n + 1)]
+)
+
+changed : (List(Nat), Nat) -> Nat
+changed([], _) -> 7
+changed(xs is [_, *rest], n) -> if n == 0 then xs.append(7).sum() else (
+  ys = xs.set(1, 1000)
+  changed(rest, n - 1) + ys.sum()
+)
+
+merged : (List(Nat), List(Nat), List(Nat)) -> List(Nat)
+merged([], ys, out) -> [*out, *ys]
+merged(xs, [], out) -> [*out, *xs]
+merged(xs is [x, *more], ys is [y, *others], out) ->
+  if x <= y then merged(more, ys, out.append(x)) else merged(xs, others, out.append(y))
+
+tails : List(Nat) -> List(List(Nat))
+tails([]) -> [[]]
+tails(xs is [_, *rest]) -> [xs, *tails(rest)]
+
+both : (List(Nat), Nat) -> Nat
+both([], n) -> n
+both([x, *rest], n) -> both(rest, n + x * rest.size() + rest.append(x).sum())
+
+swapped : (List(Nat), List(Nat), Nat) -> Nat
+swapped([], ys, n) -> n + ys.sum()
+swapped([x, *xs], ys, n) -> swapped(ys, xs, 2 * n + x)
+
+inner : (List(Nat), Nat) -> Nat
+inner([a, b], n) -> n * 5 + a * b
+inner([a, *middle, b], n) -> inner(middle, n * 3 + a + 2 * b)
+inner([a, *rest], n) -> inner(rest, n + a)
+inner([], n) -> n
+
+repeated : (List(Nat), Nat) -> Nat
+repeated([], _) -> 0
+repeated(xs is [x, *rest], n) ->
+  List.range(3).fold(n, |sum, i| sum + xs.append(i).sum()) + repeated(rest, x)
+
+shown(xs) -> xs.fold(0, |n, x| (n * 31 + x + 1) % 1000003)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|i| i * 3)
+  ys = List.range(n + 2).map(|i| i * 2)
+  a = "${shown(from_item(xs, 6))} ${shown(without(xs, 2))} ${shown(without(xs, 0).append(3))}"
+  b = "${shown(marked(xs, 5))} ${changed(xs, 3)} ${shown(merged(xs, ys, []))}"
+  c = "${tails(xs).map(shown).sum()} ${both(xs, 1)} ${swapped(xs, ys, 1) % 1000003}"
+  d = "${inner(ys, 0) % 1000003} ${repeated(xs, 4)} ${shown(xs)} ${shown(ys)}"
+  "${a} ${b} ${c} ${d}"
+))
