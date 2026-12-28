@@ -75,9 +75,14 @@ type variables together. If any remain unresolved at the end of the
 caller, the checker saves its SSA and follows the first newly queued
 callee. It retries the pending entries as callees finish and reuses a
 spare SSA buffer. Other functions keep their queue order. Chains and
-cycles can keep bodies until the queue empties. A result
-that still has no type then gets a separate marker for a call that
-never returns.
+cycles can keep bodies until the queue empties.
+
+The [builder](src/core/builder.rs) uses three modes to resolve a value's
+representation. In `Defer` it waits for any missing type that could
+change an instruction. In `Initializer` it must settle arithmetic before
+assigning a global slot, so it binds unconstrained numerals to `Nat`.
+In `Final` it marks calls that still have no result type as never
+returning.
 
 An unknown integer can already travel through a call in one machine
 word. Arithmetic may still need its sign and width. The builder marks
@@ -538,6 +543,23 @@ the registers that are in use, including XMM registers across Faun calls.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
 
+### Checking changes
+
+Run the workspace formatter and lint the prototype and its syntax parser,
+including their tests and build scripts.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked -p faun-tiny -p faun-syntax --all-targets -- -D warnings
+cargo test --release --locked -p faun-tiny -p faun-syntax
+```
+
+The workspace limits functions to 40 lines by Clippy's count. To follow
+a list operation, start at `sequence_call` in
+[loops.rs](src/core/front/loops.rs). For a traversal, `pipeline` builds
+one loop. `Input` describes the lists and the bound, and `Loop` holds
+the block, accumulator and storage that a step can reclaim.
+
 ### Measurement
 
 Builds use one thread. The `tiny` profile and static linking make tiny-core
@@ -552,7 +574,6 @@ target/tiny/tiny-core demand tiny/cases/fib.fn -o "$out/fib"
 
 ```sh
 cargo build --locked --release -p faun-tiny --bin syntax-bench
-cargo test --locked --release -p faun-syntax -p faun-tiny
 set -- -C target-feature=+crt-static -C relocation-model=static -C strip=symbols
 cargo rustc --release --locked -p faun --bin faun -- "$@"
 cargo rustc --release --locked -p faun-tiny --bin tiny-core -- "$@"
