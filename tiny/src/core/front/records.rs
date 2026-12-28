@@ -77,7 +77,7 @@ impl<'a> Front<'a, '_> {
         }
         self.types.unify(u, t)?;
         if numerals(u) {
-            self.items.entry(v).or_insert_with(|| self.types.numeral(0));
+            self.items.entry(v).or_insert_with(|| self.types.numeral());
         }
         let link = self.types.root(self.link(v));
         let open = Types::is_open(link) || self.types.undecided(link);
@@ -91,7 +91,7 @@ impl<'a> Front<'a, '_> {
     // The type of values that haven't been seen yet.
     fn loosen(&mut self, declared: Ty) -> Ty {
         if integer(declared) {
-            return self.types.numeral(0);
+            return self.types.numeral();
         }
         // Constructors name the types of their fields.
         let Some(fields) = self.fields(declared).filter(|f| !f[0].0.is_empty()) else {
@@ -140,6 +140,7 @@ impl<'a> Front<'a, '_> {
             let name = self.take(Ident)?;
             (values[..count].iter().all(|x| x.0 != name)).then_some(())?;
             if self.eat(Colon).is_none() {
+                matches!(self.kind(), Comma | RBrace).then_some(())?;
                 self.frame.at -= 1;
             }
             *values.get_mut(count)? = (name, self.expr(next)?);

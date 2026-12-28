@@ -5,6 +5,7 @@ use std::time::Instant;
 fn check_token_edits_against_the_full_parser() {
     let compile = |text: &str| crate::compile("test.fn", text, Instant::now());
     for seed in [
+        "a = 1 f : (Nat, Nat) -> Nat f(x, y) -> x + y main!(h) -> h.exit!(U8.wrap(f(a, 3)))",
         "f(x) if x < 2 then x f(y) -> y + 3\nmain!(h) -> h.exit!(U8.wrap(f(4)))",
         "f(x) -> List.range(x).size()\nmain!(h) -> h.exit!(U8.wrap(f(3)))",
         "apply(g, x) -> g(x)\nmain!(h) -> h.exit!(U8.wrap(apply(|y| y + 1, 3)))",
@@ -12,6 +13,9 @@ fn check_token_edits_against_the_full_parser() {
         "main!(h) -> h.exit!(if [1].get(0) == Ok(1) then 1 else 0)",
         "main!(h) -> h.run_stdin!(|{stdin, *}| \"${stdin.size()}\")",
         "f([], _) -> [] f([x, *xs], g) -> [g(x), *f(xs, g)] main!(h) -> h.exit!(U8.wrap(f([1], |i| i).sum()))",
+        "Row = {x: Nat} n = 1 f(x) -> {x} main!(h) -> h.exit!(U8.wrap(f(n).x))",
+        "Row = {x: Nat, y: Nat} f({x, y: z}) -> x + z main!(h) -> h.exit!(U8.wrap(f({x: 1, y: 2})))",
+        "f(x) -> ((x << 2) ^ (x & 1)) main!(h) -> h.exit!(U8.wrap(f(2)))",
         "unused(x) -> if x then 2 else 3\nmain!(h) -> h.exit!(1)",
     ] {
         compile(seed).unwrap();

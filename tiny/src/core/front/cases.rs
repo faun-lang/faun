@@ -943,7 +943,7 @@ impl<'a> Front<'a, '_> {
         (args.len() == c.fields.len()).then_some(())?;
         let mut fields = Vec::with_capacity(args.len());
         let ty = if self.types.is_generic(c.ty) {
-            self.types.fresh(self.frame.id)
+            self.types.fresh()
         } else {
             c.ty
         };
@@ -978,7 +978,7 @@ impl<'a> Front<'a, '_> {
     /// missing if it's a list whose items could still have any type.
     fn field_types(&mut self, c: &Constructor<'a>, t: Ty) -> Option<Vec<Option<Ty>>> {
         let args = if self.types.is_generic(c.ty) {
-            self.types.arguments(t, c.ty, self.frame.id)?
+            self.types.arguments(t, c.ty)?
         } else {
             self.types.unify(t, c.ty)?;
             vec![]

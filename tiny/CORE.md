@@ -72,11 +72,19 @@ the update pass tracks which calls can return an alias of their input.
 In `f(0) == f(1)`, the checker can finish the caller before it knows
 that `f` returns an `F64`. It keeps the pending value numbers and their
 type variables together. If any remain unresolved at the end of the
-caller, the checker saves its SSA, checks the new callees and retries
-only the pending entries. It reuses a spare SSA buffer for this work. Longer
-chains and cycles can keep bodies until the queue empties. A result
+caller, the checker saves its SSA and follows the first newly queued
+callee. It retries the pending entries as callees finish and reuses a
+spare SSA buffer. Other functions keep their queue order. Chains and
+cycles can keep bodies until the queue empties. A result
 that still has no type then gets a separate marker for a call that
 never returns.
+
+An unknown integer can already travel through a call in one machine
+word. Arithmetic may still need its sign and width. The builder marks
+the inputs and outputs of binary instructions and large literals in a
+64-bit mask. It can then finish an unrelated parameter without waiting
+for that arithmetic. Value numbers 64 apart share a bit, so a long body
+can still wait on more types than necessary.
 
 The emitter uses the resolved operand type to select the comparison.
 For doubles, `compare_f64` in [host.s](src/core/host.s) orders negative
@@ -112,23 +120,27 @@ CASES="$out/random" cargo test --release --locked -p faun-tiny --bin tiny-core v
 
 ### Choosing which bodies to parse
 
-In Primes, the syntax parser reads the signature of `strike` and the
-callback in `main!`. The checker reads the two clauses of `strike`
-directly into SSA when the program calls it. A complex parameter type
-can need a syntax tree even when the function body doesn't.
+In Primes, the syntax parser reads the signature of `strike` because
+it mentions `List(Bool)`. The checker reads both clauses directly into
+SSA. The index can read signatures like `(Nat, Nat) -> Nat` on its own.
 
 The index walks back from arrows and guards to identify heads. It counts
-brackets as well as parentheses so a comma inside `[x, *xs]` does not
-start another argument. List clauses go through the grammar. Other
-functions in that file can still defer their bodies.
+nested delimiters so a comma inside `{x, y}` or `[x, *xs]` does not start
+another argument. The checker can unpack a record and check operator
+precedence while building SSA. It uses the syntax crate's rule for when
+two operators need parentheses. Constants, type declarations, list
+patterns, `is` and early returns still go through the grammar. Other
+functions in the same file can defer their bodies.
 
 The index keeps the deferred definitions together at the start of the
 file's definition array. The syntax parser skips runs of those bodies, adding
 the remaining definitions and lambdas after them. A zero in the table
 of first specializations identifies an unused definition. After checking,
-the parser visits any unused deferred bodies. Literal and directional
-control checks cover the whole file. If the checker fails, the parser
-checks all the syntax so the first syntax error takes priority.
+the parser visits any unused deferred bodies. The scan flags character,
+string and decimal literals for validation. Non-ASCII source also needs
+a check for directional controls, including in comments. If the checker
+fails, the parser checks all the syntax so the first syntax error takes
+priority.
 
 Simple blocks can bind and shadow locals directly in SSA. The index
 tracks the nesting depth at an argument lambda's opening bar. The next
@@ -167,9 +179,10 @@ stores its signatures as one array of 8-byte types. Parameters precede the
 result. A callback refers to another run in the same array. Generic variables
 have local numbers in order of first use.
 
-A definition number indexes its first specialization directly. The checker
-keeps 16-byte instance records, a shared array of 12-byte arguments and
-32-bit type variables. Additional specializations share a single table.
+The first call registers its argument types directly. Later calls use
+the definition number to find that instance. The checker computes keys
+as it compares arguments and shares one table for extra specializations.
+An instance occupies 16 bytes, an argument 12 and a type variable 8.
 Global names borrow source slices and locals use a short reverse scan.
 
 Values, blocks and functions have separate 32-bit [index types](src/core/ssa.rs).
@@ -482,14 +495,16 @@ computes many of them can use a lot of memory.
 
 `Int`, `Nat` and each machine word are separate types, also inside lists and
 records. `2 - 5` is 0 for a `Nat` and -3 for an `Int`. The type of a numeral
-stays open until something else in the function decides it, and is `Nat`
-otherwise. With `Shape = {count: Nat, delta: Int}` declared, the record
+can be decided by a later callee. In [late-integer.fn](cases/late-integer.fn),
+`signed` makes an earlier subtraction signed. For arithmetic in ordinary
+functions the checker waits for the queue to empty before defaulting to
+`Nat`. Constant initializers settle their dependencies immediately.
+With `Shape = {count: Nat, delta: Int}` declared, the record
 `{count: 0, delta: 0}` only becomes a `Shape` when it is used as one.
 
 Some programs that stock Faun accepts don't compile. A function without a
 signature can't take the same numerals as both `Nat` and `Int`. A record
 of numerals can need a declared type when it is passed to such a function.
-A callback treats a numeral that it captures as a `Nat`.
 
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results

@@ -110,18 +110,26 @@ impl<'a> Index<'a> {
     }
 
     pub(super) fn simple_signature(&mut self, start: usize, d: Def) -> Option<u32> {
-        let [a, arrow, b] = self.tokens[start + 2..d.start()] else {
+        use Kind::{Arrow, Comma, LParen, RParen, TypeIdent};
+        let [params @ .., arrow, result] = &self.tokens[start + 2..d.start()] else {
             return None;
         };
-        (arrow.kind == Kind::Arrow && d.arity() == 1).then_some(())?;
-        let index = u32::try_from(self.signatures.len() + 1).ok()?;
-        let scalar = |token: super::Token| {
-            (token.kind == Kind::TypeIdent).then_some(())?;
-            Some(Type::Data(
-                self.scalar(token.text(self.source))?.try_into().ok()?,
-            ))
+        (arrow.kind == Arrow).then_some(())?;
+        let args = match params {
+            [_] if d.arity == 1 => params,
+            [l, args @ .., r] if d.arity > 1 && l.kind == LParen && r.kind == RParen => args,
+            _ => return None,
         };
-        self.signatures.extend([scalar(a)?, scalar(b)?]);
+        (args.len() + 1 == 2 * d.arity()).then_some(())?;
+        for sep in args.iter().skip(1).step_by(2) {
+            (sep.kind == Comma).then_some(())?;
+        }
+        let index = u32::try_from(self.signatures.len() + 1).ok()?;
+        for token in args.iter().step_by(2).chain([result]) {
+            (token.kind == TypeIdent).then_some(())?;
+            let ty = self.scalar(token.text(self.source))?;
+            self.signatures.push(Type::Data(ty.try_into().ok()?));
+        }
         Some(index)
     }
 

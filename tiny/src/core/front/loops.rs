@@ -62,7 +62,7 @@ impl Front<'_, '_> {
             return if record { Some(link) } else { item(t) };
         }
         let types = &mut self.types;
-        let link = *self.items.entry(v).or_insert_with(|| types.numeral(0));
+        let link = *self.items.entry(v).or_insert_with(|| types.numeral());
         if matches!(t, NUMS | EMPTY) {
             Some(link)
         } else {

@@ -11,19 +11,21 @@ from tempfile import TemporaryDirectory
 from adt import MEASURE, compile_one, measure, scaled
 
 
-def scalar(levels, case="scalar"):
+def scalar(levels, case="scalar", arity=1):
+    params = "".join(f"arg{i}, " for i in range(arity - 1))
+    args = "1, " * (arity - 1)
     leaves = 1 << (levels - 1)
     lines = ["apply(f, x) -> f(x)"] if case == "lambdas" else []
     for i in reversed(range(1, 2 * leaves)):
         expr = (f"if x < {i % 9} then x + {i} else x - {i}" if i >= leaves else
-                f"p{2*i}(x + 1) + p{2*i+1}(x - 1)")
+                f"p{2*i}({args}x + 1) + p{2*i+1}({args}x - 1)")
         if case == "bindings":
-            lines.append(f"p{i}(v) -> (y = v + 1 x = y - 1 {expr})")
+            lines.append(f"p{i}({params}v) -> (y = v + 1 x = y - 1 {expr})")
             continue
         if case == "lambdas" and i >= leaves:
             expr = f"apply(|y| x + y + {i}, 1)"
-        lines.append(f"p{i}(x) -> {expr}")
-    lines.append("main!(h) -> h.exit!(U8.wrap(p1(Int.of_nat(h.args!().size()))))")
+        lines.append(f"p{i}({params}x) -> {expr}")
+    lines.append(f"main!(h) -> h.exit!(U8.wrap(p1({args}Int.of_nat(h.args!().size()))))")
 
     def value(i, x):
         if i >= leaves:
@@ -91,7 +93,8 @@ def compare(args, writer, name, workload, parameter):
     if args.unused is not None:
         count = args.unused or text.count("\n")
         name += f"-unused{count}"
-        text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(count))
+        params = "_, " * ((args.arity or 1) - 1) + "x"
+        text += "".join(f"\np_unused{i}({params}) -> missing(x + {i})" for i in range(count))
     lines = len(text.splitlines())
     images = {}
     sizes = {}
@@ -137,6 +140,7 @@ def main():
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
     cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--arity", type=int, choices=range(2, 9), help="add scalar parameters to every function")
     cases.add_argument("--traversals", action="store_true", help="compare unused, repeated and nearly matching folds")
     cases.add_argument("--bindings", action="store_true", help="bind two locals in every body")
     cases.add_argument("--lambdas", action="store_true", help="pass a capturing lambda at every leaf")
@@ -153,6 +157,11 @@ def main():
         run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
         writer = csv.writer(stream)
         writer.writerow("case,types,mode,trial,lines,wall_ns,cpu_ns,rss_kib".split(","))
+        if args.arity:
+            params = "(" + ", ".join(["Int"] * args.arity) + ")"
+            for case in ("scalar", "bindings"):
+                compare(args, writer, f"{case}{args.arity}", scalar(args.levels, case, args.arity), params)
+            return
         if args.traversals:
             for name, workload in traversals(args.levels):
                 compare(args, writer, name, workload, "Int")

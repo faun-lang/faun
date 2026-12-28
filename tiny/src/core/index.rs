@@ -112,6 +112,14 @@ impl Def {
     pub(crate) fn start(self) -> usize {
         wide(self.start)
     }
+    // The grammar can skip `f : A -> B` or `f : (A, ...) -> B` with its body.
+    fn begin(self) -> usize {
+        match self.signature {
+            0 | u32::MAX => self.start(),
+            _ if self.arity == 1 => self.start() - 5,
+            _ => self.start() - 5 - 2 * self.arity(),
+        }
+    }
     pub(crate) fn end(self) -> usize {
         wide(self.end)
     }
@@ -132,7 +140,7 @@ pub(crate) fn index<'a>(
     record_base: Ty,
     general: bool,
 ) -> Option<Index<'a>> {
-    use faun_syntax::lex::Kind::{Amp, Caret, KwReturn, Shl, Shr};
+    use faun_syntax::lex::Kind::{Char, Decimal, KwIs, KwReturn, LParen, StrText};
     let mut file = Index::new(source, tokens, base, record_base, general);
     let mut depth = 0usize;
     let mut signature = None;
@@ -141,15 +149,15 @@ pub(crate) fn index<'a>(
     // The next argument delimiter at the same depth ends the lambda.
     let mut active: Vec<(usize, usize)> = vec![];
     let mut parameters = false;
+    let mut literals = false;
     for i in 1..tokens.len() {
         let prev = tokens[i - 1].kind;
         match tokens[i].kind {
+            Char | Decimal | StrText => literals = true,
             // A final else closes a guard. Let the grammar settle nested cases.
             faun_syntax::lex::Kind::KwElse => guarded = false,
-            LBrace if parameters => depth += 1,
-            RBrace if parameters => depth = depth.checked_sub(1)?,
-            CallParen | faun_syntax::lex::Kind::LParen | LBracket => depth += 1,
-            RBracket => depth = depth.checked_sub(1)?,
+            CallParen | LParen | LBracket | LBrace => depth += 1,
+            RBrace | RBracket => depth = depth.checked_sub(1)?,
             Comma | RParen => {
                 if let Some(&(level, id)) = active.last()
                     && level == depth
@@ -170,16 +178,22 @@ pub(crate) fn index<'a>(
                 signature.replace(i - 1).is_none().then_some(())?;
             }
             Colon | Eq if depth != 0 => {}
-            Colon if i != 1 => return None,
-            KwExpect | KwWhere => return None,
+            Colon if i == 1 => (),
+            KwWhere => return None,
             Bar if parameters && active.last()?.0 == depth => parameters = false,
             Bar if depth != 0 && !parameters && matches!(prev, CallParen | Comma) => {
                 parameters = true;
                 active.push((depth, lambdas.len()));
                 lambdas.push(Def::new(i, 0, 1));
             }
-            Eq | LBrace | Bar | KwReturn | Amp | Caret | Shl | Shr => {
-                file.defs.last_mut()?.end = 0;
+            Eq | Colon | KwExpect | KwIs | KwReturn => {
+                // A constant can have a signature. Leave both to the grammar.
+                if depth == 0 {
+                    signature = None;
+                }
+                if let Some(d) = file.defs.last_mut() {
+                    d.end = 0;
+                }
             }
             Arrow | KwIf if prev == RParen && depth == 0 => {
                 // A parenthesized type before an arrow has no clause head.
@@ -195,6 +209,8 @@ pub(crate) fn index<'a>(
                                 let tag = first.text(source);
                                 tag == data.empty || tag == data.node
                             })
+                        || file.data.is_none()
+                            && tokens[d.start()..i].iter().any(|t| t.kind == TypeIdent)
                     {
                         file.defs.last_mut()?.end = 0;
                     }
@@ -209,7 +225,7 @@ pub(crate) fn index<'a>(
     (signature.is_none() && depth == 0 && active.is_empty()).then_some(())?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
-    let mut mixed = false;
+    let mut mixed = file.data.is_none() && file.defs.first()?.begin() != 0;
     file.defs.retain(|d| {
         let simple = d.end != 0 && d.end - d.start <= faun_syntax::DEEPEST;
         mixed |= !simple || d.signature == u32::MAX;
@@ -228,6 +244,10 @@ pub(crate) fn index<'a>(
         lambdas.retain(|&d| file.enclosing(d).is_some());
         file.read(tokens, None, path, lambdas).ok()?;
     } else {
+        // Batches already check every token. Comments can contain directional controls.
+        if literals || !source.is_ascii() {
+            faun_syntax::validate_tokens(tokens, source).ok()?;
+        }
         file.lambda_start = file.defs.len();
         file.defs.extend(lambdas);
     }
@@ -236,17 +256,18 @@ pub(crate) fn index<'a>(
 
 // Walk back over the parameter list, including constructor patterns.
 fn head(tokens: &[Token], guard: bool) -> Option<Def> {
-    use faun_syntax::lex::Kind::{LParen, Star};
+    use faun_syntax::lex::Kind::{KwIs, LParen, Star};
     let mut d = Def::new(0, 0, 1);
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
         match token.kind {
-            RParen => depth += 1,
+            RParen | RBrace => depth += 1,
             RBracket => {
                 d.patterns |= MATCHED;
                 depth += 1;
             }
-            Star if d.matched() && depth > 1 => (),
+            Star | Colon if depth > 1 => (),
+            Number | KwIs if depth > 0 => d.patterns |= MATCHED,
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
                 // In `then f(x) if ...`, the call belongs to the previous
@@ -263,7 +284,7 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
             Comma if depth == 1 && tokens[i + 1].kind != RParen => {
                 d.arity = d.arity.checked_add(1)?;
             }
-            LBracket | CallParen | LParen if depth > 1 => depth -= 1,
+            LBrace | LBracket | CallParen | LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
         }
@@ -440,11 +461,7 @@ impl<'a> Index<'a> {
         // Store consecutive deferred definitions as a single token range.
         let mut skip: Vec<std::ops::Range<usize>> = Vec::new();
         for d in &self.defs {
-            // A simple signature is `f : A -> B`. Let the grammar read the rest.
-            let first = match d.signature {
-                0 | u32::MAX => d.start(),
-                _ => d.start() - 5,
-            };
+            let first = d.begin();
             match skip.last_mut() {
                 Some(prev) if prev.end == first => prev.end = d.end(),
                 _ => skip.push(first..d.end()),
@@ -713,7 +730,7 @@ impl<'a> Index<'a> {
                 let case = self.tokens[prev.start() + 2].kind == TypeIdent;
                 if signature.is_some()
                     || prev.arity != d.arity
-                    || !(continues || case && scan && prev.second == 0)
+                    || !(continues || scan && (prev.matched() || case && prev.second == 0))
                 {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
@@ -736,7 +753,7 @@ impl<'a> Index<'a> {
                 prev.end = narrow(first);
             }
         } else if scan && first > 0 {
-            self.data = Some(self.leading_type(first)?);
+            self.data = self.leading_type(first);
         }
         if let Some(start) = signature {
             if start + 2 >= d.start() || self.tokens[start].text(self.source) != name {
@@ -756,11 +773,10 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn leading_type(&self, first: usize) -> Result<Data<'a>, String> {
-        if self.general {
-            return Err("a general type needs the grammar".into());
-        }
-        Self::recursive(self.text(0, first)).ok_or_else(|| "unsupported recursive type".into())
+    fn leading_type(&self, first: usize) -> Option<Data<'a>> {
+        let sum = self.tokens[1].kind == Colon && self.tokens[first - 1].kind == RBracket;
+        (sum && !self.general).then_some(())?;
+        Self::recursive(self.text(0, first))
     }
 
     fn recursive(text: &'a str) -> Option<Data<'a>> {

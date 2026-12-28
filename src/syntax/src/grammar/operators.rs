@@ -179,7 +179,8 @@ impl Unordered {
 const LONGEST_SHOWN: usize = 48;
 
 /// Whether two operators side by side need parentheses.
-const fn have_no_order(before: BinaryOp, after: BinaryOp) -> bool {
+#[must_use]
+pub const fn have_no_order(before: BinaryOp, after: BinaryOp) -> bool {
     if is_comparison(before) || is_comparison(after) {
         return is_comparison(before) && is_comparison(after);
     }
