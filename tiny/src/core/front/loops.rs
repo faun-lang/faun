@@ -298,14 +298,18 @@ impl Front<'_, '_> {
                 return Some((result, BOOL));
             }
             self.expect_method(ty::RESULT, OkOr)?;
+            let start = self.ssa.ssa().repr.len();
             let (fallback, u) = self.expr(next)?;
             if list_of(self.types.common(ty, u)?)? != list_of(ty)? {
                 return None;
             }
             self.end_args()?;
-            let test = self.ssa.binary(Bin::Ult, at, bound, BOOL);
-            let val = self.ssa.branch(test, ty, |s, yes| {
-                if !yes {
+            let test = self.ssa.binary(Bin::Uge, at, bound, BOOL);
+            let val = self.ssa.branch(test, ty, |s, missing| {
+                if missing {
+                    if matches!(ty, RECORD..=END_RECORD) && fallback.index() >= start {
+                        s.sink_record(fallback);
+                    }
                     fallback
                 } else if t == RANGE {
                     at
