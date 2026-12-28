@@ -1102,8 +1102,9 @@ split_text:
   ret
 
 # The two cursors and the 8 KiB input buffer survive the line checkpoint.
+# The mode is 0 for bytes, 1 for bytes or -1 on an error, and 2 for text.
 read_all:
-  mov qword ptr [rdi], 0  # No line or encoding boundaries in raw mode.
+  mov [rdi], rsi
 read_line:
   push rdi
   xor esi, esi
@@ -1131,8 +1132,8 @@ read_line:
   movzx esi, byte ptr [rbx+rcx+24]
   inc rcx
   mov [rbx+8], rcx
-  cmp qword ptr [rbx], 0
-  je 4f
+  cmp qword ptr [rbx], 2
+  jbe 4f
   cmp esi, 10
   je line_end
 4:
@@ -1141,8 +1142,9 @@ read_line:
   mov r14, rax
   jmp 1b
 last_line:
-  cmp qword ptr [rbx], 0
-  je return_line
+  cmp qword ptr [rbx], 2
+  jb return_line
+  je validate_line
   cmp qword ptr [r14], 0
   jne validate_line
   pop rdi

@@ -1,0 +1,11 @@
+> "one\r\n\ntwo é🦌\n"
+17 3
+one\r
+
+two é🦌
+> ""
+0 0
+> "\x80"
+exit 1
+> "a\xe0\x80\x80"
+exit 1

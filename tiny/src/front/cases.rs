@@ -7,7 +7,7 @@
 use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member, signature::Bindings};
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, TEXTS,
+        BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, TEXT, TEXTS,
         TRY_PAIR, TUPLE, Ty, U32, U64, integer, numerals,
     },
     index::{Constructor, SCHEMA},
@@ -16,8 +16,9 @@ use crate::{
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
-    self, Arrow, Bar, CallParen, Colon, Comma, Dot, Ident, KwElse, KwIf, KwIs, KwReturn, KwThen,
-    LBrace, LBracket, LParen, Minus, Number, RBrace, RBracket, RParen, Star, TypeIdent, Wild,
+    self, Arrow, Bar, CallParen, Char, Colon, Comma, Dot, EqEq, Ident, KwElse, KwIf, KwIs,
+    KwReturn, KwThen, LBrace, LBracket, LParen, Minus, Number, RBrace, RBracket, RParen, Star,
+    StrStart, TypeIdent, Wild,
 };
 use std::mem::take;
 
@@ -218,6 +219,7 @@ impl<'a> Front<'a, '_> {
     /// The arms after `is`, which each match the same value.
     pub(super) fn arms(&mut self, value: Value, next: u16) -> Option<Value> {
         self.eat(LParen)?;
+        self.resolve_argument(value)?;
         let value = self.materialize(value);
         let (base, known, outer) = (self.locals.len(), self.known.len(), self.frame.outer);
         let mut rows = Vec::new();
@@ -469,7 +471,7 @@ impl<'a> Front<'a, '_> {
             self.frame.outer = self.locals.len();
         }
         match self.kind() {
-            Wild => {
+            Wild if !self.ranges() => {
                 self.frame.at += 1;
                 Some(Pat::Any)
             }
@@ -493,30 +495,76 @@ impl<'a> Front<'a, '_> {
                 Some(inner)
             }
             TypeIdent => self.constructed((v, t), failed),
-            Number | Minus => self.numbered((v, t), failed),
+            Wild | Number | Char | Minus => self.numbered((v, t), failed),
+            StrStart | EqEq => self.same((v, t), failed),
             LBracket => self.elements((v, t), failed),
             _ => None,
         }
     }
 
+    /// Whether the current token starts a range, as in `0..9` and `_..-1`.
+    fn ranges(&self) -> bool {
+        self.frame.tokens[self.frame.at + 1].kind == Dot
+    }
+
+    /// A string, or a name after `==`.
+    fn same(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
+        let other = if self.eat(EqEq).is_some() {
+            let name = self.take(Ident)?;
+            let (Arg::Data(t), v) = self.lookup(name)? else {
+                return None;
+            };
+            (v, t)
+        } else {
+            (self.string(0, false)?, TEXT)
+        };
+        let equal = self.equal(value, other)?;
+        self.check(equal, failed);
+        Some(Pat::Some)
+    }
+
+    /// A number, or a range from one number to another.
     fn numbered(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
-        let start = self.frame.at;
-        let negative = self.eat(Minus).is_some();
-        let token = self.frame.file.tokens[self.frame.at];
-        self.eat(Number)?;
-        let source = self.frame.file.source;
-        let text = self.frame.file.text(start, self.frame.at);
         let ty = self.types.root(t);
         if !integer(ty) && !self.types.undecided(ty) {
             self.types.unify(ty, NAT)?;
         }
-        let n = self.literal(token, source, negative)?;
-        let equal = self.arithmetic(Bin::Eq, (v, t), n)?;
-        self.check(equal.0, failed);
-        Some(
-            text.parse::<i64>()
-                .map_or(Pat::Some, |n| Pat::Case(n.cast_unsigned(), 0, vec![])),
-        )
+        let low = self.limit()?;
+        if self.kind() != Dot {
+            let equal = self.arithmetic(Bin::Eq, (v, t), low?)?;
+            self.check(equal.0, failed);
+            let nat = self.types.root(t) == NAT;
+            return Some(match self.ssa.number(low?.0) {
+                Some(n @ 0..=32) if nat => {
+                    (0..n).fold(Pat::Case(0, 2, vec![]), |n, _| Pat::Case(1, 2, vec![n]))
+                }
+                Some(n) if !nat => Pat::Case(n.cast_unsigned(), 0, vec![]),
+                _ => Pat::Some,
+            });
+        }
+        self.expect([Dot, Dot])?;
+        let high = self.limit()?;
+        for (op, limit) in [(Bin::Ge, low), (Bin::Le, high)] {
+            if let Some(limit) = limit {
+                let test = self.arithmetic(op, (v, t), limit)?;
+                self.check(test.0, failed);
+            }
+        }
+        Some(Pat::Some)
+    }
+
+    /// A number in a pattern, or `None` for the open end of a range.
+    #[allow(clippy::option_option, reason = "the outer one is a failure")]
+    fn limit(&mut self) -> Option<Option<Value>> {
+        if self.eat(Wild).is_some() {
+            return Some(None);
+        }
+        let negative = self.eat(Minus).is_some();
+        let token = self.frame.file.tokens[self.frame.at];
+        matches!(token.kind, Number | Char).then_some(())?;
+        self.frame.at += 1;
+        self.literal(token, self.frame.file.source, negative)
+            .map(Some)
     }
 
     fn grouped(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
@@ -600,20 +648,16 @@ impl<'a> Front<'a, '_> {
                 return Some(self.flag(v, name == ty::TRUE, failed));
             }
             ty::OK | ty::ERROR => return self.outcomes((v, t), name == ty::OK, failed),
+            ty::SUCC => {
+                self.types.unify(t, NAT)?;
+                return self.successor(v, failed);
+            }
             _ => {}
         }
         let file = self.frame.file;
         if file.origin.is_some() && matches!(name, ty::STR | ty::U8 | ty::U16 | ty::U32 | ty::U64) {
             self.types.unify(t, file.scalar(name)?)?;
-            self.eat(CallParen)?;
-            let inner = if name == ty::STR {
-                (v, BYTES)
-            } else {
-                (self.ssa.binary(Bin::To, v, v, NAT), NAT)
-            };
-            let pat = self.alternatives(inner, failed)?;
-            self.end_args()?;
-            return Some(pat);
+            return self.representation(v, name == ty::STR, failed);
         }
         if let Some(owner) = file.methods.iter().find(|m| m.name == name)
             && self.kind() == CallParen
@@ -628,6 +672,32 @@ impl<'a> Front<'a, '_> {
         self.frame.at = start;
         let c = self.constructor()?;
         self.with_fields(c, (v, t), failed)
+    }
+
+    /// The bytes of a string or the value of a fixed-width integer, which only
+    /// the library can match.
+    fn representation(&mut self, v: Val, text: bool, failed: &mut Failed) -> Option<Pat> {
+        self.eat(CallParen)?;
+        let inner = if text {
+            (v, BYTES)
+        } else {
+            (self.ssa.binary(Bin::To, v, v, NAT), NAT)
+        };
+        let pat = self.alternatives(inner, failed)?;
+        self.end_args()?;
+        Some(pat)
+    }
+
+    /// `Succ(n)`, after its name.
+    fn successor(&mut self, v: Val, failed: &mut Failed) -> Option<Pat> {
+        let [zero, one] = [0, 1].map(|n| self.ssa.int(n));
+        let test = self.ssa.binary(Bin::Ne, v, zero, BOOL);
+        self.check(test, failed);
+        self.eat(CallParen)?;
+        let n = self.ssa.binary(Bin::Sub, v, one, NAT);
+        let pat = self.alternatives((n, NAT), failed)?;
+        self.end_args()?;
+        Some(Pat::Case(1, 2, vec![pat]))
     }
 
     /// `True` or `False`.
@@ -662,7 +732,7 @@ impl<'a> Front<'a, '_> {
             }
         } else {
             if self.eat(Wild).is_none() {
-                self.error_tag()?;
+                self.error_tag(true)?;
             }
             Pat::Any
         };
@@ -903,6 +973,7 @@ impl<'a> Front<'a, '_> {
     /// `value is pattern`. A constructor that binds nothing gives a plain
     /// comparison. Other patterns add their checks to `failed`.
     pub(super) fn matches(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Value> {
+        self.resolve_argument((v, t))?;
         let tokens = &self.frame.file.tokens[self.frame.at..];
         let fields = tokens[1..]
             .iter()
@@ -972,6 +1043,21 @@ impl<'a> Front<'a, '_> {
             return self.decided(value, &failed, base);
         }
         self.expect([KwElse, KwReturn])?;
+        let (passed, a, no) = self.required(value, failed, base, |f| f.expr(next))?;
+        let b = self.lines(next.checked_sub(1)?)?;
+        self.known.truncate(known);
+        self.join(Val::NONE, (passed, a), (no, b))
+    }
+
+    /// Leave with the value that `exit` reads unless a condition holds. Return
+    /// the block that goes on, the value and the first block after it.
+    pub(super) fn required(
+        &mut self,
+        value: Value,
+        mut failed: Failed,
+        base: usize,
+        exit: impl FnOnce(&mut Self) -> Option<Value>,
+    ) -> Option<(BlockId, Value, BlockId)> {
         if value.0 != Val::NONE {
             self.types.unify(value.1, BOOL)?;
             self.check(value.0, &mut failed);
@@ -980,14 +1066,11 @@ impl<'a> Front<'a, '_> {
         let bound = self.locals.split_off(base);
         let read = self.known.split_off(failed.known.min(self.known.len()));
         self.otherwise(&failed)?;
-        let a = self.expr(next)?;
+        let a = exit(self)?;
         self.locals.extend(bound);
         self.known.extend(read);
         self.ssa.meet(&[passed], []);
-        let no = self.ssa.block();
-        let b = self.lines(next.checked_sub(1)?)?;
-        self.known.truncate(known);
-        self.join(Val::NONE, (passed, a), (no, b))
+        Some((passed, a, self.ssa.block()))
     }
 
     /// `decided`, without a call for the many expressions that can't fail.

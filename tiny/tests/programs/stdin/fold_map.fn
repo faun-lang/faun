@@ -1,0 +1,9 @@
+# The state of a fold over lines is a map.
+# input: "b\na\nb\n"
+main!(host) -> (
+  host.stdin.fold_lines!(Map.empty, |seen, line| seen.insert(line, line.size()))
+    is Ok(seen) else return host.exit!(1)
+  size = seen.get("b").ok_or(9)
+  host.println!("${seen.size()} ${size}")
+  host.exit!(0)
+)

@@ -1,0 +1,8 @@
+> "one\r\n\ntwo é\rx\nlast"
+3 one
+0 
+8 two é\rx
+4 last
+> ""
+> "ok\n\x80\nlater"
+exit 1

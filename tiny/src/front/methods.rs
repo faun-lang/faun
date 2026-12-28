@@ -1,5 +1,5 @@
 //! Constructors, associated functions and numeric methods.
-use super::{Arg, Front, Value};
+use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
         BOOL, BYTES, DATA, END_RECORD, F64, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16, U32,
@@ -21,7 +21,9 @@ impl Front<'_, '_> {
             let bit = i64::from(tag == ty::TRUE);
             return Some((self.ssa.bind(Inst::Num(bit), BOOL), BOOL));
         }
-        if BUILTINS.contains(&tag) {
+        // `Str.join` names the type even if the program declares `Str(Str)`.
+        let own = self.kind() != Dot && self.frame.file.origin.is_none();
+        if BUILTINS.contains(&tag) && !own {
             return self.builtin(tag, next);
         }
         if matches!(tag, ty::OK | ty::ERROR) {
@@ -88,7 +90,7 @@ impl Front<'_, '_> {
             let bits = u64::from_str_radix(digits, 16).ok()?;
             return Some((self.ssa.bind(Inst::Num(bits.cast_signed()), F64), F64));
         }
-        let Some(op) = entry.op else {
+        let Some(op) = entry.op.filter(|&op| op != Op::FromUtf8) else {
             let def = self.library_def(entry)?;
             return self.call(def, None, next);
         };
@@ -125,7 +127,11 @@ impl Front<'_, '_> {
         if op == Op::Hex {
             return Some((self.ssa.host(Host::HexText, &[value], TEXT), TEXT));
         }
-        self.expect_method(ty::RESULT, Op::OkOr)?;
+        if self.peek_method(ty::RESULT) != Some(Op::OkOr) {
+            let def = self.library_def(crate::standard::lookup(ty::STR, "from_ascii")?)?;
+            return self.invoke_values(def, &[(value, BYTES)]);
+        }
+        self.method(ty::RESULT)?;
         let fallback = self.typed(TEXT, next)?;
         self.end_args()?;
         Some((
@@ -135,8 +141,53 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn conversion(&mut self, op: Op, tag: &str, next: u16) -> Option<Value> {
-        let (v, t) = self.expr(next)?;
+        let value = self.expr(next)?;
         self.end_args()?;
+        self.convert(op, tag, value, next)
+    }
+
+    /// Call a function such as `Nat.from_utf8` that an argument names.
+    pub(super) fn referenced<const N: usize>(
+        &mut self,
+        args: &[Value; N],
+        next: u16,
+    ) -> Option<Value> {
+        let start = self.frame.at;
+        let tag = self.take(TypeIdent)?;
+        let own = self.frame.file.scalar(tag);
+        self.eat(Dot)?;
+        let name = self.take(Ident)?;
+        if let [value] = args[..]
+            && let Some(entry) = crate::standard::lookup(tag, name)
+        {
+            match entry.op {
+                Some(Op::ToUtf8) => {
+                    self.types.unify(value.1, TEXT)?;
+                    return Some((value.0, BYTES));
+                }
+                Some(op) if op != Op::FromUtf8 && tag != ty::LIST => {
+                    return self.convert(op, tag, value, next);
+                }
+                _ => {}
+            }
+        }
+        self.frame.at = start;
+        let def = self.function_named(own)?;
+        self.invoke_values(def, args)
+    }
+
+    /// The definition of `Type.function`, where `own` is the type if a file declares it.
+    pub(super) fn function_named(&mut self, own: Option<Ty>) -> Option<DefId> {
+        let tag = self.take(TypeIdent)?;
+        self.eat(Dot)?;
+        let name = self.take(Ident)?;
+        if let Some(t @ (DATA | RECORD..=END_RECORD)) = own {
+            return self.method_named(t, name);
+        }
+        self.library_def(crate::standard::lookup(tag, name)?)
+    }
+
+    fn convert(&mut self, op: Op, tag: &str, (v, t): Value, next: u16) -> Option<Value> {
         Some(match op {
             Op::Hex | Op::FromAscii => self.decode(op, v, t, next)?,
             Op::Wrap => self.wrap((v, t), self.frame.file.scalar(tag)?)?,

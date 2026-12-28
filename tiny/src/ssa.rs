@@ -472,7 +472,7 @@ routines! {
     NumberText(INT, BOOL) -> TEXT,
     SplitText(TEXT, TEXT) -> TEXTS,
     ReadLine(LONGS) -> TEXT,
-    ReadAll(LONGS) -> BYTES,
+    ReadAll(LONGS, INDEX) -> BYTES,
     HexText(BYTES) -> TEXT,
     RotateRight(U32, INDEX) -> U32,
     Sublist(LIST, INDEX, INDEX) -> LIST,

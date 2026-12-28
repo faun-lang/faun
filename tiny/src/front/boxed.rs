@@ -1,14 +1,14 @@
 //! A tuple that a list, a field or a type variable contains is one value, like
 //! a constructor with a field for each member. The built-in file declares it.
-use super::{Front, Output, Value};
+use super::{Front, Output, Value, cases::Failed};
 use crate::{
     check::{
-        END_LIST, FAILED, INTS, LAST, NUM, PAIR, RECORD, RESULT, TRY, TRY_PAIR, TUPLE, Ty, Types,
-        members, numerals, payload, result, scalar, tuple,
+        END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RECORD, RESULT, TRY, TRY_PAIR, TUPLE,
+        Ty, Types, integer, members, numerals, payload, result, scalar, tuple,
     },
-    ssa::Inst,
+    ssa::{Inst, Val},
 };
-use faun_syntax::lex::Kind::{Bar, TypeIdent, Wild};
+use faun_syntax::lex::Kind::{Bar, CallParen, Dot, Ident, TypeIdent, Wild};
 
 /// Whether each member of a value has a word of its own.
 pub(super) const fn spread(t: Ty) -> bool {
@@ -140,7 +140,13 @@ impl Front<'_, '_> {
             return Some((v, PAIR));
         }
         let t = self.types.fix(t)?;
-        let inner = payload(self.types.layout(t))?;
+        let Some(inner) = payload(self.types.layout(t)) else {
+            // Its use can still decide what it holds.
+            let inner = self.payload(t)?;
+            let layout = self.types.layout(inner);
+            let pointer = self.types.is_generic(layout) || self.types.lists(inner);
+            return pointer.then_some((v, inner));
+        };
         if self.width(inner) == Some(1) {
             return self.members_of((v, inner))?.pop();
         }
@@ -149,10 +155,14 @@ impl Front<'_, '_> {
 
     /// `Ok(value)`, or `Error(tag)` after its name.
     pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
-        self.eat(faun_syntax::lex::Kind::CallParen)?;
-        let expected = self.types.root(self.instances[self.frame.id].result);
+        self.eat(CallParen)?;
+        let expected = if self.frame.inline > 0 {
+            FAILED
+        } else {
+            self.types.root(self.instances[self.frame.id].result)
+        };
         if !ok {
-            self.error_tag()?;
+            self.error_tag(false)?;
             self.end_args()?;
             return Some(self.missing());
         }
@@ -178,14 +188,32 @@ impl Front<'_, '_> {
         let t = self.settle((v, t), wanted.unwrap_or(NUM))?;
         let t = self.types.root(t);
         if t == crate::check::EMPTY || numerals(t) {
-            // The signature names the payload.
-            let wanted = self.types.root(wanted?);
-            matches!(wanted, INTS..=END_LIST).then_some(())?;
-            self.types.argument(t, wanted)?;
-            return Some((v, expected));
+            // The signature can name the payload.
+            let wanted = wanted.map(|t| self.types.root(t));
+            if let Some(wanted @ INTS..=END_LIST) = wanted {
+                self.types.argument(t, wanted)?;
+                return Some((v, expected));
+            }
+            let list = self.types.empty_list();
+            if numerals(t) {
+                let item = self.numeral_item(v);
+                self.types.unify(item, NAT)?;
+                self.types.unify(list, NATS)?;
+            }
+            return Some((v, self.types.apply(RESULT, vec![list])?));
+        }
+        if self.types.undecided(t) {
+            let wanted = wanted.map(|t| self.types.root(t));
+            let number = wanted.filter(|&t| integer(t)).unwrap_or(NAT);
+            self.types.unify(t, number)?;
         }
         let t = self.types.fix(t)?;
+        let open = t;
         let t = self.types.layout(t);
+        if Types::is_open(open) && self.types.is_generic(t) {
+            // A later use can decide the arguments of the type.
+            return Some((v, self.types.apply(RESULT, vec![open])?));
+        }
         if let Some(t) = result(t) {
             return Some((v, t));
         }
@@ -193,11 +221,47 @@ impl Front<'_, '_> {
         Some((v, result(self.types.layout(t))?))
     }
 
-    pub(super) fn error_tag(&mut self) -> Option<()> {
+    /// The value in a result before `?`.
+    pub(super) fn attempt(&mut self, (v, t): Value) -> Option<Value> {
+        let code = if t == TRY_PAIR {
+            self.members[v.index()].value.0
+        } else {
+            self.payload(t)?;
+            v
+        };
+        let test = self.succeeds(code, true);
+        let mut attempts = std::mem::take(&mut self.attempts);
+        self.check(test, &mut attempts);
+        self.attempts = attempts;
+        self.success((v, t))
+    }
+
+    /// The result of a function or lambda, whose body can leave at each `?`.
+    /// `outer` has the checks of the function around it.
+    pub(super) fn attempted(&mut self, value: Value, outer: Failed) -> Option<Value> {
+        let failed = std::mem::replace(&mut self.attempts, outer);
+        if failed.is_empty() {
+            return Some(value);
+        }
+        let yes = self.ssa.block();
+        let no = self.otherwise(&failed)?;
+        let missing = self.missing();
+        self.join(Val::NONE, (yes, value), (no, missing))
+    }
+
+    /// The tag of an error. No value stores it, so a pattern can only name one
+    /// that comes without others.
+    pub(super) fn error_tag(&mut self, matched: bool) -> Option<()> {
         let tag = self.take(TypeIdent)?;
-        let declared = self.files[..self.sources]
-            .iter()
-            .any(|f| f.error_tags.contains(&tag));
+        let mut files = self.files[..self.sources].iter();
+        let mut library = crate::standard::TAGS.iter();
+        let declared = self.frame.file.origin.is_some()
+            || files.any(|f| f.error_tags.contains(&tag))
+            || library.any(|t| t.0 == tag && (t.1 || !matched));
+        if !declared && matched {
+            let message = format!("can't tell {tag} from other errors");
+            return self.types.fail(message);
+        }
         declared.then_some(())
     }
 
@@ -287,8 +351,29 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn result_method(&mut self, value: Value, next: u16) -> Option<Value> {
-        use crate::standard::Op;
-        let op = self.method(crate::standard::ty::RESULT)?;
+        use crate::standard::{Op, ty::RESULT};
+        match self.peek_method(RESULT) {
+            None => {
+                self.eat(Dot)?;
+                let entry = crate::standard::lookup(RESULT, self.take(Ident)?)?;
+                self.eat(CallParen)?;
+                let def = self.library_def(entry)?;
+                self.call(def, Some(value), next)
+            }
+            Some(Op::SetError) => {
+                // No value stores the name of its error.
+                self.method(RESULT)?;
+                self.error_tag(false)?;
+                self.end_args()?;
+                Some(value)
+            }
+            Some(_) => self.result_operation(value, next),
+        }
+    }
+
+    fn result_operation(&mut self, value: Value, next: u16) -> Option<Value> {
+        use crate::standard::{Op, ty::RESULT};
+        let op = self.method(RESULT)?;
         let (v, t) = self.boxed(value)?;
         let t = self.types.fix(t)?;
         if op == Op::OkOr {

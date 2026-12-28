@@ -1,0 +1,9 @@
+# A line ends before its `\n` or `\r\n`, and the last one can have neither.
+# input: "one\r\n\ntwo é\rx\nlast"
+# input: ""
+# input: "ok\n\x80\nlater"
+main!(host) -> (
+  host.stdin.read_lines!() is Ok(lines) else return host.exit!(1)
+  lines.each!(|line| host.println!("${line.size()} ${line}"))
+  host.exit!(0)
+)

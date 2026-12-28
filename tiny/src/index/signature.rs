@@ -221,10 +221,8 @@ impl<'a> Index<'a> {
             return self.result_type(value);
         }
         if !arguments.is_empty() {
-            let ty = self.scalar(name)?;
-            (arguments.len() == self.parameters(ty)).then_some(())?;
             let args = self.atoms(tree, &tree[arguments], vars)?;
-            return self.apply(ty, &args);
+            return self.generic(name, &args);
         }
         if name.starts_with(char::is_lowercase) {
             let i = vars.iter().position(|&v| v == name).unwrap_or_else(|| {
@@ -239,6 +237,40 @@ impl<'a> Index<'a> {
         let ty = self.scalar(name)?;
         (self.parameters(ty) == 0).then_some(())?;
         Some(Type::Data(ty.try_into().ok()?))
+    }
+
+    fn generic(&mut self, name: &str, args: &[Type]) -> Option<Type> {
+        let mut templates = self.templates.iter();
+        if let Some(&(_, count, t)) = templates.find(|a| a.0 == name) {
+            (args.len() == count).then_some(())?;
+            return self.substitute(t, args);
+        }
+        let ty = self.scalar(name)?;
+        (args.len() == self.parameters(ty)).then_some(())?;
+        self.apply(ty, args)
+    }
+
+    /// A type with these arguments in place of its variables.
+    fn substitute(&mut self, t: Type, args: &[Type]) -> Option<Type> {
+        match t {
+            Type::Variable(i, false) => args.get(usize::from(i)).copied(),
+            Type::Variable(i, true) => self.list_type(*args.get(usize::from(i))?),
+            Type::List(at) => {
+                let item = self.substitute(self.signatures[wide(at)], args)?;
+                self.list_type(item)
+            }
+            Type::Applied(start, n) => {
+                let (template, params) = applied(&self.signatures, start, n);
+                let params = params.to_vec();
+                let params = params.into_iter().map(|t| self.substitute(t, args));
+                let params = params.collect::<Option<Vec<_>>>()?;
+                if template == RESULT {
+                    return self.result_type(params[0]);
+                }
+                self.apply(template, &params)
+            }
+            _ => Some(t),
+        }
     }
 
     fn atoms(&mut self, tree: &Tree, ids: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Vec<Type>> {

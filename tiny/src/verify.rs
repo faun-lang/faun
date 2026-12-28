@@ -311,11 +311,9 @@ impl Program {
             Inst::Length(x) => list(f.ty(x)) && is(v, U64),
             Inst::Read(list, at) => {
                 // Strings are compared as lists of bytes.
-                let list = if f.ty(list) == TEXT {
-                    BYTES
-                } else {
-                    f.ty(list)
-                };
+                let t = f.ty(list);
+                let t = payload(t).unwrap_or(t);
+                let list = if t == TEXT { BYTES } else { t };
                 is(at, INDEX) && item(list).is_some_and(|t| is(v, t))
             }
             Inst::Store(to, at, x) => {

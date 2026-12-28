@@ -119,6 +119,7 @@ struct Frame<'a> {
     /// Whether the current pattern has to match every value.
     certain: bool,
     fields: bool,  // small record parameters arrive one field at a time
+    inline: u16,   // how many lambdas are around the current expression
     pending: bool, // a callee still has unresolved dependencies
     host: Option<&'a str>,
 }
@@ -135,6 +136,7 @@ impl<'a> Frame<'a> {
             outer: base,
             host: None,
             certain: false,
+            inline: 0,
             pending: false,
             fields: false,
         }
@@ -160,6 +162,8 @@ struct Front<'a, 's> {
     /// Fields that are already read on every path to this point.
     known: Vec<((Val, u32), Val)>,
     rests: Vec<cases::Rest<'a>>,
+    /// The checks for `?` in the current function or lambda.
+    attempts: cases::Failed,
     /// Types with a constructor that contains a pointer, or that contain one.
     linked: Vec<bool>,
     /// Functions whose results go through a type variable.
@@ -260,6 +264,7 @@ impl<'a, 's> Front<'a, 's> {
             spill: vec![],
             known: vec![],
             rests: vec![],
+            attempts: cases::Failed::default(),
             linked,
             boxes: FxHashSet::default(),
             varied: FxHashSet::default(),
@@ -694,6 +699,7 @@ impl<'a, 's> Front<'a, 's> {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
+        let value = self.attempted(value, cases::Failed::default())?;
         let result = self.finish_result(id, value)?;
         if d.signature != 0
             && self.args[self.instances[id].args()]

@@ -361,7 +361,8 @@ Edit Distance and Sudoku use `host.stdin.map_lines!`. Both paths use an
 8 KiB buffer. The line reader strips LF or CRLF, validates UTF-8 and
 accepts a final unterminated line. Each line's temporary allocations
 can be reclaimed after writing the result. Output errors terminate the
-process. General I/O error handling remains unsupported.
+process. `host.stdin.read_lines!`, `read_text!`, `read!` and `fold_lines!`
+return a `Result`, so a program can handle a failed read.
 
 A string uses the same storage as its UTF-8 byte list. Converting it to
 bytes preserves any aliases. Splitting a string produces a list of strings.
@@ -370,6 +371,13 @@ with a fallback arm. A restricted `Result` with one possible error can
 carry a natural number, a word list or a record in one register. A pair
 can use two registers when its first component is a pointer. All bits
 set in the first register represents the error.
+
+No value stores the name of its error. A pattern can name an error only
+if the program declares it or the library never combines it with others.
+
+Clauses with ranges, strings, several list elements or alternatives use the
+[general matcher](src/front/cases.rs), which also checks that they cover every
+value. [Simpler clauses](src/front/patterns.rs) compile directly to branches.
 
 ### Arrays and fold state
 

@@ -1,6 +1,9 @@
 //! Scalar and recursive type constraints for a compilation.
 
-use super::ssa::{Bin, narrow, wide};
+use super::{
+    ssa::{Bin, narrow, wide},
+    standard::{SHAPE_COUNT, SHAPES},
+};
 
 pub(crate) type Ty = u32;
 
@@ -33,9 +36,11 @@ pub(super) const ROWS: Ty = END_LIST + 1;
 /// A result has the tag of its value plus this. -1 stands for an error.
 pub(super) const TRY: Ty = ROWS + 1;
 pub(super) const TRY_NAT: Ty = TRY + NAT;
-/// The last record types are for tuples with 0 to 8 members, then for a result
-/// whose value isn't known yet.
-pub(super) const TUPLES: Ty = END_RECORD - 9;
+/// The last record types are for tuples with 0 to 8 members, for the records
+/// that library signatures spell out, and for a result whose value isn't known
+/// yet.
+pub(super) const TUPLES: Ty = NAMED - 9;
+pub(super) const NAMED: Ty = END_RECORD - SHAPE_COUNT;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
 const _: () = assert!(LAST < 0xfffe);
@@ -47,7 +52,7 @@ pub(super) fn tuple(n: usize) -> Option<Ty> {
 
 /// How many members a tuple type has.
 pub(super) fn members(t: Ty) -> Option<usize> {
-    (TUPLES..RESULT).contains(&t).then(|| wide(t - TUPLES))
+    (TUPLES..NAMED).contains(&t).then(|| wide(t - TUPLES))
 }
 
 /// The first type of a record whose uses can still decide its numerals.
@@ -191,6 +196,16 @@ impl Types {
         self.pending.push((t, Need::List));
         t
     }
+    /// Whether an unknown type has to be a list.
+    pub(super) fn lists(&mut self, t: Ty) -> bool {
+        let root = self.root(t);
+        (0..self.pending.len()).any(|i| {
+            let (t, need) = &self.pending[i];
+            let list = matches!(need, Need::List);
+            let t = *t;
+            list && self.root(t) == root
+        })
+    }
     #[inline]
     pub(super) fn root(&mut self, t: Ty) -> Ty {
         if t <= LAST { t } else { self.find(t) }
@@ -270,7 +285,8 @@ impl Types {
     fn parameters(&self, layout: Ty) -> usize {
         match layout {
             RESULT => 1,
-            TUPLES..RESULT => wide(layout - TUPLES),
+            TUPLES..NAMED => wide(layout - TUPLES),
+            NAMED..RESULT => SHAPES[wide(layout - NAMED)].len(),
             _ => {
                 let mut declared = self.generics.declared.iter();
                 declared.find(|g| g.0 == layout).map_or(0, |g| g.1)

@@ -1,0 +1,16 @@
+# Lists that keep the pairs from `zip` and `with_index`, and the parts of `blocks`.
+main!(host) -> (
+  names = ["a", "bc", "def"]
+  indexed = names.with_index()
+  zipped = names.zip(["x", "y"])
+  {complete, remainder} = List.range(7).blocks(3)
+  host.print_lines!([
+    "${indexed.size()} ${zipped.size()}",
+    indexed.map(|(at, name)| "${at}${name}").join(","),
+    zipped.reverse().map(|(name, other)| "${name}${other}").join(" and "),
+    "${complete.size()} ${complete.map(.sum()).sum()} ${remainder.sum()}",
+    names.join(""), names.keep(1).join(", "), names.keep(0).join(", "),
+    "${[[1, 2], [], [3]].join([0, 0]).size()}",
+  ])
+  host.exit!(0)
+)

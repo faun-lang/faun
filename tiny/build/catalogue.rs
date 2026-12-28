@@ -4,14 +4,20 @@
 mod intrinsics;
 #[path = "packed.rs"]
 mod packed;
-use crate::hash::hash;
+use crate::{clauses::needs_cases, hash::hash};
 use faun_syntax::ast::{
     Arrow, Clause, DataDecl, DataRepresentation, ExprId, ExprKind, Imported, Item, MethodItem,
-    Pattern, SignatureDecl, Tree, Type,
+    Pattern, SignatureDecl, Tree, Type, TypeId,
 };
 use faun_syntax::visit::{self, Visit};
 use intrinsics::Rules;
-use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    fmt::Write,
+    fs,
+    path::PathBuf,
+};
 
 struct File {
     module: String,
@@ -94,12 +100,10 @@ fn matches_head(tree: &Tree, clause: &Clause) -> bool {
         .any(|&p| matches!(tree[p], List { .. } | Number { .. } | Constructor { .. }))
 }
 
-/// Whether a clause reads the number in a word or the bytes of a string.
-fn unwraps(tree: &Tree, text: &str, clause: &Clause) -> bool {
-    tree[clause.patterns].iter().any(|&p| {
-        matches!(tree[p], Pattern::Constructor { name, .. }
-            if matches!(name.text(text), "Str" | "U8" | "U16" | "U32" | "U64"))
-    })
+/// `Str(bytes)` and `U8(n)` read the bytes of a string or the number in a word,
+/// so their constructors count as declared.
+fn declared(name: &str) -> bool {
+    !matches!(name, "True" | "False" | "Ok" | "Error" | "Succ")
 }
 
 fn write_entry(
@@ -120,7 +124,9 @@ fn write_entry(
     let callable = pure && arity > 0 && !clauses.is_empty();
     let slot = if callable { id } else { 0 };
     let matched = clauses.first().is_some_and(|c| matches_head(tree, c));
-    let cases = clauses.iter().any(|c| unwraps(tree, &file.text, c));
+    let cases = clauses
+        .iter()
+        .any(|c| needs_cases(tree, &file.text, c, &declared));
     let start = text.len();
     text.push_str(&file.module);
     let body = text.len();
@@ -352,6 +358,63 @@ fn entries(source: &mut String, rows: &[Row]) {
     writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
 }
 
+/// The names of the fields of each record that a pure function returns.
+fn shapes<'a>(rows: &[Row<'a>]) -> BTreeSet<Vec<&'a str>> {
+    fn add<'a>(file: &'a File, id: TypeId, shapes: &mut BTreeSet<Vec<&'a str>>) {
+        let tree = &file.ast.tree;
+        match tree[id] {
+            Type::Named { arguments, .. } => {
+                for &t in &tree[arguments] {
+                    add(file, t, shapes);
+                }
+            }
+            Type::Record { fields, .. } if !fields.is_empty() => {
+                let names = tree[fields].iter().map(|f| f.name.text(&file.text));
+                shapes.insert(names.collect());
+            }
+            _ => {}
+        }
+    }
+    let mut shapes = BTreeSet::new();
+    for row in rows {
+        if let Some(sig) = row.signature
+            && sig.ty.arrow() == Arrow::Pure
+        {
+            add(row.file, sig.ty.result, &mut shapes);
+        }
+    }
+    shapes
+}
+
+/// The error tags in the signatures of the library, and whether each always
+/// comes without others.
+fn tags<'a>(rows: &[Row<'a>]) -> BTreeMap<&'a str, bool> {
+    fn add<'a>(file: &'a File, id: TypeId, tags: &mut BTreeMap<&'a str, bool>) {
+        let tree = &file.ast.tree;
+        let Type::Named { arguments, .. } = tree[id] else {
+            return;
+        };
+        for &t in &tree[arguments] {
+            if let Type::Variants { constructors, .. } = tree[t] {
+                for c in &tree[constructors] {
+                    let alone = constructors.len() == 1;
+                    *tags.entry(c.name.text(&file.text)).or_insert(true) &= alone;
+                }
+            }
+            add(file, t, tags);
+        }
+    }
+    let mut tags = BTreeMap::new();
+    for row in rows {
+        if let Some(sig) = row.signature
+            && (sig.ty.arrow() == Arrow::Pure || row.op.is_some())
+        {
+            add(row.file, sig.ty.result, &mut tags);
+        }
+    }
+    tags
+}
+
 fn definitions_and_rules(files: &[File]) -> (Vec<Row<'_>>, Rules<'_>) {
     let prelude = files
         .iter()
@@ -372,6 +435,24 @@ pub(crate) fn generate() {
     let (mut rows, mut rules) = definitions_and_rules(&files);
     let mut source = operations(&mut rules, &mut rows);
     entries(&mut source, &rows);
+    let tags: Vec<_> = tags(&rows).into_iter().collect();
+    writeln!(
+        source,
+        "pub(crate) const TAGS: &[(&str, bool)] = &{tags:?};"
+    )
+    .unwrap();
+    writeln!(source, "pub(crate) const SHAPES: &[&[&str]] = &[").unwrap();
+    let shapes = shapes(&rows);
+    for names in &shapes {
+        writeln!(source, "&{names:?},").unwrap();
+    }
+    source.push_str("];\n");
+    writeln!(
+        source,
+        "pub(crate) const SHAPE_COUNT: u32 = {};",
+        shapes.len()
+    )
+    .unwrap();
     let prelude = files.iter().find(|f| f.module == "prelude");
     packed::write(&mut source, &files, prelude.expect("library prelude"));
     source.push_str("pub(crate) mod ty {\n");

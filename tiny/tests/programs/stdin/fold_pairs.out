@@ -1,0 +1,6 @@
+> "a\nbcd\nef\n"
+3 none
+> ""
+0 none
+> "ok\n\xff"
+exit 1

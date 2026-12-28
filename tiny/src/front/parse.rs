@@ -13,7 +13,7 @@ use crate::{
 };
 use faun_syntax::lex::Kind::{
     self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBracket,
-    LParen, Minus, Number, RParen, TypeIdent, Wild,
+    LParen, Minus, Number, Question, RParen, TypeIdent, Wild,
 };
 use faun_syntax::{
     ExpressionParser, Infix,
@@ -243,11 +243,13 @@ impl<'a> Front<'a, '_> {
                     let test = self.typed(BOOL, EXPR_DEPTH)?;
                     self.eat(Kind::KwReturn)?;
                     let yes = self.ssa.start();
-                    (self.take(Ident)? == host).then_some(())?;
-                    self.expect_method(ty::HOST, Op::Exit)?;
-                    let code = self.exit_code()?;
-                    self.end_args()?;
+                    let code = self.exit(host)?;
                     exits.push((test, yes, code, self.ssa.start()));
+                    continue;
+                }
+                let tokens = &self.frame.tokens[self.frame.at..];
+                if tokens.get(1)?.kind != Dot || tokens.get(2)?.kind != EffectIdent {
+                    exits.push(self.or_exit(host)?);
                     continue;
                 }
             }
@@ -268,10 +270,6 @@ impl<'a> Front<'a, '_> {
                 }
                 Op::Exit => return self.exit_code(),
                 _ if !grouped => return None,
-                Op::PrintLines => {
-                    self.print_lines()?;
-                    self.end_args()?;
-                }
                 _ => self.print_call(method)?,
             }
         }
@@ -295,6 +293,24 @@ impl<'a> Front<'a, '_> {
             self.eat(RParen)?;
         }
         Some(result)
+    }
+
+    /// `test else return host.exit!(code)`.
+    fn or_exit(&mut self, host: &str) -> Option<(Val, BlockId, Value, BlockId)> {
+        let base = self.locals.len();
+        let mut failed = Failed::default();
+        let test = self.line(EXPR_DEPTH, &mut failed)?;
+        self.expect([KwElse, Kind::KwReturn])?;
+        let (yes, code, no) = self.required(test, failed, base, |f| f.exit(host))?;
+        Some((Val::NONE, yes, code, no))
+    }
+
+    fn exit(&mut self, host: &str) -> Option<Value> {
+        (self.take(Ident)? == host).then_some(())?;
+        self.expect_method(ty::HOST, Op::Exit)?;
+        let code = self.exit_code()?;
+        self.end_args()?;
+        Some(code)
     }
 
     fn exit_code(&mut self) -> Option<Value> {
@@ -467,7 +483,7 @@ impl<'a> Front<'a, '_> {
 
     fn operand(&mut self, next: u16) -> Option<Value> {
         let v = self.atom(next)?;
-        if self.kind() == Dot {
+        if matches!(self.kind(), Dot | Question) {
             self.methods(v, next)
         } else {
             Some(v)
@@ -476,8 +492,12 @@ impl<'a> Front<'a, '_> {
 
     /// The fields and method calls after a value.
     pub(super) fn methods(&mut self, mut v: Value, next: u16) -> Option<Value> {
-        while self.kind() == Dot {
+        while matches!(self.kind(), Dot | Question) {
             self.resolve_argument(v)?;
+            if self.eat(Question).is_some() {
+                v = self.attempt(v)?;
+                continue;
+            }
             let t = self.types.root(v.1);
             if self.unknown(t) && self.peek_method(ty::LIST) == Some(Op::Append) {
                 // A list that no use has given an item yet.
@@ -890,6 +910,21 @@ impl<'a> Front<'a, '_> {
             return self.lambda();
         }
         let f = &self.frame;
+        if self.kind() == TypeIdent
+            && f.tokens[f.at + 1].kind == Dot
+            && f.tokens[f.at + 2].kind == Ident
+            && matches!(f.tokens[f.at + 3].kind, Comma | RParen)
+        {
+            let own = f.file.scalar(f.tokens[f.at].text(f.file.source));
+            let start = f.at;
+            if let Some(def) = self.function_named(own)
+                && self.definition(def).1.arity() > 0
+            {
+                return Some(Arg::Callback(def));
+            }
+            self.frame.at = start;
+        }
+        let f = &self.frame;
         let value = if self.kind() == Ident && matches!(f.tokens[f.at + 1].kind, Comma | RParen) {
             let (arg, slot) = self.lookup(f.tokens[f.at].text(f.file.source))?;
             self.frame.at += 1;
@@ -1040,7 +1075,8 @@ impl<'a> Front<'a, '_> {
         // A queued callee could still introduce another constant.
         if self.instances[id].state & STARTED == 0
             && (self.resolution == Resolution::Initializer
-                || (self.ssa.loops != 0 || matches!(self.kind(), Dot | Kind::InterpolationEnd))
+                || (self.ssa.loops != 0
+                    || matches!(self.kind(), Dot | Question | Kind::InterpolationEnd))
                     && self.unknown(t))
         {
             self.force(id)?;

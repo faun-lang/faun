@@ -1,0 +1,60 @@
+# `?` leaves a function or a lambda with its error.
+Parsed(a) = Result((a, List(U8)), [Malformed])
+
+digit : List(U8) -> Parsed(Nat)
+digit([byte is '0'..'9', *rest]) -> Ok((byte.to_nat() - '0', rest))
+digit(_) -> Error(Malformed)
+
+digits : (List(U8), Nat) -> Parsed(Nat)
+digits(text, 0) -> Ok((0, text))
+digits(text, count) -> (
+  (first, rest) = digit(text)?
+  (others, rest) = digits(rest, count - 1)?
+  Ok((first + others, rest))
+)
+
+product : (Str, Str) -> Result(Nat, [Malformed])
+product(a, b) -> Ok(Nat.from_str(a)? * Nat.from_str(b)?)
+
+total : List(Str) -> Result(Nat, [Malformed])
+total(all) -> all.try_fold(0, |sum, text| Ok(sum + Nat.from_str(text)?))
+
+signed : Str -> Result(Int, [Wrong])
+signed(text) -> Ok(Int.from_str(text).set_error(Wrong)?)
+
+# An error in a lambda doesn't leave the function around it.
+folded : List(Str) -> Result(Nat, [Malformed])
+folded(all) -> (
+  found = all.fold(Ok([]), |values, text| Ok(values?.append(Nat.from_str(text)?)))
+  Ok(found.ok_or([]).sum() + 1)
+)
+
+halves : Str -> Str
+halves(text) -> text.split_once("=") is (
+  Ok({before, after}) then "${before}, ${after}"
+  Error(Missing) then "none"
+)
+
+show : Result(Nat, [Malformed]) -> Str
+show(Ok(value)) -> "${value}"
+show(Error(_)) -> "malformed"
+
+main!(host) -> (
+  text = "1234x"
+  bytes = text.to_utf8()
+  four = digits(bytes, 4) is (
+    Ok((sum, rest)) then "${sum} ${rest.size()}"
+    Error(_) then "malformed"
+  )
+  numbers = ["-12", "+3", "-"].map(|word| signed(word).ok_or(1))
+  host.print_lines!([
+    four,
+    "${digits(bytes, 5).is_ok()}",
+    show(product("6", "7")), show(product("6", "x")),
+    show(total(["1", "2"])), show(total(["1", "b", "2"])),
+    show(folded(["1", "2"])), show(folded(["1", "b"])),
+    "${numbers.sum()}",
+    halves("a=b=c"), halves("abc"),
+  ])
+  host.exit!(0)
+)
