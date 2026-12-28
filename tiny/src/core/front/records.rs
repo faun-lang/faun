@@ -21,6 +21,14 @@ pub(super) fn shape(t: Ty) -> i64 {
 }
 
 impl<'a> Front<'a, '_> {
+    pub(super) fn check_context(&mut self, (v, t): Value, result: Ty) -> Option<Value> {
+        if let Some(record) = self.frame.narrow {
+            (v == record && matches!(t, RECORD..=END_RECORD) && self.types.root(result) == t)
+                .then_some(())?;
+        }
+        Some((v, self.contextual_list((v, t), result)?))
+    }
+
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
         self.take(LBrace)?;
         let mut values = [("", (Val::new(0), 0)); 14];
@@ -77,8 +85,11 @@ impl<'a> Front<'a, '_> {
         let dst = self.ssa.host(Host::RecordAlloc, &[bitmap], ty);
         for (i, &(name, t)) in fields.iter().enumerate() {
             let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
-                let u = self.contextual_list((v, u), t)?;
-                self.types.argument(u, t)?;
+                let field = self.contextual_list((v, u), t)?;
+                if field != u && owner.is_none() && spread.is_none() {
+                    (*self.frame.narrow.get_or_insert(dst) == dst).then_some(())?;
+                }
+                self.types.argument(field, t)?;
                 count -= 1;
                 v
             } else {

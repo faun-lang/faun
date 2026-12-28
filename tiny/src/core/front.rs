@@ -66,6 +66,7 @@ struct Frame<'a> {
     arity: usize,
     outer: usize, // end of locals a lambda cannot rebind
     host: Option<&'a str>,
+    narrow: Option<Val>, // an anonymous record whose literals still need a type context
 }
 
 impl<'a> Frame<'a> {
@@ -78,6 +79,7 @@ impl<'a> Frame<'a> {
             arity,
             outer: base,
             host: None,
+            narrow: None,
         }
     }
 }
@@ -536,7 +538,7 @@ impl<'a> Front<'a, '_> {
             return None;
         }
         let result = self.instances[id].result;
-        let ty = self.contextual_list((body, ty), result)?;
+        let (body, ty) = self.check_context((body, ty), result)?;
         self.types.unify(result, ty)?;
         let owned = self.owned(id)?;
         let pattern = file
