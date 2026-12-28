@@ -4,6 +4,15 @@ use crate::check::{BOOL, DATA, END_LIST, F64, INT, NAT, RECORD, Ty, U64};
 use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
+pub(crate) fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<ast::TypeId>)> {
+    match ty {
+        ast::Type::Named {
+            name, arguments, ..
+        } => Some((name.text(source), arguments)),
+        _ => None,
+    }
+}
+
 pub(crate) struct Signature<'a> {
     pub(crate) args: &'a [Type],
     pub(crate) result: Type,
@@ -55,18 +64,15 @@ impl<'a> Index<'a> {
         let [a, arrow, b] = self.tokens[start + 2..d.start()] else {
             return None;
         };
-        (arrow.kind == Kind::Arrow
-            && d.arity() == 1
-            && a.kind == Kind::TypeIdent
-            && b.kind == Kind::TypeIdent)
-            .then_some(())?;
+        (arrow.kind == Kind::Arrow && d.arity() == 1).then_some(())?;
         let index = u32::try_from(self.signatures.len() + 1).ok()?;
-        let types = [a, b].map(|t| {
-            self.scalar(t.text(self.source))
-                .and_then(|x| u8::try_from(x).ok())
-                .map(Type::Data)
-        });
-        self.signatures.extend([types[0]?, types[1]?]);
+        let scalar = |token: super::Token| {
+            (token.kind == Kind::TypeIdent).then_some(())?;
+            Some(Type::Data(
+                self.scalar(token.text(self.source))?.try_into().ok()?,
+            ))
+        };
+        self.signatures.extend([scalar(a)?, scalar(b)?]);
         Some(index)
     }
 
@@ -78,13 +84,7 @@ impl<'a> Index<'a> {
     }
 
     fn atom(&self, tree: &ast::Tree, id: ast::TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
-        let ast::Type::Named {
-            name, arguments, ..
-        } = tree[id]
-        else {
-            return None;
-        };
-        let name = name.text(self.source);
+        let (name, arguments) = named(self.source, tree[id])?;
         if let [item] = tree[arguments]
             && name == ty::LIST
         {
@@ -117,10 +117,7 @@ impl<'a> Index<'a> {
             .resize(start + args.len() + 1, Type::Data(0));
         let mut vars = Vec::new();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
-            let (id, fallible) = if let ast::Type::Named {
-                name, arguments, ..
-            } = tree[id]
-                && name.text(self.source) == ty::RESULT
+            let (id, fallible) = if let Some((ty::RESULT, arguments)) = named(self.source, tree[id])
             {
                 let [value, errors] = tree[arguments] else {
                     return None;

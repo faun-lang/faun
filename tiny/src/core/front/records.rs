@@ -2,7 +2,7 @@
 use super::{Arg, Front, Value};
 use crate::{
     check::{END_LIST, END_RECORD, RECORD, RECORDS, STRIDE, TEXT, TEXTS, Ty, WORDS},
-    ssa::{Host, Val, narrow, wide},
+    ssa::{Host, Val, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
@@ -59,17 +59,12 @@ impl<'a> Front<'a, '_> {
             (Some(t), None) | (None, Some((_, t))) => t,
             (Some(_), Some(_)) => return None,
             (None, None) => {
-                let mut layouts = file.records.iter().enumerate().filter(|(i, fields)| {
+                let mut layouts = file.layouts().filter(|(_, fields)| {
                     fields.len() == count
-                        && !file
-                            .methods
-                            .iter()
-                            .any(|m| m.ty == file.record_base + narrow(*i))
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
                 });
-                let (i, _) = layouts.next()?;
-                (layouts.next().is_none()).then_some(())?;
-                file.record_base + narrow(i)
+                let (ty, _) = layouts.next()?;
+                layouts.next().is_none().then_some(ty)?
             }
         };
         let fields = self.fields(ty)?;
