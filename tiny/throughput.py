@@ -35,6 +35,28 @@ def scalar(levels, case="scalar"):
     return "\n".join(lines), value(1, 1) % 256
 
 
+def traversals(levels):
+    fold = """reduce([], start, _) -> start
+reduce([x, *xs], s, f) -> reduce(xs, f(s, x), f)
+"""
+    text, status = scalar(levels)
+    yield "scalar", (text, status)
+    yield "unused-fold", (fold + text, status)
+
+    # The same callee at every leaf. Reversing the callback arguments
+    # keeps the token counts and changes the answer.
+    leaves = 1 << (levels - 1)
+    lines = ["step(s, x) -> s - x"]
+    for i in reversed(range(1, 2 * leaves)):
+        expr = (f"reduce([x], x + {2 if i == leaves else 1}, step)" if i >= leaves
+                else f"p{2*i}(x) + p{2*i+1}(x)")
+        lines.append(f"p{i}(x) -> {expr}")
+    lines.append("main!(h) -> h.exit!(U8.wrap(p1(Int.of_nat(h.args!().size()))))")
+    body = "\n".join(lines)
+    yield "fold", (fold + body, (leaves + 1) % 256)
+    yield "reversed", (fold.replace("f(s, x)", "f(x, s)") + body, -(leaves + 1) % 256)
+
+
 def callbacks(levels):
     count = (1 << levels) - 1
     lines = ["apply(f, x) -> f(x)"]
@@ -62,7 +84,7 @@ def compare(args, writer, name, workload, parameter):
         name += "-mixed"
         rows = text.splitlines()
         at = len(rows) // 2
-        if "(Node" in rows[at]:
+        if "(Node" in rows[at] or rows[at].startswith("reduce([x,"):
             at -= 1  # Keep both clauses together.
         rows.insert(at, "rich(x) -> (y = x + 1 y)")
         text = "\n".join(rows)
@@ -115,6 +137,7 @@ def main():
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
     cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--traversals", action="store_true", help="compare unused, repeated and nearly matching folds")
     cases.add_argument("--bindings", action="store_true", help="bind two locals in every body")
     cases.add_argument("--lambdas", action="store_true", help="pass a capturing lambda at every leaf")
     cases.add_argument("--callbacks", action="store_true", help="exercise two calls per specialization of apply")
@@ -130,6 +153,10 @@ def main():
         run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
         writer = csv.writer(stream)
         writer.writerow("case,types,mode,trial,lines,wall_ns,cpu_ns,rss_kib".split(","))
+        if args.traversals:
+            for name, workload in traversals(args.levels):
+                compare(args, writer, name, workload, "Int")
+            return
         if args.callbacks:
             compare(args, writer, "apply", callbacks(args.levels), "Int")
             return

@@ -25,6 +25,92 @@ milliseconds.
 Callgrind counted 1.0% more compiler instructions on the matching functions
 and 1.2% more on Binary Trees. Dijkstra, which has no tree, took 0.2% fewer.
 
+## Recognizing traversals at the clause boundary
+
+We compared `2ceabf624` with `1382a8706`. The earlier compiler tried
+three rules at a call to a function with a pattern in its first head.
+How often did a source definition resemble a library traversal?
+
+A separate instrumented build grouped clauses by file, enclosing type
+and function name across 404 files. We counted functions and methods
+with bodies, excluding lambdas. Each column narrows the previous one.
+The penultimate column requires both clauses to have the right token
+count for the same rule.
+
+| Sources | Definitions | Pattern head | Two clauses | Total length | Both lengths | Match |
+|---|---:|---:|---:|---:|---:|---:|
+| Examples | 2,186 | 227 | 139 | 9 | 2 | 0 |
+| Benchmarks | 700 | 45 | 32 | 1 | 0 | 0 |
+| Library | 2,567 | 331 | 207 | 19 | 4 | 3 |
+
+For the 34 native roots, the earlier compiler reached 253 of 271 named
+definitions, including constants. It tried the matcher 31 times for 15
+distinct user definitions. All failed the length check. In the same
+builds, 106 successful library lookups returned a map, filter or fold.
+Lookup counts include lookahead.
+
+We tried storing the operation at indexing time, changing the scan of
+list patterns, and combining the two. A single list pattern used to
+send the whole file through the syntax parser. Keeping unrelated bodies
+deferred accounted for most of the improvement. In a four-way test with
+31 trials, a 4,096-line scalar program plus one unused fold took 8.15 ms
+before, 8.26 ms with the tag alone, 6.84 ms with the changed scan alone
+and 6.75 ms with both. The tag fits in the original 20-byte definition
+and shares the structural check across calls. There is no new lookup
+table or allocation per definition.
+
+### Cold builds
+
+We used locked release builds with Rust 1.99.1 on Linux x86-64, benchmarks
+`88f7d1b` and stock main `8035d5461`. Each timed build starts a process
+on CPU 0 with an empty cache and a fresh output path. Compiler order is
+shuffled. The filesystem can be warm. Times exclude one warm-up.
+
+On the 34 native roots with 61 trials per compiler, the median of the
+per-program medians moved from 1.051 to 1.059 ms. The median of the
+paired time ratios was 0.994 for wall time and 1.002 for CPU time.
+The small differences run in both directions. Peak compiler RSS went
+from 2,176 to 2,170 KiB.
+
+On the ten existing workloads in `tiny/throughput.py`, the median of
+the time ratios was 1.017 over 41 trials per case. Declared scalar took
+12.13 ms against 11.31 ms, while inferred callbacks took 19.37 ms
+against 20.67 ms. Cold rates ranged from 488,000 to 1,857,000 physical
+lines per second, counting signatures. A separate 31-trial run gave a
+median ratio of 0.997. That run included a third build with the traversal
+call path marked cold. Its ratio was 1.005, so we left out the hint.
+
+The new workloads in [throughput.py](throughput.py) use 51 trials and
+12 levels. Times below are milliseconds. The first pair isolates one
+unused two-clause definition.
+The second pair calls the same function at 2,048 leaves. Exchanging
+the callback arguments preserves both clause lengths and changes the
+expected exit status. Declared means the callers have signatures.
+
+| 4,096-line tree and variations | Inferred before | Inferred now | Declared before | Declared now |
+|---|---:|---:|---:|---:|
+| Scalar only | 6.486 | 6.542 | 5.734 | 5.815 |
+| Unused fold | 8.030 | 6.574 | 7.815 | 6.072 |
+| Repeated fold | 8.193 | 7.282 | 8.214 | 6.301 |
+| Reversed arguments | 7.196 | 5.891 | 7.466 | 5.488 |
+
+```sh
+python3 tiny/throughput.py "$before" /tmp/fold.csv --baseline "$after" --traversals --levels 12 --runs 51 --cpu 0
+```
+
+### Correctness and size
+
+All 34 of 81 unchanged benchmark roots gave the same native images and
+passed 609 checks against stock. Renaming 86 library methods preserved
+the 34 images. All 34 comparisons of local and library traversals passed,
+including an empty fold. Syntax output was unchanged across 404 files.
+All 74 Rust tests passed, including token edits to a local map.
+
+Of 500 generated programs from seed 1000, 464 matched stock, 27 were
+unsupported and 9 compiled only in Tiny. All 473 native images matched
+the baseline and passed the verifier. The compiler grew from 13,369
+to 13,387 physical lines and from 2,578,376 to 2,579,216 bytes.
+
 ## User-defined list loops
 
 At `4f8a6fd7a`, [the traversal suite](traversals.py) compares 16 pairs of
