@@ -21,7 +21,7 @@ pub(super) fn shape(t: Ty) -> i64 {
 }
 
 impl<'a> Front<'a, '_> {
-    pub(super) fn record(&mut self, next: u16) -> Option<Value> {
+    pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
         self.take(LBrace)?;
         let mut values = [("", (Val::new(0), 0)); 14];
         let mut count = 0;
@@ -49,11 +49,16 @@ impl<'a> Front<'a, '_> {
         self.take(RBrace)?;
         let values = &values[..count];
         let file = self.frame.file;
-        let ty = match spread {
-            Some((_, t)) => t,
-            None => {
-                let mut layouts = file.records.iter().enumerate().filter(|(_, fields)| {
+        let ty = match (owner, spread) {
+            (Some(t), None) | (None, Some((_, t))) => t,
+            (Some(_), Some(_)) => return None,
+            (None, None) => {
+                let mut layouts = file.records.iter().enumerate().filter(|(i, fields)| {
                     fields.len() == count
+                        && !file
+                            .methods
+                            .iter()
+                            .any(|m| m.ty == file.record_base + narrow(*i))
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
                 });
                 let (i, _) = layouts.next()?;
@@ -92,9 +97,13 @@ impl<'a> Front<'a, '_> {
         })
     }
 
-    pub(super) fn project(&mut self, v: Val, t: Ty) -> Option<Value> {
+    pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         self.take(Dot)?;
         let name = self.take(Ident)?;
+        if self.take(faun_syntax::lex::Kind::CallParen).is_some() {
+            let method = self.frame.file.methods.iter().find(|m| m.ty == t)?;
+            return self.call(*method.names.get(name)?, Some((v, t)), next);
+        }
         self.field(v, t, name)
     }
 
@@ -109,14 +118,23 @@ impl<'a> Front<'a, '_> {
         let t = self.types.root(t);
         self.take(LBrace)?;
         let base = self.locals.len();
+        let mut seen = 0u16;
         while self.kind() != RBrace {
             if self.take(Star).is_some() {
                 self.take(RBrace)?;
                 return Some(());
             }
             let name = self.take(Ident)?;
-            self.available(name, self.frame.outer)?;
+            let bit = 1 << self.fields(t)?.iter().position(|f| f.0 == name)?;
+            (seen & bit == 0).then_some(())?;
+            seen |= bit;
             let (field, ty) = self.field(v, t, name)?;
+            let name = if self.take(Colon).is_some() {
+                self.take(Ident)?
+            } else {
+                name
+            };
+            self.available(name, self.frame.outer)?;
             if self.locals[base..].iter().any(|f| f.0 == name) {
                 return None;
             }

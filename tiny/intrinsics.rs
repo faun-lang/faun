@@ -218,6 +218,7 @@ impl<'a> Rules<'a> {
             ("Nat", "", Some(FromInt), "f(n) -> if n.r_negative() then Error(Negative) else Ok(n.r_magnitude())"),
             ("Host", "exit!", Some(Exit), "f!(_,s) -> system_exit!(s)"),
             ("Host", "args!", Some(Args), "f!(_) -> arguments!(argument_count!({}),argument_byte!)"),
+            ("Host", "", Some(PrintLines), "f!(h,l) -> write_every_line!(h.stdout, [], l) is ( Ok(_) then {} Error(_) then h.r_exit!(1) )"),
             ("Host", "", Some(Print), "f!(_,s) -> print_from!(s,U64.zero)"),
             ("Host", "", Some(RunStdin), "f!(h,g) -> (a=h.r_args!() b=h.stdin.read_all!() h.r_exit!(serve_stdin!(h.stdout,h.stderr,b,a,g)))"),
             ("Host", "", Some(Run), "f!(h,g) -> (args=h.r_args!() h.r_exit!(finish!(h.stdout,g({args}))))"),

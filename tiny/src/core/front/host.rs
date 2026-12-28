@@ -56,6 +56,21 @@ impl Front<'_, '_> {
         Some(())
     }
 
+    // Stream a literal list directly. A formatted float need not become a string.
+    pub(super) fn print_lines(&mut self) -> Option<()> {
+        use faun_syntax::lex::Kind::{LBracket, RBracket};
+        self.take(LBracket)?;
+        while self.kind() != RBracket {
+            self.print_value()?;
+            self.write("\n");
+            if self.take(Comma).is_none() {
+                break;
+            }
+        }
+        self.take(RBracket)?;
+        Some(())
+    }
+
     fn print_value(&mut self) -> Option<()> {
         if self.kind() == StrStart {
             self.string(EXPR_DEPTH, true)?;

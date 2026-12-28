@@ -69,6 +69,7 @@ pub(crate) enum Op {
     Run,
     RunStdin,
     Print,
+    PrintLines,
     Exit,
     Args,
     Write,

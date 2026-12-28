@@ -124,6 +124,16 @@ impl<'a> Front<'a, '_> {
             let v = self.pair((slot, a), (slot + 1, b))?;
             return self.pattern(v);
         }
+        if self.kind() == TypeIdent
+            && let Arg::Data(t) = arg
+        {
+            let name = self.take(TypeIdent)?;
+            let method = self.frame.file.methods.iter().find(|m| m.name == name)?;
+            self.types.unify(method.ty, t)?;
+            self.take(CallParen)?;
+            self.record_pattern((slot, t))?;
+            return self.end_args();
+        }
         if self.kind() == Kind::LBrace
             && let Arg::Data(t) = arg
         {
@@ -208,10 +218,14 @@ impl<'a> Front<'a, '_> {
             }
             (self.take(Ident)? == host).then_some(())?;
             let method = self.method(ty::HOST)?;
-            if groups == 0 || method != Op::Print {
+            if groups == 0 || !matches!(method, Op::Print | Op::PrintLines) {
                 break method;
             }
-            self.print()?;
+            if method == Op::PrintLines {
+                self.print_lines()?;
+            } else {
+                self.print()?;
+            }
             self.end_args()?;
         };
         let result = match method {
@@ -348,7 +362,7 @@ impl<'a> Front<'a, '_> {
                 (self.ssa.int(i64::from(u32::from(c))), INT)
             }
             Kind::StrStart => (self.string(next, false)?, TEXT),
-            Kind::LBrace => self.record(next)?,
+            Kind::LBrace => self.record(next, None)?,
             LBracket => self.literal_list(next)?,
             LParen => {
                 self.frame.at += 1;
@@ -388,7 +402,9 @@ impl<'a> Front<'a, '_> {
         let mut v = self.atom(next)?;
         while self.kind() == Dot {
             v = match self.types.root(v.1) {
-                t @ crate::check::RECORD..=crate::check::END_RECORD => self.project(v.0, t)?,
+                t @ crate::check::RECORD..=crate::check::END_RECORD => {
+                    self.project(v.0, t, next)?
+                }
                 TEXT => self.text_method(v.0, next)?,
                 t @ (TRY_NAT | TRY_WORDS) => self.result_method(v.0, t, next)?,
                 STATUS => {
@@ -487,7 +503,18 @@ impl<'a> Front<'a, '_> {
         if let Some(local) = self.binding(name) {
             return Some(local);
         }
-        let def = *self.frame.file.names.get(name)?;
+        let f = self.frame;
+        let def = f
+            .file
+            .methods
+            .iter()
+            .find(|m| m.body.contains(&f.at.saturating_sub(1)))
+            .and_then(|m| m.names.get(name))
+            .or_else(|| f.file.names.get(name))?;
+        self.named(*def)
+    }
+
+    fn named(&mut self, def: DefId) -> Option<(Arg, Val)> {
         let (file, d) = self.definition(def);
         if d.arity() != 0 {
             return Some((Arg::Callback(def), Val::NONE));
@@ -940,6 +967,16 @@ impl<'a> Front<'a, '_> {
         ) {
             self.take(Dot)?;
             let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
+            if entry.arity == 0 && tag == ty::F64 {
+                let (_, body) = entry.code().1.split_once('=')?;
+                let digits = body
+                    .trim()
+                    .strip_prefix(tag)?
+                    .strip_prefix("(0x")?
+                    .strip_suffix(')')?;
+                let bits = u64::from_str_radix(digits, 16).ok()?;
+                return Some((self.ssa.bind(Inst::Num(bits.cast_signed()), F64), F64));
+            }
             let Some(op) = entry.op else {
                 let def = self.library_def(entry)?;
                 return self.call(def, None, next);
@@ -1031,6 +1068,21 @@ impl<'a> Front<'a, '_> {
             }
             matches!(t, TRY_NAT | TRY_WORDS).then_some(())?;
             return Some((self.ssa.bind(Inst::Num(-1), t), t));
+        }
+        if let Some(owner) = self.frame.file.methods.iter().find(|m| m.name == tag) {
+            if self.take(CallParen).is_some() {
+                let value = self.record(next, Some(owner.ty))?;
+                self.end_args()?;
+                return Some(value);
+            }
+            self.take(Dot)?;
+            let name = self.take(Ident)?;
+            let def = *owner.names.get(name)?;
+            return match self.named(def)? {
+                (Arg::Callback(_), _) => self.call(def, None, next),
+                (Arg::Data(t), v) => Some((v, t)),
+                _ => None,
+            };
         }
         let data = self.frame.file.data?;
         if tag == data.empty {
@@ -1273,6 +1325,24 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f.join(left.0, yes, a, no, b).ok_or(());
         }
         let b = rhs(f)?;
+        if let Some(owner) = f
+            .frame
+            .file
+            .methods
+            .iter()
+            .find(|m| m.ty == f.types.root(left.1))
+        {
+            let name = match op {
+                Bin::Add => "add",
+                Bin::Sub => "sub",
+                Bin::Mul => "mul",
+                Bin::Div => "div",
+                _ => return Err(()),
+            };
+            return f
+                .invoke_values(*owner.names.get(name).ok_or(())?, &[left, b])
+                .ok_or(());
+        }
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
         let value = (f.ssa.binary(op, left.0, b.0, ty), ty);
         if matches!(ty, U16 | U32) && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Shl) {

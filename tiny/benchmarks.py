@@ -166,6 +166,7 @@ if __name__ == "__main__":
     parser.add_argument("--programs", nargs="+", default=[
         "quicksort", "varint", "fibonacci", "primes", "blur", "iterators", "jacobi-2d", "matmul", "spectral-norm", "mandelbrot", "nl-means", "particles", "bilateral-grid", "run-length", "edit-distance",
         "crc32", "sha256", "sudoku", "shortest-path", "blake3",
+        "local-laplacian", "n-body",
     ])
     parser.add_argument("--census", action="store_true", help="list first errors and stop")
     parser.add_argument("--runs", type=int, default=0, help="time fresh builds and runs on one CPU")

@@ -273,8 +273,9 @@ impl Front<'_, '_> {
         }
         let zero = self.ssa.int(0);
         let mut other = None;
+        let mut zipped = None;
         let mut block_width = None;
-        if matches!(op, Zip | Map2) {
+        while matches!(op, Zip | Map2) {
             let (p, u) = self.expr(next)?;
             let u = self.types.root(u);
             if !matches!(u, WORDS..=END_LIST) {
@@ -289,11 +290,14 @@ impl Front<'_, '_> {
             if op == Zip {
                 self.end_args()?;
                 op = self.method(ty::LIST)?;
-                matches!(op, Fold | Map | FlatMap).then_some(())?;
+                matches!(op, Fold | Map | Map2 | FlatMap).then_some(())?;
+                zipped = other.take();
             } else {
                 self.take(Comma)?;
+                break;
             }
-        } else if op == Blocks {
+        }
+        if op == Blocks {
             matches!(t, WORDS..=END_LIST).then_some(())?;
             let width = self.typed(INT, next)?;
             self.end_args()?;
@@ -377,9 +381,7 @@ impl Front<'_, '_> {
         } else {
             (self.ssa.read(v, at, ty), ty)
         };
-        if let Some((p, u)) = other
-            && op != Map2
-        {
+        if let Some((p, u)) = zipped {
             let second = self.ssa.read(p, i, u);
             x = self.pair(x, (second, u))?;
         }
@@ -608,6 +610,14 @@ impl Front<'_, '_> {
         let (Arg::Callback(def), _) = self.lookup(name)? else {
             return None;
         };
+        self.invoke_values(def, args)
+    }
+
+    pub(super) fn invoke_values<const N: usize>(
+        &mut self,
+        def: super::DefId,
+        args: &[Value; N],
+    ) -> Option<Value> {
         let base = self.inputs.len();
         let types = args.map(|v| self.pass(v));
         let (id, t) = self.instance(def, &types)?;

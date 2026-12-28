@@ -9,7 +9,7 @@ use faun_syntax::lex::Kind::{
 };
 use faun_syntax::{
     Module,
-    ast::{Clause, Item, Pattern, SignatureDecl},
+    ast::{Clause, DataRepresentation, Item, MethodItem, Pattern, SignatureDecl},
     lex::Token,
 };
 use rustc_hash::FxHashMap;
@@ -28,6 +28,13 @@ impl DefId {
     }
 }
 
+pub(crate) struct Methods<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) ty: Ty,
+    pub(crate) body: std::ops::Range<usize>,
+    pub(crate) names: FxHashMap<&'a str, DefId>,
+}
+
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) source: &'a str,
@@ -38,6 +45,7 @@ pub(crate) struct Index<'a> {
     pub(crate) data: Option<Data<'a>>,
     pub(crate) record_base: Ty,
     pub(crate) records: Vec<Vec<(&'a str, Ty)>>,
+    pub(crate) methods: Vec<Methods<'a>>,
     aliases: Vec<(&'a str, Ty)>,
     pub(crate) error_tag: Option<&'a str>,
     signatures: Vec<Type>,
@@ -226,11 +234,25 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
 }
 
 impl<'a> Index<'a> {
-    fn add_record(&mut self, name: &'a str, fields: Vec<(&'a str, Ty)>) -> Result<(), String> {
+    fn add_record(
+        &mut self,
+        name: &'a str,
+        fields: Vec<(&'a str, Ty)>,
+        nominal: bool,
+    ) -> Result<Ty, String> {
+        // A wrapper has a distinct identity even when its fields match an alias.
         let layout = self
             .records
             .iter()
-            .position(|f| *f == fields)
+            .enumerate()
+            .position(|(i, f)| {
+                !nominal
+                    && *f == fields
+                    && !self
+                        .methods
+                        .iter()
+                        .any(|m| m.ty == self.record_base + narrow(i))
+            })
             .unwrap_or(self.records.len());
         let ty = self.record_base + narrow(layout);
         if ty > crate::check::END_RECORD {
@@ -240,7 +262,7 @@ impl<'a> Index<'a> {
             self.records.push(fields);
         }
         self.aliases.push((name, ty));
-        Ok(())
+        Ok(ty)
     }
 
     pub(crate) fn text(&self, start: usize, end: usize) -> &'a str {
@@ -370,13 +392,20 @@ impl<'a> Index<'a> {
                     {
                         self.aliases.push((alias.name.text(source), t.into()));
                     }
-                    if let Item::Alias(alias) = item
-                        && alias.params.is_empty()
+                    let layout = match item {
+                        Item::Alias(a) if a.params.is_empty() => Some((a.name, a.ty, None)),
+                        Item::Data(d) if d.params.is_empty() => match d.representation {
+                            DataRepresentation::Wrapper(t) => Some((d.name, t, Some(d.methods))),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some((name, layout, methods)) = layout
                         && let faun_syntax::ast::Type::Record {
                             fields,
                             open: false,
                             ..
-                        } = module.tree[alias.ty]
+                        } = module.tree[layout]
                         && fields.len() <= 14
                     {
                         let fields = module.tree[fields]
@@ -398,7 +427,36 @@ impl<'a> Index<'a> {
                             })
                             .collect::<Option<Vec<_>>>();
                         if let Some(fields) = fields {
-                            self.add_record(alias.name.text(source), fields)?;
+                            let name = name.text(source);
+                            let ty = self.add_record(name, fields, methods.is_some())?;
+                            if let Some(methods) = methods {
+                                // Methods share the file's definition IDs with ordinary functions.
+                                let begin = *cursor;
+                                let names = std::mem::take(&mut self.names);
+                                let mut signature = None;
+                                let mut more = false;
+                                for &method in &module.tree[methods] {
+                                    match method {
+                                        MethodItem::Signature(s) => signature = Some(s),
+                                        MethodItem::Clause(c) => {
+                                            more = self.clause(
+                                                module,
+                                                cursor,
+                                                c,
+                                                signature.take(),
+                                                more,
+                                            )?
+                                        }
+                                        _ => (),
+                                    }
+                                }
+                                self.methods.push(Methods {
+                                    name,
+                                    ty,
+                                    body: begin..*cursor,
+                                    names: std::mem::replace(&mut self.names, names),
+                                });
+                            }
                         }
                     }
                     if let Item::Data(decl) = item
@@ -535,10 +593,10 @@ impl<'a> Index<'a> {
         let name = self.tokens[d.start()].text(self.source);
         let first = signature.unwrap_or(d.start());
         if let Some(prev) = self.defs.last_mut() {
-            if self.tokens[prev.start()].text(self.source) == name {
+            if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
+            {
                 let case = self.tokens[prev.start() + 2].kind == TypeIdent;
                 if signature.is_some()
-                    || !scan && prev.end() != first
                     || prev.arity != d.arity
                     || !(continues || case && scan && prev.second == 0)
                 {
