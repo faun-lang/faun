@@ -4,47 +4,27 @@ use super::ssa::{Bin, narrow, wide};
 
 pub(crate) type Ty = u32;
 
-pub(super) const INT: Ty = 0;
-pub(super) const BOOL: Ty = 1;
-pub(super) const U64: Ty = 2;
-pub(super) const RANGE: Ty = 3;
-pub(super) const NAT: Ty = 4;
-pub(super) const FOUND: Ty = 5;
-pub(super) const DATA: Ty = 6;
-pub(super) const F64: Ty = 7;
-pub(super) const PAIR: Ty = 8;
-pub(super) const EMPTY: Ty = 9;
-pub(super) const TEXT: Ty = 10;
-pub(super) const TEXTS: Ty = 11;
-pub(super) const STATUS: Ty = 12;
-pub(super) const U32: Ty = 13;
-pub(super) const U16: Ty = 14;
-pub(super) const U8: Ty = 15;
-/// A numeral below 2^61, which has the same bits at every integer type.
-pub(super) const NUM: Ty = 16;
-pub(super) const TUPLE: Ty = 17;
-// A missing index, list or record uses -1, outside the range of these payloads.
-pub(super) const TRY_NAT: Ty = 18;
-pub(super) const TRY_INTS: Ty = 19;
-pub(super) const TRY_NATS: Ty = 20;
-pub(super) const TRY_BYTES: Ty = 21;
-pub(super) const TRY_PAIR: Ty = 22;
+// Give each family contiguous tags. NUM and NUMS follow all the
+// integer types in their family, so the larger tag identifies a numeral.
+macro_rules! tags {
+    ($first:expr;) => {};
+    ($first:expr; $name:ident $(, $rest:ident)*) => {
+        pub(super) const $name: Ty = $first;
+        tags!($name + 1; $($rest),*);
+    };
+}
+tags!(0; INT, BOOL, U64, RANGE, NAT, FOUND, DATA, F64, PAIR, EMPTY);
+tags!(EMPTY + 1; TEXT, TEXTS, STATUS, U32, U16, U8, NUM, TUPLE);
+
+// -1 represents a missing index, list or record. Fallible list tags
+// have the same order as INTS through BYTES.
+tags!(TUPLE + 1; TRY_NAT, TRY_INTS);
+tags!(TRY_INTS + (BYTES - INTS); TRY_BYTES, TRY_PAIR);
 
 // Each nesting level has one slot per kind of word or record layout.
 pub(super) const RECORD: Ty = 24;
 pub(super) const END_RECORD: Ty = RECORD + 31;
-// Lists of integers come first.
-pub(super) const INTS: Ty = END_RECORD + 1;
-pub(super) const NATS: Ty = INTS + 1;
-pub(super) const BYTES: Ty = INTS + 2;
-pub(super) const SHORTS: Ty = INTS + 3;
-pub(super) const DWORDS: Ty = INTS + 4;
-pub(super) const LONGS: Ty = INTS + 5;
-/// A list of numerals that fits any integer type.
-pub(super) const NUMS: Ty = INTS + 6;
-pub(super) const DOUBLES: Ty = INTS + 7;
-pub(super) const FLAGS: Ty = INTS + 8;
-pub(super) const RECORDS: Ty = FLAGS + 1;
+tags!(END_RECORD + 1; INTS, NATS, BYTES, SHORTS, DWORDS, LONGS, NUMS, DOUBLES, FLAGS, RECORDS);
 pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
 pub(super) const STRIDE: Ty = END_RECORDS + 1 - INTS;
 pub(super) const END_LIST: Ty = INTS + 4 * STRIDE - 1;
@@ -55,6 +35,15 @@ const _: () = assert!(LAST < 254);
 
 /// The first type of a record whose uses can still decide its numerals.
 const OPEN: Ty = 1 << 30;
+
+// Concrete types never need a union-find entry.
+const FIRST: Ty = LAST + 1;
+const fn variable(t: Ty) -> bool {
+    t >= FIRST && t < OPEN
+}
+fn slot(t: Ty) -> usize {
+    wide(t - FIRST)
+}
 
 /// Numerals of at least this size, and other numbers outside
 /// `-SMALL..SMALL`, are pointers.
@@ -98,9 +87,7 @@ pub(super) const fn word_equality(t: Ty) -> bool {
 pub(super) const fn result(t: Ty) -> Option<Ty> {
     Some(match t {
         NAT | NUM => TRY_NAT,
-        INTS => TRY_INTS,
-        NATS => TRY_NATS,
-        BYTES => TRY_BYTES,
+        INTS..=BYTES => t - INTS + TRY_INTS,
         RECORD..=END_RECORD => t - RECORD + TRY_RECORD,
         _ => return None,
     })
@@ -109,9 +96,7 @@ pub(super) const fn result(t: Ty) -> Option<Ty> {
 pub(super) const fn payload(t: Ty) -> Option<Ty> {
     Some(match t {
         TRY_NAT => NAT,
-        TRY_INTS => INTS,
-        TRY_NATS => NATS,
-        TRY_BYTES => BYTES,
+        TRY_INTS..=TRY_BYTES => t - TRY_INTS + INTS,
         TRY_RECORD..=LAST => t - TRY_RECORD + RECORD,
         _ => return None,
     })
@@ -137,35 +122,30 @@ struct Open {
     strict: bool,
 }
 
+enum Need {
+    List,
+    Field(bool),  // allow pointers
+    Number(bool), // allow doubles
+}
+
 #[derive(Default)]
 pub(super) struct Types {
     records: Vec<Open>,
     vars: Vec<Var>,
-    empty: Vec<Ty>,
-    scalars: Vec<(Ty, bool)>,
-    /// Operands of arithmetic, and whether they can be doubles.
-    numbers: Vec<(Ty, bool)>,
+    pending: Vec<(Ty, Need)>,
     pub(super) error: Option<String>,
 }
 impl Types {
     pub(super) fn new() -> Self {
-        Self {
-            vars: (0..=LAST)
-                .map(|parent| Var {
-                    parent,
-                    numeral: false,
-                    owner: 0,
-                })
-                .collect(),
-            ..Self::default()
-        }
+        Self::default()
     }
     /// A type that function `owner` decides.
     pub(super) fn fresh(&mut self, owner: usize) -> Ty {
         self.var(narrow(owner), false)
     }
     fn var(&mut self, owner: u32, numeral: bool) -> Ty {
-        let parent = Ty::try_from(self.vars.len()).expect("too many type variables");
+        let parent = FIRST + narrow(self.vars.len());
+        assert!(parent < OPEN, "too many type variables");
         self.vars.push(Var {
             parent,
             numeral,
@@ -183,55 +163,52 @@ impl Types {
     }
     /// Whether a type was made for a numeral. Its uses can have decided it.
     pub(super) fn numeral_at(&self, t: Ty) -> bool {
-        self.vars[wide(t)].numeral
+        variable(t) && self.vars[slot(t)].numeral
     }
     /// Whether only its uses decide the type of an integer.
     pub(super) fn undecided(&self, root: Ty) -> bool {
-        root > LAST && root < OPEN && self.vars[wide(root)].numeral
+        self.numeral_at(root)
     }
     pub(super) fn owner(&self, root: Ty) -> usize {
-        wide(self.vars[wide(root)].owner)
+        wide(self.vars[slot(root)].owner)
     }
     /// Let a later function decide a type.
     pub(super) fn defer(&mut self, t: Ty, owner: usize) {
         let root = self.root(t);
-        if root > LAST && root < OPEN {
-            let var = &mut self.vars[wide(root)];
+        if variable(root) {
+            let var = &mut self.vars[slot(root)];
             var.owner = var.owner.max(narrow(owner));
         }
     }
     pub(super) fn empty_list(&mut self) -> Ty {
         let t = self.fresh(0);
-        self.empty.push(t);
+        self.pending.push((t, Need::List));
         t
+    }
+    fn parent(&self, t: Ty) -> Ty {
+        match t {
+            ..=LAST => t,
+            FIRST..OPEN => self.vars[slot(t)].parent,
+            _ => self.records[wide(t - OPEN)].parent,
+        }
     }
     #[inline]
     pub(super) fn root(&mut self, mut t: Ty) -> Ty {
         while t > LAST {
-            if t >= OPEN {
-                let parent = self.records[wide(t - OPEN)].parent;
-                if parent == t {
-                    break;
-                }
-                t = parent;
-                continue;
-            }
-            let i = wide(t);
-            let mut parent = self.vars[i].parent;
+            let parent = self.parent(t);
             if parent == t {
                 break;
             }
-            if parent < OPEN {
-                parent = self.vars[wide(parent)].parent;
-                self.vars[i].parent = parent;
+            let next = self.parent(parent);
+            if variable(t) {
+                self.vars[slot(t)].parent = next;
             }
-            t = parent;
+            t = next;
         }
         t
     }
 
-    /// A record type with a layout, given what each field holds and the
-    /// declared type of that.
+    /// Fields pair inferred types with declared ones.
     pub(super) fn open_record(&mut self, layout: Ty, fields: Vec<(Ty, Ty)>) -> Ty {
         let parent = OPEN + narrow(self.records.len());
         self.records.push(Open {
@@ -255,12 +232,11 @@ impl Types {
         }
     }
     /// Use the declared types from now on.
-    pub(super) fn declared(&mut self, t: Ty) -> Ty {
+    pub(super) fn declared(&mut self, t: Ty) {
         let root = self.root(t);
         if root >= OPEN {
             self.records[wide(root - OPEN)].strict = true;
         }
-        self.layout(root)
     }
     pub(super) fn open_field(&self, root: Ty, i: usize) -> Ty {
         self.records[wide(root - OPEN)].fields[i].0
@@ -268,26 +244,18 @@ impl Types {
 
     fn unify_record(&mut self, low: Ty, high: Ty) -> Option<()> {
         let i = wide(high - OPEN);
-        if low > LAST && low < OPEN {
-            let var = &mut self.vars[wide(low)];
-            if var.numeral {
-                return self.fail("expected an integer");
-            }
-            var.parent = high;
-            return Some(());
-        }
         if self.layout(low) != self.records[i].layout {
             return self.fail("expected a record");
         }
         self.records[i].parent = low;
         let fields = std::mem::take(&mut self.records[i].fields);
         for (j, (t, declared)) in fields.into_iter().enumerate() {
-            let other = if low >= OPEN {
+            let field = if low >= OPEN {
                 self.open_field(low, j)
             } else {
                 declared
             };
-            self.unify(t, other)?;
+            self.unify(t, field)?;
         }
         if low >= OPEN {
             let strict = self.records[i].strict;
@@ -318,26 +286,22 @@ impl Types {
         }
     }
 
-    // Join the variable `high` with an older variable or a known type.
-    fn bind(&mut self, low: Ty, high: Ty) -> Option<()> {
-        let var = self.vars[wide(high)];
-        if low > LAST {
-            let other = &mut self.vars[wide(low)];
-            other.numeral |= var.numeral;
-            other.owner = other.owner.max(var.owner);
-        } else if low == NUM {
-            self.vars[wide(high)].numeral = true;
+    // A variable bound to a list may later receive more than just numerals.
+    fn bind(&mut self, t: Ty, var: Ty) -> Option<()> {
+        let i = slot(var);
+        let v = self.vars[i];
+        if t == NUM {
+            self.vars[i].numeral = true;
             return Some(());
-        } else if var.numeral && !integer(low) {
+        }
+        if variable(t) {
+            let other = &mut self.vars[slot(t)];
+            other.numeral |= v.numeral;
+            other.owner = other.owner.max(v.owner);
+        } else if v.numeral && !integer(t) {
             return self.fail("expected an integer");
         }
-        // Other uses of the variable can hold more than numerals.
-        let list = if numerals(low) {
-            low - NUMS + NATS
-        } else {
-            low
-        };
-        self.vars[wide(high)].parent = list;
+        self.vars[i].parent = if numerals(t) { t - NUMS + NATS } else { t };
         Some(())
     }
 
@@ -345,26 +309,15 @@ impl Types {
         if a == b {
             return Some(());
         }
-        let a = self.root(a);
-        let b = self.root(b);
+        let (a, b) = (self.root(a), self.root(b));
         let (low, high) = (a.min(b), a.max(b));
-        if low == high {
-            return Some(());
-        }
-        if high >= OPEN {
-            return self.unify_record(low, high);
-        }
-        if high > LAST {
-            return self.bind(low, high);
-        }
-        if a == NUM && integer(b)
-            || b == NUM && integer(a)
-            || holds_numerals(a, b)
-            || holds_numerals(b, a)
-        {
-            return Some(());
-        }
         self.fail(match high {
+            _ if low == high => return Some(()),
+            FIRST..OPEN => return self.bind(low, high),
+            OPEN.. if variable(low) => return self.bind(high, low),
+            OPEN.. => return self.unify_record(low, high),
+            NUM if integer(low) => return Some(()),
+            _ if holds_numerals(high, low) => return Some(()),
             TRY_NAT..=TRY_PAIR | TRY_RECORD..=LAST => "incompatible result",
             TEXT..=STATUS => "incompatible text or stream type",
             DATA => "incompatible recursive type",
@@ -388,8 +341,8 @@ impl Types {
     pub(super) fn result(&mut self, var: Ty, ty: Ty) -> Option<()> {
         let root = self.root(var);
         let ty = self.root(ty);
-        if root > LAST && numerals(ty) {
-            self.vars[wide(root)].parent = ty;
+        if variable(root) && numerals(ty) {
+            self.vars[slot(root)].parent = ty;
             return Some(());
         }
         self.unify(root, ty)
@@ -402,35 +355,33 @@ impl Types {
     }
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
-        match self.root(ty) {
-            BOOL | F64 | FOUND => (),
-            t if integer(t) => (),
-            RECORD..=ROWS | EMPTY | TEXT..=STATUS | TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST
-                if lists => {}
-            ..=LAST => return self.fail("expected a scalar value"),
-            var if self.undecided(var) || lists && var >= OPEN => (),
-            OPEN.. => return self.fail("expected a scalar value"),
-            _ => self.scalars.push((ty, lists)),
+        let root = self.root(ty);
+        self.require(root, Need::Field(lists))
+    }
+
+    // A constraint on a forward call can be checked once the callee is read.
+    fn require(&mut self, t: Ty, need: Need) -> Option<()> {
+        let pointer = matches!(t, RECORD..=ROWS | EMPTY | TEXT..=STATUS |
+            TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST | OPEN..);
+        match need {
+            Need::List if matches!(t, INTS..=END_LIST | EMPTY) => (),
+            Need::List => return self.fail("expected a list"),
+            _ if integer(t) || self.undecided(t) => (),
+            _ if variable(t) => self.pending.push((t, need)),
+            Need::Number(true) if t == F64 => (),
+            Need::Number(_) => return self.fail("expected a number"),
+            Need::Field(_) if matches!(t, BOOL | F64 | FOUND) => (),
+            Need::Field(true) if pointer => (),
+            Need::Field(_) => return self.fail("expected a scalar value"),
         }
         Some(())
     }
 
     pub(super) fn finish(&mut self) -> Option<()> {
-        while let Some(t) = self.empty.pop() {
-            if !matches!(self.root(t), INTS..=END_LIST | EMPTY) {
-                return self.fail("expected a list");
-            }
-        }
-        while let Some((var, lists)) = self.scalars.pop() {
-            let ty = self.layout(var);
-            if ty <= LAST {
-                self.field(ty, lists)?;
-            }
-        }
-        while let Some((var, doubles)) = self.numbers.pop() {
-            let ty = self.layout(var);
-            if ty <= LAST && !(integer(ty) || doubles && ty == F64) {
-                return self.fail("expected a number");
+        while let Some((t, need)) = self.pending.pop() {
+            let t = self.root(t);
+            if !variable(t) || matches!(need, Need::List) {
+                self.require(t, need)?;
             }
         }
         for i in 0..self.records.len() {
@@ -474,7 +425,7 @@ impl Types {
             if a == INT {
                 return self.fail("an Int has no shifts");
             }
-            self.number(a, false)?;
+            self.require(a, Need::Number(false))?;
             // Only a numeral amount keeps the result exact at every type.
             let fixed = self.root(b) == NUM;
             return Some(if fixed { a } else { self.open(a) });
@@ -488,18 +439,7 @@ impl Types {
         if bits && ty == INT {
             return self.fail("an Int has no bitwise operators");
         }
-        self.number(ty, !bits && op != Bin::Rem)?;
+        self.require(ty, Need::Number(!bits && op != Bin::Rem))?;
         Some(if op.compares() { BOOL } else { ty })
-    }
-
-    fn number(&mut self, ty: Ty, doubles: bool) -> Option<()> {
-        if ty > LAST && ty < OPEN {
-            if !self.undecided(ty) {
-                self.numbers.push((ty, doubles));
-            }
-        } else if !(integer(ty) || doubles && ty == F64) {
-            return self.fail("expected a number");
-        }
-        Some(())
     }
 }

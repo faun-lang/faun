@@ -7,14 +7,7 @@ use crate::{
     front::Data,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
-
-/// A place in a function that is being built.
-#[derive(Clone, Copy)]
-pub(crate) struct Mark {
-    code: usize,
-    values: usize,
-    operands: usize,
-}
+use std::iter::once;
 
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
@@ -30,7 +23,6 @@ pub(crate) struct Builder {
     pub(crate) copies: bool,
 }
 
-// Functions and their entry blocks.
 impl Builder {
     /// Open the entry block. Its parameters follow as calls to `value`.
     pub(crate) fn begin(&mut self, constant: bool) {
@@ -97,10 +89,7 @@ impl Builder {
     pub(crate) const fn edit(&mut self) -> &mut Ssa {
         &mut self.ssa
     }
-}
 
-// Instructions.
-impl Builder {
     #[inline]
     fn layout(&mut self, value: Val, ty: Ty) -> Repr {
         if ty > LAST {
@@ -215,17 +204,10 @@ impl Builder {
         }
         self.ssa.code.push((Val::NONE, Inst::Recycle(node)));
     }
-}
 
-// Changes to instructions that were already emitted.
-impl Builder {
-    /// Where the code that comes next will start.
-    pub(crate) const fn position(&self) -> Mark {
-        Mark {
-            code: self.ssa.code.len(),
-            values: self.ssa.repr.len(),
-            operands: self.ssa.operands.len(),
-        }
+    /// Start of the next instruction and its operands.
+    pub(crate) const fn position(&self) -> (usize, usize) {
+        (self.mark(), self.ssa.operands.len())
     }
 
     pub(crate) const fn mark(&self) -> usize {
@@ -257,9 +239,9 @@ impl Builder {
     /// index of 2^61 or more is past the end, and the words of two naturals
     /// are below 2^63, so their sum can't wrap. A product in the sum still
     /// has to test for overflow.
-    pub(crate) fn loosen(&mut self, index: Val, mark: Mark) {
+    pub(crate) fn loosen(&mut self, index: Val, (mark, args): (usize, usize)) {
         let ssa = &mut self.ssa;
-        let code = &ssa.code[mark.code..];
+        let code = &ssa.code[mark..];
         let Some(&(sum, Inst::Binary(Bin::Add, a, b))) = code.last() else {
             return;
         };
@@ -268,7 +250,7 @@ impl Builder {
         }
         ssa.repr[sum.index()] = Repr::WORD;
         for x in [a, b] {
-            if x.index() < mark.values || ssa.operands[mark.operands..].contains(&x) {
+            if ssa.operands[args..].contains(&x) {
                 continue;
             }
             let natural = |factor: Val| {
@@ -300,10 +282,7 @@ impl Builder {
         before.code.end -= 1;
         debug_assert_eq!(self.ssa.code[wide(before.code.end)].0, v);
     }
-}
 
-// Blocks.
-impl Builder {
     fn current(&mut self) -> &mut Block {
         self.ssa.blocks.last_mut().unwrap()
     }
@@ -364,14 +343,12 @@ impl Builder {
             return;
         };
         let code = &mut s.code[before.range()];
-        let Some(i) = code.iter().position(|&(v, _)| v == record) else {
-            return;
-        };
-        if let [
-            (_, Inst::Host(Host::RecordAlloc, _)),
-            stores @ ..,
-            (_, Inst::Binary(Bin::Ge, _, _)),
-        ] = &code[i..]
+        if let Some(i) = code.iter().position(|&(v, _)| v == record)
+            && let [
+                (_, Inst::Host(Host::RecordAlloc, _)),
+                stores @ ..,
+                (_, Inst::Binary(Bin::Ge, _, _)),
+            ] = &code[i..]
             && stores.iter().all(|&(_, op)| match op {
                 Inst::Num(_) | Inst::Field(_, _) => true,
                 Inst::Store(p, _, _) => p == record,
@@ -411,10 +388,7 @@ impl Builder {
     ) -> (BlockId, Val) {
         let carried = carried.as_ref();
         self.loops += 1;
-        let start = self.ssa.operands.len();
-        self.ssa.operands.push(zero);
-        self.ssa.operands.extend(carried.iter().map(|c| c.0));
-        let args = Args::new(start..self.ssa.operands.len());
+        let args = self.arguments(once(zero).chain(carried.iter().map(|c| c.0)));
         self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
         let index = self.value(U64);
         for &(_, ty) in carried {
@@ -445,10 +419,7 @@ impl Builder {
         next: Val,
         carried: impl IntoIterator<Item = Val>,
     ) {
-        let start = self.ssa.operands.len();
-        self.ssa.operands.push(next);
-        self.ssa.operands.extend(carried);
-        let args = Args::new(start..self.ssa.operands.len());
+        let args = self.arguments(once(next).chain(carried));
         self.current().end = End::Jump(header, args);
         let done = self.start();
         let End::Branch(_, _, exit) = &mut self.ssa.blocks[header.index()].end else {
