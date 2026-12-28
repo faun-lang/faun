@@ -4,6 +4,88 @@ Each section describes the revision that it was written for. The commands, scrip
 and paths in the older sections are from before the compiler was split into crates.
 [The README](README.md) has the current ones.
 
+## Keeping local records in SSA
+
+We compared `47510ebcf` with `e6440a005` on Linux x86-64 using Rust
+1.99.1, locked release builds, stock Faun from main at `8035d5461`
+and benchmarks at `88f7d1b`. The compiler, assembly and build scripts
+grew from 16,234 to 16,380 physical lines, including the verifier tests.
+The executable grew from 2,696,800 to 2,708,888 bytes.
+
+A local record now names its field operands directly. When nothing
+uses the pointer, the normal backwards walk that assigns registers
+skips the allocation. [The record tests](tests/programs/records)
+exercise projections, spreads, branches and folds, including a record
+that has to cross a call and enter a list.
+
+The same 40 of 81 benchmark roots compiled on both revisions.
+They matched stock in 659 runs and the checked-in answers in 40 runs.
+The verifier checked those 40 programs and 473 generated programs.
+All 293 release tests passed across the Tiny and syntax crates. Formatting
+and strict Clippy passed in dev and release. For 500 random programs
+starting at each of seeds 1000 and 310000, 914 matched stock, Tiny
+rejected 76 and stock rejected 10 that Tiny accepted.
+
+### Cold builds
+
+We shuffled the two compilers on one CPU, with a fresh process and
+output directory per build. Across 61 trials on each of the 40 programs,
+the median of per-program wall time ratios was 1.000. A repeat after
+the differential tests finished gave 1.008. The median of program medians
+on the repeat went from 1.357 to 1.364 ms and peak RSS stayed at 2,308 KiB.
+The 40 executables together went from 394,112 to 394,023 bytes.
+
+The ten existing `bench.py scale` cases at 12 levels gave median wall
+time ratios of 1.012 and 0.977 across 51 and 61 trials respectively.
+The new `--only records` case constructs and updates a record in each
+of 2,048 leaf functions. It took 8.538 vs 7.846 ms in the first run
+and 14.343 vs 12.518 ms in the second. Its executable shrank from
+636,054 to 461,583 bytes.
+
+### When to carry fields
+
+We ran 250,000 steps with records of natural numbers. A fold rotated the
+fields and incremented each one. A separate map followed by a sum built
+two records per element and read the fields of the second. These are
+median process times in ms over 15 shuffled trials.
+
+| Fields | Fold before | Fold after | Map before | Map after |
+|---:|---:|---:|---:|---:|
+| 1 | 3.815 | 0.778 | 5.461 | 0.328 |
+| 2 | 4.141 | 0.780 | 7.041 | 0.675 |
+| 4 | 4.198 | 1.060 | 9.573 | 1.042 |
+| 8 | 4.466 | 1.605 | 14.321 | 1.871 |
+| 14 | 5.921 | 3.099 | 22.161 | 2.765 |
+
+The four-field map and the four- and fourteen-field folds went from
+two direct calls to the record allocator in the generated code to zero.
+Storing a fourteen-field record in a list and using another as a
+fallback still needed both calls.
+
+Splitting an existing pointer added two allocation sites in N-body
+and one in Raytrace. Their vector helpers need pointers. Leaving all
+incoming pointers intact lost the speedup in Iterators. Its inner
+fold unpacks the accumulator at the start of each step. The compiler
+now carries scalar fields for a local seed or when the first lambda
+parameter unpacks the state. The final binaries have the original
+number of allocation sites in N-body and Raytrace, and one fewer
+each in Particles and Varint.
+
+The following programs produced identical output on larger inputs.
+Times are median ms over 41 shuffled trials after two warmups. Particles
+and Iterators also improved in a shorter 15-trial run. Varint was within
+0.2% in that run and slower in the repeat. Camera Pipe slowed down in both.
+
+| Program | Input | Before | After |
+|---|---:|---:|---:|
+| Particles | 1,300 | 24.181 | 17.257 |
+| Iterators | 70,000 | 15.216 | 11.344 |
+| Varint | 70,000 | 8.943 | 9.673 |
+| Raytrace | 192 | 31.934 | 31.468 |
+| N-body | 18,000 | 23.939 | 23.612 |
+| Dijkstra | 20,000 | 24.557 | 23.863 |
+| Camera Pipe | 240 | 22.689 | 23.231 |
+
 ## Splitting the compiler into crates
 
 The compiler now calls its target through a trait object, once for each function.
