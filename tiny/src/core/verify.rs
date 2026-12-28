@@ -198,6 +198,7 @@ impl Program {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "One pass checks a block in order.")]
     fn block(&self, f: &Ssa, block: &Block, mut known: HashSet<Val>) -> Check {
         known.extend(block.params());
         let defined = |known: &HashSet<Val>, v: Val| {
@@ -286,6 +287,7 @@ impl Program {
     }
 
     /// Whether an instruction's operands and result have the right types.
+    #[expect(clippy::too_many_lines, reason = "Each instruction has one arm.")]
     fn fits(&self, f: &Ssa, v: Val, inst: Inst) -> bool {
         let is = |x: Val, t: Ty| fits(f.ty(x), t);
         match inst {
@@ -404,6 +406,10 @@ fn undecided_types_fit_a_byte() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Each change has its own expected error."
+)]
 fn reject_broken_functions() {
     let text = "f : (Nat, F64) -> Nat
 f(n, x) -> if n == 0 then n + 1 else (if x > 0.5 then n * 2 else n)
