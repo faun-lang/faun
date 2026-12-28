@@ -153,6 +153,8 @@ impl Front<'_, '_> {
                 let yes = self.ssa.start();
                 let old = self.ssa.read(v, i, ty);
                 let (x, u) = self.apply(&[(old, ty)], next)?;
+                let ty = self.types.common(ty, u)?;
+                self.ssa.refine(old, ty);
                 let no = self.ssa.start();
                 // The update ignores a missing element. Keep both arms in the same register class.
                 let missing = if ty == F64 {
@@ -597,7 +599,7 @@ impl Front<'_, '_> {
                 }
                 let t = self.types.root(v.1);
                 if matches!(t, RECORD..=END_RECORD) {
-                    return self.project(v.0, t);
+                    return self.project(v.0, t, next);
                 }
                 return self.numeric_method(*v, next);
             }

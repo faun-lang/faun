@@ -1,6 +1,9 @@
 //! Check SSA with both caller and callee available in tests.
 use super::{
-    check::{BOOL, DATA, DOUBLES, EMPTY, END_LIST, END_RECORD, INT, NAT, RECORD, STATUS, WORDS},
+    check::{
+        BOOL, DATA, DOUBLES, EMPTY, END_LIST, END_RECORD, INT, NAT, RECORD, STATUS, U16, U32, U64,
+        WORDS,
+    },
     front, modules,
     ssa::{Bin, End, Inst, Repr, Val},
 };
@@ -54,10 +57,8 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                         let agrees = |x: Val, y: Val| {
                             let returned = g.repr[y.index()].ty();
                             ty(x) == returned
-                                || matches!(
-                                    (ty(x), returned),
-                                    (INT | NAT, INT | NAT) | (WORDS..=END_LIST, EMPTY)
-                                )
+                                // Numeric conversions can reuse the same SSA word.
+                                || matches!((ty(x),returned),(INT | NAT | U16 | U32 | U64, INT | NAT | U16 | U32 | U64) | (WORDS..=END_LIST, EMPTY))
                         };
                         args.len() == g.arity()
                             && g.blocks[0]
