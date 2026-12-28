@@ -43,6 +43,15 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''xs = [0, 1, 2]
+  (left, right) = xs.split_at(n)
+  "${head(left)} ${head(right)} ${head(left.reverse())} ${left.concat(right).sum()}"''',
+          '''head : List(Nat) -> Nat
+head([]) -> 7
+head([0, *]) -> 8
+head([x, *]) -> x
+''')
+    reject(tiny, "head([n])", "head([0, *]) -> 1\nhead(_) -> 2\n")
     check(stock, tiny, '''(k, (a, b, c)) = n.times((1, (0, 0, 0)), |(i, (x, y, z))| (
     (u, v, w) = step(i)
     (i + 1, (x + u, y + v, z + w))
