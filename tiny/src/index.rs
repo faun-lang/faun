@@ -3,12 +3,18 @@
 mod signature;
 
 pub(crate) use crate::front::Data;
-use crate::{Diagnostic, check::Ty, modules, ssa::narrow, standard, wide};
+use crate::{
+    Diagnostic,
+    check::{TUPLES, Ty},
+    modules,
+    ssa::narrow,
+    standard, wide,
+};
 use faun_diagnostics::Span;
 use faun_syntax::lex::Kind::{
-    Arrow, Bar, CallParen, Char, Colon, Comma, Decimal, EffectIdent, Eq, Ident, KwElse, KwExpect,
-    KwIf, KwIs, KwReturn, KwWhere, LBrace, LBracket, LParen, Number, RBrace, RBracket, RParen,
-    Star, StrText, TypeIdent, Wild,
+    Arrow, Bar, CallParen, Char, Colon, Comma, Decimal, Dot, EffectIdent, Eq, Ident, KwElse,
+    KwExpect, KwIf, KwIs, KwReturn, KwWhere, LBrace, LBracket, LParen, Number, RBrace, RBracket,
+    RParen, Star, StrText, TypeIdent, Wild,
 };
 use faun_syntax::{
     Module, SyntaxError,
@@ -46,12 +52,24 @@ pub(crate) struct Constructor<'a> {
     /// A field that uses a type parameter has `SCHEMA` and then its place in the
     /// file's signature types.
     pub(crate) fields: Vec<Ty>,
+    /// The names of the fields in `Map({slots, *})`, if it has any.
+    pub(crate) names: Vec<&'a str>,
+}
+
+/// The types and constructors that a file can use from the library.
+#[derive(Clone, Default)]
+pub(crate) struct Prelude<'a> {
+    /// Each type, and how many parameters it has.
+    pub(crate) types: Vec<(&'a str, Ty, usize)>,
+    pub(crate) constructors: Vec<(&'a str, Ty)>,
 }
 
 pub(crate) const SCHEMA: Ty = 1 << 31;
 
 #[derive(Default)]
 pub(crate) struct Index<'a> {
+    pub(crate) library: bool,
+    pub(crate) prelude: Prelude<'a>,
     /// Whether the one recursive type is stored like any other.
     pub(crate) general: bool,
     /// The file that `source` is from, unless `origin` is set.
@@ -70,7 +88,9 @@ pub(crate) struct Index<'a> {
     /// Types with parameters, and how many.
     pub(crate) generics: Vec<(Ty, usize)>,
     aliases: Vec<(&'a str, Ty)>,
-    pub(crate) error_tag: Option<&'a str>,
+    /// The names of types such as `Map(Str, Nat)`.
+    synonyms: Vec<(&'a str, Type)>,
+    pub(crate) error_tags: Vec<&'a str>,
     signatures: Vec<Type>,
     pub(super) lambda_start: usize,
     /// How many definitions, from the first, can have unchecked syntax.
@@ -158,8 +178,10 @@ pub(crate) fn index<'a>(
     path: &'a Path,
     record_base: Ty,
     general: bool,
+    prelude: &Prelude<'a>,
 ) -> Option<Index<'a>> {
-    let mut file = Index::new(path, source, tokens, base, record_base, general);
+    let prelude = prelude.clone();
+    let mut file = Index::new(path, source, tokens, base, record_base, general, prelude);
     let (mut lambdas, literals) = file.scan(tokens)?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
@@ -238,15 +260,18 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 depth += 1;
             }
             Star | Colon if depth > 1 => (),
+            // A list with several items, or with a tuple in it.
+            Comma if depth > 1 => {
+                let several = !matches!(tokens[i + 1].kind, Star | RBracket);
+                d.patterns |= u8::from(several && d.matched()) * CASES;
+            }
             Number | KwIs if depth > 0 => d.patterns |= MATCHED,
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
                 // In `then f(x) if ...`, the call belongs to the previous
                 // guard. A new head can only follow a complete expression.
-                if guard && start > 0 {
-                    let prev = tokens[start - 1].kind;
-                    matches!(prev, Ident | TypeIdent | Number | RParen | RBracket).then_some(())?;
-                }
+                let ends = |k| matches!(k, Ident | TypeIdent | Number | RParen | RBracket);
+                (!guard || start == 0 || ends(tokens[start - 1].kind)).then_some(())?;
                 (tokens[i + 1].kind != RParen).then_some(())?;
                 matches!(tokens[start].kind, Ident | EffectIdent).then_some(())?;
                 d.start = narrow(start);
@@ -255,7 +280,10 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
             Comma if depth == 1 && tokens[i + 1].kind != RParen => {
                 d.arity = d.arity.checked_add(1)?;
             }
-            LBrace | LBracket | CallParen | LParen if depth > 1 => depth -= 1,
+            LBrace | LBracket | CallParen | LParen if depth > 1 => {
+                d.patterns |= u8::from(token.kind == LParen && d.matched()) * CASES;
+                depth -= 1;
+            }
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
         }
@@ -263,9 +291,10 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
     None
 }
 
-/// The name and number of parameters of each sum, as in `Tree : [` or
-/// `Tree(a) : [`. The tokens in `skip` contain only functions.
-fn sums(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
+/// The name and number of parameters of each type that has constructors, as in
+/// `Tree(a) : [`, or that wraps another, as in `Age : Nat`. A record without
+/// parameters is left out. The tokens in `skip` contain only functions.
+fn declared(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
     let sum = |colon: usize| {
         let head = &tokens[..colon];
         let i = head
@@ -279,8 +308,11 @@ fn sums(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
     let mut start = 0;
     for body in skip.iter().chain(once(&(tokens.len()..0))) {
         for (i, pair) in tokens[start..body.start].windows(2).enumerate() {
-            if pair[1].kind == LBracket && pair[0].kind == Colon {
-                found.extend(sum(start + i));
+            if pair[0].kind == Colon
+                && let Some((name, parameters)) = sum(start + i)
+                && (pair[1].kind != LBrace || parameters > 0)
+            {
+                found.push((name, parameters));
             }
         }
         start = body.end;
@@ -296,17 +328,19 @@ impl<'a> Index<'a> {
         let mut lambdas = Lambdas::default();
         let mut literals = false;
         for i in 1..tokens.len() {
-            let prev = tokens[i - 1].kind;
-            match tokens[i].kind {
+            let (prev, kind) = (tokens[i - 1].kind, tokens[i].kind);
+            match kind {
                 Char | Decimal | StrText => literals = true,
                 KwElse => guarded = false,
                 CallParen | LParen | LBracket | LBrace => depth += 1,
                 RBrace | RBracket => depth = depth.checked_sub(1)?,
+                Dot if depth != 0 && matches!(prev, CallParen | Comma) => {
+                    lambdas.active.push((depth, lambdas.defs.len()));
+                    lambdas.defs.push(Def::new(i, 0, 1));
+                }
                 Comma | Bar | RParen => {
                     lambdas.delimiter(tokens, i, depth)?;
-                    if tokens[i].kind == RParen {
-                        depth = depth.checked_sub(1)?;
-                    }
+                    depth = depth.checked_sub(usize::from(kind == RParen))?;
                 }
                 Colon if depth == 0 && prev == Ident => {
                     signature.replace(i - 1).is_none().then_some(())?;
@@ -316,9 +350,7 @@ impl<'a> Index<'a> {
                 KwWhere => return None,
                 Eq | Colon | KwExpect | KwIs | KwReturn => {
                     // A constant can have a signature. Leave both to the grammar.
-                    if depth == 0 {
-                        signature = None;
-                    }
+                    signature = signature.filter(|_| depth != 0);
                     if let Some(d) = self.defs.last_mut() {
                         d.end = 0;
                     }
@@ -376,7 +408,7 @@ impl<'a> Index<'a> {
         tree[fields]
             .iter()
             .map(|field| {
-                let ty = Ty::from(self.concrete(tree, field.ty)?);
+                let ty = self.schema(tree, field.ty, ast::Run::default())?;
                 // Recursive nodes need separate reference counts.
                 (ty != crate::check::DATA).then_some((field.name.text(self.source), ty))
             })
@@ -387,11 +419,16 @@ impl<'a> Index<'a> {
     // each other. A file with a single small recursive type can count
     // references to it instead.
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
-        let sums = sums(tokens, skip);
-        let Some(&(first, parameters)) = sums.first() else {
+        let types = declared(tokens, skip);
+        let Some(&(first, parameters)) = types.first() else {
             return Ok(());
         };
-        if sums.len() == 1 && parameters == 0 && !self.general {
+        let sum = tokens[first + 1..].iter().find(|t| t.kind != Colon);
+        if types.len() == 1
+            && parameters == 0
+            && !self.general
+            && sum.is_some_and(|t| t.kind == LBracket)
+        {
             if self.data.is_some() {
                 return Ok(());
             }
@@ -403,7 +440,7 @@ impl<'a> Index<'a> {
                 return Ok(());
             }
         }
-        for (i, parameters) in sums {
+        for (i, parameters) in types {
             let name = tokens[i].text(self.source);
             if self.aliases.iter().any(|a| a.0 == name) {
                 return Err(self.error(i, format!("duplicate type {name}")));
@@ -423,19 +460,35 @@ impl<'a> Index<'a> {
         let ty = self.aliases.iter().find(|a| a.0 == name)?.1;
         let mut constructors = Vec::new();
         let mut pointer = false;
-        for (i, c) in tree[d.constructors()].iter().enumerate() {
-            let fields = tree[c.fields]
-                .iter()
-                .map(|&t| self.schema(tree, t, d.params))
-                .collect::<Option<Vec<_>>>()?;
+        let mut add = |file: &mut Self, name, types: &[ast::TypeId], names| {
+            let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
+            let fields = fields.collect::<Option<Vec<_>>>()?;
             (fields.len() <= 100).then_some(())?;
             pointer |= fields.iter().any(|&t| !crate::check::scalar(t));
             constructors.push(Constructor {
-                name: c.name.text(self.source),
+                name,
                 ty,
-                index: narrow(i),
+                index: narrow(constructors.len()),
                 fields,
+                names,
             });
+            Some(())
+        };
+        match d.representation {
+            DataRepresentation::Sum(all) => {
+                for c in &tree[all] {
+                    add(self, c.name.text(self.source), &tree[c.fields], vec![])?;
+                }
+            }
+            DataRepresentation::Wrapper(t) => match tree[t] {
+                ast::Type::Record { fields, open, .. } => {
+                    let fields = tree[fields].iter();
+                    let types: Vec<_> = fields.clone().map(|f| f.ty).collect();
+                    let names = fields.map(|f| f.name.text(self.source)).collect();
+                    (!open).then(|| add(self, name, &types, names))??;
+                }
+                _ => add(self, name, &[t], vec![])?,
+            },
         }
         if pointer {
             let slot = wide(ty - self.record_base);
@@ -479,7 +532,7 @@ impl<'a> Index<'a> {
             return Some(ty);
         }
         drop(layouts);
-        (new <= crate::check::END_RECORD).then_some(())?;
+        (new < TUPLES).then_some(())?;
         self.records.push(fields);
         Some(new)
     }
@@ -524,9 +577,11 @@ impl<'a> Index<'a> {
         base: usize,
         record_base: Ty,
         general: bool,
+        prelude: Prelude<'a>,
     ) -> Self {
         Self {
             general,
+            prelude,
             path: Some(path),
             source,
             base,
@@ -553,7 +608,7 @@ impl<'a> Index<'a> {
         self.declare_types(tokens, &skip)?;
         let mut cursor = 0;
         let mut result = Ok(());
-        let callbacks = source.contains('|');
+        let callbacks = source.contains('|') || source.contains('.');
         let mut visit = |m: &Module| {
             if result.is_err() {
                 return;
@@ -607,16 +662,15 @@ impl<'a> Index<'a> {
                 }
                 Item::Alias(a) if a.params.is_empty() => {
                     let name = a.name.text(self.source);
-                    if let Some(t) = self.concrete(tree, a.ty) {
-                        self.aliases.push((name, t.into()));
+                    match self.atom(tree, a.ty, &mut Vec::new()) {
+                        Some(Type::Data(t)) => self.aliases.push((name, t.into())),
+                        Some(t @ (Type::Applied(..) | Type::List(_))) => {
+                            self.synonyms.push((name, t));
+                        }
+                        _ => {}
                     }
                 }
-                Item::Data(d)
-                    if d.params.is_empty()
-                        || matches!(d.representation, DataRepresentation::Sum(_)) =>
-                {
-                    self.add_data(module, cursor, d)?;
-                }
+                Item::Data(d) => self.add_data(module, cursor, d)?,
                 _ => (),
             }
             continues = false;
@@ -658,18 +712,21 @@ impl<'a> Index<'a> {
         let tree = &module.tree;
         let name = d.name.text(self.source);
         let ty = match d.representation {
-            DataRepresentation::Wrapper(t) => {
+            DataRepresentation::Wrapper(t)
+                if d.params.is_empty() && matches!(tree[t], ast::Type::Record { .. }) =>
+            {
                 let Some(fields) = self.record_fields(tree, t) else {
                     return Ok(());
                 };
                 self.add_record(name, fields, true)?
             }
-            DataRepresentation::Sum(_) if self.data.is_none() => {
+            _ if self.data.is_none() => {
                 let Some(ty) = self.sum(tree, d) else {
                     return Ok(());
                 };
                 ty
             }
+            DataRepresentation::Wrapper(_) => return Ok(()),
             DataRepresentation::Sum(_) if d.methods.is_empty() => return Ok(()),
             DataRepresentation::Sum(_) => crate::check::DATA,
         };
@@ -713,12 +770,60 @@ impl<'a> Index<'a> {
         Def::new(at(start), at(end), arity)
     }
 
+    /// The definition and the type that come after this file's.
+    pub(crate) const fn end(&self) -> (usize, Ty) {
+        let types = self.record_base + narrow(self.records.len());
+        (self.base + self.defs.len(), types)
+    }
+
+    /// Let later files use the types of a library module.
+    pub(crate) fn publish(&self, module: &standard::Module, prelude: &mut Prelude<'a>) {
+        for &name in module.types {
+            if let Some(ty) = self.scalar(name) {
+                prelude.types.push((name, ty, self.parameters(ty)));
+            }
+        }
+        let open = self.constructors.iter();
+        let open = open.filter(|c| module.constructors.contains(&c.name));
+        prelude.constructors.extend(open.map(|c| (c.name, c.ty)));
+    }
+
+    /// The constructors of tuples and results.
+    pub(crate) fn builtin() -> Self {
+        // The front end writes the bodies of these methods.
+        let source = "equals compare hash_into _ _";
+        let methods = crate::front::Derived::ALL.len();
+        let mut file = Self {
+            library: true,
+            source,
+            tokens: faun_syntax::lex::lex(source).unwrap_or_default().into(),
+            defs: (0..methods).map(|i| Def::new(i, i, 2)).collect(),
+            lambda_start: methods,
+            record_base: TUPLES,
+            signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
+            ..Self::default()
+        };
+        let mut add = |name, ty, index, fields| {
+            file.constructors.push(Constructor {
+                name,
+                ty,
+                index,
+                fields: (0..fields).map(|i| SCHEMA | i).collect(),
+                names: vec![],
+            });
+        };
+        for n in 0..=8 {
+            add("", TUPLES + n, 0, n);
+        }
+        file
+    }
+
     // The build script has already parsed and indexed the library clauses.
     pub(crate) fn library(entry: &'static standard::Entry, base: usize) -> Option<Self> {
         let source = entry.code().1;
         let tokens = faun_syntax::lex::lex(source).ok()?;
         let mut def = Def::new(0, tokens.len() - 1, entry.arity.into());
-        def.patterns = u8::from(entry.matched) * MATCHED;
+        def.patterns = u8::from(entry.matched) * MATCHED + u8::from(entry.cases) * CASES;
         let mut file = Self {
             base,
             source,
@@ -793,6 +898,7 @@ impl<'a> Index<'a> {
             Pattern::Constructor { name, fields, .. } => {
                 let name = name.text(self.source);
                 self.constructors.iter().any(|c| c.name == name)
+                    || self.prelude.constructors.iter().any(|c| c.0 == name)
                     || tree[fields].iter().any(|&p| self.has_cases(tree, p))
             }
             Pattern::Tuple { members, .. } => tree[members].iter().any(|&p| {
@@ -802,8 +908,10 @@ impl<'a> Index<'a> {
                 self.has_cases(tree, pattern)
             }
             // Built-in tags in a list need these clauses too.
+            Pattern::List { elements, .. } if elements.len() > 1 => true,
             Pattern::List { elements, .. } => tree[elements].iter().any(|&p| {
-                matches!(tree[p], Pattern::Constructor { .. }) || self.has_cases(tree, p)
+                matches!(tree[p], Pattern::Constructor { .. } | Pattern::Tuple { .. })
+                    || self.has_cases(tree, p)
             }),
             Pattern::Or { .. } => true,
             _ => false,

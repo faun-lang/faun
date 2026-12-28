@@ -2,10 +2,10 @@
 use super::{Aggregate, Arg, Front, Output, Value, update::Transfer};
 use crate::{
     check::{
-        EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RECORD, ROWS, STRIDE, TEXT, TEXTS,
-        TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals, scalar,
+        EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RECORD, ROWS, STRIDE, TEXT, TEXTS, TRY, Ty,
+        Types, inner, integer, leaf, numerals, scalar,
     },
-    index::Index,
+    index::{Index, SCHEMA},
     ssa::{Val, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
@@ -13,9 +13,10 @@ use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 // One nibble per field. Low bits count list layers, bit 3 ends in a record.
 pub(super) fn shape(t: Ty) -> i64 {
     match t {
-        TEXT | TRY_INTS..=TRY_BYTES => 1,
+        TRY..=LAST => shape(t - TRY),
+        TEXT => 1,
         TEXTS => 2,
-        RECORD..=END_RECORD | TRY_RECORD..=LAST => 8,
+        RECORD..=END_RECORD => 8,
         _ => inner(t).map_or(0, |(list, layers)| {
             i64::from(1 + layers) + if list > FLAGS { 8 } else { 0 }
         }),
@@ -24,13 +25,16 @@ pub(super) fn shape(t: Ty) -> i64 {
 
 fn contains(linked: &[bool], t: Ty) -> bool {
     // The rest are generic types.
-    matches!(leaf(t), RECORD..=END_RECORD)
-        && linked.get(wide(leaf(t) - RECORD)).copied().unwrap_or(true)
+    t >= SCHEMA
+        || matches!(leaf(t), RECORD..=END_RECORD)
+            && linked.get(wide(leaf(t) - RECORD)).copied().unwrap_or(true)
 }
 
 /// Which record types a loop can't free precisely. The collector frees values
 /// that can contain others of their own type.
 pub(super) fn linked(files: &[Index<'_>]) -> Vec<bool> {
+    // The first file has the built-in types.
+    let files = &files[1..];
     let mut linked = vec![false; files.iter().map(|f| f.records.len()).sum()];
     loop {
         let mut changed = false;
@@ -67,6 +71,17 @@ impl<'a> Front<'a, '_> {
         let declared = leaf(t);
         if t != declared && matches!(u, EMPTY | ROWS) {
             return Some(self.loosen(declared));
+        }
+        let item = if inner(u).is_some() {
+            self.types.root(self.link(v))
+        } else {
+            u
+        };
+        if self.types.has_arguments(item) {
+            let same = inner(u).map(|l| l.1) == inner(t).map(|l| l.1);
+            same.then_some(())?;
+            self.types.unify(item, declared)?;
+            return Some(declared);
         }
         if u == NUM || self.types.undecided(u) {
             integer(t).then_some(())?;
@@ -286,6 +301,10 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+        let slot = wide(t.checked_sub(RECORD)?);
+        if let Some(all) = self.layouts.get() {
+            return all.get(slot).map(Vec::as_slice);
+        }
         self.files.iter().find_map(|file| {
             file.records
                 .get(wide(t.checked_sub(file.record_base)?))
@@ -293,13 +312,38 @@ impl<'a> Front<'a, '_> {
         })
     }
 
+    /// Find the types of fields such as `index: Map(Str, Nat)`.
+    pub(super) fn resolve_fields(&mut self) -> Option<()> {
+        let files = &self.files[1..self.sources];
+        let fields = files.iter().flat_map(|f| &f.records).flatten();
+        if fields.into_iter().all(|f| f.1 < SCHEMA) {
+            return Some(());
+        }
+        let mut all = Vec::new();
+        for i in 1..self.sources {
+            let file = self.files[i];
+            for record in &file.records {
+                let mut fields = record.clone();
+                for (_, t) in &mut fields {
+                    if *t >= SCHEMA {
+                        let types = file.all_types();
+                        let declared = file.schema_type(*t);
+                        *t = self.resolve(&types, declared, None, &mut Vec::new())?;
+                    }
+                }
+                all.push(fields);
+            }
+        }
+        self.layouts.set(all).ok()
+    }
+
     pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         self.eat(Dot)?;
         let name = self.take(Ident)?;
         if self.take(faun_syntax::lex::Kind::CallParen).is_some() {
             let owner = self.types.template(t);
-            let method = self.frame.file.methods.iter().find(|m| m.ty == owner)?;
-            return self.call(*method.names.get(name)?, Some((v, t)), next);
+            let def = self.method_named(owner, name)?;
+            return self.call(def, Some((v, t)), next);
         }
         self.field(v, t, name).map(|(_, field)| field)
     }

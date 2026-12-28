@@ -1,0 +1,13 @@
+# run: 0, 2, 9
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  numbers = Set.of_list([1, 2, 3, n])
+  letters = Set.empty.insert("a").insert("b").insert("a")
+  others = numbers.union(Set.of_list([9, 10])).difference(Set.of_list([1]))
+  sum = others.to_list().fold(0, |sum, x| sum * 11 + x)
+  both = numbers.intersection(others).size()
+  words = "x y z x".split(" ").fold(Set.empty, |words, word| words.insert(word))
+  found = letters.contains("b")
+  same = Set.of_list([3, 2, 1]) == Set.of_list([1, 2, 3])
+  "${numbers.size()} ${letters.size()} ${sum} ${both} ${words.size()} ${found} ${same}"
+))

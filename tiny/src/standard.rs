@@ -6,6 +6,19 @@ mod shape;
 type Pattern = &'static [(Kind, u8)];
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
+/// A library module that a program compiles if it names one of the types.
+pub(crate) struct Module {
+    pub(crate) name: &'static str,
+    pub(crate) types: &'static [&'static str],
+    /// The constructors that every program can use without an import.
+    pub(crate) constructors: &'static [&'static str],
+    /// The modules that this one uses. They come before it.
+    pub(crate) needs: &'static [usize],
+    /// The module of each imported function, and its name.
+    pub(crate) imports: &'static [(usize, &'static str)],
+    pub(crate) source: &'static str,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Length {
     Input,
@@ -58,6 +71,8 @@ pub(crate) struct Entry {
     source_len: u16,
     pub(crate) op: Option<Op>,
     pub(crate) matched: bool,
+    /// A clause needs tests that a pattern for one list or number doesn't.
+    pub(crate) cases: bool,
     lambdas: std::ops::Range<u16>,
     pub(crate) arity: u8,
 }
@@ -93,11 +108,12 @@ fn all_definitions_are_addressable() {
 
 #[test]
 fn packed_lambda_spans_point_into_their_own_clauses() {
-    use faun_syntax::lex::Kind::Bar;
+    use faun_syntax::lex::Kind::{Bar, Dot};
     for entry in STANDARD.iter().filter(|e| !e.lambdas.is_empty()) {
         let file = crate::index::Index::library(entry, 0).unwrap();
         for d in &file.defs[1..] {
-            assert_eq!(file.tokens[d.start()].kind, Bar, "{}", entry.key());
+            let first = file.tokens[d.start()].kind;
+            assert!(matches!(first, Bar | Dot), "{}", entry.key());
             assert!(d.start() < d.end() && d.end() <= file.defs[0].end());
         }
     }
@@ -109,7 +125,7 @@ fn traversal_names() {
     let op = |s: &str| {
         let package = crate::modules::load("test.fn", s).unwrap();
         let files = package.index(false).unwrap();
-        files[0].defs[0].traversal
+        crate::modules::entry(&files).defs[0].traversal
     };
     assert_eq!(size_of::<crate::index::Def>(), 20);
     assert_eq!(op(map), Some(Op::Map));

@@ -1,0 +1,16 @@
+# run: 0, 3, 200
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  squares = List.range(n).fold(Map.empty, |map, i| map.insert(i * 37 % 101, i * i))
+  fewer = List.range(n / 2).fold(squares, |map, i| map.remove(i * 2))
+  sum = fewer.fold(0, |sum, key, value| sum + key * value)
+  letters = Map.counted("a b a c b a".split(" ")).to_list()
+  letters = letters.map(|(letter, count)| "${letter}${count}").fold("", |text, part| text.concat(part))
+  odd = Map.grouped(List.range(n), |i| i % 2).get(1).ok_or([]).size()
+  words = Map.empty.insert("x", n).insert("yy", 3).insert("x", 4)
+  words = words.update_or("yy", 0, |count| count + 1).update_or("z", 7, |count| count + 1)
+  one = "${squares.size()} ${fewer.size()} ${sum} ${letters} ${odd}"
+  counts = ["x", "yy", "z"].map(|word| words.get(word).ok_or(0)).sum()
+  found = words.contains("w")
+  "${one} ${counts} ${found} ${squares == fewer} ${words == words}"
+))

@@ -6,9 +6,8 @@ use super::{
 use crate::standard::{Op, ty};
 use crate::{
     check::{
-        BYTES, EMPTY, END_LIST, END_RECORD, F64, FLAGS, INTS, LAST, NAT, NUMS, PAIR, RANGE, RECORD,
-        ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_BYTES, TRY_NAT, TRY_PAIR, TRY_RECORD, TUPLE, Ty,
-        Types, U8, U16, U32, U64, integer,
+        BYTES, EMPTY, END_LIST, END_RECORD, F64, FAILED, INTS, LAST, NAT, PAIR, RANGE, RECORD,
+        ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, integer,
     },
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
@@ -66,6 +65,15 @@ impl<'a> Front<'a, '_> {
             self.eat(Bar)?;
             let body = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(body);
+        }
+        if self.frame.file.tokens[d.start()].kind == Dot {
+            // A section such as `.append(x)` starts with its parameter.
+            self.frame.at = d.start();
+            let Arg::Data(t) = self.args[self.instances[self.frame.id].args().start] else {
+                return None;
+            };
+            let value = self.methods((Val::new(0), t), EXPR_DEPTH)?;
+            return (self.frame.at == d.end()).then_some(value);
         }
         (self.frame.file.tokens[d.start()].kind == Ident).then_some(())?;
         if d.arity() == 0 {
@@ -150,9 +158,12 @@ impl<'a> Front<'a, '_> {
             if self.kind() == Kind::LBrace {
                 return self.record_pattern((slot, t));
             }
+            if self.kind() == LParen {
+                return self.pattern((slot, t));
+            }
             if let Some(name) = self.take(TypeIdent) {
-                let method = self.frame.file.methods.iter().find(|m| m.name == name)?;
-                self.types.unify(method.ty, t)?;
+                let ty = self.frame.file.scalar(name)?;
+                self.types.unify(ty, t)?;
                 self.eat(CallParen)?;
                 self.record_pattern((slot, t))?;
                 return self.end_args();
@@ -361,6 +372,10 @@ impl<'a> Front<'a, '_> {
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
             Kind::StrStart => (self.string(next, false)?, TEXT),
+            Kind::LBrace if self.frame.file.tokens[self.frame.at + 1].kind == Kind::RBrace => {
+                self.expect([Kind::LBrace, Kind::RBrace])?;
+                self.construct_tuple(&[])?
+            }
             Kind::LBrace => self.record(next, None)?,
             LBracket => self.literal_list(next)?,
             LParen => return self.group(next),
@@ -451,15 +466,35 @@ impl<'a> Front<'a, '_> {
     }
 
     fn operand(&mut self, next: u16) -> Option<Value> {
-        let mut v = self.atom(next)?;
+        let v = self.atom(next)?;
+        if self.kind() == Dot {
+            self.methods(v, next)
+        } else {
+            Some(v)
+        }
+    }
+
+    /// The fields and method calls after a value.
+    pub(super) fn methods(&mut self, mut v: Value, next: u16) -> Option<Value> {
         while self.kind() == Dot {
+            self.resolve_argument(v)?;
+            let t = self.types.root(v.1);
+            if self.unknown(t) && self.peek_method(ty::LIST) == Some(Op::Append) {
+                // A list that no use has given an item yet.
+                v.1 = EMPTY;
+            }
+            if let Some(value) = self.derived_method(v, next)? {
+                v = value;
+                continue;
+            }
             v = match self.types.root(v.1) {
+                t if t > LAST && self.types.template(t) == crate::check::RESULT => {
+                    self.result_method((v.0, t), next)?
+                }
                 t @ (DATA | RECORD..=END_RECORD) => self.project(v.0, t, next)?,
                 t if Types::is_open(t) => self.project(v.0, t, next)?,
                 TEXT => self.text_method(v.0, next)?,
-                t @ (TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST) => {
-                    self.result_method(v.0, t, next)?
-                }
+                t if self.is_result(t) => self.result_method((v.0, t), next)?,
                 STATUS => {
                     self.expect_method(ty::RESULT, Op::IsOk)?;
                     self.end_args()?;
@@ -479,6 +514,8 @@ impl<'a> Front<'a, '_> {
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
+        let b = self.agree(a, b)?;
+        let a = if a.1 == FAILED { (a.0, b.1) } else { a };
         let (ty, item) = self.either(a, b)?;
         if matches!(ty, PAIR | TRY_PAIR | TUPLE) {
             (a.1 == ty && b.1 == ty).then_some(())?;
@@ -601,31 +638,13 @@ impl<'a> Front<'a, '_> {
         }
         let value = d.start() + 2;
         (file.tokens[value - 1].kind == Kind::Eq).then_some(())?;
-        if d.end() != value + 1 || file.tokens[value].kind == Ident {
-            let (id, t) = self.instance(def, &[])?;
-            if self.instances[id].state == STARTED {
-                return self.types.fail("recursive constant");
-            }
-            if self.instances[id].state == 0 {
-                let prior = self.resolution;
-                self.resolution = Resolution::Initializer;
-                self.force(id)?;
-                self.resolution = prior;
-                // Constants have one instance. Its variant count stores the stack slot.
-                self.constants += 1;
-                (self.constants < STARTED).then_some(())?;
-                self.instances[id].state |= self.constants;
-            }
-            let ty = self.types.root(t);
-            if self.data.is_some() && (ty == DATA || ty > LAST) {
-                // Nothing would release the constant at exit.
-                return self.types.fail("unsupported recursive constant");
-            }
-            self.types.field(ty, true)?;
-            let slot = self.instances[id].state & !STARTED;
-            return Some((Arg::Data(ty), self.ssa.bind(Inst::Global(slot), ty)));
-        }
         let token = file.tokens[value];
+        let literal = d.end() == value + 1
+            && (!matches!(token.kind, Ident | TypeIdent)
+                || matches!(token.text(file.source), ty::TRUE | ty::FALSE));
+        if !literal {
+            return self.global(def);
+        }
         let (v, mut ty) = self.literal(token, file.source, false)?;
         if d.signature != 0 {
             let super::Type::Data(t) = file.signature(d)?.result else {
@@ -635,6 +654,32 @@ impl<'a> Front<'a, '_> {
             ty = t.into();
         }
         Some((Arg::Data(ty), v))
+    }
+
+    /// A constant that the program computes when it starts.
+    fn global(&mut self, def: DefId) -> Option<(Arg, Val)> {
+        let (id, t) = self.instance(def, &[])?;
+        if self.instances[id].state == STARTED {
+            return self.types.fail("recursive constant");
+        }
+        if self.instances[id].state == 0 {
+            let prior = self.resolution;
+            self.resolution = Resolution::Initializer;
+            self.force(id)?;
+            self.resolution = prior;
+            // Constants have one instance. Its variant count stores the stack slot.
+            self.constants += 1;
+            (self.constants < STARTED).then_some(())?;
+            self.instances[id].state |= self.constants;
+        }
+        let ty = self.types.root(t);
+        if self.data.is_some() && (ty == DATA || ty > LAST) {
+            // Nothing would release the constant at exit.
+            return self.types.fail("unsupported recursive constant");
+        }
+        self.types.field(ty, true)?;
+        let slot = self.instances[id].state & !STARTED;
+        Some((Arg::Data(ty), self.ssa.bind(Inst::Global(slot), ty)))
     }
 
     fn binding(&self, name: &str) -> Option<(Arg, Val)> {
@@ -746,6 +791,17 @@ impl<'a> Front<'a, '_> {
             let (owner, _) = entry.key().rsplit_once('.')?;
             let e = crate::standard::lookup(owner, name)
                 .or_else(|| crate::standard::lookup(entry.code().0, name))?;
+            let owner = e.key().rsplit_once('.')?.0;
+            if e.op == Some(Op::Wrap) {
+                self.eat(CallParen)?;
+                return self.conversion(Op::Wrap, owner, next);
+            }
+            if matches!(e.op, Some(Op::ShiftLeft | Op::ShiftRight)) {
+                self.eat(CallParen)?;
+                let v = self.expr(next)?;
+                self.eat(Comma)?;
+                return self.numeric_operation(e, v, next);
+            }
             let def = self.library_def(e)?;
             return self.call(def, None, next);
         }
@@ -764,15 +820,19 @@ impl<'a> Front<'a, '_> {
         let d = file.defs[id];
         let def = DefId::new(file.base + id)?;
         let tokens = &file.tokens[d.start() + 1..d.end()];
-        let bar = tokens.iter().position(|t| t.kind == Bar)?;
-        for t in &tokens[..bar] {
+        let section = file.tokens[d.start()].kind == Dot;
+        let body = match tokens.iter().position(|t| t.kind == Bar) {
+            _ if section => 1,
+            bar => bar? + 1,
+        };
+        for t in &tokens[..if section { 0 } else { body }] {
             if t.kind == Ident {
                 self.available(t.text(file.source), self.locals.len())?;
             }
         }
         let start = self.environment.len();
         let base = self.inputs.len();
-        for i in bar + 1..tokens.len() {
+        for i in body..tokens.len() {
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
                 continue;
             }
@@ -781,7 +841,10 @@ impl<'a> Front<'a, '_> {
             if let Some((mut arg, v)) = self.binding(name)
                 && !self.environment[start..].iter().any(|&(n, _)| n == name)
             {
+                let mut v = v;
                 if let Arg::Data(t) = arg {
+                    let (whole, t) = self.boxed((v, t))?;
+                    v = whole;
                     let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
                     arg = Arg::Data(self.types.root(t));
@@ -826,7 +889,7 @@ impl<'a> Front<'a, '_> {
 
     #[inline]
     fn argument(&mut self, def: DefId, i: usize, next: u16, concrete: bool) -> Option<Arg> {
-        if self.kind() == Bar {
+        if matches!(self.kind(), Bar | Dot) {
             return self.lambda();
         }
         let f = &self.frame;
@@ -843,11 +906,10 @@ impl<'a> Front<'a, '_> {
                 self.expr(next)?
             };
         self.resolve_argument(value)?;
-        (!matches!(value.1, TUPLE | TRY_PAIR)).then_some(())?;
         self.pass(value, def, i, concrete)
     }
 
-    fn resolve_argument(&mut self, value: Value) -> Option<()> {
+    pub(super) fn resolve_argument(&mut self, value: Value) -> Option<()> {
         // An argument's representation is part of the callee's specialization.
         if self.unknown(value.1)
             && let Some((id, _)) = self.ssa.call_args(value.0)
@@ -919,7 +981,7 @@ impl<'a> Front<'a, '_> {
                 self.separator(i - usize::from(receiver.is_some()))?;
                 self.argument(def, i, next, eager || d.signature != 0)?
             };
-            if eager && *arg == Arg::Data(EMPTY) {
+            if eager && d.signature == 0 && *arg == Arg::Data(EMPTY) {
                 *arg = Arg::Data(self.types.empty_list());
             }
         }
@@ -1263,14 +1325,18 @@ impl From<BinaryOp> for Bin {
 impl Front<'_, '_> {
     #[inline]
     fn infix(&mut self, op: Bin, left: Value, b: Value) -> Option<Value> {
-        if matches!(op, Bin::Eq | Bin::Ne) && self.has_constructors(left.1) {
-            let equal = self.equal_values(left, b)?;
-            let expect = self.ssa.int(i64::from(op == Bin::Eq));
-            return Some((self.ssa.binary(Bin::Eq, equal, expect, BOOL), BOOL));
+        let t = self.types.root(left.1);
+        let number = crate::check::scalar(t) || self.types.undecided(t);
+        if number {
+            return self.arithmetic(op, left, b);
         }
-        let methods = &self.frame.file.methods;
+        if op.compares() {
+            return self.ordering(op, left, b);
+        }
         let template = self.types.template(left.1);
-        if let Some(owner) = methods.iter().find(|m| m.ty == template) {
+        if let Some(home) = self.home(template)
+            && let Some(owner) = home.methods.iter().find(|m| m.ty == template)
+        {
             let name = match op {
                 Bin::Add => "add",
                 Bin::Sub => "sub",
@@ -1279,18 +1345,6 @@ impl Front<'_, '_> {
                 _ => return None,
             };
             return self.invoke_values(*owner.names.get(name)?, &[left, b]);
-        }
-        if matches!(op, Bin::Eq | Bin::Ne) && matches!(self.types.root(left.1), INTS..=NUMS | FLAGS)
-        {
-            let (ty, _) = self.either(left, b)?;
-            let routine = if crate::check::word_equality(ty) {
-                Host::EqualWords
-            } else {
-                Host::EqualNumbers
-            };
-            let expect = self.ssa.int(i64::from(op == Bin::Eq));
-            let equal = self.ssa.host(routine, &[left.0, b.0], BOOL);
-            return Some((self.ssa.binary(Bin::Eq, equal, expect, BOOL), BOOL));
         }
         self.arithmetic(op, left, b)
     }

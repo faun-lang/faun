@@ -1,0 +1,33 @@
+Maybe(a) : [Some(a), None]
+
+pick : (List((Str, Nat)), Nat) -> Maybe((Str, Nat))
+pick([], _) -> None
+pick([(name, n), *rest], wanted) if n == wanted then Some((name, n))
+  else pick(rest, wanted)
+
+show(Some((name, n))) -> "${name}=${n}"
+show(None) -> "none"
+
+find : (List((Str, Nat)), Nat) -> Result((Str, Nat), [Missing])
+find([], _) -> Error(Missing)
+find([(name, n), *rest], wanted) if n == wanted then Ok((name, n))
+  else find(rest, wanted)
+
+big : (List(U64), Nat) -> Result(U64, [Missing])
+big([], _) -> Error(Missing)
+big([x, *rest], n) if n == 0 then Ok(x) else big(rest, n - 1)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  pairs = [("one", 1), ("two", 2), ("three", 3)]
+  more = pairs.append(("four", 4)).map(|(name, x)| (name, x * n))
+  a = show(pick(pairs, n))
+  b = show(pick(more, 100))
+  c = more.map(|(name, x)| "${name}:${x}").fold("", |t, s| t.concat(s))
+  (d, e) = find(pairs, 3).ok_or(("zz", 0))
+  (f, _) = find(pairs, 9).ok_or(("zz", 0))
+  g = big([5, 0xffffffffffffffff], 1).ok_or(3)
+  h = big([5, 6], 9).ok_or(3)
+  i = big([5, 6], 1).map(|x| x + 1).ok_or(3)
+  "${a} ${b} ${c} ${d}${e} ${f} ${g} ${h} ${i}"
+))

@@ -7,8 +7,8 @@ use crate::check::{
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
-    Bar, Comma, Dot, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen, LBrace,
-    LParen, RBrace, RParen, StrEnd, StrStart, StrText, TypeIdent,
+    Bar, CallParen, Comma, Dot, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen,
+    LBrace, LParen, RBrace, RParen, StrEnd, StrStart, StrText, TypeIdent,
 };
 
 impl Front<'_, '_> {
@@ -162,13 +162,12 @@ impl Front<'_, '_> {
             } else {
                 self.eat(InterpolationStart)?;
                 let (v, t) = self.expr(next)?;
-                let (v, t) = match self.types.root(t) {
-                    BOOL => {
-                        let [yes, no] = ["True", "False"]
-                            .map(|s| self.ssa.literal(s.bytes().map(i64::from), TEXT));
-                        (self.ssa.select(v, yes, no, TEXT), TEXT)
-                    }
-                    t => (v, t),
+                self.resolve_argument((v, t))?;
+                let t = self.types.root(t);
+                let (v, t) = if t == BOOL {
+                    (self.flag_text(v), TEXT)
+                } else {
+                    (v, t)
                 };
                 if direct && t == F64 {
                     self.print_fixed(v)?;
@@ -189,6 +188,11 @@ impl Front<'_, '_> {
         } else {
             result.unwrap_or_else(|| self.ssa.literal([], TEXT))
         })
+    }
+
+    fn flag_text(&mut self, v: Val) -> Val {
+        let [yes, no] = ["True", "False"].map(|s| self.ssa.literal(s.bytes().map(i64::from), TEXT));
+        self.ssa.select(v, yes, no, TEXT)
     }
 
     fn interpolation(&mut self, v: Val, t: Ty, direct: bool) -> Option<Val> {
@@ -214,7 +218,16 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn text_method(&mut self, v: Val, next: u16) -> Option<Value> {
-        let value = match self.method(ty::STR)? {
+        let Some(op) = self.peek_method(ty::STR) else {
+            self.eat(Dot)?;
+            let entry = crate::standard::lookup(ty::STR, self.take(Ident)?)?;
+            self.eat(CallParen)?;
+            let def = self.library_def(entry)?;
+            return self.call(def, Some((v, TEXT)), next);
+        };
+        self.frame.at += 2;
+        self.eat(CallParen)?;
+        let value = match op {
             Op::ToUtf8 => (v, BYTES),
             Op::Size => (self.bound(v), NAT),
             Op::Split => {
@@ -297,9 +310,10 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<Val> {
-        let (v, t) = self.expr(next)?;
+        let v = self.expr(next)?;
+        let (v, t) = self.like(v, ty)?;
         let t = self.settle((v, t), ty)?;
-        self.types.unify(t, ty)?;
+        self.types.argument(t, ty)?;
         Some(v)
     }
 }

@@ -1,0 +1,28 @@
+# run: 0, 2, 3
+Suit : [Clubs, Hearts(Nat), Spades].(
+  equals : (Suit, Suit) -> Bool
+  hash_into : (Suit, h) -> h where Hasher(h)
+)
+
+Point = {x: Nat, y: Str}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  tuples = Map.of_list([((1, "a"), 5), ((2, "b"), 6), ((n, "b"), 7)])
+  suits = Map.of_list([(Clubs, 1), (Hearts(3), 2), (Hearts(4), 3), (Hearts(n + 1), 9)])
+  lists = Map.of_list([([1, 2], 1), ([1], 2), ([1, n], 3)])
+  integers = Map.empty.insert(-5, 1).insert(Int.of_nat(n), 3)
+  flags = Map.empty.insert(True, 1).insert(n > 2, 3)
+  points = Set.of_list([{x: 1, y: "a"}, {x: n, y: "a"}, {x: 2, y: "a"}])
+  sorted = SortedMap.of_list([((n, "b"), 1), ((2, "c"), 2), ((2, "a"), 3), ((1, "z"), 4)])
+  sizes = [
+    tuples.size(), suits.size(), lists.size(), integers.size(), flags.size(), points.size(),
+  ]
+  values = [
+    tuples.get((2, "b")).ok_or(0), suits.get(Hearts(3)).ok_or(0), lists.get([1, 2]).ok_or(0),
+  ]
+  order = sorted.to_list().map(|((x, y), z)| "${x}${y}${z},").fold("", |text, part| text.concat(part))
+  sizes = sizes.fold("", |text, x| "${text} ${x}")
+  values = values.fold("", |text, x| "${text} ${x}")
+  "${sizes}:${values}: ${order} ${suits == suits.insert(Spades, 1)}"
+))

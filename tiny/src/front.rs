@@ -1,8 +1,10 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! A caller finishes a callee first when its result picks a representation.
 
+mod boxed;
 mod cases;
 mod data;
+mod derive;
 mod host;
 mod lists;
 pub(super) mod loops;
@@ -17,9 +19,9 @@ mod update;
 use super::Diagnostic;
 use super::check::{
     BOOL, DATA, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR,
-    TUPLE, Types, U8, holds_numerals, integer, numerals,
+    TUPLE, TUPLES, Types, U8, holds_numerals, integer, numerals,
 };
-use super::index::{Def, DefId, Index, Type};
+use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
     Emitter,
     builder::{Builder, Resolution},
@@ -27,7 +29,8 @@ use crate::{
     ssa::{FunId, Val, narrow, wide},
 };
 pub(crate) use data::Data;
-use rustc_hash::FxHashMap;
+pub(crate) use derive::Derived;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
 
@@ -111,7 +114,9 @@ struct Frame<'a> {
     base: usize,
     arity: usize,
     state: Val,
-    outer: usize,  // end of locals a lambda cannot rebind
+    outer: usize, // end of locals a lambda cannot rebind
+    /// Whether the current pattern has to match every value.
+    certain: bool,
     fields: bool,  // small record parameters arrive one field at a time
     pending: bool, // a callee still has unresolved dependencies
     host: Option<&'a str>,
@@ -128,6 +133,7 @@ impl<'a> Frame<'a> {
             state: Val::NONE,
             outer: base,
             host: None,
+            certain: false,
             pending: false,
             fields: false,
         }
@@ -145,6 +151,8 @@ struct Closure {
 
 struct Front<'a, 's> {
     files: Vec<&'a Index<'a>>,
+    /// How many files come before the library definitions.
+    sources: usize,
     frame: Frame<'a>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
@@ -153,10 +161,17 @@ struct Front<'a, 's> {
     rests: Vec<cases::Rest<'a>>,
     /// Types with a constructor that contains a pointer, or that contain one.
     linked: Vec<bool>,
+    /// Functions whose results go through a type variable.
+    boxes: FxHashSet<DefId>,
+    /// Instances whose arguments leave some of the result's type open.
+    varied: FxHashSet<usize>,
+    /// Whether a type variable had no value yet.
+    loose: bool,
     consumers: Vec<(usize, u16, crate::standard::Op)>,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
     library: &'a patterns::Library,
+    layouts: &'a Layouts<'a>,
     heads: Vec<u32>, // first instance + 1, zero if unreachable
     extra: FxHashMap<(DefId, u32, Arg), u32>,
     args: Vec<Arg>,
@@ -175,19 +190,23 @@ struct Front<'a, 's> {
     emitter: &'s mut dyn Emitter,
 }
 
+/// The fields of every record, once they contain no `SCHEMA` types.
+type Layouts<'a> = std::cell::OnceCell<Vec<Vec<(&'a str, Ty)>>>;
+
 pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
 ) -> Result<Vec<u32>, Diagnostic> {
-    let file = &files[0];
+    let file = super::modules::entry(files);
     let entry = *file
         .names
         .get("main!")
-        .filter(|&&id| id.index() < file.defs.len())
+        .filter(|&&id| id.index().wrapping_sub(file.base) < file.defs.len())
         .ok_or("missing main!")?;
     let library = patterns::Library::default();
-    let mut p = Front::new(files, emitter, &library);
-    if p.run(entry).is_none() {
+    let layouts = Layouts::new();
+    let mut p = Front::new(files, emitter, &library, &layouts);
+    if p.resolve_fields().and_then(|()| p.run(entry)).is_none() {
         return Err(p.error());
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
@@ -207,17 +226,22 @@ impl<'a, 's> Front<'a, 's> {
         files: &'a [Index<'a>],
         emitter: &'s mut dyn Emitter,
         library: &'a patterns::Library,
+        layouts: &'a Layouts<'a>,
     ) -> Self {
         let n = files.iter().map(|f| f.defs.len()).sum();
         let data = files.iter().find_map(|f| f.data);
         Self {
             files: files.iter().collect(),
-            frame: Frame::new(&files[0], 0, 0, 0, 0),
+            sources: files.len(),
+            frame: Frame::new(super::modules::entry(files), 0, 0, 0, 0),
             inputs: vec![],
             spill: vec![],
             known: vec![],
             rests: vec![],
             linked: records::linked(files),
+            boxes: FxHashSet::default(),
+            varied: FxHashSet::default(),
+            loose: false,
             consumers: vec![],
             locals: vec![],
             types: Types::with_generics(
@@ -225,6 +249,7 @@ impl<'a, 's> Front<'a, 's> {
                 RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
             ),
             library,
+            layouts,
             heads: vec![0; n],
             extra: FxHashMap::default(),
             args: Vec::with_capacity(n),
@@ -310,6 +335,34 @@ impl<'a, 's> Front<'a, 's> {
         self.external(def)
     }
 
+    /// The file that declares a type. The first file has the built-in ones.
+    fn home(&self, t: Ty) -> Option<&'a Index<'a>> {
+        match t {
+            DATA => self.files[..self.sources]
+                .iter()
+                .copied()
+                .find(|f| f.data.is_some()),
+            TUPLES..=END_RECORD => Some(self.files[0]),
+            RECORD..TUPLES => {
+                let files = &self.files[1..self.sources];
+                let i = files.partition_point(|f| f.record_base <= t);
+                Some(files[i.checked_sub(1)?])
+            }
+            _ => None,
+        }
+    }
+
+    fn constructors(&self, t: Ty) -> impl Iterator<Item = &'a Constructor<'a>> + Clone + use<'a> {
+        let all = self.home(t).map_or(&[][..], |f| &f.constructors);
+        all.iter().filter(move |c| c.ty == t)
+    }
+
+    /// The method of a type that the program or the library declares.
+    fn method_named(&self, t: Ty, name: &str) -> Option<DefId> {
+        let methods = self.home(t)?.methods.iter().find(|m| m.ty == t)?;
+        methods.names.get(name).copied()
+    }
+
     fn external(&self, id: DefId) -> (&'a Index<'a>, Def) {
         let def = id.index();
         let file = self.files[self.files.partition_point(|f| f.base <= def) - 1];
@@ -366,7 +419,11 @@ impl<'a, 's> Front<'a, 's> {
             let args = self.declared_arguments(def, args)?;
             return self.keyed(def, &args);
         }
-        self.keyed(def, args)
+        let (id, t) = self.keyed(def, args)?;
+        if self.varied.contains(&id) {
+            return Some((id, self.types.varied(t)));
+        }
+        Some((id, t))
     }
 
     fn keyed(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
@@ -380,8 +437,10 @@ impl<'a, 's> Front<'a, 's> {
         let current = &self.instances[self.frame.id];
         // A list of numerals can become a list of one integer type.
         let widens = |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
-        let recursive = current.def == def;
-        if recursive && !self.args[current.args()].iter().zip(args).any(widens) {
+        // Comparing a tuple can compare a tuple inside it.
+        let current_args = &self.args[current.args()];
+        let recursive = current.def == def && (Derived::of(def).is_none() || current_args == args);
+        if recursive && !current_args.iter().zip(args).any(widens) {
             return self.reuse(self.frame.id, args, true);
         }
         let id = self.instances.len();
@@ -522,7 +581,7 @@ impl<'a, 's> Front<'a, 's> {
             }
         }
         let base = self.locals.len();
-        if file.tokens[d.start()].kind == faun_syntax::lex::Kind::Bar {
+        if self.closures.contains_key(&def) {
             for i in self.closures[&def].env.clone() {
                 let (name, arg) = self.environment[wide(i)];
                 self.locals
@@ -547,7 +606,7 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn finish_result(&mut self, id: usize, value: Value) -> Option<Value> {
-        let (body, ty) = value;
+        let (body, ty) = self.returned(id, value)?;
         let result = self.instances[id].result;
         let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
@@ -591,7 +650,10 @@ impl<'a, 's> Front<'a, 's> {
         let old = self.frame;
         let (file, d) = self.definition(self.instances[id].def);
         self.begin_function(id, file, d)?;
-        let value = self.clauses(d)?;
+        let value = match Derived::of(self.instances[id].def) {
+            Some(derived) => self.derive(id, derived)?,
+            None => self.clauses(d)?,
+        };
         let result = self.finish_result(id, value)?;
         if d.signature != 0
             && self.args[self.instances[id].args()]

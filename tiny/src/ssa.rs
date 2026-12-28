@@ -432,7 +432,6 @@ routines! {
     KeepState(ANY, U64) -> U64,
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
-    EqualValues(ANY, ANY, INDEX) -> BOOL,
     Cell(INDEX) -> ANY,
     SortNumbers(LIST, NATS) -> LIST,
 }

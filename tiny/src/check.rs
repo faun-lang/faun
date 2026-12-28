@@ -13,16 +13,11 @@ macro_rules! tags {
         tags!($name + 1; $($rest),*);
     };
 }
-tags!(1; RANGE, FOUND, DATA, PAIR, EMPTY, TEXT, TEXTS, STATUS, TUPLE);
-
-// -1 represents a missing index, list or record. Fallible list tags
-// have the same order as INTS through BYTES.
-tags!(TUPLE + 1; TRY_NAT, TRY_INTS);
-tags!(TRY_INTS + 2; TRY_BYTES, TRY_PAIR);
+tags!(1; RANGE, DATA, PAIR, EMPTY, TEXT, TEXTS, STATUS, TUPLE, TRY_PAIR, FAILED);
 
 // Each layer, starting at the element itself, has one slot per
 // scalar type and record layout. Wrapping a type adds one stride.
-tags!(TRY_PAIR + 1; INT, NAT, U8, U16, U32, U64, NUM, F64, BOOL, RECORD);
+tags!(FAILED + 1; INT, NAT, U8, U16, U32, U64, NUM, F64, BOOL, RECORD);
 pub(super) const END_RECORD: Ty = RECORD + 2047;
 pub(super) const STRIDE: Ty = END_RECORD + 1 - INT;
 pub(super) const INTS: Ty = INT + STRIDE;
@@ -35,9 +30,25 @@ pub(super) const RECORDS: Ty = RECORD + STRIDE;
 pub(super) const END_RECORDS: Ty = END_RECORD + STRIDE;
 pub(super) const END_LIST: Ty = INTS + 4 * STRIDE - 1;
 pub(super) const ROWS: Ty = END_LIST + 1;
-pub(super) const TRY_RECORD: Ty = ROWS + 1;
-pub(super) const LAST: Ty = TRY_RECORD + END_RECORD - RECORD;
+/// A result has the tag of its value plus this. -1 stands for an error.
+pub(super) const TRY: Ty = ROWS + 1;
+pub(super) const TRY_NAT: Ty = TRY + NAT;
+/// The last record types are for tuples with 0 to 8 members, then for a result
+/// whose value isn't known yet.
+pub(super) const TUPLES: Ty = END_RECORD - 9;
+pub(super) const RESULT: Ty = END_RECORD;
+pub(super) const LAST: Ty = TRY + END_LIST;
 const _: () = assert!(LAST < 0xfffe);
+
+/// The generic type of tuples with `n` members.
+pub(super) fn tuple(n: usize) -> Option<Ty> {
+    (n <= 8).then(|| TUPLES + narrow(n))
+}
+
+/// How many members a tuple type has.
+pub(super) fn members(t: Ty) -> Option<usize> {
+    (TUPLES..RESULT).contains(&t).then(|| wide(t - TUPLES))
+}
 
 /// The first type of a record whose uses can still decide its numerals.
 const OPEN: Ty = 1 << 30;
@@ -92,23 +103,20 @@ pub(super) fn leaf(t: Ty) -> Ty {
 }
 
 pub(super) const fn word_equality(t: Ty) -> bool {
-    matches!(t, BYTES..=LONGS | FLAGS)
+    matches!(t, TEXT | BYTES..=LONGS | FLAGS)
 }
 
 pub(super) const fn result(t: Ty) -> Option<Ty> {
     Some(match t {
-        NAT | NUM => TRY_NAT,
-        INTS..=BYTES => t - INTS + TRY_INTS,
-        RECORD..=END_RECORD => t - RECORD + TRY_RECORD,
+        NUM => TRY_NAT,
+        NAT | U8 | U16 | U32 | BOOL | TEXT | TEXTS | RECORD..=END_LIST => TRY + t,
         _ => return None,
     })
 }
 
 pub(super) const fn payload(t: Ty) -> Option<Ty> {
     Some(match t {
-        TRY_NAT => NAT,
-        TRY_INTS..=TRY_BYTES => t - TRY_INTS + INTS,
-        TRY_RECORD..=LAST => t - TRY_RECORD + RECORD,
+        TRY..=LAST => t - TRY,
         _ => return None,
     })
 }
@@ -251,15 +259,32 @@ impl Types {
         }
     }
     pub(super) fn is_generic(&self, layout: Ty) -> bool {
-        self.generics.declared.iter().any(|g| g.0 == layout)
+        self.parameters(layout) > 0
+    }
+    fn parameters(&self, layout: Ty) -> usize {
+        match layout {
+            RESULT => 1,
+            TUPLES..RESULT => wide(layout - TUPLES),
+            _ => {
+                let mut declared = self.generics.declared.iter();
+                declared.find(|g| g.0 == layout).map_or(0, |g| g.1)
+            }
+        }
+    }
+    /// Whether a list's own type leaves out some of this type of its items.
+    pub(super) fn decides(&self, root: Ty) -> bool {
+        Self::is_open(root) || self.has_arguments(root)
     }
     pub(super) fn has_arguments(&self, t: Ty) -> bool {
-        let made = self.generics.first..=END_RECORD;
+        let made = self.generics.first..TUPLES;
         made.contains(&t) || t >= OPEN && self.is_generic(self.records[wide(t - OPEN)].layout)
     }
     /// The declared type that has the constructors and methods of `t`.
     pub(super) fn template(&mut self, t: Ty) -> Ty {
         let t = self.layout(t);
+        if payload(t).is_some() {
+            return RESULT;
+        }
         let i = wide(t.wrapping_sub(self.generics.first));
         self.generics.applied.get(i).map_or(t, |a| a.0)
     }
@@ -272,24 +297,55 @@ impl Types {
             (t <= LAST && !self.is_generic(t)).then_some(())?;
             args.push(t);
         }
-        let key = (self.records[i].layout, args);
+        if self.records[i].layout != RESULT {
+            return self.instance((self.records[i].layout, args));
+        }
+        // A number that can have any bits needs a place of its own.
+        result(args[0]).or_else(|| result(self.instance((TUPLES + 1, args))?))
+    }
+    fn instance(&mut self, key: (Ty, Vec<Ty>)) -> Option<Ty> {
         let all = &mut self.generics.applied;
         let at = all.iter().position(|a| *a == key).unwrap_or_else(|| {
             all.push(key);
             all.len() - 1
         });
         let t = self.generics.first + narrow(at);
-        (t <= END_RECORD).then_some(t)
+        (t < TUPLES).then_some(t)
     }
     pub(super) fn apply(&mut self, template: Ty, args: &[Ty]) -> Ty {
         let t = self.open_record(template, args.iter().map(|&a| (a, a)).collect());
         self.layout(t);
         self.root(t)
     }
+    /// Whether an argument of a type is a number of any type, or isn't known.
+    pub(super) fn unsettled(&mut self, t: Ty) -> bool {
+        let root = self.root(t);
+        root >= OPEN
+            && self.has_arguments(root)
+            && self.given(root).into_iter().flatten().any(|t| {
+                let t = self.root(t);
+                variable(t) || self.unsettled(t)
+            })
+    }
+    /// The type of another value from a function whose arguments leave some of it
+    /// open, such as `empty : Map(k, v)`.
+    pub(super) fn varied(&mut self, t: Ty) -> Ty {
+        let root = self.root(t);
+        if variable(root) {
+            return self.var(self.undecided(root));
+        }
+        if !self.has_arguments(root) || root < OPEN {
+            return root;
+        }
+        let layout = self.records[wide(root - OPEN)].layout;
+        let args = self.given(root).unwrap_or_default();
+        let fields = args.into_iter().map(|t| self.varied(t)).map(|t| (t, t));
+        let fields = fields.collect();
+        self.open_record(layout, fields)
+    }
     /// The arguments of a value with a generic type.
     pub(super) fn arguments(&mut self, t: Ty, template: Ty) -> Option<Vec<Ty>> {
-        let declared = self.generics.declared.iter().find(|g| g.0 == template)?;
-        let count = declared.1;
+        let count = self.parameters(template);
         let root = self.root(t);
         if variable(root) {
             let args: Vec<_> = (0..count).map(|_| self.fresh()).collect();
@@ -307,8 +363,13 @@ impl Types {
             let fields = &self.records[wide(root - OPEN)].fields;
             return Some(fields.iter().map(|f| f.0).collect());
         }
-        let i = root.checked_sub(self.generics.first)?;
-        Some(self.generics.applied.get(wide(i))?.1.clone())
+        let value = payload(root);
+        let i = wide(value.unwrap_or(root).wrapping_sub(self.generics.first));
+        match (self.generics.applied.get(i), value) {
+            (Some((_, args)), None) => Some(args.clone()),
+            (Some((template, args)), _) if *template == TUPLES + 1 => Some(args.clone()),
+            (_, value) => Some(vec![value?]),
+        }
     }
     /// Numerals that decide an argument of a generic type are naturals.
     pub(super) fn fix(&mut self, t: Ty) -> Option<Ty> {
@@ -386,7 +447,7 @@ impl Types {
 
     pub(super) fn argument(&mut self, actual: Ty, expected: Ty) -> Option<()> {
         match (actual, expected) {
-            (EMPTY, INTS..=END_LIST) => Some(()),
+            (EMPTY, INTS..=END_LIST | TEXTS) => Some(()),
             _ => self.unify(actual, expected),
         }
     }
@@ -421,13 +482,13 @@ impl Types {
             OPEN.. => return self.unify_record(low, high),
             NUM if integer(low) => return Some(()),
             _ if holds_numerals(high, low) => return Some(()),
-            TRY_NAT..=TRY_PAIR | TRY_RECORD..=LAST => "incompatible result",
+            TRY..=LAST | TRY_PAIR | FAILED => "incompatible result",
             TEXT..=STATUS => "incompatible text or stream type",
             DATA => "incompatible recursive type",
             F64 => "expected F64",
             RECORD..=END_RECORD => "expected a record",
             PAIR => "expected a pair",
-            RANGE | FOUND | INTS..=ROWS | EMPTY => "incompatible list types",
+            RANGE | INTS..=ROWS | EMPTY => "incompatible list types",
             U32 => "expected U32",
             U16 => "expected U16",
             U8 => "expected U8",
@@ -466,17 +527,17 @@ impl Types {
     // A constraint on a forward call can be checked once the callee is read.
     fn require(&mut self, t: Ty, need: Need) -> Option<()> {
         let pointer = matches!(t, DATA | RECORD..=ROWS | EMPTY | TEXT..=STATUS |
-            TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST | OPEN..);
+            TRY..=LAST | OPEN..);
         match need {
             Need::Declared if t < OPEN || self.fields_agree(t) => (),
             Need::Declared => return self.fail("a record of numerals needs a type"),
-            Need::List if matches!(t, INTS..=END_LIST | EMPTY) => (),
+            Need::List if matches!(t, INTS..=END_LIST | EMPTY | TEXTS) => (),
             Need::List => return self.fail("expected a list"),
             _ if integer(t) || self.undecided(t) => (),
             _ if variable(t) => self.pending.push((t, need)),
             Need::Number(true) if t == F64 => (),
             Need::Number(_) => return self.fail("expected a number"),
-            Need::Field(_) if matches!(t, BOOL | F64 | FOUND) => (),
+            Need::Field(_) if matches!(t, BOOL | F64) => (),
             Need::Field(true) if pointer => (),
             Need::Field(_) => return self.fail("expected a scalar value"),
         }

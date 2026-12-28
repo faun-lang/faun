@@ -96,7 +96,7 @@ main!(host) -> host.run!(|{args}| (
   "${Two(2, 3) is (One(a) then a)}"
 ))
 
-# error: expected Nat at main.fn:23:42
+# error: expected an integer at main.fn:23:42
 Tree(a) : [Empty, Node(Tree(a), a, Tree(a))].(
   insert : (Tree(a), a) -> Tree(a) where Ordered(a)
   insert(Empty, item) -> Node(Empty, item, Empty)

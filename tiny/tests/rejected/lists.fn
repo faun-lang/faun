@@ -48,7 +48,7 @@ main!(host) -> host.run!(|{args}| (
   "${( (a, b, c) = if n == 0 then (1, 2, 3) else (4, 5, 6, 7) a )}"
 ))
 
-# error: invalid or unsupported expression at main.fn:3:27
+# error: expected another type at main.fn:3:25
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${List.range(n).map(|(x, y)| x).size()}"
@@ -64,7 +64,7 @@ main!(host) -> host.run!(|{args}| (
 make(n) -> List.repeat(True, n)
 main!(h) -> h.run!(|{args}| if make(1) == make(1) then "1" else "2")
 
-# error: invalid or unsupported expression at main.fn:3:62
+# error: expected a tuple at main.fn:3:62
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${( (a, b, c) = if n == 0 then (1, 2, 3) else (4, (5, 6)) a )}"

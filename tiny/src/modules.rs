@@ -1,12 +1,15 @@
 //! Load each sibling once. Link imports after indexing every module so
 //! cycles can refer to functions whose bodies have not yet been read.
 use crate::{
-    Diagnostic, Emitter, Target, front,
-    index::{Index, index},
+    Diagnostic, Emitter, Target,
+    check::Ty,
+    front,
+    index::{Index, Prelude, index},
+    standard::{MODULES, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
-use faun_syntax::ast::{Export, Exposure, Imported, Item, Module, Name};
+use faun_syntax::ast::{self, Export, Exposure, Imported, Item, Name};
 use faun_syntax::lex::{self, Kind, Token};
 use rustc_hash::FxHashMap;
 use std::{
@@ -23,17 +26,18 @@ pub(super) struct Package<'a> {
     files: Vec<File<'a>>,
     imports: Vec<(usize, usize, Name, Exposure)>,
     exports: Vec<(usize, Export)>,
+    library: Vec<(usize, File<'a>)>,
 }
 
 struct File<'a> {
     source: Cow<'a, str>,
     tokens: Vec<Token>,
     body: usize,
-    parsed: Option<Box<Module>>,
+    parsed: Option<Box<ast::Module>>,
 }
 
 #[cfg(test)]
-fn syntax(path: &Path, source: &str) -> Result<(Module, Vec<Token>)> {
+fn syntax(path: &Path, source: &str) -> Result<(ast::Module, Vec<Token>)> {
     faun_syntax::parse_with_tokens(source).map_err(|errors| diagnostic(path, source, errors))
 }
 
@@ -58,6 +62,7 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         package.add(Cow::Owned(text))?;
     }
+    package.read_library()?;
     Ok(package)
 }
 
@@ -71,6 +76,33 @@ impl<'a> Package<'a> {
             return result;
         }
         compile(&self.index(true)?, target)
+    }
+
+    /// Read the library modules whose types the program names.
+    fn read_library(&mut self) -> Result<()> {
+        let mut used = [false; MODULES.len()];
+        for file in &self.files {
+            for t in file.tokens.iter().filter(|t| t.kind == Kind::TypeIdent) {
+                if let Some(i) = module(t.text(&file.source)) {
+                    used[i] = true;
+                }
+            }
+        }
+        for (i, module) in MODULES.iter().enumerate().rev() {
+            if used[i] {
+                module.needs.iter().for_each(|&n| used[n] = true);
+            }
+        }
+        for (i, module) in MODULES.iter().enumerate().filter(|m| used[m.0]) {
+            let file = File {
+                source: Cow::Borrowed(module.source),
+                tokens: lex::lex(module.source).map_err(|e| e.to_string())?,
+                body: 0,
+                parsed: None,
+            };
+            self.library.push((i, file));
+        }
+        Ok(())
     }
 
     fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
@@ -105,7 +137,7 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
-    fn link_names(&mut self, id: usize, source: &str, ast: &Module) -> Result<()> {
+    fn link_names(&mut self, id: usize, source: &str, ast: &ast::Module) -> Result<()> {
         for item in &ast.items {
             match item {
                 Item::Exports(list) => self
@@ -135,31 +167,35 @@ impl<'a> Package<'a> {
 
     /// `general` stores every declared type in the same way.
     pub(super) fn index(&self, general: bool) -> Result<Vec<Index<'_>>> {
-        let mut scopes = Vec::with_capacity(self.files.len());
-        let mut base = 0;
-        let mut record_base = crate::check::RECORD;
+        let general = general || !self.library.is_empty();
+        let mut scopes = Vec::with_capacity(1 + self.library.len() + self.files.len());
+        scopes.push(Index::builtin());
+        let mut next = (scopes[0].defs.len(), crate::check::RECORD);
+        let mut prelude = Prelude::default();
+        for (i, file) in &self.library {
+            let module = &MODULES[*i];
+            let mut scope = file.index(Path::new(module.name), next, true, &prelude)?;
+            scope.library = true;
+            for &(from, name) in module.imports {
+                let from = 1 + self.library.iter().position(|m| m.0 == from).unwrap_or(0);
+                let imported: &Index<'_> = &scopes[from];
+                scope.names.insert(name, imported.names[name]);
+            }
+            scope.publish(module, &mut prelude);
+            next = scope.end();
+            scopes.push(scope);
+        }
+        let first = scopes.len();
         for (file, path) in self.files.iter().zip(&self.paths) {
-            let source = &file.source;
-            let tokens = &file.tokens[file.body..];
-            let scope = if file.parsed.is_none()
-                && let Some(scope) = index(source, tokens, base, path, record_base, general)
-            {
-                scope
-            } else {
-                let mut scope = Index::new(path, source, tokens, base, record_base, general);
-                scope.names.reserve(tokens.len() / 16);
-                scope.read(tokens, file.parsed.as_deref(), Vec::new())?;
-                scope
-            };
-            base += scope.defs.len();
-            record_base += crate::ssa::narrow(scope.records.len());
+            let scope = file.index(path, next, general, &prelude)?;
+            next = scope.end();
             scopes.push(scope);
         }
         if scopes.iter().filter(|s| s.data.is_some()).count() > 1 {
             return self.index(true);
         }
 
-        self.link(&mut scopes)?;
+        self.link(&mut scopes[first..])?;
         Ok(scopes)
     }
 
@@ -192,10 +228,45 @@ impl<'a> Package<'a> {
     }
 }
 
+impl File<'_> {
+    fn index<'a>(
+        &'a self,
+        path: &'a Path,
+        (base, record_base): (usize, Ty),
+        general: bool,
+        prelude: &Prelude<'a>,
+    ) -> Result<Index<'a>> {
+        let source = &self.source;
+        let tokens = &self.tokens[self.body..];
+        if self.parsed.is_none()
+            && let Some(scope) = index(source, tokens, base, path, record_base, general, prelude)
+        {
+            return Ok(scope);
+        }
+        let mut scope = Index::new(
+            path,
+            source,
+            tokens,
+            base,
+            record_base,
+            general,
+            prelude.clone(),
+        );
+        scope.names.reserve(tokens.len() / 16);
+        scope.read(tokens, self.parsed.as_deref(), Vec::new())?;
+        Ok(scope)
+    }
+}
+
 fn compile(files: &[Index<'_>], target: &dyn Target) -> Result<Box<dyn Emitter>> {
-    let mut emitter = target.begin(files[0].source.len());
+    let mut emitter = target.begin(entry(files).source.len());
     check(files, &mut *emitter)?;
     Ok(emitter)
+}
+
+/// The file that declares `main!`. It follows the library's modules.
+pub(super) fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
+    files.iter().find(|f| !f.library).expect("a main file")
 }
 
 /// Emit every function that the program reaches, and check the syntax of the rest.
@@ -251,8 +322,8 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
     assert!(package.files[0].parsed.is_none());
     let original = package.files[0].tokens.as_ptr();
     let files = package.index(false).unwrap();
-    assert_eq!(files[0].tokens.as_ptr(), original);
-    assert_eq!(files[0].defs.len(), 2);
+    assert_eq!(entry(&files).tokens.as_ptr(), original);
+    assert_eq!(entry(&files).defs.len(), 2);
 }
 
 #[test]
@@ -309,13 +380,16 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
     let package = load("test.fn", source).unwrap();
     let files = package.index(false).unwrap();
-    let file = &files[0];
+    let file = &entry(&files);
     let deferred = file.unchecked.unwrap();
     assert_eq!(deferred, 6);
-    let signature = |name: &str| file.signature(file.defs[file.names[name].index()]).unwrap();
+    let signature = |name: &str| {
+        file.signature(file.defs[file.names[name].index() - file.base])
+            .unwrap()
+    };
     assert_eq!(signature("read").args.len(), 1);
     assert_eq!(signature("c").args.len(), 2);
-    assert!(file.names["b"].index() < deferred);
+    assert!(file.names["b"].index() - file.base < deferred);
     build(source).unwrap();
     for bad in [
         source.replace("value: Nat", "value:"),
@@ -363,8 +437,8 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
     let package = load("test.fn", source).unwrap();
     let files = package.index(false).unwrap();
-    assert_eq!(files[0].unchecked, Some(4));
-    assert_eq!(files[0].defs.len(), 7);
+    assert_eq!(entry(&files).unchecked, Some(4));
+    assert_eq!(entry(&files).defs.len(), 7);
     build(source).unwrap();
     assert!(build(&source.replace("missing(z)", "z + ")).is_err());
     assert!(build(&format!("{source} # \u{202e}")).is_err());

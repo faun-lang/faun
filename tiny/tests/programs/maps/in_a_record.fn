@@ -1,0 +1,29 @@
+# run: 0, 3, 40
+Ledger = {unpaid: Map(Nat, Nat), sent: Nat}
+
+Accounts = Map(U64, U64)
+
+Queue = {due: SortedMap((U64, Nat), {}), times: List(U64)}
+
+send : Ledger -> Ledger
+send(ledger) -> {unpaid: ledger.unpaid.insert(ledger.sent, 7), sent: ledger.sent + 1}
+
+deposit : (Accounts, Nat) -> Accounts
+deposit(accounts, i) -> accounts.update_or(U64.wrap(i % 7), 100, |balance| balance + U64.wrap(i))
+
+add : (Queue, Nat) -> Queue
+add({due, times}, i) -> {
+  due: due.insert((U64.wrap(i * 7 % 13), i), {}), times: times.set(i, U64.wrap(i)),
+}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  ledger = n.times({unpaid: Map.empty, sent: 0}, send)
+  accounts = List.range(n).fold(Map.empty, deposit)
+  (total, checksum) = accounts.fold((0, 0), |(total, checksum), number, balance|
+    (total + balance, checksum + number * balance)
+  )
+  queue = List.range(n).fold({due: SortedMap.empty, times: List.repeat(0, n)}, add)
+  ((time, task), _) = queue.due.first().ok_or(((9, 9), {}))
+  "${ledger.unpaid.size()} ${total} ${checksum} ${queue.due.size()} ${time} ${task} ${queue.times.sum()}"
+))

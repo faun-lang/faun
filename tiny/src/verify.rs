@@ -3,9 +3,9 @@
 use super::{
     Diagnostic, Emitter,
     check::{
-        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FLAGS, FOUND, INT, INTS, LAST, LONGS, NAT, NATS,
-        NUM, NUMS, RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TRY_BYTES, TRY_INTS,
-        TRY_NAT, TRY_RECORD, Ty, U8, U16, U32, U64, inner, payload,
+        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FLAGS, INT, INTS, LONGS, NAT, NATS, NUM, NUMS,
+        RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64,
+        inner, payload,
     },
     front::loops::item,
     modules,
@@ -76,16 +76,16 @@ macro_rules! require {
 /// such lists.
 fn fits(actual: Ty, expected: Ty) -> bool {
     if let (Some((a, m)), Some((b, n))) = (layers(actual), layers(expected)) {
-        return m == n && (a == b || a == NUMS || b == NUMS);
+        return m == n && (a == b || a == NUMS || b == NUMS || tuples(a - STRIDE, b - STRIDE));
     }
-    let layout = |t| match t {
-        INT | NAT | RANGE | TRY_NAT => NAT,
-        BOOL | U64 | U32 | U16 | U8 | FOUND | STATUS => U64,
-        TRY_RECORD..=LAST => payload(t).unwrap(),
+    let layout = |t| match payload(t).unwrap_or(t) {
+        INT | NAT | RANGE => NAT,
+        BOOL | U64 | U32 | U16 | U8 | STATUS => U64,
         t => t,
     };
     let (a, b) = (layout(actual), layout(expected));
     a == b
+        || tuples(a, b)
         || actual == Repr::NEVER.ty()
         || expected == ANY
         || a == U64 && b == NAT
@@ -97,13 +97,17 @@ fn fits(actual: Ty, expected: Ty) -> bool {
         || b == ROWS && item(a).is_some_and(list)
 }
 
+/// A list can be made before the types of the tuples in it are known.
+fn tuples(a: Ty, b: Ty) -> bool {
+    record(a) && record(b) && a.max(b) >= TUPLES
+}
+
 /// The layout of the innermost lists, and how many lists hold them. A string
 /// is a list of its bytes.
 fn layers(t: Ty) -> Option<(Ty, Ty)> {
-    let t = match t {
+    let t = match payload(t).unwrap_or(t) {
         TEXT => BYTES,
         TEXTS => BYTES + STRIDE,
-        TRY_INTS..=TRY_BYTES => payload(t)?,
         t => t,
     };
     let (t, n) = inner(t)?;
@@ -115,8 +119,8 @@ fn layers(t: Ty) -> Option<(Ty, Ty)> {
     Some((t, n))
 }
 
-const fn list(t: Ty) -> bool {
-    matches!(t, INTS..=ROWS | EMPTY | TEXT | TEXTS | TRY_INTS..=TRY_BYTES)
+fn list(t: Ty) -> bool {
+    matches!(payload(t).unwrap_or(t), INTS..=ROWS | EMPTY | TEXT | TEXTS)
 }
 
 /// A successful result has the representation of its payload.
@@ -302,7 +306,15 @@ impl Program {
             // A constructor without fields is a literal too.
             Inst::Literal(..) => list(f.ty(v)) || record(f.ty(v)),
             Inst::Length(x) => list(f.ty(x)) && is(v, U64),
-            Inst::Read(list, at) => is(at, INDEX) && item(f.ty(list)).is_some_and(|t| is(v, t)),
+            Inst::Read(list, at) => {
+                // Strings are compared as lists of bytes.
+                let list = if f.ty(list) == TEXT {
+                    BYTES
+                } else {
+                    f.ty(list)
+                };
+                is(at, INDEX) && item(list).is_some_and(|t| is(v, t))
+            }
             Inst::Store(to, at, x) => {
                 // Slot -1 is the length. A record's fields have their own types.
                 let fits = match item(f.ty(to)) {
@@ -374,7 +386,11 @@ impl Program {
             }
             Inst::Global(slot) => {
                 let id = self.constants.get(usize::from(slot).wrapping_sub(1));
-                id.is_some_and(|id| self.returns(*id, f.ty(v)))
+                // Each use of a generic constant has a type of its own.
+                id.is_some_and(|id| {
+                    let result = self.functions[id].result(0);
+                    self.returns(*id, f.ty(v)) || record(f.ty(v)) && result.is_some_and(record)
+                })
             }
             Inst::Call(callee, args) => {
                 let g = &self.functions[&callee.index()];

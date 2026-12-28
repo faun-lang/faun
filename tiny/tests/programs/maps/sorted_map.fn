@@ -1,0 +1,12 @@
+# run: 0, 3, 200
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  all = List.range(n).fold(SortedMap.empty, |map, i| map.insert(i * 37 % 101, i * n))
+  some = List.range(30).fold(all, |map, i| map.remove(i * 3))
+  sum = some.fold(0, |sum, key, value| sum * 3 % 1000003 + key * value)
+  letters = SortedMap.of_list([("b", 1), ("a", 2), ("c", 3)])
+  text = letters.to_list().map(|(letter, count)| "${letter}${count}").fold("", |text, part| text.concat(part))
+  near = all.range(3, 9).map(|(key, value)| key + value).sum()
+  (first, value) = all.first().ok_or((7, 8))
+  "${all.size()} ${some.size()} ${sum} ${text} ${near} ${first} ${value} ${all.get(10).ok_or(5)}"
+))

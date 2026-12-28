@@ -1,0 +1,27 @@
+# run: 0, 3, 30
+Point = {x: Nat, y: Nat}
+
+Size : {width: Nat, height: Nat}.(
+  area : Size -> Nat
+  area(Size({width, height})) -> width * height
+
+  grown : (Size, Nat) -> Size
+  grown(Size({width, height}), n) -> Size({width: width + n, height})
+)
+
+same : (Point, Point) -> Bool
+same(p, q) -> p == q
+
+step : (Set(Point), Nat) -> Set(Point)
+step(seen, i) -> seen.insert({x: i % 3, y: i % 2})
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  seen = List.range(n).fold(Set.empty, step)
+  p = {x: n, y: 3}
+  sizes = [Size({width: n, height: 2}), Size({width: 3, height: 4})]
+  areas = sizes.map(.grown(n)).map(.area()).sum()
+  first = SortedMap.empty.insert((n, 2), p).insert((1, 5), {x: 9, y: 9}).get((1, 5)).ok_or(p)
+  turned = same(p, {x: 3, y: n})
+  "${seen.size()} ${turned} ${same(p, p)} ${areas} ${first.x}"
+))

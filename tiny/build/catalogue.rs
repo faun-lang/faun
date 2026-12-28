@@ -2,10 +2,12 @@
 
 #[path = "intrinsics.rs"]
 mod intrinsics;
+#[path = "packed.rs"]
+mod packed;
 use crate::hash::hash;
 use faun_syntax::ast::{
-    Arrow, Clause, DataDecl, DataRepresentation, ExprId, Imported, Item, MethodItem, Pattern,
-    SignatureDecl, Tree, Type,
+    Arrow, Clause, DataDecl, DataRepresentation, ExprId, ExprKind, Imported, Item, MethodItem,
+    Pattern, SignatureDecl, Tree, Type,
 };
 use faun_syntax::visit::{self, Visit};
 use intrinsics::Rules;
@@ -51,11 +53,15 @@ struct Lambdas<'a> {
 
 impl Visit for Lambdas<'_> {
     fn expr(&mut self, tree: &Tree, id: ExprId) {
-        if let faun_syntax::ast::ExprKind::Lambda(params, _) = tree[id].kind {
+        let arity = match tree[id].kind {
+            ExprKind::Lambda(params, _) => Some(params.len()),
+            ExprKind::Section(_) => Some(1),
+            _ => None,
+        };
+        if let Some(arity) = arity {
             let span = tree[id].span;
             let at = |i| i - self.original + self.packed;
-            self.spans
-                .push((at(span.start), at(span.end), params.len()));
+            self.spans.push((at(span.start), at(span.end), arity));
         }
         visit::walk_expr(self, tree, id);
     }
@@ -88,6 +94,14 @@ fn matches_head(tree: &Tree, clause: &Clause) -> bool {
         .any(|&p| matches!(tree[p], List { .. } | Number { .. } | Constructor { .. }))
 }
 
+/// Whether a clause reads the number in a word or the bytes of a string.
+fn unwraps(tree: &Tree, text: &str, clause: &Clause) -> bool {
+    tree[clause.patterns].iter().any(|&p| {
+        matches!(tree[p], Pattern::Constructor { name, .. }
+            if matches!(name.text(text), "Str" | "U8" | "U16" | "U32" | "U64"))
+    })
+}
+
 fn write_entry(
     id: usize,
     row: &Row,
@@ -106,6 +120,7 @@ fn write_entry(
     let callable = pure && arity > 0 && !clauses.is_empty();
     let slot = if callable { id } else { 0 };
     let matched = clauses.first().is_some_and(|c| matches_head(tree, c));
+    let cases = clauses.iter().any(|c| unwraps(tree, &file.text, c));
     let start = text.len();
     text.push_str(&file.module);
     let body = text.len();
@@ -118,8 +133,8 @@ fn write_entry(
     writeln!(
         source,
         "Entry {{ slot:{slot}, lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
-        module_len:{}, source_len:{}, arity:{arity}, op:{op}, \
-        matched:{matched} }},",
+        module_len:{}, source_len:{}, arity:{arity}, op:{op}, matched:{matched}, \
+        cases:{cases} }},",
         spans.len(),
         keys.len(),
         row.key.len(),
@@ -357,6 +372,8 @@ pub(crate) fn generate() {
     let (mut rows, mut rules) = definitions_and_rules(&files);
     let mut source = operations(&mut rules, &mut rows);
     entries(&mut source, &rows);
+    let prelude = files.iter().find(|f| f.module == "prelude");
+    packed::write(&mut source, &files, prelude.expect("library prelude"));
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",
