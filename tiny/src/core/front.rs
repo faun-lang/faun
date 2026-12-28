@@ -256,7 +256,7 @@ impl<'a> Front<'a, '_> {
         }
         for (&a, &b) in prior.iter().zip(args) {
             match (a, b) {
-                (Arg::Data(crate::check::U32), Arg::Data(INT)) => (),
+                (Arg::Data(crate::check::U16 | crate::check::U32), Arg::Data(INT)) => (),
                 (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
                 _ if a == b => (),
                 _ => return None,

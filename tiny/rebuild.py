@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from lists import output, source
 
 methods = "range get map sum select from_utf8 try_map ok_or times size wrap".split()
-types = "List Nil Cons Nat Zero Succ Bool True False Int Pos NegSucc U8 U32 U64 F64 Result Ok Error Host Stdout Stdin Str".split()
+types = "List Nil Cons Nat Zero Succ Bool True False Int Pos NegSucc U8 U16 U32 U64 F64 Result Ok Error Host Stdout Stdin Str".split()
 program = source('''xs = List.range(n).map(|x| x + 1)
   head = xs.first().ok_or(0)
   selected = (n > 3).select(9, 8)

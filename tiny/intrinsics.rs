@@ -35,7 +35,7 @@ impl<'a> Rules<'a> {
         name: &'a str,
         clauses: impl Iterator<Item = Words<'a>>,
     ) {
-        if matches!(owner, "list" | "nat" | "u8" | "u32" | "u64" | "str")
+        if matches!(owner, "list" | "nat" | "u8" | "u16" | "u32" | "u64" | "str")
             || self.types.contains_key(owner)
         {
             self.bodies.insert((owner, name), clauses.collect());
@@ -170,6 +170,12 @@ impl<'a> Rules<'a> {
             ("U64", "word", Some(ToNat), "f(U64(x)) -> x"),
             ("U64", "", Some(OfNat), "f(U64(x)) -> Int.r_positive(x)"),
             ("U64", "", Some(Wrap), "f(x) -> U64(U8.r_byte(x))"),
+            ("u16", "mod16", None, "f(Pos(n)) -> n%65536; f(NegSucc(n)) -> 65535-n%65536"),
+            ("U16", "", Some(Wrap), "f(x) -> U16(r_mod16(x.r_integer()))"),
+            ("U16", "", Some(Wrap), "f(x) -> U16(U8.r_byte(x))"),
+            ("U16", "", Some(ToNat), "f(U16(x)) -> x"),
+            ("U16", "", Some(Min), "f(U16(x),U16(y)) -> U16(x.r_low(y))"),
+            ("U16", "", Some(Max), "f(U16(x),U16(y)) -> U16(x.r_high(y))"),
             ("u32", "mod32", None, "f(Pos(n)) -> n%4294967296; f(NegSucc(n)) -> 4294967295-n%4294967296"),
             ("U32", "", Some(Wrap), "f(x) -> U32(r_mod32(x.r_integer()))"),
             ("U32", "", Some(Wrap), "f(x) -> U32(U8.r_byte(x))"),

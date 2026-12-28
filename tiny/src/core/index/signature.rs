@@ -35,12 +35,13 @@ impl<'a> Index<'a> {
         })
     }
 
-    pub(super) fn scalar(&self, name: &str) -> Option<Ty> {
+    pub(crate) fn scalar(&self, name: &str) -> Option<Ty> {
         match name {
             ty::INT | ty::U8 => Some(INT),
             ty::STR => Some(crate::check::TEXT),
             ty::NAT => Some(NAT),
             ty::U64 => Some(U64),
+            ty::U16 => Some(crate::check::U16),
             ty::U32 => Some(crate::check::U32),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),

@@ -4,8 +4,8 @@ use super::{
 use crate::standard::ty;
 use crate::{
     check::{
-        END_LIST, F64, FLAGS, NAT, RANGE, STATUS, TEXT, TEXTS, TRY_NAT, TRY_WORDS, Ty, U32, U64,
-        WORDS,
+        END_LIST, F64, FLAGS, NAT, RANGE, STATUS, TEXT, TEXTS, TRY_NAT, TRY_WORDS, Ty, U16, U32,
+        U64, WORDS,
     },
     facts::Op,
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
@@ -323,6 +323,7 @@ impl<'a> Front<'a, '_> {
                 let (v, t) = self.operand(next.checked_sub(1)?)?;
                 let mask = match self.types.root(t) {
                     BOOL => 1,
+                    U16 => i64::from(u16::MAX),
                     U32 => i64::from(u32::MAX),
                     U64 => -1,
                     _ => return None,
@@ -358,8 +359,18 @@ impl<'a> Front<'a, '_> {
                 let mut v = self.expr(next)?;
                 if !block && self.take(Comma).is_some() {
                     let b = self.expr(next)?;
-                    v = self.pair(v, b)?;
-                    self.take(Comma);
+                    if self.take(Comma).is_some() && self.kind() != RParen {
+                        let mut fields = vec![v, b];
+                        loop {
+                            fields.push(self.expr(next)?);
+                            if self.take(Comma).is_none() || self.kind() == RParen {
+                                break;
+                            }
+                        }
+                        v = self.tuple(&fields)?;
+                    } else {
+                        v = self.pair(v, b)?;
+                    }
                 }
                 self.locals.truncate(base);
                 self.take(RParen)?;
@@ -920,6 +931,7 @@ impl<'a> Front<'a, '_> {
                 | ty::NAT
                 | ty::INT
                 | ty::BOOL
+                | ty::U16
                 | ty::U32
                 | ty::U64
                 | ty::F64
@@ -942,8 +954,12 @@ impl<'a> Front<'a, '_> {
                 self.types.common(a.1, WORDS)?;
                 return Some((self.ssa.host(Host::HexText, &[a.0], TEXT), TEXT));
             }
-            if op == Op::Wrap && matches!(tag, ty::U8 | ty::U32) {
-                return self.wrap(a, if tag == ty::U8 { INT } else { U32 });
+            if op == Op::Wrap && tag != ty::U64 {
+                return self.wrap(a, self.frame.file.scalar(tag)?);
+            }
+            if op == Op::Sqrt {
+                self.types.unify(a.1, F64)?;
+                return Some((self.ssa.binary(Bin::Sqrt, a.0, a.0, F64), F64));
             }
             if op == Op::FromAscii {
                 self.types.common(a.1, WORDS)?;
@@ -958,6 +974,14 @@ impl<'a> Front<'a, '_> {
             }
             self.types.unify(a.1, INT)?;
             return match op {
+                Op::FromInt => {
+                    let zero = self.ssa.int(0);
+                    let neg = self.ssa.binary(Bin::Lt, a.0, zero, BOOL);
+                    let result =
+                        self.ssa
+                            .branch(neg, TRY_NAT, |s, yes| if yes { s.int(-1) } else { a.0 });
+                    Some((result, TRY_NAT))
+                }
                 Op::Wrap => Some((a.0, U64)),
                 Op::OfNat => Some((a.0, INT)),
                 Op::Round => Some((self.ssa.binary(Bin::Float, a.0, a.0, F64), F64)),
@@ -996,12 +1020,15 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {
-        if self.types.root(t) != U32 {
+        if !matches!(self.types.root(t), U16 | U32) {
             self.types.common(t, U64)?;
         }
-        let mask = self
-            .ssa
-            .int(if out == U32 { i64::from(u32::MAX) } else { 255 });
+        let mask = self.ssa.int(match out {
+            INT => 255,
+            U16 => i64::from(u16::MAX),
+            U32 => i64::from(u32::MAX),
+            _ => return None,
+        });
         Some((self.ssa.binary(Bin::And, v, mask, out), out))
     }
 
@@ -1015,6 +1042,7 @@ impl<'a> Front<'a, '_> {
             INT | NAT => ty::NAT,
             BOOL => ty::BOOL,
             U64 => ty::U64,
+            U16 => ty::U16,
             U32 => ty::U32,
             F64 => ty::F64,
             _ => return None,
@@ -1204,7 +1232,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         let f = &mut *self.front;
         let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
         if matches!(op, Bin::And | Bin::Or)
-            && !matches!(f.types.root(left.1), INT | NAT | U32 | U64)
+            && !matches!(f.types.root(left.1), INT | NAT | U16 | U32 | U64)
         {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.start();
@@ -1221,8 +1249,8 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         let b = rhs(f)?;
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
         let value = (f.ssa.binary(op, left.0, b.0, ty), ty);
-        if ty == U32 && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Shl) {
-            return f.wrap(value, U32).ok_or(());
+        if matches!(ty, U16 | U32) && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Shl) {
+            return f.wrap(value, ty).ok_or(());
         }
         Ok(value)
     }

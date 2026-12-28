@@ -102,13 +102,19 @@ impl<'a> Front<'a, '_> {
             let ssa = self.ssa.ssa();
             if ssa.constant
                 && t == WORDS
-                && self.types.root(self.instances[self.frame.id].result) == DWORDS
+                && let expected @ (SHORTS | DWORDS) =
+                    self.types.root(self.instances[self.frame.id].result)
             {
+                let max = if expected == SHORTS {
+                    i64::from(u16::MAX)
+                } else {
+                    i64::from(u32::MAX)
+                };
                 ssa.literals[ssa.literals.len() - len..]
                     .iter()
-                    .all(|&n| u32::try_from(n).is_ok())
+                    .all(|&n| (0..=max).contains(&n))
                     .then_some(())?;
-                t = DWORDS;
+                t = expected;
                 self.ssa.refine(dst, t);
             }
             self.bounds.insert(dst, Length::Exact(len));

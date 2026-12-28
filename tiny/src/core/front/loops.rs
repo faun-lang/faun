@@ -393,7 +393,7 @@ impl Front<'_, '_> {
                 self.ssa.refine(acc.0, ty);
                 let add = if ty == F64 { Bin::FAdd } else { Bin::Add };
                 let sum = self.ssa.binary(add, acc.0, x.0, ty);
-                if ty == crate::check::U32 {
+                if matches!(ty, crate::check::U16 | crate::check::U32) {
                     self.wrap((sum, ty), ty)?.0
                 } else {
                     sum
@@ -573,9 +573,9 @@ impl Front<'_, '_> {
                 }
                 return self.numeric_method(*v, next);
             }
-            if self.take(TypeIdent) == Some(ty::U8) {
-                (self.reference(ty::U8)? == Wrap).then_some(())?;
-                return self.wrap(*v, INT);
+            if let Some(tag @ (ty::U8 | ty::U16 | ty::U32)) = self.take(TypeIdent) {
+                (self.reference(tag)? == Wrap).then_some(())?;
+                return self.wrap(*v, self.frame.file.scalar(tag)?);
             }
         }
         let name = self.take(Ident)?;

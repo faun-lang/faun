@@ -43,6 +43,18 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''a = U16.wrap(n * 256)
+  b = U16.wrap(Int.of_nat(n) - 3)
+  (u, v, w) = ((a + b).to_nat(), (a - b).to_nat(), (b * b).to_nat())
+  "${u} ${v} ${w} ${a.max(b).to_nat()} ${(!a).to_nat()}"''')
+    check(stock, tiny, '''xs = List.range(n).map(U16.wrap)
+  count = Nat.from_int(Int.of_nat(n) - 3).ok_or(7)
+  value = F64.sqrt(F64.round_of_nat(count))
+  "${total(xs, n)} ${count} ${value.to_fixed(3)}"''', '''words : List(U16)
+words = [65535, 2, 3]
+total : (List(U16), Nat) -> Nat
+total(xs, i) -> (xs.sum() + words.get(i).ok_or(0)).to_nat()
+''')
     check(stock, tiny, '''ys = pick([5]).set(0, n)
   "${ys.sum()} ${items.sum()} ${base.sum()}"''', '''items = List.range(4).map(add)
 add : Nat -> Nat

@@ -90,7 +90,7 @@ impl Types {
 
     pub(super) fn argument(&mut self, actual: Ty, expected: Ty) -> Option<()> {
         match (actual, expected) {
-            (INT, NAT) | (INT | NAT, U64 | U32) | (EMPTY, WORDS..=END_LIST) => Some(()),
+            (INT, NAT) | (INT | NAT, U64 | U32 | U16) | (EMPTY, WORDS..=END_LIST) => Some(()),
             _ => self.unify(actual, expected),
         }
     }
@@ -113,6 +113,7 @@ impl Types {
                 RANGE..=FOUND | WORDS..=ROWS | EMPTY => {
                     return self.fail("incompatible list types");
                 }
+                U16 => return self.fail("expected U16"),
                 U32 => return self.fail("expected U32"),
                 TUPLE => return self.fail("expected a tuple"),
                 U64 => return self.fail("expected U64"),
@@ -131,7 +132,7 @@ impl Types {
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
-            INT | NAT | BOOL | U32 | U64 | F64 | FOUND => (),
+            INT | NAT | BOOL | U16 | U32 | U64 | F64 | FOUND => (),
             WORDS..=ROWS | EMPTY | RECORD..=END_RECORD | TEXT..=STATUS | TRY_NAT | TRY_WORDS
                 if lists =>
             {
@@ -177,11 +178,8 @@ impl Types {
         if matches!((a, b), (INT, NAT) | (NAT, INT)) {
             return Some(NAT);
         }
-        if matches!((a, b), (U32, INT | NAT) | (INT | NAT, U32)) {
-            return Some(U32);
-        }
-        if matches!((a, b), (U64, INT | NAT) | (INT | NAT, U64)) {
-            return Some(U64);
+        if let (INT | NAT, t @ (U16 | U32 | U64)) | (t @ (U16 | U32 | U64), INT | NAT) = (a, b) {
+            return Some(t);
         }
         if a != b {
             self.unify(a, b)?;
@@ -208,7 +206,7 @@ impl Types {
             self.scalar(operand)?;
             return Some((op, BOOL));
         }
-        let (op, ty) = if matches!(operand, U32 | U64) {
+        let (op, ty) = if matches!(operand, U16 | U32 | U64) {
             let unsigned = match op {
                 Bin::Div => Bin::UDiv,
                 Bin::Rem => Bin::URem,
