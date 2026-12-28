@@ -246,18 +246,10 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let file = &files[0];
     let (_, deferred) = file.unchecked.unwrap();
     assert_eq!(deferred, 6);
-    assert!(
-        file.signature(file.defs[file.names["read"].index()])
-            .is_some()
-    );
+    let signature = |name: &str| file.signature(file.defs[file.names[name].index()]).unwrap();
+    assert_eq!(signature("read").args.len(), 1);
+    assert_eq!(signature("c").args.len(), 2);
     assert!(file.names["b"].index() < deferred);
-    assert_eq!(
-        file.signature(file.defs[file.names["c"].index()])
-            .unwrap()
-            .args
-            .len(),
-        2
-    );
     build(source).unwrap();
     for bad in [
         source.replace("value: Nat", "value:"),

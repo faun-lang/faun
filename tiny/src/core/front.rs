@@ -301,7 +301,7 @@ impl<'a> Front<'a, '_> {
         match arg {
             Arg::Data(t) => Arg::Data(key(t)),
             Arg::Pair(a, b) => Arg::Pair(key(a), key(b)),
-            _ => arg,
+            Arg::Callback(_) => arg,
         }
     }
 
