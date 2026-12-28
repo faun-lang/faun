@@ -575,7 +575,9 @@ impl Front<'_, '_> {
             || op == TryEach
             || array(self.types.layout(a.1))
             || b.is_some_and(|b| array(self.types.layout(b.1))))
-        .then(|| self.ssa.host(Host::Checkpoint, &[], U64));
+        .then(|| [a.1, b.map_or(U64, |b| b.1)].map(|t| self.types.layout(t)))
+        .filter(|types| !types.iter().any(|&t| self.is_linked(t)))
+        .map(|_| self.ssa.host(Host::Checkpoint, &[], U64));
         let rows = match (a, b) {
             ((_, ROWS), None) => Some((a.0, 1)),
             ((_, ROWS), Some((_, t))) if self.scalar(t) => Some((a.0, 1)),
@@ -928,6 +930,9 @@ impl Front<'_, '_> {
                     return self.project(v.0, t, next);
                 }
                 return self.numeric_method(*v, next);
+            }
+            if let Some(c) = self.constructor() {
+                return self.construct_from(c, args);
             }
             if let Some(tag @ (ty::U8 | ty::U16 | ty::U32 | ty::STR)) = self.take(TypeIdent) {
                 if tag == ty::STR {

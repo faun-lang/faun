@@ -3,9 +3,10 @@ use super::{Arg, Front, Value};
 use crate::{
     check::{
         EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RECORD, ROWS, STRIDE, TEXT, TEXTS,
-        TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals,
+        TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals, scalar,
     },
-    ssa::{Host, Val, wide},
+    index::Index,
+    ssa::{Host, Val, narrow, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
@@ -21,7 +22,39 @@ pub(super) fn shape(t: Ty) -> i64 {
     }
 }
 
+/// One bit for each record type that a loop can't free precisely. The
+/// collector frees values that can contain others of their own type.
+pub(super) fn linked(files: &[Index<'_>]) -> u32 {
+    let bit = |t: Ty| match leaf(t) {
+        t @ RECORD..=END_RECORD => 1 << (t - RECORD),
+        _ => 0,
+    };
+    let mut linked = 0;
+    loop {
+        let before = linked;
+        for file in files {
+            for c in &file.constructors {
+                if c.fields.iter().any(|&t| !scalar(t)) {
+                    linked |= bit(c.ty);
+                }
+            }
+            for (i, fields) in file.records.iter().enumerate() {
+                if fields.iter().any(|f| linked & bit(f.1) != 0) {
+                    linked |= bit(file.record_base + narrow(i));
+                }
+            }
+        }
+        if linked == before {
+            return linked;
+        }
+    }
+}
+
 impl<'a> Front<'a, '_> {
+    pub(super) fn is_linked(&self, t: Ty) -> bool {
+        matches!(leaf(t), RECORD..=END_RECORD) && self.linked >> (leaf(t) - RECORD) & 1 != 0
+    }
+
     // What a field holds, or a list in it, with the type that the value alone
     // gives it. The field was declared with type `t`.
     fn holds(&mut self, (v, u): Value, t: Ty) -> Option<Ty> {
@@ -55,7 +88,8 @@ impl<'a> Front<'a, '_> {
         if integer(declared) {
             return self.types.numeral(0);
         }
-        let Some(fields) = self.fields(declared) else {
+        // Constructors name the types of their fields.
+        let Some(fields) = self.fields(declared).filter(|f| !f[0].0.is_empty()) else {
             return declared;
         };
         let fields = fields

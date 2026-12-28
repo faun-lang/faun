@@ -2,7 +2,9 @@
 use super::{Arg, DefId, Front, Type, Value};
 use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
 use crate::ssa::Val;
-use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
+use faun_syntax::lex::Kind::{
+    CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, TypeIdent, Wild,
+};
 
 impl Front<'_, '_> {
     pub(super) fn pair(&mut self, a: Value, b: Value) -> Option<Value> {
@@ -113,6 +115,11 @@ impl Front<'_, '_> {
         if self.kind() == LBrace {
             return self.record_pattern(value);
         }
+        if !matches!(self.kind(), Ident | LParen)
+            || self.kind() == LParen && !matches!(value.1, TUPLE | PAIR)
+        {
+            return self.certainly(value);
+        }
         if self.eat(LParen).is_some() {
             let base = self.locals.len();
             let mut rest = value;
@@ -156,6 +163,14 @@ impl Front<'_, '_> {
             let tokens = &self.frame.file.tokens[start..];
             let width = match self.kind() {
                 Ident | Wild => 1,
+                TypeIdent if tokens.get(1)?.kind == CallParen => {
+                    let mut depth = 0;
+                    let end = tokens[1..].iter().position(|t| {
+                        depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
+                        depth == 0
+                    });
+                    end? + 2
+                }
                 LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
                 LParen if tokens.get(2)?.kind == Comma => {
                     let mut depth = 0;

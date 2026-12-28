@@ -208,13 +208,9 @@ short-circuit `&` and `|`, parentheses, calls and `if … then … else …`. Th
 exit with `h.exit!(U8.wrap(expression))` or a literal byte. `Int` and `Nat`
 have no size limit, as in full Faun.
 
-One recursive type may have an empty tag and a tag with one to three
-integer or recursive fields. Direct checking supports two-clause matches
-on the first parameter. A nonrecursive sum with scalar fields uses a
-record with a tag in its first slot. An arm can match a constructor and
-bind its fields. A guarded wildcard can test another condition before
-the fallback arm. General packages, effects, escaping lambdas and
-general patterns still require the stock compiler.
+A program can declare several data types without type parameters. See
+[data types](#data-types). General packages, effects, escaping lambdas and
+generic data types still require the stock compiler.
 
 ### Library facts and user definitions
 
@@ -328,14 +324,15 @@ python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --census
 python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks
 python3 tiny/text.py "$stock" "$tiny"
 python3 tiny/lists.py "$stock" "$tiny"
+python3 tiny/data.py "$stock" "$tiny"
 python3 tiny/ownership.py "$stock" "$tiny"
 ```
 
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
-The output checks compare 34 unchanged programs with stock Faun on
-small inputs. Fannkuch Redux visits every permutation, so its small
-inputs stop at eight. The checks also compare the saved answer at each program's
+The output checks compare 39 unchanged programs with stock Faun on
+small inputs. Those stop at eight for Deriv, Fannkuch Redux and N-Queens,
+which take many times longer for each larger size. The checks also compare the saved answer at each program's
 check size. For stdin programs the harness calls the benchmark
 repository's input generator. Use `--programs` to select a subset
 and `--full` to add full-size inputs. Some programs can use much
@@ -450,8 +447,8 @@ temporary storage after each iteration.
 Records and arrays of up to 125 words share slab pools by allocation
 size. Short arrays round up to a power of two including the header.
 The allocator links free slots of the same size across 4 KiB pages.
-The allocator recycles larger arrays of the same size. Other temporary
-arrays can live until process exit.
+The allocator recycles larger arrays of the same size. The
+[collector](#collecting-garbage) frees what loops leave behind.
 
 The prototype lacks general closures. Ownership of nested aggregates
 depends on the shapes above.
@@ -667,17 +664,67 @@ The emitter patches local branches immediately. Calls and references to
 literal data wait until final assembly. The output file is created only
 after the whole check succeeds.
 
-## Recursive values
+## Data types
+
+```faun
+Expr : [Num(Int), Add(Expr, Expr), Mul(Expr, Expr)]
+
+simple : Expr -> Expr
+simple(Add(Num(0), e) | Add(e, Num(0))) -> simple(e)
+simple(Mul(Num(0), _)) -> Num(0)
+simple(e) -> e
+```
+
+A program can declare several types like this one, and they can refer to each
+other. A constructor takes up to 100 fields. A field can be a number, a
+string, a list, a record or another data type. Each type uses one of the 32
+record layouts.
+
+A value is a pointer to a cell with the constructor's index and then the
+fields. A constructor without fields is a constant in the executable. A type
+whose fields are all scalars uses a record instead, so a loop can free it
+[like any other record](#reclaiming-loop-allocations).
+
+[Clauses and arms](src/core/front/cases.rs) run from top to bottom. When a
+check fails, control goes to the next clause. Later clauses use the fields that
+an earlier one has already read. The checker rejects a clause that can't match
+and a match that misses a case. It leaves out the checks of the last clause,
+because every other value has matched by then.
+
+[data.py](data.py) compares programs that use these types with stock Faun.
+
+### Collecting garbage
+
+A program that has allocated enough since the last collection frees the
+allocations that nothing can reach. [The collector](src/core/collect.s) treats
+every word on the stack and in a register as a possible pointer. It then
+follows the words in each allocation that it finds. It never moves an
+allocation, so generated code doesn't have to describe its frames.
+
+Cells of one size share chunks of 64 KiB. A table outside the chunks marks the
+cells in use, so a cell has no header. Allocating takes the next cell from a
+run of free ones. After a collection the allocator looks for runs
+in the old chunks before it takes a new one. A chunk without any used cells can
+switch to another size.
+
+The heap can grow to 4 MiB plus twice what is in use before the next
+collection. A list that a loop frees doesn't count. If a loop's accumulator
+can contain cells, the loop leaves all of its garbage to the collector.
+
+Set `TINY_STRESS=1` when building `tiny-core` to collect at every small
+allocation. A pointer that the collector can't find then fails in the first
+test that uses it.
+
+### Counting references
+
+A file whose only data type has one empty constructor and one with one to three
+integer or recursive fields counts references instead. If a program then uses
+the type in another way, such as in a nested pattern, the compiler starts again
+and uses cells.
 
 [update.fn](adt/update.fn) copies one root-to-leaf path while retaining
 the old tree. It sums both versions. [irregular.fn](adt/irregular.fn)
 combines two different traversals of an uneven tree.
-
-Each program may declare one local monomorphic sum type with one empty
-constructor and one constructor taking one to three integer or recursive
-fields. Match the first argument with two consecutive exhaustive clauses.
-Fields can bind names or use `_`. There are no nested patterns. A constant
-cannot contain a node.
 
 An empty value is zero. Nonempty values use 32-byte cells allocated from
 64 KiB mappings. Each cell stores a reference count and a child bitmap.
@@ -711,7 +758,7 @@ cache directories and outputs, and checks exit status and output streams.
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](stream/typed.fn). The
 supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
-`F64`, `Str`, lists, records and the local recursive type. This subset
+`F64`, `Str`, lists, records and the program's data types. This subset
 does not implement generic constraints or effect signatures.
 
 The checker reserves the result variable and function number before

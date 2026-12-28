@@ -53,6 +53,11 @@ pub(super) const fn integer(t: Ty) -> bool {
     matches!(t, INT | NAT | U64 | U32 | U16 | U8 | NUM)
 }
 
+/// A value that isn't a pointer to a list or a record.
+pub(super) const fn scalar(t: Ty) -> bool {
+    integer(t) || matches!(t, BOOL | F64)
+}
+
 /// A list without its outer layers, and how many it had.
 pub(super) const fn inner(t: Ty) -> Option<(Ty, Ty)> {
     match t {

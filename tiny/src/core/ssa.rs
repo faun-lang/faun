@@ -335,6 +335,7 @@ routines! {
     EqualWords(ANY, ANY) -> BOOL,
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
+    Cell(INDEX) -> ANY,
     SortNumbers(LIST, NATS) -> LIST,
 }
 

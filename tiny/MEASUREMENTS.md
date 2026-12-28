@@ -1,5 +1,40 @@
 # Native benchmark measurements
 
+## Several data types
+
+The compiler can now build programs with several data types, fields of any
+type and nested patterns. That adds five benchmarks to the 34 that `a045f445c`
+builds: Deriv, Expression Problem, Merge Sort, N-Queens and Rbtree. All 682
+outputs on small inputs match stock Faun. We used Linux x86-64, Rust 1.99.1,
+release builds and benchmarks `88f7d1b`.
+
+The table gives median times of nine runs in milliseconds. These programs
+allocate more memory than stock because freed cells wait for the
+[collector](CORE.md#collecting-garbage), while stock reuses them immediately.
+
+| Program | Size | Stock | tiny-core | Ratio | Peak memory, MB |
+|---|---:|---:|---:|---:|---:|
+| Deriv | 10 | 1,090 | 1,618 | 1.5 | 383 and 535 |
+| Expression Problem | 22 | 311 | 492 | 1.6 | 161 and 280 |
+| N-Queens | 11 | 24 | 45 | 1.9 | 14 and 17 |
+| Rbtree | 1,000,000 | 352 | 1,186 | 3.4 | 39 and 246 |
+| Merge Sort | 1,000,000 | 145 | 634 | 4.4 | 14 and 241 |
+
+We also built each of the other 34 programs 120 times with both compilers and
+the matching functions 60 times, in random order on one logical CPU. The times
+are medians in milliseconds.
+
+| Input | Before | After | Median ratio |
+|---|---:|---:|---:|
+| 34 benchmark programs | 1.238 | 1.216 | 0.987 |
+| 2,047 functions that match a tree | 3.859 | 3.956 | 1.025 |
+
+None of those 34 programs runs more than 3% slower than before.
+
+Of 500 random programs from seeds 500000 and 510000, 454 ran like stock, 40
+were unsupported and 6 were invalid. For the last 200 the compiler was built
+with `TINY_STRESS=1`, which collects at every small allocation.
+
 ## Trees in locals, callbacks and pairs
 
 The compiler now counts references to every value of the recursive type.

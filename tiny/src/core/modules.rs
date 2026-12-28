@@ -50,6 +50,20 @@ pub(super) fn load<'a>(root: &str, text: &'a str) -> Result<Package<'a>> {
 }
 
 impl<'a> Package<'a> {
+    /// Compile a package. Counting references doesn't support every use of a
+    /// recursive type, so an error starts again without it.
+    pub(super) fn compile<T>(
+        &self,
+        mut compile: impl FnMut(&[Index<'_>]) -> Result<T>,
+    ) -> Result<T> {
+        let files = self.index(false)?;
+        let result = compile(&files);
+        if result.is_ok() || files.iter().all(|f| f.data.is_none()) {
+            return result;
+        }
+        compile(&self.index(true)?)
+    }
+
     fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
         let id = self.files.len();
         let mut tokens = lex::lex(&source).map_err(|e| e.to_string())?;
@@ -110,7 +124,8 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
-    pub(super) fn index(&self) -> Result<Vec<Index<'_>>> {
+    /// `general` stores every declared type in the same way.
+    pub(super) fn index(&self, general: bool) -> Result<Vec<Index<'_>>> {
         let mut scopes = Vec::with_capacity(self.files.len());
         let mut base = 0;
         let mut record_base = crate::check::RECORD;
@@ -118,11 +133,11 @@ impl<'a> Package<'a> {
             let source = &file.source;
             let tokens = &file.tokens[file.body..];
             let scope = if file.parsed.is_none()
-                && let Some(scope) = index(source, tokens, base, path, record_base)
+                && let Some(scope) = index(source, tokens, base, path, record_base, general)
             {
                 scope
             } else {
-                let mut scope = Index::new(source, tokens, base, record_base);
+                let mut scope = Index::new(source, tokens, base, record_base, general);
                 scope.names.reserve(tokens.len() / 16);
                 scope.read(tokens, file.parsed.as_deref(), path, Vec::new())?;
                 scope
@@ -132,7 +147,7 @@ impl<'a> Package<'a> {
             scopes.push(scope);
         }
         if scopes.iter().filter(|s| s.data.is_some()).count() > 1 {
-            return Err("only one recursive type is supported".into());
+            return self.index(true);
         }
 
         self.link(&mut scopes)?;
@@ -182,7 +197,7 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let package = load("test.fn", source).unwrap();
     assert!(package.files[0].parsed.is_none());
     let original = package.files[0].tokens.as_ptr();
-    let files = package.index().unwrap();
+    let files = package.index(false).unwrap();
     assert_eq!(files[0].tokens.as_ptr(), original);
     assert_eq!(files[0].defs.len(), 2);
 }
@@ -234,7 +249,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   unused(x) -> missing(x)
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
     let package = load("test.fn", source).unwrap();
-    let files = package.index().unwrap();
+    let files = package.index(false).unwrap();
     let file = &files[0];
     let (_, deferred) = file.unchecked.unwrap();
     assert_eq!(deferred, 5);
@@ -273,7 +288,7 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
     let package = load("test.fn", source).unwrap();
-    let files = package.index().unwrap();
+    let files = package.index(false).unwrap();
     assert_eq!(files[0].unchecked.unwrap().1, 4);
     assert_eq!(files[0].defs.len(), 7);
     build(source).unwrap();

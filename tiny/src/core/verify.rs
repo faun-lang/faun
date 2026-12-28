@@ -26,14 +26,16 @@ pub(super) struct Program {
 
 pub(super) fn build(name: &str, text: &str) -> Check<Program> {
     let package = modules::load(name, text)?;
-    let mut program = Program::default();
-    front::check(&package.index()?, &mut |id, f| {
-        if f.constant {
-            program.constants.push(id);
-        }
-        program.functions.insert(id, f.clone());
-    })?;
-    Ok(program)
+    package.compile(|files| {
+        let mut program = Program::default();
+        front::check(files, &mut |id, f| {
+            if f.constant {
+                program.constants.push(id);
+            }
+            program.functions.insert(id, f.clone());
+        })?;
+        Ok(program)
+    })
 }
 
 /// Return whether the program compiles. Panic if its SSA is wrong.
@@ -279,7 +281,8 @@ impl Program {
             Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
             Inst::Numeral(..) => is(v, INDEX),
             Inst::Argc => is(v, U64),
-            Inst::Literal(..) => list(f.ty(v)),
+            // A constructor without fields is a literal too.
+            Inst::Literal(..) => list(f.ty(v)) || record(f.ty(v)),
             Inst::Length(x) => list(f.ty(x)) && is(v, U64),
             Inst::Read(list, at) => is(at, INDEX) && item(f.ty(list)).is_some_and(|t| is(v, t)),
             Inst::Store(to, at, x) => {
@@ -332,7 +335,7 @@ impl Program {
                         let lists = f.ty(args[0]);
                         lists == NUMS || item(lists).is_some_and(|t| is(v, t))
                     }
-                    Host::RecordAlloc => record(f.ty(v)),
+                    Host::RecordAlloc | Host::Cell => record(f.ty(v)),
                     Host::CopyState => record(f.ty(v)) && is(args[0], f.ty(v)),
                     Host::KeepState => record(f.ty(args[0])),
                     _ => true,

@@ -1,16 +1,12 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, END_RECORD, END_RECORDS, F64, FLAGS, INTS, RECORD, RECORDS, Ty, integer};
+use crate::check::{END_RECORD, END_RECORDS, FLAGS, INTS, RECORD, RECORDS, Ty, scalar};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
     Host, Inst, Val,
 };
-
-const fn scalar(t: Ty) -> bool {
-    integer(t) || matches!(t, BOOL | F64)
-}
 
 // Higher values keep their copy. A loop back edge borrows every capture.
 fn bit(v: Val) -> u128 {
@@ -18,13 +14,15 @@ fn bit(v: Val) -> u128 {
     if v < 128 { 1 << v } else { 0 }
 }
 
-// Layouts are closed before use. An element cannot contain the outer
-// list of its own type, even through an intermediate record.
-fn element(t: Ty, list: Ty) -> bool {
-    matches!(list, RECORDS..=END_RECORDS) && super::loops::item(list) == Some(t)
-}
-
 impl Front<'_, '_> {
+    // A record can't contain a list of its own type, even through another
+    // record, but a type with constructors can.
+    fn is_item(&self, t: Ty, list: Ty) -> bool {
+        matches!(list, RECORDS..=END_RECORDS)
+            && super::loops::item(list) == Some(t)
+            && !self.is_linked(t)
+    }
+
     fn returns(&self, id: usize) -> Option<(Ty, Option<Ty>)> {
         let (file, d) = self.definition(self.instances[id].def);
         match file.signature(d)?.result {
@@ -52,10 +50,10 @@ impl Front<'_, '_> {
             return Some(mask);
         }
         ((out == *list && second.is_none_or(scalar)
-            || element(out, *list) && second == Some(*list))
+            || self.is_item(out, *list) && second == Some(*list))
             && rest
                 .iter()
-                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(t, *list))))
+                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || self.is_item(t, *list))))
         .then_some(1)
     }
 
@@ -157,7 +155,7 @@ impl Front<'_, '_> {
         self.plain(out)
             || self.args[self.instances[id].args()]
                 .iter()
-                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(out, t)))
+                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || self.is_item(out, t)))
     }
 
     pub(super) fn copy_list(&mut self, v: Val, t: Ty) -> Val {

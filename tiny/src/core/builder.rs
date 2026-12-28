@@ -310,7 +310,8 @@ impl Builder {
     }
 
     /// Join two arms that start at `yes` and `no`. The first arm ends where
-    /// the second starts, and the test comes just before the first.
+    /// the second starts, and the test comes just before the first. Without a
+    /// test, the blocks before the arms already branch to them.
     /// Return the first result. Any others follow it.
     #[inline]
     pub(crate) fn join(
@@ -329,9 +330,87 @@ impl Builder {
         debug_assert_eq!(a.len(), b.len());
         debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
         let join = self.open_block(narrow(a.len()));
-        self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
+        if test != Val::NONE {
+            self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
+        }
         self.ssa.blocks[no.index() - 1].end = End::Jump(join, a);
         self.ssa.blocks[right].end = End::Jump(join, b);
+        result
+    }
+
+    /// The block that the next instruction goes to.
+    pub(crate) const fn block(&self) -> BlockId {
+        BlockId::new(self.ssa.blocks.len() - 1)
+    }
+
+    /// Go on only if a test succeeds. Return the block that ends with it, for
+    /// `otherwise` or `certain`.
+    pub(crate) fn check(&mut self, test: Val) -> BlockId {
+        let block = self.block();
+        let next = self.start();
+        self.ssa.blocks[block.index()].end = End::Branch(test, next, next);
+        block
+    }
+
+    /// Start the block that follows any of these failed checks. Return the
+    /// first block after the current one.
+    pub(crate) fn otherwise(&mut self, failed: impl ExactSizeIterator<Item = BlockId>) -> BlockId {
+        let first = BlockId::new(self.ssa.blocks.len());
+        let several = failed.len() > 1;
+        for block in failed {
+            let edge = self.start();
+            let End::Branch(_, _, no) = &mut self.ssa.blocks[block.index()].end else {
+                unreachable!("a check ends its block")
+            };
+            *no = edge;
+        }
+        // A block has either one branch to it or any number of jumps.
+        if several {
+            let next = self.start();
+            for edge in &mut self.ssa.blocks[first.index()..next.index()] {
+                edge.end = End::Jump(next, Args::default());
+            }
+        }
+        first
+    }
+
+    /// Remove a check that can't fail.
+    pub(crate) fn certain(&mut self, block: BlockId) {
+        let ssa = &mut self.ssa;
+        let block = &mut ssa.blocks[block.index()];
+        let End::Branch(test, next, _) = block.end else {
+            unreachable!("a check ends its block")
+        };
+        block.end = End::Jump(next, Args::default());
+        if let Some((&(v, Inst::Binary(_, _, n)), before)) = ssa.code[block.range()].split_last()
+            && v == test
+        {
+            let number = matches!(before.last(), Some(&(x, Inst::Num(_))) if x == n);
+            block.code.end -= 1 + u32::from(number);
+        }
+    }
+
+    /// End the current block by leaving with some values.
+    pub(crate) fn exit(&mut self, values: impl IntoIterator<Item = Val>) -> BlockId {
+        let args = self.arguments(values);
+        let block = self.block();
+        self.ssa.blocks[block.index()].end = End::Jump(block, args);
+        block
+    }
+
+    /// Start the block where these exits meet. Return its first parameter.
+    pub(crate) fn meet(&mut self, exits: &[BlockId], types: impl IntoIterator<Item = Ty>) -> Val {
+        let result = Val::new(self.ssa.repr.len());
+        for ty in types {
+            self.value(ty);
+        }
+        let join = self.open_block(narrow(self.ssa.repr.len() - result.index()));
+        for exit in exits {
+            let End::Jump(to, _) = &mut self.ssa.blocks[exit.index()].end else {
+                unreachable!("an exit ends its block")
+            };
+            *to = join;
+        }
         result
     }
 

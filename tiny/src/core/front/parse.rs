@@ -1,5 +1,6 @@
 use super::{
     Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, READY, STARTED, Value,
+    cases::Failed,
 };
 use crate::standard::{Op, ty};
 use crate::{
@@ -74,6 +75,9 @@ impl<'a> Front<'a, '_> {
         if d.arity() == 0 {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
+        }
+        if d.cases && self.data.is_none() {
+            return self.cases(d.end());
         }
         if d.matched {
             return self.matching(d.end(), u64::MAX);
@@ -384,7 +388,7 @@ impl<'a> Front<'a, '_> {
                 let start = self.frame.at;
                 self.bindings(next)?;
                 let block = self.frame.at != start;
-                let mut v = self.expr(next)?;
+                let mut v = self.lines(next)?;
                 if !block && self.eat(Comma).is_some() {
                     let b = self.expr(next)?;
                     if self.eat(Comma).is_some() && self.kind() != RParen {
@@ -406,7 +410,35 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn expr(&mut self, limit: u16) -> Option<Value> {
-        faun_syntax::expression(&mut Reader::new(self, limit)?, true).ok()
+        self.expression(limit, true)
+    }
+
+    fn expression(&mut self, limit: u16, conditional: bool) -> Option<Value> {
+        let base = self.locals.len();
+        let mut reader = Reader::new(self, limit)?;
+        let value = faun_syntax::expression(&mut reader, conditional).ok()?;
+        let failed = reader.failed;
+        self.decided(value, &failed, base)
+    }
+
+    /// The last expression of a block, or a condition before `else return`.
+    pub(super) fn line(&mut self, limit: u16, failed: &mut Failed) -> Option<Value> {
+        let mut reader = Reader::new(self, limit)?;
+        let value = faun_syntax::expression(&mut reader, true).ok()?;
+        *failed = reader.failed;
+        Some(value)
+    }
+
+    /// Go on only if a condition holds, with the names it binds.
+    pub(super) fn condition(&mut self, limit: u16, failed: &mut Failed) -> Option<()> {
+        let mut reader = Reader::new(self, limit)?;
+        let (test, ty) = faun_syntax::expression(&mut reader, false).ok()?;
+        failed.append(reader.failed);
+        if test != Val::NONE {
+            self.types.unify(ty, BOOL)?;
+            self.check(test, failed);
+        }
+        Some(())
     }
 
     fn operand(&mut self, next: u16) -> Option<Value> {
@@ -478,27 +510,28 @@ impl<'a> Front<'a, '_> {
         Some(self.with_items(id, ty, item))
     }
 
-    fn branch(&mut self, limit: u16) -> Option<Value> {
-        faun_syntax::expression(&mut Reader::new(self, limit)?, false).ok()
+    pub(super) fn branch(&mut self, limit: u16) -> Option<Value> {
+        self.expression(limit, false)
     }
 
     pub(super) fn guards(&mut self, limit: u16, end: usize, remaining: u64) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.eat(KwIf)?;
-        let (test, ty) = self.branch(next)?;
-        self.types.unify(ty, BOOL)?;
+        let (base, known) = (self.locals.len(), self.known.len());
+        let mut failed = Failed::default();
+        self.condition(next, &mut failed)?;
         let early = end == 0 && self.eat(Kind::KwReturn).is_some();
-        let yes = self.ssa.start();
+        let yes = self.ssa.block();
         let a = if early {
             self.expr(next)?
         } else {
             self.eat(KwThen)?;
             self.branch(next)?
         };
-        let no = self.ssa.start();
+        self.locals.truncate(base);
+        let no = self.otherwise(&failed)?;
         let b = if early {
-            self.bindings(next)?;
-            self.expr(next)?
+            self.lines(next)?
         } else if self.kind() == KwIf {
             self.guards(next, end, remaining)?
         } else if self.eat(KwElse).is_some() {
@@ -516,7 +549,8 @@ impl<'a> Front<'a, '_> {
         } else {
             return self.types.fail("missing else or final clause");
         };
-        self.join(test, (yes, a), (no, b))
+        self.known.truncate(known);
+        self.join(Val::NONE, (yes, a), (no, b))
     }
 
     pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, Val)> {
@@ -609,7 +643,7 @@ impl<'a> Front<'a, '_> {
         digits
     }
 
-    fn number(&mut self, word: &str) -> Value {
+    pub(super) fn number(&mut self, word: &str) -> Value {
         let (negative, word) = word.strip_prefix('-').map_or((false, word), |w| (true, w));
         if let Ok(n) = word.parse::<i64>()
             && n < SMALL
@@ -842,8 +876,8 @@ impl<'a> Front<'a, '_> {
                 return Some(v);
             }
             self.consumers.pop();
-            if self.kind() == Kind::KwIs {
-                v = self.match_value(v, depth)?;
+            if self.eat(Kind::KwIs).is_some() {
+                v = self.arms(v, depth)?;
             }
             self.eat(Comma)?;
             v
@@ -1118,6 +1152,11 @@ impl<'a> Front<'a, '_> {
             payload(t)?;
             return Some((self.ssa.bind(Inst::Num(-1), t), t));
         }
+        self.frame.at -= 1;
+        if let Some(c) = self.constructor() {
+            return self.construct(c, next);
+        }
+        self.frame.at += 1;
         if let Some(owner) = self.frame.file.methods.iter().find(|m| m.name == tag) {
             if self.eat(CallParen).is_some() {
                 let value = self.record(next, Some(owner.ty))?;
@@ -1132,24 +1171,6 @@ impl<'a> Front<'a, '_> {
                 (Arg::Data(t), v) => Some((v, t)),
                 _ => None,
             };
-        }
-        if let Some((index, ty, fields)) = self.frame.file.constructor(tag) {
-            let zero = self.ssa.int(0);
-            let bytes = self.ssa.int(32 + 8 * i64::try_from(fields.len()).ok()?);
-            let dst = self.ssa.host(Host::RecordAlloc, &[zero, bytes], ty);
-            let tag = self.ssa.int(index);
-            self.ssa.store(dst, zero, tag);
-            if !fields.is_empty() {
-                self.eat(CallParen)?;
-                for (i, &t) in fields.iter().enumerate() {
-                    self.separator(i)?;
-                    let v = self.typed(t, next)?;
-                    let slot = self.ssa.int((i + 1).try_into().ok()?);
-                    self.ssa.store(dst, slot, v);
-                }
-                self.end_args()?;
-            }
-            return Some((dst, ty));
         }
         let data = self.frame.file.data?;
         if tag == data.empty {
@@ -1372,6 +1393,7 @@ struct Reader<'r, 'a, 's> {
     next: u16,
     remaining: u16,
     comparison: bool,
+    failed: Failed,
 }
 
 impl<'r, 'a, 's> Reader<'r, 'a, 's> {
@@ -1382,6 +1404,7 @@ impl<'r, 'a, 's> Reader<'r, 'a, 's> {
             next,
             remaining: next.min(254),
             comparison: false,
+            failed: Failed::default(),
         })
     }
 }
@@ -1405,7 +1428,12 @@ impl ExpressionParser for Reader<'_, '_, '_> {
     }
 
     fn is_pattern(&mut self, v: Value) -> Result<Value, ()> {
-        self.front.match_value(v, self.next).ok_or(())
+        let f = &mut *self.front;
+        f.frame.at += 1;
+        if f.has_arms() {
+            return f.arms(v, self.next).ok_or(());
+        }
+        f.matches(v, &mut self.failed).ok_or(())
     }
 
     #[inline]
@@ -1440,7 +1468,32 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         self.comparison = comparison;
         self.remaining -= 1;
         let f = &mut *self.front;
-        let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
+        let next = self.next;
+        if op == Bin::And && {
+            let t = f.types.root(left.1);
+            t == BOOL
+        } {
+            if left.0 != Val::NONE {
+                f.check(left.0, &mut self.failed);
+            }
+            let mut reader = Reader::new(f, next).ok_or(())?;
+            let value = infix.right(&mut reader)?;
+            self.failed.append(reader.failed);
+            f.types.unify(value.1, BOOL).ok_or(())?;
+            return Ok((value.0, BOOL));
+        }
+        let rhs = |f: &mut Front<'_, '_>| {
+            let base = f.locals.len();
+            let mut reader = Reader::new(f, next).ok_or(())?;
+            let value = infix.right(&mut reader)?;
+            let failed = reader.failed;
+            f.decided(value, &failed, base).ok_or(())
+        };
+        // Only `&` can follow a test whose names stay in scope.
+        let base = f.locals.len();
+        let left = f
+            .decided(left, &std::mem::take(&mut self.failed), base)
+            .ok_or(())?;
         if matches!(op, Bin::And | Bin::Or) && {
             let t = f.types.root(left.1);
             !integer(t) && !f.types.undecided(t)

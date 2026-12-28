@@ -11,6 +11,7 @@
     reason = "names follow their roles in SSA, such as `v` for a value"
 )]
 
+mod cases;
 mod data;
 mod host;
 mod lists;
@@ -103,6 +104,11 @@ struct Front<'a, 's> {
     frame: Frame<'a>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
+    /// Fields that are already read on every path to this point.
+    known: Vec<((Val, u32), Val)>,
+    rests: Vec<cases::Rest<'a>>,
+    /// Types with a constructor that contains a pointer, or that contain one.
+    linked: u32,
     consumers: Vec<(usize, u16, crate::standard::Op)>,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
@@ -177,6 +183,9 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         frame: Frame::new(file, 0, 0, 0, 0),
         inputs: vec![],
         spill: vec![],
+        known: vec![],
+        rests: vec![],
+        linked: records::linked(files),
         consumers: vec![],
         locals: vec![],
         types: Types::default(),
@@ -700,6 +709,7 @@ impl<'a> Front<'a, '_> {
                 self.ssa.field(self.frame.state, i, ty);
             }
         }
+        self.known.clear();
         self.pairs.clear();
         self.bounds.clear();
         self.items.clear();
@@ -762,7 +772,7 @@ fn limit_specializations_with_unresolved_arguments() {
     use std::fmt::Write;
     let build = |text: &str| {
         let package = crate::modules::load("test.fn", text)?;
-        check(&package.index()?, &mut |id, _| assert!(id < 1024))
+        check(&package.index(false)?, &mut |id, _| assert!(id < 1024))
     };
     let mut defs = String::new();
     let mut calls = String::new();

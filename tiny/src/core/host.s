@@ -13,7 +13,7 @@ table:
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
   .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table
-  .long equal_words-table, extend-table, equal_numbers-table, sort_numbers-table
+  .long equal_words-table, extend-table, equal_numbers-table, cell-table, sort_numbers-table
   # Operations on numbers of any size, in big.s
   .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
   .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
@@ -678,6 +678,14 @@ array:
   mov [r15-48], rax
   jmp 2f
 1:
+  mov rax, rsi
+  shr rax, 12
+  sub [r15+budget], rax
+  jns 1f
+  cmp qword ptr [r15+region], 0
+  je 1f
+  call collect
+1:
   call allocate
   mov [rdi], rsi
 2:
@@ -736,6 +744,9 @@ restore:
   mov [r15-48], rdi
   jmp 1b
 6:
+  mov rax, rsi
+  shr rax, 12
+  add [r15+budget], rax
   mov eax, 11
   syscall
   jmp 1b
@@ -927,15 +938,20 @@ slice:
   jmp copy_range
 
 # One free list per size. Each slot holds its size and the next free slot.
+# This changes only rax, rcx, rsi, rdi and r13.
 record:
   mov r13, rdi
+1:
   mov rdi, [r15-56]
   test rdi, rdi
-  jnz 1f
-  call page
-  mov [r15-56], rdi
-1:
+  jz 2f
   add rdi, rsi
+.ifdef STRESS
+  cmp qword ptr [r15+region], 0
+  je 4f
+  call collect
+4:
+.endif
   mov rcx, [rdi]
   jrcxz 2f
   mov rax, [rcx+8]
@@ -943,31 +959,43 @@ record:
   mov rdi, rcx
   jmp link_array
 2:
+  .irp reg, rdx,r8,r9,r10,r11
+    push \reg
+  .endr
+  test rdi, rdi
+  jnz 3f
+  call page
+  mov [r15-56], rdi
+  jmp 7f
+3:
+  dec qword ptr [r15+budget]
+  jns 4f
+  cmp qword ptr [r15+region], 0
+  je 4f
+  call collect
+  cmp qword ptr [rdi], 0
+  jne 7f
+4:
   push rdi
   call page
   lea rcx, [rdi+4096]
   xor edx, edx
-3:
+5:
   sub rcx, rsi
   mov [rcx], rsi
   mov rax, rcx
   sub rax, rsi
   cmp rax, rdi
-  jb 4f
   mov [rcx+8], rdx
   mov rdx, rcx
-  jmp 3b
-4:
+  jae 5b
   pop rdi
   mov [rdi], rdx
-  mov rdi, rcx
-  jmp link_array
-page:
-  push rsi
-  mov esi, 4096
-  call allocate
-  pop rsi
-  ret
+7:
+  .irp reg, r11,r10,r9,r8,rdx
+    pop \reg
+  .endr
+  jmp 1b
 
 # A flat state holds lists of scalars and lists of plain records. When
 # little has been allocated since the checkpoint, keep all recent plain

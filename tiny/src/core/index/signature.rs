@@ -105,14 +105,17 @@ impl<'a> Index<'a> {
         Some(index)
     }
 
-    pub(super) fn concrete(&self, tree: &ast::Tree, id: ast::TypeId) -> Option<u8> {
+    pub(super) fn concrete(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<u8> {
         match self.atom(tree, id, &mut Vec::new())? {
             Type::Data(t) => Some(t),
             _ => None,
         }
     }
 
-    fn atom(&self, tree: &ast::Tree, id: ast::TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+    fn atom(&mut self, tree: &ast::Tree, id: ast::TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+        if let Some(fields) = self.record_fields(tree, id) {
+            return Some(Type::Data(self.layout(fields, false)?.try_into().ok()?));
+        }
         let (name, arguments) = named(self.source, tree[id])?;
         if let [item] = tree[arguments]
             && name == ty::LIST

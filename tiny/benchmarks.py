@@ -14,11 +14,11 @@ from adt import MEASURE, measure, order
 
 
 PROGRAMS = """
-bedcov bilateral-grid binary-trees blake3 blur camera-pipe
-conjugate-gradient crc32 dijkstra edit-distance fannkuch-redux fibonacci graph histogram
-iterators jacobi-2d local-laplacian lz77 mandelbrot matmul n-body
-nl-means particles primes quicksort raytrace regex-nfa run-length
-sha256 shortest-path spectral-norm sudoku union-find varint
+bedcov bilateral-grid binary-trees blake3 blur camera-pipe conjugate-gradient crc32 deriv
+dijkstra edit-distance expression-problem fannkuch-redux fibonacci graph histogram iterators
+jacobi-2d local-laplacian lz77 mandelbrot matmul merge-sort n-body nl-means nqueens
+particles primes quicksort raytrace rbtree regex-nfa run-length sha256 shortest-path
+spectral-norm sudoku union-find varint
 """.split()
 
 
@@ -67,8 +67,9 @@ def check(args, folder):
 
     check_arg = str(settings["check"])
     expected = (folder / "expected.out").read_bytes()
-    # Permutations grow factorially. Eight already visits 40,320 of them.
-    tests = [(str(i),) for i in range(9 if name == "fannkuch-redux" else 16)] + [("+007",)]
+    # These take many times longer for each larger size.
+    steep = name in ("deriv", "fannkuch-redux", "nqueens")
+    tests = [(str(i),) for i in range(9 if steep else 16)] + [("+007",)]
     if generator:
         tests[-1] = ("17",)
     if name in ("fibonacci", "primes"):

@@ -87,10 +87,13 @@ type Output = (native::Image, usize, [Duration; 3]);
 
 fn compile(root: &str, text: &str, start: Instant) -> Result<Output, String> {
     let package = modules::load(root, text)?;
-    let files = package.index()?;
-    let parsed = start.elapsed();
-    let mut code = native::Code::new(files[0].source.len());
-    checked(&files, front::check(&files, &mut |id, f| code.push(id, f)))?;
+    let mut parsed = start.elapsed();
+    let code = package.compile(|files| {
+        parsed = start.elapsed();
+        let mut code = native::Code::new(files[0].source.len());
+        checked(files, front::check(files, &mut |id, f| code.push(id, f)))?;
+        Ok(code)
+    })?;
     let done = start.elapsed();
     let count = code.count();
     Ok((code.finish(), count, [parsed, done, done]))
