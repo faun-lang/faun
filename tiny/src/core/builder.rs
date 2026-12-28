@@ -14,8 +14,8 @@ pub(crate) struct Builder {
     ssa: Ssa,
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
-    /// Whether an instruction depends on such a type.
-    pub(crate) undecided: bool,
+    /// Values whose exact integer type can change an instruction.
+    arithmetic: u64,
     edits: owned::Edits,
     /// Loops around the current block.
     pub(crate) loops: u32,
@@ -34,7 +34,7 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
-        self.undecided = false;
+        self.arithmetic = 0;
         self.loops = 0;
         self.copies = false;
         self.start();
@@ -69,7 +69,7 @@ impl Builder {
         while let Some(&(v, t)) = self.open.last() {
             let slot = &mut self.ssa.repr[v.index()];
             if *slot == Repr::PENDING {
-                *slot = decide(t, self.undecided)?;
+                *slot = decide(t, self.arithmetic & v.bit() != 0)?;
             }
             self.open.pop();
         }
@@ -121,9 +121,9 @@ impl Builder {
 
     #[inline]
     pub(crate) fn binary(&mut self, op: Bin, a: Val, b: Val, ty: Ty) -> Val {
-        let repr = |v: Val| self.ssa.repr[v.index()];
-        self.undecided |= ty > LAST || repr(a) == Repr::PENDING || repr(b) == Repr::PENDING;
-        self.bind(Inst::Binary(op, a, b), ty)
+        let result = self.bind(Inst::Binary(op, a, b), ty);
+        self.arithmetic |= a.bit() | b.bit() | result.bit();
+        result
     }
     #[inline]
     pub(crate) fn int(&mut self, n: i64) -> Val {
@@ -174,8 +174,9 @@ impl Builder {
         let start = narrow(self.ssa.literals.len());
         self.ssa.literals.extend(digits);
         // Its bits depend on the type.
-        self.undecided |= ty > LAST;
-        self.bind(Inst::Numeral(start, narrow(self.ssa.literals.len())), ty)
+        let v = self.bind(Inst::Numeral(start, narrow(self.ssa.literals.len())), ty);
+        self.arithmetic |= v.bit();
+        v
     }
     pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
         let args = self.arguments(fields.iter().copied());
