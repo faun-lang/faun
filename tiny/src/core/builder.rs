@@ -17,6 +17,8 @@ pub(crate) struct Builder {
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     edits: owned::Edits,
+    /// Start of bounds check, success block, input table and output table of a checked row update.
+    pub(crate) rows: Vec<(usize, BlockId, Val, Val)>,
     /// Whether the program has a recursive type.
     pub(crate) trees: bool,
     /// Loops around the current block.
@@ -68,6 +70,7 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
+        self.rows.clear();
         self.arithmetic = 0;
         self.loops = 0;
         self.copies = false;

@@ -339,6 +339,8 @@ impl Front<'_, '_> {
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let at = self.index(next)?;
         self.eat(Comma)?;
+        let start = self.ssa.mark();
+        let mut row = None;
         let x = if op == Update {
             let length = self.bound(v);
             let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
@@ -348,12 +350,13 @@ impl Front<'_, '_> {
             let (ty, link) = self.with((v, t), new)?;
             self.ssa.refine(old.0, ty);
             let no = self.ssa.start();
+            if self.ssa.loops > 0 && yes.index() + 1 == no.index() && matches!(ty, INTS..=FLAGS) {
+                row = Some(yes);
+            }
             // The update ignores a missing element. Keep both arms in the same register class.
-            let missing = if ty == F64 {
-                self.ssa.bind(Inst::Num(0), F64)
-            } else {
-                self.ssa.int(0)
-            };
+            let missing = self
+                .ssa
+                .bind(Inst::Num(0), if ty == F64 { F64 } else { NUM });
             let x = self.ssa.join(test, (yes, [new.0]), (no, [missing]), [ty]);
             self.with_items(x, ty, link)
         } else {
@@ -361,21 +364,26 @@ impl Front<'_, '_> {
         };
         self.end_args()?;
         let (item, link) = self.with((v, t), x)?;
-        let found = (op == Replace).then(|| {
-            let n = self.bound(v);
-            let test = self.ssa.binary(Bin::Lt, at, n, BOOL);
-            let old = self.ssa.branch(
-                test,
-                item,
-                |s, yes| if yes { s.read(v, at, item) } else { x.0 },
-            );
-            self.with_items(old, item, link)
-        });
+        let found = (op == Replace).then(|| self.replaced(v, at, item, link, x.0));
         let t = self.list_type(item)?;
         let list = self.copy_buffer(v, t);
         let new = self.ssa.host(Host::SetWord, &[list, at, x.0], t);
+        if let Some(yes) = row {
+            self.ssa.rows.push((start, yes, v, new));
+        }
         let new = self.with_items(new, t, link);
         found.map_or(Some(new), |old| self.pair(old, new))
+    }
+
+    fn replaced(&mut self, v: Val, at: Val, item: Ty, link: Ty, fallback: Val) -> Value {
+        let n = self.bound(v);
+        let test = self.ssa.binary(Bin::Lt, at, n, BOOL);
+        let old = self.ssa.branch(
+            test,
+            item,
+            |s, yes| if yes { s.read(v, at, item) } else { fallback },
+        );
+        self.with_items(old, item, link)
     }
 
     fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
@@ -1032,7 +1040,10 @@ impl Front<'_, '_> {
             && let (table, other) = if slot == 1 { (x, y) } else { (y, x) }
             && self.scalar(other.1)
             && matches!(item(self.types.layout(table.1)), Some(INTS..=FLAGS))
-            && append_rows(self.ssa.edit(), header, i + slot, table.0, mark).is_some()
+            && self
+                .ssa
+                .append_rows(header, i + slot, table.0, mark)
+                .is_some()
         {
             // The original checkpoint becomes the shape of one numeric list.
             self.ssa.set_int(mark, 1);
@@ -1138,48 +1149,51 @@ fn empty_rows(f: &Ssa, v: Val) -> bool {
         if matches!(def(f.args(a)[0]), Some(Inst::Literal(i, j)) if i == j))
 }
 
-// Prove an unbroken chain of checked row appends. Each update reads a row
-// only to append one scalar and writes it back to the same slot. No earlier
-// version may escape. The accumulator then owns every row across the back edge.
-fn append_rows(f: &mut Ssa, header: BlockId, mut table: Val, out: Val, one: Val) -> Option<()> {
-    let start = header.index() + 1;
-    let body = &f.blocks[start..];
-    let (changes, tail) = body[1..].as_chunks::<3>();
-    (!changes.is_empty() && tail.is_empty()).then_some(())?;
-    let mut edits = Vec::with_capacity(changes.len());
-    let layout = f.repr[out.index()];
-    let mut before = &body[0];
-    let mut from = before.range().start;
-    for [_, _, join] in changes {
-        let i = start + edits.len() * 3;
-        let (test, pass) = row_branch(f, i)?;
-        let (at, row, middle, append, set, next) = row_write(f, i, table, pass)?;
-        let [
-            prefix @ ..,
-            (len, Inst::Length(base)),
-            (cond, Inst::Binary(Bin::Lt, index, n)),
-        ] = f.code.get(from..before.range().end)?
-        else {
-            return None;
-        };
-        ((*base, *cond, *index, *n) == (table, test, at, *len) && f.repr[table.index()] == layout)
-            .then_some(())?;
-        // An extra use could save an alias to this row or any earlier table.
-        let mut shared = false;
-        for &(_, op) in prefix.iter().chain(middle) {
-            op.inputs(&f.operands, |v| {
-                shared |= v == row || f.repr.get(v.index()) == Some(&layout);
-            });
+// Only checked updates with a straight-line callback appear in rows.
+// The index check and write already use the same slot by construction.
+impl super::Builder {
+    fn append_rows(&mut self, header: BlockId, mut table: Val, out: Val, one: Val) -> Option<()> {
+        let start = header.index() + 1;
+        let f = self.ssa();
+        let (changes, tail) = f.blocks[start + 1..].as_chunks::<3>();
+        (!changes.is_empty() && tail.is_empty()).then_some(())?;
+        let rows = &self.rows[self.rows.len().checked_sub(changes.len())?..];
+        let mut from = f.blocks[start].range().start;
+        let mut edits = Vec::with_capacity(rows.len());
+        for (&(check, arm, source, next), [yes, _, join]) in rows.iter().zip(changes) {
+            (arm.index() == start + edits.len() * 3 + 1 && table == source).then_some(())?;
+            let [
+                (row, Inst::Read(..)),
+                middle @ ..,
+                (copy, Inst::Host(Host::Copy, args)),
+                (new, Inst::Host(Host::Append, append)),
+            ] = &f.code[yes.range()]
+            else {
+                return None;
+            };
+            let End::Jump(_, pass) = yes.end else {
+                return None;
+            };
+            (f.args(*args) == [*row] && f.args(*append)[0] == *copy && f.args(pass) == [*new])
+                .then_some(())?;
+            let mut shared = false;
+            for &(_, op) in f.code[from..check].iter().chain(middle) {
+                op.inputs(&f.operands, |v| {
+                    shared |= v == *row || f.repr.get(v.index()) == Some(&f.repr[out.index()]);
+                });
+            }
+            (!shared && f.repr[table.index()] == f.repr[out.index()]).then_some(())?;
+            from = join.range().start + 2;
+            let Inst::Host(Host::SetWord, set) = f.code[from - 1].1 else {
+                return None;
+            };
+            edits.push((table, *append, pass, set));
+            table = next;
         }
-        (!shared).then_some(())?;
-        edits.push((table, append, pass, set));
-        table = next;
-        before = join;
-        from = join.range().start + 2;
+        (out == table && from == f.code.len()).then_some(())?;
+        apply_row_edits(self.edit(), start, edits, one);
+        Some(())
     }
-    (out == table && from == f.code.len()).then_some(())?;
-    apply_row_edits(f, start, edits, one);
-    Some(())
 }
 
 fn apply_row_edits(f: &mut Ssa, start: usize, edits: Vec<(Val, Args, Args, Args)>, one: Val) {
@@ -1200,50 +1214,4 @@ fn apply_row_edits(f: &mut Ssa, start: usize, edits: Vec<(Val, Args, Args, Args)
         f.blocks[yes + 2].code.start += 1;
         f.operands[set.range().start] = old;
     }
-}
-
-fn row_branch(f: &Ssa, i: usize) -> Option<(Val, Args)> {
-    let [before, yes, no, _] = &f.blocks[i..i + 4] else {
-        return None;
-    };
-    let (End::Branch(test, left, right), End::Jump(target, pass), End::Jump(other, skip)) =
-        (before.end, yes.end, no.end)
-    else {
-        return None;
-    };
-    let arms = [left.index(), right.index(), target.index()];
-    let same = matches!(f.code[no.range()], [(v, Inst::Num(_))] if f.args(skip) == [v]);
-    (arms == [i + 1, i + 2, i + 3] && target == other && same).then_some(())?;
-    Some((test, pass))
-}
-
-type RowWrite<'a> = (Val, Val, &'a [(Val, Inst)], Args, Args, Val);
-fn row_write(f: &Ssa, i: usize, table: Val, pass: Args) -> Option<RowWrite<'_>> {
-    let yes = &f.blocks[i + 1];
-    let join = &f.blocks[i + 3];
-    let &[
-        (row, Inst::Read(source, at)),
-        ref middle @ ..,
-        (copy, Inst::Host(Host::Copy, copy_row)),
-        (new, Inst::Host(Host::Append, append)),
-    ] = &f.code[yes.range()]
-    else {
-        return None;
-    };
-    let j = join.range().start;
-    let [
-        (outer, Inst::Host(Host::Copy, copy_table)),
-        (next, Inst::Host(Host::SetWord, set)),
-    ] = *f.code.get(j..j + 2)?
-    else {
-        return None;
-    };
-    (source == table
-        && f.args(copy_row) == [row]
-        && f.args(append)[0] == copy
-        && f.args(pass) == [new]
-        && f.args(copy_table) == [table]
-        && f.args(set) == [outer, at, join.params().next()?])
-    .then_some(())?;
-    Some((at, row, middle, append, set, next))
 }
