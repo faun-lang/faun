@@ -92,7 +92,21 @@ impl Front<'_, '_> {
         }
         self.available(name, self.frame.outer)?;
         let ty = self.types.root(value.1);
-        if !matches!(ty, PAIR | RANGE | crate::check::DATA) {
+        if ty == crate::check::DATA {
+            // Only parameters and unpacked children participate in reference counting.
+            let (_, d) = self.definition(self.instances[self.frame.id].def);
+            let f = self.frame;
+            if f.file
+                .tokens
+                .get(f.at..d.end())?
+                .iter()
+                .filter(|t| t.kind == Ident && t.text(f.file.source) == name)
+                .nth(1)
+                .is_some()
+            {
+                return self.types.fail("recursive local used more than once");
+            }
+        } else if !matches!(ty, PAIR | RANGE) {
             self.types.field(ty, true)?;
         }
         self.locals.push((name, Arg::Data(ty), value.0));

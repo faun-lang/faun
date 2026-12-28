@@ -241,7 +241,6 @@ impl Front<'_, '_> {
                         (v, false)
                     } else {
                         // A nonzero literal must be followed by an irrefutable clause.
-                        (remaining == u64::MAX).then_some(())?;
                         literal = true;
                         let word = self.ssa.int(n);
                         (self.ssa.binary(Bin::Eq, v, word, BOOL), true)
@@ -283,7 +282,7 @@ impl Front<'_, '_> {
         if covered == 0 {
             return self.types.fail("unreachable clause");
         }
-        let yes = (covered != remaining).then(|| self.ssa.start());
+        let yes = (literal || covered != remaining).then(|| self.ssa.start());
         for (v, t, list, head, tail, last, size) in fields {
             let at = if last {
                 let one = self.ssa.int(1);
@@ -317,7 +316,7 @@ impl Front<'_, '_> {
             self.types.unify(self.instances[id].result, a.1)?;
         }
         if self.frame.at == end {
-            if covered != remaining {
+            if literal || covered != remaining {
                 return self.types.fail("missing clause");
             }
             return Some(a);
