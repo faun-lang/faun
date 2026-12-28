@@ -394,6 +394,22 @@ signed_decimal:
   neg rdi
   jmp decimal
 large_decimal:
+  mov r8, rdi
+  shl rdi, 16
+  shr rdi, 16
+  test r9d, r9d
+  jz 1f
+  # Allocate before borrowing the arena for digits. Each limb needs at
+  # most 20 digits, plus one sign for the whole number.
+  push r8
+  push rdi
+  imul rsi, [rdi], 20
+  inc rsi
+  call array
+  mov r9, rax
+  pop rdi
+  pop r8
+1:
   call big_decimal
   jmp leading_digits
 decimal:
@@ -418,13 +434,19 @@ sign:
 2:
   mov rdx, r13
   sub rdx, rsi
-  test r9d, r9d
+  test r9, r9
   jz write_all
   mov r12, rsi
   sub rsp, 32
+  mov rax, r9
+  cmp r9, 1
+  jne 1f
   mov rsi, rdx
   call array
-  mov rcx, r13
+  mov rdx, r13
+1:
+  mov [rax], rdx
+  mov rcx, rdx
 3:
   movzx edx, byte ptr [r12+rcx-1]
   mov [rax+rcx*8], rdx

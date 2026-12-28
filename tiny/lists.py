@@ -43,6 +43,9 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, """value = (-18446744073709551615) / 5
+  text = "<${value}"
+  "${value}|${text}|${n}" """)
     check(stock, tiny, '''xs = [0, 1, 2]
   (left, right) = xs.split_at(n)
   "${head(left)} ${head(right)} ${head(left.reverse())} ${left.concat(right).sum()}"''',

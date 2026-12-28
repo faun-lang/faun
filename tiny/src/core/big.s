@@ -719,9 +719,6 @@ parse_digits:
 # Write all but the leading group of digits in chunks of 19. Return that
 # group in rax, the sign in r8 and the written bytes in rsi..r13.
 big_decimal:
-  mov r8, rdi
-  shl rdi, 16
-  shr rdi, 16
   mov rsi, rdi
   mov r10, [rsi]
   lea rcx, [r10+r10*2+3]
