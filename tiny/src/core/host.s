@@ -273,39 +273,34 @@ round_word:
 
 # Truncate a double to an integer. rdx requests a Nat result.
 integer_part:
-  xor eax, eax
-  mov rcx, rdi
-  shl rcx, 1
-  shr rcx, 53
-  cmp ecx, 2047
+  mov r14, rdi
+  shl r14, 1
+  shr r14, 53
+  cmp r14d, 2047
   je fallback
-  sub ecx, 1023
-  js 3f
+  sub r14d, 1023
+  js zero
   test rdi, rdi
   jns 1f
   test rdx, rdx
   jnz fallback
 1:
-  sub ecx, 52
+  cmp r14d, 61
+  jae 2f
+  movq xmm0, rdi
+  cvttsd2si rax, xmm0
+  ret
+2:
+  # Shift the signed 53-bit significand as an exact integer.
+  sub r14d, 52
   mov rax, rdi
   shl rax, 12
   shr rax, 12
   bts rax, 52
-  test ecx, ecx
-  jns 2f
-  neg ecx
-  shr rax, cl
-  jmp 4f
-2:
-  cmp ecx, 8  # The significand has 53 bits.
-  ja scaled_integer
-  shl rax, cl
-4:
   test rdi, rdi
-  jns 3f
+  jns exact_shl
   neg rax
-3:
-  ret
+  jmp exact_shl
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -354,9 +349,15 @@ signed_decimal:
   test rdi, rdi
   jns decimal
   neg rdi
+  jmp decimal
+large_decimal:
+  call big_decimal
+  jmp leading_digits
 decimal:
   mov rax, rdi
   mov rsi, rsp
+  mov r13, rsp
+leading_digits:
   mov ecx, 10
 1:
   xor edx, edx
@@ -372,9 +373,8 @@ sign:
   dec rsi
   mov byte ptr [rsi], '-'
 2:
-  mov rdx, rsp
+  mov rdx, r13
   sub rdx, rsi
-decimal_ready:
   test r9d, r9d
   jz write_all
   mov r12, rsi
@@ -388,10 +388,6 @@ decimal_ready:
   loop 3b
   add rsp, 32
   ret
-
-large_decimal:
-  call big_decimal
-  jmp decimal_ready
 
 # Skip the literal's word count. The second argument counts UTF-8 bytes.
 print_text:
@@ -565,6 +561,7 @@ nonfinite:
   mov [rsp-8], rax
   lea rdi, [rsp-8]
 sign_fixed:
+  mov r13, rsp
   mov rsi, rdi
   xor r9d, r9d
   jmp sign
