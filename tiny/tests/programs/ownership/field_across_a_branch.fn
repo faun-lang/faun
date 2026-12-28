@@ -1,0 +1,14 @@
+# Only one branch puts xs in a record. Both paths still need the original list.
+# run: 0, 1, 2, 3, 14
+Pair = {left: List(Nat), right: List(Nat)}
+change : Pair -> Pair
+change(p) -> {left: p.left.set(0, 7), right: p.right.append(8)}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(n, 3)
+  pair = if n % 2 == 0 then change({left: xs, right: xs})
+         else change({left: [1], right: [2]})
+  saved = if n < 2 then pair.right else xs
+  changed = change(pair)
+  "${xs.sum()} ${saved.sum()} ${changed.left.sum()} ${changed.right.sum()}"
+))
