@@ -1,71 +1,62 @@
-// A pair names two SSA values. Its fields cross calls and branches separately.
-use super::{Arg, DefId, Front, Type, Value};
+//! Tuple fields cross calls, branches and loop edges in source order.
+use super::{Arg, DefId, Front, Output, Type, Value};
 use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
-use crate::ssa::Val;
+use crate::ssa::{Val, narrow, wide};
 use faun_syntax::lex::Kind::{
     CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, TypeIdent, Wild,
 };
 
+// A group starts at its first field. Its width includes any group
+// nested on the right. For example (a, (b, c, d)) has widths 4, 3, 0, 0.
+#[derive(Clone, Copy)]
+pub(super) struct Member {
+    pub(super) value: Value,
+    pub(super) width: u32,
+}
+
 impl Front<'_, '_> {
+    pub(super) fn components(&self, first: Val) -> std::ops::Range<usize> {
+        let i = first.index();
+        i..i + wide(self.members[i].width)
+    }
+
     pub(super) fn pair(&mut self, a: Value, b: Value) -> Option<Value> {
-        self.types.field(a.1, true)?;
-        if b.1 == TUPLE {
-            return self.tuple(&[a, b], &[]);
-        }
-        self.types.field(b.1, true)?;
-        self.pairs.push((a, b));
-        Some((Val::new(self.pairs.len() - 1), PAIR))
+        self.tuple(&[a, b])
     }
 
-    pub(super) fn tuple(&mut self, fields: &[Value], groups: &[usize]) -> Option<Value> {
-        let mut tail = *fields.last()?;
-        // A pair tag within the chain starts a nested tuple.
-        if tail.1 == TUPLE {
-            tail.1 = PAIR;
-        }
-        for (i, &v) in fields[..fields.len() - 1].iter().enumerate().rev() {
-            if groups.binary_search(&(i + 1)).is_ok() {
-                tail.1 = PAIR;
+    pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
+        let start = self.members.len();
+        let tail = fields.last()?;
+        let pair = fields.len() == 2 && !matches!(tail.1, PAIR | TUPLE);
+        for (i, &value) in fields.iter().enumerate() {
+            if i + 1 == fields.len() && matches!(value.1, PAIR | TUPLE) {
+                let nested = self.components(value.0);
+                for field in &self.members[nested.clone()] {
+                    self.types.scalar(field.value.1)?;
+                }
+                self.members.extend_from_within(nested);
+            } else {
+                self.types.field(value.1, pair)?;
+                self.members.push(Member { value, width: 0 });
             }
-            self.pairs.push((v, tail));
-            tail = (Val::new(self.pairs.len() - 1), TUPLE);
         }
-        Some(tail)
+        self.members[start].width = narrow(self.members.len() - start);
+        Some((Val::new(start), if pair { PAIR } else { TUPLE }))
     }
 
-    pub(super) fn tuple_values(&mut self, mut value: Value) -> Option<(Vec<Value>, Vec<usize>)> {
-        let mut fields = Vec::new();
-        let mut groups = Vec::new();
-        (value.1 == TUPLE).then_some(())?;
-        while matches!(value.1, TUPLE | PAIR) {
-            if value.1 == PAIR {
-                groups.push(fields.len());
-            }
-            let (x, rest) = self.pairs[value.0.index()];
-            self.types.scalar(x.1)?;
-            fields.push(x);
-            value = rest;
-        }
-        self.types.scalar(value.1)?;
-        fields.push(value);
-        Some((fields, groups))
-    }
-
-    pub(super) fn split(&self, (v, t): Value) -> Option<(Value, Value)> {
-        (t == PAIR).then(|| self.pairs[v.index()])
-    }
-
-    pub(super) fn parts(&self, (v, t): Value) -> Option<(Value, Value)> {
-        matches!(t, PAIR | TRY_PAIR).then(|| self.pairs[v.index()])
+    pub(super) fn parts(&self, v: Val) -> (Value, Value) {
+        let i = v.index();
+        (self.members[i].value, self.members[i + 1].value)
     }
 
     /// Pass a value as argument `i` of a definition. One that names its types
     /// needs a list in place of a range.
     pub(super) fn pass(&mut self, v: Value, def: DefId, i: usize, concrete: bool) -> Option<Arg> {
         let v = if concrete { self.materialize(v) } else { v };
-        if let Some((a, b)) = self.split(v) {
-            self.inputs.extend([a.0, b.0]);
-            let (x, y) = (self.settle(a, NUM)?, self.settle(b, NUM)?);
+        if v.1 == PAIR {
+            let (left, right) = self.parts(v.0);
+            self.inputs.extend([left.0, right.0]);
+            let (x, y) = (self.settle(left, NUM)?, self.settle(right, NUM)?);
             return Some(Arg::Pair(self.types.root(x), self.types.root(y)));
         }
         self.inputs.push(v.0);
@@ -83,27 +74,28 @@ impl Front<'_, '_> {
 
     // A base clause can establish both result slots before a recursive call.
     pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
-        if let Some((a, b)) = self.parts(value) {
-            let expected = self.results.get(&id).map_or((NUM, NUM), |&r| r);
-            let (a, b) = (self.settle(a, expected.0)?, self.settle(b, expected.1)?);
+        if matches!(value.1, PAIR | TRY_PAIR) {
+            let (a, b) = self.parts(value.0);
             self.types.unify(self.instances[id].result, value.1)?;
-            if let Some((x, y)) = self.results.get_mut(&id) {
-                *x = self.types.common(*x, a)?;
-                *y = self.types.common(*y, b)?;
-            } else if self.depth > 0 {
-                // Another clause can return a list of any integers here.
-                let open = |types: &mut crate::check::Types, t| {
-                    if numerals(t) {
-                        t - NUMS + NATS
-                    } else {
-                        types.open(t)
-                    }
+            let layout =
+                if let Some(Output::Pair(x, y)) = self.aggregates.get(&id).and_then(|a| a.output) {
+                    let (a, b) = (self.settle(a, x)?, self.settle(b, y)?);
+                    Output::Pair(self.types.common(x, a)?, self.types.common(y, b)?)
+                } else if self.depth > 0 {
+                    // Another clause can return a list of any integers here.
+                    let (a, b) = (self.settle(a, NUM)?, self.settle(b, NUM)?);
+                    let mut open = |t| {
+                        if numerals(t) {
+                            t - NUMS + NATS
+                        } else {
+                            self.types.open(t)
+                        }
+                    };
+                    Output::Pair(open(a), open(b))
+                } else {
+                    return self.types.fail("a forward pair return needs a signature");
                 };
-                let open = (open(&mut self.types, a), open(&mut self.types, b));
-                self.results.insert(id, open);
-            } else {
-                return self.types.fail("a forward pair return needs a signature");
-            }
+            self.aggregates.entry(id).or_default().output = Some(layout);
         }
         Some(())
     }
@@ -136,21 +128,27 @@ impl Front<'_, '_> {
         Some(())
     }
 
-    fn tuple_pattern(&mut self, mut rest: Value) -> Option<()> {
+    /// Field `i` of a tuple, stored at `at`, and whether it is a group that
+    /// contains the remaining fields.
+    pub(super) fn member(&self, i: usize, at: usize) -> (Value, bool) {
+        let Member { value, width } = self.members[at];
+        if i == 0 || width == 0 {
+            return (value, false);
+        }
+        let t = if width == 2 { PAIR } else { TUPLE };
+        ((Val::new(at), t), true)
+    }
+
+    fn tuple_pattern(&mut self, (v, t): Value) -> Option<()> {
+        matches!(t, TUPLE | PAIR).then_some(())?;
         let base = self.locals.len();
-        loop {
-            matches!(rest.1, TUPLE | PAIR).then_some(())?;
-            let (a, mut b) = self.pairs[rest.0.index()];
-            self.pattern(a)?;
-            self.eat(Comma)?;
-            if b.1 != TUPLE {
-                if b.1 == PAIR && rest.1 == TUPLE {
-                    b.1 = TUPLE;
-                }
-                self.pattern(b)?;
+        for (i, k) in self.components(v).enumerate() {
+            self.separator(i)?;
+            let (value, last) = self.member(i, k);
+            self.pattern(value)?;
+            if last {
                 break;
             }
-            rest = b;
         }
         for i in base..self.locals.len() {
             if self.locals[base..i].iter().any(|x| x.0 == self.locals[i].0) {

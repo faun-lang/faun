@@ -135,6 +135,23 @@ impl Ssa {
         &self.operands[args.range()]
     }
 
+    /// The back edge's arguments are passed separately at the end of the loop.
+    pub(crate) fn loop_inputs(&self, header: usize, last: usize, mut read: impl FnMut(Val)) {
+        for i in (header..=last).rev() {
+            let block = &self.blocks[i];
+            for (_, inst) in &self.code[block.range()] {
+                inst.inputs(&self.operands, &mut read);
+            }
+            match block.end {
+                End::Branch(v, ..) => read(v),
+                End::Jump(_, args) | End::Return(args) if i != last => {
+                    self.args(args).iter().copied().for_each(&mut read);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Whether a block does nothing but pass its parameters on.
     pub(crate) fn forwards(&self, block: &Block) -> bool {
         let (true, End::Jump(_, args) | End::Return(args)) = (block.code.is_empty(), block.end)
@@ -305,6 +322,11 @@ macro_rules! routines {
 }
 
 routines! {
+    EqualWords(ANY, ANY) -> BOOL,
+    Alloc,
+    Retain,
+    Release,
+    Recycle,
     ArgNat(INDEX, NAT) -> NAT,
     PrintWord(U64) -> U64,
     PrintInt(INT) -> U64,
@@ -343,7 +365,6 @@ routines! {
     Trim(LIST, INDEX, INDEX) -> LIST,
     CopyState(ANY) -> ANY,
     KeepState(ANY, U64) -> U64,
-    EqualWords(ANY, ANY) -> BOOL,
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
     EqualValues(ANY, ANY, INDEX) -> BOOL,

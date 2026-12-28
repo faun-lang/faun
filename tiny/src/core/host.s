@@ -1,25 +1,50 @@
 # Linux x86-64. Ordinary calls save live registers. r15 points to argc.
 .intel_syntax noprefix
 .text
+# Twelve words of allocator state below argc. The last five are for collect.s.
+.set free, -8
+.set live, -16
+.set recent, -24
+.set large, -32
+.set slots, -40
+.set cursor, -48
+.set limit, -56
+.set region, -64
+.set pages, -72  # the next free page
+.set budget, -80  # pages to allocate before the next collection
+.set chunks, -88  # how many are in use
+.set empty, -96  # no chunk before this one is empty
+# Each entry gives the routine and the start of the code it needs.
+# host.s uses the files after it. Big integers need only the heap.
+.macro entries first, names:vararg
+  .irp name, \names
+    .short \name-table, \first-table
+  .endr
+.endm
 table:
-  .long arg_nat-table, print_word-table, print_int-table, print_text-table
-  .long copy_list-table
-  .long print_fixed-table, unsigned_div-table
-  .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
-  .long cons-table, concat-table, slice-table
-  .long swap-table, append-table
-  .long round_word-table, integer_part-table
-  .long record-table, keep-table, set_word-table
-  .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
-  .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table
-  .long equal_words-table, extend-table, equal_numbers-table, equal_values-table, cell-table, sort_numbers-table
+  entries host_start, equal_words
+  entries heap_start, alloc, retain, release, recycle
+  entries host_start, arg_nat, print_word, print_int, print_text
+  entries host_start, copy_list
+  entries host_start, print_fixed, unsigned_div
+  entries host_start, repeat_word, checkpoint, restore, flatten, write_bytes, array
+  entries host_start, cons, concat, slice
+  entries host_start, swap, append
+  entries host_start, round_word, integer_part
+  entries host_start, record, keep, set_word
+  entries host_start, from_ascii, number_text, split_text, read_line, read_all
+  entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
+  entries host_start, floor, sort, trim, copy_state, keep_state
+  entries host_start, extend, equal_numbers, equal_values
+  entries collect_start, cell
+  entries host_start, sort_numbers
   # Operations on numbers of any size, in big.s
-  .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
-  .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
-  .long exact_and-table, exact_or-table, exact_xor-table, exact_shl-table, exact_shr-table
-  .long exact_compare-table, low_word-table, word_natural-table, exact_double-table
+  entries big_start, exact_add, exact_sub, natural_sub, exact_mul
+  entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
+  entries big_start, exact_and, exact_or, exact_xor, exact_shl, exact_shr
+  entries big_start, exact_compare, low_word, word_natural, exact_double
 
+host_start:
 equal_words:
   mov rcx, [rdi]
   inc rcx
@@ -250,8 +275,8 @@ compare_f64:
 # Detach all allocations of this initializer, including lists inside records.
 # Like image literals they must be copied before any destructive update.
 freeze:
-  mov rcx, [r15-40]
-  mov qword ptr [r15-40], 0
+  mov rcx, [r15+recent]
+  mov qword ptr [r15+recent], 0
 1:
   jrcxz 2f
   mov rdx, [rcx-8]
@@ -321,23 +346,6 @@ hex_text:
   ret
 hex_digits:
   .ascii "0123456789abcdef"
-
-# Above 2^63, halve with a sticky low bit so ties still round to even.
-round_word:
-  test rdi, rdi
-  jns 1f
-  mov rax, rdi
-  shr rdi, 1
-  and eax, 1
-  or rdi, rax
-  cvtsi2sd xmm0, rdi
-  addsd xmm0, xmm0
-  jmp 2f
-1:
-  cvtsi2sd xmm0, rdi
-2:
-  movq rax, xmm0
-  ret
 
 # Truncate a double to an integer. rdx requests a Nat result.
 integer_part:
@@ -419,6 +427,22 @@ signed_decimal:
   neg rdi
   jmp decimal
 large_decimal:
+  mov r8, rdi
+  shl rdi, 16
+  shr rdi, 16
+  test r9d, r9d
+  jz 1f
+  # Allocate before borrowing the arena for digits. Each limb needs at
+  # most 20 digits, plus one sign for the whole number.
+  push r8
+  push rdi
+  imul rsi, [rdi], 20
+  inc rsi
+  call array
+  mov r9, rax
+  pop rdi
+  pop r8
+1:
   call big_decimal
   jmp leading_digits
 decimal:
@@ -443,13 +467,19 @@ sign:
 2:
   mov rdx, r13
   sub rdx, rsi
-  test r9d, r9d
+  test r9, r9
   jz write_all
   mov r12, rsi
   sub rsp, 32
+  mov rax, r9
+  cmp r9, 1
+  jne 1f
   mov rsi, rdx
   call array
-  mov rcx, r13
+  mov rdx, r13
+1:
+  mov [rax], rdx
+  mov rcx, rdx
 3:
   movzx edx, byte ptr [r12+rcx-1]
   mov [rax+rcx*8], rdx
@@ -478,25 +508,6 @@ write_all:
   sub rdx, rax
   jnz write_all
   xor eax, eax
-  ret
-failed:
-  mov edi, 1
-  mov eax, 60
-  syscall
-
-# rax / r14 returns the quotient in rax and the remainder in r14.
-zero_divisor:
-  xchg rax, r14
-  ret
-unsigned_div:
-  test r14, r14
-  jz zero_divisor
-  push rdx
-  xor edx, edx
-  div r14
-quotient_ready:
-  mov r14, rdx
-  pop rdx
   ret
 
 # Print a binary64 value with rsi digits after the decimal point.
@@ -636,23 +647,6 @@ sign_fixed:
 nan_text:
   .ascii "NaN"
 
-allocate:
-  mov eax, 9
-  xor edi, edi
-  mov edx, 3
-  mov r10d, 0x22
-  mov r8, -1
-  xor r9d, r9d
-  syscall
-  test rax, rax
-  js failed
-  # Large strided writes spend less time translating addresses on huge pages.
-  mov rdi, rax
-  mov eax, 28
-  mov edx, 14  # madvise(MADV_HUGEPAGE), optional
-  syscall
-  ret
-
 # Word arrays store the allocation size, previous array and element count.
 repeat_word:
   mov r12, rdi
@@ -661,7 +655,7 @@ repeat_word:
   add rdi, 8
   mov rcx, r13
   rep stosq
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
   ret
 
 array:
@@ -681,13 +675,13 @@ array:
   jnz failed
   lea rsi, [24+4095+rsi*8]
   and rsi, -4096  # Reuse all words in the last mapped page.
-  mov rdi, [r15-48]
+  mov rdi, [r15+large]
   test rdi, rdi
   jz 1f
   cmp [rdi], rsi
   jne 1f
   mov rax, [rdi+8]
-  mov [r15-48], rax
+  mov [r15+large], rax
   jmp 2f
 1:
   mov rax, rsi
@@ -702,21 +696,21 @@ array:
   mov [rdi], rsi
 2:
 link_array:
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
   mov [rdi+8], rax
   add rdi, 16
-  mov [r15-40], rdi
+  mov [r15+recent], rdi
   mov [rdi], r13
   mov rax, rdi
   ret
 
 # At each fold step only the next accumulator can refer to new arrays.
 checkpoint:
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
   ret
 restore:
-  mov r8, [r15-40]
-  mov [r15-40], rdi
+  mov r8, [r15+recent]
+  mov [r15+recent], rdi
   mov r9, rdi
   mov r10, rsi
 1:
@@ -731,29 +725,29 @@ restore:
   cmp rax, rdx
   jne 3f
 2:
-  mov rdi, [r15-40]
+  mov rdi, [r15+recent]
   mov [rax-8], rdi
-  mov [r15-40], rax
+  mov [r15+recent], rax
   jmp 1b
 3:
   lea rdi, [rax-16]
   mov rsi, [rdi]
   cmp rsi, 4096
   jae 7f
-  mov rcx, [r15-56]
+  mov rcx, [r15+slots]
   mov rax, [rcx+rsi]
   mov [rdi+8], rax
   mov [rcx+rsi], rdi
   jmp 1b
 7:
   # Recycle mappings of a single size. Other sizes go back to Linux.
-  mov rcx, [r15-48]
+  mov rcx, [r15+large]
   jrcxz 5f
   cmp [rcx], rsi
   jne 6f
 5:
   mov [rdi+8], rcx
-  mov [r15-48], rdi
+  mov [r15+large], rdi
   jmp 1b
 6:
   mov rax, rsi
@@ -947,10 +941,13 @@ slice:
 # This changes only rax, rcx, rsi, rdi and r13.
 record:
   mov r13, rdi
-1:
-  mov rdi, [r15-56]
+  mov rdi, [r15+slots]
   test rdi, rdi
-  jz 2f
+  jnz 1f
+  mov ecx, 128
+  call zero_words
+  mov [r15+slots], rdi
+1:
   add rdi, rsi
 .ifdef STRESS
   cmp qword ptr [r15+region], 0
@@ -968,12 +965,6 @@ record:
   .irp reg, rdx,r8,r9,r10,r11
     push \reg
   .endr
-  test rdi, rdi
-  jnz 3f
-  call page
-  mov [r15-56], rdi
-  jmp 7f
-3:
   dec qword ptr [r15+budget]
   jns 4f
   cmp qword ptr [r15+region], 0
@@ -1001,6 +992,7 @@ record:
   .irp reg, r11,r10,r9,r8,rdx
     pop \reg
   .endr
+  sub rdi, rsi
   jmp 1b
 
 # A flat state holds lists of scalars and lists of plain records. When
@@ -1022,7 +1014,7 @@ keep_state:
   cmp rcx, 24
   ja 1b
   shr rdx, 5
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
 3:
   cmp rax, rsi
   je 4f
@@ -1032,7 +1024,7 @@ keep_state:
   and rax, -2
   jmp 3b
 4:
-  mov rax, [r15-40]
+  mov rax, [r15+recent]
 7:
   cmp rax, rsi
   je 5f

@@ -63,7 +63,7 @@ impl Front<'_, '_> {
         let (header, i) = self.ssa.loop_start(v.0, z, [(z, NUM)]);
         self.ssa.store(dst, i, i);
         self.ssa.loop_end(header, i, [i + 1]);
-        self.bounds.insert(dst, Length::Local(v.0));
+        self.set_length(dst, Length::Local(v.0));
         (dst, NATS)
     }
 
@@ -85,10 +85,8 @@ impl Front<'_, '_> {
             if self.inputs.len() == base {
                 item = u;
                 link = self.link(x);
-            } else if matches!(u, INTS..=ROWS | EMPTY) {
-                (item, link) = self.lists((x, u), item, link)?;
             } else if u != NUM || item != NUM {
-                item = self.types.common(item, u)?;
+                (item, link) = self.lists((x, u), item, link)?;
             }
             self.inputs.push(x);
             if self.eat(Comma).is_none() {
@@ -129,7 +127,7 @@ impl Front<'_, '_> {
                 let Some(dst) = self.ssa.pack(mark, values, t) else {
                     return self.array(base, t);
                 };
-                self.bounds.insert(dst, Length::Exact(values.len()));
+                self.set_length(dst, Length::Exact(crate::ssa::narrow(values.len())));
                 dst
             }
         };
@@ -143,11 +141,11 @@ impl Front<'_, '_> {
         let zero = self.ssa.int(0);
         let n = self.ssa.int(len.try_into().ok()?);
         let dst = self.ssa.host(Host::Array, &[zero, n], t);
-        self.bounds.insert(dst, Length::Exact(len));
         for (i, &x) in values.iter().enumerate() {
             let at = self.ssa.int(i.try_into().ok()?);
             self.ssa.store(dst, at, x);
         }
+        self.set_length(dst, Length::Exact(crate::ssa::narrow(len)));
         self.inputs.truncate(base);
         Some(dst)
     }
@@ -160,15 +158,14 @@ impl<'a> Front<'a, '_> {
         (self.depth < 96).then_some(())?;
         let saved = (
             take(&mut self.ssa),
-            take(&mut self.pairs),
-            take(&mut self.bounds),
-            take(&mut self.items),
+            take(&mut self.members),
+            take(&mut self.lists),
             take(&mut self.known),
         );
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
-        (self.ssa, self.pairs, self.bounds, self.items, self.known) = saved;
+        (self.ssa, self.members, self.lists, self.known) = saved;
         Some(())
     }
 

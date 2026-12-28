@@ -128,11 +128,10 @@ struct Open {
     /// The type of each field, or of what a list holds, and the declared one.
     /// For a generic type, the arguments.
     fields: Vec<(Ty, Ty)>,
-    /// Some value uses the declared types, so the others must agree in the end.
-    strict: bool,
 }
 
 enum Need {
+    Declared,
     List,
     Field(bool),  // allow pointers
     Number(bool), // allow doubles
@@ -217,7 +216,6 @@ impl Types {
             parent,
             layout,
             fields,
-            strict: false,
         });
         parent
     }
@@ -328,12 +326,9 @@ impl Types {
         }
         Some(self.root(t))
     }
-    /// Use the declared types from now on.
+    /// Other uses may still constrain a record's numerals before defaulting.
     pub(super) fn declared(&mut self, t: Ty) {
-        let root = self.root(t);
-        if root >= OPEN {
-            self.records[wide(root - OPEN)].strict = true;
-        }
+        self.pending.push((t, Need::Declared));
     }
     pub(super) fn open_field(&self, root: Ty, i: usize) -> Ty {
         self.records[wide(root - OPEN)].fields[i].0
@@ -366,23 +361,21 @@ impl Types {
             };
             self.unify(t, field)?;
         }
-        if low >= OPEN {
-            let strict = self.records[i].strict;
-            self.records[wide(low - OPEN)].strict |= strict;
-        }
         Some(())
     }
 
-    fn agrees(&mut self, t: Ty, declared: Ty) -> bool {
-        let root = self.root(t);
-        if root >= OPEN {
-            if self.is_generic(self.records[wide(root - OPEN)].layout) {
-                return true;
-            }
-            let fields = std::mem::take(&mut self.records[wide(root - OPEN)].fields);
-            return fields.into_iter().all(|(t, d)| self.agrees(t, d));
+    fn fields_agree(&mut self, record: Ty) -> bool {
+        let i = wide(record - OPEN);
+        if self.is_generic(self.records[i].layout) {
+            return true;
         }
-        root == declared || declared == NAT && self.undecided(root)
+        let fields = std::mem::take(&mut self.records[i].fields);
+        fields.into_iter().all(|(t, declared)| {
+            let t = self.root(t);
+            t == declared
+                || declared == NAT && self.undecided(t)
+                || t >= OPEN && self.fields_agree(t)
+        })
     }
 
     #[cold]
@@ -475,6 +468,8 @@ impl Types {
         let pointer = matches!(t, DATA | RECORD..=ROWS | EMPTY | TEXT..=STATUS |
             TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST | OPEN..);
         match need {
+            Need::Declared if t < OPEN || self.fields_agree(t) => (),
+            Need::Declared => return self.fail("a record of numerals needs a type"),
             Need::List if matches!(t, INTS..=END_LIST | EMPTY) => (),
             Need::List => return self.fail("expected a list"),
             _ if integer(t) || self.undecided(t) => (),
@@ -493,13 +488,6 @@ impl Types {
             let t = self.root(t);
             if !variable(t) || matches!(need, Need::List) {
                 self.require(t, need)?;
-            }
-        }
-        for i in 0..self.records.len() {
-            let t = OPEN + narrow(i);
-            let record = &self.records[i];
-            if record.strict && record.parent == t && !self.agrees(t, record.layout) {
-                return self.fail("a record of numerals needs a type");
             }
         }
         Some(())

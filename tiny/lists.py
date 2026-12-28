@@ -43,6 +43,9 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, """value = (-18446744073709551615) / 5
+  text = "<${value}"
+  "${value}|${text}|${n}" """)
     check(stock, tiny, '''xs = [0, 1, 2]
   (left, right) = xs.split_at(n)
   "${head(left)} ${head(right)} ${head(left.reverse())} ${left.concat(right).sum()}"''',
@@ -60,6 +63,12 @@ head([x, *]) -> x
           '''step : Nat -> (Nat, Nat, Nat)
 step(i) -> (i, i * 2, i * 3)
 ''')
+    check(stock, tiny, '''(x, (y, z)) = n.times((1, (2, 3)), |(a, (b, c))|
+    if a % 2 == 0 then (b, (c + 1, a)) else (c, (a, b + 2))
+  )
+  "${x} ${y} ${z}"''')
+    reject(tiny, "( (a, b, c) = if n == 0 then (1, 2, 3) else (4, (5, 6)) a )")
+    reject(tiny, "( (a, b, c) = n.times((1, 2, 3), |(x, y, z)| (x, (y, z))) a )")
     check(stock, tiny, '''a = U8.wrap(n)
   word = U32.of_le_bytes(a, 0x11, 0x80, 0xff)
   xs = List.repeat(n, 3)

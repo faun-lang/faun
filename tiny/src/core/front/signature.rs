@@ -1,5 +1,5 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, DefId, Front, LAST, PAIR, TRY_PAIR, TUPLE, Ty, Type, Val, loops, wide};
+use super::{Arg, DefId, Front, LAST, Output, Ty, Type, Val, loops, wide};
 use crate::{
     index::Signature,
     ssa::{End, Inst},
@@ -159,8 +159,47 @@ impl Front<'_, '_> {
                 }
             }
         }
-        let result = self.result_type(id, sig, &mut bindings)?;
-        self.types.unify(self.instances[id].result, result)
+        self.constrain_result(id, sig, &mut bindings)
+    }
+
+    fn constrain_result(
+        &mut self,
+        id: usize,
+        sig: &Signature<'_>,
+        bindings: &mut Bindings,
+    ) -> Option<()> {
+        let result = self.instances[id].result;
+        let open = matches!(
+            sig.result,
+            Type::Variable(..) | Type::Applied(..) | Type::List(_)
+        );
+        if open || id == 0 {
+            let ty = self.resolve(sig, sig.result, None, bindings)?;
+            return self.types.unify(result, ty);
+        }
+        if !matches!(result, super::INT..=super::BOOL) {
+            self.aggregate(id, sig.result)?;
+        }
+        Some(())
+    }
+
+    #[inline(never)]
+    fn aggregate(&mut self, id: usize, result: Type) -> Option<()> {
+        let output = match result {
+            Type::Pair(a, b) | Type::TryPair(a, b) => Some(Output::Pair(a.into(), b.into())),
+            Type::Tuple(t, n) => {
+                self.types.scalar(t.into())?;
+                Some(Output::Array(loops::list_of(t.into())?, n))
+            }
+            Type::Data(_) => None,
+            _ => return None,
+        };
+        let transfer = self.transfer(id, result);
+        if transfer.is_some() || output.is_some() {
+            self.aggregates
+                .insert(id, super::Aggregate { transfer, output });
+        }
+        Some(())
     }
 
     fn constrain_callback(
@@ -182,32 +221,6 @@ impl Front<'_, '_> {
         let actual = self.types.root(actual);
         let expected = self.resolve(sig, result, Some(actual), bindings)?;
         self.types.unify(actual, expected)
-    }
-
-    fn result_type(
-        &mut self,
-        id: usize,
-        sig: &Signature<'_>,
-        bindings: &mut Bindings,
-    ) -> Option<Ty> {
-        let result = sig.result;
-        Some(match result {
-            Type::Pair(a, b) | Type::TryPair(a, b) => {
-                self.results.insert(id, (a.into(), b.into()));
-                if matches!(result, Type::Pair(..)) {
-                    PAIR
-                } else {
-                    TRY_PAIR
-                }
-            }
-            Type::Tuple(t, n) => {
-                self.types.scalar(t.into())?;
-                self.results
-                    .insert(id, (loops::list_of(t.into())?, n.into()));
-                TUPLE
-            }
-            ty => self.resolve(sig, ty, None, bindings)?,
-        })
     }
 
     // Specialization can give two distinct type variables the same machine

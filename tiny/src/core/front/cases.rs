@@ -4,7 +4,7 @@
 //! If it fails, the next clause runs, so all of a clause's failed checks lead
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
-use super::{Arg, EXPR_DEPTH, Front, Value};
+use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member};
 use crate::{
     check::{
         BOOL, EMPTY, END_LIST, INT, INTS, LAST, NAT, NATS, PAIR, RANGE, TEXTS, TRY_PAIR, TUPLE, Ty,
@@ -141,8 +141,8 @@ struct Exits {
     blocks: Vec<BlockId>,
     only: Option<Value>,
     kind: Ty,
-    fields: Vec<(Ty, Ty)>,
-    groups: Vec<usize>,
+    /// The type, link and width of each word.
+    fields: Vec<(Ty, Ty, u32)>,
 }
 
 /// The end of a list that a pattern names. Copy it once the pattern matches.
@@ -336,41 +336,38 @@ impl<'a> Front<'a, '_> {
                 self.types.unify(self.instances[id].result, t)?;
             }
         }
-        let (fields, groups) = self.flat((v, t))?;
+        let fields = self.words((v, t));
         if exits.blocks.is_empty() {
             exits.only = Some((v, t));
             exits.kind = t;
-            exits.groups = groups;
-            for &(v, t) in &fields {
+            for field in &fields {
+                let (v, t) = field.value;
                 let t = self.types.root(t);
-                exits.fields.push((t, self.link(v)));
+                exits.fields.push((t, self.link(v), field.width));
             }
         } else {
             let several = |t| matches!(t, TUPLE | PAIR | TRY_PAIR);
+            let widths = fields.iter().map(|f| f.width);
             if (several(t) || several(exits.kind))
-                && (t, &groups, fields.len()) != (exits.kind, &exits.groups, exits.fields.len())
+                && (t != exits.kind || !widths.eq(exits.fields.iter().map(|f| f.2)))
             {
                 return self.types.fail("arms of different types");
             }
-            for (&v, (t, link)) in fields.iter().zip(&mut exits.fields) {
-                (*t, *link) = self.lists(v, *t, *link)?;
+            for (field, (t, link, _)) in fields.iter().zip(&mut exits.fields) {
+                (*t, *link) = self.lists(field.value, *t, *link)?;
             }
         }
-        let block = self.ssa.exit(fields.iter().map(|f| f.0));
+        let block = self.ssa.exit(fields.iter().map(|f| f.value.0));
         exits.blocks.push(block);
         Some(())
     }
 
-    /// The words of a value, with the grouping of a tuple.
-    fn flat(&mut self, value: Value) -> Option<(Vec<Value>, Vec<usize>)> {
-        Some(match value.1 {
-            TUPLE => self.tuple_values(value)?,
-            PAIR | TRY_PAIR => {
-                let (a, b) = self.parts(value)?;
-                (vec![a, b], vec![])
-            }
-            _ => (vec![value], vec![]),
-        })
+    /// The words of a value.
+    fn words(&self, value: Value) -> Vec<Member> {
+        if matches!(value.1, TUPLE | PAIR | TRY_PAIR) {
+            return self.members[self.components(value.0)].to_vec();
+        }
+        vec![Member { value, width: 1 }]
     }
 
     fn finish(&mut self, exits: &Exits) -> Option<Value> {
@@ -379,15 +376,15 @@ impl<'a> Front<'a, '_> {
         }
         let types = exits.fields.iter().map(|f| f.0);
         let first = self.ssa.meet(&exits.blocks, types);
-        let fields = exits.fields.iter().enumerate();
-        let fields: Vec<_> = fields
-            .map(|(i, &(t, link))| self.with_items(first + i, t, link))
-            .collect();
-        match (exits.kind, &fields[..]) {
-            (TUPLE, _) => self.tuple(&fields, &exits.groups),
-            (kind @ (PAIR | TRY_PAIR), &[a, b]) => Some((self.pair(a, b)?.0, kind)),
-            _ => Some(fields[0]),
+        let start = self.members.len();
+        for (i, &(t, link, width)) in exits.fields.iter().enumerate() {
+            let value = self.with_items(first + i, t, link);
+            self.members.push(Member { value, width });
         }
+        if matches!(exits.kind, TUPLE | PAIR | TRY_PAIR) {
+            return Some((Val::new(start), exits.kind));
+        }
+        Some(self.members[start].value)
     }
 
     /// `A(n) | B(n)` checks one after the other and then binds one set of names.
@@ -475,7 +472,7 @@ impl<'a> Front<'a, '_> {
                 self.record_pattern((v, t))?;
                 Some(Pat::Any)
             }
-            LParen if matches!(t, PAIR | TUPLE) => self.members((v, t), failed),
+            LParen if matches!(t, PAIR | TUPLE) => self.grouped((v, t), failed),
             LParen => {
                 self.frame.at += 1;
                 let inner = self.alternatives((v, t), failed)?;
@@ -509,23 +506,17 @@ impl<'a> Front<'a, '_> {
         )
     }
 
-    fn members(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
+    fn grouped(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
+        matches!(t, TUPLE | PAIR).then_some(())?;
         self.eat(LParen)?;
         let mut all = vec![];
-        let mut rest = value;
-        loop {
-            matches!(rest.1, TUPLE | PAIR).then_some(())?;
-            let (a, mut b) = self.pairs[rest.0.index()];
-            all.push(self.alternatives(a, failed)?);
-            self.eat(Comma)?;
-            if b.1 != TUPLE {
-                if b.1 == PAIR && rest.1 == TUPLE {
-                    b.1 = TUPLE;
-                }
-                all.push(self.alternatives(b, failed)?);
+        for (i, k) in self.components(v).enumerate() {
+            self.separator(i)?;
+            let (value, last) = self.member(i, k);
+            all.push(self.alternatives(value, failed)?);
+            if last {
                 break;
             }
-            rest = b;
         }
         self.end_args()?;
         Some(Pat::Case(0, 1, all))
@@ -599,7 +590,7 @@ impl<'a> Front<'a, '_> {
     /// `Ok(x)` or `Error(tag)`, after its name.
     fn outcomes(&mut self, (v, t): Value, ok: bool, failed: &mut Failed) -> Option<Pat> {
         let (code, inner) = if t == TRY_PAIR {
-            (self.pairs[v.index()].0.0, PAIR)
+            (self.members[v.index()].value.0, PAIR)
         } else {
             (v, payload(t)?)
         };
@@ -838,7 +829,7 @@ impl<'a> Front<'a, '_> {
     /// The comparison for `Ok(_)` or `Error(_)`.
     fn succeeded(&mut self, (v, t): Value, ok: bool) -> Option<Val> {
         let code = if t == TRY_PAIR {
-            self.pairs[v.index()].0.0
+            self.members[v.index()].value.0
         } else {
             payload(t)?;
             v

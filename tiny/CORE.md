@@ -410,13 +410,14 @@ Maps and filters can share a loop with each other and a final sum.
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
-A local pair names two SSA values. The loop header takes both along with
-the index, so a step can swap the two inputs. Calls pass pairs as two
-arguments and return the components in `rax` and `r14`. Joins and
-recursive tail calls preserve both values. Scalar tuples can also
-travel through local branches and lambda folds. For a tuple nested on
-the right the checker keeps the grouping and passes the scalar fields
-as separate loop parameters. A function can return a longer tuple of
+Local pairs and tuples name consecutive entries in a [field
+buffer](src/core/front/pairs.rs). Each entry gives an SSA value and
+its type. A group stores its width at the first field. For example,
+`(a, (b, c))` has widths `3, 2, 0` and `(a, b, c)` has `3, 0, 0`.
+Destructuring and branch joins can tell them apart without building a
+tree. A lambda fold takes one loop parameter per field, so a step can
+swap two inputs. Calls pass pairs as two arguments and return the
+components in `rax` and `r14`. A function can return a longer tuple of
 one scalar type in an array. The caller reads out the fields.
 
 The index assigns up to 2,048 record layouts across the package. Each has
@@ -430,6 +431,10 @@ record lists nest up to four levels. Each level has the same sequence
 of type tags, so adding or removing one level takes a fixed offset.
 All concrete SSA representations still fit in one byte. Boolean lists
 now use one word per element and share the ordinary list operations.
+The checker stores a list's known length and any constraint on its leaf
+type together, keyed by SSA value. A record needs per-field constraints
+only while its types are open.
+
 Sorting by integers uses stable bytewise passes over indices. If a key is
 outside `-2^61..2^61`, it merges sorted runs of indices instead.
 
@@ -483,11 +488,19 @@ more than one allocation per 32 mutable list elements has accumulated
 since the checkpoint. An `each!` loop that only prints can reclaim
 temporary storage after each iteration.
 
-Records and arrays of up to 125 words share slab pools by allocation
-size. Short arrays round up to a power of two including the header.
-The allocator links free slots of the same size across 4 KiB pages.
-The allocator recycles larger arrays of the same size. The
-[collector](#collecting-garbage) frees what loops leave behind.
+Records and arrays of up to 125 words share 4 KiB pages by size and
+reuse free slots. Short arrays round up to a power of two including the
+header. Larger arrays use separate mappings and can reuse one of the
+same size. The [collector](#collecting-garbage) frees what loops leave
+behind.
+
+Reference-counted cells and large integers share a [word
+arena](src/core/heap.s). When it fills, the allocator maps at least
+1 MiB.
+
+Large integer formatting borrows the end of the arena for decimal
+digits. Interpolation allocates the destination first so the digits
+survive until they have been copied into the string.
 
 The prototype lacks general closures. Ownership of nested aggregates
 depends on the shapes above.
@@ -709,16 +722,22 @@ target/release/tiny-core demand tiny/stream/fixed.fn -o "$out/fixed"
 ```
 
 The compiler registers a specialization before checking its body. This
-gives recursive calls a function number. Once a body checks, the compiler
-saves the result length if it knows it. The length can be a constant or
+gives recursive calls a function number. A single table indexed by
+specialization holds the ownership transfer rule and result layout.
+An ordinary scalar function needs no entry. A pair result records both
+field types and a wider tuple records its array type and width. A list
+result can record its length once the body checks. This can be a constant or
 the length of a particular parameter. Callers substitute their own argument
 for that parameter. If two branches disagree or a recursive call has no
 summary yet, the caller reads the length at runtime. A known empty input
 still evaluates its producer and skips the loop.
 
-After emission the next function can reuse the SSA buffers.
+Ownership analysis and register allocation use the same walk over
+loop inputs. After emission the next function can reuse the SSA buffers.
 The emitter patches local branches immediately. Calls and references to
-literal data wait until final assembly. The output file is created only
+literal data wait until final assembly. While patching calls, the emitter
+tracks the earliest required group of runtime routines. It copies from
+there to the end of the runtime once. The output file is created only
 after the whole check succeeds.
 
 ## Data types
@@ -792,8 +811,8 @@ and uses cells.
 the old tree. It sums both versions. [irregular.fn](adt/irregular.fn)
 combines two different traversals of an uneven tree.
 
-An empty value is zero. Nonempty values use 32-byte cells allocated from
-64 KiB mappings. Each cell stores a reference count and a child bitmap.
+An empty value is zero. Nonempty values use 32-byte cells with their
+own free list. Each cell stores a reference count and a child bitmap.
 Once every type in a function is known, [a backward walk](src/core/builder/owned.rs)
 over its SSA blocks counts references to the recursive values. In
 `Node(1, t, t)` the walk adds a retain for the first `t` and the second

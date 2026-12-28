@@ -18,14 +18,10 @@
 # It starts with 16 bytes per cell size, for the next free cell and the end of
 # the free cells that follow it. A size is odd in CHUNKS once its free cells
 # are in use.
-.set region, -80
-.set cursor, -88  # the next free page
-.set budget, -96  # pages to allocate before the next collection
-.set chunks, -104  # how many are in use
-.set empty, -112  # no chunk before this one is empty
 .set LEAST, 1024
 .set UNTIL_CELLS, 1 << 30  # more pages than a program can allocate
 
+collect_start:
 reserve:
   mov eax, 9
   xor edi, edi
@@ -41,7 +37,7 @@ reserve:
   mov [r15+region], rax
   movabs rcx, SMALL
   add rax, rcx
-  mov [r15+cursor], rax
+  mov [r15+pages], rax
   ret
 
 # Allocate a cell of rdi bytes. This changes only rax, rcx, rsi and rdi.
@@ -201,7 +197,7 @@ page:
   call reserve
   pop rsi
 1:
-  mov rdi, [r15+cursor]
+  mov rdi, [r15+pages]
   test edi, 0xffff
   jnz 1f
   mov rax, rdi
@@ -215,7 +211,7 @@ page:
   syscall
   pop rsi
 1:
-  add qword ptr [r15+cursor], 4096
+  add qword ptr [r15+pages], 4096
   mov rax, rdi
   sub rax, [r15+region]
   shr rax, 12
@@ -235,7 +231,7 @@ collect:
   # can leave bit 0 behind. List the large ones from r12 to r13.
   lea r12, [rbx+LARGE]
   mov r13, r12
-  mov rdi, [r15-40]
+  mov rdi, [r15+recent]
   jmp 3f
 1:
   mov rax, [rdi-8]
@@ -281,7 +277,7 @@ collect:
   lea rbp, [rbx+VISIT]
   mov [rbp], rax
   add rbp, 8
-  mov r11, [r15+cursor]
+  mov r11, [r15+pages]
   movabs rax, SMALL
   add rax, rbx
   sub r11, rax
@@ -320,8 +316,8 @@ collect:
 2:
   mov r9, r15
   sub r9, rsp
-  lea r8, [r15-32]
-  mov r10, [r15-40]
+  lea r8, [r15+recent+8]
+  mov r10, [r15+recent]
 1:
   test r10, r10
   jz 5f
@@ -340,7 +336,7 @@ collect:
 3:
   cmp rsi, 4096
   jae 4f
-  mov rcx, [r15-56]
+  mov rcx, [r15+slots]
   mov rax, [rcx+rsi]
   mov [rdi+8], rax
   mov [rcx+rsi], rdi
@@ -374,7 +370,7 @@ collect:
   lea rax, [r9*2+LEAST]
   shl rcx, 4
   sub rax, rcx
-  mov rcx, [r15+cursor]
+  mov rcx, [r15+pages]
   sub rcx, rbx
   shr rcx, 12
   sub rax, rcx
