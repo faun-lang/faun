@@ -63,8 +63,14 @@ enum Length {
 #[derive(Default)]
 struct Aggregate {
     transfer: Option<update::Transfer>,
-    fields: Option<(Ty, Ty)>,
-    length: Option<Length>,
+    output: Option<Output>,
+}
+
+#[derive(Clone, Copy)]
+enum Output {
+    Pair(Ty, Ty),
+    Array(Ty, u16),
+    List(Length),
 }
 
 #[derive(Default)]
@@ -408,6 +414,9 @@ impl<'a, 's> Front<'a, 's> {
         let result = match sig.as_ref().map(|s| s.result) {
             _ if id == 0 => U8,
             Some(Type::Data(t)) => t.into(),
+            Some(Type::Pair(..)) => PAIR,
+            Some(Type::TryPair(..)) => TRY_PAIR,
+            Some(Type::Tuple(..)) => TUPLE,
             _ => self.types.fresh(),
         };
         let start = self.args.len();
@@ -426,11 +435,6 @@ impl<'a, 's> Front<'a, 's> {
         });
         if let Some(sig) = sig {
             self.constrain(id, &sig)?;
-            if !matches!(result, INT..=BOOL)
-                && let Some(transfer) = self.transfer(id, sig.result)
-            {
-                self.aggregates.entry(id).or_default().transfer = Some(transfer);
-            }
         }
         Some((id, result))
     }
@@ -504,9 +508,11 @@ impl<'a, 's> Front<'a, 's> {
         let ty = self.settle((body, ty), expected)?;
         self.types.result(result, ty)?;
         if self.types.root(ty) == TUPLE {
-            let (list, n) = self.aggregates.get(&id)?.fields?;
+            let Output::Array(list, n) = self.aggregates.get(&id)?.output? else {
+                return None;
+            };
             let fields = self.components(body);
-            (fields.len() == wide(n)).then_some(())?;
+            (fields.len() == usize::from(n)).then_some(())?;
             let base = self.inputs.len();
             for i in fields {
                 let field = self.members[i];

@@ -57,7 +57,6 @@ fn list_slots(args: &[Arg]) -> Option<u128> {
 }
 
 impl Front<'_, '_> {
-    #[inline(never)]
     pub(super) fn transfer(&self, id: usize, result: Type) -> Option<Transfer> {
         let args = &self.args[self.instances[id].args()];
         let (out, second) = match result {
@@ -142,7 +141,7 @@ impl Front<'_, '_> {
         id: usize,
         base: usize,
         mut transfer: Transfer,
-    ) -> Option<()> {
+    ) -> Option<&super::Aggregate> {
         if matches!(transfer, Lists(2.., _)) && self.instances[id].state & super::STARTED == 0 {
             self.force(id)?;
             transfer = self.aggregates[&id].transfer?;
@@ -168,7 +167,7 @@ impl Front<'_, '_> {
             State(i, t) => copy(self, i, t),
             Borrow => (),
         }
-        Some(())
+        self.aggregates.get(&id)
     }
 
     pub(super) fn copy_buffer(&mut self, v: Val, t: Ty) -> Val {

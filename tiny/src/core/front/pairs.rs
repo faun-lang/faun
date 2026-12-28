@@ -1,5 +1,5 @@
 //! Tuple fields cross calls, branches and loop edges in source order.
-use super::{Arg, DefId, Front, Type, Value};
+use super::{Arg, DefId, Front, Output, Type, Value};
 use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
 use crate::ssa::{Val, narrow, wide};
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
@@ -75,26 +75,25 @@ impl Front<'_, '_> {
         if matches!(value.1, PAIR | TRY_PAIR) {
             let (a, b) = self.parts(value.0);
             self.types.unify(self.instances[id].result, value.1)?;
-            let fields = self.aggregates.get(&id).and_then(|a| a.fields);
-            let (x, y) = fields.unwrap_or((NUM, NUM));
-            let (a, b) = (self.settle(a, x)?, self.settle(b, y)?);
-            let types = &mut self.types;
-            let layout = if fields.is_some() {
-                (types.common(x, a)?, types.common(y, b)?)
-            } else if self.depth > 0 {
-                // Another clause can return a list of any integers here.
-                let mut open = |t| {
-                    if numerals(t) {
-                        t - NUMS + NATS
-                    } else {
-                        types.open(t)
-                    }
+            let layout =
+                if let Some(Output::Pair(x, y)) = self.aggregates.get(&id).and_then(|a| a.output) {
+                    let (a, b) = (self.settle(a, x)?, self.settle(b, y)?);
+                    Output::Pair(self.types.common(x, a)?, self.types.common(y, b)?)
+                } else if self.depth > 0 {
+                    // Another clause can return a list of any integers here.
+                    let (a, b) = (self.settle(a, NUM)?, self.settle(b, NUM)?);
+                    let mut open = |t| {
+                        if numerals(t) {
+                            t - NUMS + NATS
+                        } else {
+                            self.types.open(t)
+                        }
+                    };
+                    Output::Pair(open(a), open(b))
+                } else {
+                    return self.types.fail("a forward pair return needs a signature");
                 };
-                (open(a), open(b))
-            } else {
-                return types.fail("a forward pair return needs a signature");
-            };
-            self.aggregates.entry(id).or_default().fields = Some(layout);
+            self.aggregates.entry(id).or_default().output = Some(layout);
         }
         Some(())
     }

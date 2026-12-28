@@ -1,6 +1,6 @@
 use super::{
-    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, READY, Resolution,
-    STARTED, Value,
+    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, Output, READY,
+    Resolution, STARTED, Value,
 };
 use crate::standard::{Op, ty};
 use crate::{
@@ -785,7 +785,7 @@ impl<'a> Front<'a, '_> {
             && self.instances.get(id)?.state & STARTED == 0
         {
             self.force(id)?;
-            if let Some(n) = self.aggregates.get(&id).and_then(|a| a.length) {
+            if let Some(Output::List(n)) = self.aggregates.get(&id).and_then(|a| a.output) {
                 self.call_length(n, value.0);
             }
         }
@@ -929,40 +929,43 @@ impl<'a> Front<'a, '_> {
 
     fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
         self.resolve_callee(id, t)?;
-        let t = self.types.root(t);
-        let aggregate = self.aggregates.get(&id);
-        let transfer = aggregate.and_then(|a| a.transfer);
-        let pair = if matches!(t, PAIR | TRY_PAIR | TUPLE) {
-            Some(aggregate?.fields?)
-        } else {
-            None
+        let output = match self.aggregates.get(&id) {
+            Some(&super::Aggregate {
+                transfer: Some(transfer),
+                ..
+            }) => self.copy_args(id, base, transfer)?.output,
+            other => other.and_then(|a| a.output),
         };
-        if let Some(transfer) = transfer {
-            self.copy_args(id, base, transfer)?;
-        }
-        let v = self
-            .ssa
-            .call(id, &self.inputs[base..], pair.map_or(t, |p| p.0));
+        let t = self.types.root(t);
+        let first = match output {
+            Some(Output::Pair(x, _) | Output::Array(x, _)) => x,
+            _ if matches!(t, PAIR | TRY_PAIR | TUPLE) => return None,
+            _ => t,
+        };
+        let v = self.ssa.call(id, &self.inputs[base..], first);
         self.inputs.truncate(base);
-        if matches!(t, INTS..=END_LIST | EMPTY)
-            && let Some(n) = self.aggregates.get(&id).and_then(|a| a.length)
-        {
-            self.call_length(n, v);
-        }
-        if let Some((x, y)) = pair {
-            if t == TUPLE {
-                let ty = super::loops::item(x)?;
-                let mut fields = Vec::with_capacity(wide(y));
-                for i in 0..y {
+        match output {
+            Some(Output::Array(list, n)) => {
+                let ty = super::loops::item(list)?;
+                let start = self.members.len();
+                for i in 0..n {
                     let at = self.ssa.int(i.into());
-                    fields.push((self.ssa.read(v, at, ty), ty));
+                    let value = (self.ssa.read(v, at, ty), ty);
+                    self.members.push(super::pairs::Member { value, width: 0 });
                 }
-                return self.tuple(&fields);
+                self.members[start].width = n.into();
+                Some((Val::new(start), TUPLE))
             }
-            let w = self.ssa.bind(Inst::Second, y);
-            return Some((self.pair((v, x), (w, y))?.0, t));
+            Some(Output::Pair(x, y)) => {
+                let second = self.ssa.bind(Inst::Second, y);
+                Some((self.pair((v, x), (second, y))?.0, t))
+            }
+            Some(Output::List(n)) => {
+                self.call_length(n, v);
+                Some((v, t))
+            }
+            None => Some((v, t)),
         }
-        Some((v, t))
     }
 
     /// Whether a call hasn't returned enough to tell how to use its result.

@@ -2,7 +2,7 @@
 use super::{
     Front, Length,
     Length::{Exact, Local, Parameter},
-    Value,
+    Output, Value,
 };
 use crate::{
     check::{EMPTY, END_LIST, INTS, U64},
@@ -26,7 +26,7 @@ impl Front<'_, '_> {
         if matches!(self.types.root(t), INTS..=END_LIST | EMPTY)
             && let Some(n @ (Exact(_) | Parameter(_))) = self.length(v)
         {
-            self.aggregates.entry(id).or_default().length = Some(n);
+            self.aggregates.entry(id).or_default().output = Some(Output::List(n));
         }
     }
 
