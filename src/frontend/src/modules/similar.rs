@@ -6,8 +6,9 @@ use std::path::Path;
 use super::{Interface, Loader, Root, existing_folder, module_path};
 use crate::ast::Exposure;
 use crate::lex::{Kind, lex};
-use crate::spelling::{closest, familiar_type};
+use crate::spelling::familiar_type;
 use crate::{Symbol, Symbols};
+use faun_diagnostics::closest;
 
 /// The path to suggest for `parts`, which `importer` imports and which names no
 /// module. For `std`, which is common in other languages, it suggests `faun`.

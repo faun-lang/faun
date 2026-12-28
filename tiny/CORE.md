@@ -15,8 +15,9 @@ echo $?
 ```
 
 Building tiny-core needs GNU `as` and `objcopy` for the
-[runtime](targets/x86-64/runtime). Compiling a Faun file needs a fresh output
-path. The compiler writes the executable directly.
+[runtime](targets/x86-64/runtime). The compiler writes the executable directly.
+If the output already exists, it writes a new file and renames it, so that an
+older program can keep running.
 
 [The README](README.md) describes the crates and how to add a target.
 

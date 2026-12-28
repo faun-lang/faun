@@ -1,87 +1,198 @@
 //! The command line that every compiler shares.
-use crate::{Target, modules, standard};
+mod args;
+mod help;
+mod image;
+
+use crate::{Emitter, FunId, Ssa, Target, modules, standard};
+use args::{Command, Parsed};
 use std::{
-    env, fs,
-    io::Write,
+    env,
+    fmt::Display,
+    fs,
+    io::{self, ErrorKind, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant},
 };
-
-const USAGE: &str = "usage: build SOURCE -o OUTPUT [--target NAME], or library [NAME]";
 
 /// Runs the command in the process's arguments with these targets.
 ///
 /// `build` compiles for the machine it runs on unless `--target` names another.
 #[must_use]
 pub fn main(targets: &[&dyn Target]) -> ExitCode {
-    let args: Vec<_> = env::args().skip(1).collect();
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let result = match args.as_slice() {
-        ["library"] => standard::report(None),
-        ["library", name] => standard::report(Some(name)),
-        ["build", source, "-o", output] => {
-            native(targets).and_then(|target| build(target, source, output))
-        }
-        ["build", source, "-o", output, "--target", name] => {
-            named(targets, name).and_then(|target| build(target, source, output))
-        }
-        _ => Err(USAGE.to_owned()),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let mut args = env::args_os();
+    let program = args.next().unwrap_or_default();
+    let parsed = match args::parse(targets, args) {
+        Ok(parsed) => parsed,
         Err(error) => {
-            eprintln!("error: {error}");
-            ExitCode::FAILURE
+            report(error.display(&args::program_name(&program)));
+            return ExitCode::from(MISUSED);
         }
-    }
-}
-
-fn named<'a>(targets: &[&'a dyn Target], name: &str) -> Result<&'a dyn Target, String> {
-    let found = targets.iter().find(|t| t.name() == name);
-    found.copied().ok_or_else(|| {
-        let names: Vec<_> = targets.iter().map(|t| t.name()).collect();
-        format!("unknown target {name}, expected {}", names.join(" or "))
+    };
+    let result = match parsed {
+        Parsed::Command(command) => run(command),
+        Parsed::Help(topic) => print(topic.help(&args::program_name(&program), targets)),
+        Parsed::Version => print(format_args!(
+            "{} {}\n",
+            args::program_name(&program),
+            env!("CARGO_PKG_VERSION")
+        )),
+    };
+    result.unwrap_or_else(|error| {
+        report(format_args!("error: {error}\n"));
+        ExitCode::FAILURE
     })
 }
 
-/// The target for this machine, or the only one.
-fn native<'a>(targets: &[&'a dyn Target]) -> Result<&'a dyn Target, String> {
-    if let [target] = targets {
-        return Ok(*target);
+/// The exit status for wrong arguments. A program that fails to compile exits
+/// with 1.
+const MISUSED: u8 = 2;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn run(command: Command<'_>) -> Result<ExitCode> {
+    match command {
+        Command::Build {
+            target,
+            source,
+            output,
+        } => build(target, source, output),
+        Command::Run {
+            target,
+            source,
+            args,
+        } => {
+            let source = Source::read(source)?;
+            let mut emitter = modules::load(&source.path, &source.text)?.compile(target)?;
+            image::run(&image::name(&source.path), emitter.finish(), &args)
+        }
+        Command::Check { source } => {
+            let Source { path, text } = Source::read(source)?;
+            modules::load(&path, &text)?.compile(&Unwritten)?;
+            print(format_args!("checked {}\n", path.display()))
+        }
+        Command::Library { name } => print(standard::report(name.as_deref())?),
     }
-    named(
-        targets,
-        &format!("{}-{}", env::consts::ARCH, env::consts::OS),
-    )
 }
 
-fn build(target: &dyn Target, source: &str, output: &str) -> Result<(), String> {
+fn build(
+    target: &dyn Target,
+    source: Option<PathBuf>,
+    output: Option<PathBuf>,
+) -> Result<ExitCode> {
     let start = Instant::now();
-    let text = fs::read_to_string(source).map_err(|e| format!("{source}: {e}"))?;
+    let source = Source::read(source)?;
     let read = start.elapsed();
-    let package = modules::load(source, &text)?;
+    let package = modules::load(&source.path, &source.text)?;
     let loaded = start.elapsed();
     let mut emitter = package.compile(target)?;
     let compiled = start.elapsed();
     let image = emitter.finish();
     let finished = start.elapsed();
-    write(output, image).map_err(|e| format!("{output}: {e}"))?;
+    let output = output.unwrap_or_else(|| image::name(&source.path).into());
+    image::write(&source.path, &output, image)?;
     if env::var_os("TINY_TIME").is_some() {
         let times = [read, loaded, compiled, finished, start.elapsed()];
-        eprintln!("{}", times.map(nanoseconds).join(" "));
+        report(format_args!("{}\n", times.map(nanoseconds).join(" ")));
     }
-    Ok(())
+    print(format_args!("wrote {}\n", output.display()))
 }
 
 fn nanoseconds(time: Duration) -> String {
     time.as_nanos().to_string()
 }
 
-/// Write a new executable file.
-fn write(path: &str, image: &[u8]) -> std::io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o755);
-    options.open(path)?.write_all(image)
+const ROOT_MODULE: &str = "main.fn";
+
+/// The main file of a program.
+struct Source {
+    path: PathBuf,
+    text: String,
+}
+
+impl Source {
+    /// Reads a file, or the `main.fn` in a folder. Without a path, this is the
+    /// current folder.
+    fn read(given: Option<PathBuf>) -> Result<Self> {
+        let Some(path) = given else {
+            return Self::open(ROOT_MODULE.into()).map_err(|(path, error)| match error.kind() {
+                ErrorKind::NotFound => {
+                    "this folder has no `main.fn`, so a source file is needed".to_owned()
+                }
+                _ => cannot_read(&path, &error),
+            });
+        };
+        Self::open(path).or_else(|(path, error)| match error.kind() {
+            ErrorKind::IsADirectory => {
+                Self::open(path.join(ROOT_MODULE)).map_err(|(file, error)| match error.kind() {
+                    ErrorKind::NotFound => {
+                        format!("folder `{}` has no `main.fn`", path.display())
+                    }
+                    _ => cannot_read(&file, &error),
+                })
+            }
+            ErrorKind::NotFound => {
+                let help = with_suffix(&path).map_or_else(String::new, |meant| {
+                    format!("\n  = help: did you mean `{}`?", meant.display())
+                });
+                Err(format!("{}{help}", cannot_read(&path, &error)))
+            }
+            _ => Err(cannot_read(&path, &error)),
+        })
+    }
+
+    fn open(path: PathBuf) -> std::result::Result<Self, (PathBuf, io::Error)> {
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Self { path, text }),
+            Err(error) => Err((path, error)),
+        }
+    }
+}
+
+fn cannot_read(path: &Path, error: &io::Error) -> String {
+    format!("cannot read `{}`: {error}", path.display())
+}
+
+/// Returns `hello.fn` for `hello`, if that file exists.
+fn with_suffix(path: &Path) -> Option<PathBuf> {
+    let mut file = path.as_os_str().to_owned();
+    file.push(".fn");
+    let file = PathBuf::from(file);
+    file.is_file().then_some(file)
+}
+
+/// Checks a program without writing an executable.
+struct Unwritten;
+
+impl Target for Unwritten {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+
+    fn begin(&self, _: usize) -> Box<dyn Emitter> {
+        Box::new(Self)
+    }
+}
+
+impl Emitter for Unwritten {
+    fn function(&mut self, _: FunId, _: &Ssa) {}
+
+    fn finish(&mut self) -> &[u8] {
+        &[]
+    }
+}
+
+/// Prints to standard output, which can close early, as when piped to `head`.
+fn print(text: impl Display) -> Result<ExitCode> {
+    match write!(io::stdout(), "{text}") {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => {
+            Err(format!("cannot write standard output: {error}"))
+        }
+        _ => Ok(ExitCode::SUCCESS),
+    }
+}
+
+/// Ignores a failure, because there is nowhere left to report it.
+fn report(text: impl Display) {
+    write!(io::stderr(), "{text}").ok();
 }
