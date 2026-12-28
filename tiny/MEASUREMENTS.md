@@ -1,5 +1,127 @@
 # Native benchmark measurements
 
+## Integers of any size
+
+At `47c177b6c`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
+any size. We compared that revision with this change on Linux x86-64 with
+Rust 1.99.1 and benchmarks `88f7d1b`.
+
+To measure builds, we ran two static `tiny` profile compilers 200 times on
+each of the 30 programs, in alternating order on one logical CPU, and added
+up the medians per program. One run took 26.45 ms before and 25.82 ms after.
+An earlier run on almost the same code took 25.78 and 26.06 ms, so the
+difference is within the noise. Library method lookups now compare whole
+slices of a name. This made up for the overflow checks, which alone cost
+about 1.6%.
+
+To measure the generated programs, we ran each one on its check input for
+1.2 seconds in alternating order and compared the fastest times. The
+geometric mean of the ratios was 1.016. These changed by more than 5%:
+
+| Program | Time after / before |
+|---|---:|
+| Shortest Path | 1.17 |
+| Jacobi 2D | 1.11 |
+| Conjugate Gradient | 1.11 |
+| Matmul | 1.10 |
+| Varint | 1.06 |
+| Binary Trees | 0.95 |
+| Blur | 0.86 |
+
+The inner loops of Matmul and Jacobi 2D compute an index such as
+`k * n + j`, and now test the results of the multiplication and the
+addition. Conjugate Gradient executes only 0.2% more instructions, so its
+difference probably comes from code placement. Shortest Path finishes in
+0.25 ms, most of it startup.
+
+Each executable grew by about 3.3 KB, mostly the routines for large numbers.
+The release compiler grew from 2,511,872 to 2,574,688 bytes, and its source
+from 10,865 to **13,399 physical lines**, including 891 lines of assembly.
+
+## Ownership of nested lists and records
+
+Dijkstra and Graph both matched stock at one million vertices. Between
+`f57f5d55c` and `47c177b6c` the compiler grew from 10,400 to **10,865
+physical lines** by the count below. The locked release binary grew
+from 2,493,688 to 2,511,928 bytes.
+
+### Running unchanged programs
+
+These are medians of seven runs on one logical CPU after a warm-up.
+Times include startup. RSS is the Linux peak for the generated program.
+Small RSS measurements have coarse resolution.
+
+| Program | Vertices | Earlier ms | New ms | Stock ms | Earlier KiB | New KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Dijkstra | 1,000 | 93.370 | 1.150 | 0.424 | 113,408 | 512 |
+| Dijkstra | 2,000 | 319.478 | 2.094 | 0.678 | 397,936 | 1,152 |
+| Graph | 1,000 | 163.505 | 1.335 | 0.394 | 896 | 256 |
+| Graph | 2,000 | 543.188 | 2.161 | 0.787 | 1,792 | 640 |
+
+For the full input we timed one run after a warm-up. Dijkstra took
+3.269 s and 594,956 KiB. Stock took 0.508 s and 70,088 KiB. Graph took
+3.480 s and 337,872 KiB. Stock took 1.148 s and 175,412 KiB.
+We ran the earlier tiny compiler only on smaller inputs.
+
+Separate instrumented builds counted payload bytes at `copy_list`, at
+the capacity increase in `append` and at the word copies in `slice` and
+`sublist`. The counters exclude headers, new elements and operations
+such as flattening. Each row uses 1,000 vertices.
+
+| Program | List copies, earlier → new | Bytes copied | Growth bytes | Slice bytes |
+|---|---:|---:|---:|---:|
+| Dijkstra | 20,387 → 2 | 99,884,424 → 8,008 | 4,304 → 4,664 | 7,285,184 → 48,000 |
+| Graph | 48,021 → 26 | 295,482,600 → 208,000 | 15,696 → 22,784 | 0 → 0 |
+
+Dijkstra first reused the heap during a sift. This alone cut peak RSS
+to 22,528 KiB. Transferring the record fields and trimming the heap
+prefix brought it to 7,168 KiB. Reading the length before appending
+removed the last repeated heap copy. Allocating a lookup's fallback
+record only on a miss brought RSS to 640 KiB. Checking new allocations
+before tracing the whole heap cut the time at 5,000 vertices from
+255 ms before the fallback and tracing changes to 6.5 ms afterwards.
+
+Graph copied 32,455,280 bytes through `copy_list` after the two lists
+in the search fold could move together. Reusing the adjacency table and
+its rows removed most of the rest. At 100,000 vertices, sharing slab
+pools by size cut peak RSS from 90,980 to 79,132 KiB. Reclaiming each
+search's temporary allocations after printing cut it to 32,116 KiB in
+a separate trial.
+
+Dijkstra still uses one allocation per edge record and copies the
+outgoing slice. Graph still materializes the flattened neighbours and
+copies the visited list on entry to each frontier fold. A growing row
+can leave its old allocation alive until an enclosing checkpoint.
+
+### Cold compilation and checks
+
+Linux x86-64, Rust 1.99.1, stock `8035d5461`, benchmarks `88f7d1b`.
+We shuffled fresh single-threaded compiler processes on one logical CPU,
+using a new output per trial and warm OS pages. We discarded one trial
+per input and timed 41. Across the same 30 roots the median of the
+per-root wall medians went from **0.989 to 0.977 ms**. Median CPU time
+went from 0.931 to 0.910 ms and compiler RSS from 2,140 to 2,180 KiB.
+
+Across ten generated inputs in `tiny/throughput.py`, the median ratio
+of new to earlier wall time was 0.9995. The CPU time ratio was 1.0006.
+Checking every call for record arguments had cost about 1–4% in earlier
+trials. We skip that work for packages without records.
+
+| Generated input | Inferred ms, earlier → new | Declared ms, earlier → new |
+|---|---:|---:|
+| Scalar | 7.209 → 7.111 | 8.076 → 8.044 |
+| Tree | 10.703 → 10.873 | 10.394 → 10.712 |
+| Apply | 12.815 → 12.789 | 14.410 → 14.676 |
+| Bindings | 9.861 → 9.809 | 10.571 → 10.489 |
+| Lambdas | 7.626 → 7.633 | 8.486 → 8.497 |
+
+Native coverage stayed at **30/81** with 547 matching outputs. All
+72 release tests passed. The verifier checked 47 local programs and
+30 roots. The new ownership suite matched stock on 24 programs with
+nine inputs each. Register stress tests matched on 292 programs with
+17 inputs each. Parser counts stayed identical on 404 files. Renaming
+82 library methods preserved the 30 benchmark images.
+
 ## Multiple record layouts and nested lists
 
 From `19c5af805` to `2263b9245`, native coverage grew from **20 to 30
