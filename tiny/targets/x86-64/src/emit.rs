@@ -78,10 +78,10 @@ fn field(index: usize) -> i32 {
 }
 
 impl Code {
-    /// The code is usually about as long as the source.
+    /// Allow room for the runtime and a few bytes of code per source byte.
     pub(crate) fn new(source: usize) -> Self {
         Self {
-            out: Image::new(8192 + source + source / 4),
+            out: Image::new(8192 + 3 * source),
             ..Self::default()
         }
     }
