@@ -225,6 +225,13 @@ class Generator:
         return Node(ty, xs, f".{method}(", init, f", |{binders}| ", body, ")",
                     bound=LARGE, size=LENGTH)
 
+    def index(self, depth, scope):
+        """Return a position, sometimes from a product that can be large."""
+        if self.rng.random() < 0.5:
+            return self.small("Nat", depth, scope)
+        a, b, c = (self.limit(self.expr("Nat", depth - 1, scope), HUGE) for _ in range(3))
+        return Node("Nat", a, " * ", b, " + ", c, bound=a.bound * b.bound + c.bound)
+
     def reduce(self, ty, depth, scope):
         """Reduce a list to one of its items."""
         xs = self.small(f"List({ty})", depth, scope)
@@ -234,7 +241,7 @@ class Generator:
         if self.rng.random() < 0.5:
             at = [self.pick([".first()", ".last()"])]
         else:
-            at = [".get(", self.small("Nat", depth, scope), ")"]
+            at = [".get(", self.index(depth, scope), ")"]
         return Node(ty, xs, *at, ".ok_or(", other, ")", bound=max(xs.bound, other.bound))
 
     def arithmetic(self, ty, depth, scope):

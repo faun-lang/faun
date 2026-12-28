@@ -44,7 +44,9 @@ impl Code {
     /// The condition code to test after `compare`.
     pub(super) fn condition(&self, op: Bin, a: Val, b: Val) -> Option<u8> {
         let (x, y) = (self.homes.ty(a), self.homes.ty(b));
-        let unsigned = x == Repr::DOUBLE || (x.wraps() || y.wraps()) && !x.exact() && !y.exact();
+        // Naturals are never negative as words, and an index can use the top bit.
+        let unsigned =
+            x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x.ty() != INT && y.ty() != INT;
         Some(match op {
             Bin::Eq => 4,
             Bin::Ne => 5,

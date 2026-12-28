@@ -574,6 +574,10 @@ impl Code {
                         self.divide(op, a, b, v, ready);
                     }
                     _ if self.homes.ty(v).exact() => self.exact(op, a, b, v),
+                    // A product that only adds to an index.
+                    Bin::Mul if self.homes.ty(a).exact() || self.homes.ty(b).exact() => {
+                        self.exact(op, a, b, v);
+                    }
                     Bin::Shl | Bin::Shr => self.shift(op, a, b, v),
                     _ => self.binary(op, a, b, v),
                 }

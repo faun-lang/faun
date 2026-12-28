@@ -175,7 +175,9 @@ impl Code {
             }
             Bin::Mul => {
                 if bits_a + bits_b > BITS {
-                    tests[0] = self.check(Loc::Reg(r));
+                    if self.homes.ty(v).exact() {
+                        tests[0] = self.check(Loc::Reg(r));
+                    }
                     tests[1] = self.back(Some(OVERFLOW));
                 }
                 self.word(op, a, b, r);

@@ -365,6 +365,18 @@ pick(_) -> items
     right.update(i % 3, |x| x + left.get(i % 3).ok_or(0)),
   ))
   "${a.sum()} ${b.sum()} ${xs.sum()}"''')
+    # These indices pass 2^61, 2^63 and 2^64.
+    check(stock, tiny, '''xs = List.range(9).map(|k| k + n)
+  big = 1152921504606846976
+  sizes = [0, 1, 2, 3, big, big * 2, big * 8, big * 15, big * 16, big * big * n]
+  total = List.range(100).fold(0, |sum, i| (
+    a = sizes.get(i / 10).ok_or(0)
+    b = sizes.get(i % 10).ok_or(0)
+    product = a * b
+    ys = xs.set(a * b + 1, 50).update(b * 3 + a * n, |x| x + 7)
+    sum * 31 + ys.sum() + xs.get(a * b + a).ok_or(77) + xs.get(product + 2).ok_or(product)
+  ))
+  "${total}"''')
     # Release a parameter just before the division.
     check(stock, tiny, '"${left(Empty, 7, Int.of_nat(n) + 3)}"', '''Tree : [Empty, Node(Int, Tree, Tree)]
 left : (Tree, Int, Int) -> Int

@@ -8,6 +8,14 @@ use crate::{
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 
+/// A place in a function that is being built.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark {
+    code: usize,
+    values: usize,
+    operands: usize,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
     ssa: Ssa,
@@ -211,6 +219,15 @@ impl Builder {
 
 // Changes to instructions that were already emitted.
 impl Builder {
+    /// Where the code that comes next will start.
+    pub(crate) const fn position(&self) -> Mark {
+        Mark {
+            code: self.ssa.code.len(),
+            values: self.ssa.repr.len(),
+            operands: self.ssa.operands.len(),
+        }
+    }
+
     pub(crate) const fn mark(&self) -> usize {
         self.ssa.code.len()
     }
@@ -233,6 +250,43 @@ impl Builder {
         ssa.repr.truncate(ssa.repr.len() - values.len());
         let end = narrow(ssa.literals.len());
         Some(self.bind(Inst::Literal(start, end), ty))
+    }
+
+    /// Skip range checks on an index if the code since `mark` ends by adding
+    /// it up. The caller only compares it with a length and reads there. An
+    /// index of 2^61 or more is past the end, and the words of two naturals
+    /// are below 2^63, so their sum can't wrap. A product in the sum still
+    /// has to test for overflow.
+    pub(crate) fn loosen(&mut self, index: Val, mark: Mark) {
+        let ssa = &mut self.ssa;
+        let code = &ssa.code[mark.code..];
+        let Some(&(sum, Inst::Binary(Bin::Add, a, b))) = code.last() else {
+            return;
+        };
+        if sum != index {
+            return;
+        }
+        ssa.repr[sum.index()] = Repr::WORD;
+        for x in [a, b] {
+            if x.index() < mark.values || ssa.operands[mark.operands..].contains(&x) {
+                continue;
+            }
+            let natural = |factor: Val| {
+                let repr = ssa.repr[factor.index()];
+                repr.exact() || repr == Repr::PENDING
+            };
+            let mut uses = 0;
+            let mut product = false;
+            for &(v, inst) in code {
+                inst.inputs(&ssa.operands, |input| uses += u32::from(input == x));
+                product |= v == x
+                    && matches!(inst, Inst::Binary(Bin::Mul, left, right)
+                        if natural(left) || natural(right));
+            }
+            if product && uses == 1 {
+                ssa.repr[x.index()] = Repr::WORD;
+            }
+        }
     }
 
     pub(crate) fn set_int(&mut self, v: Val, n: i64) {

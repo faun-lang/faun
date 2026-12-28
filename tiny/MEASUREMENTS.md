@@ -8,35 +8,38 @@ Rust 1.99.1 and benchmarks `88f7d1b`.
 
 To measure builds, we ran two static `tiny` profile compilers 200 times on
 each of the 30 programs, in alternating order on one logical CPU, and added
-up the medians per program. The total rose from 25.38 to 25.66 ms, and from
-26.44 to 26.87 ms in a second run. That is 1.1% and 1.6%. Library method
-lookups now compare whole slices of a name, which pays for part of the cost.
+up the medians per program. The total fell from 27.96 to 27.06 ms, and from
+33.19 to 31.88 ms in a second, noisier run. Callgrind counted 1.7% fewer
+instructions as a geometric mean. Exact numbers alone added 1.1 to 1.6% to
+the time. Library definitions are now found in a hash table instead of by
+binary search, which saves more than that.
 
 To measure the generated programs, we ran each one on its check input for
 1.2 seconds in alternating order and compared the fastest times. The
-geometric mean of the ratios was 1.029. These changed by more than 5%:
+geometric mean of the ratios was 1.017. These changed by more than 5%:
 
 | Program | Time after / before |
 |---|---:|
-| Matmul | 1.31 |
-| NL-means | 1.20 |
 | Shortest Path | 1.16 |
 | Bilateral grid | 1.13 |
 | Conjugate Gradient | 1.11 |
 | Jacobi 2D | 1.09 |
-| Local Laplacian | 1.07 |
+| Matmul | 1.08 |
 | Varint | 1.06 |
+| Spectral Norm | 1.06 |
 | Binary Trees | 0.93 |
 | Blur | 0.87 |
 
-The inner loop of Matmul computes the index `k * n + j`. It tests both the
-product and the sum, which takes six of its 20 instructions. At a size of
-300 instead of 100 the ratio is 1.44. Shortest Path finishes in 0.25 ms,
-most of it startup.
+The inner loop of Matmul reads the element at `k * n + j`. Testing both the
+product and the sum for the range of small numbers made it 1.31 times as
+slow. An index of 2^61 or more is past the end of any list, so the loop now
+only tests the product for overflow. This took NL-means from 1.20 to 1.02.
+Bilateral grid subtracts to find its index, and still tests each step.
+Shortest Path finishes in 0.26 ms, most of it startup.
 
 Each executable grew by about 3.3 KB, mostly the routines for large numbers.
-The release compiler grew from 2,512,616 to 2,575,184 bytes, and its source
-from 10,988 to **13,528 physical lines**, including 891 lines of assembly.
+The release compiler grew from 2,512,616 to 2,589,696 bytes, and its source
+to **13,615 physical lines**, including 891 lines of assembly.
 
 ## Registers for values that loops compute
 

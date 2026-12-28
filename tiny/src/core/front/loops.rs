@@ -78,6 +78,14 @@ impl Front<'_, '_> {
         Some(self.with_items(x, ty, self.link(v)))
     }
 
+    /// An index that is only used to find an element.
+    fn index(&mut self, next: u16) -> Option<Val> {
+        let mark = self.ssa.position();
+        let at = self.typed(NAT, next)?;
+        self.ssa.loosen(at, mark);
+        Some(at)
+    }
+
     /// The type of the numerals in a list, if anything has read or computed
     /// them.
     pub(super) fn link(&self, v: Val) -> Ty {
@@ -310,7 +318,7 @@ impl Front<'_, '_> {
             return Some(self.with_items(update, t, link));
         }
         if matches!(op, Set | Update | Replace) && matches!(t, INTS..=ROWS) {
-            let i = self.typed(NAT, next)?;
+            let i = self.index(next)?;
             self.take(Comma)?;
             let x = if op == Update {
                 let length = self.bound(v);
@@ -432,7 +440,9 @@ impl Front<'_, '_> {
                     // An empty list has no element 0 either.
                     self.ssa.binary(Bin::Sub, bound, one, NAT)
                 }
-                _ => self.typed(NAT, next)?,
+                // An index in a range is also the element there.
+                _ if t == RANGE => self.typed(NAT, next)?,
+                _ => self.index(next)?,
             };
             self.end_args()?;
             if matches!(self.kind(), EqEq | Ne) && matches!(t, INTS..=NUMS | FLAGS) {

@@ -5,7 +5,7 @@
     reason = "functions here predate the limits and are still to split"
 )]
 
-use crate::intrinsics::Rules;
+use crate::{facts::hash, intrinsics::Rules};
 use faun_syntax::ast::{Arrow, Clause, ExprId, Item, MethodItem, Name, SignatureDecl, Tree, Type};
 use faun_syntax::visit::{self, Visit};
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
@@ -305,7 +305,17 @@ pub(crate) fn generate() {
     let mut text = String::new();
     let mut keys = String::new();
     let mut spans = Vec::new();
-    for row in rows {
+    // Each slot has the number of a definition, counting from one.
+    let mut slots = vec![0; (2 * rows.len()).next_power_of_two()];
+    let last = slots.len() - 1;
+    for (i, row) in rows.into_iter().enumerate() {
+        let (owner, name) = row.key.rsplit_once('.').unwrap();
+        // The top bits depend on every letter.
+        let mut slot = usize::try_from(hash(owner, name) >> 16).unwrap() & last;
+        while slots[slot] != 0 {
+            slot = (slot + 1) & last;
+        }
+        slots[slot] = i + 1;
         let first = spans.len();
         spans.extend(row.lambdas);
         let end = spans.len();
@@ -325,6 +335,7 @@ pub(crate) fn generate() {
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
+    writeln!(source, "static SLOTS: [u16; {}] = {slots:?};", slots.len()).unwrap();
     writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
     source.push_str("pub(crate) mod ty {\n");
     for role in [

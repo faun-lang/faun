@@ -1,23 +1,18 @@
 //! Immutable library facts. No library source or deserialization on startup.
-use std::cmp::Ordering;
-
-use crate::facts::Op;
+use crate::facts::{Op, hash};
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
-    let i = STANDARD
-        .binary_search_by(|row| {
-            let key = row.key().as_bytes();
-            let Some((prefix, rest)) = key.split_at_checked(owner.len()) else {
-                return key.cmp(owner.as_bytes());
-            };
-            prefix.cmp(owner.as_bytes()).then_with(|| match rest {
-                [] => Ordering::Less,
-                [dot, rest @ ..] => dot.cmp(&b'.').then_with(|| rest.cmp(name.as_bytes())),
-            })
-        })
-        .ok()?;
-    Some(&STANDARD[i])
+    let last = SLOTS.len() - 1;
+    let mut slot = crate::wide(hash(owner, name) >> 16) & last;
+    loop {
+        let entry = &STANDARD[usize::from(SLOTS[slot]).checked_sub(1)?];
+        let key = entry.key().strip_prefix(owner);
+        if key.and_then(|k| k.strip_prefix('.')) == Some(name) {
+            return Some(entry);
+        }
+        slot = (slot + 1) & last;
+    }
 }
 
 impl Entry {
