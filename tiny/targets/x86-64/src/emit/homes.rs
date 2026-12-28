@@ -60,7 +60,10 @@ pub(super) const WORDS: u32 = {
 const SPARE: u32 = 8;
 
 /// Where the caller puts an argument.
-pub(super) fn argument(i: usize) -> Loc {
+pub(super) fn argument(i: usize, double: bool) -> Loc {
+    if double && i < ARGS {
+        return Loc::Xmm(u8::try_from(i + 2).unwrap());
+    }
     REGS[..ARGS].get(i).map_or_else(
         || Loc::Slot(16 + 8 * i32::try_from(i - ARGS).unwrap()),
         |&r| Loc::Reg(r),
@@ -130,9 +133,11 @@ impl Homes {
         self.frame = 0;
         self.wide.clear();
         for i in 0..f.arity() {
-            match argument(i) {
-                Loc::Reg(r) => self.values[i].hint = r,
-                slot => self.values[i].loc = slot,
+            let loc = argument(i, f.repr[i] == Repr::DOUBLE);
+            if let Some(r) = loc.register() {
+                self.values[i].hint = r;
+            } else {
+                self.values[i].loc = loc;
             }
         }
         for &(v, inst) in &f.code {

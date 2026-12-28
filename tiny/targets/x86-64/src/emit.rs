@@ -161,10 +161,10 @@ impl Code {
         self.restore(saved);
         self.external(0xe8, host(Host::Record));
         self.copy(
-            argument(1),
+            argument(1, false),
             Loc::Num(24 + 8 * i32::try_from(fields.len()).unwrap()),
         );
-        self.arguments(&[mask]);
+        self.arguments(&[mask], false);
         self.save(saved);
     }
 
@@ -268,7 +268,7 @@ impl Code {
         }
         debug_assert!(self.frame || self.homes.frame == 0);
         for (i, p) in f.blocks[0].params().enumerate() {
-            self.queue(self.homes.loc(p), argument(i));
+            self.queue(self.homes.loc(p), argument(i, self.homes.double(p)));
         }
         self.shuffle();
         if self.frame {
@@ -325,7 +325,7 @@ impl Code {
             if self.frame {
                 self.put([0xc9]);
             }
-            self.arguments(args);
+            self.arguments(args, target < HOST);
             return before;
         }
         self.put([0xc3]);
@@ -347,9 +347,9 @@ impl Code {
         code
     }
 
-    fn arguments(&mut self, args: &[Val]) {
+    fn arguments(&mut self, args: &[Val], native: bool) {
         for (i, &x) in args.iter().enumerate() {
-            let to = argument(i);
+            let to = argument(i, native && self.homes.double(x));
             let from = self.homes.read(x, to.register().unwrap_or(0));
             self.queue(to, from);
         }
@@ -582,7 +582,7 @@ impl Code {
             self.group(0, Rm::Reg(4), size);
         }
         self.external(0xe8, target);
-        self.arguments(registers);
+        self.arguments(registers, target < HOST);
         for &x in stack {
             if let loc @ Loc::Slot(_) = self.homes.read(x, 0) {
                 self.encode(0x40, 0xff, 6, self.rm(loc));
