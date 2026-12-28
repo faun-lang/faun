@@ -647,7 +647,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         if let Type::Variable(name, false) = sig.result
-            && !self.definition(self.instances[id].def).1.matched
+            && !self.definition(self.instances[id].def).1.matched()
             && origin[body.index()] != Some(name)
         {
             return self.types.fail("wrong generic callback result");

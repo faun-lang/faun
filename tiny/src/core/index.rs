@@ -9,7 +9,7 @@
 mod signature;
 
 pub(crate) use crate::front::Data;
-use crate::{check::Ty, ssa::narrow, wide};
+use crate::{check::Ty, ssa::narrow, standard, wide};
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
     LBracket, Number, RBrace, RBracket, RParen, TypeIdent, Wild,
@@ -73,15 +73,19 @@ pub(crate) struct Index<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
-    pub(crate) matched: bool,
-    /// Whether a pattern has a declared constructor or alternatives.
-    pub(crate) cases: bool,
+    patterns: u8, // MATCHED and CASES
+    pub(crate) traversal: Option<standard::Op>,
     start: u32,
     end: u32,
     arity: u16,
     second: u32,               // second constructor clause, or zero
     pub(crate) signature: u32, // signature index plus one, or zero
 }
+
+// Whether a clause has a pattern for a list, a number or a built-in tag, and
+// whether one has a declared constructor or alternatives.
+const MATCHED: u8 = 1;
+const CASES: u8 = 2;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -93,6 +97,12 @@ impl Def {
         }
     }
 
+    pub(crate) const fn matched(self) -> bool {
+        self.patterns & MATCHED != 0
+    }
+    pub(crate) const fn cases(self) -> bool {
+        self.patterns & CASES != 0
+    }
     pub(crate) fn start(self) -> usize {
         wide(self.start)
     }
@@ -130,7 +140,6 @@ pub(crate) fn index<'a>(
         match tokens[i].kind {
             // A final else closes a guard. Let the grammar settle nested cases.
             faun_syntax::lex::Kind::KwElse => guarded = false,
-            LBracket if prev == CallParen && depth == 1 => return None,
             LBrace if parameters => depth += 1,
             RBrace if parameters => depth = depth.checked_sub(1)?,
             CallParen | faun_syntax::lex::Kind::LParen | LBracket => depth += 1,
@@ -170,13 +179,16 @@ pub(crate) fn index<'a>(
                 // A parenthesized type before an arrow has no clause head.
                 let guard = tokens[i].kind == KwIf;
                 if let Some(d) = head(&tokens[..i], guard) {
-                    file.declare(d, signature.take(), guarded).ok()?;
+                    // Let the grammar check list clauses without giving it the whole file.
+                    file.declare(d, signature.take(), guarded || d.matched())
+                        .ok()?;
                     let first = tokens[d.start() + 2];
-                    if first.kind == TypeIdent
-                        && !file.data.is_some_and(|data| {
-                            let tag = first.text(source);
-                            tag == data.empty || tag == data.node
-                        })
+                    if d.matched()
+                        || first.kind == TypeIdent
+                            && !file.data.is_some_and(|data| {
+                                let tag = first.text(source);
+                                tag == data.empty || tag == data.node
+                            })
                     {
                         file.defs.last_mut()?.end = 0;
                     }
@@ -218,11 +230,17 @@ pub(crate) fn index<'a>(
 
 // Walk back over the parameter list, including constructor patterns.
 fn head(tokens: &[Token], guard: bool) -> Option<Def> {
-    let mut arity = 1u16;
+    use faun_syntax::lex::Kind::{LParen, Star};
+    let mut d = Def::new(0, 0, 1);
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
         match token.kind {
             RParen => depth += 1,
+            RBracket => {
+                d.patterns |= MATCHED;
+                depth += 1;
+            }
+            Star if d.matched() && depth > 1 => (),
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
                 // In `then f(x) if ...`, the call belongs to the previous
@@ -232,11 +250,14 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                     matches!(prev, Ident | TypeIdent | Number | RParen | RBracket).then_some(())?;
                 }
                 (tokens[i + 1].kind != RParen).then_some(())?;
-                return matches!(tokens[start].kind, Ident | EffectIdent)
-                    .then_some(Def::new(start, 0, arity));
+                matches!(tokens[start].kind, Ident | EffectIdent).then_some(())?;
+                d.start = narrow(start);
+                return Some(d);
             }
-            Comma if depth == 1 && tokens[i + 1].kind != RParen => arity = arity.checked_add(1)?,
-            CallParen | faun_syntax::lex::Kind::LParen if depth > 1 => depth -= 1,
+            Comma if depth == 1 && tokens[i + 1].kind != RParen => {
+                d.arity = d.arity.checked_add(1)?;
+            }
+            LBracket | CallParen | LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
         }
@@ -560,11 +581,11 @@ impl<'a> Index<'a> {
     }
 
     // The build script has already parsed and indexed the library clauses.
-    pub(crate) fn library(entry: &crate::standard::Entry, base: usize) -> Option<Self> {
+    pub(crate) fn library(entry: &standard::Entry, base: usize) -> Option<Self> {
         let source = entry.code().1;
         let tokens = faun_syntax::lex::lex(source).ok()?;
         let mut def = Def::new(0, tokens.len() - 1, entry.arity.into());
-        def.matched = entry.matched;
+        def.patterns = u8::from(entry.matched) * MATCHED;
         let mut file = Self {
             base,
             source,
@@ -611,7 +632,7 @@ impl<'a> Index<'a> {
             token_at(clause.span.end),
             arity,
         );
-        d.matched = patterns.iter().any(|&p| match module.tree[p] {
+        let matched = patterns.iter().any(|&p| match module.tree[p] {
             Pattern::As { .. } | Pattern::List { .. } | Pattern::Number { .. } => true,
             Pattern::Constructor { name, .. } => {
                 use crate::standard::ty::{ERROR, FALSE, OK, SUCC, TRUE};
@@ -619,7 +640,8 @@ impl<'a> Index<'a> {
             }
             _ => false,
         });
-        d.cases = patterns.iter().any(|&p| self.has_cases(&module.tree, p));
+        let cases = patterns.iter().any(|&p| self.has_cases(&module.tree, p));
+        d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
         if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
             d.signature = self.types(&module.tree, sig).unwrap_or(u32::MAX);
@@ -674,8 +696,14 @@ impl<'a> Index<'a> {
                 if case && prev.second == 0 {
                     prev.second = d.start;
                 }
-                prev.cases |= d.cases;
+                prev.patterns |= d.patterns & CASES;
                 if !scan {
+                    // A further clause invalidates any earlier match.
+                    if prev.matched() {
+                        let split = prev.end() - prev.start();
+                        let body = &self.tokens[prev.start()..d.end()];
+                        prev.traversal = standard::traversal(self.source, body, split);
+                    }
                     prev.end = d.end;
                 }
                 return Ok(());

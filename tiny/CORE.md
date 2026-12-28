@@ -117,9 +117,13 @@ callback in `main!`. The checker reads the two clauses of `strike`
 directly into SSA when the program calls it. A complex parameter type
 can need a syntax tree even when the function body doesn't.
 
-The index walks back from arrows and guards to identify heads. It keeps
-the deferred definitions together at the start of the file's definition
-array. The syntax parser skips consecutive runs of those bodies, adding
+The index walks back from arrows and guards to identify heads. It counts
+brackets as well as parentheses so a comma inside `[x, *xs]` does not
+start another argument. List clauses go through the grammar. Other
+functions in that file can still defer their bodies.
+
+The index keeps the deferred definitions together at the start of the
+file's definition array. The syntax parser skips runs of those bodies, adding
 the remaining definitions and lambdas after them. A zero in the table
 of first specializations identifies an unused definition. After checking,
 the parser visits any unused deferred bodies. Literal and directional
@@ -250,14 +254,21 @@ change([x, *xs], g) -> [g(x), *change(xs, g)]
 ```
 
 At build time each rule becomes a sequence of token kinds and binding
-slots. At a call the [matcher](src/core/shape.rs) compares the two clauses
-with the rule. Each clause can use its own parameter names. The recursive
-call must name the same function and use the bindings in the positions
-specified by the rule. The checker compares generic variables before
-specialization can give them the same machine type. It accepts an omitted
-signature. More specific signatures and different bodies take the ordinary
-call path. The [traversal tests](traversals.py) compare whole executables
-and check changed definitions against stock.
+slots. For user functions the index tries these rules when it joins
+clauses of the same name with a pattern in the first head. It checks
+the token count on each side of the clause boundary before comparing
+tokens. The [matcher](src/core/shape.rs) lets each clause use its own
+parameter names. The recursive call must name the same function and
+use each binding in the position the rule specifies.
+
+A match puts an operation in a spare byte of the definition. A further
+clause clears it. An unused definition can get a tag, but it gets no
+SSA or native code. Every call reads the same tag. The checker compares
+generic variables before specialization can give them the same machine
+type. It accepts an omitted signature. More specific signatures and
+different bodies take the ordinary call path. The
+[traversal tests](traversals.py) compare whole executables and check
+changed definitions against stock.
 
 Other operations still need a specific implementation, including indexed
 access followed by `ok_or`, sorting by integer keys, flattening and sums

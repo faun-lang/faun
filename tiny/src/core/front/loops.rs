@@ -248,7 +248,7 @@ impl Front<'_, '_> {
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY
-                || matches!(op, Append | Map | KeepIf | KeepWhile | Sum))
+                || matches!(op, Append | Map | KeepIf | KeepWhile | Sum | Fold))
         {
             return self.sequence_call(v, op, next);
         }

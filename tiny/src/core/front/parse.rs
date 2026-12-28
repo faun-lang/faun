@@ -76,10 +76,10 @@ impl<'a> Front<'a, '_> {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
-        if d.cases && self.data.is_none() {
+        if d.cases() && self.data.is_none() {
             return self.cases(d.end());
         }
-        if d.matched {
+        if d.matched() {
             return self.matching(d.end(), u64::MAX);
         }
         if d.second() != 0 {
@@ -891,9 +891,7 @@ impl<'a> Front<'a, '_> {
             self.eat(CallParen)?;
         }
         let (file, d) = self.definition(def);
-        if d.matched
-            && let Some(op) =
-                crate::standard::traversal(file.source, &file.tokens[d.start()..d.end()])
+        if let Some(op) = d.traversal
             && (d.signature == 0 || file.signature(d)?.traversal(op)?)
         {
             return self.traversal_call(receiver, op, next);
@@ -910,7 +908,7 @@ impl<'a> Front<'a, '_> {
             spill.resize(arity, Arg::Data(INT));
             &mut spill[..]
         };
-        let eager = d.matched
+        let eager = d.matched()
             || receiver.is_some()
             || self
                 .loaded
@@ -938,7 +936,7 @@ impl<'a> Front<'a, '_> {
                 .iter()
                 .enumerate()
                 .all(|(j, a)| j == i || matches!(*a, Arg::Data(t) if self.word(t) || t == BOOL))
-            && !self.definition(target).1.matched
+            && !self.definition(target).1.matched()
         {
             // Captures travel after the ordinary parameters of a direct call.
             let captured = self.slots(args[i]);
