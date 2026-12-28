@@ -698,11 +698,7 @@ impl<'a> Front<'a, '_> {
 
     fn library_call(&mut self, name: &str, next: u16) -> Option<Value> {
         (self.types.error.is_none()).then_some(())?;
-        if let Some(&(entry, _)) = self
-            .loaded
-            .iter()
-            .find(|(_, f)| f.base == self.frame.file.base)
-        {
+        if let Some(entry) = self.frame.file.origin {
             let (owner, _) = entry.key().rsplit_once('.')?;
             let e = crate::standard::lookup(owner, name)
                 .or_else(|| crate::standard::lookup(entry.code().0, name))?;
@@ -848,13 +844,6 @@ impl<'a> Front<'a, '_> {
         self.sequence_call(input, op, next)
     }
 
-    // Library files receive definition numbers after the entire user package.
-    fn in_library(&self, base: usize) -> bool {
-        self.loaded
-            .first()
-            .is_some_and(|(_, file)| base >= file.base)
-    }
-
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
         if receiver.is_none() {
             self.eat(CallParen)?;
@@ -876,7 +865,7 @@ impl<'a> Front<'a, '_> {
             spill.resize(arity, Arg::Data(INT));
             &mut spill[..]
         };
-        let eager = receiver.is_some() || d.matched || self.in_library(file.base);
+        let eager = receiver.is_some() || d.matched || file.origin.is_some();
         let base = self.inputs.len();
         for (i, arg) in args.iter_mut().enumerate() {
             *arg = if let (0, Some(v)) = (i, receiver) {

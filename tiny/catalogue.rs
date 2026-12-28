@@ -80,6 +80,7 @@ fn matches_head(tree: &Tree, clause: &Clause) -> bool {
 }
 
 fn write_entry(
+    id: usize,
     row: &Row,
     source: &mut String,
     text: &mut String,
@@ -97,6 +98,8 @@ fn write_entry(
         .filter(|&&id| matches!(tree[id], Type::Function { .. }))
         .count();
     let arity = clauses.first().map_or(params.len(), |c| c.patterns.len());
+    let callable = pure && arity > 0 && !clauses.is_empty();
+    let slot = if callable { id } else { 0 };
     let matched = clauses.first().is_some_and(|c| matches_head(tree, c));
     let start = text.len();
     let signature = sig.map_or("", |s| s.span.text(&file.text));
@@ -111,7 +114,7 @@ fn write_entry(
         .map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
     writeln!(
         source,
-        "Entry {{ lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
+        "Entry {{ slot:{slot}, lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
         signature_len:{}, module_len:{}, source_len:{}, arity:{arity}, pure:{pure}, \
         callbacks:{callbacks}, clauses:{}, cost:{expressions}, op:{op}, matched:{matched} }},",
         spans.len(),
@@ -333,7 +336,7 @@ fn entries(source: &mut String, rows: &[Row]) {
             slot = (slot + 1) & last;
         }
         slots[slot] = i + 1;
-        write_entry(row, source, &mut text, &mut keys, &mut spans);
+        write_entry(i + 1, row, source, &mut text, &mut keys, &mut spans);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     writeln!(source, "const KEYS: &str = {keys:?};").unwrap();

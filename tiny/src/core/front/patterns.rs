@@ -10,8 +10,7 @@ use crate::{
 use faun_syntax::lex::Kind::*;
 use std::cell::OnceCell;
 
-#[derive(Default)]
-pub(super) struct Library(OnceCell<Vec<OnceCell<Box<Index<'static>>>>>);
+pub(super) type Library = OnceCell<Vec<OnceCell<Box<Index<'static>>>>>;
 
 /// Six values can each be empty or not. One bit stands for each of the 64
 /// cases, and each mask has those in which one value isn't empty.
@@ -35,19 +34,17 @@ struct ListBinding<'a> {
 
 impl Front<'_, '_> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
-        (entry.pure && entry.arity > 0 && entry.clauses > 0).then_some(())?;
-        if let Some((_, f)) = self.loaded.iter().find(|(e, _)| std::ptr::eq(*e, entry)) {
-            return DefId::new(f.base);
-        }
+        let i = usize::from(entry.slot.checked_sub(1)?);
         let slots = self
             .library
-            .0
             .get_or_init(|| (0..STANDARD.len()).map(|_| OnceCell::new()).collect());
+        if let Some(f) = slots[i].get() {
+            return DefId::new(f.base);
+        }
         let base = self.heads.len();
         let file = Index::library(entry, base)?;
         self.heads.resize(base + file.defs.len(), 0);
-        let f = slots[self.loaded.len()].get_or_init(|| Box::new(file));
-        self.loaded.push((entry, f));
+        self.files.push(slots[i].get_or_init(|| Box::new(file)));
         DefId::new(base)
     }
 

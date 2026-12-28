@@ -102,7 +102,7 @@ struct Closure {
 }
 
 struct Front<'a, 's> {
-    files: &'a [Index<'a>],
+    files: Vec<&'a Index<'a>>,
     frame: Frame<'a>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
@@ -110,7 +110,6 @@ struct Front<'a, 's> {
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
     library: &'a patterns::Library,
-    loaded: Vec<(&'static crate::standard::Entry, &'a Index<'a>)>,
     heads: Vec<u32>, // first instance + 1, zero if unreachable
     extra: FxHashMap<(DefId, u32, Arg), u32>,
     args: Vec<Arg>,
@@ -164,7 +163,7 @@ impl<'a, 's> Front<'a, 's> {
         let n = files.iter().map(|f| f.defs.len()).sum();
         let data = files.iter().find_map(|f| f.data);
         Self {
-            files,
+            files: files.iter().collect(),
             frame: Frame::new(&files[0], 0, 0, 0, 0),
             inputs: vec![],
             spill: vec![],
@@ -172,7 +171,6 @@ impl<'a, 's> Front<'a, 's> {
             locals: vec![],
             types: Types::default(),
             library,
-            loaded: vec![],
             heads: vec![0; n],
             extra: FxHashMap::default(),
             args: Vec::with_capacity(n),
@@ -262,11 +260,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn external(&self, id: DefId) -> (&'a Index<'a>, Def) {
         let def = id.index();
-        let file = if let Some(&(_, f)) = self.loaded.iter().rev().find(|(_, f)| def >= f.base) {
-            f
-        } else {
-            &self.files[self.files.partition_point(|f| f.base <= def) - 1]
-        };
+        let file = self.files[self.files.partition_point(|f| f.base <= def) - 1];
         if let Some(&d) = file.defs.get(def - file.base) {
             return (file, d);
         }
