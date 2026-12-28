@@ -225,9 +225,9 @@ short-circuit `&` and `|`, parentheses, calls and `if … then … else …`. Th
 exit with `h.exit!(U8.wrap(expression))` or a literal byte. `Int` and `Nat`
 have no size limit, as in full Faun.
 
-A program can declare several data types without type parameters. See
-[data types](#data-types). General packages, effects, escaping lambdas and
-generic data types still require the stock compiler.
+A program can declare several [data types](#data-types), with or without type
+parameters. General packages, effects, escaping lambdas and the library's `Map`,
+`Set` and `SortedMap` still require the stock compiler.
 
 ### Library facts and user definitions
 
@@ -356,8 +356,8 @@ Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
 The output checks compare 40 unchanged programs with stock Faun on
 small inputs. Those stop at eight for Deriv, Fannkuch Redux and N-Queens,
-which take many times longer for each larger size. The checks also compare the saved answer at each program's
-check size. For stdin programs the harness calls the benchmark
+which take many times longer for each larger size. The checks also compare the
+saved answer at each program's check size. For stdin programs the harness calls the benchmark
 repository's input generator. Use `--programs` to select a subset
 and `--full` to add full-size inputs. Some programs can use much
 more memory at full size. See [measurements](MEASUREMENTS.md).
@@ -736,9 +736,9 @@ allocation, so generated code doesn't have to describe its frames.
 
 Cells of one size share chunks of 64 KiB. A table outside the chunks marks the
 cells in use, so a cell has no header. Allocating takes the next cell from a
-run of free ones. After a collection the allocator looks for runs
-in the old chunks before it takes a new one. A chunk without any used cells can
-switch to another size.
+run of free ones. After a collection the allocator looks for runs in the old
+chunks before it takes a new one. A chunk without any used cells can switch to
+another size.
 
 The heap can grow to 4 MiB plus twice what is in use before the next
 collection. A list that a loop frees doesn't count. If a loop's accumulator can
