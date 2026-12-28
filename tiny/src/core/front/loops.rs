@@ -76,12 +76,8 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn list_type(&mut self, item: Ty) -> Option<Ty> {
-        let item = self.types.layout(item);
-        list_of(if self.types.undecided(item) {
-            NUM
-        } else {
-            item
-        })
+        let t = self.types.layout(item);
+        list_of(if self.types.undecided(t) { NUM } else { t })
     }
 
     pub(super) fn with_items(&mut self, v: Val, t: Ty, link: Ty) -> Value {
@@ -171,11 +167,13 @@ impl Front<'_, '_> {
         self.lists(a, t, self.link(b.0))
     }
 
-    /// The type of the items in a list that also holds `x`, and of their
-    /// numerals.
-    fn with(&mut self, (v, t): Value, (x, u): Value) -> Option<(Ty, Ty)> {
+    /// The element type after including x, and its leaf constraint.
+    fn with(&mut self, (v, t): Value, x: Value) -> Option<(Ty, Ty)> {
+        if t == EMPTY {
+            return Some((x.1, self.link(x.0)));
+        }
         let ty = self.item(v, t)?;
-        self.lists((x, u), ty, self.link(v))
+        self.lists(x, ty, self.link(v))
     }
 
     pub(super) fn list(&mut self, op: Op, next: u16) -> Option<Value> {
@@ -276,11 +274,7 @@ impl Front<'_, '_> {
         }
         let x = self.expr(next)?;
         self.end_args()?;
-        let (item, link) = if t == EMPTY {
-            (x.1, self.link(x.0))
-        } else {
-            self.with((v, t), x)?
-        };
+        let (item, link) = self.with((v, t), x)?;
         let (t, link) = self.list_layout(item, link)?;
         let list = self.copy_buffer(v, t);
         let update = self.ssa.host(Host::Append, &[list, x.0], t);
@@ -290,7 +284,7 @@ impl Front<'_, '_> {
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let at = self.index(next)?;
         self.eat(Comma)?;
-        let x = if op == Update {
+        let (x, item, link) = if op == Update {
             let length = self.bound(v);
             let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
             let yes = self.ssa.start();
@@ -307,16 +301,17 @@ impl Front<'_, '_> {
                 .ssa
                 .bind(Inst::Num(0), if ty == F64 { F64 } else { NUM });
             let x = self.ssa.join(test, (yes, [new.0]), (no, [missing]), [ty]);
-            self.with_items(x, ty, link)
+            (x, ty, link)
         } else {
-            self.expr(next)?
+            let x = self.expr(next)?;
+            let (item, link) = self.with((v, t), x)?;
+            (x.0, item, link)
         };
         self.end_args()?;
-        let (item, link) = self.with((v, t), x)?;
-        let found = (op == Replace).then(|| self.replaced(v, at, item, link, x.0));
+        let found = (op == Replace).then(|| self.replaced(v, at, item, link, x));
         let t = self.list_type(item)?;
         let list = self.copy_buffer(v, t);
-        let new = self.ssa.host(Host::SetWord, &[list, at, x.0], t);
+        let new = self.ssa.host(Host::SetWord, &[list, at, x], t);
         let new = self.with_items(new, t, link);
         found.map_or(Some(new), |old| self.pair(old, new))
     }
