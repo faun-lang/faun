@@ -1,6 +1,7 @@
 use super::{
     Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, READY, Resolution,
-    STARTED, Value, cases::Failed,
+    STARTED, Value,
+    cases::{Checks, Failed},
 };
 use crate::standard::{Op, ty};
 use crate::{
@@ -435,14 +436,16 @@ impl<'a> Front<'a, '_> {
         let mut reader = Reader::new(self, limit)?;
         let value = faun_syntax::expression(&mut reader, conditional).ok()?;
         let failed = reader.failed;
-        self.decided(value, &failed, base)
+        self.checked(value, failed, base)
     }
 
     /// The last expression of a block, or a condition before `else return`.
     pub(super) fn line(&mut self, limit: u16, failed: &mut Failed) -> Option<Value> {
         let mut reader = Reader::new(self, limit)?;
         let value = faun_syntax::expression(&mut reader, true).ok()?;
-        *failed = reader.failed;
+        if let Some(checks) = reader.failed {
+            failed.append(*checks);
+        }
         Some(value)
     }
 
@@ -450,7 +453,9 @@ impl<'a> Front<'a, '_> {
     pub(super) fn condition(&mut self, limit: u16, failed: &mut Failed) -> Option<()> {
         let mut reader = Reader::new(self, limit)?;
         let (test, ty) = faun_syntax::expression(&mut reader, false).ok()?;
-        failed.append(reader.failed);
+        if let Some(checks) = reader.failed {
+            failed.append(*checks);
+        }
         if test != Val::NONE {
             self.types.unify(ty, BOOL)?;
             self.check(test, failed);
@@ -1140,7 +1145,7 @@ struct Reader<'r, 'a, 's> {
     next: u16,
     remaining: u16,
     previous: Option<BinaryOp>,
-    failed: Failed,
+    failed: Checks,
 }
 
 impl<'r, 'a, 's> Reader<'r, 'a, 's> {
@@ -1151,7 +1156,7 @@ impl<'r, 'a, 's> Reader<'r, 'a, 's> {
             next,
             remaining: next.min(254),
             previous: None,
-            failed: Failed::default(),
+            failed: None,
         })
     }
 }
@@ -1180,7 +1185,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         if f.has_arms() {
             return f.arms(v, self.next).ok_or(());
         }
-        f.matches(v, &mut self.failed).ok_or(())
+        f.matches(v, self.failed.get_or_insert_default()).ok_or(())
     }
 
     #[inline]
@@ -1198,18 +1203,18 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         let f = &mut *self.front;
         if op == Bin::And && f.types.root(left.1) == BOOL {
             if left.0 != Val::NONE {
-                f.check(left.0, &mut self.failed);
+                f.check(left.0, self.failed.get_or_insert_default());
             }
             let (value, failed) = right(f, self.next, infix)?;
-            self.failed.append(failed);
+            if let Some(checks) = failed {
+                self.failed.get_or_insert_default().append(*checks);
+            }
             f.types.unify(value.1, BOOL).ok_or(())?;
             return Ok((value.0, BOOL));
         }
         // Only `&` can follow a test whose names stay in scope.
         let base = f.locals.len();
-        let left = f
-            .decided(left, &std::mem::take(&mut self.failed), base)
-            .ok_or(())?;
+        let left = f.checked(left, self.failed.take(), base).ok_or(())?;
         let logical = matches!(op, Bin::And | Bin::Or) && {
             let t = f.types.root(left.1);
             !integer(t) && !f.types.undecided(t)
@@ -1245,11 +1250,11 @@ fn either_side(
 fn operand(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<Value, ()> {
     let base = f.locals.len();
     let (value, failed) = right(f, next, infix)?;
-    f.decided(value, &failed, base).ok_or(())
+    f.checked(value, failed, base).ok_or(())
 }
 
 /// The operand after an operator, with the checks that it depends on.
-fn right(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<(Value, Failed), ()> {
+fn right(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<(Value, Checks), ()> {
     let mut reader = Reader::new(f, next).ok_or(())?;
     let op = infix.op;
     let value = infix.right(&mut reader)?;

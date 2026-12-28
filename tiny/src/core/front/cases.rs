@@ -47,6 +47,9 @@ impl Failed {
     }
 }
 
+/// The failed checks of an expression. Few have any, and a pointer is quick to pass.
+pub(super) type Checks = Option<Box<Failed>>;
+
 /// What a pattern matches, without the names that it binds.
 #[derive(Clone)]
 enum Pat {
@@ -887,6 +890,15 @@ impl<'a> Front<'a, '_> {
         let b = self.lines(next.checked_sub(1)?)?;
         self.known.truncate(known);
         self.join(Val::NONE, (passed, a), (no, b))
+    }
+
+    /// `decided`, without a call for the many expressions that can't fail.
+    #[inline]
+    pub(super) fn checked(&mut self, value: Value, failed: Checks, base: usize) -> Option<Value> {
+        if failed.is_none() && value.0 != Val::NONE {
+            return Some(value);
+        }
+        self.decided(value, &failed.unwrap_or_default(), base)
     }
 
     /// The value of a condition whose checks can have failed.

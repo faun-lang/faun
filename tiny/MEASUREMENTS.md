@@ -27,8 +27,8 @@ are medians in milliseconds.
 
 | Input | Before | After | Median ratio |
 |---|---:|---:|---:|
-| 34 benchmark programs | 1.306 | 1.327 | 1.009 |
-| 2,047 functions that match a tree | 4.260 | 4.391 | 1.031 |
+| 34 benchmark programs | 1.413 | 1.401 | 0.989 |
+| 2,047 functions that match a tree | 4.302 | 4.393 | 1.021 |
 
 We ran each of those 34 programs 15 times. Regex NFA, Fannkuch, Sudoku and CRC32
 take 19% to 56% less time than before. The largest increase is 0.33 ms, in
