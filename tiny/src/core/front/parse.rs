@@ -1325,10 +1325,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
                 .invoke_values(*owner.names.get(name).ok_or(())?, &[left, b])
                 .ok_or(());
         }
-        if matches!(op, Bin::Eq | Bin::Ne)
-            && matches!(f.types.root(left.1), WORDS..=crate::check::FLAGS)
-            && f.types.root(left.1) != crate::check::DOUBLES
-        {
+        if matches!(op, Bin::Eq | Bin::Ne) && crate::check::word_equality(f.types.root(left.1)) {
             f.types.common(left.1, b.1).ok_or(())?;
             let expect = f.ssa.int(i64::from(op == Bin::Eq));
             let equal = f.ssa.host(Host::EqualWords, &[left.0, b.0], BOOL);

@@ -109,7 +109,7 @@ impl Ssa {
         self.code.iter().all(|&(_, inst)| {
             let mut uses = 0;
             inst.inputs(&self.operands, |x| uses += usize::from(x == item));
-            let set = matches!(inst, Inst::Host(Host::SetWord, args) if self.args(args)[2] == item);
+            let set = matches!(inst, Inst::Host(Host::SetWord, args) if self.args(args).get(2) == Some(&item));
             uses == usize::from(set)
         })
     }
@@ -286,8 +286,13 @@ impl Program {
                     t => t,
                 };
                 let args = f.args(args);
+                if args.len() != params.len() {
+                    return false;
+                }
                 let related = match routine {
-                    Host::EqualWords => list(f.ty(args[0])) && is(args[1], f.ty(args[0])),
+                    Host::EqualWords => {
+                        crate::check::word_equality(f.ty(args[0])) && is(args[1], f.ty(args[0]))
+                    }
                     // A flat_map collects lists as words.
                     Host::Flatten => {
                         let lists = f.ty(args[0]);
@@ -299,7 +304,6 @@ impl Program {
                     _ => true,
                 };
                 related
-                    && args.len() == params.len()
                     && args.iter().zip(params).all(|(&x, &t)| is(x, expected(t)))
                     && if result == LIST {
                         list(f.ty(v))
@@ -391,6 +395,10 @@ main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
     };
     // The first arm's result, which the other arm never computes.
     let sum = |f: &Ssa| f.code[f.blocks[1].range()].last().unwrap().0;
+    rejects(
+        &|f| f.code[1].1 = Inst::Host(Host::EqualWords, Args::default()),
+        "inputs of types",
+    );
     rejects(&|f| f.code.swap(0, 1), "before its definition");
     rejects(
         &|f| {

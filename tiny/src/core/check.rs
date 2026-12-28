@@ -45,6 +45,10 @@ pub(super) const ROWS: Ty = END_LIST + 1;
 pub(super) const TRY_RECORD: Ty = ROWS + 1;
 pub(super) const LAST: Ty = TRY_RECORD + END_RECORD - RECORD;
 
+pub(super) const fn word_equality(t: Ty) -> bool {
+    matches!(t, WORDS | DWORDS | LONGS | SHORTS | FLAGS)
+}
+
 pub(super) const fn result(t: Ty) -> Option<Ty> {
     Some(match t {
         NAT => TRY_NAT,
