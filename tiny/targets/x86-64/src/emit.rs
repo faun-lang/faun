@@ -28,7 +28,7 @@ const HOST: usize = 0xffff_ff00;
 const ALLOCATE: u32 = 1 << 13 | 1 << 7 | 1 << 6 | 1 << 1 | 1;
 
 const fn changes(routine: Host) -> u32 {
-    if matches!(routine, Host::Record | Host::Cell) {
+    if matches!(routine, Host::Cell) {
         ALLOCATE
     } else {
         WORDS
@@ -160,10 +160,7 @@ impl Code {
         let saved = self.homes.held() & ALLOCATE;
         self.restore(saved);
         self.external(0xe8, host(Host::Record));
-        self.copy(
-            argument(1, false),
-            Loc::Num(24 + 8 * i32::try_from(fields.len()).unwrap()),
-        );
+        self.number(REGS[1], 24 + 8 * i64::try_from(fields.len()).unwrap());
         self.number(REGS[0], mask);
         self.save(saved);
     }

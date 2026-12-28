@@ -387,14 +387,17 @@ wrapper gets its own layout and method scope. A record literal evaluates
 its fields in source order and stores them in declaration order. A spread
 reads only the missing fields. An ambiguous layout can fail compilation.
 
-The [builder](src/builder.rs) gives a record literal one `Record`
-instruction. Its operands name the fields in declaration order and a
-bitmap describes their layout. For `q = {left: x, *p}`, the builder
-can answer `q.left` with the value number of `x`. The x86-64 emitter
-works backwards. If no use needs the record's address, its result has
-no register or stack slot and the emitter skips the allocation and stores.
-A call or a list element can still require the whole record. In that case
-the emitter builds it once at the constructor.
+The [builder](src/builder.rs) gives a record a value number and keeps
+its fields together in declaration order in the SSA operand array.
+For `q = {left: x, *p}`, reading `q.left` gives the value number of `x`.
+The builder also remembers where it would allocate `q`.
+
+When a function has constructors, the builder checks which records
+need an address. Storing `q` in a list needs one. Storing it in another
+record only needs one if that outer record needs an address too. The
+builder follows these uses from outer to inner records. It inserts the
+needed `Record` instructions at their original positions in one backward
+walk, so a use inside a loop can share a record built outside it.
 
 A signature can carry a record of up to three scalar fields across a
 call. The [checker](src/front/records.rs) decides this once per
@@ -404,9 +407,8 @@ that the caller stores again. Splitting that result would allocate a
 copy on every move through a heap.
 
 For a simple clause each incoming field is an entry parameter. The
-builder names those parameters together with the same `Record`
-instruction it uses for literals. Calls returning a record do the same
-with up to three results. [Rotating a triple](tests/programs/records/rotate_fields.fn)
+builder groups those parameters just like the fields of a literal.
+Calls returning a record do the same with up to three results. [Rotating a triple](tests/programs/records/rotate_fields.fn)
 can therefore pass through a recursive call without an allocation.
 Pattern dispatch still takes the original arguments. Constants keep
 their single global slot.

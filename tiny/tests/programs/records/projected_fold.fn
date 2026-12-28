@@ -5,7 +5,8 @@ main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   base = {left: n, right: 4}
   x = (Ok(base) is Ok(_)).select(base.left, base.right)
-  sum = List.range(n).fold({count: 2}, |c, i| {count: c.count + i})
+  start = [{count: 1}.count, {count: 1}.count].sum()
+  sum = List.range(n).fold({count: start}, |c, i| {count: c.count + i})
   result = List.range(n).fold_right(base, |i, p|
     {left: p.right + i, right: p.left}
   )

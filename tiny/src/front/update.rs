@@ -200,7 +200,6 @@ impl Front<'_, '_> {
                     proof.stored |= bit(x);
                 }
             }
-            Inst::Host(Host::Record, _) => (),
             Inst::Store(_, _, x) => proof.shared |= bit(x),
             Inst::Host(Host::Restore | Host::Keep | Host::KeepState, _) => return,
             // ASCII validation returns one of its two inputs unchanged.
