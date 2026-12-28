@@ -307,9 +307,7 @@ impl<'a> Front<'a, '_> {
         let id = self.frame.id;
         let current = &self.instances[id];
         let prior = &self.args[current.args()];
-        if prior.len() != args.len() {
-            return None;
-        }
+        (prior.len() == args.len()).then_some(())?;
         for (&a, &b) in prior.iter().zip(args) {
             match (a, b) {
                 (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
@@ -695,9 +693,7 @@ impl<'a> Front<'a, '_> {
         self.items.clear();
         let pending = std::mem::take(&mut self.pending);
         let (body, ty) = self.clauses(d)?;
-        if self.types.root(ty) == crate::check::TUPLE {
-            return None;
-        }
+        (self.types.root(ty) != crate::check::TUPLE).then_some(())?;
         let result = self.instances[id].result;
         let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
@@ -756,9 +752,7 @@ impl<'a> Front<'a, '_> {
             if let Arg::Data(t) = *arg {
                 let ty = self.types.root(t);
                 let word = ty <= DATA || integer(ty) || self.types.undecided(ty);
-                if index >= 64 || !word {
-                    return None;
-                }
+                (index < 64 && word).then_some(())?;
                 if ty == DATA {
                     owned |= 1 << index;
                 }

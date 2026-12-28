@@ -4,6 +4,7 @@ mod check;
 mod elf;
 mod facts;
 mod front;
+mod hash;
 mod index;
 mod modules;
 mod native;
@@ -52,7 +53,11 @@ fn build(inputs: &[String], path: &str) -> Result<(), Box<dyn std::error::Error>
     let text = if inputs.len() == 1 {
         fs::read_to_string(root)?
     } else {
-        read(inputs)?.join("\n")
+        inputs
+            .iter()
+            .map(fs::read_to_string)
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n")
     };
     let read = start.elapsed();
     let (mut image, count, [parsed, checked, lowered]) = compile(root, &text, start)?;
@@ -84,7 +89,12 @@ type Output = (native::Image, usize, [Duration; 3]);
 fn compile(root: &str, text: &str, start: Instant) -> Result<Output, String> {
     let package = modules::load(root, text)?;
     let files = package.index()?;
-    emit(&files, start)
+    let parsed = start.elapsed();
+    let mut code = native::Code::new(files[0].source.len());
+    checked(&files, front::check(&files, &mut |id, f| code.push(id, f)))?;
+    let done = start.elapsed();
+    let count = code.count();
+    Ok((code.finish(), count, [parsed, done, done]))
 }
 
 // Check any syntax the checker did not reach, including after a type error.
@@ -131,22 +141,9 @@ fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Resu
     result.map(|_| ())
 }
 
-fn emit(files: &[index::Index<'_>], start: Instant) -> Result<Output, String> {
-    let parsed = start.elapsed();
-    let mut code = native::Code::new(files[0].source.len());
-    checked(files, front::check(files, &mut |id, f| code.push(id, f)))?;
-    let done = start.elapsed();
-    let count = code.count();
-    Ok((code.finish(), count, [parsed, done, done]))
-}
-
-fn read(paths: &[String]) -> std::io::Result<Vec<String>> {
-    paths.iter().map(fs::read_to_string).collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{front, modules, ssa::Inst};
+    use super::{ssa::Inst, verify::build};
 
     #[test]
     fn keep_length_facts_after_releasing_the_callee() {
@@ -179,24 +176,20 @@ total(End, acc) -> acc
 total(Link(x, rest), acc) -> total(rest, acc + x)
 wait(x) -> wait(x)
 main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
-        let package = modules::load("main.fn", text).unwrap();
-        let files = package.index().unwrap();
-        front::check(&files, &mut |id, fun| {
-            if id == 0 {
-                let calls = fun.code.iter().filter(|(_, i)| matches!(i, Inst::Call(..)));
-                assert_eq!(calls.count(), 3);
-            }
-        })
-        .unwrap();
+        let program = build("main.fn", text).unwrap();
+        let calls = program.functions[&0]
+            .code
+            .iter()
+            .filter(|(_, i)| matches!(i, Inst::Call(..)));
+        assert_eq!(calls.count(), 3);
     }
 
     fn loads(path: &str, text: &str) -> (usize, usize) {
-        let package = modules::load(path, text).unwrap();
-        let files = package.index().unwrap();
+        let program = build(path, text).unwrap();
         let mut loads = (0, 0);
-        front::check(&files, &mut |_, fun| {
-            for block in &fun.blocks {
-                for (_, inst) in &fun.code[block.range()] {
+        for f in program.functions.values() {
+            for block in &f.blocks {
+                for (_, inst) in &f.code[block.range()] {
                     match inst {
                         Inst::Length(_) => loads.0 += 1,
                         Inst::Read(..) => loads.1 += 1,
@@ -204,8 +197,7 @@ main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
                     }
                 }
             }
-        })
-        .unwrap();
+        }
         loads
     }
 }

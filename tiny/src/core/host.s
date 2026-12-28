@@ -239,6 +239,7 @@ sublist:
   cmp rdx, rax
   cmovb rax, rdx
   mov rsi, rax
+copy_range:
   call array
   add rdi, 8
   mov rsi, r12
@@ -388,6 +389,7 @@ decimal:
   mov [rsi], dl
   test rax, rax
   jnz 1b
+sign:
   test r8, r8
   jns 2f
   dec rsi
@@ -576,7 +578,7 @@ print_digits:
   cmp rbx, r9
   jbe 1b
   add rsp, 2048
-  jmp sign
+  jmp sign_fixed
 nonfinite:
   lea rsi, [rip+nan_text]
   mov edx, 3
@@ -585,16 +587,10 @@ nonfinite:
   movabs rax, 0x7974696e69666e49
   mov [rsp-8], rax
   lea rdi, [rsp-8]
-sign:
+sign_fixed:
   mov rsi, rdi
-  test r8, r8
-  jns 2f
-  dec rsi
-  mov byte ptr [rsi], '-'
-2:
-  mov rdx, rsp
-  sub rdx, rsi
-  jmp write_all
+  xor r9d, r9d
+  jmp sign
 nan_text:
   .ascii "NaN"
 
@@ -694,17 +690,10 @@ restore:
   mov rsi, [rdi]
   cmp rsi, 4096
   jae 7f
-  mov rax, rdi
-  and rax, -4096
-  mov rcx, [rax+8]
-  mov [rdi+8], rcx
-  mov [rax+8], rdi
-  test rcx, rcx
-  jnz 1b
-  mov rcx, [rax+16]
-  mov rsi, [rcx]
-  mov [rax], rsi
-  mov [rcx], rax
+  mov rcx, [r15-56]
+  mov rax, [rcx+rsi]
+  mov [rdi+8], rax
+  mov [rcx+rsi], rdi
   jmp 1b
 7:
   # Recycle mappings of a single size. Other sizes go back to Linux.
@@ -752,21 +741,20 @@ flatten:
 
 # A list transformer can return a literal from the read-only image.
 writable:
-  cmp qword ptr [rdi-8], -1
+  mov rax, rdi
+  cmp qword ptr [rax-8], -1
   jne 1f
   push rsi
   push rdx
   call copy_list
-  mov rdi, rax
   pop rdx
   pop rsi
 1:
+  cmp rsi, [rax]
   ret
 
 set_word:
   call writable
-  mov rax, rdi
-  cmp rsi, [rdi]
   jae 1f
   mov [rax+rsi*8+8], rdx
 1:
@@ -774,10 +762,8 @@ set_word:
 
 swap:
   call writable
-  mov rax, rdi
-  cmp rsi, [rdi]
   jae 1f
-  cmp rdx, [rdi]
+  cmp rdx, [rax]
   jae 1f
   mov rcx, [rax+rsi*8+8]
   mov rdi, [rax+rdx*8+8]
@@ -790,8 +776,8 @@ append:
   mov rbx, rsi
   mov rcx, [rdi]
   jrcxz 1f
-  call writable
-  mov rcx, [rdi]
+  cmp qword ptr [rdi-8], -1
+  je 1f
   lea rsi, [rcx*8+24]
   cmp rsi, [rdi-16]
   mov rax, rdi
@@ -891,69 +877,53 @@ copy_right:
   rep movsq
   ret
 slice:
-  mov r12, rdi
+  lea r12, [rdi+16]
   mov rsi, [rdi]
   dec rsi
-  call array
-  add rdi, 8
-  mov rcx, r13
-  lea rsi, [r12+16]
-  rep movsq
-  ret
+  jmp copy_range
 
-# Records and short arrays share slabs by size. The first three words
-# of a page link to the next page, the first free slot and the pool.
+# One free list per size. Each slot holds its size and the next free slot.
 record:
   mov r13, rdi
-  # One slab pool per record size. The byte size indexes its pool pointer.
   mov rdi, [r15-56]
   test rdi, rdi
   jnz 1f
-  push rsi
-  mov esi, 4096
-  call allocate
-  pop rsi
+  call page
   mov [r15-56], rdi
 1:
   add rdi, rsi
-slab:
-  push r12
-  mov r12, rdi
-  mov rdi, [r12]
-  test rdi, rdi
-  jnz 2f
+  mov rcx, [rdi]
+  jrcxz 2f
+  mov rax, [rcx+8]
+  mov [rdi], rax
+  mov rdi, rcx
+  jmp link_array
+2:
+  push rdi
+  call page
+  lea rcx, [rdi+4096]
+  xor edx, edx
+3:
+  sub rcx, rsi
+  mov [rcx], rsi
+  mov rax, rcx
+  sub rax, rsi
+  cmp rax, rdi
+  jb 4f
+  mov [rcx+8], rdx
+  mov rdx, rcx
+  jmp 3b
+4:
+  pop rdi
+  mov [rdi], rdx
+  mov rdi, rcx
+  jmp link_array
+page:
   push rsi
-  # Keep free slots on their own page so later traversals stay local.
   mov esi, 4096
   call allocate
-  lea rax, [rdi+4096]
   pop rsi
-  lea rcx, [rdi+24]
-  xor edx, edx
-1:
-  sub rax, rsi
-  cmp rax, rcx
-  jb 3f
-  mov [rax], rsi
-  mov [rax+8], rdx
-  mov rdx, rax
-  jmp 1b
-3:
-  mov [rdi+8], rdx
-  mov [rdi+16], r12
-  mov [r12], rdi
-2:
-  mov rcx, rdi
-  mov rdi, [rcx+8]
-  mov rax, [rdi+8]
-  mov [rcx+8], rax
-  test rax, rax
-  jnz 1f
-  mov rax, [rcx]
-  mov [r12], rax
-1:
-  pop r12
-  jmp link_array
+  ret
 
 # A flat state holds lists of scalars and lists of plain records. When
 # little has been allocated since the checkpoint, keep all recent plain
@@ -1091,11 +1061,7 @@ split_text:
   mov rsi, rdx
   sub rsi, r12
   shr rsi, 3
-  call array
-  mov rsi, r12
-  add rdi, 8
-  mov rcx, r13
-  rep movsq
+  call copy_range
   pop r12
   mov rdi, [rsp]
   inc qword ptr [rdi]

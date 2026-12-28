@@ -1,5 +1,10 @@
 //! One finished function. Every block takes parameters, and the entry
 //! block's are the function's. Each instruction defines one value.
+#![expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Indices are bounded by fits and type tags by LAST, including in const functions."
+)]
 use crate::check::{F64, INT, LAST, NAT, Ty, U8, U16, U32, U64};
 use std::ops::{Add, Range};
 
@@ -46,20 +51,11 @@ impl Add<usize> for Val {
 
 /// Whoever fills an array checks its final length once with `fits`.
 #[inline]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "`fits` checks the range."
-)]
 pub(crate) const fn narrow(index: usize) -> u32 {
     debug_assert!(index <= u32::MAX as usize);
     index as u32
 }
 
-#[expect(
-    clippy::as_conversions,
-    reason = "`From` can't be called in a const fn."
-)]
 pub(crate) const fn fits(len: usize) {
     assert!(len <= u32::MAX as usize, "the program is too large");
 }
@@ -87,11 +83,6 @@ impl Repr {
     /// compiler counts itself. A value of a narrower type is one too.
     pub(crate) const WORD: Self = Self::of(U64);
 
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "`LAST` fits a byte."
-    )]
     pub(crate) const fn of(ty: Ty) -> Self {
         debug_assert!(ty <= LAST);
         Self(ty as u8)
@@ -245,7 +236,15 @@ impl Inst {
 /// The type of the result decides whether arithmetic is exact, wraps or
 /// rounds. A comparison looks at the types of its operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Bin {
+    // Comparisons have the x86 condition code used for a signed jump.
+    Eq = 4,
+    Ne = 5,
+    Lt = 12,
+    Ge = 13,
+    Le = 14,
+    Gt = 15,
     Add,
     Sub,
     Mul,
@@ -260,65 +259,79 @@ pub(crate) enum Bin {
     Sqrt,
     /// The first operand as a number of the result's type.
     To,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
 }
 
 impl Bin {
-    pub(crate) const fn compares(self) -> bool {
-        matches!(
-            self,
-            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
-        )
+    pub(crate) fn condition(self) -> Option<u8> {
+        let code = self as u8;
+        (code < 16).then_some(code)
+    }
+
+    pub(crate) fn compares(self) -> bool {
+        self.condition().is_some()
     }
 }
 
-/// Routines in host.s, in the order of its table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Host {
-    ArgNat,
-    PrintWord,
-    PrintInt,
-    PrintText,
-    Copy,
-    PrintFixed,
+// Keep the test verifier's signatures in the order of the table in host.s.
+// Routines without a signature can only be called by the back end.
+macro_rules! routines {
+    ($($name:ident $(( $($arg:ident),* ) -> $result:ident)?),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Host { $($name),* }
+        #[cfg(test)]
+        impl Host {
+            pub(crate) fn signature(self) -> (&'static [Ty], Ty) {
+                use crate::check::{BOOL, BYTES, LONGS, NATS, TEXT, TEXTS};
+                use crate::verify::{ANY, INDEX, ITEM, LIST};
+                match self {
+                    $($(Self::$name => (&[$($arg),*], $result),)?)*
+                    _ => unreachable!("only the back end calls {self:?}"),
+                }
+            }
+        }
+    };
+}
+
+routines! {
+    ArgNat(INDEX, NAT) -> NAT,
+    PrintWord(U64) -> U64,
+    PrintInt(INT) -> U64,
+    PrintText(LONGS, INDEX) -> U64,
+    Copy(LIST) -> LIST,
+    PrintFixed(F64, INDEX) -> U64,
     UDivide,
-    RepeatWord,
-    Checkpoint,
-    Restore,
-    Flatten,
-    WriteBytes,
-    Array,
-    Cons,
-    Concat,
-    Slice,
-    Swap,
-    Append,
-    RoundWord,
-    IntegerPart,
-    RecordAlloc,
-    Keep,
-    SetWord,
-    FromAscii,
-    NumberText,
-    SplitText,
-    ReadLine,
-    ReadAll,
-    HexText,
-    RotateRight,
-    Sublist,
+    RepeatWord(ITEM, INDEX) -> LIST,
+    Checkpoint() -> U64,
+    Restore(U64, ANY, ANY) -> U64,
+    Flatten(ANY) -> LIST,
+    WriteBytes(BYTES) -> U64,
+    Array(INDEX, INDEX) -> LIST,
+    Cons(ITEM, LIST) -> LIST,
+    Concat(LIST, LIST) -> LIST,
+    Slice(LIST) -> LIST,
+    Swap(LIST, INDEX, INDEX) -> LIST,
+    Append(LIST, ITEM) -> LIST,
+    RoundWord(U64) -> F64,
+    IntegerPart(F64, INT, BOOL) -> INT,
+    RecordAlloc(INDEX, INDEX) -> ANY,
+    Keep(ANY, INDEX) -> U64,
+    SetWord(LIST, INDEX, ITEM) -> LIST,
+    FromAscii(BYTES, TEXT) -> TEXT,
+    NumberText(INT, BOOL) -> TEXT,
+    SplitText(TEXT, TEXT) -> TEXTS,
+    ReadLine(LONGS) -> TEXT,
+    ReadAll(LONGS) -> BYTES,
+    HexText(BYTES) -> TEXT,
+    RotateRight(U32, INDEX) -> U32,
+    Sublist(LIST, INDEX, INDEX) -> LIST,
     Freeze,
     CompareF64,
-    Floor,
-    Sort,
-    Trim,
-    CopyState,
-    KeepState,
-    SortNumbers,
+    Floor(F64) -> F64,
+    Sort(LIST, LONGS) -> LIST,
+    Trim(LIST, INDEX, INDEX) -> LIST,
+    CopyState(ANY) -> ANY,
+    KeepState(ANY, U64) -> U64,
+    SortNumbers(LIST, NATS) -> LIST,
 }
 
 /// Operations on numbers of any size, in the order of the table in big.s.

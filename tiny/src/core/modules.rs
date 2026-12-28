@@ -122,14 +122,10 @@ impl<'a> Package<'a> {
             {
                 scope
             } else {
-                Index::parsed(
-                    source,
-                    tokens,
-                    base,
-                    file.parsed.as_deref(),
-                    path,
-                    record_base,
-                )?
+                let mut scope = Index::new(source, tokens, base, record_base);
+                scope.names.reserve(tokens.len() / 16);
+                scope.read(tokens, file.parsed.as_deref(), path)?;
+                scope
             };
             base += scope.defs.len();
             record_base += crate::ssa::narrow(scope.records.len());

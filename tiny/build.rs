@@ -38,7 +38,6 @@ fn assemble(name: &str, sources: &[&str]) {
 }
 
 mod catalogue;
-#[allow(dead_code, reason = "Length facts are consumed by the compiler")]
-#[path = "src/core/facts.rs"]
-mod facts;
+#[path = "src/core/hash.rs"]
+mod hash;
 mod intrinsics;

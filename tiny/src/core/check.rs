@@ -1,10 +1,5 @@
 //! Scalar and recursive type constraints for a compilation.
 
-#![expect(
-    clippy::too_many_lines,
-    reason = "functions here predate the limits and are still to split"
-)]
-
 use super::ssa::{Bin, narrow, wide};
 
 pub(crate) type Ty = u32;
@@ -138,6 +133,7 @@ struct Open {
     strict: bool,
 }
 
+#[derive(Default)]
 pub(super) struct Types {
     records: Vec<Open>,
     vars: Vec<Var>,
@@ -150,8 +146,6 @@ pub(super) struct Types {
 impl Types {
     pub(super) fn new() -> Self {
         Self {
-            records: vec![],
-            empty: vec![],
             vars: (0..=LAST)
                 .map(|parent| Var {
                     parent,
@@ -159,9 +153,7 @@ impl Types {
                     owner: 0,
                 })
                 .collect(),
-            error: None,
-            scalars: vec![],
-            numbers: vec![],
+            ..Self::default()
         }
     }
     /// A type that function `owner` decides.
@@ -322,6 +314,29 @@ impl Types {
         }
     }
 
+    // Join the variable `high` with an older variable or a known type.
+    fn bind(&mut self, low: Ty, high: Ty) -> Option<()> {
+        let var = self.vars[wide(high)];
+        if low > LAST {
+            let other = &mut self.vars[wide(low)];
+            other.numeral |= var.numeral;
+            other.owner = other.owner.max(var.owner);
+        } else if low == NUM {
+            self.vars[wide(high)].numeral = true;
+            return Some(());
+        } else if var.numeral && !integer(low) {
+            return self.fail("expected an integer");
+        }
+        // Other uses of the variable can hold more than numerals.
+        let list = if numerals(low) {
+            low - NUMS + NATS
+        } else {
+            low
+        };
+        self.vars[wide(high)].parent = list;
+        Some(())
+    }
+
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
         if a == b {
             return Some(());
@@ -336,25 +351,7 @@ impl Types {
             return self.unify_record(low, high);
         }
         if high > LAST {
-            let var = self.vars[wide(high)];
-            if low > LAST {
-                let other = &mut self.vars[wide(low)];
-                other.numeral |= var.numeral;
-                other.owner = other.owner.max(var.owner);
-            } else if low == NUM {
-                self.vars[wide(high)].numeral = true;
-                return Some(());
-            } else if var.numeral && !integer(low) {
-                return self.fail("expected an integer");
-            }
-            // Other uses of the variable can hold more than numerals.
-            let list = if numerals(low) {
-                low - NUMS + NATS
-            } else {
-                low
-            };
-            self.vars[wide(high)].parent = list;
-            return Some(());
+            return self.bind(low, high);
         }
         if a == NUM && integer(b)
             || b == NUM && integer(a)
@@ -454,10 +451,11 @@ impl Types {
         }
         let (a, b) = (self.root(a), self.root(b));
         match (a, b) {
-            (EMPTY, TEXTS | INTS..=END_LIST) => return Some(b),
-            (TEXTS | INTS..=END_LIST, EMPTY) => return Some(a),
+            (EMPTY, t @ (TEXTS | INTS..=END_LIST)) | (t @ (TEXTS | INTS..=END_LIST), EMPTY) => {
+                return Some(t);
+            }
             // An empty row fits any list of lists.
-            (ROWS, t) | (t, ROWS) if t > END_RECORDS && t <= END_LIST => return Some(t),
+            (ROWS, t) | (t, ROWS) if (END_RECORDS + 1..=END_LIST).contains(&t) => return Some(t),
             _ => self.unify(a, b)?,
         }
         let (a, b) = (self.root(a), self.root(b));

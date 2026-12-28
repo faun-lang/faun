@@ -1,7 +1,7 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
 use super::x86::{LEA, LOAD, R14, RAX, Rm};
-use super::{Bin, Code, Host, LESS, Val, homes::Loc, host};
+use super::{Bin, Code, Host, Val, homes::Loc, host};
 use crate::{
     check::{INT, U8, U16, U32},
     ssa::{Exact, Repr},
@@ -47,18 +47,11 @@ impl Code {
         // Naturals are never negative as words, and an index can use the top bit.
         let unsigned =
             x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x.ty() != INT && y.ty() != INT;
+        let signed = op.condition()?;
         Some(match op {
-            Bin::Eq => 4,
-            Bin::Ne => 5,
-            Bin::Lt if unsigned => 2,
-            Bin::Ge if unsigned => 3,
-            Bin::Le if unsigned => 6,
-            Bin::Gt if unsigned => 7,
-            Bin::Lt => LESS,
-            Bin::Ge => 13,
-            Bin::Le => 14,
-            Bin::Gt => 15,
-            _ => return None,
+            Bin::Lt | Bin::Ge if unsigned => signed - 10,
+            Bin::Le | Bin::Gt if unsigned => signed - 8,
+            _ => signed,
         })
     }
 

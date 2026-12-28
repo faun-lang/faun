@@ -384,6 +384,10 @@ impl Builder {
         }
     }
 
+    pub(crate) fn select(&mut self, test: Val, yes: Val, no: Val, ty: Ty) -> Val {
+        self.branch(test, ty, |_, take| if take { yes } else { no })
+    }
+
     pub(crate) fn branch(
         &mut self,
         test: Val,

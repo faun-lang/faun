@@ -99,9 +99,7 @@ impl<'a> Front<'a, '_> {
                 break;
             }
             let name = self.take(Ident)?;
-            if values[..count].iter().any(|x| x.0 == name) {
-                return None;
-            }
+            (values[..count].iter().all(|x| x.0 != name)).then_some(())?;
             if self.take(Colon).is_none() {
                 self.frame.at -= 1;
             }
@@ -127,9 +125,7 @@ impl<'a> Front<'a, '_> {
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
                 });
                 let (i, _) = layouts.next()?;
-                if layouts.next().is_some() {
-                    return None;
-                }
+                (layouts.next().is_none()).then_some(())?;
                 file.record_base + narrow(i)
             }
         };
@@ -194,15 +190,16 @@ impl<'a> Front<'a, '_> {
             let method = self.frame.file.methods.iter().find(|m| m.ty == t)?;
             return self.call(*method.names.get(name)?, Some((v, t)), next);
         }
-        self.field(v, t, name)
+        let (_, field) = self.field(v, t, name)?;
+        Some(field)
     }
 
-    fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<Value> {
+    fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<(usize, Value)> {
         let layout = self.types.layout(t);
         let i = self.fields(layout)?.iter().position(|f| f.0 == name)?;
         let (ty, link) = self.field_type(t, i)?;
         let field = self.project_slot(v, i, ty);
-        Some(self.with_items(field, ty, link))
+        Some((i, self.with_items(field, ty, link)))
     }
 
     fn project_slot(&mut self, v: Val, i: usize, ty: Ty) -> Val {
@@ -226,19 +223,17 @@ impl<'a> Front<'a, '_> {
                 return Some(());
             }
             let name = self.take(Ident)?;
-            let bit = 1 << fields.iter().position(|f| f.0 == name)?;
+            let (i, (field, ty)) = self.field(v, t, name)?;
+            let bit = 1 << i;
             (seen & bit == 0).then_some(())?;
             seen |= bit;
-            let (field, ty) = self.field(v, t, name)?;
             let name = if self.take(Colon).is_some() {
                 self.take(Ident)?
             } else {
                 name
             };
             self.available(name, self.frame.outer)?;
-            if self.locals[base..].iter().any(|f| f.0 == name) {
-                return None;
-            }
+            (self.locals[base..].iter().all(|f| f.0 != name)).then_some(())?;
             self.locals.push((name, Arg::Data(ty), field));
             if self.take(Comma).is_none() {
                 break;

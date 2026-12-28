@@ -2,44 +2,39 @@
 
 ## Integers of any size
 
-At `2c19a8de`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
+At `f9660830`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
 any size. We compared that revision with this change on Linux x86-64 with
 Rust 1.99.1 and benchmarks `88f7d1b`.
 
 To measure builds, we ran two static `tiny` profile compilers 200 times on
 each of the 30 programs, in alternating order on one logical CPU, and added
-up the medians per program. The total fell from 27.96 to 27.06 ms, and from
-33.19 to 31.88 ms in a second, noisier run. Callgrind counted 1.7% fewer
-instructions as a geometric mean. Exact numbers alone added 1.1 to 1.6% to
-the time. Library definitions are now found in a hash table instead of by
-binary search, which saves more than that.
+up the medians per program. The total rose from 27.72 to 27.90 ms, and from
+25.79 to 25.90 ms in a second run. Callgrind counted 1.1% fewer instructions
+as a geometric mean. Library definitions are now found in a hash table
+instead of by binary search, which offsets most of the cost of exact numbers.
 
 To measure the generated programs, we ran each one on its check input for
 1.2 seconds in alternating order and compared the fastest times. The
-geometric mean of the ratios was 1.017. These changed by more than 5%:
+geometric mean of the ratios was 1.012. These changed by more than 5%:
 
 | Program | Time after / before |
 |---|---:|
-| Shortest Path | 1.16 |
-| Bilateral grid | 1.13 |
-| Conjugate Gradient | 1.11 |
-| Jacobi 2D | 1.09 |
-| Matmul | 1.08 |
-| Varint | 1.06 |
-| Spectral Norm | 1.06 |
-| Binary Trees | 0.93 |
-| Blur | 0.87 |
+| Shortest Path | 1.15 |
+| Bilateral grid | 1.12 |
+| Varint | 1.09 |
+| Matmul | 1.07 |
+| Blur | 0.91 |
 
 The inner loop of Matmul reads the element at `k * n + j`. Testing both the
 product and the sum for the range of small numbers made it 1.31 times as
 slow. An index of 2^61 or more is past the end of any list, so the loop now
-only tests the product for overflow. This took NL-means from 1.20 to 1.02.
+only tests the product for overflow. This took NL-means from 1.20 to 1.01.
 Bilateral grid subtracts to find its index, and still tests each step.
-Shortest Path finishes in 0.26 ms, most of it startup.
+Shortest Path finishes in 0.25 ms, most of it startup.
 
-Each executable grew by about 3.3 KB, mostly the routines for large numbers.
-The release compiler grew from 2,512,616 to 2,589,696 bytes, and its source
-to **13,615 physical lines**, including 891 lines of assembly.
+Each executable grew by about 3.1 KB, mostly the routines for large numbers.
+The release compiler grew from 2,500,344 to 2,572,424 bytes, and its source
+to **13,536 physical lines**, including 891 lines of assembly.
 
 ## Registers for values that loops compute
 

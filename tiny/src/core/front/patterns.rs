@@ -42,9 +42,6 @@ impl Front<'_, '_> {
         DefId::new(base)
     }
 
-    pub(super) fn cons(&mut self, x: Val, tail: Val, ty: Ty) -> Val {
-        self.ssa.host(Host::Cons, &[x, tail], ty)
-    }
     pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {
         let (t, item) = self.either(a, b)?;
         let v = self.ssa.host(Host::Concat, &[a.0, b.0], t);
@@ -116,7 +113,7 @@ impl Front<'_, '_> {
         {
             let head = values.first().copied();
             self.inputs.truncate(base);
-            let list = head.map_or(tail, |x| self.cons(x, tail, t));
+            let list = head.map_or(tail, |x| self.ssa.host(Host::Cons, &[x, tail], t));
             return Some(self.with_items(list, t, link));
         }
         if tail.is_none()
@@ -144,9 +141,7 @@ impl Front<'_, '_> {
     // An unannotated callee can determine the representation used by the caller.
     pub(super) fn force(&mut self, id: usize) -> Option<()> {
         use std::mem::take;
-        if self.depth >= 96 {
-            return None;
-        }
+        (self.depth < 96).then_some(())?;
         let saved = (
             take(&mut self.ssa),
             take(&mut self.pairs),
@@ -175,9 +170,7 @@ impl Front<'_, '_> {
             let v = slot;
             slot = slot + self.slots(arg);
             let at = self.frame.at;
-            if i != 0 {
-                self.take(Comma)?;
-            }
+            self.separator(i)?;
             if matches!(self.kind(), Ident | Wild | LParen | LBrace) {
                 self.frame.at = at;
                 self.local(i, arg, v)?;
@@ -209,14 +202,8 @@ impl Front<'_, '_> {
                     } else {
                         let head = self.take(Ident).or_else(|| self.take(Wild))?;
                         single = self.take(Comma).is_none() || self.take(Star).is_none();
-                        (
-                            head,
-                            if single {
-                                "_"
-                            } else {
-                                self.take(Ident).unwrap_or("_")
-                            },
-                        )
+                        let tail = (!single).then(|| self.take(Ident)).flatten();
+                        (head, tail.unwrap_or("_"))
                     };
                     fields.push((v, list, head, tail, suffix, size));
                 }
@@ -269,11 +256,8 @@ impl Front<'_, '_> {
                 covered &= MASKS[MASKS.len() - 1 - i];
             }
             let expected = self.ssa.int(i64::from(single));
-            let cmp = if nonempty && !single {
-                Bin::Ne
-            } else {
-                Bin::Eq
-            };
+            let nonzero = nonempty && !single;
+            let cmp = if nonzero { Bin::Ne } else { Bin::Eq };
             let ok = self.ssa.binary(cmp, x, expected, BOOL);
             test = Some(test.map_or(ok, |a| self.ssa.binary(Bin::And, a, ok, BOOL)));
         }
@@ -324,8 +308,7 @@ impl Front<'_, '_> {
             return Some(a);
         }
         let yes = yes?;
-        self.take(Ident)?;
-        self.take(CallParen)?;
+        self.expect([Ident, CallParen])?;
         self.locals.truncate(self.frame.base);
         let no = self.ssa.start();
         let b = if literal {
@@ -349,16 +332,10 @@ impl Front<'_, '_> {
             crate::facts::Op::OkOr => {
                 let payload = payload(t)?;
                 let alt = self.typed(payload, next)?;
-                (
-                    self.ssa
-                        .branch(test, payload, |_, ok| if ok { v } else { alt }),
-                    payload,
-                )
+                (self.ssa.select(test, v, alt, payload), payload)
             }
             crate::facts::Op::OrElse => {
-                self.take(Bar)?;
-                self.take(Wild)?;
-                self.take(Bar)?;
+                self.expect([Bar, Wild, Bar])?;
                 let yes = self.ssa.start();
                 let no = self.ssa.start();
                 let alt = self.typed(t, next)?;
@@ -374,14 +351,9 @@ impl Front<'_, '_> {
     pub(super) fn match_value(&mut self, (v, t): Value, next: u16) -> Option<Value> {
         let t = self.types.root(t);
         self.take(KwIs)?;
-        let payload = match t {
-            TRY_PAIR => Some((v, PAIR)),
-            _ => payload(t).map(|t| (v, t)),
-        };
-        let code = if t == TRY_PAIR {
-            self.pairs[v.index()].0.0
-        } else {
-            v
+        let (payload, code) = match t {
+            TRY_PAIR => (Some((v, PAIR)), self.pairs[v.index()].0.0),
+            _ => (payload(t).map(|t| (v, t)), v),
         };
         let arms = self.take(LParen).is_some();
         let base = self.locals.len();
@@ -400,8 +372,7 @@ impl Front<'_, '_> {
                     .iter()
                     .position(|t| t.kind == KwElse)?;
                 let end = self.frame.at;
-                self.take(KwElse)?;
-                self.take(KwReturn)?;
+                self.expect([KwElse, KwReturn])?;
                 let no = self.ssa.start();
                 let failed = self.expr(next)?;
                 let rest = self.frame.at;
@@ -450,8 +421,7 @@ impl Front<'_, '_> {
         self.locals.truncate(base);
         if payload.is_some() && self.kind() == TypeIdent {
             (self.take(TypeIdent)? == ty::ERROR).then_some(())?;
-            self.take(CallParen)?;
-            self.take(Wild)?;
+            self.expect([CallParen, Wild])?;
             self.end_args()?;
         } else {
             self.take(Wild)?;
