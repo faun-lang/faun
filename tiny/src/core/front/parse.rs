@@ -1,14 +1,13 @@
 use super::{
     Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, READY, STARTED, Value,
 };
-use crate::standard::ty;
+use crate::standard::{Op, ty};
 use crate::{
     check::{
         BYTES, EMPTY, END_LIST, END_RECORD, F64, FLAGS, FOUND, INTS, LAST, NAT, NUMS, PAIR, RANGE,
         RECORD, ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_BYTES, TRY_NAT, TRY_PAIR, TRY_RECORD, TUPLE,
         Ty, Types, U8, U16, U32, U64, integer, numerals, payload, result,
     },
-    facts::Op,
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
 use faun_syntax::lex::Kind::{
@@ -270,18 +269,10 @@ impl<'a> Front<'a, '_> {
     }
 
     fn exit_code(&mut self) -> Option<Value> {
-        let code = if let Some(digits) = self.take(Number) {
-            (self.ssa.int(digits.parse::<u8>().ok()?.into()), NUM)
-        } else if self.kind() == KwIf {
-            (self.typed(U8, EXPR_DEPTH)?, U8)
-        } else {
-            (self.take(TypeIdent)? == ty::U8).then_some(())?;
-            self.expect_method(ty::U8, Op::Wrap)?;
-            let v = self.expr(EXPR_DEPTH)?;
-            self.end_args()?;
-            self.wrap(v, U8)?
-        };
-        Some(code)
+        if let Some(digits) = self.take(Number) {
+            return Some((self.ssa.int(digits.parse::<u8>().ok()?.into()), NUM));
+        }
+        Some((self.typed(U8, EXPR_DEPTH)?, U8))
     }
 
     fn case(&mut self, d: Def, data: Data<'a>) -> Option<Value> {
@@ -831,6 +822,12 @@ impl<'a> Front<'a, '_> {
             } else {
                 self.expr(next)?
             };
+        self.resolve_argument(value)?;
+        (!matches!(value.1, TUPLE | TRY_PAIR)).then_some(())?;
+        self.pass(value, def, i, concrete)
+    }
+
+    fn resolve_argument(&mut self, value: Value) -> Option<()> {
         // An argument's representation is part of the callee's specialization.
         if self.unknown(value.1)
             && let Some((id, _)) = self.ssa.call_args(value.0)
@@ -839,8 +836,7 @@ impl<'a> Front<'a, '_> {
             self.force(id)?;
             self.call_length(id, value.0);
         }
-        (!matches!(value.1, TUPLE | TRY_PAIR)).then_some(())?;
-        self.pass(value, def, i, concrete)
+        Some(())
     }
 
     fn traversal_call(&mut self, receiver: Option<Value>, op: Op, next: u16) -> Option<Value> {
@@ -867,6 +863,7 @@ impl<'a> Front<'a, '_> {
             self.eat(Comma)?;
             v
         };
+        self.resolve_argument(input)?;
         self.sequence_call(input, op, next)
     }
 

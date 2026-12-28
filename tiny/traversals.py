@@ -85,7 +85,8 @@ with TemporaryDirectory() as folder:
 
     def same_loop(local, library, result="value"):
         def program(expr):
-            return source(f'xs = List.range(n)\n  value = {expr}\n  "${{{result}}}"')
+            helpers = "inc(x) -> x + 1\nodd(x) -> x % 2 != 0\nplus(a, b) -> a + b\nvalues(x) -> [x, x + 1]\n"
+            return helpers + source(f'xs = List.range(n)\n  value = {expr}\n  "${{{result}}}"')
 
         expected = compare(program(library))
         for mode, definitions in (("generic", functions), ("inferred", inferred)):
@@ -113,6 +114,10 @@ with TemporaryDirectory() as folder:
     same_loop(f"change({nested}, {f}).sum()", f"{chain}.map({f}).sum()")
     same_loop("change(xs, |i| change(xs, |j| i + j).sum()).sum()",
               "xs.map(|i| xs.map(|j| i + j).sum()).sum()")
+
+    same_loop("change(values(n), inc).sum()", "values(n).map(inc).sum()")
+    same_loop("reduce(retain(xs, odd), n, plus)", "xs.keep_if(odd).fold(n, plus)")
+    same_loop(f"retain({mapped}.reverse(), {test}).sum()", f"{mapped_call}.reverse().keep_if({test}).sum()")
 
     compare(functions + main)
     for old, new in [

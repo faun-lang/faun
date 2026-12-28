@@ -103,7 +103,7 @@ struct Front<'a, 's> {
     frame: Frame<'a>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
-    consumers: Vec<(usize, u16, crate::facts::Op)>,
+    consumers: Vec<(usize, u16, crate::standard::Op)>,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
     library: &'a patterns::Library,

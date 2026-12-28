@@ -6,13 +6,10 @@ use crate::check::{
     TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals,
     payload,
 };
+use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
-use crate::facts::Op::*;
-use crate::standard::ty;
-use crate::{
-    facts::{Length, Op},
-    ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val},
-};
+use crate::standard::Op::*;
+use crate::standard::{Length, Op, ty};
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
 };

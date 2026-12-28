@@ -348,13 +348,13 @@ impl Front<'_, '_> {
     pub(super) fn result_method(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         let test = self.success(v);
         let value = match self.method(ty::RESULT)? {
-            crate::facts::Op::IsOk => (test, BOOL),
-            crate::facts::Op::OkOr => {
+            crate::standard::Op::IsOk => (test, BOOL),
+            crate::standard::Op::OkOr => {
                 let payload = payload(t)?;
                 let alt = self.typed(payload, next)?;
                 (self.ssa.select(test, v, alt, payload), payload)
             }
-            crate::facts::Op::OrElse => {
+            crate::standard::Op::OrElse => {
                 self.expect([Bar, Wild, Bar])?;
                 let yes = self.ssa.start();
                 let no = self.ssa.start();

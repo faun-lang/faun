@@ -2,7 +2,6 @@ mod builder;
 mod check;
 #[path = "../header.rs"]
 mod elf;
-mod facts;
 mod front;
 mod hash;
 mod index;

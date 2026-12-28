@@ -4,9 +4,8 @@ use super::{Arg, EXPR_DEPTH, Front, INT, NAT, Value};
 use crate::check::{
     BOOL, BYTES, END_LIST, F64, INTS, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64,
 };
-use crate::facts::Op;
 use crate::ssa::{Bin, Host, Inst, Val};
-use crate::standard::ty;
+use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
     Bar, Comma, Dot, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen, LBrace,
     LParen, RBrace, RParen, StrEnd, StrStart, StrText, TypeIdent,

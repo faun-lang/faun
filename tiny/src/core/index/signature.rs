@@ -30,8 +30,8 @@ pub(crate) enum Type {
 }
 
 impl Signature<'_> {
-    pub(crate) fn traversal(&self, op: crate::facts::Op) -> Option<bool> {
-        use crate::facts::Op::{Fold, KeepIf, Map};
+    pub(crate) fn traversal(&self, op: crate::standard::Op) -> Option<bool> {
+        use crate::standard::Op::{Fold, KeepIf, Map};
         use Type::{Callback, Data, Variable as V};
         let (&Callback(start, n), inputs) = self.args.split_last()? else {
             return Some(false);

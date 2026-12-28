@@ -6,6 +6,27 @@ mod shape;
 type Pattern = &'static [(Kind, u8)];
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Length {
+    Input,
+    Minimum,
+    AtMostInput,
+    SumOfLengths,
+}
+
+impl Op {
+    pub(crate) const fn length(self) -> Option<Length> {
+        use Op::{Map, MapWithState, Reverse, RunningFold, Sort, SortOn};
+        match self {
+            Map | Reverse | Sort | SortOn | RunningFold | MapWithState => Some(Length::Input),
+            Self::Map2 => Some(Length::Minimum),
+            Self::KeepIf | Self::KeepWhile => Some(Length::AtMostInput),
+            Self::FlatMap => Some(Length::SumOfLengths),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn traversal(source: &str, tokens: &[Token]) -> Option<Op> {
     let matches =
         |pattern, body: &[Token]| shape::clause::<5>(source, body, pattern, |_, _, _| true);
