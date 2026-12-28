@@ -7,7 +7,7 @@
 //! too. One test of the result then covers an addition and its operands.
 //! After a failed test, code outside the function calls a routine in big.s
 //! with the original operands.
-use super::x86::{LEA, R14, RAX, Rm};
+use super::x86::{R14, RAX, Rm};
 use super::{Bin, Code, Host, Val, homes::Loc, host};
 use crate::{
     check::NAT,
@@ -89,16 +89,6 @@ impl Code {
         // A pointer is above or below every small number, as its sign says.
         let test = self.check(a);
         self.leave_fast(Exact::Compare, [a, b], Loc::None, end, [test, 0]);
-    }
-
-    pub(super) fn numeral(&mut self, r: u8, digits: &[i64]) {
-        self.put([62]);
-        self.encode(0x48, 0x0fba, 5, Rm::Reg(r)); // bts r,62
-        self.op(LEA, r, Rm::Image);
-        self.data.extend(digits.len().to_le_bytes());
-        for digit in digits {
-            self.data.extend(digit.to_le_bytes());
-        }
     }
 
     /// An integer as another type of integer.
