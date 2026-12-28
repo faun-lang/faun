@@ -1,6 +1,16 @@
 //! Recognize complete clause groups in the parsed package. Each rule uses
 //! f for the definition, single letters for local bindings, and r_* for a
 //! callee proved by an earlier rule. Other tokens must match literally.
+
+#![expect(
+    clippy::too_many_lines,
+    reason = "functions here predate the limits and are still to split"
+)]
+#![expect(
+    clippy::enum_glob_use,
+    reason = "tables of token kinds and operations read better unqualified"
+)]
+
 use crate::facts::Op::{self, *};
 use faun_syntax::lex::{Kind, lex};
 use std::collections::BTreeMap;

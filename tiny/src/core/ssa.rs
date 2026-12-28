@@ -11,7 +11,7 @@ macro_rules! index {
 
         impl $name {
             #[inline]
-            pub(crate) fn new(index: usize) -> Self {
+            pub(crate) const fn new(index: usize) -> Self {
                 Self(narrow(index))
             }
             #[inline]
@@ -46,12 +46,20 @@ impl Add<usize> for Val {
 
 /// Whoever fills an array checks its final length once with `fits`.
 #[inline]
-#[expect(clippy::cast_possible_truncation, reason = "`fits` checks the range.")]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "`fits` checks the range."
+)]
 pub(crate) const fn narrow(index: usize) -> u32 {
     debug_assert!(index <= u32::MAX as usize);
     index as u32
 }
 
+#[expect(
+    clippy::as_conversions,
+    reason = "`From` can't be called in a const fn."
+)]
 pub(crate) const fn fits(len: usize) {
     assert!(len <= u32::MAX as usize, "the program is too large");
 }
@@ -79,22 +87,27 @@ impl Repr {
     /// compiler counts itself. A value of a narrower type is one too.
     pub(crate) const WORD: Self = Self::of(U64);
 
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "`LAST` fits a byte."
+    )]
     pub(crate) const fn of(ty: Ty) -> Self {
         debug_assert!(ty <= LAST);
         Self(ty as u8)
     }
 
-    pub(crate) const fn ty(self) -> Ty {
-        self.0 as Ty
+    pub(crate) fn ty(self) -> Ty {
+        self.0.into()
     }
 
     /// A number of any size.
-    pub(crate) const fn exact(self) -> bool {
+    pub(crate) fn exact(self) -> bool {
         matches!(self.ty(), INT | NAT)
     }
 
     /// An integer that wraps at a fixed width.
-    pub(crate) const fn wraps(self) -> bool {
+    pub(crate) fn wraps(self) -> bool {
         matches!(self.ty(), U8 | U16 | U32 | U64)
     }
 }
@@ -155,7 +168,7 @@ pub(crate) struct Args {
 }
 
 impl Args {
-    pub(crate) fn new(range: Range<usize>) -> Self {
+    pub(crate) const fn new(range: Range<usize>) -> Self {
         Self {
             start: narrow(range.start),
             len: narrow(range.end - range.start),

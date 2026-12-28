@@ -1,6 +1,11 @@
 //! Parameters and unpacked fields can have multiple uses. Every other
 //! pointer goes straight to a constructor, a call, a join or the caller.
 
+#![expect(
+    clippy::too_many_lines,
+    reason = "functions here predate the limits and are still to split"
+)]
+
 use super::{End, Inst, Ssa, Val, narrow, wide};
 
 pub(super) type Edits = Vec<(usize, Inst)>;

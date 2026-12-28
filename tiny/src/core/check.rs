@@ -1,4 +1,10 @@
 //! Scalar and recursive type constraints for a compilation.
+
+#![expect(
+    clippy::too_many_lines,
+    reason = "functions here predate the limits and are still to split"
+)]
+
 use super::ssa::{Bin, narrow, wide};
 
 pub(crate) type Ty = u32;
@@ -77,7 +83,7 @@ pub(super) const fn numerals(t: Ty) -> bool {
 }
 
 // Whether a list of numerals can have type `t`.
-pub(super) fn holds_numerals(list: Ty, t: Ty) -> bool {
+pub(super) const fn holds_numerals(list: Ty, t: Ty) -> bool {
     match (inner(list), inner(t)) {
         (Some((NUMS, m)), Some((INTS..=LONGS, n))) => m == n,
         _ => false,

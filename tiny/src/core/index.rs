@@ -1,4 +1,11 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
+
+#![expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "functions here predate the limits and are still to split"
+)]
+
 mod signature;
 
 pub(crate) use crate::front::Data;
@@ -133,10 +140,9 @@ pub(crate) fn index<'a>(
                     return None;
                 }
             }
-            Colon if depth != 0 => {}
+            Colon | Eq if depth != 0 => {}
             Colon if i != 1 => return None,
             KwExpect | KwWhere => return None,
-            Eq if depth != 0 => {}
             Bar if parameters && active.last()?.0 == depth => parameters = false,
             Bar if depth != 0 && !parameters && matches!(prev, CallParen | Comma) => {
                 parameters = true;
@@ -400,7 +406,7 @@ impl<'a> Index<'a> {
                         Item::Alias(a) if a.params.is_empty() => Some((a.name, a.ty, None)),
                         Item::Data(d) if d.params.is_empty() => match d.representation {
                             DataRepresentation::Wrapper(t) => Some((d.name, t, Some(d.methods))),
-                            _ => None,
+                            DataRepresentation::Sum(_) => None,
                         },
                         _ => None,
                     };
@@ -476,7 +482,7 @@ impl<'a> Index<'a> {
             match method {
                 MethodItem::Signature(s) => signature = Some(s),
                 MethodItem::Clause(c) => {
-                    more = self.clause(module, cursor, c, signature.take(), more)?
+                    more = self.clause(module, cursor, c, signature.take(), more)?;
                 }
                 _ => (),
             }
@@ -610,7 +616,7 @@ impl<'a> Index<'a> {
             d.end = (self.tokens.len() - 1).try_into().unwrap();
         }
         let name = self.tokens[d.start()].text(self.source);
-        let first = signature.unwrap_or(d.start());
+        let first = signature.unwrap_or_else(|| d.start());
         if let Some(prev) = self.defs.last_mut() {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
             {

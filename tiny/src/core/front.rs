@@ -1,5 +1,16 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! A caller finishes a callee first when its result picks a representation.
+
+#![expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "functions here predate the limits and are still to split"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "names follow their roles in SSA, such as `v` for a value"
+)]
+
 mod data;
 mod host;
 mod lists;
@@ -124,6 +135,10 @@ struct Front<'a, 's> {
 
 /// The type of a value that an unfinished function holds. A numeral that
 /// nothing else decides is a `Nat`.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "both describe the function that holds the value"
+)]
 fn decide(
     types: &mut Types,
     instances: &[Instance],
@@ -235,13 +250,13 @@ impl<'a> Front<'a, '_> {
                             self.function(callee)?;
                         }
                     }
-                    while let Some((id, body)) = self.deferred.last_mut()
-                        && let Some(ssa) = body.resolve(|t, used| {
+                    while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
+                        let ssa = body.resolve(|t, used| {
                             decide(&mut self.types, &self.instances, t, used, true)
-                        })
-                    {
-                        (self.sink)(*id, ssa);
-                        spare = self.deferred.pop().unwrap().1;
+                        });
+                        ssa.map(|ssa| (self.sink)(*id, ssa)).is_some()
+                    }) {
+                        spare = body;
                     }
                 }
             }
@@ -281,13 +296,11 @@ impl<'a> Front<'a, '_> {
         } else {
             &self.files[self.files.partition_point(|f| f.base <= def) - 1]
         };
-        match file.defs.get(def - file.base) {
-            Some(&d) => (file, d),
-            None => {
-                let i = self.variants.partition_point(|(id, _)| id.index() < def);
-                self.definition(self.variants[i].1)
-            }
+        if let Some(&d) = file.defs.get(def - file.base) {
+            return (file, d);
         }
+        let i = self.variants.partition_point(|(id, _)| id.index() < def);
+        self.definition(self.variants[i].1)
     }
 
     fn recursive(&mut self, args: &[Arg]) -> Option<(usize, Ty)> {
@@ -469,12 +482,12 @@ impl<'a> Front<'a, '_> {
             let Some(sig) = file.signature(d) else {
                 return self.types.fail("unsupported or mismatched signature");
             };
-            self.constrain(id, sig)?;
+            self.constrain(id, &sig)?;
         }
         Some((id, result))
     }
 
-    fn constrain(&mut self, id: usize, sig: super::index::Signature<'_>) -> Option<()> {
+    fn constrain(&mut self, id: usize, sig: &super::index::Signature<'_>) -> Option<()> {
         let mut bindings = Vec::new();
         let mut resolve = |types: &mut Types, ty: Type, actual: Option<Ty>| match ty {
             Type::Data(t) => Some(Ty::from(t)),
@@ -561,10 +574,10 @@ impl<'a> Front<'a, '_> {
         &mut self,
         id: usize,
         body: Val,
-        sig: super::index::Signature<'_>,
+        sig: &super::index::Signature<'_>,
     ) -> Option<()> {
         use crate::ssa::{End, Inst};
-        fn variable(ty: Type) -> Option<u16> {
+        const fn variable(ty: Type) -> Option<u16> {
             let Type::Variable(name, _) = ty else {
                 return None;
             };
@@ -705,14 +718,14 @@ impl<'a> Front<'a, '_> {
                 .iter()
                 .any(|a| matches!(a, Arg::Callback(_)))
         {
-            self.check_callbacks(id, body, file.signature(d)?)?;
+            self.check_callbacks(id, body, &file.signature(d)?)?;
         }
         self.summarize_length(id, (body, ty));
         if owned != 0 {
             self.ssa.count_references(owned, pattern);
         }
         if self.ssa.copies {
-            self.updates(id)?;
+            self.updates(id);
         }
         if !self.pending && !constant {
             self.instances[id].state |= READY;
@@ -758,6 +771,7 @@ impl<'a> Front<'a, '_> {
 
 #[test]
 fn limit_specializations_with_unresolved_arguments() {
+    use std::fmt::Write;
     let build = |text: &str| {
         let package = crate::modules::load("test.fn", text)?;
         check(&package.index()?, &mut |id, _| assert!(id < 1024))
@@ -765,8 +779,8 @@ fn limit_specializations_with_unresolved_arguments() {
     let mut defs = String::new();
     let mut calls = String::new();
     for i in 0..258 {
-        defs += &format!("step{i}(x) -> x\n");
-        calls += &format!("_ = apply(step{i}, 1.5)\n");
+        writeln!(defs, "step{i}(x) -> x").unwrap();
+        writeln!(calls, "_ = apply(step{i}, 1.5)").unwrap();
     }
     build(&format!(
         "apply(f, x) -> f(x) + x\n{defs}main!(h) -> (\n{calls}h.exit!(0))"

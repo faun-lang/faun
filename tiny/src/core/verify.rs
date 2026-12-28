@@ -1,4 +1,5 @@
 //! Check finished SSA in tests, where every caller and callee is available.
+
 use super::{
     check::{
         BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FLAGS, FOUND, INT, INTS, LAST, LONGS, NAT, NATS,

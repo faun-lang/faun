@@ -1,6 +1,15 @@
-//! Private calling convention: first five arguments in registers, results in rax and r14, argc at [r15].
+//! Private calling convention: first five arguments in registers, results in rax and r14, argc at `[r15]`.
 //! Each value gets its own register or frame slot. The caller saves live registers.
 //! One walk over each function, from its end to its start, assigns registers and writes code.
+
+#![expect(
+    clippy::too_many_lines,
+    reason = "functions here predate the limits and are still to split"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "names follow their roles in SSA, such as `v` for a value"
+)]
 
 mod arith;
 mod carry;
@@ -22,6 +31,11 @@ const HEAP_WORDS: i32 = 9;
 // In an unresolved call the last 256 numbers refer to the tables in host.s and heap.s.
 const HOST: usize = 0xffff_ff00;
 const HEAP: usize = HOST + 128;
+
+#[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
+const fn host(routine: Host) -> usize {
+    HOST + routine as usize
+}
 
 /// A loop, from its last block until its header is written.
 struct Loop {
@@ -80,7 +94,7 @@ impl Code {
         self.external(0xe8, 0);
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
-            self.external(0xe8, HOST + Host::Freeze as usize);
+            self.external(0xe8, host(Host::Freeze));
             self.put([0x50]); // push rax
             self.external(0xe8, id);
         }
@@ -108,13 +122,14 @@ impl Code {
             );
             self.frame = f.arity() > ARGS;
             self.slow.clear();
-            self.function(id, f);
-            if self.homes.frame != 0 && !self.frame {
-                // Its returns were written before it needed a frame.
+            if !self.function(id, f) {
                 self.out.rewind(mark.0);
                 self.calls.truncate(mark.1);
                 self.literals.truncate(mark.2);
                 self.data.truncate(mark.3);
+                self.arrivals.clear();
+                self.loops.clear();
+                self.restarts.clear();
                 self.frame = true;
                 self.slow.clear();
                 self.function(id, f);
@@ -238,7 +253,10 @@ impl Code {
         self.locate(list, index);
     }
 
-    fn function(&mut self, id: usize, f: &Ssa) {
+    // Stop and return false if the function needs a frame that its returns,
+    // Return false if the function turns out to need a frame. Its returns are
+    // already written without one, so the caller has to start over.
+    fn function(&mut self, id: usize, f: &Ssa) -> bool {
         self.homes.begin(f);
         self.returns.resize(f.blocks.len(), false);
         self.labels.resize(f.blocks.len(), 0);
@@ -277,9 +295,13 @@ impl Code {
             if let Some(l) = self.loops.pop_if(|l| l.header == index) {
                 self.arrivals.truncate(l.arrivals);
             }
+            if self.homes.frame != 0 && !self.frame {
+                return false;
+            }
             self.labels[index] = self.out.position();
         }
         self.start(f);
+        true
     }
 
     // Move the parameters to their homes and set up the frame.
@@ -431,20 +453,36 @@ impl Code {
         let mut used = 0_u32;
         let homes = &mut self.homes;
         let mut read = |v: Val| match v.index().checked_sub(first.index()) {
-            None => _ = homes.read(v, 0),
+            None => homes.outside(v),
             Some(p) if p < values.len() => used |= 1 << p.min(31),
             Some(_) => {}
         };
-        for (i, block) in f.blocks[header..=index].iter().enumerate() {
-            for (_, inst) in &f.code[block.range()] {
-                inst.inputs(&f.operands, &mut read);
-            }
-            match block.end {
-                End::Branch(v, ..) => read(v),
-                End::Jump(_, args) | End::Return(args) if header + i != index => {
-                    f.args(args).iter().copied().for_each(&mut read);
+        // Loops inside this one choose first.
+        for nested in [true, false] {
+            let mut inner = usize::MAX;
+            for i in (header..=index).rev() {
+                let block = &f.blocks[i];
+                if let End::Jump(to, _) = block.end
+                    && to.index() <= i
+                    && i != index
+                {
+                    inner = inner.min(to.index());
                 }
-                _ => {}
+                if (i >= inner) == nested {
+                    for (_, inst) in &f.code[block.range()] {
+                        inst.inputs(&f.operands, &mut read);
+                    }
+                    match block.end {
+                        End::Branch(v, ..) => read(v),
+                        End::Jump(_, args) | End::Return(args) if i != index => {
+                            f.args(args).iter().copied().for_each(&mut read);
+                        }
+                        _ => {}
+                    }
+                }
+                if i == inner {
+                    inner = usize::MAX;
+                }
             }
         }
         let arrivals = self.arrivals.len();
@@ -508,7 +546,7 @@ impl Code {
                 return self.call(v, target.index(), f.args(args), WORDS | DOUBLES);
             }
             Inst::Host(routine, args) => {
-                return self.call(v, HOST + routine as usize, f.args(args), WORDS);
+                return self.call(v, host(routine), f.args(args), WORDS);
             }
             _ => {}
         }
@@ -603,12 +641,11 @@ impl Code {
         self.arguments(registers);
         self.shuffle();
         for &x in stack {
-            match self.homes.read(x, 0) {
-                loc @ Loc::Slot(_) => self.encode(0x40, 0xff, 6, self.rm(loc)),
-                _ => {
-                    self.stack(0x50, self.input(x, R14));
-                    self.fetch(x, R14);
-                }
+            if let loc @ Loc::Slot(_) = self.homes.read(x, 0) {
+                self.encode(0x40, 0xff, 6, self.rm(loc));
+            } else {
+                self.stack(0x50, self.input(x, R14));
+                self.fetch(x, R14);
             }
         }
         self.save(saved);
@@ -647,7 +684,7 @@ fn tail<'a>(f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Option<(Insts<'a>, 
     let (i, &(v, inst)) = last.next()?;
     let (target, args) = match inst {
         Inst::Call(fun, args) => (fun.index(), args),
-        Inst::Host(routine, args) => (HOST + routine as usize, args),
+        Inst::Host(routine, args) => (host(routine), args),
         _ => return None,
     };
     (v == results[0] && args.len() <= f.arity()).then(|| (&code[..i], target, f.args(args)))

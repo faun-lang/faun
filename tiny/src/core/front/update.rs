@@ -163,7 +163,7 @@ impl Front<'_, '_> {
                     Inst::Field(p, j)
                         if p == parent && v.index() == ssa.arity() + crate::ssa::wide(j) =>
                     {
-                        fields |= bit(v)
+                        fields |= bit(v);
                     }
                     Inst::Field(p, _) => shared |= bit(p),
                     Inst::Host(Host::RecordAlloc, _) => {
@@ -182,7 +182,7 @@ impl Front<'_, '_> {
                     Inst::Host(Host::Restore | Host::Keep | Host::KeepState, _) => continue,
                     // ASCII validation returns one of its two inputs unchanged.
                     Inst::Host(Host::FromAscii, _) => {
-                        inst.inputs(&ssa.operands, |x| shared |= bit(x))
+                        inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
                     // A word can itself point to another list.
                     Inst::Host(Host::RepeatWord | Host::Append | Host::SetWord | Host::Cons, _) => {
@@ -199,7 +199,7 @@ impl Front<'_, '_> {
                         });
                     }
                     Inst::Call(f, _) if self.pair_state(f.index()).is_some() => {
-                        fresh |= bit(v) | bit(v + 1)
+                        fresh |= bit(v) | bit(v + 1);
                     }
                     Inst::Call(f, _) if self.state_arg(f.index()).is_some() => fresh |= bit(v),
                     Inst::Call(f, _) if !self.borrows(f.index()) => {
@@ -242,7 +242,7 @@ impl Front<'_, '_> {
         (fresh & !shared & !stored, fields, records, stored)
     }
 
-    pub(super) fn updates(&mut self, id: usize) -> Option<()> {
+    pub(super) fn updates(&mut self, id: usize) {
         let (owners, fields, records, stored) = self.owners(id);
         let parent = bit(self.frame.state);
         let ssa = self.ssa.edit();
@@ -334,6 +334,5 @@ impl Front<'_, '_> {
             block.code.start += u32::try_from(kept).unwrap();
             live[i].0 = needed;
         }
-        Some(())
     }
 }

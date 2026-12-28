@@ -85,7 +85,7 @@ impl<'a> Front<'a, '_> {
             return None;
         }
         let params = head[2..].iter().step_by(2).take(n);
-        let mut args = call[2..].chunks_exact(2);
+        let mut args = call[2..].as_chunks::<2>().0.iter();
         for (p, name) in params.enumerate() {
             let arg = if p == i {
                 call[0]

@@ -2,41 +2,74 @@
 
 ## Integers of any size
 
-At `47c177b6c`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
+At `2c19a8de`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
 any size. We compared that revision with this change on Linux x86-64 with
 Rust 1.99.1 and benchmarks `88f7d1b`.
 
 To measure builds, we ran two static `tiny` profile compilers 200 times on
 each of the 30 programs, in alternating order on one logical CPU, and added
-up the medians per program. One run took 26.45 ms before and 25.82 ms after.
-An earlier run on almost the same code took 25.78 and 26.06 ms, so the
-difference is within the noise. Library method lookups now compare whole
-slices of a name. This made up for the overflow checks, which alone cost
-about 1.6%.
+up the medians per program. The total rose from 25.38 to 25.66 ms, and from
+26.44 to 26.87 ms in a second run. That is 1.1% and 1.6%. Library method
+lookups now compare whole slices of a name, which pays for part of the cost.
 
 To measure the generated programs, we ran each one on its check input for
 1.2 seconds in alternating order and compared the fastest times. The
-geometric mean of the ratios was 1.016. These changed by more than 5%:
+geometric mean of the ratios was 1.029. These changed by more than 5%:
 
 | Program | Time after / before |
 |---|---:|
-| Shortest Path | 1.17 |
-| Jacobi 2D | 1.11 |
+| Matmul | 1.31 |
+| NL-means | 1.20 |
+| Shortest Path | 1.16 |
+| Bilateral grid | 1.13 |
 | Conjugate Gradient | 1.11 |
-| Matmul | 1.10 |
+| Jacobi 2D | 1.09 |
+| Local Laplacian | 1.07 |
 | Varint | 1.06 |
-| Binary Trees | 0.95 |
-| Blur | 0.86 |
+| Binary Trees | 0.93 |
+| Blur | 0.87 |
 
-The inner loops of Matmul and Jacobi 2D compute an index such as
-`k * n + j`, and now test the results of the multiplication and the
-addition. Conjugate Gradient executes only 0.2% more instructions, so its
-difference probably comes from code placement. Shortest Path finishes in
-0.25 ms, most of it startup.
+The inner loop of Matmul computes the index `k * n + j`. It tests both the
+product and the sum, which takes six of its 20 instructions. At a size of
+300 instead of 100 the ratio is 1.44. Shortest Path finishes in 0.25 ms,
+most of it startup.
 
 Each executable grew by about 3.3 KB, mostly the routines for large numbers.
-The release compiler grew from 2,511,872 to 2,574,688 bytes, and its source
-from 10,865 to **13,399 physical lines**, including 891 lines of assembly.
+The release compiler grew from 2,512,616 to 2,575,184 bytes, and its source
+from 10,988 to **13,528 physical lines**, including 891 lines of assembly.
+
+## Registers for values that loops compute
+
+The back end that assigns registers in one backward walk gave registers to
+every value that a loop reads from outside before it reached the loop's
+own values. In NL-means the counter and index of the inner loop ended up
+on the stack. We now keep eight registers of each class for the loop's
+values. We also pass arguments of a recursive jump in the registers where
+the function starts, which removes copies from each step.
+
+We compared `87dd03e5` with this change on Linux x86-64. Callgrind counted
+instructions for 30 benchmarks at their `check` sizes. Their geometric mean
+fell to **0.959**. The largest increase was 1.4%, in Sudoku.
+
+Alignment alone changes the time of a small loop by several percent. We
+moved each program's code by 0 to 56 bytes in steps of 8, took the fastest
+run at each offset and averaged those eight times.
+
+| Program | Instructions | Time |
+|---|---:|---:|
+| NL-means | 0.735 | 0.41 |
+| Matmul | 0.724 | 0.61 |
+| Local Laplacian | 0.932 | 0.77 |
+| Bilateral grid | 0.969 | 0.88 |
+| Quicksort | 0.964 | 1.01 |
+| Sudoku | 1.014 | 1.01 |
+
+Quicksort still takes 1.09 times as long as with the back end before
+`19c5af805`, although it runs slightly fewer instructions.
+
+Compiling the 30 programs takes 0.35% more instructions. A function that
+needs a frame now starts over at once instead of after a full walk, which
+pays for most of the additional double writes.
 
 ## Ownership of nested lists and records
 

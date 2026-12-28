@@ -463,9 +463,13 @@ The same walk [assigns registers](src/core/native/homes.rs). The first
 use it meets is the last to run, so it takes a free register there and
 frees it at the definition. A pure instruction whose result nobody has
 used yet is skipped. With no free register the value gets a stack slot,
-and a function that needs its first slot is written again with a frame.
-At the end of a loop a scan of its blocks gives registers to values from
-outside, since those must survive every iteration.
+and writing starts over with a frame when a function needs its first slot.
+At the end of a loop a scan of its blocks finds homes for values from
+outside that it reads. Loops inside it choose first. Eight registers of
+each class stay free for values that the loop computes, and once only
+those are left the values from outside get slots. An instruction can
+often read a slot directly, but a result that lives in a slot takes extra
+copies on every step.
 
 Calls pass the first five words in general registers. The caller saves
 the registers that are in use, including XMM registers across Faun calls.

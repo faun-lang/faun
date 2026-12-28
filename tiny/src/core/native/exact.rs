@@ -8,7 +8,7 @@
 //! After a failed test, code outside the function calls a routine in big.s
 //! with the original operands.
 use super::x86::{LEA, LOAD, R14, RAX, Rm};
-use super::{Bin, Code, HOST, Host, Val, homes::Loc};
+use super::{Bin, Code, Host, Val, homes::Loc, host};
 use crate::{
     check::NAT,
     ssa::{Exact, narrow, wide},
@@ -78,8 +78,9 @@ impl Code {
 
     pub(super) fn routine(&mut self, routine: Exact) {
         // Their table follows the one in host.s.
-        let first = HOST + Host::SortNumbers as usize + 1;
-        self.external(0xe8, first + routine as usize);
+        #[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
+        let index = routine as usize;
+        self.external(0xe8, host(Host::SortNumbers) + 1 + index);
     }
 
     pub(super) fn compare_exact(&mut self, a: Loc, b: Loc) {

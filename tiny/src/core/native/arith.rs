@@ -1,7 +1,7 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
 use super::x86::{LEA, LOAD, R14, RAX, Rm};
-use super::{Bin, Code, HOST, Host, LESS, Val, homes::Loc};
+use super::{Bin, Code, Host, LESS, Val, homes::Loc, host};
 use crate::{
     check::{INT, U8, U16, U32},
     ssa::{Exact, Repr},
@@ -63,7 +63,7 @@ impl Code {
     pub(super) fn compare(&mut self, a: Val, b: Val) {
         let (x, y) = (self.homes.loc(a), self.homes.loc(b));
         if self.homes.double(a) {
-            self.external(0xe8, HOST + Host::CompareF64 as usize);
+            self.external(0xe8, host(Host::CompareF64));
             self.copy(Loc::Xmm(1), y);
             self.copy(Loc::Xmm(0), x);
         } else if self.homes.small(a) || self.homes.small(b) {
@@ -239,7 +239,7 @@ impl Code {
         self.give(v, if quotient { RAX } else { R14 });
         if !ready {
             if word {
-                self.external(0xe8, HOST + Host::UDivide as usize);
+                self.external(0xe8, host(Host::UDivide));
             } else {
                 self.routine(if natural { Exact::NatDiv } else { Exact::Div });
             }

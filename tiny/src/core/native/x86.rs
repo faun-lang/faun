@@ -369,9 +369,10 @@ impl Code {
             }
             done += 1;
         }
-        for (to, from) in moves.drain(..).rev() {
+        for &(to, from) in moves.iter().rev() {
             self.copy(to, from);
         }
+        moves.clear();
         self.moves = moves;
     }
 }
