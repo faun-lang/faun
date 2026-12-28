@@ -506,6 +506,12 @@ what is still in use, the pass follows each value back to the parameter, field
 and item that it came from. An update that replaces the item it has just read
 moves that item without marking it.
 
+The walk keeps the instruction number for each field and item. For
+`solver.clauses[i]` it follows the read of item `i` to the field read and
+then to `solver`. At a join, the incoming jumps say which values a
+parameter can borrow. Each block saves its live value numbers in a
+single buffer shared by the function.
+
 A function can take a parameter or only read it. The pass decides this for a
 function after the functions that it calls. In a cycle, it assumes that one of
 them takes every parameter. A program that [counts
