@@ -203,7 +203,7 @@ impl Front<'_, '_> {
                 }
             }
             Inst::Store(_, _, x) => proof.shared |= bit(x),
-            Inst::Host(Host::Restore | Host::Keep | Host::KeepState, _) => return,
+            Inst::Host(Host::Restore | Host::Reclaim | Host::Keep | Host::KeepState, _) => return,
             // ASCII validation returns one of its two inputs unchanged.
             Inst::Record(..) | Inst::Host(Host::FromAscii, _) => proof.shared |= inputs,
             // A word can itself point to another list.

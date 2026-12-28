@@ -53,6 +53,48 @@ collects:
 1:
   ret
 
+# Start a loop that traces its state only after allocating as much as the state
+# contained the last time. The checkpoint is a list with the total to wait for.
+mark:
+  call collects
+  mov esi, 1
+  call array
+  mov rcx, [r15+total]
+  add rcx, 4096
+  mov [rax+8], rcx
+  ret
+# The state is rsi and rdx, and their shapes are rcx and rbx.
+reclaim:
+  mov rax, [r15+total]
+  cmp rax, [rdi+8]
+  jb 3f
+  push rdi
+  push rdx
+  push rsi
+  push rbx
+  cmp ecx, 1
+  jb 1f
+  mov rdi, rsi
+  mov esi, ecx
+  call keep
+1:
+  pop rsi
+  mov rdi, [rsp+8]
+  cmp esi, 1
+  jb 1f
+  call keep
+1:
+  pop rsi
+  pop rdx
+  mov rdi, [rsp]
+  call restore
+  pop rdi
+  add r11, 4096
+  add r11, [r15+total]
+  mov [rdi+8], r11
+3:
+  ret
+
 # Allocate a cell of rdi bytes. This changes only rax, rcx, rsi and rdi.
 cell:
   mov rsi, rdi

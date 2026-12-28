@@ -11,7 +11,7 @@ use crate::{
     front::loops::item,
     ssa::{Args, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide},
 };
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 mod fields;
 
@@ -81,8 +81,8 @@ pub(crate) struct Program {
     /// Whether a constant waits. The next ones do too, to keep their order.
     waits: bool,
     modes: Vec<Mode>,
+    /// Memory for the next scan.
     spare: (Found, Live),
-    depth: u32,
 }
 
 const fn takes(mask: u128, i: usize) -> bool {
@@ -106,7 +106,7 @@ impl Program {
         if !waits && !self.shares(ssa) {
             self.modes[id] = Mode::Done(0);
         } else if !waits && self.known(id, ssa) {
-            let mask = Scan::new(self, id, ssa).run(false);
+            let mask = Scan::new(self, id, ssa).run();
             self.modes[id] = Mode::Done(mask);
         } else {
             self.functions[id] = ssa.clone();
@@ -181,77 +181,126 @@ impl Program {
     /// Mark the shared values of every function and emit it.
     pub(crate) fn emit(&mut self, emitter: &mut dyn Emitter) {
         for id in std::mem::take(&mut self.order) {
-            self.mask(id);
+            self.scan(id);
             emitter.function(FunId::new(id), &self.functions[id]);
         }
     }
 
-    fn mask(&mut self, id: usize) -> u128 {
-        match self.modes[id] {
-            Mode::Done(mask) => return mask,
-            Mode::New if self.depth < 200 => {}
-            _ => {
-                self.modes[id] = Mode::Assumed;
-                return u128::MAX;
+    /// Scan a function after the ones that it calls.
+    fn scan(&mut self, id: usize) {
+        let mut waiting = vec![id];
+        while let Some(&id) = waiting.last() {
+            match self.modes[id] {
+                Mode::New => {
+                    self.modes[id] = Mode::Open;
+                    let ssa = &self.functions[id];
+                    for block in &ssa.blocks {
+                        for &(_, inst) in &ssa.code[block.range()] {
+                            if let Inst::Call(f, _) = inst
+                                && matches!(self.modes[f.index()], Mode::New)
+                            {
+                                waiting.push(f.index());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Mode::Done(_) => {}
+                Mode::Open | Mode::Assumed => {
+                    let mut ssa = std::mem::take(&mut self.functions[id]);
+                    let mask = Scan::new(self, id, &mut ssa).run();
+                    self.functions[id] = ssa;
+                    self.modes[id] = Mode::Done(mask);
+                }
             }
+            waiting.pop();
         }
-        let assumed = std::mem::replace(&mut self.modes[id], Mode::Open);
-        let mut ssa = std::mem::take(&mut self.functions[id]);
-        self.depth += 1;
-        let mask = Scan::new(self, id, &mut ssa).run(matches!(assumed, Mode::Assumed));
-        self.depth -= 1;
-        self.functions[id] = ssa;
-        self.modes[id] = Mode::Done(mask);
-        mask
+    }
+
+    /// What a function takes. One that isn't scanned yet has to take
+    /// everything.
+    fn mask(&mut self, id: usize) -> u128 {
+        if let Mode::Done(mask) = self.modes[id] {
+            return mask;
+        }
+        self.modes[id] = Mode::Assumed;
+        u128::MAX
     }
 }
 
-/// A set of small numbers.
+/// A set of numbers. The first word needs no allocation.
 #[derive(Clone, Default, PartialEq, Eq)]
-struct Bits(Vec<u64>);
+struct Bits(u64, Vec<u64>);
 
 impl Bits {
+    fn clear(&mut self) {
+        self.0 = 0;
+        self.1.clear();
+    }
+
     fn copy(&mut self, other: &Self) {
-        self.0.clear();
-        self.0.extend_from_slice(&other.0);
+        self.clear();
+        self.extend(other);
     }
 
     fn insert(&mut self, i: usize) {
-        if self.0.len() <= i / 64 {
-            self.0.resize(i / 64 + 1, 0);
+        if i < 64 {
+            self.0 |= 1 << i;
+            return;
         }
-        self.0[i / 64] |= 1 << (i % 64);
+        let at = i / 64 - 1;
+        if self.1.len() <= at {
+            self.1.resize(at + 1, 0);
+        }
+        self.1[at] |= 1 << (i % 64);
     }
 
     fn remove(&mut self, i: usize) {
-        if let Some(word) = self.0.get_mut(i / 64) {
+        if i < 64 {
+            self.0 &= !(1 << i);
+        } else if let Some(word) = self.1.get_mut(i / 64 - 1) {
             *word &= !(1 << (i % 64));
         }
     }
 
     /// Remove the numbers from `end`.
     fn truncate(&mut self, end: usize) {
-        self.0.truncate(end / 64 + 1);
-        if let Some(word) = self.0.get_mut(end / 64) {
-            *word &= (1 << (end % 64)) - 1;
+        let kept = (1 << (end % 64)) - 1;
+        if end < 64 {
+            self.0 &= kept;
+            return self.1.clear();
+        }
+        self.1.truncate(end / 64);
+        if let Some(word) = self.1.get_mut(end / 64 - 1) {
+            *word &= kept;
         }
     }
 
     fn contains(&self, i: usize) -> bool {
-        self.0.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 != 0)
+        let word = if i < 64 {
+            Some(&self.0)
+        } else {
+            self.1.get(i / 64 - 1)
+        };
+        word.is_some_and(|w| w >> (i % 64) & 1 != 0)
     }
 
     fn extend(&mut self, other: &Self) {
-        if self.0.len() < other.0.len() {
-            self.0.resize(other.0.len(), 0);
+        self.0 |= other.0;
+        if other.1.is_empty() {
+            return;
         }
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
+        if self.1.len() < other.1.len() {
+            self.1.resize(other.1.len(), 0);
+        }
+        for (a, b) in self.1.iter_mut().zip(&other.1) {
             *a |= b;
         }
     }
 
     fn iter(&self) -> impl Iterator<Item = usize> {
-        self.0.iter().enumerate().flat_map(|(i, &word)| {
+        let words = std::iter::once(&self.0).chain(&self.1);
+        words.enumerate().flat_map(|(i, &word)| {
             std::iter::successors((word != 0).then_some(word), |w| {
                 let rest = w & (w - 1);
                 (rest != 0).then_some(rest)
@@ -280,8 +329,8 @@ impl Live {
     }
 
     fn clear(&mut self) {
-        self.values.0.clear();
-        self.places.0.clear();
+        self.values.clear();
+        self.places.clear();
         self.hole = None;
     }
 
@@ -356,9 +405,9 @@ impl Found {
         self.base.clear();
         self.base.resize(n, Val::NONE);
         self.places.clear();
-        self.foreign.0.clear();
+        self.foreign.clear();
         self.joins.clear();
-        self.readers.0.clear();
+        self.readers.clear();
         self.steps.clear();
         self.ends.clear();
         self.starts.clear();
@@ -375,9 +424,13 @@ struct Scan<'p, 's> {
     id: usize,
     found: Found,
     live: Live,
-    wants: u128,
+    /// The parameters that the function takes, as far as this pass knows.
     mask: u128,
-    /// Whether this pass has removed no reader.
+    /// The parameters that this pass didn't take.
+    kept: u128,
+    /// Whether something in this pass depends on what a reader reads.
+    joined: Cell<bool>,
+    /// Whether nothing depended on the readers that this pass removed.
     settled: bool,
 }
 
@@ -394,8 +447,9 @@ impl<'p, 's> Scan<'p, 's> {
             id,
             found,
             live,
-            wants: 0,
             mask: 0,
+            kept: 0,
+            joined: Cell::default(),
             settled: true,
         };
         for i in 0..scan.ssa.blocks.len() {
@@ -412,22 +466,18 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     /// Decide which parameters the function takes, and write the edits.
-    fn run(mut self, assumed: bool) -> u128 {
+    fn run(mut self) -> u128 {
         let sizes = (self.ssa.repr.len(), self.ssa.operands.len());
         loop {
             self.ssa.repr.truncate(sizes.0);
             self.ssa.operands.truncate(sizes.1);
-            let settled = self.function();
-            let assumed = assumed || matches!(self.program.modes[self.id], Mode::Assumed);
-            let mask = if assumed {
-                u128::MAX
-            } else {
-                self.mask | self.wants
-            };
-            if settled && mask == self.mask {
+            self.function();
+            if matches!(self.program.modes[self.id], Mode::Assumed) {
+                self.mask = u128::MAX;
+            }
+            if self.settled && self.mask & self.kept == 0 {
                 break;
             }
-            self.mask = mask;
         }
         rebuild(self.ssa, &self.found.starts, &mut self.found.edits);
         self.program.spare = (self.found, self.live);
@@ -551,12 +601,12 @@ impl<'p, 's> Scan<'p, 's> {
         before..self.found.ends[block]
     }
 
-    /// Find what to mark. Return whether every parameter that has to own its
-    /// value already did.
-    fn function(&mut self) -> bool {
-        self.wants = 0;
+    /// Find what to mark.
+    fn function(&mut self) {
+        self.kept = 0;
+        self.joined.set(false);
         self.found.edits.clear();
-        self.found.moved.0.clear();
+        self.found.moved.clear();
         self.settled = true;
         for i in (0..self.ssa.blocks.len()).rev() {
             self.found.starts[i] = self.found.edits.len();
@@ -576,7 +626,6 @@ impl<'p, 's> Scan<'p, 's> {
             }
             std::mem::swap(&mut self.found.before[i], &mut self.live);
         }
-        self.settled
     }
 
     fn after(&mut self, i: usize, end: End) {
@@ -711,7 +760,10 @@ impl<'p, 's> Scan<'p, 's> {
             found
         };
         let (x, y) = (meets(a, b), meets(b, a));
-        (x.0 || y.1, x.1 || y.0)
+        let found = (x.0 || y.1, x.1 || y.0);
+        self.joined
+            .set(self.joined.get() || found != (false, false));
+        found
     }
 
     /// Whether later code can reach a value through another one, and the
@@ -744,17 +796,34 @@ impl<'p, 's> Scan<'p, 's> {
         }
         let wanted = !item && (how == Use::Give || v == root);
         if root.index() >= self.ssa.arity() {
-            let owned = self.reads(root).is_none();
-            if wanted && !owned {
+            let reads = self.found.readers.contains(root.index());
+            if reads && wanted {
                 self.found.readers.remove(root.index());
-                self.settled = false;
+                self.settled &= !self.joined.get();
+            } else if reads {
+                self.joined.set(true);
             }
-            return owned;
+            return wanted || !reads;
         }
-        if root.index() < 128 && wanted {
-            self.wants |= 1 << root.index();
+        if wanted {
+            self.take(root);
         }
-        takes(self.mask, root.index())
+        self.takes(root.index())
+    }
+
+    /// Take a parameter from the caller for good.
+    fn take(&mut self, param: Val) {
+        if param.index() < 128 {
+            self.mask |= 1 << param.index();
+        }
+    }
+
+    const fn takes(&mut self, i: usize) -> bool {
+        let taken = takes(self.mask, i);
+        if !taken {
+            self.kept |= 1 << i;
+        }
+        taken
     }
 
     /// Give a value to another owner.
@@ -806,6 +875,7 @@ impl<'p, 's> Scan<'p, 's> {
             Inst::Record(args, _) => self.give_all(j, args, Use::Give),
             Inst::Call(f, args) => {
                 let mask = if f.index() == self.id {
+                    (0..args.len().min(128)).for_each(|i| _ = self.takes(i));
                     self.mask
                 } else {
                     self.program.mask(f.index())
@@ -855,9 +925,9 @@ impl<'p, 's> Scan<'p, 's> {
             Host::CopyList => return self.copy(j, v, list),
             // The function changes a list that nothing else can have.
             Host::Append | Host::SetWord | Host::Swap | Host::Trim | Host::Extend
-                if list.index() < self.ssa.arity().min(128) =>
+                if list.index() < self.ssa.arity() =>
             {
-                self.wants |= 1 << list.index();
+                self.take(list);
             }
             _ => {}
         }
