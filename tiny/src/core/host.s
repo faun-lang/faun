@@ -746,26 +746,6 @@ swap:
 1:
   ret
 
-append:
-  mov rbx, rsi
-  mov rcx, [rdi]
-  jrcxz 1f
-  cmp qword ptr [rdi-8], -1
-  je 1f
-  lea rsi, [rcx*8+24]
-  cmp rsi, [rdi-16]
-  mov rax, rdi
-  jb 2f
-1:
-  lea rsi, [rcx*2+8]
-  call copy_words
-  mov rcx, [r12]
-2:
-  mov [rax+rcx*8+8], rbx
-  inc rcx
-  mov [rax], rcx
-  ret
-
 # The state layout contains only lists. Copy their buffers, sharing
 # immutable elements, and use the original record's descriptor and size.
 copy_state:
@@ -788,15 +768,9 @@ copy_state:
   ret
 
 copy_list:
+  lea r12, [rdi+8]
   mov rsi, [rdi]
-copy_words:
-  mov r12, rdi
-  call array
-  add rdi, 8
-  lea rsi, [r12+8]
-  mov rcx, [r12]
-  rep movsq
-  ret
+  jmp copy_range
 
 # Pack one byte from each word. A shared list must survive the write.
 write_bytes:
@@ -825,40 +799,60 @@ write_bytes:
   xor eax, eax
   ret
 
-# Immutable word lists. The shared copy loop leaves rax pointing to the result.
-cons:
+# Reserve space at the end of a list. Return its header in rax and the
+# first free word in rdi. Only private, mutable lists may grow in place.
+grow:
+  mov rcx, [rdi]
+  add rsi, rcx
+  cmp qword ptr [rdi-8], -1
+  je copy_prefix
+  lea rax, [rsi*8+24]
+  cmp rax, [rdi-16]
+  ja 1f
+  mov [rdi], rsi
+  mov rax, rdi
+  lea rdi, [rdi+rcx*8+8]
+  ret
+1:
+  mov r14, rsi
+  add rsi, rsi
+  call copy_prefix
+  mov [rax], r14
+  ret
+copy_prefix:
   mov r12, rdi
-  mov rbx, rsi
-  mov rsi, [rbx]
-  inc rsi
   call array
-  mov [rdi+8], r12
-  add rdi, 16
-  jmp copy_right
+  add rdi, 8
+  lea rsi, [r12+8]
+  mov rcx, [r12]
+  rep movsq
+  ret
+
+append:
+  mov rbx, rsi
+  mov esi, 1
+  call grow
+  mov [rdi], rbx
+  ret
+cons:
+  push rdi
+  push 1
+  mov rdi, rsp
+  call concat
+  add rsp, 16
+  ret
 extend:
   cmp rdi, rsi
   je concat
-  cmp qword ptr [rdi-8], -1
-  je concat
   mov rbx, rsi
-  mov r14, [rdi]
-  add r14, [rsi]
-  lea rcx, [r14*8+24]
-  mov rax, rdi
-  cmp rcx, [rdi-16]
-  jbe 1f
-  lea rsi, [r14*2]
-  call copy_words
-1:
-  mov [rax], r14
-  sub r14, [rbx]
-  lea rdi, [rax+r14*8+8]
+  mov rsi, [rbx]
+  call grow
   jmp copy_right
 concat:
   mov rbx, rsi
   mov rsi, [rbx]
   add rsi, [rdi]
-  call copy_words
+  call copy_prefix
 copy_right:
   mov rcx, [rbx]
   lea rsi, [rbx+8]
