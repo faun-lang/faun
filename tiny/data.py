@@ -225,12 +225,44 @@ BLOCKS = [
   big = halves.fold(0.0, |t, x| t + x)
   "${s.fold(0, |t, x| t + x)} ${joined} ${big.to_fixed(2)} ${a} ${b} ${or(find(s, |x| x % 7 == 3), 99)} ${total(rose(n % 9))}"
 """, [0, 1, 5, 12, 100]),
+    ("""Maybe(a) : [Nothing, Just(a)]
+firsts : List(Maybe(a)) -> List(a)
+firsts([]) -> []
+firsts([Just(x), *rest]) -> [x, *firsts(rest)]
+firsts([Nothing, *rest]) -> firsts(rest)
+""", """xs = List.range(n * 3).map(|i| if i % 2 == 0 then Just(i) else Nothing)
+  ys = firsts([Just("a"), Nothing, Just("bc")])
+  "${firsts(xs).sum()} ${ys.size()} ${xs.size()}"
+""", [0, 3, 40]),
+    ("""Maybe(a) : [Nothing, Just(a)]
+get : (Maybe(a), a) -> a
+get(Just(x), _) -> x
+get(Nothing, d) -> d
+choose(n) -> if n > 2 then Just([n, n]) else Just([])
+""", """empty = List.range(n).fold(Nothing, |_, i| Just(i))
+  "${get(empty, 7)} ${get(choose(n), [1]).size()}"
+""", [0, 3]),
+    ("""Shape : [Dot, Circle(Nat)]
+Maybe(a) : [Nothing, Just(a)]
+Either(a, b) : [Left(a), Right(b)]
+area(Dot) -> 0
+area(Circle(r)) -> r * r
+pick : Nat -> Maybe(Either(Shape, Str))
+pick(0) -> Nothing
+pick(1) -> Just(Right("one"))
+pick(n) -> Just(Left(Circle(n)))
+show(Nothing) -> "none"
+show(Just(Left(s))) -> "area ${area(s)}"
+show(Just(Right(t))) -> t
+""", """List.range(n + 3).map(pick).map(show).fold("", |t, x| "${t},${x}")
+""", [0, 3]),
 ]
 
 REJECTED = [
     (TREE, '${Node(Empty, 1, Empty).insert("a").size()}'),
     (TREE, '${sum(Node(Empty, "a", Empty))}'),
     (GENERIC, "${or(Some(1), Some(2))}"),
+    ("Box(a) : [Box(a)]\ngrow(n, b) -> if n == 0 then 0 else grow(n - 1, Box(b))\n", "${grow(n, Box(n))}"),
     ("Shape : [Circle(Nat), Square(Nat)]\nScene : [Blank, Layer(Shape, Scene)]\n"
      "f : Scene -> Nat\nf(Blank) -> 0\nf(Layer(Circle(r), _)) -> r\n", "${f(Blank)}"),
     ("A : [One(Nat)]\nB : [Two(Nat)]\nf : A -> Nat\nf(One(n)) -> n\n", "${f(Two(n))}"),

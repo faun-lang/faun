@@ -686,6 +686,10 @@ impl<'a> Index<'a> {
             Pattern::As { pattern, .. } | Pattern::Paren { pattern, .. } => {
                 self.has_cases(tree, pattern)
             }
+            // Built-in tags in a list need these clauses too.
+            Pattern::List { elements, .. } => tree[elements].iter().any(|&p| {
+                matches!(tree[p], Pattern::Constructor { .. }) || self.has_cases(tree, p)
+            }),
             Pattern::Or { .. } => true,
             _ => false,
         }

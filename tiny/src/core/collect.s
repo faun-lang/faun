@@ -24,6 +24,7 @@
 .set chunks, -104  # how many are in use
 .set empty, -112  # no chunk before this one is empty
 .set LEAST, 1024
+.set UNTIL_CELLS, 1 << 30  # more pages than a program can allocate
 
 reserve:
   mov eax, 9
@@ -36,7 +37,7 @@ reserve:
   syscall
   test rax, rax
   js failed
-  mov qword ptr [r15+budget], LEAST
+  mov qword ptr [r15+budget], LEAST + UNTIL_CELLS
   mov [r15+region], rax
   movabs rcx, SMALL
   add rax, rcx
@@ -165,6 +166,10 @@ free_cells:
   cmp rcx, (END - CELLS) >> 16
   jae failed
   inc qword ptr [r15+chunks]
+  cmp qword ptr [r15+chunks], 1
+  jne 1f
+  sub qword ptr [r15+budget], UNTIL_CELLS
+1:
   push rdi
   push rsi
   mov rdi, r11

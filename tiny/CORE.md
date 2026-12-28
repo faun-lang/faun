@@ -691,6 +691,13 @@ other. A constructor takes up to 100 fields. A field can be a number, a
 string, a list, a record or another data type. `==` compares values if the
 fields are all integers and Booleans, or calls the type's own `equals`.
 
+A type can have parameters, such as `Tree(a) : [Empty, Node(Tree(a), a,
+Tree(a))]`. A program that uses `Tree(Nat)` and `Tree(Str)` gets a separate copy
+of each function for each of them. The items of an empty tree can be unknown at
+first, as in `xs.fold(Empty, |tree, x| tree.insert(x))`. The checker then finds
+their type from a later `insert`, or from the signature of a function that takes
+the tree.
+
 A value is a pointer to a cell with the constructor's index and then the
 fields. A constructor without fields is a constant in the executable. A type
 whose fields are all scalars uses a record instead, so a loop can free it
@@ -719,8 +726,10 @@ in the old chunks before it takes a new one. A chunk without any used cells can
 switch to another size.
 
 The heap can grow to 4 MiB plus twice what is in use before the next
-collection. A list that a loop frees doesn't count. If a loop's accumulator
-can contain cells, the loop leaves all of its garbage to the collector.
+collection. A list that a loop frees doesn't count. If a loop's accumulator can
+contain cells, the loop leaves all of its garbage to the collector. A program
+that never creates a cell never collects, because scanning its long lists would
+make it slower.
 
 Set `TINY_STRESS=1` when building `tiny-core` to collect at every small
 allocation. A pointer that the collector can't find then fails in the first
