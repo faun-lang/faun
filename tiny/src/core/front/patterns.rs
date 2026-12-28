@@ -350,7 +350,7 @@ impl Front<'_, '_> {
         } else {
             self.matching(end, remaining ^ covered)?
         };
-        self.join(test?, yes, a, no, b)
+        self.join(test?, (yes, a), (no, b))
     }
 
     fn success(&mut self, v: Val) -> Val {
@@ -416,7 +416,7 @@ impl Front<'_, '_> {
         self.frame.outer = outer;
         let no = self.ssa.start();
         let b = self.sum_arm(value, tag, next.checked_sub(1)?, true)?;
-        self.join(test, yes, a, no, b)
+        self.join(test, (yes, a), (no, b))
     }
 
     // A fixed list or successful result, with a fallback arm.
@@ -466,7 +466,7 @@ impl Front<'_, '_> {
                 let success = self.expr(next)?;
                 self.frame.outer = outer;
                 self.locals.truncate(base);
-                return self.join(missing, no, failed, yes, success);
+                return self.join(missing, (no, failed), (yes, success));
             }
             let test = self.success(code);
             let yes = self.ssa.start();
@@ -513,6 +513,6 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         let b = self.expr(next)?;
         self.eat(RParen)?;
-        self.join(test, yes, a, no, b)
+        self.join(test, (yes, a), (no, b))
     }
 }

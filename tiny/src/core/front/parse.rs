@@ -260,7 +260,7 @@ impl<'a> Front<'a, '_> {
         };
         self.end_args()?;
         for (test, yes, code, no) in exits.into_iter().rev() {
-            result = self.join(test, yes, code, no, result)?;
+            result = self.join(test, (yes, code), (no, result))?;
         }
         for _ in 0..groups {
             self.eat(RParen)?;
@@ -311,7 +311,7 @@ impl<'a> Front<'a, '_> {
         let node = self.arm(present, d.second(), data, true)?;
         let no = self.ssa.start();
         let empty = self.arm(absent, d.second(), data, false)?;
-        self.join(Val::new(0), yes, node, no, empty)
+        self.join(Val::new(0), (yes, node), (no, empty))
     }
 
     fn arm(
@@ -403,12 +403,9 @@ impl<'a> Front<'a, '_> {
                 if !block && self.eat(Comma).is_some() {
                     let b = self.expr(next)?;
                     if self.eat(Comma).is_some() && self.kind() != RParen {
-                        let mut fields = vec![v, b];
-                        loop {
+                        let mut fields = vec![v, b, self.expr(next)?];
+                        while self.eat(Comma).is_some() && self.kind() != RParen {
                             fields.push(self.expr(next)?);
-                            if self.eat(Comma).is_none() || self.kind() == RParen {
-                                break;
-                            }
                         }
                         v = self.tuple(&fields, &[])?;
                     } else {
@@ -452,10 +449,8 @@ impl<'a> Front<'a, '_> {
     pub(super) fn join(
         &mut self,
         test: Val,
-        yes: BlockId,
-        a: Value,
-        no: BlockId,
-        b: Value,
+        (yes, a): (BlockId, Value),
+        (no, b): (BlockId, Value),
     ) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
         if ty == TUPLE {
@@ -531,7 +526,7 @@ impl<'a> Front<'a, '_> {
         } else {
             return self.types.fail("missing else or final clause");
         };
-        self.join(test, yes, a, no, b)
+        self.join(test, (yes, a), (no, b))
     }
 
     pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, Val)> {
@@ -1191,7 +1186,7 @@ impl<'a> Front<'a, '_> {
                 let b = self.expr(next)?;
                 let yes = self.ssa.start();
                 let no = self.ssa.start();
-                self.join(v, yes, a, no, b)?
+                self.join(v, (yes, a), (no, b))?
             }
             op @ (Min | Max) => {
                 let (b, u) = self.expr(next)?;
@@ -1200,7 +1195,7 @@ impl<'a> Front<'a, '_> {
                 let cond = self.ssa.binary(test, v, b, BOOL);
                 let yes = self.ssa.start();
                 let no = self.ssa.start();
-                self.join(cond, yes, (v, t), no, (b, u))?
+                self.join(cond, (yes, (v, t)), (no, (b, u)))?
             }
             Add | Sub | Mul => {
                 let b = self.typed(INT, next)?;
@@ -1319,7 +1314,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
                 let no = f.ssa.start();
                 (a, no, (f.ssa.bind(Inst::Num(0), BOOL), BOOL))
             };
-            return f.join(left.0, yes, a, no, b).ok_or(());
+            return f.join(left.0, (yes, a), (no, b)).ok_or(());
         }
         let b = rhs(f)?;
         let methods = &f.frame.file.methods;

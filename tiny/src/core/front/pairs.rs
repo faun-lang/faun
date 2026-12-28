@@ -15,15 +15,14 @@ impl Front<'_, '_> {
         Some((Val::new(self.pairs.len() - 1), PAIR))
     }
 
-    pub(super) fn tuple(&mut self, fields: &[Value], mut groups: &[usize]) -> Option<Value> {
+    pub(super) fn tuple(&mut self, fields: &[Value], groups: &[usize]) -> Option<Value> {
         let mut tail = *fields.last()?;
         // A pair tag within the chain starts a nested tuple.
         if tail.1 == TUPLE {
             tail.1 = PAIR;
         }
         for (i, &v) in fields[..fields.len() - 1].iter().enumerate().rev() {
-            if groups.last() == Some(&(i + 1)) {
-                groups = &groups[..groups.len() - 1];
+            if groups.binary_search(&(i + 1)).is_ok() {
                 tail.1 = PAIR;
             }
             self.pairs.push((v, tail));
