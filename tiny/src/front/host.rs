@@ -140,13 +140,8 @@ impl Front<'_, '_> {
         if self.kind() == StrStart {
             self.string(EXPR_DEPTH, true)?;
         } else {
-            let (v, t) = self.expr(EXPR_DEPTH)?;
-            if self.types.root(t) == F64 {
-                self.print_fixed(v)?;
-            } else {
-                self.types.unify(t, TEXT)?;
-                self.ssa.host(Host::WriteBytes, &[v], U64);
-            }
+            let v = self.typed(TEXT, EXPR_DEPTH)?;
+            self.ssa.host(Host::WriteBytes, &[v], U64);
         }
         Some(())
     }
@@ -165,22 +160,7 @@ impl Front<'_, '_> {
                 }
                 self.ssa.literal(text.bytes().map(i64::from), TEXT)
             } else {
-                self.eat(InterpolationStart)?;
-                let (v, t) = self.expr(next)?;
-                self.resolve_argument((v, t))?;
-                let t = self.types.root(t);
-                let (v, t) = if t == BOOL {
-                    (self.flag_text(v), TEXT)
-                } else {
-                    (v, t)
-                };
-                if direct && t == F64 {
-                    self.print_fixed(v)?;
-                    self.eat(InterpolationEnd)?;
-                    continue;
-                }
-                self.eat(InterpolationEnd)?;
-                let part = self.interpolation(v, t, direct)?;
+                let part = self.interpolated(next, direct)?;
                 if direct {
                     continue;
                 }
@@ -193,6 +173,30 @@ impl Front<'_, '_> {
         } else {
             result.unwrap_or_else(|| self.ssa.literal([], TEXT))
         })
+    }
+
+    /// Print the value between `${` and `}`, or return its text.
+    fn interpolated(&mut self, next: u16, direct: bool) -> Option<Val> {
+        self.eat(InterpolationStart)?;
+        let (v, t) = self.expr(next)?;
+        self.resolve_argument((v, t))?;
+        let t = self.types.root(t);
+        if t == F64 {
+            let print = if direct {
+                Host::PrintFixed
+            } else {
+                Host::FixedText
+            };
+            let text = self.fixed(v, print)?;
+            self.eat(InterpolationEnd)?;
+            return Some(text);
+        }
+        self.eat(InterpolationEnd)?;
+        if t == BOOL {
+            let text = self.flag_text(v);
+            return self.interpolation(text, TEXT, direct);
+        }
+        self.interpolation(v, t, direct)
     }
 
     fn flag_text(&mut self, v: Val) -> Val {
@@ -317,7 +321,8 @@ impl Front<'_, '_> {
         Some((self.ssa.binary(Bin::Eq, i + 1, zero, STATUS), STATUS))
     }
 
-    fn print_fixed(&mut self, v: Val) -> Option<()> {
+    /// Print a number with a fixed number of decimals, or return its text.
+    pub(super) fn fixed(&mut self, v: Val, host: Host) -> Option<Val> {
         self.expect_method(ty::F64, Op::Fixed)?;
         let digits = self
             .take(faun_syntax::lex::Kind::Number)?
@@ -325,8 +330,8 @@ impl Front<'_, '_> {
             .ok()?;
         self.end_args()?;
         let places = self.ssa.int(i64::from(digits));
-        self.ssa.host(Host::PrintFixed, &[v, places], U64);
-        Some(())
+        let t = if host == Host::PrintFixed { U64 } else { TEXT };
+        Some(self.ssa.host(host, &[v, places], t))
     }
 
     fn write(&mut self, text: &str) {

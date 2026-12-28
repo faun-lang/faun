@@ -294,6 +294,8 @@ fn read_library() -> Vec<File> {
             files.push(File::new(module, fs::read_to_string(&path).unwrap()));
         }
     }
+    let sort = fs::read_to_string("library/sort.fn").unwrap();
+    files.push(File::new("list".to_owned(), sort));
     files
 }
 
@@ -431,6 +433,7 @@ fn definitions_and_rules(files: &[File]) -> (Vec<Row<'_>>, Rules<'_>) {
 
 pub(crate) fn generate() {
     println!("cargo:rerun-if-changed=../library");
+    println!("cargo:rerun-if-changed=library");
     let files = read_library();
     let (mut rows, mut rules) = definitions_and_rules(&files);
     let mut source = operations(&mut rules, &mut rows);

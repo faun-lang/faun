@@ -470,6 +470,7 @@ routines! {
     SetWord(LIST, INDEX, ITEM) -> LIST,
     FromAscii(BYTES, TEXT) -> TEXT,
     NumberText(INT, BOOL) -> TEXT,
+    FixedText(F64, INDEX) -> TEXT,
     SplitText(TEXT, TEXT) -> TEXTS,
     ReadLine(LONGS) -> TEXT,
     ReadAll(LONGS, INDEX) -> BYTES,

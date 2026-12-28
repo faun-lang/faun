@@ -1,0 +1,21 @@
+# Lists of strings in patterns and updates
+joined : List(Str) -> Str
+joined([]) -> "."
+joined([first, *rest]) -> "${first} ${joined(rest)}"
+
+backwards([], done) -> Ok(done)
+backwards([first, *rest], done) -> backwards(rest, [first, *done])
+
+add : (Str, List(Str)) -> List(Str)
+add(word, words) -> words.append(word)
+
+main!(host) -> (
+  words = add("d", add("c", []).append("x")).set(0, "u").swap(1, 2)
+  host.println!(joined(words))
+  backwards(words, []) is Ok(reversed) else return host.exit!(1)
+  host.println!(joined(reversed))
+  host.println!(joined(words.flat_map(|word| ["${word}1", word])))
+  trimmed = " \t a b\n".trim()
+  host.println!("<${trimmed}>")
+  host.exit!(0)
+)

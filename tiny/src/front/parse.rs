@@ -521,7 +521,14 @@ impl<'a> Front<'a, '_> {
                     (v.0, BOOL)
                 }
                 EMPTY | RANGE | INTS..=ROWS | TEXTS => self.list_method(v, next)?,
-                F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
+                F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => {
+                    let after = self.frame.tokens.get(self.frame.at + 5);
+                    if after.is_some_and(|t| t.kind == Kind::InterpolationEnd) {
+                        // Printing the text doesn't need to allocate it.
+                        break;
+                    }
+                    (self.fixed(v.0, Host::FixedText)?, TEXT)
+                }
                 _ => self.numeric_method(v, next)?,
             };
         }
@@ -802,12 +809,27 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    /// Another definition of the library type or module that the current one is in.
+    fn neighbor(&self, name: &str) -> Option<&'static crate::standard::Entry> {
+        let entry = self.frame.file.origin?;
+        let (owner, _) = entry.key().rsplit_once('.')?;
+        crate::standard::lookup(owner, name)
+            .or_else(|| crate::standard::lookup(entry.code().0, name))
+    }
+
+    /// A value or function that an argument names.
+    pub(super) fn argument_named(&mut self, name: &str) -> Option<(Arg, Val)> {
+        if let Some(found) = self.lookup(name) {
+            return Some(found);
+        }
+        let def = self.library_def(self.neighbor(name)?)?;
+        Some((Arg::Callback(def), Val::NONE))
+    }
+
     fn library_call(&mut self, name: &str, next: u16) -> Option<Value> {
         (self.types.error.is_none()).then_some(())?;
-        if let Some(entry) = self.frame.file.origin {
-            let (owner, _) = entry.key().rsplit_once('.')?;
-            let e = crate::standard::lookup(owner, name)
-                .or_else(|| crate::standard::lookup(entry.code().0, name))?;
+        if self.frame.file.origin.is_some() {
+            let e = self.neighbor(name)?;
             let owner = e.key().rsplit_once('.')?.0;
             if e.op == Some(Op::Wrap) {
                 self.eat(CallParen)?;
@@ -926,7 +948,7 @@ impl<'a> Front<'a, '_> {
         }
         let f = &self.frame;
         let value = if self.kind() == Ident && matches!(f.tokens[f.at + 1].kind, Comma | RParen) {
-            let (arg, slot) = self.lookup(f.tokens[f.at].text(f.file.source))?;
+            let (arg, slot) = self.argument_named(f.tokens[f.at].text(f.file.source))?;
             self.frame.at += 1;
             let Arg::Data(t) = arg else {
                 self.push_slots(slot, self.slots(arg));

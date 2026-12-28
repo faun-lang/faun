@@ -62,7 +62,35 @@ pub(crate) struct Constructor<'a> {
 pub(crate) struct Prelude<'a> {
     /// Each type, and how many parameters it has.
     pub(crate) types: Vec<(&'a str, Ty, usize)>,
-    pub(crate) constructors: Vec<(&'a str, Ty)>,
+    /// The name of each constructor, its type and the name in its declaration.
+    pub(crate) constructors: Vec<(&'a str, Ty, &'a str)>,
+}
+
+impl<'a> Prelude<'a> {
+    /// Add what `import faun {name: local}` names, if it is a type or a
+    /// constructor. With `open`, a type's constructors come with it.
+    pub(crate) fn import(&mut self, from: &Index<'a>, name: &str, local: &'a str, open: bool) {
+        let ty = if let Some(ty) = from.scalar(name) {
+            self.types.push((local, ty, from.parameters(ty)));
+            Some(ty)
+        } else if let Some(&(_, ty, count)) = self.types.iter().find(|t| t.0 == name) {
+            self.types.push((local, ty, count));
+            None
+        } else {
+            None
+        };
+        for c in &from.constructors {
+            if c.name == name {
+                self.constructors.push((local, c.ty, c.name));
+            } else if open && Some(c.ty) == ty {
+                self.constructors.push((c.name, c.ty, c.name));
+            }
+        }
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.types.iter().any(|t| t.0 == name) || self.constructors.iter().any(|c| c.0 == name)
+    }
 }
 
 pub(crate) const SCHEMA: Ty = 1 << 31;
@@ -794,7 +822,14 @@ impl<'a> Index<'a> {
         }
         let open = self.constructors.iter();
         let open = open.filter(|c| module.constructors.contains(&c.name));
-        prelude.constructors.extend(open.map(|c| (c.name, c.ty)));
+        prelude
+            .constructors
+            .extend(open.map(|c| (c.name, c.ty, c.name)));
+    }
+
+    /// Whether the file declares a type or a constructor with this name.
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.aliases.iter().any(|a| a.0 == name) || self.constructor(name).is_some()
     }
 
     /// The constructors of tuples and results.

@@ -1,0 +1,15 @@
+# A sorted map whose values start as empty lists
+Index = SortedMap(Str, List(Nat))
+
+add : (Index, (Nat, Str)) -> Index
+add(index, (line, word)) -> index.update_or(word, [], |lines| lines.append(line))
+
+main!(host) -> (
+  index = ["b", "a", "b", "c"].with_index().fold(SortedMap.empty, add)
+  host.print_lines!(
+    index.to_list().map(|(word, lines)| lines.fold(word, |text, line| "${text} ${line}"))
+  )
+  some = index.range("a", "c")
+  host.println!("${some.size()}")
+  host.exit!(0)
+)

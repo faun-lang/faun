@@ -1,0 +1,15 @@
+import faun {Reverse}
+
+words : List((Str, Nat)) -> List(Str)
+words(pairs) -> pairs.map(|(word, count)| "${word} ${count}")
+
+main!(host) -> (
+  counts = [("fig", 2), ("kiwi", 5), ("apple", 2), ("pear", 5), ("apple", 1)]
+  host.print_lines!(words(counts.sort_on(|(word, count)| (Reverse(count), word))))
+  host.print_lines!(words(counts.sort_on(|(word, _)| word)))
+  host.print_lines!(words([("one", 1)].sort_on(|(word, _)| word)))
+  host.print_lines!(["b", "B", "", "a"].sort())
+  descending = [3, 1, 2].sort_on(Reverse).map(|n| "${n}").join(",")
+  host.println!(descending)
+  host.exit!(0)
+)

@@ -134,12 +134,30 @@ impl Front<'_, '_> {
         self.types.arguments(t, RESULT)?.first().copied()
     }
 
+    /// Check functions that wait for their turn until the type of the list in a
+    /// result is known. The call that returned it can end in a call of another
+    /// function, or of itself with a longer list.
+    fn decide(&mut self, t: Ty) -> Option<Ty> {
+        let mut id = 0;
+        while id < self.instances.len()
+            && let Some(inner) = self.payload(t)
+            && self.types.root(inner) > LAST
+            && self.types.lists(inner)
+        {
+            if self.instances[id].state & super::STARTED == 0 {
+                self.force(id)?;
+            }
+            id += 1;
+        }
+        self.types.fix(t)
+    }
+
     /// The value in a result that is `Ok`.
     pub(super) fn success(&mut self, (v, t): Value) -> Option<Value> {
         if t == TRY_PAIR {
             return Some((v, PAIR));
         }
-        let t = self.types.fix(t)?;
+        let t = self.decide(t)?;
         let Some(inner) = payload(self.types.layout(t)) else {
             // Its use can still decide what it holds.
             let inner = self.payload(t)?;
@@ -187,14 +205,15 @@ impl Front<'_, '_> {
         let wanted = self.payload(expected);
         let t = self.settle((v, t), wanted.unwrap_or(NUM))?;
         let t = self.types.root(t);
-        if t == crate::check::EMPTY || numerals(t) {
+        let list = t > LAST && self.types.lists(t);
+        if list || t == crate::check::EMPTY || numerals(t) {
             // The signature can name the payload.
             let wanted = wanted.map(|t| self.types.root(t));
-            if let Some(wanted @ INTS..=END_LIST) = wanted {
+            if let Some(wanted @ (INTS..=END_LIST | crate::check::TEXTS)) = wanted {
                 self.types.argument(t, wanted)?;
                 return Some((v, expected));
             }
-            let list = self.types.empty_list();
+            let list = if list { t } else { self.types.empty_list() };
             if numerals(t) {
                 let item = self.numeral_item(v);
                 self.types.unify(item, NAT)?;
@@ -372,10 +391,10 @@ impl Front<'_, '_> {
     }
 
     fn result_operation(&mut self, value: Value, next: u16) -> Option<Value> {
-        use crate::standard::{Op, ty::RESULT};
-        let op = self.method(RESULT)?;
+        use crate::standard::Op;
+        let op = self.method(crate::standard::ty::RESULT)?;
         let (v, t) = self.boxed(value)?;
-        let t = self.types.fix(t)?;
+        let t = self.decide(t)?;
         if op == Op::OkOr {
             return self.ok_or((v, t), next);
         }

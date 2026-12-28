@@ -1,0 +1,11 @@
+# Decimals in a string and in what the program prints
+main!(host) -> (
+  xs = [0.0, -0.0, 1.5, -2.25, 1e300, 5e-324, 0.5, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 123456.789]
+  host.print_lines!(xs.map(|x| "<${x.to_fixed(0)}|${x.to_fixed(3)}>"))
+  text = 2.5.to_fixed(1)
+  both = "${text} ${3.25.to_fixed(200)}".concat(1e-10.to_fixed(255))
+  host.println!(both)
+  host.println!(2.5.to_fixed(1))
+  host.println!("${2.5.to_fixed(0)} ${(0.0 / 0.0).to_fixed(2)}")
+  host.exit!(0)
+)

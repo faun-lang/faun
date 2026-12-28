@@ -285,7 +285,7 @@ impl<'a> Front<'a, '_> {
         } else {
             t
         };
-        if !matches!(list, INTS..=END_LIST) {
+        if !matches!(list, INTS..=END_LIST | TEXTS) {
             return self.types.fail("expected a list");
         }
         self.item(v, list)?;

@@ -34,7 +34,7 @@ table:
   entries host_start, swap, append
   entries host_start, round_word, integer_part
   entries host_start, record, keep, set_word
-  entries host_start, from_ascii, number_text, split_text, read_line, read_all
+  entries host_start, from_ascii, number_text, fixed_text, split_text, read_line, read_all
   entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
   entries host_start, floor, sort, trim
   entries host_start, extend, equal_numbers
@@ -453,7 +453,7 @@ sign:
   test r9, r9
   jz write_all
   mov r12, rsi
-  sub rsp, 32
+  sub rsp, 2048  # above the longest text
   mov rax, r9
   cmp r9, 1
   jne 1f
@@ -467,7 +467,7 @@ sign:
   movzx edx, byte ptr [r12+rcx-1]
   mov [rax+rcx*8], rdx
   loop 3b
-  add rsp, 32
+  add rsp, 2048
   ret
 
 # Skip the literal's word count. The second argument counts UTF-8 bytes.
@@ -495,7 +495,12 @@ write_all:
 
 # Print a binary64 value with rsi digits after the decimal point.
 # Multiply the significand by 2^e, or by 5^(-e) and shift the decimal point.
+fixed_text:
+  mov r12d, 1
+  jmp 1f
 print_fixed:
+  xor r12d, r12d
+1:
   mov r8, rdi
   mov r9, rsi
   mov rax, rdi
@@ -615,20 +620,19 @@ print_digits:
   add rsp, 2048
   jmp sign_fixed
 nonfinite:
-  lea rsi, [rip+nan_text]
-  mov edx, 3
-  shl rax, 12
-  jnz write_all
-  movabs rax, 0x7974696e69666e49
-  mov [rsp-8], rax
   lea rdi, [rsp-8]
+  movabs rcx, 0x7974696e69666e49  # "Infinity"
+  mov [rdi], rcx
+  shl rax, 12
+  jz sign_fixed
+  mov dword ptr [rsp-4], 0x4e614e00  # "NaN" after a zero, without a sign
+  lea rdi, [rsp-3]
+  xor r8d, r8d
 sign_fixed:
   mov r13, rsp
   mov rsi, rdi
-  xor r9d, r9d
+  mov r9, r12
   jmp sign
-nan_text:
-  .ascii "NaN"
 
 # Word arrays store the allocation size, previous array and element count.
 repeat_word:

@@ -626,7 +626,7 @@ impl<'a> Front<'a, '_> {
         } else {
             let mut library = file.prelude.constructors.iter();
             let found = file.constructor(name).or_else(|| {
-                let &(_, ty) = library.find(|c| c.0 == name)?;
+                let &(_, ty, name) = library.find(|c| c.0 == name)?;
                 self.constructors(ty).find(|c| c.name == name)
             });
             // `Set.empty` names the type.
