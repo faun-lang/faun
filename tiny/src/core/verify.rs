@@ -457,7 +457,7 @@ main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
             let args = Args::new(f.operands.len() - 1..f.operands.len());
             f.blocks[1].end = End::Jump(BlockId::new(f.blocks.len() - 1), args);
         },
-        "of type 7",
+        &format!("of type {F64} as"),
     );
     rejects(
         &|f| f.code[1].1 = Inst::Binary(Bin::Eq, Val::new(1), Val::new(0)),
