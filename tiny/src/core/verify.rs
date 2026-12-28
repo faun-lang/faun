@@ -398,6 +398,7 @@ impl Program {
                     }
                     Host::RecordAlloc => record(f.ty(v)),
                     Host::CopyState => record(f.ty(v)) && is(args[0], f.ty(v)),
+                    Host::KeepState => record(f.ty(args[0])),
                     _ => true,
                 };
                 related
