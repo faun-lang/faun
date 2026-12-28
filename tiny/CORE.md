@@ -792,7 +792,8 @@ the type declares its own.
 
 `Map`, `Set` and `SortedMap` are ordinary Faun code. The build script
 [packs](build/packed.rs) their modules into the compiler without comments and
-tests. A program that names one of these types compiles its module, and those
+tests. It keeps the tokens it already read to find module dependencies.
+A program that names one of these types compiles its module, and those
 that the module uses, like the program's own files.
 
 An insert copies the lists in a `Map` or `Set`, so filling one takes time
