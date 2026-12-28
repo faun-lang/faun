@@ -1,9 +1,12 @@
 """Time the new compiler and the programs it builds, on Linux x86-64.
 
-programs  Check and time the programs of a faun-lang/benchmarks checkout.
-          python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --stock target/release/faun --runs 9
-scale     Time builds of large generated programs, against other builds of the compiler.
-          python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core --runs 27
+programs  Check the programs of a faun-lang/benchmarks checkout, and compare their
+          build time, run time and memory with another build of the compiler.
+          python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --baseline old/tiny-core
+scale     Compare the build time of large generated programs.
+          python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core
+
+The baseline can also be the full compiler, target/release/faun.
 
 Every build is a new process with a new source file. The compilers take turns
 in a random order, and the times are medians.
@@ -17,7 +20,7 @@ import runpy
 import tomllib
 from pathlib import Path
 from random import Random
-from statistics import median
+from statistics import geometric_mean, median
 from subprocess import PIPE, run
 from tempfile import TemporaryDirectory
 
@@ -94,18 +97,14 @@ def milliseconds(samples):
 # The programs of faun-lang/benchmarks
 
 
-def compiled(tiny, sources, work):
-    """Yield the programs that compile, and print why each other doesn't."""
-    for source in sources:
-        image = work / source.parent.name
-        result = run([tiny, "build", source, "-o", image], stderr=PIPE, timeout=30)
-        if result.returncode == 0:
-            yield source
-            continue
-        error = result.stderr.decode().strip()
-        if result.returncode != 1 or "panicked" in error:
-            raise SystemExit(f"{source}: {error}")
-        print(f"{source.parent.name}\n{error}\n")
+def compiles(compiler, source, image):
+    """Return the error of a program that doesn't compile."""
+    image.unlink(missing_ok=True)
+    result = run([compiler, "build", source, "-o", image], stdout=PIPE, stderr=PIPE, timeout=30)
+    error = result.stderr.decode().strip()
+    if result.returncode not in (0, 1) or "panicked" in error:
+        raise SystemExit(f"{source}: {error}")
+    return error if result.returncode else None
 
 
 def invocation(repo, settings, size):
@@ -121,30 +120,46 @@ def programs(args, bench):
     sources = sorted((args.benchmarks / "programs").glob("*/main.fn"))
     if args.only:
         sources = [s for s in sources if s.parent.name in args.only]
-    supported = list(compiled(args.tiny, sources, bench.work))
-    print(f"{len(supported)} of {len(sources)} programs compile")
-    compilers = {"tiny": args.tiny} | ({"stock": args.stock} if args.stock else {})
-    for source in supported:
+    count, ratios = 0, []
+    for source in sources:
         folder = source.parent
+        if error := compiles(args.tiny, source, bench.work / "new"):
+            print(f"{folder.name}\n{error}\n")
+            continue
+        count += 1
+        compilers = {"new": args.tiny}
+        if args.baseline and not compiles(args.baseline, source, bench.work / "old"):
+            compilers["old"] = args.baseline
         settings = tomllib.loads((folder / "program.toml").read_text())
-        images = {name: bench.build(path, source.read_text())[0] for name, path in compilers.items()}
-        # Small sizes reach the edge cases. These grow too fast for more.
-        steep = folder.name in ("deriv", "fannkuch-redux", "nqueens")
-        sizes = [*range(9 if steep else 16)] if args.stock else []
-        for size in [*sizes, settings["check"]]:
-            command, data = invocation(args.benchmarks, settings, size)
-            outputs = {bench.measure([image, *command], data=data)[0] for image in images.values()}
-            if size == settings["check"]:
-                outputs.add((folder / "expected.out").read_bytes())
-            if len(outputs) != 1:
-                raise SystemExit(f"{folder.name} {size}: the outputs differ")
+        check_outputs(args, bench, compilers, source, settings)
         if args.runs:
-            time_program(args, bench, compilers, source, settings)
+            ratios += time_program(args, bench, compilers, source, settings)
         else:
             print(f"{folder.name:20} ok")
+    print(f"\n{count} of {len(sources)} programs compile")
+    if ratios:
+        report = [f"{name} {geometric_mean(column):.3f} ({min(column):.2f} to {max(column):.2f})"
+                  for name, column in zip(("build", "run", "memory"), zip(*ratios))]
+        print(f"new / old, geometric mean of {len(ratios)}: {', '.join(report)}")
+
+
+def check_outputs(args, bench, compilers, source, settings):
+    folder = source.parent
+    images = [bench.build(path, source.read_text())[0] for path in compilers.values()]
+    # Small sizes reach the edge cases. These grow too fast for more.
+    steep = folder.name in ("deriv", "fannkuch-redux", "nqueens")
+    sizes = [*range(9 if steep else 16)] if len(images) > 1 else []
+    for size in [*sizes, settings["check"]]:
+        command, data = invocation(args.benchmarks, settings, size)
+        outputs = {bench.measure([image, *command], data=data)[0] for image in images}
+        if size == settings["check"]:
+            outputs.add((folder / "expected.out").read_bytes())
+        if len(outputs) != 1:
+            raise SystemExit(f"{folder.name} {size}: the outputs differ")
 
 
 def time_program(args, bench, compilers, source, settings):
+    """Return the ratios of build time, run time and memory, if there is a baseline."""
     size = settings["full" if args.full else "check"]
     command, data = invocation(args.benchmarks, settings, size)
     builds, runs = {c: [] for c in compilers}, {c: [] for c in compilers}
@@ -157,9 +172,14 @@ def time_program(args, bench, compilers, source, settings):
             builds[name].append(build)
             runs[name].append(ran)
             bench.save(source.parent.name, size, name, trial, *build, *ran, image.stat().st_size)
-    line = " ".join(f"{c}: build {milliseconds(builds[c]):8.3f} ms, run {milliseconds(runs[c]):9.3f} ms"
-                    for c in compilers)
-    print(f"{source.parent.name:20} {line}")
+    line = ", ".join(f"{c}: build {milliseconds(builds[c]):8.3f} ms, run {milliseconds(runs[c]):9.3f} ms"
+                     for c in compilers)
+    print(f"{source.parent.name:20} {line}", flush=True)
+    if "old" not in compilers:
+        return []
+    memory = [median(r[2] for r in runs[c]) for c in compilers]
+    times = ([milliseconds(s[c]) for c in compilers] for s in (builds, runs))
+    return [[new / old for new, old in (*times, memory)]]
 
 
 bench_order = Random(174)
@@ -300,9 +320,10 @@ def main():
     command = commands.add_parser("programs")
     command.add_argument("tiny", type=Path)
     command.add_argument("benchmarks", type=Path)
-    command.add_argument("--stock", type=Path, help="compare with the full compiler")
+    command.add_argument("--baseline", type=Path, help="compare with this compiler")
     command.add_argument("--only", nargs="+")
-    command.add_argument("--runs", type=int, default=0, help="time this many builds and runs")
+    command.add_argument("--runs", type=int, default=9,
+                         help="time this many builds and runs, or 0 to only check the output")
     command.add_argument("--full", action="store_true", help="time the full size")
     command.set_defaults(action=programs, header="program size compiler trial build_ns build_cpu_ns "
                          "build_kib run_ns run_cpu_ns run_kib bytes")

@@ -1,5 +1,5 @@
-//! Parses the arguments. Building a small program takes about 0.1 ms, so this
-//! uses lexopt, which reads one argument at a time without building a parser.
+//! Parses the arguments with lexopt, which is quick because it reads one at a
+//! time without building a parser.
 use super::{ROOT_MODULE, Result};
 use crate::{Diagnostic, Target};
 use faun_diagnostics::closest;

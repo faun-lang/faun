@@ -11,9 +11,8 @@ target/release/tiny-core build tiny/tests/programs/basics/fib.fn
 
 `run` compiles a program and runs it, `build` writes `./fib`, and `check` only
 looks for errors. The command line uses
-[lexopt](https://docs.rs/lexopt). It parses the arguments in under a
-microsecond, and bpaf, which `faun` uses, took about 35. Compiling a small
-program takes about 90.
+[lexopt](https://docs.rs/lexopt), because setting up a larger parser such as
+bpaf takes a noticeable part of the time to compile a small program.
 
 It has three kinds of crate.
 
@@ -66,4 +65,22 @@ COMPILER=target/release/faun FAUN_BLESS=1 cargo test --release -p faun-tiny-cli 
 ```
 
 [fuzz.py](fuzz.py) compares random programs with the full compiler.
-[bench.py](bench.py) times builds and the programs they produce.
+
+## Comparing two versions
+
+Build the old version, copy its `tiny-core` somewhere, then build the new one
+with the same flags. With a checkout of
+[faun-lang/benchmarks](https://github.com/faun-lang/benchmarks) beside this
+repository, compare the build time, run time and memory of its programs:
+
+```sh
+python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --baseline old/tiny-core
+```
+
+`scale` compares the build time of large generated programs:
+
+```sh
+python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core
+```
+
+Put the results in the pull request.
