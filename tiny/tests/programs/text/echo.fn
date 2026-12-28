@@ -1,0 +1,18 @@
+# input: ""
+# input: "\n"
+# input: "\n\n"
+# input: "one\ntwo\r\n\nend\r"
+# input: "a\0b\nc"
+# input: "🦌🐾\ncafé"
+# input: "ok\n\x80\nlater"
+# input: "ok\n\xc0\x80\nlater"
+# input: "ok\n\xc2\nlater"
+# input: "ok\n\xe0\x80\x80\nlater"
+# input: "ok\n\xed\xa0\x80\nlater"
+# input: "ok\n\xf0\x80\x80\x80\nlater"
+# input: "ok\n\xf4\x90\x80\x80\nlater"
+# input: "ok\n\xff\nlater"
+main!(host) -> (
+  done = host.stdin.map_lines!(host.stdout, |line| line)
+  host.exit!(if done.is_ok() then 0 else 1)
+)

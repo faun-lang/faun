@@ -591,7 +591,7 @@ def check(args, text):
         source.write_text(text)
         images = root / "stock", root / "tiny"
         try:
-            built = run([args.tiny, "demand", source, "-o", images[1]], capture_output=True,
+            built = run([args.tiny, "build", source, "-o", images[1]], capture_output=True,
                         timeout=10, check=False)
         except TimeoutExpired:
             return "crash", "the build doesn't finish"

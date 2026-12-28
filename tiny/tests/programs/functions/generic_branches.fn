@@ -1,0 +1,4 @@
+# count: 0, 1
+choose : (a, a, a -> b, Bool) -> b
+choose(x, y, f, test) -> if test then f(x) else f(y)
+main!(h) -> h.exit!(U8.wrap(choose(3, 7, |n| n + 1, h.args!().size() > 1)))

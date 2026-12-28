@@ -1,0 +1,4 @@
+# count: 0, 1, 2, 6, 16
+twice(x) -> x * 2
+result(xs, ys, k) -> xs.sum() + ys.keep_if(|x| x > k).map(|x| twice(x) + k).sum()
+main!(h) -> h.exit!(U8.wrap(result([2, 6, 0], [1, 9, 4, 9, 0], h.args!().size())))

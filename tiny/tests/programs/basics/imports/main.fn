@@ -1,0 +1,10 @@
+# count: 0, 1, 2, 3, 6, 10
+import ops {apply, identity}
+
+increment(x) -> x + 1
+double(x) -> x * 2
+
+score(x) if identity(x < 3) & x != 0 then apply(increment, x)
+         else identity(apply(double, x))
+
+main!(host) -> host.exit!(U8.wrap(score(host.args!().size())))

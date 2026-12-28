@@ -1,0 +1,7 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|i| i - 7)
+  ys = List.range(n).map(|i| Int.of_nat(i) - 7)
+  "${xs.sum()} ${ys.sum()} ${n - 7} ${Int.of_nat(n) - 7}"
+))

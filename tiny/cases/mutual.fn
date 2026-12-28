@@ -1,3 +1,0 @@
-even(n) -> if n == 0 then True else odd(n - 1)
-odd(n) -> if n == 0 then False else even(n - 1)
-main!(h) -> h.exit!(U8.wrap(if even(h.args!().size()) then 2 else 1))

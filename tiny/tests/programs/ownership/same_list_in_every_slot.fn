@@ -1,0 +1,14 @@
+# Both return slots and a field can refer to the same argument.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Row = {items: List(Nat)}
+twice : List(Nat) -> (List(Nat), List(Nat))
+twice(xs) -> (xs, xs)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(n, 3)
+  (a, b) = twice(xs)
+  row = {items: b}
+  ys = a.append(n)
+  zs = b.set(0, 9)
+  "${ys.size()} ${ys.sum()} ${zs.sum()} ${row.items.size()} ${row.items.sum()}"
+))

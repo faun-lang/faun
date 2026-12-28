@@ -1,0 +1,11 @@
+# A record that nothing declares holds naturals.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Counter = {limits: List(U16)}
+count(n) -> (
+  x = {limits: [65535, 2]}
+  x.limits.sum() - n
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${count(n)}"
+))

@@ -1,0 +1,622 @@
+//! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
+//! A caller finishes a callee first when its result picks a representation.
+
+mod cases;
+mod data;
+mod host;
+mod lists;
+pub(super) mod loops;
+mod methods;
+mod pairs;
+mod parse;
+mod patterns;
+mod records;
+mod signature;
+mod update;
+
+use super::check::{
+    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLE, Types,
+    U8, holds_numerals, integer, numerals,
+};
+use super::index::{Def, DefId, Index, Type};
+use crate::{
+    Emitter,
+    builder::{Builder, Resolution},
+    check::Ty,
+    ssa::{FunId, Val, narrow, wide},
+};
+pub(crate) use data::Data;
+use rustc_hash::FxHashMap;
+
+type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Arg {
+    Data(Ty),
+    Pair(Ty, Ty),
+    Callback(DefId),
+}
+
+impl Arg {
+    fn map(self, mut f: impl FnMut(Ty) -> Ty) -> Self {
+        match self {
+            Self::Data(t) => Self::Data(f(t)),
+            Self::Pair(a, b) => Self::Pair(f(a), f(b)),
+            Self::Callback(_) => self,
+        }
+    }
+
+    // An undecided integer and a literal can share the same specialization.
+    fn key(self, types: &Types) -> Self {
+        self.map(|t| if types.undecided(t) { NUM } else { t })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Length {
+    Exact(u32),
+    Parameter(Val),
+    Local(Val),
+}
+
+// A specialization can pass ownership, return several values or
+// preserve a list length. Scalar functions need no entry.
+#[derive(Default)]
+struct Aggregate {
+    transfer: Option<update::Transfer>,
+    output: Option<Output>,
+}
+
+#[derive(Clone, Copy)]
+enum Output {
+    Pair(Ty, Ty),
+    Array(Ty, u16),
+    List(Length),
+}
+
+#[derive(Default)]
+struct ListFacts {
+    length: Option<Length>,
+    // The leaf type shared by all nested lists once a use constrains it.
+    item: Option<Ty>,
+}
+
+const EXPR_DEPTH: u16 = 512;
+const STARTED: u16 = 1 << 15;
+const READY: u16 = 1 << 14;
+const FORWARD: u16 = 1 << 9;
+
+struct Instance {
+    def: DefId,
+    start: u32,
+    result: Ty,
+    count: u16,
+    state: u16, // STARTED, READY, five bits for a forwarded callback, nine for extra variants
+}
+
+impl Instance {
+    fn args(&self) -> std::ops::Range<usize> {
+        let start = wide(self.start);
+        start..start + usize::from(self.count)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    file: &'a Index<'a>,
+    at: usize,
+    id: usize,
+    base: usize,
+    arity: usize,
+    state: Val,
+    outer: usize,  // end of locals a lambda cannot rebind
+    pending: bool, // a callee still has unresolved dependencies
+    host: Option<&'a str>,
+}
+
+impl<'a> Frame<'a> {
+    const fn new(file: &'a Index<'a>, at: usize, id: usize, base: usize, arity: usize) -> Self {
+        Self {
+            file,
+            at,
+            id,
+            base,
+            arity,
+            state: Val::NONE,
+            outer: base,
+            host: None,
+            pending: false,
+        }
+    }
+}
+
+// Only lambdas passed as arguments have an environment. Different
+// specializations of the enclosing function can need different captures.
+struct Closure {
+    source: DefId,
+    next: Option<DefId>,
+    env: std::ops::Range<u32>,
+    slots: u32,
+}
+
+struct Front<'a, 's> {
+    files: Vec<&'a Index<'a>>,
+    frame: Frame<'a>,
+    inputs: Vec<Val>,
+    spill: Vec<Arg>,
+    /// Fields that are already read on every path to this point.
+    known: Vec<((Val, u32), Val)>,
+    rests: Vec<cases::Rest<'a>>,
+    /// Types with a constructor that contains a pointer, or that contain one.
+    linked: Vec<bool>,
+    consumers: Vec<(usize, u16, crate::standard::Op)>,
+    locals: Vec<(&'a str, Arg, Val)>,
+    types: Types,
+    library: &'a patterns::Library,
+    heads: Vec<u32>, // first instance + 1, zero if unreachable
+    extra: FxHashMap<(DefId, u32, Arg), u32>,
+    args: Vec<Arg>,
+    instances: Vec<Instance>,
+    depth: usize,
+    data: Option<Data<'a>>,
+    constants: u16,
+    resolution: Resolution,
+    closures: FxHashMap<DefId, Closure>,
+    environment: Vec<(&'a str, Arg)>,
+    members: Vec<pairs::Member>,
+    aggregates: FxHashMap<usize, Aggregate>,
+    lists: FxHashMap<Val, ListFacts>,
+    ssa: Builder,
+    deferred: Vec<(usize, Builder)>,
+    emitter: &'s mut dyn Emitter,
+}
+
+pub(super) fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> Result<Vec<u32>, String> {
+    let file = &files[0];
+    let entry = *file
+        .names
+        .get("main!")
+        .filter(|&&id| id.index() < file.defs.len())
+        .ok_or("missing main!")?;
+    let library = patterns::Library::default();
+    let mut p = Front::new(files, emitter, &library);
+    if p.run(entry).is_none() {
+        return Err(p.error());
+    }
+    // Recheck the enclosing definition if a callee ignored its lambda argument.
+    for &id in p.closures.keys() {
+        if p.heads[id.index()] == 0 {
+            let (file, d) = p.definition(id);
+            if let Some(outer) = file.enclosing(d) {
+                p.heads[outer] = 0;
+            }
+        }
+    }
+    Ok(p.heads)
+}
+
+impl<'a, 's> Front<'a, 's> {
+    fn new(
+        files: &'a [Index<'a>],
+        emitter: &'s mut dyn Emitter,
+        library: &'a patterns::Library,
+    ) -> Self {
+        let n = files.iter().map(|f| f.defs.len()).sum();
+        let data = files.iter().find_map(|f| f.data);
+        Self {
+            files: files.iter().collect(),
+            frame: Frame::new(&files[0], 0, 0, 0, 0),
+            inputs: vec![],
+            spill: vec![],
+            known: vec![],
+            rests: vec![],
+            linked: records::linked(files),
+            consumers: vec![],
+            locals: vec![],
+            types: Types::with_generics(
+                files.iter().flat_map(|f| &f.generics).copied().collect(),
+                RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
+            ),
+            library,
+            heads: vec![0; n],
+            extra: FxHashMap::default(),
+            args: Vec::with_capacity(n),
+            instances: Vec::with_capacity(n),
+            depth: 0,
+            data,
+            constants: 0,
+            resolution: Resolution::Defer,
+            closures: FxHashMap::default(),
+            environment: vec![],
+            members: vec![],
+            aggregates: FxHashMap::default(),
+            lists: FxHashMap::default(),
+            ssa: Builder::default(),
+            deferred: vec![],
+            emitter,
+        }
+    }
+
+    #[cold]
+    fn error(&self) -> String {
+        let f = self.frame;
+        let offset = f.file.tokens[f.at].start;
+        let reason = self
+            .types
+            .error
+            .as_deref()
+            .unwrap_or("invalid or unsupported expression");
+        let name = self.instances.get(f.id).map_or("main!", |instance| {
+            let (file, d) = self.definition(instance.def);
+            file.tokens[d.start()].text(file.source)
+        });
+        format!("{reason} in {name} at byte {offset}")
+    }
+
+    fn run(&mut self, entry: DefId) -> Option<()> {
+        self.instance(entry, &[])?;
+        let mut spare = Builder::default();
+        let mut next = 0;
+        let mut id = 0;
+        while next < self.instances.len() {
+            next += usize::from(id == next);
+            if self.instances[id].state & STARTED == 0 {
+                let first = self.instances.len();
+                self.function(id)?;
+                // Follow one call chain to settle a suspended caller's type.
+                // Other callees keep their registration order.
+                if self.deferred.last().is_some_and(|p| p.0 == id) {
+                    self.ssa = std::mem::take(&mut spare);
+                    if first < self.instances.len() {
+                        id = first;
+                        continue;
+                    }
+                }
+                while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
+                    body.resolve(&mut self.types, Resolution::Defer)
+                        .map(|ssa| self.emitter.function(FunId::new(*id), ssa))
+                        .is_some()
+                }) {
+                    spare = body;
+                }
+            }
+            id = next;
+        }
+        self.types.finish()?;
+        for (id, mut body) in self.deferred.drain(..) {
+            if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
+                self.emitter.function(FunId::new(id), ssa);
+            }
+        }
+        Some(())
+    }
+
+    #[inline]
+    fn definition(&self, def: DefId) -> (&'a Index<'a>, Def) {
+        let file = self.frame.file;
+        // An ID from an earlier file wraps past this file's end.
+        if let Some(&d) = file.defs.get(def.index().wrapping_sub(file.base)) {
+            return (file, d);
+        }
+        self.external(def)
+    }
+
+    fn external(&self, id: DefId) -> (&'a Index<'a>, Def) {
+        let def = id.index();
+        let file = self.files[self.files.partition_point(|f| f.base <= def) - 1];
+        if let Some(&d) = file.defs.get(def - file.base) {
+            return (file, d);
+        }
+        self.definition(self.closures[&id].source)
+    }
+
+    fn reuse(&mut self, id: usize, args: &[Arg], recursive: bool) -> Option<(usize, Ty)> {
+        let instance = &self.instances[id];
+        let prior = &self.args[instance.args()];
+        (args.len() == prior.len()).then_some(())?;
+        for (&a, &b) in args.iter().zip(prior) {
+            if a == b || !recursive && a == a.key(&self.types) {
+                continue;
+            }
+            match (a, b) {
+                (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
+                (Arg::Pair(x, y), Arg::Pair(z, w)) => {
+                    self.types.unify(x, z)?;
+                    self.types.unify(y, w)?;
+                }
+                _ => return None,
+            }
+        }
+        Some((id, instance.result))
+    }
+
+    /// Whether an argument needs no other instance than one that has `prior`.
+    fn fits(&self, def: DefId, i: usize, arg: Arg, prior: Arg) -> bool {
+        if arg == prior || arg == prior.key(&self.types) {
+            return true;
+        }
+        let coerces = match (arg, prior) {
+            (Arg::Data(NUM), Arg::Data(p)) => integer(p),
+            (Arg::Data(EMPTY), Arg::Data(INTS..=END_LIST)) => true,
+            (Arg::Data(a), Arg::Data(p)) => holds_numerals(a, p),
+            _ => false,
+        };
+        if !coerces {
+            return false;
+        }
+        let (file, d) = self.definition(def);
+        file.signature(d)
+            .is_some_and(|sig| matches!(sig.args[i], Type::Data(_)))
+    }
+
+    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+        if args
+            .iter()
+            .any(|a| matches!(*a, Arg::Data(t) if self.types.has_arguments(t)))
+        {
+            let args = self.declared_arguments(def, args)?;
+            return self.keyed(def, &args);
+        }
+        self.keyed(def, args)
+    }
+
+    fn keyed(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+        // The first call can share its argument types directly.
+        let Some(first) = self.heads[def.index()].checked_sub(1) else {
+            let id = self.instances.len();
+            self.heads[def.index()] = narrow(id + 1);
+            return self.register(id, def, args);
+        };
+        let first = wide(first);
+        let current = &self.instances[self.frame.id];
+        // A list of numerals can become a list of one integer type.
+        let widens = |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
+        let recursive = current.def == def;
+        if recursive && !self.args[current.args()].iter().zip(args).any(widens) {
+            return self.reuse(self.frame.id, args, true);
+        }
+        let id = self.instances.len();
+        if self.instances[first].args().len() != args.len() {
+            return self.register(id, def, args);
+        }
+        let old = self.specialization_slot(def, args, first, recursive)?;
+        if old != id {
+            return self.reuse(old, args, false);
+        }
+        // Unresolved results in a mutual cycle can keep creating fresh keys.
+        let initial = &mut self.instances[first];
+        if initial.state % FORWARD < 256 {
+            initial.state += 1;
+        } else if args.iter().any(|&arg| match arg {
+            Arg::Data(t) => t > LAST,
+            Arg::Pair(x, y) => x.max(y) > LAST,
+            Arg::Callback(_) => false,
+        }) {
+            return self.types.fail("too many unresolved specializations");
+        }
+        self.register(id, def, args)
+    }
+
+    fn specialization_slot(
+        &mut self,
+        def: DefId,
+        args: &[Arg],
+        first: usize,
+        recursive: bool,
+    ) -> Option<usize> {
+        let prior = &self.args[self.instances[first].args()];
+        let key = |arg: Arg| if recursive { arg } else { arg.key(&self.types) };
+        let same = |(i, (&arg, &param))| self.fits(def, i, key(arg), param);
+        let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
+            return Some(first);
+        };
+        // A signature may still coerce an argument while checking a callback.
+        let last = if self.definition(def).1.signature == 0 {
+            last
+        } else {
+            args.len() - 1
+        };
+        // Suffixes matching the first instance use the position of the last difference.
+        let mut suffix = u32::try_from(last).ok()?;
+        for &arg in args[1..=last].iter().rev() {
+            let next = u32::try_from(self.extra.len() + args.len()).ok()?;
+            suffix = *self.extra.entry((def, suffix, key(arg))).or_insert(next);
+        }
+        let slot = self.extra.entry((def, suffix, key(args[0])));
+        Some(wide(*slot.or_insert(self.instances.len().try_into().ok()?)))
+    }
+
+    fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
+        let (file, d) = self.definition(def);
+        if d.arity() != args.len() + usize::from(id == 0) {
+            return self.types.fail(format!(
+                "invalid call to {}",
+                file.tokens[d.start()].text(file.source)
+            ));
+        }
+        let sig = file.signature(d);
+        if d.signature != 0 && sig.is_none() {
+            return self.types.fail("unsupported or mismatched signature");
+        }
+        let result = match sig.as_ref().map(|s| s.result) {
+            _ if id == 0 => U8,
+            Some(Type::Data(t)) => t.into(),
+            Some(Type::Pair(..)) => PAIR,
+            Some(Type::TryPair(..)) => TRY_PAIR,
+            Some(Type::Tuple(..)) => TUPLE,
+            _ => self.types.fresh(),
+        };
+        let start = self.args.len();
+        self.args
+            .extend(args.iter().map(|arg| arg.map(|t| self.types.open(t))));
+        self.instances.push(Instance {
+            def,
+            start: narrow(start),
+            count: args.len().try_into().ok()?,
+            result,
+            state: if args.len() > 1 && d.signature == 0 && self.data.is_none() {
+                Self::forward(file, d, args).unwrap_or(0)
+            } else {
+                0
+            },
+        });
+        if let Some(sig) = sig {
+            self.constrain(id, &sig)?;
+        }
+        Some((id, result))
+    }
+
+    fn slots(&self, arg: Arg) -> usize {
+        match arg {
+            Arg::Data(_) => 1,
+            Arg::Pair(..) => 2,
+            Arg::Callback(def) => self.closures.get(&def).map_or(0, |c| wide(c.slots)),
+        }
+    }
+
+    fn parameter(&mut self, arg: Arg) {
+        match arg {
+            Arg::Data(t) => {
+                self.ssa.value(t);
+            }
+            Arg::Pair(a, b) => {
+                self.ssa.value(a);
+                self.ssa.value(b);
+            }
+            Arg::Callback(def) => {
+                if let Some(c) = self.closures.get(&def) {
+                    for i in c.env.clone() {
+                        self.parameter(self.environment[wide(i)].1);
+                    }
+                }
+            }
+        }
+    }
+
+    fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
+        let inst = &self.instances[id];
+        let constant =
+            d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
+        self.ssa.begin(constant);
+        self.ssa.trees = self.data.is_some();
+        let def = inst.def;
+        for i in inst.args() {
+            self.parameter(self.args[i]);
+        }
+        let base = self.locals.len();
+        if file.tokens[d.start()].kind == faun_syntax::lex::Kind::Bar {
+            for i in self.closures[&def].env.clone() {
+                let (name, arg) = self.environment[wide(i)];
+                self.locals
+                    .push((name, arg, Val::new(self.ssa.ssa().repr.len())));
+                self.parameter(arg);
+            }
+        }
+        self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
+        self.frame.outer = self.locals.len();
+        // Give each owned field one name, including across repeated projections.
+        if let Some(update::Transfer::State(slot, t)) =
+            self.aggregates.get(&id).and_then(|a| a.transfer)
+        {
+            self.frame.state = Val::new(slot);
+            for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
+                self.ssa.field(self.frame.state, i, ty);
+            }
+        }
+        self.known.clear();
+        self.members.clear();
+        self.lists.clear();
+        Some(())
+    }
+
+    fn finish_result(&mut self, id: usize, value: Value) -> Option<Value> {
+        let (body, ty) = value;
+        let result = self.instances[id].result;
+        let expected = self.types.root(result);
+        let ty = self.settle((body, ty), expected)?;
+        self.types.result(result, ty)?;
+        if self.types.root(ty) == TUPLE {
+            let Output::Array(list, n) = self.aggregates.get(&id)?.output? else {
+                return None;
+            };
+            let fields = self.components(body);
+            (fields.len() == usize::from(n)).then_some(())?;
+            let base = self.inputs.len();
+            for i in fields {
+                let field = self.members[i];
+                (i == body.index() || field.width == 0).then_some(())?;
+                self.types.argument(field.value.1, loops::item(list)?)?;
+                self.inputs.push(field.value.0);
+            }
+            let result = self.array(base, list)?;
+            self.ssa.finish([result]);
+        } else if matches!(ty, PAIR | TRY_PAIR) {
+            let ((a, _), (b, _)) = self.parts(body);
+            self.hint(id, (body, ty))?;
+            self.ssa.finish([a, b]);
+        } else {
+            self.ssa.finish([body]);
+        }
+        Some((body, ty))
+    }
+
+    fn function(&mut self, id: usize) -> Option<()> {
+        self.instances[id].state |= STARTED;
+        let old = self.frame;
+        let (file, d) = self.definition(self.instances[id].def);
+        self.begin_function(id, file, d)?;
+        let value = self.clauses(d)?;
+        let result = self.finish_result(id, value)?;
+        if d.signature != 0
+            && self.args[self.instances[id].args()]
+                .iter()
+                .any(|a| matches!(a, Arg::Callback(_)))
+        {
+            self.check_callbacks(id, value.0, &file.signature(d)?)?;
+        }
+        self.summarize_length(id, result);
+        if self.ssa.copies {
+            self.updates(id);
+        }
+        if !self.frame.pending && !self.ssa.ssa().constant {
+            self.instances[id].state |= READY;
+        }
+        if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
+            self.emitter.function(FunId::new(id), ssa);
+        } else {
+            self.deferred.push((id, std::mem::take(&mut self.ssa)));
+        }
+        self.locals.truncate(self.frame.base);
+        self.frame = old;
+        Some(())
+    }
+}
+
+#[test]
+fn limit_specializations_with_unresolved_arguments() {
+    use std::fmt::Write;
+    let build = |text: &str| crate::verify::build("test.fn", text);
+    let mut defs = String::new();
+    let mut calls = String::new();
+    for i in 0..258 {
+        writeln!(defs, "step{i}(x) -> x").unwrap();
+        writeln!(calls, "_ = apply(step{i}, 1.5)").unwrap();
+    }
+    let program = build(&format!(
+        "apply(f, x) -> f(x) + x\n{defs}main!(h) -> (\n{calls}h.exit!(0))"
+    ))
+    .unwrap();
+    assert!(program.functions.len() < 1024);
+
+    for cycle in [
+        "f(x) -> (_ = g(f(x)) 0)
+         g(x) -> (_ = f(g(x)) 0)
+         main!(h) -> h.exit!(U8.wrap(f(1)))",
+        "f((a, b)) -> (_ = g((f((a, b)), b)) f((a, b)))
+         g((a, b)) -> (_ = f((g((a, b)), b)) g((a, b)))
+         main!(h) -> h.exit!(U8.wrap(f((1, 2))))",
+    ] {
+        let error = build(cycle).unwrap_err();
+        assert!(error.starts_with("too many unresolved specializations"));
+    }
+}

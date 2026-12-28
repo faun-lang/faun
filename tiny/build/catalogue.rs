@@ -1,0 +1,482 @@
+//! Index library declarations once, while building tiny-core.
+
+#[path = "intrinsics.rs"]
+mod intrinsics;
+use crate::hash::hash;
+use faun_syntax::ast::{
+    Arrow, Clause, DataDecl, DataRepresentation, ExprId, Imported, Item, MethodItem, Pattern,
+    SignatureDecl, Tree, Type,
+};
+use faun_syntax::visit::{self, Visit};
+use intrinsics::Rules;
+use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
+
+struct File {
+    module: String,
+    text: String,
+    ast: faun_syntax::Module,
+    tokens: Vec<faun_syntax::lex::Token>,
+}
+
+impl File {
+    fn new(module: String, text: String) -> Self {
+        let (ast, tokens) =
+            faun_syntax::parse_with_tokens(&text).unwrap_or_else(|e| panic!("{module}: {e:?}"));
+        Self {
+            module,
+            text,
+            ast,
+            tokens,
+        }
+    }
+}
+
+type Spans = Vec<(u32, u32, usize)>;
+
+struct Row<'a> {
+    key: String,
+    file: &'a File,
+    owner: &'a str,
+    name: &'a str,
+    signature: Option<SignatureDecl>,
+    clauses: Vec<Clause>,
+    op: Option<&'static str>,
+}
+
+struct Cost<'a> {
+    expressions: usize,
+    lambdas: &'a mut Spans,
+    original: u32,
+    packed: u32,
+}
+
+impl Visit for Cost<'_> {
+    fn expr(&mut self, tree: &Tree, id: ExprId) {
+        self.expressions += 1;
+        if let faun_syntax::ast::ExprKind::Lambda(params, _) = tree[id].kind {
+            let span = tree[id].span;
+            let at = |i| i - self.original + self.packed;
+            self.lambdas
+                .push((at(span.start), at(span.end), params.len()));
+        }
+        visit::walk_expr(self, tree, id);
+    }
+}
+
+fn pack_body(row: &Row, text: &mut String, spans: &mut Spans, arity: usize) -> usize {
+    let file = row.file;
+    let body = text.len();
+    let mut cost = Cost {
+        expressions: 0,
+        lambdas: spans,
+        original: 0,
+        packed: 0,
+    };
+    for clause in &row.clauses {
+        if text.len() > body {
+            text.push('\n');
+        }
+        cost.original = clause.span.start;
+        cost.packed = u32::try_from(text.len() - body).unwrap();
+        text.push_str(clause.span.text(&file.text));
+        assert_eq!(clause.patterns.len(), arity);
+        cost.clause(&file.ast.tree, clause);
+    }
+    cost.expressions
+}
+
+fn matches_head(tree: &Tree, clause: &Clause) -> bool {
+    use Pattern::{Constructor, List, Number};
+    tree[clause.patterns]
+        .iter()
+        .any(|&p| matches!(tree[p], List { .. } | Number { .. } | Constructor { .. }))
+}
+
+fn write_entry(
+    id: usize,
+    row: &Row,
+    source: &mut String,
+    text: &mut String,
+    keys: &mut String,
+    spans: &mut Spans,
+) {
+    let file = row.file;
+    let tree = &file.ast.tree;
+    let sig = row.signature;
+    let clauses = row.clauses.as_slice();
+    let pure = sig.map_or_else(|| !row.name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
+    let params = sig.map_or(&[][..], |s| &tree[s.ty.parameters]);
+    let callbacks = params
+        .iter()
+        .filter(|&&id| matches!(tree[id], Type::Function { .. }))
+        .count();
+    let arity = clauses.first().map_or(params.len(), |c| c.patterns.len());
+    let callable = pure && arity > 0 && !clauses.is_empty();
+    let slot = if callable { id } else { 0 };
+    let matched = clauses.first().is_some_and(|c| matches_head(tree, c));
+    let start = text.len();
+    let signature = sig.map_or("", |s| s.span.text(&file.text));
+    text.push_str(signature);
+    text.push_str(&file.module);
+    let body = text.len();
+    let first = spans.len();
+    let expressions = pack_body(row, text, spans, arity);
+    spans[first..].sort_unstable();
+    let op = row
+        .op
+        .map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
+    writeln!(
+        source,
+        "Entry {{ slot:{slot}, lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
+        signature_len:{}, module_len:{}, source_len:{}, arity:{arity}, pure:{pure}, \
+        callbacks:{callbacks}, clauses:{}, cost:{expressions}, op:{op}, matched:{matched} }},",
+        spans.len(),
+        keys.len(),
+        row.key.len(),
+        signature.len(),
+        file.module.len(),
+        text.len() - body,
+        clauses.len()
+    )
+    .unwrap();
+    keys.push_str(&row.key);
+}
+
+fn definitions<'a>(
+    file: &'a File,
+    prelude: &File,
+    rules: &mut Rules<'a>,
+) -> impl Iterator<Item = Row<'a>> + use<'a> {
+    let mut rows = BTreeMap::new();
+    let mut add = |owner: &'a str, item| {
+        let (name, sig, clause) = match item {
+            MethodItem::Signature(s) => (s.name, Some(s), None),
+            MethodItem::Clause(c) => (c.name, None, Some(c)),
+            _ => return,
+        };
+        let name = name.text(&file.text);
+        let row = rows.entry((owner, name)).or_insert_with(|| Row {
+            key: format!("{owner}.{name}"),
+            file,
+            owner,
+            name,
+            signature: None,
+            clauses: Vec::new(),
+            op: None,
+        });
+        row.signature = sig.or(row.signature);
+        row.clauses.extend(clause);
+    };
+    for &item in &file.ast.items {
+        match item {
+            Item::Signature(s) => add(&file.module, MethodItem::Signature(s)),
+            Item::Clause(c) => add(&file.module, MethodItem::Clause(c)),
+            Item::Data(d) => {
+                role(prelude, file, d, rules);
+                for &m in &file.ast.tree[d.methods] {
+                    add(d.name.text(&file.text), m);
+                }
+            }
+            _ => (),
+        }
+    }
+    rows.into_values()
+}
+
+type Tags = &'static [(&'static str, usize)];
+
+fn representation(module: &str) -> Option<(&'static str, Tags)> {
+    Some(match module {
+        "nat" => ("Nat", &[("Zero", 0), ("Succ", 1)]),
+        "int" => ("Int", &[("Pos", 1), ("NegSucc", 1)]),
+        "list" => ("List", &[("Nil", 0), ("Cons", 2)]),
+        "bool" => ("Bool", &[("False", 0), ("True", 0)]),
+        "result" => ("Result", &[("Ok", 1), ("Error", 1)]),
+        "u8" => ("U8", &[]),
+        "u16" => ("U16", &[]),
+        "u32" => ("U32", &[]),
+        "u64" => ("U64", &[]),
+        "f64" => ("F64", &[]),
+        "str" => ("Str", &[]),
+        "host" => ("Host", &[]),
+        _ => return None,
+    })
+}
+
+fn imported(prelude: &File, module: &str, name: &str) -> bool {
+    let tree = &prelude.ast.tree;
+    let text = &prelude.text;
+    for item in &prelude.ast.items {
+        if let Item::Import(import) = item
+            && let Imported::Names(names) = import.imported
+            && tree[import.path]
+                .last()
+                .is_some_and(|n| n.text(text) == module)
+        {
+            return tree[names].iter().any(|n| n.exported.text(text) == name);
+        }
+    }
+    false
+}
+
+fn host_streams<'a>(file: &'a File, repr: DataRepresentation, rules: &mut Rules<'a>) -> Option<()> {
+    let tree = &file.ast.tree;
+    let DataRepresentation::Wrapper(id) = repr else {
+        return None;
+    };
+    let Type::Record { fields, .. } = tree[id] else {
+        return None;
+    };
+    for (field, role) in [("stdin", "Stdin"), ("stdout", "Stdout")] {
+        let stream = tree[fields]
+            .iter()
+            .find(|f| f.name.text(&file.text) == field)
+            .unwrap();
+        if let Type::Named { name, .. } = tree[stream.ty] {
+            rules.types.insert(role, name.text(&file.text));
+        }
+    }
+    Some(())
+}
+
+// These modules supply the representations understood by the native ABI.
+// Keep the spelling from each declaration for the generated Rust constants.
+fn role<'a>(prelude: &File, file: &'a File, d: DataDecl, rules: &mut Rules<'a>) {
+    let (module, text, ast) = (file.module.as_str(), &file.text, &file.ast);
+    let Some((role, tags)) = representation(module) else {
+        return;
+    };
+    let tree = &ast.tree;
+    let name = d.name.text(text);
+    if role != "Host" && !imported(prelude, module, name) {
+        return;
+    }
+    let constructors = &tree[d.constructors()];
+    let arities = constructors.iter().map(|c| c.fields.len());
+    if !arities.eq(tags.iter().map(|t| t.1)) {
+        return;
+    }
+    if role == "Host" && host_streams(file, d.representation, rules).is_none() {
+        return;
+    }
+    assert!(
+        rules.types.insert(role, name).is_none(),
+        "ambiguous {role} representation"
+    );
+    for (c, &(tag, _)) in constructors.iter().zip(tags) {
+        rules.types.insert(tag, c.name.text(text));
+    }
+}
+
+fn read_library() -> Vec<File> {
+    let mut files = Vec::new();
+    for dir in ["", "float", "targets/shared", "targets/x86_64-linux"] {
+        for file in fs::read_dir(format!("../library/{dir}")).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "fn") {
+                continue;
+            }
+            let stem = path.file_stem().unwrap().to_str().unwrap();
+            let module = if dir == "targets/shared" {
+                format!("shared.{stem}")
+            } else {
+                stem.to_owned()
+            };
+            files.push(File::new(module, fs::read_to_string(&path).unwrap()));
+        }
+    }
+    files
+}
+
+fn qualify_duplicates(rows: &mut [Row]) {
+    // Several modules define their own private Label type.
+    rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    for group in rows.chunk_by_mut(|a, b| a.key == b.key) {
+        if group.len() > 1 {
+            for row in group {
+                row.key = format!("{}.{}", row.file.module, row.key);
+            }
+        }
+    }
+    rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    assert!(rows.windows(2).all(|w| w[0].key < w[1].key));
+}
+
+fn operations<'a>(rules: &mut Rules<'a>, rows: &mut [Row<'a>]) -> String {
+    let variants = rules.analyze(rows);
+    let mut source = String::from(
+        r#"#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "A changed library can omit any recognized operation")]
+pub(crate) enum Op {
+"#,
+    );
+    for op in variants {
+        writeln!(source, "{op},").unwrap();
+    }
+    source.push_str(
+        "}\nconst TRAVERSALS: &[(Op, Pattern, Pattern)] = { \
+         use Kind::{Ident, CallParen, LBracket, RBracket, Comma, Wild, RParen, Arrow, Star, KwIf, KwThen, KwElse}; &[\n",
+    );
+    for (op, base, step) in &rules.traversals {
+        writeln!(source, "(Op::{op}, &{base:?}, &{step:?}),").unwrap();
+    }
+    source.push_str("]};\n");
+    source
+}
+
+fn entries(source: &mut String, rows: &[Row]) {
+    source.push_str("pub(crate) static STANDARD: &[Entry] = &[\n");
+    // Keep lookup keys together and all three tables free of relocations.
+    let mut text = String::new();
+    let mut keys = String::new();
+    let mut spans = Vec::new();
+    // Each slot has the number of a definition, counting from one.
+    let mut slots = vec![0; (2 * rows.len()).next_power_of_two()];
+    let last = slots.len() - 1;
+    for (i, row) in rows.iter().enumerate() {
+        let (owner, name) = row.key.rsplit_once('.').unwrap();
+        // The top bits depend on every letter.
+        let mut slot = usize::try_from(hash(owner, name) >> 16).unwrap() & last;
+        while slots[slot] != 0 {
+            slot = (slot + 1) & last;
+        }
+        slots[slot] = i + 1;
+        write_entry(i + 1, row, source, &mut text, &mut keys, &mut spans);
+    }
+    writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
+    writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
+    writeln!(source, "static SLOTS: [u16; {}] = {slots:?};", slots.len()).unwrap();
+    writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
+}
+
+fn definitions_and_rules(files: &[File]) -> (Vec<Row<'_>>, Rules<'_>) {
+    let prelude = files
+        .iter()
+        .find(|f| f.module == "prelude")
+        .expect("library prelude");
+    let mut rules = Rules::default();
+    let mut rows = Vec::new();
+    for file in files {
+        rows.extend(definitions(file, prelude, &mut rules));
+    }
+    qualify_duplicates(&mut rows);
+    (rows, rules)
+}
+
+pub(crate) fn generate() {
+    println!("cargo:rerun-if-changed=../library");
+    let files = read_library();
+    let (mut rows, mut rules) = definitions_and_rules(&files);
+    let mut source = operations(&mut rules, &mut rows);
+    entries(&mut source, &rows);
+    source.push_str("pub(crate) mod ty {\n");
+    for role in [
+        "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",
+        "Result", "Ok", "Error", "Host", "Stdout", "Stdin", "Str",
+    ] {
+        let constant = role.to_uppercase();
+        let name = rules.types[role];
+        writeln!(source, "pub(crate) const {constant}: &str = {name:?};").unwrap();
+    }
+    source.push_str("}\n");
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("standard.rs");
+    fs::write(output, source).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeMap, File, definitions_and_rules, read_library};
+    use faun_syntax::lex::Kind;
+    use std::collections::BTreeSet;
+
+    /// The operation that each definition is recognized as.
+    type Operations = BTreeMap<(String, String), &'static str>;
+
+    fn recognize(files: &[File]) -> Operations {
+        let (mut rows, mut rules) = definitions_and_rules(files);
+        rules.analyze(&mut rows);
+        let ops = rows.iter().filter_map(|row| Some((row, row.op?)));
+        ops.map(|(row, op)| ((row.owner.to_owned(), row.name.to_owned()), op))
+            .collect()
+    }
+
+    /// The library after a change to the text of one module.
+    fn change(module: &str, old: &str, new: &str) -> Operations {
+        let mut files = read_library();
+        let file = files.iter_mut().find(|f| f.module == module).unwrap();
+        assert!(file.text.contains(old));
+        *file = File::new(module.to_owned(), file.text.replace(old, new));
+        recognize(&files)
+    }
+
+    fn rename(file: &File, names: &BTreeSet<String>, types: &[&str]) -> File {
+        let mut text = String::new();
+        let mut end = 0;
+        let mut previous = None;
+        for token in &file.tokens {
+            let start = usize::try_from(token.start).unwrap();
+            let word = token.text(&file.text);
+            text.push_str(&file.text[end..start]);
+            match token.kind {
+                Kind::Ident if previous != Some(Kind::KwImport) && names.contains(word) => {
+                    text.push_str("new_");
+                }
+                Kind::TypeIdent if types.contains(&word) => text.push_str("New"),
+                _ => {}
+            }
+            text.push_str(word);
+            end = start + word.len();
+            previous = Some(token.kind);
+        }
+        text.push_str(&file.text[end..]);
+        File::new(file.module.clone(), text)
+    }
+
+    #[test]
+    fn recognize_the_library_under_other_names() {
+        let files = read_library();
+        let before = recognize(&files);
+        // The language defines the names of the arithmetic operators, and
+        // programs call the host by name.
+        let operators = ["add", "sub", "mul"];
+        let mut names: BTreeSet<_> = before.keys().map(|key| key.1.clone()).collect();
+        names.retain(|n| !n.ends_with('!') && !operators.contains(&n.as_str()));
+        names.insert("range_from".to_owned());
+        let types = [
+            "List", "Nil", "Cons", "Nat", "Zero", "Succ", "Bool", "True", "False", "Int", "Pos",
+            "NegSucc", "U8", "U16", "U32", "U64", "F64", "Result", "Ok", "Error", "Host", "Stdout",
+            "Stdin", "Str",
+        ];
+        let renamed: Vec<_> = files.iter().map(|f| rename(f, &names, &types)).collect();
+        let expected: Operations = before
+            .into_iter()
+            .map(|((owner, name), op)| {
+                let name = if names.contains(&name) {
+                    format!("new_{name}")
+                } else {
+                    name
+                };
+                ((format!("New{owner}"), name), op)
+            })
+            .collect();
+        assert_eq!(recognize(&renamed), expected);
+    }
+
+    #[test]
+    fn a_changed_body_is_no_longer_recognized() {
+        let size = ("List".to_owned(), "size".to_owned());
+        assert_eq!(recognize(&read_library()).get(&size), Some(&"Size"));
+        let after = change("list", "1 + size(tail)", "2 + size(tail)");
+        assert_eq!(after.get(&size), None);
+        // `Nat.min` and every definition that calls it.
+        let after = change(
+            "nat",
+            "min(a, b) -> (a <= b).select(a, b)",
+            "min(a, b) -> a + b",
+        );
+        for key in [("Nat", "min"), ("List", "sort")] {
+            let key = (key.0.to_owned(), key.1.to_owned());
+            assert_eq!(after.get(&key), None, "{key:?}");
+        }
+    }
+}

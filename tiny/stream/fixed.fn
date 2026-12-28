@@ -1,5 +1,0 @@
-import inputs {forward, fixed}
-
-score(flag) -> forward(fixed(flag)).keep_if(|x| x > 0).map(|x| x * 2).sum()
-
-main!(h) -> h.exit!(U8.wrap(score(h.args!().size() > 2)))

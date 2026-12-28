@@ -1,0 +1,9 @@
+> "\n::\na::b\nc::\n::d\n::::\nno\n:123::x:"
+other
+/
+b/a
+/c
+d/
+other
+other
+x:/:123

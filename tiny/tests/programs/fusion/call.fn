@@ -1,0 +1,4 @@
+# count: 0, 1, 2, 6, 16
+twice(x) -> x * 2
+result(xs) -> xs.map(|x| twice(x) + x).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(h.args!().size() * 19))))

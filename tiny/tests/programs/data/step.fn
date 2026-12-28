@@ -1,0 +1,10 @@
+# count: 0, 1, 2, 3, 6, 8
+Steps : [Done, Next(Steps)]
+
+steps(n) -> if n == 0 then Done else Next(steps(n - 1))
+count(Done) -> 0
+count(Next(rest)) -> count(rest) + 1
+skip(Done) -> Done
+skip(Next(rest)) -> rest
+
+main!(h) -> h.exit!(U8.wrap(count(skip(steps(h.args!().size())))))

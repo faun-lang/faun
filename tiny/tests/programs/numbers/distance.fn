@@ -1,0 +1,7 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  dist = U64.wrap(n).distance(U64.wrap(4))
+  x = F64.round_of_nat(n).max(1.0).min(7.0)
+  "${n.distance(5)} ${dist.to_nat()} ${x.to_fixed(2)} ${n.min(5)} ${n.max(6)}"
+))

@@ -1,0 +1,13 @@
+# The two inputs may die at different calls, even when the results travel together.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+mark : ((List(Bool), List(Nat)), Nat) -> (List(Bool), List(Nat))
+mark((flags, values), i) -> (flags.set(i, True), values.append(i))
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  flags = List.repeat(False, 4)
+  values = List.repeat(n, 4)
+  (a, b) = mark((flags, values), 1)
+  (c, d) = mark((a, values), 2)
+  (e, f) = mark((a, b), 3)
+  "${c.count(|x| x)} ${d.sum()} ${e.count(|x| x)} ${f.sum()} ${flags.count(|x| x)}"
+))

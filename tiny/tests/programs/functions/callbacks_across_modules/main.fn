@@ -1,0 +1,9 @@
+# count: 0, 2, 5
+import loop {repeat: apply}
+import lib {base}
+step(x) -> x * 2
+wait(n) -> if n == 0 then False else wait(n)
+score(n) if n == 0 & wait(n) then 0
+         if n > 0 | wait(n) then apply(step, n, base(n))
+         else 1
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))

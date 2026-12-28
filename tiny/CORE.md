@@ -1,6 +1,6 @@
 # Building SSA directly
 
-The file [fib.fn](cases/fib.fn) computes Fibonacci of the process argument
+The file [fib.fn](tests/programs/basics/fib.fn) computes Fibonacci of the process argument
 count plus eight. Without extra arguments, the program exits with status 34.
 Two arguments give 89. The argument count includes the executable name.
 
@@ -8,21 +8,21 @@ On Linux x86-64 run from the Faun root with Rust 1.99.1.
 
 ```sh
 out=$(mktemp -d)
-cargo build --release --locked -p faun-tiny --bin tiny-core
-target/release/tiny-core demand tiny/cases/fib.fn -o "$out/fib"
+cargo build --release --locked -p faun-tiny-cli
+target/release/tiny-core build tiny/tests/programs/basics/fib.fn -o "$out/fib"
 "$out/fib" a b
 echo $?
 ```
 
-Building tiny-core uses the workspace syntax crate and GNU `as` and
-`objcopy` for the heap and host helpers. Compiling a Faun file needs a fresh
-output path. The compiler writes the executable directly.
-The earlier Hello World tools are separate binaries.
+Building tiny-core needs GNU `as` and `objcopy` for the
+[runtime](targets/x86-64/runtime). Compiling a Faun file needs a fresh output
+path. The compiler writes the executable directly.
+
+[The README](README.md) describes the crates and how to add a target.
 
 ## Parsing on demand
 
-Use `demand` for native builds. It accepts one root with sibling imports
-or multiple inputs joined with newlines in one namespace. It checks
+`build` reads one main file and the sibling files that it imports. It checks
 unused syntax and skips type checking unreachable definitions.
 
 1. The loader keeps one array of 12-byte tokens per file. The grammar
@@ -37,9 +37,10 @@ unused syntax and skips type checking unreachable definitions.
    names to the same arguments. Branches pass values to a join.
 4. As the checker reads a list pipeline it builds one SSA loop. It
    inserts ownership operations once the body is complete.
-5. The compiler emits each function into a private ELF image and reuses
-   the SSA storage. It finishes any outstanding type checks, patches
-   calls and writes the executable.
+5. The compiler passes each finished function to the
+   [target](src/target.rs) and reuses the SSA storage. The x86-64 target
+   writes its machine code into an ELF image. Once the outstanding type
+   checks finish, the target patches the calls and returns the executable.
 
 ### Emitting values from the grammar
 
@@ -77,7 +78,7 @@ callee. It retries the pending entries as callees finish and reuses a
 spare SSA buffer. Other functions keep their queue order. Chains and
 cycles can keep bodies until the queue empties.
 
-The [builder](src/core/builder.rs) uses three modes to resolve a value's
+The [builder](src/builder.rs) uses three modes to resolve a value's
 representation. In `Defer` it waits for any missing type that could
 change an instruction. In `Initializer` it must settle arithmetic before
 assigning a global slot, so it binds unconstrained numerals to `Nat`.
@@ -92,11 +93,11 @@ for that arithmetic. Value numbers 64 apart share a bit, so a long body
 can still wait on more types than necessary.
 
 The emitter uses the resolved operand type to select the comparison.
-For doubles, `compare_f64` in [host.s](src/core/host.s) orders negative
+For doubles, `compare_f64` in [host.s](targets/x86-64/runtime/host.s) orders negative
 zero below positive zero and treats all NaNs as one value above infinity.
 Branches and comparisons that produce a Boolean use the same flags.
 
-The [verifier](src/core/verify.rs) runs only in tests, where it can look
+The [verifier](src/verify.rs) runs only in tests, where it can look
 at every function of a program at once. It checks that each value has one
 definition and that every path to a use passes through it. The builder
 emits loop headers before their bodies. At a join the verifier intersects
@@ -108,9 +109,8 @@ and return the right one. A machine word such as a `U32` or a length can
 be used as an `Int` or a `Nat`. An `Int` can't be used as a word without a
 conversion, because it can point to a larger number. Run it on another
 source tree with
-`CASES=../benchmarks/programs cargo test --release --locked -p faun-tiny --bin tiny-core verify:: -- --nocapture`.
-It checks programs that compile. Use `benchmarks.py --census` to
-check coverage separately.
+`CASES=../benchmarks/programs cargo test --release --locked -p faun-tiny verify:: -- --nocapture`.
+It checks programs that compile. `bench.py programs` lists the others.
 
 [fuzz.py](fuzz.py) generates random programs from the part of Faun that
 tiny-core supports. It builds each one with both compilers, compares the
@@ -120,7 +120,7 @@ something that tiny-core rejects.
 
 ```sh
 python3 tiny/fuzz.py target/release/faun target/release/tiny-core --seed 0 --count 1000 --save "$out/random"
-CASES="$out/random" cargo test --release --locked -p faun-tiny --bin tiny-core verify::
+CASES="$out/random" cargo test --release --locked -p faun-tiny verify::
 ```
 
 ### Choosing which bodies to parse
@@ -172,10 +172,9 @@ including some files with list patterns or type declarations. There is
 no expression IR between the checker and SSA. A failed check ends the
 build after syntax diagnostics.
 
-The old strict schedule shared the same checker and emitter. For independent
-checks, [the token mutation test](src/core/oracle.rs) compares demand with
-the full syntax parser, including edits to unused code. The Python suites
-compare executable behavior with a separate stock Faun build.
+As an independent check, [the token mutation test](src/oracle.rs) compares the
+on-demand parser with the full one, including edits to unused code. The
+[test programs](tests/programs) have expected results that stock Faun wrote.
 
 ### What stays live
 
@@ -196,9 +195,9 @@ as it compares arguments and shares one table for extra specializations.
 An instance occupies 16 bytes, an argument 12 and a type variable 8.
 Global names borrow source slices and locals use a short reverse scan.
 
-Values, blocks and functions have separate 32-bit [index types](src/core/ssa.rs).
+Values, blocks and functions have separate 32-bit [index types](src/ssa.rs).
 The entry block's parameters are the function's, and a jump passes a value
-for each parameter of its target. A [builder](src/core/builder.rs) emits
+for each parameter of its target. A [builder](src/builder.rs) emits
 the instructions and closes the blocks. It also holds the types that are
 still undecided and the edits for reference counts. The back end reads
 only the finished function.
@@ -218,10 +217,6 @@ call stores its target in the displacement field, so only a four-byte
 patch position needs to live outside the image.
 
 ### Supported programs
-
-`syntax` runs the full production parser and prints each path, token count
-including EOF and top-level item count. Use it to distinguish grammar
-coverage from support for compiling the reachable code.
 
 The checker reads scalar constants at their use sites. The program
 evaluates reachable computed constants once at startup and saves each
@@ -246,9 +241,9 @@ For `List.range(n).map(f).size()`, direct SSA reuses `n` after the
 loop. Inserting a filter can change the result length, so the checker
 then emits a load. In either case the program still evaluates `f`.
 
-Cargo reruns [the build script](build.rs) when a file under `library`
+Cargo reruns [the build script](build/main.rs) when a file under `library`
 changes. It parses each common, float, shared target and Linux x86-64
-source once. The [catalogue](catalogue.rs) uses the prelude imports and
+source once. The [catalogue](build/catalogue.rs) uses the prelude imports and
 data declarations to find the type and constructor names for native
 representations. It packs the library clauses, signatures, lambda spans
 and facts into the compiler. Each entry gives the slot for its index.
@@ -263,7 +258,7 @@ use the same SSA builder as user functions. The compiler finishes the
 callee first when its result determines the representation at the call
 site. There is no separate evaluator for arithmetic methods.
 
-The [recognizers](intrinsics.rs) check the bodies of operations with
+The [recognizers](build/intrinsics.rs) check the bodies of operations with
 a native implementation. For example, `List.range` calls a helper.
 The checker uses the length alone to represent the result only when
 the helper starts at the given value and advances by one. The caller
@@ -283,7 +278,7 @@ At build time each rule becomes a sequence of token kinds and binding
 slots. For user functions the index tries these rules when it joins
 clauses of the same name with a pattern in the first head. It checks
 the token count on each side of the clause boundary before comparing
-tokens. The [matcher](src/core/shape.rs) lets each clause use its own
+tokens. The [matcher](src/shape.rs) lets each clause use its own
 parameter names. The recursive call must name the same function and
 use each binding in the position the rule specifies.
 
@@ -293,8 +288,8 @@ SSA or native code. Every call reads the same tag. The checker compares
 generic variables before specialization can give them the same machine
 type. It accepts an omitted signature. More specific signatures and
 different bodies take the ordinary call path. The
-[traversal tests](traversals.py) compare whole executables and check
-changed definitions against stock.
+[traversal tests](cli/tests/support/traversals.rs) compare whole executables and
+check changed definitions against results from stock.
 
 Other operations still need a specific implementation, including indexed
 access followed by `ok_or`, sorting by integer keys, flattening and sums
@@ -331,18 +326,9 @@ testing their lengths. Taking a tail or constructing a nonempty list
 copies words. Repeatedly taking tails can therefore use quadratic time
 and space outside the recognized loops.
 
-To compare outputs with stock and test changes to the library, run the
-following after building both compilers.
-
-```sh
-python3 tiny/traversals.py ../faun/target/release/faun target/release/tiny-core
-python3 tiny/rebuild.py ../benchmarks
-```
-
-The last command creates a private Cargo workspace, builds the original
-compiler, renames library declarations and rebuilds. It compares the
-catalogues and generated executables. A third build tests changes to
-the bodies. Omit the benchmark path to run just the library checks.
+Two tests in [catalogue.rs](build/catalogue.rs) change the library before
+reading it. One renames its functions and types and expects the same operations
+to be recognized. The other changes a body and expects its operation to be lost.
 
 ### Unchanged benchmark programs
 
@@ -350,30 +336,17 @@ With a checkout of [faun-lang/benchmarks](https://github.com/faun-lang/benchmark
 beside this repository, run the following from the Faun root.
 
 ```sh
-cargo build --release --locked -p faun-tiny --bin tiny-core
-(cd ../faun && cargo build --release --locked -p faun --bin faun)
-stock=../faun/target/release/faun
-tiny=target/release/tiny-core
-"$tiny" syntax ../benchmarks/programs/*/main.fn
-"$tiny" demand ../benchmarks/programs/primes/main.fn -o "$out/primes"
-"$out/primes" 1000
-python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --census
-python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks
-python3 tiny/text.py "$stock" "$tiny"
-python3 tiny/lists.py "$stock" "$tiny"
-python3 tiny/data.py "$stock" "$tiny"
-python3 tiny/ownership.py "$stock" "$tiny"
+cargo build --release --locked -p faun -p faun-tiny-cli
+python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --stock target/release/faun
 ```
 
-Here `../faun` is a separate checkout of main. The census prints the
-first failure for each root, with a caret at the reported byte offset.
-The output checks compare 40 unchanged programs with stock Faun on
-small inputs. Those stop at eight for Deriv, Fannkuch Redux and N-Queens,
-which take many times longer for each larger size. The checks also compare the
-saved answer at each program's check size. For stdin programs the harness calls the benchmark
-repository's input generator. Use `--programs` to select a subset
-and `--full` to add full-size inputs. Some programs can use much
-more memory at full size. See [measurements](MEASUREMENTS.md).
+The script prints the first failure of each program that doesn't compile, with
+a caret at the reported byte offset. It compares the output of the other 40
+with stock Faun on small inputs, and with the saved output at each program's
+check size. For stdin programs it calls the benchmark repository's input
+generator. Use `--only` to select programs, `--runs` to time builds and
+executables, and `--full` for the full size. Some programs can use much more
+memory at full size. See [measurements](MEASUREMENTS.md).
 
 An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
@@ -411,7 +384,7 @@ A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
 Local pairs and tuples name consecutive entries in a [field
-buffer](src/core/front/pairs.rs). Each entry gives an SSA value and
+buffer](src/front/pairs.rs). Each entry gives an SSA value and
 its type. A group stores its width at the first field. For example,
 `(a, (b, c))` has widths `3, 2, 0` and `(a, b, c)` has `3, 0, 0`.
 Destructuring and branch joins can tell them apart without building a
@@ -444,7 +417,7 @@ Dijkstra keeps its distances and heap in a record. A step can replace one
 entry in each list. Copying both lists at every step makes the cost of
 one update depend on the size of the graph.
 
-The [ownership check](src/core/front/update.rs) starts with defensive
+The [ownership check](src/front/update.rs) starts with defensive
 copies. It checks which arguments and results can share storage, then
 walks the blocks backwards to find final uses. It tracks the first 128
 SSA values. Higher values keep their copies. A loop borrows its captures
@@ -495,7 +468,7 @@ same size. The [collector](#collecting-garbage) frees what loops leave
 behind.
 
 Reference-counted cells and large integers share a [word
-arena](src/core/heap.s). When it fills, the allocator maps at least
+arena](targets/x86-64/runtime/heap.s). When it fills, the allocator maps at least
 1 MiB.
 
 Large integer formatting borrows the end of the arena for decimal
@@ -513,7 +486,7 @@ bits of the pointer. To add two numbers, the program adds the words and
 tests whether the result is in range. Adding anything to a pointer gives a
 result out of range, so this test also covers the operands. When it fails,
 code after the end of the function calls a routine in
-[big.s](src/core/big.s). The emitter omits the test when the operands are
+[big.s](targets/x86-64/runtime/big.s). The emitter omits the test when the operands are
 known to be small, such as a list length plus one. It also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
@@ -523,7 +496,7 @@ computes many of them can use a lot of memory.
 
 `Int`, `Nat` and each machine word are separate types, also inside lists and
 records. `2 - 5` is 0 for a `Nat` and -3 for an `Int`. The type of a numeral
-can be decided by a later callee. In [late-integer.fn](cases/late-integer.fn),
+can be decided by a later callee. In [late_integer.fn](tests/programs/basics/late_integer.fn),
 `signed` makes an earlier subtraction signed. For arithmetic in ordinary
 functions the checker waits for the queue to empty before defaulting to
 `Nat`. Constant initializers settle their dependencies immediately.
@@ -538,13 +511,13 @@ For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
 in registers. Other functions use the ordinary call sequence.
 
-The [emitter](src/core/native.rs) walks each function once, from its last
+The [emitter](targets/x86-64/src/emit.rs) walks each function once, from its last
 instruction to its first, and writes machine code from the end of the
 image towards the start. A forward jump therefore knows its distance and
 can be short. Only jumps back and calls to unfinished functions need
 patching.
 
-The same walk [assigns registers](src/core/native/homes.rs). The first
+The same walk [assigns registers](targets/x86-64/src/emit/homes.rs). The first
 use it meets is the last to run, so it takes a free register there and
 frees it at the definition. A pure instruction whose result nobody has
 used yet is skipped. When no register is free the value gets a stack slot.
@@ -565,18 +538,17 @@ into their ordinary incoming locations and discards the current frame.
 
 ### Checking changes
 
-Run the workspace formatter and lint the prototype and its syntax parser,
-including their tests and build scripts.
+Run the workspace formatter, then lint and test the crates in this directory.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked -p faun-tiny -p faun-syntax --all-targets -- -D warnings
-cargo test --release --locked -p faun-tiny -p faun-syntax
+cargo clippy --locked -p 'faun-tiny*' --all-targets -- -D warnings
+cargo test --release --locked -p 'faun-tiny*'
 ```
 
 The workspace limits functions to 40 lines by Clippy's count. To follow
 a list operation, start at `sequence_call` in
-[loops.rs](src/core/front/loops.rs). For a traversal, `pipeline` builds
+[loops.rs](src/front/loops.rs). For a traversal, `pipeline` builds
 one loop. `Input` describes the lists and the bound, and `Loop` holds
 the block, accumulator and storage that a step can reclaim.
 
@@ -587,53 +559,35 @@ itself faster. A small program then builds in about 0.89 ms instead of 1.17.
 Large files build 4 to 6% faster. The other commands here use the ordinary release build.
 
 ```sh
-cargo rustc --profile tiny --locked -p faun-tiny --bin tiny-core -- \
+cargo rustc --profile tiny --locked -p faun-tiny-cli --bin tiny-core -- \
     -C target-feature=+crt-static -C relocation-model=static
-target/tiny/tiny-core demand tiny/cases/fib.fn -o "$out/fib"
+target/tiny/tiny-core build tiny/tests/programs/basics/fib.fn -o "$out/fib"
 ```
+
+[bench.py](bench.py) times builds of generated programs with about 4,000
+functions each. Every build is a new process with a new source file. The
+compilers run in random order on one logical CPU, and the OS page cache stays
+warm. Pass an older compiler as `--baseline` to compare two revisions, and
+build both with the same Rust flags.
 
 ```sh
-cargo build --locked --release -p faun-tiny --bin syntax-bench
-set -- -C target-feature=+crt-static -C relocation-model=static -C strip=symbols
-cargo rustc --release --locked -p faun --bin faun -- "$@"
-cargo rustc --release --locked -p faun-tiny --bin tiny-core -- "$@"
-python3 tiny/core.py target/release/faun target/release/tiny-core "$out/results" --runs 100
-target/release/syntax-bench 10 4 tiny/cases/*.fn
+python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core --runs 27
 ```
 
-`core.py` compares output across inputs, checks type errors and verifies
-identical code from one file or many. It rotates compiler order and uses
-fresh processes, source directories, comments and outputs. The OS page cache stays
-warm. Executable checks are outside the compile timer. The eight small cases
-use one logical CPU. The generated scaling test uses 8,193 reachable functions
-in 64 files, then checks the same program in a single file. The stock compiler
-runs the small cases only. Runtime tests include process startup.
-
-`TINY_TIME=1` prints cumulative nanoseconds through reading, parsing, checking,
-lowering, ELF emission and file close, followed by the reachable function
-count. On the direct path the parse timestamp includes lexing and
-indexing. Checking and lowering both end after emitting all function
-bodies. ELF emission then resolves addresses and adds runtime helpers.
-File close does not wait for storage synchronization. The separate
-`syntax-bench` harness measures the full Faun lexer and validated parser
-over preloaded source, including destruction of tokens and trees. Its
-worker count applies to independent files. It leaves the stock CLI's
-scheduling unchanged.
+`TINY_TIME=1` prints the nanoseconds since the start at which the compiler
+finished reading the main file, indexing the program, checking and emitting it,
+patching the image and writing the file. Writing does not wait for storage
+synchronization.
 
 ## Demand-driven specialization
 
-Both commands check the specializations reachable from the entry point.
-The choice of command affects how much syntax the loader parses up front.
+The compiler checks the specializations reachable from the entry point.
 
 ```sh
-cargo build --release --locked -p faun -p faun-tiny --features faun-tiny/barb
-out=$(mktemp -d)
-TINY_TIME=1 target/release/tiny-core demand tiny/semantic/main.fn -o "$out/example"
-python3 tiny/semantic.py target/release/faun target/release/tiny-core
-target/release/semantic-bench tiny/semantic/main.fn
+target/release/tiny-core build tiny/tests/programs/basics/imports/main.fn -o "$out/example"
 ```
 
-In [the example](semantic/main.fn), `ops` exports `identity` and `apply`.
+In [the example](tests/programs/basics/imports/main.fn), `ops` exports `identity` and `apply`.
 Checking starts at `main!`. The compiler makes two copies of `identity`,
 one for integers and one for Booleans. It specializes `apply` once for
 `increment` and once for `double`. Each copy calls its target directly and
@@ -656,24 +610,17 @@ All loaded files have their imports and exports checked. Use explicit
 sibling imports such as `import ops {apply}` or `import ops {apply: run}`.
 Loading and checking use one thread.
 
-`semantic-bench` measures the existing full compiler separately. It prints
-four CSV fields. The first three are elapsed nanoseconds for library setup
-through resolution and desugaring, type checking, and lowering through
-unoptimized Barb. The last stage includes monomorphization, callback
-lowering, resource checks and pattern compilation. The fourth field is
-the number of Barb functions.
-
 ## Filter, map and sum
 
-[double.fn](fusion/double.fn) doubles every positive number and sums the
-results. [literal.fn](fusion/literal.fn) calls the same function on a list
+[double.fn](tests/programs/fusion/double.fn) doubles every positive number and sums the
+results. [literal.fn](tests/programs/fusion/literal.fn) calls the same function on a list
 with duplicates, zeroes and negative numbers.
 
 ```faun
 result(xs) -> xs.keep_if(|x| x > 0).map(|x| x * 2).sum()
 ```
 
-[The loop builder](src/core/front/loops.rs) reads operations in source
+[The loop builder](src/front/loops.rs) reads operations in source
 order. A range travels as its exclusive bound. A mapped value becomes
 the input to the next callback. Each filter opens a branch around the
 rest of the pipeline. A failed test passes the old accumulator to the
@@ -693,33 +640,12 @@ A pipeline can use named callbacks or lambdas that capture scalars.
 Fusion assumes pure, terminating callbacks. It still relies on recognized
 operations.
 
-```sh
-cargo build --release --locked -p faun -p faun-tiny
-python3 tiny/fusion.py target/release/faun target/release/tiny-core "$out/results" --runs 21
-```
-
-Use `--runs 0` for correctness checks alone. The harness checks exit codes
-against independent sums and rejects invalid programs, including calls
-to the undeclared method `filter`.
-It rotates the order of fresh processes on one
-CPU, with fresh source files, cache directories and outputs. The OS page
-cache stays warm. The three timed range programs each visit 8,000,240
-elements. A separate generated program has 4,093 pipelines in 8,186
-reachable functions. The harness times demand builds of that program
-and checks the results.
-
 ## Finishing one specialization at a time
 
-In [fixed.fn](stream/fixed.fn), the imported function `fixed` returns
+In [fixed.fn](tests/programs/literals/fixed.fn), the imported function `fixed` returns
 three elements on either branch. Another import, `forward`, returns its
 argument. The caller can use 3 as a loop bound even after the checker has
 emitted both functions.
-
-```sh
-out=$(mktemp -d)
-cargo build --release --locked -p faun-tiny --bin tiny-core
-target/release/tiny-core demand tiny/stream/fixed.fn -o "$out/fixed"
-```
 
 The compiler registers a specialization before checking its body. This
 gives recursive calls a function number. A single table indexed by
@@ -768,18 +694,16 @@ fields. A constructor without fields is a constant in the executable. A type
 whose fields are all scalars uses a record instead, so a loop can free it
 [like any other record](#reclaiming-loop-allocations).
 
-[Clauses and arms](src/core/front/cases.rs) run from top to bottom. When a
+[Clauses and arms](src/front/cases.rs) run from top to bottom. When a
 check fails, control goes to the next clause. Later clauses use the fields that
 an earlier one has already read. The checker rejects a clause that can't match
 and a match that misses a case. It leaves out the checks of the last clause,
 because every other value has matched by then.
 
-[data.py](data.py) compares programs that use these types with stock Faun.
-
 ### Collecting garbage
 
 A program that has allocated enough since the last collection frees the
-allocations that nothing can reach. [The collector](src/core/collect.s) treats
+allocations that nothing can reach. [The collector](targets/x86-64/runtime/collect.s) treats
 every word on the stack and in a register as a possible pointer. It then
 follows the words in each allocation that it finds. It never moves an
 allocation, so generated code doesn't have to describe its frames.
@@ -807,13 +731,13 @@ integer or recursive fields counts references instead. If a program then uses
 the type in another way, such as in a nested pattern, the compiler starts again
 and uses cells.
 
-[update.fn](adt/update.fn) copies one root-to-leaf path while retaining
-the old tree. It sums both versions. [irregular.fn](adt/irregular.fn)
+[update.fn](tests/programs/data/update.fn) copies one root-to-leaf path while retaining
+the old tree. It sums both versions. [irregular.fn](tests/programs/data/irregular.fn)
 combines two different traversals of an uneven tree.
 
 An empty value is zero. Nonempty values use 32-byte cells with their
 own free list. Each cell stores a reference count and a child bitmap.
-Once every type in a function is known, [a backward walk](src/core/builder/owned.rs)
+Once every type in a function is known, [a backward walk](src/builder/owned.rs)
 over its SSA blocks counts references to the recursive values. In
 `Node(1, t, t)` the walk adds a retain for the first `t` and the second
 takes the reference. If only one arm of an `if` reads `t`, the other
@@ -823,25 +747,10 @@ Opening a shared one retains them.
 The free list recycles cells until exit. The runtime traps on an invalid
 count or a nonzero live cell count at exit.
 
-With a release build of stock Faun, Python 3 and a C compiler for the
-process timer, run from the repository root on Linux x86-64.
-
-```sh
-out=$(mktemp -d)
-stock=target/release/faun
-tiny=target/release/tiny-core
-python3 tiny/adt.py "$stock" "$tiny" "$out/default" --runs 33
-python3 tiny/adt.py "$stock" "$tiny" "$out/scale" --tiny-only --levels 13 --runs 27
-```
-
-Use `--runs 0` for correctness checks. The harness rotates order on a
-single CPU, runs fresh compiler processes with new source paths, comments,
-cache directories and outputs, and checks exit status and output streams.
-
 ## Checking signatures and scheduling work
 
 A signature immediately before a definition can specify concrete inputs,
-a result and pure callback types. See [typed.fn](stream/typed.fn). The
+a result and pure callback types. See [typed.fn](tests/programs/literals/typed.fn). The
 supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
 `F64`, `Str`, lists, records and the program's data types. This subset
 does not implement generic constraints or effect signatures.
@@ -858,26 +767,3 @@ Checking identities across joins and arbitrary helper calls is incomplete.
 A use that needs a concrete representation can suspend its caller and
 check the callee immediately. Examples include calling a method on an
 inferred list and passing a call result to a specialization.
-
-To measure single-threaded throughput, run the following on Linux. The
-harness uses a fresh process and output path for each build. It checks
-the executable after stopping the timer. Each workload has two variants
-with the same executable behavior. The second adds a checked signature
-to each `p` function in the balanced call graph. Use `--callbacks` to
-exercise 8,191 specializations of one function, each called twice.
-The harness prints rates with and without counting the extra lines.
-Use `--bindings` for a block with two bindings in every function or
-`--lambdas` for a capturing callback at each leaf. Use
-`--baseline /path/to/older/tiny-core` to compare demand across revisions.
-Repeat the option to shuffle more compilers into each trial. Use
-`--mixed` to insert one function containing a local
-binding halfway through the file. Add `--unused 1`
-for one unreachable function, or `--unused` for roughly half unused.
-Use the same Rust flags for each revision when comparing static builds.
-
-```sh
-cargo rustc --release --locked -p faun-tiny --bin tiny-core -- \
-    -C target-feature=+crt-static -C relocation-model=static -C codegen-units=1 \
-    -C panic=abort -C strip=symbols
-python3 tiny/throughput.py target/release/tiny-core /tmp/throughput.csv --runs 27
-```

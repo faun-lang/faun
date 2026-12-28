@@ -1,0 +1,6 @@
+# count: 0
+run(f, x) -> f(x)
+inc(x) -> x + 2
+probe : U64 -> Int
+probe(x) -> if x > 0 then 2 else run(probe, 3)
+main!(h) -> h.exit!(U8.wrap(run(inc, 1) + probe(0)))

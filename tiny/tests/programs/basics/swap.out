@@ -1,0 +1,12 @@
+> 0 arguments
+exit 42
+> 1 arguments
+exit 21
+> 2 arguments
+exit 42
+> 3 arguments
+exit 21
+> 6 arguments
+exit 42
+> 10 arguments
+exit 42

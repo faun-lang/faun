@@ -1,0 +1,43 @@
+# run: 0, 1, 5, 12, 100
+Option(a) : [None, Some(a)]
+Pair(a, b) : [Pair(a, b)].(
+  swap : Pair(a, b) -> Pair(b, a)
+  swap(Pair(x, y)) -> Pair(y, x)
+)
+Stack(a) : [Bottom, Push(a, Stack(a))].(
+  fold : (Stack(a), b, (b, a) -> b) -> b
+  fold(Bottom, state, _) -> state
+  fold(Push(x, rest), state, step) -> rest.fold(step(state, x), step)
+
+  of_list : List(a) -> Stack(a)
+  of_list(xs) -> xs.fold(Bottom, |s, x| Push(x, s))
+
+  map : (Stack(a), a -> b) -> Stack(b)
+  map(Bottom, _) -> Bottom
+  map(Push(x, rest), change) -> Push(change(x), rest.map(change))
+)
+Rose(a) : [Rose(a, List(Rose(a)))]
+
+or(None, y) -> y
+or(Some(x), _) -> x
+
+find : (Stack(a), a -> Bool) -> Option(a)
+find(Bottom, _) -> None
+find(Push(x, rest), test) -> if test(x) then Some(x) else find(rest, test)
+
+rose : Nat -> Rose(Nat)
+rose(n) -> Rose(n, List.range(n).map(rose))
+
+total(Rose(x, children)) -> x + children.map(total).sum()
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  s = Stack.of_list(List.range(n))
+  texts = s.map(|x| "<${x}>")
+  halves = s.map(|x| F64.round_of_nat(x) / 2.0)
+  Pair(a, b) = Pair(n, "text").swap()
+  joined = texts.fold("", |t, x| "${t}${x}")
+  big = halves.fold(0.0, |t, x| t + x)
+  "${s.fold(0, |t, x| t + x)} ${joined} ${big.to_fixed(2)} ${a} ${b} ${or(find(s, |x| x % 7 == 3), 99)} ${total(rose(n % 9))}"
+
+))

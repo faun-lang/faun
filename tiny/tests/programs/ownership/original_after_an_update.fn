@@ -1,0 +1,5 @@
+main!(h) -> h.run!(|{args}| (
+  xs = List.repeat(False, 3)
+  ys = xs.set(0, True)
+  "${ys.count(|x| x)} ${xs.count(|x| x)}"
+))

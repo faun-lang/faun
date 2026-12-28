@@ -1,0 +1,14 @@
+# A transformer can return frozen storage even when it consumes a fresh list.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+frozen = List.range(3).map(|i| i + 1)
+first : List(Nat) -> Nat
+first(xs) -> xs.first().ok_or(0)
+choose : (List(Nat), Nat) -> List(Nat)
+choose(xs, n) -> if n == 1 then xs if n == 2 then [4, 5, 6] else frozen
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(n, 3)
+  ys = choose(xs, n).swap(0, 1).append(n)
+  zs = choose(xs, n).set(2, 9)
+  "${first(ys)} ${ys.size()} ${zs.sum()} ${xs.sum()} ${first(frozen)} ${frozen.sum()}"
+))

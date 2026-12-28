@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 7, 11, 25
+combine([x, *xs], [y, *ys], g) -> [g(y, x), *combine(xs, ys, g)]
+combine(_, _, _) -> []
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  "${combine(xs, xs.map(|x| x + n), |x, y| x + 2 * y).sum()}"
+))

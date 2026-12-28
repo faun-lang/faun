@@ -1,0 +1,536 @@
+//! Build one function at a time. The builder owns everything that is still
+//! undecided. Passes and the back end read the finished [`Ssa`].
+mod owned;
+
+use crate::{
+    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64},
+    front::Data,
+    ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
+};
+use std::iter::once;
+
+#[derive(Debug, Default)]
+pub(crate) struct Builder {
+    ssa: Ssa,
+    /// Values whose types the checker still has to decide.
+    open: Vec<(Val, Ty)>,
+    /// Values whose exact integer type can change an instruction.
+    arithmetic: u64,
+    edits: owned::Edits,
+    /// Checked row updates whose callback stays in the success block.
+    pub(crate) row_updates: usize,
+    /// Whether the program has a recursive type.
+    pub(crate) trees: bool,
+    /// Loops around the current block.
+    pub(crate) loops: u32,
+    /// Whether a list was copied for an update.
+    pub(crate) copies: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resolution {
+    Defer,
+    Initializer,
+    Final,
+}
+
+impl Resolution {
+    fn decide(self, types: &mut Types, t: Ty, arithmetic: bool) -> Option<Repr> {
+        let ty = types.layout(t);
+        if ty <= LAST {
+            return Some(Repr::of(ty));
+        }
+        if !types.undecided(ty) {
+            // After type checking, only calls that never return lack a type.
+            return (self == Self::Final).then_some(Repr::NEVER);
+        }
+        // Later calls can still make arithmetic signed. Only a constant
+        // initializer needs its dependencies settled immediately.
+        if arithmetic {
+            match self {
+                Self::Defer => return None,
+                Self::Initializer => {
+                    types.unify(ty, NAT)?;
+                }
+                Self::Final => {}
+            }
+        }
+        Some(Repr::of(NAT))
+    }
+}
+
+impl Builder {
+    /// Open the entry block. Its parameters follow as calls to `value`.
+    pub(crate) fn begin(&mut self, constant: bool) {
+        let ssa = &mut self.ssa;
+        ssa.repr.clear();
+        ssa.blocks.clear();
+        ssa.code.clear();
+        ssa.operands.clear();
+        ssa.literals.clear();
+        ssa.constant = constant;
+        self.open.clear();
+        self.row_updates = 0;
+        self.arithmetic = 0;
+        self.loops = 0;
+        self.copies = false;
+        self.start();
+    }
+
+    /// Take the values so far as the entry block's parameters.
+    pub(crate) fn entry(&mut self) -> usize {
+        let arity = self.ssa.repr.len();
+        self.ssa.blocks[0].params = 0..narrow(arity);
+        arity
+    }
+
+    /// Return from the last block.
+    pub(crate) fn finish<const N: usize>(&mut self, results: [Val; N]) {
+        let end = End::Return(self.arguments(results));
+        let code = narrow(self.ssa.code.len());
+        let block = self.current();
+        block.end = end;
+        block.code.end = code;
+        fits(self.ssa.repr.len().max(self.ssa.code.len()));
+        fits(self.ssa.operands.len().max(self.ssa.literals.len()));
+        fits(self.ssa.blocks.len());
+    }
+
+    /// The function, once every type is known. A queued callee can settle a
+    /// type after its caller finishes. Recursive values get reference counts.
+    pub(crate) fn resolve(&mut self, types: &mut Types, mode: Resolution) -> Option<&Ssa> {
+        while let Some(&(v, t)) = self.open.last() {
+            let slot = &mut self.ssa.repr[v.index()];
+            if *slot == Repr::PENDING {
+                *slot = mode.decide(types, t, self.arithmetic & v.bit() != 0)?;
+            }
+            self.open.pop();
+        }
+        if self.trees {
+            owned::insert(&mut self.ssa, &mut self.edits);
+        }
+        Some(&self.ssa)
+    }
+
+    pub(crate) const fn ssa(&self) -> &Ssa {
+        &self.ssa
+    }
+
+    /// For passes over a finished function.
+    pub(crate) const fn edit(&mut self) -> &mut Ssa {
+        &mut self.ssa
+    }
+
+    #[inline]
+    fn layout(&mut self, value: Val, ty: Ty) -> Repr {
+        if ty > LAST {
+            self.open.push((value, ty));
+            Repr::PENDING
+        } else {
+            Repr::of(ty)
+        }
+    }
+
+    pub(crate) fn refine(&mut self, value: Val, ty: Ty) {
+        self.ssa.repr[value.index()] = self.layout(value, ty);
+    }
+
+    #[inline]
+    pub(crate) fn value(&mut self, ty: Ty) -> Val {
+        let value = Val::new(self.ssa.repr.len());
+        let repr = self.layout(value, ty);
+        self.ssa.repr.push(repr);
+        value
+    }
+
+    #[inline]
+    pub(crate) fn bind(&mut self, inst: Inst, ty: Ty) -> Val {
+        let value = self.value(ty);
+        self.ssa.code.push((value, inst));
+        value
+    }
+
+    #[inline]
+    pub(crate) fn binary(&mut self, op: Bin, a: Val, b: Val, ty: Ty) -> Val {
+        let result = self.bind(Inst::Binary(op, a, b), ty);
+        self.arithmetic |= a.bit() | b.bit() | result.bit();
+        result
+    }
+    #[inline]
+    pub(crate) fn int(&mut self, n: i64) -> Val {
+        debug_assert!((-SMALL..SMALL).contains(&n));
+        self.bind(Inst::Num(n), NUM)
+    }
+    #[inline]
+    pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
+        self.bind(Inst::Field(base, narrow(index)), ty)
+    }
+    pub(crate) fn read(&mut self, base: Val, index: Val, ty: Ty) -> Val {
+        self.bind(Inst::Read(base, index), ty)
+    }
+    pub(crate) fn store(&mut self, base: Val, index: Val, value: Val) -> Val {
+        self.bind(Inst::Store(base, index, value), U64)
+    }
+
+    #[inline]
+    fn arguments(&mut self, values: impl IntoIterator<Item = Val>) -> Args {
+        let start = self.ssa.operands.len();
+        self.ssa.operands.extend(values);
+        Args::new(start..self.ssa.operands.len())
+    }
+
+    pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty) -> Val {
+        let args = self.arguments(values.iter().copied());
+        self.bind(Inst::Call(FunId::new(fun), args), ty)
+    }
+    pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
+        let args = self.arguments(values.iter().copied());
+        self.bind(Inst::Host(routine, args), ty)
+    }
+    pub(crate) fn checkpoint(&mut self) -> Val {
+        self.host(Host::Checkpoint, &[], U64)
+    }
+
+    /// The value of a number that the program states.
+    pub(crate) fn number(&self, v: Val) -> Option<i64> {
+        match self.ssa.code.iter().rev().find(|c| c.0 == v)?.1 {
+            Inst::Num(n) => Some(n),
+            _ => None,
+        }
+    }
+    /// The low digit of a large numeral.
+    pub(crate) fn low_digit(&self, v: Val) -> Option<i64> {
+        match self.ssa.code.last()? {
+            &(x, Inst::Numeral(start, _)) if x == v => Some(self.ssa.literals[wide(start)]),
+            _ => None,
+        }
+    }
+    pub(crate) fn numeral(&mut self, digits: impl IntoIterator<Item = i64>, ty: Ty) -> Val {
+        let start = narrow(self.ssa.literals.len());
+        self.ssa.literals.extend(digits);
+        // Its bits depend on the type.
+        let v = self.bind(Inst::Numeral(start, narrow(self.ssa.literals.len())), ty);
+        self.arithmetic |= v.bit();
+        v
+    }
+    pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
+        let args = self.arguments(fields.iter().copied());
+        self.bind(Inst::Alloc(args, mask), ty)
+    }
+
+    /// The function and arguments of the call that produced a value.
+    pub(crate) fn call_args(&self, v: Val) -> Option<(usize, &[Val])> {
+        let &(out, Inst::Call(fun, args)) = self.ssa.code.iter().rev().find(|c| c.0 <= v)? else {
+            return None;
+        };
+        (out == v).then(|| (fun.index(), self.ssa.args(args)))
+    }
+
+    pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>, ty: Ty) -> Val {
+        let start = narrow(self.ssa.literals.len());
+        self.ssa.literals.extend(words);
+        self.bind(Inst::Literal(start, narrow(self.ssa.literals.len())), ty)
+    }
+
+    /// Read a node's fields, then give up its reference.
+    pub(crate) fn unpack(&mut self, data: Data<'_>) {
+        let node = Val::new(0);
+        for index in 0..usize::from(data.fields) {
+            self.field(node, index, data.field(index));
+        }
+        self.ssa.code.push((Val::NONE, Inst::Recycle(node)));
+    }
+
+    pub(crate) const fn mark(&self) -> usize {
+        self.ssa.code.len()
+    }
+
+    /// Turn the code since `mark` into one literal list if it is exactly
+    /// the numbers in `values`.
+    pub(crate) fn pack(&mut self, mark: usize, values: &[Val], ty: Ty) -> Option<Val> {
+        let ssa = &mut self.ssa;
+        let start = narrow(ssa.literals.len());
+        let code = &ssa.code[mark..];
+        let number = |(c, x): (&(Val, Inst), &Val)| c.0 == *x && matches!(c.1, Inst::Num(_));
+        if code.len() != values.len() || !code.iter().zip(values).all(number) {
+            return None;
+        }
+        ssa.literals.extend(code.iter().filter_map(|c| match c.1 {
+            Inst::Num(n) => Some(n),
+            _ => None,
+        }));
+        ssa.code.truncate(mark);
+        ssa.repr.truncate(ssa.repr.len() - values.len());
+        let end = narrow(ssa.literals.len());
+        Some(self.bind(Inst::Literal(start, end), ty))
+    }
+
+    /// A sum used only as a list index need not be boxed. The two natural
+    /// operands fit in 63 bits each and any large sum is out of range.
+    /// Scan back to each operand's first use or definition in this block.
+    /// A product still checks for machine overflow.
+    pub(crate) fn index(&mut self, mark: usize, index: Val) {
+        let s = &mut self.ssa;
+        let start = mark.max(s.blocks.last().unwrap().range().start);
+        let [prior @ .., (sum, Inst::Binary(Bin::Add, a, b))] = &s.code[start..] else {
+            return;
+        };
+        if *sum != index {
+            return;
+        }
+        s.repr[index.index()] = Repr::WORD;
+        for target in [*a, *b] {
+            let natural = |v: Val| s.repr[v.index()].exact() || s.repr[v.index()] == Repr::PENDING;
+            for &(v, op) in prior.iter().rev() {
+                if v == target
+                    && let Inst::Binary(Bin::Mul, x, y) = op
+                    && (natural(x) || natural(y))
+                {
+                    s.repr[v.index()] = Repr::WORD;
+                    break;
+                }
+                let mut used = v == target;
+                op.inputs(&s.operands, |x| used |= x == target);
+                if used {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_int(&mut self, v: Val, n: i64) {
+        let slot = self.ssa.code.iter_mut().rev().find(|c| c.0 == v);
+        slot.expect("a number").1 = Inst::Num(n);
+    }
+
+    /// Remove a value from the end of the block before `header`.
+    pub(crate) fn remove_last(&mut self, header: BlockId, v: Val) {
+        let before = &mut self.ssa.blocks[header.index() - 1];
+        before.code.end -= 1;
+        debug_assert_eq!(self.ssa.code[wide(before.code.end)].0, v);
+    }
+
+    fn current(&mut self) -> &mut Block {
+        self.ssa.blocks.last_mut().unwrap()
+    }
+
+    /// Start a block that takes no parameters.
+    #[inline]
+    pub(crate) fn start(&mut self) -> BlockId {
+        self.open_block(0)
+    }
+
+    // The last `params` values become the parameters.
+    #[inline]
+    fn open_block(&mut self, params: u32) -> BlockId {
+        let code = narrow(self.ssa.code.len());
+        let values = narrow(self.ssa.repr.len());
+        if let Some(prev) = self.ssa.blocks.last_mut() {
+            prev.code.end = code;
+        }
+        self.ssa.blocks.push(Block {
+            params: values - params..values,
+            code: code..code,
+            end: End::Return(Args::default()),
+        });
+        BlockId::new(self.ssa.blocks.len() - 1)
+    }
+
+    /// Join two arms that start at `yes` and `no`. The first arm ends where
+    /// the second starts, and the test comes just before the first. Without a
+    /// test, the blocks before the arms already branch to them.
+    /// Return the first result. Any others follow it.
+    #[inline]
+    pub(crate) fn join(
+        &mut self,
+        test: Val,
+        (yes, a): (BlockId, impl IntoIterator<Item = Val>),
+        (no, b): (BlockId, impl IntoIterator<Item = Val>),
+        types: impl IntoIterator<Item = Ty>,
+    ) -> Val {
+        let right = self.ssa.blocks.len() - 1;
+        let result = Val::new(self.ssa.repr.len());
+        for ty in types {
+            self.value(ty);
+        }
+        let (a, b) = (self.arguments(a), self.arguments(b));
+        debug_assert_eq!(a.len(), b.len());
+        debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
+        let join = self.open_block(narrow(a.len()));
+        if test != Val::NONE {
+            self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
+        }
+        self.ssa.blocks[no.index() - 1].end = End::Jump(join, a);
+        self.ssa.blocks[right].end = End::Jump(join, b);
+        result
+    }
+
+    /// The block that the next instruction goes to.
+    pub(crate) const fn block(&self) -> BlockId {
+        BlockId::new(self.ssa.blocks.len() - 1)
+    }
+
+    /// Go on only if a test succeeds. Return the block that ends with it, for
+    /// `otherwise` or `certain`.
+    pub(crate) fn check(&mut self, test: Val) -> BlockId {
+        let block = self.block();
+        let next = self.start();
+        self.ssa.blocks[block.index()].end = End::Branch(test, next, next);
+        block
+    }
+
+    /// Start the block that follows any of these failed checks. Return the
+    /// first block after the current one.
+    pub(crate) fn otherwise(&mut self, failed: impl ExactSizeIterator<Item = BlockId>) -> BlockId {
+        let first = BlockId::new(self.ssa.blocks.len());
+        let several = failed.len() > 1;
+        for block in failed {
+            let edge = self.start();
+            let End::Branch(_, _, no) = &mut self.ssa.blocks[block.index()].end else {
+                unreachable!("a check ends its block")
+            };
+            *no = edge;
+        }
+        // A block has either one branch to it or any number of jumps.
+        if several {
+            let next = self.start();
+            for edge in &mut self.ssa.blocks[first.index()..next.index()] {
+                edge.end = End::Jump(next, Args::default());
+            }
+        }
+        first
+    }
+
+    /// Remove a check that can't fail.
+    pub(crate) fn certain(&mut self, block: BlockId) {
+        let ssa = &mut self.ssa;
+        let block = &mut ssa.blocks[block.index()];
+        let End::Branch(test, next, _) = block.end else {
+            unreachable!("a check ends its block")
+        };
+        block.end = End::Jump(next, Args::default());
+        if let Some((&(v, Inst::Binary(_, _, n)), before)) = ssa.code[block.range()].split_last()
+            && v == test
+        {
+            let number = matches!(before.last(), Some(&(x, Inst::Num(_))) if x == n);
+            block.code.end -= 1 + u32::from(number);
+        }
+    }
+
+    /// End the current block by leaving with some values.
+    pub(crate) fn exit(&mut self, values: impl IntoIterator<Item = Val>) -> BlockId {
+        let args = self.arguments(values);
+        let block = self.block();
+        self.ssa.blocks[block.index()].end = End::Jump(block, args);
+        block
+    }
+
+    /// Start the block where these exits meet. Return its first parameter.
+    pub(crate) fn meet(&mut self, exits: &[BlockId], types: impl IntoIterator<Item = Ty>) -> Val {
+        let result = Val::new(self.ssa.repr.len());
+        for ty in types {
+            self.value(ty);
+        }
+        let join = self.open_block(narrow(self.ssa.repr.len() - result.index()));
+        for exit in exits {
+            let End::Jump(to, _) = &mut self.ssa.blocks[exit.index()].end else {
+                unreachable!("an exit ends its block")
+            };
+            *to = join;
+        }
+        result
+    }
+
+    // Move just the fresh fallback allocation and its stores past the
+    // bounds check. All expressions for its fields still run eagerly.
+    pub(crate) fn sink_record(&mut self, record: Val) {
+        let s = &mut self.ssa;
+        let [.., before, missing] = &mut s.blocks[..] else {
+            return;
+        };
+        let code = &mut s.code[before.range()];
+        if let Some(i) = code.iter().position(|&(v, _)| v == record)
+            && let [
+                (_, Inst::Host(Host::Record, _)),
+                stores @ ..,
+                (_, Inst::Binary(Bin::Ge, _, _)),
+            ] = &code[i..]
+            && stores.iter().all(|&(_, op)| match op {
+                Inst::Num(_) | Inst::Field(_, _) => true,
+                Inst::Store(p, _, _) => p == record,
+                _ => false,
+            })
+        {
+            code[i..].rotate_right(1);
+            before.code.end = before.code.start + narrow(i + 1);
+            missing.code.start = before.code.end;
+        }
+    }
+
+    pub(crate) fn select(&mut self, test: Val, yes: Val, no: Val, ty: Ty) -> Val {
+        self.branch(test, ty, |_, take| if take { yes } else { no })
+    }
+
+    pub(crate) fn branch(
+        &mut self,
+        test: Val,
+        ty: Ty,
+        mut arm: impl FnMut(&mut Self, bool) -> Val,
+    ) -> Val {
+        let yes = self.start();
+        let a = arm(self, true);
+        let no = self.start();
+        let b = arm(self, false);
+        self.join(test, (yes, [a]), (no, [b]), [ty])
+    }
+
+    /// Loop while the index is below `bound`. Return the header and the
+    /// index. The carried values follow the index.
+    pub(crate) fn loop_start(
+        &mut self,
+        bound: Val,
+        zero: Val,
+        carried: impl IntoIterator<Item = (Val, Ty)> + Clone,
+    ) -> (BlockId, Val) {
+        self.loops += 1;
+        let args = self.arguments(once(zero).chain(carried.clone().into_iter().map(|c| c.0)));
+        self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
+        let index = self.value(U64);
+        for (_, ty) in carried {
+            self.value(ty);
+        }
+        let header = self.open_block(narrow(args.len()));
+        let test = self.binary(Bin::Lt, index, bound, BOOL);
+        let body = self.start();
+        // The end of the loop sets the exit.
+        self.ssa.blocks[header.index()].end = End::Branch(test, body, header);
+        (header, index)
+    }
+
+    pub(crate) fn loop_end(
+        &mut self,
+        header: BlockId,
+        index: Val,
+        carried: impl IntoIterator<Item = Val>,
+    ) {
+        let one = self.int(1);
+        let next = self.binary(Bin::Add, index, one, U64);
+        self.loop_jump(header, next, carried);
+    }
+
+    pub(crate) fn loop_jump(
+        &mut self,
+        header: BlockId,
+        next: Val,
+        carried: impl IntoIterator<Item = Val>,
+    ) {
+        let args = self.arguments(once(next).chain(carried));
+        self.current().end = End::Jump(header, args);
+        let done = self.start();
+        let End::Branch(_, _, exit) = &mut self.ssa.blocks[header.index()].end else {
+            unreachable!()
+        };
+        *exit = done;
+        self.loops -= 1;
+    }
+}

@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 7, 11, 25
+change([], _) -> []
+change([x, *xs], g) -> [g(x), g(x), *change(xs, g)]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  "${change(xs, |x| x + n).sum()}"
+))

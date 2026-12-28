@@ -1,0 +1,4 @@
+main!(host) -> host.run!(|{args}| (
+  root = if -4.0.sqrt() < 0.0 then 1 else 2
+  "${-1.max(2)} ${(-1).max(2)} ${-3.add(4)} ${root}"
+))

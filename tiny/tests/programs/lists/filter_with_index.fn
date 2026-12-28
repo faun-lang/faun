@@ -1,0 +1,8 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|x| x + n).keep_if(|x| x % 3 != 0).map(|x| x * 2)
+  ys = xs.with_index().keep_if(|(k, _)| k % 2 == 0).map(|(k, x)| k + x)
+  zs = ys.map2(xs, |x, y| x + y)
+  "${xs.size()} ${ys.size()} ${zs.sum()}"
+))

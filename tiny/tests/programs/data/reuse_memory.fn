@@ -1,0 +1,40 @@
+# Each phase allocates cells of another size, so later ones reuse the memory.
+# run: 0, 3, 4000, 60000
+One : [End1, One(Nat, One)]
+Two : [End2, Two(Nat, Nat, Two)]
+Six : [End6, Six(Nat, Nat, Nat, Nat, Nat, Six)]
+
+one : (Nat, One) -> One
+one(0, rest) -> rest
+one(n, rest) -> one(n - 1, One(n, rest))
+
+two : (Nat, Two) -> Two
+two(0, rest) -> rest
+two(n, rest) -> two(n - 1, Two(n, n + 1, rest))
+
+six : (Nat, Six) -> Six
+six(0, rest) -> rest
+six(n, rest) -> six(n - 1, Six(n, 1, 2, 3, 4, rest))
+
+sum1 : (One, Nat) -> Nat
+sum1(End1, n) -> n
+sum1(One(a, rest), n) -> sum1(rest, n + a)
+
+sum2 : (Two, Nat) -> Nat
+sum2(End2, n) -> n
+sum2(Two(a, b, rest), n) -> sum2(rest, n + a + b)
+
+sum6 : (Six, Nat) -> Nat
+sum6(End6, n) -> n
+sum6(Six(a, _, _, _, b, rest), n) -> sum6(rest, n + a + b)
+
+copy : One -> One
+copy(End1) -> End1
+copy(One(a, rest)) -> One(a, copy(rest))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${List.range(20).map(|i| sum1(one(n, One(i, End1)), 0)).sum()} ${
+      List.range(20).map(|i| sum2(two(n, Two(i, i, End2)), 0)).sum()} ${
+      List.range(20).map(|i| sum6(six(n, End6), i)).sum()} ${sum1(copy(one(n, End1)), 0)}"
+))

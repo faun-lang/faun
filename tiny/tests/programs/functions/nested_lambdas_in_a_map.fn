@@ -1,0 +1,4 @@
+# count: 0, 1, 5
+apply(f, x) -> f(x)
+score(n) -> List.range(4).map(|x| apply(|y| apply(|z| x + y + z + n, 3), 2)).sum()
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))

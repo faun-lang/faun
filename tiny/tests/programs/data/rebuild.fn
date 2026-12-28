@@ -1,0 +1,11 @@
+# count: 0, 1, 2, 3, 6, 8, 16
+Tree : [Empty, Node(Nat, Tree, Tree)]
+
+tree(n) -> if n == 0 then Empty else Node(n, tree(n - 1), tree(n - 1))
+raise(Empty, _) -> Empty
+raise(Node(x, l, r), by) -> Node(x + by, raise(l, by), raise(r, by))
+sum(Empty) -> 0
+sum(Node(x, l, r)) -> x + sum(l) + sum(r)
+check(t) -> sum(raise(t, 3)) + sum(t)
+
+main!(h) -> h.exit!(U8.wrap(check(tree(h.args!().size()))))

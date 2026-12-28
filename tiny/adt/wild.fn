@@ -1,7 +1,0 @@
-Tree : [Empty, Node(Tree, Tree)]
-
-tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
-height(Empty) -> 0
-height(Node(_, right)) -> 1 + height(right)
-
-main!(h) -> h.exit!(U8.wrap(height(tree(h.args!().size()))))

@@ -1,0 +1,11 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+base : U64
+base = 0x8000000000000000
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  x = F64.round_of_nat(n) - 1.75
+  y = F64.round_of_u64(base + U64.wrap(n) + 1024) - F64.round_of_u64(base)
+  a = x.integer_part().ok_or(11)
+  b = x.integer_part().try_map(Nat.from_int).ok_or(23)
+  "${a} ${b} ${y.integer_part().ok_or(0)} ${(1.0 / 0.0).integer_part().ok_or(13)}"
+))

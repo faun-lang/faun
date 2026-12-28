@@ -1,5 +1,0 @@
-inc(x) -> x + 1
-twice(x) -> x * 2
-usefive : (Nat -> Nat, Nat, Nat, Nat, Nat, Nat) -> Nat
-usefive(f, a, b, c, d, e) -> f(a) + b * 2 + c * 3 + d * 4 + e * 5
-main!(h) -> h.exit!(U8.wrap(usefive(twice, h.args!().size(), 2, usefive(inc, 5, 4, 3, 2, 1), 4, 5)))

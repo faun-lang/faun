@@ -1,7 +1,0 @@
-Chain : [End, Link(Nat, Chain)]
-
-chain(n, rest) -> if n == 0 then rest else chain(n - 1, Link(n, rest))
-total(End, acc) -> acc
-total(Link(x, rest), acc) -> total(rest, acc + x)
-
-main!(h) -> h.exit!(U8.wrap(total(chain(h.args!().size() * 10007, End), 0)))

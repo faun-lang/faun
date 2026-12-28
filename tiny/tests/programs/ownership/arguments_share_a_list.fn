@@ -1,0 +1,13 @@
+# Two arguments can be aliases even when only the first is updated.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+stretch : (List(Nat), List(Nat), Nat) -> List(Nat)
+stretch(out, _, 0) -> out
+stretch(out, source, n) ->
+  stretch(out.append(n).concat(source.slice(0, 2)), source, n - 1)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(n, 3)
+  ys = stretch(xs, xs, n % 5).concat([n + 1])
+  doubled = ys.concat(ys)
+  "${xs.sum()} ${ys.sum()} ${doubled.sum()} ${doubled.size()}"
+))

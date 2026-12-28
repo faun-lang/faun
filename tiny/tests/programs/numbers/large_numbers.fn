@@ -1,0 +1,42 @@
+# Large numbers in sums, tuples, fallible folds and compared lists.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Item : [Gap, One(Nat), Two(Int, U8), Real(F64)]
+
+step : (Nat, Item) -> Result(Nat, [Limit])
+step(total, x) -> x is (
+  One(k) then Ok(total * total + k)
+  Two(a, b) then Ok(total + b.to_nat())
+  _ if total > 1000000000000000000000000000000000000000 then Error(Limit)
+  _ then Ok(total + 1)
+)
+
+signed : Item -> Int
+signed(x) -> x is (
+  Two(a, b) then a * a * a - 5
+  _ then 0
+)
+
+three : Nat -> (Nat, Nat, Nat)
+three(i) -> (i * 3000000000000000000, i, i * i * 5000000000000000000)
+
+head : List(Nat) -> Nat
+head([]) -> 7
+head([0, *]) -> 8
+head([x, *]) -> x
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  big = 4000000000000000000 * n
+  xs = [big, n, big * big]
+  ys = List.range(3).map(|i| if i == 0 then big if i == 1 then n else big * big)
+  zs = ys.set(2, big * big + 1)
+  items = [Gap, One(big), Two(Int.of_nat(0) - Int.of_nat(big), 200), Gap]
+  a = items.try_fold(big, step).ok_or(3)
+  b = items.try_fold(big * big, step).ok_or(3)
+  c = items.map(signed).sum()
+  (k, (p, q, r)) = n.times((1, (0, 0, 0)), |(i, (x, y, z))| (
+    (u, v, w) = three(i)
+    (i + 1, (x + u, y + v, z + w))
+  ))
+  same = (xs == ys).select(1, 0) + (xs == zs).select(2, 0) + (xs != zs).select(4, 0)
+  "${same} ${a} ${b} ${c} ${k} ${p} ${q} ${r} ${head(xs.reverse())} ${head(ys)}"
+))

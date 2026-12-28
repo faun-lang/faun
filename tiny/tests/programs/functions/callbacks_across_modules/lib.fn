@@ -1,0 +1,4 @@
+export {base}
+import loop {repeat}
+step(x) -> x + 1
+base(n) -> repeat(step, n, 2)

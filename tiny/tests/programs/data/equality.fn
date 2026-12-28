@@ -1,0 +1,22 @@
+# run: 0, 1, 2, 4, 5, 10, 11
+Truth : [Free, Set(Bool), Many(Nat, Nat)].(
+  equals : (Truth, Truth) -> Bool
+)
+Mod : [Zero, Rest(Nat)].(
+  equals : (Mod, Mod) -> Bool
+  equals(a, b) -> a.value() % 5 == b.value() % 5
+
+  value : Mod -> Nat
+  value(Zero) -> 0
+  value(Rest(n)) -> n
+)
+
+truth : Nat -> Truth
+truth(n) if n % 3 == 0 then Free
+truth(n) -> if n % 3 == 1 then Set(n % 2 == 0) else Many(n, 18446744073709551616 * n)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${truth(n) == Free} ${truth(n) == Set(True)} ${truth(n) != Many(2, 36893488147419103232)} ${
+      List.range(n).map(truth).count(|t| t == truth(n + 3))} ${Rest(n) == Zero} ${Rest(n) != Rest(6)}"
+))

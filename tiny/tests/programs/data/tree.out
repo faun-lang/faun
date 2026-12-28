@@ -1,0 +1,14 @@
+> 0 arguments
+exit 1
+> 1 arguments
+exit 3
+> 2 arguments
+exit 7
+> 3 arguments
+exit 15
+> 6 arguments
+exit 127
+> 8 arguments
+exit 255
+> 17 arguments
+exit 255

@@ -1,0 +1,15 @@
+# Each call can forward one field unchanged across the loop back edge.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+State = {values: List(Nat), flags: List(Bool)}
+advance : (State, Nat) -> State
+advance(s, i) ->
+  if i % 2 == 0 then {values: s.values.set(i % 4, i + 1), *s}
+  else {flags: s.flags.set((i / 2) % 4, i % 3 == 1), *s}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  initial = {values: List.repeat(n, 4), flags: List.repeat(False, 4)}
+  state = List.range(n).fold(initial, advance)
+  saved = state.flags
+  final = List.range(7).fold(state, advance)
+  "${saved.count(|x| x)} ${final.values.sum()} ${final.flags.count(|x| x)} ${initial.values.sum()}"
+))

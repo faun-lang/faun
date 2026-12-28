@@ -1,0 +1,4 @@
+# An earlier ordinary call can queue an untyped callback before the map needs it.
+# count: 0, 1, 4, 12
+twice(x) -> x * 2
+main!(h) -> h.exit!(U8.wrap(twice(3) + List.range(h.args!().size()).map(twice).sum()))

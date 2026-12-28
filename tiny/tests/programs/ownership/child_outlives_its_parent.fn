@@ -1,0 +1,14 @@
+# A separate call can keep a child after its parent has been consumed.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Rows = List(List(Nat))
+get : (Rows, Nat) -> List(Nat)
+get(rows, i) -> rows.get(i).ok_or([])
+change : (Rows, Nat) -> Rows
+change(rows, i) -> rows.update(i, .append(11))
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  rows = List.range(3).map(|i| List.repeat(i + n, 3))
+  first = get(rows, n % 3)
+  updated = change(rows, n % 3)
+  "${updated.flatten().sum()} ${first.size()} ${first.sum()}"
+))

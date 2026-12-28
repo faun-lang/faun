@@ -1,0 +1,2 @@
+# count: 0, 1, 2, 3, 6, 10
+main!(h) -> h.exit!(U8.wrap((h.args!().size() + 5) * 7 - 3))

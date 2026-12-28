@@ -1,0 +1,10 @@
+# input: "\n::\na::b\nc::\n::d\n::::\nno\n:123::x:"
+parts : Str -> Str
+parts(s) -> s.split("::") is (
+  [a, b] then "${b}/${a}"
+  _ then "other"
+)
+main!(host) -> (
+  done = host.stdin.map_lines!(host.stdout, parts)
+  host.exit!(if done.is_ok() then 0 else 1)
+)

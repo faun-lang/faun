@@ -1,0 +1,12 @@
+# One iteration can put the same new child in both slots of the next iteration.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat(n, 3)
+  (a, b) = 4.times((xs, xs), |(left, right)| (
+    row = left.append(right.sum())
+    (row, row)
+  ))
+  ys = a.set(0, 9)
+  "${ys.sum()} ${b.sum()} ${xs.sum()}"
+))

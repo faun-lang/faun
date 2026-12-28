@@ -1,0 +1,11 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  seed = List.repeat([], 3)
+  rows = List.range(n).fold(seed, |r, i| (
+    j = i % 4
+    r.update(j, .append(i)).update(j, .append(i))
+  ))
+  old = seed.update(1, .append(n))
+  "${old.flatten().sum()} ${rows.flatten().sum()} ${rows.flatten().size()}"
+))

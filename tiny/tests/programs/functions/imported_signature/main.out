@@ -1,0 +1,6 @@
+> 0 arguments
+exit 2
+> 2 arguments
+exit 4
+> 5 arguments
+exit 7

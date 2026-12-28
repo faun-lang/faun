@@ -1,0 +1,39 @@
+# error: invalid or unsupported expression in result at byte 24
+result(xs) -> xs.filter(|x| x > 1).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: cannot mix Bool and integer in result at byte 35
+result(xs) -> xs.keep_if(|x| x + 1).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: expected an integer in result at byte 38
+result(xs) -> xs.map(|x| x > 0).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: unknown name missing in result at byte 36
+result(xs) -> xs.map(|x| x + missing).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: expected an integer in result at byte 27
+result(xs) -> [True].sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: incompatible list types in result at byte 22
+result(xs) -> [1] + 2
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: expected a scalar value in result at byte 34
+result(xs) -> xs.map(|x| [x]).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: invalid or unsupported expression in result at byte 27
+result(xs) -> xs.keep_if(|x, y| True).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: cannot mix Bool and integer in result at byte 30
+result(xs) -> List.range(False).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
+
+# error: expected an integer in result at byte 32
+result(xs) -> xs.map(|x| x + 1)
+main!(h) -> h.exit!(U8.wrap(result(List.range(5))))

@@ -1,0 +1,14 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+base = 12
+width = base / 3 + 1
+items = [1, 2, 3]
+pick : List(Nat) -> List(Nat)
+pick(_) -> items
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = pick([5])
+  ys = xs.update(n, |x| x + width).set(2, n)
+  zs = xs.swap(0, 2).append(11)
+  delta = (Int.of_nat(n) - Int.of_nat(width)).abs()
+  "${xs.sum()} ${ys.sum()} ${zs.first().ok_or(0)} ${delta}"
+))

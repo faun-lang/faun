@@ -1,0 +1,217 @@
+# error: expected a record in tree at byte 116
+Tree : [Empty, Node(Tree, Bool)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+size(Empty) -> 0
+size(Node(left, right)) -> 1 + size(left) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: duplicate binding left in size at byte 155
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+size(Empty) -> 0
+size(Node(left, left)) -> 1 + size(left) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: expected an integer in size at byte 139
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+size(Empty) -> Empty
+size(Node(left, right)) -> 1 + size(left) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: missing clause in size at byte 176
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+
+size(Node(left, right)) -> 1 + size(left) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: unreachable clause in size at byte 197
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+size(Node(a, b)) -> 0
+size(Node(left, right)) -> 1 + size(left) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: expected a record in size at byte 171
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+size(Empty) -> 0
+size(Node(left, right)) -> 1 + left + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: expected a record in size at byte 174
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+size(Empty) -> 0
+size(Node(left, right)) -> 1 + size(0) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: invalid or unsupported expression in size at byte 149
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+size(Empty) -> 0
+size(Node(left)) -> 1 + size(left) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: invalid or unsupported expression in tree at byte 89
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(Empty)
+size(Empty) -> 0
+size(Node(left, right)) -> 1 + size(left) + size(right)
+
+main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
+
+# error: expected a scalar value in main! at byte 0
+Tree : [E, N(Tree)] main!(h) -> h.exit!(U8.wrap(if mk(1) == mk(1) then 1 else 0)) mk(n) -> E
+
+# error: duplicate binding a in main! at byte 152
+Token : [Gap, One(Nat), Two(Nat, Nat)]
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${Two(2, 3) is (Two(a, a) then a _ then 9)}"
+))
+
+# error: missing clause in main! at byte 157
+Token : [Gap, One(Nat), Two(Nat, Nat)]
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${Two(2, 3) is (One(a) then a)}"
+))
+
+# error: expected Nat in main! at byte 775
+Tree(a) : [Empty, Node(Tree(a), a, Tree(a))].(
+  insert : (Tree(a), a) -> Tree(a) where Ordered(a)
+  insert(Empty, item) -> Node(Empty, item, Empty)
+  insert(tree is Node(left, here, right), item)
+    if item < here then Node(left.insert(item), here, right)
+    if item > here then Node(left, here, right.insert(item))
+    else tree
+
+  size : Tree(a) -> Nat
+  size(Empty) -> 0
+  size(Node(left, _, right)) -> left.size() + 1 + right.size()
+
+  height : Tree(a) -> Nat
+  height(Empty) -> 0
+  height(Node(left, _, right)) -> 1 + left.height().max(right.height())
+)
+sum : Tree(Nat) -> Nat
+sum(Empty) -> 0
+sum(Node(a, x, b)) -> sum(a) + x + sum(b)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  tree = Node(Empty, 1, Empty).insert("a")
+  "${tree.size()}"
+))
+
+# error: expected Nat in main! at byte 771
+Tree(a) : [Empty, Node(Tree(a), a, Tree(a))].(
+  insert : (Tree(a), a) -> Tree(a) where Ordered(a)
+  insert(Empty, item) -> Node(Empty, item, Empty)
+  insert(tree is Node(left, here, right), item)
+    if item < here then Node(left.insert(item), here, right)
+    if item > here then Node(left, here, right.insert(item))
+    else tree
+
+  size : Tree(a) -> Nat
+  size(Empty) -> 0
+  size(Node(left, _, right)) -> left.size() + 1 + right.size()
+
+  height : Tree(a) -> Nat
+  height(Empty) -> 0
+  height(Node(left, _, right)) -> 1 + left.height().max(right.height())
+)
+sum : Tree(Nat) -> Nat
+sum(Empty) -> 0
+sum(Node(a, x, b)) -> sum(a) + x + sum(b)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  total = sum(Node(Empty, "a", Empty))
+  "${total}"
+))
+
+# error: expected a record in or at byte 605
+Option(a) : [None, Some(a)]
+Pair(a, b) : [Pair(a, b)].(
+  swap : Pair(a, b) -> Pair(b, a)
+  swap(Pair(x, y)) -> Pair(y, x)
+)
+Stack(a) : [Bottom, Push(a, Stack(a))].(
+  fold : (Stack(a), b, (b, a) -> b) -> b
+  fold(Bottom, state, _) -> state
+  fold(Push(x, rest), state, step) -> rest.fold(step(state, x), step)
+
+  of_list : List(a) -> Stack(a)
+  of_list(xs) -> xs.fold(Bottom, |s, x| Push(x, s))
+
+  map : (Stack(a), a -> b) -> Stack(b)
+  map(Bottom, _) -> Bottom
+  map(Push(x, rest), change) -> Push(change(x), rest.map(change))
+)
+Rose(a) : [Rose(a, List(Rose(a)))]
+
+or(None, y) -> y
+or(Some(x), _) -> x
+
+find : (Stack(a), a -> Bool) -> Option(a)
+find(Bottom, _) -> None
+find(Push(x, rest), test) -> if test(x) then Some(x) else find(rest, test)
+
+rose : Nat -> Rose(Nat)
+rose(n) -> Rose(n, List.range(n).map(rose))
+
+total(Rose(x, children)) -> x + children.map(total).sum()
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${or(Some(1), Some(2))}"
+))
+
+# error: expected a record in grow at byte 74
+Box(a) : [Box(a)]
+grow(n, b) -> if n == 0 then 0 else grow(n - 1, Box(b))
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${grow(n, Box(n))}"
+))
+
+# error: missing clause in f at byte 131
+Shape : [Circle(Nat), Square(Nat)]
+Scene : [Blank, Layer(Shape, Scene)]
+f : Scene -> Nat
+f(Blank) -> 0
+f(Layer(Circle(r), _)) -> r
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${f(Blank)}"
+))
+
+# error: expected a record in main! at byte 158
+A : [One(Nat)]
+B : [Two(Nat)]
+f : A -> Nat
+f(One(n)) -> n
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${f(Two(n))}"
+))

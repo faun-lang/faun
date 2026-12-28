@@ -1,0 +1,362 @@
+//! Load each sibling once. Link imports after indexing every module so
+//! cycles can refer to functions whose bodies have not yet been read.
+use crate::{
+    Emitter, Target, front,
+    index::{Index, index},
+};
+use faun_syntax::ast::{Export, Exposure, Imported, Item, Module, Name};
+use faun_syntax::lex::{self, Kind, Token};
+use rustc_hash::FxHashMap;
+use std::{
+    borrow::Cow,
+    fs,
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Default)]
+pub(super) struct Package<'a> {
+    paths: Vec<PathBuf>,
+    files: Vec<File<'a>>,
+    imports: Vec<(usize, usize, Name, Exposure)>,
+    exports: Vec<(usize, Export)>,
+}
+
+struct File<'a> {
+    source: Cow<'a, str>,
+    tokens: Vec<Token>,
+    body: usize,
+    parsed: Option<Box<Module>>,
+}
+
+#[cfg(test)]
+fn syntax(path: &Path, source: &str) -> Result<(Module, Vec<Token>)> {
+    faun_syntax::parse_with_tokens(source).map_err(|errors| diagnostic(path, &errors))
+}
+
+pub(super) fn diagnostic(path: &Path, errors: &[faun_syntax::SyntaxError]) -> String {
+    let error = &errors[0];
+    let pos = error.span.start;
+    format!("{} at byte {pos}: {}", path.display(), error.message.text)
+}
+
+pub(super) fn load<'a>(root: &str, text: &'a str) -> Result<Package<'a>> {
+    let mut package = Package::default();
+    package.paths.push(PathBuf::from(root));
+    package.add(Cow::Borrowed(text))?;
+    while package.files.len() < package.paths.len() {
+        let path = &package.paths[package.files.len()];
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        package.add(Cow::Owned(text))?;
+    }
+    Ok(package)
+}
+
+impl<'a> Package<'a> {
+    /// Compile a package. Counting references doesn't support every use of a
+    /// recursive type, so an error starts again without it.
+    pub(super) fn compile(&self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
+        let files = self.index(false)?;
+        let result = compile(&files, target);
+        if result.is_ok() || files.iter().all(|f| f.data.is_none()) {
+            return result;
+        }
+        compile(&self.index(true)?, target)
+    }
+
+    fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
+        let id = self.files.len();
+        let mut tokens = lex::lex(&source).map_err(|e| e.to_string())?;
+        let mut body = 0;
+        let mut parsed = None;
+        if let Some(last) = tokens
+            .iter()
+            .rposition(|t| matches!(t.kind, Kind::KwImport | Kind::KwExport))
+        {
+            if let Some((header, end)) = faun_syntax::module_header(&source, &tokens)
+                && end > last
+            {
+                self.link_names(id, &source, &header)?;
+                body = end;
+            } else {
+                // Directives interleaved with definitions need the full grammar.
+                let (module, original) = faun_syntax::parse_tokens(&source, tokens)
+                    .map_err(|errors| diagnostic(&self.paths[id], &errors))?;
+                self.link_names(id, &source, &module)?;
+                tokens = original;
+                parsed = Some(Box::new(module));
+            }
+        }
+        self.files.push(File {
+            source,
+            tokens,
+            body,
+            parsed,
+        });
+        Ok(())
+    }
+
+    fn link_names(&mut self, id: usize, source: &str, ast: &Module) -> Result<()> {
+        for item in &ast.items {
+            match item {
+                Item::Exports(list) => self
+                    .exports
+                    .extend(ast.tree[list.exports].iter().map(|&e| (id, e))),
+                Item::Import(import) => {
+                    let [name] = ast.tree[import.path] else {
+                        return Err("expected a sibling import".into());
+                    };
+                    let Imported::Names(names) = import.imported else {
+                        return Err("expected an explicit list of imported names".into());
+                    };
+                    let path = self.paths[0].with_file_name(format!("{}.fn", name.text(source)));
+                    let paths = &mut self.paths;
+                    let from = paths.iter().position(|p| *p == path).unwrap_or_else(|| {
+                        paths.push(path);
+                        paths.len() - 1
+                    });
+                    self.imports
+                        .extend(ast.tree[names].iter().map(|&e| (id, from, name, e)));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// `general` stores every declared type in the same way.
+    pub(super) fn index(&self, general: bool) -> Result<Vec<Index<'_>>> {
+        let mut scopes = Vec::with_capacity(self.files.len());
+        let mut base = 0;
+        let mut record_base = crate::check::RECORD;
+        for (file, path) in self.files.iter().zip(&self.paths) {
+            let source = &file.source;
+            let tokens = &file.tokens[file.body..];
+            let scope = if file.parsed.is_none()
+                && let Some(scope) = index(source, tokens, base, path, record_base, general)
+            {
+                scope
+            } else {
+                let mut scope = Index::new(source, tokens, base, record_base, general);
+                scope.names.reserve(tokens.len() / 16);
+                scope.read(tokens, file.parsed.as_deref(), path, Vec::new())?;
+                scope
+            };
+            base += scope.defs.len();
+            record_base += crate::ssa::narrow(scope.records.len());
+            scopes.push(scope);
+        }
+        if scopes.iter().filter(|s| s.data.is_some()).count() > 1 {
+            return self.index(true);
+        }
+
+        self.link(&mut scopes)?;
+        Ok(scopes)
+    }
+
+    fn link(&self, scopes: &mut [Index<'_>]) -> Result<()> {
+        let mut public = FxHashMap::default();
+        for &(id, export) in &self.exports {
+            let scope = &scopes[id];
+            let name = export.name.text(scope.source);
+            let def = *scope
+                .names
+                .get(name)
+                .ok_or_else(|| format!("unknown export {name}"))?;
+            if export.constructors || public.insert((id, name), def).is_some() {
+                return Err(format!("invalid export {name}"));
+            }
+        }
+        for &(id, from, origin, item) in &self.imports {
+            let scope = &mut scopes[id];
+            let local = item.local.text(scope.source);
+            let name = item.exported.text(scope.source);
+            let def = *public
+                .get(&(from, name))
+                .ok_or_else(|| format!("{} does not export {name}", origin.text(scope.source)))?;
+            if item.constructors || scope.names.insert(local, def).is_some() {
+                return Err(format!("invalid import {local}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn compile(files: &[Index<'_>], target: &dyn Target) -> Result<Box<dyn Emitter>> {
+    let mut emitter = target.begin(files[0].source.len());
+    check(files, &mut *emitter)?;
+    Ok(emitter)
+}
+
+/// Emit every function that the program reaches, and check the syntax of the rest.
+pub(super) fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> Result<()> {
+    validate(files, front::check(files, emitter))
+}
+
+// Check any syntax the checker did not reach, including after a type error.
+fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
+    for file in files {
+        let Some((path, count)) = file.unchecked else {
+            continue;
+        };
+        if let Ok(heads) = &result {
+            let heads = &heads[file.base..file.base + count];
+            let Some(first) = heads.iter().position(|&h| h == 0) else {
+                continue;
+            };
+            // Skip everything between unvisited bodies, including signatures.
+            let missing = (first..count).filter(|&i| heads[i] == 0).map(|i| {
+                let d = file.defs[i];
+                d.start()..d.end()
+            });
+            let mut start = 0;
+            let end = file.tokens.len() - 1;
+            let skip = missing.chain(std::iter::once(end..end)).filter_map(|body| {
+                let range = start..body.start;
+                start = body.end;
+                (!range.is_empty()).then_some(range)
+            });
+            if faun_syntax::try_batches(file.source, &file.tokens, skip, |_| {}) {
+                continue;
+            }
+        }
+        faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
+            .map_err(|errors| diagnostic(path, &errors))?;
+    }
+    result.map(|_| ())
+}
+
+#[test]
+fn validate_unused_syntax_before_emitting() {
+    let source = "Row = {value: Nat} first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
+    assert_eq!(build(source).unwrap().functions.len(), 1);
+    assert!(build(&source.replace("[x, *]", "[x,")).is_err());
+    assert!(build(&format!("{source} import missing")).is_err());
+}
+
+#[test]
+fn list_pattern_fallback_keeps_the_lexers_tokens() {
+    let source = "first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
+    let package = load("test.fn", source).unwrap();
+    assert!(package.files[0].parsed.is_none());
+    let original = package.files[0].tokens.as_ptr();
+    let files = package.index(false).unwrap();
+    assert_eq!(files[0].tokens.as_ptr(), original);
+    assert_eq!(files[0].defs.len(), 2);
+}
+
+#[test]
+fn validate_skipped_clauses_and_prioritize_syntax_errors() {
+    let duplicate = "f(x) if True then x else 0 f(y) -> y main!(h) -> h.exit!(1)";
+    assert!(build(duplicate).unwrap_err().contains("duplicate"));
+    let invalid = "f(x) -> (x + ) main!(h) -> h.exit!(U8.wrap(missing(1)))";
+    let expected = syntax(Path::new("test.fn"), invalid).err().unwrap();
+    assert_eq!(build(invalid).unwrap_err(), expected);
+}
+
+#[cfg(test)]
+fn build(source: &str) -> Result<crate::verify::Program> {
+    crate::verify::build("test.fn", source)
+}
+
+#[test]
+fn validate_reached_bodies() {
+    let pattern = "Tree : [Empty, Node(Tree, Tree)] f(True) -> 1 f(False) -> 0 main!(h) -> h.exit!(U8.wrap(f(True)))";
+    build(pattern).unwrap();
+    let chain = format!("List.range(1){}.size()", ".reverse()".repeat(1000));
+    for body in [
+        "List.range(x).map(|x| x + 1).sum()",
+        "List.range(x).fold(0, |a, a| a)",
+        "List.range(x).map(|y| (x = x + 1 x + y)).sum()",
+        "x << 1 + 2",
+        "x ^ 2 & 1",
+        "if True return 1 2",
+        "if 1e10001 < 0.1 then 1 else 0",
+        "x # \u{202e}",
+        &chain,
+    ] {
+        let source = format!("f(x) -> {body}\nmain!(h) -> h.exit!(U8.wrap(f(1)))");
+        assert!(build(&source).is_err());
+    }
+}
+
+#[test]
+fn mixed_files_defer_bodies_independently_of_their_signatures() {
+    let source = "export {a}
+                  Row = {value: Nat}
+                  Rows = List(Row)
+                  size : Nat
+                  size = 3
+                  read : Row -> Nat
+                  read(row) -> row.value
+                  a(x) -> x + 1
+                  b(x) -> (y = a(x) y * 2)
+                  c : (Int, Int) -> Int
+                  c(x, y) -> x + y
+                  keep([], _) -> []
+                  keep([x, *xs], f) if f(x) then [x, *keep(xs, f)] else keep(xs, f)
+                  unused(x) -> missing(x)
+                  main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
+    let package = load("test.fn", source).unwrap();
+    let files = package.index(false).unwrap();
+    let file = &files[0];
+    let (_, deferred) = file.unchecked.unwrap();
+    assert_eq!(deferred, 6);
+    let signature = |name: &str| file.signature(file.defs[file.names[name].index()]).unwrap();
+    assert_eq!(signature("read").args.len(), 1);
+    assert_eq!(signature("c").args.len(), 2);
+    assert!(file.names["b"].index() < deferred);
+    build(source).unwrap();
+    for bad in [
+        source.replace("value: Nat", "value:"),
+        source.replace("size = 3", "size = 3 +"),
+        source.replace("row.value", "row."),
+        source.replace("missing(x)", "(x + )"),
+        source.replace("keep(xs, f)", "keep(xs, +)"),
+        source.replace("y * 2", "y *"),
+        source.replace("(Int, Int)", "(Int, Int, Int)"),
+        source.replace("b(x)", "b(x) -> x b(x)"),
+    ] {
+        assert!(build(&bad).is_err());
+    }
+}
+
+#[test]
+fn reject_bad_literals_in_deferred_bodies() {
+    for bad in [
+        r#""\q""#,
+        r#""a${1}\q""#,
+        r"'\q'",
+        "1e10001",
+        "1 # \u{202e}",
+    ] {
+        let source = format!("unused(x) -> {bad}\nmain!(h) -> h.exit!(1)");
+        let expected = syntax(Path::new("test.fn"), &source).unwrap_err();
+        assert_eq!(build(&source).unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn interleaved_directives_still_use_the_full_grammar() {
+    let source = "f(x) -> x export {f} main!(h) -> h.exit!(1)";
+    let package = load("test.fn", source).unwrap();
+    assert!(package.files[0].parsed.is_some());
+    build(source).unwrap();
+    assert!(build("export {f f(x) -> x main!(h) -> h.exit!(1)").is_err());
+}
+
+#[test]
+fn defer_lambda_arguments_and_check_ignored_bodies() {
+    let source = "apply(f, x) -> f(x)
+                  ignore(_, x) -> x
+                  run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
+                  main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
+    let package = load("test.fn", source).unwrap();
+    let files = package.index(false).unwrap();
+    assert_eq!(files[0].unchecked.unwrap().1, 4);
+    assert_eq!(files[0].defs.len(), 7);
+    build(source).unwrap();
+    assert!(build(&source.replace("missing(z)", "z + ")).is_err());
+    assert!(build(&format!("{source} # \u{202e}")).is_err());
+}

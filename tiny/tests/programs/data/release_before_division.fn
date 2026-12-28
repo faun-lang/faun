@@ -1,0 +1,9 @@
+# Release a parameter just before the division.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+Tree : [Empty, Node(Int, Tree, Tree)]
+left : (Tree, Int, Int) -> Int
+left(_, x, y) -> x % y
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${left(Empty, 7, Int.of_nat(n) + 3)}"
+))

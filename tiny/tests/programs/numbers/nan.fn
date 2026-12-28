@@ -1,0 +1,8 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  x = 0.0 / 0.0
+  y = -x
+  z = F64.round_of_nat(n)
+  "${(x == y).select(1, 0)} ${(x != y).select(1, 0)} ${(x > z).select(1, 0)} ${(-0.0 < z).select(1, 0)}"
+))

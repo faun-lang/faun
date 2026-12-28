@@ -1,9 +1,0 @@
-Tree : [Empty, Node(Tree, Tree)]
-
-both(t) -> Node(t, t)
-shared(depth) -> if depth == 0 then Empty else both(shared(depth - 1))
-size(Empty) -> 0
-size(Node(left, right)) -> 1 + size(left) + size(right)
-twice(t) -> size(t) + size(t)
-
-main!(h) -> h.exit!(U8.wrap(twice(shared(h.args!().size()))))

@@ -1,0 +1,11 @@
+# count: 0, 1, 2, 3, 6, 10
+Tree : [Empty, Node(Nat, Tree, Tree)]
+
+increment : Nat -> Nat
+increment(x) -> x + 1
+
+fold : (Tree, Nat -> Nat) -> Nat
+fold(Empty, _) -> 0
+fold(Node(x, l, r), f) -> f(x) + fold(l, f) + fold(r, f)
+
+main!(h) -> h.exit!(U8.wrap(fold(Node(h.args!().size(), Empty, Empty), increment)))

@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 7, 11, 25
+reduce([], initial, _) -> initial
+reduce([x, *xs], s, g) -> reduce(xs, s, g)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  "${reduce(xs, 2, |s, x| 2 * s + x)}"
+))

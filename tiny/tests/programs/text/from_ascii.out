@@ -1,0 +1,17 @@
+> ""
+> "\n"
+
+> "\n\n"
+
+
+> "one\ntwo\r\n\nend\r"
+one
+two
+
+end\r
+> "a\0b\nc"
+a\0b
+c
+> "🦌🐾\ncafé"
+other
+other

@@ -1,0 +1,16 @@
+# These indices pass 2^61, 2^63 and 2^64.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(9).map(|k| k + n)
+  big = 1152921504606846976
+  sizes = [0, 1, 2, 3, big, big * 2, big * 8, big * 15, big * 16, big * big * n]
+  total = List.range(100).fold(0, |sum, i| (
+    a = sizes.get(i / 10).ok_or(0)
+    b = sizes.get(i % 10).ok_or(0)
+    product = a * b
+    ys = xs.set(a * b + 1, 50).update(b * 3 + a * n, |x| x + 7)
+    sum * 31 + ys.sum() + xs.get(a * b + a).ok_or(77) + xs.get(product + 2).ok_or(product)
+  ))
+  "${total}"
+))

@@ -1,0 +1,12 @@
+# run: 0, 3
+Maybe(a) : [Nothing, Just(a)]
+get : (Maybe(a), a) -> a
+get(Just(x), _) -> x
+get(Nothing, d) -> d
+choose(n) -> if n > 2 then Just([n, n]) else Just([])
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  empty = List.range(n).fold(Nothing, |_, i| Just(i))
+  "${get(empty, 7)} ${get(choose(n), [1]).size()}"
+
+))

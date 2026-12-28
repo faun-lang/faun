@@ -1,0 +1,45 @@
+# run: 0, 1, 4, 9, 13
+Expr : [Num(Int), Add(Expr, Expr), Mul(Expr, Expr), Neg(Expr), Sum(Items)]
+Items : [Done, Item(Expr, Items)]
+
+simple : Expr -> Expr
+simple(Add(Num(0), e) | Add(e, Num(0))) -> simple(e)
+simple(Mul(Num(0), _)) -> Num(0)
+simple(Mul(Num(1), e)) -> simple(e)
+simple(Neg(Neg(e))) -> simple(e)
+simple(whole is Add(Num(a), Num(b))) -> if a > b then whole else Num(a + b)
+simple(Add(a, b)) -> Add(simple(a), simple(b))
+simple(Mul(a, b)) -> Mul(simple(a), simple(b))
+simple(Sum(Item(e, Done))) -> simple(e)
+simple(e) -> e
+
+value : Expr -> Int
+value(Num(n)) -> n
+value(Add(a, b)) -> value(a) + value(b)
+value(Mul(a, b)) -> value(a) * value(b)
+value(Neg(e)) -> -value(e)
+value(Sum(items)) -> sum(items, 0)
+
+sum : (Items, Int) -> Int
+sum(Done, n) -> n
+sum(Item(e, rest), n) -> sum(rest, n + value(e))
+
+size : Expr -> Nat
+size(e) -> e is (
+  Num(_) then 1
+  Add(a, b) | Mul(a, b) then 1 + size(a) + size(b)
+  Neg(a) then 1 + size(a)
+  Sum(Item(a, _)) then 2 + size(a)
+  Sum(Done) then 1
+)
+
+expr : (Nat, Int) -> Expr
+expr(0, k) -> Num(k % 3)
+expr(n, k) if k % 7 == 1 then Neg(Neg(expr(n - 1, k + 2)))
+expr(n, k) if k % 7 == 4 then Sum(Item(expr(n - 1, k * 3), if k % 2 == 0 then Done else Item(Num(k), Done)))
+expr(n, k) -> if k % 2 == 0 then Add(expr(n - 1, k + 1), expr(n - 1, k + 3)) else Mul(expr(n - 1, k + 5), Num(k % 4))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${value(expr(n, 5))} ${size(expr(n, 5))} ${size(simple(expr(n, 2)))} ${value(simple(expr(n, 2)))}"
+))

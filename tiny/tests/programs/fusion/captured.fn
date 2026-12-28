@@ -1,0 +1,3 @@
+# count: 0, 1, 2, 6, 16
+result(xs, low, factor) -> xs.keep_if(|x| x >= low).map(|x| x * factor).sum()
+main!(h) -> h.exit!(U8.wrap(result(List.range(h.args!().size() * 100003), h.args!().size() + 3, 7)))

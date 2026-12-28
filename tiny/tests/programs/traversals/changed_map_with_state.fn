@@ -1,0 +1,14 @@
+# run: 0, 1, 2, 3, 7, 11, 25
+run([], init, _) -> (init, [])
+run([x, *xs], s, g) -> (
+  (next, v) = g(s, x)
+  (last, vs) = run(xs, next, g)
+  (next, [v, *vs])
+)
+both((last, vs)) -> last * 100 + vs.sum()
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  "${both(run(xs, 0, |a, b| (a + b, a + 1)))}"
+))

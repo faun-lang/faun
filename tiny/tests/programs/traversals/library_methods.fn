@@ -1,0 +1,6 @@
+# run: 0, 1, 2, 3, 7, 11, 25
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = [3, 5, 7].append(n).reverse().drop(1)
+  "${xs.first().ok_or(0)} ${xs.size()} ${Nat.gcd(18, n)} ${n.times(1, |x| x + 2)}"
+))

@@ -1,0 +1,11 @@
+# The same row can grow twice in one step. A missing row stays missing.
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  blank = List.repeat([], 4)
+  rows = List.range(n).fold(blank, |grid, i|
+    grid.update(i % 5, .append(i)).update(i % 5, .append(i + 1))
+  )
+  touched = blank.update(1, .append(n))
+  "${touched.flatten().sum()} ${rows.flatten().sum()} ${rows.flatten().size()} ${rows.get(2).ok_or([]).sum()}"
+))

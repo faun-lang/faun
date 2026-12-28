@@ -1,0 +1,8 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.repeat([1, 2], 3)
+  ys = xs.update(n % 3, .append(n))
+  (old, zs) = ys.replace(n, [9])
+  "${xs.flatten().sum()} ${ys.flatten().sum()} ${old.sum()} ${zs.flatten().sum()}"
+))

@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
+less : Nat -> Nat
+less(x) -> x - 7
+signed : Int -> Int
+signed(x) -> x - 7
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${less(3)} ${less(n)} ${signed(3)}"
+))

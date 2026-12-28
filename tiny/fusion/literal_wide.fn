@@ -1,2 +1,0 @@
-result(xs) -> xs.keep_if(|x| x > 4294967296).sum()
-main!(h) -> h.exit!(U8.wrap(result([4294967303, 3, 4294967303, 0])))

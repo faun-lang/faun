@@ -1,0 +1,12 @@
+# run: 0, 1, 2, 3, 7, 11, 25
+scan([], _, _) -> []
+scan([x, *xs], s, g) -> (
+  step = g(s, x)
+  [step, *scan(xs, s, g)]
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n)
+  "${scan(xs, 1, |s, x| s + x).sum()}"
+))
