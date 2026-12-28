@@ -57,8 +57,8 @@ impl Front<'_, '_> {
         matches!(t, PAIR | crate::check::TRY_PAIR).then(|| self.pairs[v.index()])
     }
 
-    pub(super) fn pass(&mut self, v: Value) -> Arg {
-        let v = self.materialize(v);
+    pub(super) fn pass(&mut self, v: Value, concrete: bool) -> Arg {
+        let v = if concrete { self.materialize(v) } else { v };
         if let Some(((a, x), (b, y))) = self.split(v) {
             self.inputs.extend([a, b]);
             Arg::Pair(self.types.root(x), self.types.root(y))

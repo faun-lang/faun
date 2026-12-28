@@ -747,7 +747,7 @@ impl Front<'_, '_> {
         args: &[Value; N],
     ) -> Option<Value> {
         let base = self.inputs.len();
-        let types = args.map(|v| self.pass(v));
+        let types = args.map(|v| self.pass(v, true));
         let (id, t) = self.instance(def, &types)?;
         if let Some(v) = self.frame.narrow
             && let Some(i) = args

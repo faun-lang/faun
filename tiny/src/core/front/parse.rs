@@ -758,7 +758,7 @@ impl<'a> Front<'a, '_> {
     }
 
     #[inline]
-    fn argument(&mut self, next: u16) -> Option<Arg> {
+    fn argument(&mut self, next: u16, concrete: bool) -> Option<Arg> {
         if self.kind() == Bar {
             return self.lambda();
         }
@@ -783,7 +783,7 @@ impl<'a> Front<'a, '_> {
             self.force(id)?;
             self.call_length(id, value.0);
         }
-        (!matches!(value.1, TUPLE | TRY_PAIR)).then(|| self.pass(value))
+        (!matches!(value.1, TUPLE | TRY_PAIR)).then(|| self.pass(value, concrete))
     }
 
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
@@ -803,14 +803,23 @@ impl<'a> Front<'a, '_> {
             spill.resize(arity, Arg::Data(INT));
             &mut spill[..]
         };
-        if let Some(v) = receiver {
-            args[0] = self.pass(v);
-        }
-        let first = usize::from(receiver.is_some());
-        for (i, arg) in args.iter_mut().enumerate().skip(first) {
-            self.separator(i - first)?;
+        let eager = d.matched
+            || receiver.is_some()
+            || self
+                .loaded
+                .first()
+                .is_some_and(|(_, f)| file.base >= f.base);
+        for (i, arg) in args.iter_mut().enumerate() {
             let start = self.ssa.ssa().repr.len();
-            *arg = self.argument(next)?;
+            *arg = if let (0, Some(v)) = (i, receiver) {
+                self.pass(v, true)
+            } else {
+                self.separator(i - usize::from(receiver.is_some()))?;
+                self.argument(next, eager || d.signature != 0)?
+            };
+            if eager && *arg == Arg::Data(EMPTY) {
+                *arg = Arg::Data(self.types.empty_list());
+            }
             if *arg == Arg::Data(WORDS)
                 && d.signature != 0
                 && let super::Type::Data(t) = file.signature(d)?.args[i]
@@ -821,12 +830,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.end_args()?;
-        let eager = d.matched
-            || receiver.is_some()
-            || self
-                .loaded
-                .first()
-                .is_some_and(|(_, f)| file.base >= f.base);
         let force = eager || (self.depth > 0 && self.data.is_none());
         if arity > 1
             && !force
@@ -846,14 +849,6 @@ impl<'a> Front<'a, '_> {
             let (id, t) = self.instance(target, &args[..arity - 1])?;
             return self.call_bound(id, t, base);
         }
-        if eager {
-            for arg in args.iter_mut() {
-                if *arg == Arg::Data(EMPTY) {
-                    *arg = Arg::Data(self.types.empty_list());
-                }
-            }
-        }
-
         let (id, t) = self.instance(def, args)?;
         if force && self.instances[id].state & STARTED == 0 {
             self.force(id)?;
