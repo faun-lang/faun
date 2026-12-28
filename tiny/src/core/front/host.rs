@@ -13,8 +13,7 @@ use faun_syntax::lex::Kind::{
 
 impl Front<'_, '_> {
     pub(super) fn run_host(&mut self, input: bool) -> Option<()> {
-        self.take(Bar)?;
-        self.take(LBrace)?;
+        self.expect([Bar, LBrace])?;
         let field = self.take(Ident)?;
         if input {
             (field == "stdin").then_some(())?;
@@ -26,8 +25,7 @@ impl Front<'_, '_> {
         } else {
             (field == "args").then_some(())?;
         }
-        self.take(RBrace)?;
-        self.take(Bar)?;
+        self.expect([RBrace, Bar])?;
         self.frame.host = None;
         let group = self.take(LParen).is_some();
         if group {
@@ -212,8 +210,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn stdin(&mut self, host: &str, next: u16) -> Option<Value> {
-        self.take(Dot)?;
-        self.take(Ident)?;
+        self.expect([Dot, Ident])?;
         self.expect_method(ty::STDIN, Op::MapLines)?;
         (self.take(Ident)? == host).then_some(())?;
         self.take(Dot)?;
