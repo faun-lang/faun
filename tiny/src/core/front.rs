@@ -645,6 +645,7 @@ impl<'a> Front<'a, '_> {
         let constant =
             d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
         self.ssa.begin(constant);
+        self.ssa.trees = self.data.is_some();
         let def = inst.def;
         for i in inst.args() {
             self.parameter(self.args[i]);
@@ -670,11 +671,6 @@ impl<'a> Front<'a, '_> {
         let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
         self.types.result(result, ty)?;
-        let owned = self.owned(id)?;
-        let pattern = file
-            .data
-            .filter(|_| d.second() != 0)
-            .map(|t| (t.mask, t.fields));
         if self.types.root(ty) == TUPLE {
             let (list, n) = *self.results.get(&id)?;
             let (fields, groups) = self.tuple_values((body, ty))?;
@@ -700,9 +696,6 @@ impl<'a> Front<'a, '_> {
             self.check_callbacks(id, body, &file.signature(d)?)?;
         }
         self.summarize_length(id, (body, ty));
-        if owned != 0 {
-            self.ssa.count_references(owned, pattern);
-        }
         if self.ssa.copies {
             self.updates(id);
         }
@@ -721,26 +714,6 @@ impl<'a> Front<'a, '_> {
         self.locals.truncate(self.frame.base);
         self.frame = old;
         Some(())
-    }
-
-    fn owned(&mut self, id: usize) -> Option<u64> {
-        if self.data.is_none() {
-            return Some(0);
-        }
-        let mut owned = 0;
-        let mut index = 0;
-        for arg in &self.args[self.instances[id].args()] {
-            if let Arg::Data(t) = *arg {
-                let ty = self.types.root(t);
-                let word = ty <= DATA || integer(ty) || self.types.undecided(ty);
-                (index < 64 && word).then_some(())?;
-                if ty == DATA {
-                    owned |= 1 << index;
-                }
-            }
-            index += self.slots(*arg);
-        }
-        Some(owned)
     }
 }
 

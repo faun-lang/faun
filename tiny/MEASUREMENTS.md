@@ -1,5 +1,30 @@
 # Native benchmark measurements
 
+## Trees in locals, callbacks and pairs
+
+The compiler now counts references to every value of the recursive type.
+At `2ceabf622` it counted only parameters and matched fields. A tree that
+one path didn't use crashed the program, and many uses of a tree in a local
+were rejected. We compared the two on Linux x86-64 with Rust 1.99.1,
+release builds and benchmarks `88f7d1b`.
+
+`fuzz.py` can now use trees anywhere. Of 218 random programs with a tree,
+the earlier compiler rejected 194 and the new one rejects 2. We ran
+1,200 programs from seeds 300000 and 310000, and none printed a different
+result from stock.
+
+We built each benchmark 120 times and the matching functions 60 times per
+compiler, in random order on one logical CPU. The table reports medians in
+milliseconds.
+
+| Input | Before | After | Median ratio |
+|---|---:|---:|---:|
+| 34 benchmark programs | 1.143 | 1.144 | 1.001 |
+| 2,047 functions that match a tree | 3.573 | 3.622 | 1.014 |
+
+Callgrind counted 1.0% more compiler instructions on the matching functions
+and 1.2% more on Binary Trees. Dijkstra, which has no tree, took 0.2% fewer.
+
 ## Keeping ordinary functions out of the syntax tree
 
 We compared `d3a2413eb` and `b102bb14b`. A leading constant or record

@@ -337,7 +337,7 @@ impl Types {
 
     // A constraint on a forward call can be checked once the callee is read.
     fn require(&mut self, t: Ty, need: Need) -> Option<()> {
-        let pointer = matches!(t, RECORD..=ROWS | EMPTY | TEXT..=STATUS |
+        let pointer = matches!(t, DATA | RECORD..=ROWS | EMPTY | TEXT..=STATUS |
             TRY_NAT..=TRY_BYTES | TRY_RECORD..=LAST | OPEN..);
         match need {
             Need::List if matches!(t, INTS..=END_LIST | EMPTY) => (),

@@ -5,7 +5,7 @@
     clippy::cast_possible_truncation,
     reason = "Indices are bounded by fits and type tags by LAST, including in const functions."
 )]
-use crate::check::{F64, INT, LAST, NAT, Ty, U8, U16, U32, U64};
+use crate::check::{DATA, F64, INT, LAST, NAT, Ty, U8, U16, U32, U64};
 use std::ops::{Add, Range};
 
 macro_rules! index {
@@ -82,6 +82,7 @@ impl Default for Repr {
 
 impl Repr {
     pub(crate) const DOUBLE: Self = Self::of(F64);
+    pub(crate) const TREE: Self = Self::of(DATA);
     pub(crate) const NEVER: Self = Self(254);
     pub(crate) const PENDING: Self = Self(255);
     /// A wrapping machine word, including a length or an index that the
