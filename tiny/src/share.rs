@@ -263,7 +263,8 @@ impl Live {
     }
 }
 
-/// Values with no read instruction.
+/// The last three indices mark scalars or literals, local roots and
+/// roots that other functions also own. Smaller indices point to reads.
 const NONE: u32 = u32::MAX;
 const LOCAL: u32 = NONE - 1;
 const FOREIGN: u32 = NONE - 2;
@@ -295,6 +296,7 @@ struct Found {
 
 impl Found {
     fn reset(&mut self, ssa: &Ssa) {
+        assert!(ssa.code.len() <= wide(FOREIGN));
         self.source.clear();
         self.source.resize(ssa.repr.len(), NONE);
         self.joins.clear();
@@ -341,7 +343,7 @@ impl<'p, 's> Scan<'p, 's> {
         };
         for i in 0..scan.ssa.blocks.len() {
             for p in scan.ssa.blocks[i].params() {
-                if scan.tracked(p) {
+                if scan.pointer(p) {
                     scan.found.source[p.index()] = LOCAL;
                 }
             }
@@ -406,6 +408,10 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn tracked(&self, v: Val) -> bool {
+        self.found.source[v.index()] != NONE
+    }
+
+    fn pointer(&self, v: Val) -> bool {
         self.program
             .layouts
             .of(self.ssa.repr[v.index()].ty())
@@ -414,13 +420,11 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn define(&mut self, j: usize) {
         let (v, inst) = self.ssa.code[j];
-        if v == Val::NONE || !self.tracked(v) {
+        if v == Val::NONE || !self.pointer(v) {
             return;
         }
         self.found.source[v.index()] = match inst {
-            Inst::Field(x, _) | Inst::Read(x, _) if self.found.source[x.index()] != NONE => {
-                narrow(j)
-            }
+            Inst::Field(x, _) | Inst::Read(x, _) if self.tracked(x) => narrow(j),
             Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => FOREIGN,
             Inst::Num(_) | Inst::Literal(..) => NONE,
             _ => LOCAL,
@@ -449,22 +453,22 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     /// Two paths from the same root may read the same field at different sites.
-    fn paths(&self, mut a: Val, mut b: Val, x: usize, y: usize) -> (bool, bool) {
-        for _ in y..x {
+    fn compare_paths(&self, mut a: Val, mut b: Val, left: usize, right: usize) -> (bool, bool) {
+        for _ in right..left {
             a = self.parent(a).0;
         }
-        for _ in x..y {
+        for _ in left..right {
             b = self.parent(b).0;
         }
         while a != b {
-            let (p, i) = self.parent(a);
-            let (q, j) = self.parent(b);
+            let (first, i) = self.parent(a);
+            let (second, j) = self.parent(b);
             if i != j {
                 return (false, false);
             }
-            (a, b) = (p, q);
+            (a, b) = (first, second);
         }
-        (x <= y, y <= x)
+        (left <= right, right <= left)
     }
 
     /// Find what to mark.
@@ -535,7 +539,7 @@ impl<'p, 's> Scan<'p, 's> {
             for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
                 if let Inst::Field(..) | Inst::Read(..) = inst
                     && v != Val::NONE
-                    && self.found.source[v.index()] != NONE
+                    && self.tracked(v)
                 {
                     live.places.insert(v.index());
                     if let Inst::Field(..) = inst {
@@ -608,15 +612,17 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Whether one place can contain another, and the other way around.
     fn relation(&self, a: Val, b: Val) -> (bool, bool) {
-        if self.found.source[a.index()] == NONE || self.found.source[b.index()] == NONE {
+        if !self.tracked(a) || !self.tracked(b) {
             return (false, false);
         }
-        let (p, x, _) = self.path(a);
-        let (q, y, _) = self.path(b);
-        if p == q {
-            return self.paths(a, b, x, y);
+        let (first, left, _) = self.path(a);
+        let (second, right, _) = self.path(b);
+        if first == second {
+            return self.compare_paths(a, b, left, right);
         }
-        if !self.found.readers.contains(p.index()) && !self.found.readers.contains(q.index()) {
+        if !self.found.readers.contains(first.index())
+            && !self.found.readers.contains(second.index())
+        {
             return (false, false);
         }
         let meets = |root: Val, depth: usize, other: Val| {
@@ -628,7 +634,7 @@ impl<'p, 's> Scan<'p, 's> {
             }
             found
         };
-        let (x, y) = (meets(p, x, b), meets(q, y, a));
+        let (x, y) = (meets(first, left, b), meets(second, right, a));
         let found = (x.0 || y.1, x.1 || y.0);
         self.joined
             .set(self.joined.get() || found != (false, false));
@@ -695,7 +701,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Give a value to another owner.
     fn give(&mut self, at: usize, v: Val, how: Use) {
-        if v == Val::NONE || self.found.source[v.index()] == NONE {
+        if v == Val::NONE || !self.tracked(v) {
             return;
         }
         let (found, inside) = self.conflicts(v);
@@ -726,9 +732,7 @@ impl<'p, 's> Scan<'p, 's> {
         }
         match inst {
             Inst::Field(base, _) | Inst::Read(base, _) => {
-                if self.found.source[v.index()] != NONE {
-                    self.read(j, v, base);
-                }
+                self.read(j, v, base);
                 if matches!(inst, Inst::Read(..)) {
                     self.borrow(base);
                 }
@@ -759,7 +763,7 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn read(&mut self, j: usize, v: Val, base: Val) {
-        if self.found.source[base.index()] != NONE {
+        if self.found.source[v.index()] < FOREIGN {
             if self.found.moved.contains(v.index()) {
                 self.found.moved.insert(base.index());
                 self.share(j + 1, v, base);
@@ -851,7 +855,7 @@ impl<'p, 's> Scan<'p, 's> {
     /// A trim or extension checks the sharing bit itself. Other updates
     /// need a private copy when the list has another owner.
     fn update(&mut self, j: usize, v: Val, list: Val, change: Option<Inst>) {
-        if self.found.source[list.index()] == NONE {
+        if !self.tracked(list) {
             return;
         }
         let (found, inside) = self.conflicts(list);
