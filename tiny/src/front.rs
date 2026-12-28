@@ -14,7 +14,6 @@ mod parse;
 mod patterns;
 mod records;
 mod signature;
-mod update;
 
 use super::Diagnostic;
 use super::check::{
@@ -65,11 +64,11 @@ enum Length {
     Local(Val),
 }
 
-// A specialization can pass ownership, return several values or
+// A specialization can split its arguments, return several values or
 // preserve a list length. Scalar functions need no entry.
 #[derive(Default)]
 struct Aggregate {
-    transfer: Option<update::Transfer>,
+    fields: bool,
     output: Option<Output>,
 }
 
@@ -116,7 +115,6 @@ struct Frame<'a> {
     id: usize,
     base: usize,
     arity: usize,
-    state: Val,
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
@@ -134,7 +132,6 @@ impl<'a> Frame<'a> {
             id,
             base,
             arity,
-            state: Val::NONE,
             outer: base,
             host: None,
             certain: false,
@@ -584,6 +581,10 @@ impl<'a, 's> Front<'a, 's> {
         }
     }
 
+    fn scalar(&self, t: Ty) -> bool {
+        crate::check::scalar(t) || self.types.undecided(t)
+    }
+
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
         let constant =
@@ -591,8 +592,7 @@ impl<'a, 's> Front<'a, 's> {
         self.ssa.begin(constant);
         self.ssa.trees = self.data.is_some();
         let def = inst.def;
-        let transfer = self.aggregates.get(&id).and_then(|a| a.transfer);
-        let split = matches!(transfer, Some(update::Transfer::Fields));
+        let split = self.aggregates.get(&id).is_some_and(|a| a.fields);
         for i in inst.args() {
             let arg = self.args[i];
             if split && let Arg::Data(t @ RECORD..=END_RECORD) = arg {
@@ -615,13 +615,6 @@ impl<'a, 's> Front<'a, 's> {
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
-        // Give each owned field one name, including across repeated projections.
-        if let Some(update::Transfer::State(slot, t)) = transfer {
-            self.frame.state = Val::new(slot);
-            for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
-                self.ssa.field(self.frame.state, i, ty);
-            }
-        }
         self.known.clear();
         self.members.clear();
         self.lists.clear();
@@ -681,10 +674,7 @@ impl<'a, 's> Front<'a, 's> {
     /// Pass the end of a list back to the function as a position in it.
     fn walk(&mut self, id: usize) {
         let walker = self.instances.len();
-        let mut body = std::mem::take(&mut self.ssa);
-        let ids = (FunId::new(id), FunId::new(walker));
-        let caller = body.walk(ids.0, ids.1, |slot| self.owns(id, slot));
-        self.ssa = body;
+        let caller = self.ssa.walk(FunId::new(id), FunId::new(walker));
         if let Some(caller) = caller {
             self.instances.push(Instance {
                 state: STARTED | READY,
@@ -713,9 +703,6 @@ impl<'a, 's> Front<'a, 's> {
             self.check_callbacks(id, value.0, &file.signature(d)?)?;
         }
         self.summarize_length(id, result);
-        if self.ssa.copies {
-            self.updates(id);
-        }
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }

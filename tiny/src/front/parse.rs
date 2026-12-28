@@ -1056,13 +1056,11 @@ impl<'a> Front<'a, '_> {
 
     fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
         self.resolve_callee(id, t)?;
-        let output = match self.aggregates.get(&id) {
-            Some(&super::Aggregate {
-                transfer: Some(transfer),
-                ..
-            }) => self.copy_args(id, base, transfer)?.output,
-            other => other.and_then(|a| a.output),
-        };
+        let call = self.aggregates.get(&id);
+        let output = call.and_then(|a| a.output);
+        if call.is_some_and(|a| a.fields) {
+            self.pass_fields(id, base)?;
+        }
         let t = self.types.root(t);
         let first = match output {
             Some(Output::Pair(x, _) | Output::Array(x, _) | Output::Record(x)) => x,

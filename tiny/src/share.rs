@@ -405,7 +405,12 @@ impl<'p, 's> Scan<'p, 's> {
             for p in scan.ssa.blocks[i].params() {
                 scan.root(p);
             }
-            for j in scan.ssa.blocks[i].range() {
+            let range = scan.ssa.blocks[i].range();
+            let end = range.end;
+            for j in range {
+                if j + 2 < end && matches!(scan.ssa.code[j].1, Inst::Host(Host::CopyList, _)) {
+                    hoist_length(&mut scan.ssa.code, &scan.ssa.operands, j + 2);
+                }
                 scan.define(j);
             }
             scan.found.ends.push(scan.found.steps.len());
@@ -868,23 +873,24 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn host(&mut self, j: usize, v: Val, op: Host, args: Args) {
-        let first = self.ssa.operands.get(args.range().start).copied();
-        let list = first.unwrap_or(Val::NONE);
+        let list = self.ssa.args(args).first().copied().unwrap_or(Val::NONE);
         match op {
-            Host::CopyList => return self.copy(j, v, list),
-            // The function changes a list that nothing else can have.
-            Host::Append | Host::SetWord | Host::Swap | Host::Trim | Host::Extend
-                if list.index() < self.ssa.arity() =>
+            Host::CopyList => return self.update(j, v, list, None),
+            Host::Concat | Host::Sublist
+                if self.program.layouts.items(self.ssa, list).is_none() =>
             {
-                self.take(list);
+                let op = if op == Host::Concat {
+                    self.borrow(self.ssa.args(args)[1]);
+                    Host::Extend
+                } else {
+                    Host::Trim
+                };
+                return self.update(j, v, list, Some(Inst::Host(op, args)));
             }
-            _ => {}
-        }
-        match op {
             Host::Sublist | Host::Flatten | Host::Sort | Host::SortNumbers => {
                 self.share_items(j + 1, v);
             }
-            Host::Cons | Host::Concat | Host::Extend | Host::Suffix => {
+            Host::Cons | Host::Concat | Host::Suffix => {
                 let lists = match op {
                     Host::Suffix => 0..1,
                     Host::Concat => 0..2,
@@ -900,7 +906,7 @@ impl<'p, 's> Scan<'p, 's> {
         let given = move |i| match op {
             Host::Append | Host::FromAscii => true,
             Host::SetWord => i != 1,
-            Host::Swap | Host::Trim | Host::Extend | Host::Suffix | Host::Cons => i == 0,
+            Host::Swap | Host::Suffix | Host::Cons => i == 0,
             _ => false,
         };
         self.call(j, args, given);
@@ -933,15 +939,20 @@ impl<'p, 's> Scan<'p, 's> {
         self.found.edits.push((at, (offset, Inst::Num(n.into()))));
     }
 
-    /// Copy a list before an update, unless this is its only owner.
-    fn copy(&mut self, j: usize, v: Val, list: Val) {
+    /// A trim or extension checks the sharing bit itself. Other updates
+    /// need a private copy when the list has another owner.
+    fn update(&mut self, j: usize, v: Val, list: Val, change: Option<Inst>) {
         if self.found.place[list.index()] == NONE {
             return;
         }
         let (found, inside) = self.conflicts(list);
         let moves = self.moves(list, found, Use::Give);
         let own = self.program.layouts.items(self.ssa, list);
-        if moves {
+        if let Some(op) = change {
+            if moves {
+                self.found.edits.push((j, (v, op)));
+            }
+        } else if moves {
             self.items(j, v, Host::OwnList, list, own);
         } else if own.is_some() {
             self.items(j, v, Host::CopyItems, list, own);
@@ -954,6 +965,7 @@ impl<'p, 's> Scan<'p, 's> {
         }
         self.borrow(list);
         if moves
+            && change.is_none()
             && let Some(&(_, Inst::Host(Host::SetWord, next))) = self.ssa.code.get(j + 1)
             && let [to, at, _] = *self.ssa.args(next)
             && to == v
@@ -981,5 +993,21 @@ fn rebuild(ssa: &mut Ssa, starts: &[usize], edits: &mut Vec<(usize, (Val, Inst))
         }
         ssa.code.extend_from_within(from..range.end);
         ssa.blocks[i].code = narrow(first)..narrow(ssa.code.len());
+    }
+}
+
+fn hoist_length(code: &mut [(Val, Inst)], operands: &[Val], j: usize) {
+    // Read the old length before the update so it need not
+    // keep a second copy of the whole list alive.
+    use Host::{Append, CopyList, SetWord, Swap};
+    if let [
+        ..,
+        (_, Inst::Host(CopyList, a)),
+        (_, Inst::Host(Append | SetWord | Swap, _)),
+        (_, Inst::Length(v)),
+    ] = code[..=j]
+        && operands[a.range()] == [v]
+    {
+        code[j - 2..=j].rotate_right(1);
     }
 }

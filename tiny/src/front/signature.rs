@@ -259,19 +259,15 @@ impl Front<'_, '_> {
     #[inline(never)]
     fn aggregate(&mut self, id: usize, result: Type) -> Option<()> {
         let output = match result {
-            Type::Pair(a, b) | Type::TryPair(a, b) => Some(Output::Pair(a.into(), b.into())),
+            Type::Pair(a, b) | Type::TryPair(a, b) => Output::Pair(a.into(), b.into()),
             Type::Tuple(t, n) => {
                 self.types.scalar(t.into())?;
-                Some(Output::Array(loops::list_of(t.into())?, n))
+                Output::Array(loops::list_of(t.into())?, n)
             }
-            Type::Data(_) => None,
+            Type::Data(_) => return Some(()),
             _ => return None,
         };
-        let transfer = self.transfer(id, result);
-        if transfer.is_some() || output.is_some() {
-            self.aggregates
-                .insert(id, super::Aggregate { transfer, output });
-        }
+        self.aggregates.entry(id).or_default().output = Some(output);
         Some(())
     }
 

@@ -28,8 +28,6 @@ pub(crate) struct Builder {
     pub(crate) trees: bool,
     /// Loops around the current block.
     pub(crate) loops: u32,
-    /// Whether a list was copied for an update.
-    pub(crate) copies: bool,
     /// Whether a pattern names the end of a list.
     pub(crate) suffixes: bool,
 }
@@ -92,7 +90,6 @@ impl Builder {
         self.row_updates = 0;
         self.arithmetic = 0;
         self.loops = 0;
-        self.copies = false;
         self.suffixes = false;
         self.start();
     }

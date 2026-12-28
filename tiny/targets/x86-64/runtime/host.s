@@ -36,7 +36,7 @@ table:
   entries host_start, record, keep, set_word
   entries host_start, from_ascii, number_text, split_text, read_line, read_all
   entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
-  entries host_start, floor, sort, trim, copy_state, keep_state
+  entries host_start, floor, sort, trim, keep_state
   entries host_start, extend, equal_numbers
   entries collect_start, cell
   entries collect_start, collects, mark, reclaim
@@ -274,8 +274,8 @@ freeze:
 trim:
   test rsi, rsi
   jnz sublist
-  cmp qword ptr [rdi-8], -1
-  je sublist
+  test byte ptr [rdi-8], 4
+  jnz sublist
   mov rax, rdi
   cmp rdx, [rax]
   jae 1f
@@ -808,27 +808,6 @@ swap:
 1:
   ret
 
-# The state layout contains only lists. Copy their buffers, sharing
-# immutable elements, and use the original record's descriptor and size.
-copy_state:
-  mov rbx, rdi
-  mov rsi, [rbx-16]
-  mov rdi, [rbx]
-  call record
-  mov r14, rax
-  mov rcx, [rbx-16]
-  sub rcx, 24
-  shr rcx, 3
-1:
-  push rcx
-  mov rdi, [rbx+rcx*8]
-  call copy_list
-  pop rcx
-  mov [r14+rcx*8], rax
-  loop 1b
-  mov rax, r14
-  ret
-
 copy_list:
   lea r12, [rdi+8]
   mov rsi, [rdi]
@@ -934,6 +913,8 @@ cons:
   add rsp, 16
   ret
 extend:
+  test byte ptr [rdi-8], 4
+  jnz concat
   cmp rdi, rsi
   je concat
   mov rbx, rsi

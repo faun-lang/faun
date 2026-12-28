@@ -461,33 +461,16 @@ Dijkstra keeps its distances and heap in a record. A step can replace one
 entry in each list. Copying both lists at every step makes the cost of
 one update depend on the size of the graph.
 
-The [ownership check](src/front/update.rs) starts with defensive
-copies. It checks which arguments and results can share storage, then
-walks the blocks backwards to find final uses. It tracks the first 128
-SSA values. Higher values keep their copies. A loop borrows its captures
-for the entire body. A loop parameter can own a buffer when both the
-initial value and the value on the back edge give it exclusive access.
+The checker emits a copy just before an append, swap or replacement.
+Passing a list to a function or a loop needs no copy. A [backwards
+walk](src/share.rs) over the finished function decides who can change
+the list. It follows a record's fields separately, so a later read of
+the heap needn't keep an old copy of the distances alive.
 
-In `if x == 0 then ys else ys.set(0, x)`, each arm can give the
-next step a private list. For joins with one scalar list parameter,
-the checker groups the incoming names and parameters together. It
-keeps the copies if any input could be shared or if another name
-in the group stays live.
-
-A function can take a list and an element of the same list. The element
-cannot contain the outer list because the checker closes each record
-layout before use. Transferring the outer buffer leaves the elements
-shared. A prefix can reuse that buffer by changing its length. When
-several scalar lists enter a transformer, the checker records which ones
-it only reads. Callers can omit those copies. Concatenation can extend
-a private left input when its capacity suffices.
-
-Two scalar lists of distinct types can travel together through a fold.
-For a record the check requires distinct list types, each containing
-scalars or records of scalars. The other arguments must rule out aliases
-to those buffers. Each field of the incoming record has one SSA value,
-so a later read through the record also keeps that field alive. The
-compiler keeps copies when a buffer escapes to another aggregate.
+In `if x == 0 then ys else ys.set(0, x)`, either arm can pass its list
+on to another update. If the next step just reads the list, the join
+can borrow it. When the next step takes it, both arms give it away.
+A loop borrows its captures for the entire body.
 
 For a table of initially empty rows the compiler can recognize a chain
 of checked updates that each append a scalar to one row. A straight-line
@@ -499,14 +482,16 @@ The fold copies the table once and retains each changed row.
 ### Marking shared values
 
 `graph.update_or(node, [], .append(edge))` changes one list inside a `Map`.
-The check above can't tell whether another value also contains that list, so
-it leaves a copy before the update.
+The map can give the list away when this is the last use of the old map.
+Another owner may still reach the same list through a copy of the map.
 
 Each list, record and cell has a bit that says whether it's shared. It's clear
 in a new value. When a program stores a value that it also uses later, the
-[pass over the finished functions](src/share.rs) sets the bit there. It then
-replaces the copy before an update with a call that copies only a shared list.
-A copy has the same items as the original, so the call marks them too.
+backwards walk adds an instruction to set the bit there. At a final use it
+replaces the copy before an update with a call that copies only a shared
+list. A copy has the same items as the original, so the call marks them
+too. A prefix or concatenation can also reuse a private list when its
+items need no marks. Both operations test the bit themselves.
 
 Reading `r.items` from a shared `r` gives a shared list. The generated code
 only tests this where the program changes the list or gives it away. To know
@@ -727,7 +712,8 @@ emitted both functions.
 
 The compiler registers a specialization before checking its body. This
 gives recursive calls a function number. A single table indexed by
-specialization holds the ownership transfer rule and result layout.
+specialization records whether to pass a record's fields separately and
+how to return the result.
 An ordinary scalar function needs no entry. A pair result records both
 field types and a wider tuple records its array type and width. A list
 result can record its length once the body checks. This can be a constant or
@@ -737,8 +723,7 @@ back at every use of a length is slow. If two branches disagree or a
 recursive call has no summary yet, the caller reads the length at runtime. A
 known empty input still evaluates its producer and skips the loop.
 
-Ownership analysis and register allocation use the same walk over
-loop inputs. After emission the next function can reuse the SSA buffers.
+After emission the next function can reuse the SSA buffers.
 The emitter patches local branches immediately. Calls and references to
 literal data wait until final assembly. While patching calls, the emitter
 tracks the earliest required group of runtime routines. It copies from

@@ -292,7 +292,7 @@ impl Front<'_, '_> {
             self.eat(Comma)?;
             let j = self.typed(NAT, next)?;
             self.end_args()?;
-            let list = self.copy_buffer(v, t);
+            let list = self.ssa.host(Host::CopyList, &[v], t);
             let update = self.ssa.host(Host::Swap, &[list, i, j], t);
             return Some(self.with_items(update, t, self.link(v)));
         }
@@ -300,7 +300,7 @@ impl Front<'_, '_> {
         self.end_args()?;
         let (item, link) = self.with((v, t), x)?;
         let (t, link) = self.list_layout(item, link)?;
-        let list = self.copy_buffer(v, t);
+        let list = self.ssa.host(Host::CopyList, &[v], t);
         let update = self.ssa.host(Host::Append, &[list, x.0], t);
         Some(self.with_items(update, t, link))
     }
@@ -346,7 +346,7 @@ impl Front<'_, '_> {
         self.end_args()?;
         let found = (op == Replace).then(|| self.replaced(v, at, item, link, x));
         let t = self.list_type(item)?;
-        let list = self.copy_buffer(v, t);
+        let list = self.ssa.host(Host::CopyList, &[v], t);
         let new = self.ssa.host(Host::SetWord, &[list, at, x], t);
         let new = self.with_items(new, t, link);
         found.map_or(Some(new), |old| self.pair(old, new))
@@ -772,16 +772,13 @@ impl Front<'_, '_> {
         rows: bool,
         init: Value,
     ) -> (BlockId, Val) {
-        // Each list slot needs a distinct copy, even for a fold over (xs, xs).
         let slots = base..self.members.len();
-        let state = slots.len() == 1 && matches!(op, Fold | FoldRight | Times);
-        for k in slots.clone() {
-            let (v, t) = self.members[k].value;
-            if matches!(self.types.root(t), INTS..=FLAGS)
-                || t == ROWS && rows
-                || state && self.owns_state(t)
-            {
-                self.members[k].value.0 = self.copy_buffer(v, t);
+        if rows {
+            for k in slots.clone() {
+                let (v, t) = self.members[k].value;
+                if t == ROWS {
+                    self.members[k].value.0 = self.ssa.host(Host::CopyList, &[v], t);
+                }
             }
         }
         // A singleton is already sorted and never calls its key function.
@@ -1108,10 +1105,21 @@ impl Front<'_, '_> {
         Some(t)
     }
 
-    // The frame already established which argument owns its fields.
-    fn owns_state(&self, t: Ty) -> bool {
+    fn flat_state(&self, t: Ty) -> bool {
+        let plain = |u| {
+            crate::check::scalar(u)
+                || matches!(u, RECORD..=END_RECORD)
+                    && self
+                        .fields(u)
+                        .is_some_and(|fs| fs.iter().all(|f| crate::check::scalar(f.1)))
+        };
         matches!(t, RECORD..=END_RECORD)
-            && self.ssa.ssa().repr.get(self.frame.state.index()) == Some(&Repr::of(t))
+            && self.fields(t).is_some_and(|fields| {
+                !fields.is_empty()
+                    && fields
+                        .iter()
+                        .all(|&(_, u)| matches!(u, INTS..=END_RECORDS) && plain(u - STRIDE))
+            })
     }
 
     /// Whether a value contains a list whose items are pointers.
@@ -1130,7 +1138,7 @@ impl Front<'_, '_> {
         }
         // Tracing a list that a step updates in place can take longer than
         // the step.
-        let traced = |&t: &Ty| !self.owns_state(t) && self.nested(t);
+        let traced = |&t: &Ty| !self.flat_state(t) && self.nested(t);
         if layouts.iter().any(traced) {
             self.ssa.start_with(mark, Host::Mark);
             let shapes = layouts.map(|t| self.ssa.int(super::records::shape(t)));
@@ -1141,7 +1149,7 @@ impl Front<'_, '_> {
         for (v, t) in [x, y] {
             let t = self.types.layout(t);
             let shape = super::records::shape(t);
-            if self.owns_state(t) {
+            if self.flat_state(t) {
                 self.ssa.host(Host::KeepState, &[v, mark], U64);
             } else if shape > 1 {
                 let kind = self.ssa.int(shape);

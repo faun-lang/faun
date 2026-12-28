@@ -378,7 +378,6 @@ impl Program {
                         lists == NUMS || item(lists).is_some_and(|t| is(v, t))
                     }
                     Host::Record | Host::Cell => record(f.ty(v)),
-                    Host::CopyState => record(f.ty(v)) && is(args[0], f.ty(v)),
                     Host::KeepState => record(f.ty(args[0])),
                     _ => true,
                 };
@@ -479,6 +478,13 @@ fill([x, *xs], ys) -> (
 )
 main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
     let program = build("main.fn", text).unwrap();
+    let caller = &program.functions[&0];
+    assert!(
+        caller
+            .code
+            .iter()
+            .all(|c| !matches!(c.1, Inst::Host(Host::CopyList | Host::OwnList, _)))
+    );
     let f = program.functions.values().find(|f| f.arity() == 3).unwrap();
     program.function(f).unwrap();
     for b in &f.blocks {

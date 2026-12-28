@@ -1,5 +1,5 @@
 // A closed record has one word per field in declaration order.
-use super::{Aggregate, Arg, Front, Output, Value, update::Transfer};
+use super::{Aggregate, Arg, Front, Output, Value};
 use crate::{
     check::{
         EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RANGE, RECORD, ROWS, STRIDE, TEXT, TEXTS,
@@ -224,7 +224,7 @@ impl<'a> Front<'a, '_> {
                 }
                 v
             } else {
-                self.project_slot(spread?.0, i, t)
+                self.ssa.field(spread?.0, i, t)
             };
         }
         (count == 0).then_some(())?;
@@ -277,16 +277,8 @@ impl<'a> Front<'a, '_> {
         }
         // Pattern dispatch uses the original argument positions.
         let d = self.definition(f.def).1;
-        let transfer = if split && !d.cases() && !d.matched() && d.second() == 0 {
-            Transfer::Fields
-        } else {
-            output?;
-            Transfer::Borrow
-        };
-        Some(Aggregate {
-            transfer: Some(transfer),
-            output,
-        })
+        let fields = split && !d.cases() && !d.matched() && d.second() == 0;
+        (fields || output.is_some()).then_some(Aggregate { fields, output })
     }
 
     pub(super) fn pass_fields(&mut self, id: usize, base: usize) -> Option<()> {
@@ -372,16 +364,8 @@ impl<'a> Front<'a, '_> {
         let fields = self.fields(layout)?;
         let i = fields.iter().position(|f| f.0 == name)?;
         let (ty, link) = self.field_type(t, i, fields[i].1);
-        let field = self.project_slot(v, i, ty);
+        let field = self.ssa.field(v, i, ty);
         Some((i, self.with_items(field, ty, link)))
-    }
-
-    fn project_slot(&mut self, v: Val, i: usize, ty: Ty) -> Val {
-        if v == self.frame.state {
-            Val::new(self.frame.arity + i)
-        } else {
-            self.ssa.field(v, i, ty)
-        }
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {

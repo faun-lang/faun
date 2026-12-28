@@ -101,12 +101,10 @@ impl Plan {
     }
 }
 
-struct Walk<'b, F> {
+struct Walk<'b> {
     builder: &'b mut Builder,
     this: FunId,
     walker: FunId,
-    /// Whether the function can return or change a parameter as its own.
-    owned: F,
     early: Vec<bool>,
     lists: Vec<Val>,
     /// The parameter and the start of each view of it.
@@ -118,12 +116,7 @@ struct Walk<'b, F> {
 impl Builder {
     /// Move the body to `walker` if it can walk a parameter. Return the
     /// function that calls it. No call has changed yet.
-    pub(crate) fn walk(
-        &mut self,
-        this: FunId,
-        walker: FunId,
-        owned: impl Fn(usize) -> bool,
-    ) -> Option<Self> {
+    pub(crate) fn walk(&mut self, this: FunId, walker: FunId) -> Option<Self> {
         let plan = Plan::new(&self.ssa, this);
         let arity = self.ssa.arity();
         let lists: Vec<_> = (0..arity)
@@ -144,7 +137,6 @@ impl Builder {
             builder: self,
             this,
             walker,
-            owned,
             early: plan.early,
             lists,
             views,
@@ -226,7 +218,7 @@ impl Builder {
     }
 }
 
-impl<F: Fn(usize) -> bool> Walk<'_, F> {
+impl Walk<'_> {
     fn block(&mut self, i: usize) {
         self.copies.clear();
         let first = self.builder.ssa.code.len();
@@ -318,10 +310,10 @@ impl<F: Fn(usize) -> bool> Walk<'_, F> {
         let Some((list, start)) = self.view(v) else {
             unreachable!("a view has a start")
         };
-        let inst = if list != v || (self.owned)(v.index()) {
-            self.rest(list, start)
-        } else {
+        let inst = if list == v {
             Inst::Host(Host::Suffix, self.builder.arguments([v, start]))
+        } else {
+            self.rest(list, start)
         };
         let copy = self.builder.bind(inst, self.builder.ty(v));
         self.copies.push((v, copy));
