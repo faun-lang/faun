@@ -170,8 +170,9 @@ directly to the target, moving its captures after the ordinary arguments.
 
 The compiler uses full syntax indexing when it cannot identify boundaries,
 including some files with list patterns or type declarations. There is
-no expression IR between the checker and SSA. A failed check ends the
-build after syntax diagnostics.
+no expression IR between the checker and SSA. Storing the shape of each
+expression didn't make builds faster than reading the tokens again. A failed
+check ends the build after syntax diagnostics.
 
 As an independent check, [the token mutation test](src/oracle.rs) compares the
 on-demand parser with the full one, including edits to unused code. The
@@ -325,16 +326,15 @@ beside this repository, run the following from the Faun root.
 
 ```sh
 cargo build --release --locked -p faun -p faun-tiny-cli
-python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --stock target/release/faun
+python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --baseline target/release/faun
 ```
 
-The script prints the first failure of each program that doesn't compile, with
-a caret at the reported byte offset. It compares the output of the other 40
-with stock Faun on small inputs, and with the saved output at each program's
-check size. For stdin programs it calls the benchmark repository's input
-generator. Use `--only` to select programs, `--runs` to time builds and
-executables, and `--full` for the full size. Some programs can use much more
-memory at full size. See [measurements](MEASUREMENTS.md).
+The script prints the first error of each program that doesn't compile. It
+compares the output of the others with stock Faun on small inputs, and with
+the saved output at each program's check size. For stdin programs it calls the
+benchmark repository's input generator. Use `--only` to select programs and
+`--full` to time the full size. Some programs can use much more memory at full
+size.
 
 An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
@@ -415,7 +415,8 @@ type together, keyed by SSA value. A record needs per-field constraints
 only while its types are open.
 
 Sorting by integers uses stable bytewise passes over indices. If a key is
-outside `-2^61..2^61`, it merges sorted runs of indices instead.
+outside `-2^61..2^61`, it merges sorted runs of indices instead. Merging works
+for every key but takes much longer when they are all words.
 
 ### Who can update a list
 
@@ -558,11 +559,10 @@ a list operation, start at `sequence_call` in
 one loop. `Input` describes the lists and the bound, and `Loop` holds
 the block, accumulator and storage that a step can reclaim.
 
-### Measurement
+### Measuring changes
 
 Builds use one thread. The `tiny` profile and static linking make tiny-core
-itself faster. A small program then builds in about 0.89 ms instead of 1.17.
-Large files build 4 to 6% faster. The other commands here use the ordinary release build.
+itself faster. The other commands here use the ordinary release build.
 
 ```sh
 cargo rustc --profile tiny --locked -p faun-tiny-cli --bin tiny-core -- \
@@ -570,15 +570,10 @@ cargo rustc --profile tiny --locked -p faun-tiny-cli --bin tiny-core -- \
 target/tiny/tiny-core build tiny/tests/programs/basics/fib.fn -o "$out/fib"
 ```
 
-[bench.py](bench.py) times builds of generated programs with about 4,000
-functions each. Every build is a new process with a new source file. The
+[The README](README.md#comparing-two-versions) shows how to compare two versions
+of the compiler. Every build is a new process with a new source file. The
 compilers run in random order on one logical CPU, and the OS page cache stays
-warm. Pass an older compiler as `--baseline` to compare two revisions, and
-build both with the same Rust flags.
-
-```sh
-python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core --runs 27
-```
+warm.
 
 `TINY_TIME=1` prints the nanoseconds since the start at which the compiler
 finished reading the main file, indexing the program, checking and emitting it,
@@ -660,9 +655,10 @@ An ordinary scalar function needs no entry. A pair result records both
 field types and a wider tuple records its array type and width. A list
 result can record its length once the body checks. This can be a constant or
 the length of a particular parameter. Callers substitute their own argument
-for that parameter. If two branches disagree or a recursive call has no
-summary yet, the caller reads the length at runtime. A known empty input
-still evaluates its producer and skips the loop.
+for that parameter when the checker emits the call, because following calls
+back at every use of a length is slow. If two branches disagree or a
+recursive call has no summary yet, the caller reads the length at runtime. A
+known empty input still evaluates its producer and skips the loop.
 
 Ownership analysis and register allocation use the same walk over
 loop inputs. After emission the next function can reuse the SSA buffers.
