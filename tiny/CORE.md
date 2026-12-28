@@ -396,6 +396,21 @@ no register or stack slot and the emitter skips the allocation and stores.
 A call or a list element can still require the whole record. In that case
 the emitter builds it once at the constructor.
 
+A signature can carry a record of up to three scalar fields across a
+call. The [checker](src/front/records.rs) decides this once per
+specialization, before reading the body. All arguments and the result
+must be scalars or such records. A lookup in a list can return a pointer
+that the caller stores again. Splitting that result would allocate a
+copy on every move through a heap.
+
+For a simple clause each incoming field is an entry parameter. The
+builder names those parameters together with the same `Record`
+instruction it uses for literals. Calls returning a record do the same
+with up to three results. [Rotating a triple](tests/programs/records/rotate_fields.fn)
+can therefore pass through a recursive call without an allocation.
+Pattern dispatch still takes the original arguments. Constants keep
+their single global slot.
+
 When both arms of a branch construct a record of scalars, their field
 operands double as jump arguments. The joining block takes a parameter
 for each field. A lambda in `fold`, `fold_right` or `times` can carry the
@@ -538,8 +553,11 @@ values from outside get slots. An instruction can often read a slot
 directly, but a result that lives in a slot takes extra copies on
 every step.
 
-Calls pass the first five words in general registers. The caller saves
-the registers that are in use, including XMM registers across Faun calls.
+Faun calls pass the first six words in registers. The SSA type picks
+a general register or an XMM register for each argument position. A
+pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
+Runtime calls keep their general registers. Results use `rax`, `r14`
+and `xmm0` in order. The caller saves live registers across the call.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
 
