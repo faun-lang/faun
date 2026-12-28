@@ -327,26 +327,8 @@ impl Builder {
         let mut count = 0;
         let mut end = self.records.len();
         for (i, b) in s.blocks.iter().enumerate().rev() {
-            let mut value = |x: Val, records: &mut [Record], operands: &[Val]| {
-                if x == Val::NONE || s.repr[x.index()] == Repr::PENDING {
-                    return x;
-                }
-                for r in records.iter_mut().rev().filter(|r| r.mask != 0) {
-                    let fields = &operands[r.fields.range()];
-                    let mut pointers = r.fields.pointers(r.mask).enumerate();
-                    if let Some((n, slot)) = pointers.find(|&(_, slot)| fields[slot] == x)
-                        && (r.block.index() == i || !bypass(&s.blocks, r.block.index(), i))
-                    {
-                        let read = r.value + (n + 1);
-                        if r.reads >> slot & 1 == 0 {
-                            r.reads |= 1 << slot;
-                            count += 1;
-                            s.repr[read.index()] = s.repr[x.index()];
-                        }
-                        return read;
-                    }
-                }
-                x
+            let mut value = |x, rs: &mut [Record], args: &[Val]| {
+                field_read(x, rs, args, &mut s.repr, &s.blocks[..=i], &mut count)
             };
             if let End::Jump(_, a) | End::Return(a) = b.end {
                 rename_args(a, &mut s.operands, &mut self.records[..end], &mut value);
@@ -358,12 +340,8 @@ impl Builder {
                 {
                     end -= 1;
                     let fields = self.records[end].fields;
-                    rename_args(
-                        fields,
-                        &mut s.operands,
-                        &mut self.records[..end],
-                        &mut value,
-                    );
+                    let prior = &mut self.records[..end];
+                    rename_args(fields, &mut s.operands, prior, &mut value);
                 }
                 if end == 0 {
                     return count;
@@ -770,6 +748,37 @@ impl Builder {
         *exit = done;
         self.loops -= 1;
     }
+}
+
+/// The most recent record that still has `x` on every path to this block.
+fn field_read(
+    x: Val,
+    records: &mut [Record],
+    operands: &[Val],
+    repr: &mut [Repr],
+    blocks: &[Block],
+    count: &mut usize,
+) -> Val {
+    let i = blocks.len() - 1;
+    if x == Val::NONE || repr[x.index()] == Repr::PENDING {
+        return x;
+    }
+    for r in records.iter_mut().rev().filter(|r| r.mask != 0) {
+        let fields = &operands[r.fields.range()];
+        let mut pointers = r.fields.pointers(r.mask).enumerate();
+        if let Some((n, slot)) = pointers.find(|&(_, slot)| fields[slot] == x)
+            && (r.block.index() == i || !bypass(blocks, r.block.index(), i))
+        {
+            let read = r.value + (n + 1);
+            if r.reads >> slot & 1 == 0 {
+                r.reads |= 1 << slot;
+                *count += 1;
+                repr[read.index()] = repr[x.index()];
+            }
+            return read;
+        }
+    }
+    x
 }
 
 fn rename_args(
