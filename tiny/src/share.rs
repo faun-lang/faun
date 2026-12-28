@@ -98,13 +98,14 @@ impl Program {
     }
 
     pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
+        let waits = ssa.constant && self.waits;
+        if !waits && !ssa.repr.iter().any(|t| self.layouts.of(t.ty()).is_some()) {
+            return emitter.function(FunId::new(id), ssa);
+        }
         if self.modes.len() <= id {
             self.modes.resize(id + 1, Mode::New);
         }
-        let waits = ssa.constant && self.waits;
-        if !waits && !self.shares(ssa) {
-            self.modes[id] = Mode::Done(0);
-        } else if !waits && self.known(id, ssa) {
+        if !waits && self.known(id, ssa) {
             let mask = Scan::new(self, id, ssa).run();
             self.modes[id] = Mode::Done(mask);
         } else {
@@ -119,62 +120,15 @@ impl Program {
     fn known(&self, id: usize, ssa: &Ssa) -> bool {
         let mut code = ssa.blocks.iter().flat_map(|b| &ssa.code[b.range()]);
         code.all(|c| match c.1 {
-            Inst::Call(f, _) if f.index() != id => {
+            Inst::Call(f, args) if f.index() != id => {
                 matches!(self.modes.get(f.index()), Some(Mode::Done(_)))
+                    || !ssa
+                        .args(args)
+                        .iter()
+                        .any(|v| self.layouts.of(ssa.repr[v.index()].ty()).is_some())
             }
             _ => true,
         })
-    }
-
-    fn tracked(&self, ssa: &Ssa, v: Val) -> bool {
-        v != Val::NONE && self.layouts.of(ssa.repr[v.index()].ty()).is_some()
-    }
-
-    /// Whether a function can keep a value that it also gives away.
-    fn shares(&self, ssa: &Ssa) -> bool {
-        if !ssa.repr.iter().any(|t| self.layouts.of(t.ty()).is_some()) {
-            return false;
-        }
-        let mut borrowed = ssa.blocks[0].params().any(|p| self.tracked(ssa, p));
-        let mut returned = 0;
-        for block in &ssa.blocks {
-            for &(v, inst) in &ssa.code[block.range()] {
-                if let Inst::Field(..) | Inst::Read(..) | Inst::Global(_) = inst {
-                    borrowed |= self.tracked(ssa, v);
-                } else if self.gives(ssa, inst) {
-                    return true;
-                }
-            }
-            if let End::Return(args) = block.end {
-                let args = ssa.args(args).iter();
-                returned = args.filter(|&&v| self.tracked(ssa, v)).count();
-            }
-        }
-        returned > 1 || returned == 1 && borrowed
-    }
-
-    /// Whether an instruction can give a value away or change a parameter.
-    fn gives(&self, ssa: &Ssa, inst: Inst) -> bool {
-        let (op, args) = match inst {
-            Inst::Store(_, _, x) => return self.tracked(ssa, x),
-            Inst::Record(args, _) | Inst::Call(_, args) | Inst::Alloc(args, _) => {
-                return ssa.args(args).iter().any(|&v| self.tracked(ssa, v));
-            }
-            Inst::Host(Host::CopyList, _) => return true,
-            Inst::Host(op, args) => (op, ssa.args(args)),
-            _ => return false,
-        };
-        let given = match op {
-            Host::Cons | Host::RepeatWord => Some(0),
-            Host::Append => Some(1),
-            Host::SetWord => Some(2),
-            _ => None,
-        };
-        given.is_some_and(|i| self.tracked(ssa, args[i]))
-            || args.iter().any(|&v| {
-                let changed = v.index() < ssa.arity();
-                self.tracked(ssa, v) && (changed || self.layouts.items(ssa, v).is_some())
-            })
     }
 
     /// Mark the shared values of every function and emit it.
@@ -190,7 +144,7 @@ impl Program {
                     for block in &ssa.blocks {
                         for &(_, inst) in &ssa.code[block.range()] {
                             if let Inst::Call(f, _) = inst
-                                && let Mode::Waiting(next) = self.modes[f.index()]
+                                && let Some(&Mode::Waiting(next)) = self.modes.get(f.index())
                             {
                                 stack.push(next);
                             }
@@ -212,11 +166,14 @@ impl Program {
     /// What a function takes. One that isn't scanned yet has to take
     /// everything.
     fn mask(&mut self, id: usize) -> u128 {
-        if let Mode::Done(mask) = self.modes[id] {
-            return mask;
+        match self.modes.get_mut(id) {
+            Some(Mode::Done(mask)) => *mask,
+            Some(mode @ Mode::Open) => {
+                *mode = Mode::Assumed;
+                u128::MAX
+            }
+            _ => u128::MAX,
         }
-        self.modes[id] = Mode::Assumed;
-        u128::MAX
     }
 }
 
