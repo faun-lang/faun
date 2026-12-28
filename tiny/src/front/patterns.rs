@@ -390,6 +390,9 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a result is `Ok`, or else `Error`.
     pub(super) fn succeeds(&mut self, v: Val, ok: bool) -> Val {
+        if self.ssa.fields(v).is_some() {
+            return self.ssa.bind(Inst::Num(i64::from(ok)), BOOL);
+        }
         let missing = self.ssa.int(-1);
         let op = if ok { Bin::Ne } else { Bin::Eq };
         self.ssa.binary(op, v, missing, BOOL)

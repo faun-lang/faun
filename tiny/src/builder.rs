@@ -15,7 +15,7 @@ pub(crate) struct Builder {
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
     /// Local constructors in value order. Fields live in the SSA operand array.
-    records: Vec<(Val, Args)>,
+    records: Vec<Record>,
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     edits: owned::Edits,
@@ -27,6 +27,15 @@ pub(crate) struct Builder {
     pub(crate) loops: u32,
     /// Whether a list was copied for an update.
     pub(crate) copies: bool,
+}
+
+#[derive(Debug)]
+struct Record {
+    value: Val,
+    fields: Args,
+    block: BlockId,
+    at: u32,
+    mask: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +103,9 @@ impl Builder {
         let block = self.current();
         block.end = end;
         block.code.end = code;
+        if !self.records.is_empty() {
+            self.emit_records();
+        }
         fits(self.ssa.repr.len().max(self.ssa.code.len()));
         fits(self.ssa.operands.len().max(self.ssa.literals.len()));
         fits(self.ssa.blocks.len());
@@ -166,8 +178,8 @@ impl Builder {
     }
 
     pub(crate) fn fields(&self, v: Val) -> Option<Args> {
-        let i = self.records.binary_search_by_key(&v, |r| r.0).ok()?;
-        Some(self.records[i].1)
+        let i = self.records.binary_search_by_key(&v, |r| r.value).ok()?;
+        Some(self.records[i].fields)
     }
 
     #[inline]
@@ -231,11 +243,59 @@ impl Builder {
         mask: i64,
         ty: Ty,
     ) -> Val {
-        let bitmap = self.int(mask);
-        let args = self.arguments(fields);
-        let value = self.bind(Inst::Record(args, bitmap), ty);
-        self.records.push((value, args));
+        let fields = self.arguments(fields);
+        let value = self.value(ty);
+        self.records.push(Record {
+            value,
+            fields,
+            block: self.block(),
+            at: narrow(self.ssa.code.len()),
+            mask,
+        });
         value
+    }
+
+    // A call, jump, store or return can still need the address. Insert those
+    // constructors at their definitions. Each instruction moves at most once.
+    fn emit_records(&mut self) {
+        let s = &mut self.ssa;
+        let mut local = [false; 256];
+        let used = if s.repr.len() <= local.len() {
+            &mut local[..]
+        } else {
+            &mut vec![false; s.repr.len()][..]
+        };
+        s.inputs(0, s.blocks.len() - 1, |v| used[v.index()] = true);
+        // An outer constructor can be the only use of an inner one.
+        for r in self.records.iter().rev() {
+            if used[r.value.index()] && r.mask != 0 {
+                for &v in s.args(r.fields) {
+                    used[v.index()] = true;
+                }
+            }
+        }
+        self.records.retain(|r| used[r.value.index()]);
+        let n = self.records.len();
+        if n == 0 {
+            return;
+        }
+        let mut end = s.code.len();
+        let mut block = s.blocks.len() - 1;
+        s.code.resize(end + n, (Val::NONE, Inst::Num(0)));
+        s.blocks[block].code.end += narrow(n);
+        for (i, r) in self.records.iter().enumerate().rev() {
+            while block > r.block.index() {
+                s.blocks[block].code.start += narrow(i + 1);
+                block -= 1;
+                s.blocks[block].code.end += narrow(i + 1);
+            }
+            let at = wide(r.at);
+            s.code.copy_within(at..end, at + i + 1);
+            let mask = narrow(s.literals.len());
+            s.literals.push(r.mask);
+            s.code[at + i] = (r.value, Inst::Record(r.fields, mask));
+            end = at;
+        }
     }
 
     pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
@@ -273,6 +333,10 @@ impl Builder {
     /// Turn the code since `mark` into one literal list if it is exactly
     /// the numbers in `values`.
     pub(crate) fn pack(&mut self, mark: usize, values: &[Val], ty: Ty) -> Option<Val> {
+        // A record can have a value number between two literals.
+        if self.records.last().is_some_and(|r| wide(r.at) > mark) {
+            return None;
+        }
         let ssa = &mut self.ssa;
         let start = narrow(ssa.literals.len());
         let code = &ssa.code[mark..];
@@ -296,6 +360,7 @@ impl Builder {
     /// A product still checks for machine overflow.
     pub(crate) fn index(&mut self, mark: usize, index: Val) {
         let s = &mut self.ssa;
+        let mark = self.records.last().map_or(mark, |r| mark.max(wide(r.at)));
         let start = mark.max(s.blocks.last().unwrap().range().start);
         let [prior @ .., (sum, Inst::Binary(Bin::Add, a, b))] = &s.code[start..] else {
             return;
@@ -476,29 +541,16 @@ impl Builder {
         result
     }
 
-    // Move just the fresh fallback allocation and its stores past the
-    // bounds check. All expressions for its fields still run eagerly.
-    pub(crate) fn sink_record(&mut self, record: Val) {
-        let s = &mut self.ssa;
-        let [.., before, missing] = &mut s.blocks[..] else {
-            return;
-        };
-        let code = &mut s.code[before.range()];
-        if let Some(i) = code.iter().position(|&(v, _)| v == record)
-            && let [
-                (_, Inst::Record(..) | Inst::Host(Host::Record, _)),
-                stores @ ..,
-                (_, Inst::Binary(Bin::Ge, _, _)),
-            ] = &code[i..]
-            && stores.iter().all(|&(_, op)| match op {
-                Inst::Num(_) | Inst::Field(_, _) => true,
-                Inst::Store(p, _, _) => p == record,
-                _ => false,
-            })
+    // A freshly constructed fallback only needs an address on a miss.
+    pub(crate) fn sink_record(&mut self, value: Val) {
+        let block = self.block();
+        if let Some(r) = self.records.last_mut()
+            && r.value == value
+            && r.block.index() + 1 == block.index()
+            && wide(r.at) + 1 == self.ssa.code.len()
         {
-            code[i..].rotate_right(1);
-            before.code.end = before.code.start + narrow(i + 1);
-            missing.code.start = before.code.end;
+            r.block = block;
+            r.at += 1;
         }
     }
 

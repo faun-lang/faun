@@ -163,9 +163,9 @@ impl Ssa {
         &self.operands[args.range()]
     }
 
-    /// Calls `read` with every value that the blocks of a loop read, last first.
+    /// Read the inputs of a function or loop, last block first.
     /// This leaves out the arguments of the jump back.
-    pub fn loop_inputs(&self, header: usize, last: usize, mut read: impl FnMut(Val)) {
+    pub fn inputs(&self, header: usize, last: usize, mut read: impl FnMut(Val)) {
         for i in (header..=last).rev() {
             let block = &self.blocks[i];
             for (_, inst) in &self.code[block.range()] {
@@ -173,10 +173,10 @@ impl Ssa {
             }
             match block.end {
                 End::Branch(v, ..) => read(v),
-                End::Jump(_, args) | End::Return(args) if i != last => {
+                End::Jump(..) if i == last => (),
+                End::Jump(_, args) | End::Return(args) => {
                     self.args(args).iter().copied().for_each(&mut read);
                 }
-                _ => {}
             }
         }
     }
@@ -184,14 +184,7 @@ impl Ssa {
     /// Whether a block does nothing but pass its parameters on.
     #[must_use]
     pub fn forwards(&self, block: &Block) -> bool {
-        // A return can name the parameters as a record and pass them
-        // straight on. No instruction needs the record's address.
-        let empty = block.code.is_empty()
-            || matches!(block.end, End::Return(_))
-                && matches!(
-                    self.code[block.range()],
-                    [(_, Inst::Num(0)), (_, Inst::Record(..))]
-                );
+        let empty = block.code.is_empty();
         let (true, End::Jump(_, args) | End::Return(args)) = (empty, block.end) else {
             return false;
         };
@@ -260,9 +253,8 @@ pub enum Inst {
     /// A counted node with these fields. Bit `i` of the mask is set if field
     /// `i` is a counted node too.
     Alloc(Args, u8),
-    /// A record in declaration order and the bitmap describing its fields.
-    /// Only a use of the whole value needs an address.
-    Record(Args, Val),
+    /// A record in declaration order and the index of its bitmap in `literals`.
+    Record(Args, u32),
     /// A field of a record or a node.
     Field(Val, u32),
     /// Add a reference to a node.
@@ -308,11 +300,10 @@ impl Inst {
                 mark(a);
                 mark(b);
             }
-            Self::Record(fields, shape) => {
-                mark(shape);
-                operands[fields.range()].iter().copied().for_each(mark);
-            }
-            Self::Call(_, args) | Self::Host(_, args) | Self::Alloc(args, _) => {
+            Self::Record(args, _)
+            | Self::Call(_, args)
+            | Self::Host(_, args)
+            | Self::Alloc(args, _) => {
                 operands[args.range()].iter().copied().for_each(mark);
             }
             Self::Length(v)

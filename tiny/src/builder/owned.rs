@@ -126,7 +126,7 @@ impl Window {
         };
         let mut used = plan[done.index()].live;
         let mut mark = |v| used |= self.bit(v);
-        ssa.loop_inputs(header, last, &mut mark);
+        ssa.inputs(header, last, &mut mark);
         if let End::Jump(_, args) = ssa.blocks[last].end {
             ssa.args(args).iter().copied().for_each(mark);
         }

@@ -645,7 +645,8 @@ impl<'a> Front<'a, '_> {
         if let Some(&(_, v)) = self.known.iter().find(|k| k.0 == key) {
             return v;
         }
-        let v = self.ssa.field(base, i, t);
+        // A pattern for another tag can have a different layout.
+        let v = self.ssa.bind(Inst::Field(base, narrow(i)), t);
         self.known.push((key, v));
         v
     }
@@ -954,16 +955,14 @@ impl<'a> Front<'a, '_> {
         }
         (fields.len() < 511).then_some(())?;
         let words = i64::try_from(fields.len()).ok()? + 1;
-        let dst = if self.is_linked(c.ty) {
-            let bytes = self.ssa.int(8 * words);
-            self.ssa.host(Host::Cell, &[bytes], ty)
-        } else {
-            let bitmap = self.ssa.int(0);
-            let bytes = self.ssa.int(24 + 8 * words);
-            self.ssa.host(Host::Record, &[bitmap, bytes], c.ty)
-        };
         let tag = self.ssa.int(c.index.into());
-        for (i, &v) in std::iter::once(&tag).chain(fields).enumerate() {
+        let slots = std::iter::once(tag).chain(fields.iter().copied());
+        if !self.is_linked(c.ty) {
+            return Some((self.ssa.record(slots, 0, c.ty), ty));
+        }
+        let bytes = self.ssa.int(8 * words);
+        let dst = self.ssa.host(Host::Cell, &[bytes], ty);
+        for (i, v) in slots.enumerate() {
             let at = self.ssa.int(i.try_into().ok()?);
             self.ssa.store(dst, at, v);
         }

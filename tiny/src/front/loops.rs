@@ -927,8 +927,7 @@ impl Front<'_, '_> {
         let ty = self.types.root(result.1);
         let state = self.state(body.acc, (result.0, payload(ty)?))?;
         (crate::check::result(self.types.root(state))? == ty).then_some(())?;
-        let missing = self.ssa.int(-1);
-        let failed = self.ssa.binary(Bin::Eq, result.0, missing, BOOL);
+        let failed = self.succeeds(result.0, false);
         let one = self.ssa.int(1);
         let advanced = self.ssa.binary(Bin::Add, body.i, one, U64);
         let step = self.ssa.select(failed, body.bound, advanced, U64);

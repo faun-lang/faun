@@ -155,7 +155,7 @@ impl Code {
         }
     }
 
-    fn record(&mut self, fields: &[Val], mask: Val, v: Val) {
+    fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
         self.fill(fields, v);
         let saved = self.homes.held() & ALLOCATE;
         self.restore(saved);
@@ -164,7 +164,7 @@ impl Code {
             argument(1, false),
             Loc::Num(24 + 8 * i32::try_from(fields.len()).unwrap()),
         );
-        self.arguments(&[mask], false);
+        self.number(REGS[0], mask);
         self.save(saved);
     }
 
@@ -449,7 +449,7 @@ impl Code {
         // Parameters that nothing reads need none.
         let mut used = 0_u32;
         let homes = &mut self.homes;
-        f.loop_inputs(header, index, |v| {
+        f.inputs(header, index, |v| {
             match v.index().checked_sub(first.index()) {
                 None => homes.outside(v),
                 Some(p) if p < params => used |= 1 << p.min(31),
@@ -507,7 +507,9 @@ impl Code {
             Inst::Argc => self.load(value, Rm::Mem(R15, 0)),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
             Inst::Length(base) => self.load_field(value, base, 0),
-            Inst::Record(fields, mask) => self.record(f.args(fields), mask, value),
+            Inst::Record(fields, mask) => {
+                self.record(f.args(fields), f.literals[wide(mask)], value);
+            }
             Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
@@ -648,7 +650,7 @@ fn tail<'a>(f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Option<(Insts<'a>, 
         .iter()
         .enumerate()
         .rev()
-        .filter(|c| !matches!(c.1.1, Inst::Num(_) | Inst::Record(..)));
+        .filter(|c| !matches!(c.1.1, Inst::Num(_)));
     if let Some(third) = results.get(2)
         && !matches!(last.next(), Some((_, (v, Inst::Third))) if v == third)
     {
