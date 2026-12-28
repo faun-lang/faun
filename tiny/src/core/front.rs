@@ -53,9 +53,16 @@ impl Arg {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Length {
-    Exact(usize),
-    Parameter(usize),
+    Exact(u32),
+    Parameter(Val),
     Local(Val),
+}
+
+#[derive(Default)]
+struct ListFacts {
+    length: Option<Length>,
+    // The leaf type shared by all nested lists once a use constrains it.
+    item: Option<Ty>,
 }
 
 const EXPR_DEPTH: u16 = 512;
@@ -139,11 +146,8 @@ struct Front<'a, 's> {
     members: Vec<pairs::Member>,
     results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
     borrowed: FxHashMap<usize, u128>,
-    bounds: FxHashMap<Val, Length>, // numeric list SSA value to its length
-    // The items of a NUMS value once something reads or computes them. The
-    // others hold only numerals.
-    items: FxHashMap<Val, Ty>,
-    lengths: Vec<Option<Length>>,
+    lists: FxHashMap<Val, ListFacts>,
+    lengths: FxHashMap<usize, Length>,
     ssa: Builder,
     deferred: Vec<(usize, Builder)>,
     sink: Sink<'s>,
@@ -200,9 +204,8 @@ impl<'a, 's> Front<'a, 's> {
             members: vec![],
             results: FxHashMap::default(),
             borrowed: FxHashMap::default(),
-            bounds: FxHashMap::default(),
-            items: FxHashMap::default(),
-            lengths: vec![],
+            lists: FxHashMap::default(),
+            lengths: FxHashMap::default(),
             ssa: Builder::default(),
             deferred: vec![],
             sink,
@@ -482,8 +485,7 @@ impl<'a, 's> Front<'a, 's> {
             }
         }
         self.members.clear();
-        self.bounds.clear();
-        self.items.clear();
+        self.lists.clear();
         Some(())
     }
 

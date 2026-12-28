@@ -39,7 +39,7 @@ impl<'a> Front<'a, '_> {
         }
         self.types.unify(u, t)?;
         if numerals(u) {
-            self.items.entry(v).or_insert_with(|| self.types.numeral());
+            self.numeral_item(v);
         }
         let link = self.types.root(self.link(v));
         let open = Types::is_open(link) || self.types.undecided(link);

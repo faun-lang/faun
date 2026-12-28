@@ -31,9 +31,16 @@ pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
     })
 }
 
-// Lists of integers whose type is still open. `items` links each to the
-// type of its integers, which can be in lists inside it.
 impl Front<'_, '_> {
+    pub(super) fn numeral_item(&mut self, v: Val) -> Ty {
+        *self
+            .lists
+            .entry(v)
+            .or_default()
+            .item
+            .get_or_insert_with(|| self.types.numeral())
+    }
+
     /// The type of the items that a list has from now on.
     pub(super) fn item(&mut self, v: Val, t: Ty) -> Option<Ty> {
         if matches!(t, RECORDS..=END_RECORDS)
@@ -43,7 +50,7 @@ impl Front<'_, '_> {
             return Some(link);
         }
         if t == EMPTY || numerals(t) {
-            let link = *self.items.entry(v).or_insert_with(|| self.types.numeral());
+            let link = self.numeral_item(v);
             if matches!(t, NUMS | EMPTY) {
                 return Some(link);
             }
@@ -70,7 +77,7 @@ impl Front<'_, '_> {
     /// The type of the numerals in a list, if anything has read or computed
     /// them.
     pub(super) fn link(&self, v: Val) -> Ty {
-        self.items.get(&v).copied().unwrap_or(NUM)
+        self.lists.get(&v).and_then(|f| f.item).unwrap_or(NUM)
     }
 
     pub(super) fn list_type(&mut self, item: Ty) -> Option<Ty> {
@@ -84,7 +91,7 @@ impl Front<'_, '_> {
 
     pub(super) fn with_items(&mut self, v: Val, t: Ty, link: Ty) -> Value {
         if link != NUM && (numerals(t) || Types::is_open(self.types.root(link))) {
-            self.items.insert(v, link);
+            self.lists.entry(v).or_default().item = Some(link);
         }
         (v, t)
     }
@@ -115,7 +122,7 @@ impl Front<'_, '_> {
             }
             return Some(self.types.layout(t));
         }
-        let Some(&link) = self.items.get(&v) else {
+        let Some(link) = self.lists.get(&v).and_then(|f| f.item) else {
             return Some(t);
         };
         if !numerals(t) {
@@ -205,7 +212,7 @@ impl Front<'_, '_> {
         let n = self.typed(NAT, next)?;
         self.end_args()?;
         let list = self.ssa.host(Host::RepeatWord, &[v, n], NUMS);
-        self.bounds.insert(list, Local(n));
+        self.set_length(list, Local(n));
         self.list_with(list, (v, t))
     }
 
@@ -521,7 +528,7 @@ impl Front<'_, '_> {
         let output = op.length().map(|length| {
             let dst = self.ssa.host(Host::Array, &[zero, bound], NUMS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
-                self.bounds.insert(dst, Local(bound));
+                self.set_length(dst, Local(bound));
             }
             dst
         });
@@ -828,7 +835,7 @@ impl Front<'_, '_> {
             let one = self.ssa.int(1);
             self.ssa.binary(Bin::Add, body.acc.0, one, U64)
         } else {
-            self.bounds.insert(body.output?, Local(body.bound));
+            self.set_length(body.output?, Local(body.bound));
             self.ssa.store(body.output?, body.i, x);
             body.acc.0
         };
@@ -924,7 +931,7 @@ impl Front<'_, '_> {
         self.ssa.store(dst, body.i, result.0);
         self.ssa.loop_end(body.header, body.i, [body.i + 1]);
         let sorted = self.ssa.host(sort, &[v, dst], t);
-        self.bounds.insert(sorted, Local(body.bound));
+        self.set_length(sorted, Local(body.bound));
         Some(self.with_items(sorted, t, self.link(v)))
     }
 
