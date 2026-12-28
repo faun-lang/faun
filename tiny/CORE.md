@@ -83,14 +83,27 @@ For doubles, `compare_f64` in [host.s](src/core/host.s) orders negative
 zero below positive zero and treats all NaNs as one value above infinity.
 Branches and comparisons that produce a Boolean use the same flags.
 
-The [verifier](src/core/verify.rs) keeps the completed functions in
-tests so it can check argument register classes and both result types.
-It also checks that no type is pending and verifies arithmetic, list
-reads and writes, branch conditions and jumps. Run it on
-another source tree with
+The [verifier](src/core/verify.rs) runs only in tests, where it can look
+at every function of a program at once. It checks that each value has one
+definition and that every path to a use passes through it. A jump must
+pass as many values as its target takes, with types that fit. Each
+instruction, call and runtime routine must get operands of the right type
+and return the right one. The types `Int`, `Nat`, `Bool`, `U32` and `U64`
+all fit each other, because each is one machine word. Run it on another
+source tree with
 `CASES=../benchmarks/programs cargo test --release --locked -p faun-tiny --bin tiny-core verify:: -- --nocapture`.
 It checks programs that compile. Use `benchmarks.py --census` to
 check coverage separately.
+
+[fuzz.py](fuzz.py) generates random programs from the part of Faun that
+tiny-core supports. It builds each one with both compilers, compares the
+results on five inputs and shrinks any program that differs. About 3% use
+something that tiny-core rejects.
+
+```sh
+python3 tiny/fuzz.py target/release/faun target/release/tiny-core --seed 0 --count 1000 --save "$out/random"
+CASES="$out/random" cargo test --release --locked -p faun-tiny --bin tiny-core verify::
+```
 
 ### Choosing which bodies to parse
 
