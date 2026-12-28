@@ -297,6 +297,13 @@ impl Builder {
     ) -> Val {
         let fields = self.ssa.arguments(fields);
         let value = self.value(ty);
+        // Number potential reads of the record's pointers here, before
+        // the parameters of any following loop. Only used reads get code.
+        if mask != 0 && !self.trees {
+            for _ in fields.pointers(mask) {
+                self.ssa.repr.push(Repr::WORD);
+            }
+        }
         self.records.push(Record {
             value,
             fields,

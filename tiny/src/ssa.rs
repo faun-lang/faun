@@ -229,6 +229,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// Each nonzero digit in a record's mask describes a pointer.
+    pub(crate) fn pointers(self, mask: i64) -> impl Iterator<Item = usize> {
+        (0..self.len()).filter(move |i| mask != 0 && mask >> (4 * i) & 15 != 0)
+    }
+
     #[must_use]
     pub const fn new(range: Range<usize>) -> Self {
         Self {
