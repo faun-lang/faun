@@ -255,5 +255,10 @@ pick(_) -> items
     right.update(i % 3, |x| x + left.get(i % 3).ok_or(0)),
   ))
   "${a.sum()} ${b.sum()} ${xs.sum()}"''')
+    # Release a parameter just before the division.
+    check(stock, tiny, '"${left(Empty, 7, Int.of_nat(n) + 3)}"', '''Tree : [Empty, Node(Int, Tree, Tree)]
+left : (Tree, Int, Int) -> Int
+left(_, x, y) -> x % y
+''')
     reject(tiny, "[1, 2].update(1, |x| True).size()")
     print("list, pair and numeric checks passed")

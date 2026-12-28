@@ -370,14 +370,22 @@ For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
 in registers. Other functions use the ordinary call sequence.
 
-The [register allocator](src/core/native/homes.rs) walks each function
-backwards. At the last use it chooses a register from a mask of free
-registers or assigns a stack slot. At the definition it frees the
-register. A value used inside a loop but defined outside needs a
-register that stays free for the whole loop. Calls pass the first five
-words in general registers. The caller saves live general registers.
-Doubles use SSE2 and live in XMM registers within a function. Those
-that survive a Faun call get stack slots.
+The [emitter](src/core/native.rs) walks each function once, from its last
+instruction to its first, and writes machine code from the end of the
+image towards the start. A forward jump therefore knows its distance and
+can be short. Only jumps back and calls to unfinished functions need
+patching.
+
+The same walk [assigns registers](src/core/native/homes.rs). The first
+use it meets is the last to run, so it takes a free register there and
+frees it at the definition. A pure instruction whose result nobody has
+used yet is skipped. With no free register the value gets a stack slot,
+and a function that needs its first slot is written again with a frame.
+At the end of a loop a scan of its blocks gives registers to values from
+outside, since those must survive every iteration.
+
+Calls pass the first five words in general registers. The caller saves
+the registers that are in use, including XMM registers across Faun calls.
 
 `List.repeat` with a Boolean value allocates a byte per element until
 process exit. Reads support `size`, `get` compared with `Ok` and `count`
