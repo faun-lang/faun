@@ -231,11 +231,17 @@ impl Types {
         root >= OPEN
     }
     /// The type that decides how a value is stored.
+    #[inline]
     pub(super) fn layout(&mut self, t: Ty) -> Ty {
         let root = self.root(t);
         if root < OPEN {
-            return root;
+            root
+        } else {
+            self.record_layout(root)
         }
+    }
+
+    fn record_layout(&mut self, root: Ty) -> Ty {
         let i = wide(root - OPEN);
         let layout = self.records[i].layout;
         if self.is_generic(layout)
