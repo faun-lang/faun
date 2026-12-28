@@ -263,11 +263,13 @@ impl Live {
     }
 }
 
-/// The last three indices mark scalars or literals, local roots and
-/// roots that other functions also own. Smaller indices point to reads.
+/// A field or item has the index of its read instruction. Other values
+/// are scalars or literals, private roots, shared roots, or joins that
+/// can borrow their arguments.
 const NONE: u32 = u32::MAX;
 const LOCAL: u32 = NONE - 1;
 const FOREIGN: u32 = NONE - 2;
+const BORROWED: u32 = NONE - 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
@@ -280,10 +282,6 @@ enum Use {
 struct Found {
     /// For a field or list item, the instruction that read it.
     source: Vec<u32>,
-    /// Each block parameter with what it can be, in order.
-    joins: Vec<(Val, Val)>,
-    /// The ones that only read their values.
-    readers: Set,
     /// Values that are given away if what they were read from has one owner.
     moved: Set,
     before: Vec<Live<Range<usize>>>,
@@ -296,11 +294,9 @@ struct Found {
 
 impl Found {
     fn reset(&mut self, ssa: &Ssa) {
-        assert!(ssa.code.len() <= wide(FOREIGN));
+        assert!(ssa.code.len() <= wide(BORROWED));
         self.source.clear();
         self.source.resize(ssa.repr.len(), NONE);
-        self.joins.clear();
-        self.readers.clear();
         self.starts.clear();
         self.starts.resize(ssa.blocks.len(), 0);
         if self.before.len() < ssa.blocks.len() {
@@ -344,7 +340,7 @@ impl<'p, 's> Scan<'p, 's> {
         for i in 0..scan.ssa.blocks.len() {
             for p in scan.ssa.blocks[i].params() {
                 if scan.pointer(p) {
-                    scan.found.source[p.index()] = LOCAL;
+                    scan.found.source[p.index()] = if i == 0 { LOCAL } else { BORROWED };
                 }
             }
             let range = scan.ssa.blocks[i].range();
@@ -355,8 +351,17 @@ impl<'p, 's> Scan<'p, 's> {
                 }
                 scan.define(j);
             }
+            // A loop owns its state across iterations.
+            if let End::Jump(to, _) = scan.ssa.blocks[i].end
+                && to.index() <= i
+            {
+                for p in scan.ssa.blocks[to.index()].params() {
+                    if scan.tracked(p) {
+                        scan.found.source[p.index()] = LOCAL;
+                    }
+                }
+            }
         }
-        scan.join();
         scan
     }
 
@@ -379,31 +384,17 @@ impl<'p, 's> Scan<'p, 's> {
         self.mask
     }
 
-    fn join(&mut self) {
-        for (i, block) in self.ssa.blocks.iter().enumerate() {
+    /// Which values can reach a borrowed parameter.
+    fn inputs(&self, v: Val) -> impl Iterator<Item = Val> {
+        self.ssa.blocks.iter().filter_map(move |block| {
             let End::Jump(to, args) = block.end else {
-                continue;
+                return None;
             };
-            let params = self.ssa.blocks[to.index()].params();
-            for (p, &x) in params.zip(self.ssa.args(args)) {
-                if to.index() <= i {
-                    self.found.readers.remove(p.index());
-                } else if self.tracked(p) {
-                    self.found.readers.insert(p.index());
-                    self.found.joins.push((p, x));
-                }
-            }
-        }
-        self.found.joins.sort_unstable();
-    }
-
-    /// Whether a value is a block parameter that doesn't own what it gets.
-    fn reads(&self, v: Val) -> Option<&[(Val, Val)]> {
-        self.found.readers.contains(v.index()).then(|| {
-            let joins = &self.found.joins;
-            let first = joins.partition_point(|j| j.0 < v);
-            let count = joins[first..].partition_point(|j| j.0 == v);
-            &joins[first..first + count]
+            let start = wide(self.ssa.blocks[to.index()].params.start);
+            self.ssa
+                .args(args)
+                .get(v.index().checked_sub(start)?)
+                .copied()
         })
     }
 
@@ -443,7 +434,7 @@ impl<'p, 's> Scan<'p, 's> {
     fn path(&self, mut v: Val) -> (Val, usize, bool) {
         let mut depth = 0;
         let mut item = false;
-        while self.found.source[v.index()] < FOREIGN {
+        while self.found.source[v.index()] < BORROWED {
             let (parent, key) = self.parent(v);
             item |= key == NONE;
             v = parent;
@@ -578,12 +569,12 @@ impl<'p, 's> Scan<'p, 's> {
         let first = self.ssa.blocks[to.index()].params.start;
         let params = wide(first)..wide(first) + args.len();
         for (p, i) in params.clone().zip(args.range()) {
-            if self.found.readers.contains(p) {
+            if self.found.source[p] == BORROWED {
                 self.borrow(self.ssa.operands[i]);
             }
         }
         for (p, i) in params.zip(args.range()).rev() {
-            if !self.found.readers.contains(p) {
+            if self.found.source[p] != BORROWED {
                 self.give(at, self.ssa.operands[i], Use::Give);
             }
         }
@@ -600,7 +591,7 @@ impl<'p, 's> Scan<'p, 's> {
         let Some((list, at)) = self.live.hole else {
             return false;
         };
-        while self.found.source[v.index()] < FOREIGN {
+        while self.found.source[v.index()] < BORROWED {
             v = match self.ssa.code[wide(self.found.source[v.index()])].1 {
                 Inst::Read(base, i) if base == list => return i == at,
                 Inst::Read(base, _) | Inst::Field(base, _) => base,
@@ -620,15 +611,13 @@ impl<'p, 's> Scan<'p, 's> {
         if first == second {
             return self.compare_paths(a, b, left, right);
         }
-        if !self.found.readers.contains(first.index())
-            && !self.found.readers.contains(second.index())
-        {
-            return (false, false);
-        }
         let meets = |root: Val, depth: usize, other: Val| {
             let mut found = (false, false);
-            for (_, x) in self.reads(root).into_iter().flatten() {
-                let (outside, within) = self.relation(*x, other);
+            if self.found.source[root.index()] != BORROWED {
+                return found;
+            }
+            for x in self.inputs(root) {
+                let (outside, within) = self.relation(x, other);
                 let either = depth != 0 && (outside || within);
                 found = (found.0 || outside || either, found.1 || within || either);
             }
@@ -669,9 +658,9 @@ impl<'p, 's> Scan<'p, 's> {
         }
         let wanted = !item && (how == Use::Give || v == root);
         if root.index() >= self.ssa.arity() {
-            let reads = self.found.readers.contains(root.index());
+            let reads = self.found.source[root.index()] == BORROWED;
             if reads && wanted {
-                self.found.readers.remove(root.index());
+                self.found.source[root.index()] = LOCAL;
                 self.settled &= !self.joined.get();
             } else if reads {
                 self.joined.set(true);
@@ -763,7 +752,7 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn read(&mut self, j: usize, v: Val, base: Val) {
-        if self.found.source[v.index()] < FOREIGN {
+        if self.found.source[v.index()] < BORROWED {
             if self.found.moved.contains(v.index()) {
                 self.found.moved.insert(base.index());
                 self.share(j + 1, v, base);
