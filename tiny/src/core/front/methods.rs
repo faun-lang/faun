@@ -18,7 +18,8 @@ impl Front<'_, '_> {
         };
         let tag = self.take(TypeIdent)?;
         if matches!(tag, ty::TRUE | ty::FALSE) {
-            return self.literal(TypeIdent, tag);
+            let bit = i64::from(tag == ty::TRUE);
+            return Some((self.ssa.bind(Inst::Num(bit), BOOL), BOOL));
         }
         if BUILTINS.contains(&tag) {
             return self.builtin(tag, next);
