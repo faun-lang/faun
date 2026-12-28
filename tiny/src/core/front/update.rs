@@ -29,7 +29,7 @@ impl Front<'_, '_> {
         let (file, d) = self.definition(self.instances[id].def);
         match file.signature(d)?.result {
             Type::Data(t) => Some((t.into(), None)),
-            Type::Pair(a, b) => Some((a.into(), Some(b.into()))),
+            Type::Pair(a, b) | Type::TryPair(a, b) => Some((a.into(), Some(b.into()))),
             _ => None,
         }
     }
@@ -40,12 +40,12 @@ impl Front<'_, '_> {
             return None;
         };
         let (out, second) = self.returns(id)?;
-        (out == *list
-            && second.is_none_or(scalar)
+        ((out == *list && second.is_none_or(scalar)
+            || element(out, *list) && second == Some(*list))
             && rest
                 .iter()
                 .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(t, *list))))
-        .then_some(out)
+        .then_some(*list)
     }
 
     // Distinct element types prevent the two results from sharing a buffer.
@@ -107,7 +107,14 @@ impl Front<'_, '_> {
                         inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
                     Inst::Host(..) => fresh |= bit(v),
-                    Inst::Call(f, _) if self.consumes(f.index()).is_some() => fresh |= bit(v),
+                    Inst::Call(f, _) if self.consumes(f.index()).is_some() => {
+                        let (_, second) = self.returns(f.index()).unwrap();
+                        fresh |= bit(if matches!(second, Some(RECORDS..=END_RECORDS)) {
+                            v + 1
+                        } else {
+                            v
+                        });
+                    }
                     Inst::Call(f, _) if self.pair_state(f.index()).is_some() => {
                         fresh |= bit(v) | bit(v + 1)
                     }
@@ -173,6 +180,11 @@ impl Front<'_, '_> {
             let mut kept = code.len();
             for j in (0..code.len()).rev() {
                 let inst = code[j].1;
+                if let Inst::Host(Host::Sublist, args) = inst
+                    && owners & !needed & bit(ssa.operands[args.range()][0]) != 0
+                {
+                    code[j].1 = Inst::Host(Host::Trim, args);
+                }
                 if let Inst::Host(Host::Copy, args) = inst
                     && let v = ssa.operands[args.range()][0]
                     && owners & !needed & bit(v) != 0

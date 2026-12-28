@@ -11,7 +11,7 @@ table:
   .long round_word-table, integer_part-table
   .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table, trim-table
 
 # Round down and restore the caller's x87 rounding mode.
 floor:
@@ -124,6 +124,19 @@ freeze:
   and rcx, -2
   jmp 1b
 2:
+  ret
+
+# A prefix of a dead private list can keep its storage.
+trim:
+  test rsi, rsi
+  jnz sublist
+  cmp qword ptr [rdi-8], -1
+  je sublist
+  mov rax, rdi
+  cmp rdx, [rax]
+  jae 1f
+  mov [rax], rdx
+1:
   ret
 
 sublist:
