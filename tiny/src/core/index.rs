@@ -16,7 +16,7 @@ use faun_syntax::{
 };
 use rustc_hash::FxHashMap;
 pub(crate) use signature::{Signature, Type, named};
-use std::{borrow::Cow, iter::once, path::Path};
+use std::{borrow::Cow, iter::once, ops::Range, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(u32);
@@ -33,7 +33,7 @@ impl DefId {
 pub(crate) struct Methods<'a> {
     pub(crate) name: &'a str,
     pub(crate) ty: Ty,
-    pub(crate) body: std::ops::Range<usize>,
+    pub(crate) body: Range<usize>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
 }
 
@@ -259,6 +259,31 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
     None
 }
 
+/// The name and number of parameters of each sum, as in `Tree : [` or
+/// `Tree(a) : [`. The tokens in `skip` contain only functions.
+fn sums(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
+    let sum = |colon: usize| {
+        let head = &tokens[..colon];
+        let i = head
+            .iter()
+            .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
+        let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
+        let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
+        (head[i].kind == TypeIdent && whole).then_some((i, parameters))
+    };
+    let mut found = Vec::new();
+    let mut start = 0;
+    for body in skip.iter().chain(once(&(tokens.len()..0))) {
+        for (i, pair) in tokens[start..body.start].windows(2).enumerate() {
+            if pair[1].kind == LBracket && pair[0].kind == Colon {
+                found.extend(sum(start + i));
+            }
+        }
+        start = body.end;
+    }
+    found
+}
+
 impl<'a> Index<'a> {
     fn scan(&mut self, tokens: &[Token]) -> Option<(Vec<Def>, bool)> {
         let mut depth = 0usize;
@@ -357,25 +382,12 @@ impl<'a> Index<'a> {
     // Name every sum before reading any fields, because types can refer to
     // each other. A file with a single small recursive type can count
     // references to it instead.
-    fn declare_types(&mut self, tokens: &[Token]) -> Result<(), String> {
-        // `Tree : [` or `Tree(a) : [`
-        let sum = |colon: usize| {
-            let head = &tokens[..colon];
-            let i = head
-                .iter()
-                .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
-            let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
-            let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
-            (head[i].kind == TypeIdent && whole).then_some((i, parameters))
-        };
-        let mut sums = (1..tokens.len())
-            .filter(|&i| tokens[i].kind == LBracket && tokens[i - 1].kind == Colon)
-            .filter_map(|i| sum(i - 1));
-        let Some((first, parameters)) = sums.next() else {
+    fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), String> {
+        let sums = sums(tokens, skip);
+        let Some(&(first, parameters)) = sums.first() else {
             return Ok(());
         };
-        let others: Vec<_> = sums.collect();
-        if others.is_empty() && parameters == 0 && !self.general {
+        if sums.len() == 1 && parameters == 0 && !self.general {
             if self.data.is_some() {
                 return Ok(());
             }
@@ -387,7 +399,7 @@ impl<'a> Index<'a> {
                 return Ok(());
             }
         }
-        for (i, parameters) in once((first, parameters)).chain(others) {
+        for (i, parameters) in sums {
             let name = tokens[i].text(self.source);
             if self.aliases.iter().any(|a| a.0 == name) {
                 return Err(format!("duplicate type {name}"));
@@ -499,13 +511,13 @@ impl<'a> Index<'a> {
         mut lambdas: Vec<Def>,
     ) -> Result<(), String> {
         let source = self.source;
-        self.declare_types(tokens)?;
         // Merge consecutive definitions so sparse exceptions need few ranges.
         let skip: Vec<_> = self
             .defs
             .chunk_by(|a, b| a.end() == b.begin())
             .map(|group| group[0].begin()..group.last().unwrap().end())
             .collect();
+        self.declare_types(tokens, &skip)?;
         let mut cursor = 0;
         let mut result = Ok(());
         let callbacks = source.contains('|');
