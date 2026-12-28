@@ -93,7 +93,8 @@ def compare(args, writer, name, workload, parameter):
     if args.unused is not None:
         count = args.unused or text.count("\n")
         name += f"-unused{count}"
-        text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(count))
+        params = "_, " * ((args.arity or 1) - 1) + "x"
+        text += "".join(f"\np_unused{i}({params}) -> missing(x + {i})" for i in range(count))
     lines = len(text.splitlines())
     images = {}
     sizes = {}
