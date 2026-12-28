@@ -112,7 +112,7 @@ pub(crate) fn index<'a>(
     path: &'a Path,
     record_base: Ty,
 ) -> Option<Index<'a>> {
-    use faun_syntax::lex::Kind::{Amp, Caret, KwReturn, Shl, Shr};
+    use faun_syntax::lex::Kind::{KwIs, KwReturn, LParen};
     let mut file = Index::new(source, tokens, base, record_base);
     let mut depth = 0usize;
     let mut signature = None;
@@ -126,8 +126,7 @@ pub(crate) fn index<'a>(
         match tokens[i].kind {
             // A final else closes a guard. Let the grammar settle nested cases.
             faun_syntax::lex::Kind::KwElse => guarded = false,
-            LBrace if parameters => depth += 1,
-            CallParen | faun_syntax::lex::Kind::LParen | LBracket => depth += 1,
+            CallParen | LParen | LBracket | LBrace => depth += 1,
             RBrace | RBracket => depth = depth.checked_sub(1)?,
             Comma | RParen => {
                 if let Some(&(level, id)) = active.last()
@@ -157,13 +156,10 @@ pub(crate) fn index<'a>(
                 active.push((depth, lambdas.len()));
                 lambdas.push(Def::new(i, 0, 1));
             }
-            Eq | Colon | KwExpect | LBrace | Bar | KwReturn | Amp | Caret | Shl | Shr => {
+            Eq | Colon | KwExpect | KwIs | KwReturn => {
                 // A constant can have a signature. Leave both to the grammar.
                 if depth == 0 {
                     signature = None;
-                }
-                if tokens[i].kind == LBrace {
-                    depth += 1;
                 }
                 if let Some(d) = file.defs.last_mut() {
                     d.end = 0;

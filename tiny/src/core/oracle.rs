@@ -13,6 +13,8 @@ fn check_token_edits_against_the_full_parser() {
         "main!(h) -> h.exit!(if [1].get(0) == Ok(1) then 1 else 0)",
         "main!(h) -> h.run_stdin!(|{stdin, *}| \"${stdin.size()}\")",
         "f([], _) -> [] f([x, *xs], g) -> [g(x), *f(xs, g)] main!(h) -> h.exit!(U8.wrap(f([1], |i| i).sum()))",
+        "Row = {x: Nat} n = 1 f(x) -> {x} main!(h) -> h.exit!(U8.wrap(f(n).x))",
+        "f(x) -> ((x << 2) ^ (x & 1)) main!(h) -> h.exit!(U8.wrap(f(2)))",
         "unused(x) -> if x then 2 else 3\nmain!(h) -> h.exit!(1)",
     ] {
         compile(seed).unwrap();

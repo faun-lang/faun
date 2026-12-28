@@ -1382,7 +1382,7 @@ struct Reader<'r, 'a, 's> {
     front: &'r mut Front<'a, 's>,
     next: u16,
     remaining: u16,
-    comparison: bool,
+    previous: Option<BinaryOp>,
 }
 
 impl<'r, 'a, 's> Reader<'r, 'a, 's> {
@@ -1392,7 +1392,7 @@ impl<'r, 'a, 's> Reader<'r, 'a, 's> {
             front,
             next,
             remaining: next.min(254),
-            comparison: false,
+            previous: None,
         })
     }
 }
@@ -1444,14 +1444,20 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             B::Or => Bin::Or,
             B::Xor => Bin::Xor,
         };
-        let comparison = op.condition().is_some();
-        if comparison && self.comparison {
+        let conflicts = move |other| faun_syntax::have_no_order(infix.op, other);
+        if self.previous.replace(infix.op).is_some_and(conflicts) {
             return Err(());
         }
-        self.comparison = comparison;
         self.remaining -= 1;
         let f = &mut *self.front;
-        let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
+        let rhs = |f: &mut Front<'_, '_>| {
+            let mut right = Reader::new(f, self.next).ok_or(())?;
+            let value = infix.right(&mut right)?;
+            if right.previous.is_some_and(conflicts) {
+                return Err(());
+            }
+            Ok(value)
+        };
         if matches!(op, Bin::And | Bin::Or) && {
             let t = f.types.root(left.1);
             !integer(t) && !f.types.undecided(t)

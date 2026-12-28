@@ -101,6 +101,7 @@ impl<'a> Front<'a, '_> {
             let name = self.take(Ident)?;
             (values[..count].iter().all(|x| x.0 != name)).then_some(())?;
             if self.eat(Colon).is_none() {
+                matches!(self.kind(), Comma | RBrace).then_some(())?;
                 self.frame.at -= 1;
             }
             *values.get_mut(count)? = (name, self.expr(next)?);
