@@ -944,6 +944,9 @@ impl<'a> Front<'a, '_> {
                 let def = self.library_def(entry)?;
                 return self.call(def, None, next);
             };
+            if op == Op::Zero {
+                return Some((self.ssa.bind(Inst::Num(0), U64), U64));
+            }
             self.take(CallParen)?;
             if tag == ty::LIST {
                 return self.list(op, next);
@@ -967,6 +970,10 @@ impl<'a> Front<'a, '_> {
                 let fallback = self.typed(TEXT, next)?;
                 self.end_args()?;
                 return Some((self.ssa.host(Host::FromAscii, &[a.0, fallback], TEXT), TEXT));
+            }
+            if op == Op::OfU32 {
+                self.types.argument(a.1, U32)?;
+                return Some((a.0, U64));
             }
             if op == Op::RoundWord {
                 self.types.common(a.1, U64)?;
@@ -1058,6 +1065,10 @@ impl<'a> Front<'a, '_> {
             Times => return self.sequence_call((v, ty), Times, next),
             ToNat => (v, NAT),
             OfNat => (v, INT),
+            Op::Not => {
+                let mask = self.ssa.int(-1);
+                (self.ssa.binary(Bin::Xor, v, mask, ty), ty)
+            }
             Op::RotateRight => {
                 let n = self.typed(INT, next)?;
                 (self.ssa.host(Host::RotateRight, &[v, n], U32), U32)

@@ -195,6 +195,30 @@ impl Front<'_, '_> {
             let zero = self.ssa.int(0);
             return Some((self.ssa.binary(Bin::Eq, bound, zero, BOOL), BOOL));
         }
+        if matches!(op, Min | Max) {
+            self.end_args()?;
+            self.expect_method(ty::RESULT, OkOr)?;
+            let (fallback, u) = self.expr(next)?;
+            self.types.argument(u, ty)?;
+            self.end_args()?;
+            let cmp = if op == Min { Bin::Lt } else { Bin::Gt };
+            let (cmp, _) = self.types.binary(cmp, ty, ty)?;
+            let zero = self.ssa.int(0);
+            let (header, i) = self.ssa.loop_start(bound, zero, [(fallback, ty)]);
+            let x = if t == RANGE {
+                i
+            } else {
+                self.ssa.read(v, i, ty)
+            };
+            let first = self.ssa.binary(Bin::Eq, i, zero, BOOL);
+            let better = self.ssa.binary(cmp, x, i + 1, BOOL);
+            let take = self.ssa.binary(Bin::Or, first, better, BOOL);
+            let value = self
+                .ssa
+                .branch(take, ty, |_, yes| if yes { x } else { i + 1 });
+            self.ssa.loop_end(header, i, [value]);
+            return Some((i + 1, ty));
+        }
         if matches!(op, Get | First | Last) {
             let at = match op {
                 First => self.ssa.int(0),
