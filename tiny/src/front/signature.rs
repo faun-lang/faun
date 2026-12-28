@@ -177,7 +177,11 @@ impl Front<'_, '_> {
             let ty = self.resolve(sig, sig.result, None, bindings)?;
             return self.types.unify(result, ty);
         }
-        if !matches!(result, super::INT..=super::BOOL) || !self.linked.is_empty() {
+        if !self.linked.is_empty()
+            && let Some(call) = self.field_call(id, result)
+        {
+            self.aggregates.insert(id, call);
+        } else if !crate::check::scalar(result) {
             self.aggregate(id, sig.result)?;
         }
         Some(())
@@ -191,10 +195,6 @@ impl Front<'_, '_> {
                 self.types.scalar(t.into())?;
                 Some(Output::Array(loops::list_of(t.into())?, n))
             }
-            // Constants occupy one global slot.
-            Type::Data(t) if self.instances[id].count != 0 => self
-                .small_record(t.into())
-                .map(|fields| Output::Record(fields[0].1)),
             Type::Data(_) => None,
             _ => return None,
         };

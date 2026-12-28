@@ -16,8 +16,8 @@ mod update;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLE, Types,
-    U8, holds_numerals, integer, numerals,
+    BOOL, DATA, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR,
+    TUPLE, Types, U8, holds_numerals, integer, numerals,
 };
 use super::index::{Def, DefId, Index, Type};
 use crate::{
@@ -501,8 +501,7 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn split_fields(&self, id: usize, arg: Arg) -> Option<&'a [(&'a str, Ty)]> {
-        if let Arg::Data(t) = arg
-            && t >= RECORD
+        if let Arg::Data(t @ RECORD..=END_RECORD) = arg
             && matches!(
                 self.aggregates.get(&id)?.transfer,
                 Some(update::Transfer::Fields)
@@ -581,7 +580,7 @@ impl<'a, 's> Front<'a, 's> {
             let ((a, _), (b, _)) = self.parts(body);
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
-        } else if matches!(expected, RECORD..=crate::check::END_RECORD)
+        } else if matches!(expected, RECORD..=END_RECORD)
             && let Some(Output::Record(_)) = self.aggregates.get(&id).and_then(|a| a.output)
         {
             let fields = self.fields(expected)?;

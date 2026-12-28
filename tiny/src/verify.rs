@@ -427,6 +427,19 @@ fn no_record_pointer(text: &str) {
 }
 
 #[test]
+fn lookup_returns_the_existing_record() {
+    let text = "Point = {x: Nat, y: Nat}
+at : (List(Point), Nat) -> Point
+at(xs, i) -> xs.get(i).ok_or({x: 0, y: 0})
+main!(h) -> h.exit!(U8.wrap(at([{x: 1, y: 2}], 0).x))";
+    let program = build("main.fn", text).unwrap();
+    let lookup = &program.functions[&1];
+    program.function(lookup).unwrap();
+    assert!(lookup.result(0).is_some_and(record));
+    assert!(lookup.result(1).is_none());
+}
+
+#[test]
 fn filtered_sum_joins_doubles() {
     assert!(verify(
         "main.fn",

@@ -59,7 +59,6 @@ impl Front<'_, '_> {
     pub(super) fn transfer(&self, id: usize, result: Type) -> Option<Transfer> {
         let args = &self.args[self.instances[id].args()];
         let (out, second) = match result {
-            Type::Data(t) if self.plain(t.into()) => return self.plain_transfer(id, t.into()),
             Type::Data(t) => (t.into(), None),
             Type::Pair(a, b) | Type::TryPair(a, b) => (a.into(), Some(b.into())),
             _ => return None,
@@ -93,30 +92,10 @@ impl Front<'_, '_> {
         }
         second.is_none().then_some(())?;
         let read_only = |a: &Arg| matches!(*a, Arg::Data(t) if scalar(t) || self.is_item(out, t));
-        if args.iter().all(read_only) {
+        if self.plain(out) || args.iter().all(read_only) {
             return Some(Borrow);
         }
         self.state_arg(args, out)
-    }
-
-    // For a simple clause the parameter names can bind directly to field values.
-    // Pattern dispatch and closures still use the original argument slots.
-    fn plain_transfer(&self, id: usize, out: Ty) -> Option<Transfer> {
-        let mut split = false;
-        for &arg in &self.args[self.instances[id].args()] {
-            match arg {
-                Arg::Data(t) if scalar(t) => (),
-                Arg::Data(t) if self.small_record(t).is_some() => split = true,
-                _ => return (!scalar(out)).then_some(Borrow),
-            }
-        }
-        if split {
-            let d = self.definition(self.instances[id].def).1;
-            if !d.cases() && !d.matched() && d.second() == 0 {
-                return Some(Fields);
-            }
-        }
-        (!scalar(out)).then_some(Borrow)
     }
 
     // The type of a numeral can still be open. It becomes a number.

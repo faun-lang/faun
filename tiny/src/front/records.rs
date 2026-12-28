@@ -1,5 +1,5 @@
 // A closed record has one word per field in declaration order.
-use super::{Arg, Front, Value};
+use super::{Aggregate, Arg, Front, Output, Value, update::Transfer};
 use crate::{
     check::{
         EMPTY, END_RECORD, FLAGS, LAST, NAT, NUM, NUMS, RECORD, ROWS, STRIDE, TEXT, TEXTS,
@@ -221,6 +221,40 @@ impl<'a> Front<'a, '_> {
         Some(ty)
     }
 
+    // Keep both sides of a call flat. A function taking a list or a nested
+    // record can return an existing pointer that its caller stores again.
+    pub(super) fn field_call(&self, id: usize, result: Ty) -> Option<Aggregate> {
+        let f = &self.instances[id];
+        if f.count == 0 {
+            return None; // A constant occupies one global slot.
+        }
+        let output = if scalar(result) {
+            None
+        } else {
+            Some(Output::Record(self.small_record(result)?[0].1))
+        };
+        let mut split = false;
+        for &arg in &self.args[f.args()] {
+            let Arg::Data(t) = arg else { return None };
+            if !scalar(t) {
+                self.small_record(t)?;
+                split = true;
+            }
+        }
+        // Pattern dispatch uses the original argument positions.
+        let d = self.definition(f.def).1;
+        let transfer = if split && !d.cases() && !d.matched() && d.second() == 0 {
+            Transfer::Fields
+        } else {
+            output?;
+            Transfer::Borrow
+        };
+        Some(Aggregate {
+            transfer: Some(transfer),
+            output,
+        })
+    }
+
     pub(super) fn pass_fields(&mut self, id: usize, base: usize) -> Option<()> {
         let end = self.inputs.len();
         for (i, p) in self.instances[id].args().enumerate() {
@@ -240,7 +274,7 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    pub(super) fn small_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+    fn small_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         self.flat_record(t).filter(|fs| fs.len() <= 3)
     }
 
