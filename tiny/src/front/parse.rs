@@ -521,16 +521,13 @@ impl<'a> Front<'a, '_> {
             (a.1 == ty && b.1 == ty).then_some(())?;
             return self.join_tuple(test, (yes, a), (no, b), ty);
         }
-        // Both constructors already name their fields. Reuse their operands
-        // as jump arguments without reading anything in the opposite arm.
         if matches!(ty, RECORD..=END_RECORD)
             && let (Some(x), Some(y)) = (self.ssa.fields(a.0), self.ssa.fields(b.0))
             && let Some(fields) = self.flat_record(ty)
         {
-            let first = self
-                .ssa
-                .join_args(test, (yes, x), (no, y), fields.iter().map(|f| f.1));
-            let result = self.ssa.record((0..fields.len()).map(|i| first + i), 0, ty);
+            let result =
+                self.ssa
+                    .join_record(test, (yes, x), (no, y), fields.iter().map(|f| f.1), ty);
             return Some((result, ty));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);

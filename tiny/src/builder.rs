@@ -469,30 +469,61 @@ impl Builder {
         types: impl IntoIterator<Item = Ty>,
     ) -> Val {
         let (a, b) = (self.arguments(a), self.arguments(b));
-        self.join_args(test, (yes, a), (no, b), types)
+        let result = Val::new(self.ssa.repr.len());
+        for ty in types {
+            self.value(ty);
+        }
+        debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
+        self.join_args(test, (yes, a), (no, b));
+        result
     }
 
-    pub(crate) fn join_args(
+    pub(crate) fn join_record(
         &mut self,
         test: Val,
         (yes, a): (BlockId, Args),
         (no, b): (BlockId, Args),
         types: impl IntoIterator<Item = Ty>,
+        ty: Ty,
     ) -> Val {
-        let right = self.ssa.blocks.len() - 1;
-        let result = Val::new(self.ssa.repr.len());
-        for ty in types {
-            self.value(ty);
+        let mut result = [Val::NONE; 14];
+        let mut left = result;
+        let mut right = result;
+        let mut count = 0;
+        for (i, t) in types.into_iter().enumerate() {
+            let x = self.ssa.args(a)[i];
+            let y = self.ssa.args(b)[i];
+            result[i] = if x == y {
+                x
+            } else {
+                left[count] = x;
+                right[count] = y;
+                count += 1;
+                self.value(t)
+            };
         }
+        let width = a.len();
+        let mut changed = |args, values: &[Val]| {
+            if count == width {
+                args
+            } else {
+                self.ssa.arguments(values[..count].iter().copied())
+            }
+        };
+        let (a, b) = (changed(a, &left), changed(b, &right));
+        self.join_args(test, (yes, a), (no, b));
+        self.record(result[..width].iter().copied(), 0, ty)
+    }
+
+    fn join_args(&mut self, test: Val, (yes, a): (BlockId, Args), (no, b): (BlockId, Args)) {
+        let right = self.ssa.blocks.len() - 1;
         debug_assert_eq!(a.len(), b.len());
-        debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
         let join = self.open_block(narrow(a.len()));
         if test != Val::NONE {
             self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
         }
         self.ssa.blocks[no.index() - 1].end = End::Jump(join, a);
         self.ssa.blocks[right].end = End::Jump(join, b);
-        result
     }
 
     /// The block that the next instruction goes to.

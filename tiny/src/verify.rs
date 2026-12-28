@@ -447,6 +447,22 @@ fn no_record_pointer(text: &str) {
 }
 
 #[test]
+fn only_changed_fields_need_join_parameters() {
+    let text = "Point = {x: Nat, y: Nat, z: Nat}
+move : (Point, Bool) -> Point
+move(p, flag) -> (
+  q = if flag then {x: p.z, z: p.x, *p} else p
+  if flag then q else {x: q.x, *q}
+)
+main!(h) -> h.exit!(U8.wrap(move({x: 2, y: 3, z: 4}, h.args!().size() == 1).y))";
+    let program = build("main.fn", text).unwrap();
+    let f = &program.functions[&1];
+    program.function(f).unwrap();
+    let widths: Vec<_> = f.blocks.iter().map(|b| b.params.len()).collect();
+    assert_eq!(widths, [4, 0, 0, 2, 0, 0, 0]);
+}
+
+#[test]
 fn storing_an_outer_record_needs_its_shared_child_once() {
     let text = "Point = {x: Nat}
 Edge = {a: Point, b: Point}

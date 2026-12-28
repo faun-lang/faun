@@ -428,10 +428,14 @@ can therefore pass through a recursive call without an allocation.
 Pattern dispatch still takes the original arguments. Constants keep
 their single global slot.
 
-When both arms of a branch construct a record of scalars, their field
-operands double as jump arguments. The joining block takes a parameter
-for each field. A lambda in `fold`, `fold_right` or `times` can carry the
-same fields around the loop using the tuple machinery. This works for a
+When both arms of a branch construct a record of scalars, the joining
+block takes a parameter only for fields with different value numbers.
+For `if flag then {x: p.y, *p} else p`, the result can still use `p.y`
+directly. When every field changes, the operands of each constructor
+double as jump arguments.
+
+A lambda in `fold`, `fold_right` or `times` can carry the same fields
+around the loop using the tuple machinery. This works for a
 local constructor. It also works for an incoming pointer when the first
 lambda parameter unpacks the state, as in `.fold(totals, |{count, sum}, x| ...)`.
 Otherwise an existing pointer stays intact, since splitting it can force
