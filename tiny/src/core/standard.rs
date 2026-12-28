@@ -1,6 +1,22 @@
 //! Immutable library facts. No library source or deserialization on startup.
 use crate::hash::hash;
+use faun_syntax::lex::{Kind, Token};
+#[path = "shape.rs"]
+mod shape;
+type Pattern = &'static [(Kind, u8)];
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
+
+pub(crate) fn traversal(source: &str, tokens: &[Token]) -> Option<Op> {
+    let matches =
+        |pattern, body: &[Token]| shape::clause::<5>(source, body, pattern, |_, _, _| true);
+    TRAVERSALS.iter().find_map(|&(op, base, step)| {
+        (tokens.len() == base.len() + step.len()
+            && tokens[0].text(source) == tokens[base.len()].text(source)
+            && matches(base, &tokens[..base.len()])
+            && matches(step, &tokens[base.len()..]))
+        .then_some(op)
+    })
+}
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
     let last = SLOTS.len() - 1;
@@ -119,4 +135,19 @@ fn packed_lambda_spans_point_into_their_own_clauses() {
             assert!(d.start() < d.end() && d.end() <= file.defs[0].end());
         }
     }
+}
+
+#[test]
+fn traversal_names() {
+    let map = "go([],_) -> [] go([x,*t],p) -> [p(x),*go(t,p)]";
+    let op = |s: &str| {
+        let mut tokens = faun_syntax::lex::lex(s).unwrap();
+        tokens.pop();
+        traversal(s, &tokens)
+    };
+    assert_eq!(op(map), Some(Op::Map));
+    assert_eq!(op(&map.replace('p', "go")), None);
+    assert_eq!(op(&map.replace('p', "x")), None);
+    assert_eq!(op(&map.replace("go(t", "f(t")), None);
+    assert_eq!(op(&map.replacen("go", "q", 1)), None);
 }

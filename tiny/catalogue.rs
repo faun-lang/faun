@@ -150,14 +150,18 @@ fn collect<'a>(file: &'a File, rules: &mut Rules<'a>, rows: &mut Vec<Row<'a>>) {
     }
     for ((owner, name), def) in defs {
         let owner = rules.role(owner);
-        let body = def.clauses.iter().map(|c| {
+        if matches!(owner, "list" | "nat" | "u8" | "u16" | "u32" | "u64" | "str")
+            || rules.types.contains_key(owner)
+        {
             let at = |offset| tokens.partition_point(|t| t.start < offset);
-            tokens[at(c.span.start)..at(c.span.end)]
+            let clauses = def
+                .clauses
                 .iter()
-                .map(|t| (t.kind, t.text(text)))
-                .collect()
-        });
-        rules.add(owner, name, body);
+                .map(|c| &tokens[at(c.span.start)..at(c.span.end)]);
+            rules
+                .bodies
+                .insert((owner, name), (text, clauses.collect()));
+        }
         let spelling = rules.types.get(owner).copied().unwrap_or(owner);
         rows.push(Row {
             key: format!("{spelling}.{name}"),
@@ -306,7 +310,14 @@ pub(crate) enum Op {
     for op in variants {
         writeln!(source, "{op},").unwrap();
     }
-    source.push_str("}\npub(crate) static STANDARD: &[Entry] = &[\n");
+    source.push_str(
+        "}\nconst TRAVERSALS: &[(Op, Pattern, Pattern)] = { \
+         use Kind::{Ident, CallParen, LBracket, RBracket, Comma, Wild, RParen, Arrow, Star, KwIf, KwThen, KwElse}; &[\n",
+    );
+    for (op, base, step) in &rules.traversals {
+        writeln!(source, "(Op::{op}, &{base:?}, &{step:?}),").unwrap();
+    }
+    source.push_str("]};\npub(crate) static STANDARD: &[Entry] = &[\n");
     // Keep lookup keys together and all three tables free of relocations.
     let mut text = String::new();
     let mut keys = String::new();

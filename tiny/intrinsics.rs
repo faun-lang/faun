@@ -7,21 +7,40 @@
     reason = "functions here predate the limits and are still to split"
 )]
 
-use faun_syntax::lex::{Kind, lex};
+use faun_syntax::lex::{Kind, Token, lex};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Words<'a> = Vec<(Kind, &'a str)>;
-fn words(source: &str) -> Words<'_> {
+#[path = "src/core/shape.rs"]
+mod shape;
+type Code = Vec<(Kind, u8)>;
+type Body<'a> = (&'a str, Vec<&'a [Token]>);
+
+fn words(source: &str) -> (Code, Vec<&str>) {
     let mut tokens = lex(source).unwrap();
     tokens.pop();
-    tokens.iter().map(|t| (t.kind, t.text(source))).collect()
+    let mut bindings = BTreeMap::new();
+    tokens
+        .iter()
+        .map(|t| {
+            let p = t.text(source);
+            let slot = match (t.kind, p.as_bytes()) {
+                (Kind::Ident, [_]) | (Kind::EffectIdent, [_, b'!']) => {
+                    let next = u8::try_from(bindings.len() + 1).unwrap();
+                    *bindings.entry(p).or_insert(next)
+                }
+                _ => 0,
+            };
+            ((t.kind, slot), p)
+        })
+        .unzip()
 }
 
 #[derive(Default)]
 pub(super) struct Rules<'a> {
     pub(super) types: BTreeMap<&'static str, &'a str>,
-    bodies: BTreeMap<(&'a str, &'a str), Vec<Words<'a>>>,
+    pub(super) bodies: BTreeMap<(&'a str, &'a str), Body<'a>>,
     pub(super) ops: BTreeMap<(&'a str, &'a str), &'static str>,
+    pub(super) traversals: Vec<(&'static str, Code, Code)>,
     names: BTreeMap<&'static str, Vec<&'a str>>,
 }
 
@@ -34,64 +53,29 @@ impl<'a> Rules<'a> {
             .unwrap_or(name)
     }
 
-    pub(super) fn add(
-        &mut self,
-        owner: &'a str,
-        name: &'a str,
-        clauses: impl Iterator<Item = Words<'a>>,
-    ) {
-        if matches!(owner, "list" | "nat" | "u8" | "u16" | "u32" | "u64" | "str")
-            || self.types.contains_key(owner)
-        {
-            self.bodies.insert((owner, name), clauses.collect());
-        }
-    }
-
-    pub(super) fn knows(&self, role: &str, name: &str) -> bool {
-        self.names.get(role).is_some_and(|ns| ns.contains(&name))
-    }
-
-    fn matches(&self, pat: &Words, body: &Words) -> bool {
-        let mut locals = Vec::new();
-        pat.len() == body.len()
-            && pat
-                .iter()
-                .zip(body)
-                .enumerate()
-                .all(|(i, (&(kind, p), &(k, word)))| {
-                    if k != kind {
-                        return false;
-                    }
-                    if let Some(role) = p.strip_prefix("r_") {
-                        return self.knows(role, word)
-                            && (pat[i - 1].0 == Kind::Dot
-                                || !locals.iter().any(|&(_, bound)| bound == word));
-                    }
-                    if matches!(k, Kind::Ident | Kind::EffectIdent)
-                        && p.trim_end_matches('!').len() == 1
-                    {
-                        if let Some(&(_, bound)) = locals.iter().find(|&&(var, _)| var == p) {
-                            return bound == word;
-                        }
-                        if locals.iter().any(|&(_, bound)| bound == word) {
-                            return false;
-                        }
-                        locals.push((p, word));
-                        return true;
-                    }
-                    if k == Kind::TypeIdent {
-                        return self.types.get(p).copied().unwrap_or(p) == word;
-                    }
-                    p == word
-                })
+    fn matches(&self, (code, text): &(Code, Vec<&str>), source: &str, body: &[Token]) -> bool {
+        shape::clause::<52>(source, body, code, |i, word, names| {
+            let p = text[i];
+            if let Some(role) = p.strip_prefix("r_") {
+                return self.names.get(role).is_some_and(|ns| ns.contains(&word))
+                    && (code[i - 1].0 == Kind::Dot || !names.contains(&word));
+            }
+            if code[i].0 == Kind::TypeIdent {
+                return self.types.get(p).copied().unwrap_or(p) == word;
+            }
+            p == word
+        })
     }
 
     fn rule(&mut self, owner: &str, label: &'static str, pattern: &str, op: Option<&'static str>) {
         let pat: Vec<_> = pattern.split(';').map(words).collect();
-        for (&key, body) in &self.bodies {
+        for (&key, (source, body)) in &self.bodies {
             if key.0 == owner
                 && body.len() == pat.len()
-                && pat.iter().zip(body).all(|(p, b)| self.matches(p, b))
+                && pat
+                    .iter()
+                    .zip(body)
+                    .all(|(p, b)| self.matches(p, source, b))
             {
                 if !label.is_empty() {
                     self.names.entry(label).or_default().push(key.1);
@@ -100,6 +84,10 @@ impl<'a> Rules<'a> {
                     self.ops.insert(key, op);
                 }
             }
+        }
+        if let Some(op @ ("Map" | "KeepIf" | "Fold")) = op {
+            let [(a, _), (b, _)] = pat.try_into().unwrap();
+            self.traversals.push((op, a, b));
         }
     }
 
