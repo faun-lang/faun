@@ -52,9 +52,9 @@ impl Infix {
         let value = p.operand()?;
         // Leave an adjacent & or + for the diagnostic about missing parentheses.
         match self.op {
-            BinaryOp::Xor => binary_from(p, value, Some(Level::And)),
+            BinaryOp::Xor => operators(p, value, Some(Level::And)),
             BinaryOp::ShiftLeft | BinaryOp::ShiftRight => Ok(value),
-            _ => binary_from(p, value, Some(self.precedence)),
+            _ => operators(p, value, Some(self.precedence)),
         }
     }
 }
@@ -69,7 +69,20 @@ pub fn expression<P: ExpressionParser>(p: &mut P, allow_if: bool) -> Result<P::V
         return p.conditional();
     }
     let left = p.operand()?;
-    binary_from(p, left, None)
+    operators(p, left, None)
+}
+
+/// Reads the operators that follow a value. Most values have none.
+#[inline]
+fn operators<P: ExpressionParser>(
+    p: &mut P,
+    left: P::Value,
+    looser: Option<Level>,
+) -> Result<P::Value, P::Error> {
+    match level(p.look()) {
+        Some(_) => binary_from(p, left, looser),
+        None => Ok(left),
+    }
 }
 
 #[inline]
