@@ -473,35 +473,57 @@ impl<'a> Front<'a, '_> {
         let (ty, item) = self.either(a, b)?;
         if matches!(ty, PAIR | TRY_PAIR | TUPLE) {
             (a.1 == ty && b.1 == ty).then_some(())?;
-            let (left, right) = (self.components(a.0), self.components(b.0));
-            (left.len() == right.len()).then_some(())?;
-            let start = self.members.len();
-            let mut slot = Val::new(self.ssa.ssa().repr.len());
-            for (x, y) in left.clone().zip(right.clone()) {
-                let (x, y) = (self.members[x], self.members[y]);
-                (x.width == y.width).then_some(())?;
-                let (field_ty, link) = self.either(x.value, y.value)?;
-                let value = self.with_items(slot, field_ty, link);
-                self.members.push(super::pairs::Member {
-                    value,
-                    width: x.width,
-                });
-                slot = slot + 1;
-            }
-            let values = |i: usize| self.members[i].value.0;
-            self.ssa.join(
-                test,
-                (yes, left.map(values)),
-                (no, right.map(values)),
-                self.members[start..].iter().map(|m| m.value.1),
-            );
-            return Some((Val::new(start), ty));
+            return self.join_tuple(test, (yes, a), (no, b), ty);
+        }
+        // Both constructors already name their fields. Reuse their operands
+        // as jump arguments without reading anything in the opposite arm.
+        if matches!(ty, RECORD..=END_RECORD)
+            && let (Some(x), Some(y)) = (self.ssa.fields(a.0), self.ssa.fields(b.0))
+            && let Some(fields) = self.flat_record(ty)
+        {
+            let first = self
+                .ssa
+                .join_args(test, (yes, x), (no, y), fields.iter().map(|f| f.1));
+            let result = self.ssa.record((0..fields.len()).map(|i| first + i), 0, ty);
+            return Some((result, ty));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         if matches!(ty, INTS..=END_LIST | EMPTY) {
             self.join_length(id, a.0, b.0);
         }
         Some(self.with_items(id, ty, item))
+    }
+
+    fn join_tuple(
+        &mut self,
+        test: Val,
+        (yes, a): (BlockId, Value),
+        (no, b): (BlockId, Value),
+        ty: Ty,
+    ) -> Option<Value> {
+        let (left, right) = (self.components(a.0), self.components(b.0));
+        (left.len() == right.len()).then_some(())?;
+        let start = self.members.len();
+        let mut slot = Val::new(self.ssa.ssa().repr.len());
+        for (x, y) in left.clone().zip(right.clone()) {
+            let (x, y) = (self.members[x], self.members[y]);
+            (x.width == y.width).then_some(())?;
+            let (field_ty, link) = self.either(x.value, y.value)?;
+            let value = self.with_items(slot, field_ty, link);
+            self.members.push(super::pairs::Member {
+                value,
+                width: x.width,
+            });
+            slot = slot + 1;
+        }
+        let values = |i: usize| self.members[i].value.0;
+        self.ssa.join(
+            test,
+            (yes, left.map(values)),
+            (no, right.map(values)),
+            self.members[start..].iter().map(|m| m.value.1),
+        );
+        Some((Val::new(start), ty))
     }
 
     pub(super) fn branch(&mut self, limit: u16) -> Option<Value> {

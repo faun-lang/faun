@@ -308,6 +308,7 @@ impl Program {
                 fits && is(at, INDEX)
             }
             Inst::Field(x, _) => record(f.ty(x)) || f.ty(x) == DATA,
+            Inst::Record(args, mask) => args.len() <= 14 && record(f.ty(v)) && is(mask, INDEX),
             Inst::Alloc(args, mask) => {
                 let field = |(i, &x)| is(x, if mask >> i & 1 == 1 { DATA } else { INT });
                 f.args(args).iter().enumerate().all(field) && is(v, DATA)
@@ -398,6 +399,22 @@ f(i) -> g(i)
 g(i) -> if i == 0 then -0.0 else 0.0
 flag(i) -> i == 0"#,
     ));
+}
+
+#[test]
+fn projected_record_needs_no_pointer() {
+    let text = include_str!("../tests/programs/records/projected_fold.fn");
+    let program = build("main.fn", text).unwrap();
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+        for &(v, op) in &f.code {
+            assert!(!matches!(op, Inst::Host(Host::Record, _) | Inst::Field(..)));
+            if matches!(op, Inst::Record(..)) {
+                // The emitter only needs an address if a use survives.
+                assert!(!f.operands.contains(&v));
+            }
+        }
+    }
 }
 
 #[test]

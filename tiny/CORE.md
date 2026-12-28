@@ -66,10 +66,10 @@ way.
 
 The checker carries a value number and a type together while reading
 an expression. It checks argument types, joins and recursive results.
-Each SSA value names one machine word and indexes one byte in a
-parallel array. That byte is the checker's own type number, so `Int`
-and `U64` stay apart. A record carries a bitmap of pointer fields and
-the update pass tracks which calls can return an alias of their input.
+Each SSA value has a 16-bit type number in a parallel array. The
+checker and emitter use the same numbers, so `Int` and `U64` stay apart.
+A record carries a bitmap of pointer fields and the update pass tracks
+which calls can return an alias of their input.
 
 In `f(0) == f(1)`, the checker can finish the caller before it knows
 that `f` returns an `F64`. It keeps the pending value numbers and their
@@ -400,11 +400,29 @@ wrapper gets its own layout and method scope. A record literal evaluates
 its fields in source order and stores them in declaration order. A spread
 reads only the missing fields. An ambiguous layout can fail compilation.
 
+The [builder](src/builder.rs) gives a record literal one `Record`
+instruction. Its operands name the fields in declaration order and a
+bitmap describes their layout. For `q = {left: x, *p}`, the builder
+can answer `q.left` with the value number of `x`. The x86-64 emitter
+works backwards. If no use needs the record's address, its result has
+no register or stack slot and the emitter skips the allocation and stores.
+A call or a list element can still require the whole record. In that case
+the emitter builds it once at the constructor.
+
+When both arms of a branch construct a record of scalars, their field
+operands double as jump arguments. The joining block takes a parameter
+for each field. A lambda in `fold`, `fold_right` or `times` can carry the
+same fields around the loop using the tuple machinery. This works for a
+local constructor. It also works for an incoming pointer when the first
+lambda parameter unpacks the state, as in `.fold(totals, |{count, sum}, x| ...)`.
+Otherwise an existing pointer stays intact, since splitting it can force
+another allocation on every step. Records with lists or other records
+still cross branches and loop edges by pointer.
+
 A list of records stores one pointer per element. Numeric, Boolean and
 record lists nest up to four levels. Each level has the same sequence
 of type tags, so adding or removing one level takes a fixed offset.
-All concrete SSA representations still fit in one byte. Boolean lists
-now use one word per element and share the ordinary list operations.
+Boolean lists use one word per element and share the ordinary list operations.
 The checker stores a list's known length and any constraint on its leaf
 type together, keyed by SSA value. A record needs per-field constraints
 only while its types are open.

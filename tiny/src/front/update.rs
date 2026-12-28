@@ -191,18 +191,18 @@ impl Front<'_, '_> {
                 proof.fields |= bit(v);
             }
             Inst::Field(p, _) => proof.shared |= bit(p),
-            Inst::Host(Host::Record, _) if state == Some(&ssa.repr[v.index()]) => {
+            Inst::Record(fields, _) if state == Some(&ssa.repr[v.index()]) && bit(v) != 0 => {
                 proof.records |= bit(v);
+                for &x in ssa.args(fields) {
+                    proof.shared |= proof.stored & bit(x);
+                    proof.stored |= bit(x);
+                }
             }
             Inst::Host(Host::Record, _) => (),
-            Inst::Store(p, _, x) if proof.records & bit(p) != 0 && bit(x) != 0 => {
-                proof.shared |= proof.stored & bit(x);
-                proof.stored |= bit(x);
-            }
-            Inst::Store(p, _, x) => proof.shared |= bit(x) | (bit(p) & proof.records),
+            Inst::Store(_, _, x) => proof.shared |= bit(x),
             Inst::Host(Host::Restore | Host::Keep | Host::KeepState, _) => return,
             // ASCII validation returns one of its two inputs unchanged.
-            Inst::Host(Host::FromAscii, _) => proof.shared |= inputs,
+            Inst::Record(..) | Inst::Host(Host::FromAscii, _) => proof.shared |= inputs,
             // A word can itself point to another list.
             Inst::Host(Host::RepeatWord | Host::Append | Host::SetWord | Host::Cons, _) => {
                 proof.fresh |= bit(v);

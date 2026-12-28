@@ -6,7 +6,7 @@ use crate::{
         TRY_BYTES, TRY_INTS, TRY_RECORD, Ty, Types, inner, integer, leaf, numerals, scalar,
     },
     index::Index,
-    ssa::{Host, Val, wide},
+    ssa::{Val, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
@@ -170,11 +170,11 @@ impl<'a> Front<'a, '_> {
         let layout = self.types.layout(ty);
         let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
-        let dst = self.allocate_record(ty, fields)?;
+        let mut slots = [Val::NONE; 14];
         let mut held = [(0, 0); 14];
         for (i, &(name, t)) in fields.iter().enumerate() {
             // Consume one initializer per declared field. Duplicates are left over.
-            let value = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {
+            slots[i] = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {
                 count -= 1;
                 values.swap(j, count);
                 let (v, u) = values[count].1;
@@ -192,36 +192,40 @@ impl<'a> Front<'a, '_> {
             } else {
                 self.project_slot(spread?.0, i, t)
             };
-            let at = self.ssa.int(i64::try_from(i).ok()?);
-            self.ssa.store(dst, at, value);
         }
         (count == 0).then_some(())?;
         let pending = if infer { &held[..fields.len()] } else { &[] };
-        self.finish_record(dst, ty, pending)
-    }
-    fn allocate_record(&mut self, ty: Ty, fields: &[(&str, Ty)]) -> Option<Val> {
+        let ty = self.record_type(ty, pending)?;
         let mask = fields
             .iter()
             .rev()
             .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
-        let bitmap = self.ssa.int(mask);
-        let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
-        Some(self.ssa.host(Host::Record, &[bitmap, bytes], ty))
+        Some((
+            self.ssa
+                .record(slots.into_iter().take(fields.len()), mask, ty),
+            ty,
+        ))
     }
-    fn finish_record(&mut self, dst: Val, mut ty: Ty, held: &[(Ty, Ty)]) -> Option<Value> {
+    fn record_type(&mut self, mut ty: Ty, held: &[(Ty, Ty)]) -> Option<Ty> {
         // A numeral is a natural unless something else decides its type.
         if held
             .iter()
             .any(|&(t, declared)| t != declared && !(declared == NAT && self.types.undecided(t)))
         {
             ty = self.types.open_record(ty, held.to_vec());
-            self.ssa.refine(dst, ty);
         } else {
             for &(t, declared) in held {
                 self.types.unify(t, declared)?;
             }
         }
-        Some((dst, ty))
+        Some(ty)
+    }
+
+    pub(super) fn flat_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+        matches!(t, RECORD..=END_RECORD).then_some(())?;
+        let fields = self.fields(t)?;
+        let plain = |&(name, ty): &(&str, Ty)| !name.is_empty() && scalar(ty);
+        (!fields.is_empty() && fields.iter().all(plain)).then_some(fields)
     }
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {

@@ -14,6 +14,8 @@ pub(crate) struct Builder {
     ssa: Ssa,
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
+    /// Local constructors in value order. Fields live in the SSA operand array.
+    records: Vec<(Val, Args)>,
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     edits: owned::Edits,
@@ -70,6 +72,7 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
+        self.records.clear();
         self.row_updates = 0;
         self.arithmetic = 0;
         self.loops = 0;
@@ -161,8 +164,17 @@ impl Builder {
         debug_assert!((-SMALL..SMALL).contains(&n));
         self.bind(Inst::Num(n), NUM)
     }
+
+    pub(crate) fn fields(&self, v: Val) -> Option<Args> {
+        let i = self.records.binary_search_by_key(&v, |r| r.0).ok()?;
+        Some(self.records[i].1)
+    }
+
     #[inline]
     pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
+        if let Some(args) = self.fields(base) {
+            return self.ssa.args(args)[index];
+        }
         self.bind(Inst::Field(base, narrow(index)), ty)
     }
     pub(crate) fn read(&mut self, base: Val, index: Val, ty: Ty) -> Val {
@@ -213,6 +225,19 @@ impl Builder {
         self.arithmetic |= v.bit();
         v
     }
+    pub(crate) fn record(
+        &mut self,
+        fields: impl IntoIterator<Item = Val>,
+        mask: i64,
+        ty: Ty,
+    ) -> Val {
+        let bitmap = self.int(mask);
+        let args = self.arguments(fields);
+        let value = self.bind(Inst::Record(args, bitmap), ty);
+        self.records.push((value, args));
+        value
+    }
+
     pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
         let args = self.arguments(fields.iter().copied());
         self.bind(Inst::Alloc(args, mask), ty)
@@ -348,12 +373,22 @@ impl Builder {
         (no, b): (BlockId, impl IntoIterator<Item = Val>),
         types: impl IntoIterator<Item = Ty>,
     ) -> Val {
+        let (a, b) = (self.arguments(a), self.arguments(b));
+        self.join_args(test, (yes, a), (no, b), types)
+    }
+
+    pub(crate) fn join_args(
+        &mut self,
+        test: Val,
+        (yes, a): (BlockId, Args),
+        (no, b): (BlockId, Args),
+        types: impl IntoIterator<Item = Ty>,
+    ) -> Val {
         let right = self.ssa.blocks.len() - 1;
         let result = Val::new(self.ssa.repr.len());
         for ty in types {
             self.value(ty);
         }
-        let (a, b) = (self.arguments(a), self.arguments(b));
         debug_assert_eq!(a.len(), b.len());
         debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
         let join = self.open_block(narrow(a.len()));
@@ -451,7 +486,7 @@ impl Builder {
         let code = &mut s.code[before.range()];
         if let Some(i) = code.iter().position(|&(v, _)| v == record)
             && let [
-                (_, Inst::Host(Host::Record, _)),
+                (_, Inst::Record(..) | Inst::Host(Host::Record, _)),
                 stores @ ..,
                 (_, Inst::Binary(Bin::Ge, _, _)),
             ] = &code[i..]

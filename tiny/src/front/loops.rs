@@ -492,6 +492,7 @@ struct Loop {
     bound: Val,
     zero: Val,
     acc: Value,
+    record: Option<Ty>,
     output: Option<Val>,
     checkpoint: Option<Val>,
     rows: Option<(usize, Val, usize)>,
@@ -513,7 +514,7 @@ impl Front<'_, '_> {
 
         let body = self.begin_loop(init, op, bound, zero, output)?;
         let i = body.i;
-        let acc = body.acc;
+        let acc = self.loop_value(&body);
         let x = self.loop_item(input, op, i)?;
         match op {
             Map | KeepIf | Sum => return self.fuse(&body, x, op, next),
@@ -623,7 +624,11 @@ impl Front<'_, '_> {
     ) -> Option<Loop> {
         let folding = matches!(op, Fold | FoldRight | Times);
         let base = self.members.len();
+        let record = self.record_seed(init, op);
         match init.1 {
+            _ if record.is_some() => {
+                self.record_members(init.0, init.1)?;
+            }
             TUPLE if !folding || self.kind() != Bar => return None,
             TRY_PAIR => return None,
             PAIR if !folding => return None,
@@ -633,12 +638,14 @@ impl Front<'_, '_> {
                 width: 1,
             }),
         }
-        let dynamic = init.1 == TUPLE || op == TryEach;
+        let dynamic = init.1 == TUPLE || op == TryEach || record.is_some();
         let checkpoint = self.restores(base, dynamic).then(|| self.ssa.checkpoint());
         let rows = self.row_slot(&self.members[base..]).filter(|_| folding);
         let (header, i) = self.loop_header(base, op, bound, zero, rows.is_some(), init);
         let rows = rows.map(|slot| (slot, self.ssa.checkpoint(), self.ssa.row_updates));
-        let acc = if self.members.len() == base + 1 {
+        let acc = if record.is_some() {
+            (Val::new(base), TUPLE)
+        } else if self.members.len() == base + 1 {
             self.members.pop()?.value
         } else {
             (Val::new(base), init.1)
@@ -649,10 +656,42 @@ impl Front<'_, '_> {
             bound,
             zero,
             acc,
+            record,
             output,
             checkpoint,
             rows,
         })
+    }
+
+    // Splitting an existing pointer can force us to rebuild it on every call.
+    // Keep the fields if the seed is local or the lambda unpacks its state.
+    fn record_seed(&self, (v, t): Value, op: Op) -> Option<Ty> {
+        matches!(op, Fold | FoldRight | Times).then_some(())?;
+        self.flat_record(t)?;
+        (self.kind() == Bar).then_some(())?;
+        let first = self.frame.file.tokens.get(self.frame.at + 1)?;
+        let unpacked = op != FoldRight && first.kind == faun_syntax::lex::Kind::LBrace;
+        (unpacked || self.ssa.fields(v).is_some()).then_some(t)
+    }
+
+    // A lambda sees a record. The loop carries its scalar fields like a tuple.
+    fn record_members(&mut self, v: Val, t: Ty) -> Option<Value> {
+        let start = self.members.len();
+        let fields = self.fields(t)?;
+        for (i, &(_, ty)) in fields.iter().enumerate() {
+            let value = (self.ssa.field(v, i, ty), ty);
+            self.members.push(Member { value, width: 0 });
+        }
+        self.members[start].width = crate::ssa::narrow(fields.len());
+        Some((Val::new(start), TUPLE))
+    }
+
+    fn loop_value(&mut self, body: &Loop) -> Value {
+        let Some(t) = body.record else {
+            return body.acc;
+        };
+        let slots = &self.members[self.components(body.acc.0)];
+        (self.ssa.record(slots.iter().map(|m| m.value.0), 0, t), t)
     }
 
     /// Whether each step can free what it allocated. Only the collector can
@@ -948,7 +987,11 @@ impl Front<'_, '_> {
         self.list_with(dst, (result.0, ty))
     }
 
-    fn finish_fold(&mut self, body: &Loop, result: Value) -> Option<Value> {
+    fn finish_fold(&mut self, body: &Loop, mut result: Value) -> Option<Value> {
+        if let Some(t) = body.record {
+            self.types.unify(t, result.1)?;
+            result = self.record_members(result.0, t)?;
+        }
         if matches!(body.acc.1, PAIR | TUPLE) {
             (result.1 == body.acc.1).then_some(())?;
             let next = self.components(result.0);
@@ -970,7 +1013,7 @@ impl Front<'_, '_> {
             }
             let args = self.members[next].iter().map(|m| m.value.0);
             self.ssa.loop_end(body.header, body.i, args);
-            return Some(body.acc);
+            return Some(self.loop_value(body));
         }
         (!matches!(result.1, PAIR | TRY_PAIR | TUPLE)).then_some(())?;
         let ty = self.state(body.acc, result)?;
