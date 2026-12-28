@@ -43,6 +43,21 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''seed = List.repeat([], 3)
+  rows = List.range(n).fold(seed, |r, i| (
+    j = i % 4
+    r.update(j, .append(i)).update(j, .append(i))
+  ))
+  old = seed.update(1, .append(n))
+  "${old.flatten().sum()} ${rows.flatten().sum()} ${rows.flatten().size()}"''')
+    check(stock, tiny, '''seed = List.repeat([], 3)
+  rows = List.range(n).fold(seed, |r, i| (
+    a = r.update(i % 3, .append(i))
+    b = a.update(i % 3, .append(i))
+    old = a.get(i % 3).ok_or([]).size()
+    b.update(i % 3, .append(old))
+  ))
+  "${rows.flatten().sum()}"''')
     check(stock, tiny, '''seed = {cells: [[{items: [1], id: 0}]], last: {id: 0, items: [2]}}
   grid = List.range(n).fold(seed, |g, i| (
     cell = {items: [i, i + 1], id: i}
