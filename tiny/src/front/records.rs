@@ -200,7 +200,11 @@ impl<'a> Front<'a, '_> {
             .iter()
             .rev()
             .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
-        Some((self.ssa.record(&slots[..fields.len()], mask, ty), ty))
+        Some((
+            self.ssa
+                .record(slots.into_iter().take(fields.len()), mask, ty),
+            ty,
+        ))
     }
     fn record_type(&mut self, mut ty: Ty, held: &[(Ty, Ty)]) -> Option<Ty> {
         // A numeral is a natural unless something else decides its type.

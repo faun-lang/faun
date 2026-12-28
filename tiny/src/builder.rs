@@ -219,9 +219,14 @@ impl Builder {
         self.arithmetic |= v.bit();
         v
     }
-    pub(crate) fn record(&mut self, fields: &[Val], mask: i64, ty: Ty) -> Val {
+    pub(crate) fn record(
+        &mut self,
+        fields: impl IntoIterator<Item = Val>,
+        mask: i64,
+        ty: Ty,
+    ) -> Val {
         let bitmap = self.int(mask);
-        let args = self.arguments(fields.iter().copied());
+        let args = self.arguments(fields);
         let value = self.bind(Inst::Record(args, bitmap), ty);
         self.records.push((value, args));
         value
