@@ -73,15 +73,11 @@ impl<'a> Front<'a, '_> {
         }
         let link = self.types.open_field(root, i);
         let link = self.types.root(link);
-        let Some((list, layers)) = inner(declared) else {
-            return (link, NUM);
-        };
-        let list = if self.types.undecided(link) {
-            NUMS
-        } else {
-            list
-        };
-        (list + layers * STRIDE, link)
+        match inner(declared) {
+            None => (link, NUM),
+            Some((_, layers)) if self.types.undecided(link) => (NUMS + layers * STRIDE, link),
+            Some(_) => (declared, link),
+        }
     }
 
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
@@ -136,7 +132,7 @@ impl<'a> Front<'a, '_> {
         let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
         let dst = self.allocate_record(ty, fields)?;
-        let mut held = Vec::with_capacity(if infer { fields.len() } else { 0 });
+        let mut held = [(0, 0); 14];
         for (i, &(name, t)) in fields.iter().enumerate() {
             // Consume one initializer per declared field. Duplicates are left over.
             let value = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {
@@ -144,7 +140,7 @@ impl<'a> Front<'a, '_> {
                 values.swap(j, count);
                 let (v, u) = values[count].1;
                 if infer {
-                    held.push((self.holds((v, u), t)?, leaf(t)));
+                    held[i] = (self.holds((v, u), t)?, leaf(t));
                 } else {
                     let (t, link) = self.field_type(ty, i, t);
                     if inner(t).is_some() {
@@ -161,7 +157,8 @@ impl<'a> Front<'a, '_> {
             self.ssa.store(dst, at, value);
         }
         (count == 0).then_some(())?;
-        self.finish_record(dst, ty, held)
+        let pending = if infer { &held[..fields.len()] } else { &[] };
+        self.finish_record(dst, ty, pending)
     }
     fn allocate_record(&mut self, ty: Ty, fields: &[(&str, Ty)]) -> Option<Val> {
         let mask = fields
@@ -172,16 +169,16 @@ impl<'a> Front<'a, '_> {
         let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
         Some(self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], ty))
     }
-    fn finish_record(&mut self, dst: Val, mut ty: Ty, held: Vec<(Ty, Ty)>) -> Option<Value> {
+    fn finish_record(&mut self, dst: Val, mut ty: Ty, held: &[(Ty, Ty)]) -> Option<Value> {
         // A numeral is a natural unless something else decides its type.
         if held
             .iter()
             .any(|&(t, declared)| t != declared && !(declared == NAT && self.types.undecided(t)))
         {
-            ty = self.types.open_record(ty, held);
+            ty = self.types.open_record(ty, held.to_vec());
             self.ssa.refine(dst, ty);
         } else {
-            for (t, declared) in held {
+            for &(t, declared) in held {
                 self.types.unify(t, declared)?;
             }
         }
@@ -203,8 +200,7 @@ impl<'a> Front<'a, '_> {
             let method = self.frame.file.methods.iter().find(|m| m.ty == t)?;
             return self.call(*method.names.get(name)?, Some((v, t)), next);
         }
-        let (_, field) = self.field(v, t, name)?;
-        Some(field)
+        self.field(v, t, name).map(|(_, field)| field)
     }
 
     fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<(usize, Value)> {
@@ -225,9 +221,8 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {
-        let t = self.types.root(t);
-        let fields = self.types.layout(t);
-        let fields = self.fields(fields)?;
+        let layout = self.types.layout(t);
+        let fields = self.fields(layout)?;
         self.eat(LBrace)?;
         let base = self.locals.len();
         let mut seen = 0u16;
