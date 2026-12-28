@@ -10,7 +10,7 @@ target/release/tiny-core build tiny/tests/programs/basics/fib.fn
 ```
 
 `run` compiles a program and runs it, `build` writes `./fib`, and `check` only
-looks for errors. `tiny-core --help` describes them all. The command line uses
+looks for errors. The command line uses
 [lexopt](https://docs.rs/lexopt). It parses the arguments in under a
 microsecond, and bpaf, which `faun` uses, took about 35. Compiling a small
 program takes about 90.
