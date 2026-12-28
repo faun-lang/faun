@@ -299,10 +299,6 @@ struct Found {
     moved: Set,
     before: Vec<Live<Range<usize>>>,
     saved: Vec<u32>,
-    /// The instructions with a value that has a bit, and the end of each
-    /// block's.
-    steps: Vec<u32>,
-    ends: Vec<usize>,
     /// Instructions to add before a position, or to replace the one that
     /// defines the same value there.
     edits: Vec<(usize, (Val, Inst))>,
@@ -323,8 +319,6 @@ impl Found {
         self.foreign.clear();
         self.joins.clear();
         self.readers.clear();
-        self.steps.clear();
-        self.ends.clear();
         self.starts.clear();
         self.starts.resize(ssa.blocks.len(), 0);
         if self.before.len() < ssa.blocks.len() {
@@ -379,7 +373,6 @@ impl<'p, 's> Scan<'p, 's> {
                 }
                 scan.define(j);
             }
-            scan.found.ends.push(scan.found.steps.len());
         }
         scan.join();
         scan
@@ -456,13 +449,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn define(&mut self, j: usize) {
         let (v, inst) = self.ssa.code[j];
-        let mut uses = false;
-        inst.inputs(&self.ssa.operands, |x| uses |= self.tracked(x));
-        let defines = v != Val::NONE && self.tracked(v);
-        if uses || defines {
-            self.found.steps.push(narrow(j));
-        }
-        if !defines {
+        if v == Val::NONE || !self.tracked(v) {
             return;
         }
         let (base, key) = match inst {
@@ -516,11 +503,6 @@ impl<'p, 's> Scan<'p, 's> {
         inner == outer
     }
 
-    fn steps(&self, block: usize) -> Range<usize> {
-        let before = block.checked_sub(1).map_or(0, |b| self.found.ends[b]);
-        before..self.found.ends[block]
-    }
-
     /// Find what to mark.
     fn function(&mut self) {
         self.kept = 0;
@@ -539,8 +521,8 @@ impl<'p, 's> Scan<'p, 's> {
                 End::Return(args) => self.give_all(end, args, Use::Return),
                 End::Branch(..) => {}
             }
-            for step in self.steps(i).rev() {
-                self.instruction(wide(self.found.steps[step]));
+            for j in block.range().rev() {
+                self.instruction(j);
             }
             for p in block.params() {
                 self.live.values.remove(p.index());
@@ -586,8 +568,7 @@ impl<'p, 's> Scan<'p, 's> {
         let outside = |x: Val| x.index() < first;
         live.values.0.retain(|&v| wide(v) < first);
         for i in header..=last {
-            for &step in &self.found.steps[self.steps(i)] {
-                let (v, inst) = self.ssa.code[wide(step)];
+            for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
                 if let Inst::Field(..) | Inst::Read(..) = inst
                     && v != Val::NONE
                     && self.found.place[v.index()] != NONE
@@ -794,13 +775,17 @@ impl<'p, 's> Scan<'p, 's> {
                 }
             }
             // A new item doesn't change the length.
-            Inst::Length(list) if self.live.hole.is_some_and(|h| h.0 == list) => {}
+            Inst::Length(list) if self.live.hole.is_none_or(|h| h.0 != list) => self.borrow(list),
+            Inst::Binary(_, x, y) => {
+                self.borrow(x);
+                self.borrow(y);
+            }
             Inst::Store(to, _, x) => {
                 self.borrow(to);
                 self.give(j, x, Use::Give);
             }
             Inst::Record(args, _) => self.give_all(j, args, Use::Give),
-            Inst::Call(f, args) => {
+            Inst::Call(f, args) if self.ssa.args(args).iter().any(|&x| self.tracked(x)) => {
                 let mask = if f.index() == self.id {
                     (0..args.len().min(128)).for_each(|i| _ = self.takes(i));
                     self.mask
@@ -810,15 +795,7 @@ impl<'p, 's> Scan<'p, 's> {
                 self.call(j, args, |i| takes(mask, i));
             }
             Inst::Host(op, args) => self.host(j, v, op, args),
-            _ => {
-                let mut inputs = [Val::NONE; 2];
-                let mut n = 0;
-                inst.inputs(&self.ssa.operands, |x| {
-                    inputs[n] = x;
-                    n += 1;
-                });
-                inputs[..n].iter().for_each(|&x| self.borrow(x));
-            }
+            _ => {}
         }
     }
 
