@@ -91,6 +91,10 @@ pub(super) fn leaf(t: Ty) -> Ty {
     inner(t).map_or(t, |(list, _)| crate::front::loops::item(list).unwrap())
 }
 
+pub(super) const fn word_equality(t: Ty) -> bool {
+    matches!(t, BYTES..=LONGS | FLAGS)
+}
+
 pub(super) const fn result(t: Ty) -> Option<Ty> {
     Some(match t {
         NAT | NUM => TRY_NAT,

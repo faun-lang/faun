@@ -18,8 +18,8 @@ impl Front<'_, '_> {
         let field = self.take(Ident)?;
         if input {
             (field == "stdin").then_some(())?;
-            self.take(Comma)?;
-            self.take(faun_syntax::lex::Kind::Star)?;
+            self.eat(Comma)?;
+            self.eat(faun_syntax::lex::Kind::Star)?;
             let stream = self.stream();
             let bytes = self.ssa.host(Host::ReadAll, &[stream], BYTES);
             self.locals.push((field, Arg::Data(BYTES), bytes));
@@ -28,13 +28,13 @@ impl Front<'_, '_> {
         }
         self.expect([RBrace, Bar])?;
         self.frame.host = None;
-        let group = self.take(LParen).is_some();
+        let group = self.eat(LParen).is_some();
         if group {
             self.bindings(EXPR_DEPTH)?;
         }
         self.print()?;
         if group {
-            self.take(RParen)?;
+            self.eat(RParen)?;
         }
         self.write("\n");
         Some(())
@@ -51,10 +51,10 @@ impl Front<'_, '_> {
         let (header, i) = self.ssa.loop_start(n, zero, []);
         let x = self.read((v, t), i)?;
         let base = self.locals.len();
-        self.take(Bar)?;
+        self.eat(Bar)?;
         self.pattern(x)?;
-        self.take(Bar)?;
-        let group = self.take(LParen).is_some();
+        self.eat(Bar)?;
+        let group = self.eat(LParen).is_some();
         if group {
             self.bindings(EXPR_DEPTH)?;
         }
@@ -62,7 +62,7 @@ impl Front<'_, '_> {
         let op = self.method(ty::HOST)?;
         self.print_call(op)?;
         if group {
-            self.take(RParen)?;
+            self.eat(RParen)?;
         }
         self.locals.truncate(base);
         self.end_args()?;
@@ -81,14 +81,14 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn print(&mut self) -> Option<()> {
-        if self.take(KwIf).is_none() {
+        if self.eat(KwIf).is_none() {
             return self.print_value();
         }
         let test = self.typed(BOOL, EXPR_DEPTH)?;
-        self.take(KwThen)?;
+        self.eat(KwThen)?;
         let yes = self.ssa.start();
         self.print_value()?;
-        self.take(KwElse)?;
+        self.eat(KwElse)?;
         let no = self.ssa.start();
         self.print_value()?;
         self.ssa.join(test, (yes, []), (no, []), []);
@@ -109,16 +109,15 @@ impl Front<'_, '_> {
             self.ssa.loop_end(header, i, []);
             return Some(());
         }
-        self.take(LBracket)?;
+        self.eat(LBracket)?;
         while self.kind() != RBracket {
             self.print_value()?;
             self.write("\n");
-            if self.take(Comma).is_none() {
+            if self.eat(Comma).is_none() {
                 break;
             }
         }
-        self.take(RBracket)?;
-        Some(())
+        self.eat(RBracket)
     }
 
     fn print_value(&mut self) -> Option<()> {
@@ -139,9 +138,9 @@ impl Front<'_, '_> {
     // Print directly at the output boundary. Elsewhere a string is an immutable
     // list of UTF-8 bytes, so to_utf8 needs no conversion.
     pub(super) fn string(&mut self, next: u16, direct: bool) -> Option<Val> {
-        self.take(StrStart)?;
+        self.eat(StrStart)?;
         let mut result = None;
-        while self.take(StrEnd).is_none() {
+        while self.eat(StrEnd).is_none() {
             let part = if let Some(text) = self.take(StrText) {
                 let text = faun_syntax::literal::decode_text(text).ok()?;
                 if direct {
@@ -150,15 +149,15 @@ impl Front<'_, '_> {
                 }
                 self.ssa.literal(text.bytes().map(i64::from), TEXT)
             } else {
-                self.take(InterpolationStart)?;
+                self.eat(InterpolationStart)?;
                 let (v, t) = self.expr(next)?;
                 let t = self.types.root(t);
                 if direct && t == F64 {
                     self.print_fixed(v)?;
-                    self.take(InterpolationEnd)?;
+                    self.eat(InterpolationEnd)?;
                     continue;
                 }
-                self.take(InterpolationEnd)?;
+                self.eat(InterpolationEnd)?;
                 let print = match t {
                     TEXT => Host::WriteBytes,
                     U64 | U32 | U16 | U8 => Host::PrintWord,
@@ -214,9 +213,9 @@ impl Front<'_, '_> {
         self.expect([Dot, Ident])?;
         self.expect_method(ty::STDIN, Op::MapLines)?;
         (self.take(Ident)? == host).then_some(())?;
-        self.take(Dot)?;
+        self.eat(Dot)?;
         (self.take(Ident)? == "stdout").then_some(())?;
-        self.take(Comma)?;
+        self.eat(Comma)?;
         let zero = self.ssa.int(0);
         let one = self.ssa.int(1);
         let stream = self.stream();

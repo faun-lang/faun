@@ -85,7 +85,10 @@ Branches and comparisons that produce a Boolean use the same flags.
 
 The [verifier](src/core/verify.rs) runs only in tests, where it can look
 at every function of a program at once. It checks that each value has one
-definition and that every path to a use passes through it. A jump must
+definition and that every path to a use passes through it. The builder
+emits loop headers before their bodies. At a join the verifier intersects
+the definitions on incoming forward edges. It checks that each back edge
+still has every definition available on entry to the loop. A jump must
 pass as many values as its target takes, with types that fit. Each
 instruction, call and runtime routine must get operands of the right type
 and return the right one. A machine word such as a `U32` or a length can
@@ -207,7 +210,10 @@ have no size limit, as in full Faun.
 
 One recursive type may have an empty tag and a tag with one to three
 integer or recursive fields. Direct checking supports two-clause matches
-on the first parameter. General packages, effects, escaping lambdas and
+on the first parameter. A nonrecursive sum with scalar fields uses a
+record with a tag in its first slot. An arm can match a constructor and
+bind its fields. A guarded wildcard can test another condition before
+the fallback arm. General packages, effects, escaping lambdas and
 general patterns still require the stock compiler.
 
 ### Library facts and user definitions
@@ -311,8 +317,9 @@ python3 tiny/ownership.py "$stock" "$tiny"
 
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
-The output checks compare 30 unchanged programs with stock Faun on
-small inputs. They also check the saved answer at each program's
+The output checks compare 34 unchanged programs with stock Faun on
+small inputs. Fannkuch Redux visits every permutation, so its small
+inputs stop at eight. The checks also compare the saved answer at each program's
 check size. For stdin programs the harness calls the benchmark
 repository's input generator. Use `--programs` to select a subset
 and `--full` to add full-size inputs. Some programs can use much
@@ -341,11 +348,14 @@ set in the first register represents the error.
 
 ### Arrays and fold state
 
-A range travels as its exclusive bound. Other numeric lists use a length
-and one machine word per element. The checker expands callbacks into the
-loop body for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
+A range travels as its exclusive bound through inferred calls. A concrete
+list parameter can require materializing the elements. Other numeric
+lists use a length and one machine word per element. The checker builds
+loops for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
 `running_fold`, `flat_map`, `map_with_state`, `count`, `find_index`, `any`,
-`all` and `times`. A fold over zipped lists stops at the shorter length.
+`all`, `try_fold` and `times`. A fold over zipped lists stops at the shorter
+length. A fallible fold stops on the first error. A lambda in a traversal
+can use loop parameters directly. A named helper gets its own body.
 Maps and filters can share a loop with each other and a final sum.
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
@@ -354,7 +364,10 @@ A local pair names two SSA values. The loop header takes both along with
 the index, so a step can swap the two inputs. Calls pass pairs as two
 arguments and return the components in `rax` and `r14`. Joins and
 recursive tail calls preserve both values. Scalar tuples can also
-travel through local branches and lambda folds.
+travel through local branches and lambda folds. For a tuple nested on
+the right the checker keeps the grouping and passes the scalar fields
+as separate loop parameters. A function can return a longer tuple of
+one scalar type in an array. The caller reads out the fields.
 
 The index assigns up to 32 record layouts across the package. Each has
 up to 14 word-sized fields. Aliases can share a layout. A nominal
@@ -386,7 +399,10 @@ initial value and the value on the back edge give it exclusive access.
 A function can take a list and an element of the same list. The element
 cannot contain the outer list because the checker closes each record
 layout before use. Transferring the outer buffer leaves the elements
-shared. A prefix can reuse that buffer by changing its length.
+shared. A prefix can reuse that buffer by changing its length. When
+several scalar lists enter a transformer, the checker records which ones
+it only reads. Callers can omit those copies. Concatenation can extend
+a private left input when its capacity suffices.
 
 Two scalar lists of distinct types can travel together through a fold.
 For a record the check requires distinct list types, each containing
@@ -417,7 +433,7 @@ temporary storage after each iteration.
 
 Records and arrays of up to 125 words share slab pools by allocation
 size. Short arrays round up to a power of two including the header.
-Each 4 KiB slab has a free list and a link to the next slab with space.
+The allocator links free slots of the same size across 4 KiB pages.
 The allocator recycles larger arrays of the same size. Other temporary
 arrays can live until process exit.
 
@@ -464,8 +480,10 @@ patching.
 The same walk [assigns registers](src/core/native/homes.rs). The first
 use it meets is the last to run, so it takes a free register there and
 frees it at the definition. A pure instruction whose result nobody has
-used yet is skipped. With no free register the value gets a stack slot,
-and writing starts over with a frame when a function needs its first slot.
+used yet is skipped. When no register is free the value gets a stack slot.
+The emitter decides once before writing the function whether it needs
+a frame. It reserves one for loops, stack arguments and bodies with
+more values than available general registers.
 At the end of a loop a scan of its blocks finds homes for values from
 outside that it reads. Loops inside it choose first. Eight registers of
 each class stay free for values that the loop computes, and once only
@@ -475,6 +493,8 @@ copies on every step.
 
 Calls pass the first five words in general registers. The caller saves
 the registers that are in use, including XMM registers across Faun calls.
+A tail jump, including a jump to the same function, shuffles arguments
+into their ordinary incoming locations and discards the current frame.
 
 ### Measurement
 

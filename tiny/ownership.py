@@ -260,4 +260,15 @@ split : State -> State
 split(s) -> {left: s.left.set(0, 7), right: s.right.append(8)}
 ''')
 
+# Two arguments can be aliases even when only the first is updated.
+check(stock, tiny, '''xs = List.repeat(n, 3)
+  ys = stretch(xs, xs, n % 5).concat([n + 1])
+  doubled = ys.concat(ys)
+  "${xs.sum()} ${ys.sum()} ${doubled.sum()} ${doubled.size()}"''',
+      '''stretch : (List(Nat), List(Nat), Nat) -> List(Nat)
+stretch(out, _, 0) -> out
+stretch(out, source, n) ->
+  stretch(out.append(n).concat(source.slice(0, 2)), source, n - 1)
+''')
+
 print("list aliases, calls and nested updates ok")

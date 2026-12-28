@@ -331,6 +331,9 @@ routines! {
     Trim(LIST, INDEX, INDEX) -> LIST,
     CopyState(ANY) -> ANY,
     KeepState(ANY, U64) -> U64,
+    EqualWords(ANY, ANY) -> BOOL,
+    Extend(LIST, LIST) -> LIST,
+    EqualNumbers(ANY, ANY) -> BOOL,
     SortNumbers(LIST, NATS) -> LIST,
 }
 

@@ -4,6 +4,7 @@ use crate::check::{
     BOOL, BYTES, DOUBLES, DWORDS, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS,
     LAST, LONGS, NAT, NATS, NUM, NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, SHORTS, STRIDE, TEXT,
     TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals,
+    payload,
 };
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
 use crate::facts::Op::*;
@@ -233,7 +234,7 @@ impl Front<'_, '_> {
         }
         (op == Repeat).then_some(())?;
         let (v, t) = self.expr(next)?;
-        self.take(Comma)?;
+        self.eat(Comma)?;
         let n = self.typed(NAT, next)?;
         self.end_args()?;
         let list = self.ssa.host(Host::RepeatWord, &[v, n], NUMS);
@@ -242,11 +243,11 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
-        self.take(Dot)?;
+        self.eat(Dot)?;
         let name = self
             .take(Ident)
             .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
-        self.take(CallParen)?;
+        self.eat(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY
@@ -272,7 +273,7 @@ impl Front<'_, '_> {
             let update = self.ssa.host(Host::Append, &[copy, x.0], list);
             return self.list_with(update, x);
         }
-        if matches!(op, Keep | Drop | Slice | Concat) {
+        if matches!(op, Keep | Drop | Slice | SplitAt | Concat) {
             let (v, t) = self.materialize((v, t));
             let out = if op == Concat {
                 let other = self.expr(next)?;
@@ -283,14 +284,21 @@ impl Front<'_, '_> {
             } else {
                 let n = self.typed(NAT, next)?;
                 let (from, count) = match op {
-                    Keep => (self.ssa.int(0), n),
+                    Keep | SplitAt => (self.ssa.int(0), n),
                     Drop => (n, self.bound(v)),
                     _ => {
-                        self.take(Comma)?;
+                        self.eat(Comma)?;
                         (n, self.typed(NAT, next)?)
                     }
                 };
-                self.ssa.host(Host::Sublist, &[v, from, count], t)
+                let front = self.ssa.host(Host::Sublist, &[v, from, count], t);
+                if op == SplitAt {
+                    self.end_args()?;
+                    let end = self.bound(v);
+                    let rest = self.ssa.host(Host::Sublist, &[v, n, end], t);
+                    return self.pair((front, t), (rest, t));
+                }
+                front
             };
             self.end_args()?;
             return Some(self.with_items(out, t, self.link(v)));
@@ -305,7 +313,7 @@ impl Front<'_, '_> {
         if matches!(op, Swap | Append) && matches!(t, INTS..=END_LIST) {
             if op == Swap {
                 let i = self.typed(NAT, next)?;
-                self.take(Comma)?;
+                self.eat(Comma)?;
                 let j = self.typed(NAT, next)?;
                 self.end_args()?;
                 let list = self.copy_list(v, t);
@@ -322,7 +330,7 @@ impl Front<'_, '_> {
         }
         if matches!(op, Set | Update | Replace) && matches!(t, INTS..=ROWS) {
             let i = self.index(next)?;
-            self.take(Comma)?;
+            self.eat(Comma)?;
             let x = if op == Update {
                 let length = self.bound(v);
                 let test = self.ssa.binary(Bin::Lt, i, length, BOOL);
@@ -395,7 +403,7 @@ impl Front<'_, '_> {
         }
         let indexed = op == WithIndex;
         if indexed {
-            self.take(RParen)?;
+            self.eat(RParen)?;
             op = self.method(ty::LIST)?;
         }
         let times = op == Times;
@@ -444,7 +452,7 @@ impl Front<'_, '_> {
                 let equal = self.kind() == EqEq;
                 self.frame.at += 1;
                 (self.take(TypeIdent)? == ty::OK).then_some(())?;
-                self.take(CallParen)?;
+                self.eat(CallParen)?;
                 let wanted = self.typed(ty, next)?;
                 self.end_args()?;
                 // The comparison consumed here also counts for the chain limit.
@@ -498,7 +506,7 @@ impl Front<'_, '_> {
                 matches!(op, Fold | Map | Map2 | FlatMap).then_some(())?;
                 zipped = other.take();
             } else {
-                self.take(Comma)?;
+                self.eat(Comma)?;
                 break;
             }
         }
@@ -506,7 +514,7 @@ impl Front<'_, '_> {
             matches!(t, INTS..=END_LIST).then_some(())?;
             let width = self.typed(NAT, next)?;
             self.end_args()?;
-            self.take(Dot)?;
+            self.eat(Dot)?;
             (self.take(Ident)? == "complete").then_some(())?;
             op = self.method(ty::LIST)?;
             matches!(op, Fold | Map | FlatMap).then_some(())?;
@@ -522,14 +530,19 @@ impl Front<'_, '_> {
                 op = Any;
                 (zero, BOOL)
             }
-            Fold | FoldRight | Times | RunningFold | MapWithState => {
+            TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
                 let x = self.expr(next)?;
-                self.take(Comma)?;
-                self.materialize(x)
+                self.eat(Comma)?;
+                let (v, t) = self.materialize(x);
+                // A step has to return a result, so its list can't stay open.
+                if op == TryFold && self.types.root(t) == EMPTY {
+                    (v, NUMS)
+                } else {
+                    (v, t)
+                }
             }
-            Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf | KeepWhile => {
-                (zero, U64)
-            }
+            Reverse | Sort | SortOn | Map2 | Count | TryEach | Map | FlatMap | KeepIf
+            | KeepWhile => (zero, U64),
             Sum => (zero, ty),
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All)), BOOL), BOOL),
             _ => return None,
@@ -549,14 +562,15 @@ impl Front<'_, '_> {
             _ => None,
         };
         // The steps decide the type of a state that starts as a numeral.
-        for x in fields.iter_mut().flatten() {
+        for x in fields.iter_mut().flat_map(|f| &mut f.0) {
             x.1 = self.types.open(x.1);
         }
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
         let a = (a.0, self.types.open(a.1));
         let b = b.map(|b| (b.0, self.types.open(b.1)));
         let array = |t| matches!(t, RECORD..=ROWS | EMPTY);
-        let checkpoint = (op == TryEach
+        let checkpoint = (fields.is_some()
+            || op == TryEach
             || array(self.types.layout(a.1))
             || b.is_some_and(|b| array(self.types.layout(b.1))))
         .then(|| self.ssa.host(Host::Checkpoint, &[], U64));
@@ -592,7 +606,7 @@ impl Front<'_, '_> {
         };
         let (header, i) = match (second, &fields) {
             (Some(second), _) => self.ssa.loop_start(trips, zero, [first, second]),
-            (_, Some(xs)) => self.ssa.loop_start(trips, zero, xs),
+            (_, Some((xs, _))) => self.ssa.loop_start(trips, zero, xs),
             _ => self.ssa.loop_start(trips, zero, [first]),
         };
         let rows = rows.map(|(_, slot)| (slot, self.ssa.host(Host::Checkpoint, &[], U64)));
@@ -603,17 +617,17 @@ impl Front<'_, '_> {
                 self.with_items(slot, t, self.link(v));
             }
         }
-        let acc = if let Some(xs) = &mut fields {
+        let acc = if let Some((xs, groups)) = &mut fields {
             for (n, x) in xs.iter_mut().enumerate() {
                 x.0 = i + 1 + n;
             }
-            self.tuple(xs)?
+            self.tuple(xs, groups)?
         } else if let Some(b) = b {
             self.pair((i + 1, a.1), (i + 2, b.1))?
         } else {
             (i + 1, a.1)
         };
-        let at = if op == FoldRight {
+        let at = if matches!(op, FoldRight | Reverse) {
             let one = self.ssa.int(1);
             let end = self.ssa.binary(Bin::Sub, bound, one, U64);
             self.ssa.binary(Bin::Sub, end, i, U64)
@@ -736,7 +750,7 @@ impl Front<'_, '_> {
         let result = match op {
             Times => self.apply(&[acc], next)?,
             FoldRight => self.apply(&[x, acc], next)?,
-            Sort => x,
+            Sort | Reverse => x,
             SortOn | TryEach | FlatMap => self.apply(&[x], next)?,
             Map2 => {
                 let y = self.read(other?, i)?;
@@ -745,6 +759,21 @@ impl Front<'_, '_> {
             _ => self.apply(&[acc, x], next)?,
         };
         self.end_args()?;
+        if op == TryFold {
+            let ty = self.types.root(result.1);
+            let state = self.state(i + 1, a.1, (result.0, payload(ty)?))?;
+            (crate::check::result(self.types.root(state))? == ty).then_some(())?;
+            let missing = self.ssa.int(-1);
+            let failed = self.ssa.binary(Bin::Eq, result.0, missing, BOOL);
+            let one = self.ssa.int(1);
+            let advanced = self.ssa.binary(Bin::Add, i, one, U64);
+            let step = self.ssa.select(failed, bound, advanced, U64);
+            if let Some(mark) = checkpoint {
+                self.restore(mark, result, (zero, U64));
+            }
+            self.ssa.loop_jump(header, step, [result.0]);
+            return Some((acc.0, ty));
+        }
         if let Some(dst) = output {
             if matches!(op, Sort | SortOn) {
                 let key = self.types.root(result.1);
@@ -790,14 +819,16 @@ impl Front<'_, '_> {
             }
             return self.list_with(dst, (result.0, ty));
         }
-        if let Some(mut xs) = fields {
-            let ys = self.tuple_values(result)?;
-            (xs.len() == ys.len()).then_some(())?;
+        if let Some((mut xs, groups)) = fields {
+            let (ys, other) = self.tuple_values(result)?;
+            (xs.len() == ys.len() && groups == other).then_some(())?;
             for (x, y) in xs.iter_mut().zip(&ys) {
                 x.1 = self.state(x.0, x.1, *y)?;
             }
+            // A tuple carries only scalars. All temporaries die on this edge.
+            self.restore(checkpoint?, (zero, U64), (zero, U64));
             self.ssa.loop_end(header, i, ys.iter().map(|x| x.0));
-            return self.tuple(&xs);
+            return self.tuple(&xs, &groups);
         }
         let (x, y) = self
             .split(result)
@@ -859,7 +890,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
-        if self.take(Bar).is_some() {
+        if self.eat(Bar).is_some() {
             let base = self.locals.len();
             let outer = self.frame.outer;
             for (i, &v) in args.iter().enumerate() {
@@ -868,7 +899,7 @@ impl Front<'_, '_> {
                 self.pattern(v)?;
             }
             self.frame.outer = base;
-            self.take(Bar)?;
+            self.eat(Bar)?;
             let result = self.expr(next)?;
             self.locals.truncate(base);
             self.frame.outer = outer;
@@ -885,7 +916,11 @@ impl Front<'_, '_> {
                 }
                 return self.numeric_method(*v, next);
             }
-            if let Some(tag @ (ty::U8 | ty::U16 | ty::U32)) = self.take(TypeIdent) {
+            if let Some(tag @ (ty::U8 | ty::U16 | ty::U32 | ty::STR)) = self.take(TypeIdent) {
+                if tag == ty::STR {
+                    self.types.unify(v.1, TEXT)?;
+                    return (self.reference(tag)? == ToUtf8).then_some((v.0, BYTES));
+                }
                 (self.reference(tag)? == Wrap).then_some(())?;
                 return self.wrap(*v, self.frame.file.scalar(tag)?);
             }
@@ -905,7 +940,7 @@ impl Front<'_, '_> {
         let base = self.inputs.len();
         let mut types = [Arg::Data(NUM); N];
         for (i, &v) in args.iter().enumerate() {
-            types[i] = self.pass(v, def, i)?;
+            types[i] = self.pass(v, def, i, true)?;
         }
         let (id, t) = self.instance(def, &types)?;
         self.invoke(id, t, base)

@@ -22,7 +22,7 @@ mod records;
 mod update;
 
 use super::check::{
-    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, Types, U8,
+    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, TUPLE, Types, U8,
     holds_numerals, integer, numerals,
 };
 use super::index::{Def, DefId, Index, Type};
@@ -122,7 +122,8 @@ struct Front<'a, 's> {
     captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
     environment: Vec<(&'a str, Arg)>,
     pairs: Vec<(Value, Value)>,
-    results: FxHashMap<usize, (Ty, Ty)>,
+    results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
+    borrowed: FxHashMap<usize, u128>,
     bounds: FxHashMap<Val, Length>, // numeric list SSA value to its length
     // The items of a NUMS value once something reads or computes them. The
     // others hold only numerals.
@@ -195,6 +196,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         environment: vec![],
         pairs: vec![],
         results: FxHashMap::default(),
+        borrowed: FxHashMap::default(),
         bounds: FxHashMap::default(),
         items: FxHashMap::default(),
         lengths: vec![],
@@ -553,15 +555,22 @@ impl<'a> Front<'a, '_> {
                 _ => return self.types.fail("expected a pure callback signature"),
             }
         }
-        let result = if let Type::Pair(a, b) | Type::TryPair(a, b) = sig.result {
-            self.results.insert(id, (a.into(), b.into()));
-            if matches!(sig.result, Type::Pair(..)) {
-                PAIR
-            } else {
-                TRY_PAIR
+        let result = match sig.result {
+            Type::Pair(a, b) | Type::TryPair(a, b) => {
+                self.results.insert(id, (a.into(), b.into()));
+                if matches!(sig.result, Type::Pair(..)) {
+                    PAIR
+                } else {
+                    TRY_PAIR
+                }
             }
-        } else {
-            resolve(&mut self.types, sig.result, None)?
+            Type::Tuple(t, n) => {
+                self.types.scalar(t.into())?;
+                self.results
+                    .insert(id, (loops::list_of(t.into())?, n.into()));
+                TUPLE
+            }
+            ty => resolve(&mut self.types, ty, None)?,
         };
         self.types.unify(self.instances[id].result, result)
     }
@@ -693,7 +702,6 @@ impl<'a> Front<'a, '_> {
         self.items.clear();
         let pending = std::mem::take(&mut self.pending);
         let (body, ty) = self.clauses(d)?;
-        (self.types.root(ty) != crate::check::TUPLE).then_some(())?;
         let result = self.instances[id].result;
         let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
@@ -703,7 +711,18 @@ impl<'a> Front<'a, '_> {
             .data
             .filter(|_| d.second() != 0)
             .map(|t| (t.mask, t.fields));
-        if let Some(((a, _), (b, _))) = self.parts((body, ty)) {
+        if self.types.root(ty) == TUPLE {
+            let (list, n) = *self.results.get(&id)?;
+            let (fields, groups) = self.tuple_values((body, ty))?;
+            (groups.is_empty() && fields.len() == wide(n)).then_some(())?;
+            let base = self.inputs.len();
+            for (v, t) in fields {
+                self.types.argument(t, loops::item(list)?)?;
+                self.inputs.push(v);
+            }
+            let result = self.array(base, list)?;
+            self.ssa.finish([result]);
+        } else if let Some(((a, _), (b, _))) = self.parts((body, ty)) {
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
         } else {

@@ -43,6 +43,29 @@ def reject(tiny, expr, definitions=""):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''xs = [0, 1, 2]
+  (left, right) = xs.split_at(n)
+  "${head(left)} ${head(right)} ${head(left.reverse())} ${left.concat(right).sum()}"''',
+          '''head : List(Nat) -> Nat
+head([]) -> 7
+head([0, *]) -> 8
+head([x, *]) -> x
+''')
+    reject(tiny, "head([n])", "head([0, *]) -> 1\nhead(_) -> 2\n")
+    check(stock, tiny, '''(k, (a, b, c)) = n.times((1, (0, 0, 0)), |(i, (x, y, z))| (
+    (u, v, w) = step(i)
+    (i + 1, (x + u, y + v, z + w))
+  ))
+  "${k} ${a} ${b} ${c}"''',
+          '''step : Nat -> (Nat, Nat, Nat)
+step(i) -> (i, i * 2, i * 3)
+''')
+    check(stock, tiny, '''a = U8.wrap(n)
+  word = U32.of_le_bytes(a, 0x11, 0x80, 0xff)
+  xs = List.repeat(n, 3)
+  same = xs == [n, n, n]
+  changed = xs != xs.set(1, n + 1)
+  "${word} ${a.to_nat()} ${same.select(1, 0)} ${changed.select(1, 0)}"''')
     check(stock, tiny, '''seed = List.repeat([], 3)
   rows = List.range(n).fold(seed, |r, i| (
     j = i % 4
@@ -377,6 +400,58 @@ pick(_) -> items
     sum * 31 + ys.sum() + xs.get(a * b + a).ok_or(77) + xs.get(product + 2).ok_or(product)
   ))
   "${total}"''')
+    # Large numbers in sums, tuples, fallible folds and compared lists.
+    check(stock, tiny, '''big = 4000000000000000000 * n
+  xs = [big, n, big * big]
+  ys = List.range(3).map(|i| if i == 0 then big if i == 1 then n else big * big)
+  zs = ys.set(2, big * big + 1)
+  items = [Gap, One(big), Two(Int.of_nat(0) - Int.of_nat(big), 200), Gap]
+  a = items.try_fold(big, step).ok_or(3)
+  b = items.try_fold(big * big, step).ok_or(3)
+  c = items.map(signed).sum()
+  (k, (p, q, r)) = n.times((1, (0, 0, 0)), |(i, (x, y, z))| (
+    (u, v, w) = three(i)
+    (i + 1, (x + u, y + v, z + w))
+  ))
+  same = (xs == ys).select(1, 0) + (xs == zs).select(2, 0) + (xs != zs).select(4, 0)
+  "${same} ${a} ${b} ${c} ${k} ${p} ${q} ${r} ${head(xs.reverse())} ${head(ys)}"''',
+          '''Item : [Gap, One(Nat), Two(Int, U8), Real(F64)]
+
+step : (Nat, Item) -> Result(Nat, [Limit])
+step(total, x) -> x is (
+  One(k) then Ok(total * total + k)
+  Two(a, b) then Ok(total + b.to_nat())
+  _ if total > 1000000000000000000000000000000000000000 then Error(Limit)
+  _ then Ok(total + 1)
+)
+
+signed : Item -> Int
+signed(x) -> x is (
+  Two(a, b) then a * a * a - 5
+  _ then 0
+)
+
+three : Nat -> (Nat, Nat, Nat)
+three(i) -> (i * 3000000000000000000, i, i * i * 5000000000000000000)
+
+head : List(Nat) -> Nat
+head([]) -> 7
+head([0, *]) -> 8
+head([x, *]) -> x
+''')
+    token = "Token : [Gap, One(Nat), Two(Nat, Nat)]\n"
+    check(stock, tiny, '''xs = [Gap, One(n), Two(7, 9), Gap]
+  answer = xs.try_fold(0, step).ok_or(3)
+  "${answer} ${xs.any(|x| x is Gap).select(1, 0)}"''', token + '''step : (Nat, Token) -> Result(Nat, [Limit])
+step(total, x) -> x is (
+  One(k) then Ok(total + k)
+  Two(a, b) then Ok(total + a * 10 + b)
+  _ if total > 80 then Error(Limit)
+  _ then Ok(total)
+)
+''')
+    reject(tiny, "Two(2, 3) is (Two(a, a) then a _ then 9)", token)
+    reject(tiny, "Two(2, 3) is (One(a) then a)", token)
     # Release a parameter just before the division.
     check(stock, tiny, '"${left(Empty, 7, Int.of_nat(n) + 3)}"', '''Tree : [Empty, Node(Int, Tree, Tree)]
 left : (Tree, Int, Int) -> Int

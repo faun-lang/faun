@@ -4,7 +4,6 @@ use super::{DATA, INT, NAT};
 use crate::check::Ty;
 use crate::standard::ty;
 use faun_syntax::ast;
-type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Data<'a> {
@@ -17,66 +16,44 @@ pub(crate) struct Data<'a> {
 }
 
 impl<'a> Data<'a> {
-    pub(crate) fn read(text: &'a str, tree: &ast::Tree, decl: ast::DataDecl) -> Result<Self> {
+    pub(crate) fn read(text: &'a str, tree: &ast::Tree, decl: ast::DataDecl) -> Option<Self> {
         let name = decl.name.text(text);
         let [mut empty, mut node] = tree[decl.constructors()] else {
-            return Err("expected a type with two constructors".into());
+            return None;
         };
         if node.fields.is_empty() {
             std::mem::swap(&mut empty, &mut node);
         }
+        let fields = &tree[node.fields];
+        let node = node.name.text(text);
         if !decl.params.is_empty()
             || !empty.fields.is_empty()
-            || !(1..=3).contains(&node.fields.len())
+            || !(1..=3).contains(&fields.len())
             || matches!(name, ty::BOOL | ty::NAT | ty::INT | ty::LIST)
         {
-            return Err("expected one empty constructor and one with 1 to 3 fields".into());
+            return None;
         }
-        let (mask, naturals) = Self::masks(text, tree, name, &tree[node.fields])?;
-        let fields = u8::try_from(node.fields.len()).unwrap();
         let empty = empty.name.text(text);
-        let node = node.name.text(text);
-        if mask == 0
-            || empty == node
-            || [empty, node]
-                .iter()
-                .any(|s| matches!(*s, ty::TRUE | ty::FALSE))
-        {
-            return Err("expected distinct tags of a recursive type".into());
+        let (mut mask, mut naturals) = (0, 0);
+        for (i, &field) in fields.iter().enumerate() {
+            let (ty, arguments) = crate::index::named(text, tree[field])?;
+            arguments.is_empty().then_some(())?;
+            match ty {
+                t if t == name => mask |= 1 << i,
+                ty::NAT => naturals |= 1 << i,
+                ty::INT => (),
+                _ => return None,
+            }
         }
-        Ok(Self {
+        let reserved = |tag| matches!(tag, ty::TRUE | ty::FALSE);
+        (mask != 0 && empty != node && !reserved(empty) && !reserved(node)).then_some(Self {
             name,
             empty,
             node,
             mask,
             naturals,
-            fields,
+            fields: fields.len().try_into().ok()?,
         })
-    }
-
-    // The recursive fields and the naturals, as one bit each.
-    fn masks(text: &str, tree: &ast::Tree, name: &str, fields: &[ast::TypeId]) -> Result<(u8, u8)> {
-        let (mut mask, mut naturals) = (0, 0);
-        for (i, &field) in fields.iter().enumerate() {
-            let ast::Type::Named {
-                name: ty,
-                arguments,
-                ..
-            } = tree[field]
-            else {
-                return Err("expected a named field type".into());
-            };
-            let ty = ty.text(text);
-            if !arguments.is_empty() || (ty != name && !matches!(ty, ty::NAT | ty::INT)) {
-                return Err(format!("unsupported field type {ty}"));
-            }
-            if ty == name {
-                mask |= 1 << i;
-            } else if ty == ty::NAT {
-                naturals |= 1 << i;
-            }
-        }
-        Ok((mask, naturals))
     }
 
     pub(crate) const fn field(self, index: usize) -> Ty {

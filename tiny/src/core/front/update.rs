@@ -34,18 +34,29 @@ impl Front<'_, '_> {
         }
     }
 
-    fn consumes(&self, id: usize) -> Option<Ty> {
+    fn consumes(&self, id: usize) -> Option<u128> {
         let args = &self.args[self.instances[id].args()];
         let [Arg::Data(list @ INTS..=END_RECORDS), rest @ ..] = args else {
             return None;
         };
         let (out, second) = self.returns(id)?;
+        if matches!(out, INTS..=FLAGS) && second.is_none() && *list <= FLAGS && args.len() <= 128 {
+            let mut mask = 1;
+            for (i, arg) in rest.iter().enumerate() {
+                match arg {
+                    Arg::Data(INTS..=FLAGS) => mask |= 2u128 << i,
+                    Arg::Data(t) if scalar(*t) => (),
+                    _ => return None,
+                }
+            }
+            return Some(mask);
+        }
         ((out == *list && second.is_none_or(scalar)
             || element(out, *list) && second == Some(*list))
             && rest
                 .iter()
                 .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(t, *list))))
-        .then_some(*list)
+        .then_some(1)
     }
 
     // Distinct element types prevent the two results from sharing a buffer.
@@ -109,9 +120,19 @@ impl Front<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn copy_args(&mut self, id: usize, base: usize) {
-        if let Some(ty) = self.consumes(id) {
-            self.inputs[base] = self.copy_list(self.inputs[base], ty);
+    pub(super) fn copy_args(&mut self, id: usize, base: usize) -> Option<()> {
+        if let Some(mask) = self.consumes(id) {
+            if mask > 1 && self.instances[id].state & super::STARTED == 0 {
+                self.force(id)?;
+            }
+            let owned = mask & !self.borrowed.get(&id).copied().unwrap_or(0);
+            for (i, slot) in self.instances[id].args().enumerate() {
+                if owned & bit(Val::new(i)) != 0
+                    && let Arg::Data(t) = self.args[slot]
+                {
+                    self.inputs[base + i] = self.copy_list(self.inputs[base + i], t);
+                }
+            }
         } else if let Some(pair) = self.pair_state(id) {
             for (i, ty) in pair.into_iter().enumerate() {
                 self.inputs[base + i] = self.copy_list(self.inputs[base + i], ty);
@@ -121,6 +142,7 @@ impl Front<'_, '_> {
         {
             self.inputs[base + i] = self.copy_state(self.inputs[base + i], ty);
         }
+        Some(())
     }
 
     pub(super) fn copy_state(&mut self, v: Val, t: Ty) -> Val {
@@ -148,7 +170,7 @@ impl Front<'_, '_> {
         let mut fresh = if self.pair_state(id).is_some() {
             3
         } else {
-            u128::from(self.consumes(id).is_some())
+            self.consumes(id).unwrap_or(0)
         };
         let (mut shared, mut used, mut initial, mut loops) = (0, 0, 0, 0);
         let ssa = self.ssa.ssa();
@@ -245,6 +267,7 @@ impl Front<'_, '_> {
     pub(super) fn updates(&mut self, id: usize) {
         let (owners, fields, records, stored) = self.owners(id);
         let parent = bit(self.frame.state);
+        let mut borrowed = self.consumes(id).filter(|&x| x > 1).unwrap_or(0);
         let ssa = self.ssa.edit();
         let blocks = &mut ssa.blocks;
         let mut live = vec![(0, 0); blocks.len()];
@@ -272,6 +295,11 @@ impl Front<'_, '_> {
                     after | uses(args)
                 }
             };
+            if borrowed != 0
+                && let Jump(_, a) | Return(a) = blocks[i].end
+            {
+                borrowed &= !uses(a);
+            }
             let block = &mut blocks[i];
             let unique = |v, needed| {
                 let aliases = if records & bit(v) != 0 {
@@ -300,10 +328,14 @@ impl Front<'_, '_> {
                     code[j - 2..=j].rotate_right(1);
                 }
                 let inst = code[j].1;
-                if let Inst::Host(Host::Sublist, args) = inst
-                    && unique(ssa.operands[args.range()][0], needed)
+                if let Inst::Host(op @ (Host::Sublist | Host::Concat), args) = inst
+                    && let values = &ssa.operands[args.range()]
+                    && unique(values[0], needed)
+                    && values[0] != values[1]
                 {
-                    code[j].1 = Inst::Host(Host::Trim, args);
+                    let trim = op == Host::Sublist;
+                    let host = if trim { Host::Trim } else { Host::Extend };
+                    code[j].1 = Inst::Host(host, args);
                 }
                 if let Inst::Host(Host::Copy | Host::CopyState, args) = inst
                     && let v = ssa.operands[args.range()][0]
@@ -313,7 +345,7 @@ impl Front<'_, '_> {
                         .find(|(_, op)| !matches!(op, Inst::Host(Host::Copy, _)))
                     {
                         Some((_, Inst::Call(_, dest) | Inst::Host(_, dest))) => Some(*dest),
-                        None if matches!(inst, Inst::Host(Host::CopyState, _)) => match block.end {
+                        None => match block.end {
                             Jump(_, args) => Some(args),
                             _ => None,
                         },
@@ -333,6 +365,28 @@ impl Front<'_, '_> {
             }
             block.code.start += u32::try_from(kept).unwrap();
             live[i].0 = needed;
+            // A recursive call may forward a read-only buffer in its original
+            // slot. Any other escape or destructive use requires an owned input.
+            if borrowed != 0 {
+                for &(_, op) in &code[kept..] {
+                    match op {
+                        Inst::Length(_)
+                        | Inst::Read(..)
+                        | Inst::Host(Host::Sublist | Host::Copy, _) => (),
+                        Inst::Call(f, a) if f.index() == id => {
+                            for (p, &v) in ssa.operands[a.range()].iter().enumerate() {
+                                if v.index() != p {
+                                    borrowed &= !bit(v);
+                                }
+                            }
+                        }
+                        _ => op.inputs(&ssa.operands, |x| borrowed &= !bit(x)),
+                    }
+                }
+            }
+        }
+        if borrowed != 0 {
+            self.borrowed.insert(id, borrowed);
         }
     }
 }

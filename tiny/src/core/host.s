@@ -12,12 +12,42 @@ table:
   .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
-  .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table, sort_numbers-table
+  .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table
+  .long equal_words-table, extend-table, equal_numbers-table, sort_numbers-table
   # Operations on numbers of any size, in big.s
   .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
   .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
   .long exact_and-table, exact_or-table, exact_xor-table, exact_shl-table, exact_shr-table
   .long exact_compare-table, low_word-table, word_natural-table, exact_double-table
+
+equal_words:
+  mov rcx, [rdi]
+  inc rcx
+  xor eax, eax
+  repe cmpsq
+  sete al
+  ret
+
+# Large numbers can be equal at different addresses.
+equal_numbers:
+  mov rcx, [rdi]
+  cmp rcx, [rsi]
+  jne 2f
+1:
+  jrcxz 3f
+  mov rax, [rdi+rcx*8]
+  mov r14, [rsi+rcx*8]
+  dec rcx
+  cmp rax, r14
+  je 1b
+  call exact_compare
+  je 1b
+2:
+  xor eax, eax
+  ret
+3:
+  mov eax, 1
+  ret
 
 # Round down and restore the caller's x87 rounding mode.
 floor:
@@ -861,16 +891,30 @@ cons:
   mov [rdi+8], r12
   add rdi, 16
   jmp copy_right
+extend:
+  cmp rdi, rsi
+  je concat
+  cmp qword ptr [rdi-8], -1
+  je concat
+  mov rbx, rsi
+  mov r14, [rdi]
+  add r14, [rsi]
+  lea rcx, [r14*8+24]
+  mov rax, rdi
+  cmp rcx, [rdi-16]
+  jbe 1f
+  lea rsi, [r14*2]
+  call copy_words
+1:
+  mov [rax], r14
+  sub r14, [rbx]
+  lea rdi, [rax+r14*8+8]
+  jmp copy_right
 concat:
-  mov r12, rdi
   mov rbx, rsi
   mov rsi, [rbx]
-  add rsi, [r12]
-  call array
-  add rdi, 8
-  mov rcx, [r12]
-  lea rsi, [r12+8]
-  rep movsq
+  add rsi, [rdi]
+  call copy_words
 copy_right:
   mov rcx, [rbx]
   lea rsi, [rbx+8]

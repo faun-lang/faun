@@ -124,7 +124,7 @@ impl<'a> Package<'a> {
             } else {
                 let mut scope = Index::new(source, tokens, base, record_base);
                 scope.names.reserve(tokens.len() / 16);
-                scope.read(tokens, file.parsed.as_deref(), path)?;
+                scope.read(tokens, file.parsed.as_deref(), path, Vec::new())?;
                 scope
             };
             base += scope.defs.len();

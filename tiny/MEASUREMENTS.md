@@ -2,39 +2,146 @@
 
 ## Integers of any size
 
-At `f9660830`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
+At `855a64d2`, `Int` and `Nat` wrapped at 64 bits. Now they match stock at
 any size. We compared that revision with this change on Linux x86-64 with
 Rust 1.99.1 and benchmarks `88f7d1b`.
 
-To measure builds, we ran two static `tiny` profile compilers 200 times on
-each of the 30 programs, in alternating order on one logical CPU, and added
-up the medians per program. The total rose from 27.72 to 27.90 ms, and from
-25.79 to 25.90 ms in a second run. Callgrind counted 1.1% fewer instructions
+To measure builds, we ran two static `tiny` profile compilers 100 times on
+each of the 34 programs, in alternating order on one logical CPU, and added
+up the medians per program. The total fell from 29.65 to 28.91 ms, and from
+29.93 to 29.19 ms in a second run. Callgrind counted 1.6% fewer instructions
 as a geometric mean. Library definitions are now found in a hash table
-instead of by binary search, which offsets most of the cost of exact numbers.
+instead of by binary search, which saves more than exact numbers cost.
 
 To measure the generated programs, we ran each one on its check input for
 1.2 seconds in alternating order and compared the fastest times. The
-geometric mean of the ratios was 1.012. These changed by more than 5%:
+geometric mean of the ratios was 1.014. These changed by more than 5%:
 
 | Program | Time after / before |
 |---|---:|
-| Shortest Path | 1.15 |
-| Bilateral grid | 1.12 |
-| Varint | 1.09 |
+| Shortest Path | 1.17 |
+| Bilateral grid | 1.10 |
+| Binary Trees | 1.07 |
 | Matmul | 1.07 |
-| Blur | 0.91 |
+| Varint | 1.07 |
+| Blur | 0.85 |
 
 The inner loop of Matmul reads the element at `k * n + j`. Testing both the
 product and the sum for the range of small numbers made it 1.31 times as
 slow. An index of 2^61 or more is past the end of any list, so the loop now
-only tests the product for overflow. This took NL-means from 1.20 to 1.01.
+only tests the product for overflow. This took NL-means from 1.20 to 1.02.
 Bilateral grid subtracts to find its index, and still tests each step.
-Shortest Path finishes in 0.25 ms, most of it startup.
+Shortest Path finishes in 0.26 ms, most of it startup.
 
-Each executable grew by about 3.1 KB, mostly the routines for large numbers.
-The release compiler grew from 2,500,344 to 2,572,424 bytes, and its source
-to **13,536 physical lines**, including 891 lines of assembly.
+Each executable grew by about 3 KB, mostly the routines for large numbers.
+The release compiler grew from 2,510,480 to 2,582,704 bytes, and its source
+to **13,341 physical lines**, including 891 lines of assembly.
+
+## Simplification and four more native programs
+
+The starting point was `050a50e4b`. The simplification pass through
+`f96608309` removed **537 net lines**. It kept the 30 programs and all
+547 output checks. At `529a488a4` the compiler supports **34 of 81**
+unchanged programs. Coverage work and further simplification together
+used 213 of the lines we saved.
+
+| Revision | Physical lines | Native roots |
+|---|---:|---:|
+| `050a50e4b` | 11,323 | 30 |
+| `f96608309` | 10,786 | 30 |
+| `529a488a4` | 10,999 | 34 |
+
+The count includes the test verifier, assembly and library build code.
+
+```sh
+git ls-files tiny/src/core tiny/src/header.rs tiny/build.rs tiny/catalogue.rs tiny/intrinsics.rs | xargs wc -l
+```
+
+The library rules now define the operation names. Runtime routines and
+their verifier signatures share a table. The verifier checks the forward
+edges in block order and checks each back edge against the definitions
+that reached its header. Code generation decides on a frame before
+writing any code. A self call in tail position uses the same jump as
+other tail calls. The compiler no longer reads a small helper's body
+again at a call in a loop.
+
+### Cold builds
+
+We used locked release builds on Linux x86-64 with Rust 1.99.1,
+benchmarks `88f7d1b` and stock main `8035d5461`. Each measurement starts
+a process on one logical CPU with a fresh output path and an empty
+compiler cache. The filesystem can be warm. We shuffled compiler order,
+discarded a warm-up and took the median time per program. The table
+reports the median of those medians. The two rows come from separate
+runs with different program sets.
+
+| Programs | Trials | Earlier compiler | Earlier ms | Tiny ms |
+|---|---:|---|---:|---:|
+| Original 30 | 51 | `050a50e4b` | 1.061 | 1.037 |
+| All 34 | 9 | Stock main | 38.688 | 1.260 |
+
+On the original 30, the median of the individual time ratios was 0.981.
+Median compiler peak RSS rose from 2,124 to 2,174 KiB. The total size of
+the emitted programs fell from 161,056 to 160,646 bytes. The release
+compiler itself went from 2,512,696 to 2,510,504 bytes.
+
+For generated programs we ran `tiny/throughput.py` with each workload
+on CPU 0, 41 trials per case. These are wall times in milliseconds.
+Rates count physical lines including signatures.
+
+| Workload | Inferred before | Inferred now | Declared before | Declared now | Now, kLOC/s inferred / declared |
+|---|---:|---:|---:|---:|---:|
+| Scalar | 8.118 | 7.798 | 7.952 | 8.108 | 1,051 / 2,021 |
+| Tree | 10.999 | 11.845 | 12.011 | 12.512 | 1,383 / 1,964 |
+| Callbacks | 14.573 | 14.747 | 16.267 | 16.210 | 1,111 / 1,516 |
+| Bindings | 11.090 | 11.137 | 11.310 | 11.758 | 736 / 1,393 |
+| Lambdas | 7.673 | 8.074 | 10.184 | 10.350 | 1,015 / 1,583 |
+
+The median of the ten time ratios rose by 1.8% for wall time and 1.5%
+for CPU time. At the end of the first simplification pass the same
+comparison took 5.4% longer in a separate run with 31 trials. The
+generated inputs still show a cost, particularly trees and lambdas.
+
+### Coverage and limits
+
+All 404 syntax results matched the previous run. All 34 native roots
+passed the verifier and 609 output comparisons with stock, including
+each saved check answer. Of 500 generated sources starting at seed
+1000, 483 compiled, verified and matched stock. Tiny rejected 17.
+Register and calling convention tests matched stock on 292 programs
+with 17 inputs each. Renaming 86 library methods left all 34 images
+byte for byte identical.
+
+* Fannkuch Redux uses list splitting, reversal and a literal head after
+  an empty clause. The harness checks through eight and also checks
+  `+007`. Nine matched separately.
+* Histogram carries a nested tuple through a loop and returns three
+  scalars of the same type.
+* LZ77 compares byte lists and can extend a private buffer. Its input
+  and output can cross a call with different ownership.
+* Regex NFA matches scalar payloads and stops a fallible fold at the
+  first error. Scalar tuple folds can release temporaries at each step.
+
+A separate run used a 2 GiB address space limit per process. Each
+output below matched stock. Times are seconds for a single execution.
+Histogram and Regex NFA reached their full sizes. Fannkuch Redux and
+LZ77 still retain too much temporary storage to assume their full sizes
+will fit. Each list element, even a byte, occupies a machine word.
+
+| Program | Input | Stock s | Tiny s | Tiny peak KiB |
+|---|---:|---:|---:|---:|
+| Fannkuch Redux | 8 | 0.006 | 0.297 | 105,344 |
+| Fannkuch Redux | 9 | 0.044 | 3.700 | 1,097,856 |
+| LZ77 | 15 MiB | 0.053 | 1.542 | 946,668 |
+| Histogram | 250 | 1.254 | 8.768 | 14,412 |
+| Regex NFA | 1,000,000 | 1.509 | 9.626 | 6,732 |
+
+Of the 47 remaining failures, nine first stop at a stdin operation,
+seven at a signature and six at an import or package path. These are
+first errors. Later code in the same programs can need more features.
+Suffix Array needs a type for integer lists carried through a fold.
+Treating every word list as a list of unsigned 32-bit values would also
+accept incompatible arguments, so the checker still rejects that case.
 
 ## Registers for values that loops compute
 

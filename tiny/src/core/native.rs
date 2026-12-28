@@ -60,7 +60,6 @@ pub(crate) struct Code {
     /// Where jumps back to an open loop put each parameter.
     arrivals: Vec<Loc>,
     loops: Vec<Loop>,
-    restarts: Vec<usize>,
     data: Vec<u8>,
     literals: Vec<u32>,
     frame: bool,
@@ -120,7 +119,7 @@ impl Code {
                     .enumerate()
                     .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
             self.slow.clear();
-            self.function(id, f);
+            self.function(f);
         }
         self.starts[id] = narrow(self.out.position());
         self.slow_paths();
@@ -240,7 +239,7 @@ impl Code {
         self.locate(list, index);
     }
 
-    fn function(&mut self, id: usize, f: &Ssa) {
+    fn function(&mut self, f: &Ssa) {
         self.homes.begin(f);
         self.labels.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
@@ -254,13 +253,13 @@ impl Code {
             }
             let mut code = &f.code[block.range()];
             match block.end {
-                End::Return(args) => code = self.leave(id, f, code, f.args(args)),
+                End::Return(args) => code = self.leave(f, code, f.args(args)),
                 End::Branch(test, yes, no) => code = self.branch(index, code, test, yes, no),
                 End::Jump(to, args) => {
                     let to = destination(f, to);
                     let block = &f.blocks[to.index()];
                     if matches!(block.end, End::Return(_)) && f.forwards(block) {
-                        code = self.leave(id, f, code, f.args(args));
+                        code = self.leave(f, code, f.args(args));
                     } else {
                         self.edge(f, index, to, f.args(args));
                     }
@@ -284,9 +283,6 @@ impl Code {
             self.labels[index] = self.out.position();
         }
         debug_assert!(self.frame || self.homes.frame == 0);
-        for at in self.restarts.drain(..) {
-            self.out.patch(at, self.out.position());
-        }
         for (i, p) in f.blocks[0].params().enumerate() {
             self.queue(self.homes.loc(p), argument(i));
         }
@@ -300,20 +296,8 @@ impl Code {
     }
 
     // Return, or replace a call by a jump. Give back the code that comes before.
-    fn leave<'a>(&mut self, id: usize, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
+    fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
         if let Some((before, target, args)) = tail(f, code, results) {
-            if target == id {
-                // The loop starts after the prologue and the argument moves.
-                let back = self.back(None);
-                self.restarts.push(back);
-                for (p, &v) in f.blocks[0].params().zip(args) {
-                    let to = self.homes.read(p, 0);
-                    let from = self.homes.read(v, to.register().unwrap_or(0));
-                    self.queue(to, from);
-                }
-                self.shuffle();
-                return before;
-            }
             self.external(0xe9, target);
             if self.frame {
                 self.put([0xc9]);
