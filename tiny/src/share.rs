@@ -13,8 +13,6 @@ use crate::{
 };
 use std::{cell::Cell, ops::Range};
 
-mod fields;
-
 /// Where a value has its bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owned {
@@ -328,8 +326,6 @@ struct Scan<'p, 's> {
 impl<'p, 's> Scan<'p, 's> {
     /// Find the place of each value.
     fn new(program: &'p mut Program, id: usize, ssa: &'s mut Ssa) -> Self {
-        let layouts = &program.layouts;
-        fields::read(ssa, layouts);
         let (mut found, live) = std::mem::take(&mut program.spare);
         found.reset(ssa);
         let mut scan = Scan {

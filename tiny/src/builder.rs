@@ -40,6 +40,8 @@ struct Record {
     at: u32,
     mask: i64,
     needed: bool,
+    /// One bit per field that a later use reads back from the record.
+    reads: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -311,31 +313,107 @@ impl Builder {
             at: narrow(self.ssa.code.len()),
             mask,
             needed: false,
+            reads: 0,
         });
         value
+    }
+
+    /// After `next = {clauses, *solver}`, use `next.clauses` for `clauses`.
+    /// The update can then take the list when it is the last use of `next`.
+    /// Start with the last constructor so each still has its original operands
+    /// when we look for later uses of them.
+    fn read_fields(&mut self) -> usize {
+        let s = &mut self.ssa;
+        let mut count = 0;
+        let mut end = self.records.len();
+        for (i, b) in s.blocks.iter().enumerate().rev() {
+            let mut value = |x: Val, records: &mut [Record], operands: &[Val]| {
+                if x == Val::NONE || s.repr[x.index()] == Repr::PENDING {
+                    return x;
+                }
+                for r in records.iter_mut().rev().filter(|r| r.mask != 0) {
+                    let fields = &operands[r.fields.range()];
+                    let mut pointers = r.fields.pointers(r.mask).enumerate();
+                    if let Some((n, slot)) = pointers.find(|&(_, slot)| fields[slot] == x)
+                        && (r.block.index() == i || !bypass(&s.blocks, r.block.index(), i))
+                    {
+                        let read = r.value + (n + 1);
+                        if r.reads >> slot & 1 == 0 {
+                            r.reads |= 1 << slot;
+                            count += 1;
+                            s.repr[read.index()] = s.repr[x.index()];
+                        }
+                        return read;
+                    }
+                }
+                x
+            };
+            if let End::Jump(_, a) | End::Return(a) = b.end {
+                rename_args(a, &mut s.operands, &mut self.records[..end], &mut value);
+            }
+            for j in (b.range().start..=b.range().end).rev() {
+                while end > 0
+                    && self.records[end - 1].block.index() == i
+                    && wide(self.records[end - 1].at) == j
+                {
+                    end -= 1;
+                    let fields = self.records[end].fields;
+                    rename_args(
+                        fields,
+                        &mut s.operands,
+                        &mut self.records[..end],
+                        &mut value,
+                    );
+                }
+                if end == 0 {
+                    return count;
+                }
+                if j > b.range().start {
+                    let inst = &mut s.code[j - 1].1;
+                    let prior = &mut self.records[..end];
+                    if let Some(a) = inst.args() {
+                        rename_args(*a, &mut s.operands, prior, &mut value);
+                    } else {
+                        inst.rename(|x| value(x, prior, &s.operands));
+                    }
+                }
+            }
+        }
+        count
     }
 
     // A call, jump, store or return can still need the address. Insert those
     // constructors at their definitions. Each instruction moves at most once.
     fn emit_records(&mut self) {
-        let s = &mut self.ssa;
         let mut n = self.needed;
+        self.records.retain(|r| r.needed);
+        if !self.trees && self.records.iter().any(|r| r.mask != 0) {
+            n += self.read_fields();
+        }
+        let s = &mut self.ssa;
         let mut end = s.code.len();
         let mut block = s.blocks.len() - 1;
         s.code.resize(end + n, (Val::NONE, Inst::Num(0)));
         s.blocks[block].code.end += narrow(n);
-        for r in self.records.iter().rev().filter(|r| r.needed) {
+        for r in self.records.iter().rev() {
             while block > r.block.index() {
                 s.blocks[block].code.start += narrow(n);
                 block -= 1;
                 s.blocks[block].code.end += narrow(n);
             }
-            n -= 1;
             let at = wide(r.at);
-            s.code.copy_within(at..end, at + n + 1);
+            s.code.copy_within(at..end, at + n);
+            n -= 1 + wide(r.reads.count_ones());
             let mask = narrow(s.literals.len());
             s.literals.push(r.mask);
             s.code[at + n] = (r.value, Inst::Record(r.fields, mask));
+            let mut next = at + n + 1;
+            for (j, i) in r.fields.pointers(r.mask).enumerate() {
+                if r.reads >> i & 1 != 0 {
+                    s.code[next] = (r.value + (j + 1), Inst::Field(r.value, narrow(i)));
+                    next += 1;
+                }
+            }
             end = at;
         }
     }
@@ -692,4 +770,25 @@ impl Builder {
         *exit = done;
         self.loops -= 1;
     }
+}
+
+fn rename_args(
+    args: Args,
+    operands: &mut [Val],
+    records: &mut [Record],
+    value: &mut impl FnMut(Val, &mut [Record], &[Val]) -> Val,
+) {
+    for i in args.range() {
+        operands[i] = value(operands[i], records, operands);
+    }
+}
+
+/// A jump from before the constructor can skip it.
+fn bypass(blocks: &[Block], start: usize, end: usize) -> bool {
+    let skips = |to: BlockId| start < to.index() && to.index() <= end;
+    blocks[..start].iter().any(|b| match b.end {
+        End::Jump(to, _) => skips(to),
+        End::Branch(_, a, b) => skips(a) || skips(b),
+        End::Return(_) => false,
+    })
 }

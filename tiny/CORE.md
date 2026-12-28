@@ -511,12 +511,11 @@ function after the functions that it calls. In a cycle, it assumes that one of
 them takes every parameter. A program that [counts
 references](#counting-references) keeps its copies.
 
-After `next = {clauses, *solver}`, code that uses `clauses` again [reads
-`next.clauses`](src/share/fields.rs). The list then has one owner on every path
-that uses only one of the two. The builder reserves a value number for
-each pointer field when it creates the record. A later use can then name
-the read without renumbering the rest of the function. Only reads that
-have a use get an instruction.
+In `next = {clauses, *solver}` the list can belong to `next` even when one arm
+of a later branch uses `clauses`. The [builder](src/builder.rs) reads
+`next.clauses` in its place. It stops at any jump that could have skipped
+the constructor. It reserves a value number for each pointer field and
+inserts the reads that have a use when it inserts the constructor.
 
 ### Reclaiming loop allocations
 
