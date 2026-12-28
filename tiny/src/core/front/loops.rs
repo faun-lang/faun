@@ -605,7 +605,7 @@ impl Front<'_, '_> {
             _ => self.ssa.loop_start(trips, zero, [first]),
         };
         let rows = rows.map(|(_, slot)| (slot, self.ssa.host(Host::Checkpoint, &[], U64)));
-        for (slot, (v, t)) in [(i + 1, a)].into_iter().chain(b.map(|b| (i + 2, b))) {
+        for (slot, (v, t)) in std::iter::once((i + 1, a)).chain(b.map(|b| (i + 2, b))) {
             let t = self.types.root(t);
             if self.open(v, t) {
                 self.item(v, t);

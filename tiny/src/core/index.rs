@@ -2,7 +2,11 @@
 mod signature;
 
 pub(crate) use crate::front::Data;
-use crate::{check::Ty, ssa::narrow, wide};
+use crate::{
+    check::{BOOL, END_LIST, F64, RECORD, TEXT, TEXTS, Ty, integer},
+    ssa::narrow,
+    wide,
+};
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
     LBracket, Number, RBrace, RBracket, RParen, TypeIdent, Wild,
@@ -417,9 +421,6 @@ impl<'a> Index<'a> {
                                     return None;
                                 };
                                 let t = Ty::from(t);
-                                use crate::check::{
-                                    BOOL, END_LIST, F64, RECORD, TEXT, TEXTS, integer,
-                                };
                                 (integer(t)
                                     || matches!(t, BOOL | F64 | TEXT | TEXTS | RECORD..=END_LIST))
                                 .then_some((f.name.text(source), t))

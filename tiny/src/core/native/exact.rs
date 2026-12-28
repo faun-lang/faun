@@ -58,7 +58,7 @@ impl Code {
 
     pub(super) fn slow_paths(&mut self) {
         let mut slow = std::mem::take(&mut self.slow);
-        for path in slow.drain(..) {
+        for path in &slow {
             self.jump(None, wide(path.end));
             self.copy(path.to, Loc::Reg(RAX));
             self.routine(path.routine);
@@ -72,6 +72,7 @@ impl Code {
                 }
             }
         }
+        slow.clear();
         self.slow = slow;
     }
 
