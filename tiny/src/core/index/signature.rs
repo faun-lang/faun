@@ -1,6 +1,6 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index};
-use crate::check::{BOOL, DATA, F64, INT, NAT, Ty, U64};
+use crate::check::{BOOL, DATA, END_LIST, F64, INT, NAT, RECORD, Ty, U64};
 use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
@@ -70,44 +70,40 @@ impl<'a> Index<'a> {
         Some(index)
     }
 
-    pub(super) fn atom(
-        &self,
-        tree: &ast::Tree,
-        id: ast::TypeId,
-        vars: &mut Vec<&'a str>,
-    ) -> Option<Type> {
+    pub(super) fn concrete(&self, tree: &ast::Tree, id: ast::TypeId) -> Option<u8> {
+        match self.atom(tree, id, &mut Vec::new())? {
+            Type::Data(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn atom(&self, tree: &ast::Tree, id: ast::TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
         let ast::Type::Named {
             name, arguments, ..
         } = tree[id]
         else {
             return None;
         };
-        let (name, list) = match tree[arguments] {
-            [] => (name.text(self.source), false),
-            [item] if name.text(self.source) == ty::LIST => {
-                if let ast::Type::Named {
-                    name, arguments, ..
-                } = tree[item]
-                    && arguments.is_empty()
-                    && name.text(self.source).starts_with(char::is_lowercase)
-                {
-                    (name.text(self.source), true)
-                } else {
-                    let Type::Data(t) = self.atom(tree, item, vars)? else {
-                        return None;
-                    };
+        let name = name.text(self.source);
+        if let [item] = tree[arguments]
+            && name == ty::LIST
+        {
+            return match self.atom(tree, item, vars)? {
+                Type::Variable(i, false) => Some(Type::Variable(i, true)),
+                Type::Data(t) => {
                     let list = crate::front::loops::list_of(t.into())?;
-                    return Some(Type::Data(list.try_into().ok()?));
+                    Some(Type::Data(list.try_into().ok()?))
                 }
-            }
-            _ => return None,
-        };
+                _ => None,
+            };
+        }
+        arguments.is_empty().then_some(())?;
         if name.starts_with(char::is_lowercase) {
             let i = vars.iter().position(|&v| v == name).unwrap_or_else(|| {
                 vars.push(name);
                 vars.len() - 1
             });
-            return Some(Type::Variable(i.try_into().ok()?, list));
+            return Some(Type::Variable(i.try_into().ok()?, false));
         }
         let ty = self.scalar(name)?;
         Some(Type::Data(ty.try_into().ok()?))
@@ -150,28 +146,18 @@ impl<'a> Index<'a> {
             let t = match tree[id] {
                 ast::Type::Tuple { members, .. } => {
                     let [a, b] = tree[members] else { return None };
-                    let (Type::Data(a), Type::Data(b)) = (
-                        self.atom(tree, a, &mut vars)?,
-                        self.atom(tree, b, &mut vars)?,
-                    ) else {
-                        return None;
-                    };
+                    let a = self.concrete(tree, a)?;
+                    let b = self.concrete(tree, b)?;
                     if fallible {
-                        (i == args.len()
-                            && matches!(
-                                Ty::from(a),
-                                crate::check::RECORD..=crate::check::END_LIST
-                            ))
-                        .then_some(())?;
+                        (i == args.len() && matches!(Ty::from(a), RECORD..=END_LIST))
+                            .then_some(())?;
                         Type::TryPair(a, b)
                     } else {
                         Type::Pair(a, b)
                     }
                 }
                 _ if fallible => {
-                    let Type::Data(t) = self.atom(tree, id, &mut vars)? else {
-                        return None;
-                    };
+                    let t = self.concrete(tree, id)?;
                     Type::Data(crate::check::result(Ty::from(t))?.try_into().ok()?)
                 }
                 ast::Type::Function {

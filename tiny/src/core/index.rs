@@ -16,7 +16,7 @@ use faun_syntax::lex::Kind::{
 };
 use faun_syntax::{
     Module,
-    ast::{Clause, DataRepresentation, Item, MethodItem, Pattern, SignatureDecl},
+    ast::{self, Clause, DataRepresentation, Item, MethodItem, Pattern, SignatureDecl},
     lex::Token,
 };
 use rustc_hash::FxHashMap;
@@ -94,8 +94,7 @@ pub(crate) fn index<'a>(
     record_base: Ty,
 ) -> Option<Index<'a>> {
     use faun_syntax::lex::Kind::{Amp, Caret, KwReturn, Shl, Shr};
-    let mut file = Index::new(source, tokens, base);
-    file.record_base = record_base;
+    let mut file = Index::new(source, tokens, base, record_base);
     let mut depth = 0usize;
     let mut signature = None;
     let mut guarded = false;
@@ -240,6 +239,26 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
 }
 
 impl<'a> Index<'a> {
+    fn record_fields(&self, tree: &ast::Tree, id: ast::TypeId) -> Option<Vec<(&'a str, Ty)>> {
+        let ast::Type::Record {
+            fields,
+            open: false,
+            ..
+        } = tree[id]
+        else {
+            return None;
+        };
+        (fields.len() <= 14).then_some(())?;
+        tree[fields]
+            .iter()
+            .map(|field| {
+                let ty = Ty::from(self.concrete(tree, field.ty)?);
+                // Recursive nodes need separate reference counts.
+                (ty != crate::check::DATA).then_some((field.name.text(self.source), ty))
+            })
+            .collect()
+    }
+
     fn add_record(
         &mut self,
         name: &'a str,
@@ -276,10 +295,11 @@ impl<'a> Index<'a> {
         first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
-    fn new(source: &'a str, tokens: &'a [Token], base: usize) -> Self {
+    pub(super) fn new(source: &'a str, tokens: &'a [Token], base: usize, record_base: Ty) -> Self {
         let mut file = Self {
             source,
             base,
+            record_base,
             tokens: tokens.into(),
             ..Self::default()
         };
@@ -287,22 +307,7 @@ impl<'a> Index<'a> {
         file
     }
 
-    pub(crate) fn parsed(
-        source: &'a str,
-        tokens: &'a [Token],
-        base: usize,
-        module: Option<&Module>,
-        path: &Path,
-        record_base: Ty,
-    ) -> Result<Self, String> {
-        let mut file = Self::new(source, tokens, base);
-        file.record_base = record_base;
-        file.names.reserve(tokens.len() / 16);
-        file.read(tokens, module, path)?;
-        Ok(file)
-    }
-
-    fn read(
+    pub(super) fn read(
         &mut self,
         tokens: &[Token],
         module: Option<&Module>,
@@ -391,72 +396,36 @@ impl<'a> Index<'a> {
                     (clause, Some(sig))
                 }
                 _ => {
-                    if let Item::Alias(alias) = item
-                        && alias.params.is_empty()
-                        && let Some(Type::Data(t)) =
-                            self.atom(&module.tree, alias.ty, &mut Vec::new())
-                    {
-                        self.aliases.push((alias.name.text(source), t.into()));
-                    }
-                    let layout = match item {
-                        Item::Alias(a) if a.params.is_empty() => Some((a.name, a.ty, None)),
-                        Item::Data(d) if d.params.is_empty() => match d.representation {
-                            DataRepresentation::Wrapper(t) => Some((d.name, t, Some(d.methods))),
-                            DataRepresentation::Sum(_) => None,
-                        },
-                        _ => None,
-                    };
-                    if let Some((name, layout, methods)) = layout
-                        && let faun_syntax::ast::Type::Record {
-                            fields,
-                            open: false,
-                            ..
-                        } = module.tree[layout]
-                        && fields.len() <= 14
-                    {
-                        use crate::check::{
-                            BOOL, END_LIST, F64, INT, NAT, RECORD, TEXT, TEXTS, U16, U32, U64,
-                        };
-                        let fields = module.tree[fields]
-                            .iter()
-                            .map(|f| {
-                                let Type::Data(t) =
-                                    self.atom(&module.tree, f.ty, &mut Vec::new())?
-                                else {
-                                    return None;
-                                };
-                                let t = Ty::from(t);
-                                matches!(
-                                    t,
-                                    INT | NAT | U32 | U16 | U64 | BOOL | F64 | TEXT | TEXTS | RECORD
-                                        ..=END_LIST
-                                )
-                                .then_some((f.name.text(source), t))
-                            })
-                            .collect::<Option<Vec<_>>>();
-                        if let Some(fields) = fields {
-                            let name = name.text(source);
-                            let ty = self.add_record(name, fields, methods.is_some())?;
-                            if let Some(methods) = methods {
-                                self.add_methods(module, cursor, name, ty, &module.tree[methods])?;
+                    let tree = &module.tree;
+                    match item {
+                        Item::Alias(a) if a.params.is_empty() => {
+                            let name = a.name.text(source);
+                            if let Some(t) = self.concrete(tree, a.ty) {
+                                self.aliases.push((name, t.into()));
+                            } else if let Some(fields) = self.record_fields(tree, a.ty) {
+                                self.add_record(name, fields, false)?;
                             }
                         }
-                    }
-                    if let Item::Data(decl) = item
-                        && self.data.is_none()
-                    {
-                        self.data = Data::read(source, &module.tree, decl).ok();
-                        if let Some(data) = self.data
-                            && !decl.methods.is_empty()
-                        {
-                            self.add_methods(
-                                module,
-                                cursor,
-                                data.name,
-                                crate::check::DATA,
-                                &module.tree[decl.methods],
-                            )?;
+                        Item::Data(d) if d.params.is_empty() => {
+                            let name = d.name.text(source);
+                            let ty = match d.representation {
+                                DataRepresentation::Wrapper(t) => self
+                                    .record_fields(tree, t)
+                                    .map(|fields| self.add_record(name, fields, true))
+                                    .transpose()?,
+                                DataRepresentation::Sum(_) if self.data.is_none() => {
+                                    self.data = Data::read(source, tree, d).ok();
+                                    self.data
+                                        .filter(|_| !d.methods.is_empty())
+                                        .map(|_| crate::check::DATA)
+                                }
+                                DataRepresentation::Sum(_) => None,
+                            };
+                            if let Some(ty) = ty {
+                                self.add_methods(module, cursor, name, ty, &tree[d.methods])?;
+                            }
                         }
+                        _ => (),
                     }
                     continues = false;
                     continue;
