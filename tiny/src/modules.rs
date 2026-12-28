@@ -25,6 +25,8 @@ pub(super) struct Package<'a> {
     imports: Vec<(usize, usize, Name, Exposure)>,
     exports: Vec<(usize, Export)>,
     library: Vec<usize>,
+    /// The library modules whose types the program names.
+    used: [bool; MODULES.len()],
 }
 
 struct File<'a> {
@@ -76,16 +78,9 @@ impl<'a> Package<'a> {
         compile(&self.index(true)?, target)
     }
 
-    /// Read the library modules whose types the program names.
+    /// Read the library modules that the program uses, and the ones they need.
     fn read_library(&mut self) {
-        let mut used = [false; MODULES.len()];
-        for file in &self.files {
-            for t in file.tokens.iter().filter(|t| t.kind == Kind::TypeIdent) {
-                if let Some(i) = module(t.text(&file.source)) {
-                    used[i] = true;
-                }
-            }
-        }
+        let mut used = self.used;
         for (i, module) in MODULES.iter().enumerate().rev() {
             if used[i] {
                 module.needs.iter().for_each(|&n| used[n] = true);
@@ -99,10 +94,7 @@ impl<'a> Package<'a> {
         let mut tokens = lex::lex(&source).map_err(|e| e.to_string())?;
         let mut body = 0;
         let mut parsed = None;
-        if let Some(last) = tokens
-            .iter()
-            .rposition(|t| matches!(t.kind, Kind::KwImport | Kind::KwExport))
-        {
+        if let Some(last) = self.scan(&source, &tokens) {
             if let Some((header, end)) = faun_syntax::module_header(&source, &tokens)
                 && end > last
             {
@@ -124,6 +116,23 @@ impl<'a> Package<'a> {
             parsed,
         });
         Ok(())
+    }
+
+    /// Note the library's types. Return the last `import` or `export`.
+    fn scan(&mut self, source: &str, tokens: &[Token]) -> Option<usize> {
+        let mut last = None;
+        for (i, t) in tokens.iter().enumerate() {
+            match t.kind {
+                Kind::KwImport | Kind::KwExport => last = Some(i),
+                Kind::TypeIdent => {
+                    if let Some(module) = module(t.text(source)) {
+                        self.used[module] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        last
     }
 
     fn link_names(&mut self, id: usize, source: &str, ast: &ast::Module) -> Result<()> {
