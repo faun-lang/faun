@@ -365,7 +365,12 @@ fn copy_only_what_escapes() {
         let program = crate::verify::build("main.fn", &text).unwrap();
         let blocks = program.functions.values();
         let blocks = blocks.flat_map(|f| f.blocks.iter().map(|b| &f.code[b.range()]));
-        let copy = |c: &&_| matches!(c, (_, Inst::Host(Host::Suffix | Host::Sublist, _)));
+        let copy = |c: &&_| {
+            matches!(
+                c,
+                (_, Inst::Host(Host::Suffix | Host::Sublist | Host::Trim, _))
+            )
+        };
         blocks.flatten().filter(copy).count()
     };
     for walks in [

@@ -491,7 +491,10 @@ main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
         for &(_, op) in &f.code[b.range()] {
             assert!(!matches!(
                 op,
-                Inst::Host(Host::Suffix | Host::Sublist | Host::CopyList, _)
+                Inst::Host(
+                    Host::Suffix | Host::Sublist | Host::Trim | Host::CopyList,
+                    _
+                )
             ));
             if let Inst::Call(_, args) = op {
                 assert_eq!(f.args(args)[0], Val::new(0));
