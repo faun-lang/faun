@@ -1,9 +1,9 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::{
-    BOOL, DOUBLES, DWORDS, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS, LAST,
-    LONGS, NAT, NATS, NUM, NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, SHORTS, STRIDE, TEXT, TEXTS,
-    TRY_NAT, TRY_PAIR, TUPLE, Ty, U8, U16, U32, U64, BYTES, Types, inner, integer, leaf, numerals,
+    BOOL, BYTES, DOUBLES, DWORDS, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS,
+    LAST, LONGS, NAT, NATS, NUM, NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, SHORTS, STRIDE, TEXT,
+    TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals,
 };
 use crate::standard::ty;
 use crate::{
@@ -335,9 +335,11 @@ impl Front<'_, '_> {
             let found = if op == Replace {
                 let n = self.bound(v);
                 let test = self.ssa.binary(Bin::Lt, i, n, BOOL);
-                let old = self
-                    .ssa
-                    .branch(test, item, |s, yes| if yes { s.read(v, i, item) } else { x.0 });
+                let old = self.ssa.branch(
+                    test,
+                    item,
+                    |s, yes| if yes { s.read(v, i, item) } else { x.0 },
+                );
                 Some(self.with_items(old, item, link))
             } else {
                 None
@@ -391,9 +393,7 @@ impl Front<'_, '_> {
             op = self.method(ty::LIST)?;
         }
         let times = op == Times;
-        if times != (t == NAT)
-            || (indexed && !matches!(op, Map | Map2 | Fold | FlatMap | KeepIf))
-        {
+        if times != (t == NAT) || (indexed && !matches!(op, Map | Map2 | Fold | FlatMap | KeepIf)) {
             return None;
         }
         if matches!(op, Size | IsEmpty) {
@@ -517,10 +517,7 @@ impl Front<'_, '_> {
         }
         let mut wanted = None;
         let init = match op {
-            FindIndex => (
-                self.ssa.bind(Inst::Num(-1), TRY_NAT),
-                TRY_NAT,
-            ),
+            FindIndex => (self.ssa.bind(Inst::Num(-1), TRY_NAT), TRY_NAT),
             Contains => {
                 self.types.scalar(ty)?;
                 wanted = Some(self.typed(ty, next)?);
@@ -552,9 +549,7 @@ impl Front<'_, '_> {
         } else {
             None
         };
-        if init.1 == TRY_PAIR
-            || matches!(op, RunningFold | MapWithState) && init.1 == PAIR
-        {
+        if init.1 == TRY_PAIR || matches!(op, RunningFold | MapWithState) && init.1 == PAIR {
             return None;
         }
         // The steps decide the type of a state that starts as a numeral.

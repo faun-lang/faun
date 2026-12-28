@@ -68,7 +68,7 @@ impl Code {
     /// The code is usually about as long as the source.
     pub(crate) fn new(source: usize) -> Self {
         Self {
-            out: Image::new(4096 + source + source / 4),
+            out: Image::new(8192 + source + source / 4),
             ..Self::default()
         }
     }

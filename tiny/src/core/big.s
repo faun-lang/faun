@@ -555,9 +555,11 @@ divided:
   jmp 4f
 2:
   # Round the quotient away from zero to get a nonnegative remainder.
-  add qword ptr [rsi+rcx*8+8], 1
-  lea rcx, [rcx+1]
-  jc 2b
+  mov rcx, rsi
+5:
+  add rcx, 8
+  add qword ptr [rcx], 1
+  jc 5b
   mov rcx, r11
   xor edx, edx
 3:
@@ -581,11 +583,11 @@ divided:
   mov rax, rbx
   # With a small quotient and remainder, nothing is left to keep.
   imul rcx, rax, 4
-  jo 5f
+  jo 6f
   imul rcx, r14, 4
-  jo 5f
+  jo 6f
   mov [r15+big_cursor], rsi
-5:
+6:
   ret
 
 # Write r12 digits from r9 to rdi, shifted up by cl bits, and one more digit.

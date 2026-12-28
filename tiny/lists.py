@@ -61,10 +61,11 @@ Grid = {last: Cell, cells: List(List(Cell))}
   (old, ys) = xs.replace(n / 2, True)
   picked = List.range(11).step_by(n)
   "${xs.count(|x| x)} ${ys.count(|x| x)} ${old.select(1, 0)} ${picked.sum()}"''')
-    reject(tiny, "count(n)", """Counter = {limits: List(U16)}
+    # A record that nothing declares holds naturals.
+    check(stock, tiny, '"${count(n)}"', """Counter = {limits: List(U16)}
 count(n) -> (
   x = {limits: [65535, 2]}
-  x.limits.sum()
+  x.limits.sum() - n
 )
 """)
     check(stock, tiny, '''counters = make(n)

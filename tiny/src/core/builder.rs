@@ -178,10 +178,7 @@ impl Builder {
         self.ssa.literals.extend(digits);
         // Its bits depend on the type.
         self.undecided |= ty > LAST;
-        self.bind(
-            Inst::Numeral(start, narrow(self.ssa.literals.len())),
-            ty,
-        )
+        self.bind(Inst::Numeral(start, narrow(self.ssa.literals.len())), ty)
     }
     pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
         let args = self.arguments(fields.iter().copied());

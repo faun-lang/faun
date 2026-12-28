@@ -342,7 +342,11 @@ impl Types {
                 return self.fail("expected an integer");
             }
             // Other uses of the variable can hold more than numerals.
-            let list = if numerals(low) { low - NUMS + NATS } else { low };
+            let list = if numerals(low) {
+                low - NUMS + NATS
+            } else {
+                low
+            };
             self.vars[wide(high)].parent = list;
             return Some(());
         }

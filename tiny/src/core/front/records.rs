@@ -43,7 +43,11 @@ impl<'a> Front<'a, '_> {
         }
         let link = self.types.root(self.link(v));
         let open = Types::is_open(link) || self.types.undecided(link);
-        Some(if open && t != declared { link } else { declared })
+        Some(if open && t != declared {
+            link
+        } else {
+            declared
+        })
     }
 
     // The type of values that haven't been seen yet.
@@ -74,7 +78,11 @@ impl<'a> Front<'a, '_> {
         let Some((list, layers)) = inner(declared) else {
             return Some((link, NUM));
         };
-        let list = if self.types.undecided(link) { NUMS } else { list };
+        let list = if self.types.undecided(link) {
+            NUMS
+        } else {
+            list
+        };
         Some((list + layers * STRIDE, link))
     }
 
@@ -157,9 +165,10 @@ impl<'a> Front<'a, '_> {
         }
         (count == 0).then_some(())?;
         // A numeral is a natural unless something else decides its type.
-        if held.iter().any(|&(t, declared)| {
-            t != declared && !(declared == NAT && self.types.undecided(t))
-        }) {
+        if held
+            .iter()
+            .any(|&(t, declared)| t != declared && !(declared == NAT && self.types.undecided(t)))
+        {
             ty = self.types.open_record(ty, held);
             self.ssa.refine(dst, ty);
         } else {

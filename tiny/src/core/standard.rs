@@ -1,13 +1,20 @@
 //! Immutable library facts. No library source or deserialization on startup.
+use std::cmp::Ordering;
+
 use crate::facts::Op;
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
     let i = STANDARD
         .binary_search_by(|row| {
-            row.key()
-                .bytes()
-                .cmp(owner.bytes().chain(*b".").chain(name.bytes()))
+            let key = row.key().as_bytes();
+            let Some((prefix, rest)) = key.split_at_checked(owner.len()) else {
+                return key.cmp(owner.as_bytes());
+            };
+            prefix.cmp(owner.as_bytes()).then_with(|| match rest {
+                [] => Ordering::Less,
+                [dot, rest @ ..] => dot.cmp(&b'.').then_with(|| rest.cmp(name.as_bytes())),
+            })
         })
         .ok()?;
     Some(&STANDARD[i])

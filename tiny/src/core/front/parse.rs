@@ -4,8 +4,8 @@ use super::{
 use crate::standard::ty;
 use crate::{
     check::{
-        BYTES, EMPTY, END_LIST, END_RECORD, F64, FOUND, INTS, LAST, NAT, PAIR, RANGE, RECORD,
-        ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_BYTES, TRY_NAT, TRY_PAIR, TRY_RECORD, TUPLE, Ty, Types, U8,
+        BYTES, EMPTY, END_LIST, END_RECORD, F64, FOUND, INTS, LAST, NAT, PAIR, RANGE, RECORD, ROWS,
+        SMALL, STATUS, TEXT, TEXTS, TRY_BYTES, TRY_NAT, TRY_PAIR, TRY_RECORD, TUPLE, Ty, Types, U8,
         U16, U32, U64, integer, numerals, payload, result,
     },
     facts::Op,
@@ -421,9 +421,7 @@ impl<'a> Front<'a, '_> {
                     self.end_args()?;
                     (v.0, BOOL)
                 }
-                EMPTY | RANGE | INTS..=ROWS | TEXTS => {
-                    self.list_method(v, next)?
-                }
+                EMPTY | RANGE | INTS..=ROWS | TEXTS => self.list_method(v, next)?,
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
                 _ => self.numeric_method(v, next)?,
             };
@@ -632,7 +630,9 @@ impl<'a> Front<'a, '_> {
             return (self.ssa.int(n.cast_signed()), NUM);
         }
         let ty = if negative { INT } else { self.types.numeral(0) };
-        let v = self.ssa.numeral(digits.into_iter().map(u64::cast_signed), ty);
+        let v = self
+            .ssa
+            .numeral(digits.into_iter().map(u64::cast_signed), ty);
         if !negative {
             return (v, ty);
         }
@@ -929,9 +929,9 @@ impl<'a> Front<'a, '_> {
                 let t = self.types.root(t);
                 self.word(t)
             }
-            && args
-                .iter()
-                .all(|a| matches!(*a, Arg::Data(t) if self.word(t) || matches!(t, INTS..=END_LIST)));
+            && args.iter().all(
+                |a| matches!(*a, Arg::Data(t) if self.word(t) || matches!(t, INTS..=END_LIST)),
+            );
         if !spill.is_empty() {
             self.spill = spill;
         }
@@ -1241,8 +1241,13 @@ impl<'a> Front<'a, '_> {
             _ if self.types.undecided(ty) => ty::NAT,
             _ => return None,
         };
-        let entry = crate::standard::lookup(ty::NAT, name)
-            .filter(|e| ty == INT && matches!(e.op, Some(Add | Sub | Mul | Min | Max)))
+        let shared = if ty == INT {
+            crate::standard::lookup(ty::NAT, name)
+        } else {
+            None
+        };
+        let entry = shared
+            .filter(|e| matches!(e.op, Some(Add | Sub | Mul | Min | Max)))
             .or_else(|| crate::standard::lookup(owner, name))?;
         let Some(op) = entry.op else {
             let def = self.library_def(entry)?;
@@ -1477,12 +1482,10 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         self.remaining -= 1;
         let f = &mut *self.front;
         let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
-        if matches!(op, Bin::And | Bin::Or)
-            && {
-                let t = f.types.root(left.1);
-                !integer(t) && !f.types.undecided(t)
-            }
-        {
+        if matches!(op, Bin::And | Bin::Or) && {
+            let t = f.types.root(left.1);
+            !integer(t) && !f.types.undecided(t)
+        } {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.start();
             let (a, no, b) = if op == Bin::Or {

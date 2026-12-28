@@ -1,8 +1,9 @@
 //! Check finished SSA in tests, where every caller and callee is available.
 use super::{
     check::{
-        BOOL, DATA, EMPTY, END_RECORD, F64, FOUND, INT, LAST, NAT, RANGE, RECORD, ROWS, STATUS,
-        TEXT, TEXTS, TRY_NAT, TRY_RECORD, TRY_WORDS, Ty, U16, U32, U64, WORDS, payload,
+        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FLAGS, FOUND, INT, INTS, LAST, LONGS, NAT, NATS,
+        NUM, NUMS, RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TRY_BYTES, TRY_INTS,
+        TRY_NAT, TRY_RECORD, Ty, U8, U16, U32, U64, inner, payload,
     },
     front::{self, loops::item},
     modules,
@@ -53,13 +54,17 @@ fn ensure(ok: bool, error: impl FnOnce() -> String) -> Check {
     if ok { Ok(()) } else { Err(error()) }
 }
 
-/// Whether a value of one type can be used as another. All integers are one
-/// machine word, a string is a list of its bytes, and an empty list has no
-/// item type. `ROWS` is a list of such lists.
+/// Whether a value of one type can be used as another. A number of any size
+/// has its own layout. A word fits it, because lengths and indices are words
+/// that can't be large. An empty list has no item type. `ROWS` is a list of
+/// such lists.
 fn fits(actual: Ty, expected: Ty) -> bool {
+    if let (Some((a, m)), Some((b, n))) = (layers(actual), layers(expected)) {
+        return m == n && (a == b || a == NUMS || b == NUMS);
+    }
     let layout = |t| match t {
-        INT | BOOL | U64 | NAT | U16 | U32 | RANGE | FOUND | STATUS | TRY_NAT => INT,
-        WORDS | TEXT | TRY_WORDS => WORDS,
+        INT | NAT | RANGE | TRY_NAT => NAT,
+        BOOL | U64 | U32 | U16 | U8 | FOUND | STATUS => U64,
         TRY_RECORD..=LAST => payload(t).unwrap(),
         t => t,
     };
@@ -67,14 +72,35 @@ fn fits(actual: Ty, expected: Ty) -> bool {
     a == b
         || actual == Repr::NEVER.ty()
         || expected == ANY
+        || a == U64 && b == NAT
+        || a == NUM && matches!(b, NAT | U64 | INDEX)
+        || matches!(a, NAT | U64) && matches!(b, NUM | INDEX)
         || a == EMPTY && list(b)
         || b == EMPTY && list(a)
         || a == ROWS && item(b).is_some_and(list)
         || b == ROWS && item(a).is_some_and(list)
 }
 
+/// The layout of the innermost lists, and how many lists hold them. A string
+/// is a list of its bytes.
+fn layers(t: Ty) -> Option<(Ty, Ty)> {
+    let t = match t {
+        TEXT => BYTES,
+        TEXTS => BYTES + STRIDE,
+        TRY_INTS..=TRY_BYTES => payload(t)?,
+        t => t,
+    };
+    let (t, n) = inner(t)?;
+    let t = match t {
+        INTS | NATS => NATS,
+        BYTES..=LONGS | FLAGS => LONGS,
+        t => t,
+    };
+    Some((t, n))
+}
+
 const fn list(t: Ty) -> bool {
-    matches!(t, WORDS..=ROWS | EMPTY | TEXT | TEXTS | TRY_WORDS)
+    matches!(t, INTS..=ROWS | EMPTY | TEXT | TEXTS | TRY_INTS..=TRY_BYTES)
 }
 
 /// A successful result has the representation of its payload.
@@ -82,43 +108,48 @@ fn record(t: Ty) -> bool {
     matches!(payload(t).unwrap_or(t), RECORD..=END_RECORD)
 }
 
-const ANY: Ty = LAST + 1;
+const ANY: Ty = 1000;
 /// The list type that a routine returns, and the type of its items.
-const LIST: Ty = LAST + 2;
-const ITEM: Ty = LAST + 3;
+const LIST: Ty = 1001;
+const ITEM: Ty = 1002;
+/// A length, a position or a flag, for which any large number is too large.
+const INDEX: Ty = 1003;
 
 fn signature(routine: Host) -> (&'static [Ty], Ty) {
     match routine {
-        Host::ArgNat => (&[INT, INT], INT),
-        Host::PrintWord | Host::PrintInt => (&[INT], INT),
-        Host::PrintText => (&[WORDS, INT], INT),
-        Host::PrintFixed => (&[F64, INT], INT),
-        Host::WriteBytes => (&[WORDS], INT),
+        Host::ArgNat => (&[INDEX, NAT], NAT),
+        Host::PrintWord => (&[U64], U64),
+        Host::PrintInt => (&[INT], U64),
+        Host::PrintText => (&[LONGS, INDEX], U64),
+        Host::PrintFixed => (&[F64, INDEX], U64),
+        Host::WriteBytes => (&[BYTES], U64),
         Host::Copy | Host::Slice => (&[LIST], LIST),
-        Host::RepeatWord => (&[ITEM, INT], LIST),
-        Host::Array => (&[INT, INT], LIST),
+        Host::RepeatWord => (&[ITEM, INDEX], LIST),
+        Host::Array => (&[INDEX, INDEX], LIST),
         Host::Cons => (&[ITEM, LIST], LIST),
         Host::Concat => (&[LIST, LIST], LIST),
-        Host::Swap | Host::Sublist => (&[LIST, INT, INT], LIST),
+        Host::Swap | Host::Sublist => (&[LIST, INDEX, INDEX], LIST),
         Host::Append => (&[LIST, ITEM], LIST),
-        Host::SetWord => (&[LIST, INT, ITEM], LIST),
-        Host::Sort => (&[LIST, WORDS], LIST),
-        Host::Checkpoint => (&[], INT),
-        Host::Restore => (&[INT, ANY, ANY], INT),
-        Host::Keep => (&[ANY, INT], INT),
+        Host::SetWord => (&[LIST, INDEX, ITEM], LIST),
+        Host::Sort => (&[LIST, LONGS], LIST),
+        Host::SortNumbers => (&[LIST, NATS], LIST),
+        Host::Checkpoint => (&[], U64),
+        Host::Restore => (&[U64, ANY, ANY], U64),
+        Host::Keep => (&[ANY, INDEX], U64),
         Host::Floor => (&[F64], F64),
-        Host::RoundWord => (&[INT], F64),
+        Host::RoundWord => (&[U64], F64),
         Host::IntegerPart => (&[F64, INT, BOOL], INT),
-        Host::RotateRight => (&[U32, INT], U32),
-        Host::FromAscii => (&[WORDS, TEXT], TEXT),
+        Host::RotateRight => (&[U32, INDEX], U32),
+        Host::FromAscii => (&[BYTES, TEXT], TEXT),
         Host::NumberText => (&[INT, BOOL], TEXT),
         Host::SplitText => (&[TEXT, TEXT], TEXTS),
-        Host::HexText | Host::ReadLine => (&[WORDS], TEXT),
-        Host::ReadAll => (&[WORDS], WORDS),
+        Host::HexText => (&[BYTES], TEXT),
+        Host::ReadLine => (&[LONGS], TEXT),
+        Host::ReadAll => (&[LONGS], BYTES),
         // `Program::fits` compares the two types.
         Host::Flatten => (&[ANY], LIST),
-        Host::RecordAlloc => (&[INT, INT], ANY),
-        Host::Divide | Host::UDivide | Host::Freeze | Host::CompareF64 => {
+        Host::RecordAlloc => (&[INDEX, INDEX], ANY),
+        Host::UDivide | Host::Freeze | Host::CompareF64 => {
             unreachable!("only the back end calls {routine:?}")
         }
     }
@@ -271,8 +302,8 @@ impl Program {
                     defined(&known, v)?;
                     // The start of a sum of doubles is the integer 0.
                     let zero = f.ty(p) == F64 && f.number(v, 0);
-                    // An update of a missing item passes its index, which SetWord ignores.
-                    let unused = fits(f.ty(v), INT) && f.replaces(p);
+                    // An update of a missing item passes 0, which SetWord ignores.
+                    let unused = fits(f.ty(v), INDEX) && f.replaces(p);
                     ensure(fits(f.ty(v), f.ty(p)) || zero || unused, || {
                         format!(
                             "passes {v:?} of type {} as {p:?} of type {}",
@@ -311,19 +342,21 @@ impl Program {
         match inst {
             // An error is -1 in the first word. Any second word is an unused 0.
             Inst::Num(-1) if record(f.ty(v)) || list(f.ty(v)) => true,
-            Inst::Num(n) => n == 0 || is(v, INT) || is(v, F64),
-            Inst::Argc => is(v, INT),
+            Inst::Num(n) if f.repr[v.index()].exact() => (-SMALL..SMALL).contains(&n),
+            Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
+            Inst::Numeral(..) => is(v, INDEX),
+            Inst::Argc => is(v, U64),
             Inst::Literal(..) => list(f.ty(v)),
-            Inst::Length(x) => list(f.ty(x)) && is(v, INT),
-            Inst::Read(list, at) => is(at, INT) && item(f.ty(list)).is_some_and(|t| is(v, t)),
+            Inst::Length(x) => list(f.ty(x)) && is(v, U64),
+            Inst::Read(list, at) => is(at, INDEX) && item(f.ty(list)).is_some_and(|t| is(v, t)),
             Inst::Store(to, at, x) => {
                 // Slot -1 is the length. A record's fields have their own types.
                 let fits = match item(f.ty(to)) {
-                    _ if f.number(at, -1) => is(x, INT),
+                    _ if f.number(at, -1) => is(x, INDEX),
                     None => record(f.ty(to)),
                     Some(t) => is(x, t) || list(f.ty(x)) && f.flattens(to),
                 };
-                fits && is(at, INT)
+                fits && is(at, INDEX)
             }
             Inst::Field(x, _) => record(f.ty(x)) || f.ty(x) == DATA,
             Inst::Alloc(args, mask) => {
@@ -332,16 +365,19 @@ impl Program {
             }
             Inst::Retain(x) | Inst::Release(x) | Inst::Recycle(x) => is(x, DATA),
             Inst::Binary(op, a, b) => match op {
-                _ if op.condition().is_some() => {
+                _ if op.compares() => {
                     // A missing line is 0. A missing list or record and a failed read are -1.
                     let pointer = record(f.ty(a)) || list(f.ty(a));
                     let missing = pointer && f.number(b, -1) || f.ty(a) == TEXT && f.number(b, 0);
-                    is(v, BOOL) && (is(a, INT) && is(b, INT) || is(a, F64) && is(b, F64) || missing)
+                    let numbers = is(a, INDEX) && is(b, INDEX);
+                    is(v, BOOL) && (numbers || is(a, F64) && is(b, F64) || missing)
                 }
-                Bin::Float => is(a, INT) && is(v, F64),
+                Bin::To => is(a, INDEX) && (is(v, INDEX) || is(v, F64)),
                 Bin::Xor if is(v, F64) => is(a, F64) && f.number(b, i64::MIN),
-                _ if op.floating() => is(a, F64) && is(b, F64) && is(v, F64),
-                _ => is(a, INT) && is(b, INT) && is(v, INT),
+                Bin::Shl | Bin::Shr => is(a, f.ty(v)) && is(b, INDEX),
+                _ if matches!(f.ty(v), F64 | U8 | U16 | U32) => is(a, f.ty(v)) && is(b, f.ty(v)),
+                // The compiler also counts with words, from a length that a program gave it.
+                _ => is(a, INDEX) && is(b, INDEX) && is(v, INDEX),
             },
             Inst::Host(routine, args) => {
                 let (params, result) = signature(routine);
@@ -355,7 +391,7 @@ impl Program {
                     // A flat_map collects lists as words.
                     Host::Flatten => {
                         let lists = f.ty(args[0]);
-                        lists == WORDS || item(lists).is_some_and(|t| is(v, t))
+                        lists == NUMS || item(lists).is_some_and(|t| is(v, t))
                     }
                     Host::RecordAlloc => record(f.ty(v)),
                     _ => true,
@@ -479,7 +515,7 @@ main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
             let args = Args::new(f.operands.len() - 1..f.operands.len());
             f.blocks[1].end = End::Jump(BlockId::new(f.blocks.len() - 1), args);
         },
-        "of type 8",
+        "of type 7",
     );
     rejects(
         &|f| f.code[1].1 = Inst::Binary(Bin::Eq, Val::new(1), Val::new(0)),

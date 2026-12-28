@@ -55,12 +55,7 @@ impl<'a> Data<'a> {
     }
 
     // The recursive fields and the naturals, as one bit each.
-    fn masks(
-        text: &str,
-        tree: &ast::Tree,
-        name: &str,
-        fields: &[ast::TypeId],
-    ) -> Result<(u8, u8)> {
+    fn masks(text: &str, tree: &ast::Tree, name: &str, fields: &[ast::TypeId]) -> Result<(u8, u8)> {
         let (mut mask, mut naturals) = (0, 0);
         for (i, &field) in fields.iter().enumerate() {
             let ast::Type::Named {

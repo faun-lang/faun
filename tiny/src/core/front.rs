@@ -11,7 +11,8 @@ mod records;
 mod update;
 
 use super::check::{
-    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, Types, U8, holds_numerals, integer, numerals,
+    BOOL, DATA, EMPTY, END_LIST, INT, INTS, LAST, NAT, NUM, PAIR, TRY_PAIR, Types, U8,
+    holds_numerals, integer, numerals,
 };
 use super::index::{Def, DefId, Index, Type};
 use crate::{
@@ -120,7 +121,13 @@ struct Front<'a, 's> {
 
 /// The type of a value that an unfinished function holds. A numeral that
 /// nothing else decides is a `Nat`.
-fn decide(types: &mut Types, instances: &[Instance], t: Ty, used: bool) -> Option<Repr> {
+fn decide(
+    types: &mut Types,
+    instances: &[Instance],
+    t: Ty,
+    used: bool,
+    finished: bool,
+) -> Option<Repr> {
     let ty = types.layout(t);
     if ty <= LAST {
         return Some(Repr::of(ty));
@@ -129,10 +136,8 @@ fn decide(types: &mut Types, instances: &[Instance], t: Ty, used: bool) -> Optio
         return None;
     }
     if used {
-        instances
-            .get(types.owner(ty))
-            .is_some_and(|i| i.state & STARTED != 0)
-            .then_some(())?;
+        let owner = instances.get(types.owner(ty))?;
+        (finished && owner.state & STARTED != 0).then_some(())?;
         types.unify(ty, NAT)?;
     }
     Some(Repr::of(NAT))
@@ -227,8 +232,9 @@ impl<'a> Front<'a, '_> {
                         }
                     }
                     while let Some((id, body)) = self.deferred.last_mut()
-                        && let Some(ssa) =
-                            body.resolve(|t, used| decide(&mut self.types, &self.instances, t, used))
+                        && let Some(ssa) = body.resolve(|t, used| {
+                            decide(&mut self.types, &self.instances, t, used, true)
+                        })
                     {
                         (self.sink)(*id, ssa);
                         spare = self.deferred.pop().unwrap().1;
@@ -325,7 +331,10 @@ impl<'a> Front<'a, '_> {
             }
             arg => arg,
         };
-        if self.instances.get(self.frame.id).is_some_and(|i| i.def == def)
+        if self
+            .instances
+            .get(self.frame.id)
+            .is_some_and(|i| i.def == def)
             || args.iter().all(|&a| key(a) == a)
         {
             return self.specialize(def, args);
@@ -374,7 +383,8 @@ impl<'a> Front<'a, '_> {
             let first = wide(first);
             let current = &self.instances[self.frame.id];
             // A list of numerals can become a list of one integer type.
-            let widens = |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
+            let widens =
+                |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
             if current.def == def && !self.args[current.args()].iter().zip(args).any(widens) {
                 return self.recursive(args);
             }
@@ -695,9 +705,11 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
+        // An unfinished caller can still decide the types in a forced callee.
+        let finished = self.depth == 0 || self.initializing;
         if let Some(ssa) = self
             .ssa
-            .resolve(|t, used| decide(&mut self.types, &self.instances, t, used))
+            .resolve(|t, used| decide(&mut self.types, &self.instances, t, used, finished))
         {
             (self.sink)(id, ssa);
         } else {

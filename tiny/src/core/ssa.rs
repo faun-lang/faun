@@ -219,7 +219,12 @@ impl Inst {
             | Self::Release(v)
             | Self::Recycle(v)
             | Self::Field(v, _) => mark(v),
-            Self::Literal(..) | Self::Numeral(..) | Self::Num(_) | Self::Argc | Self::Global(_) | Self::Second => {}
+            Self::Literal(..)
+            | Self::Numeral(..)
+            | Self::Num(_)
+            | Self::Argc
+            | Self::Global(_)
+            | Self::Second => {}
         }
     }
 }

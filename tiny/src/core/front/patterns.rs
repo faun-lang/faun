@@ -1,7 +1,5 @@
 //! Ordinary calls to library definitions share the user's specialization queue.
-use super::{
-    Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value,
-};
+use super::{Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value};
 use crate::{
     check::*,
     ssa::{Bin, Host, Inst, Val},
