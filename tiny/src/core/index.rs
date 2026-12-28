@@ -231,12 +231,12 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
         match token.kind {
-            RParen => depth += 1,
-            RBracket | RBrace => {
+            RParen | RBrace => depth += 1,
+            RBracket => {
                 d.matched = true;
                 depth += 1;
             }
-            Star | Colon if d.matched && depth > 1 => (),
+            Star | Colon if depth > 1 => (),
             Number | KwIs if depth > 0 => d.matched = true,
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
