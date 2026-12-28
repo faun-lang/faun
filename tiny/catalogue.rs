@@ -1,13 +1,9 @@
 //! Index library declarations once, while building tiny-core.
 
-#![expect(
-    clippy::too_many_lines,
-    reason = "functions here predate the limits and are still to split"
-)]
-
 use crate::{hash::hash, intrinsics::Rules};
 use faun_syntax::ast::{
-    Arrow, Clause, ExprId, Item, MethodItem, Name, Pattern, SignatureDecl, Tree, Type,
+    Arrow, Clause, DataRepresentation, Exposure, ExprId, Imported, Item, MethodItem, Name, Pattern,
+    SignatureDecl, Tree, Type,
 };
 use faun_syntax::visit::{self, Visit};
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
@@ -55,6 +51,35 @@ impl Visit for Cost<'_> {
     }
 }
 
+fn pack_body(row: &Row, text: &mut String, spans: &mut Spans, arity: usize) -> usize {
+    let file = row.file;
+    let body = text.len();
+    let mut cost = Cost {
+        expressions: 0,
+        lambdas: spans,
+        original: 0,
+        packed: 0,
+    };
+    for clause in &row.def.clauses {
+        if text.len() > body {
+            text.push('\n');
+        }
+        cost.original = clause.span.start;
+        cost.packed = u32::try_from(text.len() - body).unwrap();
+        text.push_str(clause.span.text(&file.text));
+        assert_eq!(clause.patterns.len(), arity);
+        cost.clause(&file.ast.tree, clause);
+    }
+    cost.expressions
+}
+
+fn matches_head(tree: &Tree, clause: &Clause) -> bool {
+    use Pattern::{Constructor, List, Number};
+    tree[clause.patterns]
+        .iter()
+        .any(|&p| matches!(tree[p], List { .. } | Number { .. } | Constructor { .. }))
+}
+
 fn write_entry(
     row: &Row,
     rules: &Rules,
@@ -74,37 +99,14 @@ fn write_entry(
         .filter(|&&id| matches!(tree[id], Type::Function { .. }))
         .count();
     let arity = clauses.first().map_or(params.len(), |c| c.patterns.len());
-    let matched = clauses.first().is_some_and(|c| {
-        tree[c.patterns].iter().any(|&p| {
-            matches!(
-                tree[p],
-                Pattern::List { .. } | Pattern::Number { .. } | Pattern::Constructor { .. }
-            )
-        })
-    });
+    let matched = clauses.first().is_some_and(|c| matches_head(tree, c));
     let start = text.len();
     let signature = sig.map_or("", |s| s.span.text(&file.text));
     text.push_str(signature);
     text.push_str(&file.module);
     let body = text.len();
     let first = spans.len();
-    let mut cost = Cost {
-        expressions: 0,
-        lambdas: spans,
-        original: 0,
-        packed: 0,
-    };
-    for clause in clauses {
-        if text.len() > body {
-            text.push('\n');
-        }
-        cost.original = clause.span.start;
-        cost.packed = u32::try_from(text.len() - body).unwrap();
-        text.push_str(clause.span.text(&file.text));
-        assert_eq!(clause.patterns.len(), arity);
-        cost.clause(tree, clause);
-    }
-    let expressions = cost.expressions;
+    let expressions = pack_body(row, text, spans, arity);
     spans[first..].sort_unstable();
     let op = rules.ops.get(&(row.owner, row.name));
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
@@ -125,8 +127,8 @@ fn write_entry(
     keys.push_str(&row.key);
 }
 
-fn collect<'a>(file: &'a File, rules: &mut Rules<'a>, rows: &mut Vec<Row<'a>>) {
-    let (text, tokens) = (&file.text, &file.tokens);
+fn definitions<'a>(file: &'a File) -> BTreeMap<(&'a str, &'a str), Definition> {
+    let text = &file.text;
     let mut defs = BTreeMap::<_, Definition>::new();
     let mut add = |owner: &'a str, item| {
         let key = |n: Name| (owner, n.text(text));
@@ -148,7 +150,12 @@ fn collect<'a>(file: &'a File, rules: &mut Rules<'a>, rows: &mut Vec<Row<'a>>) {
             _ => (),
         }
     }
-    for ((owner, name), def) in defs {
+    defs
+}
+
+fn collect<'a>(file: &'a File, rules: &mut Rules<'a>, rows: &mut Vec<Row<'a>>) {
+    let (text, tokens) = (&file.text, &file.tokens);
+    for ((owner, name), def) in definitions(file) {
         let owner = rules.role(owner);
         if matches!(owner, "list" | "nat" | "u8" | "u16" | "u32" | "u64" | "str")
             || rules.types.contains_key(owner)
@@ -173,12 +180,10 @@ fn collect<'a>(file: &'a File, rules: &mut Rules<'a>, rows: &mut Vec<Row<'a>>) {
     }
 }
 
-// These modules supply the representations understood by the native ABI.
-// Keep the spelling from each declaration for the generated Rust constants.
-fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
-    use faun_syntax::ast::DataRepresentation::Wrapper;
-    let (module, text, ast) = (file.module.as_str(), &file.text, &file.ast);
-    let (role, tags): (_, &[(&str, usize)]) = match module {
+type Tags = &'static [(&'static str, usize)];
+
+fn representation(module: &str) -> Option<(&'static str, Tags)> {
+    Some(match module {
         "nat" => ("Nat", &[("Zero", 0), ("Succ", 1)]),
         "int" => ("Int", &[("Pos", 1), ("NegSucc", 1)]),
         "list" => ("List", &[("Nil", 0), ("Cons", 2)]),
@@ -191,27 +196,61 @@ fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
         "f64" => ("F64", &[]),
         "str" => ("Str", &[]),
         "host" => ("Host", &[]),
-        _ => return,
+        _ => return None,
+    })
+}
+
+fn imported_names<'a>(prelude: &'a File, module: &str) -> &'a [Exposure] {
+    let tree = &prelude.ast.tree;
+    for item in &prelude.ast.items {
+        if let Item::Import(import) = item
+            && let Imported::Names(names) = import.imported
+            && tree[import.path]
+                .last()
+                .is_some_and(|n| n.text(&prelude.text) == module)
+        {
+            return &tree[names];
+        }
+    }
+    &[]
+}
+
+fn host_streams<'a>(file: &'a File, repr: DataRepresentation, rules: &mut Rules<'a>) -> Option<()> {
+    let tree = &file.ast.tree;
+    let DataRepresentation::Wrapper(id) = repr else {
+        return None;
     };
-    let imported = prelude.ast.items.iter().find_map(|item| {
-        let Item::Import(import) = item else {
-            return None;
-        };
-        let tree = &prelude.ast.tree;
-        let faun_syntax::ast::Imported::Names(names) = import.imported else {
-            return None;
-        };
-        (tree[import.path].last()?.text(&prelude.text) == module).then_some(&tree[names])
-    });
+    let Type::Record { fields, .. } = tree[id] else {
+        return None;
+    };
+    for (field, role) in [("stdin", "Stdin"), ("stdout", "Stdout")] {
+        let stream = tree[fields]
+            .iter()
+            .find(|f| f.name.text(&file.text) == field)
+            .unwrap();
+        if let Type::Named { name, .. } = tree[stream.ty] {
+            rules.types.insert(role, name.text(&file.text));
+        }
+    }
+    Some(())
+}
+
+// These modules supply the representations understood by the native ABI.
+// Keep the spelling from each declaration for the generated Rust constants.
+fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
+    let (module, text, ast) = (file.module.as_str(), &file.text, &file.ast);
+    let Some((role, tags)) = representation(module) else {
+        return;
+    };
+    let imported = imported_names(prelude, module);
     let tree = &ast.tree;
     for item in &ast.items {
         let Item::Data(d) = item else { continue };
+        let name = d.name.text(text);
         if role != "Host"
-            && !imported.is_some_and(|names| {
-                names
-                    .iter()
-                    .any(|n| n.exported.text(&prelude.text) == d.name.text(text))
-            })
+            && !imported
+                .iter()
+                .any(|n| n.exported.text(&prelude.text) == name)
         {
             continue;
         }
@@ -223,26 +262,11 @@ fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
         {
             continue;
         }
-        if role == "Host" {
-            let Wrapper(id) = d.representation else {
-                continue;
-            };
-            let Type::Record { fields, .. } = tree[id] else {
-                continue;
-            };
-            for (field, role) in [("stdin", "Stdin"), ("stdout", "Stdout")] {
-                let f = tree[fields]
-                    .iter()
-                    .find(|f| f.name.text(text) == field)
-                    .unwrap();
-                let Type::Named { name, .. } = tree[f.ty] else {
-                    continue;
-                };
-                rules.types.insert(role, name.text(text));
-            }
+        if role == "Host" && host_streams(file, d.representation, rules).is_none() {
+            continue;
         }
         assert!(
-            rules.types.insert(role, d.name.text(text)).is_none(),
+            rules.types.insert(role, name).is_none(),
             "ambiguous {role} representation"
         );
         for (c, &(tag, _)) in constructors.iter().zip(tags) {
@@ -251,8 +275,7 @@ fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
     }
 }
 
-pub(crate) fn generate() {
-    println!("cargo:rerun-if-changed=../library");
+fn read_library() -> Vec<File> {
     let mut files = Vec::new();
     for dir in ["", "float", "targets/shared", "targets/x86_64-linux"] {
         for file in fs::read_dir(format!("../library/{dir}")).unwrap() {
@@ -277,19 +300,10 @@ pub(crate) fn generate() {
             });
         }
     }
-    let prelude = files
-        .iter()
-        .find(|f| f.module == "prelude")
-        .expect("library prelude");
-    let mut rules = Rules::default();
-    for file in &files {
-        roles(prelude, file, &mut rules);
-    }
-    let mut rows = Vec::new();
-    for file in &files {
-        collect(file, &mut rules, &mut rows);
-    }
-    let variants = rules.analyze();
+    files
+}
+
+fn qualify_duplicates(rows: &mut [Row]) {
     // Several modules define their own private Label type.
     rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     for group in rows.chunk_by_mut(|a, b| a.key == b.key) {
@@ -301,6 +315,10 @@ pub(crate) fn generate() {
     }
     rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     assert!(rows.windows(2).all(|w| w[0].key < w[1].key));
+}
+
+fn operations(rules: &mut Rules) -> String {
+    let variants = rules.analyze();
     let mut source = String::from(
         r#"#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "A changed library can omit any recognized operation")]
@@ -317,7 +335,12 @@ pub(crate) enum Op {
     for (op, base, step) in &rules.traversals {
         writeln!(source, "(Op::{op}, &{base:?}, &{step:?}),").unwrap();
     }
-    source.push_str("]};\npub(crate) static STANDARD: &[Entry] = &[\n");
+    source.push_str("]};\n");
+    source
+}
+
+fn entries(source: &mut String, rules: &Rules, rows: &[Row]) {
+    source.push_str("pub(crate) static STANDARD: &[Entry] = &[\n");
     // Keep lookup keys together and all three tables free of relocations.
     let mut text = String::new();
     let mut keys = String::new();
@@ -333,24 +356,40 @@ pub(crate) enum Op {
             slot = (slot + 1) & last;
         }
         slots[slot] = i + 1;
-        write_entry(row, &rules, &mut source, &mut text, &mut keys, &mut spans);
+        write_entry(row, rules, source, &mut text, &mut keys, &mut spans);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
     writeln!(source, "static SLOTS: [u16; {}] = {slots:?};", slots.len()).unwrap();
     writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
+}
+
+pub(crate) fn generate() {
+    println!("cargo:rerun-if-changed=../library");
+    let files = read_library();
+    let prelude = files
+        .iter()
+        .find(|f| f.module == "prelude")
+        .expect("library prelude");
+    let mut rules = Rules::default();
+    for file in &files {
+        roles(prelude, file, &mut rules);
+    }
+    let mut rows = Vec::new();
+    for file in &files {
+        collect(file, &mut rules, &mut rows);
+    }
+    qualify_duplicates(&mut rows);
+    let mut source = operations(&mut rules);
+    entries(&mut source, &rules, &rows);
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",
         "Result", "Ok", "Error", "Host", "Stdout", "Stdin", "Str",
     ] {
-        writeln!(
-            source,
-            "pub(crate) const {}: &str = {:?};",
-            role.to_uppercase(),
-            rules.types[role]
-        )
-        .unwrap();
+        let constant = role.to_uppercase();
+        let name = rules.types[role];
+        writeln!(source, "pub(crate) const {constant}: &str = {name:?};").unwrap();
     }
     source.push_str("}\n");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("standard.rs");
