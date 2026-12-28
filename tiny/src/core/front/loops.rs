@@ -259,7 +259,12 @@ impl Front<'_, '_> {
         self.call(def, Some(v), next)
     }
 
-    pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {
+    pub(super) fn sequence_call(
+        &mut self,
+        (v, t): Value,
+        mut op: Op,
+        mut next: u16,
+    ) -> Option<Value> {
         let (v, t) = match op {
             Sort | SortOn => self.materialize((v, t)),
             _ => (v, t),
@@ -661,10 +666,21 @@ impl Front<'_, '_> {
                     self.types.unify(y.1, BOOL)?;
                     filters.push((y.0, self.ssa.start()));
                 }
-                if !matches!(self.peek_method(ty::LIST), Some(Map | KeepIf | Sum)) {
+                // A surrounding call consumes its first argument at the comma,
+                // just as a method consumes its receiver at the dot.
+                if matches!(self.peek_method(ty::LIST), Some(Map | KeepIf | Sum)) {
+                    op = self.method(ty::LIST)?;
+                } else if self.kind() == Comma
+                    && let Some((_, _, outer)) = self
+                        .consumers
+                        .pop_if(|s| s.0 == self.frame.id && s.1 == next)
+                {
+                    self.eat(Comma)?;
+                    op = outer;
+                    next += 1;
+                } else {
                     break;
                 }
-                op = self.method(ty::LIST)?;
             }
             // A recursive sum can reach its own result before its input is known.
             let mut ty = self.types.root(x.1);

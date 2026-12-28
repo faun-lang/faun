@@ -108,6 +108,12 @@ with TemporaryDirectory() as folder:
     same_loop(f"{kept}.map({f}).sum()", f"{kept_call}.map({f}).sum()")
     same_loop(f"reduce({nested}, {step})", f"{chain}.fold({step})")
 
+    same_loop(f"2 * {nested}.sum() + 3", f"2 * {chain}.sum() + 3")
+    same_loop(f"retain({mapped_call}, {test}).sum()", f"{chain}.sum()")
+    same_loop(f"change({nested}, {f}).sum()", f"{chain}.map({f}).sum()")
+    same_loop("change(xs, |i| change(xs, |j| i + j).sum()).sum()",
+              "xs.map(|i| xs.map(|j| i + j).sum()).sum()")
+
     compare(functions + main)
     for old, new in [
         ("1 + length(more)", "2 + length(more)"),
@@ -128,6 +134,9 @@ with TemporaryDirectory() as folder:
         ("[g(x),", "[g(g(x)),"),
         ("g(s, x), g", "g(x, s), g"),
         ("a -> b) -> List(b)", "a -> b) -> List(Bool)"),
+        ("a -> b) -> List(b)", "a -> b) -> List(a)"),
+        ("a -> Bool) -> List(a)", "a -> Bool) -> List(b)"),
+        ("(b, a) -> b) -> b", "(b, a) -> b) -> a"),
         ("a -> Bool) -> List(a)", "a -> Nat) -> List(a)"),
         ("(b, a) -> b", "(a, b) -> b"),
         ("List(a) -> Nat", "List(a) -> Bool"),

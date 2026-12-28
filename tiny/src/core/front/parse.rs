@@ -843,11 +843,45 @@ impl<'a> Front<'a, '_> {
         self.pass(value, def, i, concrete)
     }
 
+    fn traversal_call(&mut self, receiver: Option<Value>, op: Op, next: u16) -> Option<Value> {
+        let input = if let Some(v) = receiver {
+            v
+        } else if op == Op::Fold || self.kind() == KwIf {
+            let v = self.expr(next)?;
+            self.eat(Comma)?;
+            v
+        } else {
+            // Read just the list operand. If a loop consumes our callback,
+            // the next infix operator belongs to the caller.
+            let depth = next.checked_sub(1)?;
+            let mark = self.consumers.len();
+            self.consumers.push((self.frame.id, depth, op));
+            let mut v = self.operand(depth)?;
+            if self.consumers.len() <= mark {
+                return Some(v);
+            }
+            self.consumers.pop();
+            if self.kind() == Kind::KwIs {
+                v = self.match_value(v, depth)?;
+            }
+            self.eat(Comma)?;
+            v
+        };
+        self.sequence_call(input, op, next)
+    }
+
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
         if receiver.is_none() {
             self.eat(CallParen)?;
         }
         let (file, d) = self.definition(def);
+        if d.matched
+            && let Some(op) =
+                crate::standard::traversal(file.source, &file.tokens[d.start()..d.end()])
+            && (d.signature == 0 || file.signature(d)?.traversal(op)?)
+        {
+            return self.traversal_call(receiver, op, next);
+        }
         let arity = d.arity();
         (arity > 0).then_some(())?;
         let base = self.inputs.len();
