@@ -122,26 +122,26 @@ impl Code {
     /// Return the image and its size. It ends where the buffer does.
     pub(crate) fn finish(mut self) -> Image {
         const HOST_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
+        const _: () = assert!(HOST_CODE.len() <= 65535);
         self.startup();
         let entry = self.out.position();
         fits(entry);
-        let mut host = None;
+        let mut skip = HOST_CODE.len();
         for at in self.calls {
             let at = wide(at);
             let target = wide(self.out.read(at));
             let start = if target < HOST {
                 wide(self.starts[target])
             } else {
-                let base = host.get_or_insert_with(|| {
-                    // The first entry follows the table. Only copy the code.
-                    let skip = word(HOST_CODE, 0);
-                    self.out.slice(&HOST_CODE[skip..]);
-                    self.out.position() + skip
-                });
-                *base - word(HOST_CODE, 4 * (target - HOST))
+                // Positions count from the end, so the call displacement
+                // stays valid if a later call needs a longer runtime suffix.
+                let routine = word(HOST_CODE, 4 * (target - HOST));
+                skip = skip.min(routine >> 16);
+                entry + HOST_CODE.len() - (routine & 0xffff)
             };
             self.out.patch(at, start);
         }
+        self.out.slice(&HOST_CODE[skip..]);
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
         self.out.slice(&self.data);

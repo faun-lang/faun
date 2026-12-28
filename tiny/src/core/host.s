@@ -9,26 +9,35 @@
 .set slots, -40
 .set cursor, -48
 .set limit, -56
+# Each entry gives the routine and the start of the code it needs.
+# host.s uses big.s and heap.s. Big integers need only the heap.
+.macro entries first, names:vararg
+  .irp name, \names
+    .short \name-table, \first-table
+  .endr
+.endm
 table:
-  .long equal_words-table, alloc-table, retain-table, release-table, recycle-table
-  .long arg_nat-table, print_word-table, print_int-table, print_text-table
-  .long copy_list-table
-  .long print_fixed-table, unsigned_div-table
-  .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
-  .long cons-table, concat-table, slice-table
-  .long swap-table, append-table
-  .long round_word-table, integer_part-table
-  .long record-table, keep-table, set_word-table
-  .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
-  .long floor-table, sort-table, trim-table, copy_state-table, keep_state-table
-  .long extend-table, equal_numbers-table, sort_numbers-table
+  entries host_start, equal_words
+  entries heap_start, alloc, retain, release, recycle
+  entries host_start, arg_nat, print_word, print_int, print_text
+  entries host_start, copy_list
+  entries host_start, print_fixed, unsigned_div
+  entries host_start, repeat_word, checkpoint, restore, flatten, write_bytes, array
+  entries host_start, cons, concat, slice
+  entries host_start, swap, append
+  entries host_start, round_word, integer_part
+  entries host_start, record, keep, set_word
+  entries host_start, from_ascii, number_text, split_text, read_line, read_all
+  entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
+  entries host_start, floor, sort, trim, copy_state, keep_state
+  entries host_start, extend, equal_numbers, sort_numbers
   # Operations on numbers of any size, in big.s
-  .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
-  .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
-  .long exact_and-table, exact_or-table, exact_xor-table, exact_shl-table, exact_shr-table
-  .long exact_compare-table, low_word-table, word_natural-table, exact_double-table
+  entries big_start, exact_add, exact_sub, natural_sub, exact_mul
+  entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
+  entries big_start, exact_and, exact_or, exact_xor, exact_shl, exact_shr
+  entries big_start, exact_compare, low_word, word_natural, exact_double
 
+host_start:
 equal_words:
   mov rcx, [rdi]
   inc rcx
@@ -305,23 +314,6 @@ hex_text:
 hex_digits:
   .ascii "0123456789abcdef"
 
-# Above 2^63, halve with a sticky low bit so ties still round to even.
-round_word:
-  test rdi, rdi
-  jns 1f
-  mov rax, rdi
-  shr rdi, 1
-  and eax, 1
-  or rdi, rax
-  cvtsi2sd xmm0, rdi
-  addsd xmm0, xmm0
-  jmp 2f
-1:
-  cvtsi2sd xmm0, rdi
-2:
-  movq rax, xmm0
-  ret
-
 # Truncate a double to an integer. rdx requests a Nat result.
 integer_part:
   mov r14, rdi
@@ -462,25 +454,6 @@ write_all:
   jnz write_all
   xor eax, eax
   ret
-failed:
-  mov edi, 1
-  mov eax, 60
-  syscall
-
-# rax / r14 returns the quotient in rax and the remainder in r14.
-zero_divisor:
-  xchg rax, r14
-  ret
-unsigned_div:
-  test r14, r14
-  jz zero_divisor
-  push rdx
-  xor edx, edx
-  div r14
-quotient_ready:
-  mov r14, rdx
-  pop rdx
-  ret
 
 # Print a binary64 value with rsi digits after the decimal point.
 # Multiply the significand by 2^e, or by 5^(-e) and shift the decimal point.
@@ -618,23 +591,6 @@ sign_fixed:
   jmp sign
 nan_text:
   .ascii "NaN"
-
-allocate:
-  mov eax, 9
-  xor edi, edi
-  mov edx, 3
-  mov r10d, 0x22
-  mov r8, -1
-  xor r9d, r9d
-  syscall
-  test rax, rax
-  js failed
-  # Large strided writes spend less time translating addresses on huge pages.
-  mov rdi, rax
-  mov eax, 28
-  mov edx, 14  # madvise(MADV_HUGEPAGE), optional
-  syscall
-  ret
 
 # Word arrays store the allocation size, previous array and element count.
 repeat_word:

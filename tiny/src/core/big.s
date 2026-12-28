@@ -14,6 +14,7 @@
   lea rdi, [rip+\name\()_body]
   jmp operate
 .endm
+big_start:
 operation exact_add
 operation exact_sub
 operation natural_sub
@@ -765,4 +766,36 @@ big_decimal:
   jmp 1b
 4:
   mov [r15+cursor], rbx
+  ret
+
+# Above 2^63, halve with a sticky low bit so ties still round to even.
+round_word:
+  test rdi, rdi
+  jns 1f
+  mov rax, rdi
+  shr rdi, 1
+  and eax, 1
+  or rdi, rax
+  cvtsi2sd xmm0, rdi
+  addsd xmm0, xmm0
+  jmp 2f
+1:
+  cvtsi2sd xmm0, rdi
+2:
+  movq rax, xmm0
+  ret
+
+# rax / r14 returns the quotient in rax and the remainder in r14.
+zero_divisor:
+  xchg rax, r14
+  ret
+unsigned_div:
+  test r14, r14
+  jz zero_divisor
+  push rdx
+  xor edx, edx
+  div r14
+quotient_ready:
+  mov r14, rdx
+  pop rdx
   ret

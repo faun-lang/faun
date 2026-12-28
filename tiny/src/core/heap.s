@@ -1,6 +1,7 @@
 # Small arrays, records, recursive cells and large integers share one arena.
 # Allocate rcx words plus a header. Return its address in rdi. The caller
 # may overwrite the count, or shorten the most recent allocation.
+heap_start:
 allocate_words:
   call reserve_words
   mov [r15+cursor], rax
@@ -129,3 +130,25 @@ done:
   pop rcx
 3:
   ret
+
+allocate:
+  mov eax, 9
+  xor edi, edi
+  mov edx, 3
+  mov r10d, 0x22
+  mov r8, -1
+  xor r9d, r9d
+  syscall
+  test rax, rax
+  js failed
+  # Large strided writes spend less time translating addresses on huge pages.
+  mov rdi, rax
+  mov eax, 28
+  mov edx, 14  # madvise(MADV_HUGEPAGE), optional
+  syscall
+  ret
+
+failed:
+  mov edi, 1
+  mov eax, 60
+  syscall
