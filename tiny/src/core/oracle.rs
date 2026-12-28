@@ -5,6 +5,7 @@ use std::time::Instant;
 fn check_token_edits_against_the_full_parser() {
     let compile = |text: &str| crate::compile("test.fn", text, Instant::now());
     for seed in [
+        "a = 1 f : (Nat, Nat) -> Nat f(x, y) -> x + y main!(h) -> h.exit!(U8.wrap(f(a, 3)))",
         "f(x) if x < 2 then x f(y) -> y + 3\nmain!(h) -> h.exit!(U8.wrap(f(4)))",
         "f(x) -> List.range(x).size()\nmain!(h) -> h.exit!(U8.wrap(f(3)))",
         "apply(g, x) -> g(x)\nmain!(h) -> h.exit!(U8.wrap(apply(|y| y + 1, 3)))",
