@@ -41,9 +41,9 @@ pub(super) fn diagnostic(path: &Path, errors: &[faun_syntax::SyntaxError]) -> St
     format!("{} at byte {pos}: {}", path.display(), error.message.text)
 }
 
-pub(super) fn load<'a>(root: &str, text: &'a str) -> Result<Package<'a>> {
+pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> {
     let mut package = Package::default();
-    package.paths.push(PathBuf::from(root));
+    package.paths.push(root.into());
     package.add(Cow::Borrowed(text))?;
     while package.files.len() < package.paths.len() {
         let path = &package.paths[package.files.len()];

@@ -8,11 +8,12 @@ use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::check::components::binary_member;
 use crate::diagnostic::{HasAdvice, Message, Rewrite, defect};
-use crate::spelling::{self, closest};
+use crate::spelling;
 use crate::unimported::UnimportedConstructor;
 use faun_diagnostics::calls::{
     self, Called, ExtraArgument, FieldReader, MissingArguments, WrongArgument,
 };
+use faun_diagnostics::closest;
 use faun_diagnostics::types::Expectation;
 use faun_diagnostics::{constructors, functions, methods, returns, types};
 

@@ -78,6 +78,7 @@ pub use analysis::{
 };
 pub use diagram::Failure;
 pub use expectations::{Reporting, Selection};
+pub use faun_diagnostics::closest;
 pub use faun_diagnostics::{Diagnostic, diagnostic};
 pub use faun_syntax::highlight;
 pub use modules::ModuleId;
@@ -85,7 +86,6 @@ pub use parse::{ParseError, parse, parse_in, parse_module};
 pub use platform::Platform;
 pub use resolve::uses;
 pub use source::{Source, SourceId, Sources};
-pub use spelling::closest;
 pub use standard::built_in_shown;
 pub use symbol::{Symbol, Symbols};
 
