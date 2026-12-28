@@ -391,7 +391,7 @@ impl<'a> Front<'a, '_> {
                 while self.eat(Comma).is_some() && self.kind() != RParen {
                     fields.push(self.expr(next)?);
                 }
-                v = self.tuple(&fields, &[])?;
+                v = self.tuple(&fields)?;
             } else {
                 v = self.pair(v, b)?;
             }
@@ -435,56 +435,37 @@ impl<'a> Front<'a, '_> {
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
         let (ty, item) = self.either(a, b)?;
-        if ty == TUPLE {
-            return self.join_tuple(test, (yes, a), (no, b));
-        }
-        if matches!(ty, PAIR | TRY_PAIR) {
-            let (left, right) = self.parts(a)?;
-            let (other_left, other_right) = self.parts(b)?;
-            let (first, first_items) = self.either(left, other_left)?;
-            let (second, second_items) = self.either(right, other_right)?;
-            let start = self.ssa.join(
+        if matches!(ty, PAIR | TRY_PAIR | TUPLE) {
+            (a.1 == ty && b.1 == ty).then_some(())?;
+            let (left, right) = (self.components(a.0), self.components(b.0));
+            (left.len() == right.len()).then_some(())?;
+            let start = self.members.len();
+            let mut slot = Val::new(self.ssa.ssa().repr.len());
+            for (x, y) in left.clone().zip(right.clone()) {
+                let (x, y) = (self.members[x], self.members[y]);
+                (x.width == y.width).then_some(())?;
+                let (field_ty, link) = self.either(x.value, y.value)?;
+                let value = self.with_items(slot, field_ty, link);
+                self.members.push(super::pairs::Member {
+                    value,
+                    width: x.width,
+                });
+                slot = slot + 1;
+            }
+            let values = |i: usize| self.members[i].value.0;
+            self.ssa.join(
                 test,
-                (yes, [left.0, right.0]),
-                (no, [other_left.0, other_right.0]),
-                [first, second],
+                (yes, left.map(values)),
+                (no, right.map(values)),
+                self.members[start..].iter().map(|m| m.value.1),
             );
-            let left = self.with_items(start, first, first_items);
-            let right = self.with_items(start + 1, second, second_items);
-            return Some((self.pair(left, right)?.0, ty));
+            return Some((Val::new(start), ty));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         if matches!(ty, INTS..=END_LIST | EMPTY) {
             self.join_length(id, a.0, b.0);
         }
         Some(self.with_items(id, ty, item))
-    }
-
-    fn join_tuple(
-        &mut self,
-        test: Val,
-        (yes, a): (BlockId, Value),
-        (no, b): (BlockId, Value),
-    ) -> Option<Value> {
-        let (a, groups) = self.tuple_values(a)?;
-        let (b, other) = self.tuple_values(b)?;
-        (a.len() == b.len() && groups == other).then_some(())?;
-        let mut types = Vec::with_capacity(a.len());
-        for (&left, &right) in a.iter().zip(&b) {
-            types.push(self.either(left, right)?.0);
-        }
-        let first = self.ssa.join(
-            test,
-            (yes, a.iter().map(|x| x.0)),
-            (no, b.iter().map(|x| x.0)),
-            types.iter().copied(),
-        );
-        let fields: Vec<_> = types
-            .iter()
-            .enumerate()
-            .map(|(i, &t)| (first + i, t))
-            .collect();
-        self.tuple(&fields, &groups)
     }
 
     fn branch(&mut self, limit: u16) -> Option<Value> {
@@ -973,7 +954,7 @@ impl<'a> Front<'a, '_> {
                     let at = self.ssa.int(i.into());
                     fields.push((self.ssa.read(v, at, ty), ty));
                 }
-                return self.tuple(&fields, &[]);
+                return self.tuple(&fields);
             }
             let w = self.ssa.bind(Inst::Second, y);
             return Some((self.pair((v, x), (w, y))?.0, t));

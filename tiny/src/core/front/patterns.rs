@@ -160,14 +160,14 @@ impl<'a> Front<'a, '_> {
         (self.depth < 96).then_some(())?;
         let saved = (
             take(&mut self.ssa),
-            take(&mut self.pairs),
+            take(&mut self.members),
             take(&mut self.bounds),
             take(&mut self.items),
         );
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
-        (self.ssa, self.pairs, self.bounds, self.items) = saved;
+        (self.ssa, self.members, self.bounds, self.items) = saved;
         Some(())
     }
 
@@ -470,7 +470,7 @@ impl<'a> Front<'a, '_> {
             return Some(result);
         }
         let (payload, code) = match t {
-            TRY_PAIR => (Some((v, PAIR)), self.pairs[v.index()].0.0),
+            TRY_PAIR => (Some((v, PAIR)), self.members[v.index()].value.0),
             _ => (payload(t).map(|t| (v, t)), v),
         };
         let base = self.locals.len();

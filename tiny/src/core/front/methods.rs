@@ -83,7 +83,7 @@ impl Front<'_, '_> {
             let result = match self.types.root(t) {
                 BOOL => FOUND,
                 PAIR => {
-                    let head = self.types.root(self.pairs[v.index()].0.1);
+                    let head = self.types.root(self.members[v.index()].value.1);
                     matches!(head, RECORD..=END_LIST).then_some(TRY_PAIR)?
                 }
                 // The signature names the payload.
@@ -347,7 +347,7 @@ impl Front<'_, '_> {
         if op == Op::BigBytes {
             bytes.reverse();
         }
-        self.tuple(&bytes, &[])
+        self.tuple(&bytes)
     }
 
     fn integer_part(&mut self, v: Val, next: u16) -> Option<Value> {

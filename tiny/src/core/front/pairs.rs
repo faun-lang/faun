@@ -1,60 +1,60 @@
-// A pair names two SSA values. Its fields cross calls and branches separately.
+//! Tuple fields cross calls, branches and loop edges in source order.
 use super::{Arg, DefId, Front, Type, Value};
 use crate::check::{NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, numerals};
-use crate::ssa::Val;
+use crate::ssa::{Val, narrow, wide};
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
+// A group starts at its first field. Its width includes any group
+// nested on the right. For example (a, (b, c, d)) has widths 4, 3, 0, 0.
+#[derive(Clone, Copy)]
+pub(super) struct Member {
+    pub(super) value: Value,
+    pub(super) width: u32,
+}
+
 impl Front<'_, '_> {
+    pub(super) fn components(&self, first: Val) -> std::ops::Range<usize> {
+        let i = first.index();
+        i..i + wide(self.members[i].width)
+    }
+
     pub(super) fn pair(&mut self, a: Value, b: Value) -> Option<Value> {
-        self.types.field(a.1, true)?;
-        if b.1 == TUPLE {
-            return self.tuple(&[a, b], &[]);
-        }
-        self.types.field(b.1, true)?;
-        self.pairs.push((a, b));
-        Some((Val::new(self.pairs.len() - 1), PAIR))
+        self.tuple(&[a, b])
     }
 
-    pub(super) fn tuple(&mut self, fields: &[Value], groups: &[usize]) -> Option<Value> {
-        let mut tail = *fields.last()?;
-        // A pair tag within the chain starts a nested tuple.
+    pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
+        let start = self.members.len();
+        let (&tail, head) = fields.split_last()?;
+        let pair = fields.len() == 2 && tail.1 != TUPLE;
+        for &value in head {
+            self.types.field(value.1, pair)?;
+            self.members.push(Member { value, width: 0 });
+        }
         if tail.1 == TUPLE {
-            tail.1 = PAIR;
+            self.members.extend_from_within(self.components(tail.0));
+        } else {
+            self.types.field(tail.1, pair)?;
+            self.members.push(Member {
+                value: tail,
+                width: 0,
+            });
         }
-        for (i, &v) in fields[..fields.len() - 1].iter().enumerate().rev() {
-            if groups.binary_search(&(i + 1)).is_ok() {
-                tail.1 = PAIR;
-            }
-            self.pairs.push((v, tail));
-            tail = (Val::new(self.pairs.len() - 1), TUPLE);
-        }
-        Some(tail)
+        self.members[start].width = narrow(self.members.len() - start);
+        Some((Val::new(start), if pair { PAIR } else { TUPLE }))
     }
 
-    pub(super) fn tuple_values(&mut self, mut value: Value) -> Option<(Vec<Value>, Vec<usize>)> {
-        let mut fields = Vec::new();
-        let mut groups = Vec::new();
-        (value.1 == TUPLE).then_some(())?;
-        while matches!(value.1, TUPLE | PAIR) {
-            if value.1 == PAIR {
-                groups.push(fields.len());
-            }
-            let (x, rest) = self.pairs[value.0.index()];
-            self.types.scalar(x.1)?;
-            fields.push(x);
-            value = rest;
-        }
-        self.types.scalar(value.1)?;
-        fields.push(value);
-        Some((fields, groups))
-    }
-
-    pub(super) fn split(&self, (v, t): Value) -> Option<(Value, Value)> {
-        (t == PAIR).then(|| self.pairs[v.index()])
+    pub(super) fn split(&self, v: Value) -> Option<(Value, Value)> {
+        (v.1 == PAIR).then_some(())?;
+        self.parts(v)
     }
 
     pub(super) fn parts(&self, (v, t): Value) -> Option<(Value, Value)> {
-        matches!(t, PAIR | TRY_PAIR).then(|| self.pairs[v.index()])
+        matches!(t, PAIR | TRY_PAIR).then(|| {
+            (
+                self.members[v.index()].value,
+                self.members[v.index() + 1].value,
+            )
+        })
     }
 
     /// Pass a value as argument `i` of a definition. One that names its types
@@ -129,21 +129,16 @@ impl Front<'_, '_> {
         Some(())
     }
 
-    fn tuple_pattern(&mut self, mut rest: Value) -> Option<()> {
+    fn tuple_pattern(&mut self, (v, t): Value) -> Option<()> {
+        matches!(t, TUPLE | PAIR).then_some(())?;
         let base = self.locals.len();
-        loop {
-            matches!(rest.1, TUPLE | PAIR).then_some(())?;
-            let (a, mut b) = self.pairs[rest.0.index()];
-            self.pattern(a)?;
-            self.eat(Comma)?;
-            if b.1 != TUPLE {
-                if b.1 == PAIR && rest.1 == TUPLE {
-                    b.1 = TUPLE;
-                }
-                self.pattern(b)?;
+        for (i, k) in self.components(v).enumerate() {
+            self.separator(i)?;
+            if i > 0 && self.members[k].width != 0 {
+                self.pattern((Val::new(k), TUPLE))?;
                 break;
             }
-            rest = b;
+            self.pattern(self.members[k].value)?;
         }
         for i in base..self.locals.len() {
             if self.locals[base..i].iter().any(|x| x.0 == self.locals[i].0) {

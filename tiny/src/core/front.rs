@@ -26,7 +26,7 @@ use crate::{
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
 
-type Value = (Val, Ty); // the number of a pair or tuple indexes `pairs`
+type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
 type Sink<'s> = &'s mut dyn FnMut(usize, &Ssa);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,7 +136,7 @@ struct Front<'a, 's> {
     records: bool,
     closures: FxHashMap<DefId, Closure>,
     environment: Vec<(&'a str, Arg)>,
-    pairs: Vec<(Value, Value)>,
+    members: Vec<pairs::Member>,
     results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
     borrowed: FxHashMap<usize, u128>,
     bounds: FxHashMap<Val, Length>, // numeric list SSA value to its length
@@ -197,7 +197,7 @@ impl<'a, 's> Front<'a, 's> {
             records: files.iter().any(|f| !f.records.is_empty()),
             closures: FxHashMap::default(),
             environment: vec![],
-            pairs: vec![],
+            members: vec![],
             results: FxHashMap::default(),
             borrowed: FxHashMap::default(),
             bounds: FxHashMap::default(),
@@ -481,7 +481,7 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.field(self.frame.state, i, ty);
             }
         }
-        self.pairs.clear();
+        self.members.clear();
         self.bounds.clear();
         self.items.clear();
         Some(())
@@ -495,12 +495,14 @@ impl<'a, 's> Front<'a, 's> {
         self.types.result(result, ty)?;
         if self.types.root(ty) == TUPLE {
             let (list, n) = *self.results.get(&id)?;
-            let (fields, groups) = self.tuple_values((body, ty))?;
-            (groups.is_empty() && fields.len() == wide(n)).then_some(())?;
+            let fields = self.components(body);
+            (fields.len() == wide(n)).then_some(())?;
             let base = self.inputs.len();
-            for (v, t) in fields {
-                self.types.argument(t, loops::item(list)?)?;
-                self.inputs.push(v);
+            for i in fields {
+                let field = self.members[i];
+                (i == body.index() || field.width == 0).then_some(())?;
+                self.types.argument(field.value.1, loops::item(list)?)?;
+                self.inputs.push(field.value.0);
             }
             let result = self.array(base, list)?;
             self.ssa.finish([result]);
