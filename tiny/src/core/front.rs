@@ -5,6 +5,7 @@ mod data;
 mod host;
 mod lists;
 pub(super) mod loops;
+mod methods;
 mod pairs;
 mod parse;
 mod patterns;
