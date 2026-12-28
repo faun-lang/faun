@@ -1,3 +1,0 @@
-square(x) -> x * x
-add(a, b) -> a + b
-main!(h) -> h.exit!(U8.wrap(add(square(h.args!().size()), square(4))))

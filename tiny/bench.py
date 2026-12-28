@@ -1,94 +1,321 @@
-"""Time fresh Linux builds of both greetings. The OS page cache can stay warm.
+"""Time the new compiler and the programs it builds, on Linux x86-64.
 
-python3 tiny/bench.py target/release/faun target/release/tiny target/release/tiny-barb --csv /tmp/tiny.csv
+programs  Check and time the programs of a faun-lang/benchmarks checkout.
+          python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --stock target/release/faun --runs 9
+scale     Time builds of large generated programs, against other builds of the compiler.
+          python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core --runs 27
+
+Every build is a new process with a new source file. The compilers take turns
+in a random order, and the times are medians.
 """
 import argparse
 import csv
+import io
 import os
-import resource
-import statistics
-import subprocess
-import tempfile
-import time
+import re
+import runpy
+import tomllib
 from pathlib import Path
+from random import Random
+from statistics import median
+from subprocess import PIPE, run
+from tempfile import TemporaryDirectory
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-EXPECTED = {"hello": b"Hello, world!\n", "minimal-hello": b"Hello, world!"}
+# A small parent, so that peak memory doesn't include the Python interpreter.
+TIMER = r"""
+#include <stdio.h>
+#include <sys/wait.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+
+static long long now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+int main(int argc, char **argv) {
+    int status;
+    struct rusage usage;
+    long long start = now();
+    pid_t child = fork();
+    if (child == 0) {
+        alarm(360);
+        execvp(argv[1], argv + 1);
+        _exit(127);
+    }
+    if (child < 0 || wait4(child, &status, 0, &usage) < 0 || !WIFEXITED(status)) return 1;
+    long long ns = now() - start;
+    long long us = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000LL
+                 + usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
+    fprintf(stderr, "%lld %lld %ld %d\n", ns, us * 1000, usage.ru_maxrss, WEXITSTATUS(status));
+}
+"""
 
 
-def child_ns():
-    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return round((usage.ru_utime + usage.ru_stime) * 1e9)
+class Bench:
+    """Runs commands on one CPU and saves a row for each."""
+
+    def __init__(self, work, cpu, rows):
+        os.sched_setaffinity(0, {cpu})
+        self.work, self.rows = work, rows
+        self.timer = work / "timer"
+        run(["cc", "-O2", "-x", "c", "-", "-o", self.timer], input=TIMER, text=True, check=True)
+        self.builds = 0
+
+    def measure(self, command, status=0, data=b""):
+        """Return the output and (wall ns, CPU ns, peak KiB)."""
+        result = run([self.timer, *command], input=data, stdout=PIPE, stderr=PIPE)
+        *errors, last = result.stderr.splitlines() or [b""]
+        if result.returncode or int(last.split()[3]) != status:
+            raise SystemExit(f"{command} failed: {errors or result}")
+        return result.stdout, tuple(map(int, last.split()[:3]))
+
+    def build(self, compiler, text):
+        """Return the program and the times to build it."""
+        self.builds += 1
+        folder = self.work / str(self.builds)
+        folder.mkdir()
+        source, image = folder / "main.fn", folder / "program"
+        source.write_text(text)
+        os.environ["FAUN_CACHE"] = str(folder / "cache")
+        _, times = self.measure([compiler, "build", source, "-o", image])
+        return image, times
+
+    def save(self, *row):
+        if self.rows:
+            self.rows.writerow(row)
 
 
-def build(compiler, example, internal):
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        source = root / f"{example}.fn"
-        image = root / "program"
-        source.write_bytes((EXAMPLES / source.name).read_bytes() + f"\n# {root.name}\n".encode())
-        os.environ["FAUN_CACHE"] = str(root / "cache")
-        command = [compiler or "/bin/true", "build", source, "-o", image]
-        before = child_ns()
-        start = time.perf_counter_ns()
-        result = subprocess.run(command, stdout=subprocess.DEVNULL, check=True,
-                                stderr=subprocess.PIPE if internal else None)
-        elapsed = time.perf_counter_ns() - start
-        cpu = child_ns() - before
-        if compiler is None:
-            return elapsed, cpu, None, None, None
-        run = subprocess.run([image], capture_output=True, check=True, timeout=5)
-        if run.stdout != EXPECTED[example] or run.stderr:
-            raise ValueError(f"{compiler} {example} wrote {run.stdout!r}, stderr {run.stderr!r}")
-        stages = tuple(map(int, result.stderr.split())) if result.stderr else (None, None)
-        return elapsed, cpu, image.stat().st_size, *stages
+def milliseconds(samples):
+    return median(s[0] for s in samples) / 1e6
+
+
+# The programs of faun-lang/benchmarks
+
+
+def compiled(tiny, sources, work):
+    """Yield the programs that compile, and print why each other doesn't."""
+    for source in sources:
+        image = work / source.parent.name
+        result = run([tiny, "build", source, "-o", image], stderr=PIPE, timeout=30)
+        if result.returncode == 0:
+            yield source
+            continue
+        error = result.stderr.decode().strip()
+        if result.returncode != 1 or "panicked" in error:
+            raise SystemExit(f"{source}: {error}")
+        if match := re.search(r"at byte (\d+)", error):
+            at, text = int(match[1]), source.read_bytes()
+            near = text[max(0, at - 20):at] + b"^" + text[at:at + 20]
+            error += ": " + " ".join(near.decode(errors="replace").split())
+        print(f"{source.parent.name:20} {error}")
+
+
+def invocation(repo, settings, size):
+    """The arguments and input for a size."""
+    if "input" not in settings:
+        return [str(size)], b""
+    out = io.BytesIO()
+    runpy.run_path(str(repo / "inputs.py"))["GENERATORS"][settings["input"]](int(size), out)
+    return [], out.getvalue()
+
+
+def programs(args, bench):
+    sources = sorted((args.benchmarks / "programs").glob("*/main.fn"))
+    if args.only:
+        sources = [s for s in sources if s.parent.name in args.only]
+    supported = list(compiled(args.tiny, sources, bench.work))
+    print(f"{len(supported)} of {len(sources)} programs compile")
+    compilers = {"tiny": args.tiny} | ({"stock": args.stock} if args.stock else {})
+    for source in supported:
+        folder = source.parent
+        settings = tomllib.loads((folder / "program.toml").read_text())
+        images = {name: bench.build(path, source.read_text())[0] for name, path in compilers.items()}
+        # Small sizes reach the edge cases. These grow too fast for more.
+        steep = folder.name in ("deriv", "fannkuch-redux", "nqueens")
+        sizes = [*range(9 if steep else 16)] if args.stock else []
+        for size in [*sizes, settings["check"]]:
+            command, data = invocation(args.benchmarks, settings, size)
+            outputs = {bench.measure([image, *command], data=data)[0] for image in images.values()}
+            if size == settings["check"]:
+                outputs.add((folder / "expected.out").read_bytes())
+            if len(outputs) != 1:
+                raise SystemExit(f"{folder.name} {size}: the outputs differ")
+        if args.runs:
+            time_program(args, bench, compilers, source, settings)
+        else:
+            print(f"{folder.name:20} ok")
+
+
+def time_program(args, bench, compilers, source, settings):
+    size = settings["full" if args.full else "check"]
+    command, data = invocation(args.benchmarks, settings, size)
+    builds, runs = {c: [] for c in compilers}, {c: [] for c in compilers}
+    names = list(compilers)
+    for trial in range(args.runs):
+        bench_order.shuffle(names)
+        for name in names:
+            image, build = bench.build(compilers[name], source.read_text() + f"\n# {trial}\n")
+            _, ran = bench.measure([image, *command], data=data)
+            builds[name].append(build)
+            runs[name].append(ran)
+            bench.save(source.parent.name, size, name, trial, *build, *ran, image.stat().st_size)
+    line = " ".join(f"{c}: build {milliseconds(builds[c]):8.3f} ms, run {milliseconds(runs[c]):9.3f} ms"
+                    for c in compilers)
+    print(f"{source.parent.name:20} {line}")
+
+
+bench_order = Random(174)
+
+# Generated programs. Each returns its text and exit status. Every function is
+# a node of a balanced binary tree of calls, so main! reaches them all.
+
+
+def calls(levels, leaf, params="x", before=()):
+    """Functions whose inner nodes add up two others. `leaf` gives the rest."""
+    leaves = 1 << (levels - 1)
+    extra = "1, " * params.count(",")
+    lines = list(before)
+    for i in reversed(range(1, 2 * leaves)):
+        body = leaf(i) if i >= leaves else f"p{2*i}({extra}x + 1) + p{2*i+1}({extra}x - 1)"
+        lines.append(f"p{i}({params}) -> {body}")
+    lines.append(f"main!(h) -> h.exit!(U8.wrap(p1({extra}Int.of_nat(h.args!().size()))))")
+    return "\n".join(lines) + "\n"
+
+
+def leaf_inputs(levels):
+    """Each leaf's number and its argument when the program gets no arguments."""
+    nodes = [(1, 1)]
+    for _ in range(levels - 1):
+        nodes = [child for i, x in nodes for child in ((2 * i, x + 1), (2 * i + 1, x - 1))]
+    return nodes
+
+
+def scalar(levels, params="x"):
+    text = calls(levels, lambda i: f"if x < {i % 9} then x + {i} else x - {i}", params)
+    return text, sum(x + i if x < i % 9 else x - i for i, x in leaf_inputs(levels))
+
+
+def bindings(levels):
+    def leaf(i):
+        return f"(y = x + 1 z = y - 1 if z < {i % 9} then z + {i} else z - {i})"
+    return calls(levels, leaf), scalar(levels)[1]
+
+
+def lambdas(levels):
+    text = calls(levels, lambda i: f"apply(|y| x + y + {i}, 1)", before=["apply(f, x) -> f(x)"])
+    return text, sum(x + 1 + i for i, x in leaf_inputs(levels))
+
+
+def callbacks(levels):
+    """Two calls for each specialization of `apply`."""
+    steps = [f"step{i}(x) -> x + {i}" for i in range(1 << (levels - 1), 1 << levels)]
+    text = calls(levels, lambda i: f"apply(step{i}, x) + apply(step{i}, x + 1)",
+                 before=["apply(f, x) -> f(x)", *steps])
+    return text, sum(2 * (x + i) + 1 for i, x in leaf_inputs(levels))
+
+
+def folds(levels):
+    """The same function at every leaf, which the compiler knows as `fold`."""
+    before = ["reduce([], s, _) -> s", "reduce([x, *xs], s, f) -> reduce(xs, f(s, x), f)",
+              "step(s, x) -> s - x"]
+    return calls(levels, lambda i: f"reduce([x], x + {i}, step)", before=before), sum(
+        i for i, _ in leaf_inputs(levels))
+
+
+def pipelines(levels):
+    text = calls(levels, lambda i: f"List.range(9).keep_if(|y| y > {i % 5}).map(|y| y * 2).sum()")
+    return text, sum(2 * sum(range(i % 5 + 1, 9)) for i, _ in leaf_inputs(levels))
+
+
+def trees(levels):
+    """A match on a tree in every function."""
+    leaves = 1 << (levels - 1)
+    lines = ["Tree : [Empty, Node(Nat, Tree, Tree)]",
+             "tree(n) -> if n == 0 then Empty else Node(n, tree(n - 1), tree(n - 1))"]
+    for i in range(1, 2 * leaves):
+        lines.append(f"p{i}(Empty) -> 0")
+        rest = f"x + p{2*i}(l) + p{2*i+1}(r)" if i < leaves else f"x + {i}"
+        lines.append(f"p{i}(Node(x, {'l, r' if i < leaves else '_, _'})) -> {rest}")
+    lines.append(f"main!(h) -> h.exit!(U8.wrap(p1(tree(h.args!().size() + {levels - 1}))))\n")
+    labels = sum((levels - k) << k for k in range(levels))
+    return "\n".join(lines), labels + sum(range(leaves, 2 * leaves))
+
+
+def unused(levels):
+    """As many functions again that nothing calls."""
+    text, status = scalar(levels)
+    return text + "".join(f"q{i}(x) -> missing(x + {i})\n" for i in range(1 << levels)), status
+
+
+def declared(levels):
+    """A signature on every function."""
+    text, status = scalar(levels)
+    return re.sub(r"^(p\d+)\(x\)", r"\1 : Int -> Int\n\1(x)", text, flags=re.M), status
+
+
+SCALE = {
+    "scalar": scalar, "declared": declared, "unused": unused, "bindings": bindings,
+    "arguments": lambda levels: scalar(levels, "a, b, c, x"), "lambdas": lambdas,
+    "callbacks": callbacks, "folds": folds, "pipelines": pipelines, "trees": trees,
+}
+
+
+def scale(args, bench):
+    compilers = {"tiny": args.tiny} | {f"baseline {i}": p for i, p in enumerate(args.baseline, 1)}
+    for case in args.only or SCALE:
+        text, status = SCALE[case](args.levels)
+        samples = {name: [] for name in compilers}
+        names = list(compilers)
+        for trial in range(args.runs + 1):
+            bench_order.shuffle(names)
+            for name in names:
+                image, times = bench.build(compilers[name], f"{text}# {trial}\n")
+                if trial == 0:  # Load the compiler into memory and check its result.
+                    bench.measure([image], status % 256)
+                    continue
+                samples[name].append(times)
+                bench.save(case, name, trial, *times, image.stat().st_size)
+        first = milliseconds(samples["tiny"])
+        lines = text.count("\n")
+        report = [f"{case:10} {lines:6} lines {first:8.3f} ms {lines / first / 1e3:6.2f} M lines/s"]
+        for name in list(compilers)[1:]:
+            old = milliseconds(samples[name])
+            report.append(f"{name} {old:.3f} ms ({(first / old - 1) * 100:+.1f}%)")
+        print(", ".join(report), flush=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("full")
-    parser.add_argument("tiny")
-    parser.add_argument("tiny_barb")
-    parser.add_argument("--runs", type=int, default=30)
-    parser.add_argument("--internal", action="store_true", help="also record time inside the prototypes")
-    parser.add_argument("--csv", type=Path, required=True)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--csv", type=Path, help="save every sample")
+    parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
+    commands = parser.add_subparsers(required=True)
+    command = commands.add_parser("programs")
+    command.add_argument("tiny", type=Path)
+    command.add_argument("benchmarks", type=Path)
+    command.add_argument("--stock", type=Path, help="compare with the full compiler")
+    command.add_argument("--only", nargs="+")
+    command.add_argument("--runs", type=int, default=0, help="time this many builds and runs")
+    command.add_argument("--full", action="store_true", help="time the full size")
+    command.set_defaults(action=programs, header="program size compiler trial build_ns build_cpu_ns "
+                         "build_kib run_ns run_cpu_ns run_kib bytes")
+    command = commands.add_parser("scale")
+    command.add_argument("tiny", type=Path)
+    command.add_argument("--baseline", type=Path, action="append", default=[])
+    command.add_argument("--only", nargs="+", choices=SCALE)
+    command.add_argument("--runs", type=int, default=9)
+    command.add_argument("--levels", type=int, default=12, help="2^levels functions")
+    command.set_defaults(action=scale, header="case compiler trial wall_ns cpu_ns kib bytes")
     args = parser.parse_args()
-    if args.runs < 1:
-        parser.error("--runs must be positive")
-    cpu = max(os.sched_getaffinity(0))
-    os.sched_setaffinity(0, {cpu})
-    for key in ("FAUN_BUILD_CACHE", "FAUN_LIBRARY", "FAUN_SKIP", "FAUN_TRACE", "TINY_TIME"):
-        os.environ.pop(key, None)
-    if args.internal:
-        os.environ["TINY_TIME"] = "1"
-    compilers = [
-        ("full", args.full), ("tiny", args.tiny), ("tiny-barb", args.tiny_barb),
-        ("launch", None),
-    ]
-    samples = {(example, label): [] for example in EXPECTED for label, _ in compilers}
-    with args.csv.open("w", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(["round", "cpu", "example", "compiler", "wall_ns", "cpu_ns", "image_bytes",
-                         "read_to_elf_ns", "read_to_close_ns"])
-        for trial in range(args.runs + 1):
-            for example in reversed(EXPECTED) if trial % 2 else EXPECTED:
-                for label, compiler in compilers:
-                    sample = build(compiler, example, args.internal)
-                    if trial:  # Round zero warms the executable pages and checks every tool.
-                        samples[example, label].append(sample)
-                        writer.writerow([trial, cpu, example, label, *sample])
-            compilers.append(compilers.pop(0))
-
-    print(f"CPU {cpu}, medians of {args.runs} runs, launch time included")
-    print(f"{'example':16} {'compiler':10} {'wall (ms)':>10} {'CPU (ms)':>10} {'bytes':>10}")
-    for (example, label), rows in samples.items():
-        wall, used, sizes, compiled, written = zip(*rows)
-        size = "-" if label == "launch" else f"{statistics.median(sizes):g}"
-        extra = ""
-        if compiled[0] is not None:
-            extra = f"   read to ELF {statistics.median(compiled)/1e3:.1f} µs, through close {statistics.median(written)/1e3:.1f} µs"
-        print(f"{example:16} {label:10} {statistics.median(wall) / 1e6:10.4f}"
-              f" {statistics.median(used) / 1e6:10.4f} {size:>10}{extra}")
+    for name in ("FAUN_BUILD_CACHE", "FAUN_LIBRARY", "FAUN_SKIP", "FAUN_TRACE", "TINY_TIME"):
+        os.environ.pop(name, None)
+    with TemporaryDirectory() as work, open(args.csv or os.devnull, "w", newline="") as file:
+        rows = csv.writer(file) if args.csv else None
+        bench = Bench(Path(work), args.cpu, rows)
+        bench.save(*args.header.split())
+        args.action(args, bench)
 
 
 if __name__ == "__main__":

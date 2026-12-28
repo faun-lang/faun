@@ -1,3 +1,0 @@
-fib(n) -> if n < 2 then n else fib(n - 1) + fib(n - 2)
-
-main!(h) -> h.exit!(U8.wrap(fib(h.args!().size() + 8)))

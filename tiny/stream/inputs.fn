@@ -1,9 +1,0 @@
-export {empty, fixed, forward, varying}
-
-empty(flag) -> if flag then [] else []
-
-fixed(flag) -> if flag then [2, 0, 7] else [1, 9, 5]
-
-forward(xs) -> xs
-
-varying(flag) -> if flag then [2, 0, 7] else [1, 9]

@@ -1,2 +1,0 @@
-result(xs) -> xs.map(|x| x * 3 + 7).sum()
-main!(h) -> h.exit!(U8.wrap(result(List.range(h.args!().size() * 41))))

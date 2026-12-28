@@ -1,5 +1,0 @@
-export {apply, identity}
-
-apply(f, x) -> f(x)
-
-identity(x) -> x

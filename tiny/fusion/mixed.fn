@@ -1,2 +1,0 @@
-result(xs) -> xs.keep_if(|x| x > 0).map(|x| x * 2).sum()
-main!(h) -> h.exit!(U8.wrap(result(List.range(h.args!().size() * 5)) + result([7, 0, 3, 7])))
