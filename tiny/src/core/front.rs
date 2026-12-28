@@ -135,29 +135,21 @@ struct Front<'a, 's> {
     sink: Sink<'s>,
 }
 
-/// The type of a value that an unfinished function holds. A numeral that
-/// nothing else decides is a `Nat`.
+// Arithmetic on a numeral can still become signed in a later callee.
+// Only a constant initializer must settle its dependencies immediately.
 #[expect(
     clippy::fn_params_excessive_bools,
-    reason = "both describe the function that holds the value"
+    reason = "one flag for the value and one for the caller"
 )]
-fn decide(
-    types: &mut Types,
-    instances: &[Instance],
-    t: Ty,
-    used: bool,
-    finished: bool,
-) -> Option<Repr> {
+fn decide(types: &mut Types, t: Ty, used: bool, initializing: bool) -> Option<Repr> {
     let ty = types.layout(t);
     if ty <= LAST {
         return Some(Repr::of(ty));
     }
-    if !types.undecided(ty) {
+    if !types.undecided(ty) || used && !initializing {
         return None;
     }
     if used {
-        let owner = instances.get(types.owner(ty))?;
-        (finished && owner.state & STARTED != 0).then_some(())?;
         types.unify(ty, NAT)?;
     }
     Some(Repr::of(NAT))
@@ -241,43 +233,38 @@ impl<'a> Front<'a, '_> {
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
         let mut spare = Builder::default();
+        let mut next = 0;
         let mut id = 0;
-        while id < self.instances.len() {
+        while next < self.instances.len() {
+            next += usize::from(id == next);
             if self.instances[id].state & STARTED == 0 {
                 let first = self.instances.len();
                 self.function(id)?;
-                // Try the new callees before retaining another caller.
+                // Follow one call chain to settle a suspended caller's type.
+                // Other callees keep their registration order.
                 if self.deferred.last().is_some_and(|p| p.0 == id) {
                     self.ssa = std::mem::take(&mut spare);
-                    for callee in first..self.instances.len() {
-                        if self.instances[callee].state & STARTED == 0 {
-                            self.function(callee)?;
-                        }
-                    }
-                    while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
-                        let ssa = body.resolve(|t, used| {
-                            decide(&mut self.types, &self.instances, t, used, true)
-                        });
-                        ssa.map(|ssa| (self.sink)(*id, ssa)).is_some()
-                    }) {
-                        spare = body;
+                    if first < self.instances.len() {
+                        id = first;
+                        continue;
                     }
                 }
+                while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
+                    body.resolve(|t, used| decide(&mut self.types, t, used, false))
+                        .map(|ssa| (self.sink)(*id, ssa))
+                        .is_some()
+                }) {
+                    spare = body;
+                }
             }
-            id += 1;
+            id = next;
         }
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
             // Only a call that never returns still has no type.
-            let types = &mut self.types;
-            if let Some(ssa) = body.resolve(|t, _| {
-                let ty = types.layout(t);
-                Some(match ty {
-                    ..=LAST => Repr::of(ty),
-                    _ if types.undecided(ty) => Repr::of(NAT),
-                    _ => Repr::NEVER,
-                })
-            }) {
+            if let Some(ssa) =
+                body.resolve(|t, _| decide(&mut self.types, t, false, false).or(Some(Repr::NEVER)))
+            {
                 (self.sink)(id, ssa);
             }
         }
@@ -458,14 +445,13 @@ impl<'a> Front<'a, '_> {
                 file.tokens[d.start()].text(file.source)
             ));
         }
-        let result = if id == 0 { U8 } else { self.types.fresh(id) };
+        let result = if id == 0 { U8 } else { self.types.fresh() };
         let start = self.args.len();
         // The uses of a numeral decide its type in the whole instance.
         for &arg in args {
-            let mut open = |t| if t == NUM { self.types.numeral(id) } else { t };
             self.args.push(match arg {
-                Arg::Data(t) => Arg::Data(open(t)),
-                Arg::Pair(a, b) => Arg::Pair(open(a), open(b)),
+                Arg::Data(t) => Arg::Data(self.types.open(t)),
+                Arg::Pair(a, b) => Arg::Pair(self.types.open(a), self.types.open(b)),
                 arg @ Arg::Callback(_) => arg,
             });
         }
@@ -748,11 +734,9 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
-        // An unfinished caller can still decide the types in a forced callee.
-        let finished = self.depth == 0 || self.initializing;
         if let Some(ssa) = self
             .ssa
-            .resolve(|t, used| decide(&mut self.types, &self.instances, t, used, finished))
+            .resolve(|t, used| decide(&mut self.types, t, used, self.initializing))
         {
             (self.sink)(id, ssa);
         } else {

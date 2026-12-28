@@ -629,7 +629,7 @@ impl<'a> Front<'a, '_> {
         {
             return (self.ssa.int(n.cast_signed()), NUM);
         }
-        let ty = if negative { INT } else { self.types.numeral(0) };
+        let ty = if negative { INT } else { self.types.numeral() };
         let v = self
             .ssa
             .numeral(digits.into_iter().map(u64::cast_signed), ty);
@@ -752,8 +752,6 @@ impl<'a> Front<'a, '_> {
                 if let Arg::Data(t) = arg {
                     let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
-                    // The lambda is checked later and can decide the type.
-                    self.types.defer(t, self.instances.len());
                     arg = Arg::Data(self.types.root(t));
                 }
                 self.environment.push((name, arg));
