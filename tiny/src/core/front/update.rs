@@ -57,6 +57,7 @@ fn list_slots(args: &[Arg]) -> Option<u128> {
 }
 
 impl Front<'_, '_> {
+    #[inline(never)]
     pub(super) fn transfer(&self, id: usize, result: Type) -> Option<Transfer> {
         let args = &self.args[self.instances[id].args()];
         let (out, second) = match result {
