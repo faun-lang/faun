@@ -3,7 +3,7 @@
 use super::{Arg, Front, Type};
 use crate::check::{BOOL, END_RECORD, END_RECORDS, F64, FLAGS, INTS, RECORD, RECORDS, Ty, integer};
 use crate::ssa::{
-    Args, End,
+    Args,
     End::{Branch, Jump, Return},
     Host, Inst, Ssa, Val,
 };
@@ -137,29 +137,26 @@ impl Front<'_, '_> {
             if mask > 1 && self.instances[id].state & super::STARTED == 0 {
                 self.force(id)?;
             }
-            let owned = mask & !self.borrowed.get(&id).copied().unwrap_or(0);
-            for (i, slot) in self.instances[id].args().enumerate() {
-                if owned & bit(Val::new(i)) != 0
-                    && let Arg::Data(t) = self.args[slot]
-                {
-                    self.inputs[base + i] = self.copy_list(self.inputs[base + i], t);
-                }
+            let mut owned = mask & !self.borrowed.get(&id).copied().unwrap_or(0);
+            let start = self.instances[id].args().start;
+            while owned != 0 {
+                let i = crate::ssa::wide(owned.trailing_zeros());
+                let Arg::Data(t) = self.args[start + i] else {
+                    return None;
+                };
+                self.inputs[base + i] = self.copy_buffer(self.inputs[base + i], t);
+                owned &= owned - 1;
             }
         } else if let Some(pair) = self.pair_state(id) {
             for (i, ty) in pair.into_iter().enumerate() {
-                self.inputs[base + i] = self.copy_list(self.inputs[base + i], ty);
+                self.inputs[base + i] = self.copy_buffer(self.inputs[base + i], ty);
             }
         } else if self.records
             && let Some((i, ty)) = self.state_arg(id)
         {
-            self.inputs[base + i] = self.copy_state(self.inputs[base + i], ty);
+            self.inputs[base + i] = self.copy_buffer(self.inputs[base + i], ty);
         }
         Some(())
-    }
-
-    pub(super) fn copy_state(&mut self, v: Val, t: Ty) -> Val {
-        self.ssa.copies = true;
-        self.ssa.host(Host::CopyState, &[v], t)
     }
 
     fn borrows(&self, id: usize) -> bool {
@@ -172,9 +169,14 @@ impl Front<'_, '_> {
                 .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(out, t)))
     }
 
-    pub(super) fn copy_list(&mut self, v: Val, t: Ty) -> Val {
+    pub(super) fn copy_buffer(&mut self, v: Val, t: Ty) -> Val {
         self.ssa.copies = true;
-        self.ssa.host(Host::Copy, &[v], t)
+        let op = if matches!(t, RECORD..=END_RECORD) {
+            Host::CopyState
+        } else {
+            Host::Copy
+        };
+        self.ssa.host(op, &[v], t)
     }
 
     fn call_owners(&self, id: usize, v: Val) -> Option<u128> {
@@ -195,7 +197,8 @@ impl Front<'_, '_> {
         let ssa = self.ssa.ssa();
         let parent = self.frame.state;
         let state = ssa.repr.get(parent.index());
-        let mut share_inputs = || inst.inputs(&ssa.operands, |x| proof.shared |= bit(x));
+        let mut inputs = 0;
+        inst.inputs(&ssa.operands, |x| inputs |= bit(x));
         match inst {
             Inst::Literal(a, b) if a == b => proof.initial |= bit(v),
             Inst::Host(Host::Copy | Host::CopyState, _) => proof.initial |= bit(v),
@@ -217,36 +220,31 @@ impl Front<'_, '_> {
             Inst::Store(_, _, x) => proof.shared |= bit(x),
             Inst::Host(Host::Restore | Host::Keep | Host::KeepState, _) => return,
             // ASCII validation returns one of its two inputs unchanged.
-            Inst::Host(Host::FromAscii, _) => share_inputs(),
+            Inst::Host(Host::FromAscii, _) => proof.shared |= inputs,
             // A word can itself point to another list.
             Inst::Host(Host::RepeatWord | Host::Append | Host::SetWord | Host::Cons, _) => {
                 proof.fresh |= bit(v);
-                share_inputs();
+                proof.shared |= inputs;
             }
             Inst::Host(..) => proof.fresh |= bit(v),
-            Inst::Call(f, _) => {
-                if let Some(mask) = self.call_owners(f.index(), v) {
-                    proof.fresh |= mask;
-                } else {
-                    share_inputs();
-                }
-            }
+            Inst::Call(f, _) => match self.call_owners(f.index(), v) {
+                Some(mask) => proof.fresh |= mask,
+                None => proof.shared |= inputs,
+            },
             _ => (),
         }
-        inst.inputs(&ssa.operands, |x| proof.used |= bit(x));
+        proof.used |= inputs;
     }
 
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.
-    fn owners(&self, id: usize) -> Ownership {
-        let fresh = if self.pair_state(id).is_some() {
-            3
-        } else {
-            self.consumes(id).unwrap_or(0)
-        };
-
+    fn owners(&self, id: usize, mask: u128) -> Ownership {
         let mut proof = Ownership {
-            fresh,
+            fresh: if self.pair_state(id).is_some() {
+                3
+            } else {
+                mask
+            },
             ..Ownership::default()
         };
         let ssa = self.ssa.ssa();
@@ -271,9 +269,10 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn updates(&mut self, id: usize) {
-        let proof = self.owners(id);
+        let mask = self.consumes(id).unwrap_or(0);
+        let proof = self.owners(id, mask);
         let parent = bit(self.frame.state);
-        let mut borrowed = self.consumes(id).filter(|&x| x > 1).unwrap_or(0);
+        let mut borrowed = if mask > 1 { mask } else { 0 };
         let ssa = self.ssa.edit();
         let mut live = vec![(0, 0); ssa.blocks.len()];
         for i in (0..ssa.blocks.len()).rev() {
@@ -320,17 +319,6 @@ fn live_out(ssa: &Ssa, live: &mut [(u128, u128)], i: usize, borrowed: &mut u128)
     after | used
 }
 
-fn copy_target(code: &[(Val, Inst)], end: End) -> Option<Args> {
-    let next = code
-        .iter()
-        .find(|(_, op)| !matches!(op, Inst::Host(Host::Copy, _)));
-    match (next, end) {
-        (Some((_, Inst::Call(_, args) | Inst::Host(_, args))), _) => Some(*args),
-        (None, Jump(_, args)) => Some(args),
-        _ => None,
-    }
-}
-
 fn hoist_length(code: &mut [(Val, Inst)], operands: &[Val], j: usize) {
     // Read the old length before the update so it need not
     // keep a second copy of the whole list alive.
@@ -356,13 +344,18 @@ fn update_block(
     let block = &mut ssa.blocks[i];
     let code = &mut ssa.code[block.range()];
     let mut kept = code.len();
+    // Track the first consumer past a run of copies as we walk backwards.
+    let mut target = match block.end {
+        Jump(_, args) => args,
+        _ => Args::default(),
+    };
     for j in (0..code.len()).rev() {
         hoist_length(code, &ssa.operands, j);
         let inst = code[j].1;
         if let Inst::Host(op @ (Host::Sublist | Host::Concat), args) = inst
-            && let values = &ssa.operands[args.range()]
-            && unique(values[0], needed)
-            && values[0] != values[1]
+            && let [x, y, ..] = ssa.operands[args.range()]
+            && x != y
+            && unique(x, needed)
         {
             let trim = op == Host::Sublist;
             let host = if trim { Host::Trim } else { Host::Extend };
@@ -371,15 +364,18 @@ fn update_block(
         if let Inst::Host(Host::Copy | Host::CopyState, args) = inst
             && let v = ssa.operands[args.range()][0]
             && unique(v, needed)
-            && let Some(dest) = copy_target(&code[kept..], block.end)
-            && let Some(slot) = ssa.operands[dest.range()]
-                .iter_mut()
-                .find(|x| **x == code[j].0)
+            && let slots = &mut ssa.operands[target.range()]
+            && let Some(slot) = slots.iter_mut().find(|x| **x == code[j].0)
         {
             *slot = v;
             needed |= bit(v);
             continue;
         }
+        target = match inst {
+            Inst::Host(Host::Copy, _) => target,
+            Inst::Call(_, args) | Inst::Host(_, args) => args,
+            _ => Args::default(),
+        };
         inst.inputs(&ssa.operands, |x| needed |= bit(x));
         kept -= 1;
         code.swap(j, kept);

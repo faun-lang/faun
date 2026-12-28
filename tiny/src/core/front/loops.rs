@@ -266,7 +266,7 @@ impl Front<'_, '_> {
             let x = self.expr(next)?;
             self.end_args()?;
             let list = self.list_type(x.1)?;
-            let copy = self.copy_list(v, list);
+            let copy = self.copy_buffer(v, list);
             let update = self.ssa.host(Host::Append, &[copy, x.0], list);
             return self.list_with(update, x);
         }
@@ -323,7 +323,7 @@ impl Front<'_, '_> {
             self.eat(Comma)?;
             let j = self.typed(NAT, next)?;
             self.end_args()?;
-            let list = self.copy_list(v, t);
+            let list = self.copy_buffer(v, t);
             let update = self.ssa.host(Host::Swap, &[list, i, j], t);
             return Some(self.with_items(update, t, self.link(v)));
         }
@@ -331,7 +331,7 @@ impl Front<'_, '_> {
         self.end_args()?;
         let (item, link) = self.with((v, t), x)?;
         let t = self.list_type(item)?;
-        let list = self.copy_list(v, t);
+        let list = self.copy_buffer(v, t);
         let update = self.ssa.host(Host::Append, &[list, x.0], t);
         Some(self.with_items(update, t, link))
     }
@@ -372,7 +372,7 @@ impl Front<'_, '_> {
             self.with_items(old, item, link)
         });
         let t = self.list_type(item)?;
-        let list = self.copy_list(v, t);
+        let list = self.copy_buffer(v, t);
         let new = self.ssa.host(Host::SetWord, &[list, at, x.0], t);
         let new = self.with_items(new, t, link);
         found.map_or(Some(new), |old| self.pair(old, new))
@@ -678,24 +678,28 @@ impl Front<'_, '_> {
             PAIR if matches!(op, RunningFold | MapWithState) => return None,
             _ => None,
         };
-        // The steps decide the type of a state that starts as a numeral.
-        for x in fields.iter_mut().flat_map(|f| &mut f.0) {
-            x.1 = self.types.open(x.1);
+        // Use consecutive slots for all accumulators. Only tuples need heap storage.
+        let sources = self.split(init).map_or([init, init], Into::into);
+        let mut pair = sources;
+        let slots = match &mut fields {
+            Some((xs, _)) => xs.as_mut_slice(),
+            None if init.1 == PAIR => &mut pair[..],
+            None => &mut pair[..1],
+        };
+        let mut dynamic = init.1 == TUPLE || op == TryEach;
+        for (_, t) in &mut *slots {
+            *t = self.types.open(*t);
+            dynamic |= matches!(self.types.layout(*t), RECORD..=ROWS | EMPTY);
         }
-        let (a, b) = self.fold_slots(init);
-        let a = (a.0, self.types.open(a.1));
-        let b = b.map(|b| (b.0, self.types.open(b.1)));
-        let array = |t| matches!(t, RECORD..=ROWS | EMPTY);
-        let checkpoint = (fields.is_some()
-            || op == TryEach
-            || array(self.types.layout(a.1))
-            || b.is_some_and(|b| array(self.types.layout(b.1))))
-        .then(|| self.ssa.host(Host::Checkpoint, &[], U64));
-        let rows = self.row_slot(a, b).filter(|_| folding);
-        let state = fields.as_ref().map(|(xs, _)| xs.as_slice());
-        let (header, i) = self.loop_header((a, b), state, op, (bound, zero), rows.is_some());
+        let checkpoint = dynamic.then(|| self.ssa.host(Host::Checkpoint, &[], U64));
+        let rows = self.row_slot(slots).filter(|_| folding);
+        let (header, i) = self.loop_header(slots, op, bound, zero, rows.is_some(), &sources);
         let rows = rows.map(|slot| (slot, self.ssa.host(Host::Checkpoint, &[], U64)));
-        let acc = self.accumulator(i, a, b, &mut fields)?;
+        let acc = match fields.as_ref() {
+            Some((xs, groups)) => self.tuple(xs, groups)?,
+            None if init.1 == PAIR => self.pair(pair[0], pair[1])?,
+            None => pair[0],
+        };
         Some(Loop {
             header,
             i,
@@ -709,40 +713,35 @@ impl Front<'_, '_> {
         })
     }
 
-    fn row_slot(&self, a: Value, b: Option<Value>) -> Option<usize> {
-        match (a, b) {
-            ((_, ROWS), None) => Some((a.0, 1)),
-            ((_, ROWS), Some((_, t))) if self.scalar(t) => Some((a.0, 1)),
-            ((_, t), Some((v, ROWS))) if self.scalar(t) => Some((v, 2)),
-            _ => None,
-        }
-        .filter(|&(v, _)| empty_rows(self.ssa.ssa(), v))
-        .map(|(_, slot)| slot)
+    fn row_slot(&self, slots: &[Value]) -> Option<usize> {
+        let (v, slot) = match *slots {
+            [(v, ROWS)] => (v, 1),
+            [(v, ROWS), (_, t)] if self.scalar(t) => (v, 1),
+            [(_, t), (v, ROWS)] if self.scalar(t) => (v, 2),
+            _ => return None,
+        };
+        empty_rows(self.ssa.ssa(), v).then_some(slot)
     }
 
     fn loop_header(
         &mut self,
-        (a, b): (Value, Option<Value>),
-        fields: Option<&[Value]>,
+        slots: &mut [Value],
         op: Op,
-        (bound, zero): (Val, Val),
+        bound: Val,
+        zero: Val,
         rows: bool,
+        sources: &[Value; 2],
     ) -> (BlockId, Val) {
-        // Each loop slot starts with its own copy, even in a fold over (xs, xs).
-        let mut initial = |(v, t): Value| {
-            if matches!(self.types.root(t), INTS..=FLAGS) || t == ROWS && rows {
-                (self.copy_list(v, t), t)
-            } else if matches!(t, RECORD..=END_RECORD)
-                && matches!(op, Fold | FoldRight | Times)
-                && b.is_none()
-                && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t)
+        // Each list slot needs a distinct copy, even for a fold over (xs, xs).
+        let state = slots.len() == 1 && matches!(op, Fold | FoldRight | Times);
+        for (v, t) in &mut *slots {
+            if matches!(self.types.root(*t), INTS..=FLAGS)
+                || *t == ROWS && rows
+                || state && self.owns_state(*t)
             {
-                (self.copy_state(v, t), t)
-            } else {
-                (v, t)
+                *v = self.copy_buffer(*v, *t);
             }
-        };
-        let (first, second) = (initial(a), b.map(initial));
+        }
         // A singleton is already sorted and never calls its key function.
         let trips = if op == SortOn {
             let one = self.ssa.int(1);
@@ -751,38 +750,19 @@ impl Front<'_, '_> {
         } else {
             bound
         };
-        match (second, fields) {
-            (Some(second), _) => self.ssa.loop_start(trips, zero, [first, second]),
-            (_, Some(xs)) => self.ssa.loop_start(trips, zero, xs),
-            _ => self.ssa.loop_start(trips, zero, [first]),
-        }
-    }
-
-    fn accumulator(
-        &mut self,
-        i: Val,
-        a: Value,
-        b: Option<Value>,
-        fields: &mut Option<(Vec<Value>, Vec<usize>)>,
-    ) -> Option<Value> {
-        for (slot, (v, t)) in std::iter::once((i + 1, a)).chain(b.map(|b| (i + 2, b))) {
-            let t = self.types.root(t);
-            if self.open(v, t) {
-                self.item(v, t);
-                self.with_items(slot, t, self.link(v));
+        let (header, i) = self.ssa.loop_start(trips, zero, &*slots);
+        for (n, (v, t)) in slots.iter_mut().enumerate() {
+            let slot = i + 1 + n;
+            let t = self.types.root(*t);
+            if let Some(&(source, _)) = sources.get(n)
+                && self.open(source, t)
+            {
+                self.item(source, t);
+                self.with_items(slot, t, self.link(source));
             }
+            *v = slot;
         }
-        let acc = if let Some((xs, groups)) = fields {
-            for (n, x) in xs.iter_mut().enumerate() {
-                x.0 = i + 1 + n;
-            }
-            self.tuple(xs, groups)?
-        } else if let Some(b) = b {
-            self.pair((i + 1, a.1), (i + 2, b.1))?
-        } else {
-            (i + 1, a.1)
-        };
-        Some(acc)
+        (header, i)
     }
 
     fn loop_item(&mut self, input: Input, op: Op, i: Val) -> Option<Value> {
@@ -1073,11 +1053,17 @@ impl Front<'_, '_> {
         Some(t)
     }
 
+    // The frame already established which argument owns its fields.
+    fn owns_state(&self, t: Ty) -> bool {
+        matches!(t, RECORD..=END_RECORD)
+            && self.ssa.ssa().repr.get(self.frame.state.index()) == Some(&Repr::of(t))
+    }
+
     fn restore(&mut self, mark: Val, x: Value, y: Value) {
         for (v, t) in [x, y] {
             let t = self.types.layout(t);
             let shape = super::records::shape(t);
-            if shape == 8 && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t) {
+            if self.owns_state(t) {
                 self.ssa.host(Host::KeepState, &[v, mark], U64);
             } else if shape > 1 {
                 let kind = self.ssa.int(shape);
