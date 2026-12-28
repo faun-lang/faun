@@ -11,9 +11,9 @@ use crate::encode::{
     LOAD_DOUBLE, LOAD_HALF, LOAD_PAIR, NOT_EQUAL, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE,
     STORE_BYTE, STORE_DOUBLE, SUBS, WIDE, X0, X16, X17, ZERO, shifted_left,
 };
+use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{ARGC, Callee, GLOBALS, LIVE, Own};
-use crate::exact::Slow;
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
     Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, narrow, wide,
@@ -34,12 +34,9 @@ const QUICK: u64 = C & !0xfe00;
 
 const fn changes(routine: Host) -> u64 {
     match routine {
-        Host::Alloc
-        | Host::Retain
-        | Host::Release
-        | Host::Recycle
-        | Host::Record
-        | Host::Cell => QUICK,
+        Host::Alloc | Host::Retain | Host::Release | Host::Recycle | Host::Record | Host::Cell => {
+            QUICK
+        }
         _ => C,
     }
 }
@@ -158,7 +155,11 @@ impl Code {
             // The next instruction adds the offset in the page. A load counts
             // it in words.
             let next = &mut self.out[at - 2];
-            let scale = if *next >> 22 == LOAD_DOUBLE >> 22 { 3 } else { 0 };
+            let scale = if *next >> 22 == LOAD_DOUBLE >> 22 {
+                3
+            } else {
+                0
+            };
             *next |= narrow(to & 0xfff) >> scale << 10;
         }
         self.image.reserve(data + self.data.len() + (1 << 16));

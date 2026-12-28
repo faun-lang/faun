@@ -10,8 +10,8 @@
 use crate::arith::operation;
 use crate::emit::{C, Code};
 use crate::encode::{
-    ADDS, HEAP, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NOT_EQUAL, NO_BORROW, OR, OVERFLOW, SUBS,
-    X0, X16, X17, XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
+    ADDS, HEAP, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0,
+    X16, X17, XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
 };
 use crate::homes::Loc;
 use crate::runtime::{Callee, Own};
@@ -179,7 +179,13 @@ impl Code {
             Bin::And | Bin::Or | Bin::Xor => {
                 self.word(operation(op), a, b, reg);
                 // The operation can hide a pointer tag. Test the inputs first.
-                [left, right].map(|v| if self.homes.small(v) { 0 } else { self.check(v) })
+                [left, right].map(|v| {
+                    if self.homes.small(v) {
+                        0
+                    } else {
+                        self.check(v)
+                    }
+                })
             }
             Bin::Mul => self.small_product(left, right, ty, reg),
             _ => self.small_sum(op, left, right, ty, reg),
@@ -224,7 +230,11 @@ impl Code {
             test
         };
         self.op(MUL, reg, x, y);
-        let high = if ty == Repr::NAT { MUL_HIGH_UNSIGNED } else { MUL_HIGH };
+        let high = if ty == Repr::NAT {
+            MUL_HIGH_UNSIGNED
+        } else {
+            MUL_HIGH
+        };
         self.op(high, X16, x, y);
         self.bring(b, X17);
         self.bring(a, X0);

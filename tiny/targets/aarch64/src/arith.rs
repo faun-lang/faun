@@ -2,9 +2,9 @@
 //! function writes its last instruction first.
 use crate::emit::{C, Code};
 use crate::encode::{
-    ADD, ADD_DOUBLE, AND, COMPARE_DOUBLE, DIV, DIV_DOUBLE, DIV_UNSIGNED, EQUAL, LESS,
-    MUL, MUL_DOUBLE, NO_BORROW, OR, OVERFLOW, SHL, SHR, SQRT, SUB, SUBS, SUB_DOUBLE, TO_DOUBLE,
-    WIDE, X0, X16, X17, XOR, ZERO, shifted_right_signed,
+    ADD, ADD_DOUBLE, AND, COMPARE_DOUBLE, DIV, DIV_DOUBLE, DIV_UNSIGNED, EQUAL, LESS, MUL,
+    MUL_DOUBLE, NO_BORROW, OR, OVERFLOW, SHL, SHR, SQRT, SUB, SUB_DOUBLE, SUBS, TO_DOUBLE, WIDE,
+    X0, X16, X17, XOR, ZERO, shifted_right_signed,
 };
 use crate::exact::Slow;
 use crate::homes::Loc;
@@ -246,7 +246,13 @@ impl Code {
             }
             self.bring(y, X17);
         }
-        let tests = [a, b].map(|v| if self.homes.small(v) { 0 } else { self.check(v) });
+        let tests = [a, b].map(|v| {
+            if self.homes.small(v) {
+                0
+            } else {
+                self.check(v)
+            }
+        });
         self.bring(x, X0);
         self.leave_fast(routine, [x, y], Loc::Reg(reg), end, tests);
     }
@@ -281,7 +287,11 @@ impl Code {
     /// slow path needs.
     pub(super) fn apart(&self, v: Val, a: Loc, b: Loc) -> u8 {
         let out = self.output(v);
-        if [a, b].contains(&Loc::Reg(out)) { X0 } else { out }
+        if [a, b].contains(&Loc::Reg(out)) {
+            X0
+        } else {
+            out
+        }
     }
 
     pub(super) fn float(&mut self, op: Bin, a: Val, b: Val, v: Val) {

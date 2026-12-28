@@ -11,7 +11,11 @@ pub(crate) fn assemble(name: &str, arguments: &[&str]) {
     clang.args(arguments).arg("-c").arg("-o").arg(&object);
     let status = clang.status().expect("building the runtime needs clang");
     assert!(status.success(), "{clang:?} failed");
-    fs::write(out.join(format!("{name}.bin")), code(&fs::read(object).unwrap())).unwrap();
+    fs::write(
+        out.join(format!("{name}.bin")),
+        code(&fs::read(object).unwrap()),
+    )
+    .unwrap();
 }
 
 /// The section with code. Everything it refers to must be inside it.
