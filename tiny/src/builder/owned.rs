@@ -99,7 +99,7 @@ impl Window {
 
     fn instructions(self, ssa: &Ssa, block: &Block, edits: &mut Edits, live: &mut u64) {
         // Release a dead result after the whole operation. A call can
-        // produce two results, and unpacking a node ends at Recycle.
+        // produce several results, and unpacking a node ends at Recycle.
         let mut after = wide(block.code.end);
         for j in block.range().rev() {
             let (value, inst) = ssa.code[j];
@@ -107,7 +107,7 @@ impl Window {
             self.release(edits, after, result & !*live);
             *live &= !result;
             match inst {
-                Inst::Second | Inst::Recycle(_) | Inst::Field(_, 1..) => continue,
+                Inst::Second | Inst::Third | Inst::Recycle(_) | Inst::Field(_, 1..) => continue,
                 Inst::Field(node, 0) => self.consume(edits, j, live, &[node]),
                 Inst::Alloc(args, _) | Inst::Call(_, args) | Inst::Host(_, args) => {
                     self.consume(edits, j, live, ssa.args(args));

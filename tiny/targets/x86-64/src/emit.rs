@@ -1,4 +1,4 @@
-//! Private calling convention: first five arguments in registers, results in rax and r14, argc at `[r15]`.
+//! Private calling convention: first five arguments in registers, results in rax, r14 and xmm0, argc at `[r15]`.
 //! Each value gets its own register or frame slot. The caller saves live registers.
 //! One walk over each function, from its end to its start, assigns registers and writes code.
 
@@ -17,6 +17,7 @@ use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
+const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Xmm(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const HEAP_WORDS: i32 = 12;
 
@@ -338,9 +339,9 @@ impl Code {
         {
             self.homes.set(v, Loc::Reg(RAX));
         }
-        for (&v, r) in results.iter().zip([RAX, R14]) {
+        for (&v, to) in results.iter().zip(RESULTS) {
             let from = self.homes.read(v, 0);
-            self.queue(Loc::Reg(r), from);
+            self.queue(to, from);
         }
         self.shuffle();
         code
@@ -497,7 +498,8 @@ impl Code {
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
-            Inst::Second => self.give(value, R14),
+            Inst::Second => self.copy(home, RESULTS[1]),
+            Inst::Third => self.copy(home, RESULTS[2]),
             Inst::Global(slot) => {
                 let offset = -8 * (HEAP_WORDS + i32::from(slot));
                 self.load(value, Rm::Mem(R15, offset));
@@ -646,7 +648,12 @@ fn tail<'a>(f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Option<(Insts<'a>, 
         .iter()
         .enumerate()
         .rev()
-        .filter(|c| !matches!(c.1.1, Inst::Num(_)));
+        .filter(|c| !matches!(c.1.1, Inst::Num(_) | Inst::Record(..)));
+    if let Some(third) = results.get(2)
+        && !matches!(last.next(), Some((_, (v, Inst::Third))) if v == third)
+    {
+        return None;
+    }
     if let Some(second) = results.get(1)
         && !matches!(last.next(), Some((_, (v, Inst::Second))) if v == second)
     {

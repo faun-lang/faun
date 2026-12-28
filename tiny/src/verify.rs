@@ -177,6 +177,7 @@ impl Program {
     fn function(&self, f: &Ssa) -> Check {
         require!(!f.repr.contains(&Repr::PENDING), "an open type");
         require!(f.result(0).is_some(), "the last block must return a value");
+        require!(f.result(3).is_none(), "at most three results");
         let mut all = HashSet::new();
         for b in &f.blocks {
             let values = f.code[b.range()].iter().map(|c| c.0);
@@ -250,36 +251,40 @@ impl Program {
     }
 
     fn instructions(&self, f: &Ssa, code: &[(Val, Inst)], known: &mut HashSet<Val>) -> Check {
-        let mut second = None;
+        let mut pending = [None; 2];
         for &(v, inst) in code {
             let mut valid = true;
             inst.inputs(&f.operands, |x| valid &= known.contains(&x));
             require!(valid, "operand used before its definition in {inst:?}");
             let effect = matches!(inst, Inst::Retain(_) | Inst::Release(_) | Inst::Recycle(_));
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
-            let read = matches!(inst, Inst::Second);
-            require!(
-                read == second.is_some(),
-                "misplaced second result at {inst:?}"
-            );
-            require!(
-                second.is_none_or(|t| fits(t, f.ty(v))),
-                "wrong second result {v:?}"
-            );
+            match (inst, pending) {
+                (Inst::Second, [Some(t), _]) => {
+                    require!(fits(t, f.ty(v)), "wrong second result {v:?}");
+                    pending[0] = None;
+                }
+                (Inst::Third, [None, Some(t)]) => {
+                    require!(fits(t, f.ty(v)), "wrong third result {v:?}");
+                    pending[1] = None;
+                }
+                (Inst::Second | Inst::Third, _) => return Err(format!("misplaced {inst:?}")),
+                (_, [None, None]) => (),
+                _ => return Err(format!("missing call result at {inst:?}")),
+            }
             if !self.fits(f, v, inst) {
                 let mut types = vec![];
                 inst.inputs(&f.operands, |x| types.push(f.ty(x)));
                 return Err(format!("{v:?} = {inst:?} has inputs of types {types:?}"));
             }
-            second = match inst {
-                Inst::Call(id, _) => self.functions[&id.index()].result(1),
-                _ => None,
-            };
+            if let Inst::Call(id, _) = inst {
+                let callee = &self.functions[&id.index()];
+                pending = [callee.result(1), callee.result(2)];
+            }
             if !effect {
                 known.insert(v);
             }
         }
-        require!(second.is_none(), "missing second result");
+        require!(pending == [None, None], "missing call result");
         Ok(())
     }
 
@@ -376,7 +381,7 @@ impl Program {
                         .all(|(&x, p)| is(x, g.ty(p)))
                     && self.returns(callee.index(), f.ty(v))
             }
-            Inst::Second => true, // checked with its call
+            Inst::Second | Inst::Third => true, // checked with the call
         }
     }
 

@@ -184,8 +184,15 @@ impl Ssa {
     /// Whether a block does nothing but pass its parameters on.
     #[must_use]
     pub fn forwards(&self, block: &Block) -> bool {
-        let (true, End::Jump(_, args) | End::Return(args)) = (block.code.is_empty(), block.end)
-        else {
+        // A return can name the parameters as a record and pass them
+        // straight on. No instruction needs the record's address.
+        let empty = block.code.is_empty()
+            || matches!(block.end, End::Return(_))
+                && matches!(
+                    self.code[block.range()],
+                    [(_, Inst::Num(0)), (_, Inst::Record(..))]
+                );
+        let (true, End::Jump(_, args) | End::Return(args)) = (empty, block.end) else {
             return false;
         };
         args.len() == block.params.len()
@@ -287,6 +294,8 @@ pub enum Inst {
     Host(Host, Args),
     /// Second result of the preceding call.
     Second,
+    /// Third result, immediately after the second.
+    Third,
 }
 const _: () = assert!(size_of::<Inst>() == 16 && size_of::<Block>() == 32);
 
@@ -316,7 +325,8 @@ impl Inst {
             | Self::Num(_)
             | Self::Argc
             | Self::Global(_)
-            | Self::Second => {}
+            | Self::Second
+            | Self::Third => {}
         }
     }
 }
