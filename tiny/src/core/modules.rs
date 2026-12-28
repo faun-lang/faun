@@ -227,6 +227,12 @@ fn validate_reached_bodies() {
 #[test]
 fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let source = "export {a}
+                  Row = {value: Nat}
+                  Rows = List(Row)
+                  size : Nat
+                  size = 3
+                  read : Row -> Nat
+                  read(row) -> row.value
                   a(x) -> x + 1
                   b(x) -> (y = a(x) y * 2)
                   c : (Int, Int) -> Int
@@ -239,7 +245,11 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let files = package.index().unwrap();
     let file = &files[0];
     let (_, deferred) = file.unchecked.unwrap();
-    assert_eq!(deferred, 5);
+    assert_eq!(deferred, 6);
+    assert!(
+        file.signature(file.defs[file.names["read"].index()])
+            .is_some()
+    );
     assert!(file.names["b"].index() < deferred);
     assert_eq!(
         file.signature(file.defs[file.names["c"].index()])
@@ -250,6 +260,9 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     );
     build(source).unwrap();
     for bad in [
+        source.replace("value: Nat", "value:"),
+        source.replace("size = 3", "size = 3 +"),
+        source.replace("row.value", "row."),
         source.replace("missing(x)", "(x + )"),
         source.replace("keep(xs, f)", "keep(xs, +)"),
         source.replace("y * 2", "y *"),

@@ -669,27 +669,3 @@ impl<'a> Index<'a> {
         Data::read(text, &ast.tree, decl)
     }
 }
-
-#[test]
-fn defer_functions_after_records_and_constants() {
-    let source = "Row = {value: Nat}
-                  Rows = List(Row)
-                  size : Nat
-                  size = 3
-                  read : Row -> Nat
-                  read(row) -> row.value
-                  main!(h) -> h.exit!(U8.wrap(size))";
-    let package = crate::modules::load("test.fn", source).unwrap();
-    let files = package.index().unwrap();
-    let file = &files[0];
-    assert_eq!(file.unchecked.unwrap().1, 2);
-    let read = file.defs[file.names["read"].index()];
-    assert!(file.signature(read).is_some());
-    for bad in [
-        source.replace("value: Nat", "value:"),
-        source.replace("size = 3", "size = 3 +"),
-        source.replace("row.value", "row."),
-    ] {
-        assert!(crate::compile("test.fn", &bad, std::time::Instant::now()).is_err());
-    }
-}
