@@ -447,6 +447,23 @@ fn no_record_pointer(text: &str) {
 }
 
 #[test]
+fn discard_only_the_call_in_the_wildcard_binding() {
+    let text = "f : Nat -> Nat
+f(n) -> n + 1
+main!(h) -> (
+  x = f(2)
+  _ = x
+  _ = f(3)
+  h.exit!(U8.wrap(x))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let calls = main.code.iter().filter(|c| matches!(c.1, Inst::Call(..)));
+    assert_eq!(calls.count(), 1);
+}
+
+#[test]
 fn pass_list_tail_by_index_and_move_the_accumulator() {
     let text = "fill : (List(Nat), List(Nat)) -> List(Nat)
 fill([], ys) -> ys

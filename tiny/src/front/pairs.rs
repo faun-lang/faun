@@ -2,7 +2,7 @@
 use super::boxed::spread;
 use super::{Arg, DefId, Front, Output, Type, Value};
 use crate::check::{FAILED, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, integer, numerals};
-use crate::ssa::{Val, narrow, wide};
+use crate::ssa::{Inst, Val, narrow, wide};
 use faun_syntax::lex::Kind::{
     CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, TypeIdent, Wild,
 };
@@ -251,7 +251,11 @@ impl Front<'_, '_> {
                 break;
             }
             self.frame.at += width + 1;
+            let first = self.ssa.ssa().code.len();
             let value = self.expr(next)?;
+            if tokens[0].kind == Wild && self.scalar(value.1) {
+                self.discard_call(first, value.0);
+            }
             let end = self.frame.at;
             self.frame.at = start;
             self.pattern(value)?;
@@ -259,5 +263,14 @@ impl Front<'_, '_> {
             self.frame.at = end;
         }
         Some(())
+    }
+
+    // Check the call but discard it before ownership counts its tree arguments.
+    // An earlier binding can also name the last call, as in x = f(y), _ = x.
+    fn discard_call(&mut self, first: usize, result: Val) {
+        let code = &mut self.ssa.edit().code;
+        if code.len() > first && matches!(code.last(), Some((v, Inst::Call(..))) if *v == result) {
+            code.pop();
+        }
     }
 }
