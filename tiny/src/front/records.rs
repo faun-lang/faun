@@ -221,6 +221,13 @@ impl<'a> Front<'a, '_> {
         Some(ty)
     }
 
+    pub(super) fn flat_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+        matches!(t, RECORD..=END_RECORD).then_some(())?;
+        let fields = self.fields(t)?;
+        let plain = |&(name, ty): &(&str, Ty)| !name.is_empty() && scalar(ty);
+        (!fields.is_empty() && fields.iter().all(plain)).then_some(fields)
+    }
+
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         self.files.iter().find_map(|file| {
             file.records

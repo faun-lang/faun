@@ -164,10 +164,15 @@ impl Builder {
         debug_assert!((-SMALL..SMALL).contains(&n));
         self.bind(Inst::Num(n), NUM)
     }
+    pub(crate) fn fields(&self, v: Val) -> Option<Args> {
+        let i = self.records.binary_search_by_key(&v, |r| r.0).ok()?;
+        Some(self.records[i].1)
+    }
+
     #[inline]
     pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
-        if let Ok(i) = self.records.binary_search_by_key(&base, |r| r.0) {
-            return self.ssa.args(self.records[i].1)[index];
+        if let Some(args) = self.fields(base) {
+            return self.ssa.args(args)[index];
         }
         self.bind(Inst::Field(base, narrow(index)), ty)
     }
@@ -367,12 +372,22 @@ impl Builder {
         (no, b): (BlockId, impl IntoIterator<Item = Val>),
         types: impl IntoIterator<Item = Ty>,
     ) -> Val {
+        let (a, b) = (self.arguments(a), self.arguments(b));
+        self.join_args(test, (yes, a), (no, b), types)
+    }
+
+    pub(crate) fn join_args(
+        &mut self,
+        test: Val,
+        (yes, a): (BlockId, Args),
+        (no, b): (BlockId, Args),
+        types: impl IntoIterator<Item = Ty>,
+    ) -> Val {
         let right = self.ssa.blocks.len() - 1;
         let result = Val::new(self.ssa.repr.len());
         for ty in types {
             self.value(ty);
         }
-        let (a, b) = (self.arguments(a), self.arguments(b));
         debug_assert_eq!(a.len(), b.len());
         debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
         let join = self.open_block(narrow(a.len()));

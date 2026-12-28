@@ -624,7 +624,8 @@ impl Front<'_, '_> {
     ) -> Option<Loop> {
         let folding = matches!(op, Fold | FoldRight | Times);
         let base = self.members.len();
-        let record = (folding && self.kind() == Bar && self.flat_record(init.1)).then_some(init.1);
+        let record =
+            (folding && self.flat_record(init.1).is_some() && self.kind() == Bar).then_some(init.1);
         match init.1 {
             _ if record.is_some() => {
                 self.record_members(init.0, init.1)?;
@@ -664,16 +665,6 @@ impl Front<'_, '_> {
     }
 
     // A lambda sees a record. The loop carries its scalar fields like a tuple.
-    fn flat_record(&self, t: Ty) -> bool {
-        matches!(t, RECORD..=END_RECORD)
-            && self.fields(t).is_some_and(|fields| {
-                !fields.is_empty()
-                    && fields
-                        .iter()
-                        .all(|&(name, ty)| !name.is_empty() && crate::check::scalar(ty))
-            })
-    }
-
     fn record_members(&mut self, v: Val, t: Ty) -> Option<Value> {
         let start = self.members.len();
         let fields = self.fields(t)?;

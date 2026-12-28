@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 3, 100
+Step = {i: Nat, x: F64, y: F64}
+advance : Step -> Step
+advance(p) -> {i: p.i + 1, x: p.y, y: p.x + 1.5}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  start = {i: n, x: 2.5, y: 1.0}
+  end = n.times(start, |p|
+    if p.i % 2 == 0 then {x: p.y, y: p.x, i: p.i + 1}
+    else {i: p.i + 1, x: p.x + 0.5, *p}
+  )
+  next = advance(end)
+  prior = [start, end].get(n).ok_or(next)
+  "${end.i} ${end.x.to_fixed(1)} ${next.y.to_fixed(1)} ${prior.x.to_fixed(1)}"
+))
