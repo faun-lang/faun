@@ -334,8 +334,15 @@ impl Code {
                 let (to, from) = self.moves.swap_remove(i);
                 self.copy(to, from);
             } else {
-                // Break a cycle by sending one result through r14.
-                let to = std::mem::replace(&mut self.moves[0].0, Loc::Reg(R14));
+                // Every source is the target of another move. Following them
+                // back leaves any side branch and ends up on a cycle.
+                let source = |i: usize| {
+                    let from = self.moves[i].1;
+                    self.moves.iter().position(|m| m.0 == from).unwrap()
+                };
+                let i = (0..self.moves.len()).fold(0, |i, _| source(i));
+                // Break the cycle by sending one result through r14.
+                let to = std::mem::replace(&mut self.moves[i].0, Loc::Reg(R14));
                 self.copy(to, Loc::Reg(R14));
             }
         }

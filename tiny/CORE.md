@@ -676,14 +676,18 @@ combines two different traversals of an uneven tree.
 Each program may declare one local monomorphic sum type with one empty
 constructor and one constructor taking one to three integer or recursive
 fields. Match the first argument with two consecutive exhaustive clauses.
-Fields can bind names or use `_`. There are no nested patterns or owned
-callback captures.
+Fields can bind names or use `_`. There are no nested patterns. A constant
+cannot contain a node.
 
 An empty value is zero. Nonempty values use 32-byte cells allocated from
 64 KiB mappings. Each cell stores a reference count and a child bitmap.
-A backward walk over SSA blocks moves the last use,
-retains earlier uses and releases unused values on each branch. Opening
-a unique cell transfers its children. Opening a shared one retains them.
+Once every type in a function is known, [a backward walk](src/core/builder/owned.rs)
+over its SSA blocks counts references to the recursive values. In
+`Node(1, t, t)` the walk adds a retain for the first `t` and the second
+takes the reference. If only one arm of an `if` reads `t`, the other
+releases it. A list callback that reads `t` retains it on each step, and the
+loop's exit releases it. Opening a unique cell transfers its children.
+Opening a shared one retains them.
 The free list recycles cells until exit. The runtime traps on an invalid
 count or a nonzero live cell count at exit.
 

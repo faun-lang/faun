@@ -17,6 +17,8 @@ pub(crate) struct Builder {
     /// Whether an instruction depends on such a type.
     pub(crate) undecided: bool,
     edits: owned::Edits,
+    /// Whether the program has a recursive type.
+    pub(crate) trees: bool,
     /// Loops around the current block.
     pub(crate) loops: u32,
     /// Whether a list was copied for an update.
@@ -61,7 +63,7 @@ impl Builder {
 
     /// The function, once every type is known. A queued callee can settle a
     /// type after its caller finishes. `decide` gets a type and whether an
-    /// instruction depends on it.
+    /// instruction depends on it. Recursive values get reference counts.
     pub(crate) fn resolve(
         &mut self,
         mut decide: impl FnMut(Ty, bool) -> Option<Repr>,
@@ -73,12 +75,10 @@ impl Builder {
             }
             self.open.pop();
         }
+        if self.trees {
+            owned::insert(&mut self.ssa, &mut self.edits);
+        }
         Some(&self.ssa)
-    }
-
-    /// Insert reference counts for the recursive values in `params`.
-    pub(crate) fn count_references(&mut self, params: u64, pattern: Option<(u8, u8)>) {
-        owned::insert(&mut self.ssa, &mut self.edits, params, pattern);
     }
 
     pub(crate) const fn ssa(&self) -> &Ssa {

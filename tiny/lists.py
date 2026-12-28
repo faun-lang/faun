@@ -326,6 +326,13 @@ wide(n, a, b, c, d, e, f, g) ->
   if n % 3 == 0 then wide(n - 1, g, a, f, b, e + n, c, d)
   else wide(n - 1, f, g, e, a + b, d, d, c)
 ''')
+    # The first argument to move reads a slot on a cycle but isn't on one.
+    check(stock, tiny, '"${f(n % 9, 1, 2, 3, (4, 5), 6, 7)}"',
+          '''f : (Nat, Nat, Nat, Nat, (Nat, Nat), Nat, Nat) -> Nat
+f(n, a, b, c, (d, e), g, h) ->
+  if n == 0 then a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * g + 7 * h
+  else f(n - 1, g, h, c, (c, g), e, e)
+''')
     # Keep more doubles live than there are XMM registers.
     values = "".join(f"  a{i} = (x + {i}.0) * 0.25\n" for i in range(18))
     total = " + ".join(f"a{i}" for i in range(18))
@@ -457,5 +464,33 @@ step(total, x) -> x is (
 left : (Tree, Int, Int) -> Int
 left(_, x, y) -> x % y
 ''')
+    # The program checks at exit that every node was released once.
+    tree = '''Tree : [Empty, Node(Nat, Tree, Tree)]
+make : Nat -> Tree
+make(n) -> if n == 0 then Empty else Node(n, make(n - 1), make(n - 2))
+total : Tree -> Nat
+total(Empty) -> 0
+total(Node(n, a, b)) -> n + total(a) + total(b)
+last : (Nat, Tree) -> Nat
+last(n, _) -> n
+apply(f, n) -> f(n) + f(n + 1)
+later(n) -> wrap(n)
+wrap(n) -> Node(n, make(n % 6), Empty)
+'''
+    check(stock, tiny, '''k = n % 7
+  _ = make(k)
+  _ = if k > 3 then make(k) else make(2)
+  s = make(k)
+  t = later(k)
+  one = if k > 2 then total(s) else 7
+  both = Node(1, t, Node(k, s, t))
+  grown = List.range(k).fold(Empty, |old, i| Node(i, old, s))
+  kept = List.range(k).fold(s, |old, _| old)
+  nested = List.range(3).map(|i| List.range(k).map(|j| i * j + total(t)).sum()).sum()
+  sums = "${one} ${total(both)} ${total(grown)} ${total(kept)} ${nested}"
+  "${sums} ${apply(|x| x + total(s), k)} ${last(k, both)}"''', tree)
+    many = "".join(f"  t{i} = Node({i % 3}, t{i - 1}, Empty)\n" for i in range(1, 300))
+    check(stock, tiny, "t0 = make(n % 5)\n" + many + '''  "${total(t299)} ${total(t150)} ${if n > 3 then total(t9) else 0}"''', tree)
+    reject(tiny, "( _ = shared 1 )", tree + "shared = make(3)\n")
     reject(tiny, "[1, 2].update(1, |x| True).size()")
     print("list, pair and numeric checks passed")

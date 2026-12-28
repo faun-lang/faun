@@ -74,7 +74,7 @@ class Generator:
 
     def type(self):
         if self.trees:
-            return self.pick(["Int", "Int", "Bool", "Tree"])
+            return self.pick(["Int", "Int", "Bool", "Tree", "Tree", ("Int", "Tree")])
         return self.pick(SCALARS * 2 + LISTS + PAIRS + ["Str", "Shape"])
 
     def limit(self, x, bound, size=LENGTH):
@@ -101,7 +101,7 @@ class Generator:
         shared = [self.conditional, self.block, self.project]
         if any(f[2] == ty for f in self.functions):
             shared += [self.call] * 3
-        if not self.trees:
+        if not isinstance(ty, tuple) or not self.trees:
             shared.append(self.fold)
         if isinstance(ty, tuple):
             own = [self.pair]
@@ -204,6 +204,13 @@ class Generator:
     def fold(self, ty, depth, scope):
         if ty in ("Bool", "Str") or isinstance(ty, tuple) and "List(Nat)" in ty:
             return None
+        if self.trees:
+            # A step can use a tree twice, so its size grows with each one.
+            state, i = self.variable(ty), self.variable("Nat")
+            init, count = self.expr(ty, depth, scope), self.rng.randrange(3)
+            body = self.small(ty, min(depth, 1), [*scope, state, i])
+            return Node(ty, f"List.range({count}).fold(", init, f", |{state}, {i}| ", body, ")",
+                        bound=max(init.bound, SMALL))
         init = self.argument(ty, depth, scope)
         if isinstance(ty, tuple):
             state = [self.variable(t) for t in ty]
@@ -491,8 +498,8 @@ class Generator:
         self.items.append(Node("item", declared, head, base, "\n"))
 
     def match(self, name, result, types, depth):
-        # A clause on a Tree can take only words besides it.
-        rest = ["Int" if t == "Tree" else t for t in types[1:]]
+        # A clause on a Tree binds no pair.
+        rest = ["Int" if isinstance(t, tuple) else t for t in types[1:]]
         params = [self.variable(t) for t in rest]
         tail = "".join(f", {p}" for p in params)
         empty = self.limit(self.expr(result, depth, params), LARGE)
@@ -503,11 +510,8 @@ class Generator:
         for child in fields[1:]:
             args = [y for p in other for y in (", ", p)]
             again = Node(result, f"{name}({child}", *args, ")", bound=LARGE)
-            if result == "Tree":
-                local.append(again)
-            else:
-                local.append(self.variable(result, LARGE))
-                parts += [f"{local[-1]} = ", again, "\n"]
+            local.append(self.variable(result, LARGE))
+            parts += [f"{local[-1]} = ", again, "\n"]
         body = self.limit(self.expr(result, depth, fields + other + local), LARGE)
         types = ["Tree", *rest]
         self.functions.append((name, types, result))
@@ -544,8 +548,6 @@ class Generator:
         body, scope = [], [n]
         for _ in range(self.rng.randrange(1, 5)):
             t = self.type()
-            while self.trees and t == "Tree":
-                t = self.type()
             x = self.expr(t, self.pick([2, 3, 5]), scope)
             v = ([self.variable(u, x.bound) for u in t] if isinstance(t, tuple)
                  else [self.variable(t, x.bound, x.size)])
@@ -553,8 +555,11 @@ class Generator:
             body += [f"  {pattern} = ", x, "\n"]
             scope += v
         if self.trees:
-            total = " + ".join(f"{v}" if v.ty == "Int" else f"{v}.select(1, 0)"
-                               for v in scope[1:])
+            # Reading each tree keeps stock Faun from skipping the work.
+            head += ("total : Tree -> Int\ntotal(Empty) -> 0\n"
+                     "total(Node(x, a, b)) -> x + total(a) + total(b)\n")
+            shown = {"Int": "{}", "Bool": "{}.select(1, 0)", "Tree": "total({})"}
+            total = " + ".join(shown[v.ty].format(v) for v in scope[1:])
             main = Node("item", "main!(h) -> (\n  n = h.args!().size().to_int()\n", *body,
                         f"  h.exit!(U8.wrap({total}))\n)\n")
         else:
@@ -585,8 +590,11 @@ def check(args, text):
         source = root / "main.fn"
         source.write_text(text)
         images = root / "stock", root / "tiny"
-        built = run([args.tiny, "demand", source, "-o", images[1]], capture_output=True,
-                    check=False)
+        try:
+            built = run([args.tiny, "demand", source, "-o", images[1]], capture_output=True,
+                        timeout=10, check=False)
+        except TimeoutExpired:
+            return "crash", "the build doesn't finish"
         if built.returncode != 0:
             error = built.stderr.decode()
             if built.returncode != 1 or "panicked" in error:

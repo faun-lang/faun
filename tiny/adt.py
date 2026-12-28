@@ -165,7 +165,6 @@ def reject(args):
         ("size(left)", "size(0)"),
         ("Node(left, right)", "Node(left)"),
         ("Node(tree(depth - 1), tree(depth - 1))", "Node(Empty)"),
-        ("size(left)", "List.range(4).map(|x| size(left)).sum()"),
     ]
     with TemporaryDirectory() as work:
         path, image = Path(work) / "test.fn", Path(work) / "run"

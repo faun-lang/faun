@@ -282,12 +282,6 @@ impl<'a> Front<'a, '_> {
             return None;
         };
         self.types.unify(t, DATA)?;
-        for a in &args[1..] {
-            if let Arg::Data(t) = *a {
-                let ty = self.types.root(t);
-                (ty == BOOL || integer(ty) || self.types.undecided(ty)).then_some(())?;
-            }
-        }
         let first = (d.start() + 2, d.second());
         let second = (d.second() + 2, d.end());
         let node_first = self.frame.file.tokens[first.0].text(self.frame.file.source) == data.node;
@@ -564,6 +558,10 @@ impl<'a> Front<'a, '_> {
                 self.instances[id].state |= self.constants;
             }
             let ty = self.types.root(t);
+            if self.data.is_some() && (ty == DATA || ty > LAST) {
+                // Nothing would release the constant at exit.
+                return self.types.fail("unsupported recursive constant");
+            }
             self.types.field(ty, true)?;
             let slot = self.instances[id].state & !STARTED;
             return Some((Arg::Data(ty), self.ssa.bind(Inst::Global(slot), ty)));
@@ -701,7 +699,7 @@ impl<'a> Front<'a, '_> {
             return self.types.fail(format!("unknown name {name}"));
         };
         match arg {
-            Arg::Data(t) => self.local_value(t, v),
+            Arg::Data(t) => Some((v, t)),
             Arg::Callback(def) => self.call(def, None, next),
             Arg::Pair(..) => unreachable!("pair parameters are bound as locals"),
         }
@@ -709,19 +707,6 @@ impl<'a> Front<'a, '_> {
 
     fn push_slots(&mut self, first: Val, count: usize) {
         self.inputs.extend((0..count).map(|i| first + i));
-    }
-
-    fn local_value(&mut self, t: Ty, v: Val) -> Option<Value> {
-        let ty = self.types.root(t);
-        if self.data.is_some()
-            && self.ssa.loops != 0
-            && (ty == DATA || ty > LAST && !self.types.undecided(ty))
-        {
-            return self
-                .types
-                .fail("cannot capture an owned value in a list callback");
-        }
-        Some((v, t))
     }
 
     // A specialized callback is known statically. Only its free variables travel
@@ -818,7 +803,7 @@ impl<'a> Front<'a, '_> {
                     self.push_slots(slot, self.slots(arg));
                     return Some(arg);
                 };
-                self.local_value(t, slot)?
+                (slot, t)
             } else {
                 self.expr(next)?
             };
