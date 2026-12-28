@@ -435,32 +435,17 @@ impl Code {
             Some(p) if p < params => used |= 1 << p.min(31),
             Some(_) => {}
         };
-        // Loops inside this one choose first.
-        for nested in [true, false] {
-            let mut inner = usize::MAX;
-            for i in (header..=index).rev() {
-                let block = &f.blocks[i];
-                if let End::Jump(to, _) = block.end
-                    && to.index() <= i
-                    && i != index
-                {
-                    inner = inner.min(to.index());
+        for i in (header..=index).rev() {
+            let block = &f.blocks[i];
+            for (_, inst) in &f.code[block.range()] {
+                inst.inputs(&f.operands, &mut read);
+            }
+            match block.end {
+                End::Branch(v, ..) => read(v),
+                End::Jump(_, args) | End::Return(args) if i != index => {
+                    f.args(args).iter().copied().for_each(&mut read);
                 }
-                if (i >= inner) == nested {
-                    for (_, inst) in &f.code[block.range()] {
-                        inst.inputs(&f.operands, &mut read);
-                    }
-                    match block.end {
-                        End::Branch(v, ..) => read(v),
-                        End::Jump(_, args) | End::Return(args) if i != index => {
-                            f.args(args).iter().copied().for_each(&mut read);
-                        }
-                        _ => {}
-                    }
-                }
-                if i == inner {
-                    inner = usize::MAX;
-                }
+                _ => {}
             }
         }
         used
