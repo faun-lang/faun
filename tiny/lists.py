@@ -43,6 +43,24 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''seed = {cells: [[{items: [1], id: 0}]], last: {id: 0, items: [2]}}
+  grid = List.range(n).fold(seed, |g, i| (
+    cell = {items: [i, i + 1], id: i}
+    {cells: [[cell], [g.last]], last: {id: i, *cell}}
+  ))
+  a = grid.cells.flatten().map(|c| c.items.sum()).sum()
+  "${a} ${grid.last.id} ${grid.last.items.sum()} ${seed.last.items.sum()}"''',
+          '''Cell = {id: Nat, items: List(Nat)}
+Grid = {last: Cell, cells: List(List(Cell))}
+''')
+    check(stock, tiny, '''xs = List.repeat([1, 2], 3)
+  ys = xs.update(n % 3, .append(n))
+  (old, zs) = ys.replace(n, [9])
+  "${xs.flatten().sum()} ${ys.flatten().sum()} ${old.sum()} ${zs.flatten().sum()}"''')
+    check(stock, tiny, '''xs = List.range(n).map(|i| i % 3 == 0)
+  (old, ys) = xs.replace(n / 2, True)
+  picked = List.range(11).step_by(n)
+  "${xs.count(|x| x)} ${ys.count(|x| x)} ${old.select(1, 0)} ${picked.sum()}"''')
     check(stock, tiny, '''counters = make(n)
   "${counters.words.sum()} ${counters.limits.sum()}"''',
           '''Counters = {words: List(U32), limits: List(U16)}
