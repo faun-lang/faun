@@ -112,7 +112,7 @@ pub(crate) fn index<'a>(
     path: &'a Path,
     record_base: Ty,
 ) -> Option<Index<'a>> {
-    use faun_syntax::lex::Kind::{KwIs, KwReturn, LParen};
+    use faun_syntax::lex::Kind::{Char, Decimal, KwIs, KwReturn, LParen, StrText};
     let mut file = Index::new(source, tokens, base, record_base);
     let mut depth = 0usize;
     let mut signature = None;
@@ -121,9 +121,11 @@ pub(crate) fn index<'a>(
     // The next argument delimiter at the same depth ends the lambda.
     let mut active: Vec<(usize, usize)> = vec![];
     let mut parameters = false;
+    let mut literals = false;
     for i in 1..tokens.len() {
         let prev = tokens[i - 1].kind;
         match tokens[i].kind {
+            Char | Decimal | StrText => literals = true,
             // A final else closes a guard. Let the grammar settle nested cases.
             faun_syntax::lex::Kind::KwElse => guarded = false,
             CallParen | LParen | LBracket | LBrace => depth += 1,
@@ -212,6 +214,10 @@ pub(crate) fn index<'a>(
         lambdas.retain(|&d| file.enclosing(d).is_some());
         file.read(tokens, None, path, lambdas).ok()?;
     } else {
+        // Batches already check every token. Comments can contain directional controls.
+        if literals || !source.is_ascii() {
+            faun_syntax::validate_tokens(tokens, source).ok()?;
+        }
         file.lambda_start = file.defs.len();
         file.defs.extend(lambdas);
     }

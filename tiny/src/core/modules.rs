@@ -274,6 +274,21 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
 }
 
 #[test]
+fn reject_bad_literals_in_deferred_bodies() {
+    for bad in [
+        r#""\q""#,
+        r#""a${1}\q""#,
+        r"'\q'",
+        "1e10001",
+        "1 # \u{202e}",
+    ] {
+        let source = format!("unused(x) -> {bad}\nmain!(h) -> h.exit!(1)");
+        let expected = syntax(Path::new("test.fn"), &source).unwrap_err();
+        assert_eq!(build(&source).unwrap_err(), expected);
+    }
+}
+
+#[test]
 fn interleaved_directives_still_use_the_full_grammar() {
     let source = "f(x) -> x export {f} main!(h) -> h.exit!(1)";
     let package = load("test.fn", source).unwrap();
