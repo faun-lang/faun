@@ -136,9 +136,6 @@ pub(super) struct Types {
     pub(super) error: Option<String>,
 }
 impl Types {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
     /// A type that function `owner` decides.
     pub(super) fn fresh(&mut self, owner: usize) -> Ty {
         self.var(narrow(owner), false)
@@ -161,13 +158,9 @@ impl Types {
     pub(super) fn open(&mut self, t: Ty) -> Ty {
         if t == NUM { self.numeral(0) } else { t }
     }
-    /// Whether a type was made for a numeral. Its uses can have decided it.
-    pub(super) fn numeral_at(&self, t: Ty) -> bool {
+    /// A variable that started as a numeral. On a root its type is still open.
+    pub(super) fn undecided(&self, t: Ty) -> bool {
         variable(t) && self.vars[slot(t)].numeral
-    }
-    /// Whether only its uses decide the type of an integer.
-    pub(super) fn undecided(&self, root: Ty) -> bool {
-        self.numeral_at(root)
     }
     pub(super) fn owner(&self, root: Ty) -> usize {
         wide(self.vars[slot(root)].owner)
@@ -193,7 +186,10 @@ impl Types {
         }
     }
     #[inline]
-    pub(super) fn root(&mut self, mut t: Ty) -> Ty {
+    pub(super) fn root(&mut self, t: Ty) -> Ty {
+        if t <= LAST { t } else { self.find(t) }
+    }
+    fn find(&mut self, mut t: Ty) -> Ty {
         while t > LAST {
             let parent = self.parent(t);
             if parent == t {
@@ -401,11 +397,10 @@ impl Types {
     }
 
     fn operand(&mut self, a: Ty, b: Ty) -> Option<Ty> {
-        if a == b && a <= LAST {
-            return Some(a);
-        }
         let (a, b) = (self.root(a), self.root(b));
         match (a, b) {
+            _ if a == b => return Some(a),
+            (NUM, t) | (t, NUM) if integer(t) => return Some(t),
             (EMPTY, t @ (TEXTS | INTS..=END_LIST)) | (t @ (TEXTS | INTS..=END_LIST), EMPTY) => {
                 return Some(t);
             }

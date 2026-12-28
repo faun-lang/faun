@@ -179,7 +179,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         spill: vec![],
         consumers: vec![],
         locals: vec![],
-        types: Types::new(),
+        types: Types::default(),
         library: &patterns::Library::default(),
         loaded: vec![],
         heads: vec![0; n],
@@ -374,7 +374,7 @@ impl<'a> Front<'a, '_> {
         if arg == prior {
             return true;
         }
-        let numeral = |a, p| a == p || a == NUM && p > LAST && self.types.numeral_at(p);
+        let numeral = |a, p| a == p || a == NUM && self.types.undecided(p);
         match (arg, prior) {
             (Arg::Data(a), Arg::Data(p)) => {
                 numeral(a, p) || {
