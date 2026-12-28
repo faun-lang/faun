@@ -72,6 +72,7 @@ def compare(args, writer, name, workload, parameter):
         text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(count))
     lines = len(text.splitlines())
     images = {}
+    sizes = {}
     modes = [("demand", args)]
     for i, path in enumerate(args.baseline, 1):
         label = "base-demand" if i == 1 else f"base{i}-demand"
@@ -86,9 +87,12 @@ def compare(args, writer, name, workload, parameter):
                 with TemporaryDirectory() as work:
                     image, timing = compile_one(compiler, "demand", source, Path(work) / mode)
                     measure(args, [image], status)
-                    group = compiler.tiny
+                    # An unresolved return type can delay emission of a caller.
+                    # Check size across signatures and bytes within each source.
+                    group = (compiler.tiny, kind)
                     data = Path(image).read_bytes()
-                    if data != images.setdefault(group, data):
+                    if (len(data) != sizes.setdefault(compiler.tiny, len(data))
+                            or data != images.setdefault(group, data)):
                         raise ValueError("unexpected change in generated code", name, kind, mode)
                     if trial:
                         samples[mode].append(timing[0])

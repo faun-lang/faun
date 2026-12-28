@@ -1,0 +1,2 @@
+delta(x) -> x - 9
+main!(h) -> h.exit!(U8.wrap(delta(Int.of_nat(h.args!().size()))))

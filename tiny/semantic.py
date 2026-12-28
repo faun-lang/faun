@@ -54,6 +54,7 @@ with TemporaryDirectory() as work:
                           f"main!(h) -> h.exit!(U8.wrap({call}))\n")
         reject(source)
     for invalid in ("main!(h) -> h.exit!(U8.wrap(List.range(2).size(,)))",
+                    "main!(h) -> h.exit!(U8.wrap(True))",
                     "two : Int -> (Int, Int)\ntwo(x) -> (y = x y, x)\nmain!(h) -> ((a, b) = two(3) h.exit!(U8.wrap(a+b)))",
                     "f() -> 1 main!(h) -> h.exit!(U8.wrap(f()))",
                     "unused(x) -> x + main!(h) -> h.exit!(1)",

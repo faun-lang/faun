@@ -1180,6 +1180,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {
         let t = self.types.root(t);
+        self.types.unify(t, NUM)?;
         let number = if t == NUM {
             self.ssa.number(v)
         } else {
@@ -1193,9 +1194,6 @@ impl<'a> Front<'a, '_> {
                 _ => -1,
             };
             return Some((self.ssa.bind(Inst::Num(n & mask), out), out));
-        }
-        if !integer(t) {
-            self.types.unify(t, NAT)?;
         }
         Some((self.ssa.binary(Bin::To, v, v, out), out))
     }
