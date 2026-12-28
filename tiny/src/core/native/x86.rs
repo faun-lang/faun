@@ -128,30 +128,33 @@ impl Code {
         self.put([prefix]);
     }
 
+    // Emit the displacement and return the addressing mode for ModR/M.
+    fn displacement(&mut self, base: u8, offset: i32) -> u8 {
+        if offset == 0 && base & 7 != 5 {
+            return 0;
+        }
+        self.immediate(offset);
+        if i8::try_from(offset).is_ok() {
+            0x40
+        } else {
+            0x80
+        }
+    }
+
     pub(super) fn encode(&mut self, rex: u8, opcode: u16, reg: u8, rm: Rm) {
-        let (base, index, mut mode, offset) = match rm {
-            Rm::Reg(r) => (r, 0, 0xc0, 0),
-            Rm::Mem(r, n) => (r, 0, 0, n),
-            Rm::Index(r, i, _, n) => (r, i, 0, n),
-            Rm::Const(_) | Rm::Image => (5, 0, 0, 0),
-        };
-        match rm {
-            Rm::Reg(_) => {}
+        let (base, index, mode) = match rm {
+            Rm::Reg(r) => (r, 0, 0xc0),
+            Rm::Mem(r, n) => (r, 0, self.displacement(r, n)),
+            Rm::Index(r, i, _, n) => (r, i, self.displacement(r, n)),
             Rm::Const(_) | Rm::Image => {
                 self.out.word(u64::try_from(self.data.len()).unwrap(), 4);
                 self.literals.push(narrow(self.out.position()));
                 if let Rm::Const(n) = rm {
                     self.data.extend(n.to_le_bytes());
                 }
+                (5, 0, 0) // RIP-relative
             }
-            Rm::Mem(..) | Rm::Index(..) => {
-                if offset != 0 || base & 7 == 5 {
-                    let short = i8::try_from(offset).is_ok();
-                    mode = if short { 0x40 } else { 0x80 };
-                    self.immediate(offset);
-                }
-            }
-        }
+        };
         let rex = rex | reg >> 3 << 2 | index >> 3 << 1 | base >> 3;
         let (mut word, mut len) = (0, 0);
         let mut push = |byte: u8| {
