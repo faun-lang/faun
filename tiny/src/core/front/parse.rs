@@ -56,10 +56,13 @@ impl<'a> Front<'a, '_> {
         }
         if self.frame.file.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
-            if let Some((env, slots)) = self.captures.get(self.instances[self.frame.id].def.index())
+            if let Some((env, slots)) = self
+                .closures
+                .captures
+                .get(self.instances[self.frame.id].def.index())
             {
                 let mut slot = Val::new(self.frame.arity - wide(*slots));
-                for &(name, arg) in &self.environment[wide(env.start)..wide(env.end)] {
+                for &(name, arg) in &self.closures.environment[wide(env.start)..wide(env.end)] {
                     self.locals.push((name, arg, slot));
                     slot = slot + self.slots(arg);
                 }
@@ -723,7 +726,7 @@ impl<'a> Front<'a, '_> {
                 self.available(t.text(file.source), self.locals.len())?;
             }
         }
-        let start = self.environment.len();
+        let start = self.closures.environment.len();
         let base = self.inputs.len();
         for i in bar + 1..tokens.len() {
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
@@ -732,21 +735,23 @@ impl<'a> Front<'a, '_> {
             let name = tokens[i].text(file.source);
             // Parameters cannot shadow locals, so only a local can be captured.
             if let Some((mut arg, v)) = self.binding(name)
-                && !self.environment[start..].iter().any(|&(n, _)| n == name)
+                && !self.closures.environment[start..]
+                    .iter()
+                    .any(|&(n, _)| n == name)
             {
                 if let Arg::Data(t) = arg {
                     let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
                     arg = Arg::Data(self.types.root(t));
                 }
-                self.environment.push((name, arg));
+                self.closures.environment.push((name, arg));
                 self.push_slots(v, self.slots(arg));
             }
         }
-        if start < self.environment.len() {
+        if start < self.closures.environment.len() {
             def = self.capture(def, start, self.inputs.len() - base)?;
         }
-        self.lambdas.push(def);
+        self.closures.uses.push(def);
         self.frame.at = d.end();
         Some(Arg::Callback(def))
     }
@@ -754,18 +759,21 @@ impl<'a> Front<'a, '_> {
     // The same lambda can close over different values in different specializations.
     fn capture(&mut self, source: DefId, start: usize, slots: usize) -> Option<DefId> {
         let mut def = source;
-        if let Some((prior, _)) = self.captures.get(source.index())
+        if let Some((prior, _)) = self.closures.captures.get(source.index())
             && !prior.is_empty()
         {
             let mut variants = 0;
             for id in std::iter::once(source).chain(
-                self.variants
+                self.closures
+                    .variants
                     .iter()
                     .filter_map(|&(id, d)| (d == source).then_some(id)),
             ) {
-                let (r, _) = &self.captures[id.index()];
-                if self.environment[wide(r.start)..wide(r.end)] == self.environment[start..] {
-                    self.environment.truncate(start);
+                let (r, _) = &self.closures.captures[id.index()];
+                if self.closures.environment[wide(r.start)..wide(r.end)]
+                    == self.closures.environment[start..]
+                {
+                    self.closures.environment.truncate(start);
                     return Some(id);
                 }
                 variants += 1;
@@ -775,13 +783,13 @@ impl<'a> Front<'a, '_> {
             }
             def = DefId::new(self.heads.len())?;
             self.heads.push(0);
-            self.variants.push((def, source));
+            self.closures.variants.push((def, source));
         }
-        if self.captures.len() <= def.index() {
-            self.captures.resize(self.heads.len(), (0..0, 0));
+        if self.closures.captures.len() <= def.index() {
+            self.closures.captures.resize(self.heads.len(), (0..0, 0));
         }
-        let range = start.try_into().ok()?..self.environment.len().try_into().ok()?;
-        self.captures[def.index()] = (range, slots.try_into().ok()?);
+        let range = start.try_into().ok()?..self.closures.environment.len().try_into().ok()?;
+        self.closures.captures[def.index()] = (range, slots.try_into().ok()?);
         Some(def)
     }
 
@@ -944,7 +952,7 @@ impl<'a> Front<'a, '_> {
             if self.initializing {
                 return self.types.fail("unresolved constant dependency");
             }
-            self.pending = true;
+            self.frame.pending = true;
         }
         if self.records
             || matches!(
