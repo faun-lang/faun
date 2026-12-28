@@ -441,14 +441,12 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.value(a);
                 self.ssa.value(b);
             }
-            Arg::Callback(def) => self.capture_parameters(def),
-        }
-    }
-
-    fn capture_parameters(&mut self, def: DefId) {
-        if let Some(c) = self.closures.get(&def) {
-            for i in c.env.clone() {
-                self.parameter(self.environment[wide(i)].1);
+            Arg::Callback(def) => {
+                if let Some(c) = self.closures.get(&def) {
+                    for i in c.env.clone() {
+                        self.parameter(self.environment[wide(i)].1);
+                    }
+                }
             }
         }
     }
@@ -463,9 +461,17 @@ impl<'a, 's> Front<'a, 's> {
         for i in inst.args() {
             self.parameter(self.args[i]);
         }
-        self.capture_parameters(def);
-        let arity = self.ssa.entry();
-        self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
+        let base = self.locals.len();
+        if file.tokens[d.start()].kind == faun_syntax::lex::Kind::Bar {
+            for i in self.closures[&def].env.clone() {
+                let (name, arg) = self.environment[wide(i)];
+                self.locals
+                    .push((name, arg, Val::new(self.ssa.ssa().repr.len())));
+                self.parameter(arg);
+            }
+        }
+        self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
+        self.frame.outer = self.locals.len();
         // Give each owned field one name, including across repeated projections.
         if self.records
             && let Some((slot, t)) = self.state_arg(id)

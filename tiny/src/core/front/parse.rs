@@ -61,14 +61,6 @@ impl<'a> Front<'a, '_> {
         }
         if self.frame.file.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
-            let c = &self.closures[&self.instances[self.frame.id].def];
-            let mut slot = Val::new(self.frame.arity - wide(c.slots));
-            for i in c.env.clone() {
-                let (name, arg) = self.environment[wide(i)];
-                self.locals.push((name, arg, slot));
-                slot = slot + self.slots(arg);
-            }
-            self.frame.outer = self.locals.len();
             self.params(0)?;
             self.eat(Bar)?;
             let body = self.expr(EXPR_DEPTH)?;
@@ -756,19 +748,18 @@ impl<'a> Front<'a, '_> {
     fn capture(&mut self, source: DefId, start: usize, slots: usize) -> Option<DefId> {
         let mut id = source;
         for _ in 0..256 {
-            let Some(c) = self.closures.get_mut(&id) else {
-                let env = start.try_into().ok()?..self.environment.len().try_into().ok()?;
-                let slots = slots.try_into().ok()?;
-                self.closures.insert(
-                    id,
-                    super::Closure {
+            use std::collections::hash_map::Entry;
+            let c = match self.closures.entry(id) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    e.insert(super::Closure {
                         source,
                         next: None,
-                        env,
-                        slots,
-                    },
-                );
-                return Some(id);
+                        env: start.try_into().ok()?..self.environment.len().try_into().ok()?,
+                        slots: slots.try_into().ok()?,
+                    });
+                    return Some(id);
+                }
             };
             if self.environment[wide(c.env.start)..wide(c.env.end)] == self.environment[start..] {
                 self.environment.truncate(start);
