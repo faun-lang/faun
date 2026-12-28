@@ -28,14 +28,9 @@ advance:
   mov [r15+cursor], r14
   ret
 grow:
-  push rdi
-  push rsi
-  push rdx
-  push rcx
-  push r8
-  push r9
-  push r10
-  push r11
+  .irp reg, rdi,rsi,rdx,rcx,r8,r9,r10,r11
+    push \reg
+  .endr
   mov eax, 9
   xor edi, edi
   mov esi, 65536
@@ -44,14 +39,9 @@ grow:
   mov r8, -1
   xor r9d, r9d
   syscall
-  pop r11
-  pop r10
-  pop r9
-  pop r8
-  pop rcx
-  pop rdx
-  pop rsi
-  pop rdi
+  .irp reg, r11,r10,r9,r8,rcx,rdx,rsi,rdi
+    pop \reg
+  .endr
   test rax, rax
   js invalid
   lea r14, [rax+65536]
