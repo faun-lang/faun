@@ -547,9 +547,8 @@ impl Builder {
 
     /// Start the block that follows any of these failed checks. Return the
     /// first block after the current one.
-    pub(crate) fn otherwise(&mut self, failed: impl ExactSizeIterator<Item = BlockId>) -> BlockId {
+    pub(crate) fn otherwise(&mut self, failed: impl Iterator<Item = BlockId>) -> BlockId {
         let first = BlockId::new(self.ssa.blocks.len());
-        let several = failed.len() > 1;
         for block in failed {
             let edge = self.start();
             let End::Branch(_, _, no) = &mut self.ssa.blocks[block.index()].end else {
@@ -558,7 +557,7 @@ impl Builder {
             *no = edge;
         }
         // A block has either one branch to it or any number of jumps.
-        if several {
+        if self.ssa.blocks.len() > first.index() + 1 {
             let next = self.start();
             for edge in &mut self.ssa.blocks[first.index()..next.index()] {
                 edge.end = End::Jump(next, Args::default());

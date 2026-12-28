@@ -4,7 +4,7 @@
 //! If it fails, the next clause runs, so all of a clause's failed checks lead
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
-use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member};
+use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member, signature::Bindings};
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, TEXTS,
@@ -35,8 +35,8 @@ impl Failed {
         self.first.is_none()
     }
 
-    fn blocks(&self) -> Vec<BlockId> {
-        self.first.iter().chain(&self.rest).copied().collect()
+    fn blocks(&self) -> impl Iterator<Item = BlockId> {
+        self.first.iter().chain(&self.rest).copied()
     }
 
     pub(super) fn append(&mut self, other: Self) {
@@ -171,7 +171,7 @@ impl<'a> Front<'a, '_> {
             return self.types.fail("a test that can't fail");
         }
         self.known.truncate(failed.known);
-        Some(self.ssa.otherwise(failed.blocks().into_iter()))
+        Some(self.ssa.otherwise(failed.blocks()))
     }
 
     /// Clauses of a function. The first one starts at the current token.
@@ -1023,7 +1023,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Build a value from fields that are already checked.
-    fn build(&mut self, c: &Constructor<'a>, fields: &[Val], ty: Ty) -> Option<Value> {
+    fn build(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Option<Value> {
         if fields.is_empty() {
             let tag = SHARED | i64::from(c.index);
             return Some((self.ssa.literal([tag], ty), ty));
@@ -1031,7 +1031,7 @@ impl<'a> Front<'a, '_> {
         (fields.len() < 511).then_some(())?;
         let words = i64::try_from(fields.len()).ok()? + 1;
         let tag = self.ssa.int(c.index.into());
-        let slots = std::iter::once(tag).chain(fields.iter().copied());
+        let slots = std::iter::once(tag).chain(fields.iter().map(|f| f.0));
         if !self.is_linked(c.ty) {
             return Some((self.ssa.record(slots, 0, c.ty), ty));
         }
@@ -1058,7 +1058,7 @@ impl<'a> Front<'a, '_> {
                 fields.push(if generic {
                     self.expr(next)?
                 } else {
-                    let t = self.schema(c, t, &[])?;
+                    let t = self.schema(c.ty, t, None, &mut vec![])?;
                     (self.typed(t, next)?, t)
                 });
             }
@@ -1067,7 +1067,6 @@ impl<'a> Front<'a, '_> {
         if generic {
             return self.construct_from(c, &fields);
         }
-        let fields: Vec<_> = fields.iter().map(|f| f.0).collect();
         self.build(c, &fields, c.ty)
     }
 
@@ -1096,15 +1095,15 @@ impl<'a> Front<'a, '_> {
     pub(super) fn construct_from(&mut self, c: &Constructor<'a>, args: &[Value]) -> Option<Value> {
         (args.len() == c.fields.len()).then_some(())?;
         let args: Vec<_> = args.iter().map(|&v| self.boxed(v)).collect::<Option<_>>()?;
-        let mut fields = Vec::with_capacity(args.len());
         let ty = if self.types.is_generic(c.ty) {
             self.types.fresh()
         } else {
             c.ty
         };
-        for (i, v) in args.into_iter().enumerate() {
+        let mut params = self.parameters_of(c.ty, ty)?;
+        for (&field, &v) in c.fields.iter().zip(&args) {
             // An earlier field can decide the type of a later one.
-            let expected = self.field_types(c, ty)?[i];
+            let expected = self.schema(c.ty, field, None, &mut params);
             let mut actual = self.types.root(v.1);
             // A later use can still decide the numbers in a tuple.
             let tuple = self.types.has_arguments(actual);
@@ -1115,7 +1114,7 @@ impl<'a> Front<'a, '_> {
                     if !tuple {
                         actual = self.settle(v, NUM)?;
                     }
-                    self.infer(c, i, ty, actual)?;
+                    self.schema(c.ty, field, Some(actual), &mut params)?;
                 }
                 Some(t) if actual == EMPTY && self.types.root(t) > LAST => {
                     let list = self.types.empty_list();
@@ -1128,45 +1127,39 @@ impl<'a> Front<'a, '_> {
                     self.types.argument(actual, t)?;
                 }
             }
-            fields.push(v.0);
-        }
-        if fields.is_empty() {
-            self.field_types(c, ty)?;
         }
         self.types.layout(ty);
         let ty = self.types.root(ty);
-        self.build(c, &fields, ty)
-    }
-
-    /// Find the parameters of a type from the type of one of its fields.
-    fn infer(&mut self, c: &Constructor<'a>, field: usize, t: Ty, actual: Ty) -> Option<()> {
-        let args = self.types.arguments(t, c.ty)?;
-        let mut bindings = args.into_iter().map(Some).collect();
-        let file = self.home(c.ty)?;
-        let declared = file.schema_type(c.fields[field]);
-        self.resolve(&file.all_types(), declared, Some(actual), &mut bindings)?;
-        Some(())
+        self.build(c, &args, ty)
     }
 
     /// The types of a constructor's fields in a value of type `t`. One is
     /// missing if it's a list whose items could still have any type.
     pub(super) fn field_types(&mut self, c: &Constructor<'a>, t: Ty) -> Option<Vec<Option<Ty>>> {
-        let args = if self.types.is_generic(c.ty) {
-            self.types.arguments(t, c.ty)?
-        } else {
-            self.types.unify(t, c.ty)?;
-            vec![]
-        };
-        Some(c.fields.iter().map(|&t| self.schema(c, t, &args)).collect())
+        let mut args = self.parameters_of(c.ty, t)?;
+        let fields = c
+            .fields
+            .iter()
+            .map(|&t| self.schema(c.ty, t, None, &mut args));
+        Some(fields.collect())
     }
 
-    fn schema(&mut self, c: &Constructor<'a>, t: Ty, args: &[Ty]) -> Option<Ty> {
+    fn parameters_of(&mut self, template: Ty, t: Ty) -> Option<Bindings> {
+        if self.types.is_generic(template) {
+            let args = self.types.arguments(t, template)?;
+            Some(args.into_iter().map(Some).collect())
+        } else {
+            self.types.unify(t, template)?;
+            Some(vec![])
+        }
+    }
+
+    fn schema(&mut self, ty: Ty, t: Ty, actual: Option<Ty>, args: &mut Bindings) -> Option<Ty> {
         if t < SCHEMA {
             return Some(t);
         }
-        let file = self.home(c.ty)?;
-        let mut bindings = args.iter().map(|&t| Some(t)).collect();
-        self.resolve(&file.all_types(), file.schema_type(t), None, &mut bindings)
+        let file = self.home(ty)?;
+        self.resolve(&file.all_types(), file.schema_type(t), actual, args)
     }
 }
 
