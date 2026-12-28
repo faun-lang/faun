@@ -291,6 +291,7 @@ python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --census
 python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks
 python3 tiny/text.py "$stock" "$tiny"
 python3 tiny/lists.py "$stock" "$tiny"
+python3 tiny/ownership.py "$stock" "$tiny"
 ```
 
 Here `../faun` is a separate checkout of main. The census prints the
@@ -353,23 +354,55 @@ All concrete SSA representations still fit in one byte. Boolean lists
 now use one word per element and share the ordinary list operations.
 Integer sorting uses stable bytewise passes over indices.
 
-Word-list updates start with a defensive copy. Each numeric list in
-the initial fold state also gets its own copy, even for a read-only fold.
-For a function taking and returning an array, the ownership check can
-remove the copy when the input is unique and dead after the update.
-The check tracks the first 128 SSA values and keeps the copy when it
-cannot prove uniqueness.
-Appending to a unique buffer doubles its capacity when it fills.
+### Who can update a list
+
+Dijkstra keeps its distances and heap in a record. A step can replace one
+entry in each list. Copying both lists at every step makes the cost of
+one update depend on the size of the graph.
+
+The [ownership check](src/core/front/update.rs) starts with defensive
+copies. It checks which arguments and results can share storage, then
+walks the blocks backwards to find final uses. It tracks the first 128
+SSA values. Higher values keep their copies. A loop borrows its captures
+for the entire body. A loop parameter can own a buffer when both the
+initial value and the value on the back edge give it exclusive access.
+
+A function can take a list and an element of the same list. The element
+cannot contain the outer list because the checker closes each record
+layout before use. Transferring the outer buffer leaves the elements
+shared. A prefix can reuse that buffer by changing its length.
+
+Two scalar lists of distinct types can travel together through a fold.
+For a record the check requires distinct list types, each containing
+scalars or records of scalars. The other arguments must rule out aliases
+to those buffers. Each field of the incoming record has one SSA value,
+so a later read through the record also keeps that field alive. The
+compiler keeps copies when a buffer escapes to another aggregate.
+
+For a table of initially empty rows the compiler can recognize a chain
+of checked updates that each append a scalar to one row. It checks that
+each step writes back to the index it read and that no old row or table
+escapes. The fold copies the table once and retains each changed row.
+
+### Reclaiming loop allocations
 
 For an array or record accumulator the compiler saves the allocation
 list before entering the loop. The next state keeps reachable records
 and arrays alive. Four bits per field describe the number of list
 layers and whether they end in records. The runtime follows these
 pointers and marks their links before walking back to the checkpoint.
-Each record size has a separate slab pool. Arrays of up to 29 words
-share another pool.
-The allocator recycles larger arrays of the same size. Each 4 KiB slab
-has a free list and a link to the next slab with space. Other temporary
+
+For a record of independent lists the runtime can keep the list buffers
+and all recently allocated records of scalars. This saves a walk over
+the heap for each edge in Dijkstra. It traces the contents instead when
+more than one allocation per 32 mutable list elements has accumulated
+since the checkpoint. An `each!` loop that only prints can reclaim
+temporary storage after each iteration.
+
+Records and arrays of up to 125 words share slab pools by allocation
+size. Short arrays round up to a power of two including the header.
+Each 4 KiB slab has a free list and a link to the next slab with space.
+The allocator recycles larger arrays of the same size. Other temporary
 arrays can live until process exit.
 
 `Nat`, `Int` and bytes share a machine representation. Byte wrapping is
@@ -377,8 +410,8 @@ explicit. Subtraction saturates at zero for known natural operands,
 including range indices, list sizes and declared natural parameters.
 Numeric inference remains incomplete. Lists of integers and naturals
 share one type, so reading a natural back from a list can lose this
-distinction. The prototype also lacks general closures and ownership
-analysis.
+distinction. The prototype also lacks general closures. Ownership of nested
+aggregates still depends on the shapes above.
 
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
