@@ -319,7 +319,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--csv", type=Path, help="save every sample")
-    parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
+    parser.add_argument("--cpu", type=int, help="the CPU to run on, on Linux",
+                        default=max(getattr(os, "sched_getaffinity", lambda _: {0})(0)))
     commands = parser.add_subparsers(required=True)
     command = commands.add_parser("programs")
     command.add_argument("tiny", type=Path)
