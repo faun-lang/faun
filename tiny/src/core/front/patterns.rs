@@ -80,13 +80,12 @@ impl Front<'_, '_> {
     fn list_items(&mut self, next: u16) -> Option<Value> {
         let mark = self.ssa.mark();
         let base = self.inputs.len();
-        let mut t = EMPTY;
         let mut item = NUM;
         let mut link = NUM; // of the lists in it
         while self.kind() != RBracket && self.kind() != Star {
             let (x, u) = self.expr(next)?;
             let u = self.types.root(u);
-            if t == EMPTY {
+            if self.inputs.len() == base {
                 item = u;
                 link = self.link(x);
             } else if matches!(u, INTS..=ROWS | EMPTY) {
@@ -94,15 +93,16 @@ impl Front<'_, '_> {
             } else if u != NUM || item != NUM {
                 item = self.types.common(item, u)?;
             }
-            t = self.list_type(item)?;
             self.inputs.push(x);
             if self.eat(Comma).is_none() {
                 break;
             }
         }
-        if matches!(t, NUMS | RECORDS..=END_RECORDS) {
-            link = item;
-        }
+        let (mut t, mut link) = if self.inputs.len() == base {
+            (EMPTY, NUM)
+        } else {
+            self.list_layout(item, link)?
+        };
         let tail = if self.eat(Star).is_some() {
             let v = self.expr(next)?;
             let mut tail = self.materialize(v);
@@ -115,37 +115,29 @@ impl Front<'_, '_> {
         } else {
             None
         };
-        self.finish_list(mark, base, t, link, tail)
+        let dst = self.finish_list(mark, base, t, tail)?;
+        Some(self.with_items(dst, t, link))
     }
 
-    fn finish_list(
-        &mut self,
-        mark: usize,
-        base: usize,
-        t: Ty,
-        link: Ty,
-        tail: Option<Val>,
-    ) -> Option<Value> {
+    fn finish_list(&mut self, mark: usize, base: usize, t: Ty, tail: Option<Val>) -> Option<Val> {
         let values = &self.inputs[base..];
-        let len = values.len();
-        if let Some(tail) = tail
-            && len <= 1
-        {
-            let head = values.first().copied();
-            self.inputs.truncate(base);
-            let list = head.map_or(tail, |x| self.ssa.host(Host::Cons, &[x, tail], t));
-            return Some(self.with_items(list, t, link));
-        }
-        if tail.is_none()
-            && let Some(dst) = self.ssa.pack(mark, values, t)
-        {
-            self.inputs.truncate(base);
-            self.bounds.insert(dst, Length::Exact(len));
-            return Some(self.with_items(dst, t, link));
-        }
-        let dst = self.array(base, t)?;
-        let list = tail.map_or(dst, |v| self.ssa.host(Host::Concat, &[dst, v], t));
-        Some(self.with_items(list, t, link))
+        let dst = match (tail, values) {
+            (Some(rest), []) => rest,
+            (Some(rest), &[x]) => self.ssa.host(Host::Cons, &[x, rest], t),
+            (Some(rest), _) => {
+                let dst = self.array(base, t)?;
+                return Some(self.ssa.host(Host::Concat, &[dst, rest], t));
+            }
+            (None, _) => {
+                let Some(dst) = self.ssa.pack(mark, values, t) else {
+                    return self.array(base, t);
+                };
+                self.bounds.insert(dst, Length::Exact(values.len()));
+                dst
+            }
+        };
+        self.inputs.truncate(base);
+        Some(dst)
     }
 
     pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {

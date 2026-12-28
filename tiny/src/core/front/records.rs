@@ -66,24 +66,22 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The type of field `i` in a record, and of the numerals in it.
-    fn field_type(&mut self, t: Ty, i: usize) -> Option<(Ty, Ty)> {
+    fn field_type(&mut self, t: Ty, i: usize, declared: Ty) -> (Ty, Ty) {
         let root = self.types.root(t);
-        let layout = self.types.layout(root);
-        let declared = self.fields(layout)?[i].1;
         if !Types::is_open(root) {
-            return Some((declared, NUM));
+            return (declared, NUM);
         }
         let link = self.types.open_field(root, i);
         let link = self.types.root(link);
         let Some((list, layers)) = inner(declared) else {
-            return Some((link, NUM));
+            return (link, NUM);
         };
         let list = if self.types.undecided(link) {
             NUMS
         } else {
             list
         };
-        Some((list + layers * STRIDE, link))
+        (list + layers * STRIDE, link)
     }
 
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
@@ -99,7 +97,6 @@ impl<'a> Front<'a, '_> {
                 break;
             }
             let name = self.take(Ident)?;
-            (values[..count].iter().all(|x| x.0 != name)).then_some(())?;
             if self.eat(Colon).is_none() {
                 matches!(self.kind(), Comma | RBrace).then_some(())?;
                 self.frame.at -= 1;
@@ -111,7 +108,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.eat(RBrace)?;
-        let values = &values[..count];
+        let values = &mut values[..count];
         let file = self.frame.file;
         let ty = match (owner, spread) {
             (Some(t), None) | (None, Some((_, t))) => t,
@@ -130,7 +127,7 @@ impl<'a> Front<'a, '_> {
     fn fill_record(
         &mut self,
         ty: Ty,
-        values: &[(&str, Value)],
+        values: &mut [(&str, Value)],
         spread: Option<Value>,
         infer: bool,
     ) -> Option<Value> {
@@ -139,14 +136,17 @@ impl<'a> Front<'a, '_> {
         let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
         let dst = self.allocate_record(ty, fields)?;
-        let mut held = Vec::new();
+        let mut held = Vec::with_capacity(if infer { fields.len() } else { 0 });
         for (i, &(name, t)) in fields.iter().enumerate() {
-            let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
+            // Consume one initializer per declared field. Duplicates are left over.
+            let value = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {
                 count -= 1;
+                values.swap(j, count);
+                let (v, u) = values[count].1;
                 if infer {
                     held.push((self.holds((v, u), t)?, leaf(t)));
                 } else {
-                    let (t, link) = self.field_type(ty, i)?;
+                    let (t, link) = self.field_type(ty, i, t);
                     if inner(t).is_some() {
                         self.lists((v, u), t, link)?;
                     } else {
@@ -209,8 +209,9 @@ impl<'a> Front<'a, '_> {
 
     fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<(usize, Value)> {
         let layout = self.types.layout(t);
-        let i = self.fields(layout)?.iter().position(|f| f.0 == name)?;
-        let (ty, link) = self.field_type(t, i)?;
+        let fields = self.fields(layout)?;
+        let i = fields.iter().position(|f| f.0 == name)?;
+        let (ty, link) = self.field_type(t, i, fields[i].1);
         let field = self.project_slot(v, i, ty);
         Some((i, self.with_items(field, ty, link)))
     }
