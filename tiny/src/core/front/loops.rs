@@ -1,10 +1,9 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::{
-    BOOL, BYTES, DOUBLES, DWORDS, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS,
-    LAST, LONGS, NAT, NATS, NUM, NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, SHORTS, STRIDE, TEXT,
-    TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals,
-    payload,
+    BOOL, BYTES, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FLAGS, INT, INTS, LAST, NAT, NUM,
+    NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty,
+    Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
 };
 use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
@@ -17,36 +16,17 @@ use faun_syntax::lex::Kind::{
 pub(crate) const fn item(t: Ty) -> Option<Ty> {
     Some(match t {
         ROWS => EMPTY,
-        RANGE | NATS => NAT,
-        INTS => INT,
-        BYTES => U8,
-        SHORTS => U16,
-        DWORDS => U32,
-        LONGS => U64,
-        NUMS => NUM,
-        DOUBLES => F64,
-        FLAGS => BOOL,
+        RANGE => NAT,
         TEXTS => TEXT,
-        RECORDS..=END_RECORDS => t - RECORDS + RECORD,
-        t if t > END_RECORDS && t <= END_LIST => t - STRIDE,
+        INTS..=END_LIST => t - STRIDE,
         _ => return None,
     })
 }
 pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
     Some(match t {
         EMPTY => ROWS,
-        INT => INTS,
-        NAT => NATS,
-        U8 => BYTES,
-        U16 => SHORTS,
-        U32 => DWORDS,
-        U64 => LONGS,
-        NUM => NUMS,
-        F64 => DOUBLES,
-        BOOL => FLAGS,
         TEXT => TEXTS,
-        RECORD..=END_RECORD => t - RECORD + RECORDS,
-        INTS..=END_LIST if t + STRIDE <= END_LIST => t + STRIDE,
+        INT..=END_LIST if t + STRIDE <= END_LIST => t + STRIDE,
         _ => return None,
     })
 }
@@ -56,31 +36,34 @@ pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
 impl Front<'_, '_> {
     /// The type of the items that a list has from now on.
     pub(super) fn item(&mut self, v: Val, t: Ty) -> Option<Ty> {
-        if t != EMPTY && !numerals(t) {
-            let link = self.types.root(self.link(v));
-            let record = Types::is_open(link) && matches!(t, RECORDS..=END_RECORDS);
-            return if record { Some(link) } else { item(t) };
+        if matches!(t, RECORDS..=END_RECORDS)
+            && let link = self.types.root(self.link(v))
+            && Types::is_open(link)
+        {
+            return Some(link);
         }
-        let types = &mut self.types;
-        let link = *self.items.entry(v).or_insert_with(|| types.numeral());
-        if matches!(t, NUMS | EMPTY) {
-            Some(link)
-        } else {
-            item(t)
+        if t == EMPTY || numerals(t) {
+            let link = *self.items.entry(v).or_insert_with(|| self.types.numeral());
+            if matches!(t, NUMS | EMPTY) {
+                return Some(link);
+            }
         }
+        item(t)
     }
 
     pub(super) fn read(&mut self, (v, t): Value, at: Val) -> Option<Value> {
+        if t == RANGE {
+            return Some((at, NAT));
+        }
         let ty = self.item(v, t)?;
         let x = self.ssa.read(v, at, ty);
         Some(self.with_items(x, ty, self.link(v)))
     }
 
-    /// An index that is only used to find an element.
     fn index(&mut self, next: u16) -> Option<Val> {
-        let mark = self.ssa.position();
+        let mark = self.ssa.mark();
         let at = self.typed(NAT, next)?;
-        self.ssa.loosen(at, mark);
+        self.ssa.index(mark, at);
         Some(at)
     }
 
@@ -106,15 +89,17 @@ impl Front<'_, '_> {
         (v, t)
     }
 
-    /// Give a new list its type after storing `item` in it.
+    /// A list of integers or records takes its constraint from the element
+    /// itself. Deeper lists carry the element's existing constraint.
+    pub(super) fn list_layout(&mut self, item: Ty, link: Ty) -> Option<(Ty, Ty)> {
+        let list = self.list_type(item)?;
+        let direct = matches!(list, NUMS | RECORDS..=END_RECORDS);
+        Some((list, if direct { item } else { link }))
+    }
+
     fn list_with(&mut self, v: Val, (x, t): Value) -> Option<Value> {
-        let list = self.list_type(t)?;
+        let (list, link) = self.list_layout(t, self.link(x))?;
         self.ssa.refine(v, list);
-        let link = if matches!(list, NUMS | RECORDS..=END_RECORDS) {
-            t
-        } else {
-            self.link(x)
-        };
         Some(self.with_items(v, list, link))
     }
 
@@ -136,8 +121,11 @@ impl Front<'_, '_> {
             }
             return Some(self.types.layout(t));
         }
+        let Some(&link) = self.items.get(&v) else {
+            return Some(t);
+        };
         if !numerals(t) {
-            let link = self.types.root(self.link(v));
+            let link = self.types.root(link);
             if Types::is_open(link) {
                 if inner(expected).is_some() && t == expected {
                     self.types.unify(link, leaf(expected))?;
@@ -147,24 +135,17 @@ impl Front<'_, '_> {
             }
             return Some(t);
         }
-        self.settle_items(v, t, expected)
+        self.settle_items(t, link, expected)
     }
 
     /// The type of a list that has contained only numerals.
-    fn settle_items(&mut self, v: Val, t: Ty, expected: Ty) -> Option<Ty> {
-        let Some(&link) = self.items.get(&v) else {
-            return Some(t);
-        };
-        if let Some((list, _)) = inner(expected)
-            && let Some(item) = item(list)
-            && integer(item)
-        {
-            self.types.unify(link, item)?;
-        } else {
-            let root = self.types.root(link);
-            if self.types.undecided(root) {
-                self.types.unify(root, NAT)?;
-            }
+    fn settle_items(&mut self, t: Ty, link: Ty, expected: Ty) -> Option<Ty> {
+        let root = self.types.root(link);
+        let target = leaf(expected);
+        if expected != target && integer(target) {
+            self.types.unify(root, target)?;
+        } else if self.types.undecided(root) {
+            self.types.unify(root, NAT)?;
         }
         Some(t - NUMS + list_of(self.types.root(link))?)
     }
@@ -179,17 +160,16 @@ impl Front<'_, '_> {
         };
         if list >= RECORDS {
             // A list without a link has the declared types.
-            let mut link = None;
-            for (t, x) in [(u, self.link(value)), (t, other)] {
-                if inner(t).is_some() {
-                    let x = if x == NUM { leaf(ty) } else { x };
-                    link = Some(match link {
-                        Some(y) => self.types.common(x, y)?,
-                        None => x,
-                    });
-                }
-            }
-            return Some((ty, link?));
+            let declared = |x| if x == NUM { leaf(ty) } else { x };
+            let link = match (inner(u), inner(t)) {
+                (None, None) => return None,
+                (None, _) => declared(other),
+                (_, None) => declared(self.link(value)),
+                _ => self
+                    .types
+                    .common(declared(other), declared(self.link(value)))?,
+            };
+            return Some((ty, link));
         }
         if list > NUMS {
             return Some((ty, NUM));
@@ -222,16 +202,6 @@ impl Front<'_, '_> {
         }
         self.types.unify(ty, u)?;
         Some((ty, ty))
-    }
-}
-
-impl Front<'_, '_> {
-    fn element(&mut self, v: Val, list: Ty, at: Val, ty: Ty) -> Val {
-        if list == RANGE {
-            at
-        } else {
-            self.ssa.read(v, at, ty)
-        }
     }
 
     pub(super) fn list(&mut self, op: Op, next: u16) -> Option<Value> {
@@ -273,21 +243,13 @@ impl Front<'_, '_> {
             _ => (v, t),
         };
         let t = self.types.root(t);
-        if op == Append && t == EMPTY {
-            let x = self.expr(next)?;
-            self.end_args()?;
-            let list = self.list_type(x.1)?;
-            let copy = self.copy_list(v, list);
-            let update = self.ssa.host(Host::Append, &[copy, x.0], list);
-            return self.list_with(update, x);
-        }
-
         let xs = (v, t);
-        if matches!(op, Keep | Drop | Slice | SplitAt | Concat) {
-            return self.sublist(xs, op, next);
-        }
-        // The receiver of `times` counts the steps.
-        let ty = if op == Times { NAT } else { self.item(v, t)? };
+        let ty = match op {
+            Times => NAT, // The receiver counts the steps.
+            Append if t == EMPTY => return self.extend_or_swap(xs, op, next),
+            Keep | Drop | Slice | SplitAt | Concat => return self.sublist(xs, op, next),
+            _ => self.item(v, t)?,
+        };
         if op == Flatten && matches!(ty, INTS..=END_LIST) {
             self.end_args()?;
             let list = self.ssa.host(Host::Flatten, &[v], ty);
@@ -334,15 +296,19 @@ impl Front<'_, '_> {
             self.eat(Comma)?;
             let j = self.typed(NAT, next)?;
             self.end_args()?;
-            let list = self.copy_list(v, t);
+            let list = self.copy_buffer(v, t);
             let update = self.ssa.host(Host::Swap, &[list, i, j], t);
             return Some(self.with_items(update, t, self.link(v)));
         }
         let x = self.expr(next)?;
         self.end_args()?;
-        let (item, link) = self.with((v, t), x)?;
-        let t = self.list_type(item)?;
-        let list = self.copy_list(v, t);
+        let (item, link) = if t == EMPTY {
+            (x.1, self.link(x.0))
+        } else {
+            self.with((v, t), x)?
+        };
+        let (t, link) = self.list_layout(item, link)?;
+        let list = self.copy_buffer(v, t);
         let update = self.ssa.host(Host::Append, &[list, x.0], t);
         Some(self.with_items(update, t, link))
     }
@@ -359,12 +325,13 @@ impl Front<'_, '_> {
             let (ty, link) = self.with((v, t), new)?;
             self.ssa.refine(old.0, ty);
             let no = self.ssa.start();
+            if self.ssa.loops > 0 && yes.index() + 1 == no.index() && matches!(ty, INTS..=FLAGS) {
+                self.ssa.row_updates += 1;
+            }
             // The update ignores a missing element. Keep both arms in the same register class.
-            let missing = if ty == F64 {
-                self.ssa.bind(Inst::Num(0), F64)
-            } else {
-                self.ssa.int(0)
-            };
+            let missing = self
+                .ssa
+                .bind(Inst::Num(0), if ty == F64 { F64 } else { NUM });
             let x = self.ssa.join(test, (yes, [new.0]), (no, [missing]), [ty]);
             self.with_items(x, ty, link)
         } else {
@@ -372,21 +339,23 @@ impl Front<'_, '_> {
         };
         self.end_args()?;
         let (item, link) = self.with((v, t), x)?;
-        let found = (op == Replace).then(|| {
-            let n = self.bound(v);
-            let test = self.ssa.binary(Bin::Lt, at, n, BOOL);
-            let old = self.ssa.branch(
-                test,
-                item,
-                |s, yes| if yes { s.read(v, at, item) } else { x.0 },
-            );
-            self.with_items(old, item, link)
-        });
+        let found = (op == Replace).then(|| self.replaced(v, at, item, link, x.0));
         let t = self.list_type(item)?;
-        let list = self.copy_list(v, t);
+        let list = self.copy_buffer(v, t);
         let new = self.ssa.host(Host::SetWord, &[list, at, x.0], t);
         let new = self.with_items(new, t, link);
         found.map_or(Some(new), |old| self.pair(old, new))
+    }
+
+    fn replaced(&mut self, v: Val, at: Val, item: Ty, link: Ty, fallback: Val) -> Value {
+        let n = self.bound(v);
+        let test = self.ssa.binary(Bin::Lt, at, n, BOOL);
+        let old = self.ssa.branch(
+            test,
+            item,
+            |s, yes| if yes { s.read(v, at, item) } else { fallback },
+        );
+        self.with_items(old, item, link)
     }
 
     fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
@@ -447,11 +416,7 @@ impl Front<'_, '_> {
         let dst = self.ssa.host(Host::Array, &[zero, count], NUMS);
         let (header, i) = self.ssa.loop_start(count, zero, []);
         let at = self.ssa.binary(Bin::Mul, i, step, NAT);
-        let x = if t == RANGE {
-            (at, NAT)
-        } else {
-            self.read((v, t), at)?
-        };
+        let x = self.read((v, t), at)?;
         self.ssa.store(dst, i, x.0);
         self.ssa.loop_end(header, i, []);
         self.list_with(dst, x)
@@ -466,7 +431,7 @@ impl Front<'_, '_> {
         self.types.binary(cmp, ty, ty)?;
         let zero = self.ssa.int(0);
         let (header, i) = self.ssa.loop_start(bound, zero, [(fallback, ty)]);
-        let x = self.element(v, t, i, ty);
+        let x = self.read((v, t), i)?.0;
         let first = self.ssa.binary(Bin::Eq, i, zero, BOOL);
         let better = self.ssa.binary(cmp, x, i + 1, BOOL);
         let take = self.ssa.binary(Bin::Or, first, better, BOOL);
@@ -554,7 +519,7 @@ struct Loop {
     acc: Value,
     output: Option<Val>,
     checkpoint: Option<Val>,
-    rows: Option<(usize, Val)>,
+    rows: Option<(usize, Val, usize)>,
     fields: Option<(Vec<Value>, Vec<usize>)>,
 }
 
@@ -689,26 +654,24 @@ impl Front<'_, '_> {
             PAIR if matches!(op, RunningFold | MapWithState) => return None,
             _ => None,
         };
-        // The steps decide the type of a state that starts as a numeral.
-        for x in fields.iter_mut().flat_map(|f| &mut f.0) {
-            x.1 = self.types.open(x.1);
-        }
-        let (a, b) = self.fold_slots(init);
-        let a = (a.0, self.types.open(a.1));
-        let b = b.map(|b| (b.0, self.types.open(b.1)));
-        let array = |t| matches!(t, RECORD..=ROWS | EMPTY);
-        let checkpoint = (fields.is_some()
-            || op == TryEach
-            || array(self.types.layout(a.1))
-            || b.is_some_and(|b| array(self.types.layout(b.1))))
-        .then(|| [a.1, b.map_or(U64, |b| b.1)].map(|t| self.types.layout(t)))
-        .filter(|types| !types.iter().any(|&t| self.is_linked(t)))
-        .map(|_| self.ssa.host(Host::Checkpoint, &[], U64));
-        let rows = self.row_slot(a, b).filter(|_| folding);
-        let state = fields.as_ref().map(|(xs, _)| xs.as_slice());
-        let (header, i) = self.loop_header((a, b), state, op, (bound, zero), rows.is_some());
-        let rows = rows.map(|slot| (slot, self.ssa.host(Host::Checkpoint, &[], U64)));
-        let acc = self.accumulator(i, a, b, &mut fields)?;
+        // Use consecutive slots for all accumulators. Only tuples need heap storage.
+        let sources = self.split(init).map_or([init, init], Into::into);
+        let mut pair = sources;
+        let slots = match &mut fields {
+            Some((xs, _)) => xs.as_mut_slice(),
+            None if init.1 == PAIR => &mut pair[..],
+            None => &mut pair[..1],
+        };
+        let dynamic = init.1 == TUPLE || op == TryEach;
+        let checkpoint = self.restores(slots, dynamic).then(|| self.ssa.checkpoint());
+        let rows = self.row_slot(slots).filter(|_| folding);
+        let (header, i) = self.loop_header(slots, op, bound, zero, rows.is_some(), &sources);
+        let rows = rows.map(|slot| (slot, self.ssa.checkpoint(), self.ssa.row_updates));
+        let acc = match fields.as_ref() {
+            Some((xs, groups)) => self.tuple(xs, groups)?,
+            None if init.1 == PAIR => self.pair(pair[0], pair[1])?,
+            None => pair[0],
+        };
         Some(Loop {
             header,
             i,
@@ -722,40 +685,48 @@ impl Front<'_, '_> {
         })
     }
 
-    fn row_slot(&self, a: Value, b: Option<Value>) -> Option<usize> {
-        match (a, b) {
-            ((_, ROWS), None) => Some((a.0, 1)),
-            ((_, ROWS), Some((_, t))) if self.scalar(t) => Some((a.0, 1)),
-            ((_, t), Some((v, ROWS))) if self.scalar(t) => Some((v, 2)),
-            _ => None,
+    /// Whether each step can free what it allocated. Only the collector can
+    /// free values that link to others of their type.
+    fn restores(&mut self, slots: &mut [Value], mut dynamic: bool) -> bool {
+        let mut linked = false;
+        for (_, t) in slots {
+            *t = self.types.open(*t);
+            let layout = self.types.layout(*t);
+            dynamic |= matches!(layout, RECORD..=ROWS | EMPTY);
+            linked |= self.is_linked(layout);
         }
-        .filter(|&(v, _)| empty_rows(self.ssa.ssa(), v))
-        .map(|(_, slot)| slot)
+        dynamic && !linked
+    }
+
+    fn row_slot(&self, slots: &[Value]) -> Option<usize> {
+        let (v, slot) = match *slots {
+            [(v, ROWS)] => (v, 1),
+            [(v, ROWS), (_, t)] if self.scalar(t) => (v, 1),
+            [(_, t), (v, ROWS)] if self.scalar(t) => (v, 2),
+            _ => return None,
+        };
+        empty_rows(self.ssa.ssa(), v).then_some(slot)
     }
 
     fn loop_header(
         &mut self,
-        (a, b): (Value, Option<Value>),
-        fields: Option<&[Value]>,
+        slots: &mut [Value],
         op: Op,
-        (bound, zero): (Val, Val),
+        bound: Val,
+        zero: Val,
         rows: bool,
+        sources: &[Value; 2],
     ) -> (BlockId, Val) {
-        // Each loop slot starts with its own copy, even in a fold over (xs, xs).
-        let mut initial = |(v, t): Value| {
-            if matches!(self.types.root(t), INTS..=FLAGS) || t == ROWS && rows {
-                (self.copy_list(v, t), t)
-            } else if matches!(t, RECORD..=END_RECORD)
-                && matches!(op, Fold | FoldRight | Times)
-                && b.is_none()
-                && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t)
+        // Each list slot needs a distinct copy, even for a fold over (xs, xs).
+        let state = slots.len() == 1 && matches!(op, Fold | FoldRight | Times);
+        for (v, t) in &mut *slots {
+            if matches!(self.types.root(*t), INTS..=FLAGS)
+                || *t == ROWS && rows
+                || state && self.owns_state(*t)
             {
-                (self.copy_state(v, t), t)
-            } else {
-                (v, t)
+                *v = self.copy_buffer(*v, *t);
             }
-        };
-        let (first, second) = (initial(a), b.map(initial));
+        }
         // A singleton is already sorted and never calls its key function.
         let trips = if op == SortOn {
             let one = self.ssa.int(1);
@@ -764,38 +735,19 @@ impl Front<'_, '_> {
         } else {
             bound
         };
-        match (second, fields) {
-            (Some(second), _) => self.ssa.loop_start(trips, zero, [first, second]),
-            (_, Some(xs)) => self.ssa.loop_start(trips, zero, xs),
-            _ => self.ssa.loop_start(trips, zero, [first]),
-        }
-    }
-
-    fn accumulator(
-        &mut self,
-        i: Val,
-        a: Value,
-        b: Option<Value>,
-        fields: &mut Option<(Vec<Value>, Vec<usize>)>,
-    ) -> Option<Value> {
-        for (slot, (v, t)) in std::iter::once((i + 1, a)).chain(b.map(|b| (i + 2, b))) {
-            let t = self.types.root(t);
-            if self.open(v, t) {
-                self.item(v, t);
-                self.with_items(slot, t, self.link(v));
+        let (header, i) = self.ssa.loop_start(trips, zero, &*slots);
+        for (n, (v, t)) in slots.iter_mut().enumerate() {
+            let slot = i + 1 + n;
+            let t = self.types.root(*t);
+            if let Some(&(source, _)) = sources.get(n)
+                && self.open(source, t)
+            {
+                self.item(source, t);
+                self.with_items(slot, t, self.link(source));
             }
+            *v = slot;
         }
-        let acc = if let Some((xs, groups)) = fields {
-            for (n, x) in xs.iter_mut().enumerate() {
-                x.0 = i + 1 + n;
-            }
-            self.tuple(xs, groups)?
-        } else if let Some(b) = b {
-            self.pair((i + 1, a.1), (i + 2, b.1))?
-        } else {
-            (i + 1, a.1)
-        };
-        Some(acc)
+        (header, i)
     }
 
     fn loop_item(&mut self, input: Input, op: Op, i: Val) -> Option<Value> {
@@ -811,7 +763,7 @@ impl Front<'_, '_> {
             let offset = self.ssa.binary(Bin::Mul, i, width, U64);
             let block = self.ssa.host(Host::Sublist, &[v, offset, width], t);
             self.with_items(block, t, self.link(v))
-        } else if matches!(t, RANGE | NAT | EMPTY) {
+        } else if matches!(t, NAT | EMPTY) {
             (at, NAT)
         } else {
             self.read((v, t), at)?
@@ -861,8 +813,8 @@ impl Front<'_, '_> {
         }
         if op == Sum {
             ty = self.types.open(ty);
+            self.list_type(ty)?;
         }
-        self.list_type(ty)?;
         self.finish_fusion(body, (x.0, ty), op, filters)
     }
 
@@ -1061,10 +1013,13 @@ impl Front<'_, '_> {
         let Loop {
             header, i, rows, ..
         } = *body;
-        if let Some((slot, step)) = rows
+        if let Some((slot, step, before)) = rows
             && let (table, other) = if slot == 1 { (x, y) } else { (y, x) }
             && self.scalar(other.1)
             && matches!(item(self.types.layout(table.1)), Some(INTS..=FLAGS))
+            && let updates = self.ssa.row_updates - before
+            && updates > 0
+            && self.ssa.ssa().blocks.len() == header.index() + 2 + 3 * updates
             && append_rows(self.ssa.edit(), header, i + slot, table.0, mark).is_some()
         {
             // The original checkpoint becomes the shape of one numeric list.
@@ -1086,11 +1041,17 @@ impl Front<'_, '_> {
         Some(t)
     }
 
+    // The frame already established which argument owns its fields.
+    fn owns_state(&self, t: Ty) -> bool {
+        matches!(t, RECORD..=END_RECORD)
+            && self.ssa.ssa().repr.get(self.frame.state.index()) == Some(&Repr::of(t))
+    }
+
     fn restore(&mut self, mark: Val, x: Value, y: Value) {
         for (v, t) in [x, y] {
             let t = self.types.layout(t);
             let shape = super::records::shape(t);
-            if shape == 8 && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t) {
+            if self.owns_state(t) {
                 self.ssa.host(Host::KeepState, &[v, mark], U64);
             } else if shape > 1 {
                 let kind = self.ssa.int(shape);
@@ -1172,48 +1133,59 @@ fn empty_rows(f: &Ssa, v: Val) -> bool {
         if matches!(def(f.args(a)[0]), Some(Inst::Literal(i, j)) if i == j))
 }
 
-// Prove an unbroken chain of checked row appends. Each update reads a row
-// only to append one scalar and writes it back to the same slot. No earlier
-// version may escape. The accumulator then owns every row across the back edge.
+// Every straight-line update adds three blocks. If those account for
+// the entire body, each read and write uses the same checked index.
+// Prove that the updates form one chain and no old row or table escapes.
 fn append_rows(f: &mut Ssa, header: BlockId, mut table: Val, out: Val, one: Val) -> Option<()> {
     let start = header.index() + 1;
-    let body = &f.blocks[start..];
-    let (changes, tail) = body[1..].as_chunks::<3>();
-    (!changes.is_empty() && tail.is_empty()).then_some(())?;
-    let mut edits = Vec::with_capacity(changes.len());
-    let layout = f.repr[out.index()];
-    let mut before = &body[0];
-    let mut from = before.range().start;
-    for [_, _, join] in changes {
-        let i = start + edits.len() * 3;
-        let (test, pass) = row_branch(f, i)?;
-        let (at, row, middle, append, set, next) = row_write(f, i, table, pass)?;
-        let [
-            prefix @ ..,
-            (len, Inst::Length(base)),
-            (cond, Inst::Binary(Bin::Lt, index, n)),
-        ] = f.code.get(from..before.range().end)?
+    let mut from = f.blocks[start].range().start;
+    let mut edits = Vec::new();
+    for arm in (start + 1..f.blocks.len()).step_by(3) {
+        let yes = &f.blocks[arm];
+        let (
+            End::Jump(_, pass),
+            [
+                (row, Inst::Read(source, _)),
+                middle @ ..,
+                (copy, Inst::Host(Host::Copy, args)),
+                (new, Inst::Host(Host::Append, append)),
+            ],
+        ) = (yes.end, &f.code[yes.range()])
         else {
             return None;
         };
-        ((*base, *cond, *index, *n) == (table, test, at, *len) && f.repr[table.index()] == layout)
+        (*source == table
+            && f.args(*args) == [*row]
+            && f.args(*append)[0] == *copy
+            && f.args(pass) == [*new])
+        .then_some(())?;
+        let prefix = &f.code[from..yes.range().start];
+        let unique = |code| unshared(f, code, *row, table);
+        (unique(prefix) && unique(middle) && f.repr[table.index()] == f.repr[out.index()])
             .then_some(())?;
-        // An extra use could save an alias to this row or any earlier table.
-        let mut shared = false;
-        for &(_, op) in prefix.iter().chain(middle) {
-            op.inputs(&f.operands, |v| {
-                shared |= v == row || f.repr.get(v.index()) == Some(&layout);
-            });
-        }
-        (!shared).then_some(())?;
-        edits.push((table, append, pass, set));
+        from = f.blocks[arm + 2].range().start + 2;
+        let (next, Inst::Host(Host::SetWord, set)) = f.code[from - 1] else {
+            return None;
+        };
+        edits.push((table, *append, pass, set));
         table = next;
-        before = join;
-        from = join.range().start + 2;
     }
     (out == table && from == f.code.len()).then_some(())?;
     apply_row_edits(f, start, edits, one);
     Some(())
+}
+
+fn unshared(f: &Ssa, code: &[(Val, Inst)], row: Val, table: Val) -> bool {
+    let layout = f.repr[table.index()];
+    code.iter().all(|&(_, op)| {
+        let mut shared = false;
+        if !matches!(op, Inst::Length(_)) {
+            op.inputs(&f.operands, |v| {
+                shared |= v == row || f.repr.get(v.index()) == Some(&layout);
+            });
+        }
+        !shared
+    })
 }
 
 fn apply_row_edits(f: &mut Ssa, start: usize, edits: Vec<(Val, Args, Args, Args)>, one: Val) {
@@ -1234,50 +1206,4 @@ fn apply_row_edits(f: &mut Ssa, start: usize, edits: Vec<(Val, Args, Args, Args)
         f.blocks[yes + 2].code.start += 1;
         f.operands[set.range().start] = old;
     }
-}
-
-fn row_branch(f: &Ssa, i: usize) -> Option<(Val, Args)> {
-    let [before, yes, no, _] = &f.blocks[i..i + 4] else {
-        return None;
-    };
-    let (End::Branch(test, left, right), End::Jump(target, pass), End::Jump(other, skip)) =
-        (before.end, yes.end, no.end)
-    else {
-        return None;
-    };
-    let arms = [left.index(), right.index(), target.index()];
-    let same = matches!(f.code[no.range()], [(v, Inst::Num(_))] if f.args(skip) == [v]);
-    (arms == [i + 1, i + 2, i + 3] && target == other && same).then_some(())?;
-    Some((test, pass))
-}
-
-type RowWrite<'a> = (Val, Val, &'a [(Val, Inst)], Args, Args, Val);
-fn row_write(f: &Ssa, i: usize, table: Val, pass: Args) -> Option<RowWrite<'_>> {
-    let yes = &f.blocks[i + 1];
-    let join = &f.blocks[i + 3];
-    let &[
-        (row, Inst::Read(source, at)),
-        ref middle @ ..,
-        (copy, Inst::Host(Host::Copy, copy_row)),
-        (new, Inst::Host(Host::Append, append)),
-    ] = &f.code[yes.range()]
-    else {
-        return None;
-    };
-    let j = join.range().start;
-    let [
-        (outer, Inst::Host(Host::Copy, copy_table)),
-        (next, Inst::Host(Host::SetWord, set)),
-    ] = *f.code.get(j..j + 2)?
-    else {
-        return None;
-    };
-    (source == table
-        && f.args(copy_row) == [row]
-        && f.args(append)[0] == copy
-        && f.args(pass) == [new]
-        && f.args(copy_table) == [table]
-        && f.args(set) == [outer, at, join.params().next()?])
-    .then_some(())?;
-    Some((at, row, middle, append, set, next))
 }

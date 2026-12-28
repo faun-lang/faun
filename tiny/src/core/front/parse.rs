@@ -16,7 +16,11 @@ use faun_syntax::lex::Kind::{
     self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBracket,
     LParen, Minus, Number, RParen, TypeIdent, Wild,
 };
-use faun_syntax::{ExpressionParser, Infix, ast::BinaryOp};
+use faun_syntax::{
+    ExpressionParser, Infix,
+    ast::{BinaryOp, Numeral, NumeralKind},
+    lex::Token,
+};
 
 impl<'a> Front<'a, '_> {
     pub(super) fn kind(&self) -> Kind {
@@ -58,18 +62,6 @@ impl<'a> Front<'a, '_> {
         }
         if self.frame.file.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
-            if let Some((env, slots)) = self
-                .closures
-                .captures
-                .get(self.instances[self.frame.id].def.index())
-            {
-                let mut slot = Val::new(self.frame.arity - wide(*slots));
-                for &(name, arg) in &self.closures.environment[wide(env.start)..wide(env.end)] {
-                    self.locals.push((name, arg, slot));
-                    slot = slot + self.slots(arg);
-                }
-            }
-            self.frame.outer = self.locals.len();
             self.params(0)?;
             self.eat(Bar)?;
             let body = self.expr(EXPR_DEPTH)?;
@@ -342,7 +334,7 @@ impl<'a> Front<'a, '_> {
     #[inline]
     fn atom(&mut self, next: u16) -> Option<Value> {
         Some(match self.kind() {
-            Number | Minus | Kind::Decimal => return self.signed_literal(next),
+            Number | Minus | Kind::Decimal | Kind::Char => return self.signed_literal(next),
             Kind::Bang => {
                 self.frame.at += 1;
                 let (v, t) = self.operand(next.checked_sub(1)?)?;
@@ -359,7 +351,6 @@ impl<'a> Front<'a, '_> {
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
-            Kind::Char => return self.character(),
             Kind::StrStart => (self.string(next, false)?, TEXT),
             Kind::LBrace => self.record(next, None)?,
             LBracket => self.literal_list(next)?,
@@ -370,11 +361,11 @@ impl<'a> Front<'a, '_> {
 
     #[inline]
     fn signed_literal(&mut self, next: u16) -> Option<Value> {
-        let start = self.frame.at;
+        let negative = self.eat(Minus).is_some();
         // A method call binds more tightly than unary minus.
-        if self.eat(Minus).is_some()
+        if negative
             && (!matches!(self.kind(), Number | Kind::Decimal)
-                || self.frame.file.tokens[start + 2].kind == Dot)
+                || self.frame.file.tokens[self.frame.at + 1].kind == Dot)
         {
             let (v, t) = self.operand(next.checked_sub(1)?)?;
             if self.types.root(t) == F64 {
@@ -385,24 +376,11 @@ impl<'a> Front<'a, '_> {
             let zero = self.ssa.int(0);
             return Some((self.ssa.binary(Bin::Sub, zero, v, INT), INT));
         }
-        let kind = self.kind();
-        self.frame.at += 1;
-        self.literal(kind, self.frame.file.text(start, self.frame.at))
-    }
-    fn character(&mut self) -> Option<Value> {
-        use faun_syntax::ast::{Numeral, NumeralKind};
         let token = self.frame.file.tokens[self.frame.at];
         self.frame.at += 1;
-        let c = faun_syntax::literal::scalar(
-            Numeral {
-                span: token.span(),
-                kind: NumeralKind::Character,
-            },
-            self.frame.file.source,
-        )
-        .ok()?;
-        Some((self.ssa.int(i64::from(u32::from(c))), NUM))
+        self.literal(token, self.frame.file.source, negative)
     }
+
     fn group(&mut self, next: u16) -> Option<Value> {
         self.frame.at += 1;
         let base = self.locals.len();
@@ -636,7 +614,7 @@ impl<'a> Front<'a, '_> {
             return Some((Arg::Data(ty), self.ssa.bind(Inst::Global(slot), ty)));
         }
         let token = file.tokens[value];
-        let (v, mut ty) = self.literal(token.kind, token.text(file.source))?;
+        let (v, mut ty) = self.literal(token, file.source, false)?;
         if d.signature != 0 {
             let super::Type::Data(t) = file.signature(d)?.result else {
                 return None;
@@ -655,68 +633,56 @@ impl<'a> Front<'a, '_> {
         Some((arg, v))
     }
 
-    // The digits of a numeral in base 2^64, least significant first.
-    fn digits(word: &str) -> Vec<u64> {
-        let (text, base) = match word.get(..2) {
-            Some("0x") => (&word[2..], 16),
-            Some("0b") => (&word[2..], 2),
-            _ => (word, 10),
+    pub(super) fn literal(&mut self, token: Token, source: &str, negative: bool) -> Option<Value> {
+        let word = token.text(source);
+        let numeral = |kind| Numeral {
+            span: token.span(),
+            kind,
         };
-        let low = |n: u128| u64::try_from(n & u128::from(u64::MAX)).unwrap();
-        let mut digits = vec![];
-        for digit in text.chars().filter_map(|c| c.to_digit(16)) {
-            let mut carry = u128::from(digit);
-            for d in &mut digits {
-                let sum = u128::from(*d) * base + carry;
-                *d = low(sum);
-                carry = sum >> 64;
+        let (bits, ty) = match token.kind {
+            Number => {
+                let n = numeral(NumeralKind::Number);
+                let number = if word.starts_with('0') {
+                    i64::from_str_radix(n.digits(source), n.radix(source))
+                } else {
+                    word.parse()
+                };
+                let Ok(x) = number else {
+                    return self.large(n, source, negative);
+                };
+                if x >= SMALL {
+                    return self.large(n, source, negative);
+                }
+                if negative { (-x, INT) } else { (x, NUM) }
             }
-            if carry != 0 {
-                digits.push(low(carry));
+            Kind::Char => {
+                let c =
+                    faun_syntax::literal::scalar(numeral(NumeralKind::Character), source).ok()?;
+                (i64::from(u32::from(c)), NUM)
             }
-        }
-        digits
-    }
-
-    pub(super) fn number(&mut self, word: &str) -> Value {
-        let (negative, word) = word.strip_prefix('-').map_or((false, word), |w| (true, w));
-        if let Ok(n) = word.parse::<i64>()
-            && n < SMALL
-        {
-            return if negative {
-                (self.ssa.bind(Inst::Num(-n), INT), INT)
-            } else {
-                (self.ssa.int(n), NUM)
-            };
-        }
-        let digits = Self::digits(word);
-        if let &[n] = &digits[..]
-            && !negative
-            && n < SMALL.cast_unsigned()
-        {
-            return (self.ssa.int(n.cast_signed()), NUM);
-        }
-        let ty = if negative { INT } else { self.types.numeral() };
-        let v = self
-            .ssa
-            .numeral(digits.into_iter().map(u64::cast_signed), ty);
-        if !negative {
-            return (v, ty);
-        }
-        let zero = self.ssa.int(0);
-        (self.ssa.binary(Bin::Sub, zero, v, INT), INT)
-    }
-
-    pub(super) fn literal(&mut self, kind: Kind, word: &str) -> Option<Value> {
-        let (bits, ty) = match kind {
-            Number => return Some(self.number(word)),
-            Kind::Decimal => (word.parse::<f64>().ok()?.to_bits().cast_signed(), F64),
+            Kind::Decimal => {
+                let n = word.parse::<f64>().ok()?;
+                ((if negative { -n } else { n }).to_bits().cast_signed(), F64)
+            }
             TypeIdent if matches!(word, ty::TRUE | ty::FALSE) => {
                 (i64::from(word == ty::TRUE), BOOL)
             }
             _ => return None,
         };
         Some((self.ssa.bind(Inst::Num(bits), ty), ty))
+    }
+
+    fn large(&mut self, n: Numeral, source: &str, negative: bool) -> Option<Value> {
+        let value = faun_syntax::literal::magnitude(n, source).ok()?;
+        let ty = if negative { INT } else { self.types.numeral() };
+        let v = self
+            .ssa
+            .numeral(value.iter_u64_digits().map(u64::cast_signed), ty);
+        if !negative {
+            return Some((v, ty));
+        }
+        let zero = self.ssa.int(0);
+        Some((self.ssa.binary(Bin::Sub, zero, v, INT), INT))
     }
 
     fn arguments(&mut self, next: u16) -> Option<Value> {
@@ -764,11 +730,7 @@ impl<'a> Front<'a, '_> {
 
     fn library_call(&mut self, name: &str, next: u16) -> Option<Value> {
         (self.types.error.is_none()).then_some(())?;
-        if let Some(&(entry, _)) = self
-            .loaded
-            .iter()
-            .find(|(_, f)| f.base == self.frame.file.base)
-        {
+        if let Some(entry) = self.frame.file.origin {
             let (owner, _) = entry.key().rsplit_once('.')?;
             let e = crate::standard::lookup(owner, name)
                 .or_else(|| crate::standard::lookup(entry.code().0, name))?;
@@ -788,7 +750,7 @@ impl<'a> Front<'a, '_> {
         let file = self.frame.file;
         let id = file.callback(self.frame.at)?;
         let d = file.defs[id];
-        let mut def = DefId::new(file.base + id)?;
+        let def = DefId::new(file.base + id)?;
         let tokens = &file.tokens[d.start() + 1..d.end()];
         let bar = tokens.iter().position(|t| t.kind == Bar)?;
         for t in &tokens[..bar] {
@@ -796,7 +758,7 @@ impl<'a> Front<'a, '_> {
                 self.available(t.text(file.source), self.locals.len())?;
             }
         }
-        let start = self.closures.environment.len();
+        let start = self.environment.len();
         let base = self.inputs.len();
         for i in bar + 1..tokens.len() {
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
@@ -805,62 +767,49 @@ impl<'a> Front<'a, '_> {
             let name = tokens[i].text(file.source);
             // Parameters cannot shadow locals, so only a local can be captured.
             if let Some((mut arg, v)) = self.binding(name)
-                && !self.closures.environment[start..]
-                    .iter()
-                    .any(|&(n, _)| n == name)
+                && !self.environment[start..].iter().any(|&(n, _)| n == name)
             {
                 if let Arg::Data(t) = arg {
                     let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
                     arg = Arg::Data(self.types.root(t));
                 }
-                self.closures.environment.push((name, arg));
+                self.environment.push((name, arg));
                 self.push_slots(v, self.slots(arg));
             }
         }
-        if start < self.closures.environment.len() {
-            def = self.capture(def, start, self.inputs.len() - base)?;
-        }
-        self.closures.uses.push(def);
         self.frame.at = d.end();
-        Some(Arg::Callback(def))
+        self.capture(def, start, self.inputs.len() - base)
+            .map(Arg::Callback)
     }
 
-    // The same lambda can close over different values in different specializations.
     fn capture(&mut self, source: DefId, start: usize, slots: usize) -> Option<DefId> {
-        let mut def = source;
-        if let Some((prior, _)) = self.closures.captures.get(source.index())
-            && !prior.is_empty()
-        {
-            let mut variants = 0;
-            for id in std::iter::once(source).chain(
-                self.closures
-                    .variants
-                    .iter()
-                    .filter_map(|&(id, d)| (d == source).then_some(id)),
-            ) {
-                let (r, _) = &self.closures.captures[id.index()];
-                if self.closures.environment[wide(r.start)..wide(r.end)]
-                    == self.closures.environment[start..]
-                {
-                    self.closures.environment.truncate(start);
+        let mut id = source;
+        for _ in 0..256 {
+            use std::collections::hash_map::Entry;
+            let c = match self.closures.entry(id) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    e.insert(super::Closure {
+                        source,
+                        next: None,
+                        env: start.try_into().ok()?..self.environment.len().try_into().ok()?,
+                        slots: slots.try_into().ok()?,
+                    });
                     return Some(id);
                 }
-                variants += 1;
+            };
+            if self.environment[wide(c.env.start)..wide(c.env.end)] == self.environment[start..] {
+                self.environment.truncate(start);
+                return Some(id);
             }
-            if variants >= 256 {
-                return self.types.fail("too many capture variants");
+            if c.next.is_none() {
+                c.next = Some(DefId::new(self.heads.len())?);
+                self.heads.push(0);
             }
-            def = DefId::new(self.heads.len())?;
-            self.heads.push(0);
-            self.closures.variants.push((def, source));
+            id = c.next?;
         }
-        if self.closures.captures.len() <= def.index() {
-            self.closures.captures.resize(self.heads.len(), (0..0, 0));
-        }
-        let range = start.try_into().ok()?..self.closures.environment.len().try_into().ok()?;
-        self.closures.captures[def.index()] = (range, slots.try_into().ok()?);
-        Some(def)
+        self.types.fail("too many capture variants")
     }
 
     #[inline]
@@ -926,13 +875,6 @@ impl<'a> Front<'a, '_> {
         self.sequence_call(input, op, next)
     }
 
-    // Library files receive definition numbers after the entire user package.
-    fn in_library(&self, base: usize) -> bool {
-        self.loaded
-            .first()
-            .is_some_and(|(_, file)| base >= file.base)
-    }
-
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
         if receiver.is_none() {
             self.eat(CallParen)?;
@@ -954,7 +896,7 @@ impl<'a> Front<'a, '_> {
             spill.resize(arity, Arg::Data(INT));
             &mut spill[..]
         };
-        let eager = receiver.is_some() || d.matched() || self.in_library(file.base);
+        let eager = receiver.is_some() || d.matched() || file.origin.is_some();
         let base = self.inputs.len();
         for (i, arg) in args.iter_mut().enumerate() {
             *arg = if let (0, Some(v)) = (i, receiver) {

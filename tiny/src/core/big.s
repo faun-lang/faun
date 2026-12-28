@@ -3,7 +3,7 @@
 # holds the sign. The digits are a count and that many words, least
 # significant first and with no leading zeros. They stay until process exit.
 #
-# Operands arrive in rax and r14 and the result leaves in rax. All other
+# Operands arrive in rax and r14 and the result leaves in rax. Apart from xmm0, other
 # registers keep their values, so compiled code can call these from anywhere.
 .set big_cursor, -64
 .set big_limit, -72
@@ -134,18 +134,10 @@ reserve_digits:
   mov eax, 1<<20
   cmp rsi, rax
   cmovb rsi, rax
-  mov eax, 9
-  xor edi, edi
-  mov edx, 3
-  mov r10d, 0x22
-  mov r8, -1
-  xor r9d, r9d
-  syscall
-  test rax, rax
-  js failed
-  mov [r15+big_cursor], rax
-  add rax, rsi
-  mov [r15+big_limit], rax
+  call allocate
+  mov [r15+big_cursor], rdi
+  add rdi, rsi
+  mov [r15+big_limit], rdi
   pop r11
   pop r10
   pop r9
@@ -657,7 +649,7 @@ exact_shl_body:
   # A small operand has no digit below its first to read.
   call shift_digits
   mov rdi, rbx
-  xor edx, edx
+  mov rdx, r8  # Shifting a signed significand preserves its sign.
   jmp finish
 
 exact_shr_body:
@@ -709,8 +701,7 @@ word_natural:
   pop rdi
   ret
 
-# Return the bits of the nearest double. Halve the highest 64 bits with a
-# sticky low bit, as round_word does, then adjust the exponent.
+# Round the highest 64 bits with a sticky low bit, then adjust the exponent.
 exact_double_body:
   mov r10, [rsi]
   mov rax, [rsi+r10*8]
@@ -732,23 +723,15 @@ exact_double_body:
   or r11, [rsi+r12*8-8]
   jmp 2b
 3:
-  mov rdx, rax
-  and edx, 1
-  shr rax, 1
-  or r11, rdx
+  test r11, r11
   jz 4f
   or rax, 1
 4:
-  sub rsp, 16
-  movdqu [rsp], xmm0
-  cvtsi2sd xmm0, rax
-  movq rax, xmm0
-  movdqu xmm0, [rsp]
-  add rsp, 16
+  mov rdi, rax
+  call round_word
   dec r10
   shl r10, 6
   sub r10, rcx
-  inc r10
   mov rdx, rax
   shr rdx, 52
   add rdx, r10
@@ -766,25 +749,6 @@ exact_double_body:
   ret
 
 # The routines below serve host.s and can change any register.
-
-# A double's significand rax times 2^rcx, with the sign of rdi.
-scaled_integer:
-  mov r8, rax
-  mov r9, rdi
-  mov r10, rcx
-  shr rcx, 6
-  mov r11, rcx
-  add rcx, 2
-  call zero_digits
-  mov rcx, r10
-  xor eax, eax
-  shld rax, r8, cl
-  shl r8, cl
-  mov [rdi+r11*8+8], r8
-  mov [rdi+r11*8+16], rax
-  mov rdx, r9
-  shr rdx, 63
-  jmp finish
 
 # Parse r8 decimal digits at rdi.
 parse_digits:
@@ -823,9 +787,8 @@ parse_digits:
   xor edx, edx
   jmp finish
 
-# Write the decimal digits of rdi before rsi and return their start in rsi.
-# Return their length in rdx and the sign bit of r8. Each division by 10^19
-# gives 19 digits.
+# Write all but the leading group of digits in chunks of 19. Return that
+# group in rax, the sign in r8 and the written bytes in rsi..r13.
 big_decimal:
   mov r8, rdi
   shl rdi, 16
@@ -860,6 +823,8 @@ big_decimal:
   cmp qword ptr [r12+r10*8], 1
   sbb r10, 0
   mov rax, rdx
+  test r10, r10
+  jz 4f
   mov ecx, 19
   mov edi, 10
 3:
@@ -868,24 +833,8 @@ big_decimal:
   add dl, '0'
   dec rsi
   mov [rsi], dl
-  dec ecx
-  test rax, rax
-  jnz 3b
-  test r10, r10
-  jz 5f
-  jrcxz 1b
-4:
-  dec rsi
-  mov byte ptr [rsi], '0'
-  loop 4b
+  loop 3b
   jmp 1b
-5:
+4:
   mov [r15+big_cursor], rbx
-  test r8, r8
-  jns 6f
-  dec rsi
-  mov byte ptr [rsi], '-'
-6:
-  mov rdx, r13
-  sub rdx, rsi
   ret

@@ -156,11 +156,12 @@ The checker finds a lambda by binary search. An ignored lambda sends
 its enclosing body back through the grammar for syntax checks.
 
 A lambda that captures locals passes their values as extra arguments.
-The checker appends captured names and types to one array. The first
-capture allocates a table of ranges indexed by definition number. When
-another specialization captures different types or callback targets at
-the same location, it gets another definition number pointing to the
-same source. A single lambda supports up to 256 capture variants.
+Only lambdas passed as arguments get an entry in the closure table.
+Each entry points into one array of captured names and types. The checker
+binds those names as it creates the extra SSA parameters. If another
+specialization captures different types or callback targets at the same
+location, it gets another definition number pointing to the same source.
+A single lambda supports up to 256 capture variants.
 
 For a wrapper like `apply(f, x) -> f(x)`, the first specialization
 records the callback position. Later calls can pass the arguments
@@ -183,6 +184,11 @@ offset are 32 bits. The parameter count is limited to 65,535. Each file
 stores its signatures as one array of 8-byte types. Parameters precede the
 result. A callback refers to another run in the same array. Generic variables
 have local numbers in order of first use.
+
+The checker gives scalars, records and each level of lists the same
+order of type tags. Adding one stride wraps an element in a list.
+Subtracting it recovers the element. Text, ranges and empty lists have
+separate tags.
 
 The first call registers its argument types directly. Later calls use
 the definition number to find that instance. The checker computes keys
@@ -245,8 +251,10 @@ changes. It parses each common, float, shared target and Linux x86-64
 source once. The [catalogue](catalogue.rs) uses the prelude imports and
 data declarations to find the type and constructor names for native
 representations. It packs the library clauses, signatures, lambda spans
-and facts into the compiler. A cold compile looks up entries in place.
-It reads no library files and writes no cache.
+and facts into the compiler. Each entry gives the slot for its index.
+A cold compile fills that slot on the first ordinary call and appends a
+reference to the same file list used for program sources. It reads no
+library files and writes no cache.
 
 For a supported pure method, the checker can call the Faun definition
 directly. It lexes just the requested clauses and uses their precomputed
@@ -454,9 +462,11 @@ so a later read through the record also keeps that field alive. The
 compiler keeps copies when a buffer escapes to another aggregate.
 
 For a table of initially empty rows the compiler can recognize a chain
-of checked updates that each append a scalar to one row. It checks that
-each step writes back to the index it read and that no old row or table
-escapes. The fold copies the table once and retains each changed row.
+of checked updates that each append a scalar to one row. A straight-line
+update emits three blocks and writes back to the index it read. The
+checker counts these updates as it emits them. If they account for all
+the branches in the loop, it checks that no old row or table escapes.
+The fold copies the table once and retains each changed row.
 
 ### Reclaiming loop allocations
 
@@ -528,12 +538,12 @@ used yet is skipped. When no register is free the value gets a stack slot.
 The emitter decides once before writing the function whether it needs
 a frame. It reserves one for loops, stack arguments and bodies with
 more values than available general registers.
-At the end of a loop a scan of its blocks finds homes for values from
-outside that it reads. Loops inside it choose first. Eight registers of
-each class stay free for values that the loop computes, and once only
-those are left the values from outside get slots. An instruction can
-often read a slot directly, but a result that lives in a slot takes extra
-copies on every step.
+At the end of a loop one backward scan of its blocks finds homes for
+the values it reads from outside. Eight registers of each class stay
+free for values that the loop computes. Once only those are left the
+values from outside get slots. An instruction can often read a slot
+directly, but a result that lives in a slot takes extra copies on
+every step.
 
 Calls pass the first five words in general registers. The caller saves
 the registers that are in use, including XMM registers across Faun calls.
@@ -817,11 +827,13 @@ supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
 `F64`, `Str`, lists, records and the program's data types. This subset
 does not implement generic constraints or effect signatures.
 
-The checker reserves the result variable and function number before
-checking callback signatures. Direct checking normally queues new
-instances. Pattern clauses and library definitions can demand a result
-immediately. A base clause can determine the slots of a recursive pair
-return. Generic arguments bind type variables in declaration order.
+The checker assigns a function number and uses a concrete declared
+result directly. Other results start with a fresh type variable. The
+checker binds data arguments before checking callback signatures, so
+a later argument can determine an earlier callback's input. Direct
+checking normally queues new instances. Pattern clauses and library
+definitions can demand a result immediately. A base clause can determine
+the slots of a recursive pair return.
 Checking identities across joins and arbitrary helper calls is incomplete.
 
 A use that needs a concrete representation can suspend its caller and

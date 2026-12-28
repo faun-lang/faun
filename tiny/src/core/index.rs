@@ -54,6 +54,7 @@ pub(crate) struct Index<'a> {
     /// Whether the one recursive type is stored like any other.
     pub(crate) general: bool,
     pub(crate) source: &'a str,
+    pub(crate) origin: Option<&'static standard::Entry>,
     pub(crate) base: usize,
     pub(crate) tokens: Cow<'a, [Token]>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
@@ -664,7 +665,7 @@ impl<'a> Index<'a> {
     }
 
     // The build script has already parsed and indexed the library clauses.
-    pub(crate) fn library(entry: &standard::Entry, base: usize) -> Option<Self> {
+    pub(crate) fn library(entry: &'static standard::Entry, base: usize) -> Option<Self> {
         let source = entry.code().1;
         let tokens = faun_syntax::lex::lex(source).ok()?;
         let mut def = Def::new(0, tokens.len() - 1, entry.arity.into());
@@ -673,6 +674,7 @@ impl<'a> Index<'a> {
             base,
             source,
             tokens: tokens.into(),
+            origin: Some(entry),
             defs: Vec::with_capacity(entry.lambdas().len() + 1),
             lambda_start: 1,
             ..Self::default()

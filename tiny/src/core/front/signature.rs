@@ -130,18 +130,10 @@ impl Front<'_, '_> {
 
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
         let mut bindings = Bindings::new();
-        // In (a -> b, a) -> b the second argument supplies the callback input.
+        let mut callbacks = false;
+        let range = self.instances[id].args();
         for (p, &ty) in sig.args.iter().enumerate() {
-            let arg = self.args[self.instances[id].args().start + p];
-            if let (Type::Variable(..) | Type::Applied(..) | Type::List(_), Arg::Data(t)) =
-                (ty, arg)
-            {
-                let actual = self.types.root(t);
-                self.resolve(sig, ty, Some(actual), &mut bindings)?;
-            }
-        }
-        for (p, &ty) in sig.args.iter().enumerate() {
-            let at = self.instances[id].args().start + p;
+            let at = range.start + p;
             match (self.args[at], ty) {
                 (Arg::Pair(a, b), Type::Pair(x, y)) => {
                     self.types.argument(a, x.into())?;
@@ -154,11 +146,17 @@ impl Front<'_, '_> {
                     self.types.argument(t, expected)?;
                     self.args[at] = Arg::Data(expected);
                 }
-                (Arg::Callback(def), Type::Callback(start, n)) => {
+                (Arg::Callback(_), Type::Callback(..)) => callbacks = true,
+                _ => return self.types.fail("expected a pure callback signature"),
+            }
+        }
+        // In (a -> b, a) -> b the last argument supplies the callback input.
+        if callbacks {
+            for (i, &ty) in range.zip(sig.args) {
+                if let (Arg::Callback(def), Type::Callback(start, n)) = (self.args[i], ty) {
                     let (params, result) = sig.callback(start, n);
                     self.constrain_callback(sig, def, (params, result), &mut bindings)?;
                 }
-                _ => return self.types.fail("expected a pure callback signature"),
             }
         }
         let result = self.result_type(id, sig, &mut bindings)?;

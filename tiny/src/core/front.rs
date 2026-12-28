@@ -37,6 +37,21 @@ enum Arg {
     Callback(DefId),
 }
 
+impl Arg {
+    fn map(self, mut f: impl FnMut(Ty) -> Ty) -> Self {
+        match self {
+            Self::Data(t) => Self::Data(f(t)),
+            Self::Pair(a, b) => Self::Pair(f(a), f(b)),
+            Self::Callback(_) => self,
+        }
+    }
+
+    // An undecided integer and a literal can share the same specialization.
+    fn key(self, types: &Types) -> Self {
+        self.map(|t| if types.undecided(t) { NUM } else { t })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Length {
     Exact(usize),
@@ -93,16 +108,17 @@ impl<'a> Frame<'a> {
     }
 }
 
-#[derive(Default)]
-struct Closures<'a> {
-    uses: Vec<DefId>,
-    variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
-    captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
-    environment: Vec<(&'a str, Arg)>,
+// Only lambdas passed as arguments have an environment. Different
+// specializations of the enclosing function can need different captures.
+struct Closure {
+    source: DefId,
+    next: Option<DefId>,
+    env: std::ops::Range<u32>,
+    slots: u32,
 }
 
 struct Front<'a, 's> {
-    files: &'a [Index<'a>],
+    files: Vec<&'a Index<'a>>,
     frame: Frame<'a>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
@@ -115,7 +131,6 @@ struct Front<'a, 's> {
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
     library: &'a patterns::Library,
-    loaded: Vec<(&'static crate::standard::Entry, &'a Index<'a>)>,
     heads: Vec<u32>, // first instance + 1, zero if unreachable
     extra: FxHashMap<(DefId, u32, Arg), u32>,
     args: Vec<Arg>,
@@ -125,7 +140,8 @@ struct Front<'a, 's> {
     constants: u16,
     resolution: Resolution,
     records: bool,
-    closures: Closures<'a>,
+    closures: FxHashMap<DefId, Closure>,
+    environment: Vec<(&'a str, Arg)>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
     borrowed: FxHashMap<usize, u128>,
@@ -152,7 +168,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         return Err(p.error());
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
-    for &id in &p.closures.uses {
+    for &id in p.closures.keys() {
         if p.heads[id.index()] == 0 {
             let (file, d) = p.definition(id);
             if let Some(outer) = file.enclosing(d) {
@@ -168,7 +184,7 @@ impl<'a, 's> Front<'a, 's> {
         let n = files.iter().map(|f| f.defs.len()).sum();
         let data = files.iter().find_map(|f| f.data);
         Self {
-            files,
+            files: files.iter().collect(),
             frame: Frame::new(&files[0], 0, 0, 0, 0),
             inputs: vec![],
             spill: vec![],
@@ -182,7 +198,6 @@ impl<'a, 's> Front<'a, 's> {
                 RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
             ),
             library,
-            loaded: vec![],
             heads: vec![0; n],
             extra: FxHashMap::default(),
             args: Vec::with_capacity(n),
@@ -192,7 +207,8 @@ impl<'a, 's> Front<'a, 's> {
             constants: 0,
             resolution: Resolution::Defer,
             records: files.iter().any(|f| !f.records.is_empty()),
-            closures: Closures::default(),
+            closures: FxHashMap::default(),
+            environment: vec![],
             pairs: vec![],
             results: FxHashMap::default(),
             borrowed: FxHashMap::default(),
@@ -266,34 +282,16 @@ impl<'a, 's> Front<'a, 's> {
         if let Some(&d) = file.defs.get(def.index().wrapping_sub(file.base)) {
             return (file, d);
         }
-        self.external(def.index())
+        self.external(def)
     }
 
-    fn external(&self, def: usize) -> (&'a Index<'a>, Def) {
-        let file = if let Some(&(_, f)) = self.loaded.iter().rev().find(|(_, f)| def >= f.base) {
-            f
-        } else {
-            &self.files[self.files.partition_point(|f| f.base <= def) - 1]
-        };
+    fn external(&self, id: DefId) -> (&'a Index<'a>, Def) {
+        let def = id.index();
+        let file = self.files[self.files.partition_point(|f| f.base <= def) - 1];
         if let Some(&d) = file.defs.get(def - file.base) {
             return (file, d);
         }
-        let i = self
-            .closures
-            .variants
-            .partition_point(|(id, _)| id.index() < def);
-        self.definition(self.closures.variants[i].1)
-    }
-
-    // A numeral and an argument whose uses have yet to decide its type
-    // share a specialization. Keep the actual types for checking the body.
-    fn key(types: &Types, arg: Arg) -> Arg {
-        let key = |t| if types.undecided(t) { NUM } else { t };
-        match arg {
-            Arg::Data(t) => Arg::Data(key(t)),
-            Arg::Pair(a, b) => Arg::Pair(key(a), key(b)),
-            Arg::Callback(_) => arg,
-        }
+        self.definition(self.closures[&id].source)
     }
 
     fn reuse(&mut self, id: usize, args: &[Arg], recursive: bool) -> Option<(usize, Ty)> {
@@ -301,7 +299,7 @@ impl<'a, 's> Front<'a, 's> {
         let prior = &self.args[instance.args()];
         (args.len() == prior.len()).then_some(())?;
         for (&a, &b) in args.iter().zip(prior) {
-            if a == b || !recursive && a == Self::key(&self.types, a) {
+            if a == b || !recursive && a == a.key(&self.types) {
                 continue;
             }
             match (a, b) {
@@ -318,27 +316,21 @@ impl<'a, 's> Front<'a, 's> {
 
     /// Whether an argument needs no other instance than one that has `prior`.
     fn fits(&self, def: DefId, i: usize, arg: Arg, prior: Arg) -> bool {
-        if arg == prior {
+        if arg == prior || arg == prior.key(&self.types) {
             return true;
         }
-        let numeral = |a, p| a == p || a == NUM && self.types.undecided(p);
-        match (arg, prior) {
-            (Arg::Data(a), Arg::Data(p)) => {
-                numeral(a, p) || {
-                    let coerces = match a {
-                        NUM => integer(p),
-                        a if numerals(a) => holds_numerals(a, p),
-                        EMPTY => matches!(p, INTS..=END_LIST),
-                        _ => false,
-                    };
-                    let (file, definition) = self.definition(def);
-                    let declared = || file.signature(definition).map(|sig| sig.args[i]);
-                    coerces && matches!(declared(), Some(Type::Data(_)))
-                }
-            }
-            (Arg::Pair(a, b), Arg::Pair(left, right)) => numeral(a, left) && numeral(b, right),
+        let coerces = match (arg, prior) {
+            (Arg::Data(NUM), Arg::Data(p)) => integer(p),
+            (Arg::Data(EMPTY), Arg::Data(INTS..=END_LIST)) => true,
+            (Arg::Data(a), Arg::Data(p)) => holds_numerals(a, p),
             _ => false,
+        };
+        if !coerces {
+            return false;
         }
+        let (file, d) = self.definition(def);
+        file.signature(d)
+            .is_some_and(|sig| matches!(sig.args[i], Type::Data(_)))
     }
 
     fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
@@ -397,14 +389,7 @@ impl<'a, 's> Front<'a, 's> {
         recursive: bool,
     ) -> Option<usize> {
         let prior = &self.args[self.instances[first].args()];
-        let types = &self.types;
-        let key = |arg| {
-            if recursive {
-                arg
-            } else {
-                Self::key(types, arg)
-            }
-        };
+        let key = |arg: Arg| if recursive { arg } else { arg.key(&self.types) };
         let same = |(i, (&arg, &param))| self.fits(def, i, key(arg), param);
         let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
             return Some(first);
@@ -433,16 +418,18 @@ impl<'a, 's> Front<'a, 's> {
                 file.tokens[d.start()].text(file.source)
             ));
         }
-        let result = if id == 0 { U8 } else { self.types.fresh() };
-        let start = self.args.len();
-        // The uses of a numeral decide its type in the whole instance.
-        for &arg in args {
-            self.args.push(match arg {
-                Arg::Data(t) => Arg::Data(self.types.open(t)),
-                Arg::Pair(a, b) => Arg::Pair(self.types.open(a), self.types.open(b)),
-                arg @ Arg::Callback(_) => arg,
-            });
+        let sig = file.signature(d);
+        if d.signature != 0 && sig.is_none() {
+            return self.types.fail("unsupported or mismatched signature");
         }
+        let result = match sig.as_ref().map(|s| s.result) {
+            _ if id == 0 => U8,
+            Some(Type::Data(t)) => t.into(),
+            _ => self.types.fresh(),
+        };
+        let start = self.args.len();
+        self.args
+            .extend(args.iter().map(|arg| arg.map(|t| self.types.open(t))));
         self.instances.push(Instance {
             def,
             start: narrow(start),
@@ -454,10 +441,7 @@ impl<'a, 's> Front<'a, 's> {
                 0
             },
         });
-        if d.signature != 0 {
-            let Some(sig) = file.signature(d) else {
-                return self.types.fail("unsupported or mismatched signature");
-            };
+        if let Some(sig) = sig {
             self.constrain(id, &sig)?;
         }
         Some((id, result))
@@ -467,11 +451,7 @@ impl<'a, 's> Front<'a, 's> {
         match arg {
             Arg::Data(_) => 1,
             Arg::Pair(..) => 2,
-            Arg::Callback(def) => self
-                .closures
-                .captures
-                .get(def.index())
-                .map_or(0, |c| wide(c.1)),
+            Arg::Callback(def) => self.closures.get(&def).map_or(0, |c| wide(c.slots)),
         }
     }
 
@@ -484,14 +464,12 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.value(a);
                 self.ssa.value(b);
             }
-            Arg::Callback(def) => self.capture_parameters(def),
-        }
-    }
-
-    fn capture_parameters(&mut self, def: DefId) {
-        if let Some((env, _)) = self.closures.captures.get(def.index()) {
-            for i in env.clone() {
-                self.parameter(self.closures.environment[wide(i)].1);
+            Arg::Callback(def) => {
+                if let Some(c) = self.closures.get(&def) {
+                    for i in c.env.clone() {
+                        self.parameter(self.environment[wide(i)].1);
+                    }
+                }
             }
         }
     }
@@ -506,9 +484,17 @@ impl<'a, 's> Front<'a, 's> {
         for i in inst.args() {
             self.parameter(self.args[i]);
         }
-        self.capture_parameters(def);
-        let arity = self.ssa.entry();
-        self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
+        let base = self.locals.len();
+        if file.tokens[d.start()].kind == faun_syntax::lex::Kind::Bar {
+            for i in self.closures[&def].env.clone() {
+                let (name, arg) = self.environment[wide(i)];
+                self.locals
+                    .push((name, arg, Val::new(self.ssa.ssa().repr.len())));
+                self.parameter(arg);
+            }
+        }
+        self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
+        self.frame.outer = self.locals.len();
         // Give each owned field one name, including across repeated projections.
         if self.records
             && let Some((slot, t)) = self.state_arg(id)

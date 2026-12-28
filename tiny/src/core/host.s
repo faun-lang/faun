@@ -91,26 +91,49 @@ floor:
   mov rax, [rsp-16]
   ret
 
-# Stable bytewise radix sort. Move indices, then gather the original values
-# once. The key callback has put the keys in unsigned order.
-sort:
-  cmp qword ptr [rdi], 1
-  jbe copy_list
+# Both stable sorts move indices between two buffers, then gather the
+# original values once. r12 points to the callback's keys.
+sort_indices:
   mov rbx, rdi
   lea r12, [rsi+8]
   mov rsi, [rdi]
   call array
-  mov r14, rax
+  lea r14, [rax+8]
   mov rsi, r13
   call array
-  mov r9, rax
+  mov r10, r14
+  lea r11, [rax+8]
   mov rcx, r13
 1:
   dec rcx
-  mov [r14+rcx*8+8], rcx
+  mov [r10+rcx*8], rcx
   jnz 1b
+  ret
+
+# Sort by keys that are numbers of any size. Small ones become sortable words
+# when their sign bit flips.
+sort_numbers:
+  cmp qword ptr [rdi], 1
+  jbe copy_list  # The key of a single element isn't known.
+  mov rcx, [rdi]
+1:
+  imul rax, [rsi+rcx*8], 4
+  jo merge_sort
+  dec rcx
+  jnz 1b
+  mov rcx, [rdi]
+2:
+  btc qword ptr [rsi+rcx*8], 63
+  dec rcx
+  jnz 2b
+
+# Bytewise radix sort for word keys.
+sort:
+  cmp qword ptr [rdi], 1
+  jbe copy_list
+  call sort_indices
   sub rsp, 2048
-  mov r10d, 8
+  mov r8d, 8
 2:
   mov rdi, rsp
   xor eax, eax
@@ -133,63 +156,31 @@ sort:
   jb 4b
   xor ecx, ecx
 5:
-  mov rdi, [r14+rcx*8+8]
+  mov rdi, [r10+rcx*8]
   movzx edx, byte ptr [r12+rdi*8]
   mov rax, [rsp+rdx*8]
   inc qword ptr [rsp+rdx*8]
-  mov [r9+rax*8+8], rdi
+  mov [r11+rax*8], rdi
   inc rcx
   cmp rcx, r13
   jb 5b
-  xchg r14, r9
+  xchg r10, r11
   inc r12
-  dec r10d
+  dec r8d
   jnz 2b
   add rsp, 2048
 gather:
   dec rcx
-  mov rdx, [r14+rcx*8+8]
+  mov rdx, [r10+rcx*8]
   mov rax, [rbx+rdx*8+8]
-  mov [r9+rcx*8+8], rax
+  mov [r11+rcx*8], rax
   jnz gather
-  mov rax, r9
+  lea rax, [r11-8]
   ret
 
-# Sort by keys that are numbers of any size. Small ones become sortable words
-# when their sign bit flips.
-sort_numbers:
-  cmp qword ptr [rdi], 1
-  jbe copy_list  # The key of a single element isn't known.
-  mov rcx, [rdi]
-1:
-  imul rax, [rsi+rcx*8], 4
-  jo merge_sort
-  dec rcx
-  jnz 1b
-  mov rcx, [rdi]
-2:
-  btc qword ptr [rsi+rcx*8], 63
-  dec rcx
-  jnz 2b
-  jmp sort
-
-# Merge ever longer sorted runs of indices.
+# Merge ever longer runs when some keys have more than one word.
 merge_sort:
-  mov rbx, rdi
-  lea r12, [rsi+8]
-  mov rsi, [rdi]
-  call array
-  push rax
-  mov rsi, r13
-  call array
-  pop r10
-  add r10, 8
-  lea r11, [rax+8]
-  mov rcx, r13
-1:
-  dec rcx
-  mov [r10+rcx*8], rcx
-  jnz 1b
+  call sort_indices
   mov r8d, 1
 2:
   # The runs start at rdi and rdx and end before rcx and r9.
@@ -235,8 +226,6 @@ merge_sort:
   add r8, r8
   cmp r8, r13
   jb 2b
-  lea r14, [r10-8]
-  lea r9, [r11-8]
   mov rcx, r13
   jmp gather
 
@@ -352,39 +341,34 @@ round_word:
 
 # Truncate a double to an integer. rdx requests a Nat result.
 integer_part:
-  xor eax, eax
-  mov rcx, rdi
-  shl rcx, 1
-  shr rcx, 53
-  cmp ecx, 2047
+  mov r14, rdi
+  shl r14, 1
+  shr r14, 53
+  cmp r14d, 2047
   je fallback
-  sub ecx, 1023
-  js 3f
+  sub r14d, 1023
+  js zero
   test rdi, rdi
   jns 1f
   test rdx, rdx
   jnz fallback
 1:
-  sub ecx, 52
+  cmp r14d, 61
+  jae 2f
+  movq xmm0, rdi
+  cvttsd2si rax, xmm0
+  ret
+2:
+  # Shift the signed 53-bit significand as an exact integer.
+  sub r14d, 52
   mov rax, rdi
   shl rax, 12
   shr rax, 12
   bts rax, 52
-  test ecx, ecx
-  jns 2f
-  neg ecx
-  shr rax, cl
-  jmp 4f
-2:
-  cmp ecx, 8  # The significand has 53 bits.
-  ja scaled_integer
-  shl rax, cl
-4:
   test rdi, rdi
-  jns 3f
+  jns exact_shl
   neg rax
-3:
-  ret
+  jmp exact_shl
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -433,9 +417,15 @@ signed_decimal:
   test rdi, rdi
   jns decimal
   neg rdi
+  jmp decimal
+large_decimal:
+  call big_decimal
+  jmp leading_digits
 decimal:
   mov rax, rdi
   mov rsi, rsp
+  mov r13, rsp
+leading_digits:
   mov ecx, 10
 1:
   xor edx, edx
@@ -451,9 +441,8 @@ sign:
   dec rsi
   mov byte ptr [rsi], '-'
 2:
-  mov rdx, rsp
+  mov rdx, r13
   sub rdx, rsi
-decimal_ready:
   test r9d, r9d
   jz write_all
   mov r12, rsi
@@ -467,10 +456,6 @@ decimal_ready:
   loop 3b
   add rsp, 32
   ret
-
-large_decimal:
-  call big_decimal
-  jmp decimal_ready
 
 # Skip the literal's word count. The second argument counts UTF-8 bytes.
 print_text:
@@ -644,6 +629,7 @@ nonfinite:
   mov [rsp-8], rax
   lea rdi, [rsp-8]
 sign_fixed:
+  mov r13, rsp
   mov rsi, rdi
   xor r9d, r9d
   jmp sign
@@ -839,26 +825,6 @@ swap:
 1:
   ret
 
-append:
-  mov rbx, rsi
-  mov rcx, [rdi]
-  jrcxz 1f
-  cmp qword ptr [rdi-8], -1
-  je 1f
-  lea rsi, [rcx*8+24]
-  cmp rsi, [rdi-16]
-  mov rax, rdi
-  jb 2f
-1:
-  lea rsi, [rcx*2+8]
-  call copy_words
-  mov rcx, [r12]
-2:
-  mov [rax+rcx*8+8], rbx
-  inc rcx
-  mov [rax], rcx
-  ret
-
 # The state layout contains only lists. Copy their buffers, sharing
 # immutable elements, and use the original record's descriptor and size.
 copy_state:
@@ -881,15 +847,9 @@ copy_state:
   ret
 
 copy_list:
+  lea r12, [rdi+8]
   mov rsi, [rdi]
-copy_words:
-  mov r12, rdi
-  call array
-  add rdi, 8
-  lea rsi, [r12+8]
-  mov rcx, [r12]
-  rep movsq
-  ret
+  jmp copy_range
 
 # Pack one byte from each word. A shared list must survive the write.
 write_bytes:
@@ -918,40 +878,60 @@ write_bytes:
   xor eax, eax
   ret
 
-# Immutable word lists. The shared copy loop leaves rax pointing to the result.
-cons:
+# Reserve space at the end of a list. Return its header in rax and the
+# first free word in rdi. Only private, mutable lists may grow in place.
+grow:
+  mov rcx, [rdi]
+  add rsi, rcx
+  cmp qword ptr [rdi-8], -1
+  je copy_prefix
+  lea rax, [rsi*8+24]
+  cmp rax, [rdi-16]
+  ja 1f
+  mov [rdi], rsi
+  mov rax, rdi
+  lea rdi, [rdi+rcx*8+8]
+  ret
+1:
+  mov r14, rsi
+  add rsi, rsi
+  call copy_prefix
+  mov [rax], r14
+  ret
+copy_prefix:
   mov r12, rdi
-  mov rbx, rsi
-  mov rsi, [rbx]
-  inc rsi
   call array
-  mov [rdi+8], r12
-  add rdi, 16
-  jmp copy_right
+  add rdi, 8
+  lea rsi, [r12+8]
+  mov rcx, [r12]
+  rep movsq
+  ret
+
+append:
+  mov rbx, rsi
+  mov esi, 1
+  call grow
+  mov [rdi], rbx
+  ret
+cons:
+  push rdi
+  push 1
+  mov rdi, rsp
+  call concat
+  add rsp, 16
+  ret
 extend:
   cmp rdi, rsi
   je concat
-  cmp qword ptr [rdi-8], -1
-  je concat
   mov rbx, rsi
-  mov r14, [rdi]
-  add r14, [rsi]
-  lea rcx, [r14*8+24]
-  mov rax, rdi
-  cmp rcx, [rdi-16]
-  jbe 1f
-  lea rsi, [r14*2]
-  call copy_words
-1:
-  mov [rax], r14
-  sub r14, [rbx]
-  lea rdi, [rax+r14*8+8]
+  mov rsi, [rbx]
+  call grow
   jmp copy_right
 concat:
   mov rbx, rsi
   mov rsi, [rbx]
   add rsi, [rdi]
-  call copy_words
+  call copy_prefix
 copy_right:
   mov rcx, [rbx]
   lea rsi, [rbx+8]

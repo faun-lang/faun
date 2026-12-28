@@ -52,6 +52,7 @@ pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
 pub(crate) struct Entry {
     start: u32,
     key: u32,
+    pub(crate) slot: u16,
     name_len: u16,
     signature_len: u16,
     module_len: u16,

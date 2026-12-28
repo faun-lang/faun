@@ -105,36 +105,29 @@ fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Resu
         let Some((path, count)) = file.unchecked else {
             continue;
         };
-        let full = || {
-            faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
-                .map_err(|errors| modules::diagnostic(path, &errors))
-        };
-        let Ok(heads) = &result else {
-            full()?;
-            continue;
-        };
-        let heads = &heads[file.base..file.base + count];
-        if !heads.contains(&0) {
-            continue;
+        if let Ok(heads) = &result {
+            let heads = &heads[file.base..file.base + count];
+            let Some(first) = heads.iter().position(|&h| h == 0) else {
+                continue;
+            };
+            // Skip everything between unvisited bodies, including signatures.
+            let missing = (first..count).filter(|&i| heads[i] == 0).map(|i| {
+                let d = file.defs[i];
+                d.start()..d.end()
+            });
+            let mut start = 0;
+            let end = file.tokens.len() - 1;
+            let skip = missing.chain(std::iter::once(end..end)).filter_map(|body| {
+                let range = start..body.start;
+                start = body.end;
+                (!range.is_empty()).then_some(range)
+            });
+            if faun_syntax::try_batches(file.source, &file.tokens, skip, |_| {}) {
+                continue;
+            }
         }
-        // Only unvisited bodies need a syntax check. Signatures and all
-        // definitions after the simple ones have already been checked.
-        let end = file.tokens.len() - 1;
-        let missing = file
-            .defs
-            .iter()
-            .zip(heads)
-            .filter(|(_, head)| **head == 0)
-            .map(|(d, _)| d.start()..d.end());
-        let mut start = 0;
-        let checked = missing.chain(std::iter::once(end..end)).filter_map(|body| {
-            let skip = start..body.start;
-            start = body.end;
-            (!skip.is_empty()).then_some(skip)
-        });
-        if !faun_syntax::try_batches(file.source, &file.tokens, checked, |_| {}) {
-            full()?;
-        }
+        faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
+            .map_err(|errors| modules::diagnostic(path, &errors))?;
     }
     result.map(|_| ())
 }

@@ -13,20 +13,26 @@ macro_rules! tags {
         tags!($name + 1; $($rest),*);
     };
 }
-tags!(0; INT, BOOL, U64, RANGE, NAT, FOUND, DATA, F64, PAIR, EMPTY);
-tags!(EMPTY + 1; TEXT, TEXTS, STATUS, U32, U16, U8, NUM, TUPLE);
+tags!(1; RANGE, FOUND, DATA, PAIR, EMPTY, TEXT, TEXTS, STATUS, TUPLE);
 
 // -1 represents a missing index, list or record. Fallible list tags
 // have the same order as INTS through BYTES.
 tags!(TUPLE + 1; TRY_NAT, TRY_INTS);
-tags!(TRY_INTS + (BYTES - INTS); TRY_BYTES, TRY_PAIR);
+tags!(TRY_INTS + 2; TRY_BYTES, TRY_PAIR);
 
-// Each nesting level has one slot per kind of word or record layout.
-pub(super) const RECORD: Ty = 24;
+// Each layer, starting at the element itself, has one slot per
+// scalar type and record layout. Wrapping a type adds one stride.
+tags!(TRY_PAIR + 1; INT, NAT, U8, U16, U32, U64, NUM, F64, BOOL, RECORD);
 pub(super) const END_RECORD: Ty = RECORD + 2047;
-tags!(END_RECORD + 1; INTS, NATS, BYTES, SHORTS, DWORDS, LONGS, NUMS, DOUBLES, FLAGS, RECORDS);
-pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
-pub(super) const STRIDE: Ty = END_RECORDS + 1 - INTS;
+pub(super) const STRIDE: Ty = END_RECORD + 1 - INT;
+pub(super) const INTS: Ty = INT + STRIDE;
+pub(super) const NATS: Ty = NAT + STRIDE;
+pub(super) const BYTES: Ty = U8 + STRIDE;
+pub(super) const LONGS: Ty = U64 + STRIDE;
+pub(super) const NUMS: Ty = NUM + STRIDE;
+pub(super) const FLAGS: Ty = BOOL + STRIDE;
+pub(super) const RECORDS: Ty = RECORD + STRIDE;
+pub(super) const END_RECORDS: Ty = END_RECORD + STRIDE;
 pub(super) const END_LIST: Ty = INTS + 4 * STRIDE - 1;
 pub(super) const ROWS: Ty = END_LIST + 1;
 pub(super) const TRY_RECORD: Ty = ROWS + 1;
@@ -50,7 +56,7 @@ fn slot(t: Ty) -> usize {
 pub(super) const SMALL: i64 = 1 << 61;
 
 pub(super) const fn integer(t: Ty) -> bool {
-    matches!(t, INT | NAT | U64 | U32 | U16 | U8 | NUM)
+    matches!(t, INT..=NUM)
 }
 
 /// A value that isn't a pointer to a list or a record.
@@ -82,7 +88,7 @@ pub(super) const fn holds_numerals(list: Ty, t: Ty) -> bool {
 /// The type of what a list holds in its innermost layer. Other types are
 /// their own.
 pub(super) fn leaf(t: Ty) -> Ty {
-    inner(t).map_or(t, |(list, _)| crate::front::loops::item(list).unwrap())
+    inner(t).map_or(t, |(list, _)| list - STRIDE)
 }
 
 pub(super) const fn word_equality(t: Ty) -> bool {
@@ -434,6 +440,7 @@ impl Types {
             U8 => "expected U8",
             TUPLE => "expected a tuple",
             U64 => "expected U64",
+            INT => "expected Int",
             NAT if low == INT => "cannot mix Nat and Int",
             NAT => "expected Nat",
             NUM => "expected an integer",

@@ -46,7 +46,7 @@ impl Front<'_, '_> {
         let length = self.bound(v);
         let zero = self.ssa.int(0);
         // The only result of each iteration is the text already written.
-        let mark = self.ssa.host(Host::Checkpoint, &[], U64);
+        let mark = self.ssa.checkpoint();
         let (header, i) = self.ssa.loop_start(length, zero, []);
         let x = self.read((v, t), i)?;
         let base = self.locals.len();
@@ -243,7 +243,7 @@ impl Front<'_, '_> {
         let zero = self.ssa.int(0);
         let one = self.ssa.int(1);
         let stream = self.stream();
-        let mark = self.ssa.host(Host::Checkpoint, &[], U64);
+        let mark = self.ssa.checkpoint();
         // A positive pointer is a line. Zero is EOF and -1 is an input error.
         let line = self.ssa.host(Host::ReadLine, &[stream], TEXT);
         let done = self.ssa.binary(Bin::Le, line, zero, BOOL);

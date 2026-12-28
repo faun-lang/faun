@@ -491,14 +491,16 @@ impl<'a> Front<'a, '_> {
 
     fn numbered(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
         let start = self.frame.at;
-        self.eat(Minus);
+        let negative = self.eat(Minus).is_some();
+        let token = self.frame.file.tokens[self.frame.at];
         self.eat(Number)?;
+        let source = self.frame.file.source;
         let text = self.frame.file.text(start, self.frame.at);
         let ty = self.types.root(t);
         if !integer(ty) && !self.types.undecided(ty) {
             self.types.unify(ty, NAT)?;
         }
-        let n = self.number(text);
+        let n = self.literal(token, source, negative)?;
         let equal = self.arithmetic(Bin::Eq, (v, t), n)?;
         self.check(equal.0, failed);
         Some(
