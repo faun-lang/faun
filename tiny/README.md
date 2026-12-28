@@ -1,13 +1,16 @@
 # The new compiler
 
 This compiler reads a Faun program, checks what `main!` can reach and writes an
-executable for Linux x86-64. It supports [part of the language](CORE.md#supported-programs).
+executable for macOS on Apple silicon, or for Linux on x86-64 or arm64. It
+supports [part of the language](CORE.md#supported-programs).
 
 ```sh
 cargo build --release --locked -p faun-tiny-cli
 target/release/tiny-core run tiny/tests/programs/basics/fib.fn
 target/release/tiny-core build tiny/tests/programs/basics/fib.fn
 ```
+
+Building it needs clang, which comes with the Xcode command line tools.
 
 `run` compiles a program and runs it, `build` writes `./fib`, and `check` only
 looks for errors. The command line uses
@@ -20,6 +23,7 @@ It has three kinds of crate.
 | ---------------------------------------------------------- | ---------------------------------------------------------------- |
 | [faun-tiny](src/lib.rs)                                    | Parsing, checking, SSA, the `Target` trait and the command line  |
 | [faun-tiny-x86-64](targets/x86-64/src/lib.rs)              | Machine code, the assembly runtime and the ELF file              |
+| [faun-tiny-aarch64](targets/aarch64/src/lib.rs)            | Machine code, the C runtime and the Mach-O and ELF files         |
 | [faun-tiny-cli](cli/src/main.rs)                           | The `tiny-core` command, which lists the targets that come with it |
 
 [CORE.md](CORE.md) explains how the compiler works.
@@ -34,10 +38,11 @@ traits in [target.rs](src/target.rs). `Target::begin` starts an executable.
 The target also provides the runtime. SSA calls it for operations such as
 allocating a list, sorting and reading standard input. `Inst` and `Host` in
 [ssa.rs](src/ssa.rs) list these calls. The [runtime for Linux
-x86-64](targets/x86-64/runtime) is written in assembly.
+x86-64](targets/x86-64/runtime) is written in assembly and the [one for
+arm64](targets/aarch64/runtime) in C.
 
-A command for the new target needs a short `main`. It can include the x86-64
-target too, and `--target` then selects one.
+A command for the new target needs a short `main`. It can include the other
+targets too, and `--target` then selects one.
 
 ```rust
 fn main() -> std::process::ExitCode {
@@ -65,6 +70,14 @@ COMPILER=target/release/faun FAUN_BLESS=1 cargo test --release -p faun-tiny-cli 
 ```
 
 [fuzz.py](fuzz.py) compares random programs with the full compiler.
+
+With QEMU, Linux on x86-64 can also run what the arm64 target builds. The
+programs for macOS have the same code, apart from system calls.
+
+```sh
+TARGET=aarch64-linux RUNNER=qemu-aarch64 cargo test --release -p faun-tiny-cli --test programs
+python3 tiny/fuzz.py target/release/faun target/release/tiny-core --target aarch64-linux --runner qemu-aarch64
+```
 
 ## Comparing two versions
 

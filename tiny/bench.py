@@ -1,4 +1,4 @@
-"""Time the new compiler and the programs it builds, on Linux x86-64.
+"""Time the new compiler and the programs it builds.
 
 programs  Check the programs of a faun-lang/benchmarks checkout, and compare their
           build time, run time and memory with another build of the compiler.
@@ -51,6 +51,9 @@ int main(int argc, char **argv) {
     long long ns = now() - start;
     long long us = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000LL
                  + usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
+#ifdef __APPLE__
+    usage.ru_maxrss /= 1024;
+#endif
     fprintf(stderr, "%lld %lld %ld %d\n", ns, us * 1000, usage.ru_maxrss, WEXITSTATUS(status));
 }
 """
@@ -60,7 +63,8 @@ class Bench:
     """Runs commands on one CPU and saves a row for each."""
 
     def __init__(self, work, cpu, rows):
-        os.sched_setaffinity(0, {cpu})
+        if hasattr(os, "sched_setaffinity"):
+            os.sched_setaffinity(0, {cpu})
         self.work, self.rows = work, rows
         self.timer = work / "timer"
         run(["cc", "-O2", "-x", "c", "-", "-o", self.timer], input=TIMER, text=True, check=True)
@@ -315,7 +319,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--csv", type=Path, help="save every sample")
-    parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
+    parser.add_argument("--cpu", type=int, help="the CPU to run on, on Linux",
+                        default=max(getattr(os, "sched_getaffinity", lambda _: {0})(0)))
     commands = parser.add_subparsers(required=True)
     command = commands.add_parser("programs")
     command.add_argument("tiny", type=Path)

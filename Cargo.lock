@@ -432,10 +432,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-tiny-aarch64"
+version = "0.1.0"
+dependencies = [
+ "faun-tiny",
+ "sha2",
+]
+
+[[package]]
 name = "faun-tiny-cli"
 version = "0.1.0"
 dependencies = [
  "faun-tiny",
+ "faun-tiny-aarch64",
  "faun-tiny-x86-64",
  "libtest-mimic",
 ]

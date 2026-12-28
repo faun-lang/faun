@@ -1,0 +1,36 @@
+# What the new compiler builds for arm64, run on an Apple silicon Mac and on
+# Linux. The other checks cover x86-64.
+name: Tiny
+
+on:
+  pull_request:
+    paths: ["tiny/**", "library/**", "Cargo.lock", ".github/workflows/tiny.yml"]
+
+concurrency:
+  group: tiny-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --locked -p faun-tiny-aarch64 -p faun-tiny-cli
+      # macOS keeps where in a program it crashed.
+      - if: failure() && runner.os == 'macOS'
+        run: |
+          for report in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -4); do
+            echo "== $report"; head -c 6000 "$report"; echo
+          done
+      - uses: actions/checkout@v7
+        with:
+          repository: faun-lang/benchmarks
+          ref: 88f7d1bce4c94a4852fb1e5fb82008e7818e74f9
+          path: benchmarks
+      - if: ${{ !cancelled() }}
+        run: python3 tiny/bench.py programs target/release/tiny-core benchmarks --runs 0

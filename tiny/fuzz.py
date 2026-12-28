@@ -1,6 +1,7 @@
 """Compare random programs with stock Faun and shrink any that differ.
 
 python3 tiny/fuzz.py target/release/faun target/release/tiny-core --count 1000
+Add --target aarch64-linux --runner qemu-aarch64 to test another target.
 Pass --save DIR to keep every program, then set CASES=DIR to check its SSA.
 """
 import argparse
@@ -577,9 +578,9 @@ def render(program):
     return re.sub(r"\bv\d+\b", lambda m: "_" if uses[m[0]] == 1 else m[0], text)
 
 
-def outcome(image, n, timeout):
+def outcome(command, n, timeout):
     # A program reads the first argument or counts them.
-    p = run([image, *[str(n)] * max(1, n)], capture_output=True, timeout=timeout, check=False)
+    p = run([*command, *[str(n)] * max(1, n)], capture_output=True, timeout=timeout, check=False)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -591,8 +592,9 @@ def check(args, text):
         source.write_text(text)
         images = root / "stock", root / "tiny"
         try:
-            built = run([args.tiny, "build", source, "-o", images[1]], capture_output=True,
-                        timeout=10, check=False)
+            target = [f"--target={args.target}"] if args.target else []
+            built = run([args.tiny, "build", source, "-o", images[1], *target],
+                        capture_output=True, timeout=10, check=False)
         except TimeoutExpired:
             return "crash", "the build doesn't finish"
         if built.returncode != 0:
@@ -606,11 +608,11 @@ def check(args, text):
             return "invalid", stock.stderr.decode()
         for n in INPUTS:
             try:
-                expected = outcome(images[0], n, 2)
+                expected = outcome([images[0]], n, 2)
             except TimeoutExpired:
                 return "slow", ""
             try:
-                got = outcome(images[1], n, 10)
+                got = outcome([*args.runner, images[1]], n, 10)
             except TimeoutExpired:
                 return "different", f"input {n}: timeout"
             if got != expected:
@@ -657,6 +659,8 @@ def main():
     parser.add_argument("tiny", type=Path)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--count", type=int, default=1000)
+    parser.add_argument("--target", help="compile for another machine")
+    parser.add_argument("--runner", nargs="+", default=[], help="an emulator for its programs")
     parser.add_argument("--save", type=Path)
     parser.add_argument("--show", action="append", default=[], help="print this kind of result")
     args = parser.parse_args()
