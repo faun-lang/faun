@@ -2,13 +2,13 @@
 //! f for the definition, single letters for local bindings, and r_* for a
 //! callee proved by an earlier rule. Other tokens must match literally.
 
+use super::Row;
 use faun_syntax::lex::{Kind, Token, lex};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "src/core/shape.rs"]
 mod shape;
 type Code = Vec<(Kind, u8)>;
-type Body<'a> = (&'a str, Vec<&'a [Token]>);
 
 fn words(source: &str) -> (Code, Vec<&str>) {
     let mut tokens = lex(source).unwrap();
@@ -33,21 +33,11 @@ fn words(source: &str) -> (Code, Vec<&str>) {
 #[derive(Default)]
 pub(super) struct Rules<'a> {
     pub(super) types: BTreeMap<&'static str, &'a str>,
-    pub(super) bodies: BTreeMap<(&'a str, &'a str), Body<'a>>,
-    pub(super) ops: BTreeMap<(&'a str, &'a str), &'static str>,
     pub(super) traversals: Vec<(&'static str, Code, Code)>,
     names: BTreeMap<&'static str, Vec<&'a str>>,
 }
 
 impl<'a> Rules<'a> {
-    // Only the module and representation determine a built-in type's role.
-    pub(super) fn role(&self, name: &'a str) -> &'a str {
-        self.types
-            .iter()
-            .find_map(|(&role, &actual)| (actual == name).then_some(role))
-            .unwrap_or(name)
-    }
-
     fn matches(&self, (code, text): &(Code, Vec<&str>), source: &str, body: &[Token]) -> bool {
         shape::clause::<52>(source, body, code, |i, word, names| {
             let p = text[i];
@@ -62,36 +52,34 @@ impl<'a> Rules<'a> {
         })
     }
 
-    fn rule(&mut self, owner: &str, label: &'static str, pattern: &str, op: Option<&'static str>) {
-        let pat: Vec<_> = pattern.split(';').map(words).collect();
-        for (&key, (source, body)) in &self.bodies {
-            if key.0 == owner
-                && body.len() == pat.len()
-                && pat
-                    .iter()
-                    .zip(body)
-                    .all(|(p, b)| self.matches(p, source, b))
+    pub(super) fn analyze(&mut self, rows: &mut [Row<'a>]) -> BTreeSet<&'static str> {
+        let mut variants = BTreeSet::new();
+        for &(owner, label, op, pattern) in RULES {
+            variants.extend(op);
+            let pat: Vec<_> = pattern.split(';').map(words).collect();
+            let owner = self.types.get(owner).copied().unwrap_or(owner);
+            for row in rows
+                .iter_mut()
+                .filter(|r| r.owner == owner && r.clauses.len() == pat.len())
             {
-                if !label.is_empty() {
-                    self.names.entry(label).or_default().push(key.1);
-                }
-                if let Some(op) = op {
-                    self.ops.insert(key, op);
+                let tokens = &row.file.tokens;
+                let at = |offset| tokens.partition_point(|t| t.start < offset);
+                if pat.iter().zip(&row.clauses).all(|(p, c)| {
+                    let body = &tokens[at(c.span.start)..at(c.span.end)];
+                    self.matches(p, &row.file.text, body)
+                }) {
+                    if !label.is_empty() {
+                        self.names.entry(label).or_default().push(row.name);
+                    }
+                    row.op = op.or(row.op);
                 }
             }
+            if let Some(op @ ("Map" | "KeepIf" | "Fold")) = op {
+                let [(a, _), (b, _)] = pat.try_into().unwrap();
+                self.traversals.push((op, a, b));
+            }
         }
-        if let Some(op @ ("Map" | "KeepIf" | "Fold")) = op {
-            let [(a, _), (b, _)] = pat.try_into().unwrap();
-            self.traversals.push((op, a, b));
-        }
-    }
 
-    pub(super) fn analyze(&mut self) -> BTreeSet<&'static str> {
-        let mut variants = BTreeSet::new();
-        for &(owner, label, op, clauses) in RULES {
-            variants.extend(op);
-            self.rule(owner, label, clauses, op);
-        }
         variants
     }
 }

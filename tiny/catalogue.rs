@@ -1,18 +1,15 @@
 //! Index library declarations once, while building tiny-core.
 
-use crate::{hash::hash, intrinsics::Rules};
+#[path = "intrinsics.rs"]
+mod intrinsics;
+use crate::hash::hash;
 use faun_syntax::ast::{
-    Arrow, Clause, DataRepresentation, Exposure, ExprId, Imported, Item, MethodItem, Name, Pattern,
+    Arrow, Clause, DataDecl, DataRepresentation, ExprId, Imported, Item, MethodItem, Pattern,
     SignatureDecl, Tree, Type,
 };
 use faun_syntax::visit::{self, Visit};
+use intrinsics::Rules;
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
-
-#[derive(Default)]
-struct Definition {
-    signature: Option<SignatureDecl>,
-    clauses: Vec<Clause>,
-}
 
 struct File {
     module: String,
@@ -28,7 +25,9 @@ struct Row<'a> {
     file: &'a File,
     owner: &'a str,
     name: &'a str,
-    def: Definition,
+    signature: Option<SignatureDecl>,
+    clauses: Vec<Clause>,
+    op: Option<&'static str>,
 }
 
 struct Cost<'a> {
@@ -60,7 +59,7 @@ fn pack_body(row: &Row, text: &mut String, spans: &mut Spans, arity: usize) -> u
         original: 0,
         packed: 0,
     };
-    for clause in &row.def.clauses {
+    for clause in &row.clauses {
         if text.len() > body {
             text.push('\n');
         }
@@ -82,7 +81,6 @@ fn matches_head(tree: &Tree, clause: &Clause) -> bool {
 
 fn write_entry(
     row: &Row,
-    rules: &Rules,
     source: &mut String,
     text: &mut String,
     keys: &mut String,
@@ -90,8 +88,8 @@ fn write_entry(
 ) {
     let file = row.file;
     let tree = &file.ast.tree;
-    let sig = row.def.signature;
-    let clauses = row.def.clauses.as_slice();
+    let sig = row.signature;
+    let clauses = row.clauses.as_slice();
     let pure = sig.map_or_else(|| !row.name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
     let params = sig.map_or(&[][..], |s| &tree[s.ty.parameters]);
     let callbacks = params
@@ -108,8 +106,9 @@ fn write_entry(
     let first = spans.len();
     let expressions = pack_body(row, text, spans, arity);
     spans[first..].sort_unstable();
-    let op = rules.ops.get(&(row.owner, row.name));
-    let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
+    let op = row
+        .op
+        .map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
     writeln!(
         source,
         "Entry {{ lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
@@ -127,57 +126,45 @@ fn write_entry(
     keys.push_str(&row.key);
 }
 
-fn definitions<'a>(file: &'a File) -> BTreeMap<(&'a str, &'a str), Definition> {
-    let text = &file.text;
-    let mut defs = BTreeMap::<_, Definition>::new();
+fn definitions<'a>(
+    file: &'a File,
+    prelude: &File,
+    rules: &mut Rules<'a>,
+) -> impl Iterator<Item = Row<'a>> + use<'a> {
+    let mut rows = BTreeMap::new();
     let mut add = |owner: &'a str, item| {
-        let key = |n: Name| (owner, n.text(text));
-        match item {
-            MethodItem::Signature(s) => defs.entry(key(s.name)).or_default().signature = Some(s),
-            MethodItem::Clause(c) => defs.entry(key(c.name)).or_default().clauses.push(c),
-            _ => (),
-        }
+        let (name, sig, clause) = match item {
+            MethodItem::Signature(s) => (s.name, Some(s), None),
+            MethodItem::Clause(c) => (c.name, None, Some(c)),
+            _ => return,
+        };
+        let name = name.text(&file.text);
+        let row = rows.entry((owner, name)).or_insert_with(|| Row {
+            key: format!("{owner}.{name}"),
+            file,
+            owner,
+            name,
+            signature: None,
+            clauses: Vec::new(),
+            op: None,
+        });
+        row.signature = sig.or(row.signature);
+        row.clauses.extend(clause);
     };
     for &item in &file.ast.items {
         match item {
             Item::Signature(s) => add(&file.module, MethodItem::Signature(s)),
             Item::Clause(c) => add(&file.module, MethodItem::Clause(c)),
             Item::Data(d) => {
+                role(prelude, file, d, rules);
                 for &m in &file.ast.tree[d.methods] {
-                    add(d.name.text(text), m);
+                    add(d.name.text(&file.text), m);
                 }
             }
             _ => (),
         }
     }
-    defs
-}
-
-fn collect<'a>(file: &'a File, rules: &mut Rules<'a>, rows: &mut Vec<Row<'a>>) {
-    let (text, tokens) = (&file.text, &file.tokens);
-    for ((owner, name), def) in definitions(file) {
-        let owner = rules.role(owner);
-        if matches!(owner, "list" | "nat" | "u8" | "u16" | "u32" | "u64" | "str")
-            || rules.types.contains_key(owner)
-        {
-            let at = |offset| tokens.partition_point(|t| t.start < offset);
-            let clauses = def
-                .clauses
-                .iter()
-                .map(|c| &tokens[at(c.span.start)..at(c.span.end)]);
-            rules
-                .bodies
-                .insert((owner, name), (text, clauses.collect()));
-        }
-        let spelling = rules.types.get(owner).copied().unwrap_or(owner);
-        rows.push(Row {
-            key: format!("{spelling}.{name}"),
-            file,
-            owner,
-            name,
-            def,
-        });
-    }
+    rows.into_values()
 }
 
 type Tags = &'static [(&'static str, usize)];
@@ -200,19 +187,20 @@ fn representation(module: &str) -> Option<(&'static str, Tags)> {
     })
 }
 
-fn imported_names<'a>(prelude: &'a File, module: &str) -> &'a [Exposure] {
+fn imported(prelude: &File, module: &str, name: &str) -> bool {
     let tree = &prelude.ast.tree;
+    let text = &prelude.text;
     for item in &prelude.ast.items {
         if let Item::Import(import) = item
             && let Imported::Names(names) = import.imported
             && tree[import.path]
                 .last()
-                .is_some_and(|n| n.text(&prelude.text) == module)
+                .is_some_and(|n| n.text(text) == module)
         {
-            return &tree[names];
+            return tree[names].iter().any(|n| n.exported.text(text) == name);
         }
     }
-    &[]
+    false
 }
 
 fn host_streams<'a>(file: &'a File, repr: DataRepresentation, rules: &mut Rules<'a>) -> Option<()> {
@@ -237,39 +225,30 @@ fn host_streams<'a>(file: &'a File, repr: DataRepresentation, rules: &mut Rules<
 
 // These modules supply the representations understood by the native ABI.
 // Keep the spelling from each declaration for the generated Rust constants.
-fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
+fn role<'a>(prelude: &File, file: &'a File, d: DataDecl, rules: &mut Rules<'a>) {
     let (module, text, ast) = (file.module.as_str(), &file.text, &file.ast);
     let Some((role, tags)) = representation(module) else {
         return;
     };
-    let imported = imported_names(prelude, module);
-    let exported = |name| {
-        imported
-            .iter()
-            .any(|n| n.exported.text(&prelude.text) == name)
-    };
     let tree = &ast.tree;
-    for item in &ast.items {
-        let Item::Data(d) = item else { continue };
-        let name = d.name.text(text);
-        if role != "Host" && !exported(name) {
-            continue;
-        }
-        let constructors = &tree[d.constructors()];
-        let arities = constructors.iter().map(|c| c.fields.len());
-        if !arities.eq(tags.iter().map(|t| t.1)) {
-            continue;
-        }
-        if role == "Host" && host_streams(file, d.representation, rules).is_none() {
-            continue;
-        }
-        assert!(
-            rules.types.insert(role, name).is_none(),
-            "ambiguous {role} representation"
-        );
-        for (c, &(tag, _)) in constructors.iter().zip(tags) {
-            rules.types.insert(tag, c.name.text(text));
-        }
+    let name = d.name.text(text);
+    if role != "Host" && !imported(prelude, module, name) {
+        return;
+    }
+    let constructors = &tree[d.constructors()];
+    let arities = constructors.iter().map(|c| c.fields.len());
+    if !arities.eq(tags.iter().map(|t| t.1)) {
+        return;
+    }
+    if role == "Host" && host_streams(file, d.representation, rules).is_none() {
+        return;
+    }
+    assert!(
+        rules.types.insert(role, name).is_none(),
+        "ambiguous {role} representation"
+    );
+    for (c, &(tag, _)) in constructors.iter().zip(tags) {
+        rules.types.insert(tag, c.name.text(text));
     }
 }
 
@@ -315,8 +294,8 @@ fn qualify_duplicates(rows: &mut [Row]) {
     assert!(rows.windows(2).all(|w| w[0].key < w[1].key));
 }
 
-fn operations(rules: &mut Rules) -> String {
-    let variants = rules.analyze();
+fn operations<'a>(rules: &mut Rules<'a>, rows: &mut [Row<'a>]) -> String {
+    let variants = rules.analyze(rows);
     let mut source = String::from(
         r#"#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "A changed library can omit any recognized operation")]
@@ -337,7 +316,7 @@ pub(crate) enum Op {
     source
 }
 
-fn entries(source: &mut String, rules: &Rules, rows: &[Row]) {
+fn entries(source: &mut String, rows: &[Row]) {
     source.push_str("pub(crate) static STANDARD: &[Entry] = &[\n");
     // Keep lookup keys together and all three tables free of relocations.
     let mut text = String::new();
@@ -354,7 +333,7 @@ fn entries(source: &mut String, rules: &Rules, rows: &[Row]) {
             slot = (slot + 1) & last;
         }
         slots[slot] = i + 1;
-        write_entry(row, rules, source, &mut text, &mut keys, &mut spans);
+        write_entry(row, source, &mut text, &mut keys, &mut spans);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
@@ -370,16 +349,13 @@ pub(crate) fn generate() {
         .find(|f| f.module == "prelude")
         .expect("library prelude");
     let mut rules = Rules::default();
-    for file in &files {
-        roles(prelude, file, &mut rules);
-    }
     let mut rows = Vec::new();
     for file in &files {
-        collect(file, &mut rules, &mut rows);
+        rows.extend(definitions(file, prelude, &mut rules));
     }
     qualify_duplicates(&mut rows);
-    let mut source = operations(&mut rules);
-    entries(&mut source, &rules, &rows);
+    let mut source = operations(&mut rules, &mut rows);
+    entries(&mut source, &rows);
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",

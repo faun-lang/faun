@@ -40,4 +40,3 @@ fn assemble(name: &str, sources: &[&str]) {
 mod catalogue;
 #[path = "src/core/hash.rs"]
 mod hash;
-mod intrinsics;
