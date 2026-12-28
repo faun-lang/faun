@@ -500,6 +500,19 @@ impl<'a, 's> Front<'a, 's> {
         }
     }
 
+    fn split_fields(&self, id: usize, arg: Arg) -> Option<&'a [(&'a str, Ty)]> {
+        if let Arg::Data(t) = arg
+            && t >= RECORD
+            && matches!(
+                self.aggregates.get(&id)?.transfer,
+                Some(update::Transfer::Fields)
+            )
+        {
+            return self.fields(t);
+        }
+        None
+    }
+
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
         let constant =
@@ -508,7 +521,14 @@ impl<'a, 's> Front<'a, 's> {
         self.ssa.trees = self.data.is_some();
         let def = inst.def;
         for i in inst.args() {
-            self.parameter(self.args[i]);
+            let arg = self.args[i];
+            if let Some(fields) = self.split_fields(id, arg) {
+                for &(_, ty) in fields {
+                    self.ssa.value(ty);
+                }
+            } else {
+                self.parameter(arg);
+            }
         }
         let base = self.locals.len();
         if file.tokens[d.start()].kind == faun_syntax::lex::Kind::Bar {

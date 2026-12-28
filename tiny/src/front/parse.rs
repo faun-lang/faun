@@ -125,8 +125,16 @@ impl<'a> Front<'a, '_> {
         let range = self.instances[id].args();
         for i in start..range.len() {
             let arg = self.args[range.start + i];
-            self.local(i, arg, slot)?;
-            slot = slot + self.slots(arg);
+            if let Arg::Data(t) = arg
+                && let Some(fields) = self.split_fields(id, arg)
+            {
+                let v = self.ssa.record((0..fields.len()).map(|i| slot + i), 0, t);
+                self.local(i, arg, v)?;
+                slot = slot + fields.len();
+            } else {
+                self.local(i, arg, slot)?;
+                slot = slot + self.slots(arg);
+            }
         }
         Some(())
     }
@@ -1004,6 +1012,10 @@ impl<'a> Front<'a, '_> {
         };
         let v = self.ssa.call(id, &self.inputs[base..], first);
         self.inputs.truncate(base);
+        self.call_result(v, t, output)
+    }
+
+    fn call_result(&mut self, v: Val, t: Ty, output: Option<Output>) -> Option<Value> {
         match output {
             Some(Output::Record(_)) => {
                 let fields = self.fields(t)?;

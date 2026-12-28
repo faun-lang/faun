@@ -177,7 +177,7 @@ impl Front<'_, '_> {
             let ty = self.resolve(sig, sig.result, None, bindings)?;
             return self.types.unify(result, ty);
         }
-        if !matches!(result, super::INT..=super::BOOL) {
+        if !matches!(result, super::INT..=super::BOOL) || !self.linked.is_empty() {
             self.aggregate(id, sig.result)?;
         }
         Some(())
@@ -193,8 +193,7 @@ impl Front<'_, '_> {
             }
             // Constants occupy one global slot.
             Type::Data(t) if self.instances[id].count != 0 => self
-                .flat_record(t.into())
-                .filter(|fields| fields.len() <= 3)
+                .small_record(t.into())
                 .map(|fields| Output::Record(fields[0].1)),
             Type::Data(_) => None,
             _ => return None,

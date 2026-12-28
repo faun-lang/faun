@@ -221,6 +221,29 @@ impl<'a> Front<'a, '_> {
         Some(ty)
     }
 
+    pub(super) fn pass_fields(&mut self, id: usize, base: usize) -> Option<()> {
+        let end = self.inputs.len();
+        for (i, p) in self.instances[id].args().enumerate() {
+            let Arg::Data(t) = self.args[p] else {
+                return None;
+            };
+            let v = self.inputs[base + i];
+            if scalar(t) {
+                self.inputs.push(v);
+            } else {
+                for (j, &(_, ty)) in self.fields(t)?.iter().enumerate() {
+                    self.inputs.push(self.ssa.field(v, j, ty));
+                }
+            }
+        }
+        self.inputs.drain(base..end);
+        Some(())
+    }
+
+    pub(super) fn small_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+        self.flat_record(t).filter(|fs| fs.len() <= 3)
+    }
+
     pub(super) fn flat_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         matches!(t, RECORD..=END_RECORD).then_some(())?;
         let fields = self.fields(t)?;

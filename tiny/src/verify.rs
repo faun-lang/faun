@@ -408,7 +408,11 @@ flag(i) -> i == 0"#,
 
 #[test]
 fn projected_record_needs_no_pointer() {
-    let text = include_str!("../tests/programs/records/projected_fold.fn");
+    no_record_pointer(include_str!("../tests/programs/records/projected_fold.fn"));
+    no_record_pointer(include_str!("../tests/programs/records/rotate_fields.fn"));
+}
+
+fn no_record_pointer(text: &str) {
     let program = build("main.fn", text).unwrap();
     for f in program.functions.values() {
         program.function(f).unwrap();
