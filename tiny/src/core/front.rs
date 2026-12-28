@@ -36,6 +36,21 @@ enum Arg {
     Callback(DefId),
 }
 
+impl Arg {
+    fn map(self, mut f: impl FnMut(Ty) -> Ty) -> Self {
+        match self {
+            Self::Data(t) => Self::Data(f(t)),
+            Self::Pair(a, b) => Self::Pair(f(a), f(b)),
+            Self::Callback(_) => self,
+        }
+    }
+
+    // An undecided integer and a literal can share the same specialization.
+    fn key(self, types: &Types) -> Self {
+        self.map(|t| if types.undecided(t) { NUM } else { t })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Length {
     Exact(usize),
@@ -267,23 +282,12 @@ impl<'a, 's> Front<'a, 's> {
         self.definition(self.closures[&id].source)
     }
 
-    // A numeral and an argument whose uses have yet to decide its type
-    // share a specialization. Keep the actual types for checking the body.
-    fn key(types: &Types, arg: Arg) -> Arg {
-        let key = |t| if types.undecided(t) { NUM } else { t };
-        match arg {
-            Arg::Data(t) => Arg::Data(key(t)),
-            Arg::Pair(a, b) => Arg::Pair(key(a), key(b)),
-            Arg::Callback(_) => arg,
-        }
-    }
-
     fn reuse(&mut self, id: usize, args: &[Arg], recursive: bool) -> Option<(usize, Ty)> {
         let instance = &self.instances[id];
         let prior = &self.args[instance.args()];
         (args.len() == prior.len()).then_some(())?;
         for (&a, &b) in args.iter().zip(prior) {
-            if a == b || !recursive && a == Self::key(&self.types, a) {
+            if a == b || !recursive && a == a.key(&self.types) {
                 continue;
             }
             match (a, b) {
@@ -300,27 +304,21 @@ impl<'a, 's> Front<'a, 's> {
 
     /// Whether an argument needs no other instance than one that has `prior`.
     fn fits(&self, def: DefId, i: usize, arg: Arg, prior: Arg) -> bool {
-        if arg == prior {
+        if arg == prior || arg == prior.key(&self.types) {
             return true;
         }
-        let numeral = |a, p| a == p || a == NUM && self.types.undecided(p);
-        match (arg, prior) {
-            (Arg::Data(a), Arg::Data(p)) => {
-                numeral(a, p) || {
-                    let coerces = match a {
-                        NUM => integer(p),
-                        a if numerals(a) => holds_numerals(a, p),
-                        EMPTY => matches!(p, INTS..=END_LIST),
-                        _ => false,
-                    };
-                    let (file, definition) = self.definition(def);
-                    let declared = || file.signature(definition).map(|sig| sig.args[i]);
-                    coerces && matches!(declared(), Some(Type::Data(_)))
-                }
-            }
-            (Arg::Pair(a, b), Arg::Pair(left, right)) => numeral(a, left) && numeral(b, right),
+        let coerces = match (arg, prior) {
+            (Arg::Data(NUM), Arg::Data(p)) => integer(p),
+            (Arg::Data(EMPTY), Arg::Data(INTS..=END_LIST)) => true,
+            (Arg::Data(a), Arg::Data(p)) => holds_numerals(a, p),
             _ => false,
+        };
+        if !coerces {
+            return false;
         }
+        let (file, d) = self.definition(def);
+        file.signature(d)
+            .is_some_and(|sig| matches!(sig.args[i], Type::Data(_)))
     }
 
     fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
@@ -368,14 +366,7 @@ impl<'a, 's> Front<'a, 's> {
         recursive: bool,
     ) -> Option<usize> {
         let prior = &self.args[self.instances[first].args()];
-        let types = &self.types;
-        let key = |arg| {
-            if recursive {
-                arg
-            } else {
-                Self::key(types, arg)
-            }
-        };
+        let key = |arg: Arg| if recursive { arg } else { arg.key(&self.types) };
         let same = |(i, (&arg, &param))| self.fits(def, i, key(arg), param);
         let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
             return Some(first);
@@ -404,16 +395,18 @@ impl<'a, 's> Front<'a, 's> {
                 file.tokens[d.start()].text(file.source)
             ));
         }
-        let result = if id == 0 { U8 } else { self.types.fresh() };
-        let start = self.args.len();
-        // The uses of a numeral decide its type in the whole instance.
-        for &arg in args {
-            self.args.push(match arg {
-                Arg::Data(t) => Arg::Data(self.types.open(t)),
-                Arg::Pair(a, b) => Arg::Pair(self.types.open(a), self.types.open(b)),
-                arg @ Arg::Callback(_) => arg,
-            });
+        let sig = file.signature(d);
+        if d.signature != 0 && sig.is_none() {
+            return self.types.fail("unsupported or mismatched signature");
         }
+        let result = match sig.as_ref().map(|s| s.result) {
+            _ if id == 0 => U8,
+            Some(Type::Data(t)) => t.into(),
+            _ => self.types.fresh(),
+        };
+        let start = self.args.len();
+        self.args
+            .extend(args.iter().map(|arg| arg.map(|t| self.types.open(t))));
         self.instances.push(Instance {
             def,
             start: narrow(start),
@@ -425,10 +418,7 @@ impl<'a, 's> Front<'a, 's> {
                 0
             },
         });
-        if d.signature != 0 {
-            let Some(sig) = file.signature(d) else {
-                return self.types.fail("unsupported or mismatched signature");
-            };
+        if let Some(sig) = sig {
             self.constrain(id, &sig)?;
         }
         Some((id, result))

@@ -612,16 +612,18 @@ impl<'a> Front<'a, '_> {
         let (bits, ty) = match token.kind {
             Number => {
                 let n = numeral(NumeralKind::Number);
-                match i64::from_str_radix(n.digits(source), n.radix(source)) {
-                    Ok(x) if x < SMALL => {
-                        if negative {
-                            (-x, INT)
-                        } else {
-                            (x, NUM)
-                        }
-                    }
-                    _ => return self.large(n, source, negative),
+                let number = if word.starts_with('0') {
+                    i64::from_str_radix(n.digits(source), n.radix(source))
+                } else {
+                    word.parse()
+                };
+                let Ok(x) = number else {
+                    return self.large(n, source, negative);
+                };
+                if x >= SMALL {
+                    return self.large(n, source, negative);
                 }
+                if negative { (-x, INT) } else { (x, NUM) }
             }
             Kind::Char => {
                 let c =
