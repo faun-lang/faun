@@ -283,10 +283,18 @@ impl Code {
         }
     }
 
+    #[inline]
     pub(super) fn copy(&mut self, to: Loc, from: Loc) {
-        if to == from {
-            return;
+        match (to, from) {
+            _ if to == from => {}
+            (Loc::Reg(r), Loc::Reg(s)) => self.op(LOAD, r, Rm::Reg(s)),
+            _ => self.transfer(to, from),
         }
+    }
+
+    /// A copy that reads or writes something other than a general register.
+    #[inline(never)]
+    fn transfer(&mut self, to: Loc, from: Loc) {
         match (to, from) {
             (Loc::None, _) => {}
             (Loc::Reg(r), Loc::Num(n)) => self.number(r, n.into()),
