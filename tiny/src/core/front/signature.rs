@@ -106,7 +106,7 @@ impl Front<'_, '_> {
     fn result_type(&mut self, id: usize, result: Type, bindings: &mut Bindings) -> Option<Ty> {
         Some(match result {
             Type::Pair(a, b) | Type::TryPair(a, b) => {
-                self.results.insert(id, (a.into(), b.into()));
+                self.aggregates.entry(id).or_default().fields = Some((a.into(), b.into()));
                 if matches!(result, Type::Pair(..)) {
                     PAIR
                 } else {
@@ -115,8 +115,8 @@ impl Front<'_, '_> {
             }
             Type::Tuple(t, n) => {
                 self.types.scalar(t.into())?;
-                self.results
-                    .insert(id, (loops::list_of(t.into())?, n.into()));
+                self.aggregates.entry(id).or_default().fields =
+                    Some((loops::list_of(t.into())?, n.into()));
                 TUPLE
             }
             ty => bindings.resolve(&mut self.types, ty, None)?,

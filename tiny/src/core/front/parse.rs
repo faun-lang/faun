@@ -785,7 +785,9 @@ impl<'a> Front<'a, '_> {
             && self.instances.get(id)?.state & STARTED == 0
         {
             self.force(id)?;
-            self.call_length(id, value.0);
+            if let Some(n) = self.aggregates.get(&id).and_then(|a| a.length) {
+                self.call_length(n, value.0);
+            }
         }
         Some(())
     }
@@ -927,22 +929,26 @@ impl<'a> Front<'a, '_> {
 
     fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
         self.resolve_callee(id, t)?;
-        if !self.transfers.is_empty() {
-            self.copy_args(id, base)?;
-        }
         let t = self.types.root(t);
+        let aggregate = self.aggregates.get(&id);
+        let transfer = aggregate.and_then(|a| a.transfer);
         let pair = if matches!(t, PAIR | TRY_PAIR | TUPLE) {
-            Some(*self.results.get(&id)?)
+            Some(aggregate?.fields?)
         } else {
             None
         };
+        if let Some(transfer) = transfer {
+            self.copy_args(id, base, transfer)?;
+        }
         let v = self
             .ssa
             .call(id, &self.inputs[base..], pair.map_or(t, |p| p.0));
-        if matches!(t, INTS..=END_LIST | EMPTY) {
-            self.call_length(id, v);
-        }
         self.inputs.truncate(base);
+        if matches!(t, INTS..=END_LIST | EMPTY)
+            && let Some(n) = self.aggregates.get(&id).and_then(|a| a.length)
+        {
+            self.call_length(n, v);
+        }
         if let Some((x, y)) = pair {
             if t == TUPLE {
                 let ty = super::loops::item(x)?;

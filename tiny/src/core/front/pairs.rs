@@ -74,26 +74,27 @@ impl Front<'_, '_> {
     pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
         if matches!(value.1, PAIR | TRY_PAIR) {
             let (a, b) = self.parts(value.0);
-            let expected = self.results.get(&id).map_or((NUM, NUM), |&r| r);
-            let (a, b) = (self.settle(a, expected.0)?, self.settle(b, expected.1)?);
             self.types.unify(self.instances[id].result, value.1)?;
-            if let Some((x, y)) = self.results.get_mut(&id) {
-                *x = self.types.common(*x, a)?;
-                *y = self.types.common(*y, b)?;
+            let fields = self.aggregates.get(&id).and_then(|a| a.fields);
+            let (x, y) = fields.unwrap_or((NUM, NUM));
+            let (a, b) = (self.settle(a, x)?, self.settle(b, y)?);
+            let types = &mut self.types;
+            let layout = if fields.is_some() {
+                (types.common(x, a)?, types.common(y, b)?)
             } else if self.depth > 0 {
                 // Another clause can return a list of any integers here.
-                let open = |types: &mut crate::check::Types, t| {
+                let mut open = |t| {
                     if numerals(t) {
                         t - NUMS + NATS
                     } else {
                         types.open(t)
                     }
                 };
-                let open = (open(&mut self.types, a), open(&mut self.types, b));
-                self.results.insert(id, open);
+                (open(a), open(b))
             } else {
-                return self.types.fail("a forward pair return needs a signature");
-            }
+                return types.fail("a forward pair return needs a signature");
+            };
+            self.aggregates.entry(id).or_default().fields = Some(layout);
         }
         Some(())
     }

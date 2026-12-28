@@ -136,13 +136,15 @@ impl Front<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn copy_args(&mut self, id: usize, base: usize) -> Option<()> {
-        let Some(mut transfer) = self.transfers.get(&id).copied() else {
-            return Some(());
-        };
+    pub(super) fn copy_args(
+        &mut self,
+        id: usize,
+        base: usize,
+        mut transfer: Transfer,
+    ) -> Option<()> {
         if matches!(transfer, Lists(2.., _)) && self.instances[id].state & super::STARTED == 0 {
             self.force(id)?;
-            transfer = self.transfers[&id];
+            transfer = self.aggregates[&id].transfer?;
         }
         let copy =
             |f: &mut Self, i: usize, t| f.inputs[base + i] = f.copy_buffer(f.inputs[base + i], t);
@@ -209,8 +211,8 @@ impl Front<'_, '_> {
                 proof.shared |= inputs;
             }
             Inst::Host(..) => proof.fresh |= bit(v),
-            Inst::Call(f, _) => match self.transfers.get(&f.index()) {
-                Some(Lists(_, i)) => proof.fresh |= bit(v + *i),
+            Inst::Call(f, _) => match self.aggregates.get(&f.index()).and_then(|a| a.transfer) {
+                Some(Lists(_, i)) => proof.fresh |= bit(v + i),
                 Some(Pair(_)) => proof.fresh |= bit(v) | bit(v + 1),
                 Some(State(..)) => proof.fresh |= bit(v),
                 None if !scalar(self.instances[f.index()].result) => proof.shared |= inputs,
@@ -250,8 +252,8 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn updates(&mut self, id: usize) {
-        let (fresh, mut borrowed) = match self.transfers.get(&id) {
-            Some(Lists(mask, _)) => (*mask, if *mask > 1 { *mask } else { 0 }),
+        let (fresh, mut borrowed) = match self.aggregates.get(&id).and_then(|a| a.transfer) {
+            Some(Lists(mask, _)) => (mask, if mask > 1 { mask } else { 0 }),
             Some(Pair(_)) => (3, 0),
             _ => (0, 0),
         };
@@ -278,7 +280,7 @@ impl Front<'_, '_> {
         }
         if borrowed != 0 {
             // Only single-result calls take several independent list arguments.
-            self.transfers.insert(id, Lists(fresh & !borrowed, 0));
+            self.aggregates.get_mut(&id).unwrap().transfer = Some(Lists(fresh & !borrowed, 0));
         }
     }
 }

@@ -26,17 +26,17 @@ impl Front<'_, '_> {
         if matches!(self.types.root(t), INTS..=END_LIST | EMPTY)
             && let Some(n @ (Exact(_) | Parameter(_))) = self.length(v)
         {
-            self.lengths.insert(id, n);
+            self.aggregates.entry(id).or_default().length = Some(n);
         }
     }
 
-    pub(super) fn call_length(&mut self, id: usize, v: Val) {
-        let n = match self.lengths.get(&id).copied() {
-            Some(Parameter(i)) => self
+    pub(super) fn call_length(&mut self, length: Length, v: Val) {
+        let n = match length {
+            Parameter(i) => self
                 .ssa
                 .call_args(v)
                 .and_then(|(_, args)| self.length(args[i.index()])),
-            n => n,
+            n => Some(n),
         };
         if let Some(n) = n {
             self.set_length(v, n);

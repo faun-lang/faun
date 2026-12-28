@@ -58,6 +58,15 @@ enum Length {
     Local(Val),
 }
 
+// A specialization can pass ownership, return several values or
+// preserve a list length. Scalar functions need no entry.
+#[derive(Default)]
+struct Aggregate {
+    transfer: Option<update::Transfer>,
+    fields: Option<(Ty, Ty)>,
+    length: Option<Length>,
+}
+
 #[derive(Default)]
 struct ListFacts {
     length: Option<Length>,
@@ -143,10 +152,8 @@ struct Front<'a, 's> {
     closures: FxHashMap<DefId, Closure>,
     environment: Vec<(&'a str, Arg)>,
     members: Vec<pairs::Member>,
-    results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
-    transfers: FxHashMap<usize, update::Transfer>,
+    aggregates: FxHashMap<usize, Aggregate>,
     lists: FxHashMap<Val, ListFacts>,
-    lengths: FxHashMap<usize, Length>,
     ssa: Builder,
     deferred: Vec<(usize, Builder)>,
     sink: Sink<'s>,
@@ -200,10 +207,8 @@ impl<'a, 's> Front<'a, 's> {
             closures: FxHashMap::default(),
             environment: vec![],
             members: vec![],
-            results: FxHashMap::default(),
-            transfers: FxHashMap::default(),
+            aggregates: FxHashMap::default(),
             lists: FxHashMap::default(),
-            lengths: FxHashMap::default(),
             ssa: Builder::default(),
             deferred: vec![],
             sink,
@@ -424,7 +429,7 @@ impl<'a, 's> Front<'a, 's> {
             if !matches!(result, INT..=BOOL)
                 && let Some(transfer) = self.transfer(id, sig.result)
             {
-                self.transfers.insert(id, transfer);
+                self.aggregates.entry(id).or_default().transfer = Some(transfer);
             }
         }
         Some((id, result))
@@ -479,7 +484,9 @@ impl<'a, 's> Front<'a, 's> {
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         // Give each owned field one name, including across repeated projections.
-        if let Some(&update::Transfer::State(slot, t)) = self.transfers.get(&id) {
+        if let Some(update::Transfer::State(slot, t)) =
+            self.aggregates.get(&id).and_then(|a| a.transfer)
+        {
             self.frame.state = Val::new(slot);
             for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
                 self.ssa.field(self.frame.state, i, ty);
@@ -497,7 +504,7 @@ impl<'a, 's> Front<'a, 's> {
         let ty = self.settle((body, ty), expected)?;
         self.types.result(result, ty)?;
         if self.types.root(ty) == TUPLE {
-            let (list, n) = *self.results.get(&id)?;
+            let (list, n) = self.aggregates.get(&id)?.fields?;
             let fields = self.components(body);
             (fields.len() == wide(n)).then_some(())?;
             let base = self.inputs.len();

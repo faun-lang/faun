@@ -102,7 +102,7 @@ impl Front<'_, '_> {
         if t == TRY_PAIR {
             // The first field is always a pointer. Its missing sentinel
             // makes the second register irrelevant on the error path.
-            let &(a, b) = self.results.get(&self.frame.id)?;
+            let (a, b) = self.aggregates.get(&self.frame.id)?.fields?;
             let bad = self.ssa.bind(Inst::Num(-1), a);
             let unused = self.ssa.bind(Inst::Num(0), b);
             return Some((self.pair((bad, a), (unused, b))?.0, t));
