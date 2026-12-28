@@ -234,4 +234,30 @@ check(stock, tiny, '''a = {values: List.repeat(n, 3), flags: List.repeat(False, 
 bump : (State, Nat) -> State
 bump({values, flags}, i) -> {values: values.append(i + 1), flags: flags.set(i, False)}
 ''')
+
+# Short and long folds exercise both ways of keeping new entries alive.
+check(stock, tiny, '''seed = {counts: List.repeat(n, 2048), items: List.repeat({key: n}, 4)}
+  a = walk(seed, n)
+  b = walk(a, 3)
+  "${a.items.map(.key).sum()} ${b.items.map(.key).sum()} ${b.counts.sum()} ${seed.counts.sum()}"''',
+      '''Entry = {key: Nat}
+State = {counts: List(Nat), items: List(Entry)}
+walk : (State, Nat) -> State
+walk(s, n) -> List.range(n).fold(s, step)
+step : (State, Nat) -> State
+step(s, i) -> (
+  old = s.items.get(i).ok_or({key: i})
+  {counts: s.counts.set(i, old.key), items: s.items.append({key: old.key + 3})}
+)
+''')
+
+# Both fields of the input point at the same buffer.
+check(stock, tiny, '''xs = List.repeat(n, 4)
+  s = split({left: xs, right: xs})
+  "${s.left.sum()} ${s.right.sum()} ${xs.sum()}"''',
+      '''State = {left: List(Nat), right: List(Nat)}
+split : State -> State
+split(s) -> {left: s.left.set(0, 7), right: s.right.append(8)}
+''')
+
 print("list aliases, calls and nested updates ok")
