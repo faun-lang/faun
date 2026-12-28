@@ -36,7 +36,7 @@ table:
   entries host_start, record, keep, set_word
   entries host_start, from_ascii, number_text, split_text, read_line, read_all
   entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
-  entries host_start, floor, sort, trim, keep_state
+  entries host_start, floor, sort, trim
   entries host_start, extend, equal_numbers
   entries collect_start, cell
   entries collect_start, collects, mark, reclaim
@@ -1000,53 +1000,6 @@ record:
   .endr
   sub rdi, rsi
   jmp 1b
-
-# A flat state holds lists of scalars and lists of plain records. When
-# little has been allocated since the checkpoint, keep all recent plain
-# records instead of tracing every element. Bound that slack by list size.
-keep_state:
-  cmp qword ptr [rdi-8], -1
-  je 5f
-  mov rcx, [rdi-16]
-  xor edx, edx
-1:
-  mov rax, [rdi+rcx-24]
-  cmp qword ptr [rax-8], -1
-  je 2f
-  or byte ptr [rax-8], 1
-  add rdx, [rax]
-2:
-  sub rcx, 8
-  cmp rcx, 24
-  ja 1b
-  shr rdx, 5
-  mov rax, [r15+recent]
-3:
-  cmp rax, rsi
-  je 4f
-  sub rdx, 1
-  jc 6f
-  mov rax, [rax-8]
-  and rax, -8
-  jmp 3b
-4:
-  mov rax, [r15+recent]
-7:
-  cmp rax, rsi
-  je 5f
-  cmp qword ptr [rax-16], 256
-  jae 8f
-  cmp qword ptr [rax], 0
-  jne 8f
-  or byte ptr [rax-8], 1
-8:
-  mov rax, [rax-8]
-  and rax, -8
-  jmp 7b
-5:
-  ret
-6:
-  mov esi, 8
 
 # Mark the low bit of each allocation link until restore visits it.
 # Static and frozen data can only refer to other permanent allocations.

@@ -1105,23 +1105,6 @@ impl Front<'_, '_> {
         Some(t)
     }
 
-    fn flat_state(&self, t: Ty) -> bool {
-        let plain = |u| {
-            crate::check::scalar(u)
-                || matches!(u, RECORD..=END_RECORD)
-                    && self
-                        .fields(u)
-                        .is_some_and(|fs| fs.iter().all(|f| crate::check::scalar(f.1)))
-        };
-        matches!(t, RECORD..=END_RECORD)
-            && self.fields(t).is_some_and(|fields| {
-                !fields.is_empty()
-                    && fields
-                        .iter()
-                        .all(|&(_, u)| matches!(u, INTS..=END_RECORDS) && plain(u - STRIDE))
-            })
-    }
-
     /// Whether a value contains a list whose items are pointers.
     fn nested(&self, t: Ty) -> bool {
         let fields = self.fields(t).filter(|_| t <= END_RECORD);
@@ -1138,8 +1121,7 @@ impl Front<'_, '_> {
         }
         // Tracing a list that a step updates in place can take longer than
         // the step.
-        let traced = |&t: &Ty| !self.flat_state(t) && self.nested(t);
-        if layouts.iter().any(traced) {
+        if layouts.iter().any(|&t| self.nested(t)) {
             self.ssa.start_with(mark, Host::Mark);
             let shapes = layouts.map(|t| self.ssa.int(super::records::shape(t)));
             let args = [mark, x.0, y.0, shapes[0], shapes[1]];
@@ -1149,9 +1131,7 @@ impl Front<'_, '_> {
         for (v, t) in [x, y] {
             let t = self.types.layout(t);
             let shape = super::records::shape(t);
-            if self.flat_state(t) {
-                self.ssa.host(Host::KeepState, &[v, mark], U64);
-            } else if shape > 1 {
+            if shape > 1 {
                 let kind = self.ssa.int(shape);
                 self.ssa.host(Host::Keep, &[v, kind], U64);
             }

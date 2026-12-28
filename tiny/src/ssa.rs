@@ -480,7 +480,6 @@ routines! {
     Floor(F64) -> F64,
     Sort(LIST, LONGS) -> LIST,
     Trim(LIST, INDEX, INDEX) -> LIST,
-    KeepState(ANY, U64) -> U64,
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
     Cell(INDEX) -> ANY,

@@ -506,7 +506,10 @@ references](#counting-references) keeps its copies.
 
 After `next = {clauses, *solver}`, code that uses `clauses` again [reads
 `next.clauses`](src/share/fields.rs). The list then has one owner on every path
-that uses only one of the two.
+that uses only one of the two. The builder reserves a value number for
+each pointer field when it creates the record. A later use can then name
+the read without renumbering the rest of the function. Only reads that
+have a use get an instruction.
 
 ### Reclaiming loop allocations
 
@@ -516,17 +519,11 @@ and arrays alive. Four bits per field describe the number of list
 layers and whether they end in records. The runtime follows these
 pointers and marks their links before walking back to the checkpoint.
 
-For a record of independent lists the runtime can keep the list buffers
-and all recently allocated records of scalars. This saves a walk over
-the heap for each edge in Dijkstra. It traces the contents instead when
-more than one allocation per 32 mutable list elements has accumulated
-since the checkpoint. An `each!` loop that only prints can reclaim
-temporary storage after each iteration.
-
 If the accumulator contains a list of lists or records, tracing it can take
 longer than the step itself. The loop then waits until it has allocated as much
 as the accumulator contained the last time, plus 4 KiB. The time to trace is
-then proportional to what the loop allocates.
+then proportional to what the loop allocates. An `each!` loop that only
+prints can reclaim temporary storage after each iteration.
 
 Records and arrays of up to 125 words share 4 KiB pages by size and
 reuse free slots. Short arrays round up to a power of two including the

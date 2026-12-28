@@ -378,7 +378,6 @@ impl Program {
                         lists == NUMS || item(lists).is_some_and(|t| is(v, t))
                     }
                     Host::Record | Host::Cell => record(f.ty(v)),
-                    Host::KeepState => record(f.ty(args[0])),
                     _ => true,
                 };
                 related
