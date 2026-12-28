@@ -335,7 +335,7 @@ def main():
     command.add_argument("--levels", type=int, default=12, help="2^levels functions")
     command.set_defaults(action=scale, header="case compiler trial wall_ns cpu_ns kib bytes")
     args = parser.parse_args()
-    for name in ("FAUN_BUILD_CACHE", "FAUN_LIBRARY", "FAUN_SKIP", "FAUN_TRACE", "TINY_TIME"):
+    for name in ("FAUN_BUILD_CACHE", "FAUN_LIBRARY", "FAUN_SKIP", "FAUN_TRACE"):
         os.environ.pop(name, None)
     with TemporaryDirectory() as work, open(args.csv or os.devnull, "w", newline="") as file:
         rows = csv.writer(file) if args.csv else None

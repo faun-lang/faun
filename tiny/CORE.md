@@ -593,10 +593,10 @@ of the compiler. Every build is a new process with a new source file. The
 compilers run in random order on one logical CPU, and the OS page cache stays
 warm.
 
-`TINY_TIME=1` prints the nanoseconds since the start at which the compiler
-finished reading the main file, indexing the program, checking and emitting it,
-patching the image and writing the file. Writing does not wait for storage
-synchronization.
+`build --time` prints how long the compiler took to read the main file (`read`),
+read the imports and find the tokens of every file (`load`), check and emit the
+program (`compile`), patch the image (`finish`) and write the file (`write`).
+Writing does not wait for storage synchronization.
 
 ## Demand-driven specialization
 
