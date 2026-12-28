@@ -14,6 +14,6 @@ fn main() {
     // Collect at every small allocation to find a pointer that the roots miss.
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
     let stress = env::var_os("TINY_STRESS").map_or("", |_| ".set STRESS, 1\n");
-    fs::write(&all, stress.to_owned() + &sources.concat()).unwrap();
+    fs::write(&all, [stress, &sources.concat()].concat()).unwrap();
     assemble::assemble("host", &["--target=x86_64-none-elf", all.to_str().unwrap()]);
 }

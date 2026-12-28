@@ -24,7 +24,7 @@ __asm__(
   ENTRY(set_word) ENTRY(from_ascii) ENTRY(number_text) ENTRY(split_text)
   ENTRY(read_line) ENTRY(read_all) ENTRY(hex_text) NONE(rotate_right)
   ENTRY(sublist) ENTRY(freeze) ENTRY(compare_f64) NONE(floor) ENTRY(sort)
-  ENTRY(trim) ENTRY(copy_state) ENTRY(keep_state) ENTRY(extend)
+  ENTRY(trim) ENTRY(extend)
   ENTRY(equal_numbers) ENTRY(cell) ENTRY(collects) ENTRY(mark) ENTRY(reclaim)
   ENTRY(own_list) ENTRY(copy_items) ENTRY(share_items) ENTRY(sort_numbers)
 

@@ -39,7 +39,7 @@ impl Code {
     /// Jump away if an integer isn't small. This can change x17.
     pub(super) fn check(&mut self, v: Val) -> usize {
         let loc = self.homes.loc(v);
-        let r = self.source(loc, X17);
+        let r = Self::source(loc, X17);
         let test = if self.homes.ty(v) == Repr::INT {
             // A pointer is the only one whose two highest bits differ.
             let test = self.back(Some(OVERFLOW));
@@ -152,7 +152,7 @@ impl Code {
 
     /// Jump away if a word has any bits from `bit` on. This can change x17.
     fn high_bits(&mut self, loc: Loc, bit: u32) -> usize {
-        let r = self.source(loc, X17);
+        let r = Self::source(loc, X17);
         let test = self.back(Some(NOT_EQUAL));
         self.test_bits(r, !0 << bit);
         self.bring(loc, X17);
@@ -195,7 +195,7 @@ impl Code {
 
     fn small_shift(&mut self, op: Bin, input: Val, amount: u32, reg: u8) -> usize {
         let from = self.homes.loc(input);
-        self.shift_by(op, reg, self.source(from, X0), amount);
+        self.shift_by(op, reg, Self::source(from, X0), amount);
         self.bring(from, X0);
         match op {
             Bin::Shl if self.homes.bits(input) + amount > BITS => {
@@ -212,7 +212,7 @@ impl Code {
             self.word(MUL, a, b, reg);
             return [0; 2];
         }
-        let (x, y) = (self.source(a, X0), self.source(b, X17));
+        let (x, y) = (Self::source(a, X0), Self::source(b, X17));
         let test = if ty == Repr::NAT {
             // No bits from 61 on.
             let test = self.back_zero(X16, false);
@@ -253,7 +253,7 @@ impl Code {
                 [false, false] => {
                     // Two pointers can be close to each other.
                     let test = self.check_natural(X17);
-                    self.op(OR, X17, reg, self.source(b, X17));
+                    self.op(OR, X17, reg, Self::source(b, X17));
                     self.bring(b, X17);
                     test
                 }

@@ -13,7 +13,7 @@ use faun_tiny::ssa::{Bin, Host, Repr, Val, narrow};
 
 impl Code {
     /// The general register that has a value once `bring` has run.
-    pub(super) const fn source(&self, loc: Loc, scratch: u8) -> u8 {
+    pub(super) const fn source(loc: Loc, scratch: u8) -> u8 {
         match loc {
             Loc::Reg(r) => r,
             _ => scratch,
@@ -29,7 +29,7 @@ impl Code {
 
     /// The same for the home of a value.
     pub(super) fn input(&self, v: Val, scratch: u8) -> u8 {
-        self.source(self.homes.loc(v), scratch)
+        Self::source(self.homes.loc(v), scratch)
     }
 
     pub(super) fn fetch(&mut self, v: Val, scratch: u8) {
@@ -103,7 +103,7 @@ impl Code {
     }
 
     pub(super) fn compare_words(&mut self, a: Loc, b: Loc) {
-        self.apply(SUBS, ZERO, self.source(a, X0), b);
+        self.apply(SUBS, ZERO, Self::source(a, X0), b);
         self.bring(a, X0);
     }
 
@@ -163,9 +163,9 @@ impl Code {
         if op | WIDE != SUB && op != SUBS && matches!(a, Loc::Num(_) | Loc::Wide(_)) {
             (a, b) = (b, a);
         }
-        let left = self.source(a, X0);
+        let left = Self::source(a, X0);
         if op | WIDE == MUL {
-            self.op(op, r, left, self.source(b, X17));
+            self.op(op, r, left, Self::source(b, X17));
             self.bring(b, X17);
         } else {
             self.apply(op, r, left, b);
@@ -184,18 +184,18 @@ impl Code {
         }
         if let Loc::Num(n) = b {
             if let Ok(n @ 0..64) = u32::try_from(n) {
-                self.shift_by(op, out, self.source(a, X0), n);
+                self.shift_by(op, out, Self::source(a, X0), n);
                 self.bring(a, X0);
             } else {
                 self.number(out, 0);
             }
             return;
         }
-        let amount = self.source(b, X17);
+        let amount = Self::source(b, X17);
         self.select(NO_BORROW, out, ZERO, X16);
         self.apply(SUBS, ZERO, amount, Loc::Num(64));
         let code = if op == Bin::Shl { SHL } else { SHR };
-        self.op(code, X16, self.source(a, X0), amount);
+        self.op(code, X16, Self::source(a, X0), amount);
         self.bring(b, X17);
         self.bring(a, X0);
     }
@@ -210,6 +210,7 @@ impl Code {
 
     /// The machine divides by zero as Faun does: the quotient is zero and the
     /// remainder is the dividend.
+    #[expect(clippy::many_single_char_names, reason = "these are operands")]
     pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let quotient = op == Bin::Div;
         let routine = if quotient { Own::Div } else { Own::Rem };
@@ -222,20 +223,20 @@ impl Code {
         let reg = self.apart(v, x, y);
         self.give(v, reg);
         let end = self.position();
-        let left = self.source(x, X0);
+        let left = Self::source(x, X0);
         if let Loc::Num(n) = y
-            && u32::try_from(n).is_ok_and(u32::is_power_of_two)
+            && let Ok(power) = u32::try_from(n)
+            && power.is_power_of_two()
         {
             // Rounding down makes division by a power of two a shift.
-            if !quotient {
-                self.mask(reg, left, n);
-            } else if signed {
-                self.shift_right_signed(reg, left, n.trailing_zeros());
-            } else {
-                self.shift_right(reg, left, n.trailing_zeros());
+            match (quotient, signed, power.trailing_zeros()) {
+                (false, _, 0) => self.number(reg, 0),
+                (false, ..) => self.apply(AND, reg, left, Loc::Num(n - 1)),
+                (true, true, bits) => self.shift_right_signed(reg, left, bits),
+                (true, false, bits) => self.shift_right(reg, left, bits),
             }
         } else {
-            let by = self.source(y, X17);
+            let by = Self::source(y, X17);
             if signed {
                 self.divide_signed(quotient, reg, left, by);
             } else if quotient {
@@ -255,15 +256,6 @@ impl Code {
         });
         self.bring(x, X0);
         self.leave_fast(routine, [x, y], Loc::Reg(reg), end, tests);
-    }
-
-    /// The remainder by a power of two.
-    fn mask(&mut self, to: u8, from: u8, n: i32) {
-        if n == 1 {
-            self.number(to, 0);
-        } else {
-            self.apply(AND, to, from, Loc::Num(n - 1));
-        }
     }
 
     // The machine rounds towards zero, but the remainder must not be negative.
@@ -294,6 +286,7 @@ impl Code {
         }
     }
 
+    #[expect(clippy::many_single_char_names, reason = "these are operands")]
     pub(super) fn float(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let out = self.double_output(v);
         self.copy(self.homes.loc(v), Loc::Double(out));
@@ -301,7 +294,7 @@ impl Code {
             Bin::To => {
                 let end = self.position();
                 let from = self.homes.loc(a);
-                self.unary(TO_DOUBLE, out, self.source(from, X0));
+                self.unary(TO_DOUBLE, out, Self::source(from, X0));
                 if !self.homes.small(a) {
                     let test = self.check(a);
                     self.leave_fast(Own::Double, [from; 2], Loc::Double(out), end, [test, 0]);

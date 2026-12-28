@@ -1,4 +1,6 @@
 static inline int is_constant(u64 *list) { return *link_of(list) == CONSTANT; }
+// This includes constants.
+static inline int is_shared(u64 *list) { return *link_of(list) & SHARED; }
 
 ROUTINE u64 equal_words(Heap *h, u64 *a, u64 *b) {
   u64 n = *a;
@@ -31,9 +33,9 @@ ROUTINE u64 *sublist(Heap *h, u64 *list, u64 start, u64 count) {
   return copy_range(h, list + 1 + start, count);
 }
 
-// A prefix of a private list that nothing else reads can keep its storage.
+// A prefix of a private list can keep its storage.
 ROUTINE u64 *trim(Heap *h, u64 *list, u64 start, u64 count) {
-  if (start || is_constant(list)) return sublist(h, list, start, count);
+  if (start || is_shared(list)) return sublist(h, list, start, count);
   if (count < *list) *list = count;
   return list;
 }
@@ -84,15 +86,6 @@ ROUTINE u64 *swap(Heap *h, u64 *list, u64 i, u64 j) {
   return list;
 }
 
-// The state contains only lists. Copy them, but not what is in their items.
-ROUTINE u64 *copy_state(Heap *h, u64 *state) {
-  u64 size = *size_of(state), *result = take(h, *state, size);
-  u64 fields = (size - LIST_HEADER) / 8;
-  fill(result + 1, 0, fields);
-  for (u64 i = 1; i <= fields; i++) result[i] = (u64)copy_list(h, (u64 *)state[i]);
-  return result;
-}
-
 // Mark each item as shared. A byte this far from an item says whether it is.
 ROUTINE void share_items(Heap *h, u64 *list, i64 offset) {
   for (u64 i = *list; i; i--) {
@@ -109,7 +102,7 @@ ROUTINE u64 *copy_items(Heap *h, u64 *list, i64 offset) {
 
 // Only a private list can be changed.
 ROUTINE u64 *own_list(Heap *h, u64 *list, i64 offset) {
-  return *link_of(list) & SHARED ? copy_items(h, list, offset) : list;
+  return is_shared(list) ? copy_items(h, list, offset) : list;
 }
 
 // Make room for more items at the end. A list that can change grows in place.
@@ -140,7 +133,7 @@ ROUTINE u64 *concat(Heap *h, u64 *a, u64 *b) {
 }
 
 ROUTINE u64 *extend(Heap *h, u64 *a, u64 *b) {
-  if (a == b) return concat(h, a, b);
+  if (a == b || is_shared(a)) return concat(h, a, b);
   u64 count = *a, *list = grow(h, a, *b);
   copy(list + 1 + count, b + 1, *b);
   return list;

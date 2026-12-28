@@ -248,7 +248,7 @@ impl Code {
             Loc::Double(x) => self.memory(STORE_DOUBLE, x, base, offset),
             Loc::Num(0) => self.memory(STORE, ZERO, base, offset),
             loc => {
-                self.memory(STORE, self.source(loc, scratch), base, offset);
+                self.memory(STORE, Self::source(loc, scratch), base, offset);
                 self.bring(loc, scratch);
             }
         }
@@ -321,7 +321,7 @@ impl Code {
         self.shuffle();
         if self.frame {
             if self.homes.frame != 0 {
-                self.move_stack(-(self.homes.frame + 15 & !15));
+                self.move_stack(-((self.homes.frame + 15) & !15));
             }
             self.copy_stack(FRAME, SP);
             self.pair(PUSH_PAIR, FRAME, LINK, -16);

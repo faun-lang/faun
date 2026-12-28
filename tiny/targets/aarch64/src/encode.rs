@@ -96,7 +96,7 @@ fn bits(r: u8) -> u32 {
 }
 
 /// The fields of a constant from 0 to 4095, or a multiple of 4096.
-fn arithmetic_constant(n: u32) -> Option<u32> {
+const fn arithmetic_constant(n: u32) -> Option<u32> {
     match n {
         0..4096 => Some(n << 10),
         4096..0x100_0000 if n.is_multiple_of(4096) => Some(1 << 22 | n >> 12 << 10),
@@ -192,7 +192,7 @@ impl Code {
         {
             return;
         }
-        self.op(op, to, a, self.source(b, X17));
+        self.op(op, to, a, Self::source(b, X17));
         self.bring(b, X17);
     }
 
@@ -236,7 +236,7 @@ impl Code {
     }
 
     pub(super) fn shift_left(&mut self, to: u8, from: u8, n: u32) {
-        let fields = (64 - n) % 64 << 16 | (63 - n) << 10;
+        let fields = ((64 - n) % 64) << 16 | (63 - n) << 10;
         self.put(0xd340_0000 | fields | bits(from) << 5 | bits(to));
     }
 

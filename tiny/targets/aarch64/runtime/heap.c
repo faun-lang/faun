@@ -130,27 +130,6 @@ ROUTINE void keep(Heap *h, u64 *list, u64 shape) {
   for (u64 i = *list; i; i--) keep(h, (u64 *)list[i], shape - 1);
 }
 
-// This state holds lists of scalars and lists of plain records. When little
-// has been allocated since the checkpoint, keep all recent plain records
-// instead of tracing every element. The sizes of the lists bound that slack.
-ROUTINE void keep_state(Heap *h, u64 *state, u64 *mark) {
-  if (*link_of(state) == CONSTANT) return;
-  u64 fields = (*size_of(state) - LIST_HEADER) / 8, room = 0;
-  for (u64 i = 1; i <= fields; i++) {
-    u64 *list = (u64 *)state[i];
-    if (*link_of(list) == CONSTANT) continue;
-    *link_of(list) |= KEEP;
-    room += *list;
-  }
-  room /= 32;
-  for (u64 *at = h->recent; at != mark; at = previous(*link_of(at))) {
-    if (!room--) return keep(h, state, 8);
-  }
-  for (u64 *at = h->recent; at != mark; at = previous(*link_of(at))) {
-    if (*size_of(at) < 256 && !*at) *link_of(at) |= KEEP;
-  }
-}
-
 // Save the result of a constant, and detach what its initializer has allocated,
 // so that everything copies it before a change. The collector finds these
 // allocations through their sizes, which nothing else reads.
