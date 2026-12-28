@@ -140,12 +140,11 @@ struct Front<'a, 's> {
     data: Option<Data<'a>>,
     constants: u16,
     resolution: Resolution,
-    records: bool,
     closures: FxHashMap<DefId, Closure>,
     environment: Vec<(&'a str, Arg)>,
     members: Vec<pairs::Member>,
     results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
-    borrowed: FxHashMap<usize, u128>,
+    transfers: FxHashMap<usize, update::Transfer>,
     lists: FxHashMap<Val, ListFacts>,
     lengths: FxHashMap<usize, Length>,
     ssa: Builder,
@@ -198,12 +197,11 @@ impl<'a, 's> Front<'a, 's> {
             data,
             constants: 0,
             resolution: Resolution::Defer,
-            records: files.iter().any(|f| !f.records.is_empty()),
             closures: FxHashMap::default(),
             environment: vec![],
             members: vec![],
             results: FxHashMap::default(),
-            borrowed: FxHashMap::default(),
+            transfers: FxHashMap::default(),
             lists: FxHashMap::default(),
             lengths: FxHashMap::default(),
             ssa: Builder::default(),
@@ -423,6 +421,11 @@ impl<'a, 's> Front<'a, 's> {
         });
         if let Some(sig) = sig {
             self.constrain(id, &sig)?;
+            if !matches!(result, INT..=BOOL)
+                && let Some(transfer) = self.transfer(id, sig.result)
+            {
+                self.transfers.insert(id, transfer);
+            }
         }
         Some((id, result))
     }
@@ -476,9 +479,7 @@ impl<'a, 's> Front<'a, 's> {
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         // Give each owned field one name, including across repeated projections.
-        if self.records
-            && let Some((slot, t)) = self.state_arg(id)
-        {
+        if let Some(&update::Transfer::State(slot, t)) = self.transfers.get(&id) {
             self.frame.state = Val::new(slot);
             for (i, &(_, ty)) in self.fields(t)?.iter().enumerate() {
                 self.ssa.field(self.frame.state, i, ty);

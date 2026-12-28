@@ -926,12 +926,7 @@ impl<'a> Front<'a, '_> {
 
     fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
         self.resolve_callee(id, t)?;
-        if self.records
-            || matches!(
-                self.args[self.instances[id].args()].first(),
-                Some(Arg::Pair(..) | Arg::Data(INTS..=FLAGS))
-            )
-        {
+        if !self.transfers.is_empty() {
             self.copy_args(id, base)?;
         }
         let t = self.types.root(t);

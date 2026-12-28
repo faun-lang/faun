@@ -1,7 +1,7 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, END_RECORD, END_RECORDS, F64, FLAGS, INTS, RECORD, RECORDS, Ty, integer};
+use crate::check::{BOOL, END_RECORD, END_RECORDS, FLAGS, INT, INTS, RECORD, RECORDS, STRIDE, Ty};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
@@ -9,7 +9,7 @@ use crate::ssa::{
 };
 
 const fn scalar(t: Ty) -> bool {
-    integer(t) || matches!(t, BOOL | F64)
+    matches!(t, INT..=BOOL)
 }
 
 // Higher values keep their copy. A loop back edge borrows every capture.
@@ -20,8 +20,8 @@ fn bit(v: Val) -> u128 {
 
 // Layouts are closed before use. An element cannot contain the outer
 // list of its own type, even through an intermediate record.
-fn element(t: Ty, list: Ty) -> bool {
-    matches!(list, RECORDS..=END_RECORDS) && super::loops::item(list) == Some(t)
+const fn element(t: Ty, list: Ty) -> bool {
+    matches!(list, RECORDS..=END_RECORDS) && list - STRIDE == t
 }
 
 #[derive(Default)]
@@ -36,54 +36,67 @@ struct Ownership {
     stored: u128,
 }
 
-impl Front<'_, '_> {
-    fn returns(&self, id: usize) -> Option<(Ty, Option<Ty>)> {
-        let (file, d) = self.definition(self.instances[id].def);
-        match file.signature(d)?.result {
-            Type::Data(t) => Some((t.into(), None)),
-            Type::Pair(a, b) | Type::TryPair(a, b) => Some((a.into(), Some(b.into()))),
-            _ => None,
-        }
-    }
+// Which argument slots a call can move, and which result gets ownership.
+// Unclassified calls can return any of their inputs.
+#[derive(Clone, Copy)]
+pub(super) enum Transfer {
+    Lists(u128, usize), // argument mask and result slot
+    Pair([Ty; 2]),
+    State(usize, Ty),
+    Borrow,
+}
+use Transfer::{Borrow, Lists, Pair, State};
 
-    fn consumes(&self, id: usize) -> Option<u128> {
+fn list_slots(args: &[Arg]) -> Option<u128> {
+    (args.len() <= 128).then_some(())?;
+    args.iter().rev().try_fold(0, |mask, arg| match arg {
+        Arg::Data(INTS..=FLAGS) => Some(mask << 1 | 1),
+        Arg::Data(INT..=BOOL) => Some(mask << 1),
+        _ => None,
+    })
+}
+
+impl Front<'_, '_> {
+    pub(super) fn transfer(&self, id: usize, result: Type) -> Option<Transfer> {
         let args = &self.args[self.instances[id].args()];
-        let [Arg::Data(list @ INTS..=END_RECORDS), rest @ ..] = args else {
-            return None;
+        let (out, second) = match result {
+            Type::Data(t) => (t.into(), None),
+            Type::Pair(a, b) | Type::TryPair(a, b) => (a.into(), Some(b.into())),
+            _ => return None,
         };
-        let (out, second) = self.returns(id)?;
-        if matches!(out, INTS..=FLAGS) && second.is_none() && *list <= FLAGS && args.len() <= 128 {
-            let mut mask = 1;
-            for (i, arg) in rest.iter().enumerate() {
-                match arg {
-                    Arg::Data(INTS..=FLAGS) => mask |= 2u128 << i,
-                    Arg::Data(t) if scalar(*t) => (),
-                    _ => return None,
+        if let [Arg::Pair(a @ INTS..=FLAGS, b @ INTS..=FLAGS), rest @ ..] = args
+            && second.is_some()
+        {
+            let matches = (*a, Some(*b)) == (out, second);
+            let plain = rest.iter().all(|v| matches!(*v, Arg::Data(INT..=BOOL)));
+            return (matches && a != b && plain).then_some(Pair([*a, *b]));
+        }
+        if let [Arg::Data(list @ INTS..=END_RECORDS), rest @ ..] = args {
+            if *list <= FLAGS
+                && matches!(out, INTS..=FLAGS)
+                && second.is_none()
+                && let Some(mask) = list_slots(args)
+            {
+                return Some(Lists(mask, 0));
+            }
+            if rest
+                .iter()
+                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(t, *list)))
+            {
+                if out == *list && second.is_none_or(scalar) {
+                    return Some(Lists(1, 0));
+                }
+                if element(out, *list) && second == Some(*list) {
+                    return Some(Lists(1, 1));
                 }
             }
-            return Some(mask);
         }
-        ((out == *list && second.is_none_or(scalar)
-            || element(out, *list) && second == Some(*list))
-            && rest
-                .iter()
-                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(t, *list))))
-        .then_some(1)
-    }
-
-    // Distinct element types prevent the two results from sharing a buffer.
-    fn pair_state(&self, id: usize) -> Option<[Ty; 2]> {
-        let [Arg::Pair(a @ INTS..=FLAGS, b @ INTS..=FLAGS), rest @ ..] =
-            &self.args[self.instances[id].args()]
-        else {
-            return None;
-        };
-        (a != b
-            && self.returns(id)? == (*a, Some(*b))
-            && rest
-                .iter()
-                .all(|arg| matches!(*arg, Arg::Data(t) if scalar(t))))
-        .then_some([*a, *b])
+        second.is_none().then_some(())?;
+        let read_only = |a: &Arg| matches!(*a, Arg::Data(t) if scalar(t) || element(out, t));
+        if self.plain(out) || args.iter().all(read_only) {
+            return Some(Borrow);
+        }
+        self.state_arg(args, out)
     }
 
     // The type of a numeral can still be open. It becomes a number.
@@ -101,72 +114,58 @@ impl Front<'_, '_> {
 
     // The only writable inputs are the state's disjoint list buffers. No
     // other parameter or list element can contain one, even on return.
-    pub(super) fn state_arg(&self, id: usize) -> Option<(usize, Ty)> {
-        let args = &self.args[self.instances[id].args()];
+    fn state_arg(&self, args: &[Arg], out: Ty) -> Option<Transfer> {
         let i = args
             .iter()
             .position(|a| matches!(a, Arg::Data(RECORD..=END_RECORD)))?;
         let Arg::Data(t) = args[i] else { return None };
         let fields = self.fields(t)?;
-        let flat = |u| {
-            matches!(u, INTS..=FLAGS)
-                || matches!(u, RECORDS..=END_RECORDS) && self.plain(super::loops::item(u).unwrap())
-        };
-        if fields.is_empty()
-            || !fields
-                .iter()
-                .enumerate()
-                .all(|(j, &(_, u))| flat(u) && fields[..j].iter().all(|f| f.1 != u))
-        {
-            return None;
+        let flat = |u| matches!(u, INTS..=END_RECORDS) && self.plain(u - STRIDE);
+        for (j, &(_, u)) in fields.iter().enumerate() {
+            if !flat(u) || fields[..j].iter().any(|f| f.1 == u) {
+                return None;
+            }
         }
-        let (out, None) = self.returns(id)? else {
-            return None;
-        };
+        (!fields.is_empty()).then_some(())?;
         let field = |u| fields.iter().any(|f| f.1 == u);
         ((out == t || field(out))
             && args.iter().enumerate().all(|(j, a)| {
                 i == j || matches!(a, Arg::Data(u) if self.plain(*u) || flat(*u) && !field(*u))
             }))
-        .then_some((i, t))
+        .then_some(State(i, t))
     }
 
     #[inline(never)]
     pub(super) fn copy_args(&mut self, id: usize, base: usize) -> Option<()> {
-        if let Some(mask) = self.consumes(id) {
-            if mask > 1 && self.instances[id].state & super::STARTED == 0 {
-                self.force(id)?;
+        let Some(mut transfer) = self.transfers.get(&id).copied() else {
+            return Some(());
+        };
+        if matches!(transfer, Lists(2.., _)) && self.instances[id].state & super::STARTED == 0 {
+            self.force(id)?;
+            transfer = self.transfers[&id];
+        }
+        let copy =
+            |f: &mut Self, i: usize, t| f.inputs[base + i] = f.copy_buffer(f.inputs[base + i], t);
+        match transfer {
+            Lists(mut mask, _) => {
+                let start = self.instances[id].args().start;
+                while mask != 0 {
+                    let i = crate::ssa::wide(mask.trailing_zeros());
+                    let Arg::Data(t) = self.args[start + i] else {
+                        return None;
+                    };
+                    copy(self, i, t);
+                    mask &= mask - 1;
+                }
             }
-            let mut owned = mask & !self.borrowed.get(&id).copied().unwrap_or(0);
-            let start = self.instances[id].args().start;
-            while owned != 0 {
-                let i = crate::ssa::wide(owned.trailing_zeros());
-                let Arg::Data(t) = self.args[start + i] else {
-                    return None;
-                };
-                self.inputs[base + i] = self.copy_buffer(self.inputs[base + i], t);
-                owned &= owned - 1;
+            Pair([a, b]) => {
+                copy(self, 0, a);
+                copy(self, 1, b);
             }
-        } else if let Some(pair) = self.pair_state(id) {
-            for (i, ty) in pair.into_iter().enumerate() {
-                self.inputs[base + i] = self.copy_buffer(self.inputs[base + i], ty);
-            }
-        } else if self.records
-            && let Some((i, ty)) = self.state_arg(id)
-        {
-            self.inputs[base + i] = self.copy_buffer(self.inputs[base + i], ty);
+            State(i, t) => copy(self, i, t),
+            Borrow => (),
         }
         Some(())
-    }
-
-    fn borrows(&self, id: usize) -> bool {
-        let Some((out, None)) = self.returns(id) else {
-            return false;
-        };
-        self.plain(out)
-            || self.args[self.instances[id].args()]
-                .iter()
-                .all(|a| matches!(*a, Arg::Data(t) if scalar(t) || element(out, t)))
     }
 
     pub(super) fn copy_buffer(&mut self, v: Val, t: Ty) -> Val {
@@ -177,20 +176,6 @@ impl Front<'_, '_> {
             Host::Copy
         };
         self.ssa.host(op, &[v], t)
-    }
-
-    fn call_owners(&self, id: usize, v: Val) -> Option<u128> {
-        if self.consumes(id).is_some() {
-            let (_, second) = self.returns(id).unwrap();
-            let pair = matches!(second, Some(RECORDS..=END_RECORDS));
-            Some(bit(if pair { v + 1 } else { v }))
-        } else if self.pair_state(id).is_some() {
-            Some(bit(v) | bit(v + 1))
-        } else if self.state_arg(id).is_some() {
-            Some(bit(v))
-        } else {
-            self.borrows(id).then_some(0)
-        }
     }
 
     fn instruction_owners(&self, proof: &mut Ownership, v: Val, inst: Inst) {
@@ -210,14 +195,11 @@ impl Front<'_, '_> {
                 proof.records |= bit(v);
             }
             Inst::Host(Host::RecordAlloc, _) => (),
-            Inst::Store(p, _, x) if proof.records & bit(p) != 0 => {
-                if bit(x) == 0 {
-                    proof.shared |= bit(p);
-                }
+            Inst::Store(p, _, x) if proof.records & bit(p) != 0 && bit(x) != 0 => {
                 proof.shared |= proof.stored & bit(x);
                 proof.stored |= bit(x);
             }
-            Inst::Store(_, _, x) => proof.shared |= bit(x),
+            Inst::Store(p, _, x) => proof.shared |= bit(x) | (bit(p) & proof.records),
             Inst::Host(Host::Restore | Host::Keep | Host::KeepState, _) => return,
             // ASCII validation returns one of its two inputs unchanged.
             Inst::Host(Host::FromAscii, _) => proof.shared |= inputs,
@@ -227,9 +209,12 @@ impl Front<'_, '_> {
                 proof.shared |= inputs;
             }
             Inst::Host(..) => proof.fresh |= bit(v),
-            Inst::Call(f, _) => match self.call_owners(f.index(), v) {
-                Some(mask) => proof.fresh |= mask,
-                None => proof.shared |= inputs,
+            Inst::Call(f, _) => match self.transfers.get(&f.index()) {
+                Some(Lists(_, i)) => proof.fresh |= bit(v + *i),
+                Some(Pair(_)) => proof.fresh |= bit(v) | bit(v + 1),
+                Some(State(..)) => proof.fresh |= bit(v),
+                None if !scalar(self.instances[f.index()].result) => proof.shared |= inputs,
+                _ => (),
             },
             _ => (),
         }
@@ -238,13 +223,9 @@ impl Front<'_, '_> {
 
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.
-    fn owners(&self, id: usize, mask: u128) -> Ownership {
+    fn owners(&self, mask: u128) -> Ownership {
         let mut proof = Ownership {
-            fresh: if self.pair_state(id).is_some() {
-                3
-            } else {
-                mask
-            },
+            fresh: mask,
             ..Ownership::default()
         };
         let ssa = self.ssa.ssa();
@@ -269,10 +250,13 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn updates(&mut self, id: usize) {
-        let mask = self.consumes(id).unwrap_or(0);
-        let proof = self.owners(id, mask);
+        let (fresh, mut borrowed) = match self.transfers.get(&id) {
+            Some(Lists(mask, _)) => (*mask, if *mask > 1 { *mask } else { 0 }),
+            Some(Pair(_)) => (3, 0),
+            _ => (0, 0),
+        };
+        let proof = self.owners(fresh);
         let parent = bit(self.frame.state);
-        let mut borrowed = if mask > 1 { mask } else { 0 };
         let ssa = self.ssa.edit();
         let mut live = vec![(0, 0); ssa.blocks.len()];
         for i in (0..ssa.blocks.len()).rev() {
@@ -293,7 +277,8 @@ impl Front<'_, '_> {
             }
         }
         if borrowed != 0 {
-            self.borrowed.insert(id, borrowed);
+            // Only single-result calls take several independent list arguments.
+            self.transfers.insert(id, Lists(fresh & !borrowed, 0));
         }
     }
 }
@@ -322,14 +307,14 @@ fn live_out(ssa: &Ssa, live: &mut [(u128, u128)], i: usize, borrowed: &mut u128)
 fn hoist_length(code: &mut [(Val, Inst)], operands: &[Val], j: usize) {
     // Read the old length before the update so it need not
     // keep a second copy of the whole list alive.
-    if let Inst::Length(v) = code[j].1
-        && j >= 2
-        && let Inst::Host(Host::Copy, args) = code[j - 2].1
-        && operands[args.range()][0] == v
-        && matches!(
-            code[j - 1].1,
-            Inst::Host(Host::Append | Host::SetWord | Host::Swap, _)
-        )
+    use Host::{Append, Copy, SetWord, Swap};
+    if let [
+        ..,
+        (_, Inst::Host(Copy, a)),
+        (_, Inst::Host(Append | SetWord | Swap, _)),
+        (_, Inst::Length(v)),
+    ] = code[..=j]
+        && operands[a.range()] == [v]
     {
         code[j - 2..=j].rotate_right(1);
     }
