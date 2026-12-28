@@ -47,11 +47,6 @@ impl Image {
         self.bytes.len() - self.start
     }
 
-    /// Drop everything before a position.
-    pub(super) const fn rewind(&mut self, position: usize) {
-        self.start = self.bytes.len() - position;
-    }
-
     #[cold]
     fn grow(&mut self, extra: usize) {
         let position = self.position();
