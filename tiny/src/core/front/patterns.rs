@@ -1,7 +1,6 @@
 //! Ordinary calls to library definitions share the user's specialization queue.
 use super::{
     Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value,
-    loops::{item, list_of},
 };
 use crate::{
     check::*,
@@ -35,8 +34,10 @@ impl<'a> Front<'a, '_> {
     pub(super) fn cons(&mut self, x: Val, tail: Val, ty: Ty) -> Val {
         self.ssa.host(Host::Cons, &[x, tail], ty)
     }
-    pub(super) fn concat(&mut self, a: Val, b: Val, ty: Ty) -> Val {
-        self.ssa.host(Host::Concat, &[a, b], ty)
+    pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {
+        let (t, item) = self.either(a, b)?;
+        let v = self.ssa.host(Host::Concat, &[a.0, b.0], t);
+        Some(self.with_items(v, t, item))
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
@@ -44,12 +45,12 @@ impl<'a> Front<'a, '_> {
             return v;
         }
         let z = self.ssa.int(0);
-        let dst = self.ssa.host(Host::Array, &[z, v.0], WORDS);
-        let (header, i) = self.ssa.loop_start(v.0, z, [(z, INT)]);
+        let dst = self.ssa.host(Host::Array, &[z, v.0], NATS);
+        let (header, i) = self.ssa.loop_start(v.0, z, [(z, NUM)]);
         self.ssa.store(dst, i, i);
         self.ssa.loop_end(header, i, [i + 1]);
         self.bounds.insert(dst, Length::Local(v.0));
-        (dst, WORDS)
+        (dst, NATS)
     }
 
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
@@ -63,10 +64,15 @@ impl<'a> Front<'a, '_> {
         let mark = self.ssa.mark();
         let base = self.inputs.len();
         let mut t = EMPTY;
+        let mut item = NUM;
         while self.kind() != RBracket && self.kind() != Star {
             let (x, u) = self.expr(next)?;
-            let list = list_of(self.types.root(u))?;
-            t = self.types.common(t, list)?;
+            if t == EMPTY {
+                item = u;
+            } else if u != NUM || item != NUM {
+                item = self.types.common(item, u)?;
+            }
+            t = self.list_type(item)?;
             self.inputs.push(x);
             if self.take(Comma).is_none() {
                 break;
@@ -74,15 +80,14 @@ impl<'a> Front<'a, '_> {
         }
         let tail = if self.take(Star).is_some() {
             let v = self.expr(next)?;
-            let (v, u) = self.materialize(v);
-            t = self.types.common(t, u)?;
+            let mut tail = self.materialize(v);
             if self.take(Comma).is_some() && self.kind() != RBracket {
-                let (rest, ty) = self.list_items(next.checked_sub(1)?)?;
-                t = self.types.common(t, ty)?;
-                Some(self.concat(v, rest, t))
-            } else {
-                Some(v)
+                let rest = self.list_items(next.checked_sub(1)?)?;
+                tail = self.concat(tail, rest)?;
             }
+            let items = if t == EMPTY { None } else { Some(item) };
+            (t, item) = self.lists(tail, t, items)?;
+            Some(tail.0)
         } else {
             None
         };
@@ -93,26 +98,15 @@ impl<'a> Front<'a, '_> {
         {
             let head = values.first().copied();
             self.inputs.truncate(base);
-            return Some((head.map_or(tail, |x| self.cons(x, tail, t)), t));
+            let list = head.map_or(tail, |x| self.cons(x, tail, t));
+            return Some(self.with_items(list, t, item));
         }
         if tail.is_none()
             && let Some(dst) = self.ssa.pack(mark, values, t)
         {
             self.inputs.truncate(base);
-            let ssa = self.ssa.ssa();
-            if ssa.constant
-                && t == WORDS
-                && self.types.root(self.instances[self.frame.id].result) == DWORDS
-            {
-                ssa.literals[ssa.literals.len() - len..]
-                    .iter()
-                    .all(|&n| u32::try_from(n).is_ok())
-                    .then_some(())?;
-                t = DWORDS;
-                self.ssa.refine(dst, t);
-            }
             self.bounds.insert(dst, Length::Exact(len));
-            return Some((dst, t));
+            return Some(self.with_items(dst, t, item));
         }
         let zero = self.ssa.int(0);
         let n = self.ssa.int(len.try_into().ok()?);
@@ -123,7 +117,8 @@ impl<'a> Front<'a, '_> {
             self.ssa.store(dst, at, x);
         }
         self.inputs.truncate(base);
-        Some((tail.map_or(dst, |v| self.concat(dst, v, t)), t))
+        let list = tail.map_or(dst, |v| self.ssa.host(Host::Concat, &[dst, v], t));
+        Some(self.with_items(list, t, item))
     }
 }
 
@@ -138,12 +133,13 @@ impl Front<'_, '_> {
             take(&mut self.ssa),
             take(&mut self.pairs),
             take(&mut self.bounds),
+            take(&mut self.items),
             take(&mut self.flags),
         );
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
-        (self.ssa, self.pairs, self.bounds, self.flags) = saved;
+        (self.ssa, self.pairs, self.bounds, self.items, self.flags) = saved;
         Some(())
     }
 
@@ -174,14 +170,14 @@ impl Front<'_, '_> {
             let t = self.types.root(t);
             let (x, nonempty) = if self.take(LBracket).is_some() {
                 let list = if t > LAST || t == EMPTY {
-                    self.types.common(t, WORDS)?
+                    self.types.common(t, NATS)?
                 } else {
                     t
                 };
-                if !matches!(list, WORDS..=RECORDS) {
+                if !matches!(list, INTS..=RECORDS) {
                     return self.types.fail("expected a list");
                 }
-                let ty = item(list)?;
+                let ty = self.item(v, list)?;
                 let more = self.kind() != RBracket;
                 if more {
                     let head = self.take(Ident).or_else(|| self.take(Wild))?;
@@ -191,21 +187,21 @@ impl Front<'_, '_> {
                     fields.push((v, ty, list, head, tail));
                 }
                 self.take(RBracket)?;
-                (self.ssa.bind(Inst::Length(v), INT), more)
+                (self.ssa.bind(Inst::Length(v), U64), more)
             } else if t == BOOL {
                 let tag = self.take(TypeIdent)?;
                 matches!(tag, ty::TRUE | ty::FALSE).then_some(())?;
                 (v, tag == ty::TRUE)
             } else {
-                self.types.unify(t, INT)?;
+                self.types.unify(t, NAT)?;
                 if self.take(Number) == Some("0") {
                     (v, false)
                 } else {
                     (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
                     self.take(CallParen)?;
                     let one = self.ssa.int(1);
-                    let n = self.ssa.binary(Bin::Sub, v, one, INT);
-                    self.pattern((n, INT))?;
+                    let n = self.ssa.binary(Bin::Sub, v, one, NAT);
+                    self.pattern((n, NAT))?;
                     self.end_args()?;
                     (v, true)
                 }
@@ -240,6 +236,9 @@ impl Front<'_, '_> {
             if tail != "_" {
                 let xs = self.ssa.host(Host::Slice, &[v], list);
                 self.available(tail, self.locals.len())?;
+                if let Some(&t) = self.items.get(&v) {
+                    self.items.insert(xs, t);
+                }
                 self.locals.push((tail, Arg::Data(list), xs));
             }
         }
@@ -249,7 +248,8 @@ impl Front<'_, '_> {
             self.guards(EXPR_DEPTH, end, covered)?
         };
         self.hint(id, a)?;
-        if matches!(self.types.root(a.1), WORDS..=RECORDS) {
+        // Other clauses can return a list of one type instead.
+        if matches!(self.types.root(a.1), INTS..=RECORDS) && a.1 != NUMS {
             self.types.unify(self.instances[id].result, a.1)?;
         }
         if self.frame.at == end {
@@ -277,7 +277,7 @@ impl Front<'_, '_> {
         let value = match self.method(ty::RESULT)? {
             crate::facts::Op::IsOk => (test, BOOL),
             crate::facts::Op::OkOr => {
-                let payload = if t == TRY_NAT { NAT } else { WORDS };
+                let payload = payload(t);
                 let alt = self.typed(payload, next)?;
                 (
                     self.ssa
@@ -308,19 +308,19 @@ impl Front<'_, '_> {
         let base = self.locals.len();
         let outer = self.frame.outer;
         self.frame.outer = base;
-        let result = matches!(t, TRY_NAT | TRY_WORDS);
+        let result = matches!(t, TRY_NAT..=TRY_BYTES);
         let (test, yes) = if result {
             (self.take(TypeIdent)? == ty::OK).then_some(())?;
             self.take(CallParen)?;
             let test = self.success(v);
             let yes = self.ssa.start();
-            self.pattern((v, if t == TRY_NAT { NAT } else { WORDS }))?;
+            self.pattern((v, payload(t)))?;
             self.end_args()?;
             (test, yes)
         } else {
-            matches!(t, RANGE | WORDS..=RECORDS | TEXTS).then_some(())?;
-            let ty = item(t)?;
-            let (v, _) = self.materialize((v, t));
+            matches!(t, RANGE | INTS..=RECORDS | TEXTS).then_some(())?;
+            let (v, t) = self.materialize((v, t));
+            let ty = self.item(v, t)?;
             self.take(LBracket)?;
             let size = self.bound(v);
             let n = self.ssa.int(0);

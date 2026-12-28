@@ -1,6 +1,6 @@
 //! One finished function. Every block takes parameters, and the entry
 //! block's are the function's. Each instruction defines one value.
-use crate::check::{F64, LAST, Ty};
+use crate::check::{F64, INT, LAST, NAT, Ty, U8, U32, U64};
 use std::ops::{Add, Range};
 
 macro_rules! index {
@@ -65,19 +65,37 @@ pub(crate) fn wide(index: u32) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Repr(u8);
 
+impl Default for Repr {
+    fn default() -> Self {
+        Self::WORD
+    }
+}
+
 impl Repr {
     pub(crate) const DOUBLE: Self = Self::of(F64);
     pub(crate) const NEVER: Self = Self(254);
     pub(crate) const PENDING: Self = Self(255);
+    /// A wrapping machine word, including a length or an index that the
+    /// compiler counts itself. A value of a narrower type is one too.
+    pub(crate) const WORD: Self = Self::of(U64);
 
     pub(crate) const fn of(ty: Ty) -> Self {
         debug_assert!(ty <= LAST);
         Self(ty as u8)
     }
 
-    #[cfg(test)]
     pub(crate) const fn ty(self) -> Ty {
         self.0 as Ty
+    }
+
+    /// A number of any size.
+    pub(crate) const fn exact(self) -> bool {
+        matches!(self.ty(), INT | NAT)
+    }
+
+    /// An integer that wraps at a fixed width.
+    pub(crate) const fn wraps(self) -> bool {
+        matches!(self.ty(), U8 | U32 | U64)
     }
 }
 
@@ -172,6 +190,8 @@ pub(crate) enum Inst {
     Read(Val, Val),
     Store(Val, Val, Val),
     Num(i64),
+    /// The digits of a numeral of at least 2^61, in base 2^64 in `literals`.
+    Numeral(u32, u32),
     Argc,
     Global(u16),
     Binary(Bin, Val, Val),
@@ -199,49 +219,51 @@ impl Inst {
             | Self::Release(v)
             | Self::Recycle(v)
             | Self::Field(v, _) => mark(v),
-            Self::Literal(..) | Self::Num(_) | Self::Argc | Self::Global(_) | Self::Second => {}
+            Self::Literal(..) | Self::Numeral(..) | Self::Num(_) | Self::Argc | Self::Global(_) | Self::Second => {}
         }
     }
 }
 
+/// The type of the result decides whether arithmetic is exact, wraps or
+/// rounds. A comparison looks at the types of its operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bin {
     Add,
     Sub,
-    NatSub,
     Mul,
     Div,
     Rem,
-    UDiv,
-    URem,
     Xor,
     And,
     Or,
     Shl,
     Shr,
-    FAdd,
-    FSub,
-    FMul,
-    FDiv,
+    /// The square root of the first operand, which is also the second.
     Sqrt,
-    Float,
+    /// The first operand as a number of the result's type.
+    To,
     Eq,
     Ne,
     Lt,
     Le,
     Gt,
     Ge,
-    Ult,
-    Ugt,
-    Ule,
-    Uge,
+}
+
+impl Bin {
+    pub(crate) const fn compares(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
 }
 
 /// Routines in host.s, in the order of its table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
     ArgNat,
-    PrintNat,
+    PrintWord,
     PrintInt,
     PrintText,
     Repeat,
@@ -250,7 +272,6 @@ pub(crate) enum Host {
     Count,
     Copy,
     PrintFixed,
-    Divide,
     UDivide,
     RepeatWord,
     Checkpoint,
@@ -279,4 +300,30 @@ pub(crate) enum Host {
     Sublist,
     Freeze,
     CompareF64,
+}
+
+/// Operations on numbers of any size, in the order of the table in big.s.
+/// That follows the one in host.s. They change only rax and r14.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exact {
+    Add,
+    Sub,
+    NatSub,
+    Mul,
+    /// The quotient, and the remainder in r14.
+    Div,
+    NatDiv,
+    Rem,
+    NatRem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Compare,
+    /// The low 64 bits.
+    Word,
+    /// A machine word as a natural.
+    Nat,
+    Double,
 }

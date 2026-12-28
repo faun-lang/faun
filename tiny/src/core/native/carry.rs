@@ -2,6 +2,7 @@
 //! can combine them with wrapping arithmetic in any order.
 use super::x86::{RAX, Rm};
 use super::{Bin, Code, End, Inst, Loc, REGS, Ssa, Val};
+use crate::ssa::Repr;
 
 type Operation = (Bin, usize, usize);
 
@@ -24,12 +25,12 @@ impl Code {
         let n = Val::new(0);
         let [
             (limit, Inst::Num(k)),
-            (test, Inst::Binary(Bin::Ult, index, bound)),
+            (test, Inst::Binary(Bin::Lt, index, bound)),
         ] = body.code[guard.range()]
         else {
             return None;
         };
-        if index != n || limit != bound || test != condition {
+        if index != n || limit != bound || test != condition || body.repr[0] != Repr::WORD {
             return None;
         }
         let constant = match body.code[seed.range()] {
@@ -101,7 +102,9 @@ fn step(id: usize, body: &Ssa, width: usize, result: Val) -> Option<(Vec<Operati
                 calls += 1;
                 slots[value] = Some(distance);
             }
-            Inst::Binary(op @ (Bin::Add | Bin::Sub | Bin::Mul), a, b) => {
+            Inst::Binary(op @ (Bin::Add | Bin::Sub | Bin::Mul), a, b)
+                if body.repr[value] == Repr::WORD =>
+            {
                 ops.push((op, slots[a.index()]?, slots[b.index()]?));
                 slots[value] = Some(width + ops.len());
             }

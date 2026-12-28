@@ -82,7 +82,7 @@ const ITEM: Ty = LAST + 3;
 fn signature(routine: Host) -> (&'static [Ty], Ty) {
     match routine {
         Host::ArgNat => (&[INT, INT], INT),
-        Host::PrintNat | Host::PrintInt => (&[INT], INT),
+        Host::PrintWord | Host::PrintInt => (&[INT], INT),
         Host::PrintText => (&[WORDS, INT], INT),
         Host::PrintFixed => (&[F64, INT], INT),
         Host::WriteBytes => (&[WORDS], INT),

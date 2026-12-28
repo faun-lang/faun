@@ -368,13 +368,9 @@ impl<'a> Index<'a> {
                                     return None;
                                 };
                                 let t = Ty::from(t);
-                                use crate::check::{BOOL, F64, INT, LONGS, NAT, U64, WORDS};
-                                matches!(
-                                    t,
-                                    INT | NAT | crate::check::U32 | U64 | BOOL | F64 | WORDS
-                                        ..=LONGS
-                                )
-                                .then_some((f.name.text(source), t))
+                                use crate::check::{BOOL, DOUBLES, F64, INTS, integer};
+                                (integer(t) || matches!(t, BOOL | F64 | INTS..=DOUBLES))
+                                    .then_some((f.name.text(source), t))
                             })
                             .collect::<Option<Vec<_>>>();
                         if let Some(fields) = fields {

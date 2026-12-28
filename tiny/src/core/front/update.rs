@@ -1,12 +1,16 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, F64, INT, LONGS, NAT, Ty, U32, U64, WORDS};
+use crate::check::{BOOL, DOUBLES, F64, INTS, Ty, integer};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
     Host, Inst, Val,
 };
+
+const fn word(t: Ty) -> bool {
+    integer(t) || matches!(t, BOOL | F64)
+}
 
 // Higher values keep their copy. A loop back edge borrows every capture.
 fn bit(v: Val) -> u128 {
@@ -25,18 +29,14 @@ impl Front<'_, '_> {
     }
     pub(super) fn consumes(&self, id: usize) -> bool {
         let args = &self.args[self.instances[id].args()];
-        let [Arg::Data(WORDS..=LONGS), rest @ ..] = args else {
+        let [Arg::Data(INTS..=DOUBLES), rest @ ..] = args else {
             return false;
         };
         rest.iter()
-            .all(|a| matches!(a, Arg::Data(INT | NAT | U32 | U64 | F64 | BOOL)))
-            && matches!(
-                self.returns(id),
-                Some((
-                    WORDS..=LONGS,
-                    None | Some(INT | NAT | U32 | U64 | BOOL | F64)
-                ))
-            )
+            .all(|a| matches!(*a, Arg::Data(t) if word(t) || self.types.undecided(t)))
+            && self
+                .returns(id)
+                .is_some_and(|(t, u)| matches!(t, INTS..=DOUBLES) && u.is_none_or(word))
     }
     pub(super) fn copy_list(&mut self, v: Val, t: Ty) -> Val {
         self.ssa.copies = true;
@@ -62,10 +62,9 @@ impl Front<'_, '_> {
                     Inst::Host(..) => fresh |= bit(v),
                     Inst::Call(f, _) if self.consumes(f.index()) => fresh |= bit(v),
                     Inst::Call(f, _)
-                        if !matches!(
-                            self.returns(f.index()),
-                            Some((INT | NAT | U32 | U64 | BOOL | F64, None))
-                        ) =>
+                        if !self
+                            .returns(f.index())
+                            .is_some_and(|(t, u)| word(t) && u.is_none()) =>
                     {
                         inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }

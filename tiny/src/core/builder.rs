@@ -3,7 +3,7 @@
 mod owned;
 
 use crate::{
-    check::{BOOL, INT, LAST, Ty, U64},
+    check::{BOOL, LAST, NUM, SMALL, Ty, U64},
     front::Data,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -13,6 +13,8 @@ pub(crate) struct Builder {
     ssa: Ssa,
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
+    /// Whether an instruction depends on such a type.
+    pub(crate) undecided: bool,
     edits: owned::Edits,
     /// Loops around the current block.
     pub(crate) loops: u32,
@@ -32,6 +34,7 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
+        self.undecided = false;
         self.loops = 0;
         self.copies = false;
         self.start();
@@ -57,17 +60,16 @@ impl Builder {
     }
 
     /// The function, once every type is known. A queued callee can settle a
-    /// type after its caller finishes. When `done`, only a call that never
-    /// returns leaves one undecided.
-    pub(crate) fn resolve(&mut self, mut root: impl FnMut(Ty) -> Ty, done: bool) -> Option<&Ssa> {
+    /// type after its caller finishes. `decide` gets a type and whether an
+    /// instruction depends on it.
+    pub(crate) fn resolve(
+        &mut self,
+        mut decide: impl FnMut(Ty, bool) -> Option<Repr>,
+    ) -> Option<&Ssa> {
         while let Some(&(v, t)) = self.open.last() {
             let slot = &mut self.ssa.repr[v.index()];
             if *slot == Repr::PENDING {
-                *slot = match root(t) {
-                    ty @ ..=LAST => Repr::of(ty),
-                    _ if done => Repr::NEVER,
-                    _ => return None,
-                };
+                *slot = decide(t, self.undecided)?;
             }
             self.open.pop();
         }
@@ -122,11 +124,14 @@ impl Builder {
 
     #[inline]
     pub(crate) fn binary(&mut self, op: Bin, a: Val, b: Val, ty: Ty) -> Val {
+        let repr = |v: Val| self.ssa.repr[v.index()];
+        self.undecided |= ty > LAST || repr(a) == Repr::PENDING || repr(b) == Repr::PENDING;
         self.bind(Inst::Binary(op, a, b), ty)
     }
     #[inline]
     pub(crate) fn int(&mut self, n: i64) -> Val {
-        self.bind(Inst::Num(n), INT)
+        debug_assert!((-SMALL..SMALL).contains(&n));
+        self.bind(Inst::Num(n), NUM)
     }
     #[inline]
     pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
@@ -155,6 +160,30 @@ impl Builder {
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
         let args = self.arguments(values);
         self.bind(Inst::Host(routine, args), ty)
+    }
+    /// The value of a number that the program states.
+    pub(crate) fn number(&self, v: Val) -> Option<i64> {
+        match self.ssa.code.iter().rev().find(|c| c.0 == v)?.1 {
+            Inst::Num(n) => Some(n),
+            _ => None,
+        }
+    }
+    /// The low digit of a large numeral.
+    pub(crate) fn low_digit(&self, v: Val) -> Option<i64> {
+        match self.ssa.code.last()? {
+            &(x, Inst::Numeral(start, _)) if x == v => Some(self.ssa.literals[wide(start)]),
+            _ => None,
+        }
+    }
+    pub(crate) fn numeral(&mut self, digits: impl IntoIterator<Item = i64>, ty: Ty) -> Val {
+        let start = narrow(self.ssa.literals.len());
+        self.ssa.literals.extend(digits);
+        // Its bits depend on the type.
+        self.undecided |= ty > LAST;
+        self.bind(
+            Inst::Numeral(start, narrow(self.ssa.literals.len())),
+            ty,
+        )
     }
     pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
         let args = self.arguments(fields);
@@ -303,7 +332,7 @@ impl Builder {
         self.ssa.operands.extend(carried.iter().map(|c| c.0));
         let args = Args::new(start..self.ssa.operands.len());
         self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
-        let index = self.value(INT);
+        let index = self.value(U64);
         for (_, ty) in carried {
             self.value(ty);
         }
@@ -322,7 +351,7 @@ impl Builder {
         carried: [Val; N],
     ) {
         let one = self.int(1);
-        let next = self.binary(Bin::Add, index, one, INT);
+        let next = self.binary(Bin::Add, index, one, U64);
         self.loop_jump(header, next, carried);
     }
 

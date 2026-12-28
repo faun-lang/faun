@@ -1,6 +1,6 @@
 //! One recursive sum type with a nullary tag and a payload tag.
 
-use super::{DATA, INT};
+use super::{DATA, INT, NAT};
 use crate::check::Ty;
 use crate::standard::ty;
 use faun_syntax::ast;
@@ -12,6 +12,7 @@ pub(crate) struct Data<'a> {
     pub(crate) empty: &'a str,
     pub(crate) node: &'a str,
     pub(crate) mask: u8,
+    naturals: u8,
     pub(crate) fields: u8,
 }
 
@@ -32,7 +33,7 @@ impl<'a> Data<'a> {
         {
             return Err("expected one empty constructor and one with 1 to 3 fields".into());
         }
-        let mask = Self::mask(text, tree, name, &tree[node.fields])?;
+        let (mask, naturals) = Self::masks(text, tree, name, &tree[node.fields])?;
         let fields = u8::try_from(node.fields.len()).unwrap();
         let empty = empty.name.text(text);
         let node = node.name.text(text);
@@ -49,12 +50,19 @@ impl<'a> Data<'a> {
             empty,
             node,
             mask,
+            naturals,
             fields,
         })
     }
 
-    fn mask(text: &str, tree: &ast::Tree, name: &str, fields: &[ast::TypeId]) -> Result<u8> {
-        let mut mask = 0;
+    // The recursive fields and the naturals, as one bit each.
+    fn masks(
+        text: &str,
+        tree: &ast::Tree,
+        name: &str,
+        fields: &[ast::TypeId],
+    ) -> Result<(u8, u8)> {
+        let (mut mask, mut naturals) = (0, 0);
         for (i, &field) in fields.iter().enumerate() {
             let ast::Type::Named {
                 name: ty,
@@ -70,16 +78,20 @@ impl<'a> Data<'a> {
             }
             if ty == name {
                 mask |= 1 << i;
+            } else if ty == ty::NAT {
+                naturals |= 1 << i;
             }
         }
-        Ok(mask)
+        Ok((mask, naturals))
     }
 
     pub(crate) const fn field(self, index: usize) -> Ty {
-        if self.mask & (1 << index) == 0 {
-            INT
-        } else {
+        if self.mask >> index & 1 != 0 {
             DATA
+        } else if self.naturals >> index & 1 != 0 {
+            NAT
+        } else {
+            INT
         }
     }
 }

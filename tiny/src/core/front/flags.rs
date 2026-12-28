@@ -1,6 +1,6 @@
 //! A List(Bool) holds one byte per element. An update takes ownership.
-use super::{BOOL, Front, INT, Value};
-use crate::check::{FLAGS, FOUND};
+use super::{BOOL, Front, NAT, Value};
+use crate::check::{FLAGS, FOUND, U64};
 use crate::standard::ty;
 use crate::{
     facts::Op,
@@ -13,13 +13,13 @@ impl Front<'_, '_> {
         while self.kind() == Dot {
             let op = self.method(ty::LIST)?;
             let (v, t) = match op {
-                Op::Size => (self.ssa.bind(Inst::Length(list), INT), INT),
+                Op::Size => (self.ssa.bind(Inst::Length(list), U64), NAT),
                 Op::Get => {
-                    let at = self.typed(INT, next)?;
+                    let at = self.typed(NAT, next)?;
                     (self.ssa.host(Host::Get, &[list, at], FOUND), FOUND)
                 }
                 Op::Set => {
-                    let at = self.typed(INT, next)?;
+                    let at = self.typed(NAT, next)?;
                     self.take(Comma)?;
                     let value = self.typed(BOOL, next)?;
                     (self.ssa.host(Host::Set, &[list, at, value], FLAGS), FLAGS)
@@ -29,7 +29,7 @@ impl Front<'_, '_> {
                     let name = self.take(Ident)?;
                     self.take(Bar)?;
                     (self.take(Ident)? == name).then_some(())?;
-                    (self.ssa.host(Host::Count, &[list], INT), INT)
+                    (self.ssa.host(Host::Count, &[list], U64), NAT)
                 }
                 _ => return None,
             };

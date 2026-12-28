@@ -1,6 +1,9 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index};
-use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, NAT, Ty, U64, WORDS};
+use crate::check::{
+    BOOL, BYTES, DATA, DOUBLES, DWORDS, F64, FLAGS, INT, INTS, LONGS, NAT, NATS, RECORD, RECORDS,
+    TEXT, TEXTS, TRY_BYTES, TRY_INTS, TRY_NAT, TRY_NATS, Ty, U8, U32, U64,
+};
 use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
@@ -37,14 +40,15 @@ impl<'a> Index<'a> {
 
     pub(super) fn scalar(&self, name: &str) -> Option<Ty> {
         match name {
-            ty::INT | ty::U8 => Some(INT),
-            ty::STR => Some(crate::check::TEXT),
+            ty::INT => Some(INT),
+            ty::U8 => Some(U8),
+            ty::STR => Some(TEXT),
             ty::NAT => Some(NAT),
             ty::U64 => Some(U64),
-            ty::U32 => Some(crate::check::U32),
+            ty::U32 => Some(U32),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
-            _ if self.record == Some(name) => Some(crate::check::RECORD),
+            _ if self.record == Some(name) => Some(RECORD),
             _ if self.data.is_some_and(|d| d.name == name) => Some(DATA),
             _ => self.aliases.iter().find(|a| a.0 == name).map(|a| a.1),
         }
@@ -105,12 +109,14 @@ impl<'a> Index<'a> {
         let ty = match (list, self.scalar(name)?) {
             (false, t) => t,
             (true, BOOL) => FLAGS,
-            (true, INT | NAT) => WORDS,
+            (true, INT) => INTS,
+            (true, NAT) => NATS,
+            (true, U8) => BYTES,
             (true, U64) => LONGS,
-            (true, crate::check::U32) => crate::check::DWORDS,
+            (true, U32) => DWORDS,
             (true, F64) => DOUBLES,
-            (true, crate::check::TEXT) => crate::check::TEXTS,
-            (true, crate::check::RECORD) => crate::check::RECORDS,
+            (true, TEXT) => TEXTS,
+            (true, RECORD) => RECORDS,
             _ => return None,
         };
         Some(Type::Data(ty.try_into().ok()?))
@@ -150,8 +156,10 @@ impl<'a> Index<'a> {
                     };
                     Type::Data(
                         match Ty::from(t) {
-                            NAT => crate::check::TRY_NAT,
-                            WORDS => crate::check::TRY_WORDS,
+                            NAT => TRY_NAT,
+                            INTS => TRY_INTS,
+                            NATS => TRY_NATS,
+                            BYTES => TRY_BYTES,
                             _ => return None,
                         }
                         .try_into()

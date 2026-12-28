@@ -1,8 +1,7 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
-use super::{Arg, EXPR_DEPTH, Front, INT, Value};
-use crate::check::Ty;
-use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U64, WORDS};
+use super::{Arg, EXPR_DEPTH, Front, INT, NAT, Value};
+use crate::check::{BOOL, BYTES, F64, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U32, U64};
 use crate::facts::Op;
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::ty;
@@ -21,8 +20,8 @@ impl Front<'_, '_> {
             self.take(Comma)?;
             self.take(faun_syntax::lex::Kind::Star)?;
             let stream = self.stream();
-            let bytes = self.ssa.host(Host::ReadAll, &[stream], WORDS);
-            self.locals.push((field, Arg::Data(WORDS), bytes));
+            let bytes = self.ssa.host(Host::ReadAll, &[stream], BYTES);
+            self.locals.push((field, Arg::Data(BYTES), bytes));
         } else {
             (field == "args").then_some(())?;
         }
@@ -96,9 +95,10 @@ impl Front<'_, '_> {
                 self.take(InterpolationEnd)?;
                 let print = match t {
                     TEXT => Host::WriteBytes,
-                    U64 => Host::PrintNat,
+                    U64 | U32 | U8 => Host::PrintWord,
+                    INT => Host::PrintInt,
                     _ => {
-                        self.types.unify(t, INT)?;
+                        self.types.unify(t, NAT)?;
                         Host::PrintInt
                     }
                 };
@@ -109,11 +109,11 @@ impl Front<'_, '_> {
                 if t == TEXT {
                     v
                 } else {
-                    let signed = self.ssa.bind(Inst::Num(i64::from(t != U64)), BOOL);
+                    let signed = self.ssa.bind(Inst::Num(i64::from(print == Host::PrintInt)), BOOL);
                     self.ssa.host(Host::NumberText, &[v, signed], TEXT)
                 }
             };
-            result = Some(result.map_or(part, |v| self.concat(v, part, TEXT)));
+            result = Some(result.map_or(part, |v| self.ssa.host(Host::Concat, &[v, part], TEXT)));
         }
         Some(if direct {
             Val::NONE
@@ -124,7 +124,7 @@ impl Front<'_, '_> {
 
     pub(super) fn text_method(&mut self, v: Val, next: u16) -> Option<Value> {
         let value = match self.method(ty::STR)? {
-            Op::ToUtf8 => (v, WORDS),
+            Op::ToUtf8 => (v, BYTES),
             Op::Size => (self.bound(v), NAT),
             Op::Split => {
                 let sep = self.typed(TEXT, next)?;
@@ -139,7 +139,7 @@ impl Front<'_, '_> {
     fn stream(&mut self) -> Val {
         let zero = self.ssa.int(0);
         let capacity = self.ssa.int(1026);
-        self.ssa.host(Host::RepeatWord, &[zero, capacity], WORDS)
+        self.ssa.host(Host::RepeatWord, &[zero, capacity], LONGS)
     }
 
     pub(super) fn stdin(&mut self, host: &str, next: u16) -> Option<Value> {
@@ -188,26 +188,27 @@ impl Front<'_, '_> {
             word[..chunk.len()].copy_from_slice(chunk);
             i64::from_le_bytes(word)
         });
-        let data = self.ssa.literal(words, WORDS);
+        let data = self.ssa.literal(words, LONGS);
         let len = self.ssa.int(i64::try_from(text.len()).unwrap());
         self.ssa.host(Host::PrintText, &[data, len], U64);
     }
 
     pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {
-        let index = self.typed(INT, next)?;
+        let index = self.typed(NAT, next)?;
         self.end_args()?;
         self.expect_method(ty::RESULT, Op::TryMap)?;
         (self.take(TypeIdent)? == ty::NAT).then_some(())?;
         (self.reference(ty::NAT)? == Op::FromUtf8).then_some(())?;
         self.end_args()?;
         self.expect_method(ty::RESULT, Op::OkOr)?;
-        let default = self.typed(INT, next)?;
+        let default = self.typed(NAT, next)?;
         self.end_args()?;
         Some((self.ssa.host(Host::ArgNat, &[index, default], NAT), NAT))
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<Val> {
         let (v, t) = self.expr(next)?;
+        let t = self.settle((v, t), ty)?;
         self.types.unify(t, ty)?;
         Some(v)
     }

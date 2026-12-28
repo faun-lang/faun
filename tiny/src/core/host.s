@@ -2,9 +2,9 @@
 .intel_syntax noprefix
 .text
 table:
-  .long arg_nat-table, print_nat-table, print_int-table, print_text-table
+  .long arg_nat-table, print_word-table, print_int-table, print_text-table
   .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, copy_list-table
-  .long print_fixed-table, signed_div-table, unsigned_div-table
+  .long print_fixed-table, unsigned_div-table
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
   .long cons-table, concat-table, slice-table
   .long swap-table, append-table
@@ -12,6 +12,11 @@ table:
   .long record-table, keep_record-table, keep_records-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
+  # Operations on numbers of any size, in big.s
+  .long exact_add-table, exact_sub-table, natural_sub-table, exact_mul-table
+  .long signed_exact-table, unsigned_exact-table, remainder_big-table, remainder_big-table
+  .long exact_and-table, exact_or-table, exact_xor-table, exact_shl-table, exact_shr-table
+  .long exact_compare-table, low_word-table, word_natural-table, exact_double-table
 
 # Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.
 compare_f64:
@@ -109,7 +114,7 @@ round_word:
   movq rax, xmm0
   ret
 
-# Truncate the significand to a machine word. rdx requests a Nat result.
+# Truncate a double to an integer. rdx requests a Nat result.
 integer_part:
   xor eax, eax
   mov rcx, rdi
@@ -125,8 +130,6 @@ integer_part:
   jnz fallback
 1:
   sub ecx, 52
-  cmp ecx, 64
-  jge 3f
   mov rax, rdi
   shl rax, 12
   shr rax, 12
@@ -137,6 +140,8 @@ integer_part:
   shr rax, cl
   jmp 4f
 2:
+  cmp ecx, 8  # The significand has 53 bits.
+  ja scaled_integer
   shl rax, cl
 4:
   test rdi, rdi
@@ -155,16 +160,19 @@ arg_nat:
   inc rdi
 digits:
   xor eax, eax
+  xor r8d, r8d
 1:
-  movzx edx, byte ptr [rdi]
+  movzx edx, byte ptr [rdi+r8]
   sub edx, '0'
   cmp edx, 9
   ja fallback
   imul rax, rax, 10
   add rax, rdx
-  inc rdi
-  cmp byte ptr [rdi], 0
+  inc r8
+  cmp byte ptr [rdi+r8], 0
   jne 1b
+  cmp r8, 18
+  ja parse_digits
   ret
 fallback:
   mov rax, rsi
@@ -175,7 +183,7 @@ number_text:
   test rsi, rsi
   jnz signed_decimal
   jmp unsigned_decimal
-print_nat:
+print_word:
   xor r9d, r9d
 unsigned_decimal:
   xor r8d, r8d
@@ -183,6 +191,8 @@ unsigned_decimal:
 print_int:
   xor r9d, r9d
 signed_decimal:
+  imul rax, rdi, 4
+  jo large_decimal
   mov r8, rdi
   test rdi, rdi
   jns decimal
@@ -206,6 +216,7 @@ decimal:
 2:
   mov rdx, rsp
   sub rdx, rsi
+decimal_ready:
   test r9d, r9d
   jz write_all
   mov r12, rsi
@@ -219,6 +230,10 @@ decimal:
   loop 3b
   add rsp, 32
   ret
+
+large_decimal:
+  call big_decimal
+  jmp decimal_ready
 
 # Skip the literal's word count. The second argument counts UTF-8 bytes.
 print_text:
@@ -305,30 +320,6 @@ count_true:
   ret
 
 # rax / r14 returns the quotient in rax and the remainder in r14.
-signed_div:
-  test r14, r14
-  jz zero_divisor
-  cmp r14, -1
-  je negate
-  push rdx
-  cqo
-  idiv r14
-  test rdx, rdx
-  jns quotient
-  # Faun's remainder is nonnegative for either sign of the divisor.
-  test r14, r14
-  js 1f
-  add rdx, r14
-  dec rax
-  jmp quotient
-1:
-  sub rdx, r14
-  inc rax
-  jmp quotient
-negate:
-  neg rax
-  xor r14d, r14d
-  ret
 zero_divisor:
   xchg rax, r14
   ret
@@ -338,7 +329,7 @@ unsigned_div:
   push rdx
   xor edx, edx
   div r14
-quotient:
+quotient_ready:
   mov r14, rdx
   pop rdx
   ret

@@ -1,7 +1,7 @@
 // A closed record has one word per field in declaration order.
 use super::{Arg, Front, Value};
 use crate::{
-    check::{INT, LONGS, RECORD, U64, WORDS},
+    check::{DOUBLES, INTS, RECORD},
     ssa::{Host, Val},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
@@ -29,9 +29,8 @@ impl<'a> Front<'a, '_> {
                 self.frame.at -= 1; // A shorthand field reads the local of the same name.
             }
             let (v, t) = self.expr(next)?;
-            if !(fields[i].1 == U64 && matches!(t, INT | crate::check::NAT)) {
-                self.types.unify(fields[i].1, t)?;
-            }
+            let t = self.settle((v, t), fields[i].1)?;
+            self.types.argument(t, fields[i].1)?;
             if values[i].replace(v).is_some() {
                 return None;
             }
@@ -41,7 +40,7 @@ impl<'a> Front<'a, '_> {
         }
         self.take(RBrace)?;
         let mask = fields.iter().rev().fold(0, |bits, &(_, t)| {
-            2 * bits + i64::from(matches!(t, WORDS..=LONGS))
+            2 * bits + i64::from(matches!(t, INTS..=DOUBLES))
         });
         let bitmap = self.ssa.int(mask);
         let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
