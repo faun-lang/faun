@@ -85,6 +85,13 @@ impl Def {
     pub(crate) fn start(self) -> usize {
         wide(self.start)
     }
+    // The grammar can skip a simple signature (`f : A -> B`) with its body.
+    fn begin(self) -> usize {
+        match self.signature {
+            0 | u32::MAX => self.start(),
+            _ => self.start() - 5,
+        }
+    }
     pub(crate) fn end(self) -> usize {
         wide(self.end)
     }
@@ -119,9 +126,8 @@ pub(crate) fn index<'a>(
             // A final else closes a guard. Let the grammar settle nested cases.
             faun_syntax::lex::Kind::KwElse => guarded = false,
             LBrace if parameters => depth += 1,
-            RBrace if parameters => depth = depth.checked_sub(1)?,
             CallParen | faun_syntax::lex::Kind::LParen | LBracket => depth += 1,
-            RBracket => depth = depth.checked_sub(1)?,
+            RBrace | RBracket => depth = depth.checked_sub(1)?,
             Comma | RParen => {
                 if let Some(&(level, id)) = active.last()
                     && level == depth
@@ -142,16 +148,25 @@ pub(crate) fn index<'a>(
                 signature.replace(i - 1).is_none().then_some(())?;
             }
             Colon | Eq if depth != 0 => {}
-            Colon if i != 1 => return None,
-            KwExpect | KwWhere => return None,
+            Colon if i == 1 => (),
+            KwWhere => return None,
             Bar if parameters && active.last()?.0 == depth => parameters = false,
             Bar if depth != 0 && !parameters && matches!(prev, CallParen | Comma) => {
                 parameters = true;
                 active.push((depth, lambdas.len()));
                 lambdas.push(Def::new(i, 0, 1));
             }
-            Eq | LBrace | Bar | KwReturn | Amp | Caret | Shl | Shr => {
-                file.defs.last_mut()?.end = 0;
+            Eq | Colon | KwExpect | LBrace | Bar | KwReturn | Amp | Caret | Shl | Shr => {
+                // A constant can have a signature. Leave both to the grammar.
+                if depth == 0 {
+                    signature = None;
+                }
+                if tokens[i].kind == LBrace {
+                    depth += 1;
+                }
+                if let Some(d) = file.defs.last_mut() {
+                    d.end = 0;
+                }
             }
             Arrow | KwIf if prev == RParen && depth == 0 => {
                 // A parenthesized type before an arrow has no clause head.
@@ -181,7 +196,7 @@ pub(crate) fn index<'a>(
     (signature.is_none() && depth == 0 && active.is_empty()).then_some(())?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
-    let mut mixed = false;
+    let mut mixed = file.data.is_none() && file.defs.first()?.begin() != 0;
     file.defs.retain(|d| {
         let simple = d.end != 0 && d.end - d.start <= faun_syntax::DEEPEST;
         mixed |= !simple || d.signature == u32::MAX;
@@ -208,17 +223,18 @@ pub(crate) fn index<'a>(
 
 // Walk back over the parameter list, including constructor patterns.
 fn head(tokens: &[Token], guard: bool) -> Option<Def> {
-    use faun_syntax::lex::Kind::{LParen, Star};
+    use faun_syntax::lex::Kind::{KwIs, LParen, Star};
     let mut d = Def::new(0, 0, 1);
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
         match token.kind {
             RParen => depth += 1,
-            RBracket => {
+            RBracket | RBrace => {
                 d.matched = true;
                 depth += 1;
             }
-            Star if d.matched && depth > 1 => (),
+            Star | Colon if d.matched && depth > 1 => (),
+            Number | KwIs if depth > 0 => d.matched = true,
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
                 // In `then f(x) if ...`, the call belongs to the previous
@@ -235,7 +251,7 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
             Comma if depth == 1 && tokens[i + 1].kind != RParen => {
                 d.arity = d.arity.checked_add(1)?;
             }
-            LBracket | CallParen | LParen if depth > 1 => depth -= 1,
+            LBrace | LBracket | CallParen | LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
         }
@@ -354,11 +370,7 @@ impl<'a> Index<'a> {
         // Store consecutive deferred definitions as a single token range.
         let mut skip: Vec<std::ops::Range<usize>> = Vec::new();
         for d in &self.defs {
-            // A simple signature is `f : A -> B`. Let the grammar read the rest.
-            let first = match d.signature {
-                0 | u32::MAX => d.start(),
-                _ => d.start() - 5,
-            };
+            let first = d.begin();
             match skip.last_mut() {
                 Some(prev) if prev.end == first => prev.end = d.end(),
                 _ => skip.push(first..d.end()),
@@ -608,7 +620,7 @@ impl<'a> Index<'a> {
                 let case = self.tokens[prev.start() + 2].kind == TypeIdent;
                 if signature.is_some()
                     || prev.arity != d.arity
-                    || !(continues || case && scan && prev.second == 0)
+                    || !(continues || scan && (prev.matched || case && prev.second == 0))
                 {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
@@ -630,7 +642,7 @@ impl<'a> Index<'a> {
                 prev.end = narrow(first);
             }
         } else if scan && first > 0 {
-            self.data = Some(self.leading_type(first)?);
+            self.data = self.leading_type(first);
         }
         if let Some(start) = signature {
             if start + 2 >= d.start() || self.tokens[start].text(self.source) != name {
@@ -650,12 +662,37 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn leading_type(&self, first: usize) -> Result<Data<'a>, String> {
+    fn leading_type(&self, first: usize) -> Option<Data<'a>> {
+        (self.tokens[1].kind == Colon && self.tokens[first - 1].kind == RBracket).then_some(())?;
         let text = self.text(0, first);
-        let ast = faun_syntax::parse(text).map_err(|_| "unsupported declaration")?;
+        let ast = faun_syntax::parse(text).ok()?;
         let [Item::Data(decl)] = ast.items[..] else {
-            return Err("expected one data declaration".into());
+            return None;
         };
-        Data::read(text, &ast.tree, decl).ok_or_else(|| "unsupported recursive type".into())
+        Data::read(text, &ast.tree, decl)
+    }
+}
+
+#[test]
+fn defer_functions_after_records_and_constants() {
+    let source = "Row = {value: Nat}
+                  Rows = List(Row)
+                  size : Nat
+                  size = 3
+                  read : Row -> Nat
+                  read(row) -> row.value
+                  main!(h) -> h.exit!(U8.wrap(size))";
+    let package = crate::modules::load("test.fn", source).unwrap();
+    let files = package.index().unwrap();
+    let file = &files[0];
+    assert_eq!(file.unchecked.unwrap().1, 2);
+    let read = file.defs[file.names["read"].index()];
+    assert!(file.signature(read).is_some());
+    for bad in [
+        source.replace("value: Nat", "value:"),
+        source.replace("size = 3", "size = 3 +"),
+        source.replace("row.value", "row."),
+    ] {
+        assert!(crate::compile("test.fn", &bad, std::time::Instant::now()).is_err());
     }
 }
