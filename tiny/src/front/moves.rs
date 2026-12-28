@@ -67,28 +67,27 @@ impl Front<'_, '_> {
             && !self.closures.contains_key(&self.instances[id].def)
     }
 
-    pub(super) fn moves(&mut self, id: usize) {
+    pub(super) fn moves(&mut self, id: usize, flag: Val) {
         let Some(edits) = self.moves_if_owned() else {
             return;
         };
-        let flag = self.ssa.ssa().arity().checked_sub(1).map(Val::new);
-        if flag.is_some() {
+        if flag != Val::NONE {
             self.aggregates.get_mut(&id).unwrap().transfer = Some(Transfer::Move(true));
         }
         for i in edits {
             let ssa = self.ssa.edit();
             match ssa.code[i].1 {
                 Inst::Host(Host::CopyList, a) => {
-                    let args = ssa.arguments([ssa.args(a)[0], flag.unwrap()]);
+                    let args = ssa.arguments([ssa.args(a)[0], flag]);
                     ssa.code[i].1 = Inst::Host(Host::Claim, args);
                 }
                 Inst::Call(_, a) => {
                     let last = &mut ssa.operands[a.range().end - 1];
-                    if let Some(p) = flag {
-                        *last = p;
-                    } else {
+                    if flag == Val::NONE {
                         let v = *last;
                         self.ssa.set_int(v, 1);
+                    } else {
+                        *last = flag;
                     }
                 }
                 _ => unreachable!(),
@@ -176,7 +175,7 @@ impl Front<'_, '_> {
             Inst::Call(f, a) => return self.move_call(moves, ssa, v, f, a),
             Inst::Host(Host::CopyList, a) => {
                 let x = ssa.args(a)[0];
-                if moves.borrowed & bit(x) == 0 && ssa.arity() != 0 {
+                if moves.borrowed & bit(x) == 0 && self.ssa.moves != Some(Val::NONE) {
                     moves.take(x)?;
                     return Some(true);
                 }

@@ -1075,7 +1075,7 @@ impl<'a> Front<'a, '_> {
         };
         let v = self.ssa.call(id, &self.inputs[base..], first);
         // A moved record must own the list even if the call read it from an element.
-        let v = if borrowed && self.ssa.moves && self.frame.arity != 0 {
+        let v = if borrowed && self.ssa.moves.is_some() && self.frame.arity != 0 {
             self.copy_buffer(v, first)
         } else {
             v

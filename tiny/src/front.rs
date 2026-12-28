@@ -593,12 +593,19 @@ impl<'a, 's> Front<'a, 's> {
             }
         }
         if matches!(transfer, Some(update::Transfer::Move(_))) {
-            self.ssa.moves = true;
-            self.ssa.value(NUM);
+            self.ssa.moves = Some(self.ssa.value(NUM));
         }
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
+        self.bind_state(transfer)?;
+        self.known.clear();
+        self.members.clear();
+        self.lists.clear();
+        Some(())
+    }
+
+    fn bind_state(&mut self, transfer: Option<update::Transfer>) -> Option<()> {
         // Give each owned field one name, including across repeated projections.
         if let Some(update::Transfer::State(slot, t)) = transfer {
             self.frame.state = Val::new(slot);
@@ -606,9 +613,6 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.field(self.frame.state, i, ty);
             }
         }
-        self.known.clear();
-        self.members.clear();
-        self.lists.clear();
         Some(())
     }
 
@@ -700,8 +704,8 @@ impl<'a, 's> Front<'a, 's> {
         if self.ssa.copies {
             self.updates(id);
         }
-        if self.ssa.moves {
-            self.moves(id);
+        if let Some(flag) = self.ssa.moves {
+            self.moves(id, flag);
         }
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;

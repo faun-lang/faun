@@ -46,12 +46,18 @@ pub(super) enum Transfer {
 use Transfer::{Borrow, Fields, Fill, Lists, Move, Pair, State};
 
 impl Front<'_, '_> {
-    fn list_slots(&self, args: &[Arg]) -> Option<u128> {
-        args.iter().rev().try_fold(0, |mask, arg| match *arg {
+    fn list_slots(&self, first: Ty, args: &[Arg]) -> Option<Transfer> {
+        (args.len() < 128).then_some(())?;
+        let mask = args.iter().rev().try_fold(0, |mask, arg| match *arg {
             Arg::Data(INTS..=FLAGS) => Some(mask << 1 | 1),
             Arg::Data(t) if self.plain(t) => Some(mask << 1),
             _ => None,
-        })
+        })?;
+        if first <= FLAGS {
+            Some(Lists(mask << 1 | 1, 0))
+        } else {
+            (mask != 0).then_some(Fill(mask << 1))
+        }
     }
 
     // A record can't contain a list of its own type, even through another
@@ -77,15 +83,9 @@ impl Front<'_, '_> {
         if let [Arg::Data(list @ INTS..=END_RECORDS), rest @ ..] = args {
             if matches!(out, INTS..=FLAGS)
                 && second.is_none()
-                && args.len() <= 128
-                && let Some(mask) = self.list_slots(rest)
+                && let Some(transfer) = self.list_slots(*list, rest)
             {
-                if *list <= FLAGS {
-                    return Some(Lists(mask << 1 | 1, 0));
-                }
-                if mask != 0 {
-                    return Some(Fill(mask << 1));
-                }
+                return Some(transfer);
             }
             if rest
                 .iter()
@@ -175,8 +175,10 @@ impl Front<'_, '_> {
             State(i, t) => copy(self, i, t),
             Fields => self.pass_fields(id, base)?,
             Move(_) => {
-                self.ssa.moves |= self.frame.arity == 0;
-                if self.ssa.moves
+                if self.frame.arity == 0 {
+                    self.ssa.moves = Some(Val::NONE);
+                }
+                if self.ssa.moves.is_some()
                     && self.instances[id].state & super::STARTED == 0
                     && self.depth < 96
                 {
@@ -390,8 +392,7 @@ fn update_block(
             && unique(x, needed)
         {
             let trim = op == Host::Sublist;
-            let host = if trim { Host::Trim } else { Host::Extend };
-            code[j].1 = Inst::Host(host, args);
+            code[j].1 = Inst::Host(if trim { Host::Trim } else { Host::Extend }, args);
         }
         if let Inst::Host(Host::CopyList | Host::CopyState, args) = inst
             && let v = ssa.operands[args.range()][0]
