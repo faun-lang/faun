@@ -573,6 +573,8 @@ impl<'a> Index<'a> {
                         name.text(self.source),
                         crate::standard::ty::TRUE
                             | crate::standard::ty::FALSE
+                            | crate::standard::ty::OK
+                            | crate::standard::ty::ERROR
                             | crate::standard::ty::SUCC
                     ),
                     _ => false,

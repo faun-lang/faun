@@ -41,6 +41,7 @@ pub(crate) enum Op {
     MapWithState,
     Any,
     All,
+    Floor,
     Sqrt,
     Select,
     Min,

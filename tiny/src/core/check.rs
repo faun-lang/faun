@@ -21,7 +21,7 @@ pub(super) const TEXTS: Ty = 18;
 pub(super) const STATUS: Ty = 19;
 pub(super) const U32: Ty = 20;
 pub(super) const TUPLE: Ty = 21;
-// A missing index or list uses -1, outside the range of either payload.
+// A missing index, list or record uses -1, outside the range of these payloads.
 pub(super) const TRY_NAT: Ty = 22;
 pub(super) const TRY_WORDS: Ty = 23;
 pub(super) const TRY_PAIR: Ty = 24;
@@ -41,7 +41,26 @@ pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
 pub(super) const STRIDE: Ty = END_RECORDS + 1 - WORDS;
 pub(super) const END_LIST: Ty = WORDS + 4 * STRIDE - 1;
 pub(super) const ROWS: Ty = END_LIST + 1;
-pub(super) const LAST: Ty = ROWS;
+pub(super) const TRY_RECORD: Ty = ROWS + 1;
+pub(super) const LAST: Ty = TRY_RECORD + END_RECORD - RECORD;
+
+pub(super) fn result(t: Ty) -> Option<Ty> {
+    Some(match t {
+        NAT => TRY_NAT,
+        WORDS => TRY_WORDS,
+        RECORD..=END_RECORD => t - RECORD + TRY_RECORD,
+        _ => return None,
+    })
+}
+
+pub(super) fn payload(t: Ty) -> Option<Ty> {
+    Some(match t {
+        TRY_NAT => NAT,
+        TRY_WORDS => WORDS,
+        TRY_RECORD..=LAST => t - TRY_RECORD + RECORD,
+        _ => return None,
+    })
+}
 const _: () = assert!(LAST < 254);
 
 pub(super) struct Types {
@@ -105,7 +124,9 @@ impl Types {
         if a != b {
             match a.max(b) {
                 NAT if a.min(b) == INT => (),
-                TRY_NAT | TRY_WORDS | TRY_PAIR => return self.fail("incompatible result"),
+                TRY_NAT | TRY_WORDS | TRY_PAIR | TRY_RECORD..=LAST => {
+                    return self.fail("incompatible result");
+                }
                 TEXT..=STATUS => return self.fail("incompatible text or stream type"),
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
@@ -134,7 +155,13 @@ impl Types {
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
             INT | NAT | BOOL | U16 | U32 | U64 | F64 | FOUND => (),
-            WORDS..=ROWS | EMPTY | RECORD..=END_RECORD | TEXT..=STATUS | TRY_NAT | TRY_WORDS
+            WORDS..=ROWS
+            | EMPTY
+            | RECORD..=END_RECORD
+            | TEXT..=STATUS
+            | TRY_NAT
+            | TRY_WORDS
+            | TRY_RECORD..=LAST
                 if lists =>
             {
                 ()

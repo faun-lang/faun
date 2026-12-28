@@ -9,9 +9,9 @@ use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 // One nibble per field. Low bits count list layers, bit 3 ends in a record.
 pub(super) fn shape(t: Ty) -> i64 {
     match t {
-        TEXT => 1,
+        TEXT | crate::check::TRY_WORDS => 1,
         TEXTS => 2,
-        RECORD..=END_RECORD => 8,
+        RECORD..=END_RECORD | crate::check::TRY_RECORD..=crate::check::LAST => 8,
         WORDS..=END_LIST => {
             let n = t - WORDS;
             i64::from(1 + n / STRIDE) + if n % STRIDE >= RECORDS - WORDS { 8 } else { 0 }

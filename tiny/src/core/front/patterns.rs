@@ -160,6 +160,7 @@ impl Front<'_, '_> {
         let mut slot = Val::new(0);
         let mut test = None;
         let mut covered = remaining;
+        let mut literal = false;
         let mut fields = vec![];
         for (i, p) in self.instances[id].args().enumerate() {
             let arg = self.args[p];
@@ -213,14 +214,38 @@ impl Front<'_, '_> {
                 }
                 self.take(RBracket)?;
                 (size, more)
+            } else if let Some(value) = payload(t) {
+                let tag = self.take(TypeIdent)?;
+                self.take(CallParen)?;
+                match tag {
+                    ty::OK if matches!(self.kind(), Ident | Wild) => self.pattern((v, value))?,
+                    ty::ERROR
+                        if self.take(Wild).is_some()
+                            || self.take(TypeIdent)? == self.frame.file.error_tag? =>
+                    {
+                        ()
+                    }
+                    _ => return None,
+                }
+                self.end_args()?;
+                (self.success(v), tag == ty::OK)
             } else if t == BOOL {
                 let tag = self.take(TypeIdent)?;
                 matches!(tag, ty::TRUE | ty::FALSE).then_some(())?;
                 (v, tag == ty::TRUE)
             } else {
                 self.types.unify(t, INT)?;
-                if self.take(Number) == Some("0") {
-                    (v, false)
+                if let Some(n) = self.take(Number) {
+                    let n = n.parse::<i64>().ok()?;
+                    if n == 0 {
+                        (v, false)
+                    } else {
+                        // A nonzero literal must be followed by an irrefutable clause.
+                        (remaining == u64::MAX).then_some(())?;
+                        literal = true;
+                        let word = self.ssa.int(n);
+                        (self.ssa.binary(Bin::Eq, v, word, BOOL), true)
+                    }
                 } else {
                     (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
                     self.take(CallParen)?;
@@ -302,7 +327,12 @@ impl Front<'_, '_> {
         self.take(CallParen)?;
         self.locals.truncate(self.frame.base);
         let no = self.ssa.start();
-        let b = self.matching(end, remaining ^ covered)?;
+        let b = if literal {
+            self.params(0)?;
+            self.body(end, EXPR_DEPTH)?
+        } else {
+            self.matching(end, remaining ^ covered)?
+        };
         self.join(test?, yes, a, no, b)
     }
 
@@ -316,7 +346,7 @@ impl Front<'_, '_> {
         let value = match self.method(ty::RESULT)? {
             crate::facts::Op::IsOk => (test, BOOL),
             crate::facts::Op::OkOr => {
-                let payload = if t == TRY_NAT { NAT } else { WORDS };
+                let payload = payload(t)?;
                 let alt = self.typed(payload, next)?;
                 (
                     self.ssa
@@ -344,10 +374,8 @@ impl Front<'_, '_> {
         let t = self.types.root(t);
         self.take(KwIs)?;
         let payload = match t {
-            TRY_NAT => Some((v, NAT)),
-            TRY_WORDS => Some((v, WORDS)),
             TRY_PAIR => Some((v, PAIR)),
-            _ => None,
+            _ => payload(t).map(|t| (v, t)),
         };
         let code = if t == TRY_PAIR {
             self.pairs[v.index()].0.0

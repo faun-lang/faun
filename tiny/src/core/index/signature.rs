@@ -1,6 +1,6 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index};
-use crate::check::{BOOL, DATA, F64, INT, NAT, Ty, U64, WORDS};
+use crate::check::{BOOL, DATA, F64, INT, NAT, Ty, U64};
 use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
@@ -172,15 +172,7 @@ impl<'a> Index<'a> {
                     let Type::Data(t) = self.atom(tree, id, &mut vars)? else {
                         return None;
                     };
-                    Type::Data(
-                        match Ty::from(t) {
-                            NAT => crate::check::TRY_NAT,
-                            WORDS => crate::check::TRY_WORDS,
-                            _ => return None,
-                        }
-                        .try_into()
-                        .ok()?,
-                    )
+                    Type::Data(crate::check::result(Ty::from(t))?.try_into().ok()?)
                 }
                 ast::Type::Function {
                     parameters,

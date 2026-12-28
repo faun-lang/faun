@@ -274,4 +274,5 @@ pub(crate) enum Host {
     Sublist,
     Freeze,
     CompareF64,
+    Floor,
 }

@@ -11,7 +11,23 @@ table:
   .long round_word-table, integer_part-table
   .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table
+
+# Round down and restore the caller's x87 rounding mode.
+floor:
+  mov [rsp-16], rdi
+  fnstcw [rsp-2]
+  mov ax, [rsp-2]
+  and ax, 0xf3ff
+  or ax, 0x400
+  mov [rsp-4], ax
+  fldcw [rsp-4]
+  fld qword ptr [rsp-16]
+  frndint
+  fstp qword ptr [rsp-16]
+  fldcw [rsp-2]
+  mov rax, [rsp-16]
+  ret
 
 # Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.
 compare_f64:
@@ -753,6 +769,8 @@ slab:
 # Mark the low bit of each allocation link until restore visits it.
 # Static and frozen data can only refer to other permanent allocations.
 keep:
+  cmp rdi, -1
+  je 4f
   cmp qword ptr [rdi-8], -1
   je 4f
   or byte ptr [rdi-8], 1

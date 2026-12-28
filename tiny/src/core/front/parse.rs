@@ -104,7 +104,7 @@ impl<'a> Front<'a, '_> {
         Some(usize::from(index.checked_sub(1)?))
     }
 
-    fn params(&mut self, start: usize) -> Option<()> {
+    pub(super) fn params(&mut self, start: usize) -> Option<()> {
         let id = self.frame.id;
         let mut slot = Val::new(start);
         let range = self.instances[id].args();
@@ -160,7 +160,7 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    fn body(&mut self, end: usize, limit: u16) -> Option<Value> {
+    pub(super) fn body(&mut self, end: usize, limit: u16) -> Option<Value> {
         self.end_args()?;
         let result = if self.take(Arrow).is_some() {
             self.expr(EXPR_DEPTH)?
@@ -414,7 +414,9 @@ impl<'a> Front<'a, '_> {
                     self.project(v.0, t, next)?
                 }
                 TEXT => self.text_method(v.0, next)?,
-                t @ (TRY_NAT | TRY_WORDS) => self.result_method(v.0, t, next)?,
+                t @ (TRY_NAT | TRY_WORDS | crate::check::TRY_RECORD..=crate::check::LAST) => {
+                    self.result_method(v.0, t, next)?
+                }
                 STATUS => {
                     self.expect_method(ty::RESULT, Op::IsOk)?;
                     self.end_args()?;
@@ -1044,8 +1046,6 @@ impl<'a> Front<'a, '_> {
                 v,
                 match self.types.root(t) {
                     BOOL => crate::check::FOUND,
-                    NAT => TRY_NAT,
-                    WORDS => TRY_WORDS,
                     PAIR if matches!(
                         self.types.root(self.pairs[v.index()].0.1),
                         crate::check::RECORD..=END_LIST
@@ -1053,7 +1053,7 @@ impl<'a> Front<'a, '_> {
                     {
                         TRY_PAIR
                     }
-                    _ => return None,
+                    t => crate::check::result(t)?,
                 },
             ));
         }
@@ -1070,7 +1070,7 @@ impl<'a> Front<'a, '_> {
                 let unused = self.ssa.bind(Inst::Num(0), b);
                 return Some((self.pair((bad, a), (unused, b))?.0, t));
             }
-            matches!(t, TRY_NAT | TRY_WORDS).then_some(())?;
+            crate::check::payload(t)?;
             return Some((self.ssa.bind(Inst::Num(-1), t), t));
         }
         if let Some(owner) = self.frame.file.methods.iter().find(|m| m.name == tag) {
@@ -1184,6 +1184,7 @@ impl<'a> Front<'a, '_> {
                     result,
                 )
             }
+            Op::Floor => (self.ssa.host(Host::Floor, &[v], F64), F64),
             Sqrt => (self.ssa.binary(Bin::Sqrt, v, v, F64), F64),
             Select => {
                 let a = self.expr(next)?;
