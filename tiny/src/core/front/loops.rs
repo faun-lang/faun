@@ -325,8 +325,6 @@ impl Front<'_, '_> {
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let at = self.index(next)?;
         self.eat(Comma)?;
-        let start = self.ssa.mark();
-        let mut row = None;
         let x = if op == Update {
             let length = self.bound(v);
             let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
@@ -337,7 +335,7 @@ impl Front<'_, '_> {
             self.ssa.refine(old.0, ty);
             let no = self.ssa.start();
             if self.ssa.loops > 0 && yes.index() + 1 == no.index() && matches!(ty, INTS..=FLAGS) {
-                row = Some(yes);
+                self.ssa.row_updates += 1;
             }
             // The update ignores a missing element. Keep both arms in the same register class.
             let missing = self
@@ -354,9 +352,6 @@ impl Front<'_, '_> {
         let t = self.list_type(item)?;
         let list = self.copy_buffer(v, t);
         let new = self.ssa.host(Host::SetWord, &[list, at, x.0], t);
-        if let Some(yes) = row {
-            self.ssa.rows.push((start, yes, v, new));
-        }
         let new = self.with_items(new, t, link);
         found.map_or(Some(new), |old| self.pair(old, new))
     }
@@ -533,7 +528,7 @@ struct Loop {
     acc: Value,
     output: Option<Val>,
     checkpoint: Option<Val>,
-    rows: Option<(usize, Val)>,
+    rows: Option<(usize, Val, usize)>,
     fields: Option<(Vec<Value>, Vec<usize>)>,
 }
 
@@ -681,10 +676,10 @@ impl Front<'_, '_> {
             *t = self.types.open(*t);
             dynamic |= matches!(self.types.layout(*t), RECORD..=ROWS | EMPTY);
         }
-        let checkpoint = dynamic.then(|| self.ssa.host(Host::Checkpoint, &[], U64));
+        let checkpoint = dynamic.then(|| self.ssa.checkpoint());
         let rows = self.row_slot(slots).filter(|_| folding);
         let (header, i) = self.loop_header(slots, op, bound, zero, rows.is_some(), &sources);
-        let rows = rows.map(|slot| (slot, self.ssa.host(Host::Checkpoint, &[], U64)));
+        let rows = rows.map(|slot| (slot, self.ssa.checkpoint(), self.ssa.row_updates));
         let acc = match fields.as_ref() {
             Some((xs, groups)) => self.tuple(xs, groups)?,
             None if init.1 == PAIR => self.pair(pair[0], pair[1])?,
@@ -1018,14 +1013,14 @@ impl Front<'_, '_> {
         let Loop {
             header, i, rows, ..
         } = *body;
-        if let Some((slot, step)) = rows
+        if let Some((slot, step, before)) = rows
             && let (table, other) = if slot == 1 { (x, y) } else { (y, x) }
             && self.scalar(other.1)
             && matches!(item(self.types.layout(table.1)), Some(INTS..=FLAGS))
-            && self
-                .ssa
-                .append_rows(header, i + slot, table.0, mark)
-                .is_some()
+            && let updates = self.ssa.row_updates - before
+            && updates > 0
+            && self.ssa.ssa().blocks.len() == header.index() + 2 + 3 * updates
+            && append_rows(self.ssa.edit(), header, i + slot, table.0, mark).is_some()
         {
             // The original checkpoint becomes the shape of one numeric list.
             self.ssa.set_int(mark, 1);
@@ -1131,51 +1126,59 @@ fn empty_rows(f: &Ssa, v: Val) -> bool {
         if matches!(def(f.args(a)[0]), Some(Inst::Literal(i, j)) if i == j))
 }
 
-// Only checked updates with a straight-line callback appear in rows.
-// The index check and write already use the same slot by construction.
-impl super::Builder {
-    fn append_rows(&mut self, header: BlockId, mut table: Val, out: Val, one: Val) -> Option<()> {
-        let start = header.index() + 1;
-        let f = self.ssa();
-        let (changes, tail) = f.blocks[start + 1..].as_chunks::<3>();
-        (!changes.is_empty() && tail.is_empty()).then_some(())?;
-        let rows = &self.rows[self.rows.len().checked_sub(changes.len())?..];
-        let mut from = f.blocks[start].range().start;
-        let mut edits = Vec::with_capacity(rows.len());
-        for (&(check, arm, source, next), [yes, _, join]) in rows.iter().zip(changes) {
-            (arm.index() == start + edits.len() * 3 + 1 && table == source).then_some(())?;
-            let [
-                (row, Inst::Read(..)),
+// Every straight-line update adds three blocks. If those account for
+// the entire body, each read and write uses the same checked index.
+// Prove that the updates form one chain and no old row or table escapes.
+fn append_rows(f: &mut Ssa, header: BlockId, mut table: Val, out: Val, one: Val) -> Option<()> {
+    let start = header.index() + 1;
+    let mut from = f.blocks[start].range().start;
+    let mut edits = Vec::new();
+    for arm in (start + 1..f.blocks.len()).step_by(3) {
+        let yes = &f.blocks[arm];
+        let (
+            End::Jump(_, pass),
+            [
+                (row, Inst::Read(source, _)),
                 middle @ ..,
                 (copy, Inst::Host(Host::Copy, args)),
                 (new, Inst::Host(Host::Append, append)),
-            ] = &f.code[yes.range()]
-            else {
-                return None;
-            };
-            let End::Jump(_, pass) = yes.end else {
-                return None;
-            };
-            (f.args(*args) == [*row] && f.args(*append)[0] == *copy && f.args(pass) == [*new])
-                .then_some(())?;
-            let mut shared = false;
-            for &(_, op) in f.code[from..check].iter().chain(middle) {
-                op.inputs(&f.operands, |v| {
-                    shared |= v == *row || f.repr.get(v.index()) == Some(&f.repr[out.index()]);
-                });
-            }
-            (!shared && f.repr[table.index()] == f.repr[out.index()]).then_some(())?;
-            from = join.range().start + 2;
-            let Inst::Host(Host::SetWord, set) = f.code[from - 1].1 else {
-                return None;
-            };
-            edits.push((table, *append, pass, set));
-            table = next;
-        }
-        (out == table && from == f.code.len()).then_some(())?;
-        apply_row_edits(self.edit(), start, edits, one);
-        Some(())
+            ],
+        ) = (yes.end, &f.code[yes.range()])
+        else {
+            return None;
+        };
+        (*source == table
+            && f.args(*args) == [*row]
+            && f.args(*append)[0] == *copy
+            && f.args(pass) == [*new])
+        .then_some(())?;
+        let prefix = &f.code[from..yes.range().start];
+        let unique = |code| unshared(f, code, *row, table);
+        (unique(prefix) && unique(middle) && f.repr[table.index()] == f.repr[out.index()])
+            .then_some(())?;
+        from = f.blocks[arm + 2].range().start + 2;
+        let (next, Inst::Host(Host::SetWord, set)) = f.code[from - 1] else {
+            return None;
+        };
+        edits.push((table, *append, pass, set));
+        table = next;
     }
+    (out == table && from == f.code.len()).then_some(())?;
+    apply_row_edits(f, start, edits, one);
+    Some(())
+}
+
+fn unshared(f: &Ssa, code: &[(Val, Inst)], row: Val, table: Val) -> bool {
+    let layout = f.repr[table.index()];
+    code.iter().all(|&(_, op)| {
+        let mut shared = false;
+        if !matches!(op, Inst::Length(_)) {
+            op.inputs(&f.operands, |v| {
+                shared |= v == row || f.repr.get(v.index()) == Some(&layout);
+            });
+        }
+        !shared
+    })
 }
 
 fn apply_row_edits(f: &mut Ssa, start: usize, edits: Vec<(Val, Args, Args, Args)>, one: Val) {

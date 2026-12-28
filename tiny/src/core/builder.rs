@@ -17,8 +17,8 @@ pub(crate) struct Builder {
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     edits: owned::Edits,
-    /// Start of bounds check, success block, input table and output table of a checked row update.
-    pub(crate) rows: Vec<(usize, BlockId, Val, Val)>,
+    /// Checked row updates whose callback stays in the success block.
+    pub(crate) row_updates: usize,
     /// Whether the program has a recursive type.
     pub(crate) trees: bool,
     /// Loops around the current block.
@@ -70,7 +70,7 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
-        self.rows.clear();
+        self.row_updates = 0;
         self.arithmetic = 0;
         self.loops = 0;
         self.copies = false;
@@ -187,6 +187,10 @@ impl Builder {
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
     }
+    pub(crate) fn checkpoint(&mut self) -> Val {
+        self.host(Host::Checkpoint, &[], U64)
+    }
+
     /// The value of a number that the program states.
     pub(crate) fn number(&self, v: Val) -> Option<i64> {
         match self.ssa.code.iter().rev().find(|c| c.0 == v)?.1 {
