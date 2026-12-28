@@ -51,7 +51,7 @@ pub(crate) struct Constructor<'a> {
     pub(crate) index: u32,
     /// A field that uses a type parameter has `SCHEMA` and then its place in the
     /// file's signature types.
-    pub(crate) fields: Vec<Ty>,
+    pub(crate) fields: Cow<'a, [Ty]>,
     /// The names of the fields in `Map({slots, *})`, if it has any.
     pub(crate) names: Vec<&'a str>,
 }
@@ -492,7 +492,7 @@ impl<'a> Index<'a> {
                 name,
                 ty,
                 index: narrow(constructors.len()),
-                fields,
+                fields: fields.into(),
                 names,
             });
             Some(())
@@ -791,14 +791,18 @@ impl<'a> Index<'a> {
 
     /// The constructors of tuples and results.
     pub(crate) fn builtin() -> Self {
+        const FIELDS: [Ty; 8] = {
+            let t = SCHEMA;
+            [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
+        };
         // The front end writes the bodies of these methods.
         let source = "equals compare hash_into _ _";
         let methods = crate::front::Derived::ALL.len();
-        let constructor = |n| Constructor {
+        let tuple = |n| Constructor {
             name: "",
-            ty: TUPLES + n,
+            ty: TUPLES + narrow(n),
             index: 0,
-            fields: (0..n).map(|i| SCHEMA | i).collect(),
+            fields: Cow::Borrowed(&FIELDS[..n]),
             names: vec![],
         };
         Self {
@@ -809,7 +813,7 @@ impl<'a> Index<'a> {
             lambda_start: methods,
             record_base: TUPLES,
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
-            constructors: (0..=8).map(constructor).collect(),
+            constructors: (0..=FIELDS.len()).map(tuple).collect(),
             ..Self::default()
         }
     }
