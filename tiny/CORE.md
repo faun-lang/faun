@@ -244,12 +244,28 @@ the helper starts at the given value and advances by one. The caller
 must pass zero as the starting value. Renaming either function leaves
 the optimization available. Changing the step to two disables it.
 
-Some methods need a specific implementation, including indexed access
-followed by `ok_or`, sorting by integer keys, flattening and sums over a generic
-zero. A traversal defined in a program uses ordinary lowering, even when
-it has the same body as a library method. The
-[traversal tests](traversals.py) compare nine of them against stock,
-with capturing callbacks, seven changed bodies and four invalid ones.
+The same rules recognize `map`, `keep_if` and `fold` in a program.
+For example, this function can use the loop for `List.map`.
+
+```faun
+change : (List(a), a -> b) -> List(b)
+change([], _) -> []
+change([x, *xs], g) -> [g(x), *change(xs, g)]
+```
+
+At build time each rule becomes a sequence of token kinds and binding
+slots. At a call the [matcher](src/core/shape.rs) compares the two clauses
+with the rule. Each clause can use its own parameter names. The recursive
+call must name the same function and use the bindings in the positions
+specified by the rule. The checker compares generic variables before
+specialization can give them the same machine type. It accepts an omitted
+signature. More specific signatures and different bodies take the ordinary
+call path. The [traversal tests](traversals.py) compare whole executables
+and check changed definitions against stock.
+
+Other operations still need a specific implementation, including indexed
+access followed by `ok_or`, sorting by integer keys, flattening and sums
+over a generic zero.
 
 Some floating-point and host operations
 still depend on specific lower-level helpers. The compiler assumes the
@@ -280,7 +296,7 @@ integer literal needs an irrefutable fallback. It tracks coverage for up to six
 argument positions. List patterns can project several arguments after
 testing their lengths. Taking a tail or constructing a nonempty list
 copies words. Repeatedly taking tails can therefore use quadratic time
-and space, so call the library methods on long lists.
+and space outside the recognized loops.
 
 To compare outputs with stock and test changes to the library, run the
 following after building both compilers.
@@ -595,6 +611,12 @@ order. A range travels as its exclusive bound. A mapped value becomes
 the input to the next callback. Each filter opens a branch around the
 rest of the pipeline. A failed test passes the old accumulator to the
 next iteration.
+
+For `retain(change(xs, f), p).sum()`, the reader remembers `retain`
+while reading its first argument. The comma after `change(xs, f)`
+introduces the filter callback just as a dot would in
+`xs.map(f).keep_if(p).sum()`. The function and expression depth keep commas
+inside callbacks separate. A fold uses its own loop in both spellings.
 
 The builder reserves an output array before the loop. If the pipeline
 ends in a sum, the builder shortens the preceding block to drop that
