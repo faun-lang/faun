@@ -220,10 +220,10 @@ impl Builder {
 
     /// The function and arguments of the call that produced a value.
     pub(crate) fn call_args(&self, v: Val) -> Option<(usize, &[Val])> {
-        let &(_, Inst::Call(fun, args)) = self.ssa.code.iter().rev().find(|c| c.0 <= v)? else {
+        let &(out, Inst::Call(fun, args)) = self.ssa.code.iter().rev().find(|c| c.0 <= v)? else {
             return None;
         };
-        Some((fun.index(), self.ssa.args(args)))
+        (out == v).then(|| (fun.index(), self.ssa.args(args)))
     }
 
     pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>, ty: Ty) -> Val {

@@ -785,7 +785,6 @@ impl<'a> Front<'a, '_> {
             && self.instances.get(id)?.state & STARTED == 0
         {
             self.force(id)?;
-            self.call_length(id, value.0);
         }
         Some(())
     }
@@ -944,7 +943,6 @@ impl<'a> Front<'a, '_> {
         let v = self
             .ssa
             .call(id, &self.inputs[base..], pair.map_or(t, |p| p.0));
-        self.call_length(id, v);
         self.inputs.truncate(base);
         if let Some((x, y)) = pair {
             if t == TUPLE {
