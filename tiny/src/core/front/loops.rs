@@ -693,7 +693,9 @@ impl Front<'_, '_> {
     fn restore(&mut self, mark: Val, x: Value, y: Value) {
         for (v, t) in [x, y] {
             let shape = super::records::shape(self.types.root(t));
-            if shape > 1 {
+            if shape == 8 && self.state_arg(self.frame.id).is_some_and(|(_, ty)| ty == t) {
+                self.ssa.host(Host::KeepState, &[v, mark], U64);
+            } else if shape > 1 {
                 let kind = self.ssa.int(shape);
                 self.ssa.host(Host::Keep, &[v, kind], U64);
             }

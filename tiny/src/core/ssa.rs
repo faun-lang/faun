@@ -278,4 +278,5 @@ pub(crate) enum Host {
     Sort,
     Trim,
     CopyState,
+    KeepState,
 }

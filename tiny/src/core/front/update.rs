@@ -161,7 +161,7 @@ impl Front<'_, '_> {
                         stored |= bit(x);
                     }
                     Inst::Store(_, _, x) => shared |= bit(x),
-                    Inst::Host(Host::Restore | Host::Keep, _) => continue,
+                    Inst::Host(Host::Restore | Host::Keep | Host::KeepState, _) => continue,
                     // ASCII validation returns one of its two inputs unchanged.
                     Inst::Host(Host::FromAscii, _) => {
                         inst.inputs(&ssa.operands, |x| shared |= bit(x))
