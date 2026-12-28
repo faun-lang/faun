@@ -864,53 +864,8 @@ impl<'a> Front<'a, '_> {
         if force && self.instances[id].state & STARTED == 0 {
             self.force(id)?;
         }
-        // Inline short numeric callbacks while a loop exit is still open.
-        let inline = self.ssa.loops != 0
-            && self.depth < 2
-            && id != self.frame.id
-            && self
-                .captures
-                .get(def.index())
-                .is_none_or(|c| c.0.is_empty())
-            && self.data.is_none()
-            && matches!(self.types.root(t), INT | NAT | U64 | F64)
-            && args
-                .iter()
-                .all(|a| matches!(a, Arg::Data(INT | NAT | U64 | F64 | WORDS..=END_LIST)));
         if !spill.is_empty() {
             self.spill = spill;
-        }
-        if inline {
-            let lambda = file.tokens[d.start()].kind == Bar;
-            if d.end() - d.start() <= 32
-                && (lambda
-                    || d.signature != 0 && file.tokens[d.start() + 2 * arity + 2].kind == Arrow)
-                && !file.tokens[d.start()..d.end()]
-                    .iter()
-                    .any(|t| t.kind == Kind::KwReturn)
-            {
-                let caller = self.frame;
-                let at = d.start() + if lambda { 1 } else { 2 };
-                self.frame = super::Frame::new(file, at, id, self.locals.len(), 0);
-                let start = self.instances[id].args().start;
-                for p in 0..arity {
-                    self.local(p, self.args[start + p], self.inputs[base + p])?;
-                }
-                self.inputs.truncate(base);
-                self.depth += 1;
-                let v = if lambda {
-                    self.eat(Bar)?;
-                    self.expr(next)?
-                } else {
-                    self.body(d.end(), next)?
-                };
-                self.depth -= 1;
-                self.locals.truncate(self.frame.base);
-                let v = self.check_context(v, t)?;
-                self.frame = caller;
-                self.types.unify(t, v.1)?;
-                return Some(v);
-            }
         }
         self.invoke(id, t, base)
     }
