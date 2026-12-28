@@ -97,6 +97,17 @@ impl Front<'_, '_> {
     // Stream a literal list directly. A formatted float need not become a string.
     pub(super) fn print_lines(&mut self) -> Option<()> {
         use faun_syntax::lex::Kind::{LBracket, RBracket};
+        if self.kind() != LBracket {
+            let list = self.typed(TEXTS, EXPR_DEPTH)?;
+            let n = self.bound(list);
+            let zero = self.ssa.int(0);
+            let (header, i) = self.ssa.loop_start(n, zero, []);
+            let line = self.ssa.read(list, i, TEXT);
+            self.ssa.host(Host::WriteBytes, &[line], U64);
+            self.write("\n");
+            self.ssa.loop_end(header, i, []);
+            return Some(());
+        }
         self.take(LBracket)?;
         while self.kind() != RBracket {
             self.print_value()?;

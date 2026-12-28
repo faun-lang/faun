@@ -169,7 +169,7 @@ impl Types {
         let (a, b) = (self.root(a), self.root(b));
         if matches!(
             (a, b),
-            (EMPTY, WORDS..=END_LIST) | (WORDS..=END_LIST, EMPTY)
+            (EMPTY, TEXTS | WORDS..=END_LIST) | (TEXTS | WORDS..=END_LIST, EMPTY)
         ) {
             return Some(a.max(b));
         }

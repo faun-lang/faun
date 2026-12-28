@@ -226,15 +226,15 @@ impl<'a> Front<'a, '_> {
             }
             (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
-            if groups == 0 || !matches!(method, Op::Print | Op::PrintLines) {
+            if groups == 0 || !matches!(method, Op::Print | Op::Println | Op::PrintLines) {
                 break method;
             }
             if method == Op::PrintLines {
                 self.print_lines()?;
+                self.end_args()?;
             } else {
-                self.print()?;
+                self.print_call(method)?;
             }
-            self.end_args()?;
         };
         let result = match method {
             Op::Run | Op::RunStdin => {
@@ -410,7 +410,7 @@ impl<'a> Front<'a, '_> {
         let mut v = self.atom(next)?;
         while self.kind() == Dot {
             v = match self.types.root(v.1) {
-                t @ crate::check::RECORD..=crate::check::END_RECORD => {
+                t @ (DATA | crate::check::RECORD..=crate::check::END_RECORD) => {
                     self.project(v.0, t, next)?
                 }
                 TEXT => self.text_method(v.0, next)?,

@@ -92,7 +92,7 @@ impl Front<'_, '_> {
         }
         self.available(name, self.frame.outer)?;
         let ty = self.types.root(value.1);
-        if !matches!(ty, PAIR | RANGE) {
+        if !matches!(ty, PAIR | RANGE | crate::check::DATA) {
             self.types.field(ty, true)?;
         }
         self.locals.push((name, Arg::Data(ty), value.0));

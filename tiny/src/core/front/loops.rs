@@ -188,6 +188,33 @@ impl Front<'_, '_> {
             self.bound(v)
         };
 
+        if op == StepBy {
+            let step = self.typed(INT, next)?;
+            self.end_args()?;
+            let zero = self.ssa.int(0);
+            let one = self.ssa.int(1);
+            let empty = self.ssa.binary(Bin::Eq, bound, zero, BOOL);
+            let n = self.ssa.branch(empty, NAT, |s, empty| {
+                if empty {
+                    return zero;
+                }
+                let last = s.binary(Bin::Sub, bound, one, INT);
+                let n = s.binary(Bin::UDiv, last, step, INT);
+                s.binary(Bin::Add, n, one, NAT)
+            });
+            let list = list_of(ty)?;
+            let dst = self.ssa.host(Host::Array, &[zero, n], list);
+            let (header, i) = self.ssa.loop_start(n, zero, []);
+            let at = self.ssa.binary(Bin::Mul, i, step, NAT);
+            let x = if t == RANGE {
+                at
+            } else {
+                self.ssa.read(v, at, ty)
+            };
+            self.ssa.store(dst, i, x);
+            self.ssa.loop_end(header, i, []);
+            return Some((dst, list));
+        }
         let indexed = op == WithIndex;
         if indexed {
             self.take(RParen)?;

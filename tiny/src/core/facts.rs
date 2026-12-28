@@ -15,6 +15,7 @@ pub(crate) enum Op {
     Keep,
     Drop,
     Slice,
+    StepBy,
     Concat,
     Blocks,
     Zip,

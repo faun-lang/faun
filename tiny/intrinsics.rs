@@ -139,6 +139,7 @@ impl<'a> Rules<'a> {
             ("list", "keep_into", None, "f([x,*t],Succ(n),b) -> f(t,n,[x,*b]); f(_,_,b) -> r_reverse(b,[])"),
             ("List", "keep", Some(Keep), "f(x,n) -> r_keep_into(x,n,[])"),
             ("List", "", Some(Slice), "f(x,i,n) -> x.r_skip(i).r_keep(n)"),
+            ("List", "", Some(StepBy), "f(x,0) -> r_keep(x,1); f([],_) -> []; f([h,*t],n) -> [h,*f(r_skip(t,n-1),n)]"),
             ("List", "", Some(Zip), "f(x,y) -> r_map2(x,y,|a,b| (a,b))"),
             ("list", "back", None, "f([],s,_) -> s; f([x,*t],s,g) -> f(t,g(x,s),g)"),
             ("List", "", Some(FoldRight), "f(x,s,g) -> r_back(r_reverse(x,[]),s,g)"),

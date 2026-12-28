@@ -430,32 +430,7 @@ impl<'a> Index<'a> {
                             let name = name.text(source);
                             let ty = self.add_record(name, fields, methods.is_some())?;
                             if let Some(methods) = methods {
-                                // Methods share the file's definition IDs with ordinary functions.
-                                let begin = *cursor;
-                                let names = std::mem::take(&mut self.names);
-                                let mut signature = None;
-                                let mut more = false;
-                                for &method in &module.tree[methods] {
-                                    match method {
-                                        MethodItem::Signature(s) => signature = Some(s),
-                                        MethodItem::Clause(c) => {
-                                            more = self.clause(
-                                                module,
-                                                cursor,
-                                                c,
-                                                signature.take(),
-                                                more,
-                                            )?
-                                        }
-                                        _ => (),
-                                    }
-                                }
-                                self.methods.push(Methods {
-                                    name,
-                                    ty,
-                                    body: begin..*cursor,
-                                    names: std::mem::replace(&mut self.names, names),
-                                });
+                                self.add_methods(module, cursor, name, ty, &module.tree[methods])?;
                             }
                         }
                     }
@@ -463,6 +438,17 @@ impl<'a> Index<'a> {
                         && self.data.is_none()
                     {
                         self.data = Data::read(source, &module.tree, decl).ok();
+                        if let Some(data) = self.data
+                            && !decl.methods.is_empty()
+                        {
+                            self.add_methods(
+                                module,
+                                cursor,
+                                data.name,
+                                crate::check::DATA,
+                                &module.tree[decl.methods],
+                            )?;
+                        }
                     }
                     continues = false;
                     continue;
@@ -470,6 +456,37 @@ impl<'a> Index<'a> {
             };
             continues = self.clause(module, cursor, clause, sig, continues)?;
         }
+        Ok(())
+    }
+
+    fn add_methods(
+        &mut self,
+        module: &Module,
+        cursor: &mut usize,
+        name: &'a str,
+        ty: Ty,
+        methods: &[MethodItem],
+    ) -> Result<(), String> {
+        // Methods share the file's definition IDs with ordinary functions.
+        let begin = *cursor;
+        let names = std::mem::take(&mut self.names);
+        let mut signature = None;
+        let mut more = false;
+        for &method in methods {
+            match method {
+                MethodItem::Signature(s) => signature = Some(s),
+                MethodItem::Clause(c) => {
+                    more = self.clause(module, cursor, c, signature.take(), more)?
+                }
+                _ => (),
+            }
+        }
+        self.methods.push(Methods {
+            name,
+            ty,
+            body: begin..*cursor,
+            names: std::mem::replace(&mut self.names, names),
+        });
         Ok(())
     }
 
