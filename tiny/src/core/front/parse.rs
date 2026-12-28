@@ -745,12 +745,10 @@ impl<'a> Front<'a, '_> {
                 continue;
             }
             let name = tokens[i].text(file.source);
-            if tokens[..bar].iter().any(|t| t.text(file.source) == name)
-                || self.environment[start..].iter().any(|&(n, _)| n == name)
+            // Parameters cannot shadow locals, so only a local can be captured.
+            if let Some((mut arg, v)) = self.binding(name)
+                && !self.environment[start..].iter().any(|&(n, _)| n == name)
             {
-                continue;
-            }
-            if let Some((mut arg, v)) = self.binding(name) {
                 if let Arg::Data(t) = arg {
                     let t = self.settle((v, t), NUM)?;
                     self.types.field(t, true)?;
