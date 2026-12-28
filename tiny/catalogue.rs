@@ -6,7 +6,9 @@
 )]
 
 use crate::intrinsics::Rules;
-use faun_syntax::ast::{Arrow, Clause, ExprId, Item, MethodItem, Name, SignatureDecl, Tree, Type};
+use faun_syntax::ast::{
+    Arrow, Clause, ExprId, Item, MethodItem, Name, Pattern, SignatureDecl, Tree, Type,
+};
 use faun_syntax::visit::{self, Visit};
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 
@@ -25,36 +27,47 @@ struct File {
 
 type Spans = Vec<(u32, u32, usize)>;
 
-struct Row {
+struct Row<'a> {
     key: String,
-    module: String,
-    signature: String,
-    fields: String,
-    lambdas: Spans,
-    source: String,
+    file: &'a File,
+    owner: &'a str,
+    name: &'a str,
+    def: Definition,
 }
 
-#[derive(Default)]
-struct Cost {
+struct Cost<'a> {
     expressions: usize,
-    lambdas: Spans,
+    lambdas: &'a mut Spans,
+    original: u32,
+    packed: u32,
 }
 
-impl Visit for Cost {
+impl Visit for Cost<'_> {
     fn expr(&mut self, tree: &Tree, id: ExprId) {
         self.expressions += 1;
         if let faun_syntax::ast::ExprKind::Lambda(params, _) = tree[id].kind {
             let span = tree[id].span;
-            self.lambdas.push((span.start, span.end, params.len()));
+            let at = |i| i - self.original + self.packed;
+            self.lambdas
+                .push((at(span.start), at(span.end), params.len()));
         }
         visit::walk_expr(self, tree, id);
     }
 }
 
-fn facts(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules) -> (String, Spans) {
-    let sig = def.signature;
-    let clauses = def.clauses.as_slice();
-    let pure = sig.map_or_else(|| !name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
+fn write_entry(
+    row: &Row,
+    rules: &Rules,
+    source: &mut String,
+    text: &mut String,
+    keys: &mut String,
+    spans: &mut Spans,
+) {
+    let file = row.file;
+    let tree = &file.ast.tree;
+    let sig = row.def.signature;
+    let clauses = row.def.clauses.as_slice();
+    let pure = sig.map_or_else(|| !row.name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
     let params = sig.map_or(&[][..], |s| &tree[s.ty.parameters]);
     let callbacks = params
         .iter()
@@ -65,49 +78,55 @@ fn facts(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules) 
         tree[c.patterns].iter().any(|&p| {
             matches!(
                 tree[p],
-                faun_syntax::ast::Pattern::List { .. }
-                    | faun_syntax::ast::Pattern::Number { .. }
-                    | faun_syntax::ast::Pattern::Constructor { .. }
+                Pattern::List { .. } | Pattern::Number { .. } | Pattern::Constructor { .. }
             )
         })
     });
-    let mut cost = Cost::default();
-    let mut offset = 0;
+    let start = text.len();
+    let signature = sig.map_or("", |s| s.span.text(&file.text));
+    text.push_str(signature);
+    text.push_str(&file.module);
+    let body = text.len();
+    let first = spans.len();
+    let mut cost = Cost {
+        expressions: 0,
+        lambdas: spans,
+        original: 0,
+        packed: 0,
+    };
     for clause in clauses {
-        assert_eq!(clause.patterns.len(), arity);
-        let first = cost.lambdas.len();
-        cost.clause(tree, clause);
-        // The packed source separates adjacent clauses by one newline.
-        let start = clause.span.start;
-        for (a, b, _) in &mut cost.lambdas[first..] {
-            *a = *a - start + offset;
-            *b = *b - start + offset;
+        if text.len() > body {
+            text.push('\n');
         }
-        offset += clause.span.end - start + 1;
+        cost.original = clause.span.start;
+        cost.packed = u32::try_from(text.len() - body).unwrap();
+        text.push_str(clause.span.text(&file.text));
+        assert_eq!(clause.patterns.len(), arity);
+        cost.clause(tree, clause);
     }
-    cost.lambdas.sort_unstable();
-    let op = rules.ops.get(&(owner, name));
+    let expressions = cost.expressions;
+    spans[first..].sort_unstable();
+    let op = rules.ops.get(&(row.owner, row.name));
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
-    let metadata = format!(
-        "arity:{arity}, pure:{pure}, callbacks:{callbacks}, \
-             clauses:{}, cost:{}, op:{op}, matched:{matched}",
-        clauses.len(),
-        cost.expressions
-    );
-    (metadata, cost.lambdas)
+    writeln!(
+        source,
+        "Entry {{ lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
+        signature_len:{}, module_len:{}, source_len:{}, arity:{arity}, pure:{pure}, \
+        callbacks:{callbacks}, clauses:{}, cost:{expressions}, op:{op}, matched:{matched} }},",
+        spans.len(),
+        keys.len(),
+        row.key.len(),
+        signature.len(),
+        file.module.len(),
+        text.len() - body,
+        clauses.len()
+    )
+    .unwrap();
+    keys.push_str(&row.key);
 }
 
-fn collect<'a>(
-    file: &'a File,
-    rules: &mut Rules<'a>,
-    pending: &mut Vec<(&'a File, &'a str, &'a str, Definition)>,
-) {
-    let File {
-        module,
-        text,
-        ast,
-        tokens,
-    } = file;
+fn collect<'a>(file: &'a File, rules: &mut Rules<'a>, rows: &mut Vec<Row<'a>>) {
+    let (text, tokens) = (&file.text, &file.tokens);
     let mut defs = BTreeMap::<_, Definition>::new();
     let mut add = |owner: &'a str, item| {
         let key = |n: Name| (owner, n.text(text));
@@ -117,12 +136,12 @@ fn collect<'a>(
             _ => (),
         }
     };
-    for &item in &ast.items {
+    for &item in &file.ast.items {
         match item {
-            Item::Signature(s) => add(module, MethodItem::Signature(s)),
-            Item::Clause(c) => add(module, MethodItem::Clause(c)),
+            Item::Signature(s) => add(&file.module, MethodItem::Signature(s)),
+            Item::Clause(c) => add(&file.module, MethodItem::Clause(c)),
             Item::Data(d) => {
-                for &m in &ast.tree[d.methods] {
+                for &m in &file.ast.tree[d.methods] {
                     add(d.name.text(text), m);
                 }
             }
@@ -131,8 +150,7 @@ fn collect<'a>(
     }
     for ((owner, name), def) in defs {
         let owner = rules.role(owner);
-        let clauses = def.clauses.as_slice();
-        let body = clauses.iter().map(|c| {
+        let body = def.clauses.iter().map(|c| {
             let at = |offset| tokens.partition_point(|t| t.start < offset);
             tokens[at(c.span.start)..at(c.span.end)]
                 .iter()
@@ -140,20 +158,22 @@ fn collect<'a>(
                 .collect()
         });
         rules.add(owner, name, body);
-        pending.push((file, owner, name, def));
+        let spelling = rules.types.get(owner).copied().unwrap_or(owner);
+        rows.push(Row {
+            key: format!("{spelling}.{name}"),
+            file,
+            owner,
+            name,
+            def,
+        });
     }
 }
 
 // These modules supply the representations understood by the native ABI.
 // Keep the spelling from each declaration for the generated Rust constants.
-fn roles<'a>(
-    prelude: &File,
-    module: &str,
-    text: &'a str,
-    ast: &'a faun_syntax::Module,
-    rules: &mut Rules<'a>,
-) {
+fn roles<'a>(prelude: &File, file: &'a File, rules: &mut Rules<'a>) {
     use faun_syntax::ast::DataRepresentation::Wrapper;
+    let (module, text, ast) = (file.module.as_str(), &file.text, &file.ast);
     let (role, tags): (_, &[(&str, usize)]) = match module {
         "nat" => ("Nat", &[("Zero", 0), ("Succ", 1)]),
         "int" => ("Int", &[("Pos", 1), ("NegSucc", 1)]),
@@ -259,42 +279,19 @@ pub(crate) fn generate() {
         .expect("library prelude");
     let mut rules = Rules::default();
     for file in &files {
-        roles(prelude, &file.module, &file.text, &file.ast, &mut rules);
+        roles(prelude, file, &mut rules);
     }
-    let mut pending = vec![];
+    let mut rows = Vec::new();
     for file in &files {
-        collect(file, &mut rules, &mut pending);
+        collect(file, &mut rules, &mut rows);
     }
     let variants = rules.analyze();
-    let mut rows = Vec::new();
-    for (file, owner, name, def) in pending {
-        let (fields, lambdas) = facts(owner, name, &file.ast.tree, &def, &rules);
-        rows.push(Row {
-            key: format!(
-                "{}.{name}",
-                rules.types.get(owner).copied().unwrap_or(owner)
-            ),
-            module: file.module.clone(),
-            signature: def
-                .signature
-                .map_or("", |s| s.span.text(&file.text))
-                .to_owned(),
-            source: def
-                .clauses
-                .iter()
-                .map(|c| c.span.text(&file.text))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            fields,
-            lambdas,
-        });
-    }
     // Several modules define their own private Label type.
     rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     for group in rows.chunk_by_mut(|a, b| a.key == b.key) {
         if group.len() > 1 {
             for row in group {
-                row.key = format!("{}.{}", row.module, row.key);
+                row.key = format!("{}.{}", row.file.module, row.key);
             }
         }
     }
@@ -314,23 +311,8 @@ pub(crate) enum Op {
     let mut text = String::new();
     let mut keys = String::new();
     let mut spans = Vec::new();
-    for row in rows {
-        let first = spans.len();
-        spans.extend(row.lambdas);
-        let end = spans.len();
-        let key = keys.len();
-        let (start, name_len, signature_len) = (text.len(), row.key.len(), row.signature.len());
-        let (module_len, source_len) = (row.module.len(), row.source.len());
-        writeln!(
-            source,
-            "Entry {{ lambdas:{first}..{end}, key:{key}, start:0x{start:04x}, name_len:{name_len}, signature_len:{signature_len}, module_len:{module_len}, source_len:{source_len}, {} }},",
-            row.fields
-        )
-        .unwrap();
-        keys.push_str(&row.key);
-        text.push_str(&row.signature);
-        text.push_str(&row.module);
-        text.push_str(&row.source);
+    for row in &rows {
+        write_entry(row, &rules, &mut source, &mut text, &mut keys, &mut spans);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
