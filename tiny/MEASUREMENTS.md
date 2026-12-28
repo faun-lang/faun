@@ -27,8 +27,8 @@ are medians in milliseconds.
 
 | Input | Before | After | Median ratio |
 |---|---:|---:|---:|
-| 34 benchmark programs | 1.249 | 1.238 | 0.994 |
-| 2,047 functions that match a tree | 3.642 | 3.679 | 1.010 |
+| 34 benchmark programs | 1.306 | 1.327 | 1.009 |
+| 2,047 functions that match a tree | 4.260 | 4.391 | 1.031 |
 
 We ran each of those 34 programs 15 times. Regex NFA, Fannkuch, Sudoku and CRC32
 take 19% to 56% less time than before. The largest increase is 0.33 ms, in
@@ -37,6 +37,60 @@ Particles, which takes 22 ms.
 Of 500 random programs from seeds 500000 and 510000, 454 ran like stock, 40
 were unsupported and 6 were invalid. For the last 200 the compiler was built
 with `TINY_STRESS=1`, which collects at every small allocation.
+
+## Splitting long functions
+
+We compared `3be65d0e6` with `5aa4d5103` on Linux x86-64 using Rust
+1.99.1, locked release builds and benchmarks `88f7d1b`.
+
+Clippy counted 599 lines in `sequence_call` and gave it a cognitive
+complexity of 166. The checker now separates list operations, loop
+setup, fusion and loop exits. The native compiler and library build
+scripts dropped eight module-wide lint exceptions. The three length
+exceptions in the test verifier still cover individual functions.
+Workspace formatting passed. Clippy passed with warnings denied on
+all targets of `faun-tiny` and `faun-syntax` in both dev and release.
+
+The cost was 638 extra physical lines, from 13,400 to 14,038, including
+assembly, tests in the core and build machinery. The release binary
+grew from 2,570,184 to 2,601,192 bytes.
+
+Across 81 benchmark roots, 500 generated programs, 51 Tiny cases and
+219 examples, both compilers accepted the same 559 inputs and produced
+identical executables. All 34 supported benchmarks matched stock on
+609 checks. Renaming 86 library methods and rebuilding still gave
+identical executables for all 34. Syntax results matched on 404 files.
+All 75 release tests passed and the verifier checked the 34 roots and
+473 generated programs. As before, of 500 programs from seed 1000,
+464 matched stock, Tiny rejected 27 and stock alone rejected nine.
+
+We shuffled compiler order on one logical CPU, starting a fresh process
+for each build. Across 61 trials per compiler and benchmark, the median
+of the 34 program medians went from 1.361 to 1.333 ms. The median
+per-program ratio was 0.984 for wall time and 0.998 for CPU time.
+
+For 13 levels and 41 trials per compiler in `throughput.py`, median
+wall time rose 1.2% by paired ratio. Times are in milliseconds and
+rates count physical lines including signatures.
+
+| Workload | Before | After | After, thousands of lines/s |
+|---|---:|---:|---:|
+| scalar inferred | 12.383 | 12.007 | 682 |
+| scalar declared | 12.117 | 12.229 | 1340 |
+| tree inferred | 13.970 | 14.274 | 1148 |
+| tree declared | 15.085 | 15.307 | 1606 |
+| apply inferred | 23.501 | 24.247 | 676 |
+| apply declared | 24.121 | 24.056 | 1022 |
+| bindings inferred | 17.332 | 17.955 | 456 |
+| bindings declared | 20.991 | 21.504 | 762 |
+| lambdas inferred | 17.224 | 16.439 | 498 |
+| lambdas declared | 17.180 | 15.830 | 1035 |
+
+At 12 levels in 31 trials the repeated fold took 8.017 ms against
+7.902 ms before with inference, and 8.901 against 8.605 ms with
+signatures. An earlier run overlapped Rust builds and showed a 1.3%
+increase across the ten generated workloads. The table uses the run
+after those builds finished.
 
 ## Trees in locals, callbacks and pairs
 

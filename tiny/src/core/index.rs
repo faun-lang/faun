@@ -1,18 +1,13 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
 
-#![expect(
-    clippy::too_many_lines,
-    clippy::cognitive_complexity,
-    reason = "functions here predate the limits and are still to split"
-)]
-
 mod signature;
 
 pub(crate) use crate::front::Data;
 use crate::{check::Ty, ssa::narrow, standard, wide};
 use faun_syntax::lex::Kind::{
-    Arrow, Bar, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
-    LBracket, Number, RBrace, RBracket, RParen, TypeIdent, Wild,
+    Arrow, Bar, CallParen, Char, Colon, Comma, Decimal, EffectIdent, Eq, Ident, KwElse, KwExpect,
+    KwIf, KwIs, KwReturn, KwWhere, LBrace, LBracket, LParen, Number, RBrace, RBracket, RParen,
+    Star, StrText, TypeIdent, Wild,
 };
 use faun_syntax::{
     Module,
@@ -109,6 +104,25 @@ impl Def {
     pub(crate) const fn cases(self) -> bool {
         self.patterns & CASES != 0
     }
+
+    fn extend(&mut self, source: &str, tokens: &[Token], clause: Self, constructor: bool) {
+        if self.second == 0 && constructor {
+            self.second = clause.start;
+        }
+        self.patterns |= clause.patterns & CASES;
+        if clause.end == 0 {
+            return;
+        }
+
+        // A further clause invalidates any earlier match.
+        if self.matched() {
+            let split = self.end() - self.start();
+            let body = &tokens[self.start()..clause.end()];
+            self.traversal = standard::traversal(source, body, split);
+        }
+        self.end = clause.end;
+    }
+
     pub(crate) fn start(self) -> usize {
         wide(self.start)
     }
@@ -140,89 +154,8 @@ pub(crate) fn index<'a>(
     record_base: Ty,
     general: bool,
 ) -> Option<Index<'a>> {
-    use faun_syntax::lex::Kind::{Char, Decimal, KwIs, KwReturn, LParen, StrText};
     let mut file = Index::new(source, tokens, base, record_base, general);
-    let mut depth = 0usize;
-    let mut signature = None;
-    let mut guarded = false;
-    let mut lambdas: Vec<Def> = vec![];
-    // The next argument delimiter at the same depth ends the lambda.
-    let mut active: Vec<(usize, usize)> = vec![];
-    let mut parameters = false;
-    let mut literals = false;
-    for i in 1..tokens.len() {
-        let prev = tokens[i - 1].kind;
-        match tokens[i].kind {
-            Char | Decimal | StrText => literals = true,
-            // A final else closes a guard. Let the grammar settle nested cases.
-            faun_syntax::lex::Kind::KwElse => guarded = false,
-            CallParen | LParen | LBracket | LBrace => depth += 1,
-            RBrace | RBracket => depth = depth.checked_sub(1)?,
-            Comma | RParen => {
-                if let Some(&(level, id)) = active.last()
-                    && level == depth
-                {
-                    if parameters {
-                        (tokens[i].kind == Comma).then_some(())?;
-                        lambdas[id].arity = lambdas[id].arity.checked_add(1)?;
-                    } else {
-                        lambdas[id].end = i.try_into().ok()?;
-                        active.pop();
-                    }
-                }
-                if tokens[i].kind == RParen {
-                    depth = depth.checked_sub(1)?;
-                }
-            }
-            Colon if depth == 0 && prev == Ident => {
-                signature.replace(i - 1).is_none().then_some(())?;
-            }
-            Colon | Eq if depth != 0 => {}
-            Colon if i == 1 => (),
-            KwWhere => return None,
-            Bar if parameters && active.last()?.0 == depth => parameters = false,
-            Bar if depth != 0 && !parameters && matches!(prev, CallParen | Comma) => {
-                parameters = true;
-                active.push((depth, lambdas.len()));
-                lambdas.push(Def::new(i, 0, 1));
-            }
-            Eq | Colon | KwExpect | KwIs | KwReturn => {
-                // A constant can have a signature. Leave both to the grammar.
-                if depth == 0 {
-                    signature = None;
-                }
-                if let Some(d) = file.defs.last_mut() {
-                    d.end = 0;
-                }
-            }
-            Arrow | KwIf if prev == RParen && depth == 0 => {
-                // A parenthesized type before an arrow has no clause head.
-                let guard = tokens[i].kind == KwIf;
-                if let Some(d) = head(&tokens[..i], guard) {
-                    // Let the grammar check list clauses without giving it the whole file.
-                    file.declare(d, signature.take(), guarded || d.matched())
-                        .ok()?;
-                    let first = tokens[d.start() + 2];
-                    if d.matched()
-                        || first.kind == TypeIdent
-                            && !file.data.is_some_and(|data| {
-                                let tag = first.text(source);
-                                tag == data.empty || tag == data.node
-                            })
-                        || file.data.is_none()
-                            && tokens[d.start()..i].iter().any(|t| t.kind == TypeIdent)
-                    {
-                        file.defs.last_mut()?.end = 0;
-                    }
-                    guarded = guard;
-                } else if !guard && signature.is_none() {
-                    return None;
-                }
-            }
-            _ => {}
-        }
-    }
-    (signature.is_none() && depth == 0 && active.is_empty()).then_some(())?;
+    let (mut lambdas, literals) = file.scan(tokens)?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
     let mut mixed = file.data.is_none() && file.defs.first()?.begin() != 0;
@@ -254,9 +187,42 @@ pub(crate) fn index<'a>(
     Some(file)
 }
 
+#[derive(Default)]
+struct Lambdas {
+    defs: Vec<Def>,
+    active: Vec<(usize, usize)>, // opening depth and definition
+    parameters: bool,
+}
+
+impl Lambdas {
+    // An argument delimiter at the opening depth ends a lambda body.
+    fn delimiter(&mut self, tokens: &[Token], i: usize, depth: usize) -> Option<()> {
+        if tokens[i].kind == Bar {
+            if self.parameters {
+                self.parameters = self.active.last()?.0 != depth;
+            } else if depth != 0 && matches!(tokens[i - 1].kind, CallParen | Comma) {
+                self.parameters = true;
+                self.active.push((depth, self.defs.len()));
+                self.defs.push(Def::new(i, 0, 1));
+            }
+        } else if let Some(&(level, id)) = self.active.last()
+            && level == depth
+        {
+            let lambda = &mut self.defs[id];
+            if self.parameters {
+                (tokens[i].kind == Comma).then_some(())?;
+                lambda.arity = lambda.arity.checked_add(1)?;
+            } else {
+                lambda.end = i.try_into().ok()?;
+                self.active.pop();
+            }
+        }
+        Some(())
+    }
+}
+
 // Walk back over the parameter list, including constructor patterns.
 fn head(tokens: &[Token], guard: bool) -> Option<Def> {
-    use faun_syntax::lex::Kind::{KwIs, LParen, Star};
     let mut d = Def::new(0, 0, 1);
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
@@ -293,6 +259,80 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
 }
 
 impl<'a> Index<'a> {
+    fn scan(&mut self, tokens: &[Token]) -> Option<(Vec<Def>, bool)> {
+        let mut depth = 0usize;
+        let mut signature = None;
+        let mut guarded = false;
+        let mut lambdas = Lambdas::default();
+        let mut literals = false;
+        for i in 1..tokens.len() {
+            let prev = tokens[i - 1].kind;
+            match tokens[i].kind {
+                Char | Decimal | StrText => literals = true,
+                KwElse => guarded = false,
+                CallParen | LParen | LBracket | LBrace => depth += 1,
+                RBrace | RBracket => depth = depth.checked_sub(1)?,
+                Comma | Bar | RParen => {
+                    lambdas.delimiter(tokens, i, depth)?;
+                    if tokens[i].kind == RParen {
+                        depth = depth.checked_sub(1)?;
+                    }
+                }
+                Colon if depth == 0 && prev == Ident => {
+                    signature.replace(i - 1).is_none().then_some(())?;
+                }
+                Colon | Eq if depth != 0 => {}
+                Colon if i == 1 => (),
+                KwWhere => return None,
+                Eq | Colon | KwExpect | KwIs | KwReturn => {
+                    // A constant can have a signature. Leave both to the grammar.
+                    if depth == 0 {
+                        signature = None;
+                    }
+                    if let Some(d) = self.defs.last_mut() {
+                        d.end = 0;
+                    }
+                }
+                Arrow | KwIf if prev == RParen && depth == 0 => {
+                    guarded = self.scan_head(i, &mut signature, guarded)?;
+                }
+                _ => {}
+            }
+        }
+        (signature.is_none() && depth == 0 && lambdas.active.is_empty())
+            .then_some((lambdas.defs, literals))
+    }
+
+    fn scan_head(
+        &mut self,
+        i: usize,
+        signature: &mut Option<usize>,
+        guarded: bool,
+    ) -> Option<bool> {
+        let guard = self.tokens[i].kind == KwIf;
+        let Some(d) = head(&self.tokens[..i], guard) else {
+            // A parenthesized type before an arrow has no clause head.
+            return (guard || signature.is_some()).then_some(guarded);
+        };
+        self.declare(d, signature.take(), guarded || d.matched())
+            .ok()?;
+        let first = self.tokens[d.start() + 2];
+        if d.matched()
+            || first.kind == TypeIdent
+                && !self.data.is_some_and(|data| {
+                    let tag = first.text(self.source);
+                    tag == data.empty || tag == data.node
+                })
+            || self.data.is_none()
+                && self.tokens[d.start()..i]
+                    .iter()
+                    .any(|t| t.kind == TypeIdent)
+        {
+            self.defs.last_mut()?.end = 0;
+        }
+        Some(guard)
+    }
+
     fn record_fields(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<Vec<(&'a str, Ty)>> {
         let ast::Type::Record {
             fields,
@@ -318,17 +358,18 @@ impl<'a> Index<'a> {
     // references to it instead.
     fn declare_types(&mut self, tokens: &[Token]) -> Result<(), String> {
         // `Tree : [` or `Tree(a) : [`
-        let sum = |i: usize| {
-            (tokens[i].kind == TypeIdent).then_some(())?;
-            let mut rest = tokens[i + 1..].iter();
-            let at = rest.position(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen));
-            let at = i + 1 + at?;
-            let kinds = [tokens.get(at)?.kind, tokens.get(at + 1)?.kind];
-            let parameters = tokens[i..at].iter().filter(|t| t.kind == Ident).count();
-            let whole = at == i + 1 || tokens[at - 1].kind == RParen && parameters > 0;
-            (kinds == [Colon, LBracket] && whole).then_some((i, parameters))
+        let sum = |colon: usize| {
+            let head = &tokens[..colon];
+            let i = head
+                .iter()
+                .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
+            let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
+            let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
+            (head[i].kind == TypeIdent && whole).then_some((i, parameters))
         };
-        let mut sums = (0..tokens.len()).filter_map(sum);
+        let mut sums = (1..tokens.len())
+            .filter(|&i| tokens[i].kind == LBracket && tokens[i - 1].kind == Colon)
+            .filter_map(|i| sum(i - 1));
         let Some((first, parameters)) = sums.next() else {
             return Ok(());
         };
@@ -458,15 +499,12 @@ impl<'a> Index<'a> {
     ) -> Result<(), String> {
         let source = self.source;
         self.declare_types(tokens)?;
-        // Store consecutive deferred definitions as a single token range.
-        let mut skip: Vec<std::ops::Range<usize>> = Vec::new();
-        for d in &self.defs {
-            let first = d.begin();
-            match skip.last_mut() {
-                Some(prev) if prev.end == first => prev.end = d.end(),
-                _ => skip.push(first..d.end()),
-            }
-        }
+        // Merge consecutive definitions so sparse exceptions need few ranges.
+        let skip: Vec<_> = self
+            .defs
+            .chunk_by(|a, b| a.end() == b.begin())
+            .map(|group| group[0].begin()..group.last().unwrap().end())
+            .collect();
         let mut cursor = 0;
         let mut result = Ok(());
         let callbacks = source.contains('|');
@@ -503,7 +541,6 @@ impl<'a> Index<'a> {
     }
 
     fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), String> {
-        let source = self.source;
         let tree = &module.tree;
         let mut continues = false;
         let mut items = module.items.iter();
@@ -514,22 +551,7 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 Item::Signature(sig) => {
-                    // A signature can need the grammar even when its body doesn't.
-                    if let Some((_, count)) = self.unchecked
-                        && let Some(id) = self.names.get(sig.name.text(source))
-                        && id.index() - self.base < count
-                    {
-                        let i = id.index() - self.base;
-                        let d = self.defs[i];
-                        if d.signature != u32::MAX
-                            || d.arity() != sig.ty.parameters.len()
-                            || d.start() == 0
-                            || self.tokens[d.start() - 1].end != sig.span.end
-                        {
-                            return Err("mismatched signature".into());
-                        }
-                        self.defs[i].signature = self.types(tree, sig).unwrap_or(u32::MAX);
-                    } else {
+                    if !self.attach_signature(tree, sig)? {
                         let Some(&Item::Clause(c)) = items.next() else {
                             return Err("signature without a definition".into());
                         };
@@ -538,7 +560,7 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 Item::Alias(a) if a.params.is_empty() => {
-                    let name = a.name.text(source);
+                    let name = a.name.text(self.source);
                     if let Some(t) = self.concrete(tree, a.ty) {
                         self.aliases.push((name, t.into()));
                     }
@@ -547,20 +569,7 @@ impl<'a> Index<'a> {
                     if d.params.is_empty()
                         || matches!(d.representation, DataRepresentation::Sum(_)) =>
                 {
-                    let name = d.name.text(source);
-                    let ty = match d.representation {
-                        DataRepresentation::Wrapper(t) => self
-                            .record_fields(tree, t)
-                            .map(|fields| self.add_record(name, fields, true))
-                            .transpose()?,
-                        DataRepresentation::Sum(_) if self.data.is_some() => {
-                            (!d.methods.is_empty()).then_some(crate::check::DATA)
-                        }
-                        DataRepresentation::Sum(_) => self.sum(tree, d),
-                    };
-                    if let Some(ty) = ty {
-                        self.add_methods(module, cursor, d, ty)?;
-                    }
+                    self.add_data(module, cursor, d)?;
                 }
                 _ => (),
             }
@@ -569,19 +578,56 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn add_methods(
+    // A signature can need the grammar even when its body doesn't.
+    fn attach_signature(&mut self, tree: &ast::Tree, sig: SignatureDecl) -> Result<bool, String> {
+        let Some((_, count)) = self.unchecked else {
+            return Ok(false);
+        };
+        let i = match self.names.get(sig.name.text(self.source)) {
+            Some(id) if id.index() - self.base < count => id.index() - self.base,
+            _ => return Ok(false),
+        };
+        let d = self.defs[i];
+        if d.signature != u32::MAX
+            || d.arity() != sig.ty.parameters.len()
+            || d.start() == 0
+            || self.tokens[d.start() - 1].end != sig.span.end
+        {
+            return Err("mismatched signature".into());
+        }
+        self.defs[i].signature = self.types(tree, sig).unwrap_or(u32::MAX);
+        Ok(true)
+    }
+
+    fn add_data(
         &mut self,
         module: &Module,
         cursor: &mut usize,
         d: ast::DataDecl,
-        ty: Ty,
     ) -> Result<(), String> {
+        let tree = &module.tree;
+        let name = d.name.text(self.source);
+        let ty = match d.representation {
+            DataRepresentation::Wrapper(t) => {
+                let Some(fields) = self.record_fields(tree, t) else {
+                    return Ok(());
+                };
+                self.add_record(name, fields, true)?
+            }
+            DataRepresentation::Sum(_) if self.data.is_none() => {
+                let Some(ty) = self.sum(tree, d) else {
+                    return Ok(());
+                };
+                ty
+            }
+            DataRepresentation::Sum(_) if d.methods.is_empty() => return Ok(()),
+            DataRepresentation::Sum(_) => crate::check::DATA,
+        };
         // Methods share the file's definition IDs with ordinary functions.
         let begin = *cursor;
         let names = std::mem::take(&mut self.names);
-        let mut signature = None;
-        let mut more = false;
-        for &method in &module.tree[d.methods] {
+        let (mut signature, mut more) = (None, false);
+        for &method in &tree[d.methods] {
             match method {
                 MethodItem::Signature(s) => signature = Some(s),
                 MethodItem::Clause(c) => {
@@ -591,7 +637,7 @@ impl<'a> Index<'a> {
             }
         }
         self.methods.push(Methods {
-            name: d.name.text(self.source),
+            name,
             ty,
             body: begin..*cursor,
             names: std::mem::replace(&mut self.names, names),
@@ -719,34 +765,17 @@ impl<'a> Index<'a> {
         continues: bool,
     ) -> Result<(), String> {
         let scan = d.end == 0;
-        if scan {
-            d.end = narrow(self.tokens.len() - 1);
-        }
         let name = self.tokens[d.start()].text(self.source);
         let first = signature.unwrap_or_else(|| d.start());
         if let Some(prev) = self.defs.last_mut() {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
             {
-                let case = self.tokens[prev.start() + 2].kind == TypeIdent;
-                if signature.is_some()
-                    || prev.arity != d.arity
-                    || !(continues || scan && (prev.matched() || case && prev.second == 0))
-                {
+                let constructor = self.tokens[prev.start() + 2].kind == TypeIdent;
+                let more = continues || scan && (prev.matched() || constructor && prev.second == 0);
+                if signature.is_some() || prev.arity != d.arity || !more {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
-                if case && prev.second == 0 {
-                    prev.second = d.start;
-                }
-                prev.patterns |= d.patterns & CASES;
-                if !scan {
-                    // A further clause invalidates any earlier match.
-                    if prev.matched() {
-                        let split = prev.end() - prev.start();
-                        let body = &self.tokens[prev.start()..d.end()];
-                        prev.traversal = standard::traversal(self.source, body, split);
-                    }
-                    prev.end = d.end;
-                }
+                prev.extend(self.source, &self.tokens, d, constructor);
                 return Ok(());
             }
             if scan && prev.end != 0 {
@@ -763,7 +792,9 @@ impl<'a> Index<'a> {
                 d.signature = self.simple_signature(start, d).unwrap_or(u32::MAX);
             }
         }
-        if !scan {
+        if scan {
+            d.end = narrow(self.tokens.len() - 1);
+        } else {
             let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
             if self.names.insert(name, id).is_some() {
                 return Err(format!("duplicate definition of {name}"));

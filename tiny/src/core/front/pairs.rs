@@ -121,28 +121,7 @@ impl Front<'_, '_> {
             return self.certainly(value);
         }
         if self.eat(LParen).is_some() {
-            let base = self.locals.len();
-            let mut rest = value;
-            loop {
-                matches!(rest.1, TUPLE | PAIR).then_some(())?;
-                let (a, mut b) = self.pairs[rest.0.index()];
-                self.pattern(a)?;
-                self.eat(Comma)?;
-                if b.1 != TUPLE {
-                    if b.1 == PAIR && rest.1 == TUPLE {
-                        b.1 = TUPLE;
-                    }
-                    self.pattern(b)?;
-                    break;
-                }
-                rest = b;
-            }
-            for i in base..self.locals.len() {
-                if self.locals[base..i].iter().any(|x| x.0 == self.locals[i].0) {
-                    return self.types.fail("duplicate pair binding");
-                }
-            }
-            return self.end_args();
+            return self.tuple_pattern(value);
         }
         let name = self.take(Ident)?;
         if Some(name) == self.frame.host || (self.frame.id == 0 && name == "args") {
@@ -155,6 +134,30 @@ impl Front<'_, '_> {
         }
         self.locals.push((name, Arg::Data(ty), value.0));
         Some(())
+    }
+
+    fn tuple_pattern(&mut self, mut rest: Value) -> Option<()> {
+        let base = self.locals.len();
+        loop {
+            matches!(rest.1, TUPLE | PAIR).then_some(())?;
+            let (a, mut b) = self.pairs[rest.0.index()];
+            self.pattern(a)?;
+            self.eat(Comma)?;
+            if b.1 != TUPLE {
+                if b.1 == PAIR && rest.1 == TUPLE {
+                    b.1 = TUPLE;
+                }
+                self.pattern(b)?;
+                break;
+            }
+            rest = b;
+        }
+        for i in base..self.locals.len() {
+            if self.locals[base..i].iter().any(|x| x.0 == self.locals[i].0) {
+                return self.types.fail("duplicate pair binding");
+            }
+        }
+        self.end_args()
     }
 
     pub(super) fn bindings(&mut self, next: u16) -> Option<()> {

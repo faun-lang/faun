@@ -3,7 +3,7 @@
 mod owned;
 
 use crate::{
-    check::{BOOL, LAST, NUM, SMALL, Ty, U64},
+    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64},
     front::Data,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -23,6 +23,38 @@ pub(crate) struct Builder {
     pub(crate) loops: u32,
     /// Whether a list was copied for an update.
     pub(crate) copies: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resolution {
+    Defer,
+    Initializer,
+    Final,
+}
+
+impl Resolution {
+    fn decide(self, types: &mut Types, t: Ty, arithmetic: bool) -> Option<Repr> {
+        let ty = types.layout(t);
+        if ty <= LAST {
+            return Some(Repr::of(ty));
+        }
+        if !types.undecided(ty) {
+            // After type checking, only calls that never return lack a type.
+            return (self == Self::Final).then_some(Repr::NEVER);
+        }
+        // Later calls can still make arithmetic signed. Only a constant
+        // initializer needs its dependencies settled immediately.
+        if arithmetic {
+            match self {
+                Self::Defer => return None,
+                Self::Initializer => {
+                    types.unify(ty, NAT)?;
+                }
+                Self::Final => {}
+            }
+        }
+        Some(Repr::of(NAT))
+    }
 }
 
 impl Builder {
@@ -62,16 +94,12 @@ impl Builder {
     }
 
     /// The function, once every type is known. A queued callee can settle a
-    /// type after its caller finishes. `decide` gets a type and whether an
-    /// instruction depends on it. Recursive values get reference counts.
-    pub(crate) fn resolve(
-        &mut self,
-        mut decide: impl FnMut(Ty, bool) -> Option<Repr>,
-    ) -> Option<&Ssa> {
+    /// type after its caller finishes. Recursive values get reference counts.
+    pub(crate) fn resolve(&mut self, types: &mut Types, mode: Resolution) -> Option<&Ssa> {
         while let Some(&(v, t)) = self.open.last() {
             let slot = &mut self.ssa.repr[v.index()];
             if *slot == Repr::PENDING {
-                *slot = decide(t, self.arithmetic & v.bit() != 0)?;
+                *slot = mode.decide(types, t, self.arithmetic & v.bit() != 0)?;
             }
             self.open.pop();
         }

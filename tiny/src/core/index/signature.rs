@@ -2,9 +2,13 @@
 use super::{Def, Index, SCHEMA};
 use crate::check::{BOOL, DATA, END_LIST, F64, INT, NAT, RECORD, TEXT, Ty, U8, U16, U32, U64};
 use crate::{ssa::narrow, standard::ty, wide};
-use faun_syntax::{ast, lex::Kind};
+use faun_syntax::{
+    ast,
+    ast::{Tree, TypeId},
+    lex::Kind,
+};
 
-pub(crate) fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<ast::TypeId>)> {
+pub(crate) fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<TypeId>)> {
     match ty {
         ast::Type::Named {
             name, arguments, ..
@@ -133,14 +137,14 @@ impl<'a> Index<'a> {
         Some(index)
     }
 
-    pub(super) fn concrete(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<u16> {
+    pub(super) fn concrete(&mut self, tree: &Tree, id: TypeId) -> Option<u16> {
         match self.atom(tree, id, &mut Vec::new())? {
             Type::Data(t) => Some(t),
             _ => None,
         }
     }
 
-    fn atom(&mut self, tree: &ast::Tree, id: ast::TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+    fn atom(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
         if let Some(fields) = self.record_fields(tree, id) {
             return Some(Type::Data(self.layout(fields, false)?.try_into().ok()?));
         }
@@ -186,8 +190,8 @@ impl<'a> Index<'a> {
     /// The type of a constructor's field.
     pub(super) fn schema(
         &mut self,
-        tree: &ast::Tree,
-        id: ast::TypeId,
+        tree: &Tree,
+        id: TypeId,
         params: ast::Run<ast::Name>,
     ) -> Option<Ty> {
         let mut vars: Vec<_> = tree[params].iter().map(|p| p.text(self.source)).collect();
@@ -214,7 +218,55 @@ impl<'a> Index<'a> {
         }
     }
 
-    pub(super) fn types(&mut self, tree: &ast::Tree, sig: ast::SignatureDecl) -> Option<u32> {
+    // All Result signatures share one nullary error constructor.
+    fn fallible(&mut self, tree: &Tree, args: &[TypeId], returns: bool) -> Option<Type> {
+        let &[value, errors] = args else {
+            return None;
+        };
+        let ast::Type::Variants {
+            constructors,
+            open: false,
+            ..
+        } = tree[errors]
+        else {
+            return None;
+        };
+        let [error] = tree[constructors] else {
+            return None;
+        };
+        let tag = error.name.text(self.source);
+        (error.fields.is_empty() && *self.error_tag.get_or_insert(tag) == tag).then_some(())?;
+        if let ast::Type::Tuple { members, .. } = tree[value] {
+            let Type::Pair(a, b) = self.tuple(tree, &tree[members], false)? else {
+                return None;
+            };
+            (returns && matches!(Ty::from(a), RECORD..=END_LIST)).then_some(Type::TryPair(a, b))
+        } else {
+            let t = self.concrete(tree, value)?;
+            Some(Type::Data(
+                crate::check::result(Ty::from(t))?.try_into().ok()?,
+            ))
+        }
+    }
+
+    fn tuple(&mut self, tree: &Tree, fields: &[TypeId], result: bool) -> Option<Type> {
+        let &[a, b, ref rest @ ..] = fields else {
+            return None;
+        };
+        let a = self.concrete(tree, a)?;
+        let b = self.concrete(tree, b)?;
+        if rest.is_empty() {
+            return Some(Type::Pair(a, b));
+        }
+        // Wider tuples use a homogeneous array for the return value.
+        (result && a == b).then_some(())?;
+        for &field in rest {
+            (self.concrete(tree, field)? == a).then_some(())?;
+        }
+        Some(Type::Tuple(a, fields.len().try_into().ok()?))
+    }
+
+    pub(super) fn types(&mut self, tree: &Tree, sig: ast::SignatureDecl) -> Option<u32> {
         // Each instance checks the operations that a constraint allows.
         (sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
         let start = self.signatures.len();
@@ -223,60 +275,20 @@ impl<'a> Index<'a> {
             .resize(start + args.len() + 1, Type::Data(0));
         let mut vars = Vec::new();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
-            let (id, fallible) = if let Some((ty::RESULT, arguments)) = named(self.source, tree[id])
-            {
-                let [value, errors] = tree[arguments] else {
-                    return None;
-                };
-                let ast::Type::Variants {
-                    constructors,
-                    open: false,
-                    ..
-                } = tree[errors]
-                else {
-                    return None;
-                };
-                let [error] = tree[constructors] else {
-                    return None;
-                };
-                let tag = error.name.text(self.source);
-                (error.fields.is_empty() && *self.error_tag.get_or_insert(tag) == tag)
-                    .then_some(())?;
-                (value, true)
-            } else {
-                (id, false)
-            };
-            let t = match tree[id] {
-                ast::Type::Tuple { members, .. } => {
-                    let [a, b, ref rest @ ..] = tree[members] else {
-                        return None;
-                    };
-                    let a = self.concrete(tree, a)?;
-                    let b = self.concrete(tree, b)?;
-                    if !rest.is_empty() {
-                        (i == args.len() && !fallible && a == b).then_some(())?;
-                        for &id in rest {
-                            (self.concrete(tree, id)? == a).then_some(())?;
-                        }
-                        Type::Tuple(a, members.len().try_into().ok()?)
-                    } else if fallible {
-                        (i == args.len() && matches!(Ty::from(a), RECORD..=END_LIST))
-                            .then_some(())?;
-                        Type::TryPair(a, b)
-                    } else {
-                        Type::Pair(a, b)
-                    }
+            let returns = i == args.len();
+            self.signatures[start + i] = match tree[id] {
+                ast::Type::Named {
+                    name, arguments, ..
+                } if name.text(self.source) == ty::RESULT => {
+                    self.fallible(tree, &tree[arguments], returns)?
                 }
-                _ if fallible => {
-                    let t = self.concrete(tree, id)?;
-                    Type::Data(crate::check::result(Ty::from(t))?.try_into().ok()?)
-                }
+                ast::Type::Tuple { members, .. } => self.tuple(tree, &tree[members], returns)?,
                 ast::Type::Function {
                     parameters,
                     result,
                     arrow: ast::Arrow::Pure,
                     ..
-                } if i < args.len() => {
+                } if !returns => {
                     let offset = self.signatures.len().try_into().ok()?;
                     for &param in tree[parameters].iter().chain([&result]) {
                         let t = self.atom(tree, param, &mut vars)?;
@@ -286,7 +298,6 @@ impl<'a> Index<'a> {
                 }
                 _ => self.atom(tree, id, &mut vars)?,
             };
-            self.signatures[start + i] = t;
         }
         (start + 1).try_into().ok()
     }

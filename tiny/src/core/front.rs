@@ -1,25 +1,17 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! A caller finishes a callee first when its result picks a representation.
 
-#![expect(
-    clippy::too_many_lines,
-    clippy::cognitive_complexity,
-    reason = "functions here predate the limits and are still to split"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "names follow their roles in SSA, such as `v` for a value"
-)]
-
 mod cases;
 mod data;
 mod host;
 mod lists;
 pub(super) mod loops;
+mod methods;
 mod pairs;
 mod parse;
 mod patterns;
 mod records;
+mod signature;
 mod update;
 
 use super::check::{
@@ -28,9 +20,9 @@ use super::check::{
 };
 use super::index::{Def, DefId, Index, Type};
 use crate::{
-    builder::Builder,
+    builder::{Builder, Resolution},
     check::Ty,
-    ssa::{Repr, Ssa, Val, narrow, wide},
+    ssa::{Ssa, Val, narrow, wide},
 };
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
@@ -80,7 +72,8 @@ struct Frame<'a> {
     base: usize,
     arity: usize,
     state: Val,
-    outer: usize, // end of locals a lambda cannot rebind
+    outer: usize,  // end of locals a lambda cannot rebind
+    pending: bool, // a callee still has unresolved dependencies
     host: Option<&'a str>,
 }
 
@@ -95,8 +88,17 @@ impl<'a> Frame<'a> {
             state: Val::NONE,
             outer: base,
             host: None,
+            pending: false,
         }
     }
+}
+
+#[derive(Default)]
+struct Closures<'a> {
+    uses: Vec<DefId>,
+    variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
+    captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
+    environment: Vec<(&'a str, Arg)>,
 }
 
 struct Front<'a, 's> {
@@ -121,13 +123,9 @@ struct Front<'a, 's> {
     depth: usize,
     data: Option<Data<'a>>,
     constants: u16,
-    initializing: bool,
-    pending: bool,
+    resolution: Resolution,
     records: bool,
-    lambdas: Vec<DefId>,
-    variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
-    captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
-    environment: Vec<(&'a str, Arg)>,
+    closures: Closures<'a>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>, // pair types or a homogeneous tuple's list type and length
     borrowed: FxHashMap<usize, u128>,
@@ -141,80 +139,20 @@ struct Front<'a, 's> {
     sink: Sink<'s>,
 }
 
-// Arithmetic on a numeral can still become signed in a later callee.
-// Only a constant initializer must settle its dependencies immediately.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "one flag for the value and one for the caller"
-)]
-fn decide(types: &mut Types, t: Ty, used: bool, initializing: bool) -> Option<Repr> {
-    let ty = types.layout(t);
-    if ty <= LAST {
-        return Some(Repr::of(ty));
-    }
-    if !types.undecided(ty) || used && !initializing {
-        return None;
-    }
-    if used {
-        types.unify(ty, NAT)?;
-    }
-    Some(Repr::of(NAT))
-}
-
 pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, String> {
-    let n = files.iter().map(|f| f.defs.len()).sum();
-    let data = files.iter().find_map(|f| f.data);
     let file = &files[0];
     let entry = *file
         .names
         .get("main!")
         .filter(|&&id| id.index() < file.defs.len())
         .ok_or("missing main!")?;
-    let mut p = Front {
-        files,
-        frame: Frame::new(file, 0, 0, 0, 0),
-        inputs: vec![],
-        spill: vec![],
-        known: vec![],
-        rests: vec![],
-        linked: records::linked(files),
-        consumers: vec![],
-        locals: vec![],
-        types: Types::with_generics(
-            files.iter().flat_map(|f| &f.generics).copied().collect(),
-            RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
-        ),
-        library: &patterns::Library::default(),
-        loaded: vec![],
-        heads: vec![0; n],
-        extra: FxHashMap::default(),
-        args: Vec::with_capacity(n),
-        instances: Vec::with_capacity(n),
-        depth: 0,
-        data,
-        constants: 0,
-        initializing: false,
-        pending: false,
-        records: files.iter().any(|f| !f.records.is_empty()),
-        lambdas: vec![],
-        variants: vec![],
-        captures: vec![],
-        environment: vec![],
-        pairs: vec![],
-        results: FxHashMap::default(),
-        borrowed: FxHashMap::default(),
-        bounds: FxHashMap::default(),
-        items: FxHashMap::default(),
-        lengths: vec![],
-        ssa: Builder::default(),
-        deferred: vec![],
-        sink,
-    };
+    let library = patterns::Library::default();
+    let mut p = Front::new(files, sink, &library);
     if p.run(entry).is_none() {
         return Err(p.error());
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
-    for &id in &p.lambdas {
+    for &id in &p.closures.uses {
         if p.heads[id.index()] == 0 {
             let (file, d) = p.definition(id);
             if let Some(outer) = file.enclosing(d) {
@@ -225,7 +163,48 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
     Ok(p.heads)
 }
 
-impl<'a> Front<'a, '_> {
+impl<'a, 's> Front<'a, 's> {
+    fn new(files: &'a [Index<'a>], sink: Sink<'s>, library: &'a patterns::Library) -> Self {
+        let n = files.iter().map(|f| f.defs.len()).sum();
+        let data = files.iter().find_map(|f| f.data);
+        Self {
+            files,
+            frame: Frame::new(&files[0], 0, 0, 0, 0),
+            inputs: vec![],
+            spill: vec![],
+            known: vec![],
+            rests: vec![],
+            linked: records::linked(files),
+            consumers: vec![],
+            locals: vec![],
+            types: Types::with_generics(
+                files.iter().flat_map(|f| &f.generics).copied().collect(),
+                RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
+            ),
+            library,
+            loaded: vec![],
+            heads: vec![0; n],
+            extra: FxHashMap::default(),
+            args: Vec::with_capacity(n),
+            instances: Vec::with_capacity(n),
+            depth: 0,
+            data,
+            constants: 0,
+            resolution: Resolution::Defer,
+            records: files.iter().any(|f| !f.records.is_empty()),
+            closures: Closures::default(),
+            pairs: vec![],
+            results: FxHashMap::default(),
+            borrowed: FxHashMap::default(),
+            bounds: FxHashMap::default(),
+            items: FxHashMap::default(),
+            lengths: vec![],
+            ssa: Builder::default(),
+            deferred: vec![],
+            sink,
+        }
+    }
+
     #[cold]
     fn error(&self) -> String {
         let f = self.frame;
@@ -262,7 +241,7 @@ impl<'a> Front<'a, '_> {
                     }
                 }
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
-                    body.resolve(|t, used| decide(&mut self.types, t, used, false))
+                    body.resolve(&mut self.types, Resolution::Defer)
                         .map(|ssa| (self.sink)(*id, ssa))
                         .is_some()
                 }) {
@@ -273,10 +252,7 @@ impl<'a> Front<'a, '_> {
         }
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
-            // Only a call that never returns still has no type.
-            if let Some(ssa) =
-                body.resolve(|t, _| decide(&mut self.types, t, false, false).or(Some(Repr::NEVER)))
-            {
+            if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
                 (self.sink)(id, ssa);
             }
         }
@@ -302,8 +278,11 @@ impl<'a> Front<'a, '_> {
         if let Some(&d) = file.defs.get(def - file.base) {
             return (file, d);
         }
-        let i = self.variants.partition_point(|(id, _)| id.index() < def);
-        self.definition(self.variants[i].1)
+        let i = self
+            .closures
+            .variants
+            .partition_point(|(id, _)| id.index() < def);
+        self.definition(self.closures.variants[i].1)
     }
 
     // A numeral and an argument whose uses have yet to decide its type
@@ -352,12 +331,12 @@ impl<'a> Front<'a, '_> {
                         EMPTY => matches!(p, INTS..=END_LIST),
                         _ => false,
                     };
-                    let (file, d) = self.definition(def);
-                    let declared = || file.signature(d).map(|s| s.args[i]);
+                    let (file, definition) = self.definition(def);
+                    let declared = || file.signature(definition).map(|sig| sig.args[i]);
                     coerces && matches!(declared(), Some(Type::Data(_)))
                 }
             }
-            (Arg::Pair(a, b), Arg::Pair(p, q)) => numeral(a, p) && numeral(b, q),
+            (Arg::Pair(a, b), Arg::Pair(left, right)) => numeral(a, left) && numeral(b, right),
             _ => false,
         }
     }
@@ -388,37 +367,11 @@ impl<'a> Front<'a, '_> {
         if recursive && !self.args[current.args()].iter().zip(args).any(widens) {
             return self.reuse(self.frame.id, args, true);
         }
-        let key = |a| {
-            if recursive {
-                a
-            } else {
-                Self::key(&self.types, a)
-            }
-        };
         let id = self.instances.len();
-        let initial = &self.instances[first];
-        let prior = &self.args[initial.args()];
-        if prior.len() != args.len() {
+        if self.instances[first].args().len() != args.len() {
             return self.register(id, def, args);
         }
-        let same = |(i, (&a, &b))| self.fits(def, i, key(a), b);
-        let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
-            return self.reuse(first, args, false);
-        };
-        // A signature may still coerce an argument while checking a callback.
-        let last = if self.definition(def).1.signature == 0 {
-            last
-        } else {
-            args.len() - 1
-        };
-        // Suffixes matching the first instance use the position of the last difference.
-        let mut suffix = u32::try_from(last).ok()?;
-        for &arg in args[1..=last].iter().rev() {
-            let next = u32::try_from(self.extra.len() + args.len()).ok()?;
-            suffix = *self.extra.entry((def, suffix, key(arg))).or_insert(next);
-        }
-        let slot = self.extra.entry((def, suffix, key(args[0])));
-        let old = wide(*slot.or_insert(id.try_into().ok()?));
+        let old = self.specialization_slot(def, args, first, recursive)?;
         if old != id {
             return self.reuse(old, args, false);
         }
@@ -434,6 +387,42 @@ impl<'a> Front<'a, '_> {
             return self.types.fail("too many unresolved specializations");
         }
         self.register(id, def, args)
+    }
+
+    fn specialization_slot(
+        &mut self,
+        def: DefId,
+        args: &[Arg],
+        first: usize,
+        recursive: bool,
+    ) -> Option<usize> {
+        let prior = &self.args[self.instances[first].args()];
+        let types = &self.types;
+        let key = |arg| {
+            if recursive {
+                arg
+            } else {
+                Self::key(types, arg)
+            }
+        };
+        let same = |(i, (&arg, &param))| self.fits(def, i, key(arg), param);
+        let Some(last) = args.iter().zip(prior).enumerate().rposition(|x| !same(x)) else {
+            return Some(first);
+        };
+        // A signature may still coerce an argument while checking a callback.
+        let last = if self.definition(def).1.signature == 0 {
+            last
+        } else {
+            args.len() - 1
+        };
+        // Suffixes matching the first instance use the position of the last difference.
+        let mut suffix = u32::try_from(last).ok()?;
+        for &arg in args[1..=last].iter().rev() {
+            let next = u32::try_from(self.extra.len() + args.len()).ok()?;
+            suffix = *self.extra.entry((def, suffix, key(arg))).or_insert(next);
+        }
+        let slot = self.extra.entry((def, suffix, key(args[0])));
+        Some(wide(*slot.or_insert(self.instances.len().try_into().ok()?)))
     }
 
     fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
@@ -474,253 +463,15 @@ impl<'a> Front<'a, '_> {
         Some((id, result))
     }
 
-    /// Match the types of arguments with a signature that names a generic type.
-    fn declared_arguments(&mut self, def: DefId, args: &[Arg]) -> Option<Vec<Arg>> {
-        let (file, d) = self.definition(def);
-        let mut args = args.to_vec();
-        if d.signature != 0 {
-            let sig = file.signature(d)?;
-            let mut bindings = Vec::new();
-            let mut expected = Vec::with_capacity(args.len());
-            for (&arg, &ty) in args.iter().zip(sig.args) {
-                expected.push(if let Arg::Data(t) = arg {
-                    let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
-                    self.types.argument(t, u)?;
-                    Some(u)
-                } else {
-                    None
-                });
-            }
-            for (arg, t) in args.iter_mut().zip(expected) {
-                *arg = t.map_or(*arg, Arg::Data);
-            }
-        }
-        for arg in &mut args {
-            if let Arg::Data(t) = arg {
-                *t = self.types.fix(*t)?;
-            }
-        }
-        Some(args)
-    }
-
-    /// The type that a signature gives a value. `actual` is the value's own type,
-    /// which binds the type variables.
-    fn resolve(
-        &mut self,
-        sig: &super::index::Signature<'_>,
-        ty: Type,
-        actual: Option<Ty>,
-        bindings: &mut Vec<Option<Ty>>,
-    ) -> Option<Ty> {
-        match ty {
-            Type::Data(t) => Some(Ty::from(t)),
-            Type::Variable(name, list) => {
-                let i = usize::from(name);
-                if i >= bindings.len() {
-                    bindings.resize(i + 1, None);
-                }
-                if bindings[i].is_none() {
-                    let t = actual?;
-                    bindings[i] = Some(if list { loops::item(t)? } else { t });
-                }
-                let value = self.types.root(bindings[i]?);
-                if list
-                    && value > LAST
-                    && let Some(items) = actual.and_then(loops::item)
-                {
-                    self.types.unify(value, items)?;
-                }
-                let value = self.types.root(value);
-                if list {
-                    loops::list_of(value)
-                } else {
-                    Some(value)
-                }
-            }
-            Type::List(at) => {
-                let item = actual.and_then(|t| loops::item(self.types.root(t)));
-                let item = self.resolve(sig, sig.inner(at), item, bindings)?;
-                self.known_list(item)
-            }
-            Type::Applied(start, n) => {
-                let (template, params) = sig.applied(start, n);
-                let given = match actual {
-                    Some(t) => self.types.arguments(t, template)?,
-                    None => vec![],
-                };
-                let mut args = Vec::with_capacity(params.len());
-                for (i, &param) in params.iter().enumerate() {
-                    let actual = match (given.get(i), param) {
-                        (Some(&t), _) => Some(t),
-                        (None, Type::Variable(name, false))
-                            if bindings.get(usize::from(name)).is_none_or(Option::is_none) =>
-                        {
-                            Some(self.types.fresh())
-                        }
-                        _ => None,
-                    };
-                    let t = self.resolve(sig, param, actual, bindings)?;
-                    if let Some(actual) = actual {
-                        self.types.unify(actual, t)?;
-                    }
-                    args.push(t);
-                }
-                Some(self.types.apply(template, &args))
-            }
-            _ => None,
-        }
-    }
-
-    /// The type of a list whose items are all known to have type `item`.
-    fn known_list(&mut self, item: Ty) -> Option<Ty> {
-        let t = self.types.layout(item);
-        (t <= LAST && !self.types.is_generic(t)).then_some(())?;
-        loops::list_of(t)
-    }
-
-    fn constrain(&mut self, id: usize, sig: &super::index::Signature<'_>) -> Option<()> {
-        let mut bindings = Vec::new();
-        // In (a -> b, a) -> b the second argument supplies the callback input.
-        for (p, &ty) in sig.args.iter().enumerate() {
-            let arg = self.args[self.instances[id].args().start + p];
-            if let (Type::Variable(..) | Type::Applied(..) | Type::List(_), Arg::Data(t)) =
-                (ty, arg)
-            {
-                let actual = self.types.root(t);
-                self.resolve(sig, ty, Some(actual), &mut bindings)?;
-            }
-        }
-        for (p, &ty) in sig.args.iter().enumerate() {
-            let at = self.instances[id].args().start + p;
-            match (self.args[at], ty) {
-                (Arg::Pair(a, b), Type::Pair(x, y)) => {
-                    self.types.argument(a, x.into())?;
-                    self.types.argument(b, y.into())?;
-                    self.args[at] = Arg::Pair(x.into(), y.into());
-                }
-                (Arg::Data(t), _) => {
-                    let actual = self.types.root(t);
-                    let expected = self.resolve(sig, ty, Some(actual), &mut bindings)?;
-                    self.types.argument(t, expected)?;
-                    self.args[at] = Arg::Data(expected);
-                }
-                (Arg::Callback(def), Type::Callback(start, n)) => {
-                    let (params, result) = sig.callback(start, n);
-                    let args = params
-                        .iter()
-                        .map(|&t| self.resolve(sig, t, None, &mut bindings).map(Arg::Data))
-                        .collect::<Option<Vec<_>>>()?;
-                    let fresh = self.instances.len();
-                    let (id, actual) = self.instance(def, &args)?;
-                    if id == fresh && matches!(result, Type::Variable(..)) {
-                        self.force(id)?;
-                    }
-                    let actual = self.types.root(actual);
-                    let expected = self.resolve(sig, result, Some(actual), &mut bindings)?;
-                    self.types.unify(actual, expected)?;
-                }
-                _ => return self.types.fail("expected a pure callback signature"),
-            }
-        }
-        let result = match sig.result {
-            Type::Pair(a, b) | Type::TryPair(a, b) => {
-                self.results.insert(id, (a.into(), b.into()));
-                if matches!(sig.result, Type::Pair(..)) {
-                    PAIR
-                } else {
-                    TRY_PAIR
-                }
-            }
-            Type::Tuple(t, n) => {
-                self.types.scalar(t.into())?;
-                self.results
-                    .insert(id, (loops::list_of(t.into())?, n.into()));
-                TUPLE
-            }
-            ty => self.resolve(sig, ty, None, &mut bindings)?,
-        };
-        self.types.unify(self.instances[id].result, result)
-    }
-
-    // Specialization can give two distinct type variables the same machine
-    // type. Keep their identities through parameters, list heads and calls.
-    fn check_callbacks(
-        &mut self,
-        id: usize,
-        body: Val,
-        sig: &super::index::Signature<'_>,
-    ) -> Option<()> {
-        use crate::ssa::{End, Inst};
-        const fn variable(ty: Type) -> Option<u16> {
-            let Type::Variable(name, _) = ty else {
-                return None;
-            };
-            Some(name)
-        }
-        let args = &self.args[self.instances[id].args()];
-        if !sig.args.iter().any(|t| variable(*t).is_some())
-            || sig
-                .args
-                .iter()
-                .any(|t| matches!(t, Type::Applied(..) | Type::List(_)))
-        {
-            return Some(());
-        }
-        let ssa = self.ssa.ssa();
-        let mut origin = vec![None; ssa.repr.len()];
-        let mut slot = 0;
-        for (&arg, ty) in args.iter().zip(sig.args) {
-            if matches!(arg, Arg::Data(_)) {
-                origin[slot] = variable(*ty);
-            }
-            slot += self.slots(arg);
-        }
-        for (i, block) in ssa.blocks.iter().enumerate() {
-            for &(v, inst) in &ssa.code[block.range()] {
-                if let Inst::Read(list, _) = inst {
-                    origin[v.index()] = origin[list.index()];
-                }
-                if let Inst::Call(callee, values) = inst
-                    && let Some(f) = self.instances.get(callee.index())
-                    && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
-                    && let Type::Callback(start, n) = sig.args[p]
-                {
-                    let (params, output) = sig.callback(start, n);
-                    for (x, ty) in ssa.args(values).iter().zip(params) {
-                        if origin[x.index()] != variable(*ty) {
-                            return self.types.fail("wrong generic callback argument");
-                        }
-                    }
-                    origin[v.index()] = variable(output);
-                }
-            }
-            if let End::Jump(join, args) = block.end
-                && let &[value] = ssa.args(args)
-            {
-                let param = wide(ssa.blocks[join.index()].params.start);
-                let value = value.index();
-                // The second arm ends immediately before its join.
-                origin[param] = if join.index() == i + 1 && origin[param] != origin[value] {
-                    None
-                } else {
-                    origin[value]
-                };
-            }
-        }
-        if let Type::Variable(name, false) = sig.result
-            && !self.definition(self.instances[id].def).1.matched()
-            && origin[body.index()] != Some(name)
-        {
-            return self.types.fail("wrong generic callback result");
-        }
-        Some(())
-    }
-
     fn slots(&self, arg: Arg) -> usize {
         match arg {
             Arg::Data(_) => 1,
             Arg::Pair(..) => 2,
-            Arg::Callback(def) => self.captures.get(def.index()).map_or(0, |c| wide(c.1)),
+            Arg::Callback(def) => self
+                .closures
+                .captures
+                .get(def.index())
+                .map_or(0, |c| wide(c.1)),
         }
     }
 
@@ -738,18 +489,15 @@ impl<'a> Front<'a, '_> {
     }
 
     fn capture_parameters(&mut self, def: DefId) {
-        if let Some((env, _)) = self.captures.get(def.index()) {
+        if let Some((env, _)) = self.closures.captures.get(def.index()) {
             for i in env.clone() {
-                self.parameter(self.environment[wide(i)].1);
+                self.parameter(self.closures.environment[wide(i)].1);
             }
         }
     }
 
-    fn function(&mut self, id: usize) -> Option<()> {
-        self.instances[id].state |= STARTED;
-        let old = self.frame;
+    fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
-        let (file, d) = self.definition(inst.def);
         let constant =
             d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
         self.ssa.begin(constant);
@@ -774,8 +522,11 @@ impl<'a> Front<'a, '_> {
         self.pairs.clear();
         self.bounds.clear();
         self.items.clear();
-        let pending = std::mem::take(&mut self.pending);
-        let (body, ty) = self.clauses(d)?;
+        Some(())
+    }
+
+    fn finish_result(&mut self, id: usize, value: Value) -> Option<Value> {
+        let (body, ty) = value;
         let result = self.instances[id].result;
         let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
@@ -797,25 +548,31 @@ impl<'a> Front<'a, '_> {
         } else {
             self.ssa.finish([body]);
         }
+        Some((body, ty))
+    }
+
+    fn function(&mut self, id: usize) -> Option<()> {
+        self.instances[id].state |= STARTED;
+        let old = self.frame;
+        let (file, d) = self.definition(self.instances[id].def);
+        self.begin_function(id, file, d)?;
+        let value = self.clauses(d)?;
+        let result = self.finish_result(id, value)?;
         if d.signature != 0
             && self.args[self.instances[id].args()]
                 .iter()
                 .any(|a| matches!(a, Arg::Callback(_)))
         {
-            self.check_callbacks(id, body, &file.signature(d)?)?;
+            self.check_callbacks(id, value.0, &file.signature(d)?)?;
         }
-        self.summarize_length(id, (body, ty));
+        self.summarize_length(id, result);
         if self.ssa.copies {
             self.updates(id);
         }
-        if !self.pending && !constant {
+        if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }
-        self.pending = pending;
-        if let Some(ssa) = self
-            .ssa
-            .resolve(|t, used| decide(&mut self.types, t, used, self.initializing))
-        {
+        if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
             (self.sink)(id, ssa);
         } else {
             self.deferred.push((id, std::mem::take(&mut self.ssa)));

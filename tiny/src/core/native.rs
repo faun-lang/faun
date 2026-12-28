@@ -2,15 +2,6 @@
 //! Each value gets its own register or frame slot. The caller saves live registers.
 //! One walk over each function, from its end to its start, assigns registers and writes code.
 
-#![expect(
-    clippy::too_many_lines,
-    reason = "functions here predate the limits and are still to split"
-)]
-#![expect(
-    clippy::many_single_char_names,
-    reason = "names follow their roles in SSA, such as `v` for a value"
-)]
-
 mod arith;
 mod carry;
 mod exact;
@@ -34,6 +25,14 @@ const HEAP: usize = HOST + 128;
 
 // The registers that allocating a record changes: rax, rcx, rsi, rdi and r13.
 const ALLOCATE: u32 = 1 << 13 | 1 << 7 | 1 << 6 | 1 << 1 | 1;
+
+const fn changes(routine: Host) -> u32 {
+    if matches!(routine, Host::RecordAlloc | Host::Cell) {
+        ALLOCATE
+    } else {
+        WORDS
+    }
+}
 
 #[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
 const fn host(routine: Host) -> usize {
@@ -232,7 +231,17 @@ impl Code {
         self.fetch(list, RAX);
     }
 
+    fn read(&mut self, list: Val, index: Val, result: Val) {
+        self.homes.read(list, 0);
+        self.homes.read(index, 0);
+        self.load(result, self.item(list, index));
+        self.locate(list, index);
+    }
+
     fn store(&mut self, list: Val, index: Val, item: Val) {
+        for input in [list, index, item] {
+            self.homes.read(input, 0);
+        }
         let to = self.item(list, index);
         match self.homes.loc(item) {
             Loc::Xmm(x) => self.sse(0xf2, STORE_DOUBLE, x, to),
@@ -254,41 +263,11 @@ impl Code {
         self.homes.begin(f);
         self.labels.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
-            // Jumps skip a join that only forwards its values.
-            // Only a branch can go to a block without parameters, and there the
-            // code that follows has to be what the block jumps to.
-            if index > 0
-                && f.forwards(block)
-                && match block.end {
-                    End::Jump(to, _) => {
-                        to.index() > index
-                            && (!block.params.is_empty() || self.falls_through(destination(f, to)))
-                    }
-                    _ => true,
-                }
-            {
+            if index > 0 && self.skips(f, index) {
                 self.labels[index] = self.out.position();
                 continue;
             }
-            let mut code = &f.code[block.range()];
-            match block.end {
-                End::Return(args) => code = self.leave(f, code, f.args(args)),
-                End::Branch(test, yes, no) => {
-                    code = self.branch(index, code, test, yes, destination(f, no));
-                }
-                End::Jump(to, args) => {
-                    let to = destination(f, to);
-                    let block = &f.blocks[to.index()];
-                    if matches!(block.end, End::Return(_)) && f.forwards(block) {
-                        code = self.leave(f, code, f.args(args));
-                    } else {
-                        self.edge(f, index, to, f.args(args));
-                    }
-                }
-            }
-            for i in (0..code.len()).rev() {
-                self.instruction(f, code, i);
-            }
+            self.block(f, index);
             if self.loops.last().is_some_and(|l| l.body == index) {
                 self.enter(f);
             }
@@ -313,6 +292,45 @@ impl Code {
                 self.group(5, Rm::Reg(4), self.homes.frame);
             }
             self.put([0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp,rsp
+        }
+    }
+
+    /// Whether jumps skip a block, because it only forwards its values.
+    fn skips(&self, f: &Ssa, index: usize) -> bool {
+        let block = &f.blocks[index];
+        f.forwards(block)
+            && match block.end {
+                // Only a branch can go to a block without parameters. The code
+                // that follows then has to be what the block jumps to.
+                End::Jump(to, _) => {
+                    to.index() > index
+                        && (!block.params.is_empty() || self.falls_through(destination(f, to)))
+                }
+                _ => true,
+            }
+    }
+
+    // Emit the terminator first. A branch can consume a comparison, and
+    // a return can consume a call. Emit the instructions that remain.
+    fn block(&mut self, f: &Ssa, index: usize) {
+        let block = &f.blocks[index];
+        let code = &f.code[block.range()];
+        let code = match block.end {
+            End::Return(args) => self.leave(f, code, f.args(args)),
+            End::Branch(test, yes, no) => self.branch(index, code, test, yes, destination(f, no)),
+            End::Jump(to, args) => {
+                let to = destination(f, to);
+                let target = &f.blocks[to.index()];
+                if matches!(target.end, End::Return(_)) && f.forwards(target) {
+                    self.leave(f, code, f.args(args))
+                } else {
+                    self.edge(f, index, to, f.args(args));
+                    code
+                }
+            }
+        };
+        for i in (0..code.len()).rev() {
+            self.instruction(f, code, i);
         }
     }
 
@@ -417,13 +435,39 @@ impl Code {
             unreachable!("expected a counted loop");
         };
         let first = target.params().next().unwrap();
+        let used = self.loop_inputs(f, header, index, first);
+        let arrivals = self.arrivals.len();
+        arrive(&mut self.homes, first, values, used, &mut self.arrivals);
+        let back = self.back(Some(LESS));
+        self.loops.push(Loop {
+            header,
+            body: body.index(),
+            back,
+            arrivals,
+        });
+        let [count, bound] = [count, bound].map(|v| {
+            if v < first {
+                self.homes.loc(v)
+            } else {
+                self.arrivals[arrivals + v.index() - first.index()]
+            }
+        });
+        self.compare_words(count, bound);
+        for (i, &v) in values.iter().enumerate() {
+            self.queue(self.arrivals[arrivals + i], self.homes.loc(v));
+        }
+        self.shuffle();
+    }
+
+    fn loop_inputs(&mut self, f: &Ssa, header: usize, index: usize, first: Val) -> u32 {
+        let params = f.blocks[header].params.len();
         // Values from outside need the same register in the whole loop.
         // Parameters that nothing reads need none.
         let mut used = 0_u32;
         let homes = &mut self.homes;
         let mut read = |v: Val| match v.index().checked_sub(first.index()) {
             None => homes.outside(v),
-            Some(p) if p < values.len() => used |= 1 << p.min(31),
+            Some(p) if p < params => used |= 1 << p.min(31),
             Some(_) => {}
         };
         // Loops inside this one choose first.
@@ -454,27 +498,7 @@ impl Code {
                 }
             }
         }
-        let arrivals = self.arrivals.len();
-        arrive(&mut self.homes, first, values, used, &mut self.arrivals);
-        let back = self.back(Some(LESS));
-        self.loops.push(Loop {
-            header,
-            body: body.index(),
-            back,
-            arrivals,
-        });
-        let [count, bound] = [count, bound].map(|v| {
-            if v < first {
-                self.homes.loc(v)
-            } else {
-                self.arrivals[arrivals + v.index() - first.index()]
-            }
-        });
-        self.compare_words(count, bound);
-        for (i, &v) in values.iter().enumerate() {
-            self.queue(self.arrivals[arrivals + i], self.homes.loc(v));
-        }
-        self.shuffle();
+        used
     }
 
     // At the top of a loop's body, move its parameters from where they arrive.
@@ -494,110 +518,97 @@ impl Code {
         self.out.patch(back, self.out.position());
     }
 
-    fn instruction(&mut self, f: &Ssa, code: Insts<'_>, i: usize) {
-        let (v, inst) = code[i];
-        let heap = match inst {
-            Inst::Retain(x) => Some((x, 1)),
-            Inst::Release(x) => Some((x, 2)),
-            Inst::Recycle(x) => Some((x, 3)),
-            _ => None,
+    fn instruction(&mut self, f: &Ssa, code: Insts<'_>, index: usize) {
+        let (value, inst) = code[index];
+        let home = if value == Val::NONE {
+            Loc::None
+        } else {
+            self.homes.loc(value)
         };
-        if let Some((x, op)) = heap {
-            let from = self.homes.read(x, 0);
-            self.external(0xe8, HEAP + op);
-            return self.copy(Loc::Reg(RAX), from);
-        }
-        let home = self.homes.loc(v);
         self.homes.release(home);
         match inst {
-            Inst::Store(list, index, item) => {
-                // A loop can pass on this value, but nothing looks at it.
-                for x in [list, index, item] {
-                    self.homes.read(x, 0);
-                }
-                self.store(list, index, item);
+            Inst::Retain(x) => self.reference(x, 1),
+            Inst::Release(x) => self.reference(x, 2),
+            Inst::Recycle(x) => self.reference(x, 3),
+            Inst::Store(list, at, item) => self.store(list, at, item),
+            Inst::Call(target, args) => {
+                self.call(value, target.index(), f.args(args), WORDS | DOUBLES);
             }
-            Inst::Call(target, args) => self.call(v, target.index(), f.args(args), WORDS | DOUBLES),
             Inst::Host(routine, args) => {
-                let changed = if matches!(routine, Host::RecordAlloc | Host::Cell) {
-                    ALLOCATE
-                } else {
-                    WORDS
-                };
-                self.call(v, host(routine), f.args(args), changed);
+                self.call(value, host(routine), f.args(args), changes(routine));
             }
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
-            Inst::Binary(op, a, b) => {
-                self.homes.read(a, home.register().unwrap_or(0));
-                self.homes.read(b, 0);
-                match op {
-                    _ if op.compares() => self.comparison(op, a, b, v),
-                    Bin::To if !self.homes.double(v) => self.convert(a, v),
-                    _ if self.homes.double(v) && op != Bin::Xor => self.float(op, a, b, v),
-                    Bin::Div | Bin::Rem => {
-                        // Adjacent / and % need only one divide.
-                        let ready = i > 0
-                            && matches!(code[i - 1].1, Inst::Binary(prev, x, y)
-                                if (x, y) == (a, b) && matches!((prev, op),
-                                    (Bin::Div, Bin::Rem) | (Bin::Rem, Bin::Div)))
-                            && self.homes.loc(code[i - 1].0) != Loc::None;
-                        self.divide(op, a, b, v, ready);
-                    }
-                    _ if self.homes.ty(v).exact() => self.exact(op, a, b, v),
-                    // A product that only adds to an index.
-                    Bin::Mul if self.homes.ty(a).exact() || self.homes.ty(b).exact() => {
-                        self.exact(op, a, b, v);
-                    }
-                    Bin::Shl | Bin::Shr => self.shift(op, a, b, v),
-                    _ => self.binary(op, a, b, v),
-                }
-            }
-            Inst::Second => self.give(v, R14),
+            Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
+            Inst::Second => self.give(value, R14),
             Inst::Global(slot) => {
                 let offset = -8 * (HEAP_WORDS + i32::from(slot));
-                self.load(v, Rm::Mem(R15, offset));
+                self.load(value, Rm::Mem(R15, offset));
             }
-            Inst::Argc => self.load(v, Rm::Mem(R15, 0)),
-            Inst::Field(base, _) | Inst::Length(base) => {
-                let offset = if let Inst::Field(_, index) = inst {
-                    field(wide(index))
-                } else {
-                    0
-                };
-                self.homes.read(base, 0);
-                self.load(v, Rm::Mem(self.input(base, RAX), offset));
-                self.fetch(base, RAX);
-            }
-            Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, v),
-            Inst::Numeral(first, end) => {
-                let r = self.output(v);
-                self.give(v, r);
-                let digits = &f.literals[wide(first)..wide(end)];
-                if self.homes.ty(v).exact() {
-                    self.numeral(r, digits);
-                } else {
-                    self.number(r, digits[0]);
-                }
-            }
-            Inst::Literal(first, end) => {
-                let r = self.output(v);
-                self.give(v, r);
-                self.data.extend((-1i64).to_le_bytes()); // read-only list
-                self.op(LEA, r, Rm::Image);
+            Inst::Argc => self.load(value, Rm::Mem(R15, 0)),
+            Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
+            Inst::Length(base) => self.load_field(value, base, 0),
+            Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, value),
+            Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
-                self.data.extend(words.len().to_le_bytes());
-                for word in words {
-                    self.data.extend(word.to_le_bytes());
-                }
+                self.literal(value, inst, words);
             }
-            Inst::Read(list, index) => {
-                self.homes.read(list, 0);
-                self.homes.read(index, 0);
-                self.load(v, self.item(list, index));
-                self.locate(list, index);
+            Inst::Read(list, at) => self.read(list, at, value),
+        }
+    }
+
+    fn reference(&mut self, input: Val, op: usize) {
+        let from = self.homes.read(input, 0);
+        self.external(0xe8, HEAP + op);
+        self.copy(Loc::Reg(RAX), from);
+    }
+
+    fn load_field(&mut self, value: Val, base: Val, offset: i32) {
+        self.homes.read(base, 0);
+        self.load(value, Rm::Mem(self.input(base, RAX), offset));
+        self.fetch(base, RAX);
+    }
+
+    fn literal(&mut self, value: Val, inst: Inst, words: &[i64]) {
+        let reg = self.output(value);
+        self.give(value, reg);
+        if matches!(inst, Inst::Literal(..)) {
+            self.data.extend((-1i64).to_le_bytes()); // read-only list
+        } else if self.homes.ty(value).exact() {
+            self.put([62]);
+            self.encode(0x48, 0x0fba, 5, Rm::Reg(reg)); // bts reg,62 tags a positive pointer
+        } else {
+            return self.number(reg, words[0]);
+        }
+        self.op(LEA, reg, Rm::Image);
+        self.data.extend(words.len().to_le_bytes());
+        for word in words {
+            self.data.extend(word.to_le_bytes());
+        }
+    }
+
+    fn arithmetic(&mut self, op: Bin, a: Val, b: Val, result: Val, before: Insts<'_>) {
+        let home = self.homes.loc(result);
+        self.homes.read(a, home.register().unwrap_or(0));
+        self.homes.read(b, 0);
+        match op {
+            _ if op.compares() => self.comparison(op, a, b, result),
+            Bin::To if !self.homes.double(result) => self.convert(a, result),
+            _ if self.homes.double(result) && op != Bin::Xor => self.float(op, a, b, result),
+            Bin::Div | Bin::Rem => {
+                // Adjacent / and % need only one divide.
+                let other = if op == Bin::Div { Bin::Rem } else { Bin::Div };
+                let ready = matches!(before.last(), Some(&(value, Inst::Binary(prev, x, y)))
+                    if (prev, x, y) == (other, a, b) && self.homes.loc(value) != Loc::None);
+                self.divide(op, a, b, result, ready);
             }
-            _ => unreachable!(),
+            _ if self.homes.ty(result).exact() => self.exact(op, a, b, result),
+            // A product that only adds to an index.
+            Bin::Mul if self.homes.ty(a).exact() || self.homes.ty(b).exact() => {
+                self.exact(op, a, b, result);
+            }
+            Bin::Shl | Bin::Shr => self.shift(op, a, b, result),
+            _ => self.binary(op, a, b, result),
         }
     }
 

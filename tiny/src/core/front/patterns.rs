@@ -24,6 +24,15 @@ const MASKS: [u64; 6] = [
     0xffff_ffff_0000_0000,
 ];
 
+#[derive(Clone, Copy)]
+struct ListBinding<'a> {
+    list: Value,
+    head: &'a str,
+    tail: &'a str,
+    suffix: bool,
+    size: Val,
+}
+
 impl Front<'_, '_> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
         (entry.pure && entry.arity > 0 && entry.clauses > 0).then_some(())?;
@@ -106,6 +115,17 @@ impl Front<'_, '_> {
         } else {
             None
         };
+        self.finish_list(mark, base, t, link, tail)
+    }
+
+    fn finish_list(
+        &mut self,
+        mark: usize,
+        base: usize,
+        t: Ty,
+        link: Ty,
+        tail: Option<Val>,
+    ) -> Option<Value> {
         let values = &self.inputs[base..];
         let len = values.len();
         if let Some(tail) = tail
@@ -144,7 +164,7 @@ impl Front<'_, '_> {
     }
 }
 
-impl Front<'_, '_> {
+impl<'a> Front<'a, '_> {
     // An unannotated callee can determine the representation used by the caller.
     pub(super) fn force(&mut self, id: usize) -> Option<()> {
         use std::mem::take;
@@ -168,148 +188,13 @@ impl Front<'_, '_> {
     // Only project the head and tail after all tests for the clause pass.
     pub(super) fn matching(&mut self, end: usize, remaining: u64) -> Option<Value> {
         let id = self.frame.id;
-        let mut slot = Val::new(0);
-        let mut test = None;
-        let mut covered = remaining;
-        let mut literal = false;
-        let mut fields = vec![];
-        for (i, p) in self.instances[id].args().enumerate() {
-            let arg = self.args[p];
-            let v = slot;
-            slot = slot + self.slots(arg);
-            let at = self.frame.at;
-            self.separator(i)?;
-            if matches!(self.kind(), Ident | Wild | LParen | LBrace) {
-                self.frame.at = at;
-                self.local(i, arg, v)?;
-                if self.eat(KwIs).is_none() {
-                    continue;
-                }
-            }
-            let Arg::Data(t) = arg else { return None };
-            let t = self.types.root(t);
-            let mut single = false;
-            let (x, nonempty) = if self.eat(LBracket).is_some() {
-                let list = if t > LAST || t == EMPTY {
-                    self.types.common(t, NATS)?
-                } else {
-                    t
-                };
-                if !matches!(list, INTS..=END_LIST) {
-                    return self.types.fail("expected a list");
-                }
-                self.item(v, list)?;
-                let more = self.kind() != RBracket;
-                let mut size = self.ssa.bind(Inst::Length(v), U64);
-                if let Some(number) = self.take(Number) {
-                    // Only read a head after earlier clauses excluded empty.
-                    (remaining == *MASKS.get(i)?).then_some(())?;
-                    self.expect([Comma, Star])?;
-                    let zero = self.ssa.int(0);
-                    let (head, ty) = self.read((v, list), zero)?;
-                    if self.types.root(ty) != INT {
-                        self.types.unify(ty, NAT)?;
-                    }
-                    let n = number.parse::<i64>().ok().filter(|&n| n < SMALL)?;
-                    let word = self.ssa.int(n);
-                    size = self.ssa.binary(Bin::Eq, head, word, BOOL);
-                    single = true;
-                } else if more {
-                    let suffix = self.eat(Star).is_some();
-                    let (head, tail) = if suffix {
-                        let init = self.take(Ident).unwrap_or("_");
-                        self.eat(Comma)?;
-                        (self.take(Ident).or_else(|| self.take(Wild))?, init)
-                    } else {
-                        let head = self.take(Ident).or_else(|| self.take(Wild))?;
-                        single = self.eat(Comma).is_none() || self.eat(Star).is_none();
-                        let tail = (!single).then(|| self.take(Ident)).flatten();
-                        (head, tail.unwrap_or("_"))
-                    };
-                    fields.push((v, list, head, tail, suffix, size));
-                }
-                self.eat(RBracket)?;
-                (size, more)
-            } else if let Some(value) = payload(t) {
-                let tag = self.take(TypeIdent)?;
-                self.eat(CallParen)?;
-                match tag {
-                    ty::OK if matches!(self.kind(), Ident | Wild) => self.pattern((v, value))?,
-                    ty::ERROR
-                        if self.eat(Wild).is_some()
-                            || self.take(TypeIdent)? == self.frame.file.error_tag? => {}
-                    _ => return None,
-                }
-                self.end_args()?;
-                (self.succeeds(v, true), tag == ty::OK)
-            } else if t == BOOL {
-                let tag = self.take(TypeIdent)?;
-                matches!(tag, ty::TRUE | ty::FALSE).then_some(())?;
-                (v, tag == ty::TRUE)
-            } else {
-                if !integer(t) {
-                    self.types.unify(t, NAT)?;
-                }
-                if let Some(n) = self.take(Number) {
-                    let n = n.parse::<i64>().ok().filter(|&n| n < SMALL)?;
-                    if n == 0 {
-                        (v, false)
-                    } else {
-                        // A nonzero literal must be followed by an irrefutable clause.
-                        literal = true;
-                        let word = self.ssa.int(n);
-                        (self.ssa.binary(Bin::Eq, v, word, BOOL), true)
-                    }
-                } else {
-                    (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
-                    self.eat(CallParen)?;
-                    let one = self.ssa.int(1);
-                    let n = self.ssa.binary(Bin::Sub, v, one, NAT);
-                    self.pattern((n, NAT))?;
-                    self.end_args()?;
-                    (v, true)
-                }
-            };
-            let mask = MASKS.get(i)?;
-            covered &= if nonempty { *mask } else { !mask };
-            if single {
-                (self.instances[id].args().len() + i < MASKS.len()).then_some(())?;
-                covered &= MASKS[MASKS.len() - 1 - i];
-            }
-            let expected = self.ssa.int(i64::from(single));
-            let nonzero = nonempty && !single;
-            let cmp = if nonzero { Bin::Ne } else { Bin::Eq };
-            let ok = self.ssa.binary(cmp, x, expected, BOOL);
-            test = Some(test.map_or(ok, |a| self.ssa.binary(Bin::And, a, ok, BOOL)));
-        }
-        self.end_args()?;
+        let (test, covered, literal, fields) = self.clause_tests(remaining)?;
         if covered == 0 {
             return self.types.fail("unreachable clause");
         }
         let yes = (literal || covered != remaining).then(|| self.ssa.start());
-        for (v, list, head, tail, suffix, size) in fields {
-            let at = if suffix {
-                let one = self.ssa.int(1);
-                self.ssa.binary(Bin::Sub, size, one, U64)
-            } else {
-                self.ssa.int(0)
-            };
-            if head != "_" {
-                let (x, t) = self.read((v, list), at)?;
-                self.available(head, self.locals.len())?;
-                self.locals.push((head, Arg::Data(t), x));
-            }
-            if tail != "_" {
-                let xs = if suffix {
-                    let zero = self.ssa.int(0);
-                    self.ssa.host(Host::Sublist, &[v, zero, at], list)
-                } else {
-                    self.ssa.host(Host::Slice, &[v], list)
-                };
-                self.available(tail, self.locals.len())?;
-                self.with_items(xs, list, self.link(v));
-                self.locals.push((tail, Arg::Data(list), xs));
-            }
+        for field in fields {
+            self.bind_list(field)?;
         }
         let a = if self.eat(Arrow).is_some() {
             self.expr(EXPR_DEPTH)?
@@ -339,6 +224,182 @@ impl Front<'_, '_> {
             self.matching(end, remaining ^ covered)?
         };
         self.join(test?, (yes, a), (no, b))
+    }
+
+    fn clause_tests(
+        &mut self,
+        remaining: u64,
+    ) -> Option<(Option<Val>, u64, bool, Vec<ListBinding<'a>>)> {
+        let id = self.frame.id;
+        let mut slot = Val::new(0);
+        let mut test = None;
+        let mut covered = remaining;
+        let mut literal = false;
+        let mut fields = vec![];
+        for (i, p) in self.instances[id].args().enumerate() {
+            let arg = self.args[p];
+            let v = slot;
+            slot = slot + self.slots(arg);
+            let at = self.frame.at;
+            self.separator(i)?;
+            if matches!(self.kind(), Ident | Wild | LParen | LBrace) {
+                self.frame.at = at;
+                self.local(i, arg, v)?;
+                if self.eat(KwIs).is_none() {
+                    continue;
+                }
+            }
+            let Arg::Data(t) = arg else { return None };
+            let t = self.types.root(t);
+            let mask = *MASKS.get(i)?;
+            let (x, nonempty, single) = if self.eat(LBracket).is_some() {
+                self.test_list((v, t), remaining == mask, &mut fields)?
+            } else {
+                self.test_scalar((v, t), &mut literal)?
+            };
+            covered &= if nonempty { mask } else { !mask };
+            if single {
+                (self.instances[id].args().len() + i < MASKS.len()).then_some(())?;
+                covered &= MASKS[MASKS.len() - 1 - i];
+            }
+            let expected = self.ssa.int(i64::from(single));
+            let positive = nonempty && !single;
+            let cmp = if positive { Bin::Ne } else { Bin::Eq };
+            let ok = self.ssa.binary(cmp, x, expected, BOOL);
+            test = Some(test.map_or(ok, |a| self.ssa.binary(Bin::And, a, ok, BOOL)));
+        }
+        self.end_args()?;
+        Some((test, covered, literal, fields))
+    }
+
+    fn test_list(
+        &mut self,
+        (v, t): Value,
+        nonempty: bool,
+        fields: &mut Vec<ListBinding<'a>>,
+    ) -> Option<(Val, bool, bool)> {
+        let mut single = false;
+        let list = if t > LAST || t == EMPTY {
+            self.types.common(t, NATS)?
+        } else {
+            t
+        };
+        if !matches!(list, INTS..=END_LIST) {
+            return self.types.fail("expected a list");
+        }
+        self.item(v, list)?;
+        let more = self.kind() != RBracket;
+        let mut size = self.ssa.bind(Inst::Length(v), U64);
+        if let Some(number) = self.take(Number) {
+            // Only read a head after earlier clauses excluded empty.
+            nonempty.then_some(())?;
+            size = self.test_head_number((v, list), number)?;
+            single = true;
+        } else if more {
+            let suffix = self.eat(Star).is_some();
+            let (head, tail) = if suffix {
+                let init = self.take(Ident).unwrap_or("_");
+                self.eat(Comma)?;
+                (self.take(Ident).or_else(|| self.take(Wild))?, init)
+            } else {
+                let head = self.take(Ident).or_else(|| self.take(Wild))?;
+                single = self.eat(Comma).is_none() || self.eat(Star).is_none();
+                let tail = (!single).then(|| self.take(Ident)).flatten();
+                (head, tail.unwrap_or("_"))
+            };
+            fields.push(ListBinding {
+                list: (v, list),
+                head,
+                tail,
+                suffix,
+                size,
+            });
+        }
+        self.eat(RBracket)?;
+        Some((size, more, single))
+    }
+
+    fn test_head_number(&mut self, list: Value, number: &str) -> Option<Val> {
+        self.expect([Comma, Star])?;
+        let zero = self.ssa.int(0);
+        let (head, ty) = self.read(list, zero)?;
+        if self.types.root(ty) != INT {
+            self.types.unify(ty, NAT)?;
+        }
+        let n = number.parse::<i64>().ok().filter(|&n| n < SMALL)?;
+        let word = self.ssa.int(n);
+        Some(self.ssa.binary(Bin::Eq, head, word, BOOL))
+    }
+
+    fn test_scalar(&mut self, (v, t): Value, literal: &mut bool) -> Option<(Val, bool, bool)> {
+        let (test, nonempty) = if let Some(value) = payload(t) {
+            let tag = self.take(TypeIdent)?;
+            self.eat(CallParen)?;
+            match tag {
+                ty::OK if matches!(self.kind(), Ident | Wild) => self.pattern((v, value))?,
+                ty::ERROR
+                    if self.eat(Wild).is_some()
+                        || self.take(TypeIdent)? == self.frame.file.error_tag? => {}
+                _ => return None,
+            }
+            self.end_args()?;
+            (self.succeeds(v, true), tag == ty::OK)
+        } else if t == BOOL {
+            let tag = self.take(TypeIdent)?;
+            matches!(tag, ty::TRUE | ty::FALSE).then_some(())?;
+            (v, tag == ty::TRUE)
+        } else {
+            if !integer(t) {
+                self.types.unify(t, NAT)?;
+            }
+            if let Some(n) = self.take(Number) {
+                let n = n.parse::<i64>().ok().filter(|&n| n < SMALL)?;
+                if n == 0 {
+                    (v, false)
+                } else {
+                    // A nonzero literal must be followed by an irrefutable clause.
+                    *literal = true;
+                    let word = self.ssa.int(n);
+                    (self.ssa.binary(Bin::Eq, v, word, BOOL), true)
+                }
+            } else {
+                (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
+                self.eat(CallParen)?;
+                let one = self.ssa.int(1);
+                let n = self.ssa.binary(Bin::Sub, v, one, NAT);
+                self.pattern((n, NAT))?;
+                self.end_args()?;
+                (v, true)
+            }
+        };
+        Some((test, nonempty, false))
+    }
+
+    fn bind_list(&mut self, field: ListBinding<'a>) -> Option<()> {
+        let (v, list) = field.list;
+        let at = if field.suffix {
+            let one = self.ssa.int(1);
+            self.ssa.binary(Bin::Sub, field.size, one, U64)
+        } else {
+            self.ssa.int(0)
+        };
+        if field.head != "_" {
+            let (x, t) = self.read((v, list), at)?;
+            self.available(field.head, self.locals.len())?;
+            self.locals.push((field.head, Arg::Data(t), x));
+        }
+        if field.tail != "_" {
+            let xs = if field.suffix {
+                let zero = self.ssa.int(0);
+                self.ssa.host(Host::Sublist, &[v, zero, at], list)
+            } else {
+                self.ssa.host(Host::Slice, &[v], list)
+            };
+            self.available(field.tail, self.locals.len())?;
+            self.with_items(xs, list, self.link(v));
+            self.locals.push((field.tail, Arg::Data(list), xs));
+        }
+        Some(())
     }
 
     /// Whether a result is `Ok`, or else `Error`.

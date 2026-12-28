@@ -204,11 +204,15 @@ impl Code {
         // With both operands small, a natural is a machine word.
         let natural = ty.ty() != INT;
         let word = natural && small && self.homes.small(b);
+        let (div, rem) = if natural {
+            (Exact::NatDiv, Exact::NatRem)
+        } else {
+            (Exact::Div, Exact::Rem)
+        };
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         // Rounding down makes division by a power of two a shift.
         if let Loc::Num(n) = b
-            && n > 0
-            && n & (n - 1) == 0
+            && u32::try_from(n).is_ok_and(u32::is_power_of_two)
         {
             let out = self.output(v);
             self.give(v, out);
@@ -221,12 +225,7 @@ impl Code {
             self.copy(Loc::Reg(out), a);
             if ty.exact() && !small {
                 let test = self.check(a);
-                let routine = if natural { Exact::NatDiv } else { Exact::Div };
-                let routine = match (quotient, natural) {
-                    (true, _) => routine,
-                    (false, true) => Exact::NatRem,
-                    (false, false) => Exact::Rem,
-                };
+                let routine = if quotient { div } else { rem };
                 self.leave_fast(routine, [a, b], Loc::Reg(out), end, [test, 0]);
             }
             return;
@@ -236,7 +235,7 @@ impl Code {
             if word {
                 self.external(0xe8, host(Host::UDivide));
             } else {
-                self.routine(if natural { Exact::NatDiv } else { Exact::Div });
+                self.routine(div);
             }
             self.copy(Loc::Reg(RAX), a);
             self.copy(Loc::Reg(R14), b);

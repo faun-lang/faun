@@ -333,19 +333,7 @@ impl<'a> Front<'a, '_> {
                 self.types.unify(self.instances[id].result, t)?;
             }
         }
-        let mut groups = vec![];
-        let fields = match t {
-            TUPLE => {
-                let (fields, inner) = self.tuple_values((v, t))?;
-                groups = inner;
-                fields
-            }
-            PAIR | TRY_PAIR => {
-                let (a, b) = self.parts((v, t))?;
-                vec![a, b]
-            }
-            _ => vec![(v, t)],
-        };
+        let (fields, groups) = self.flat((v, t))?;
         if exits.blocks.is_empty() {
             exits.only = Some((v, t));
             exits.kind = t;
@@ -368,6 +356,18 @@ impl<'a> Front<'a, '_> {
         let block = self.ssa.exit(fields.iter().map(|f| f.0));
         exits.blocks.push(block);
         Some(())
+    }
+
+    /// The words of a value, with the grouping of a tuple.
+    fn flat(&mut self, value: Value) -> Option<(Vec<Value>, Vec<usize>)> {
+        Some(match value.1 {
+            TUPLE => self.tuple_values(value)?,
+            PAIR | TRY_PAIR => {
+                let (a, b) = self.parts(value)?;
+                (vec![a, b], vec![])
+            }
+            _ => (vec![value], vec![]),
+        })
     }
 
     fn finish(&mut self, exits: &Exits) -> Option<Value> {
@@ -398,28 +398,11 @@ impl<'a> Front<'a, '_> {
         }
         let mut all = vec![first];
         let mut blocks = vec![];
-        let mut names: Vec<(&str, Ty, Ty)> = vec![];
+        let mut names = vec![];
         let mut known = usize::MAX;
         loop {
             self.rests()?;
-            let mut bound: Vec<_> = self.locals.drain(base..).collect();
-            bound.retain(|b| !b.0.is_empty());
-            bound.sort_unstable_by_key(|b| b.0);
-            let mut values = Vec::with_capacity(bound.len());
-            for (i, &(name, arg, v)) in bound.iter().enumerate() {
-                let Arg::Data(t) = arg else { return None };
-                (t != PAIR).then_some(())?;
-                if blocks.is_empty() {
-                    let t = self.types.root(t);
-                    names.push((name, t, self.link(v)));
-                } else {
-                    let (_, t0, link) = *names.get(i).filter(|n| n.0 == name)?;
-                    let (t, link) = self.lists((v, t), t0, link)?;
-                    names[i] = (name, t, link);
-                }
-                values.push(v);
-            }
-            (values.len() == names.len()).then_some(())?;
+            let values = self.same_names(base, blocks.is_empty(), &mut names)?;
             blocks.push(self.ssa.exit(values));
             if !mine.is_empty() {
                 known = known.min(mine.known);
@@ -440,6 +423,34 @@ impl<'a> Front<'a, '_> {
             self.locals.push((name, Arg::Data(t), v));
         }
         Some(Pat::Or(all))
+    }
+
+    /// Take the names that one alternative binds. They have to match `names`,
+    /// which the first one fills.
+    fn same_names(
+        &mut self,
+        base: usize,
+        first: bool,
+        names: &mut Vec<(&'a str, Ty, Ty)>,
+    ) -> Option<Vec<Val>> {
+        let mut bound: Vec<_> = self.locals.drain(base..).collect();
+        bound.retain(|b| !b.0.is_empty());
+        bound.sort_unstable_by_key(|b| b.0);
+        let mut values = Vec::with_capacity(bound.len());
+        for (i, &(name, arg, v)) in bound.iter().enumerate() {
+            let Arg::Data(t) = arg else { return None };
+            (t != PAIR).then_some(())?;
+            if first {
+                let t = self.types.root(t);
+                names.push((name, t, self.link(v)));
+            } else {
+                let (_, t0, link) = *names.get(i).filter(|n| n.0 == name)?;
+                let (t, link) = self.lists((v, t), t0, link)?;
+                names[i] = (name, t, link);
+            }
+            values.push(v);
+        }
+        (values.len() == names.len()).then_some(values)
     }
 
     /// One pattern, up to any `|`.
@@ -469,26 +480,28 @@ impl<'a> Front<'a, '_> {
                 Some(inner)
             }
             TypeIdent => self.constructed((v, t), failed),
-            Number | Minus => {
-                let start = self.frame.at;
-                self.eat(Minus);
-                self.eat(Number)?;
-                let text = self.frame.file.text(start, self.frame.at);
-                let ty = self.types.root(t);
-                if !integer(ty) && !self.types.undecided(ty) {
-                    self.types.unify(ty, NAT)?;
-                }
-                let n = self.number(text);
-                let equal = self.arithmetic(Bin::Eq, (v, t), n)?;
-                self.check(equal.0, failed);
-                Some(
-                    text.parse::<i64>()
-                        .map_or(Pat::Some, |n| Pat::Case(n.cast_unsigned(), 0, vec![])),
-                )
-            }
+            Number | Minus => self.numbered((v, t), failed),
             LBracket => self.elements((v, t), failed),
             _ => None,
         }
+    }
+
+    fn numbered(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
+        let start = self.frame.at;
+        self.eat(Minus);
+        self.eat(Number)?;
+        let text = self.frame.file.text(start, self.frame.at);
+        let ty = self.types.root(t);
+        if !integer(ty) && !self.types.undecided(ty) {
+            self.types.unify(ty, NAT)?;
+        }
+        let n = self.number(text);
+        let equal = self.arithmetic(Bin::Eq, (v, t), n)?;
+        self.check(equal.0, failed);
+        Some(
+            text.parse::<i64>()
+                .map_or(Pat::Some, |n| Pat::Case(n.cast_unsigned(), 0, vec![])),
+        )
     }
 
     fn members(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
@@ -559,26 +572,7 @@ impl<'a> Front<'a, '_> {
                 self.check(test, failed);
                 return Some(Pat::Case(u64::from(is_true), 2, vec![]));
             }
-            ty::OK | ty::ERROR => {
-                let (code, inner) = if t == TRY_PAIR {
-                    (self.pairs[v.index()].0.0, PAIR)
-                } else {
-                    (v, payload(t)?)
-                };
-                self.eat(CallParen)?;
-                let test = self.succeeds(code, name == ty::OK);
-                self.check(test, failed);
-                let field = if name == ty::OK {
-                    self.alternatives((v, inner), failed)?
-                } else {
-                    if self.eat(Wild).is_none() {
-                        (self.take(TypeIdent)? == self.frame.file.error_tag?).then_some(())?;
-                    }
-                    Pat::Any
-                };
-                self.end_args()?;
-                return Some(Pat::Case(u64::from(name == ty::OK), 2, vec![field]));
-            }
+            ty::OK | ty::ERROR => return self.outcomes((v, t), name == ty::OK, failed),
             _ => {}
         }
         let file = self.frame.file;
@@ -594,6 +588,38 @@ impl<'a> Front<'a, '_> {
         }
         self.frame.at = start;
         let c = self.constructor()?;
+        self.with_fields(c, (v, t), failed)
+    }
+
+    /// `Ok(x)` or `Error(tag)`, after its name.
+    fn outcomes(&mut self, (v, t): Value, ok: bool, failed: &mut Failed) -> Option<Pat> {
+        let (code, inner) = if t == TRY_PAIR {
+            (self.pairs[v.index()].0.0, PAIR)
+        } else {
+            (v, payload(t)?)
+        };
+        self.eat(CallParen)?;
+        let test = self.succeeds(code, ok);
+        self.check(test, failed);
+        let field = if ok {
+            self.alternatives((v, inner), failed)?
+        } else {
+            if self.eat(Wild).is_none() {
+                (self.take(TypeIdent)? == self.frame.file.error_tag?).then_some(())?;
+            }
+            Pat::Any
+        };
+        self.end_args()?;
+        Some(Pat::Case(u64::from(ok), 2, vec![field]))
+    }
+
+    /// The fields after a constructor's name.
+    fn with_fields(
+        &mut self,
+        c: &Constructor<'a>,
+        (v, t): Value,
+        failed: &mut Failed,
+    ) -> Option<Pat> {
         let types = self.field_types(c, t)?;
         let (test, count) = self.has_tag(v, c);
         if count > 1 {
@@ -659,16 +685,19 @@ impl<'a> Front<'a, '_> {
             return self.types.fail("expected a list");
         }
         let list = self.materialize((v, t));
+        self.items_of(list, failed)
+    }
+
+    fn items_of(&mut self, list: Value, failed: &mut Failed) -> Option<Pat> {
         self.eat(LBracket)?;
         let (before, after) = self.count()?;
         let size = self.bound(list.0);
         let n = before + after.unwrap_or(0);
         if after.is_none() || n > 0 {
-            let least = after.is_some();
-            let (op, bound) = match (least, n) {
-                (true, 1) => (Bin::Ne, 0),
-                (true, _) => (Bin::Ge, n),
-                (false, _) => (Bin::Eq, n),
+            let (op, bound) = match (after, n) {
+                (Some(_), 1) => (Bin::Ne, 0),
+                (Some(_), _) => (Bin::Ge, n),
+                (None, _) => (Bin::Eq, n),
             };
             let bound = self.ssa.int(bound.try_into().ok()?);
             let test = self.ssa.binary(op, size, bound, BOOL);
@@ -680,34 +709,12 @@ impl<'a> Front<'a, '_> {
             let at = self.ssa.int(i.try_into().ok()?);
             items.push(self.element_at(list, at, failed)?);
         }
-        let mut pat = Pat::Case(0, 2, vec![]);
-        if let Some(after) = after {
+        let pat = if let Some(after) = after {
             self.separator(before)?;
-            self.eat(Star)?;
-            if let Some(name) = self.take(Ident) {
-                self.rests.push(Rest {
-                    name,
-                    list,
-                    size,
-                    before,
-                    after,
-                });
-            } else {
-                self.eat(Wild);
-            }
-            pat = Pat::Any;
-            for i in 0..after {
-                self.eat(Comma)?;
-                let back = self.ssa.int((after - i).try_into().ok()?);
-                let at = self.ssa.binary(Bin::Sub, size, back, U64);
-                // The last items can be any of those that the others leave.
-                let item = match self.element_at(list, at, failed)? {
-                    Pat::Any => Pat::Any,
-                    _ => Pat::Some,
-                };
-                pat = Pat::Case(1, 2, vec![item, pat]);
-            }
-        }
+            self.ending(list, size, (before, after), failed)?
+        } else {
+            Pat::Case(0, 2, vec![])
+        };
         self.eat(Comma);
         self.eat(RBracket)?;
         Some(
@@ -716,6 +723,41 @@ impl<'a> Front<'a, '_> {
                 .rev()
                 .fold(pat, |tail, item| Pat::Case(1, 2, vec![item, tail])),
         )
+    }
+
+    /// The `*rest, a, b` that ends a list.
+    fn ending(
+        &mut self,
+        list: Value,
+        size: Val,
+        (before, after): (usize, usize),
+        failed: &mut Failed,
+    ) -> Option<Pat> {
+        self.eat(Star)?;
+        if let Some(name) = self.take(Ident) {
+            self.rests.push(Rest {
+                name,
+                list,
+                size,
+                before,
+                after,
+            });
+        } else {
+            self.eat(Wild);
+        }
+        let mut pat = Pat::Any;
+        for i in 0..after {
+            self.eat(Comma)?;
+            let back = self.ssa.int((after - i).try_into().ok()?);
+            let at = self.ssa.binary(Bin::Sub, size, back, U64);
+            // The last items can be any of those that the others leave.
+            let item = match self.element_at(list, at, failed)? {
+                Pat::Any => Pat::Any,
+                _ => Pat::Some,
+            };
+            pat = Pat::Case(1, 2, vec![item, pat]);
+        }
+        Some(pat)
     }
 
     fn element_at(&mut self, list: Value, at: Val, failed: &mut Failed) -> Option<Pat> {
@@ -767,36 +809,18 @@ impl<'a> Front<'a, '_> {
         let binds = tokens[1].kind == CallParen && tokens[1 + fields?].kind != RParen;
         let ty = self.types.root(t);
         if tokens[0].kind == TypeIdent && !binds {
-            let start = self.frame.at;
-            let name = self.take(TypeIdent)?;
-            if matches!(name, ty::OK | ty::ERROR) && self.kind() == CallParen {
-                let code = if ty == TRY_PAIR {
-                    self.pairs[v.index()].0.0
-                } else {
-                    payload(ty)?;
-                    v
-                };
-                self.frame.at += 2;
-                self.end_args()?;
-                return Some((self.succeeds(code, name == ty::OK), BOOL));
-            }
-            self.frame.at = start;
-            if !matches!(name, ty::TRUE | ty::FALSE | ty::OK | ty::ERROR)
-                && let Some(c) = self.constructor()
-            {
-                self.field_types(c, ty)?;
-                let (test, _) = self.has_tag(v, c);
-                if !c.fields.is_empty() {
-                    self.eat(CallParen)?;
-                    for i in 0..c.fields.len() {
-                        self.separator(i)?;
-                        self.eat(Wild)?;
-                    }
-                    self.end_args()?;
+            let call = tokens[1].kind == CallParen;
+            match tokens[0].text(self.frame.file.source) {
+                name @ (ty::OK | ty::ERROR) if call => {
+                    return Some((self.succeeded((v, ty), name == ty::OK)?, BOOL));
                 }
-                return Some((test, BOOL));
+                ty::OK | ty::ERROR | ty::TRUE | ty::FALSE => {}
+                _ => {
+                    if let Some(c) = self.constructor() {
+                        return Some((self.constructed_by(c, (v, ty))?, BOOL));
+                    }
+                }
             }
-            self.frame.at = start;
         }
         let outer = self.frame.outer;
         let value = self.materialize((v, t));
@@ -804,6 +828,35 @@ impl<'a> Front<'a, '_> {
         self.rests()?;
         self.frame.outer = outer;
         Some((Val::NONE, BOOL))
+    }
+
+    /// The comparison for `Ok(_)` or `Error(_)`.
+    fn succeeded(&mut self, (v, t): Value, ok: bool) -> Option<Val> {
+        let code = if t == TRY_PAIR {
+            self.pairs[v.index()].0.0
+        } else {
+            payload(t)?;
+            v
+        };
+        self.expect([TypeIdent, CallParen])?;
+        self.frame.at += 1;
+        self.end_args()?;
+        Some(self.succeeds(code, ok))
+    }
+
+    /// The comparison for a constructor whose fields are all `_`.
+    fn constructed_by(&mut self, c: &Constructor<'a>, (v, t): Value) -> Option<Val> {
+        self.field_types(c, t)?;
+        let (test, _) = self.has_tag(v, c);
+        if !c.fields.is_empty() {
+            self.eat(CallParen)?;
+            for i in 0..c.fields.len() {
+                self.separator(i)?;
+                self.eat(Wild)?;
+            }
+            self.end_args()?;
+        }
+        Some(test)
     }
 
     /// Lines of a block after its bindings. `test else return value` leaves
