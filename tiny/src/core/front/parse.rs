@@ -4,8 +4,8 @@ use super::{
 use crate::standard::ty;
 use crate::{
     check::{
-        END_LIST, F64, FLAGS, NAT, PAIR, RANGE, STATUS, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TRY_WORDS,
-        Ty, U16, U32, U64, WORDS,
+        END_LIST, F64, NAT, PAIR, RANGE, STATUS, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TRY_WORDS, Ty,
+        U16, U32, U64, WORDS,
     },
     facts::Op,
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
@@ -216,7 +216,15 @@ impl<'a> Front<'a, '_> {
             if groups > 0 {
                 self.bindings(EXPR_DEPTH)?;
             }
-            (self.take(Ident)? == host).then_some(())?;
+            let receiver = self.take(Ident)?;
+            if receiver != host && groups > 0 {
+                let (Arg::Data(t), v) = self.lookup(receiver)? else {
+                    return None;
+                };
+                self.each(host, v, t)?;
+                continue;
+            }
+            (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
             if groups == 0 || !matches!(method, Op::Print | Op::PrintLines) {
                 break method;
@@ -412,7 +420,6 @@ impl<'a> Front<'a, '_> {
                     self.end_args()?;
                     (v.0, BOOL)
                 }
-                FLAGS => self.flags_method(v.0, next)?,
                 crate::check::EMPTY | RANGE | WORDS..=crate::check::ROWS | TEXTS => {
                     self.list_method(v, next)?
                 }
@@ -652,9 +659,6 @@ impl<'a> Front<'a, '_> {
             return self
                 .types
                 .fail("cannot capture an owned value in a list callback");
-        }
-        if ty == FLAGS {
-            self.flags |= 1u128.checked_shl(u32::try_from(v.index()).ok()?)?;
         }
         Some((v, t))
     }

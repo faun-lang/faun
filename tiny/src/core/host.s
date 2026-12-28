@@ -3,7 +3,7 @@
 .text
 table:
   .long arg_nat-table, print_nat-table, print_int-table, print_text-table
-  .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, copy_list-table
+  .long copy_list-table
   .long print_fixed-table, signed_div-table, unsigned_div-table
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
   .long cons-table, concat-table, slice-table
@@ -246,63 +246,6 @@ failed:
   mov edi, 1
   mov eax, 60
   syscall
-
-# Boolean lists keep their length in the first word and one byte per value.
-repeat_bool:
-  mov r12, rdi
-  mov r13, rsi
-  add rsi, 8
-  jc failed
-  call allocate
-  mov [rdi], r13
-  mov rax, r12
-  mov r12, rdi
-  add rdi, 8
-  mov rcx, r13
-  rep stosb
-  mov rax, r12
-  ret
-set_bool:
-  mov rax, rdi
-  cmp rsi, [rdi]
-  jae 1f
-  mov [rdi+rsi+8], dl
-1:
-  ret
-get_bool:
-  mov rax, -1
-  cmp rsi, [rdi]
-  jae 1f
-  movzx eax, byte ptr [rdi+rsi+8]
-1:
-  ret
-count_true:
-  mov rcx, [rdi]
-  # Sum 16 flags at a time as distances from zero.
-  pxor xmm0, xmm0
-  pxor xmm2, xmm2
-  cmp rcx, 16
-  jb 2f
-1:
-  movdqu xmm1, [rdi+8]
-  psadbw xmm1, xmm2
-  paddq xmm0, xmm1
-  add rdi, 16
-  sub rcx, 16
-  cmp rcx, 16
-  jae 1b
-2:
-  movhlps xmm1, xmm0
-  paddq xmm0, xmm1
-  movq rax, xmm0
-  jrcxz 2f
-1:
-  movzx edx, byte ptr [rdi+rcx+7]
-  add rax, rdx
-  dec rcx
-  jnz 1b
-2:
-  ret
 
 # rax / r14 returns the quotient in rax and the remainder in r14.
 signed_div:

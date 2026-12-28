@@ -24,6 +24,7 @@ pub(crate) fn item(t: Ty) -> Option<Ty> {
         TEXTS => Some(crate::check::TEXT),
         crate::check::DWORDS => Some(crate::check::U32),
         SHORTS => Some(U16),
+        FLAGS => Some(BOOL),
         RECORDS..=END_RECORDS => Some(t - RECORDS + RECORD),
         WORDS..=END_LIST => Some(t - STRIDE),
         _ => None,
@@ -38,6 +39,7 @@ pub(crate) fn list_of(t: Ty) -> Option<Ty> {
         crate::check::TEXT => Some(TEXTS),
         crate::check::U32 => Some(crate::check::DWORDS),
         U16 => Some(SHORTS),
+        BOOL => Some(FLAGS),
         RECORD..=END_RECORD => Some(t - RECORD + RECORDS),
         WORDS..=END_LIST if t + STRIDE <= END_LIST => Some(t + STRIDE),
         _ => None,
@@ -57,15 +59,9 @@ impl Front<'_, '_> {
         let n = self.typed(INT, next)?;
         self.end_args()?;
         let ty = self.types.root(t);
-        let (fun, out) = if ty == BOOL {
-            (Host::Repeat, FLAGS)
-        } else {
-            (Host::RepeatWord, list_of(ty)?)
-        };
-        let list = self.ssa.host(fun, &[v, n], out);
-        if out != FLAGS {
-            self.bounds.insert(list, Local(n));
-        }
+        let out = list_of(ty)?;
+        let list = self.ssa.host(Host::RepeatWord, &[v, n], out);
+        self.bounds.insert(list, Local(n));
         Some((list, out))
     }
 
@@ -142,10 +138,10 @@ impl Front<'_, '_> {
             self.end_args()?;
             return Some((update, t));
         }
-        if matches!(op, Set | Update) && matches!(t, WORDS..=ROWS) {
+        if matches!(op, Set | Update | Replace) && matches!(t, WORDS..=ROWS) {
             let i = self.typed(INT, next)?;
             self.take(Comma)?;
-            let (x, u) = if op == Set {
+            let (x, u) = if op != Update {
                 self.expr(next)?
             } else {
                 let length = self.bound(v);
@@ -167,8 +163,22 @@ impl Front<'_, '_> {
             self.end_args()?;
             let result = list_of(self.types.common(ty, u)?)?;
             let t = self.types.common(t, result)?;
+            let found = if op == Replace {
+                let n = self.bound(v);
+                let test = self.ssa.binary(Bin::Ult, i, n, BOOL);
+                Some(
+                    self.ssa
+                        .branch(test, u, |s, yes| if yes { s.read(v, i, u) } else { x }),
+                )
+            } else {
+                None
+            };
             let list = self.copy_list(v, t);
-            return Some((self.ssa.host(Host::SetWord, &[list, i, x], t), t));
+            let new = (self.ssa.host(Host::SetWord, &[list, i, x], t), t);
+            return match found {
+                Some(old) => self.pair((old, u), new),
+                None => Some(new),
+            };
         }
         let mut bound = if t == EMPTY {
             self.ssa.int(0)
@@ -231,14 +241,14 @@ impl Front<'_, '_> {
                 _ => self.typed(INT, next)?,
             };
             self.end_args()?;
-            if matches!(self.kind(), EqEq | Ne) && t == WORDS {
+            if matches!(self.kind(), EqEq | Ne) && matches!(t, WORDS | FLAGS) {
                 let equal = self.take(EqEq).is_some();
                 if !equal {
                     self.take(Ne)?;
                 }
                 (self.take(TypeIdent)? == ty::OK).then_some(())?;
                 self.take(CallParen)?;
-                let wanted = self.typed(INT, next)?;
+                let wanted = self.typed(ty, next)?;
                 self.end_args()?;
                 // The comparison consumed here also counts for the chain limit.
                 if matches!(self.kind(), EqEq | Ne | Lt | Le | Gt | Ge) {
@@ -352,7 +362,7 @@ impl Front<'_, '_> {
         .then(|| self.ssa.host(Host::Checkpoint, &[], U64));
         // Each loop slot starts with its own copy, even in a fold over (xs, xs).
         let mut initial = |(v, t): Value| {
-            if matches!(self.types.root(t), WORDS..=SHORTS) {
+            if matches!(self.types.root(t), WORDS..=FLAGS) {
                 (self.copy_list(v, t), t)
             } else {
                 (v, t)

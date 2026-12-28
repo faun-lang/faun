@@ -1,7 +1,7 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, F64, INT, LONGS, NAT, Ty, U32, U64, WORDS};
+use crate::check::{BOOL, F64, FLAGS, INT, NAT, Ty, U32, U64, WORDS};
 use crate::ssa::{
     Args,
     End::{Branch, Jump, Return},
@@ -25,7 +25,7 @@ impl Front<'_, '_> {
     }
     pub(super) fn consumes(&self, id: usize) -> bool {
         let args = &self.args[self.instances[id].args()];
-        let [Arg::Data(WORDS..=LONGS), rest @ ..] = args else {
+        let [Arg::Data(WORDS..=FLAGS), rest @ ..] = args else {
             return false;
         };
         rest.iter()
@@ -33,7 +33,7 @@ impl Front<'_, '_> {
             && matches!(
                 self.returns(id),
                 Some((
-                    WORDS..=LONGS,
+                    WORDS..=FLAGS,
                     None | Some(INT | NAT | U32 | U64 | BOOL | F64)
                 ))
             )
@@ -57,6 +57,11 @@ impl Front<'_, '_> {
                     Inst::Host(Host::Restore, _) => continue,
                     // ASCII validation returns one of its two inputs unchanged.
                     Inst::Host(Host::FromAscii, _) => {
+                        inst.inputs(&ssa.operands, |x| shared |= bit(x))
+                    }
+                    // A word can itself point to another list.
+                    Inst::Host(Host::RepeatWord | Host::Append | Host::SetWord | Host::Cons, _) => {
+                        fresh |= bit(v);
                         inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
                     Inst::Host(..) => fresh |= bit(v),
@@ -99,7 +104,6 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn updates(&mut self, id: usize) -> Option<()> {
-        let flags = std::mem::take(&mut self.flags);
         let owners = if self.ssa.copies { self.owners(id) } else { 0 };
         let ssa = self.ssa.edit();
         let blocks = &mut ssa.blocks;
@@ -115,9 +119,6 @@ impl Front<'_, '_> {
                 Return(args) => uses(args),
                 Jump(to, args) => {
                     let to = to.index();
-                    if flags != 0 && (args.len() > 1 || live[to] & uses(args) & flags != 0) {
-                        return self.types.fail("shared list at branch join");
-                    }
                     let after = if to > i {
                         live[to]
                     } else {
@@ -143,19 +144,7 @@ impl Front<'_, '_> {
                     needed |= bit(v);
                     continue;
                 }
-                let takes = match inst {
-                    Inst::Call(..) => true,
-                    Inst::Host(f, _) => !matches!(f, Host::Get | Host::Count),
-                    _ => false,
-                };
-                let mut conflict = false;
-                inst.inputs(&ssa.operands, |x| {
-                    conflict |= takes && flags & needed & bit(x) != 0;
-                    needed |= bit(x);
-                });
-                if conflict {
-                    return self.types.fail("list used after ownership transfer");
-                }
+                inst.inputs(&ssa.operands, |x| needed |= bit(x));
                 kept -= 1;
                 code.swap(j, kept);
             }

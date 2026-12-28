@@ -145,17 +145,21 @@ main!(h) -> h.run!(|{args}| (
 def check_ownership(tiny):
     with TemporaryDirectory() as work:
         source, image = Path(work) / "main.fn", Path(work) / "program"
-        for expr in ("xs.set(0, True).size() + xs.size()",
-                     "if make(1) == make(1) then 1 else 2"):
-            source.write_text("""make(n) -> List.repeat(True, n)
-main!(h) -> h.run!(|{args}| (
+        source.write_text("""main!(h) -> h.run!(|{args}| (
   xs = List.repeat(False, 3)
-  "${""" + expr + """}"
+  ys = xs.set(0, True)
+  "${ys.count(|x| x)} ${xs.count(|x| x)}"
 ))
 """)
-            p = run([tiny, "demand", source, "-o", image], capture_output=True)
-            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
-    print("shared update and forward list comparison rejected")
+        run([tiny, "demand", source, "-o", image], check=True)
+        assert execute(image) == b"1 0\n"
+        image.unlink()
+        source.write_text("""make(n) -> List.repeat(True, n)
+main!(h) -> h.run!(|{args}| if make(1) == make(1) then "1" else "2")
+""")
+        p = run([tiny, "demand", source, "-o", image], capture_output=True)
+        assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+    print("shared update preserved and forward list comparison rejected")
 
 
 if __name__ == "__main__":
@@ -166,7 +170,7 @@ if __name__ == "__main__":
     parser.add_argument("--programs", nargs="+", default=[
         "quicksort", "varint", "fibonacci", "primes", "blur", "iterators", "jacobi-2d", "matmul", "spectral-norm", "mandelbrot", "nl-means", "particles", "bilateral-grid", "run-length", "edit-distance",
         "crc32", "sha256", "sudoku", "shortest-path", "blake3",
-        "camera-pipe", "conjugate-gradient", "dijkstra", "local-laplacian", "n-body",
+        "camera-pipe", "conjugate-gradient", "dijkstra", "graph", "local-laplacian", "n-body",
     ])
     parser.add_argument("--census", action="store_true", help="list first errors and stop")
     parser.add_argument("--runs", type=int, default=0, help="time fresh builds and runs on one CPU")

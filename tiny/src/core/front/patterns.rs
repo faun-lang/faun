@@ -144,12 +144,11 @@ impl Front<'_, '_> {
             take(&mut self.ssa),
             take(&mut self.pairs),
             take(&mut self.bounds),
-            take(&mut self.flags),
         );
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
-        (self.ssa, self.pairs, self.bounds, self.flags) = saved;
+        (self.ssa, self.pairs, self.bounds) = saved;
         Some(())
     }
 

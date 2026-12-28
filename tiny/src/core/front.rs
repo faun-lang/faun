@@ -1,7 +1,6 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! A caller finishes a callee first when its result picks a representation.
 mod data;
-mod flags;
 mod host;
 mod lists;
 pub(super) mod loops;
@@ -101,7 +100,6 @@ struct Front<'a, 's> {
     constants: u16,
     initializing: bool,
     pending: bool,
-    flags: u128,
     lambdas: Vec<DefId>,
     variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
     captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
@@ -142,7 +140,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         constants: 0,
         initializing: false,
         pending: false,
-        flags: 0,
         lambdas: vec![],
         variants: vec![],
         captures: vec![],
@@ -562,7 +559,7 @@ impl<'a> Front<'a, '_> {
         if owned != 0 {
             self.ssa.count_references(owned, pattern);
         }
-        if self.ssa.copies || self.flags != 0 {
+        if self.ssa.copies {
             self.updates(id)?;
         }
         if !self.pending && !constant {

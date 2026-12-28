@@ -1,6 +1,6 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index};
-use crate::check::{BOOL, DATA, F64, FLAGS, INT, NAT, Ty, U64, WORDS};
+use crate::check::{BOOL, DATA, F64, INT, NAT, Ty, U64, WORDS};
 use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
@@ -96,11 +96,7 @@ impl<'a> Index<'a> {
                     let Type::Data(t) = self.atom(tree, item, vars)? else {
                         return None;
                     };
-                    let list = if Ty::from(t) == BOOL {
-                        FLAGS
-                    } else {
-                        crate::front::loops::list_of(t.into())?
-                    };
+                    let list = crate::front::loops::list_of(t.into())?;
                     return Some(Type::Data(list.try_into().ok()?));
                 }
             }

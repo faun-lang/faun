@@ -41,6 +41,44 @@ impl Front<'_, '_> {
         Some(())
     }
 
+    pub(super) fn each(&mut self, host: &str, v: Val, t: Ty) -> Option<()> {
+        let t = self.types.root(t);
+        matches!(t, WORDS..=crate::check::END_LIST | TEXTS).then_some(())?;
+        let item = super::loops::item(t)?;
+        self.expect_method(ty::LIST, Op::Each)?;
+        let n = self.bound(v);
+        let zero = self.ssa.int(0);
+        let (header, i) = self.ssa.loop_start(n, zero, []);
+        let x = self.ssa.read(v, i, item);
+        let base = self.locals.len();
+        self.take(Bar)?;
+        self.pattern((x, item))?;
+        self.take(Bar)?;
+        let group = self.take(LParen).is_some();
+        if group {
+            self.bindings(EXPR_DEPTH)?;
+        }
+        (self.take(Ident)? == host).then_some(())?;
+        let op = self.method(ty::HOST)?;
+        self.print_call(op)?;
+        if group {
+            self.take(RParen)?;
+        }
+        self.locals.truncate(base);
+        self.end_args()?;
+        self.ssa.loop_end(header, i, []);
+        Some(())
+    }
+
+    pub(super) fn print_call(&mut self, op: Op) -> Option<()> {
+        matches!(op, Op::Print | Op::Println).then_some(())?;
+        self.print()?;
+        if op == Op::Println {
+            self.write("\n");
+        }
+        self.end_args()
+    }
+
     pub(super) fn print(&mut self) -> Option<()> {
         if self.take(KwIf).is_none() {
             return self.print_value();

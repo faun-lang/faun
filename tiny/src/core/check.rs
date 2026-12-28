@@ -8,7 +8,6 @@ pub(super) const BOOL: Ty = 1;
 pub(super) const U64: Ty = 2;
 pub(super) const RANGE: Ty = 3;
 pub(super) const NAT: Ty = 4;
-pub(super) const FLAGS: Ty = 5;
 pub(super) const FOUND: Ty = 6;
 pub(super) const DATA: Ty = 7;
 
@@ -36,7 +35,8 @@ pub(super) const DOUBLES: Ty = WORDS + 1;
 pub(super) const DWORDS: Ty = WORDS + 2;
 pub(super) const LONGS: Ty = WORDS + 3;
 pub(super) const SHORTS: Ty = WORDS + 4;
-pub(super) const RECORDS: Ty = SHORTS + 1;
+pub(super) const FLAGS: Ty = SHORTS + 1;
+pub(super) const RECORDS: Ty = FLAGS + 1;
 pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
 pub(super) const STRIDE: Ty = END_RECORDS + 1 - WORDS;
 pub(super) const END_LIST: Ty = WORDS + 4 * STRIDE - 1;
