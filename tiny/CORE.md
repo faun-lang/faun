@@ -224,7 +224,7 @@ must pass zero as the starting value. Renaming either function leaves
 the optimization available. Changing the step to two disables it.
 
 Some methods need a specific implementation, including indexed access
-followed by `ok_or`, Boolean arrays, flattening and sums over a generic
+followed by `ok_or`, sorting by integer keys, flattening and sums over a generic
 zero. A traversal defined in a program uses ordinary lowering, even when
 it has the same body as a library method. The
 [traversal tests](traversals.py) compare nine of them against stock,
@@ -253,8 +253,9 @@ check or compile the entire library. A catalogue entry marked
 `ordinary body` means its source is available. It does not certify that
 the current checker can lower it.
 
-The general clause path supports empty and head/rest lists, wildcards,
-Boolean tags, zero and successor. It tracks coverage for up to six
+The general clause path supports empty, singleton, head and suffix
+list patterns, wildcards, Boolean tags, zero and successor. A nonzero
+integer literal needs an irrefutable fallback. It tracks coverage for up to six
 argument positions. List patterns can project several arguments after
 testing their lengths. Taking a tail or constructing a nonempty list
 copies words. Repeatedly taking tails can therefore use quadratic time
@@ -294,7 +295,7 @@ python3 tiny/lists.py "$stock" "$tiny"
 
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
-The output checks compare 20 unchanged programs with stock Faun on
+The output checks compare 30 unchanged programs with stock Faun on
 small inputs. They also check the saved answer at each program's
 check size. For stdin programs the harness calls the benchmark
 repository's input generator. Use `--programs` to select a subset
@@ -317,10 +318,10 @@ process. General I/O error handling remains unsupported.
 A string uses the same storage as its UTF-8 byte list. Converting it to
 bytes preserves any aliases. Splitting a string produces a list of strings.
 The checker can bind a fixed number of elements in an `is` expression
-with a fallback arm. A restricted `Result` with a natural number or
-word list as payload and one possible error uses a single word. All
-bits set represents the error. This relies on the payload fitting in
-the remaining range.
+with a fallback arm. A restricted `Result` with one possible error can
+carry a natural number, a word list or a record in one register. A pair
+can use two registers when its first component is a pointer. All bits
+set in the first register represents the error.
 
 ### Arrays and fold state
 
@@ -336,10 +337,21 @@ by `ok_or` selects the fallback when the index is outside the list.
 A local pair names two SSA values. The loop header takes both along with
 the index, so a step can swap the two inputs. Calls pass pairs as two
 arguments and return the components in `rax` and `r14`. Joins and
-recursive tail calls preserve both values. One closed record alias can
-have up to 14 scalar or numeric list fields. A spread copies any fields
-that the literal leaves out. A list of records stores one pointer per
-element.
+recursive tail calls preserve both values. Scalar tuples can also
+travel through local branches and lambda folds.
+
+The index assigns up to 32 record layouts across the package. Each has
+up to 14 word-sized fields. Aliases can share a layout. A nominal
+wrapper gets its own layout and method scope. A record literal evaluates
+its fields in source order and stores them in declaration order. A spread
+reads only the missing fields. An ambiguous layout can fail compilation.
+
+A list of records stores one pointer per element. Numeric, Boolean and
+record lists nest up to four levels. Each level has the same sequence
+of type tags, so adding or removing one level takes a fixed offset.
+All concrete SSA representations still fit in one byte. Boolean lists
+now use one word per element and share the ordinary list operations.
+Integer sorting uses stable bytewise passes over indices.
 
 Word-list updates start with a defensive copy. Each numeric list in
 the initial fold state also gets its own copy, even for a read-only fold.
@@ -351,9 +363,11 @@ Appending to a unique buffer doubles its capacity when it fills.
 
 For an array or record accumulator the compiler saves the allocation
 list before entering the loop. The next state keeps reachable records
-and arrays alive. A bitmap identifies the list fields of each record.
-The runtime marks their links before walking back to the checkpoint.
-Records and arrays of up to 29 words use separate slabs.
+and arrays alive. Four bits per field describe the number of list
+layers and whether they end in records. The runtime follows these
+pointers and marks their links before walking back to the checkpoint.
+Each record size has a separate slab pool. Arrays of up to 29 words
+share another pool.
 The allocator recycles larger arrays of the same size. Each 4 KiB slab
 has a free list and a link to the next slab with space. Other temporary
 arrays can live until process exit.
@@ -386,13 +400,6 @@ outside, since those must survive every iteration.
 
 Calls pass the first five words in general registers. The caller saves
 the registers that are in use, including XMM registers across Faun calls.
-
-`List.repeat` with a Boolean value allocates a byte per element until
-process exit. Reads support `size`, `get` compared with `Ok` and `count`
-with an identity predicate. A backward check of live SSA values allows
-`set` to update the same storage when the original list has no later use
-on that path. The compiler rejects updates that need a copy. The check
-tracks list bindings in the first 128 SSA slots of a function.
 
 ### Measurement
 
@@ -582,8 +589,9 @@ cache directories and outputs, and checks exit status and output streams.
 
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](stream/typed.fn). The
-supported types are `Bool`, `Nat`, `Int`, `U64`, `U8`, `F64`, lists of these scalar types, one closed
-record alias and the local recursive type. `U64` uses unsigned comparisons. `Nat` and `Int` share
+supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
+`F64`, `Str`, lists, records and the local recursive type. `U64` uses
+unsigned comparisons. `Nat` and `Int` share
 the same signed machine representation. This subset
 does not implement generic constraints or effect signatures.
 
