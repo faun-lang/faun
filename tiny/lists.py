@@ -105,6 +105,22 @@ count(text is [x, *]) -> (
 )
 count([]) -> 0
 ''')
+    check(stock, tiny, '''xs = List.range(n).map(|i| {index: i, bytes: [U64.of_u32(U32.wrap(i)), U64.zero.not()]})
+  lower = take(xs) is (
+    Ok((x, _)) then x.bytes.min().ok_or(3)
+    Error(_) then 77
+  )
+  "${sum(xs)} ${lower}"''', '''Item = {index: Nat, bytes: List(U64)}
+take : List(Item) -> Result((Item, List(Item)), [Empty])
+take([]) -> Error(Empty)
+take([only]) -> Ok((only, []))
+take([*rest, last]) -> Ok((last, rest))
+sum : List(Item) -> U64
+sum(xs) -> (
+  take(xs) is Ok(({index, bytes}, rest)) else return 999
+  bytes.max().ok_or(42) + U64.wrap(index + rest.size())
+)
+''')
     check(stock, tiny, '''xs = List.range(n).map(|x| x + 2)
   (state, ys) = xs.map_with_state(3, |s, x| (s + x, s * 2 + x))
   a = xs.any(|x| x > 10)
