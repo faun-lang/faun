@@ -1,7 +1,7 @@
 //! In a pure recurrence, earlier terms are available in registers. A step
 //! can combine them with wrapping arithmetic in any order.
 use super::x86::{RAX, Rm};
-use super::{Bin, Code, End, Inst, Loc, REGS, Ssa, Val, patch};
+use super::{Bin, Code, End, Inst, Loc, REGS, Ssa, Val};
 
 type Operation = (Bin, usize, usize);
 
@@ -49,33 +49,31 @@ impl Code {
         // Slot zero counts steps left. Slot d holds the value d steps ago.
         self.homes.fixed();
         let slot = |d: usize| Loc::Reg(REGS[d]);
-        match constant {
-            Some(n) => self.number(RAX, n),
-            None => self.copy(Loc::Reg(RAX), slot(0)),
+        let steps = usize::from(width);
+        self.put([0xc3]);
+        let repeat = self.back(Some(3)); // no borrow
+        self.group(5, Rm::Reg(REGS[0]), 1);
+        self.copy(slot(1), Loc::Reg(RAX));
+        for d in 2..=steps {
+            self.copy(slot(d), slot(d - 1));
         }
-        self.group(5, Rm::Reg(REGS[0]), i32::from(width));
-        self.out.extend([0x73, 1, 0xc3]); // return on borrow
+        self.copy(Loc::Reg(RAX), slot(answer));
+        for (i, (op, a, b)) in ops.iter().copied().enumerate().rev() {
+            self.binary(op, Val::new(a), Val::new(b), Val::new(steps + 1 + i));
+        }
+        self.out.patch(repeat, self.out.position());
         for d in 1..=width {
             self.number(
                 REGS[usize::from(d)],
                 constant.unwrap_or_else(|| i64::from(width - d)),
             );
         }
-        let start = self.out.len();
-        let width = usize::from(width);
-        for (i, (op, a, b)) in ops.iter().copied().enumerate() {
-            self.binary(op, Val::new(a), Val::new(b), Val::new(width + 1 + i));
+        self.put([0x73, 1, 0xc3]); // return on borrow
+        self.group(5, Rm::Reg(REGS[0]), i32::from(width));
+        match constant {
+            Some(n) => self.number(RAX, n),
+            None => self.copy(Loc::Reg(RAX), slot(0)),
         }
-        self.copy(Loc::Reg(RAX), slot(answer));
-        for d in (2..=width).rev() {
-            self.copy(slot(d), slot(d - 1));
-        }
-        self.copy(slot(1), Loc::Reg(RAX));
-        self.group(5, Rm::Reg(REGS[0]), 1);
-        self.out.extend([0x0f, 0x83]); // loop on no borrow
-        let at = self.out.len();
-        self.out.extend([0, 0, 0, 0, 0xc3]);
-        patch(&mut self.out, at, start);
     }
 }
 

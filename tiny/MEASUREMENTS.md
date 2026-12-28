@@ -1,5 +1,32 @@
 # Native benchmark measurements
 
+## Writing code during register allocation
+
+We compared `13de4fe2c` with a back end that assigns registers and writes
+machine code in one backward walk. Both used the `tiny` profile and
+static linking on Linux x86-64. We counted compiler instructions with
+Callgrind and took wall times from 60 alternating compiles on one CPU.
+The wall column is the ratio of the 10th percentiles.
+
+| Generated input | Instructions | Wall time | Output bytes |
+|---|---:|---:|---:|
+| Scalar | 0.956 | 0.951 | 0.949 |
+| Named callbacks | 0.979 | 0.988 | 1.000 |
+| Capturing lambdas | 0.965 | 0.970 | 1.000 |
+| Tree | 0.942 | 0.933 | 0.941 |
+
+On ten benchmark programs instruction counts changed by between -0.7%
+and 0.8%, except for Matmul. It takes 3.5% more because it runs out of
+registers and is written twice. Output sizes changed by between -1.2%
+and 0.3%.
+
+The geometric mean of execution time over nine programs was 0.982 of the
+old back end's. Jacobi 2D took 0.87 and Quicksort 1.09. Each program ran
+25 times per compiler and we kept the fastest.
+
+The back end grew from 1,412 to 1,634 physical lines and the compiler
+from 2,634,240 to 2,644,864 bytes.
+
 ## Deferred results and floating-point comparisons
 
 At `dd22c04fe` all **20 of 81** native roots still pass the 368 output

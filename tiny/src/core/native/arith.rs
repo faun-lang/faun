@@ -1,4 +1,5 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
+//! Each function writes its last instruction first.
 use super::x86::{LEA, R14, RAX, Rm};
 use super::{Bin, Code, HOST, Host, Val, homes::Loc};
 
@@ -29,100 +30,117 @@ impl Bin {
 }
 
 impl Code {
-    /// A general register that holds the value.
-    pub(super) fn input(&mut self, v: Val, scratch: u8) -> u8 {
-        if let Loc::Reg(r) = self.homes.loc(v) {
-            return r;
+    /// The general register that will hold the value, once it's fetched.
+    pub(super) fn input(&self, v: Val, scratch: u8) -> u8 {
+        match self.homes.loc(v) {
+            Loc::Reg(r) => r,
+            _ => scratch,
         }
-        self.copy(Loc::Reg(scratch), self.homes.loc(v));
-        scratch
     }
 
-    /// A small constant, a general register or a slot.
-    fn source(&mut self, v: Val) -> Loc {
-        match self.homes.loc(v) {
-            Loc::Wide(_) | Loc::Xmm(_) => Loc::Reg(self.input(v, R14)),
+    /// Load a value into the scratch register given to `input`, if it's needed.
+    pub(super) fn fetch(&mut self, v: Val, scratch: u8) {
+        let loc = self.homes.loc(v);
+        if !matches!(loc, Loc::Reg(_)) {
+            self.copy(Loc::Reg(scratch), loc);
+        }
+    }
+
+    // A small constant, a general register or a slot. Others go through r14.
+    const fn source(loc: Loc) -> Loc {
+        match loc {
+            Loc::Wide(_) | Loc::Xmm(_) => Loc::Reg(R14),
             loc => loc,
         }
     }
 
     /// The register that should receive a value.
     pub(super) fn output(&self, v: Val) -> u8 {
-        match self.homes.loc(v) {
-            Loc::Reg(r) => r,
-            _ => RAX,
-        }
+        self.input(v, RAX)
     }
 
     pub(super) fn give(&mut self, v: Val, r: u8) {
         self.copy(self.homes.loc(v), Loc::Reg(r));
     }
 
-    /// Compare two values and return the condition code to test.
-    pub(super) fn compare(&mut self, op: Bin, a: Val, b: Val) -> u8 {
+    /// The condition code to test after `compare`.
+    pub(super) fn condition(&self, op: Bin, a: Val) -> Option<u8> {
         // The operand type can become known after we emit the comparison.
-        if self.homes.double(a) {
-            self.copy(Loc::Xmm(0), self.homes.loc(a));
-            self.copy(Loc::Xmm(1), self.homes.loc(b));
-            self.external(0xe8, HOST + Host::CompareF64 as usize);
-            return match op {
-                Bin::Lt => 2,
-                Bin::Ge => 3,
-                Bin::Le => 6,
-                Bin::Gt => 7,
-                _ => op.condition().unwrap(),
-            };
+        match op {
+            Bin::Lt if self.homes.double(a) => Some(2),
+            Bin::Ge if self.homes.double(a) => Some(3),
+            Bin::Le if self.homes.double(a) => Some(6),
+            Bin::Gt if self.homes.double(a) => Some(7),
+            _ => op.condition(),
         }
-        let right = self.source(b);
-        let left = match self.homes.loc(a) {
-            loc @ Loc::Slot(_) if matches!(right, Loc::Num(_)) => self.rm(loc),
-            _ => Rm::Reg(self.input(a, RAX)),
+    }
+
+    pub(super) fn compare(&mut self, a: Val, b: Val) {
+        let double = self.homes.double(a);
+        let (a, b) = (self.homes.loc(a), self.homes.loc(b));
+        if double {
+            self.external(0xe8, HOST + Host::CompareF64 as usize);
+            self.copy(Loc::Xmm(1), b);
+            self.copy(Loc::Xmm(0), a);
+        } else {
+            self.compare_words(a, b);
+        }
+    }
+
+    pub(super) fn compare_words(&mut self, a: Loc, b: Loc) {
+        let right = Self::source(b);
+        let left = match (a, right) {
+            (Loc::Reg(_), _) | (Loc::Slot(_), Loc::Num(_)) => a,
+            _ => Loc::Reg(RAX),
         };
         match (left, right) {
-            (left, Loc::Num(n)) => self.group(7, left, n),
-            (Rm::Reg(r), _) => self.op(0x3b, r, self.rm(right)),
+            (_, Loc::Num(n)) => self.group(7, self.rm(left), n),
+            (Loc::Reg(r), _) => self.op(0x3b, r, self.rm(right)),
             _ => unreachable!("only a constant is compared with a slot"),
         }
-        op.condition().expect("comparison")
+        self.copy(left, a);
+        self.copy(right, b);
     }
 
     pub(super) fn binary(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        if op.condition().is_some() {
-            let cc = self.compare(op, a, b);
-            self.out.extend([0x0f, 0x90 | cc, 0xc0]); // setcc al
-            let out = self.output(v);
-            self.encode(0x40, 0x0fb6, out, Rm::Reg(RAX));
-            return self.give(v, out);
-        }
         let home = self.homes.loc(v);
-        let (mut a, mut b) = (a, b);
+        let out = self.output(v);
+        if let Some(cc) = self.condition(op, a) {
+            self.give(v, out);
+            self.encode(0x40, 0x0fb6, out, Rm::Reg(RAX));
+            self.put([0x0f, 0x90 | cc, 0xc0]); // setcc al
+            return self.compare(a, b);
+        }
+        let (mut a, mut b) = (self.homes.loc(a), self.homes.loc(b));
         if !matches!(op, Bin::Sub | Bin::NatSub)
-            && (matches!(self.homes.loc(a), Loc::Num(_) | Loc::Wide(_))
-                || self.homes.loc(b) == home)
+            && (matches!(a, Loc::Num(_) | Loc::Wide(_)) || b == home)
         {
             (a, b) = (b, a);
         }
-        let right = self.source(b);
-        let out = self.output(v);
-        if let (Loc::Reg(left), Loc::Num(n)) = (self.homes.loc(a), right) {
+        let right = Self::source(b);
+        if let (Loc::Reg(left), Loc::Num(n)) = (a, right) {
             if op == Bin::Mul {
-                let opcode = if i8::try_from(n).is_ok() { 0x6b } else { 0x69 };
-                self.op(opcode, out, Rm::Reg(left));
+                self.give(v, out);
                 self.immediate(n);
-                return self.give(v, out);
+                let opcode = if i8::try_from(n).is_ok() { 0x6b } else { 0x69 };
+                return self.op(opcode, out, Rm::Reg(left));
             }
             if op == Bin::Add && left != out {
-                self.op(LEA, out, Rm::Mem(left, n));
-                return self.give(v, out);
+                self.give(v, out);
+                return self.op(LEA, out, Rm::Mem(left, n));
             }
         }
         // Work in rax if the output still holds the right operand.
-        let r = if right == Loc::Reg(out) && self.homes.loc(a) != right {
+        let r = if right == Loc::Reg(out) && a != right {
             RAX
         } else {
             out
         };
-        self.copy(Loc::Reg(r), self.homes.loc(a));
+        self.give(v, r);
+        if op == Bin::NatSub {
+            self.op(0x33, r, Rm::Reg(r));
+            self.put([0x73, 3]); // Skip the xor when subtraction did not borrow.
+        }
         let (opcode, extension): (u16, _) = match op {
             Bin::Add => (0x03, 0),
             Bin::Or => (0x0b, 1),
@@ -133,97 +151,106 @@ impl Code {
         };
         match right {
             Loc::Num(n) if op == Bin::Mul => {
+                self.put(n.to_le_bytes());
                 self.op(0x69, r, Rm::Reg(r));
-                self.out.extend(n.to_le_bytes());
             }
             Loc::Num(n) => self.group(extension, Rm::Reg(r), n),
             _ => self.op(opcode, r, self.rm(right)),
         }
-        if op == Bin::NatSub {
-            self.out.extend([0x73, 3]); // Skip the xor when subtraction did not borrow.
-            self.op(0x33, r, Rm::Reg(r));
-        }
-        self.give(v, r);
+        self.copy(Loc::Reg(r), a);
+        self.copy(right, b);
     }
 
     // x86 shifts use the low six bits. Larger amounts give zero.
     pub(super) fn shift(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let extension = if op == Bin::Shl { 4 } else { 5 };
-        if let Loc::Num(n) = self.homes.loc(b) {
+        let (a, b) = (self.homes.loc(a), self.homes.loc(b));
+        if let Loc::Num(n) = b {
             let out = self.output(v);
+            self.give(v, out);
             if (0..64).contains(&n) {
-                self.copy(Loc::Reg(out), self.homes.loc(a));
-                self.op(0xc1, extension, Rm::Reg(out));
-                self.out.push(u8::try_from(n).unwrap());
+                self.shift_by(extension, out, n.cast_unsigned());
+                self.copy(Loc::Reg(out), a);
             } else {
                 self.number(out, 0);
             }
-            return self.give(v, out);
+            return;
         }
-        self.copy(Loc::Reg(R14), self.homes.loc(b));
-        self.copy(Loc::Reg(RAX), self.homes.loc(a));
-        self.out.extend([0x51, 0x4c, 0x89, 0xf1]); // push rcx; mov rcx,r14
-        self.op(0xd3, extension, Rm::Reg(RAX));
-        // cmp rcx,64; jb +2; xor eax,eax; pop rcx
-        self.out
-            .extend([0x48, 0x83, 0xf9, 64, 0x72, 2, 0x31, 0xc0, 0x59]);
         self.give(v, RAX);
+        // cmp rcx,64; jb +2; xor eax,eax; pop rcx
+        self.put([0x48, 0x83, 0xf9, 64, 0x72, 2, 0x31, 0xc0, 0x59]);
+        self.op(0xd3, extension, Rm::Reg(RAX));
+        self.put([0x51, 0x4c, 0x89, 0xf1]); // push rcx; mov rcx,r14
+        self.copy(Loc::Reg(RAX), a);
+        self.copy(Loc::Reg(R14), b);
     }
 
-    /// `ready` says that the instruction before divided the same operands.
+    fn shift_by(&mut self, extension: u8, r: u8, n: u32) {
+        self.put([n.to_le_bytes()[0]]);
+        self.op(0xc1, extension, Rm::Reg(r));
+    }
+
+    /// `ready` says that the instruction before divides the same operands.
     pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, ready: bool) {
         let signed = matches!(op, Bin::Div | Bin::Rem);
         let quotient = matches!(op, Bin::Div | Bin::UDiv);
+        let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         // Rounding down makes division by a power of two a shift.
-        if let Loc::Num(n) = self.homes.loc(b)
+        if let Loc::Num(n) = b
             && n > 0
             && n & (n - 1) == 0
         {
             let out = self.output(v);
-            self.copy(Loc::Reg(out), self.homes.loc(a));
+            self.give(v, out);
             if quotient {
-                self.op(0xc1, if signed { 7 } else { 5 }, Rm::Reg(out));
-                self.out.push(n.trailing_zeros().to_le_bytes()[0]);
+                self.shift_by(if signed { 7 } else { 5 }, out, n.trailing_zeros());
             } else {
                 self.group(4, Rm::Reg(out), n - 1);
             }
-            return self.give(v, out);
-        }
-        if !ready {
-            self.copy(Loc::Reg(R14), self.homes.loc(b));
-            self.copy(Loc::Reg(RAX), self.homes.loc(a));
-            let routine = if signed { Host::Divide } else { Host::UDivide };
-            self.external(0xe8, HOST + routine as usize);
+            return self.copy(Loc::Reg(out), a);
         }
         self.give(v, if quotient { RAX } else { R14 });
+        if !ready {
+            let routine = if signed { Host::Divide } else { Host::UDivide };
+            self.external(0xe8, HOST + routine as usize);
+            self.copy(Loc::Reg(RAX), a);
+            self.copy(Loc::Reg(R14), b);
+        }
     }
 
-    fn double_source(&mut self, loc: Loc) -> Rm {
-        if let Loc::Reg(_) = loc {
-            self.copy(Loc::Xmm(1), loc);
-            return Rm::Reg(1);
+    const fn double(loc: Loc, scratch: u8) -> u8 {
+        match loc {
+            Loc::Xmm(x) => x,
+            _ => scratch,
         }
-        self.rm(loc)
+    }
+
+    // An XMM register, a slot or a constant. General registers go through xmm1.
+    const fn double_source(loc: Loc) -> Loc {
+        match loc {
+            Loc::Reg(_) => Loc::Xmm(1),
+            loc => loc,
+        }
     }
 
     pub(super) fn float(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let home = self.homes.loc(v);
-        let out = match home {
-            Loc::Xmm(x) => x,
-            _ => 0,
-        };
-        let (mut a, mut b) = (a, b);
+        let out = Self::double(home, 0);
+        let (from, mut a, mut b) = (a, self.homes.loc(a), self.homes.loc(b));
         let opcode = match op {
             Bin::Float => {
-                let from = match self.homes.loc(a) {
-                    loc @ Loc::Slot(_) => self.rm(loc),
-                    _ => Rm::Reg(self.input(a, RAX)),
+                self.copy(home, Loc::Xmm(out));
+                let slot = matches!(a, Loc::Slot(_));
+                let rm = if slot {
+                    a
+                } else {
+                    Loc::Reg(self.input(from, RAX))
                 };
+                self.op(0x0f2a, out, self.rm(rm));
+                self.put([0xf2]);
                 // The conversion keeps the upper half. Clear it first.
                 self.encode(0x40, 0x0f57, out, Rm::Reg(out));
-                self.out.push(0xf2);
-                self.op(0x0f2a, out, from);
-                return self.copy(home, Loc::Xmm(out));
+                return self.copy(rm, a);
             }
             Bin::FAdd => 0x58,
             Bin::FMul => 0x59,
@@ -231,17 +258,14 @@ impl Code {
             Bin::FDiv => 0x5e,
             _ => 0x51, // sqrt, with both operands the same
         };
-        if matches!(op, Bin::FAdd | Bin::FMul) && self.homes.loc(b) == home {
+        if matches!(op, Bin::FAdd | Bin::FMul) && b == home {
             (a, b) = (b, a);
         }
-        let right = self.double_source(self.homes.loc(b));
-        let x = if self.homes.loc(b) == home && self.homes.loc(a) != home {
-            0
-        } else {
-            out
-        };
-        self.copy(Loc::Xmm(x), self.homes.loc(a));
-        self.sse(0xf2, opcode, x, right);
+        let right = Self::double_source(b);
+        let x = if b == home && a != home { 0 } else { out };
         self.copy(home, Loc::Xmm(x));
+        self.sse(0xf2, opcode, x, self.rm(right));
+        self.copy(Loc::Xmm(x), a);
+        self.copy(right, b);
     }
 }

@@ -197,7 +197,8 @@ fn validate_skipped_clauses_and_prioritize_syntax_errors() {
 
 #[cfg(test)]
 fn build(source: &str) -> Result<Vec<u8>> {
-    crate::compile("test.fn", source, std::time::Instant::now()).map(|out| out.0)
+    crate::compile("test.fn", source, std::time::Instant::now())
+        .map(|mut out| out.0.written().to_vec())
 }
 
 #[test]
