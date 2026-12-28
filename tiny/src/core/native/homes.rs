@@ -56,6 +56,9 @@ pub(super) const WORDS: u32 = {
     mask
 };
 
+/// The registers that each loop keeps for its own values.
+const SPARE: u32 = 8;
+
 /// Where the caller puts an argument.
 pub(super) fn argument(i: usize) -> Loc {
     REGS[..ARGS].get(i).map_or_else(
@@ -142,6 +145,27 @@ impl Homes {
         }
     }
 
+    fn spill(&mut self, v: Val) -> Loc {
+        self.frame += 8;
+        let loc = Loc::Slot(-self.frame);
+        self.values[v.index()].loc = loc;
+        loc
+    }
+
+    /// Find a home for a value from outside a loop that is read inside it.
+    /// Leave registers for the values that the loop computes.
+    pub(super) fn outside(&mut self, v: Val) {
+        let Home { loc, double, .. } = self.values[v.index()];
+        if loc == Loc::None {
+            let open = self.free & if double { DOUBLES } else { WORDS };
+            if open.count_ones() > SPARE {
+                self.take(v, 0);
+            } else {
+                self.spill(v);
+            }
+        }
+    }
+
     fn take(&mut self, v: Val, near: u8) -> Loc {
         let Home { hint, double, .. } = self.values[v.index()];
         let open = self.free & if double { DOUBLES } else { WORDS };
@@ -152,9 +176,7 @@ impl Homes {
         } else if open != 0 {
             31 - u8::try_from(open.leading_zeros()).unwrap()
         } else {
-            self.frame += 8;
-            self.values[v.index()].loc = Loc::Slot(-self.frame);
-            return self.values[v.index()].loc;
+            return self.spill(v);
         };
         let loc = if r < 16 {
             Loc::Reg(r)
@@ -170,8 +192,10 @@ impl Homes {
     /// Its last use hasn't been met yet unless it's read after the loop. If
     /// not, it can arrive in the register of a value from inside the loop.
     pub(super) fn arrive(&mut self, p: Val, v: Val, inside: bool, taken: &[Loc]) -> Loc {
-        let home = self.values[p.index()].loc;
-        let from = self.read(v, home.register().unwrap_or(0));
+        let Home {
+            loc: home, hint, ..
+        } = self.values[p.index()];
+        let from = self.read(v, home.register().unwrap_or(hint));
         if home != Loc::None || p == v {
             return self.values[p.index()].loc;
         }

@@ -118,13 +118,14 @@ impl Code {
                 self.data.len(),
             );
             self.frame = f.arity() > ARGS;
-            self.function(id, f);
-            if self.homes.frame != 0 && !self.frame {
-                // Its returns were written before it needed a frame.
+            if !self.function(id, f) {
                 self.out.rewind(mark.0);
                 self.calls.truncate(mark.1);
                 self.literals.truncate(mark.2);
                 self.data.truncate(mark.3);
+                self.arrivals.clear();
+                self.loops.clear();
+                self.restarts.clear();
                 self.frame = true;
                 self.function(id, f);
             }
@@ -246,7 +247,10 @@ impl Code {
         self.locate(list, index);
     }
 
-    fn function(&mut self, id: usize, f: &Ssa) {
+    // Stop and return false if the function needs a frame that its returns,
+    // Return false if the function turns out to need a frame. Its returns are
+    // already written without one, so the caller has to start over.
+    fn function(&mut self, id: usize, f: &Ssa) -> bool {
         self.homes.begin(f);
         self.returns.resize(f.blocks.len(), false);
         self.labels.resize(f.blocks.len(), 0);
@@ -285,9 +289,13 @@ impl Code {
             if let Some(l) = self.loops.pop_if(|l| l.header == index) {
                 self.arrivals.truncate(l.arrivals);
             }
+            if self.homes.frame != 0 && !self.frame {
+                return false;
+            }
             self.labels[index] = self.out.position();
         }
         self.start(f);
+        true
     }
 
     // Move the parameters to their homes and set up the frame.
@@ -439,20 +447,36 @@ impl Code {
         let mut used = 0_u32;
         let homes = &mut self.homes;
         let mut read = |v: Val| match v.index().checked_sub(first.index()) {
-            None => _ = homes.read(v, 0),
+            None => homes.outside(v),
             Some(p) if p < values.len() => used |= 1 << p.min(31),
             Some(_) => {}
         };
-        for (i, block) in f.blocks[header..=index].iter().enumerate() {
-            for (_, inst) in &f.code[block.range()] {
-                inst.inputs(&f.operands, &mut read);
-            }
-            match block.end {
-                End::Branch(v, ..) => read(v),
-                End::Jump(_, args) | End::Return(args) if header + i != index => {
-                    f.args(args).iter().copied().for_each(&mut read);
+        // Loops inside this one choose first.
+        for nested in [true, false] {
+            let mut inner = usize::MAX;
+            for i in (header..=index).rev() {
+                let block = &f.blocks[i];
+                if let End::Jump(to, _) = block.end
+                    && to.index() <= i
+                    && i != index
+                {
+                    inner = inner.min(to.index());
                 }
-                _ => {}
+                if (i >= inner) == nested {
+                    for (_, inst) in &f.code[block.range()] {
+                        inst.inputs(&f.operands, &mut read);
+                    }
+                    match block.end {
+                        End::Branch(v, ..) => read(v),
+                        End::Jump(_, args) | End::Return(args) if i != index => {
+                            f.args(args).iter().copied().for_each(&mut read);
+                        }
+                        _ => {}
+                    }
+                }
+                if i == inner {
+                    inner = usize::MAX;
+                }
             }
         }
         let arrivals = self.arrivals.len();

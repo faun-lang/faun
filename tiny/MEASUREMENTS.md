@@ -1,5 +1,38 @@
 # Native benchmark measurements
 
+## Registers for values that loops compute
+
+The back end that assigns registers in one backward walk gave registers to
+every value that a loop reads from outside before it reached the loop's
+own values. In NL-means the counter and index of the inner loop ended up
+on the stack. We now keep eight registers of each class for the loop's
+values. We also pass arguments of a recursive jump in the registers where
+the function starts, which removes copies from each step.
+
+We compared `87dd03e5` with this change on Linux x86-64. Callgrind counted
+instructions for 30 benchmarks at their `check` sizes. Their geometric mean
+fell to **0.959**. The largest increase was 1.4%, in Sudoku.
+
+Alignment alone changes the time of a small loop by several percent. We
+moved each program's code by 0 to 56 bytes in steps of 8, took the fastest
+run at each offset and averaged those eight times.
+
+| Program | Instructions | Time |
+|---|---:|---:|
+| NL-means | 0.735 | 0.41 |
+| Matmul | 0.724 | 0.61 |
+| Local Laplacian | 0.932 | 0.77 |
+| Bilateral grid | 0.969 | 0.88 |
+| Quicksort | 0.964 | 1.01 |
+| Sudoku | 1.014 | 1.01 |
+
+Quicksort still takes 1.09 times as long as with the back end before
+`19c5af805`, although it runs slightly fewer instructions.
+
+Compiling the 30 programs takes 0.35% more instructions. A function that
+needs a frame now starts over at once instead of after a full walk, which
+pays for most of the additional double writes.
+
 ## Ownership of nested lists and records
 
 Dijkstra and Graph both matched stock at one million vertices. Between
