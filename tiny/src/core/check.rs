@@ -8,28 +8,60 @@ pub(super) const BOOL: Ty = 1;
 pub(super) const U64: Ty = 2;
 pub(super) const RANGE: Ty = 3;
 pub(super) const NAT: Ty = 4;
-pub(super) const FLAGS: Ty = 5;
 pub(super) const FOUND: Ty = 6;
 pub(super) const DATA: Ty = 7;
 
 pub(super) const F64: Ty = 8;
-pub(super) const WORDS: Ty = 9;
-pub(super) const DOUBLES: Ty = 10;
-pub(super) const DWORDS: Ty = 11;
-pub(super) const LONGS: Ty = 12;
-pub(super) const RECORDS: Ty = 13;
+
 pub(super) const PAIR: Ty = 14;
 pub(super) const EMPTY: Ty = 15;
-pub(super) const RECORD: Ty = 16;
+
 pub(super) const TEXT: Ty = 17;
 pub(super) const TEXTS: Ty = 18;
 pub(super) const STATUS: Ty = 19;
 pub(super) const U32: Ty = 20;
 pub(super) const TUPLE: Ty = 21;
-// A missing index or list uses -1, outside the range of either payload.
+// A missing index, list or record uses -1, outside the range of these payloads.
 pub(super) const TRY_NAT: Ty = 22;
 pub(super) const TRY_WORDS: Ty = 23;
-pub(super) const LAST: Ty = TRY_WORDS;
+pub(super) const TRY_PAIR: Ty = 24;
+pub(super) const U16: Ty = 25;
+
+// Each nesting level has one slot per numeric or record layout.
+pub(super) const RECORD: Ty = 32;
+pub(super) const END_RECORD: Ty = RECORD + 31;
+pub(super) const WORDS: Ty = END_RECORD + 1;
+pub(super) const DOUBLES: Ty = WORDS + 1;
+pub(super) const DWORDS: Ty = WORDS + 2;
+pub(super) const LONGS: Ty = WORDS + 3;
+pub(super) const SHORTS: Ty = WORDS + 4;
+pub(super) const FLAGS: Ty = SHORTS + 1;
+pub(super) const RECORDS: Ty = FLAGS + 1;
+pub(super) const END_RECORDS: Ty = RECORDS + END_RECORD - RECORD;
+pub(super) const STRIDE: Ty = END_RECORDS + 1 - WORDS;
+pub(super) const END_LIST: Ty = WORDS + 4 * STRIDE - 1;
+pub(super) const ROWS: Ty = END_LIST + 1;
+pub(super) const TRY_RECORD: Ty = ROWS + 1;
+pub(super) const LAST: Ty = TRY_RECORD + END_RECORD - RECORD;
+
+pub(super) fn result(t: Ty) -> Option<Ty> {
+    Some(match t {
+        NAT => TRY_NAT,
+        WORDS => TRY_WORDS,
+        RECORD..=END_RECORD => t - RECORD + TRY_RECORD,
+        _ => return None,
+    })
+}
+
+pub(super) fn payload(t: Ty) -> Option<Ty> {
+    Some(match t {
+        TRY_NAT => NAT,
+        TRY_WORDS => WORDS,
+        TRY_RECORD..=LAST => t - TRY_RECORD + RECORD,
+        _ => return None,
+    })
+}
+const _: () = assert!(LAST < 254);
 
 pub(super) struct Types {
     parent: Vec<Ty>,
@@ -78,7 +110,7 @@ impl Types {
 
     pub(super) fn argument(&mut self, actual: Ty, expected: Ty) -> Option<()> {
         match (actual, expected) {
-            (INT, NAT) | (INT | NAT, U64 | U32) | (EMPTY, WORDS..=RECORDS) => Some(()),
+            (INT, NAT) | (INT | NAT, U64 | U32 | U16) | (EMPTY, WORDS..=END_LIST) => Some(()),
             _ => self.unify(actual, expected),
         }
     }
@@ -92,15 +124,18 @@ impl Types {
         if a != b {
             match a.max(b) {
                 NAT if a.min(b) == INT => (),
-                TRY_NAT | TRY_WORDS => return self.fail("incompatible result"),
+                TRY_NAT | TRY_WORDS | TRY_PAIR | TRY_RECORD..=LAST => {
+                    return self.fail("incompatible result");
+                }
                 TEXT..=STATUS => return self.fail("incompatible text or stream type"),
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
-                RECORD => return self.fail("expected a record"),
+                RECORD..=END_RECORD => return self.fail("expected a record"),
                 PAIR => return self.fail("expected a pair"),
-                RANGE..=FOUND | WORDS..=RECORDS | EMPTY => {
+                RANGE..=FOUND | WORDS..=ROWS | EMPTY => {
                     return self.fail("incompatible list types");
                 }
+                U16 => return self.fail("expected U16"),
                 U32 => return self.fail("expected U32"),
                 TUPLE => return self.fail("expected a tuple"),
                 U64 => return self.fail("expected U64"),
@@ -119,9 +154,19 @@ impl Types {
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
-            INT | NAT | BOOL | U32 | U64 | F64 | FOUND => (),
-            WORDS..=RECORDS | EMPTY | RECORD | TEXT..=STATUS | TRY_NAT | TRY_WORDS if lists => (),
-            RANGE..=DATA | WORDS..=RECORD | TUPLE | TRY_NAT | TRY_WORDS | TEXT..=STATUS => {
+            INT | NAT | BOOL | U16 | U32 | U64 | F64 | FOUND => (),
+            WORDS..=ROWS
+            | EMPTY
+            | RECORD..=END_RECORD
+            | TEXT..=STATUS
+            | TRY_NAT
+            | TRY_WORDS
+            | TRY_RECORD..=LAST
+                if lists =>
+            {
+                ()
+            }
+            ..=LAST => {
                 return self.fail("expected a scalar value");
             }
             _ => self.scalars.push((ty, lists)),
@@ -131,7 +176,7 @@ impl Types {
 
     pub(super) fn finish(&mut self) -> Option<()> {
         while let Some(t) = self.empty.pop() {
-            if !matches!(self.root(t), WORDS..=RECORDS | EMPTY) {
+            if !matches!(self.root(t), WORDS..=END_LIST | EMPTY) {
                 return self.fail("expected a list");
             }
         }
@@ -149,17 +194,20 @@ impl Types {
             return Some(a);
         }
         let (a, b) = (self.root(a), self.root(b));
-        if matches!((a, b), (EMPTY, WORDS..=RECORDS) | (WORDS..=RECORDS, EMPTY)) {
+        if matches!(
+            (a, b),
+            (EMPTY, TEXTS | WORDS..=END_LIST) | (TEXTS | WORDS..=END_LIST, EMPTY)
+        ) {
+            return Some(a.max(b));
+        }
+        if a.max(b) == ROWS && (END_RECORDS + 1..=END_LIST).contains(&a.min(b)) {
             return Some(a.min(b));
         }
         if matches!((a, b), (INT, NAT) | (NAT, INT)) {
             return Some(NAT);
         }
-        if matches!((a, b), (U32, INT | NAT) | (INT | NAT, U32)) {
-            return Some(U32);
-        }
-        if matches!((a, b), (U64, INT | NAT) | (INT | NAT, U64)) {
-            return Some(U64);
+        if let (INT | NAT, t @ (U16 | U32 | U64)) | (t @ (U16 | U32 | U64), INT | NAT) = (a, b) {
+            return Some(t);
         }
         if a != b {
             self.unify(a, b)?;
@@ -186,7 +234,7 @@ impl Types {
             self.scalar(operand)?;
             return Some((op, BOOL));
         }
-        let (op, ty) = if matches!(operand, U32 | U64) {
+        let (op, ty) = if matches!(operand, U16 | U32 | U64) {
             let unsigned = match op {
                 Bin::Div => Bin::UDiv,
                 Bin::Rem => Bin::URem,

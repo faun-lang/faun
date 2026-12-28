@@ -1,7 +1,6 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! A caller finishes a callee first when its result picks a representation.
 mod data;
-mod flags;
 mod host;
 mod lists;
 pub(super) mod loops;
@@ -101,7 +100,6 @@ struct Front<'a, 's> {
     constants: u16,
     initializing: bool,
     pending: bool,
-    flags: u128,
     lambdas: Vec<DefId>,
     variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
     captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
@@ -142,7 +140,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         constants: 0,
         initializing: false,
         pending: false,
-        flags: 0,
         lambdas: vec![],
         variants: vec![],
         captures: vec![],
@@ -256,7 +253,7 @@ impl<'a> Front<'a, '_> {
         }
         for (&a, &b) in prior.iter().zip(args) {
             match (a, b) {
-                (Arg::Data(crate::check::U32), Arg::Data(INT)) => (),
+                (Arg::Data(crate::check::U16 | crate::check::U32), Arg::Data(INT)) => (),
                 (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
                 _ if a == b => (),
                 _ => return None,
@@ -405,9 +402,13 @@ impl<'a> Front<'a, '_> {
                 _ => return self.types.fail("expected a pure callback signature"),
             }
         }
-        let result = if let Type::Pair(a, b) = sig.result {
+        let result = if let Type::Pair(a, b) | Type::TryPair(a, b) = sig.result {
             self.results.insert(id, (a.into(), b.into()));
-            PAIR
+            if matches!(sig.result, Type::Pair(..)) {
+                PAIR
+            } else {
+                crate::check::TRY_PAIR
+            }
         } else {
             resolve(sig.result, None)?
         };
@@ -535,13 +536,14 @@ impl<'a> Front<'a, '_> {
             return None;
         }
         let result = self.instances[id].result;
+        let ty = self.contextual_list((body, ty), result)?;
         self.types.unify(result, ty)?;
         let owned = self.owned(id)?;
         let pattern = file
             .data
             .filter(|_| d.second() != 0)
             .map(|t| (t.mask, t.fields));
-        if let Some(((a, _), (b, _))) = self.split((body, ty)) {
+        if let Some(((a, _), (b, _))) = self.parts((body, ty)) {
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);
         } else {
@@ -558,7 +560,7 @@ impl<'a> Front<'a, '_> {
         if owned != 0 {
             self.ssa.count_references(owned, pattern);
         }
-        if self.ssa.copies || self.flags != 0 {
+        if self.ssa.copies {
             self.updates(id)?;
         }
         if !self.pending && !constant {

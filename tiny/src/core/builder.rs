@@ -46,7 +46,7 @@ impl Builder {
 
     /// Return from the last block.
     pub(crate) fn finish<const N: usize>(&mut self, results: [Val; N]) {
-        let end = End::Return(self.arguments(&results));
+        let end = End::Return(self.arguments(results));
         let code = narrow(self.ssa.code.len());
         let block = self.current();
         block.end = end;
@@ -140,24 +140,22 @@ impl Builder {
     }
 
     #[inline]
-    fn arguments(&mut self, values: &[Val]) -> Args {
+    fn arguments(&mut self, values: impl IntoIterator<Item = Val>) -> Args {
         let start = self.ssa.operands.len();
-        for &v in values {
-            self.ssa.operands.push(v);
-        }
+        self.ssa.operands.extend(values);
         Args::new(start..self.ssa.operands.len())
     }
 
     pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty) -> Val {
-        let args = self.arguments(values);
+        let args = self.arguments(values.iter().copied());
         self.bind(Inst::Call(FunId::new(fun), args), ty)
     }
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
-        let args = self.arguments(values);
+        let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
     }
     pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
-        let args = self.arguments(fields);
+        let args = self.arguments(fields.iter().copied());
         self.bind(Inst::Alloc(args, mask), ty)
     }
 
@@ -256,20 +254,22 @@ impl Builder {
     /// the second starts, and the test comes just before the first.
     /// Return the first result. Any others follow it.
     #[inline]
-    pub(crate) fn join<const N: usize>(
+    pub(crate) fn join(
         &mut self,
         test: Val,
-        (yes, a): (BlockId, [Val; N]),
-        (no, b): (BlockId, [Val; N]),
-        types: [Ty; N],
+        (yes, a): (BlockId, impl IntoIterator<Item = Val>),
+        (no, b): (BlockId, impl IntoIterator<Item = Val>),
+        types: impl IntoIterator<Item = Ty>,
     ) -> Val {
         let right = self.ssa.blocks.len() - 1;
         let result = Val::new(self.ssa.repr.len());
         for ty in types {
             self.value(ty);
         }
-        let (a, b) = (self.arguments(&a), self.arguments(&b));
-        let join = self.open_block(narrow(N));
+        let (a, b) = (self.arguments(a), self.arguments(b));
+        debug_assert_eq!(a.len(), b.len());
+        debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
+        let join = self.open_block(narrow(a.len()));
         self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
         self.ssa.blocks[no.index() - 1].end = End::Jump(join, a);
         self.ssa.blocks[right].end = End::Jump(join, b);
@@ -291,12 +291,13 @@ impl Builder {
 
     /// Loop while the index is below `bound`. Return the header and the
     /// index. The carried values follow the index.
-    pub(crate) fn loop_start<const N: usize>(
+    pub(crate) fn loop_start(
         &mut self,
         bound: Val,
         zero: Val,
-        carried: [(Val, Ty); N],
+        carried: impl AsRef<[(Val, Ty)]>,
     ) -> (BlockId, Val) {
+        let carried = carried.as_ref();
         self.loops += 1;
         let start = self.ssa.operands.len();
         self.ssa.operands.push(zero);
@@ -304,10 +305,10 @@ impl Builder {
         let args = Args::new(start..self.ssa.operands.len());
         self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
         let index = self.value(INT);
-        for (_, ty) in carried {
+        for &(_, ty) in carried {
             self.value(ty);
         }
-        let header = self.open_block(narrow(1 + N));
+        let header = self.open_block(narrow(1 + carried.len()));
         let test = self.binary(Bin::Lt, index, bound, BOOL);
         let body = self.start();
         // The end of the loop sets the exit.
@@ -315,22 +316,22 @@ impl Builder {
         (header, index)
     }
 
-    pub(crate) fn loop_end<const N: usize>(
+    pub(crate) fn loop_end(
         &mut self,
         header: BlockId,
         index: Val,
-        carried: [Val; N],
+        carried: impl IntoIterator<Item = Val>,
     ) {
         let one = self.int(1);
         let next = self.binary(Bin::Add, index, one, INT);
         self.loop_jump(header, next, carried);
     }
 
-    pub(crate) fn loop_jump<const N: usize>(
+    pub(crate) fn loop_jump(
         &mut self,
         header: BlockId,
         next: Val,
-        carried: [Val; N],
+        carried: impl IntoIterator<Item = Val>,
     ) {
         let start = self.ssa.operands.len();
         self.ssa.operands.push(next);

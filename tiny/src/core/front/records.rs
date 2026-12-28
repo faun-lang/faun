@@ -1,83 +1,141 @@
 // A closed record has one word per field in declaration order.
 use super::{Arg, Front, Value};
 use crate::{
-    check::{INT, LONGS, RECORD, U64, WORDS},
-    ssa::{Host, Val},
+    check::{END_LIST, END_RECORD, RECORD, RECORDS, STRIDE, TEXT, TEXTS, Ty, WORDS},
+    ssa::{Host, Val, narrow, wide},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
-impl<'a> Front<'a, '_> {
-    pub(super) fn record(&mut self, next: u16) -> Option<Value> {
-        self.take(LBrace)?;
-        let fields = &self.frame.file.fields;
-        if fields.is_empty() {
-            return None;
+// One nibble per field. Low bits count list layers, bit 3 ends in a record.
+pub(super) fn shape(t: Ty) -> i64 {
+    match t {
+        TEXT | crate::check::TRY_WORDS => 1,
+        TEXTS => 2,
+        RECORD..=END_RECORD | crate::check::TRY_RECORD..=crate::check::LAST => 8,
+        WORDS..=END_LIST => {
+            let n = t - WORDS;
+            i64::from(1 + n / STRIDE) + if n % STRIDE >= RECORDS - WORDS { 8 } else { 0 }
         }
-        let mut values = [None; 14];
+        _ => 0,
+    }
+}
+
+impl<'a> Front<'a, '_> {
+    pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
+        self.take(LBrace)?;
+        let mut values = [("", (Val::new(0), 0)); 14];
+        let mut count = 0;
+        let mut spread = None;
         while self.kind() != RBrace {
             if self.take(Star).is_some() {
-                let source = self.typed(RECORD, next)?;
-                for (i, value) in values[..fields.len()].iter_mut().enumerate() {
-                    value.get_or_insert_with(|| self.ssa.field(source, i, fields[i].1));
-                }
+                let (v, t) = self.expr(next)?;
+                spread = Some((v, self.types.root(t)));
                 self.take(Comma);
                 break;
             }
             let name = self.take(Ident)?;
-            let i = fields.iter().position(|f| f.0 == name)?;
-            if self.take(Colon).is_none() {
-                self.frame.at -= 1; // A shorthand field reads the local of the same name.
-            }
-            let (v, t) = self.expr(next)?;
-            if !(fields[i].1 == U64 && matches!(t, INT | crate::check::NAT)) {
-                self.types.unify(fields[i].1, t)?;
-            }
-            if values[i].replace(v).is_some() {
+            if values[..count].iter().any(|x| x.0 == name) {
                 return None;
             }
+            if self.take(Colon).is_none() {
+                self.frame.at -= 1;
+            }
+            *values.get_mut(count)? = (name, self.expr(next)?);
+            count += 1;
             if self.take(Comma).is_none() {
                 break;
             }
         }
         self.take(RBrace)?;
-        let mask = fields.iter().rev().fold(0, |bits, &(_, t)| {
-            2 * bits + i64::from(matches!(t, WORDS..=LONGS))
-        });
+        let values = &values[..count];
+        let file = self.frame.file;
+        let ty = match (owner, spread) {
+            (Some(t), None) | (None, Some((_, t))) => t,
+            (Some(_), Some(_)) => return None,
+            (None, None) => {
+                let mut layouts = file.records.iter().enumerate().filter(|(i, fields)| {
+                    fields.len() == count
+                        && !file
+                            .methods
+                            .iter()
+                            .any(|m| m.ty == file.record_base + narrow(*i))
+                        && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
+                });
+                let (i, _) = layouts.next()?;
+                if layouts.next().is_some() {
+                    return None;
+                }
+                file.record_base + narrow(i)
+            }
+        };
+        let fields = self.fields(ty)?;
+        let mask = fields
+            .iter()
+            .rev()
+            .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
         let bitmap = self.ssa.int(mask);
-        let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
-        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], RECORD);
-        for (i, value) in values.into_iter().take(fields.len()).enumerate() {
+        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap], ty);
+        for (i, &(name, t)) in fields.iter().enumerate() {
+            let value = if let Some(&(_, (v, u))) = values.iter().find(|x| x.0 == name) {
+                let u = self.contextual_list((v, u), t)?;
+                self.types.argument(u, t)?;
+                count -= 1;
+                v
+            } else {
+                self.ssa.field(spread?.0, i, t)
+            };
             let at = self.ssa.int(i64::try_from(i).ok()?);
-            self.ssa.store(dst, at, value?);
+            self.ssa.store(dst, at, value);
         }
-        Some((dst, RECORD))
+        (count == 0).then_some((dst, ty))
     }
 
-    pub(super) fn project(&mut self, v: Val) -> Option<Value> {
+    fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+        self.files.iter().find_map(|file| {
+            file.records
+                .get(wide(t.checked_sub(file.record_base)?))
+                .map(Vec::as_slice)
+        })
+    }
+
+    pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         self.take(Dot)?;
         let name = self.take(Ident)?;
-        self.field(v, name)
+        if self.take(faun_syntax::lex::Kind::CallParen).is_some() {
+            let method = self.frame.file.methods.iter().find(|m| m.ty == t)?;
+            return self.call(*method.names.get(name)?, Some((v, t)), next);
+        }
+        self.field(v, t, name)
     }
 
-    fn field(&mut self, v: Val, name: &str) -> Option<Value> {
-        let fields = &self.frame.file.fields;
+    fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<Value> {
+        let fields = self.fields(t)?;
         let i = fields.iter().position(|f| f.0 == name)?;
         let ty = fields[i].1;
         Some((self.ssa.field(v, i, ty), ty))
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {
-        self.types.unify(t, RECORD)?;
+        let t = self.types.root(t);
         self.take(LBrace)?;
         let base = self.locals.len();
+        let mut seen = 0u16;
         while self.kind() != RBrace {
             if self.take(Star).is_some() {
                 self.take(RBrace)?;
                 return Some(());
             }
             let name = self.take(Ident)?;
+            let bit = 1 << self.fields(t)?.iter().position(|f| f.0 == name)?;
+            (seen & bit == 0).then_some(())?;
+            seen |= bit;
+            let (field, ty) = self.field(v, t, name)?;
+            let name = if self.take(Colon).is_some() {
+                self.take(Ident)?
+            } else {
+                name
+            };
             self.available(name, self.frame.outer)?;
-            let (field, ty) = self.field(v, name)?;
             if self.locals[base..].iter().any(|f| f.0 == name) {
                 return None;
             }
@@ -87,6 +145,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.take(RBrace)?;
-        (self.locals.len() - base == self.frame.file.fields.len()).then_some(())
+        (self.locals.len() - base == self.fields(t)?.len()).then_some(())
     }
 }

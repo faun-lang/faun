@@ -3,15 +3,95 @@
 .text
 table:
   .long arg_nat-table, print_nat-table, print_int-table, print_text-table
-  .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, copy_list-table
+  .long copy_list-table
   .long print_fixed-table, signed_div-table, unsigned_div-table
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
   .long cons-table, concat-table, slice-table
   .long swap-table, append-table
   .long round_word-table, integer_part-table
-  .long record-table, keep_record-table, keep_records-table, set_word-table
+  .long record-table, keep-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table, floor-table, sort-table
+
+# Round down and restore the caller's x87 rounding mode.
+floor:
+  mov [rsp-16], rdi
+  fnstcw [rsp-2]
+  mov ax, [rsp-2]
+  and ax, 0xf3ff
+  or ax, 0x400
+  mov [rsp-4], ax
+  fldcw [rsp-4]
+  fld qword ptr [rsp-16]
+  frndint
+  fstp qword ptr [rsp-16]
+  fldcw [rsp-2]
+  mov rax, [rsp-16]
+  ret
+
+# Stable bytewise radix sort. Move indices, then gather the original values
+# once. The key callback has put the keys in unsigned order.
+sort:
+  cmp qword ptr [rdi], 1
+  jbe copy_list
+  mov rbx, rdi
+  lea r12, [rsi+8]
+  mov rsi, [rdi]
+  call array
+  mov r14, rax
+  mov rsi, r13
+  call array
+  mov r9, rax
+  mov rcx, r13
+1:
+  dec rcx
+  mov [r14+rcx*8+8], rcx
+  jnz 1b
+  sub rsp, 2048
+  mov r10d, 8
+2:
+  mov rdi, rsp
+  xor eax, eax
+  mov ecx, 256
+  rep stosq
+  mov rcx, r13
+3:
+  dec rcx
+  movzx edx, byte ptr [r12+rcx*8]
+  inc qword ptr [rsp+rdx*8]
+  test rcx, rcx
+  jnz 3b
+  # Prefix sums give the next free slot in each bucket.
+4:
+  mov rdx, [rsp+rcx*8]
+  mov [rsp+rcx*8], rax
+  add rax, rdx
+  inc ecx
+  cmp ecx, 256
+  jb 4b
+  xor ecx, ecx
+5:
+  mov rdi, [r14+rcx*8+8]
+  movzx edx, byte ptr [r12+rdi*8]
+  mov rax, [rsp+rdx*8]
+  inc qword ptr [rsp+rdx*8]
+  mov [r9+rax*8+8], rdi
+  inc rcx
+  cmp rcx, r13
+  jb 5b
+  xchg r14, r9
+  inc r12
+  dec r10d
+  jnz 2b
+  add rsp, 2048
+6:
+  dec rcx
+  mov rdx, [r14+rcx*8+8]
+  mov rax, [rbx+rdx*8+8]
+  mov [r9+rcx*8+8], rax
+  jnz 6b
+  mov rax, r9
+  ret
 
 # Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.
 compare_f64:
@@ -246,63 +326,6 @@ failed:
   mov edi, 1
   mov eax, 60
   syscall
-
-# Boolean lists keep their length in the first word and one byte per value.
-repeat_bool:
-  mov r12, rdi
-  mov r13, rsi
-  add rsi, 8
-  jc failed
-  call allocate
-  mov [rdi], r13
-  mov rax, r12
-  mov r12, rdi
-  add rdi, 8
-  mov rcx, r13
-  rep stosb
-  mov rax, r12
-  ret
-set_bool:
-  mov rax, rdi
-  cmp rsi, [rdi]
-  jae 1f
-  mov [rdi+rsi+8], dl
-1:
-  ret
-get_bool:
-  mov rax, -1
-  cmp rsi, [rdi]
-  jae 1f
-  movzx eax, byte ptr [rdi+rsi+8]
-1:
-  ret
-count_true:
-  mov rcx, [rdi]
-  # Sum 16 flags at a time as distances from zero.
-  pxor xmm0, xmm0
-  pxor xmm2, xmm2
-  cmp rcx, 16
-  jb 2f
-1:
-  movdqu xmm1, [rdi+8]
-  psadbw xmm1, xmm2
-  paddq xmm0, xmm1
-  add rdi, 16
-  sub rcx, 16
-  cmp rcx, 16
-  jae 1b
-2:
-  movhlps xmm1, xmm0
-  paddq xmm0, xmm1
-  movq rax, xmm0
-  jrcxz 2f
-1:
-  movzx edx, byte ptr [rdi+rcx+7]
-  add rax, rdx
-  dec rcx
-  jnz 1b
-2:
-  ret
 
 # rax / r14 returns the quotient in rax and the remainder in r14.
 signed_div:
@@ -765,6 +788,7 @@ slice:
 # Records and short arrays have separate slabs. The first three words
 # of a page link to the next page, the first free slot and the pool.
 record:
+  mov esi, 136  # Shared slots hold the header and up to 14 fields.
   mov r13, rdi
   lea rdi, [r15-56]
 slab:
@@ -806,33 +830,48 @@ slab:
   pop r12
   jmp link_array
 
-keep_records:
-  mov rcx, [rdi]
-  jrcxz 2f
-1:
-  push rdi
-  mov rdi, [rdi+rcx*8]
-  call keep_record
-  pop rdi
-  loop 1b
-2:
-  ret
-
-# Mark the low bit of the link until restore visits the allocation.
-keep_record:
+# Mark the low bit of each allocation link until restore visits it.
+# Static and frozen data can only refer to other permanent allocations.
+keep:
+  cmp rdi, -1
+  je 4f
+  cmp qword ptr [rdi-8], -1
+  je 4f
   or byte ptr [rdi-8], 1
-  mov rax, [rdi]
+  cmp esi, 1
+  je 4f
+  mov rcx, [rdi]
+  cmp esi, 8
+  je 2f
+  dec esi
 1:
-  test rax, rax
+  jrcxz 4f
+  push rcx
+  push rdi
+  push rsi
+  mov rdi, [rdi+rcx*8]
+  call keep
+  pop rsi
+  pop rdi
+  pop rcx
+  loop 1b
+  ret
+2:
+  jrcxz 4f
+  add rdi, 8
+  mov esi, ecx
+  and esi, 15
   jz 3f
-  bsf rdx, rax
-  btr rax, rdx
-  mov rdx, [rdi+rdx*8+8]
-  cmp qword ptr [rdx-8], -1  # static list
-  je 1b
-  or byte ptr [rdx-8], 1
-  jmp 1b
+  push rcx
+  push rdi
+  mov rdi, [rdi]
+  call keep
+  pop rdi
+  pop rcx
 3:
+  shr rcx, 4
+  jmp 2b
+4:
   ret
 
 from_ascii:

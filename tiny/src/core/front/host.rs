@@ -2,7 +2,7 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, Value};
 use crate::check::Ty;
-use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U64, WORDS};
+use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U16, U32, U64, WORDS};
 use crate::facts::Op;
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::ty;
@@ -41,6 +41,44 @@ impl Front<'_, '_> {
         Some(())
     }
 
+    pub(super) fn each(&mut self, host: &str, v: Val, t: Ty) -> Option<()> {
+        let t = self.types.root(t);
+        matches!(t, WORDS..=crate::check::END_LIST | TEXTS).then_some(())?;
+        let item = super::loops::item(t)?;
+        self.expect_method(ty::LIST, Op::Each)?;
+        let n = self.bound(v);
+        let zero = self.ssa.int(0);
+        let (header, i) = self.ssa.loop_start(n, zero, []);
+        let x = self.ssa.read(v, i, item);
+        let base = self.locals.len();
+        self.take(Bar)?;
+        self.pattern((x, item))?;
+        self.take(Bar)?;
+        let group = self.take(LParen).is_some();
+        if group {
+            self.bindings(EXPR_DEPTH)?;
+        }
+        (self.take(Ident)? == host).then_some(())?;
+        let op = self.method(ty::HOST)?;
+        self.print_call(op)?;
+        if group {
+            self.take(RParen)?;
+        }
+        self.locals.truncate(base);
+        self.end_args()?;
+        self.ssa.loop_end(header, i, []);
+        Some(())
+    }
+
+    pub(super) fn print_call(&mut self, op: Op) -> Option<()> {
+        matches!(op, Op::Print | Op::Println).then_some(())?;
+        self.print()?;
+        if op == Op::Println {
+            self.write("\n");
+        }
+        self.end_args()
+    }
+
     pub(super) fn print(&mut self) -> Option<()> {
         if self.take(KwIf).is_none() {
             return self.print_value();
@@ -53,6 +91,32 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         self.print_value()?;
         self.ssa.join(test, (yes, []), (no, []), []);
+        Some(())
+    }
+
+    // Stream a literal list directly. A formatted float need not become a string.
+    pub(super) fn print_lines(&mut self) -> Option<()> {
+        use faun_syntax::lex::Kind::{LBracket, RBracket};
+        if self.kind() != LBracket {
+            let list = self.typed(TEXTS, EXPR_DEPTH)?;
+            let n = self.bound(list);
+            let zero = self.ssa.int(0);
+            let (header, i) = self.ssa.loop_start(n, zero, []);
+            let line = self.ssa.read(list, i, TEXT);
+            self.ssa.host(Host::WriteBytes, &[line], U64);
+            self.write("\n");
+            self.ssa.loop_end(header, i, []);
+            return Some(());
+        }
+        self.take(LBracket)?;
+        while self.kind() != RBracket {
+            self.print_value()?;
+            self.write("\n");
+            if self.take(Comma).is_none() {
+                break;
+            }
+        }
+        self.take(RBracket)?;
         Some(())
     }
 
@@ -96,7 +160,7 @@ impl Front<'_, '_> {
                 self.take(InterpolationEnd)?;
                 let print = match t {
                     TEXT => Host::WriteBytes,
-                    U64 => Host::PrintNat,
+                    U16 | U32 | U64 => Host::PrintNat,
                     _ => {
                         self.types.unify(t, INT)?;
                         Host::PrintInt
@@ -109,7 +173,9 @@ impl Front<'_, '_> {
                 if t == TEXT {
                     v
                 } else {
-                    let signed = self.ssa.bind(Inst::Num(i64::from(t != U64)), BOOL);
+                    let signed = self
+                        .ssa
+                        .bind(Inst::Num(i64::from(print == Host::PrintInt)), BOOL);
                     self.ssa.host(Host::NumberText, &[v, signed], TEXT)
                 }
             };

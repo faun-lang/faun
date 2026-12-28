@@ -1,8 +1,8 @@
 //! Check finished SSA in tests, where every caller and callee is available.
 use super::{
     check::{
-        BOOL, DATA, EMPTY, F64, FLAGS, FOUND, INT, LAST, NAT, RANGE, RECORD, RECORDS, STATUS, TEXT,
-        TEXTS, TRY_NAT, TRY_WORDS, Ty, U32, U64, WORDS,
+        BOOL, DATA, EMPTY, END_RECORD, F64, FOUND, INT, LAST, NAT, RANGE, RECORD, ROWS, STATUS,
+        TEXT, TEXTS, TRY_NAT, TRY_RECORD, TRY_WORDS, Ty, U16, U32, U64, WORDS, payload,
     },
     front::{self, loops::item},
     modules,
@@ -55,11 +55,12 @@ fn ensure(ok: bool, error: impl FnOnce() -> String) -> Check {
 
 /// Whether a value of one type can be used as another. All integers are one
 /// machine word, a string is a list of its bytes, and an empty list has no
-/// item type.
+/// item type. `ROWS` is a list of such lists.
 fn fits(actual: Ty, expected: Ty) -> bool {
     let layout = |t| match t {
-        INT | BOOL | U64 | NAT | U32 | RANGE | FOUND | STATUS | TRY_NAT => INT,
+        INT | BOOL | U64 | NAT | U16 | U32 | RANGE | FOUND | STATUS | TRY_NAT => INT,
         WORDS | TEXT | TRY_WORDS => WORDS,
+        TRY_RECORD..=LAST => payload(t).unwrap(),
         t => t,
     };
     let (a, b) = (layout(actual), layout(expected));
@@ -68,10 +69,17 @@ fn fits(actual: Ty, expected: Ty) -> bool {
         || expected == ANY
         || a == EMPTY && list(b)
         || b == EMPTY && list(a)
+        || a == ROWS && item(b).is_some_and(list)
+        || b == ROWS && item(a).is_some_and(list)
 }
 
 const fn list(t: Ty) -> bool {
-    matches!(t, WORDS..=RECORDS | EMPTY | TEXT | TEXTS | TRY_WORDS)
+    matches!(t, WORDS..=ROWS | EMPTY | TEXT | TEXTS | TRY_WORDS)
+}
+
+/// A successful result has the representation of its payload.
+fn record(t: Ty) -> bool {
+    matches!(payload(t).unwrap_or(t), RECORD..=END_RECORD)
 }
 
 const ANY: Ty = LAST + 1;
@@ -86,10 +94,6 @@ fn signature(routine: Host) -> (&'static [Ty], Ty) {
         Host::PrintText => (&[WORDS, INT], INT),
         Host::PrintFixed => (&[F64, INT], INT),
         Host::WriteBytes => (&[WORDS], INT),
-        Host::Repeat => (&[BOOL, INT], FLAGS),
-        Host::Set => (&[FLAGS, INT, BOOL], FLAGS),
-        Host::Get => (&[FLAGS, INT], FOUND),
-        Host::Count => (&[FLAGS], INT),
         Host::Copy | Host::Slice => (&[LIST], LIST),
         Host::RepeatWord => (&[ITEM, INT], LIST),
         Host::Array => (&[INT, INT], LIST),
@@ -98,12 +102,11 @@ fn signature(routine: Host) -> (&'static [Ty], Ty) {
         Host::Swap | Host::Sublist => (&[LIST, INT, INT], LIST),
         Host::Append => (&[LIST, ITEM], LIST),
         Host::SetWord => (&[LIST, INT, ITEM], LIST),
-        Host::Flatten => (&[WORDS], LIST),
+        Host::Sort => (&[LIST, WORDS], LIST),
         Host::Checkpoint => (&[], INT),
         Host::Restore => (&[INT, ANY, ANY], INT),
-        Host::RecordAlloc => (&[INT, INT], RECORD),
-        Host::KeepRecord => (&[RECORD], INT),
-        Host::KeepRecords => (&[RECORDS], INT),
+        Host::Keep => (&[ANY, INT], INT),
+        Host::Floor => (&[F64], F64),
         Host::RoundWord => (&[INT], F64),
         Host::IntegerPart => (&[F64, INT, BOOL], INT),
         Host::RotateRight => (&[U32, INT], U32),
@@ -112,6 +115,9 @@ fn signature(routine: Host) -> (&'static [Ty], Ty) {
         Host::SplitText => (&[TEXT, TEXT], TEXTS),
         Host::HexText | Host::ReadLine => (&[WORDS], TEXT),
         Host::ReadAll => (&[WORDS], WORDS),
+        // `Program::fits` compares the two types.
+        Host::Flatten => (&[ANY], LIST),
+        Host::RecordAlloc => (&[INT], ANY),
         Host::Divide | Host::UDivide | Host::Freeze | Host::CompareF64 => {
             unreachable!("only the back end calls {routine:?}")
         }
@@ -172,6 +178,16 @@ impl Ssa {
     fn number(&self, v: Val, n: i64) -> bool {
         let num = |&(x, inst): &_| x == v && matches!(inst, Inst::Num(k) if k == n);
         self.code.iter().any(num)
+    }
+
+    /// Whether a value is only the new item of a list.
+    fn replaces(&self, item: Val) -> bool {
+        self.code.iter().all(|&(_, inst)| {
+            let mut uses = 0;
+            inst.inputs(&self.operands, |x| uses += usize::from(x == item));
+            let set = matches!(inst, Inst::Host(Host::SetWord, args) if self.args(args)[2] == item);
+            uses == usize::from(set)
+        })
     }
 
     /// Whether a list only collects the lists of a `flat_map`.
@@ -255,7 +271,9 @@ impl Program {
                     defined(&known, v)?;
                     // The start of a sum of doubles is the integer 0.
                     let zero = f.ty(p) == F64 && f.number(v, 0);
-                    ensure(fits(f.ty(v), f.ty(p)) || zero, || {
+                    // An update of a missing item passes its index, which SetWord ignores.
+                    let unused = fits(f.ty(v), INT) && f.replaces(p);
+                    ensure(fits(f.ty(v), f.ty(p)) || zero || unused, || {
                         format!(
                             "passes {v:?} of type {} as {p:?} of type {}",
                             f.ty(v),
@@ -291,23 +309,23 @@ impl Program {
     fn fits(&self, f: &Ssa, v: Val, inst: Inst) -> bool {
         let is = |x: Val, t: Ty| fits(f.ty(x), t);
         match inst {
-            Inst::Num(n) => {
-                is(v, INT) || is(v, F64) || n == 0 && is(v, DATA) || n == -1 && f.ty(v) == TRY_WORDS
-            }
+            // An error is -1 in the first word. Any second word is an unused 0.
+            Inst::Num(-1) if record(f.ty(v)) || list(f.ty(v)) => true,
+            Inst::Num(n) => n == 0 || is(v, INT) || is(v, F64),
             Inst::Argc => is(v, INT),
             Inst::Literal(..) => list(f.ty(v)),
-            Inst::Length(x) => (list(f.ty(x)) || is(x, FLAGS)) && is(v, INT),
+            Inst::Length(x) => list(f.ty(x)) && is(v, INT),
             Inst::Read(list, at) => is(at, INT) && item(f.ty(list)).is_some_and(|t| is(v, t)),
             Inst::Store(to, at, x) => {
                 // Slot -1 is the length. A record's fields have their own types.
                 let fits = match item(f.ty(to)) {
                     _ if f.number(at, -1) => is(x, INT),
-                    None => f.ty(to) == RECORD,
+                    None => record(f.ty(to)),
                     Some(t) => is(x, t) || list(f.ty(x)) && f.flattens(to),
                 };
                 fits && is(at, INT)
             }
-            Inst::Field(x, _) => matches!(f.ty(x), RECORD | DATA),
+            Inst::Field(x, _) => record(f.ty(x)) || f.ty(x) == DATA,
             Inst::Alloc(args, mask) => {
                 let field = |(i, &x)| is(x, if mask >> i & 1 == 1 { DATA } else { INT });
                 f.args(args).iter().enumerate().all(field) && is(v, DATA)
@@ -315,9 +333,9 @@ impl Program {
             Inst::Retain(x) | Inst::Release(x) | Inst::Recycle(x) => is(x, DATA),
             Inst::Binary(op, a, b) => match op {
                 _ if op.condition().is_some() => {
-                    // A missing line is 0 and a missing list or a failed read is -1.
-                    let missing =
-                        matches!(f.ty(a), TEXT | TRY_WORDS) && (f.number(b, 0) || f.number(b, -1));
+                    // A missing line is 0. A missing list or record and a failed read are -1.
+                    let pointer = record(f.ty(a)) || list(f.ty(a));
+                    let missing = pointer && f.number(b, -1) || f.ty(a) == TEXT && f.number(b, 0);
                     is(v, BOOL) && (is(a, INT) && is(b, INT) || is(a, F64) && is(b, F64) || missing)
                 }
                 Bin::Float => is(a, INT) && is(v, F64),
@@ -333,7 +351,17 @@ impl Program {
                     t => t,
                 };
                 let args = f.args(args);
-                args.len() == params.len()
+                let related = match routine {
+                    // A flat_map collects lists as words.
+                    Host::Flatten => {
+                        let lists = f.ty(args[0]);
+                        lists == WORDS || item(lists).is_some_and(|t| is(v, t))
+                    }
+                    Host::RecordAlloc => record(f.ty(v)),
+                    _ => true,
+                };
+                related
+                    && args.len() == params.len()
                     && args.iter().zip(params).all(|(&x, &t)| is(x, expected(t)))
                     && if result == LIST {
                         list(f.ty(v))
