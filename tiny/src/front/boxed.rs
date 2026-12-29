@@ -40,6 +40,8 @@ pub(super) struct Attempts {
     pub(super) sure: Vec<Value>,
     /// What the nearest caller with a known result returns.
     pub(super) expected: Ty,
+    /// Whether we are inside a right operand that can be skipped.
+    pub(super) skipped: bool,
 }
 
 /// Whether each member of a value has a word of its own.
@@ -456,6 +458,7 @@ impl<'a> Front<'a, '_> {
 
     /// The value in a result before `?`.
     pub(super) fn attempt(&mut self, value: Value) -> Option<Value> {
+        (!self.attempts.skipped).then_some(())?;
         let (value, error) = self.halves(value)?;
         let code = self.code(value)?;
         let test = self.succeeds(code, true);

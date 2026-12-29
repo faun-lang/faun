@@ -1533,7 +1533,10 @@ fn operand(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<Value, ()> 
 fn right(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<(Value, Checks), ()> {
     let mut reader = Reader::new(f, next).ok_or(())?;
     let op = infix.op;
+    let skipped = reader.front.attempts.skipped;
+    reader.front.attempts.skipped |= matches!(op, BinaryOp::And | BinaryOp::Or);
     let value = infix.right(&mut reader)?;
+    reader.front.attempts.skipped = skipped;
     let conflicts = |other| faun_syntax::have_no_order(op, other);
     if reader.previous.is_some_and(conflicts) {
         return Err(());
