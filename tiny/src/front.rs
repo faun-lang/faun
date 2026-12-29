@@ -368,7 +368,7 @@ impl<'a, 's> Front<'a, 's> {
                 for &t in sig.args {
                     args.push(match t {
                         Type::Pair(a, b) => Arg::Pair(a.into(), b.into()),
-                        Type::Callback(..) => continue 'body,
+                        Type::Callback(..) | Type::Record | Type::Tuple(..) | Type::TryPair(..) => continue 'body,
                         _ => Arg::Data(self.resolve(&sig, t, None, &mut vec![])?),
                     });
                 }
