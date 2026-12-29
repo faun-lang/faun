@@ -5,7 +5,7 @@ use super::{
     argument,
 };
 use faun_tiny::Emitter;
-use faun_tiny::ssa::{Bin, End, FunId, Inst, Repr, Ssa, Val, literal, narrow, wide};
+use faun_tiny::ssa::{Bin, FunId, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
 impl Emitter for Code {
     fn function(&mut self, id: FunId, f: &Ssa) {
@@ -18,14 +18,8 @@ impl Emitter for Code {
             self.constants.push(id);
         }
         if f.arity() != 1 || self.carry(id, f).is_none() {
-            // A straight-line body fits without a frame if every value can
-            // have its own register. Loops reserve registers for the body.
-            self.frame = f.arity() > ARGS
-                || f.repr.len() > REGS.len()
-                || f.blocks
-                    .iter()
-                    .enumerate()
-                    .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
+            // No value can spill if every value can have its own register.
+            self.frame = f.arity() > ARGS || f.repr.len() > REGS.len();
             self.body(f);
             self.functions[id].1 = self.homes.written;
         }

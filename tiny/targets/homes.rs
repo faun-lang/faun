@@ -192,7 +192,7 @@ impl Homes {
         let Home { loc, ty, .. } = self.values[v.index()];
         if loc == Loc::None {
             let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
-            if open.count_ones() > SPARE {
+            if self.values.len() <= REGS.len() || open.count_ones() > SPARE {
                 self.take(v, 0);
             } else {
                 self.spill(v);
