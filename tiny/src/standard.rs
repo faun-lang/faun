@@ -21,6 +21,10 @@ pub(crate) struct Module {
     pub(crate) imports: &'static [(usize, &'static str)],
     pub(crate) source: &'static str,
     pub(crate) tokens: &'static [Token],
+    /// The tokens, with one name in place of each function's body.
+    pub(crate) outline: &'static [Token],
+    /// Where each lambda starts and ends, and how many parameters it has.
+    pub(crate) lambdas: &'static [(u32, u32, u16)],
 }
 
 #[derive(Debug, PartialEq, Eq)]
