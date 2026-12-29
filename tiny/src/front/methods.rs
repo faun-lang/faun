@@ -301,8 +301,14 @@ impl Front<'_, '_> {
         let name = self.take(Ident)?;
         self.eat(CallParen)?;
         let ty = self.types.root(t);
-        let entry = self.numeric_entry(ty, name)?;
-        self.numeric_operation(entry, (v, ty), next)
+        if let Some(entry) = self.numeric_entry(ty, name) {
+            return self.numeric_operation(entry, (v, ty), next);
+        }
+        // An Int method can settle a numeral before it defaults to Nat.
+        (ty == NUM || self.types.undecided(ty)).then_some(())?;
+        let entry = crate::standard::lookup(ty::INT, name)?;
+        self.types.unify(ty, INT)?;
+        self.numeric_operation(entry, (v, INT), next)
     }
 
     /// Call a method of a number whose first argument is already read.
