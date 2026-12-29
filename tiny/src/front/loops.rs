@@ -975,7 +975,7 @@ impl Front<'_, '_> {
             TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
                 let method = self.frame.tokens[self.frame.at - 1].kind == CallParen;
                 let x = self.expr(next)?;
-                if method && self.frame.id != 0 && !self.frame.file.in_library() {
+                if method && self.frame.fixed != u64::MAX {
                     self.ssa.bounds.push((receiver, op, x.1));
                 }
                 self.eat(Comma)?;

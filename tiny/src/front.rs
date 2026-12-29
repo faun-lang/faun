@@ -819,11 +819,14 @@ impl<'a, 's> Front<'a, 's> {
         let members = self.members.len();
         let (file, d) = self.definition(self.instances[id].def);
         self.begin_function(id, file, d)?;
+        if id == 0 || d.signature != 0 || file.in_library() {
+            self.frame.fixed = u64::MAX;
+        }
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
-        if d.signature == 0 && self.ssa.bounds.len() > 1 {
+        if self.ssa.bounds.len() > 1 {
             self.check_bounds()?;
         }
         self.returns_declared((file, d), value)?;
