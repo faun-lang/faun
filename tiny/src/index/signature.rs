@@ -57,6 +57,7 @@ pub(crate) struct Signature<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Type {
     Data(u16),
+    Record, // a record parameter with more fields
     Pair(u16, u16),
     Tuple(u16, u16),
     TryPair(u16, u16),
@@ -713,6 +714,7 @@ impl<'a> Index<'a> {
             let returns = i == args.len();
             self.fallible = !self.errors.is_empty();
             self.signatures[start + i] = match tree[id] {
+                ast::Type::Record { open: true, .. } if !returns => Type::Record,
                 _ if returns && terminal => Type::Data(U8.try_into().ok()?),
                 ast::Type::Named { .. } if let Some(t) = self.try_pair(tree, id, returns) => t,
                 ast::Type::Tuple { members, .. }

@@ -282,3 +282,22 @@ main!(h) -> (
   b = {after: 2, before: 1}
   h.exit!(if a < b then 1 else 0)
 )
+
+# error: this type has no compare method
+Size : [Small, Large]
+main!(h) -> h.exit!(if Small < Large then 1 else 0)
+
+# error: expected a record at main.fn:3:29
+Counter : {count: Nat}.(
+  of(count) -> Counter({count})
+  count(counter) -> counter.count
+)
+main!(host) -> host.exit!(U8.wrap(Counter.count({count: 3})))
+
+# error: expected a record at main.fn:5:14
+Point : {x: Nat, y: Nat}.(
+  of(x, y) -> Point({x, y})
+)
+
+x_of(v) -> v.x
+main!(h) -> h.exit!(U8.wrap(x_of(Point.of(1, 2))))

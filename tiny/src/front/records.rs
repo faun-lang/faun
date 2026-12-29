@@ -208,7 +208,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn wrapped_record(&self, name: &str) -> Option<Ty> {
         let file = self.frame.file;
         let ty = file.scalar(name)?;
-        let declared = self.home(ty)?.methods.iter().any(|m| m.ty == ty);
+        let declared = self.declared_type(ty).is_some();
         (declared && !file.prelude.sealed.contains(&ty)).then_some(ty)
     }
 
@@ -216,7 +216,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn converted(&mut self, value: Value, owner: Option<Ty>) -> Option<Value> {
         self.resolve_argument(value)?;
         let layout = self.types.layout(value.1);
-        let declared = self.home(layout)?.methods.iter().any(|m| m.ty == layout);
+        let declared = self.declared_type(layout).is_some();
         (declared == owner.is_none()).then_some(())?;
         let mut values = Vec::new();
         for &(name, _) in self.fields(layout)? {
@@ -521,8 +521,51 @@ impl<'a> Front<'a, '_> {
             let def = self.method_named(owner, name)?;
             return self.call(def, Some((v, t)), next);
         }
+        self.check_receiver(v, t, name)?;
         let mut shape = self.named_shape(t);
         Some(self.field(shape.as_mut(), (v, t), name)?.1)
+    }
+
+    /// Reading p.x on an unsigned parameter asks for a record. Within
+    /// Point it asks for a Point if Point declares x.
+    fn check_receiver(&mut self, v: Val, t: Ty, name: &str) -> Option<()> {
+        let frame = &self.frame;
+        let file = frame.file;
+        if frame.arity == 0
+            || frame.inline.is_some()
+            || file.in_library()
+            || file.methods.is_empty() && file.prelude.types.is_empty()
+        {
+            return Some(());
+        }
+        let instance = &self.instances[frame.id];
+        let (_, d) = self.definition(instance.def);
+        if file.tokens[d.start()].kind != Ident {
+            return Some(());
+        }
+        let Some(i) = self.locals[frame.outer..]
+            .iter()
+            .take(d.arity())
+            .position(|l| l.2 == v)
+        else {
+            return Some(());
+        };
+        let layout = self.types.layout(t);
+        if file
+            .signature(d)
+            .is_some_and(|s| !matches!(s.args[i], super::Type::Variable(..)))
+        {
+            return Some(());
+        }
+        if let Some(m) = file.methods.iter().find(|m| m.body.contains(&d.start()))
+            && self.fields(m.ty)?.iter().any(|f| f.0 == name)
+        {
+            return self.types.unify(layout, m.ty);
+        }
+        if self.declared_type(layout).is_some() {
+            return self.types.fail("expected a record");
+        }
+        Some(())
     }
 
     /// The field of a record, or of the constructor `shape` if there is one.

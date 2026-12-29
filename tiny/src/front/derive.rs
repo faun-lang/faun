@@ -327,6 +327,11 @@ impl<'a> Front<'a, '_> {
             if derived == Derived::Compare && (NAMED..RESULT).contains(&template) {
                 return self.types.fail("an anonymous record has no order");
             }
+            if derived == Derived::Compare
+                && self.declared_type(template).is_some_and(|m| !m.ordered)
+            {
+                return self.types.fail("this type has no compare method");
+            }
             let all: Vec<_> = self.constructors(template).collect();
             if all.is_empty() {
                 let fields = self.fields(t)?.iter().enumerate();

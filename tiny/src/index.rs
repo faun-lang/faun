@@ -44,6 +44,7 @@ pub(crate) struct Methods<'a> {
     start: usize,
     pub(crate) ty: Ty,
     pub(crate) body: Range<usize>,
+    pub(crate) ordered: bool,
     pub(crate) names: FxHashMap<&'a str, DefId>,
 }
 
@@ -1023,25 +1024,32 @@ impl<'a> Index<'a> {
             return Ok(());
         };
         // Methods share the file's definition IDs with ordinary functions.
-        let begin = *cursor;
-        let names = std::mem::take(&mut self.names);
+        self.methods.push(Methods {
+            name,
+            start: self.tokens.partition_point(|t| t.start < d.name.0.start),
+            ty,
+            body: *cursor..*cursor,
+            names: std::mem::take(&mut self.names),
+            ordered: false,
+        });
         let (mut signature, mut more) = (None, false);
+        let mut ordered = false;
         for method in &tree[d.methods] {
             match method {
-                MethodItem::Signature(s) => signature = Some(*s),
+                MethodItem::Signature(s) => {
+                    ordered |= s.name.text(self.source) == "compare";
+                    signature = Some(*s);
+                }
                 MethodItem::Clause(c) => {
                     more = self.clause(batch, cursor, c, signature.take(), more)?;
                 }
                 _ => (),
             }
         }
-        self.methods.push(Methods {
-            name,
-            start: self.tokens.partition_point(|t| t.start < d.name.0.start),
-            ty,
-            body: begin..*cursor,
-            names: std::mem::replace(&mut self.names, names),
-        });
+        let methods = self.methods.last_mut().unwrap();
+        methods.body.end = *cursor;
+        methods.ordered = ordered;
+        std::mem::swap(&mut methods.names, &mut self.names);
         Ok(())
     }
 

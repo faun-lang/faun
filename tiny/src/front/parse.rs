@@ -1577,9 +1577,7 @@ impl Front<'_, '_> {
             return self.ordering(op, left, b);
         }
         let template = self.types.template(left.1);
-        if let Some(home) = self.home(template)
-            && let Some(owner) = home.methods.iter().find(|m| m.ty == template)
-        {
+        if let Some(owner) = self.declared_type(template) {
             let name = match op {
                 Bin::Add => "add",
                 Bin::Sub => "sub",

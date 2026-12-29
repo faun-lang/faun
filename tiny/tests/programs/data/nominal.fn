@@ -1,0 +1,17 @@
+Point : {x: Nat, y: Nat}.(
+  of(x, y) -> Point({x, y})
+  read(p) -> p.x
+  field : {x: Nat, y: Nat} -> Nat
+  field(p) -> p.x
+)
+Size : [Small, Large].(
+  compare : (Size, Size) -> Order
+)
+x_of : {x: Nat, *} -> Nat
+x_of(p) -> p.x
+main!(h) -> (
+  p = Point.of(3, 4)
+  q = {x: 5, y: 6}
+  h.println!("${p.read()} ${Point.field(q)} ${x_of(q)} ${Small < Large}")
+  h.exit!(0)
+)

@@ -416,10 +416,13 @@ impl<'a, 's> Front<'a, 's> {
         all.iter().filter(move |c| c.ty == t)
     }
 
+    fn declared_type(&self, t: Ty) -> Option<&'a crate::index::Methods<'a>> {
+        self.home(t)?.methods.iter().find(|m| m.ty == t)
+    }
+
     /// The method of a type that the program or the library declares.
     fn method_named(&self, t: Ty, name: &str) -> Option<DefId> {
-        let methods = self.home(t)?.methods.iter().find(|m| m.ty == t)?;
-        methods.names.get(name).copied()
+        self.declared_type(t)?.names.get(name).copied()
     }
 
     fn external(&self, id: DefId) -> (&'a Index<'a>, Def) {

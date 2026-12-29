@@ -1,5 +1,6 @@
 //! Match a declaration to one specialization and check its callbacks.
 use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops};
+use crate::check::{END_RECORD, RECORD};
 use crate::index::{Bound, Index, Signature};
 
 /// What each type variable of a signature stands for, if known.
@@ -153,6 +154,13 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Ty> {
         match ty {
             Type::Data(t) => Some(Ty::from(t)),
+            Type::Record => {
+                let t = self.types.layout(actual?);
+                if self.declared_type(t).is_some() || !(RECORD..=END_RECORD).contains(&t) {
+                    return self.types.fail("expected a record");
+                }
+                actual
+            }
             Type::Variable(name, list) => {
                 let i = usize::from(name);
                 if i >= bindings.len() {
