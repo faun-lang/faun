@@ -691,14 +691,7 @@ impl<'a> Front<'a, '_> {
             return Some(local);
         }
         let f = &self.frame;
-        let def = f
-            .file
-            .methods
-            .iter()
-            .find(|m| m.body.contains(&f.at.saturating_sub(1)))
-            .and_then(|m| m.names.get(name))
-            .or_else(|| f.file.names.get(name))?;
-        self.named(*def)
+        self.named(f.file.find(f.at.saturating_sub(1), name)?)
     }
 
     pub(super) fn named(&mut self, def: DefId) -> Option<(Arg, Val)> {

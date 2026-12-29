@@ -1044,6 +1044,15 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
+    pub(crate) fn find(&self, at: usize, name: &str) -> Option<DefId> {
+        self.methods
+            .iter()
+            .find(|m| m.body.contains(&at))
+            .and_then(|m| m.names.get(name))
+            .or_else(|| self.names.get(name))
+            .copied()
+    }
+
     pub(crate) fn enclosing(&self, lambda: Def) -> Option<usize> {
         let deferred = &self.defs[..self.unchecked];
         let i = deferred.partition_point(|d| d.end <= lambda.start);
