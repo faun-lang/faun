@@ -7,8 +7,8 @@
 use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member, signature::Bindings};
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, TEXT, TEXTS,
-        TRY_PAIR, TUPLE, Ty, U32, U64, integer, numerals,
+        BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
+        TEXT, TEXTS, TRY_PAIR, TUPLE, Ty, U32, U64, integer, numerals,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -20,6 +20,10 @@ use faun_syntax::lex::Kind::{
     StrStart, TypeIdent, Wild,
 };
 use std::mem::take;
+
+// A bitmap covers 64 slots. A wide constructor puts its remaining fields
+// in a second record at the last slot. Slot zero holds the constructor tag.
+const TAIL: usize = 63;
 
 /// The blocks that end with a check of the same clause.
 #[derive(Default)]
@@ -343,7 +347,7 @@ impl<'a> Front<'a, '_> {
         if let Some(id) = exits.function {
             self.hint(id, (v, t))?;
             // A recursive call in the next clause can use this type.
-            if matches!(t, crate::check::RECORD..=END_LIST) && !numerals(t) {
+            if matches!(t, RECORD..=END_LIST) && !numerals(t) {
                 self.types.unify(self.instances[id].result, t)?;
             }
         }
@@ -828,6 +832,12 @@ impl<'a> Front<'a, '_> {
             return v;
         }
         // A pattern for another tag can have a different layout.
+        let (base, i) = if i < TAIL {
+            (base, i)
+        } else {
+            let tail = self.ssa.bind(Inst::Field(base, narrow(TAIL)), RECORD);
+            (tail, i - TAIL)
+        };
         let v = self.ssa.bind(Inst::Field(base, narrow(i)), t);
         self.known.push((key, v));
         v
@@ -1119,15 +1129,16 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Build a value from fields that are already checked.
-    fn build(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Option<Value> {
+    fn build(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Value {
         if fields.is_empty() {
             let tag = i64::from(c.index);
-            return Some((self.ssa.literal([tag], ty), ty));
+            return (self.ssa.literal([tag], ty), ty);
         }
-        (fields.len() < 64).then_some(())?;
+        let (fields, rest) = fields.split_at(fields.len().min(TAIL - 1));
+        let tail = (!rest.is_empty()).then(|| self.ssa.record(rest.iter().map(|f| f.0), RECORD));
         let tag = self.ssa.int(c.index.into());
         let slots = std::iter::once(tag).chain(fields.iter().map(|f| f.0));
-        Some((self.ssa.record(slots, ty), ty))
+        (self.ssa.record(slots.chain(tail), ty), ty)
     }
 
     pub(super) fn construct(&mut self, c: &Constructor<'a>, next: u16) -> Option<Value> {
@@ -1153,7 +1164,7 @@ impl<'a> Front<'a, '_> {
         if generic {
             return self.construct_from(c, &fields);
         }
-        self.build(c, &fields, c.ty)
+        Some(self.build(c, &fields, c.ty))
     }
 
     /// The fields in `Map({slots, size})`, in the order of their declaration.
@@ -1216,7 +1227,7 @@ impl<'a> Front<'a, '_> {
         }
         self.types.layout(ty);
         let ty = self.types.root(ty);
-        self.build(c, &args, ty)
+        Some(self.build(c, &args, ty))
     }
 
     /// The types of a constructor's fields in a value of type `t`. One is
