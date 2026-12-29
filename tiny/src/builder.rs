@@ -642,7 +642,7 @@ impl Builder {
             for (p, i) in self.ssa.blocks[join.index()].params().zip(args.range()) {
                 let v = self.ssa.operands[i];
                 if first {
-                    self.roots[p.index()] = v;
+                    self.roots[p.index()] = self.source(v);
                 } else {
                     self.same(p, v);
                 }
@@ -788,7 +788,7 @@ impl Builder {
         for (value, ty) in carried {
             let slot = self.value(ty);
             if !self.roots.is_empty() {
-                self.roots[slot.index()] = value;
+                self.roots[slot.index()] = self.source(value);
             }
         }
         let header = self.open_block(narrow(args.len()));

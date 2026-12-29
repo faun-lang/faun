@@ -1396,7 +1396,7 @@ impl Front<'_, '_> {
                 self.ssa.same(a.0, b.0);
             }
             if !op.compares() {
-                self.ssa.roots[v.index()] = a.0;
+                self.ssa.roots[v.index()] = self.ssa.source(a.0);
             }
         }
         Some((v, ty))
