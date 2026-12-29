@@ -250,11 +250,10 @@ impl Live {
     }
 }
 
-/// One bit per value. Only reads and borrowed parameters need their
-/// instruction or jump, which the builder has already recorded.
+/// Five masks for 64 values. The builder already indexed reads and jumps.
 #[derive(Default)]
 struct Group {
-    tracked: u64,
+    literals: u64,
     reads: u64,
     borrowed: u64,
     foreign: u64,
@@ -280,8 +279,9 @@ struct Found {
 }
 
 impl Found {
-    fn tracked(&self, v: Val) -> bool {
-        self.groups[v.index() / 64].tracked & v.bit() != 0
+    fn tracked(&self, layouts: &Layouts, ssa: &Ssa, v: Val) -> bool {
+        layouts.of(ssa.repr[v.index()].ty()).is_some()
+            && self.groups[v.index() / 64].literals & v.bit() == 0
     }
 
     fn borrowed(&self, v: Val) -> bool {
@@ -290,29 +290,25 @@ impl Found {
 
     fn reset(&mut self, ssa: &mut Ssa, layouts: &Layouts) {
         self.groups.clear();
-        self.groups.extend(ssa.repr.chunks(64).map(|types| {
-            let tracked = types
-                .iter()
-                .rev()
-                .fold(0, |m, t| m << 1 | u64::from(layouts.of(t.ty()).is_some()));
-            Group {
-                tracked,
-                ..Group::default()
-            }
-        }));
+        self.groups
+            .resize_with(ssa.repr.len().div_ceil(64), Group::default);
+        let pointer = |v: Val| layouts.of(ssa.repr[v.index()].ty()).is_some();
+        // All callees are known. Keep just the reads that have a parent.
         ssa.sources.retain(|&at| {
             let (v, inst) = ssa.code[wide(at)];
-            if self.tracked(v) {
+            if pointer(v) {
                 let i = v.index() / 64;
                 match inst {
-                    Inst::Field(x, _) | Inst::Read(x, _) if self.tracked(x) => {
+                    Inst::Field(x, _) | Inst::Read(x, _)
+                        if pointer(x) && self.groups[x.index() / 64].literals & x.bit() == 0 =>
+                    {
                         self.groups[i].reads |= v.bit();
                         return true;
                     }
                     Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => {
                         self.groups[i].foreign |= v.bit()
                     }
-                    Inst::Num(_) | Inst::Literal(..) => self.groups[i].tracked &= !v.bit(),
+                    Inst::Num(_) | Inst::Literal(..) => self.groups[i].literals |= v.bit(),
                     _ => (),
                 }
             }
@@ -321,9 +317,8 @@ impl Found {
         ssa.sources.sort_unstable_by_key(|&at| ssa.code[wide(at)].0);
         for &from in &ssa.joins {
             let (join, _) = edge(ssa, from);
-            for p in ssa.blocks[join.index()].params() {
-                let g = &mut self.groups[p.index() / 64];
-                g.borrowed |= g.tracked & p.bit();
+            for p in ssa.blocks[join.index()].params().filter(|&v| pointer(v)) {
+                self.groups[p.index() / 64].borrowed |= p.bit();
             }
         }
         if self.before.len() < ssa.blocks.len() {
@@ -379,6 +374,10 @@ impl<'p, 's> Scan<'p, 's> {
         rebuild(scan.ssa, &mut scan.found);
         scan.program.spare = (scan.found, scan.live);
         scan.program.modes[id] = Mode::Done(scan.mask);
+    }
+
+    fn tracked(&self, v: Val) -> bool {
+        self.found.tracked(&self.program.layouts, self.ssa, v)
     }
 
     fn parent(&self, v: Val) -> Option<(Val, Option<u32>, Val)> {
@@ -458,7 +457,9 @@ impl<'p, 's> Scan<'p, 's> {
                 self.live.values.remove(p);
             }
             if i != 0 {
-                if !block.params.is_empty() {
+                // A jump borrows or gives the whole argument. Its fields
+                // only need separate entries on this side of the jump.
+                if !block.params.is_empty() && !self.live.places.0.is_empty() {
                     let mut places = std::mem::take(&mut self.live.places);
                     places
                         .0
@@ -510,20 +511,20 @@ impl<'p, 's> Scan<'p, 's> {
             for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
                 if let Inst::Field(..) = inst
                     && v != Val::NONE
-                    && self.found.tracked(v)
+                    && self.tracked(v)
                 {
                     live.places.insert(v);
                     continue;
                 }
                 inst.inputs(&self.ssa.operands, |x| {
-                    if self.found.tracked(x) && outside(x) {
+                    if self.tracked(x) && outside(x) {
                         live.values.insert(x);
                     }
                 });
             }
             if let End::Jump(_, args) = self.ssa.blocks[i].end {
                 for &x in self.ssa.args(args) {
-                    if self.found.tracked(x) && outside(x) {
+                    if self.tracked(x) && outside(x) {
                         live.values.insert(x);
                     }
                 }
@@ -533,7 +534,7 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn borrow(&mut self, v: Val) {
-        if self.found.tracked(v) {
+        if self.tracked(v) {
             self.live.values.insert(v);
             if self.live.hole.is_some_and(|h| h.0 == v) {
                 self.live.hole = None;
@@ -586,7 +587,7 @@ impl<'p, 's> Scan<'p, 's> {
                     break;
                 }
                 let x = self.ssa.args(args)[index];
-                if !self.found.tracked(x) {
+                if !self.tracked(x) {
                     continue;
                 }
                 let (outside, within) = self.relation(x, other);
@@ -665,7 +666,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Give a value to another owner.
     fn give(&mut self, at: usize, v: Val, how: Use) {
-        if v == Val::NONE || !self.found.tracked(v) {
+        if v == Val::NONE || !self.tracked(v) {
             return;
         }
         let (found, inside) = self.conflicts(v);
@@ -699,9 +700,17 @@ impl<'p, 's> Scan<'p, 's> {
         self.live.values.remove(v);
         match inst {
             Inst::Field(base, _) | Inst::Read(base, _) => {
-                self.read(j, v, base);
+                let g = &mut self.found.groups[v.index() / 64];
+                let read = g.reads & v.bit() != 0;
+                if g.moved & v.bit() != 0 {
+                    g.moved &= !v.bit();
+                    self.moved(base);
+                    self.share(j + 1, v, base);
+                }
                 if matches!(inst, Inst::Read(..)) {
                     self.borrow(base);
+                } else if read {
+                    self.live.places.insert(v);
                 }
             }
             // A new item doesn't change the length.
@@ -715,7 +724,7 @@ impl<'p, 's> Scan<'p, 's> {
                 self.give(j, x, Use::Give);
             }
             Inst::Record(args, _) => self.give_all(j, args, Use::Give),
-            Inst::Call(f, args) if self.ssa.args(args).iter().any(|&x| self.found.tracked(x)) => {
+            Inst::Call(f, args) if self.ssa.args(args).iter().any(|&x| self.tracked(x)) => {
                 let mask = if f.index() == self.id {
                     (0..args.len().min(128)).for_each(|i| _ = self.takes(i));
                     self.mask
@@ -732,20 +741,6 @@ impl<'p, 's> Scan<'p, 's> {
     fn moved(&mut self, v: Val) {
         let g = &mut self.found.groups[v.index() / 64];
         g.moved |= g.reads & v.bit();
-    }
-
-    fn read(&mut self, j: usize, v: Val, base: Val) {
-        let g = &mut self.found.groups[v.index() / 64];
-        if g.reads & v.bit() != 0 {
-            if g.moved & v.bit() != 0 {
-                g.moved &= !v.bit();
-                self.moved(base);
-                self.share(j + 1, v, base);
-            }
-            if matches!(self.ssa.code[j].1, Inst::Field(..)) {
-                self.live.places.insert(v);
-            }
-        }
     }
 
     fn call(&mut self, j: usize, args: Args, given: impl Fn(&Found, usize) -> bool) {
@@ -831,7 +826,7 @@ impl<'p, 's> Scan<'p, 's> {
     /// A trim or extension checks the sharing bit itself. Other updates
     /// need a private copy when the list has another owner.
     fn update(&mut self, j: usize, v: Val, list: Val, change: Option<Inst>) {
-        if !self.found.tracked(list) {
+        if !self.tracked(list) {
             return;
         }
         let (found, inside) = self.conflicts(list);
