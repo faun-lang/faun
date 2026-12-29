@@ -127,13 +127,13 @@ impl Repr {
         (self.0 & 0x7fff).into()
     }
 
-    /// A literal lives in the image. Even a record that stores it needs
-    /// no reference to it. Keep that fact alongside its item type.
-    pub(crate) const fn literal(self) -> Self {
+    /// The image owns a literal. The caller owns a borrowed parameter.
+    /// Neither needs a release in this function.
+    pub(crate) const fn borrowed(self) -> Self {
         Self(self.0 | 0x8000)
     }
 
-    pub(crate) const fn permanent(self) -> bool {
+    pub(crate) const fn is_borrowed(self) -> bool {
         self.0 >= 0x8000
     }
 

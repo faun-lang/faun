@@ -563,7 +563,7 @@ fn a_literal_needs_no_release() {
     let program = build("main.fn", text).unwrap();
     let main = &program.functions[&0];
     program.function(main).unwrap();
-    assert!(main.repr.iter().any(|r| r.permanent()));
+    assert!(main.repr.iter().any(|r| r.is_borrowed()));
     assert!(
         !main
             .blocks

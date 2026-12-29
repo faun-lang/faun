@@ -117,8 +117,8 @@ impl Builder {
             } else if numerals(slot.ty()) {
                 let item = mode.decide(types, t, true)?;
                 let list = Repr::of(slot.ty() - NUM + item.ty());
-                *slot = if slot.permanent() {
-                    list.literal()
+                *slot = if slot.is_borrowed() {
+                    list.borrowed()
                 } else {
                     list
                 };
@@ -175,7 +175,7 @@ impl Builder {
         }
         let value = self.value(ty);
         if matches!(inst, Inst::Literal(..)) && ty <= LAST {
-            self.ssa.repr[value.index()] = Repr::of(ty).literal();
+            self.ssa.repr[value.index()] = Repr::of(ty).borrowed();
         }
         self.emit(value, inst);
         value

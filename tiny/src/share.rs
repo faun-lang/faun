@@ -20,7 +20,7 @@ fn counts(ssa: &Ssa, v: Val) -> bool {
 }
 
 fn counted(repr: Repr) -> bool {
-    !repr.permanent() && managed(repr.ty())
+    !repr.is_borrowed() && managed(repr.ty())
 }
 
 fn pointers(ssa: &Ssa, v: Val) -> bool {
@@ -73,7 +73,7 @@ struct Plan {
 /// exactly one predecessor, so a release on an edge goes at the arm's start.
 #[derive(Default)]
 pub(crate) struct Program {
-    readers: Vec<Option<bool>>,
+    borrowed: Vec<Option<u64>>,
     live: Live,
     saved: Vec<(Val, u64)>,
     edits: Vec<(usize, Val, Inst)>,
@@ -95,50 +95,87 @@ impl Program {
         emitter.function(FunId::new(id), ssa);
     }
 
-    // If no call has committed to taking these parameters, a function that
-    // only reads them can borrow them and their projections for its whole body.
-    fn reader(&mut self, id: usize, ssa: &Ssa) -> bool {
-        if self.readers.get(id) == Some(&Some(false)) {
+    fn mask(&mut self, id: usize) -> &mut Option<u64> {
+        if self.borrowed.len() <= id {
+            self.borrowed.resize(id + 1, None);
+        }
+        &mut self.borrowed[id]
+    }
+
+    // A caller that already transferred its arguments fixes the convention.
+    fn reader(&mut self, id: usize, ssa: &mut Ssa) -> bool {
+        if self.mask(id).is_some() || ssa.arity() > 64 {
             return false;
         }
+        let (reader, mask) = self.reads(id, ssa);
+        self.borrowed[id] = Some(mask);
+        if !reader && mask != 0 {
+            for p in ssa.blocks[0].params() {
+                if mask & p.bit() != 0 && counts(ssa, p) {
+                    ssa.repr[p.index()] = ssa.repr[p.index()].borrowed();
+                }
+            }
+        }
+        reader
+    }
+
+    // A reader can borrow projections and joins too. In a mixed function
+    // those still need their owner, so exclude the source from the mask.
+    fn reads(&self, id: usize, ssa: &Ssa) -> (bool, u64) {
+        let mut reader = true;
+        let mut mask = u64::MAX;
         for block in &ssa.blocks {
-            if let End::Return(a) = block.end
-                && ssa.args(a).iter().any(|&v| counts(ssa, v))
-            {
-                return false;
+            if let End::Return(a) | End::Jump(_, a) = block.end {
+                for &x in ssa.args(a) {
+                    mask &= !x.bit();
+                    reader &= !matches!(block.end, End::Return(_)) || !counts(ssa, x);
+                }
             }
             for &(v, inst) in &ssa.code[block.range()] {
                 match inst {
-                    Inst::Call(f, a)
-                        if f.index() != id
-                            && self.readers.get(f.index()) != Some(&Some(true))
-                            && (counts(ssa, v) || ssa.args(a).iter().any(|&x| counts(ssa, x))) =>
-                    {
-                        return false;
+                    Inst::Call(f, args) => {
+                        let known = self.borrowed.get(f.index()).copied().flatten().unwrap_or(0);
+                        reader &= !counts(ssa, v);
+                        for (i, &x) in ssa.args(args).iter().enumerate() {
+                            let p = Val::new(i);
+                            if f.index() == id {
+                                if x != p {
+                                    mask &= !(x.bit() | p.bit());
+                                }
+                            } else if known & p.bit() == 0 {
+                                mask &= !x.bit();
+                                reader &= !counts(ssa, x);
+                            }
+                        }
                     }
-                    Inst::Record(..) | Inst::Store(..) => return false,
-                    Inst::Host(..) | Inst::Second | Inst::Third if counts(ssa, v) => return false,
+                    Inst::Field(x, _) | Inst::Read(x, _) if counts(ssa, v) => mask &= !x.bit(),
+                    Inst::Host(..) | Inst::Second | Inst::Third if !counts(ssa, v) => (),
+                    Inst::Host(..)
+                    | Inst::Record(..)
+                    | Inst::Store(..)
+                    | Inst::Second
+                    | Inst::Third => {
+                        reader = false;
+                        inst.inputs(&ssa.operands, |x| mask &= !x.bit());
+                    }
                     _ => {}
                 }
             }
         }
-        if self.readers.len() <= id {
-            self.readers.resize(id + 1, None);
-        }
-        self.readers[id] = Some(true);
-        true
+        (reader, if reader { u64::MAX } else { mask })
     }
 
     fn call(&mut self, ssa: &mut Ssa, j: usize, after: usize, id: usize, args: Args) {
-        if self.readers.len() <= id {
-            self.readers.resize(id + 1, None);
-        }
-        if *self.readers[id].get_or_insert(false) {
-            for i in args.range() {
-                self.use_value(ssa, ssa.operands[i], after - 1, false);
+        let mask = *self.mask(id).get_or_insert(0);
+        // A call can borrow and take the same value. Keep the borrow live
+        // while transferring ownership, and put releases after every result.
+        for takes in [false, true] {
+            for (i, arg) in args.range().enumerate() {
+                if (mask & Val::new(i).bit() == 0) == takes {
+                    let at = if takes { j } else { after - 1 };
+                    self.use_value(ssa, ssa.operands[arg], at, takes);
+                }
             }
-        } else {
-            self.give_all(ssa, j, args);
         }
     }
 
