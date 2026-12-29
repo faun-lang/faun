@@ -637,7 +637,9 @@ Faun calls pass the first six words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
 Runtime calls keep their general registers. Results use `rax`, `r14`
-and `xmm0` in order. The caller saves live registers across the call.
+and `xmm0` in order. The caller saves the live registers that the callee
+can change. The emitter notes which registers each function writes, and
+assumes that a function it hasn't emitted yet writes them all.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
 

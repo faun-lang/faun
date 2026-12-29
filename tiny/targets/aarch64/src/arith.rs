@@ -118,13 +118,14 @@ impl Code {
         self.op(COMPARE_DOUBLE, 0, x, y);
         self.bring_double(b, 1);
         self.bring_double(a, 0);
+        let saved = self.saved(C);
         self.slow.push(Slow {
             callee: Host::CompareF64.into(),
             operands: [a, b].map(|v| self.homes.loc(v)),
             to: Loc::None,
             end: narrow(end),
             tests: [unordered, equal].map(narrow),
-            saved: self.saved(C),
+            saved,
         });
     }
 

@@ -1,5 +1,6 @@
 //! Private calling convention: first six arguments in registers, results in rax, r14 and xmm0, argc at `[r15]`.
-//! Each value gets its own register or frame slot. The caller saves live registers.
+//! Each value gets its own register or frame slot. The caller saves the live
+//! registers that the callee can change.
 //! One walk over each function, from its end to its start, assigns registers and writes code.
 
 mod arith;
@@ -51,6 +52,8 @@ pub(crate) struct Code {
     out: Image,
     constants: Vec<usize>,
     starts: Vec<u32>,
+    /// The registers that each function changes.
+    changed: Vec<Mask>,
     calls: Vec<u32>,
     labels: Vec<usize>,
     homes: Homes,
@@ -145,6 +148,7 @@ impl Code {
             self.op(STORE, self.input(x, R14), Rm::Mem(RAX, field(i)));
             self.fetch(x, R14);
         }
+        self.homes.written |= ALLOCATE;
         let saved = self.homes.held() & ALLOCATE;
         self.restore(saved);
         self.external(0xe8, host(Host::Record));
@@ -269,6 +273,11 @@ impl Code {
             if self.frame {
                 self.put([0xc9]);
             }
+            self.homes.written |= if target < HOST {
+                self.changes(target, args)
+            } else {
+                WORDS
+            };
             self.arguments(args, target < HOST, stride);
             return before;
         }
@@ -332,7 +341,8 @@ impl Code {
             Inst::Host(op, a) if value == Val::NONE => self.reference(f.args(a)[0], op),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
-                self.call(value, target.index(), f.args(args), WORDS | DOUBLES, None);
+                let (target, args) = (target.index(), f.args(args));
+                self.call(value, target, args, self.changes(target, args), None);
             }
             Inst::Host(routine, args) => {
                 let (args, stride) = (f.args(args), f.stride(code[index]));
@@ -426,6 +436,7 @@ impl Code {
     }
 
     fn call(&mut self, v: Val, target: usize, args: &[Val], changed: u32, stride: Option<u8>) {
+        self.homes.written |= changed;
         let saved = self.homes.held() & changed;
         self.give(v, RAX);
         self.restore(saved);
@@ -453,6 +464,7 @@ impl Emitter for Code {
         let id = id.index();
         if self.starts.len() <= id {
             self.starts.resize(id + 1, 0);
+            self.changed.resize(id + 1, WORDS | DOUBLES);
         }
         if f.constant {
             self.constants.push(id);
@@ -468,6 +480,7 @@ impl Emitter for Code {
                     .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
             self.slow.clear();
             self.body(f);
+            self.changed[id] = self.homes.written;
         }
         self.starts[id] = narrow(self.out.position());
         self.slow_paths();
