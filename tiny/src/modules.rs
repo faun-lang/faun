@@ -394,7 +394,7 @@ impl<'a> Package<'a> {
         Ok((scopes, prelude, next))
     }
 
-    fn index(&self) -> Result<Vec<Index<'_>>> {
+    pub(super) fn index(&self) -> Result<Vec<Index<'_>>> {
         let shares = self.files.len() > 1;
         let (mut scopes, mut prelude, mut next) = self.library()?;
         let first = scopes.len();
