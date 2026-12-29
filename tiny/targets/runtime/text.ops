@@ -31,13 +31,13 @@ fn write_to(file, bytes, size) {
 }
 
 fn flush() {
-    size = load(heap + 1288);
-    store(heap + 1288, 0);
+    size = load(heap + OUTPUT_USED);
+    store(heap + OUTPUT_USED, 0);
     if write_to(1, heap + OUTPUT, size) { fail; }
 }
 
 fn write_all(bytes, size) {
-    used = load(heap + 1288);
+    used = load(heap + OUTPUT_USED);
     if size > OUTPUT_MAX - used {
         flush();
         if size > OUTPUT_MAX {
@@ -47,7 +47,7 @@ fn write_all(bytes, size) {
         used = 0;
     }
     copy(heap + OUTPUT + used, bytes, size);
-    store(heap + 1288, used + size);
+    store(heap + OUTPUT_USED, used + size);
 }
 
 fn write_bytes(text) {
