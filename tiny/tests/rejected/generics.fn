@@ -15,6 +15,19 @@ same : a -> a
 same(x) -> x
 main!(h) -> h.exit!(f(1, 2))
 
+# error: wrong generic result at main.fn:3:18
+same(x) -> x
+f : (a, b) -> a
+f(x, y) -> same(y)
+main!(h) -> h.exit!(f(1, 2))
+
+# error: wrong generic result at main.fn:4:33
+second(_, x) -> ((x))
+first(x, _) -> x
+f : (a, b) -> a
+f(x, y) -> first(second(x, y), x)
+main!(h) -> h.exit!(0)
+
 # error: wrong generic result at main.fn:4:21
 same : (a, a) -> a
 same(x, y) -> x

@@ -28,6 +28,25 @@ struct Body<'a, 'b> {
 }
 
 impl Index<'_> {
+    /// In `first(x, _) -> x` the caller already has the result type.
+    fn projection(&self, d: Def) -> Option<usize> {
+        use faun_syntax::lex::Kind::{Arrow, Ident, LParen, RParen};
+        let params = self.tokens.get(d.start() + 2..d.end())?;
+        let (params, mut body) = params.split_at_checked(2 * d.arity() + 1)?;
+        (params.last()?.kind == Arrow).then_some(())?;
+        while let [l, inner @ .., r] = body {
+            (l.kind == LParen && r.kind == RParen).then_some(())?;
+            body = inner;
+        }
+        let [name] = body else { return None };
+        (name.kind == Ident).then_some(())?;
+        params
+            .iter()
+            .step_by(2)
+            .take(d.arity())
+            .position(|p| p.text(self.source) == name.text(self.source))
+    }
+
     pub(super) fn check_generics(&mut self, batch: Batch<'_, '_>) -> Result<(), Diagnostic> {
         // Substitutions are scratch space. No inferred types survive a clause.
         let base = self.signatures.len();
@@ -408,6 +427,8 @@ impl Body<'_, '_> {
             };
             if let Some(p) = expected {
                 self.fit(p, t, Some(base))?;
+            } else if def.is_some_and(|d| d.signature == 0) {
+                self.bindings.push(t);
             }
         }
         let result = self.output(ctor, def, base);
@@ -422,6 +443,12 @@ impl Body<'_, '_> {
                 .resize(base + self.file.parameters(ty), UNKNOWN);
             let fields = &self.bindings[base..];
             return Ok(self.file.apply(ty, fields).unwrap_or(UNKNOWN));
+        }
+        if let Some(d) = def
+            && d.signature == 0
+            && let Some(i) = self.file.projection(d)
+        {
+            return Ok(self.bindings[base + i]);
         }
         if let Some(d) = def
             && let Some(sig) = self.file.signature(d)
