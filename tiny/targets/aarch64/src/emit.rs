@@ -8,7 +8,7 @@ use crate::System;
 use crate::encode::{
     ADD, EQUAL, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF,
     LOAD_SHORT, NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
-    STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
+    STORE_HALF, STORE_SHORT, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::Callee;
@@ -32,8 +32,6 @@ const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(X17), Loc::Double(0)];
 
 pub(super) const PRIMITIVE: u64 = 0x13e; // x1 through x5 and the syscall number x8
 const RETURN_ADDRESS: Mask = 1 << LINK;
-#[path = "../../carry.rs"]
-mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "instructions.rs"]
@@ -204,20 +202,6 @@ impl Code {
             self.pair(POP_PAIR, FRAME, LINK, 16);
             self.copy_stack(SP, FRAME);
         }
-    }
-
-    fn repeat_step(&mut self) -> usize {
-        self.ret();
-        let repeat = self.back(Some(NO_BORROW));
-        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(1));
-        repeat
-    }
-
-    fn check_seed(&mut self, width: u8) {
-        let enough = self.position();
-        self.ret();
-        self.jump(Some(NO_BORROW), enough);
-        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(width.into()));
     }
 
     fn jump_if_zero(&mut self, test: Val, target: usize) {

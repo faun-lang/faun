@@ -35,8 +35,6 @@ const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const RETURN_ADDRESS: Mask = 0;
-#[path = "../../carry.rs"]
-mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "instructions.rs"]
@@ -215,18 +213,6 @@ impl Code {
 
     fn ret(&mut self) {
         self.put([0xc3]);
-    }
-
-    fn repeat_step(&mut self) -> usize {
-        self.put([0xc3]);
-        let repeat = self.back(Some(3)); // no borrow
-        self.group(5, Rm::Reg(REGS[0]), 1);
-        repeat
-    }
-
-    fn check_seed(&mut self, width: u8) {
-        self.put([0x73, 1, 0xc3]); // return on borrow
-        self.group(5, Rm::Reg(REGS[0]), i32::from(width));
     }
 
     fn jump_if_zero(&mut self, test: Val, target: usize) {
