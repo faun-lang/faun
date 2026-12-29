@@ -1,0 +1,29 @@
+# run: 0, 5
+# Clauses that match the fields of a small record, or return it whole.
+
+Vec : {x: Nat, y: Nat}
+
+add : (Vec, Vec) -> Vec
+add(Vec({x, y}), Vec({x: u, y: v})) -> Vec({x: x + u, y: y + v})
+
+flip : (Vec, Nat) -> Vec
+flip(Vec({x: 0, y}), n) -> Vec({x: y, y: n})
+flip(Vec({x, y: 0 | 1}), _) -> Vec({x: 0, y: x})
+flip(p, _) -> p
+
+Span = {low: Nat, high: Nat}
+
+clamp : (Nat, Span, Nat) -> Nat
+clamp(n, {low, high: 0}, k) -> n + low + k
+clamp(n, {low, high}, k) if n > high then high + k if n < low then low + k
+clamp(n, _, k) -> n * k
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = flip(5.times(Vec({x: n, y: 2}), |p| add(p, Vec({x: 1, y: 3}))), 6)
+  b = flip(Vec({x: 0, y: 7}), 6)
+  c = flip(Vec({x: n + 9, y: 1}), 6)
+  spans = [{low: 3, high: 0}, {low: 3, high: 8}]
+  total = spans.map(|s| clamp(n + 1, s, 2) * 100 + clamp(n + 5, s, 2)).sum()
+  "${a.x} ${a.y} ${b.x} ${b.y} ${c.x} ${c.y} ${total}"
+))

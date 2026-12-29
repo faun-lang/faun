@@ -481,6 +481,22 @@ main!(h) -> (
 }
 
 #[test]
+fn match_a_small_record_without_allocating() {
+    let text = "Vec : {x: Nat, y: Nat}
+add : (Vec, Vec) -> Vec
+add(Vec({x, y}), Vec({x: u, y: v})) -> Vec({x: x + u, y: y + v})
+walk : (Vec, Nat) -> Vec
+walk(p, n) -> if n > 0 then walk(add(p, p), n - 1) else p
+main!(h) -> h.exit!(U8.wrap(walk(Vec({x: 1, y: 2}), h.args!().size()).y))";
+    let program = build("main.fn", text).unwrap();
+    for ssa in program.functions.values() {
+        program.function(ssa).unwrap();
+        let mut code = ssa.blocks.iter().flat_map(|b| &ssa.code[b.range()]);
+        assert!(!code.any(|c| matches!(c.1, Inst::Record(..))));
+    }
+}
+
+#[test]
 fn pass_list_tail_by_index_and_move_the_accumulator() {
     let text = "fill : (List(Nat), List(Nat)) -> List(Nat)
 fill([], ys) -> ys
