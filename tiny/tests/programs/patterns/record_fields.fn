@@ -1,0 +1,43 @@
+# Patterns in the fields of records, in clauses, arms and bindings.
+# run: 0, 1, 2, 3, 7
+Point = {x: Nat, y: Nat}
+
+Task = {ready: Bool, input: List(Nat), at: Point, left: Result(Nat, [Empty])}
+
+Size : {width: Nat, height: Nat}
+
+taken : Task -> (Nat, Task)
+taken(task is {ready: True, input: [first, *input], *}) -> (first, {ready: False, input, *task})
+taken(task is {left: Ok(n), at: {x, *}, *}) -> (n + x, task)
+taken(task) -> (100, task)
+
+place : Point -> Nat
+place({x: 0, y: 0}) -> 1
+place({x: 0, y}) -> 2 + y
+place({x, y: 1 | 2}) -> 3 + x
+place({x, y}) -> 10 * x + y
+
+area : Size -> Nat
+area(Size({width: 0, *})) -> 1000
+area(Size({width, height})) -> width * height
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  task = {
+    ready: n % 2 == 1,
+    input: List.range(n),
+    at: {x: n, y: 2},
+    left: if n == 2 then Ok(5) else Error(Empty),
+  }
+  (first, next) = taken(task)
+  (again, {at: {x: across, y: down}, input, *}) = taken(next)
+  places = [task.at, {x: 0, y: n}, {x: n, y: n}].map(place)
+  shape = task is (
+    {input: [], *} then "empty"
+    {at: {x: 1..2, *}, *} then "near"
+    {ready, *} then "${ready}"
+  )
+  size = area(Size({width: n, height: 4}))
+  shown = places.map(|p| "${p}").join(" ")
+  "${first} ${again} ${across} ${down} ${input.size()} ${shown} ${shape} ${size}"
+))

@@ -78,6 +78,9 @@ pub(super) fn layouts(files: &[Index<'_>], linked: &[bool]) -> Option<Layouts> {
     Some(Layouts(records.map(layout).collect()))
 }
 
+/// A constructor with field names, and the type of each field if it's decided.
+pub(super) type Shape<'a> = (&'a Constructor<'a>, Vec<Option<Ty>>);
+
 impl<'a> Front<'a, '_> {
     pub(super) fn is_linked(&self, t: Ty) -> bool {
         contains(&self.linked, t)
@@ -212,10 +215,11 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The constructor of a record that a library function returns.
-    fn named_shape(&mut self, t: Ty) -> Option<&'a Constructor<'a>> {
-        let t = self.types.template(t);
-        let mut all = (NAMED..RESULT).contains(&t).then(|| self.constructors(t))?;
-        all.next()
+    pub(super) fn named_shape(&mut self, t: Ty) -> Option<Shape<'a>> {
+        let template = self.types.template(t);
+        let named = (NAMED..RESULT).contains(&template);
+        let c = named.then(|| self.constructors(template))?.next()?;
+        Some((c, self.field_types(c, t)?))
     }
 
     fn fill_record(
@@ -236,7 +240,8 @@ impl<'a> Front<'a, '_> {
             slots[i] = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {
                 count -= 1;
                 values.swap(j, count);
-                let (v, u) = values[count].1;
+                let value = self.materialize(values[count].1);
+                let (v, u) = self.like(value, t)?;
                 if infer {
                     held[i] = (self.holds((v, u), t)?, leaf(t));
                 } else {
@@ -381,13 +386,20 @@ impl<'a> Front<'a, '_> {
             let def = self.method_named(owner, name)?;
             return self.call(def, Some((v, t)), next);
         }
-        self.field(v, t, name).map(|(_, field)| field)
+        let shape = self.named_shape(t);
+        Some(self.field(shape.as_ref(), (v, t), name)?.1)
     }
 
-    fn field(&mut self, v: Val, t: Ty, name: &str) -> Option<(usize, Value)> {
-        if let Some(c) = self.named_shape(t) {
+    /// The field of a record, or of the constructor `shape` if there is one.
+    pub(super) fn field(
+        &mut self,
+        shape: Option<&Shape<'a>>,
+        (v, t): Value,
+        name: &str,
+    ) -> Option<(usize, Value)> {
+        if let Some((c, types)) = shape {
             let i = c.names.iter().position(|&n| n == name)?;
-            let t = self.field_types(c, t)?[i]?;
+            let t = types[i]?;
             return Some((i, (self.field_of(v, i + 1, t), t)));
         }
         let layout = self.types.layout(t);
@@ -396,41 +408,5 @@ impl<'a> Front<'a, '_> {
         let (ty, link) = self.field_type(t, i, fields[i].1);
         let field = self.ssa.field(v, i, ty);
         Some((i, self.with_items(field, ty, link)))
-    }
-
-    pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {
-        let count = if let Some(c) = self.named_shape(t) {
-            c.names.len()
-        } else {
-            let layout = self.types.layout(t);
-            self.fields(layout)?.len()
-        };
-        self.eat(LBrace)?;
-        let base = self.locals.len();
-        let mut seen = 0u16;
-        while self.kind() != RBrace {
-            if self.eat(Star).is_some() {
-                self.eat(RBrace)?;
-                return Some(());
-            }
-            let name = self.take(Ident)?;
-            let (i, (field, ty)) = self.field(v, t, name)?;
-            let bit = 1 << i;
-            (seen & bit == 0).then_some(())?;
-            seen |= bit;
-            let name = if self.eat(Colon).is_some() {
-                self.take(Ident)?
-            } else {
-                name
-            };
-            self.available(name, self.frame.outer)?;
-            (self.locals[base..].iter().all(|f| f.0 != name)).then_some(())?;
-            self.locals.push((name, Arg::Data(ty), field));
-            if self.eat(Comma).is_none() {
-                break;
-            }
-        }
-        self.eat(RBrace)?;
-        (self.locals.len() - base == count).then_some(())
     }
 }

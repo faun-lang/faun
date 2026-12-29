@@ -215,3 +215,14 @@ main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   "${f(Two(n))}"
 ))
+
+# error: duplicate binding in a pattern at main.fn:2:15
+Point = {x: Nat, y: Nat}
+f({x: a, y: a}) -> a
+main!(h) -> h.exit!(U8.wrap(f({x: 1, y: 2})))
+
+# error: missing clause at main.fn:3:17
+Point = {x: Nat, y: Nat}
+f({x: 0, y}) -> y
+f({x, y: 0}) -> x
+main!(h) -> h.exit!(U8.wrap(f({x: 1, y: 2})))
