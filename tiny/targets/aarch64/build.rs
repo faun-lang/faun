@@ -5,7 +5,7 @@ mod assemble;
 fn main() {
     println!("cargo:rerun-if-changed=runtime");
     println!("cargo:rerun-if-changed=../assemble.rs");
-    // Collect at every small allocation to find a pointer that the roots miss.
+    // Overwrite freed storage to catch stale references.
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
     let stress = std::env::var_os("TINY_STRESS").map(|_| "-DSTRESS");
     for (name, system) in [("linux", None), ("macos", Some("-DMACOS"))] {

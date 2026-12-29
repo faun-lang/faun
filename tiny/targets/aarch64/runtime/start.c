@@ -9,12 +9,10 @@ ROUTINE Heap *start(u64 *arguments) {
   u64 argc = arguments[0];
   char **argv = (char **)(arguments + 1);
 #endif
-  u8 *stack = map(STACK + END, NORESERVE);
+  u8 *stack = map(STACK + (1 << 20), NORESERVE);
   call(MPROTECT, (u64)stack, PAGE, 0, 0);
   Heap *h = (Heap *)(stack + STACK);
   h->argc = argc;
   h->argv = argv;
-  h->pages = at(h, SMALL);
-  h->budget = LEAST + UNTIL_CELLS;
   return h;
 }

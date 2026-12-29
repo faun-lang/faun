@@ -1,45 +1,32 @@
-// Lists and records. Each has the size in bytes, a link to the previous
-// allocation, and the length or a bitmap of pointer fields, where pointers to
-// it lead. The low bits of the link mark an allocation to keep (1), one in use (2)
-// and a shared one (4). A constant has all three, and must not change.
-#define KEEP 1
-#define USED 2
-#define SHARED 4
-#define CONSTANT 7
+// Lists and records point at the length or the field bitmap. The word before
+// that holds the reference count and kind. A literal has all its bits set.
+#define POINTERS (1ULL << 32)
+#define RECORD (2ULL << 32)
 #define LIST_HEADER 24
+#define IMMORTAL (~0ULL)
 
-static inline u64 *size_of(u64 *list) { return list - 2; }
-static inline u64 *link_of(u64 *list) { return list - 1; }
-// A list that lost its start is a view. It has the address of its allocation
-// plus one in place of the size, and only the sharing bit in place of the link.
+static inline int is_shared(u64 *list) { return (u32)list[-1] != 1; }
+static inline int managed(u64 *list) { return list[-1] >> 32 == 1; }
+
+// A view replaces a list's header. Its size word points at the allocation.
 static inline u64 *base_of(u64 *list) {
-  u64 size = *size_of(list);
-  return size & 1 ? (u64 *)(size - 1) : list;
+  return list[-2] & 1 ? (u64 *)(list[-2] - 1) : list;
 }
-static inline u64 *previous(u64 link) { return (u64 *)(link & ~7ULL); }
-
-COLD void collect(Heap *h);
-static u64 *page(Heap *h, u64 size);
-
-static inline u64 *link_array(Heap *h, u64 *start, u64 first) {
-  h->total += start[0];
-  start[1] = (u64)h->recent;
-  start[2] = first;
-  return h->recent = start + HEADER;
-}
-
-// Spend part of the budget, and collect when none is left.
-static inline void spend(Heap *h, i64 pages) {
-  h->budget -= pages;
-  if (h->budget < 0) collect(h);
+static inline u64 *reserve(Heap *h, u64 count) {
+  if (__builtin_expect((u64)(h->limit - h->cursor) <= count, 0)) {
+    if (count >> 40) failed();
+    u64 size = (count * 8 + 8 + PAGE - 1) & -PAGE;
+    if (size < 1 << 20) size = 1 << 20;
+    h->cursor = map(size, 0);
+    h->limit = h->cursor + size / 8;
+  }
+  return h->cursor;
 }
 
 // Free slots of one size link through their second word.
 COLD void refill(Heap *h, u64 size) {
-  u64 **slots = &h->slots[size / 8];
-  spend(h, 1);
-  if (*slots) return;
-  u64 *start = page(h, size), *next = NULL;
+  u64 *start = reserve(h, 511), *next = NULL;
+  h->cursor = start + 512;
   for (u64 at = 4096; at >= size;) {
     at -= size;
     u64 *slot = start + at / 8;
@@ -47,43 +34,39 @@ COLD void refill(Heap *h, u64 size) {
     slot[1] = (u64)next;
     next = slot;
   }
-  *slots = next;
+  h->slots[size / 8] = next;
 }
 
-static inline u64 *take(Heap *h, u64 first, u64 size) {
-#ifdef STRESS
-  collect(h);
-#endif
-  u64 **slots = &h->slots[size / 8], *slot = *slots;
-  if (__builtin_expect(!slot, 0)) {
-    refill(h, size);
+static inline u64 *take(Heap *h, u64 first, u64 size, u64 kind) {
+  u64 *slot;
+  if (size <= SMALL_MAX) {
+    u64 **slots = &h->slots[size / 8];
+    if (__builtin_expect(!*slots, 0)) refill(h, size);
     slot = *slots;
+    *slots = (u64 *)slot[1];
+  } else {
+    size = (size + PAGE - 1) & -PAGE;
+    slot = h->large;
+    if (slot && slot[0] == size) {
+      h->large = (u64 *)slot[1];
+    } else {
+      slot = map(size, 0);
+      slot[0] = size;
+    }
   }
-  *slots = (u64 *)slot[1];
-  return link_array(h, slot, first);
+  slot[1] = kind | 1;
+  slot[2] = first;
+  return slot + HEADER;
 }
 
-QUICK u64 *record(Heap *h, u64 mask, u64 size) { return take(h, mask, size); }
+QUICK u64 *record(Heap *h, u64 mask, u64 size) { return take(h, mask, size, RECORD); }
 
 // A list with room for this many bytes of items, which aren't set.
 static u64 *array_bytes(Heap *h, u64 count, u64 bytes) {
-  if (bytes <= 1024 - LIST_HEADER) {
-    // Round up to a power of two.
-    u64 size = 2ULL << (63 - __builtin_clzll(bytes + LIST_HEADER - 1));
-    return take(h, count, size);
-  }
   if (bytes >> 48) failed();
-  // An item at the end can be read as a word.
-  u64 size = (bytes + 8 + LIST_HEADER + PAGE - 1) & -PAGE;
-  u64 *start = h->large;
-  if (start && start[0] == size) {
-    h->large = (u64 *)start[1];
-  } else {
-    spend(h, size / 4096);
-    start = map(size, 0);
-    start[0] = size;
-  }
-  return link_array(h, start, count);
+  u64 size = bytes + LIST_HEADER;
+  if (size <= SMALL_MAX) size = 2ULL << (63 - __builtin_clzll(size - 1));
+  return take(h, count, size, 0);
 }
 
 static u64 *array(Heap *h, u64 count, u64 stride) {
@@ -94,81 +77,57 @@ static u64 *array(Heap *h, u64 count, u64 stride) {
 
 ROUTINE u64 *new_array(Heap *h, u64 zero, u64 count, u64 stride) { return array(h, count, stride); }
 
-static inline void free_slot(Heap *h, u64 *start) {
-  u64 **slots = &h->slots[start[0] / 8];
-  start[1] = (u64)*slots;
-  *slots = start;
+static inline void discard(Heap *h, u64 *value) {
+  u64 *slot = base_of(value) - HEADER;
+  u64 size = *slot;
+#ifdef STRESS
+  fill(slot + HEADER, 0xdead, size / 8 - HEADER);
+#endif
+  u64 **slots;
+  if (size <= SMALL_MAX) slots = &h->slots[size / 8];
+  else if (!h->large || h->large[0] == size) slots = &h->large;
+  else return unmap(slot, size);
+  slot[1] = (u64)*slots;
+  *slots = slot;
 }
 
-// Everything allocated after a checkpoint is freed, except for what `keep` has
-// marked, `x` and `y`. Return the bytes that stay.
-ROUTINE u64 *checkpoint(Heap *h) { return h->recent; }
-ROUTINE u64 restore(Heap *h, u64 *mark, u64 *x, u64 *y) {
-  u64 *list = h->recent, *kept = mark, bytes = 0;
-  while (list != mark) {
-    u64 *start = size_of(list), link = *link_of(list), size = start[0];
-    // The address of a view is inside its allocation.
-    if (link & KEEP || (u64)x - (u64)start < size || (u64)y - (u64)start < size) {
-      bytes += size;
-      *link_of(list) = (u64)kept | (link & SHARED);
-      kept = list;
-    } else if (size < SMALL_MAX) {
-      free_slot(h, start);
-    } else if (!h->large || h->large[0] == size) {
-      start[1] = (u64)h->large;
-      h->large = start;
-    } else {
-      h->budget += size / 4096;
-      unmap(start, size);
+QUICK void manage(Heap *h, u64 *list) { list[-1] |= POINTERS; }
+
+QUICK void hold(Heap *h, u64 *value) {
+  if ((i64)value <= 0 || value[-1] == IMMORTAL) return;
+  if ((u32)value[-1] == 0 || (u32)++value[-1] == 0) __builtin_trap();
+}
+
+// A dead value's count becomes the link to the other values awaiting release.
+// Its kind fits above the address. Even deep chains use constant stack space.
+static inline u64 *decrement(u64 *value, u64 *dead) {
+  if ((i64)value <= 0 || value[-1] == IMMORTAL) return dead;
+  if ((u32)value[-1] == 0) __builtin_trap();
+  if ((u32)--value[-1]) return dead;
+  value[-1] = (u64)dead | value[-1] << 30;
+  return value;
+}
+
+QUICK void drop(Heap *h, u64 *value) {
+  u64 *dead = decrement(value, NULL);
+  while (dead) {
+    value = dead;
+    u64 header = value[-1];
+    dead = (u64 *)(header << 2 >> 2);
+    if (header >> 62 == 1) {
+      for (u64 i = *value; i; i--) dead = decrement((u64 *)value[i], dead);
+    } else if (header >> 62 == 2) {
+      for (u64 mask = *value; mask; mask &= mask - 1) {
+        dead = decrement((u64 *)value[1 + __builtin_ctzll(mask)], dead);
+      }
     }
-    list = previous(link);
+    discard(h, value);
   }
-  h->recent = kept;
-  return bytes;
 }
 
-// Mark what the state of a loop contains. The shape is 8 for a record and
-// otherwise a number of list layers, plus 8 if they end in records. A record's
-// bitmap has a shape for each field.
-ROUTINE void keep(Heap *h, u64 *list, u64 shape) {
-  if ((i64)list == -1 || (*link_of(list) & CONSTANT) == CONSTANT) return;
-  *link_of(base_of(list)) |= KEEP;
-  if (shape == 1) return;
-  if (shape == 8) {
-    u64 *field = list + 1;
-    for (u64 shapes = *list; shapes; shapes >>= 4, field++) {
-      if (shapes & 15) keep(h, (u64 *)*field, shapes & 15);
-    }
-    return;
-  }
-  for (u64 i = *list; i; i--) keep(h, (u64 *)list[i], shape - 1);
-}
-
-// Save the result of a constant, and detach what its initializer has allocated,
-// so that everything copies it before a change.
+// A constant keeps its claim until the program exits.
 ROUTINE void freeze(Heap *h, u64 result) {
   ((u64 *)((u8 *)h + GLOBALS))[h->constants++] = result;
-  u64 *list = h->recent;
-  h->recent = NULL;
-  while (list) {
-    u64 *next = previous(*link_of(list));
-    *link_of(list) = (u64)h->frozen | CONSTANT;
-    h->frozen = list;
-    list = next;
-  }
-}
-
-// Room for numbers and counted nodes, which stays in use until the program
-// ends. Make sure that this many words and a header fit in one block.
-static inline u64 *reserve(Heap *h, u64 count) {
-  if (__builtin_expect((u64)(h->limit - h->cursor) <= count, 0)) {
-    if (count >> 40) failed();
-    u64 size = (count * 8 + 8 + PAGE - 1) & -PAGE;
-    if (size < 1 << 20) size = 1 << 20;
-    h->cursor = map(size, 0);
-    h->limit = h->cursor + size / 8;
-  }
-  return h->cursor;
 }
 
 static inline u64 *words(Heap *h, u64 count) {
@@ -223,19 +182,19 @@ QUICK void recycle(Heap *h, u64 *node) {
 
 // A node without owners waits in a list, so a long chain needs no stack. The
 // link shares the header with the bitmap.
-static inline u64 *drop(u64 *node, u64 *dead) {
+static inline u64 *drop_node(u64 *node, u64 *dead) {
   if (!node || !drop_reference(node)) return dead;
   *node = (u64)dead | *node >> 32 << 56;
   return node;
 }
 QUICK void release(Heap *h, u64 *node) {
-  u64 *dead = drop(node, NULL);
+  u64 *dead = drop_node(node, NULL);
   while (dead) {
     node = dead;
     u64 header = *node;
     dead = (u64 *)(header << 8 >> 8);
     for (int i = 0; i < 3; i++) {
-      if (header >> (56 + i) & 1) dead = drop((u64 *)node[i + 1], dead);
+      if (header >> (56 + i) & 1) dead = drop_node((u64 *)node[i + 1], dead);
     }
     put(h, node);
   }

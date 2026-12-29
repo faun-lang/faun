@@ -123,8 +123,9 @@ static inline u8 *bytes_of(u64 *text) { return (u8 *)(text + 1); }
 
 ROUTINE u64 *from_ascii(Heap *h, u64 *text, u64 *fallback) {
   for (u64 i = 0; i < *text; i++) {
-    if (bytes_of(text)[i] >= 128) return fallback;
+    if (bytes_of(text)[i] >= 128) { text = fallback; break; }
   }
+  hold(h, text);
   return text;
 }
 
@@ -191,10 +192,13 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
     if (input->next == input->end) {
       i64 n = read_input(input->bytes, sizeof input->bytes);
       if (n < 0 && input->mode == BYTES) failed();
-      if (n < 0) return -1;
+      if (n < 0) goto error;
       if (n == 0) {
         if (input->mode < TEXT) return (u64)line;
-        if (input->mode > TEXT && !*line) return 0;
+        if (input->mode > TEXT && !*line) {
+          discard(h, line);
+          return 0;
+        }
         break;
       }
       input->next = 0;
@@ -209,10 +213,13 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
   }
   for (u64 i = 0; i < *line;) {
     u64 size = character(bytes_of(line) + i, *line - i);
-    if (!size) return -1;
+    if (!size) goto error;
     i += size;
   }
   return (u64)line;
+error:
+  discard(h, line);
+  return -1;
 }
 
 ROUTINE u64 read_all(Heap *h, Input *input, u64 mode) {

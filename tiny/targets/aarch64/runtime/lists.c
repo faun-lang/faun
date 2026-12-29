@@ -1,6 +1,3 @@
-// This includes constants.
-static inline int is_shared(u64 *list) { return *link_of(list) & SHARED; }
-
 static inline u8 *item(u64 *list, u64 at, u64 stride) { return (u8 *)(list + 1) + at * stride; }
 
 static inline void put_item(u8 *to, u64 value, u64 stride) {
@@ -18,8 +15,9 @@ ROUTINE u64 equal_words(Heap *h, u64 *a, u64 *b, u64 stride) {
   for (; n >= 8; n -= 8) {
     if (*++a != *++b) return 0;
   }
-  // Shift out what follows the last bytes.
-  return !n || (a[1] ^ b[1]) << (64 - 8 * n) == 0;
+  const u8 *p = (u8 *)(a + 1), *q = (u8 *)(b + 1);
+  while (n--) if (*p++ != *q++) return 0;
+  return 1;
 }
 
 // Large numbers can be equal at different addresses.
@@ -47,29 +45,34 @@ ROUTINE u64 *sublist(Heap *h, u64 *list, u64 start, u64 count, u64 stride) {
   return copy_range(h, item(list, start, stride), count, stride);
 }
 
-// A prefix of a private list can keep its storage.
-ROUTINE u64 *trim(Heap *h, u64 *list, u64 start, u64 count, u64 stride) {
-  if (start || is_shared(list)) return sublist(h, list, start, count, stride);
-  if (count < *list) *list = count;
-  return list;
+// A non-consuming operation copied pointers into a new list.
+QUICK void share_items(Heap *h, u64 *list) {
+  manage(h, list);
+  for (u64 i = *list; i; i--) hold(h, (u64 *)list[i]);
 }
 
-// Without 0 items it's the same list. The rest of a private list becomes a view.
-// A copy leaves room for the header of one, to drop more items from it later.
+// A private list moves its header past the discarded items. A copy leaves
+// room for the next header so a sequence of short drops only copies once.
 ROUTINE u64 *suffix(Heap *h, u64 *list, u64 start, u64 stride) {
   if (!start) return list;
-  u64 count = *list - start, *base = NULL, *rest = (u64 *)item(list, start, stride) - 1;
-  if (!h->views) return copy_range(h, rest + 1, count, stride);
-  if (!is_shared(list)) base = base_of(list);
+  u64 count = *list - start, *rest = (u64 *)item(list, start, stride) - 1;
+  u64 *base = is_shared(list) ? NULL : base_of(list);
   if (!base || (base == list && start * stride < LIST_HEADER)) {
-    u64 bytes = count * stride + LIST_HEADER;
-    base = array_bytes(h, bytes / 8, bytes);  // The collector reads this far.
+    base = array_bytes(h, 0, count * stride + LIST_HEADER);
     copy(base + 4, rest + 1, count * stride);
     rest = base + 3;
+    rest[-1] = 1;
+    *rest = count;
+    if (managed(list)) share_items(h, rest);
+    drop(h, list);
+  } else {
+    if (managed(list)) {
+      for (u64 i = start; i; i--) drop(h, (u64 *)list[i]);
+    }
+    rest[-1] = list[-1];
+    *rest = count;
   }
-  *size_of(rest) = (u64)base | 1;
-  *link_of(rest) = 0;
-  *rest = count;
+  rest[-2] = (u64)base | 1;
   return rest;
 }
 
@@ -95,64 +98,63 @@ ROUTINE u64 *flatten(Heap *h, u64 *lists, u64 stride) {
   return list;
 }
 
-// Mark each item as shared. A byte this far from an item says whether it is.
-ROUTINE void share_items(Heap *h, u64 *list, i64 offset) {
-  for (u64 i = *list; i; i--) {
-    u8 *item = (u8 *)list[i];
-    if ((i64)item > 0 && !(item[offset] & SHARED)) item[offset] |= SHARED;
-  }
+// Take one claim out for update. A private list gives up its own.
+QUICK u64 *take_item(Heap *h, u64 *list, u64 i) {
+  if (i >= *list) return NULL;
+  u64 *value = (u64 *)list[i + 1];
+  if (is_shared(list)) hold(h, value);
+  else list[i + 1] = 0;
+  return value;
 }
 
-// Mark the items of a shared list, before another list gets them too.
-ROUTINE void share_copied(Heap *h, u64 *list, i64 offset) {
-  if (is_shared(list)) share_items(h, list, offset);
-}
-
-// The low bit forces a copy. The other bits locate each item's sharing bit.
-static int must_copy(Heap *h, u64 *list, i64 mode) {
-  if (!(mode & 1) && !is_shared(list)) return 0;
-  if (mode & ~1LL) share_items(h, list, mode & ~1LL);
-  return 1;
-}
-
-ROUTINE u64 *set_word(Heap *h, u64 *list, u64 at, u64 value, i64 mode, u64 stride) {
-  if (must_copy(h, list, mode)) list = copy_list(h, list, stride);
-  if (at < *list) put_item(item(list, at, stride), value, stride);
-  return list;
-}
-
-ROUTINE u64 *swap(Heap *h, u64 *list, u64 i, u64 j, i64 mode, u64 stride) {
-  if (must_copy(h, list, mode)) list = copy_list(h, list, stride);
-  if (i < *list && j < *list) {
-    u8 *a = item(list, i, stride), *b = item(list, j, stride);
-    u64 first = *(u64 *)a, second = *(u64 *)b;
-    put_item(a, second, stride);
-    put_item(b, first, stride);
-  }
-  return list;
-}
-
-// Make room for more items at the end. A list that can change grows in place.
-static inline u64 *grow(Heap *h, u64 *list, u64 more, int shared, u64 stride) {
+// Consume a list and return a private buffer with room for more items.
+// Resizing a private buffer transfers its claims without visiting the items.
+static u64 *grow(Heap *h, u64 *list, u64 more, u64 mode, u64 stride) {
   u64 count = *list, *result = list;
-  if (shared) {
+  if (is_shared(list)) {
     result = array(h, count + more, stride);
+    copy(result + 1, list + 1, count * stride);
+    *result = count;
+    if (mode) share_items(h, result);
+    drop(h, list);
   } else {
-    u64 *base = base_of(list), end = item(list, count + more, stride) - (u8 *)(base + 1);
-    if (end + LIST_HEADER > *size_of(base)) {
+    u64 *base = base_of(list);
+    u64 end = item(list, count + more, stride) - (u8 *)(base - HEADER);
+    if (end > base[-2]) {
       result = array(h, 2 * (count + more), stride);
-    } else {
-      *base = end / 8;  // The collector reads this far.
+      copy(result + 1, list + 1, count * stride);
+      discard(h, list);
     }
+    if (mode) manage(h, result);
   }
-  if (result != list) copy(result + 1, list + 1, count * stride);
   *result = count + more;
   return result;
 }
 
-ROUTINE u64 *append(Heap *h, u64 *list, u64 value, i64 mode, u64 stride) {
+ROUTINE u64 *set_word(Heap *h, u64 *list, u64 at, u64 value, u64 mode, u64 stride) {
+  if (at < *list) {
+    list = grow(h, list, 0, mode, stride);
+    if (mode) drop(h, (u64 *)list[at + 1]);
+    put_item(item(list, at, stride), value, stride);
+  } else if (mode) drop(h, (u64 *)value);
+  return list;
+}
+
+ROUTINE u64 *swap(Heap *h, u64 *list, u64 i, u64 j, u64 mode, u64 stride) {
+  if (i != j && i < *list && j < *list) {
+    list = grow(h, list, 0, mode, stride);
+    u8 *a = item(list, i, stride), *b = item(list, j, stride);
+    u64 first;
+    copy(&first, a, stride);
+    copy(a, b, stride);
+    copy(b, &first, stride);
+  }
+  return list;
+}
+
+ROUTINE u64 *append(Heap *h, u64 *list, u64 value, u64 mode, u64 stride) {
   u64 at = *list;
-  list = grow(h, list, 1, must_copy(h, list, mode), stride);
+  list = grow(h, list, 1, mode, stride);
   put_item(item(list, at, stride), value, stride);
   return list;
 }
@@ -165,7 +167,12 @@ ROUTINE u64 *concat(Heap *h, u64 *a, u64 *b, u64 stride) {
 }
 
 ROUTINE u64 *extend(Heap *h, u64 *a, u64 *b, u64 stride) {
-  u64 count = *a, *list = grow(h, a, *b, a == b || is_shared(a), stride);
+  if (a == b) {
+    u64 *result = concat(h, a, b, stride);
+    drop(h, a);
+    return result;
+  }
+  u64 count = *a, *list = grow(h, a, *b, 0, stride);
   copy(item(list, count, stride), b + 1, *b * stride);
   return list;
 }
@@ -179,10 +186,11 @@ ROUTINE u64 *cons(Heap *h, u64 value, u64 *list, u64 stride) {
 
 // Both stable sorts move indices between two buffers, then gather the original
 // values once.
-static u64 *gather(u64 *list, const u64 *order, u64 *result, u64 stride) {
+static u64 *gather(Heap *h, u64 *list, u64 *order, u64 *result, u64 stride) {
   for (u64 i = 0; i < *list; i++) {
-    put_item(item(result, i, stride), *(u64 *)item(list, order[i + 1], stride), stride);
+    copy(item(result, i, stride), item(list, order[i + 1], stride), stride);
   }
+  discard(h, order);
   return result;
 }
 
@@ -213,7 +221,7 @@ ROUTINE u64 *sort(Heap *h, u64 *list, u64 *keys, u64 stride) {
     from = to;
     to = other;
   }
-  return gather(list, from, to, stride);
+  return gather(h, list, from, to, stride);
 }
 
 static u64 *merge_sort(Heap *h, u64 *list, u64 *keys, u64 stride) {
@@ -234,7 +242,7 @@ static u64 *merge_sort(Heap *h, u64 *list, u64 *keys, u64 stride) {
     from = to;
     to = other;
   }
-  return gather(list, from, to, stride);
+  return gather(h, list, from, to, stride);
 }
 
 // Sort by keys that are numbers of any size. Small ones become sortable words

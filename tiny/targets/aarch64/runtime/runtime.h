@@ -4,7 +4,7 @@
 // The first argument of each routine is the heap, which compiled code keeps in
 // x28. The program's stack ends where it starts. Everything else is a 64-bit
 // word. A list points to its length, and its items follow. The word before holds
-// the previous allocation, and the one before that the size in bytes. Routines
+// the count and kind, and the one before that the size in bytes. Routines
 // for lists of any type take the bytes per item as their last argument.
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -18,43 +18,28 @@ typedef unsigned __int128 u128;
 
 #define NULL ((void *)0)
 #define HEADER 2        // words before the length of a list
-#define SMALL_MAX 4096  // larger allocations have their own pages
+#define SMALL_MAX 1024  // larger allocations have their own pages
 
 // Compiled code calls these, through the table in runtime.c. Those that return
 // nothing useful are void.
 #define ROUTINE static __attribute__((used))
-// These also keep x9 to x15, like Host::Cell and the others in emit.rs.
+// These also keep x9 to x15, like Host::Record and the others in emit.rs.
 #define QUICK static __attribute__((used, preserve_most))
 #define COLD static __attribute__((noinline))
 
 typedef struct Heap {
-  // The next free cell of each size in words, and the end of those that
-  // follow it. Compiled code takes cells from here.
-  struct {
-    u64 next, end;
-  } cells[512];
-  // Compiled code reads the next two, and sets the third.
   u64 argc;
   u64 live;  // counted nodes in use
-  u64 views;  // whether a list can lose its start in place
   char **argv;
-  u64 *free;                       // counted nodes to reuse
-  u64 *slots[SMALL_MAX / 32 + 1];  // free records and lists by size in words
-  u64 *recent;                     // the last list or record allocated
-  u64 *large;                      // free large allocations, all of one size
-  u64 *frozen;                     // the last allocation that a constant has
-  u64 *cursor, *limit;             // room for nodes and large numbers
-  u64 *pages;                      // the next free page for small allocations
-  i64 budget;                      // pages to allocate before the next collection
-  u64 chunks;                      // how many chunks of cells are in use
-  u64 empty;                       // no chunk before this one is empty
-  u64 constants;                   // how many have a result
-  u64 total;                       // bytes of lists and records allocated so far
-  u64 traced;                      // a previous loop can have left allocations behind
+  u64 *free;                      // counted nodes to reuse
+  u64 *slots[SMALL_MAX / 8 + 1];  // free records and lists by size in words
+  u64 *large;                     // free large allocations of one size
+  u64 *cursor, *limit;            // room for small blocks
+  u64 constants;                  // how many have a result
 } Heap;
 
 #define GLOBALS (1 << 14)  // the results of constants
-_Static_assert(__builtin_offsetof(Heap, argc) == 1 << 13, "ARGC in runtime.rs");
+_Static_assert(__builtin_offsetof(Heap, argc) == 0, "ARGC in runtime.rs");
 _Static_assert(sizeof(Heap) <= GLOBALS, "the heap's state fits");
 
 ROUTINE __attribute__((noreturn)) void exit_program(Heap *h, u64 status);
