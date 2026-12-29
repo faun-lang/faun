@@ -259,12 +259,11 @@ impl<'a> Front<'a, '_> {
 
     /// Clauses of a function. The first one starts at the current token.
     pub(super) fn cases(&mut self, end: usize) -> Option<Value> {
-        let args = self.instances[self.frame.id].args();
         let mut exits = self.joins.pop().unwrap_or_default();
         exits.function = Some(self.frame.id);
         self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
         let mut slot = Val::new(0);
-        for p in args.clone() {
+        for p in self.instances[self.frame.id].args() {
             let arg = self.args[p];
             exits.inputs.push((arg, self.incoming(arg, &mut slot)?));
         }
@@ -289,12 +288,12 @@ impl<'a> Front<'a, '_> {
             let total = self.outcome(Arrow, EXPR_DEPTH, &mut failed, &mut exits)?;
             if self.frame.at != end {
                 self.expect([Ident, CallParen])?;
-                let own = exits.rows.len() - args.len();
+                let own = exits.rows.len() - exits.inputs.len();
                 self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
-                exits.rows[own..].rotate_left(args.len());
+                exits.rows[own..].rotate_left(exits.inputs.len());
             }
             let more = self.frame.at != end;
-            self.covered(&mut exits.rows, (args.len(), total), &failed, more)?;
+            self.covered(&mut exits.rows, (exits.inputs.len(), total), &failed, more)?;
             if !more {
                 return self.finish(exits);
             }
