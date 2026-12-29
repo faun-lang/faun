@@ -51,16 +51,16 @@ QUICK void share_items(Heap *h, u64 *list) {
   for (u64 i = *list; i; i--) hold(h, (u64 *)list[i]);
 }
 
-// A private list moves its header past the discarded items. A copy leaves
-// room for the next header so a sequence of short drops only copies once.
+// Only the allocation size at base[-2] must survive a private drop. A copy
+// leaves room for that word so even dropping one byte at a time copies once.
 ROUTINE u64 *suffix(Heap *h, u64 *list, u64 start, u64 stride) {
   if (!start) return list;
   u64 count = *list - start, *rest = (u64 *)item(list, start, stride) - 1;
   u64 *base = is_shared(list) ? NULL : base_of(list);
-  if (!base || (base == list && start * stride < LIST_HEADER)) {
-    base = array_bytes(h, 0, count * stride + LIST_HEADER);
-    copy(base + 4, rest + 1, count * stride);
-    rest = base + 3;
+  if (!base || (base == list && start * stride < 8)) {
+    base = array_bytes(h, 0, count * stride + 8);
+    copy(base + 2, rest + 1, count * stride);
+    rest = base + 1;
     rest[-1] = 1;
     *rest = count;
     if (managed(list)) share_items(h, rest);

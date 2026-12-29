@@ -18,7 +18,6 @@
 #define MUNMAP 215
 #define MPROTECT 226
 #define MMAP 222
-#define MADVISE 233
 #define NUMBER "x8"
 #define CALL "svc #0"
 #define ANONYMOUS 0x22
@@ -55,13 +54,6 @@ static void *map(u64 size, u64 flags) {
 }
 
 static inline void unmap(void *at, u64 size) { call(MUNMAP, (u64)at, size, 0, 0); }
-
-// Get the memory behind some pages at once instead of at their first use.
-static inline void populate(void *at, u64 size) {
-#ifdef MADVISE
-  call(MADVISE, (u64)at, size, 23, 0);  // MADV_POPULATE_WRITE, optional
-#endif
-}
 
 COLD u64 write_all(const u8 *bytes, u64 size) {
   while (size) {
