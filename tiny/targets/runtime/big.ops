@@ -420,21 +420,15 @@ fn write_word(end, word) {
     }
 }
 
-# Divide 32 bits at a time by a billion. Write each group of nine
-# digits backwards from the end of the scratch list.
-fn write_number(number, buffer) {
-    digits = unpack(number, stack(16));
+# Divide 32 bits at a time by a billion. For each word, reserve eight
+# bytes for division and another 24 for up to 20 decimal digits and a sign.
+fn write_number(number, digits, end) {
     n = load(digits);
     if n <= 1 {
-        store(buffer, buffer + 40);
-        store(buffer + 8, 0);
-        at = write_word(buffer + 40, load(digits + 8));
+        at = write_word(end, load(digits + 8));
     } else {
-        scratch = array(4 * n, 8);
-        at = scratch + 8 + 32 * n;
-        store(buffer, at);
-        store(buffer + 8, scratch);
-        start = scratch + 8;
+        start = end - 32 * n;
+        at = end;
         size = 8 * n;
         copy(start, digits + 8, size);
         while size {

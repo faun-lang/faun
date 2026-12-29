@@ -44,28 +44,36 @@ fn print_word(word) {
 }
 
 fn print_int(number) {
-    buffer = stack(40);
-    at = write_number(number, buffer);
-    status = write_all(at, load(buffer) - at);
-    scratch = load(buffer + 8);
-    if scratch { discard(scratch); }
-    return status;
+    digits = unpack(number, stack(16));
+    n = load(digits);
+    end = stack(24) + 24;
+    # The arena space is free again as soon as write_all has copied the bytes.
+    if n > 1 { end = reserve(4 * n) + 32 * n; }
+    at = write_number(number, digits, end);
+    return write_all(at, end - at);
 }
 
 fn number_text(number, exact) {
-    buffer = stack(40);
+    end = stack(24) + 24;
     if exact {
-        at = write_number(number, buffer);
-        end = load(buffer);
-        scratch = load(buffer + 8);
+        digits = unpack(number, stack(16));
+        n = load(digits);
+        # Divide in the result buffer. Allow 20 bytes per word at each
+        # end so the copy of the decimal digits never overlaps.
+        if n > 1 {
+            text = array(40 * n, 1);
+            end = text + 8 + 40 * n;
+        }
+        at = write_number(number, digits, end);
+        if n > 1 {
+            store(text, end - at);
+            copy(text + 8, at, end - at);
+            return text;
+        }
     } else {
-        end = buffer + 40;
         at = write_word(end, number);
-        scratch = 0;
     }
-    text = copy_range(at, end - at, 1);
-    if scratch { discard(scratch); }
-    return text;
+    return copy_range(at, end - at, 1);
 }
 
 # The digits start with the units. Round a tie to an even digit.
