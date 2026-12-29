@@ -316,14 +316,17 @@ The matcher records a row for each clause as it builds SSA. Suppose a tree
 has two constructors, `Empty` and `Node`. The patterns `Empty` and
 `Node(x, left, right)` each cover a whole constructor. When every clause
 does this in the same argument and leaves the others open, the matcher
-checks for a repeated tag and counts the distinct tags. A guard without
-an `else` can fail, so that row doesn't count towards coverage.
+checks for a repeated tag and counts the distinct tags. The declaration
+gives the number of constructors. A pattern for a whole constructor
+stores no fields, even when it binds names. A guard without an `else`
+can fail, so that row doesn't count towards coverage.
 
 For nested patterns like `Node(0, left, right)`, the matcher replaces a
-column with the constructor's fields and checks the remaining patterns
-together. A row of wildcards covers every remaining possibility. When
-the arms join, the next match can reuse the storage for the rows, the
-jumps and the types of their arguments.
+column with its fields through the last one that any row tests. In this
+example the matcher only needs the first field. A row of wildcards covers
+every remaining possibility. When the arms join, the next match can
+reuse the storage for the rows, the jumps and the types of their
+arguments.
 
 Constructing a nonempty list copies words. Taking a tail copies them only
 if [something else needs the list](#dropping-the-start-of-a-list).

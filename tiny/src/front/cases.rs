@@ -318,7 +318,7 @@ impl<'a> Front<'a, '_> {
                 break;
             }
             rows.extend((0..args.len()).map(|i| match i {
-                i if i == absent => Pat::Case(1, 2, vec![Pat::Any]),
+                i if i == absent => Pat::Case(1, 2, vec![]),
                 _ => Pat::Any,
             }));
             // Only the patterns of a clause come before `->` or `if`.
