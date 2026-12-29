@@ -145,6 +145,10 @@ pub struct Field {
     /// `a.b` for the field of `{a.b: 1, *r}`.
     pub path: Run<Name>,
     pub value: ExprId,
+    /// Whether `value` is a section such as `.add(1)`, which reads the field's
+    /// old value. In place of that value is a [`ExprKind::Name`] whose text is
+    /// the first `.`.
+    pub reads_old: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

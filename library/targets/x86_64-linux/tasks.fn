@@ -316,7 +316,7 @@ items_started!(gathering, [item, *items], standing, run!) -> (
   step = start_task!(item, |given| packed!(given, run!, .is_error()))
   (child, notes) = settled!(step, standing, at, notes)
   gathering = {
-    children: gathering.children.append(Vacant),
+    children: .append(Vacant),
     left: gathering.left + 1,
     notes,
     *gathering,
@@ -329,7 +329,7 @@ gathering_notes_out(gathering) -> (gathering.notes, {notes: Nothing, *gathering}
 
 kept : (Gathering, Nat, Child) -> Gathering
 kept(gathering, at, child) -> {
-  children: gathering.children.set(at, child),
+  children: .set(at, child),
   left: if is_over(child) then gathering.left - 1 else gathering.left,
   failed: if has_ended(child) & gathering.failed is Unfailed then Failed(at)
     else gathering.failed,
@@ -592,19 +592,18 @@ with_room(crew) -> crew.free is (
   [*free, at] then ({free, running: crew.running + 1, *crew}, at)
   [] then (
     at = crew.slots.size()
-    ({slots: crew.slots.append(Vacant), running: crew.running + 1, *crew}, at)
+    ({slots: .append(Vacant), running: crew.running + 1, *crew}, at)
   )
 )
 
 placed : (Crew, Nat, Child) -> Crew
-placed(crew, at, Ended(_, _)) ->
-  {free: crew.free.append(at), running: crew.running - 1, *crew}
-placed(crew, at, child) -> {slots: crew.slots.set(at, child), *crew}
+placed(crew, at, Ended(_, _)) -> {free: .append(at), running: crew.running - 1, *crew}
+placed(crew, at, child) -> {slots: .set(at, child), *crew}
 
 all_stopped! : (Crew, U64) => Crew
 all_stopped!(crew, time) -> (
   (giver, crew) = giver_out(crew)
-  crew = {standing: {told: Told(time), checks: 0, *crew.standing}, *crew}
+  crew = {standing.told: Told(time), standing.checks: 0, *crew}
   giver is (
     Asked(child) then (
       (child, notes) = stopped!(child, 0, time, Nothing)
@@ -861,9 +860,9 @@ noted_one(hold, note, above) -> (
   )
   note is (
     Await(Changed(id, ticket)) if id == hold.id then
-      {waiters: hold.waiters.insert(ticket, path_to(above)), *hold}
+      {waiters: .insert(ticket, path_to(above)), *hold}
     Forget(Changed(id, ticket)) if id == hold.id then
-      {waiters: hold.waiters.remove(ticket), *hold}
+      {waiters: .remove(ticket), *hold}
     _ then {
       others,
       notes: Under(0, raised(Noted(note, Nothing), above), hold.notes),
@@ -879,13 +878,13 @@ resting! : (Task(Answer), Holding) => (Wrapped, Wrapped)
 resting!(task, hold) -> hold.waiters.first() is (
   Ok((ticket, path)) if ticket < hold.waking then
     holding!(resume_task!(task, Go(path, Fired)), {
-      waiters: hold.waiters.remove(ticket), *hold
+      waiters: .remove(ticket), *hold
     })
   Ok(_) if hold.changed & !hold.has_asked then
     resting!(task, {notes: Noted(Await(Turn), hold.notes), has_asked: True, *hold})
   Ok((ticket, path)) if hold.others == 0 & !hold.has_asked then
     holding!(resume_task!(task, Go(path, Deserted)), {
-      waiters: hold.waiters.remove(ticket), *hold
+      waiters: .remove(ticket), *hold
     })
   # The numbers start again where nothing waits, so that states met twice are the same.
   Error(_) if hold.ticket > 1 & !hold.has_asked then
@@ -1177,7 +1176,7 @@ done!(queue, world, note, above) -> note is (
     *world,
   }
   Closed(number) if number < world.slots.size() then
-    {slots: world.slots.set(number, fresh), *world}
+    {slots: .set(number, fresh), *world}
   Closed(_) then world
   Moved then {moves: world.moves + 1, *world}
 )
@@ -1210,11 +1209,11 @@ awaited!(queue, world, path, wait) -> wait is (
   )
   # One that waits for times that have passed still lets the others go on.
   Time(time) if time <= world.time then awaited!(queue, world, path, Turn)
-    else {timers: world.timers.insert((time, path), {}), *world}
-  Turn then {turns: world.turns.insert(path, {}), *world}
+    else {timers: .insert((time, path), {}), *world}
+  Turn then {turns: .insert(path, {}), *world}
   Stops then (
     (signals, rest) = signals_out(world)
-    {stops: rest.stops.insert(path, {}), signals: watching!(queue, signals), *rest}
+    {stops: .insert(path, {}), signals: watching!(queue, signals), *rest}
   )
   Changed(_, _) then system_exit!(248)
 )
@@ -1242,7 +1241,7 @@ sized(slots, at) -> if at < slots.size() then slots else sized(slots.append(fres
 forgotten : (World, Path, Wait) -> World
 forgotten(world, path, wait) -> wait is (
   Ready(number, way) then {
-    slots: world.slots.update(number, |slot|
+    slots: .update(number, |slot|
       if way == 1 then {reader: Nobody, *slot} else {writer: Nobody, *slot}
     ),
     *world,
@@ -1256,11 +1255,11 @@ forgotten(world, path, wait) -> wait is (
     Turn,
   )
   Time(time) then
-    forgotten({timers: world.timers.remove((time, path)), *world}, path, Turn)
+    forgotten({timers: .remove((time, path)), *world}, path, Turn)
   Turn then
-    {turns: world.turns.remove(path), turns_now: world.turns_now.remove(path), *world}
+    {turns: .remove(path), turns_now: .remove(path), *world}
   Stops then
-    {stops: world.stops.remove(path), stopping: world.stopping.remove(path), *world}
+    {stops: .remove(path), stopping: .remove(path), *world}
   Changed(_, _) then world
 )
 
@@ -1276,7 +1275,7 @@ every_change!(queue, known, longest) -> (
 # Whose turn is next.
 event! : (Queue, World) => (Path, World)
 event!(queue, world) -> world.stopping.first() is (
-  Ok((path, _)) then (path, {stopping: world.stopping.remove(path), *world})
+  Ok((path, _)) then (path, {stopping: .remove(path), *world})
   # Nothing waits for a request to stop, so the next stops the program.
   Error(_) if world.stops.is_empty() & world.signals is Watched(_) then (
     (signals, rest) = signals_out(world)
@@ -1323,9 +1322,9 @@ stop_told!(queue, world) -> (
 timed! : (Queue, World) => (Path, World)
 timed!(queue, world) -> world.timers.first() is (
   Ok(((time, path), _)) if time <= world.time then
-    (path, {timers: world.timers.remove((time, path)), *world})
+    (path, {timers: .remove((time, path)), *world})
   first then world.turns_now.first() is (
-    Ok((path, _)) then (path, {turns_now: world.turns_now.remove(path), *world})
+    Ok((path, _)) then (path, {turns_now: .remove(path), *world})
     Error(_) then (
       now = clock!(1)
       longest =

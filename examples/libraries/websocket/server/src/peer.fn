@@ -135,7 +135,7 @@ rejected(peer, status, headers) -> {
 heard : (Peer, List(U8)) -> Peer
 heard(peer, bytes) -> (
   (connection, events) = peer.connection.receive(bytes)
-  resumed({connection, events: peer.events.concat(events), is_silent: False, *peer})
+  resumed({connection, events: .concat(events), is_silent: False, *peer})
 )
 
 # Goes on with the client's events, up to the next that the program is told of.
@@ -148,7 +148,7 @@ resumed(peer) -> peer.events is (
     replied = queue({connection, events: rest, *peer}, pieces)
     event is (
       Received(message) then {
-        news: replied.news.concat([
+        news: .concat([
           Tell(ClientEvent.Received(peer.client, message)), Resume(peer.client)
         ]),
         *replied,
@@ -192,7 +192,7 @@ gone(peer) -> {outbox: [], queued: 0, *leaving(peer, Gone)}
 
 leaving : (Peer, Phase) -> Peer
 leaving(peer, phase) -> peer.phase is (
-  Open then {phase, news: peer.news.append(Tell(ClientEvent.Left(peer.client))), *peer}
+  Open then {phase, news: .append(Tell(ClientEvent.Left(peer.client))), *peer}
   Gone then peer
   _ then {phase, *peer}
 )
@@ -202,7 +202,7 @@ queue : (Peer, List(List(U8))) -> Peer
 queue(peer, pieces)
   if waiting_size(peer) > peer.limits.backlog then gone(peer)
   else {
-    outbox: peer.outbox.concat(pieces),
+    outbox: .concat(pieces),
     queued: peer.queued + pieces.map(.size()).sum(),
     *peer,
   }

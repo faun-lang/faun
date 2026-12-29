@@ -1,0 +1,23 @@
+error: mismatched types
+ --> a_section_as_a_field_keeps_the_field_s_type.fn:4:17
+  |
+4 | f(c) -> {count: .inspect(), *c}
+  |                 ^^^^^^^^^^   - expected because this is `{count: Nat, name: Str}`
+  |                 |
+  |                 expected `Nat`, found `Str`
+  |
+  = help: parse it, which returns a `Result`: `Nat.from_str(….inspect())`
+
+error: this number cannot be a `Str`
+ --> a_section_as_a_field_keeps_the_field_s_type.fn:7:24
+  |
+7 | g(c) -> {name: .concat(1), *c}
+  |                        ^ expected `Str`, found a number
+  |
+  = help: write a string: `"1"`
+
+error: `Nat` has no method `trim`
+  --> a_section_as_a_field_keeps_the_field_s_type.fn:10:17
+   |
+10 | h(c) -> {count: .trim(), *c}
+   |                 ^^^^^^^

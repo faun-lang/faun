@@ -1,0 +1,43 @@
+# run: 0, 1, 2, 5
+Counter = {ticks: Nat, items: List(Nat), name: Str}
+State = {counter: Counter, on: Bool, seen: Nat}
+Pair = {left: Nat, right: Nat}
+
+step : (State, Nat) -> State
+step(s, n) -> {
+  counter.ticks: .add(n),
+  on: .not(),
+  counter.items: .append(n).map(.add(1)),
+  seen: n + 1,
+  *s,
+}
+
+both : Counter -> Counter
+both(c) -> {
+  ticks: .max(c.items.size()),
+  items: .concat({items: .append(7), *c}.items),
+  name: "${c.name}!",
+  *c,
+}
+
+swap : Pair -> Pair
+swap(p) -> {left: .max(p.right), right: .min(p.left), *p}
+
+rename : (State, Str) -> State
+rename(s, name) -> {counter.name: name, *s}
+
+grown : State -> Result(State, [OutOfBounds])
+grown(s) -> Ok({seen: .add(s.counter.items.get(2)?), *s})
+
+shown : Counter -> Str
+shown(c) -> "${c.name} ${c.ticks} ${c.items.size()} ${c.items.sum()}"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  start = {counter: {ticks: 1, items: [1], name: "a"}, on: False, seen: 0}
+  s = List.range(n).fold(start, |s, i| step(s, i))
+  renamed = rename(s, "b")
+  p = swap({left: n, right: 3})
+  on = if s.on then 1 else 0
+  "${shown(s.counter)} ${shown(both(s.counter))} ${shown(renamed.counter)} ${p.left} ${p.right} ${on} ${s.seen} ${grown(s).map(.seen).ok_or(99)}"
+))

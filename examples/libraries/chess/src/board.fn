@@ -80,8 +80,8 @@ Board : Sets.(
   put(board, square, Piece(color, role)) -> (
     Board(sets) = board.remove(square)
     sided =
-      if color == White then {white: sets.white.with(square), *sets}
-      else {black: sets.black.with(square), *sets}
+      if color == White then {white: .with(square), *sets}
+      else {black: .with(square), *sets}
     Board(with_role(sided, role, square))
   )
   expect Board.empty.put(A1, Piece(White, Rook)).pieces() == [(A1, Piece(White, Rook))]
@@ -218,12 +218,12 @@ of_cells(cells) -> cells.with_index().fold(Board.empty, |board, (n, cell)| cell 
 
 # Returns the sets with `square` added to those of `role`.
 with_role : (Sets, Role, Square) -> Sets
-with_role(sets, Pawn, square) -> {pawns: sets.pawns.with(square), *sets}
-with_role(sets, Knight, square) -> {knights: sets.knights.with(square), *sets}
-with_role(sets, Bishop, square) -> {bishops: sets.bishops.with(square), *sets}
-with_role(sets, Rook, square) -> {rooks: sets.rooks.with(square), *sets}
-with_role(sets, Queen, square) -> {queens: sets.queens.with(square), *sets}
-with_role(sets, King, square) -> {kings: sets.kings.with(square), *sets}
+with_role(sets, Pawn, square) -> {pawns: .with(square), *sets}
+with_role(sets, Knight, square) -> {knights: .with(square), *sets}
+with_role(sets, Bishop, square) -> {bishops: .with(square), *sets}
+with_role(sets, Rook, square) -> {rooks: .with(square), *sets}
+with_role(sets, Queen, square) -> {queens: .with(square), *sets}
+with_role(sets, King, square) -> {kings: .with(square), *sets}
 
 # Returns the squares that a piece of `role` and `color` on `square` attacks.
 # The pieces on `occupied` can block a bishop, rook or queen.

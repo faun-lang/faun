@@ -237,11 +237,13 @@ at : Turtle -> Nat
 at(Turtle({at: {x, *}, *})) -> x
 start : Turtle
 start = Turtle({at: {x: 0, y: 0}, name: \"b\"})
+pushed : Turtle -> Turtle
+pushed(turtle) -> Turtle({at.x: .add(1), at.y: .add(1), *turtle})
 ",
         );
-        assert_eq!(written.lines("at"), [[1, 5, 5, 5, 7, 9]]);
-        assert_eq!(written.lines("x"), [[1, 5, 7, 9]]);
-        assert_eq!(written.lines("y"), [[1, 5, 5, 9]]);
+        assert_eq!(written.lines("at"), [[1, 5, 5, 5, 7, 9, 11, 11]]);
+        assert_eq!(written.lines("x"), [[1, 5, 7, 9, 11]]);
+        assert_eq!(written.lines("y"), [[1, 5, 5, 9, 11]]);
         assert_eq!(written.lines("name"), [[1, 3, 9]]);
     }
 

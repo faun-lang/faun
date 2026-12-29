@@ -173,13 +173,13 @@ enrolled(state, slot)
   if slot < state.generations.size() then {
     free: if slot == input_slot then state.free
       else state.free.keep(state.free.size() - 1),
-    sides: state.sides.set(reading(slot), Idle(ready)).set(writing(slot), Idle(ready)),
+    sides: .set(reading(slot), Idle(ready)).set(writing(slot), Idle(ready)),
     *state,
   }
   else {
-    generations: state.generations.append(0),
-    sides: state.sides.append(Idle(ready)).append(Idle(ready)),
-    operations: state.operations.append(Error(Missing)).append(Error(Missing)),
+    generations: .append(0),
+    sides: .append(Idle(ready)).append(Idle(ready)),
+    operations: .append(Error(Missing)).append(Error(Missing)),
     *state,
   }
 
@@ -194,9 +194,9 @@ released : (Polling(o, c), Nat) -> Polling(o, c)
 released(state, slot) -> (
   emptied = vacated(vacated(state, reading(slot)), writing(slot))
   {
-    generations: emptied.generations.update(slot, |count| count + 1),
-    free: emptied.free.append(slot),
-    behind: emptied.behind.remove(writing(slot)),
+    generations: .update(slot, |count| count + 1),
+    free: .append(slot),
+    behind: .remove(writing(slot)),
     *emptied,
   }
 )
@@ -205,7 +205,7 @@ vacated : (Polling(o, c), Nat) -> Polling(o, c)
 vacated(state, at) -> (
   left =
     if is_busy(state, at) then {
-      busy: state.busy - 1, operations: state.operations.set(at, Error(Missing)), *state
+      busy: state.busy - 1, operations: .set(at, Error(Missing)), *state
     }
     else state
   placed(left, at, Vacant)
@@ -233,7 +233,7 @@ readiness(Idle(ways) | Busy(ways, _)) -> ways
 readiness(Vacant) -> 0
 
 placed : (Polling(o, c), Nat, Side) -> Polling(o, c)
-placed(state, at, entry) -> {sides: state.sides.set(at, entry), *state}
+placed(state, at, entry) -> {sides: .set(at, entry), *state}
 
 # Starts an operation on a side that has none.
 wait_on : (Polling(o, c), Nat, o, U64) -> (Polling(o, c), Started)
@@ -257,8 +257,8 @@ wait_behind(state, at, operation) -> (
 # The next operation that waits behind a side, and the rest without it.
 next_behind : (Polling(o, c), Nat) -> (Result((Nat, o), [Missing]), Polling(o, c))
 next_behind(state, at) -> state.behind.get(at) is (
-  Ok([next]) then (Ok(next), {behind: state.behind.remove(at), *state})
-  Ok([next, *rest]) then (Ok(next), {behind: state.behind.insert(at, rest), *state})
+  Ok([next]) then (Ok(next), {behind: .remove(at), *state})
+  Ok([next, *rest]) then (Ok(next), {behind: .insert(at, rest), *state})
   _ then (Error(Missing), state)
 )
 
@@ -298,8 +298,8 @@ waiting(state, at, operation, ways, known) -> (
   next = if (ways & ready) != 0 then queued(state, Try(at)) else state
   placed(
     {
-      soonest: next.soonest.min(known.deadline),
-      operations: next.operations.set(at, Ok(operation)),
+      soonest: .min(known.deadline),
+      operations: .set(at, Ok(operation)),
       *next,
     },
     at,
@@ -313,8 +313,7 @@ expect without(3, 1) == 2
 expect without(2, 1) == 2
 
 queued : (Polling(o, c), Turn(o, c)) -> Polling(o, c)
-queued(state, turn) ->
-  {queue: {turns: state.queue.turns.append(turn), *state.queue}, *state}
+queued(state, turn) -> {queue.turns: .append(turn), *state}
 
 # The side without its operation.
 finished : (Polling(o, c), Nat) -> Polling(o, c)
@@ -338,7 +337,7 @@ read_dry(state, at) -> (
 # is not reported.
 paused : (Polling(o, c), Nat, U64) -> Polling(o, c)
 paused(state, at, until) -> placed(
-  {busy: state.busy - 1, retries: state.retries.insert((until, at), {}), *state},
+  {busy: state.busy - 1, retries: .insert((until, at), {}), *state},
   at,
   Idle(without(readiness(side(state, at)), ready)),
 )
@@ -353,7 +352,7 @@ wait_for_time(state, deadline, payload) -> (
   (
     {
       counter: serial + 1,
-      timers: state.timers.insert((deadline, serial), payload),
+      timers: .insert((deadline, serial), payload),
       *state,
     },
     OnTimer(deadline, serial),
@@ -364,7 +363,7 @@ wait_for_stop : (Polling(o, c), c) -> (Polling(o, c), Started)
 wait_for_stop(state, payload) -> (
   serial = state.counter
   (
-    {counter: serial + 1, stops: state.stops.insert(serial, payload), *state},
+    {counter: serial + 1, stops: .insert(serial, payload), *state},
     OnStop(serial),
   )
 )
@@ -375,7 +374,7 @@ is_waiting_for_stops(state) -> !state.stops.is_empty()
 # Waits for a window's changes under a key, until it is cancelled.
 wait_for_window : (Polling(o, c), Nat, c) -> (Polling(o, c), Started)
 wait_for_window(state, key, payload) ->
-  ({windows: state.windows.insert(key, payload), *state}, OnWindow(key))
+  ({windows: .insert(key, payload), *state}, OnWindow(key))
 
 # Gives up what was started, where it is not over.
 cancelled : (Polling(o, c), Started) -> Polling(o, c)
@@ -383,28 +382,28 @@ cancelled(state, Over) -> state
 cancelled(state, OnSide(at, serial)) -> first(state, Cancel(at, serial))
 cancelled(state, OnTimer(deadline, serial)) -> state.timers.get((deadline, serial)) is (
   Ok(payload) then first(
-    {timers: state.timers.remove((deadline, serial)), *state},
+    {timers: .remove((deadline, serial)), *state},
     Tell(Elapsed(Error(Cancelled), payload)),
   )
   Error(_) then state
 )
 cancelled(state, OnStop(serial)) -> state.stops.get(serial) is (
   Ok(payload) then first(
-    {stops: state.stops.remove(serial), *state},
+    {stops: .remove(serial), *state},
     Tell(StopRequested(Error(Cancelled), payload)),
   )
   Error(_) then state
 )
 cancelled(state, OnWindow(key)) -> state.windows.get(key) is (
   Ok(payload) then first(
-    {windows: state.windows.remove(key), *state},
+    {windows: .remove(key), *state},
     Tell(WindowChanged(Error(Cancelled), payload)),
   )
   Error(_) then state
 )
 
 first : (Polling(o, c), Turn(o, c)) -> Polling(o, c)
-first(state, turn) -> {cancellations: state.cancellations.append(turn), *state}
+first(state, turn) -> {cancellations: .append(turn), *state}
 
 # What the system said is ready at a time, which starts a round of turns: for
 # what is ready, then for timers that are due and operations past their
@@ -430,7 +429,7 @@ reported(state, changes, now) -> (
 retrying : Polling(o, c) -> Polling(o, c)
 retrying(state) -> state.retries.first() is (
   Ok(((until, at), _)) if until <= state.now then retrying(marked_ready(
-    {retries: state.retries.remove((until, at)), *state}, at, ready
+    {retries: .remove((until, at)), *state}, at, ready
   ))
   _ then state
 )
@@ -492,7 +491,7 @@ swept(state, now) -> (
       _ then (at + 1, found, least)
     ),
   )
-  {queue: {turns, *state.queue}, soonest, *state}
+  {queue.turns: turns, soonest, *state}
 )
 
 next_step : Polling(o, c) -> Step(o, c)
@@ -557,7 +556,7 @@ taken(state, Forsake(at, serial)) -> next_behind(state, at) is (
 )
 taken(state, Time) -> state.timers.first() is (
   Ok(((deadline, serial), payload)) if deadline <= state.now then (
-    rest = {timers: state.timers.remove((deadline, serial)), *state}
+    rest = {timers: .remove((deadline, serial)), *state}
     Notify(
       if is_timer_due(rest) then queued(rest, Time) else {is_timing: False, *rest},
       Elapsed(Ok({}), payload),
@@ -725,7 +724,7 @@ expect steps(reported(reading_all(3), [], 1), 9)
   == ["perform 0", "perform 1", "perform 2", "finish"]
 expect (
   state = reading_all(40)
-  steps({queue: {budget: 2, *state.queue}, *state}, 9)
+  steps({queue.budget: 2, *state}, 9)
     == ["perform 0", "perform 1", "wait 0"]
 )
 

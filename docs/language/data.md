@@ -62,6 +62,13 @@ A record is a set of named fields without an order: `{name: "Ada", age: 36}`.
 - `{age: 37, *person}` is a copy with a field replaced. It can't add a field. To
   replace a field of a nested record, write its path:
   `{asm.macros: m, *cursor}`.
+- `{ticks: .add(1), *m}` is short for `{ticks: m.ticks.add(1), *m}`. The section
+  reads the field's old value. It works after a path too, as in
+  `{request.body: .concat(piece), *talk}`. A section can't contain an operator,
+  so `m.ticks + 1` is written in full. A `?` in it returns from the function, as
+  it does in any other field.
+- The fields of an update are evaluated in order, and then the record it copies.
+  If a field has a section, the record is evaluated just before the first one.
 - To update a wrapper, name it: `Point({x: 1, *p})`. Braces alone always mean a
   record.
 

@@ -54,13 +54,7 @@ impl ClauseResolver<'_> {
         let mut built = Vec::with_capacity(fields.len());
         let mut bindings = Vec::with_capacity(fields.len());
         for field in fields {
-            let [written] = tree[field.path] else {
-                return Err(error(
-                    self.module,
-                    tree[record].span,
-                    NameError::NestedFieldOutsideUpdate,
-                ));
-            };
+            let written = self.lone_field(field, tree[record].span)?;
             let name = self.symbols.intern(written.text(self.source));
             let earlier = built.iter().position(|field: &Built| field.name == name);
             if let Some(earlier) = earlier.filter(|_| name != wild) {

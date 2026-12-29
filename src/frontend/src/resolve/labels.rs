@@ -113,6 +113,11 @@ impl Scope {
         self.with_labels(|labels| labels.sites.get(&site).copied())?
     }
 
+    /// The label that `name` writes, if it has been created.
+    pub(super) fn label_of(&self, name: s::Name) -> Option<Label> {
+        self.with_labels(|labels| labels.places.get(&name.0).copied())?
+    }
+
     fn with_labels<T>(&self, read: impl FnOnce(&mut Labels) -> T) -> Option<T> {
         self.recorder
             .as_ref()?

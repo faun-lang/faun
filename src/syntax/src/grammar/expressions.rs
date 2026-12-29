@@ -502,17 +502,13 @@ impl Parser<'_> {
     /// parameter's name in the tree is the dot, so it can't clash with another.
     fn section(&mut self) -> Parsed<ExprId> {
         let dot = self.current;
-        if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
+        if !self.begins_section() {
             return Err(SyntaxError::new(
                 dot.span().through(self.tokens[self.at + 1].span()),
                 expressions::section_by_position(self.tokens[self.at + 1].text(self.source)),
             ));
         }
-        let parameter = Name(dot.span());
-        let receiver = self.add(dot.span(), ExprKind::Name(parameter));
-        self.wrap()?;
-        let member = self.member(receiver)?;
-        let body = self.postfix(member)?;
+        let body = self.members_of_dot()?;
         if level(self.peek()).is_some() {
             let operator = self.current;
             let whole = binary_from(self, body, None).ok();
@@ -520,6 +516,37 @@ impl Parser<'_> {
         }
         let span = dot.span().through(self.tree[body].span);
         Ok(self.add(span, ExprKind::Section(body)))
+    }
+
+    /// Whether the token is the dot of `.name` and not of a number such as `.5`.
+    pub(super) fn begins_section(&self) -> bool {
+        self.peek() == Kind::Dot
+            && !matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal)
+    }
+
+    /// Parses the `.add(1)` of `{count: .add(1), *r}`.
+    pub(super) fn section_of_field(&mut self) -> Parsed<ExprId> {
+        let body = self.members_of_dot()?;
+        if level(self.peek()).is_some() {
+            let operator = self.current;
+            let whole = binary_from(self, body, None).ok();
+            let whole = whole.and_then(|whole| self.short(self.tree[whole].span));
+            return Err(SyntaxError::new(
+                operator.span(),
+                expressions::field_section_with_operator(operator.text(self.source), whole),
+            ));
+        }
+        Ok(body)
+    }
+
+    /// Parses `.trim().size()`, where a name whose text is the first dot stands
+    /// for the value before it.
+    fn members_of_dot(&mut self) -> Parsed<ExprId> {
+        let dot = self.current.span();
+        let receiver = self.add(dot, ExprKind::Name(Name(dot)));
+        self.wrap()?;
+        let member = self.member(receiver)?;
+        self.postfix(member)
     }
 
     fn operator_after_section(&self, operator: Token, whole: Option<ExprId>) -> SyntaxError {

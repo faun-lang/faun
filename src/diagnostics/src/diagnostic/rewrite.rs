@@ -22,6 +22,9 @@ pub enum Piece {
     Text(String),
     /// The code at the span.
     Source(Span),
+    /// The code at the span, a value. If it is the section of a field's old
+    /// value, such as `.add(1)`, a `…` stands for that value.
+    Value(Span),
     /// The code at the span, in parentheses where a `.` after it needs them.
     Receiver(Span),
     /// The code at the span, for use inside a string's `${}`. Code that cannot
@@ -39,14 +42,16 @@ impl Piece {
         match self {
             Self::Text(text) => text.clone(),
             Self::Source(span) => short(*span).unwrap_or("…").to_owned(),
+            Self::Value(span) => value(short(*span).unwrap_or("…")),
             Self::Receiver(span) => match short(*span) {
-                Some(code) if is_operand(code) => code.to_owned(),
+                Some(code) if is_operand(code) => value(code),
                 code => format!("({})", code.unwrap_or("…")),
             },
-            Self::Interpolation(span) => short(*span)
-                .filter(|code| !code.contains(['"', '{', '}', '#']))
-                .unwrap_or("…")
-                .to_owned(),
+            Self::Interpolation(span) => value(
+                short(*span)
+                    .filter(|code| !code.contains(['"', '{', '}', '#']))
+                    .unwrap_or("…"),
+            ),
         }
     }
 }
@@ -60,6 +65,15 @@ impl Rewrite {
             .map(|piece| piece.written(source))
             .collect();
         format!("{}: `{code}`", self.help)
+    }
+}
+
+/// Writes a `…` for the old value that a section such as `.add(1)` reads.
+fn value(code: &str) -> String {
+    match code {
+        "." => "…".to_owned(),
+        _ if code.starts_with('.') => format!("…{code}"),
+        _ => code.to_owned(),
     }
 }
 

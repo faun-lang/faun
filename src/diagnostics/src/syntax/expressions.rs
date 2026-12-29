@@ -107,6 +107,15 @@ pub fn section_with_operator(operator: &str, lambda: Option<SectionLambda<'_>>) 
     }
 }
 
+/// `{ticks: .add(1) * 2, *m}`. `section` is `.add(1) * 2` if it is short enough
+/// to show.
+pub fn field_section_with_operator(operator: &str, section: Option<&str>) -> Message {
+    let section = section.unwrap_or(".…");
+    Message::new(format!("this short update cannot contain `{operator}`")).help(format!(
+        "write the old value before the dot: `base.field{section}`"
+    ))
+}
+
 /// An end of a range that is not a number, a character or `_`.
 #[derive(Clone, Copy, Debug)]
 pub enum RangeEnd<'a> {

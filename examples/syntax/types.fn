@@ -85,6 +85,12 @@ start = {cpu: {pc: 0, flags: {zero: True, carry: True}}, ticks: 0}
 
 expect jumped(start, 8) == {cpu: {pc: 8, flags: {zero: False, carry: True}}, ticks: 1}
 
+# A section as a field's value starts from the field's old value.
+stepped : Machine -> Machine
+stepped(m) -> {cpu.pc: .add(2), cpu.flags.zero: .not(), ticks: .add(1), *m}
+
+expect stepped(start) == {cpu: {pc: 2, flags: {zero: False, carry: True}}, ticks: 1}
+
 # Constraints: the members a type variable's type needs, joined by `&`, on
 # one line or a line apiece.
 largest : (List(a), a) -> a where a.compare : (a, a) -> Order

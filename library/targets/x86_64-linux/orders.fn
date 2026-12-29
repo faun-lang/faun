@@ -112,7 +112,7 @@ going!(world, program!, is_right, Paused(Idle(notes), task), seen, others, tally
       })
     else []
   tally =
-    if is_new then {known: tally.known.insert(known), states: tally.states + 1, *tally}
+    if is_new then {known: .insert(known), states: tally.states + 1, *tally}
     else tally
   if is_new & next.is_empty() return
     {states: tally.states, ends: tally.ends, outcome: Error(Stuck(seen.so_far))}
@@ -132,7 +132,7 @@ going!(
     resume_task!(task, Did([], 0)),
     seen,
     others.append({task, answer: Did([], 1), seen}),
-    {known: tally.known.insert(known), *tally},
+    {known: .insert(known), *tally},
   )
 )
 going!(world, program!, is_right, Paused(ask, task), seen, others, tally) -> (
@@ -187,9 +187,9 @@ noted(seen, Noted(note, before), above) -> (
         other then other
       )
       left = if wait is Time(time) then time else U64.zero
-      {waits: seen.waits.append({path, wait, left}), *seen}
+      {waits: .append({path, wait, left}), *seen}
     )
-    Forget(_) then {waits: seen.waits.drop_if(|awaited| awaited.path == path), *seen}
+    Forget(_) then {waits: .drop_if(|awaited| awaited.path == path), *seen}
     _ then seen
   )
 )
@@ -197,10 +197,10 @@ noted(seen, Noted(note, before), above) -> (
 did : (Call, Seen) -> (Answer, Seen)
 did(OpenCall, seen) -> seen.sockets.find_index(|socket| socket is Free) is (
   Ok(at) then
-    (Did([], first_pretended + at), {sockets: seen.sockets.set(at, Connecting), *seen})
+    (Did([], first_pretended + at), {sockets: .set(at, Connecting), *seen})
   Error(_) then (
     Did([], first_pretended + seen.sockets.size()),
-    {sockets: seen.sockets.append(Connecting), *seen},
+    {sockets: .append(Connecting), *seen},
   )
 )
 did(ConnectCall(number), seen) -> socket(seen, number) is (
@@ -243,8 +243,7 @@ socket : (Seen, Nat) -> Socket
 socket(seen, number) -> seen.sockets.get(number - first_pretended).ok_or(Free)
 
 with : (Seen, Nat, Socket) -> Seen
-with(seen, number, socket) ->
-  {sockets: seen.sockets.set(number - first_pretended, socket), *seen}
+with(seen, number, socket) -> {sockets: .set(number - first_pretended, socket), *seen}
 
 # Each thing that may happen next: who is told, and the world after it.
 futures : (World, Seen) -> List((Path, Seen))
@@ -300,7 +299,7 @@ futures(world, seen) -> seen.waits.flat_map(|awaited| (
 
 after : (Awaited, Str, Seen) -> (Path, Seen)
 after(awaited, what, next) ->
-  (awaited.path, {so_far: next.so_far.append(what), *next})
+  (awaited.path, {so_far: .append(what), *next})
 
 shown : List(U8) -> Str
 shown(bytes) -> Str.from_utf8(bytes).map(.trim()).ok_or("bytes")

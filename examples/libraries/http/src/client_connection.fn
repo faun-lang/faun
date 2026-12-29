@@ -139,7 +139,7 @@ ClientConnection : {
   # Reads what the server sent, and returns the events it completes.
   receive : (ClientConnection, List(U8)) -> (ClientConnection, List(ResponseEvent))
   receive(connection, bytes) -> read_on(
-    ClientConnection({unread: connection.unread.concat(bytes), *connection}), []
+    ClientConnection({unread: .concat(bytes), *connection}), []
   )
 
   # Reads the end of the stream, which ends a body whose size the server did not
