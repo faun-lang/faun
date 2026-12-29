@@ -211,11 +211,27 @@ impl Code {
 }
 
 // Choose where jumps back put the parameters from `first`, if they're used.
-fn arrive(homes: &mut Homes, first: Val, values: &[Val], used: u32, arrivals: &mut Vec<Loc>) {
+fn arrive(homes: &mut Homes, first: Val, values: &[Val], mut used: u32, arrivals: &mut Vec<Loc>) {
     let start = arrivals.len();
+    let reads = |homes: &Homes, used: u32, i: usize| {
+        used >> i.min(31) & 1 != 0 || homes.loc(first + i) != Loc::None
+    };
+    // In `(a, b) -> (n, a)`, using `b` also uses `a`, one step earlier.
+    loop {
+        let before = used;
+        for (i, &v) in values.iter().enumerate() {
+            let from = v.index().wrapping_sub(first.index());
+            if from < values.len() && reads(homes, used, i) {
+                used |= 1 << from.min(31);
+            }
+        }
+        if used == before {
+            break;
+        }
+    }
     for (i, &v) in values.iter().enumerate() {
         let p = first + i;
-        let to = if used >> i.min(31) & 1 != 0 || homes.loc(p) != Loc::None {
+        let to = if reads(homes, used, i) {
             homes.arrive(p, v, v >= first + values.len(), &arrivals[start..])
         } else {
             Loc::None
