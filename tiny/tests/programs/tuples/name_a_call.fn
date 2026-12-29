@@ -1,0 +1,14 @@
+# A name can hold the pair that a function without a signature returns.
+two(n) -> (n, "a")
+fin(n) if n > 5 then fin(n - 1)
+fin(n) if n > 3 then Error("big ${n}")
+fin(n) -> Ok(n)
+main!(host) -> host.run!(|{args}| (
+  r = two(9)
+  (a, b) = r
+  s = fin(9)
+  t = fin(2)
+  c = if s is Error(m) then m else "ok"
+  d = if t is Ok(m) then m else 0
+  "${a} ${b} ${c} ${d}"
+))

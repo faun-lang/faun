@@ -971,7 +971,7 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a function can be checked before its caller. The caller may have
     /// to decide a type variable first.
-    fn early(&self, id: usize) -> bool {
+    pub(super) fn early(&self, id: usize) -> bool {
         let checked = self
             .instances
             .get(id)
@@ -1039,7 +1039,7 @@ impl<'a> Front<'a, '_> {
             self.eat(Comma)?;
             v
         };
-        self.resolve_argument(input)?;
+        let input = self.resolve_argument(input)?;
         self.sequence_call(input, op, next)
     }
 
@@ -1154,7 +1154,11 @@ impl<'a> Front<'a, '_> {
         {
             self.force(id)?;
         }
-        if id != self.frame.id && self.instances[id].state & READY == 0 {
+        if id == self.frame.id {
+            if self.unknown(t) && self.depth > 0 {
+                self.expect_pair(id)?;
+            }
+        } else if self.instances[id].state & READY == 0 {
             if self.resolution == Resolution::Initializer {
                 return self.types.fail("unresolved constant dependency");
             }
@@ -1229,7 +1233,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Whether a call hasn't returned enough to tell how to use its result.
-    fn unknown(&mut self, t: Ty) -> bool {
+    pub(super) fn unknown(&mut self, t: Ty) -> bool {
         let ty = self.types.root(t);
         ty > LAST && !self.types.undecided(ty)
     }

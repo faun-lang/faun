@@ -332,7 +332,7 @@ impl<'a> Front<'a, '_> {
     /// The arms after `is`, which each match the same value.
     pub(super) fn arms(&mut self, value: Value, next: u16) -> Option<Value> {
         self.eat(LParen)?;
-        self.resolve_argument(value)?;
+        let value = self.resolve_argument(value)?;
         let value = self.materialize(value);
         let (base, known, outer) = (self.locals.len(), self.known.len(), self.frame.outer);
         let mut exits = self.joins.pop().unwrap_or_default();
