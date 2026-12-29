@@ -10,8 +10,8 @@ mod homes;
 mod x86;
 
 use crate::elf::{HEADERS, headers};
-use exact::Exact;
-use faun_tiny::ssa::{Bin, Host, Inst, Val, fits, narrow, wide};
+use crate::runtime::{ARGC, Callee, GLOBALS, LINUX, Own as Exact};
+use faun_tiny::ssa::{Bin, Host, Val, fits, narrow, wide};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
@@ -19,10 +19,11 @@ use x86::{
     STORE_DOUBLE,
 };
 
-const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
+// The first five also pass arguments to C after the heap in rdi.
+const REGS: [u8; 11] = [6, 2, 1, 8, 9, 7, 10, 11, 3, 12, 13];
 const ARGS: usize = 6;
-/// Where a routine takes the size of an item.
-const STRIDE: u8 = REGS[ARGS - 1];
+const HEAP: u8 = R15;
+const C_ARG: u8 = 7;
 pub(super) type Mask = u32;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
@@ -33,18 +34,10 @@ const LESS_EQUAL: u8 = 14;
 const RESULT: u8 = RAX;
 const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 5;
-
-// In an unresolved call the last 256 numbers refer to the table in host.s.
-const HOST: usize = 0xffff_ff00;
-
-// The registers that allocating a record changes: rax, rcx, rsi, rdi and r13.
-const ALLOCATE: u32 = 1 << 13 | 1 << 7 | 1 << 6 | 1 << 1 | 1;
-
-#[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
-const fn host(routine: Host) -> usize {
-    HOST + routine as usize
-}
+// C preserves rbx, rbp and r12 to r15. A QUICK routine also preserves
+// the other words, apart from r11 and the registers we put arguments in.
+const C: u32 = 0xfc6 | DOUBLES;
+const QUICK: u32 = 0x8c4 | DOUBLES;
 
 #[path = "../../carry.rs"]
 mod carry;
@@ -53,7 +46,7 @@ mod flow;
 #[path = "../../select.rs"]
 mod select;
 use flow::Loop;
-use select::Insts;
+use select::{Insts, Slow};
 
 /// Positions in the output are distances from its end.
 #[derive(Default)]
@@ -72,67 +65,44 @@ pub(crate) struct Code {
     data: Vec<u8>,
     literals: Vec<u32>,
     frame: bool,
-    slow: Vec<exact::Slow>,
-}
-
-fn word(bytes: &[u8], at: usize) -> usize {
-    wide(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
+    slow: Vec<Slow>,
 }
 
 impl Code {
     /// Allow room for the runtime and a few bytes of code per source byte.
     pub(crate) fn new(source: usize) -> Self {
         Self {
-            out: Image::new(8192 + 3 * source),
+            out: Image::new(LINUX.len() + 3 * source),
             ..Self::default()
         }
     }
 
     fn startup(&mut self) {
-        self.put([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
-        self.external(0xe8, 0);
-        // Reserve 64 KiB for printed text, and store the address of its length.
-        self.put([0x49, 0x89, 0x67, 0xd8]); // mov [r15-40],rsp
-        self.put([0x6a, 0]);
-        self.put([0x48, 0x81, 0xec, 0, 0, 1, 0]); // sub rsp,65536
-        // A constant is emitted after the constants it reads.
-        for id in std::mem::take(&mut self.constants).into_iter().rev() {
-            self.put([0x50]); // push rax
-            self.external(0xe8, id);
-        }
-        for _ in 0..HEAP_WORDS {
-            self.put([0x6a, 0]); // heap state below argc
-        }
-        // Let the stack grow to 128 MB: setrlimit(RLIMIT_STACK, [limit, limit]).
-        self.put([0x5e, 0x5e]); // pop rsi twice
-        self.put([0x54, 0x5e, 0x6a, 3, 0x5f, 0xb0, 160, 0x0f, 0x05]);
-        self.put([0xb8, 0, 0, 0, 8, 0x50, 0x50, 0x31, 0xc0]);
-        self.put([0x49, 0x89, 0xe7]); // mov r15,rsp
+        self.start_program();
+        self.copy(Loc::Reg(4), Loc::Reg(RAX));
+        self.copy(Loc::Reg(R15), Loc::Reg(RAX));
+        self.call(Exact::Start);
+        self.copy(Loc::Reg(7), Loc::Reg(4));
     }
 
     /// Add the startup code and the runtime, and return the executable.
     fn link(&mut self) -> &[u8] {
-        const HOST_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
-        const _: () = assert!(HOST_CODE.len() <= 65535);
         self.startup();
         let entry = self.out.position();
         fits(entry);
-        let mut skip = HOST_CODE.len();
+        self.out.slice(LINUX);
         for at in std::mem::take(&mut self.calls) {
             let at = wide(at);
-            let target = wide(self.out.read(at));
-            let start = if target < HOST {
-                wide(self.functions[target].0)
+            let target = Callee(wide(self.out.read(at)));
+            let start = if let Some(id) = target.routine() {
+                let offset = wide(u32::from_le_bytes(LINUX[4 * id..][..4].try_into().unwrap()));
+                debug_assert_ne!(offset, 0);
+                entry + LINUX.len() - offset
             } else {
-                // Positions count from the end, so the call displacement
-                // stays valid if a later call needs a longer runtime suffix.
-                let routine = word(HOST_CODE, 4 * (target - HOST));
-                skip = skip.min(routine >> 16);
-                entry + HOST_CODE.len() - (routine & 0xffff)
+                wide(self.functions[target.0].0)
             };
             self.out.patch(at, start);
         }
-        self.out.slice(&HOST_CODE[skip..]);
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
         self.out.slice(&self.data);
@@ -152,17 +122,17 @@ impl Code {
         self.fetch(x, R14);
     }
 
-    fn allocate(&mut self, mask: i64, size: i64) {
-        self.homes.written |= ALLOCATE;
-        let saved = self.homes.held() & ALLOCATE;
-        self.restore(saved);
-        self.external(0xe8, host(Host::Record));
-        self.number(REGS[1], size);
-        self.number(REGS[0], mask);
-        self.save(saved);
+    const fn saved(&mut self, changed: u32) -> u32 {
+        self.homes.written |= changed;
+        self.homes.held() & changed
     }
 
-    fn external(&mut self, opcode: u8, target: usize) {
+    fn call(&mut self, callee: impl Into<Callee>) {
+        self.go(callee.into(), true);
+    }
+
+    fn go(&mut self, Callee(target): Callee, call: bool) {
+        let opcode = if call { 0xe8 } else { 0xe9 };
         let next = self.out.position();
         // Store an unresolved target directly in the displacement until patching.
         let (delta, known) = match self.functions.get(target) {
@@ -260,19 +230,6 @@ impl Code {
         self.put([0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp,rsp
     }
 
-    fn tail_call(&mut self, inst: Inst, args: &[Val], stride: Option<u8>) -> bool {
-        let (target, changed) = match inst {
-            Inst::Call(fun, _) => (fun.index(), self.changes(fun.index())),
-            Inst::Host(routine, _) => (host(routine), WORDS),
-            _ => unreachable!(),
-        };
-        self.external(0xe9, target);
-        self.drop_frame();
-        self.homes.written |= changed;
-        self.arguments(args, target < HOST, stride);
-        true
-    }
-
     fn drop_frame(&mut self) {
         if self.frame {
             self.put([0xc9]);
@@ -281,13 +238,6 @@ impl Code {
 
     fn ret(&mut self) {
         self.put([0xc3]);
-    }
-
-    fn arguments(&mut self, args: &[Val], native: bool, stride: Option<u8>) {
-        if let Some(size) = stride {
-            self.number(STRIDE, size.into());
-        }
-        self.pass(args, native);
     }
 
     fn repeat_step(&mut self) -> usize {
@@ -310,24 +260,25 @@ impl Code {
         self.fetch(test, RAX);
     }
 
-    fn direct(&mut self, value: Val, target: usize, args: &[Val]) {
-        self.call(value, target, args, self.changes(target), None);
-    }
-
     fn host(&mut self, op: Host, v: Val, args: &[Val], stride: Option<u8>) {
-        if v != Val::NONE {
-            return self.call(v, host(op), args, WORDS, stride);
+        if let (Host::RotateRight, &[x, n]) = (op, args) {
+            self.homes.read(x, 0);
+            self.homes.read(n, 0);
+            self.give(v, RAX);
+            self.put([0xd3, 0xc8, 0x59]); // ror eax,cl; pop rcx
+            self.copy(Loc::Reg(1), self.homes.loc(n));
+            self.copy(Loc::Reg(RAX), self.homes.loc(x));
+            self.put([0x51]); // push rcx
+            return;
         }
-        let from = self.homes.read(args[0], 0);
-        self.external(0xe8, host(op));
-        self.copy(Loc::Reg(RAX), from);
+        self.runtime(op, v, args, stride);
     }
 
     fn global(&mut self, value: Val, slot: u16) {
         let offset = if slot == 0 {
-            0
+            ARGC
         } else {
-            -8 * (HEAP_WORDS + i32::from(slot))
+            GLOBALS + 8 * (i32::from(slot) - 1)
         };
         self.load(value, Rm::Mem(R15, offset), 8);
     }
@@ -345,18 +296,14 @@ impl Code {
         self.op(LEA, reg, Rm::Image(at));
     }
 
-    fn call(&mut self, v: Val, target: usize, args: &[Val], changed: u32, stride: Option<u8>) {
-        self.homes.written |= changed;
-        let saved = self.homes.held() & changed;
-        self.give(v, RAX);
-        self.restore(saved);
-        let (registers, stack) = args.split_at(args.len().min(ARGS));
-        if !stack.is_empty() {
-            let size = 8 * i32::try_from(stack.len()).unwrap();
-            self.group(0, Rm::Reg(4), size);
+    fn pop_args(&mut self, count: usize) -> i32 {
+        if count > 0 {
+            self.group(0, Rm::Reg(4), 8 * i32::try_from(count).unwrap());
         }
-        self.external(0xe8, target);
-        self.arguments(registers, target < HOST, stride);
+        0
+    }
+
+    fn push_args(&mut self, stack: &[Val], _: i32) {
         for &x in stack {
             if let loc @ Loc::Slot(_) = self.homes.read(x, 0) {
                 self.encode(0x40, 0xff, 6, self.rm(loc));
@@ -365,29 +312,5 @@ impl Code {
                 self.fetch(x, R14);
             }
         }
-        self.save(saved);
     }
-}
-
-#[test]
-fn table_has_every_routine_in_order() {
-    let source = include_str!("../runtime/host.s");
-    // Each line lists the start of the code, then the routines.
-    let entries = source
-        .lines()
-        .filter_map(|line| line.strip_prefix("  entries "))
-        .flat_map(|line| line.split(", ").skip(1));
-    let snake = |routine: &Host| {
-        let mut name = String::new();
-        for c in format!("{routine:?}").chars() {
-            if c.is_ascii_uppercase() && !name.is_empty() {
-                name.push('_');
-            }
-            name.push(c.to_ascii_lowercase());
-        }
-        name
-    };
-    let expected: Vec<_> = Host::ALL.iter().map(snake).collect();
-    let actual: Vec<_> = entries.take(expected.len()).collect();
-    assert_eq!(actual, expected);
 }

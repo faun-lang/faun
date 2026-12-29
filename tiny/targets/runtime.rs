@@ -1,15 +1,14 @@
 //! What compiled code knows about the runtime, which is C in `runtime`.
 use faun_tiny::ssa::Host;
 
-/// The runtime for each system.
+/// The runtime for Linux.
 pub(crate) const LINUX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linux.bin"));
-pub(crate) const MACOS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/macos.bin"));
 
 /// Fields of the heap: the number of arguments, and the results of constants.
 pub(crate) const ARGC: i32 = 0;
 pub(crate) const GLOBALS: i32 = 1 << 14;
 
-/// Routines that only this target calls. The table in `runtime.c` has them
+/// Routines for arithmetic and startup. The table in `runtime.c` has them
 /// after those in [`Host`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Own {
@@ -65,7 +64,7 @@ impl From<Own> for Callee {
 
 #[test]
 fn table_has_every_routine_in_order() {
-    let source = include_str!("../runtime/runtime.c");
+    let source = include_str!("runtime/runtime.c");
     let entries: Vec<_> = source
         .split(['(', ')'])
         .zip(source.split(['(', ')']).skip(1))

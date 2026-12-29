@@ -3,6 +3,8 @@
 #[path = "../../elf.rs"]
 mod elf;
 mod emit;
+#[path = "../../runtime.rs"]
+mod runtime;
 
 use faun_tiny::{Emitter, Target};
 

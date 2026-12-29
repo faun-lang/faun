@@ -14,9 +14,17 @@
 #define NORESERVE 0x40
 #define PAGE 16384
 #else
+#ifdef __x86_64__
+#define EXIT 231
+#define READ 0
+#define WRITE 1
+#define CLOSE 3
+#define MMAP 9
+#define MPROTECT 10
+#define MUNMAP 11
+#else
 #define EXIT 94
 #define CLOSE 57
-#define AGAIN -11
 #define READ 63
 #define WRITE 64
 #define MUNMAP 215
@@ -24,6 +32,8 @@
 #define MMAP 222
 #define NUMBER "x8"
 #define CALL "svc #0"
+#endif
+#define AGAIN -11
 #define ANONYMOUS 0x22
 #define NORESERVE 0x4000
 #define PAGE 4096
@@ -31,6 +41,16 @@
 #define INTERRUPTED -4
 
 static inline i64 call(u64 number, u64 a, u64 b, u64 c, u64 d) {
+#ifdef __x86_64__
+  register u64 fourth __asm__("r10") = d;
+  register u64 file __asm__("r8") = -1;
+  register u64 offset __asm__("r9") = 0;
+  __asm__ volatile("syscall"
+                   : "+a"(number)
+                   : "D"(a), "S"(b), "d"(c), "r"(fourth), "r"(file), "r"(offset)
+                   : "rcx", "r11", "cc", "memory");
+  return number;
+#else
   register u64 n __asm__(NUMBER) = number;
   register u64 x0 __asm__("x0") = a;
   register u64 x1 __asm__("x1") = b;
@@ -43,6 +63,7 @@ static inline i64 call(u64 number, u64 a, u64 b, u64 c, u64 d) {
                    : "r"(n), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
                    : "x17", "cc", "memory");
   return x0;
+#endif
 }
 
 ROUTINE void exit_program(Heap *h, u64 status) {

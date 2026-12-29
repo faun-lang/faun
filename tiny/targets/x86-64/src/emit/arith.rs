@@ -1,8 +1,8 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
-use super::exact::{BITS, Exact};
+use super::exact::BITS;
 use super::x86::{LEA, LOAD, R14, RAX, RDX, Rm};
-use super::{Bin, Code, Host, Val, homes::Loc, host};
+use super::{Bin, Code, EQUAL, Exact, Host, Val, homes::Loc};
 use faun_tiny::ssa::Repr;
 
 impl Code {
@@ -15,9 +15,15 @@ impl Code {
     }
 
     pub(super) fn compare_doubles(&mut self, a: Val, b: Val) {
-        self.external(0xe8, host(Host::CompareF64));
-        self.copy(Loc::Double(1), self.homes.loc(b));
-        self.copy(Loc::Double(0), self.homes.loc(a));
+        let end = self.position();
+        // ucomisd sets ZF for both equal and unordered operands.
+        let equal = self.back(Some(EQUAL));
+        let operands = [a, b].map(|v| self.homes.loc(v));
+        let [x, y] = operands;
+        self.sse(0x66, 0x2e, Self::double(x, 0), Rm::Reg(Self::double(y, 1)));
+        self.copy(Loc::Double(Self::double(y, 1)), y);
+        self.copy(Loc::Double(Self::double(x, 0)), x);
+        self.leave_fast(Host::CompareF64, operands, Loc::None, end, [equal, 0]);
     }
 
     pub(super) fn set(&mut self, cc: u8, out: u8) {
@@ -162,7 +168,6 @@ impl Code {
         if ready {
             return;
         }
-        let routine = if natural { Exact::NatDiv } else { Exact::Div };
         if let Loc::Num(n) = b
             && natural
             && let Some(reciprocal) = reciprocal(n, bits)
@@ -171,20 +176,27 @@ impl Code {
             self.multiply_back(a, n, reciprocal);
             if !small {
                 let test = self.check(a);
-                self.leave_fast(routine, [a, b], Loc::Reg(RAX), end, [test, 0]);
+                self.leave_fast(Exact::Div, [a, b], Loc::Reg(RAX), end, [test, 0]);
             }
             return;
         }
-        if word {
-            self.external(0xe8, host(Host::UnsignedDiv));
-        } else {
-            self.routine(routine);
+        let end = self.position();
+        // A zero divisor leaves the dividend as the remainder.
+        self.put([0x52, 0x31, 0xd2, 0x49, 0xf7, 0xf6, 0x49, 0x89, 0xd6, 0x5a]);
+        self.put([0x4d, 0x85, 0xf6, 0x75, 4, 0x49, 0x96, 0xeb, 10]);
+        self.copy(Loc::Reg(R14), b);
+        let mut tests = [0; 2];
+        if !word {
+            // A negative operand or a large integer goes to the runtime.
+            tests[0] = self.back(Some(5));
+            self.shift_by(5, R14, BITS);
+            self.op(0x0b, R14, Rm::Reg(RAX));
+            self.copy(Loc::Reg(R14), b);
         }
         self.copy(Loc::Reg(RAX), a);
-        self.copy(Loc::Reg(R14), b);
+        self.leave_fast(Exact::Div, [a, b], Loc::Reg(RAX), end, tests);
     }
 
-    /// Rounding down makes division by a power of two a shift.
     fn divide_by_power(&mut self, op: Bin, a: Loc, n: i32, v: Val, small: bool) {
         let quotient = op == Bin::Div;
         let ty = self.homes.ty(v);
@@ -200,12 +212,7 @@ impl Code {
         self.copy(Loc::Reg(out), a);
         if ty.exact() && !small {
             let test = self.check(a);
-            let routine = match (quotient, natural) {
-                (true, true) => Exact::NatDiv,
-                (true, false) => Exact::Div,
-                (false, true) => Exact::NatRem,
-                (false, false) => Exact::Rem,
-            };
+            let routine = if quotient { Exact::Div } else { Exact::Rem };
             self.leave_fast(routine, [a, Loc::Num(n)], Loc::Reg(out), end, [test, 0]);
         }
     }
@@ -264,7 +271,8 @@ impl Code {
                 self.copy(rm, a);
                 if !self.homes.small(from) {
                     let test = self.check(a);
-                    self.leave_fast(Exact::Double, [a, a], Loc::Double(out), end, [test, 0]);
+                    let inputs = [a, Loc::None];
+                    self.leave_fast(Exact::Double, inputs, Loc::Double(out), end, [test, 0]);
                 }
                 return;
             }

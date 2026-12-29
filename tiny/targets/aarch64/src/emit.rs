@@ -11,11 +11,10 @@ use crate::encode::{
     LOAD_SHORT, NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
     STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
 };
-use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::Own as Exact;
 use crate::runtime::{ARGC, Callee, GLOBALS, Own};
-use faun_tiny::ssa::{Host, Inst, Val, fits, narrow, wide};
+use faun_tiny::ssa::{Host, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. C routines keep the last ones, which
 /// values get first.
@@ -37,17 +36,7 @@ pub(super) const C: u64 = WORDS & 0xffff | 0xffff_00ff << 32;
 /// The ones that a routine marked `QUICK` can change.
 const QUICK: u64 = C & !0xfe00;
 
-const fn routine_changes(routine: Host) -> u64 {
-    match routine {
-        Host::Record
-        | Host::Hold
-        | Host::Drop
-        | Host::Manage
-        | Host::ShareItems
-        | Host::TakeItem => QUICK,
-        _ => C,
-    }
-}
+const C_ARG: u8 = X0;
 
 #[path = "../../carry.rs"]
 mod carry;
@@ -56,8 +45,8 @@ mod flow;
 #[path = "../../select.rs"]
 mod select;
 use flow::Loop;
-use select::Insts;
 pub(super) use select::integer_routine;
+use select::{Insts, Slow};
 
 /// Positions in the output are distances from its end, in instructions.
 #[derive(Default)]
@@ -80,7 +69,7 @@ pub(super) struct Code {
     /// The instructions with an address in `data`, and the offset.
     pub(super) pages: Vec<(u32, u32)>,
     pub(super) frame: bool,
-    pub(super) slow: Vec<Slow>,
+    slow: Vec<Slow>,
     image: Vec<u8>,
 }
 
@@ -95,17 +84,7 @@ impl Code {
     }
 
     fn startup(&mut self) {
-        self.call(Own::Exit);
-        self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-        self.copy(Loc::Reg(1), Loc::Reg(X0));
-        self.call(Callee(0));
-        // A constant is emitted after the constants it reads.
-        for id in std::mem::take(&mut self.constants).into_iter().rev() {
-            self.call(Host::Freeze);
-            self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-            self.copy(Loc::Reg(1), Loc::Reg(X0));
-            self.call(Callee(id));
-        }
+        self.start_program();
         self.copy_stack(SP, HEAP);
         self.copy(Loc::Reg(HEAP), Loc::Reg(X0));
         self.call(Own::Start);
@@ -170,16 +149,6 @@ impl Code {
 
     fn write_field(&mut self, x: Val, offset: i32) {
         self.put_item(x, (X0, offset), X17, 8);
-    }
-
-    fn allocate(&mut self, mask: i64, size: i64) {
-        let saved = self.saved(QUICK);
-        self.restore(saved);
-        self.call(Host::Record);
-        self.number(2, size);
-        self.number(1, mask);
-        self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-        self.save(saved);
     }
 
     // Read memory into a value's home.
@@ -257,36 +226,11 @@ impl Code {
         self.pair(PUSH_PAIR, FRAME, LINK, -16);
     }
 
-    fn tail_call(&mut self, inst: Inst, args: &[Val], stride: Option<u8>) -> bool {
-        let (target, changed) = match inst {
-            Inst::Call(fun, _) => (Callee(fun.index()), self.changes(fun.index())),
-            Inst::Host(Host::Floor | Host::RotateRight, _) => return false,
-            Inst::Host(routine, _) => (routine.into(), C),
-            _ => unreachable!(),
-        };
-        self.go(target, false);
-        self.drop_frame();
-        self.homes.written |= changed;
-        self.arguments(args, target, stride);
-        true
-    }
-
     fn drop_frame(&mut self) {
         if self.frame {
             self.pair(POP_PAIR, FRAME, LINK, 16);
             self.copy_stack(SP, FRAME);
         }
-    }
-
-    fn arguments(&mut self, args: &[Val], callee: Callee, stride: Option<u8>) {
-        if let Some(size) = stride {
-            self.copy(argument(args.len(), false), Loc::Num(size.into()));
-        }
-        let native = callee.routine().is_none();
-        if !native {
-            self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-        }
-        self.pass(args, native);
     }
 
     fn repeat_step(&mut self) -> usize {
@@ -310,10 +254,6 @@ impl Code {
         self.fetch(test, X0);
     }
 
-    fn direct(&mut self, value: Val, target: usize, args: &[Val]) {
-        self.call_with(value, Callee(target), args, self.changes(target), None);
-    }
-
     fn host(&mut self, routine: Host, value: Val, args: &[Val], stride: Option<u8>) {
         match (routine, args) {
             (Host::Floor, &[x]) => {
@@ -332,13 +272,7 @@ impl Code {
                 self.fetch(n, X17);
                 self.fetch(x, X0);
             }
-            _ => self.call_with(
-                value,
-                routine.into(),
-                args,
-                routine_changes(routine),
-                stride,
-            ),
+            _ => self.runtime(routine, value, args, stride),
         }
     }
 
@@ -359,29 +293,17 @@ impl Code {
         self.set_bits(reg, 1 << 62);
     }
 
-    pub(super) fn call_with(
-        &mut self,
-        v: Val,
-        callee: Callee,
-        args: &[Val],
-        changed: u64,
-        stride: Option<u8>,
-    ) {
-        let saved = self.saved(changed);
-        if v != Val::NONE {
-            self.give(v, X0);
-        }
-        self.restore(saved);
-        let (registers, stack) = args.split_at(args.len().min(ARGS));
-        let size = 8 * i32::try_from(stack.len().next_multiple_of(2)).unwrap();
+    fn pop_args(&mut self, count: usize) -> i32 {
+        let size = 8 * i32::try_from(count.next_multiple_of(2)).unwrap();
         self.move_stack(size);
-        self.go(callee, true);
-        self.arguments(registers, callee, stride);
+        size
+    }
+
+    fn push_args(&mut self, stack: &[Val], size: i32) {
         for (i, &x) in (0..).zip(stack) {
             self.homes.read(x, 0);
             self.put_item(x, (SP, 8 * i), X17, 8);
         }
         self.move_stack(-size);
-        self.save(saved);
     }
 }

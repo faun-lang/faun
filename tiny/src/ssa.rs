@@ -442,8 +442,7 @@ impl Bin {
 macro_rules! routines {
     ($($name:ident $(( $($arg:ident),* ) -> $result:ident)?),* $(,)?) => {
         /// A routine that every target provides. The x86-64 runtime in
-        /// `targets/x86-64/runtime` says what each does, as does the one for
-        /// arm64 in C.
+        /// `targets/runtime` says what each does.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Host { $($name),* }
 

@@ -4,8 +4,21 @@ use super::{
     ARGS, BELOW, BELOW_EQUAL, Code, EQUAL, Exact, LESS, LESS_EQUAL, Loc, REGS, RESULT, RESULTS,
     argument,
 };
+use super::{C, C_ARG, HEAP, Mask, QUICK};
+use crate::runtime::Callee;
 use faun_tiny::Emitter;
-use faun_tiny::ssa::{Bin, FunId, Inst, Repr, Ssa, Val, literal, narrow, wide};
+use faun_tiny::ssa::{Bin, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
+
+/// A call after the function, reached when the inline operation fails.
+pub(super) struct Slow {
+    callee: Callee,
+    operands: [Loc; 2],
+    /// With no destination, the call sets the flags.
+    to: Loc,
+    end: u32,
+    tests: [u32; 2],
+    saved: Mask,
+}
 
 impl Emitter for Code {
     fn function(&mut self, id: FunId, f: &Ssa) {
@@ -156,7 +169,96 @@ impl Code {
         self.allocate(mask, 24 + 8 * i64::try_from(fields.len()).unwrap());
     }
 
-    pub(super) fn pass(&mut self, args: &[Val], native: bool) {
+    pub(super) fn start_program(&mut self) {
+        self.call_result(Exact::Exit);
+        self.call(Callee(0));
+        // A constant is emitted after the constants it reads.
+        for id in std::mem::take(&mut self.constants).into_iter().rev() {
+            self.call_result(Host::Freeze);
+            self.call(Callee(id));
+        }
+    }
+
+    fn call_result(&mut self, routine: impl Into<Callee>) {
+        self.call(routine);
+        self.copy(Loc::Reg(C_ARG), Loc::Reg(HEAP));
+        self.copy(Loc::Reg(REGS[0]), RESULTS[0]);
+    }
+
+    fn allocate(&mut self, mask: i64, size: i64) {
+        let saved = self.saved(QUICK);
+        self.restore(saved);
+        self.call(Host::Record);
+        self.number(REGS[1], size);
+        self.number(REGS[0], mask);
+        self.copy(Loc::Reg(C_ARG), Loc::Reg(HEAP));
+        self.save(saved);
+    }
+
+    fn tail_call(&mut self, inst: Inst, args: &[Val], stride: Option<u8>) -> bool {
+        let (target, changed) = match inst {
+            Inst::Call(fun, _) => (Callee(fun.index()), self.changes(fun.index())),
+            Inst::Host(Host::Floor | Host::RotateRight, _) => return false,
+            Inst::Host(routine, _) => (routine.into(), C),
+            _ => unreachable!(),
+        };
+        self.go(target, false);
+        self.drop_frame();
+        self.homes.written |= changed;
+        self.arguments(args, target, stride);
+        true
+    }
+
+    fn direct(&mut self, value: Val, target: usize, args: &[Val]) {
+        self.call_with(value, Callee(target), args, self.changes(target), None);
+    }
+
+    pub(super) fn runtime(&mut self, routine: Host, value: Val, args: &[Val], stride: Option<u8>) {
+        let changed = match routine {
+            Host::Record
+            | Host::Hold
+            | Host::Drop
+            | Host::Manage
+            | Host::ShareItems
+            | Host::TakeItem => QUICK,
+            _ => C,
+        };
+        self.call_with(value, routine.into(), args, changed, stride);
+    }
+
+    pub(crate) fn call_with(
+        &mut self,
+        v: Val,
+        callee: Callee,
+        args: &[Val],
+        changed: Mask,
+        stride: Option<u8>,
+    ) {
+        let saved = self.saved(changed);
+        if v != Val::NONE {
+            self.give(v, RESULT);
+        }
+        self.restore(saved);
+        let (registers, stack) = args.split_at(args.len().min(ARGS));
+        let size = self.pop_args(stack.len());
+        self.go(callee, true);
+        self.arguments(registers, callee, stride);
+        self.push_args(stack, size);
+        self.save(saved);
+    }
+
+    fn arguments(&mut self, args: &[Val], callee: Callee, stride: Option<u8>) {
+        if let Some(size) = stride {
+            self.copy(argument(args.len(), false), Loc::Num(size.into()));
+        }
+        let native = callee.routine().is_none();
+        if !native {
+            self.copy(Loc::Reg(C_ARG), Loc::Reg(HEAP));
+        }
+        self.pass(args, native);
+    }
+
+    fn pass(&mut self, args: &[Val], native: bool) {
         for (i, &x) in args.iter().enumerate() {
             let to = argument(i, native && self.homes.double(x));
             let from = self.homes.read(x, to.register().unwrap_or(0));
@@ -290,6 +392,50 @@ impl Code {
         self.give(v, out);
         self.set(cc, out);
         self.compare(a, b);
+    }
+
+    pub(crate) fn leave_fast(
+        &mut self,
+        routine: impl Into<Callee>,
+        operands: [Loc; 2],
+        to: Loc,
+        end: usize,
+        tests: [usize; 2],
+    ) {
+        if tests == [0; 2] {
+            return;
+        }
+        // The result has its register from here on.
+        let result = to.register().map_or(0, |r| 1 << r);
+        let saved = self.saved(C) & !result;
+        self.slow.push(Slow {
+            callee: routine.into(),
+            operands,
+            to,
+            end: narrow(end),
+            tests: tests.map(narrow),
+            saved,
+        });
+    }
+
+    fn slow_call(&mut self, path: &Slow) {
+        if path.to == Loc::None {
+            self.compare_words(Loc::Reg(RESULT), Loc::Num(1));
+        }
+        self.copy(path.to, Loc::Reg(RESULT));
+        self.restore(path.saved);
+        if super::PAIRED_DIVIDE && path.callee == Exact::Div.into() {
+            self.copy(RESULTS[1], Loc::Reg(REGS[1]));
+        }
+        self.call(path.callee);
+        self.copy(Loc::Reg(C_ARG), Loc::Reg(HEAP));
+        for (to, from) in REGS.into_iter().zip(path.operands) {
+            if from != Loc::None {
+                self.queue(Loc::Reg(to), from);
+            }
+        }
+        self.shuffle();
+        self.save(path.saved);
     }
 
     pub(super) fn slow_paths(&mut self) {

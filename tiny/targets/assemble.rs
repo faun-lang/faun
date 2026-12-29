@@ -1,14 +1,45 @@
-//! Turns the runtime of a target into the bytes of its code, with clang. The
-//! build script of each target includes this file.
+//! Compile the shared runtime once for each system while building the target.
 use std::{env, fs, path::PathBuf, process::Command};
+
+fn main() {
+    println!("cargo:rerun-if-changed=../runtime");
+    println!("cargo:rerun-if-changed=../assemble.rs");
+    println!("cargo:rerun-if-env-changed=TINY_STRESS");
+    if env!("CARGO_PKG_NAME") == "faun-tiny-x86-64" {
+        // Faun calls can leave the stack aligned to just eight bytes.
+        assemble("linux", &["--target=x86_64-none-elf", "-mstack-alignment=8"]);
+    } else {
+        // macOS keeps x18 for itself.
+        let arm = ["--target=aarch64-none-elf", "-mcmodel=tiny", "-ffixed-x18"];
+        assemble("linux", &arm);
+        assemble("macos", &[arm.as_slice(), &["-DMACOS"]].concat());
+    }
+}
 
 /// Compile a source file, and write `<name>.bin` to `OUT_DIR`. The code comes
 /// from an ELF file, whichever system it's for, and has to stand alone.
-pub(crate) fn assemble(name: &str, arguments: &[&str]) {
+fn assemble(name: &str, arguments: &[&str]) {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let object = out.join(format!("{name}.o"));
     let mut clang = Command::new("clang");
-    clang.args(arguments).arg("-c").arg("-o").arg(&object);
+    clang.args(arguments).args([
+        "-O2",
+        "-Wall",
+        "-Werror",
+        "-ffreestanding",
+        "-fno-asynchronous-unwind-tables",
+        "-fomit-frame-pointer",
+        // Keep constants and tables out of other sections.
+        "-fno-jump-tables",
+        "-fno-vectorize",
+        "-fno-slp-vectorize",
+    ]);
+    if env::var_os("TINY_STRESS").is_some() {
+        clang.arg("-DSTRESS");
+    }
+    clang
+        .args(["-c", "../runtime/runtime.c", "-o"])
+        .arg(&object);
     let status = clang.status().expect("building the runtime needs clang");
     assert!(status.success(), "{clang:?} failed");
     fs::write(

@@ -14,7 +14,7 @@ target/release/tiny-core build tiny/tests/programs/basics/fib.fn -o "$out/fib"
 echo $?
 ```
 
-Building tiny-core needs clang for the runtimes. The compiler writes the executable directly.
+Building tiny-core needs clang for the runtime. The compiler writes the executable directly.
 If the output already exists, it writes a new file and renames it, so that an
 older program can keep running.
 
@@ -98,7 +98,7 @@ for that arithmetic. Value numbers 64 apart share a bit, so a long body
 can still wait on more types than necessary.
 
 The emitter uses the resolved operand type to select the comparison.
-For doubles, `compare_f64` in [host.s](targets/x86-64/runtime/host.s) orders negative
+For doubles, `compare_f64` in [text.c](targets/runtime/text.c) orders negative
 zero below positive zero and treats all NaNs as one value above infinity.
 Branches and comparisons that produce a Boolean use the same flags.
 
@@ -638,8 +638,7 @@ size. Literals have an all-ones count word and never change. A global
 keeps its initial reference until exit.
 
 A zero count releases the object's children. The
-[x86-64](targets/x86-64/runtime/host.s) and
-[arm64](targets/aarch64/runtime/heap.c) runtimes link dead objects
+[runtime](targets/runtime/heap.c) links dead objects
 through their count words, so even a long chain takes constant stack
 space. Values are immutable and a new aggregate can refer only to
 existing values. An in-place update is safe only when no other
@@ -650,7 +649,7 @@ list. A larger allocation has its own mapping, rounded up to a power of
 two so that a later list of a similar size can use it. Pages that nothing
 touches take no memory. Mappings above 32 MiB go back to the operating
 system.
-On arm64, building with `TINY_STRESS=1` overwrites discarded payloads.
+Building with `TINY_STRESS=1` overwrites discarded payloads.
 
 ### Item sizes
 
@@ -685,7 +684,7 @@ only the discarded tail. Shared lists keep their original contents.
 ### Numbers and reference counts
 
 Pages of small allocations and large integers share a [word
-arena](targets/x86-64/runtime/heap.s). When it fills, the allocator maps at least
+arena](targets/runtime/heap.c). When it fills, the allocator maps at least
 1 MiB, and at least as much as it has so far. Linux can then use huge pages, which
 save time when a program reads all over a large heap.
 
@@ -700,15 +699,15 @@ bits of the pointer. To add two numbers, the program adds the words and
 tests whether the result is in range. Adding anything to a pointer gives a
 result out of range, so this test also covers the operands. When it fails,
 code after the end of the function calls a routine in
-[big.s](targets/x86-64/runtime/big.s). The emitter omits the test when the operands are
+[big.c](targets/runtime/big.c). The emitter omits the test when the operands are
 known to be small, such as a list length plus one. It also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
 
 On x86-64, dividing takes much longer than multiplying. To divide by a constant,
 the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
-result is exact for any small number. Other divisions use the 32-bit instruction
-when both operands fit.
+result is exact for any small number. A division instruction and the routine for
+large integers each give both the quotient and the remainder.
 
 The program reclaims large numbers only when it exits. A loop that
 computes many of them can use a lot of memory.
@@ -764,12 +763,23 @@ every step.
 Faun calls pass the first six words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
-Runtime calls keep their general registers. Results use `rax`, `r14`
-and `xmm0` in order. The caller saves the live registers that the callee
-can change. The emitter notes which registers each function writes, and
-assumes that a function it hasn't emitted yet writes them all.
+Results use `rax`, `r14` and `xmm0` in order. The caller saves the live
+registers that the callee can change. The emitter notes which registers
+each function writes, and assumes an unknown function writes them all.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
+
+The two targets share the [C runtime](targets/runtime/runtime.h). A call
+to the runtime passes the heap first, then its arguments as words. Faun
+uses the same registers for its first five arguments on x86-64 and its
+first seven on arm64. Frequent calls such as allocating a record preserve
+more registers than other C calls.
+
+The [build script](targets/assemble.rs) compiles the runtime once for
+each target system and checks that its code occupies one section without
+relocations. Each emitter patches calls using the same [table of routine
+offsets](targets/runtime/runtime.c). A program starts by reserving a new
+stack and keeps the heap at its high end.
 
 ### The arm64 target
 
@@ -778,19 +788,9 @@ registers for values. Results use `x0`, `x17` and `d0`, and none of these holds 
 value between instructions. A call changes the link register, so the caller
 saves it with its live registers, unless the function has a frame.
 
-The [runtime](targets/aarch64/runtime/runtime.h) is C. Its routines take the heap
-first and then their arguments, and the emitter passes values in the same
-registers. A routine that programs call often, such as the one for records, keeps
-more registers than other C functions.
-
-The build script compiles the runtime once for each system. It checks that all of
-the runtime is in one section without relocations, and the emitter then copies
-those bytes into the executable.
-
 macOS only runs signed programs that `dyld` loads. The
 [emitter signs them itself](targets/aarch64/src/macho.rs). They don't call libSystem
-and make their own system calls. The main thread's stack can't grow on macOS, so a
-program starts by moving to one that it has reserved.
+and make their own system calls.
 
 ### Checking changes
 
@@ -919,10 +919,9 @@ known empty input still evaluates its producer and skips the loop.
 
 After emission the next function can reuse the SSA buffers.
 The emitter patches local branches immediately. Calls and references to
-literal data wait until final assembly. While patching calls, the emitter
-tracks the earliest required group of runtime routines. It copies from
-there to the end of the runtime once. The output file is created only
-after the whole check succeeds.
+literal data wait until final assembly. The emitter copies the runtime
+into each executable once. The output file is created only after the
+whole check succeeds.
 
 ## Data types
 

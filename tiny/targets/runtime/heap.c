@@ -86,7 +86,7 @@ static inline void discard(Heap *h, u64 *value) {
   u64 *slot = base_of(value) - HEADER;
   u64 size = *slot;
 #ifdef STRESS
-  fill(slot + HEADER, 0xdead, size / 8 - HEADER);
+  for (u64 i = HEADER; i < size / 8; i++) slot[i] = 0xdead;
 #endif
   u64 **slots;
   if (size <= SMALL_MAX) slots = &h->slots[size / 8];

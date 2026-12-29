@@ -22,7 +22,7 @@ __asm__(
   ENTRY(append) ENTRY(round_word) ENTRY(integer_part) ENTRY(record)
   ENTRY(set_word) ENTRY(from_ascii) ENTRY(number_text) ENTRY(fixed_text)
   ENTRY(split_text) ENTRY(read_line) ENTRY(read_all) ENTRY(hex_text) NONE(rotate_right)
-  ENTRY(sublist) ENTRY(freeze) ENTRY(compare_f64) NONE(floor) ENTRY(sort)
+  ENTRY(sublist) ENTRY(freeze) ENTRY(compare_f64) ENTRY(floor) ENTRY(sort)
   ENTRY(extend)
   ENTRY(equal_numbers)
   ENTRY(share_items)

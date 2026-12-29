@@ -10,30 +10,17 @@
 use crate::arith::operation;
 use crate::emit::{C, Code, integer_routine};
 use crate::encode::{
-    ADDS, HEAP, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0,
-    X16, X17, XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
+    ADDS, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0, X16, X17,
+    XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
 };
 use crate::homes::Loc;
-use crate::runtime::{Callee, Own};
-use faun_tiny::ssa::{Bin, Repr, Val, narrow};
+use crate::runtime::Own;
+use faun_tiny::ssa::{Bin, Repr, Val};
 
 /// The highest bit of a number in range, plus one.
 const BITS: u32 = 61;
 /// The bits that a small natural leaves clear.
 const ABOVE: u64 = !0 << BITS;
-
-/// The call for operands that aren't small, written after the function.
-pub(super) struct Slow {
-    pub(super) callee: Callee,
-    pub(super) operands: [Loc; 2],
-    /// Where the result goes. Without a place, the call sets the flags.
-    pub(super) to: Loc,
-    /// Where to continue, as a position in the output.
-    pub(super) end: u32,
-    /// The jumps to patch. A zero is unused.
-    pub(super) tests: [u32; 2],
-    pub(super) saved: u64,
-}
 
 impl Code {
     /// Jump away if an integer isn't small. This can change x17.
@@ -68,47 +55,6 @@ impl Code {
         self.test_bits(X17, 3 << 62);
         self.op(shifted_left(XOR, 1), X17, r, r);
         test
-    }
-
-    pub(super) fn leave_fast(
-        &mut self,
-        routine: Own,
-        operands: [Loc; 2],
-        to: Loc,
-        end: usize,
-        tests: [usize; 2],
-    ) {
-        if tests == [0; 2] {
-            return;
-        }
-        // The result has its register from here on.
-        let result = to.register().map_or(0, |r| 1 << r);
-        let saved = self.saved(C) & !result;
-        self.slow.push(Slow {
-            callee: routine.into(),
-            operands,
-            to,
-            end: narrow(end),
-            tests: tests.map(narrow),
-            saved,
-        });
-    }
-
-    pub(super) fn slow_call(&mut self, path: &Slow) {
-        if path.to == Loc::None {
-            self.apply(SUBS, ZERO, X0, Loc::Num(1));
-        }
-        self.copy(path.to, Loc::Reg(X0));
-        self.restore(path.saved);
-        self.call(path.callee);
-        self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-        for (to, from) in (1..).zip(path.operands) {
-            if from != Loc::None {
-                self.queue(Loc::Reg(to), from);
-            }
-        }
-        self.shuffle();
-        self.save(path.saved);
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {

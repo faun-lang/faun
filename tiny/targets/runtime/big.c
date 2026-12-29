@@ -206,7 +206,7 @@ typedef struct {
 
 // The remainder is never negative. Dividing by zero gives zero and leaves the
 // dividend.
-static Division divide(Heap *h, u64 left, u64 right) {
+ROUTINE Division exact_div(Heap *h, u64 left, u64 right) {
   OPERANDS;
   u64 n = count(&a), m = count(&b);
   if (!m) return (Division){0, left};
@@ -243,8 +243,7 @@ static Division divide(Heap *h, u64 left, u64 right) {
   return result;
 }
 
-ROUTINE u64 exact_div(Heap *h, u64 left, u64 right) { return divide(h, left, right).quotient; }
-ROUTINE u64 exact_rem(Heap *h, u64 left, u64 right) { return divide(h, left, right).rest; }
+ROUTINE u64 exact_rem(Heap *h, u64 left, u64 right) { return exact_div(h, left, right).rest; }
 
 // Naturals. Unlike above, one of the operands isn't small.
 #define BITWISE(name, operator)                                   \
@@ -318,7 +317,26 @@ static inline double double_of(u64 bits) {
   return u.value;
 }
 
-ROUTINE u64 round_word(Heap *h, u64 word) { return bits_of(word); }
+ROUTINE u64 round_word(Heap *h, u64 word) {
+#ifdef __x86_64__
+  // SSE2 converts a signed word. Halve a larger one with a sticky bit
+  // to keep rounding exact and avoid a separate table of constants.
+  if ((i64)word < 0) return bits_of(2.0 * (i64)((word >> 1) | (word & 1)));
+  return bits_of((i64)word);
+#else
+  return bits_of(word);
+#endif
+}
+
+// Clear the fraction, counting a partial unit for negative values.
+ROUTINE u64 floor(Heap *h, u64 bits) {
+  u64 exponent = (bits >> 52) & 2047;
+  if (exponent >= 1075 || !(bits << 1)) return bits;
+  if (exponent < 1023) return bits >> 63 ? 0xbff0000000000000ULL : 0;
+  u64 unit = 1ULL << (1075 - exponent);
+  if (bits >> 63) bits += unit - 1;
+  return bits & -unit;
+}
 
 // Round the highest 64 bits with a sticky low bit, then adjust the exponent.
 ROUTINE u64 exact_double(Heap *h, u64 number) {
@@ -327,11 +345,11 @@ ROUTINE u64 exact_double(Heap *h, u64 number) {
   u64 n = count(&a);
   if (!n) return 0;
   u64 sign = a.negative << 63, bits = __builtin_clzll(a.digits[n]);
-  if (n == 1) return sign | bits_of(a.digits[1]);
+  if (n == 1) return sign | round_word(h, a.digits[1]);
   u64 high = a.digits[n] << bits | (bits ? a.digits[n - 1] >> (64 - bits) : 0);
   u64 below = a.digits[n - 1] << bits;
   for (u64 i = n - 2; i; i--) below |= a.digits[i];
-  u64 result = bits_of(high | (below != 0)), exponent = 64 * (n - 1) - bits;
+  u64 result = round_word(h, high | (below != 0)), exponent = 64 * (n - 1) - bits;
   if ((result >> 52) + exponent >= 2047) return sign | 2047ULL << 52;
   return sign | (result + (exponent << 52));
 }

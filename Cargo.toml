@@ -2,7 +2,8 @@
 members = [
   "tiny",
   "tiny/cli",
-  "tiny/targets/*",
+  "tiny/targets/aarch64",
+  "tiny/targets/x86-64",
   "src/barb",
   "src/cli",
   "src/diagnostics",

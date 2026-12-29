@@ -2,8 +2,8 @@
 // C without a library, built once for each system.
 //
 // The first argument of each routine is the heap, which compiled code keeps in
-// x28. The program's stack ends where it starts. Everything else is a 64-bit
-// word. A list points to its length, and its items follow. The word before holds
+// a register. The program's stack ends where the heap starts. Other arguments are 64-bit
+// words. A list points to its length, and its items follow. The word before holds
 // the count and kind, and the one before that the size in bytes. Routines
 // for lists of any type take the bytes per item as their last argument.
 typedef unsigned char u8;
@@ -24,7 +24,7 @@ typedef unsigned __int128 u128;
 // Compiled code calls these, through the table in runtime.c. Those that return
 // nothing useful are void.
 #define ROUTINE static __attribute__((used))
-// These also keep x9 to x15, like Host::Record and the others in emit.rs.
+// These preserve extra registers for calls from generated code.
 #define QUICK static __attribute__((used, preserve_most))
 #define COLD static __attribute__((noinline))
 

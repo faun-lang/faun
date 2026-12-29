@@ -5,54 +5,16 @@
 //! An operation first computes as if its operands were small. The tags are
 //! placed so that the sum of a pointer and anything else is out of range
 //! too. One test of the result then covers an addition and its operands.
-//! After a failed test, code outside the function calls a routine in big.s
+//! After a failed test, code outside the function calls a routine in big.c
 //! with the original operands.
 use super::x86::{R14, RAX, Rm};
-use super::{Bin, Code, Host, Val, homes::Loc, host};
-use super::{narrow, select::integer_routine};
+use super::{Bin, C, Code, Exact, Val, homes::Loc, select::integer_routine};
 use faun_tiny::ssa::Repr;
-
-/// Operations on numbers of any size, in the order of the table in big.s.
-/// That follows the one in host.s. They change only rax and r14.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Exact {
-    Add,
-    Sub,
-    NatSub,
-    Mul,
-    /// The quotient, and the remainder in r14.
-    Div,
-    NatDiv,
-    Rem,
-    NatRem,
-    And,
-    Or,
-    Xor,
-    Shl,
-    Shr,
-    Compare,
-    /// The low 64 bits.
-    Word,
-    /// A machine word as a natural.
-    Nat,
-    Double,
-}
 
 /// The highest bit of a number in range, plus one.
 pub(super) const BITS: u32 = 61;
 const OVERFLOW: u8 = 0;
 const NOT_ZERO: u8 = 5;
-
-/// The call for operands that aren't small, written after the function.
-pub(super) struct Slow {
-    routine: Exact,
-    operands: [Loc; 2],
-    to: Loc,
-    /// Where to continue, as a position in the output.
-    pub(super) end: u32,
-    /// The jumps to patch. A zero is unused.
-    pub(super) tests: [u32; 2],
-}
 
 impl Code {
     /// Jump away if a value isn't small. Changes r14.
@@ -61,38 +23,6 @@ impl Code {
         self.put([4]);
         self.op(0x6b, R14, self.rm(loc)); // imul r14,loc,4
         test
-    }
-
-    pub(super) fn leave_fast(
-        &mut self,
-        routine: Exact,
-        operands: [Loc; 2],
-        to: Loc,
-        end: usize,
-        tests: [usize; 2],
-    ) {
-        self.slow.push(Slow {
-            routine,
-            operands,
-            to,
-            end: narrow(end),
-            tests: tests.map(narrow),
-        });
-    }
-
-    pub(super) fn slow_call(&mut self, path: &Slow) {
-        self.copy(path.to, Loc::Reg(RAX));
-        self.routine(path.routine);
-        let [a, b] = path.operands;
-        self.copy(Loc::Reg(R14), b);
-        self.copy(Loc::Reg(RAX), a);
-    }
-
-    pub(super) fn routine(&mut self, routine: Exact) {
-        // Their table follows the one in host.s.
-        #[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
-        let index = routine as usize;
-        self.external(0xe8, host(Host::ReportError) + 1 + index);
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
@@ -121,7 +51,7 @@ impl Code {
         } else {
             return;
         };
-        self.leave_fast(routine, [a, a], Loc::Reg(out), end, [test, 0]);
+        self.leave_fast(routine, [a, Loc::None], Loc::Reg(out), end, [test, 0]);
     }
 
     // Jump away if a natural has any bits from `bit` on. Changes r14.
@@ -138,10 +68,7 @@ impl Code {
         let amount = match (op, b) {
             (Bin::Shl | Bin::Shr, Loc::Num(n)) if n.cast_unsigned() < BITS => n.cast_unsigned(),
             (Bin::Shl | Bin::Shr, _) => {
-                self.give(result, RAX);
-                self.routine(routine);
-                self.copy(Loc::Reg(R14), b);
-                return self.copy(Loc::Reg(RAX), a);
+                return self.call_with(result, routine.into(), &[left, right], C, None);
             }
             _ => 0,
         };

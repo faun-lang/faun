@@ -23,8 +23,8 @@ It has three kinds of crate.
 | Crate                                                      | Contents                                                         |
 | ---------------------------------------------------------- | ---------------------------------------------------------------- |
 | [faun-tiny](src/lib.rs)                                    | Parsing, checking, SSA, the `Target` trait and the command line  |
-| [faun-tiny-x86-64](targets/x86-64/src/lib.rs)              | Machine code, the assembly runtime and the ELF file              |
-| [faun-tiny-aarch64](targets/aarch64/src/lib.rs)            | Machine code, the C runtime and the Mach-O and ELF files         |
+| [faun-tiny-x86-64](targets/x86-64/src/lib.rs)              | Machine code and the ELF file                                    |
+| [faun-tiny-aarch64](targets/aarch64/src/lib.rs)            | Machine code and the Mach-O and ELF files                         |
 | [faun-tiny-cli](cli/src/main.rs)                           | The `tiny-core` command, which lists the targets that come with it |
 
 [CORE.md](CORE.md) explains how the compiler works.
@@ -38,9 +38,9 @@ traits in [target.rs](src/target.rs). `Target::begin` starts an executable.
 
 The target also provides the runtime. SSA calls it for operations such as
 allocating a list, sorting and reading standard input. `Inst` and `Host` in
-[ssa.rs](src/ssa.rs) list these calls. The [runtime for Linux
-x86-64](targets/x86-64/runtime) is written in assembly and the [one for
-arm64](targets/aarch64/runtime) in C.
+[ssa.rs](src/ssa.rs) list these calls. Both targets use the same
+[freestanding C runtime](targets/runtime). The [build script](targets/assemble.rs)
+compiles it once per target system. The emitter copies it into the executable.
 
 A command for the new target needs a short `main`. It can include the other
 targets too, and `--target` then selects one.

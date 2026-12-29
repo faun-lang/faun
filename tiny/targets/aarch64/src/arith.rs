@@ -6,10 +6,9 @@ use crate::encode::{
     MUL_DOUBLE, NO_BORROW, OR, OVERFLOW, SHL, SHR, SQRT, SUB, SUB_DOUBLE, SUBS, TO_DOUBLE, WIDE,
     X0, X16, X17, XOR, ZERO, shifted_right_signed,
 };
-use crate::exact::Slow;
 use crate::homes::Loc;
 use crate::runtime::Own;
-use faun_tiny::ssa::{Bin, Host, Repr, Val, narrow};
+use faun_tiny::ssa::{Bin, Host, Repr, Val};
 
 impl Code {
     pub(super) fn double_source(&self, v: Val, scratch: u8) -> u8 {
@@ -46,15 +45,13 @@ impl Code {
         self.op(COMPARE_DOUBLE, 0, x, y);
         self.bring_double(b, 1);
         self.bring_double(a, 0);
-        let saved = self.saved(C);
-        self.slow.push(Slow {
-            callee: Host::CompareF64.into(),
-            operands: [a, b].map(|v| self.homes.loc(v)),
-            to: Loc::None,
-            end: narrow(end),
-            tests: [unordered, equal].map(narrow),
-            saved,
-        });
+        self.leave_fast(
+            Host::CompareF64,
+            [a, b].map(|v| self.homes.loc(v)),
+            Loc::None,
+            end,
+            [unordered, equal],
+        );
     }
 
     /// Drop the bits above a word's width.

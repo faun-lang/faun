@@ -9,6 +9,7 @@ mod exact;
 #[path = "../../homes.rs"]
 mod homes;
 mod macho;
+#[path = "../../runtime.rs"]
 mod runtime;
 
 use emit::Code;
@@ -53,7 +54,7 @@ enum System {
 impl System {
     const fn runtime(self) -> &'static [u8] {
         match self {
-            Self::Macos => runtime::MACOS,
+            Self::Macos => include_bytes!(concat!(env!("OUT_DIR"), "/macos.bin")),
             Self::Linux => runtime::LINUX,
         }
     }
