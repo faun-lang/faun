@@ -458,6 +458,13 @@ impl<'p, 's> Scan<'p, 's> {
                 self.live.values.remove(p);
             }
             if i != 0 {
+                if !block.params.is_empty() {
+                    let mut places = std::mem::take(&mut self.live.places);
+                    places
+                        .0
+                        .retain(|&v| !block.params.contains(&narrow(self.path(v).0.index())));
+                    self.live.places = places;
+                }
                 self.found.before[i].0 = self.live.save(&mut self.found.saved);
             }
         }
@@ -501,14 +508,12 @@ impl<'p, 's> Scan<'p, 's> {
         live.values.0.retain(|&v| outside(v));
         for i in header..=last {
             for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
-                if let Inst::Field(..) | Inst::Read(..) = inst
+                if let Inst::Field(..) = inst
                     && v != Val::NONE
                     && self.found.tracked(v)
                 {
                     live.places.insert(v);
-                    if let Inst::Field(..) = inst {
-                        continue;
-                    }
+                    continue;
                 }
                 inst.inputs(&self.ssa.operands, |x| {
                     if self.found.tracked(x) && outside(x) {
@@ -737,7 +742,9 @@ impl<'p, 's> Scan<'p, 's> {
                 self.moved(base);
                 self.share(j + 1, v, base);
             }
-            self.live.places.insert(v);
+            if matches!(self.ssa.code[j].1, Inst::Field(..)) {
+                self.live.places.insert(v);
+            }
         }
     }
 
