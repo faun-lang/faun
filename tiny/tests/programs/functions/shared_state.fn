@@ -15,8 +15,30 @@ ranged(n) -> (
   if n.times(True, |x| x) then n.times(5, |x| x) else 0
 )
 
+discarded(n) -> (
+  result = if n.times(True, |x| x) then n.times(6, |x| x) else 0
+  _ = known(n)
+  result
+)
+
+listed(n) -> (
+  _ = [n, Nat.zero]
+  if n.times(True, |x| x) then n.times(7, |x| x) else 0
+)
+
+joined(n, keep) -> (
+  _ = if keep then n else Nat.zero
+  if n.times(True, |x| x) then n.times(8, |x| x) else 0
+)
+
+offset(n) -> (
+  _ = List.range(n + 1)
+  if n.times(True, |x| x) then n.times(9, |x| x) else 0
+)
+
 main!(host) -> (
   host.println!("${named(1)} ${separate(1, 1)} ${fixed(1)}")
   host.println!("${called(1)} ${ranged(1)}")
+  host.println!("${discarded(1)} ${listed(1)} ${joined(1, True)} ${offset(1)}")
   host.exit!(0)
 )
