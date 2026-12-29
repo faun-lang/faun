@@ -561,9 +561,8 @@ impl Front<'_, '_> {
             self.ssa.refine(old.0, ty);
             let no = self.ssa.start();
             // The update ignores a missing element. Keep both arms in the same register class.
-            let missing = self
-                .ssa
-                .bind(Inst::Num(0), if ty == F64 { F64 } else { NUM });
+            let repr = if ty == F64 { F64 } else { NUM };
+            let missing = self.ssa.bind(Inst::Num(0), repr);
             let x = self.ssa.join(test, (yes, [new.0]), (no, [missing]), [ty]);
             (x, ty, link)
         } else {

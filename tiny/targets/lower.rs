@@ -236,9 +236,8 @@ impl<'a> Parser<'a> {
         let mut args = vec![];
         while !self.eat(")") {
             args.push(self.expr(0));
-            if !self.eat(",") {
-                self.need(")");
-                break;
+            if self.peek() != ")" {
+                self.need(",");
             }
         }
         match (name, args.as_slice()) {

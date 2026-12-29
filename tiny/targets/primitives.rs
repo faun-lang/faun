@@ -96,7 +96,10 @@ impl Code {
         self.labels.resize(f.code.len(), 0);
         for (i, &Step(op, d, x, y, n)) in f.code.iter().enumerate().rev() {
             let [to, a, b] = [d, x, y].map(|v| home(v, f.constants));
-            if op == Op::Return {
+            if op == Op::Fail {
+                self.exit();
+                self.number(RESULT, 1);
+            } else if op == Op::Return {
                 self.ret();
                 self.restore(saved);
                 self.drop_frame();
@@ -106,13 +109,7 @@ impl Code {
                 }
             } else if d == 0 && (op == Op::Jump || test(op).is_some()) {
                 let cc = test(op).map(|cc| cc ^ 1);
-                let dest = usize::try_from(n).unwrap();
-                if dest <= i {
-                    let at = self.back(cc);
-                    self.labels.extend([at, dest]);
-                } else if self.position() != self.labels[dest] {
-                    self.jump(cc, self.labels[dest]);
-                }
+                self.local_jump(cc, i, usize::try_from(n).unwrap());
                 if cc.is_some() {
                     self.compare_words(a, if op == Op::Zero { Loc::Num(0) } else { b });
                 }
@@ -132,13 +129,18 @@ impl Code {
         self.save(saved);
     }
 
+    fn local_jump(&mut self, cc: Option<u8>, i: usize, dest: usize) {
+        if dest <= i {
+            let at = self.back(cc);
+            self.labels.extend([at, dest]);
+        } else if self.position() != self.labels[dest] {
+            self.jump(cc, self.labels[dest]);
+        }
+    }
+
     fn operation(&mut self, op: Op, to: Loc, a: Loc, b: Loc, n: i32, spills: i32) {
         let arg = || argument(usize::try_from(n).unwrap(), false);
         match op {
-            Op::Fail => {
-                self.exit();
-                self.number(RESULT, 1);
-            }
             Op::Input => self.copy(to, arg()),
             Op::Arg => {
                 self.queue(arg(), a);

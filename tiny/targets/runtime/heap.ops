@@ -103,15 +103,15 @@ fn manage(list) {
 }
 
 fn hold(value) {
-    if slt(0, value) {
-        count = load32(value - 8);
-        if count == 0xffffffff {
-            if load(value - 8) != -1 { fail; }
-        } else {
-            if !count { fail; }
-            store32(value - 8, count + 1);
-        }
+    if slt(value, 1) { return value; }
+    count = load32(value - 8);
+    if count == 0xffffffff {
+        if load(value - 8) != -1 { fail; }
+    } else {
+        if !count { fail; }
+        store32(value - 8, count + 1);
     }
+    return value;
 }
 
 # A dead parent holds a link to its parent in place of the count.

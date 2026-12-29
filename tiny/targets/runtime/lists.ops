@@ -138,7 +138,8 @@ fn flatten(lists, stride) {
 fn take_item(list, i) {
     at = list + 8 + i * 8;
     value = load(at);
-    if load32(list - 8) == 1 { store(at, 0); } else { hold(value); }
+    if load32(list - 8) != 1 { return hold(value); }
+    store(at, 0);
     return value;
 }
 
@@ -201,7 +202,7 @@ fn set_word(list, at, value, mode, stride) {
 
 fn swap(list, i, j, mode, stride) {
     if (i != j) & (i < load(list)) & (j < load(list)) {
-        list = grow(list, 0, mode, stride);
+        if load32(list - 8) != 1 { list = grow(list, 0, mode, stride); }
         a = list + 8 + i * stride;
         b = list + 8 + j * stride;
         while stride >= 8 {
