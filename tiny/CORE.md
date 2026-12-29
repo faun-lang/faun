@@ -369,6 +369,12 @@ interpolations. Fixed precision takes a literal from 0 through 255.
 `host.run!` appends a newline. Direct host calls can print text and
 write a list of bytes to standard output.
 
+`host.run_stdin!` and `host.try_run_stdin!` can take any function of the input.
+The record they pass has no `args`. `try_run_stdin!` writes an error to
+standard error and exits with status 1. The checker takes a parameter of type
+`{x: Nat, *}` as a type variable. Each call decides all its fields, and the
+types in the signature aren't checked.
+
 Shortest Path reads a list of bytes with `host.run_stdin!`. Run Length,
 Edit Distance and Sudoku use `host.stdin.map_lines!`. Both paths use an
 8 KiB buffer. The line reader strips LF or CRLF, validates UTF-8 and

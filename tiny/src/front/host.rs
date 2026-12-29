@@ -1,25 +1,31 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
-use super::{Arg, EXPR_DEPTH, Front, INT, NAT, Value};
+use super::{Arg, EXPR_DEPTH, Front, INT, NAT, NUM, Value};
 use crate::check::{BOOL, BYTES, F64, FAILED, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64};
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen,
-    LBrace, LParen, RBrace, RParen, StrEnd, StrStart, StrText, TypeIdent,
+    LBrace, LParen, RBrace, RParen, Star, StrEnd, StrStart, StrText, TypeIdent,
 };
 
 impl Front<'_, '_> {
-    pub(super) fn run_host(&mut self, input: bool) -> Option<()> {
+    /// The status after running the program's function and printing its result.
+    pub(super) fn run_host(&mut self, op: Op) -> Option<Value> {
+        let rest = self.frame.tokens[self.frame.at..].iter().map(|t| t.kind);
+        let input = op != Op::Run;
+        if op == Op::TryRunStdin
+            || input && !rest.take(6).eq([Bar, LBrace, Ident, Comma, Star, RBrace])
+        {
+            return self.run_function(op == Op::TryRunStdin);
+        }
         self.expect([Bar, LBrace])?;
         let field = self.take(Ident)?;
         if input {
             (field == "stdin").then_some(())?;
             self.eat(Comma)?;
-            self.eat(faun_syntax::lex::Kind::Star)?;
-            let stream = self.stream();
-            let mode = self.ssa.int(0);
-            let bytes = self.ssa.host(Host::ReadAll, &[stream, mode], BYTES);
+            self.eat(Star)?;
+            let bytes = self.whole_input();
             self.locals.push((field, Arg::Data(BYTES), bytes));
         } else {
             (field == "args").then_some(())?;
@@ -35,7 +41,46 @@ impl Front<'_, '_> {
             self.eat(RParen)?;
         }
         self.write("\n");
-        Some(())
+        Some((self.ssa.int(0), NUM))
+    }
+
+    fn whole_input(&mut self) -> Val {
+        let stream = self.stream();
+        let mode = self.ssa.int(0);
+        self.ssa.host(Host::ReadAll, &[stream, mode], BYTES)
+    }
+
+    /// Pass the input to a function. The program can't read `args` from it.
+    fn run_function(&mut self, fails: bool) -> Option<Value> {
+        let input = (self.whole_input(), BYTES);
+        self.frame.host = None;
+        let input = self.named_record(&mut [("stdin", input)])?;
+        let value = self.apply(&[input], EXPR_DEPTH)?;
+        let zero = self.ssa.int(0);
+        if !fails {
+            self.shown(value, true)?;
+            self.write("\n");
+            return Some((zero, NUM));
+        }
+        let (value, error) = self.halves(value)?;
+        let value = self.boxed(value)?;
+        let test = self.succeeds(value.0, true);
+        let yes = self.ssa.start();
+        let known = self.known.len();
+        let value = self.success(value)?;
+        self.shown(value, true)?;
+        self.write("\n");
+        self.known.truncate(known);
+        let no = self.ssa.start();
+        let error = self.success(error?)?;
+        let mut line = self.ssa.literal("error: ".bytes().map(i64::from), TEXT);
+        let end = self.ssa.literal([i64::from(b'\n')], TEXT);
+        for part in [self.shown(error, false)?, end] {
+            line = self.ssa.host(Host::Concat, &[line, part], TEXT);
+        }
+        let status = self.ssa.host(Host::ReportError, &[line], U64);
+        let status = self.ssa.join(test, (yes, [zero]), (no, [status]), [U64]);
+        self.wrap((status, NUM), U8)
     }
 
     pub(super) fn each(&mut self, v: Value, next: u16) -> Option<Value> {
@@ -158,15 +203,7 @@ impl Front<'_, '_> {
     fn interpolated(&mut self, next: u16, direct: bool) -> Option<Val> {
         self.eat(InterpolationStart)?;
         let (v, t) = self.expr(next)?;
-        self.resolve_argument((v, t))?;
-        let t = self.types.root(t);
-        if t == F64 && self.kind() == InterpolationEnd {
-            self.eat(InterpolationEnd)?;
-            let def = self.library_def(crate::standard::lookup(ty::F64, "inspect")?)?;
-            let (text, _) = self.invoke_values(def, &[(v, t)])?;
-            return self.interpolation(text, TEXT, direct);
-        }
-        if t == F64 {
+        if self.types.root(t) == F64 && self.kind() != InterpolationEnd {
             let print = if direct {
                 Host::PrintFixed
             } else {
@@ -177,6 +214,18 @@ impl Front<'_, '_> {
             return Some(text);
         }
         self.eat(InterpolationEnd)?;
+        self.shown((v, t), direct)
+    }
+
+    /// Print a value, or return its text.
+    fn shown(&mut self, (v, t): Value, direct: bool) -> Option<Val> {
+        self.resolve_argument((v, t))?;
+        let t = self.types.root(t);
+        if t == F64 {
+            let def = self.library_def(crate::standard::lookup(ty::F64, "inspect")?)?;
+            let (text, _) = self.invoke_values(def, &[(v, t)])?;
+            return self.interpolation(text, TEXT, direct);
+        }
         if t == BOOL {
             let text = self.flag_text(v);
             return self.interpolation(text, TEXT, direct);

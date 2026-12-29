@@ -22,6 +22,9 @@ ROUTINE u64 print_int(Heap *h, u64 number) {
 
 ROUTINE u64 write_bytes(Heap *h, u64 *text) { return write_all((u8 *)(text + 1), *text); }
 
+// Write to standard error, and return the status for the program to exit with.
+ROUTINE u64 report_error(Heap *h, u64 *text) { return 1 + write_to(2, (u8 *)(text + 1), *text); }
+
 // Write a double with this many digits after the decimal point, and return where
 // it starts. Multiply the significand by 2^e, or by 5^-e and move the decimal
 // point.

@@ -55,14 +55,19 @@ static void *map(u64 size, u64 flags) {
 
 static inline void unmap(void *at, u64 size) { call(MUNMAP, (u64)at, size, 0, 0); }
 
-COLD u64 write_all(const u8 *bytes, u64 size) {
+COLD u64 write_to(u64 file, const u8 *bytes, u64 size) {
   while (size) {
-    i64 n = call(WRITE, 1, (u64)bytes, size, 0);
+    i64 n = call(WRITE, file, (u64)bytes, size, 0);
     if (n == INTERRUPTED) continue;
-    if (n <= 0) failed();
+    if (n <= 0) return 1;
     bytes += n;
     size -= n;
   }
+  return 0;
+}
+
+COLD u64 write_all(const u8 *bytes, u64 size) {
+  if (write_to(1, bytes, size)) failed();
   return 0;
 }
 

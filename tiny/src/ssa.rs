@@ -504,4 +504,5 @@ routines! {
     Drop(ANY) -> U64,
     Manage(ANY) -> U64,
     TakeItem(ANY, INDEX) -> ANY,
+    ReportError(BYTES) -> U64,
 }

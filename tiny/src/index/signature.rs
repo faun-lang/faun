@@ -219,7 +219,8 @@ impl<'a> Index<'a> {
             let args = self.atoms(tree, &tree[members], vars)?;
             return self.apply(tuple(args.len())?, &args);
         }
-        if let ast::Type::Hole { .. } = tree[id] {
+        // Each use of a function decides the other fields of `{x: Nat, *}`.
+        if let ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } = tree[id] {
             vars.push("_");
             return Some(Type::Variable((vars.len() - 1).try_into().ok()?, false));
         }

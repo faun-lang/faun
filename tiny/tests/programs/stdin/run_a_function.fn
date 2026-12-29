@@ -1,0 +1,10 @@
+# `host.run_stdin!` can take the name of a function.
+# input: "a b\nc"
+# input: ""
+app : {stdin: List(U8), *} -> Nat
+app(input) -> (
+  Str.from_utf8(input.stdin) is Ok(text) else return 0
+  text.split("\n").map(.split(" ").size()).sum()
+)
+
+main!(host) -> host.run_stdin!(app)

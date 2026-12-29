@@ -243,7 +243,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// A record whose fields are those of a library function's result.
-    fn named_record(&mut self, values: &mut [(&str, Value)]) -> Option<Value> {
+    pub(super) fn named_record(&mut self, values: &mut [(&str, Value)]) -> Option<Value> {
         values.sort_unstable_by_key(|v| v.0);
         let mut all = self.files[0].constructors.iter();
         let c = all.find(|c| {

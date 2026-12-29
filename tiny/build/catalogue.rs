@@ -372,7 +372,8 @@ fn entries(source: &mut String, rows: &[Row], tags: &BTreeMap<&str, bool>) {
     writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
 }
 
-/// The names of the fields of each record that a pure function returns.
+/// The names of the fields of each record that a pure function returns, and of
+/// the one that `host.run_stdin!` passes to the program.
 fn shapes<'a>(rows: &[Row<'a>]) -> BTreeSet<Vec<&'a str>> {
     fn add<'a>(file: &'a File, id: TypeId, shapes: &mut BTreeSet<Vec<&'a str>>) {
         let tree = &file.ast.tree;
@@ -389,7 +390,7 @@ fn shapes<'a>(rows: &[Row<'a>]) -> BTreeSet<Vec<&'a str>> {
             _ => {}
         }
     }
-    let mut shapes = BTreeSet::new();
+    let mut shapes = BTreeSet::from([vec!["stdin"]]);
     for row in rows {
         if let Some(sig) = row.signature
             && sig.ty.arrow() == Arrow::Pure
