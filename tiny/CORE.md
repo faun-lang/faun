@@ -647,6 +647,9 @@ With `Shape = {count: Nat, delta: Int}` declared, the record
 Some programs that stock Faun accepts don't compile. A function without a
 signature can't take the same numerals as both `Nat` and `Int`. A record
 of numerals can need a declared type when it is passed to such a function.
+A list of numerals that goes to or from such a function becomes a `List(Nat)`,
+unless something has already decided its items. The program doesn't compile if
+only the function's body, or only what uses its result, needs a `List(U8)`.
 
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
