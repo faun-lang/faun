@@ -1,0 +1,15 @@
+# run: 0, 8, 139967, 2305843009213693951, 2305843009213693952, 18446744073709551615
+# The largest operands need every bit of the reciprocal, or don't fit in a word.
+
+parts : Nat -> List(Nat)
+parts(n) -> [n / 3, n % 3, n / 7, n % 10, n / 139968, n % 139968, n / 2147483647]
+
+words : U64 -> List(U64)
+words(n) -> [n / 3, n % 3, n / 7, n % 10, n / 139968, n % 139968, n / 2147483647]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (quotient, remainder) = (n / 1000, n % 1000)
+  again = quotient * 1000 + remainder == n
+  "${parts(n)} ${words(U64.wrap(n)).map(|w| w.to_nat())} ${again}"
+))

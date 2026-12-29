@@ -19,6 +19,7 @@ typedef unsigned __int128 u128;
 #define NULL ((void *)0)
 #define HEADER 2        // words before the length of a list
 #define SMALL_MAX 1024  // larger allocations have their own pages
+#define KEEP_LOG 25     // longer ones go back to the system
 
 // Compiled code calls these, through the table in runtime.c. Those that return
 // nothing useful are void.
@@ -31,8 +32,9 @@ typedef struct Heap {
   u64 argc;
   char **argv;
   u64 *slots[SMALL_MAX / 8 + 1];  // free records and lists by size in words
-  u64 *large;                     // free large allocations of one size
+  u64 *large[KEEP_LOG + 1];       // free large allocations by log2 of the size
   u64 *cursor, *limit;            // room for small blocks
+  u64 mapped;                     // bytes of room so far
   u64 constants;                  // how many have a result
 } Heap;
 

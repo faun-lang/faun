@@ -790,6 +790,14 @@ unsigned_div:
   test r14, r14
   jz zero_divisor
   push rdx
+  # Dividing 32 bits takes a fraction of the time.
+  mov rdx, rax
+  or rdx, r14
+  shr rdx, 32
+  jnz 1f
+  div r14d
+  jmp quotient_ready
+1:
   xor edx, edx
   div r14
 quotient_ready:

@@ -21,9 +21,16 @@ reserve_words:
   jnz failed
   lea rsi, [rcx*8+8+4095]
   and rsi, -4096
+  # Each mapping is at least as long as all before it, so that a large heap
+  # gets huge pages.
+  mov rax, [r15+mapped]
+  cmp rax, 1<<20
+  ja 1f
   mov eax, 1<<20
+1:
   cmp rsi, rax
   cmovb rsi, rax
+  add [r15+mapped], rsi
   call allocate
   mov [r15+cursor], rdi
   add rdi, rsi

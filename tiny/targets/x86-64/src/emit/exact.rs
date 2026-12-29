@@ -39,7 +39,7 @@ pub(super) enum Exact {
 }
 
 /// The highest bit of a number in range, plus one.
-const BITS: u32 = 61;
+pub(super) const BITS: u32 = 61;
 const OVERFLOW: u8 = 0;
 const NOT_ZERO: u8 = 5;
 

@@ -1,7 +1,7 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
-use super::exact::Exact;
-use super::x86::{LEA, LOAD, R14, RAX, Rm};
+use super::exact::{BITS, Exact};
+use super::x86::{LEA, LOAD, R14, RAX, RDX, Rm};
 use super::{Bin, Code, Host, Val, homes::Loc, host};
 use faun_tiny::ssa::Repr;
 
@@ -147,47 +147,85 @@ impl Code {
     /// `ready` says that the instruction before divides the same operands.
     pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, ready: bool) {
         let quotient = op == Bin::Div;
-        let ty = self.homes.ty(v);
         let small = self.homes.small(a);
+        let bits = if small { self.homes.bits(a) } else { BITS };
         // With both operands small, a natural is a machine word.
-        let natural = ty != Repr::INT;
+        let natural = self.homes.ty(v) != Repr::INT;
         let word = natural && small && self.homes.small(b);
-        let (div, rem) = if natural {
-            (Exact::NatDiv, Exact::NatRem)
-        } else {
-            (Exact::Div, Exact::Rem)
-        };
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
-        // Rounding down makes division by a power of two a shift.
         if let Loc::Num(n) = b
             && u32::try_from(n).is_ok_and(u32::is_power_of_two)
         {
-            let out = self.output(v);
-            self.give(v, out);
+            return self.divide_by_power(op, a, n, v, small);
+        }
+        self.give(v, if quotient { RAX } else { R14 });
+        if ready {
+            return;
+        }
+        let routine = if natural { Exact::NatDiv } else { Exact::Div };
+        if let Loc::Num(n) = b
+            && natural
+            && let Some(reciprocal) = reciprocal(n, bits)
+        {
             let end = self.out.position();
-            if quotient {
-                self.shift_by(if natural { 5 } else { 7 }, out, n.trailing_zeros());
-            } else {
-                self.group(4, Rm::Reg(out), n - 1);
-            }
-            self.copy(Loc::Reg(out), a);
-            if ty.exact() && !small {
+            self.multiply_back(a, n, reciprocal);
+            if !small {
                 let test = self.check(a);
-                let routine = if quotient { div } else { rem };
-                self.leave_fast(routine, [a, b], Loc::Reg(out), end, [test, 0]);
+                self.leave_fast(routine, [a, b], Loc::Reg(RAX), end, [test, 0]);
             }
             return;
         }
-        self.give(v, if quotient { RAX } else { R14 });
-        if !ready {
-            if word {
-                self.external(0xe8, host(Host::UnsignedDiv));
-            } else {
-                self.routine(div);
-            }
-            self.copy(Loc::Reg(RAX), a);
-            self.copy(Loc::Reg(R14), b);
+        if word {
+            self.external(0xe8, host(Host::UnsignedDiv));
+        } else {
+            self.routine(routine);
         }
+        self.copy(Loc::Reg(RAX), a);
+        self.copy(Loc::Reg(R14), b);
+    }
+
+    /// Rounding down makes division by a power of two a shift.
+    fn divide_by_power(&mut self, op: Bin, a: Loc, n: i32, v: Val, small: bool) {
+        let quotient = op == Bin::Div;
+        let ty = self.homes.ty(v);
+        let natural = ty != Repr::INT;
+        let out = self.output(v);
+        self.give(v, out);
+        let end = self.out.position();
+        if quotient {
+            self.shift_by(if natural { 5 } else { 7 }, out, n.trailing_zeros());
+        } else {
+            self.group(4, Rm::Reg(out), n - 1);
+        }
+        self.copy(Loc::Reg(out), a);
+        if ty.exact() && !small {
+            let test = self.check(a);
+            let routine = match (quotient, natural) {
+                (true, true) => Exact::NatDiv,
+                (true, false) => Exact::Div,
+                (false, true) => Exact::NatRem,
+                (false, false) => Exact::Rem,
+            };
+            self.leave_fast(routine, [a, Loc::Num(n)], Loc::Reg(out), end, [test, 0]);
+        }
+    }
+
+    /// Divide by a constant with a multiplication, which is several times
+    /// faster. Like the routine, leave the quotient in rax and the remainder
+    /// in r14.
+    fn multiply_back(&mut self, a: Loc, n: i32, (factor, shift): (u64, u32)) {
+        self.op(0x03, R14, self.rm(a));
+        self.op(0xf7, 3, Rm::Reg(R14)); // neg
+        self.put(n.to_le_bytes());
+        self.op(0x69, R14, Rm::Reg(RAX));
+        self.copy(Loc::Reg(RAX), Loc::Reg(R14));
+        self.shift_by(5, R14, shift);
+        // The high half goes to rdx, which may hold a value.
+        self.op(0x87, RDX, Rm::Reg(R14));
+        self.op(0xf7, 4, Rm::Reg(RDX));
+        self.op(0x87, RDX, Rm::Reg(R14));
+        self.number(R14, factor.cast_signed());
+        self.copy(Loc::Reg(RAX), a);
     }
 
     const fn double(loc: Loc, scratch: u8) -> u8 {
@@ -245,5 +283,36 @@ impl Code {
         self.sse(0xf2, opcode, x, self.rm(right));
         self.copy(Loc::Double(x), a);
         self.copy(right, b);
+    }
+}
+
+/// The factor and shift that divide any number with this many bits by `n`:
+/// the quotient is `(x * factor) >> (64 + shift)`.
+fn reciprocal(n: i32, bits: u32) -> Option<(u64, u32)> {
+    let n = u128::try_from(n).ok().filter(|n| !n.is_power_of_two())?;
+    let shift = n.checked_ilog2()?;
+    let power = 1_u128 << (64 + shift);
+    let factor = power.div_ceil(n);
+    // Rounding the factor up adds this much too often.
+    let excess = factor * n - power;
+    let exact = bits < 64 || excess <= 1 << shift;
+    exact.then_some((u64::try_from(factor).ok()?, shift))
+}
+
+#[test]
+fn reciprocals_divide_exactly() {
+    for n in (3..2000).chain([139_968, 1_000_000_007, i32::MAX - 1, i32::MAX]) {
+        for bits in [8, 48, 61, 64] {
+            let Some((factor, shift)) = reciprocal(n, bits) else {
+                continue;
+            };
+            let n = u64::try_from(n).unwrap();
+            let most = u64::MAX >> (64 - bits);
+            let last = most / n * n; // the last multiple
+            for x in [0, 1, n - 1, n, last - 1, last, most] {
+                let quotient = (u128::from(x) * u128::from(factor)) >> (64 + shift);
+                assert_eq!(quotient, u128::from(x / n), "{x} / {n}");
+            }
+        }
     }
 }

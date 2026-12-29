@@ -4,6 +4,7 @@
 use super::{Code, homes::Loc, narrow, wide};
 
 pub(super) const RAX: u8 = 0;
+pub(super) const RDX: u8 = 2;
 pub(super) const RSP: u8 = 4;
 pub(super) const RBP: u8 = 5;
 pub(super) const R14: u8 = 14;
