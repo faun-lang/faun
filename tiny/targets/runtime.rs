@@ -1,4 +1,5 @@
 //! Helper numbers share the call instruction with user function numbers.
+use crate::emit::Unit;
 use faun_tiny::ssa::{Bin, Host};
 #[path = "runtime/steps.rs"]
 mod steps;
@@ -15,6 +16,17 @@ pub(crate) struct Routine {
 
 #[expect(clippy::unreadable_literal, reason = "generated numeric table")]
 pub(crate) const LINUX: &[Routine] = include!(concat!(env!("OUT_DIR"), "/linux.rs"));
+
+/// The code of a helper, and where it calls other helpers.
+#[derive(Clone, Copy, Debug)]
+pub struct Helper {
+    /// Whether the helper needs the heap.
+    pub heap: bool,
+    /// What an image needs, in the order of the emitter.
+    pub code: &'static [Unit],
+    /// The positions of the calls, which hold the numbers of helpers.
+    pub calls: &'static [u32],
+}
 
 /// Fields of the heap: the number of arguments, and the results of constants.
 pub(crate) const ARGC: i32 = 0;

@@ -13,10 +13,30 @@ mod runtime;
 
 use emit::Code;
 use faun_tiny::{Emitter, Target};
+pub use runtime::Helper;
 
-/// macOS on Apple silicon.
+#[expect(clippy::unreadable_literal, reason = "generated numeric table")]
+const MACOS: &[runtime::Routine] = {
+    use faun_tiny::ssa::Bin;
+    use runtime::{Op, Routine, Step};
+    include!(concat!(env!("OUT_DIR"), "/macos.rs"))
+};
+
+/// The helpers for [`Aarch64Macos`] as a Rust table, for a build script.
+#[must_use]
+pub fn macos_helpers() -> String {
+    emit::table(MACOS, || Code::new(System::Macos, &[], 0))
+}
+
+/// The helpers for [`Aarch64Linux`] as a Rust table, for a build script.
+#[must_use]
+pub fn linux_helpers() -> String {
+    emit::table(runtime::LINUX, || Code::new(System::Linux, &[], 0))
+}
+
+/// macOS on Apple silicon, with the table from [`macos_helpers`].
 #[derive(Clone, Copy, Debug)]
-pub struct Aarch64Macos;
+pub struct Aarch64Macos(pub &'static [Helper]);
 
 impl Target for Aarch64Macos {
     fn name(&self) -> &'static str {
@@ -24,14 +44,15 @@ impl Target for Aarch64Macos {
     }
 
     fn begin(&self, source: usize) -> Box<dyn Emitter> {
-        Box::new(Code::new(System::Macos, source))
+        Box::new(Code::new(System::Macos, self.0, source))
     }
 }
 
 /// Linux on arm64. It has the same code as macOS, apart from system calls and
-/// the format of the file, and is easier to test.
+/// the format of the file, and is easier to test. It takes the table from
+/// [`linux_helpers`].
 #[derive(Clone, Copy, Debug)]
-pub struct Aarch64Linux;
+pub struct Aarch64Linux(pub &'static [Helper]);
 
 impl Target for Aarch64Linux {
     fn name(&self) -> &'static str {
@@ -39,7 +60,7 @@ impl Target for Aarch64Linux {
     }
 
     fn begin(&self, source: usize) -> Box<dyn Emitter> {
-        Box::new(Code::new(System::Linux, source))
+        Box::new(Code::new(System::Linux, self.0, source))
     }
 }
 
