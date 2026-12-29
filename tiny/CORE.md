@@ -147,8 +147,9 @@ through the grammar. Other functions in the same file can defer their bodies.
 The index keeps the deferred definitions together at the start of the
 file's definition array. The syntax parser skips runs of those bodies, adding
 the remaining definitions and lambdas after them. A zero in the table
-of first specializations identifies an unused definition. After checking,
-the parser visits any unused deferred bodies. The scan flags character,
+of first specializations marks a body the parser still needs to visit.
+A function checked from its signature alone keeps its entry, so the
+grammar can skip its body too. The scan flags character,
 string and decimal literals for validation. Non-ASCII source also needs
 a check for directional controls, including in comments. If the checker
 fails, the parser checks all the syntax so the first syntax error takes
