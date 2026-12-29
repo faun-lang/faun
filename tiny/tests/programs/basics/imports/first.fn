@@ -1,0 +1,6 @@
+import ops {identity}
+
+first : (List(a), a) -> a
+first(xs, fallback) -> if xs is [x, *] then identity(x) else fallback
+
+main!(h) -> h.exit!(U8.wrap(first([3], 1)))
