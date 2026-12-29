@@ -108,6 +108,20 @@ impl Front<'_, '_> {
         })
     }
 
+    pub(super) fn scalar_constant(
+        &mut self,
+        tag: &str,
+        entry: &crate::standard::Entry,
+    ) -> Option<Value> {
+        let t = self.frame.file.scalar(tag).filter(|&t| scalar(t))?;
+        // Such as `F64(0x7ff0000000000000)`, `Pos(0)` or `0`.
+        let (_, body) = entry.code().1.split_once('=')?;
+        let digits = body.rsplit('(').next()?.trim().trim_end_matches(')');
+        let hex = digits.strip_prefix("0x");
+        let bits = u64::from_str_radix(hex.unwrap_or(digits), 10 + 6 * u32::from(hex.is_some()));
+        Some((self.ssa.bind(Inst::Num(bits.ok()?.cast_signed()), t), t))
+    }
+
     fn builtin(&mut self, tag: &str, next: u16) -> Option<Value> {
         if self.frame.file.in_library() && self.eat(CallParen).is_some() {
             let value = self.represented(tag, next)?;
@@ -116,16 +130,8 @@ impl Front<'_, '_> {
         }
         self.eat(Dot)?;
         let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
-        if entry.arity == 0
-            && let Some(t) = self.frame.file.scalar(tag).filter(|&t| scalar(t))
-        {
-            // Such as `F64(0x7ff0000000000000)`, `Pos(0)` or `0`.
-            let (_, body) = entry.code().1.split_once('=')?;
-            let digits = body.rsplit('(').next()?.trim().trim_end_matches(')');
-            let hex = digits.strip_prefix("0x");
-            let bits =
-                u64::from_str_radix(hex.unwrap_or(digits), 10 + 6 * u32::from(hex.is_some()));
-            return Some((self.ssa.bind(Inst::Num(bits.ok()?.cast_signed()), t), t));
+        if entry.arity == 0 {
+            return self.scalar_constant(tag, entry);
         }
         let Some(op) = entry.op.filter(|&op| op != Op::FromUtf8) else {
             let def = self.library_def(entry)?;

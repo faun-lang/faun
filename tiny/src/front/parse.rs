@@ -848,6 +848,9 @@ impl<'a> Front<'a, '_> {
                 self.eat(Comma)?;
                 return self.numeric_operation(e, v, next);
             }
+            if e.arity == 0 {
+                return self.scalar_constant(owner, e);
+            }
             let def = self.library_def(e)?;
             return self.call(def, None, next);
         }
