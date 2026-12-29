@@ -130,7 +130,9 @@ SSA. The index can read signatures like `(Nat, Nat) -> Nat` on its own.
 
 The index walks back from arrows and guards to identify heads. It counts
 nested delimiters so a comma inside `{x, y}` or `[x, *xs]` does not start
-another argument. The checker can unpack a record and check operator
+another argument. A constructor like `Node(left, right)` tells the index
+to send the clauses to the [matcher](src/front/cases.rs). It can leave
+the field names and the body for the checker. The checker can unpack a record and check operator
 precedence while building SSA. It uses the syntax crate's rule for when
 two operators need parentheses. Constants, type declarations, list
 patterns, `is` and early returns still go through the grammar. Other
@@ -309,9 +311,13 @@ not support every definition in it.
 The [matcher](src/front/cases.rs) tests a list's length before reading its
 items. For example, [first_literal.fn](tests/programs/patterns/first_literal.fn)
 matches `[0, *]` even when no earlier clause rules out the empty list.
-Constructing a nonempty list copies words. Taking a
-tail copies them only if [something else needs the
-list](#dropping-the-start-of-a-list).
+The matcher keeps one row per clause and one column per argument in a
+flat array. To check coverage for a constructor, it replaces the first
+column with the constructor's fields. A row of wildcards covers every
+remaining possibility.
+
+Constructing a nonempty list copies words. Taking a tail copies them only
+if [something else needs the list](#dropping-the-start-of-a-list).
 
 In `total([x, *rest], n) -> total(rest, n + x)` the tail only goes back to
 `total` in the same argument. The [builder](src/builder/walk.rs) then moves the
@@ -501,7 +507,10 @@ It can project fields and list items, call other known readers and call
 itself. It must neither create nor return an owned reference. The caller
 keeps the arguments alive through the call. The reader needs no counting
 instructions, even at joins and in loops. Once a caller passes ownership
-to an unfinished function, later callers must do the same.
+to an unfinished function, later callers must do the same. Checking a
+callee before emitting the caller lets the caller borrow in turn, even
+when the callee has no return annotation. The entry point has no borrowed
+parameters, so it can first constrain the types of inferred results.
 
 In `grow(xs, ys) -> ys.append(xs.size())`, a function can borrow
 `xs` if the two lists have different item types. A mask says which
@@ -623,8 +632,8 @@ can be short. Only jumps back and calls to unfinished functions need
 patching.
 
 Both targets share the [block walk](targets/flow.rs),
-[instruction selector](targets/select.rs) and [register allocator](targets/homes.rs). The first
-use it meets is the last to run, so it takes a free register there and
+[instruction selector](targets/select.rs) and
+[register allocator](targets/homes.rs). The first use it meets is the last to run, so it takes a free register there and
 frees it at the definition. A pure instruction whose result nobody has
 used yet is skipped. When no register is free the value gets a stack slot.
 The emitter decides once before writing the function whether it needs
