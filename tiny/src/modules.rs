@@ -25,12 +25,11 @@ pub(super) struct Package<'a> {
     files: Vec<File<'a>>,
     imports: Vec<(usize, usize, Name, Exposure)>,
     exports: Vec<(usize, Export)>,
-    library: Vec<usize>,
     /// What each file imports from the library, and the module if the prelude
     /// doesn't have it.
     library_imports: Vec<(usize, Option<usize>, Exposure)>,
-    /// The library modules that the program names a type of or imports.
-    used: [bool; MODULES.len()],
+    /// Each module that a file names or imports, together with its dependencies.
+    library: u64,
 }
 
 struct File<'a> {
@@ -69,7 +68,6 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
     if package.files.len() > 1 {
         package.sort()?;
     }
-    package.read_library();
     Ok(package)
 }
 
@@ -119,17 +117,6 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
-    /// Read the library modules that the program uses, and the ones they need.
-    fn read_library(&mut self) {
-        let mut used = self.used;
-        for (i, module) in MODULES.iter().enumerate().rev() {
-            if used[i] {
-                module.needs.iter().for_each(|&n| used[n] = true);
-            }
-        }
-        self.library.extend((0..MODULES.len()).filter(|&i| used[i]));
-    }
-
     fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
         let id = self.files.len();
         let mut tokens = lex::lex(&source).map_err(|e| e.to_string())?;
@@ -165,11 +152,7 @@ impl<'a> Package<'a> {
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
                 Kind::KwImport | Kind::KwExport => last = Some(i),
-                Kind::TypeIdent => {
-                    if let Some(module) = module(t.text(source)) {
-                        self.used[module] = true;
-                    }
-                }
+                Kind::TypeIdent => self.library |= module(t.text(source)),
                 _ => {}
             }
         }
@@ -227,7 +210,7 @@ impl<'a> Package<'a> {
                 return Err(Diagnostic::new(message).at(&file, item.exported.0));
             };
             if let Some(module) = module {
-                self.used[module] = true;
+                self.library |= MODULES[module].needs;
             }
             self.library_imports.push((id, module, item));
         }
@@ -320,19 +303,23 @@ impl<'a> Package<'a> {
 
     /// The index of a library module, or of the built-in types.
     fn packed<'s, 'f>(&self, scopes: &'f [Index<'s>], module: Option<usize>) -> &'f Index<'s> {
-        let at = module.and_then(|m| self.library.iter().position(|&l| l == m));
-        &scopes[at.map_or(0, |at| at + 1)]
+        // Count the modules that precede this one. The built-in types come first.
+        let before = |m: usize| (self.library & ((1 << m) - 1)).count_ones();
+        &scopes[module.map_or(0, |m| 1 + crate::wide(before(m)))]
     }
 
     /// Index the library modules, after the built-in types. Return what later
     /// files can use, and the first definition and type of the next file.
     fn library(&self) -> Result<(Vec<Index<'_>>, Prelude<'_>, (usize, Ty))> {
-        let mut scopes = Vec::with_capacity(1 + self.library.len() + self.files.len());
+        let count = crate::wide(self.library.count_ones());
+        let mut scopes = Vec::with_capacity(1 + count + self.files.len());
         scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), RECORD);
         let mut prelude = Prelude::default();
-        for &i in &self.library {
-            let module = &MODULES[i];
+        let mut remaining = self.library;
+        while remaining != 0 {
+            let module = &MODULES[crate::wide(remaining.trailing_zeros())];
+            remaining &= remaining - 1;
             let path = Path::new(module.name);
             let mut scope = index(path, module.source, module.tokens, None, next, &prelude)?;
             scope.library = true;

@@ -878,8 +878,10 @@ the type declares its own.
 [packs](build/packed.rs) their modules into the compiler without comments and
 tests. It checks the syntax of the packed text and keeps its tokens.
 Unused library functions need no further syntax check.
-A program that names one of these types compiles its module, and those
-that the module uses, like the program's own files.
+The build script gives each packed module one bit in a 64-bit word.
+For example, the entry for `Set` has bits for `Set`, `Map` and `Mixer`.
+Reading that name selects all three modules in dependency order.
+The compiler checks them like the program's own files.
 
 A module that the prelude doesn't have, such as the one with `Reverse`, is
 packed too. Only the files that import its names can use them.

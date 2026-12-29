@@ -269,8 +269,12 @@ pub(super) fn write(source: &mut String, files: &[File], prelude: &File) {
     write_exports(source, files, &modules, [root, prelude]);
     source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
     let position = |name: &str| modules.iter().position(|m| m.file.module == name);
-    for module in &modules {
-        let needs: Vec<_> = module.needs.iter().filter_map(|n| position(n)).collect();
+    assert!(modules.len() <= 64);
+    let mut masks = Vec::new();
+    for (i, module) in modules.iter().enumerate() {
+        let earlier = module.needs.iter().filter_map(|n| position(n));
+        let needs = earlier.fold(1_u64 << i, |bits, n| bits | masks[n]);
+        masks.push(needs);
         let mut imports = Vec::new();
         for (from, names) in module.file.imports() {
             if let Some(from) = position(from) {
@@ -282,7 +286,7 @@ pub(super) fn write(source: &mut String, files: &[File], prelude: &File) {
         writeln!(
             source,
             "Module {{ name: {:?}, global: {}, types: &{:?}, constructors: &{:?}, \
-            needs: &{needs:?}, imports: &{imports:?}, source: {:?}, tokens: &[",
+            needs: {needs}, imports: &{imports:?}, source: {:?}, tokens: &[",
             module.file.module,
             module.global,
             module.names,
@@ -297,18 +301,16 @@ pub(super) fn write(source: &mut String, files: &[File], prelude: &File) {
         source.push_str("]},\n");
     }
     source.push_str("];\n");
-    write_names(source, &modules);
+    write_names(source, &modules, &masks);
 }
 
-fn write_names(source: &mut String, modules: &[Module<'_>]) {
+fn write_names(source: &mut String, modules: &[Module<'_>], masks: &[u64]) {
     // Matching bytes needs no comparison with every name.
-    source.push_str(
-        "pub(crate) const fn module(name: &str) -> Option<usize> { Some(match name.as_bytes() {\n",
-    );
+    source.push_str("pub(crate) const fn module(name: &str) -> u64 { match name.as_bytes() {\n");
     for (i, module) in modules.iter().enumerate().filter(|m| m.1.global) {
         let names = module.names.iter().copied().chain(module.constructors());
         let names: Vec<_> = names.map(|name| format!("b{name:?}")).collect();
-        writeln!(source, "{} => {i},", names.join(" | ")).unwrap();
+        writeln!(source, "{} => {},", names.join(" | "), masks[i]).unwrap();
     }
-    source.push_str("_ => return None }) }\n");
+    source.push_str("_ => 0 } }\n");
 }

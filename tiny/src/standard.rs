@@ -15,8 +15,8 @@ pub(crate) struct Module {
     pub(crate) types: &'static [&'static str],
     /// The constructors that programs can use.
     pub(crate) constructors: &'static [&'static str],
-    /// The modules that this one uses. They come before it.
-    pub(crate) needs: &'static [usize],
+    /// This module and all the modules that it uses.
+    pub(crate) needs: u64,
     /// The module of each imported function, and its name.
     pub(crate) imports: &'static [(usize, &'static str)],
     pub(crate) source: &'static str,
