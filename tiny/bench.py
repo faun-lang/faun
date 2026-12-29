@@ -111,7 +111,7 @@ def compiles(compiler, source, image):
     return error if result.returncode else None
 
 
-def invocation(folder, settings, size):
+def invocation(folder, settings, size, work):
     """The arguments and input for a size."""
     if "file" in settings:
         return [str(size)], (folder / settings["file"]).read_bytes()
@@ -123,8 +123,14 @@ def invocation(folder, settings, size):
             maker = Path(work) / "fasta"
             run(["cc", "-O2", source, "-o", maker, "-lm"], check=True)
             return [], run([maker, str(size)], stdout=PIPE, check=True).stdout
+    generate = runpy.run_path(str(folder.parents[1] / "inputs.py"))["GENERATORS"][settings["input"]]
+    if settings.get("by_name"):
+        path = work / "input"
+        with path.open("wb") as out:
+            generate(int(size), out)
+        return [str(path)], b""
     out = io.BytesIO()
-    runpy.run_path(str(folder.parents[1] / "inputs.py"))["GENERATORS"][settings["input"]](int(size), out)
+    generate(int(size), out)
     return [], out.getvalue()
 
 
@@ -162,7 +168,7 @@ def check_outputs(args, bench, compilers, source, settings):
     steep = folder.name in ("deriv", "fannkuch-redux", "nqueens")
     sizes = [*range(9 if steep else 16)] if len(images) > 1 else []
     for size in [*sizes, settings["check"]]:
-        command, data = invocation(source.parent, settings, size)
+        command, data = invocation(source.parent, settings, size, bench.work)
         outputs = {bench.measure([image, *command], data=data)[0] for image in images}
         if size == settings["check"]:
             outputs.add((folder / "expected.out").read_bytes())
@@ -173,7 +179,7 @@ def check_outputs(args, bench, compilers, source, settings):
 def time_program(args, bench, compilers, source, settings):
     """Return the ratios of build time, run time and memory, if there is a baseline."""
     size = settings["full" if args.full else "check"]
-    command, data = invocation(source.parent, settings, size)
+    command, data = invocation(source.parent, settings, size, bench.work)
     builds, runs = {c: [] for c in compilers}, {c: [] for c in compilers}
     names = list(compilers)
     for trial in range(args.runs):
