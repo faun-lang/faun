@@ -305,7 +305,7 @@ impl Found {
                     return true;
                 }
                 Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => {
-                    self.groups[i].foreign |= v.bit()
+                    self.groups[i].foreign |= v.bit();
                 }
                 Inst::Num(_) | Inst::Literal(..) => self.groups[i].literals |= v.bit(),
                 _ => (),
