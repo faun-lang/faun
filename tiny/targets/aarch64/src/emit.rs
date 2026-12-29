@@ -74,11 +74,13 @@ pub(super) struct Code {
     pub(super) frame: bool,
     slow: Vec<Slow>,
     needs_heap: bool,
+    reads_argc: bool,
     image: Vec<u8>,
 }
 
+#[expect(clippy::unreadable_literal, reason = "generated numeric table")]
 const MACOS: &[crate::runtime::Routine] = {
-    use crate::runtime::{Op::*, Routine, Step};
+    use crate::runtime::{Op, Routine, Step};
     include!(concat!(env!("OUT_DIR"), "/macos.rs"))
 };
 impl Code {
@@ -266,7 +268,7 @@ impl Code {
     }
 
     fn global(&mut self, value: Val, slot: u16) {
-        self.needs_heap = true;
+        self.reads_argc |= slot == 0;
         let offset = if slot == 0 {
             ARGC
         } else {

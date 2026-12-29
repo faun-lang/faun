@@ -2,16 +2,18 @@
 use faun_tiny::ssa::Host;
 #[path = "runtime/steps.rs"]
 mod steps;
-use Op::*;
 pub(crate) use steps::{HEAP_SLOT, Op, Step};
 
 pub(crate) struct Routine {
+    pub(crate) calls: bool,
+    pub(crate) heap: bool,
     pub(crate) slots: u8,
     pub(crate) stack: i32,
     pub(crate) constants: &'static [i64],
     pub(crate) code: &'static [Step],
 }
 
+#[expect(clippy::unreadable_literal, reason = "generated numeric table")]
 pub(crate) const LINUX: &[Routine] = include!(concat!(env!("OUT_DIR"), "/linux.rs"));
 
 /// Fields of the heap: the number of arguments, and the results of constants.

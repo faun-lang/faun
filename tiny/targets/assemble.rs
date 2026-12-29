@@ -464,15 +464,20 @@ impl<'a> Parser<'a> {
             self.body(name);
             eliminate(&mut self.code, &self.literals);
             let slots = assign(&mut self.code);
+            let heap = self
+                .code
+                .iter()
+                .any(|s| s.2 == HEAP_SLOT || s.3 == HEAP_SLOT);
+            let calls = self.code.iter().any(|s| s.0 == Op::Call);
             writeln!(
                 result,
-                "Routine {{ slots: {slots}, stack: {}, constants: &{:?}, code: &{:?} }},",
+                "Routine {{ heap: {heap}, calls:{calls}, slots: {slots}, stack: {}, constants: &{:?}, code: &{:?} }},",
                 self.stack, self.literals, self.code
             )
             .unwrap();
         }
         result.push(']');
-        result
+        result.replace("Step(", "Step(Op::")
     }
 }
 
@@ -659,6 +664,9 @@ impl Parser<'_> {
                 "add sub nat_sub mul div rem and or xor shl shr compare word nat double start",
             ),
         ] {
+            if kind == "Host" {
+                out.push_str("#[expect(clippy::too_many_lines, reason=\"one generated arm per host operation\")]\n");
+            }
             writeln!(
                 out,
                 "impl From<{kind}> for Callee {{ fn from(r:{kind})->Self {{ Self::helper(match r {{"

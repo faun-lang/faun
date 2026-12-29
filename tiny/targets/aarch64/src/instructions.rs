@@ -42,6 +42,12 @@ impl Code {
             Loc::Reg(1),
         );
     }
+    pub(super) fn point_to_argc(&mut self) {
+        self.copy_stack(HEAP, SP);
+        if self.system == System::Macos {
+            self.pair(crate::encode::PUSH_PAIR, 0, 1, -16);
+        }
+    }
     pub(super) fn enter_heap(&mut self) {
         self.copy_stack(SP, HEAP);
         self.copy(Loc::Reg(HEAP), Loc::Reg(X0));
@@ -106,25 +112,28 @@ impl Code {
                 self.unary(0x9e62_0000, 0, x);
             }
             _ => {
-                let y = Self::source(b, X17);
-                if op == Op::Rem {
-                    self.op(0x9b00_8000 | u32::from(x) << 10, out, X16, y);
-                    self.op(DIV_UNSIGNED, X16, x, y);
-                } else {
-                    let opcode = match op {
-                        Op::High => MUL_HIGH_UNSIGNED,
-                        Op::Mul => MUL,
-                        Op::Div => DIV_UNSIGNED,
-                        Op::Shl => SHL,
-                        Op::Shr => SHR,
-                        Op::Sar => 0x9ac0_2800,
-                        _ => unreachable!(),
-                    };
-                    self.op(opcode, out, x, y);
-                }
-                self.bring(b, X17);
+                self.product_or_shift(op, out, x, b);
             }
         }
         self.bring(a, X0);
+    }
+    fn product_or_shift(&mut self, op: Op, out: u8, x: u8, b: Loc) {
+        let y = Self::source(b, X17);
+        if op == Op::Rem {
+            self.op(0x9b00_8000 | u32::from(x) << 10, out, X16, y);
+            self.op(DIV_UNSIGNED, X16, x, y);
+        } else {
+            let opcode = match op {
+                Op::High => MUL_HIGH_UNSIGNED,
+                Op::Mul => MUL,
+                Op::Div => DIV_UNSIGNED,
+                Op::Shl => SHL,
+                Op::Shr => SHR,
+                Op::Sar => 0x9ac0_2800,
+                _ => unreachable!(),
+            };
+            self.op(opcode, out, x, y);
+        }
+        self.bring(b, X17);
     }
 }

@@ -70,6 +70,7 @@ pub(crate) struct Code {
     frame: bool,
     slow: Vec<Slow>,
     needs_heap: bool,
+    reads_argc: bool,
 }
 
 impl Code {
@@ -260,7 +261,7 @@ impl Code {
     }
 
     fn global(&mut self, value: Val, slot: u16) {
-        self.needs_heap = true;
+        self.reads_argc |= slot == 0;
         let offset = if slot == 0 {
             ARGC
         } else {

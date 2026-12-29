@@ -48,6 +48,8 @@ impl Code {
         self.start_program();
         if self.needs_heap {
             self.enter_heap();
+        } else if self.reads_argc {
+            self.point_to_argc();
         }
         for at in std::mem::take(&mut self.calls) {
             let at = wide(at);
@@ -75,7 +77,8 @@ impl Code {
         entries[id] = self.position();
     }
 
-    fn routine(&mut self, f: &Routine) {
+    fn layout(&mut self, f: &Routine) -> (i32, Mask) {
+        self.needs_heap |= f.heap;
         self.homes.wide.clear();
         self.homes.wide.extend(f.constants);
         let locals = usize::from(f.slots).min(LOCALS.len());
@@ -83,13 +86,16 @@ impl Code {
         self.homes.frame = spills + f.stack;
         self.frame = self.homes.frame != 0;
         let mut saved: Mask = LOCALS[..locals].iter().fold(0, |mask, r| mask | 1 << r);
-        if !self.frame && f.code.iter().any(|s| s.0 == Op::Call) {
+        if !self.frame && f.calls {
             saved |= RETURN_ADDRESS;
         }
+        (spills, saved)
+    }
+
+    fn routine(&mut self, f: &Routine) {
+        let (spills, saved) = self.layout(f);
         self.labels.resize(f.code.len(), 0);
-        let mut patches = Vec::new();
         for (i, &Step(op, d, x, y, n)) in f.code.iter().enumerate().rev() {
-            self.needs_heap |= x == HEAP_SLOT || y == HEAP_SLOT;
             let [to, a, b] = [d, x, y].map(|v| home(v, f.constants));
             if op == Op::Return {
                 self.ret();
@@ -103,7 +109,8 @@ impl Code {
                 let cc = test(op).map(|cc| cc ^ 1);
                 let dest = usize::try_from(n).unwrap();
                 if dest <= i {
-                    patches.push((self.back(cc), dest));
+                    let at = self.back(cc);
+                    self.labels.extend([at, dest]);
                 } else if self.position() != self.labels[dest] {
                     self.jump(cc, self.labels[dest]);
                 }
@@ -115,7 +122,9 @@ impl Code {
             }
             self.labels[i] = self.position();
         }
-        for (at, dest) in patches {
+        while self.labels.len() > f.code.len() {
+            let dest = self.labels.pop().unwrap();
+            let at = self.labels.pop().unwrap();
             self.patch(at, self.labels[dest]);
         }
         if self.frame {

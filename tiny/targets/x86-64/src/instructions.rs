@@ -12,6 +12,9 @@ impl Code {
         self.exit();
         self.copy(Loc::Reg(RAX), Loc::Reg(6));
     }
+    pub(super) fn point_to_argc(&mut self) {
+        self.copy(Loc::Reg(super::HEAP), Loc::Reg(RSP));
+    }
     pub(super) fn enter_heap(&mut self) {
         self.copy(Loc::Reg(RSP), Loc::Reg(RAX));
         self.copy(Loc::Reg(super::HEAP), Loc::Reg(RAX));
@@ -49,6 +52,36 @@ impl Code {
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let dest = Loc::Reg(out);
         match op {
+            Op::High | Op::Div | Op::Rem => {
+                self.copy(dest, Loc::Reg(if op == Op::Div { RAX } else { RDX }));
+                self.op(
+                    0xf7,
+                    if op == Op::High { 4 } else { 6 },
+                    Rm::Reg(Self::source(b, R14)),
+                );
+                if op != Op::High {
+                    self.put([0x31, 0xd2]);
+                }
+                self.bring(b, R14);
+                self.copy(Loc::Reg(RAX), a);
+            }
+            Op::Ctz | Op::Clz => {
+                if op == Op::Clz {
+                    self.group(6, Rm::Reg(out), 63);
+                }
+                self.op(if op == Op::Ctz { 0x0fbc } else { 0x0fbd }, out, self.rm(a));
+            }
+            Op::Float => {
+                self.copy(dest, Loc::Double(0));
+                self.op(0x0f2a, 0, self.rm(a));
+                self.put([0xf2]);
+            }
+            _ => self.binary_word(op, out, a, b),
+        }
+    }
+    fn binary_word(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
+        let dest = Loc::Reg(out);
+        match op {
             Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor | Op::Mul => {
                 let binary = match op {
                     Op::Add => Bin::Add,
@@ -77,30 +110,6 @@ impl Code {
                 if !matches!(b, Loc::Num(_)) {
                     self.copy(Loc::Reg(1), b);
                 }
-            }
-            Op::High | Op::Div | Op::Rem => {
-                self.copy(dest, Loc::Reg(if op == Op::Div { RAX } else { RDX }));
-                self.op(
-                    0xf7,
-                    if op == Op::High { 4 } else { 6 },
-                    Rm::Reg(Self::source(b, R14)),
-                );
-                if op != Op::High {
-                    self.put([0x31, 0xd2]);
-                }
-                self.bring(b, R14);
-                self.copy(Loc::Reg(RAX), a);
-            }
-            Op::Ctz | Op::Clz => {
-                if op == Op::Clz {
-                    self.group(6, Rm::Reg(out), 63);
-                }
-                self.op(if op == Op::Ctz { 0x0fbc } else { 0x0fbd }, out, self.rm(a));
-            }
-            Op::Float => {
-                self.copy(dest, Loc::Double(0));
-                self.op(0x0f2a, 0, self.rm(a));
-                self.put([0xf2]);
             }
             _ => unreachable!(),
         }
