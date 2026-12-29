@@ -223,6 +223,9 @@ impl Front<'_, '_> {
             .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
         self.eat(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
+        if entry.op == Some(Each) {
+            return self.each(v, next);
+        }
         if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY
                 || matches!(op, Append | Concat | Map | KeepIf | KeepWhile | Sum | Fold))
@@ -508,7 +511,11 @@ impl Front<'_, '_> {
             _ => self.index(next)?,
         };
         self.end_args()?;
-        if matches!(self.kind(), EqEq | Ne) && matches!(t, INTS..=NUMS | FLAGS) {
+        let tag = &self.frame.tokens[self.frame.at + 1];
+        if matches!(self.kind(), EqEq | Ne)
+            && tag.text(self.frame.file.source) == ty::OK
+            && matches!(t, INTS..=NUMS | FLAGS)
+        {
             return self.compare_item(v, ty, at, bound, next);
         }
         if self.peek_method(ty::RESULT) != Some(OkOr) {
@@ -729,6 +736,10 @@ impl Front<'_, '_> {
                 match t {
                     // Give the loop a result whose payload the step can determine.
                     FAILED => self.boxed(x)?,
+                    // Only a fold keeps a state in several words.
+                    PAIR | TUPLE if matches!(op, TryFold | RunningFold | MapWithState) => {
+                        self.boxed(x)?
+                    }
                     // A step must return a result, so its list can't stay open.
                     _ if op == TryFold && self.types.root(t) == EMPTY => (v, NUMS),
                     _ => (v, t),
@@ -1285,9 +1296,12 @@ impl Front<'_, '_> {
 
     pub(super) fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
         let outer = std::mem::take(&mut self.attempts);
+        // What a step reads doesn't hold after the loop.
+        let known = self.known.len();
         self.frame.inline += 1;
         let value = self.applied(args, next)?;
         self.frame.inline -= 1;
+        self.known.truncate(known);
         self.attempted(value, outer)
     }
 
@@ -1302,9 +1316,7 @@ impl Front<'_, '_> {
             }
             self.frame.outer = base;
             self.eat(Bar)?;
-            let known = self.known.len();
             let result = self.expr(next)?;
-            self.known.truncate(known);
             self.locals.truncate(base);
             self.frame.outer = outer;
             return Some(result);

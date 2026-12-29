@@ -1,0 +1,18 @@
+# run: 0, 1, 2, 3
+main!(host) -> (
+  (n, extra) = (host.args!().get(1).try_map(Nat.from_utf8).ok_or(0), 4)
+  n is (
+    0 then host.println!("none")
+    1 then host.println!("one")
+    _ then (
+      half = n / 2
+      host.println!("${n} is more than ${half}")
+    )
+  )
+  [n, extra, n + extra].each!(|x| host.print!("${x} "))
+  List.range(n).map(|i| "${i}").each!(|line| (
+    twice = "${line}${line}"
+    host.println!(twice)
+  ))
+  host.exit!(U8.wrap(n))
+)

@@ -247,20 +247,16 @@ impl<'a> Front<'a, '_> {
                     exits.push((test, yes, code, self.ssa.start()));
                     continue;
                 }
-                let tokens = &self.frame.tokens[self.frame.at..];
-                if tokens.get(1)?.kind != Dot || tokens.get(2)?.kind != EffectIdent {
-                    exits.push(self.or_exit(host)?);
+                let ends = matches!(
+                    self.host_method(host),
+                    Some(Op::Exit | Op::Run | Op::RunStdin)
+                );
+                if !ends {
+                    self.statement(host, exits)?;
                     continue;
                 }
             }
             let receiver = self.take(Ident)?;
-            if receiver != host && grouped {
-                let (Arg::Data(t), v) = self.lookup(receiver)? else {
-                    return None;
-                };
-                self.each(host, v, t)?;
-                continue;
-            }
             (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
             match method {
@@ -269,8 +265,7 @@ impl<'a> Front<'a, '_> {
                     return Some((self.ssa.int(0), NUM));
                 }
                 Op::Exit => return self.exit_code(),
-                _ if !grouped => return None,
-                _ => self.print_call(method)?,
+                _ => return None,
             }
         }
     }
@@ -280,29 +275,45 @@ impl<'a> Front<'a, '_> {
         self.frame.host = Some(host);
         self.end_args()?;
         self.eat(Arrow)?;
-        let before = self.frame.at;
-        while self.eat(LParen).is_some() {}
-        let groups = self.frame.at - before;
+        let grouped = self.eat(LParen).is_some();
         let mut exits = Vec::new();
-        let mut result = self.host_calls(host, groups > 0, &mut exits)?;
+        let mut result = self.host_calls(host, grouped, &mut exits)?;
         self.end_args()?;
         for (test, yes, code, no) in exits.into_iter().rev() {
             result = self.join(test, (yes, code), (no, result))?;
         }
-        for _ in 0..groups {
+        if grouped {
             self.eat(RParen)?;
         }
         Some(result)
     }
 
-    /// `test else return host.exit!(code)`.
-    fn or_exit(&mut self, host: &str) -> Option<(Val, BlockId, Value, BlockId)> {
+    /// The method of the host that is called next, if any.
+    fn host_method(&self, host: &str) -> Option<Op> {
+        let name = self.frame.tokens[self.frame.at].text(self.frame.file.source);
+        let next = self.frame.at + 1;
+        let method = self.frame.tokens[next + 1].text(self.frame.file.source);
+        (name == host && self.frame.tokens[next].kind == Dot).then_some(())?;
+        crate::standard::lookup(ty::HOST, method)?.op
+    }
+
+    /// An expression for its effects, or `test else return host.exit!(code)`.
+    fn statement(
+        &mut self,
+        host: &str,
+        exits: &mut Vec<(Val, BlockId, Value, BlockId)>,
+    ) -> Option<()> {
         let base = self.locals.len();
         let mut failed = Failed::default();
-        let test = self.line(EXPR_DEPTH, &mut failed)?;
-        self.expect([KwElse, Kind::KwReturn])?;
-        let (yes, code, no) = self.required(test, failed, base, |f| f.exit(host))?;
-        Some((Val::NONE, yes, code, no))
+        let value = self.line(EXPR_DEPTH, &mut failed)?;
+        if self.kind() == KwElse {
+            self.expect([KwElse, Kind::KwReturn])?;
+            let (yes, code, no) = self.required(value, failed, base, |f| f.exit(host))?;
+            exits.push((Val::NONE, yes, code, no));
+        } else {
+            self.decided(value, &failed, base)?;
+        }
+        Some(())
     }
 
     fn exit(&mut self, host: &str) -> Option<Value> {
@@ -795,7 +806,11 @@ impl<'a> Front<'a, '_> {
                 self.end_args()?;
                 return Some((self.ssa.host(Host::WriteBytes, &[bytes], U64), U64));
             }
-            self.expect_method(ty::HOST, Op::Args)?;
+            let op = self.method(ty::HOST)?;
+            if op != Op::Args {
+                self.print_call(op)?;
+                return self.construct_tuple(&[]);
+            }
             self.eat(RParen)?;
             return self.arguments(next);
         }
