@@ -53,6 +53,8 @@ pub(crate) struct Constructor<'a> {
     start: u32,
     pub(crate) ty: Ty,
     pub(crate) index: u32,
+    /// Number of alternatives, or zero for a set of errors.
+    pub(crate) variants: u32,
     /// A field that uses a type parameter has `SCHEMA` and then its place in the
     /// file's signature types.
     pub(crate) fields: Cow<'a, [Ty]>,
@@ -616,6 +618,10 @@ impl<'a> Index<'a> {
     fn sum(&mut self, tree: &ast::Tree, d: ast::DataDecl) -> Option<Ty> {
         let name = d.name.text(self.source);
         let ty = self.aliases.iter().find(|a| a.0 == name)?.1;
+        let variants = match d.representation {
+            DataRepresentation::Sum(all) => narrow(tree[all].len()),
+            DataRepresentation::Wrapper(_) => 1,
+        };
         let mut constructors = Vec::new();
         let mut add = |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names| {
             let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
@@ -626,6 +632,7 @@ impl<'a> Index<'a> {
                 start: name.0.start,
                 ty,
                 index: narrow(constructors.len()),
+                variants,
                 fields: fields.into(),
                 names,
             });
@@ -685,6 +692,7 @@ impl<'a> Index<'a> {
                 start: 0,
                 ty,
                 index,
+                variants: 0,
                 fields: fields.into(),
                 names: vec![],
             });
@@ -1076,6 +1084,7 @@ impl<'a> Index<'a> {
             start: 0,
             ty,
             index: 0,
+            variants: 1,
             fields: Cow::Borrowed(&FIELDS[..n]),
             names,
         };

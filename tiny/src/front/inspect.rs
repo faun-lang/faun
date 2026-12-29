@@ -1,9 +1,9 @@
 //! The text of a value in the form of its source, for `inspect` and `${…}`.
 use super::{Front, Value, derive::Derived};
 use crate::{
-    check::{BOOL, F64, FAILED, TEXT, Ty, U32, payload},
+    check::{BOOL, F64, FAILED, TEXT, Ty, payload},
     index::Constructor,
-    ssa::{Bin, Host, Val},
+    ssa::{Host, Val},
     standard::{lookup, ty},
 };
 use std::iter::repeat;
@@ -74,9 +74,7 @@ impl<'a> Front<'a, '_> {
         if rest.is_empty() {
             return self.inspect_case(v, t, c, out);
         }
-        let tag = self.field_of(v, 0, U32);
-        let index = self.ssa.int(c.index.into());
-        let test = self.ssa.binary(Bin::Eq, tag, index, BOOL);
+        let test = self.has_tag(v, c);
         let yes = self.ssa.start();
         let known = self.known.len();
         let same = self.inspect_case(v, t, c, out)?;

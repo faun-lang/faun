@@ -753,12 +753,10 @@ impl<'a> Front<'a, '_> {
         self.with_fields(c, (v, t), failed)
     }
 
-    /// Whether a value has a constructor, with the number of its case.
-    fn has_tag(&mut self, v: Val, c: &Constructor<'a>) -> (Val, usize) {
-        let count = self.constructors(c.ty).count();
+    pub(super) fn has_tag(&mut self, v: Val, c: &Constructor<'a>) -> Val {
         let tag = self.field_of(v, 0, U32);
         let index = self.ssa.int(c.index.into());
-        (self.ssa.binary(Bin::Eq, tag, index, BOOL), count)
+        self.ssa.binary(Bin::Eq, tag, index, BOOL)
     }
 
     /// The constructor that a name means without its type. If more than one type
@@ -969,11 +967,13 @@ impl<'a> Front<'a, '_> {
         failed: &mut Failed,
     ) -> Option<Pat> {
         let mut args = self.parameters_of(c.ty, t)?;
-        let (test, mut count) = self.has_tag(v, c);
-        if self.is_union(c.ty) {
-            count = self.errors_with((v, c.ty), c.name)?;
-        }
+        let count = match c.variants {
+            0 if self.valued => self.errors_with((v, c.ty), c.name)?,
+            0 => self.constructors(c.ty).count(),
+            n => crate::wide(n),
+        };
         if count != 1 {
+            let test = self.has_tag(v, c);
             self.check(test, failed);
         }
         if !c.names.is_empty() {
@@ -1279,7 +1279,7 @@ impl<'a> Front<'a, '_> {
     /// The comparison for a constructor whose fields are all `_`.
     fn constructed_by(&mut self, c: &Constructor<'a>, (v, t): Value) -> Option<Val> {
         self.parameters_of(c.ty, t)?;
-        let (test, _) = self.has_tag(v, c);
+        let test = self.has_tag(v, c);
         if !c.fields.is_empty() {
             self.eat(CallParen)?;
             for i in 0..c.fields.len() {

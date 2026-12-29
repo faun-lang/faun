@@ -4,7 +4,7 @@ use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT, TRY, Ty,
-        U32, U64, integer, payload, scalar, word_equality,
+        U64, integer, payload, scalar, word_equality,
     },
     index::Constructor,
     ssa::{Bin, Host, Inst, Val},
@@ -464,10 +464,8 @@ impl<'a> Front<'a, '_> {
         if c.fields.is_empty() {
             return self.derive_chain(derived, pairs, t, rest);
         }
-        let tag = self.field_of(pairs.a, 0, U32);
+        let test = self.has_tag(pairs.a, c);
         let known = self.known.len();
-        let index = self.ssa.int(c.index.into());
-        let test = self.ssa.binary(Bin::Eq, tag, index, BOOL);
         let yes = self.ssa.start();
         let same = self.derive_case(derived, pairs, t, c)?;
         self.known.truncate(known);
