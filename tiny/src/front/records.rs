@@ -197,7 +197,15 @@ impl<'a> Front<'a, '_> {
         if !paths.is_empty() {
             count += self.with_paths(spread?, &mut paths, &mut values[count..])?;
         }
-        let values = &mut values[..count];
+        self.whole_record(&mut values[..count], owner, spread)
+    }
+
+    fn whole_record(
+        &mut self,
+        values: &mut [(&str, Value)],
+        owner: Option<Ty>,
+        spread: Option<Value>,
+    ) -> Option<Value> {
         let file = self.frame.file;
         let ty = match (owner, spread) {
             (Some(t), None) | (None, Some((_, t))) => t,
