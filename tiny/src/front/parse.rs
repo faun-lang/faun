@@ -57,8 +57,11 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn clauses(&mut self, d: Def) -> Option<Value> {
         if self.frame.tokens[d.start()].kind == EffectIdent {
-            let v = self.entry()?;
-            return (self.frame.at == d.end()).then_some(v);
+            let host = self.host_name()?;
+            if !d.returns() {
+                let v = self.entry(host)?;
+                return (self.frame.at == d.end()).then_some(v);
+            }
         }
         if self.frame.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
@@ -82,8 +85,7 @@ impl<'a> Front<'a, '_> {
         if self.frame.tokens[d.start()].kind == TypeIdent {
             return self.made(self.frame.tokens[d.start()].text(self.frame.file.source));
         }
-        (self.frame.tokens[d.start()].kind == Ident).then_some(())?;
-        if d.arity() == 0 {
+        if d.arity() == 0 && !d.effect() {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
@@ -224,16 +226,12 @@ impl<'a> Front<'a, '_> {
                     continue;
                 }
             }
-            if self.kind() == EffectIdent {
-                return self.terminal(host);
+            if self.kind() == EffectIdent && !self.effect()?.1.returns() {
+                return self.perform(EXPR_DEPTH);
             }
             if grouped {
                 if self.eat(KwIf).is_some() {
-                    let test = self.typed(BOOL, EXPR_DEPTH)?;
-                    self.eat(Kind::KwReturn)?;
-                    let yes = self.ssa.start();
-                    let code = self.exit(host)?;
-                    exits.push((test, yes, code, self.ssa.start()));
+                    self.choice(host, exits)?;
                     continue;
                 }
                 let ends = matches!(
@@ -248,27 +246,67 @@ impl<'a> Front<'a, '_> {
             let receiver = self.take(Ident)?;
             (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
-            match method {
-                Op::Run | Op::RunStdin | Op::TryRunStdin => return self.run_host(method),
-                Op::Exit => return self.exit_code(),
+            let code = match method {
+                Op::Run | Op::RunStdin | Op::TryRunStdin => self.run_host(method)?,
+                Op::Exit => self.exit_code()?,
                 _ => return None,
-            }
+            };
+            self.end_args()?;
+            return Some(code);
         }
     }
 
-    fn entry(&mut self) -> Option<Value> {
-        let host = self.take(Ident)?;
+    /// The rest of `if test return stop!(host)`, or of a choice of effects.
+    fn choice(
+        &mut self,
+        host: &str,
+        exits: &mut Vec<(Val, BlockId, Value, BlockId)>,
+    ) -> Option<()> {
+        let (base, known) = (self.locals.len(), self.known.len());
+        let mut failed = Failed::default();
+        self.condition(EXPR_DEPTH, &mut failed)?;
+        if self.eat(Kind::KwReturn).is_none() {
+            self.guarded(EXPR_DEPTH, 0, (base, known), &failed)?;
+            return Some(());
+        }
+        let yes = self.ssa.block();
+        let code = self.exit(host)?;
+        self.locals.truncate(base);
+        exits.push((Val::NONE, yes, code, self.otherwise(&failed)?));
+        Some(())
+    }
+
+    /// The first parameter of an effect.
+    fn host_name(&mut self) -> Option<&'a str> {
+        let host = if self.eat(Wild).is_some() {
+            ""
+        } else {
+            self.take(Ident)?
+        };
         self.frame.host = Some(host);
         if !self.instances[self.frame.id].args().is_empty() {
             self.eat(Comma)?;
-            self.params()?;
         }
+        Some(host)
+    }
+
+    /// The name of the next clause, up to its first pattern.
+    pub(super) fn next_clause(&mut self) -> Option<()> {
+        if self.frame.host.is_some() {
+            self.expect([EffectIdent, CallParen])?;
+            self.host_name()?;
+            return Some(());
+        }
+        self.expect([Ident, CallParen])
+    }
+
+    fn entry(&mut self, host: &'a str) -> Option<Value> {
+        self.params()?;
         self.end_args()?;
         self.eat(Arrow)?;
         let grouped = self.eat(LParen).is_some();
         let mut exits = Vec::new();
         let mut result = self.host_calls(host, grouped, &mut exits)?;
-        self.end_args()?;
         for (test, yes, code, no) in exits.into_iter().rev() {
             result = self.join(test, (yes, code), (no, result))?;
         }
@@ -322,33 +360,29 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    fn terminal(&mut self, host: &str) -> Option<Value> {
-        let name = self.take(EffectIdent)?;
-        let def = *self.frame.file.names.get(name)?;
+    /// The effect that is called next.
+    fn effect(&self) -> Option<(DefId, Def)> {
+        let f = &self.frame;
+        let def = *f.file.names.get(f.tokens[f.at].text(f.file.source))?;
         let (file, d) = self.definition(def);
         file.signature(d)?;
-        self.eat(CallParen)?;
-        (self.take(Ident)? == host).then_some(())?;
-        let base = self.inputs.len();
-        let mut args = std::mem::take(&mut self.spill);
-        args.clear();
-        for i in 0..d.arity() {
-            self.eat(Comma)?;
-            args.push(self.argument(def, i, EXPR_DEPTH, true)?);
-        }
-        let result = self.dispatch(def, &mut args, base, false);
-        self.spill = args;
-        result
+        Some((def, d))
+    }
+
+    fn perform(&mut self, next: u16) -> Option<Value> {
+        let (def, _) = self.effect()?;
+        self.eat(EffectIdent)?;
+        self.call(def, None, next)
     }
 
     fn exit(&mut self, host: &str) -> Option<Value> {
-        let code = if self.kind() == EffectIdent {
-            self.terminal(host)?
-        } else {
-            (self.take(Ident)? == host).then_some(())?;
-            self.expect_method(ty::HOST, Op::Exit)?;
-            self.exit_code()?
-        };
+        if self.kind() == EffectIdent {
+            (!self.effect()?.1.returns()).then_some(())?;
+            return self.perform(EXPR_DEPTH);
+        }
+        (self.take(Ident)? == host).then_some(())?;
+        self.expect_method(ty::HOST, Op::Exit)?;
+        let code = self.exit_code()?;
         self.end_args()?;
         Some(code)
     }
@@ -379,6 +413,10 @@ impl<'a> Front<'a, '_> {
                 (self.ssa.binary(Bin::Xor, v, mask, t), t)
             }
             Ident => self.name(next)?,
+            EffectIdent if self.effect()?.1.returns() => {
+                self.allow_effect()?;
+                self.perform(next)?
+            }
             TypeIdent => self.tag(next)?,
             Kind::StrStart => (self.string(next, false)?, TEXT),
             Kind::LBrace if self.frame.tokens[self.frame.at + 1].kind == Kind::RBrace => {
@@ -624,6 +662,18 @@ impl<'a> Front<'a, '_> {
         let (base, known) = (self.locals.len(), self.known.len());
         let mut failed = Failed::default();
         self.condition(next, &mut failed)?;
+        self.guarded(limit, end, (base, known), &failed)
+    }
+
+    /// The branches after a condition.
+    fn guarded(
+        &mut self,
+        limit: u16,
+        end: usize,
+        (base, known): (usize, usize),
+        failed: &Failed,
+    ) -> Option<Value> {
+        let next = limit.checked_sub(1)?;
         let early = end == 0 && self.eat(Kind::KwReturn).is_some();
         let yes = self.ssa.block();
         let a = if early {
@@ -633,7 +683,7 @@ impl<'a> Front<'a, '_> {
             self.branch(next)?
         };
         self.locals.truncate(base);
-        let no = self.otherwise(&failed)?;
+        let no = self.otherwise(failed)?;
         let b = if early {
             self.lines(next)?
         } else if self.kind() == KwIf {
@@ -642,7 +692,7 @@ impl<'a> Front<'a, '_> {
             self.branch(next)?
         } else if self.frame.at < end {
             // The next clause binds its own names to the same parameters.
-            self.expect([Ident, CallParen])?;
+            self.next_clause()?;
             self.locals.truncate(self.frame.base);
             self.params()?;
             self.body(end, next)?
@@ -808,8 +858,12 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    pub(super) fn effects(&self) -> bool {
+        self.frame.inline != Some(faun_syntax::ast::Arrow::Pure) && self.frame.host.is_some()
+    }
+
     pub(super) fn allow_effect(&mut self) -> Option<()> {
-        if self.frame.inline == Some(faun_syntax::ast::Arrow::Pure) || self.frame.host.is_none() {
+        if !self.effects() {
             return self.types.fail("effect in a pure callback");
         }
         Some(())
@@ -1110,7 +1164,7 @@ impl<'a> Front<'a, '_> {
         }
         let (file, d) = self.definition(def);
         let arity = d.arity();
-        (arity > 0).then_some(())?;
+        self.head_argument(d)?;
         let mut local = [Arg::Data(INT); 4];
         let mut spill = Vec::new();
         let args = if let Some(args) = local.get_mut(..arity) {
@@ -1140,6 +1194,16 @@ impl<'a> Front<'a, '_> {
             self.spill = spill;
         }
         value
+    }
+
+    /// Read the host, which an effect takes before its other arguments.
+    fn head_argument(&mut self, d: Def) -> Option<()> {
+        if !d.effect() {
+            return (d.arity() > 0).then_some(());
+        }
+        let host = self.take(Ident)?;
+        (self.frame.host == Some(host)).then_some(())?;
+        self.separator(d.arity())
     }
 
     fn concrete_call(&mut self, d: Def, base: usize) {
@@ -1284,7 +1348,7 @@ impl<'a> Front<'a, '_> {
 impl Front<'_, '_> {
     pub(super) fn arithmetic(&mut self, op: Bin, a: Value, b: Value) -> Option<Value> {
         let ty = self.types.binary(op, a.1, b.1)?;
-        if self.types.exact(ty) && self.types.exact(a.1) && self.types.exact(b.1) {
+        if self.types.exact(a.1) && self.types.exact(b.1) {
             if let Some(n) = self.fold(op, a.0, b.0) {
                 // The operands and the result must all fit the chosen word.
                 let (v, result) = self.numeral(n);

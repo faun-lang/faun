@@ -250,6 +250,10 @@ const FAILS: u8 = 4;
 const CHECK: u8 = 8;
 /// A type variable in the signature needs a caller.
 const GENERIC: u8 = 16;
+/// An effect returns to its caller. Others end the program.
+const RETURNS: u8 = 32;
+/// The first parameter is the host, which `arity` leaves out.
+const HOST: u8 = 64;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -281,6 +285,9 @@ impl Def {
     pub(crate) const fn cases(self) -> bool {
         self.patterns & CASES != 0
     }
+    pub(crate) const fn returns(self) -> bool {
+        self.patterns & RETURNS != 0
+    }
 
     const fn extend(&mut self, clause: Self) {
         self.patterns |= clause.patterns & CASES;
@@ -306,6 +313,14 @@ impl Def {
     }
     pub(crate) fn arity(self) -> usize {
         usize::from(self.arity)
+    }
+    /// Whether the first parameter is the host.
+    pub(crate) const fn effect(self) -> bool {
+        self.patterns & HOST != 0
+    }
+    /// The number of parameters with the host.
+    fn parameters(self) -> usize {
+        self.arity() + usize::from(self.effect())
     }
 }
 
@@ -1491,7 +1506,7 @@ impl<'a> Index<'a> {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
             {
                 let more = continues || scan && (prev.matched() || prev.cases());
-                if signature.is_some() || prev.arity != d.arity || !more {
+                if signature.is_some() || prev.parameters() != d.arity() || !more {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
                 prev.extend(d);

@@ -171,6 +171,13 @@ has a pure arrow. Only `each!` and `try_each!` give their steps an effect
 arrow. An inner `map` therefore can't call `host.println!` even inside
 `each!`. The outer arrow is restored after the step.
 
+An effect such as `say! : (Host, Str) => {}` takes the host as its first
+parameter. The host exists only by name, so calls don't pass anything for it.
+A result of `[]` means that the effect ends the program, and it returns the
+exit code. Code can call other effects wherever it can print. See
+[effects.fn](tests/programs/functions/effects.fn). If the text to print calls
+an effect, the program finishes the text before it writes any of it.
+
 A lambda that captures locals passes their values as extra arguments.
 Only lambdas passed as arguments get an entry in the closure table.
 Each entry points into one array of captured names and types. The checker
@@ -252,7 +259,8 @@ have no size limit, as in full Faun.
 
 A program can declare several [data types](#data-types), with or without type
 parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
-General packages, effects and escaping lambdas still require the stock compiler.
+General packages, effects without a `Host`, effects as arguments and escaping
+lambdas still require the stock compiler.
 
 ### Library facts and user definitions
 

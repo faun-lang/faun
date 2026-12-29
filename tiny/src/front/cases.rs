@@ -20,9 +20,9 @@ use crate::{
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
-    self, Arrow, Bar, CallParen, Char, Colon, Comma, Dot, EqEq, Ident, KwElse, KwIf, KwIs,
-    KwReturn, KwThen, LBrace, LBracket, LParen, Minus, Number, RBrace, RBracket, RParen, Star,
-    StrStart, TypeIdent, Wild,
+    self, Arrow, Bar, CallParen, Char, Colon, Comma, Dot, EffectIdent, EqEq, Ident, KwElse, KwIf,
+    KwIs, KwReturn, KwThen, LBrace, LBracket, LParen, Minus, Number, RBrace, RBracket, RParen,
+    Star, StrStart, TypeIdent, Wild,
 };
 use std::mem::take;
 
@@ -292,7 +292,7 @@ impl<'a> Front<'a, '_> {
             self.frame.outer = self.frame.base;
             let total = self.outcome(Arrow, EXPR_DEPTH, &mut failed, &mut exits)?;
             if self.frame.at != end {
-                self.expect([Ident, CallParen])?;
+                self.next_clause()?;
                 let own = exits.rows.len() - exits.inputs.len();
                 self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
                 exits.rows[own..].rotate_left(exits.inputs.len());
@@ -332,17 +332,18 @@ impl<'a> Front<'a, '_> {
                 _ => Pat::Any,
             }));
             // Only the patterns of a clause come before `->` or `if`.
-            at -= 1;
+            let host = 2 * usize::from(self.frame.host.is_some());
+            at -= 1 + host;
             loop {
                 at = after(at);
                 let open = tokens.get(at + 1).is_some_and(|t| t.kind == CallParen);
-                let head = open && tokens[at].kind == Ident;
+                let head = open && matches!(tokens[at].kind, Ident | EffectIdent);
                 let next = || tokens.get(after(at + 1)).map(|t| t.kind);
                 if at >= end || head && matches!(next(), Some(Arrow | KwIf)) {
                     break;
                 }
             }
-            at = end.min(at + 2);
+            at = end.min(at + 2 + host);
         }
         at
     }
@@ -1329,13 +1330,20 @@ impl<'a> Front<'a, '_> {
     /// unless the test succeeds, and the names it binds stay in scope.
     pub(super) fn lines(&mut self, next: u16) -> Option<Value> {
         let known = self.known.len();
-        self.bindings(next)?;
-        let base = self.locals.len();
-        let mut failed = Failed::default();
-        let value = self.line(next, &mut failed)?;
-        if self.kind() != KwElse {
-            return self.decided(value, &failed, base);
-        }
+        let (value, failed, base) = loop {
+            self.bindings(next)?;
+            let base = self.locals.len();
+            let mut failed = Failed::default();
+            let value = self.line(next, &mut failed)?;
+            if self.kind() == KwElse {
+                break (value, failed, base);
+            }
+            let value = self.decided(value, &failed, base)?;
+            // Only effects can discard a value.
+            if matches!(self.kind(), RParen | Comma) || !self.effects() {
+                return Some(value);
+            }
+        };
         self.expect([KwElse, KwReturn])?;
         let (passed, a, no) = self.required(value, failed, base, |f| f.expr(next))?;
         let b = self.lines(next.checked_sub(1)?)?;

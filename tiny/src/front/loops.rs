@@ -389,7 +389,9 @@ impl Front<'_, '_> {
 
     pub(super) fn sequence_call(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let (v, t) = match op {
-            Sort | SortOn | Blocks => self.materialize((v, t)),
+            Sort | SortOn | Blocks | Append | Swap | Set | Update | Replace => {
+                self.materialize((v, t))
+            }
             _ => (v, t),
         };
         let t = self.types.root(t);
