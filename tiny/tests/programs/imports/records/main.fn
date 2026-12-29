@@ -1,0 +1,14 @@
+# Another file can match and update a declared record if it imports `Spec.*`.
+import options {Spec.*}
+
+name(Spec({long, short: "", *})) -> long
+name(Spec({long, short, *})) -> "${long}/${short}"
+
+more(Spec(spec), n) -> Spec({count: spec.count + n, *spec})
+
+main!(host) -> host.run!(|{args}| (
+  plain = Spec.new("verbose")
+  both = Spec({count: 5, *plain.short("v")})
+  Spec({count, *}) = more(both, args.size())
+  "${name(plain)} ${name(both)} ${count}"
+))

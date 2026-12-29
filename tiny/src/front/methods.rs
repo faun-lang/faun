@@ -40,15 +40,14 @@ impl Front<'_, '_> {
             return self.construct(c, next);
         }
         self.frame.at += 1;
-        if let Some(ty) = self.frame.file.scalar(tag)
-            && matches!(ty, RECORD..=END_RECORD)
-        {
-            if self.eat(CallParen).is_some() {
-                return self.wrap_record(ty, next);
-            }
-            return self.own_function(ty, next);
+        if self.kind() == CallParen {
+            let ty = self.wrapped_record(tag)?;
+            self.frame.at += 1;
+            return self.wrap_record(ty, next);
         }
-        None
+        let ty = self.frame.file.scalar(tag)?;
+        matches!(ty, RECORD..=END_RECORD).then_some(())?;
+        self.own_function(ty, next)
     }
 
     fn own_function(&mut self, ty: Ty, next: u16) -> Option<Value> {

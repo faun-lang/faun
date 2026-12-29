@@ -833,16 +833,14 @@ impl<'a> Front<'a, '_> {
             self.types.unify(t, scalar)?;
             return self.representation((v, scalar), failed);
         }
-        if let Some(owner) = file.methods.iter().find(|m| m.name == name)
-            && self.kind() == CallParen
-            && self.constructors(owner.ty).next().is_none()
-        {
-            self.types.unify(owner.ty, t)?;
-            return self.wrapped((v, owner.ty), failed);
-        }
         self.frame.at = start;
-        let c = self.constructor()?;
-        self.with_fields(c, (v, t), failed)
+        if let Some(c) = self.constructor() {
+            return self.with_fields(c, (v, t), failed);
+        }
+        self.frame.at = start + 1;
+        let owner = self.wrapped_record(name)?;
+        self.types.unify(owner, t)?;
+        self.wrapped((v, owner), failed)
     }
 
     /// The bytes of a string, the bits of a float or the value of a fixed-width

@@ -971,6 +971,14 @@ impl<'a> Front<'a, '_> {
         !checked && self.varied.get(&id) != Some(&true)
     }
 
+    /// Whether a function without a signature can return part of a generic type.
+    pub(super) fn generic(&self, id: usize, t: Ty) -> bool {
+        t > LAST && {
+            let (file, d) = self.definition(self.instances[id].def);
+            d.signature == 0 && !file.generics.is_empty()
+        }
+    }
+
     pub(super) fn resolve_argument(&mut self, value: Value) -> Option<()> {
         // An argument's representation is part of the callee's specialization.
         if self.unknown(value.1)
@@ -1081,7 +1089,7 @@ impl<'a> Front<'a, '_> {
             let (id, t) = self.instance(target, args.split_last_mut()?.1)?;
             return self.call_bound(id, t, base);
         }
-        let (id, t) = self.instance(def, args)?;
+        let (id, mut t) = self.instance(def, args)?;
         // Check readers early to propagate borrows up the call chain. Main
         // has no parameters to lend and should constrain inferred results first.
         let reader = self.depth == 0
@@ -1089,8 +1097,9 @@ impl<'a> Front<'a, '_> {
             && args
                 .iter()
                 .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));
-        if (force || reader) && self.early(id) {
+        if (force || reader || self.generic(id, t)) && self.early(id) {
             self.force(id)?;
+            t = self.vary(id, t);
         }
         self.invoke(id, t, base)
     }
@@ -1152,6 +1161,9 @@ impl<'a> Front<'a, '_> {
             return Some(value);
         }
         let (file, d) = self.definition(self.instances[id].def);
+        if file.origin.is_none() && !d.fails() {
+            return Some(value);
+        }
         let errors = self.declared_errors(file, d, d.arity());
         if errors.is_some() && matches!(value.1, PAIR | TUPLE) {
             let members = self.members_of(value)?;

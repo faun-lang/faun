@@ -461,10 +461,32 @@ impl<'a, 's> Front<'a, 's> {
             return self.keyed(def, args);
         }
         let (id, t) = self.keyed(def, args)?;
+        Some((id, self.vary(id, t)))
+    }
+
+    /// The type of one call's result, if each call decides some of it.
+    fn vary(&mut self, id: usize, t: Ty) -> Ty {
         if self.varied.get(&id) == Some(&false) {
-            return Some((id, self.types.varied(t)));
+            self.types.varied(t)
+        } else {
+            t
         }
-        Some((id, t))
+    }
+
+    /// Mark a finished function. Without a signature, its arguments can leave some
+    /// of its result's type open, as in `lost(text) -> Failed(text)`.
+    fn ready(&mut self, id: usize) {
+        self.instances[id].state |= READY;
+        let instance = &self.instances[id];
+        let open = self.generic(id, instance.result)
+            && self.types.unsettled(instance.result)
+            && !self.args[instance.args()].iter().any(|&arg| match arg {
+                Arg::Data(t) => crate::check::variable(t) || self.types.unsettled(t),
+                _ => true,
+            });
+        if open {
+            self.varied.insert(id, false);
+        }
     }
 
     fn keyed(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
@@ -747,7 +769,7 @@ impl<'a, 's> Front<'a, 's> {
         }
         self.summarize_length(id, result);
         if !self.frame.pending && !self.ssa.ssa().constant {
-            self.instances[id].state |= READY;
+            self.ready(id);
         }
         for (&v, facts) in &self.lists {
             if let Some(item) = facts.item {

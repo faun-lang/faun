@@ -1,0 +1,10 @@
+export {Spec.*}
+
+Spec : {long: Str, short: Str, count: Nat}.(
+  new : Str -> Spec
+  new(long) -> Spec({long, short: "", count: 1})
+
+  # `*spec` can be the declared type itself.
+  short : (Spec, Str) -> Spec
+  short(spec, name) -> Spec({short: name, *spec})
+)

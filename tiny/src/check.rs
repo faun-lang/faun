@@ -364,7 +364,14 @@ impl Types {
     pub(super) fn varied(&mut self, t: Ty) -> Ty {
         let root = self.root(t);
         if variable(root) {
-            return self.var(self.undecided(root));
+            // The function's body holds the numeral.
+            return if self.undecided(root) {
+                root
+            } else if self.lists(root) {
+                self.empty_list()
+            } else {
+                self.fresh()
+            };
         }
         if !self.has_arguments(root) || root < OPEN {
             return root;
