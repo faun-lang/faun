@@ -6,6 +6,9 @@
 .set slots, -16
 .set cursor, -24
 .set limit, -32
+.set output, -40
+# The room for printed text, which is on the stack after its length.
+.set OUTPUT, 65536
 # Where the free lists of larger mappings start in the table.
 .set LARGE, 1024
 # Each entry gives the routine and the start of the code it needs.
@@ -19,7 +22,7 @@ table:
   entries host_start, equal_words
   entries host_start, arg_nat, print_word, print_int
   entries host_start, print_fixed, unsigned_div
-  entries host_start, repeat_word, flatten, write_bytes, array
+  entries host_start, repeat_word, flatten, write_bytes, flush, array
   entries host_start, cons, concat, suffix
   entries host_start, swap, append
   entries host_start, round_word, integer_part
@@ -585,18 +588,57 @@ write_bytes:
   xor eax, eax
   ret
 
+# Add rdx bytes at rsi to the output. The digits of a number are below the
+# stack, so keep them.
 write_all:
+  sub rsp, 2048
+  mov r12, rdx
+  mov rbx, [r15+output]
+1:
+  mov rdi, [rbx]
+  lea rcx, [rdi+r12]
+  cmp rcx, OUTPUT
+  ja 2f
+  mov [rbx], rcx
+  lea rdi, [rbx+rdi+8]
+  mov rcx, r12
+  mov r8d, 1
+  call copy_items
+  jmp 3f
+2:
+  push rsi
+  call flush
+  pop rsi
+  cmp r12, OUTPUT
+  jbe 1b
+  mov rdx, r12
+  call write_now
+3:
+  add rsp, 2048
+  xor eax, eax
+  ret
+
+flush:
+  xor eax, eax
+  mov rsi, [r15+output]
+  mov rdx, [rsi]
+  test rdx, rdx
+  jz 1f
+  mov [rsi], rax
+  add rsi, 8
+write_now:
   mov eax, 1
   mov edi, 1
   syscall
   cmp rax, -4
-  je write_all
+  je write_now
   test rax, rax
   jle failed
   add rsi, rax
   sub rdx, rax
-  jnz write_all
+  jnz write_now
   xor eax, eax
+1:
   ret
 
 # Write to standard error, and return the status for the program to exit with.
@@ -1348,6 +1390,8 @@ read_line:
   mov rcx, [rbx+8]
   cmp rcx, [rbx+16]
   jb 3f
+  # Reading can wait, so the output so far has to be there.
+  call flush
 2:
   xor eax, eax
   xor edi, edi

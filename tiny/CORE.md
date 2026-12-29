@@ -383,8 +383,15 @@ Edit Distance and Sudoku use `host.stdin.map_lines!`. Both paths use an
 8 KiB buffer. The line reader strips LF or CRLF, validates UTF-8 and
 accepts a final unterminated line. Each line's temporary allocations
 can be reclaimed after writing the result. Output errors terminate the
-process. `host.stdin.read_lines!`, `read_text!`, `read!` and `fold_lines!`
-return a `Result`, so a program can handle a failed read.
+process.
+
+A print adds each part of its text to a 64 KiB output buffer, and writes the
+buffer when the call ends. `print_lines!` and `map_lines!` write many lines
+together. The buffer is also written before each read, so `map_lines!` answers
+a person or another program line by line.
+
+`host.stdin.read_lines!`, `read_text!`, `read!` and `fold_lines!` return a
+`Result`, so a program can handle a failed read.
 
 A string uses the same storage as its UTF-8 byte list. Converting it to
 bytes preserves any aliases. Splitting a string produces a list of strings.

@@ -3,8 +3,9 @@
 
 use std::{
     fs,
+    io::{BufRead as _, BufReader, Write as _},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 /// The target for the machine that runs the tests.
@@ -103,6 +104,34 @@ fn build_names_and_replaces_the_executable() {
         let program = Command::new(folder.0.join(output)).arg("a").status();
         assert_eq!(program.unwrap().code(), Some(2), "{args:?}");
     }
+}
+
+/// The program collects its output, but not while it waits for more input.
+#[test]
+fn map_lines_answers_each_line() {
+    let folder = Folder::new("answer");
+    let program = "main!(host) -> (
+  done = host.stdin.map_lines!(host.stdout, |line| line)
+  host.exit!(if done.is_ok() then 0 else 1)
+)
+";
+    folder.write("main.fn", program);
+    assert_eq!(folder.run(&["build", "-o", "x"]).0, 0);
+    let mut child = Command::new(folder.0.join("x"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for text in ["a", "b"] {
+        writeln!(input, "{text}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line, format!("{text}\n"));
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]

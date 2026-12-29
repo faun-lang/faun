@@ -17,7 +17,7 @@ __asm__(
   ENTRY(equal_words)
   ENTRY(arg_nat) ENTRY(print_word) ENTRY(print_int)
   ENTRY(print_fixed) NONE(unsigned_div) ENTRY(repeat_word)
-  ENTRY(flatten) ENTRY(write_bytes)
+  ENTRY(flatten) ENTRY(write_bytes) ENTRY(flush)
   ENTRY(new_array) ENTRY(cons) ENTRY(concat) ENTRY(suffix) ENTRY(swap)
   ENTRY(append) ENTRY(round_word) ENTRY(integer_part) ENTRY(record)
   ENTRY(set_word) ENTRY(from_ascii) ENTRY(number_text) ENTRY(fixed_text)

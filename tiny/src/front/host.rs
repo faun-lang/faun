@@ -42,7 +42,7 @@ impl Front<'_, '_> {
         if group {
             self.eat(RParen)?;
         }
-        self.write("\n");
+        self.end_line();
         Some((self.ssa.int(0), NUM))
     }
 
@@ -61,7 +61,7 @@ impl Front<'_, '_> {
         let zero = self.ssa.int(0);
         if !fails {
             self.shown(value, true)?;
-            self.write("\n");
+            self.end_line();
             return Some((zero, NUM));
         }
         let (value, error) = self.halves(value)?;
@@ -71,7 +71,7 @@ impl Front<'_, '_> {
         let known = self.known.len();
         let value = self.success(value)?;
         self.shown(value, true)?;
-        self.write("\n");
+        self.end_line();
         self.known.truncate(known);
         let no = self.ssa.start();
         let error = self.success(error?)?;
@@ -107,7 +107,19 @@ impl Front<'_, '_> {
             Op::PrintLines => self.print_lines()?,
             _ => return None,
         }
+        self.flush();
         self.end_args()
+    }
+
+    /// Write what the program has printed. The host doesn't keep output after
+    /// a call returns, but the parts of one call go together.
+    pub(super) fn flush(&mut self) -> Val {
+        self.ssa.host(Host::Flush, &[], U64)
+    }
+
+    fn end_line(&mut self) {
+        self.write("\n");
+        self.flush();
     }
 
     fn print(&mut self) -> Option<()> {
@@ -348,6 +360,7 @@ impl Front<'_, '_> {
         self.write("\n");
         let (line, done) = self.next_line(stream);
         self.ssa.loop_jump(header, done, [line]);
+        self.flush();
         Some((self.ssa.binary(Bin::Eq, i + 1, zero, STATUS), STATUS))
     }
 
