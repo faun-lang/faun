@@ -79,11 +79,18 @@ enum Output {
     List(Length),
 }
 
+/// A bit for each error, from the lowest for -1, the highest number.
+type Errors = u128;
+
 #[derive(Default)]
 struct ListFacts {
     length: Option<Length>,
     // The leaf type shared by all nested lists once a use constrains it.
     item: Option<Ty>,
+    /// The errors that a result can have, if they are known.
+    errors: Option<Errors>,
+    /// The same for the results in a list or a tuple.
+    inner: Option<Errors>,
 }
 
 const EXPR_DEPTH: u16 = 512;
@@ -168,6 +175,8 @@ struct Front<'a, 's> {
     attempts: boxed::Attempts,
     /// Whether some errors have values.
     valued: bool,
+    /// Whether a pattern names an error of a result whose errors aren't known.
+    unsure: bool,
     /// Whether the program needs the name of an error that reading the input can
     /// return, and whether it handles such an error. The error has no name.
     unnamed: (bool, bool),
@@ -260,6 +269,7 @@ impl<'a, 's> Front<'a, 's> {
             attempts: boxed::Attempts::default(),
             valued: files.iter().any(|f| f.error_values),
             unnamed: (false, false),
+            unsure: false,
             boxes: FxHashSet::default(),
             varied: FxHashSet::default(),
             loose: false,
@@ -584,8 +594,16 @@ impl<'a, 's> Front<'a, 's> {
         self.ssa.begin(constant);
         let def = inst.def;
         let split = self.aggregates.get(&id).is_some_and(|a| a.fields);
-        for i in inst.args() {
+        self.lists.clear();
+        for (n, i) in inst.args().enumerate() {
             let arg = self.args[i];
+            let v = Val::new(self.ssa.ssa().repr.len());
+            let errors = self.declared_errors(file, d, n);
+            match arg {
+                Arg::Data(t) => self.declare_errors(errors, &[(v, t)])?,
+                Arg::Pair(a, b) => self.declare_errors(errors, &[(v, a), (v + 1, b)])?,
+                Arg::Callback(_) => {}
+            }
             if split && let Arg::Data(t @ RECORD..=END_RECORD) = arg {
                 for &(_, ty) in self.fields(t)? {
                     self.ssa.value(ty);
@@ -607,7 +625,6 @@ impl<'a, 's> Front<'a, 's> {
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
         self.frame.known = self.known.len();
-        self.lists.clear();
         Some(())
     }
 
@@ -685,6 +702,7 @@ impl<'a, 's> Front<'a, 's> {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
+        self.returns_declared((file, d), value)?;
         let value = self.attempted(value, boxed::Attempts::default())?;
         let result = self.finish_result(id, value)?;
         if d.signature != 0

@@ -214,7 +214,9 @@ impl Front<'_, '_> {
                 let zero = self.ssa.int(0);
                 let neg = self.ssa.binary(Bin::Lt, v, zero, BOOL);
                 let bad = self.known_error("Negative").0;
-                (self.ssa.select(neg, bad, v, TRY_NAT), TRY_NAT)
+                let result = self.ssa.select(neg, bad, v, TRY_NAT);
+                self.set_errors(result, self.errors_of(bad));
+                (result, TRY_NAT)
             }
             Op::OfNat => {
                 self.types.unify(t, NAT)?;

@@ -1,17 +1,23 @@
 //! A tuple that a list, a field or a type variable contains is one value, like
 //! a constructor with a field for each member. The built-in file declares it.
 use super::{
-    Front, Output, Value,
-    cases::{Exits, Failed, OPEN, Pat},
+    Errors, Front, Output, Value,
+    cases::{Exits, Failed, Pat},
 };
 use crate::{
     check::{
         BOOL, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RECORD, RESULT, TRY_PAIR, TUPLE,
         Ty, Types, integer, members, numerals, payload, result, scalar, tuple,
     },
-    ssa::{Bin, BlockId, Inst, Val, narrow},
+    index::{Def, Index},
+    ssa::{Bin, BlockId, Inst, Val, narrow, wide},
 };
 use faun_syntax::lex::Kind::{Bar, CallParen, Dot, Ident, RParen, TypeIdent, Wild};
+
+/// The set of one error, if there is a bit for it.
+fn one_error(code: i64) -> Option<Errors> {
+    1_u128.checked_shl(u32::try_from(-1 - code).ok()?)
+}
 
 /// What leaves a function or a lambda early.
 #[derive(Default)]
@@ -75,7 +81,13 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn construct_tuple(&mut self, fields: &[Value]) -> Option<Value> {
         let c = self.constructors(tuple(fields.len())?).next()?;
-        self.construct_from(c, fields)
+        let made = self.construct_from(c, fields)?;
+        if let &[(v, t)] = fields
+            && self.is_result(t)
+        {
+            self.set_inner(made.0, self.errors_of(v));
+        }
+        Some(made)
     }
 
     pub(super) fn unboxed(&mut self, value: Value) -> Option<Value> {
@@ -101,7 +113,9 @@ impl<'a> Front<'a, '_> {
         let mut args = self.parameters_of(c.ty, t)?;
         let read = |(i, &field)| {
             let t = self.schema(c.ty, field, None, &mut args)?;
-            Some((self.field_of(v, i + 1, t), t))
+            let field = self.field_of(v, i + 1, t);
+            self.member_errors(v, (field, t));
+            Some((field, t))
         };
         c.fields.iter().enumerate().map(read).collect()
     }
@@ -234,7 +248,9 @@ impl<'a> Front<'a, '_> {
 
     /// The error in a result that isn't `Ok`, for a result of any type.
     pub(super) fn failure(&mut self, code: Val) -> Value {
-        (self.ssa.binary(Bin::To, code, code, FAILED), FAILED)
+        let error = self.ssa.binary(Bin::To, code, code, FAILED);
+        self.set_errors(error, self.errors_of(code));
+        (error, FAILED)
     }
 
     /// The value in a result that is `Ok`.
@@ -318,7 +334,15 @@ impl<'a> Front<'a, '_> {
     }
 
     /// A result with this value. Another result can have type `expected`.
-    pub(super) fn succeed(&mut self, (v, t): Value, expected: Ty) -> Option<Value> {
+    pub(super) fn succeed(&mut self, value: Value, expected: Ty) -> Option<Value> {
+        let value = self.succeed_as(value, expected)?;
+        // The value can also be what `?` read from another result.
+        let errors = &mut self.lists.entry(value.0).or_default().errors;
+        errors.get_or_insert(0);
+        Some(value)
+    }
+
+    fn succeed_as(&mut self, (v, t): Value, expected: Ty) -> Option<Value> {
         let wanted = self.payload(expected);
         let t = self.settle((v, t), wanted.unwrap_or(NUM))?;
         let t = self.types.root(t);
@@ -423,7 +447,7 @@ impl<'a> Front<'a, '_> {
     fn error_code(&self, tag: &str) -> i64 {
         let library = crate::standard::TAGS;
         let own = || self.error_sets().flatten().position(|t| t.0 == tag);
-        let at = library.iter().position(|t| t.0 == tag);
+        let at = library.binary_search_by_key(&tag, |t| t.0).ok();
         let at = at.or_else(|| Some(library.len() + own()?));
         at.map_or(-1, |i| -2 - i64::from(narrow(i)))
     }
@@ -431,7 +455,9 @@ impl<'a> Front<'a, '_> {
     /// The error that the library calls `tag`.
     pub(super) fn known_error(&mut self, tag: &str) -> Value {
         let code = self.error_code(tag);
-        (self.ssa.bind(Inst::Num(code), FAILED), FAILED)
+        let error = self.ssa.bind(Inst::Num(code), FAILED);
+        self.set_errors(error, one_error(code));
+        (error, FAILED)
     }
 
     /// Check that the program needs no name for an error of the input.
@@ -444,27 +470,106 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    /// `tag` and the errors that can come in its place, through any signatures.
-    fn alternatives_to(&self, tag: &'a str) -> Vec<&'a str> {
-        let mut all = vec![tag];
-        let mut at = 0;
-        while let Some(&tag) = all.get(at) {
-            for set in self.error_sets().filter(|s| s.iter().any(|t| t.0 == tag)) {
-                for (tag, _) in set {
-                    if !all.contains(tag) {
-                        all.push(tag);
-                    }
-                }
-            }
-            at += 1;
+    /// The errors that a signature gives for an argument, or for the result.
+    pub(super) fn declared_errors(&self, file: &Index, d: Def, i: usize) -> Option<Errors> {
+        if let Some(entry) = file.origin
+            && i == d.arity()
+            && entry.errors != 0
+        {
+            return Some(entry.errors.into());
         }
-        all
+        let at = d.signature.checked_sub(1)? + narrow(i);
+        let i = file.outcomes.binary_search_by_key(&at, |o| o.0).ok()?;
+        let sets = file.error_sets.iter().map(|set| {
+            let mut codes = set.iter().map(|t| self.error_code(t.0));
+            codes.try_fold(0, |all, code| Some(all | one_error(code)?))
+        });
+        file.error_bits.get_or_init(|| sets.collect())[wide(file.outcomes[i].1)]
+    }
+
+    /// Take the errors in the value of an argument or a call from its signature.
+    pub(super) fn declare_errors(
+        &mut self,
+        errors: Option<Errors>,
+        values: &[Value],
+    ) -> Option<()> {
+        let Some(errors) = errors else {
+            return Some(());
+        };
+        for &value in values {
+            let code = if value.1 == TRY_PAIR {
+                self.code(value)?
+            } else {
+                value.0
+            };
+            if self.is_result(value.1) {
+                self.set_errors(code, Some(errors));
+            } else if values.len() == 1 {
+                self.set_inner(code, Some(errors));
+            }
+        }
+        Some(())
+    }
+
+    /// Check that a function returns no error that its signature leaves out.
+    pub(super) fn returns_declared(
+        &mut self,
+        (file, d): (&Index, Def),
+        value: Value,
+    ) -> Option<()> {
+        if let Some(declared) = self.declared_errors(file, d, d.arity())
+            && let Some(errors) = self.either_errors(value, value)
+            && errors & !declared != 0
+        {
+            return self.types.fail("the signature has no such error");
+        }
+        Some(())
+    }
+
+    /// The errors of the results in a list or a tuple also belong to its parts.
+    pub(super) fn share_errors(&mut self, from: Val, to: Val) {
+        self.set_inner(to, self.lists.get(&from).and_then(|f| f.inner));
+    }
+
+    pub(super) fn set_inner(&mut self, v: Val, errors: Option<Errors>) {
+        if errors.is_some() {
+            self.lists.entry(v).or_default().inner = errors;
+        }
+    }
+
+    /// The errors of the results in the items of a list, if all are known.
+    pub(super) fn inner_errors(&self, base: usize) -> Option<Errors> {
+        let mut items = self.inputs[base..].iter();
+        items.try_fold(0, |all, v| Some(all | self.lists.get(v)?.inner?))
+    }
+
+    /// The errors that a result can have, if they are known.
+    pub(super) fn errors_of(&self, v: Val) -> Option<Errors> {
+        self.lists.get(&v)?.errors
+    }
+
+    /// The errors of either result, if both are known.
+    pub(super) fn either_errors(&self, a: Value, b: Value) -> Option<Errors> {
+        if scalar(a.1) {
+            return None;
+        }
+        let [a, b] = [a, b].map(|(v, t)| match t {
+            TRY_PAIR => Some(self.members[v.index()].value.0),
+            PAIR | TUPLE => None,
+            _ => Some(v),
+        });
+        Some(self.errors_of(a?)? | self.errors_of(b?)?)
+    }
+
+    pub(super) fn set_errors(&mut self, v: Val, errors: Option<Errors>) {
+        if errors.is_some() {
+            self.lists.entry(v).or_default().errors = errors;
+        }
     }
 
     /// The error that a pattern names in the result `v`.
     pub(super) fn error_tag(&mut self, v: Val, failed: &mut Failed) -> Option<Pat> {
         let tag = self.take(TypeIdent)?;
-        let all = self.alternatives_to(tag);
         let fields = |s: &Vec<(_, usize)>| s.iter().any(|t| t.0 == tag && t.1 > 0);
         if self.error_sets().any(fields) {
             return self
@@ -476,10 +581,27 @@ impl<'a> Front<'a, '_> {
         let number = self.ssa.int(code);
         let test = self.ssa.binary(Bin::Eq, v, number, BOOL);
         self.check(test, failed);
-        // The signatures don't say what can come in place of other errors.
-        let open = all.len() == 1 || all.iter().any(|t| Self::in_library(t));
-        let count = if open { OPEN } else { all.len() };
-        Some(Pat::Case(code.unsigned_abs(), count, vec![]))
+        let Some(errors) = self.errors_of(v) else {
+            self.unsure = true;
+            return Some(Pat::Some);
+        };
+        if one_error(code).is_none_or(|e| errors & e == 0) {
+            return self.types.fail(format!("this result has no error {tag}"));
+        }
+        Some(Pat::Case(
+            code.unsigned_abs(),
+            wide(errors.count_ones()),
+            vec![],
+        ))
+    }
+
+    /// Take the errors of a result from the tuple that it's a member of.
+    pub(super) fn member_errors(&mut self, tuple: Val, (v, t): Value) {
+        if let Some(inner) = self.lists.get(&tuple).and_then(|f| f.inner)
+            && self.is_result(t)
+        {
+            self.set_errors(v, Some(inner));
+        }
     }
 
     /// Whether an error's name comes next, and not a constructor.
@@ -654,7 +776,11 @@ impl Front<'_, '_> {
         self.known.truncate(known);
         self.end_args()?;
         if error.1 == FAILED {
-            return self.join(test, (yes, value), (no, error));
+            let errors = self.errors_of(error.0);
+            let result = self.join(test, (yes, value), (no, error))?;
+            let code = self.code(result)?;
+            self.set_errors(code, errors);
+            return Some(result);
         }
         let error = self.boxed(error)?;
         let error = self.succeed(error, FAILED)?;

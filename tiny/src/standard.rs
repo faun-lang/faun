@@ -81,6 +81,8 @@ pub(crate) struct Entry {
     pub(crate) cases: bool,
     lambdas: std::ops::Range<u16>,
     pub(crate) arity: u8,
+    /// The errors of its result, or 0 if the signature doesn't name them.
+    pub(crate) errors: u64,
 }
 impl Entry {
     pub(crate) fn key(&self) -> &'static str {

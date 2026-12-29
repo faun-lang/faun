@@ -91,7 +91,9 @@ impl Front<'_, '_> {
         } else {
             None
         };
+        let errors = self.inner_errors(base).filter(|_| tail.is_none());
         let dst = self.finish_list(mark, base, t, tail)?;
+        self.set_inner(dst, errors);
         Some(self.with_items(dst, t, link))
     }
 
