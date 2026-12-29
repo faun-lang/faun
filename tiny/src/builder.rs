@@ -4,7 +4,7 @@ mod owned;
 mod walk;
 
 use crate::{
-    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, scalar},
+    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, numerals, scalar},
     front::Data,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -123,6 +123,9 @@ impl Builder {
             let slot = &mut self.ssa.repr[v.index()];
             if *slot == Repr::PENDING {
                 *slot = mode.decide(types, t, self.arithmetic & v.bit() != 0)?;
+            } else if numerals(slot.ty()) {
+                let item = mode.decide(types, t, true)?;
+                *slot = Repr::of(slot.ty() - NUM + item.ty());
             }
             self.open.pop();
         }
@@ -139,6 +142,28 @@ impl Builder {
     /// For passes over a finished function.
     pub(crate) const fn edit(&mut self) -> &mut Ssa {
         &mut self.ssa
+    }
+
+    /// The type of the numerals in a list decides their size.
+    pub(crate) fn list(&mut self, value: Val, item: Ty) {
+        if numerals(self.ssa.repr[value.index()].ty()) {
+            self.open.push((value, item));
+        }
+    }
+
+    /// A field that is read back from a record has the items stored there.
+    pub(crate) fn list_reads(&mut self) {
+        for r in self.records.iter().filter(|r| r.reads != 0) {
+            for (n, i) in r.fields.pointers(r.mask).enumerate() {
+                let (read, x) = (r.value + (n + 1), self.ssa.args(r.fields)[i]);
+                if r.reads >> i & 1 != 0
+                    && numerals(self.ssa.repr[read.index()].ty())
+                    && let Some(&(_, item)) = self.open.iter().find(|o| o.0 == x)
+                {
+                    self.open.push((read, item));
+                }
+            }
+        }
     }
 
     #[inline]

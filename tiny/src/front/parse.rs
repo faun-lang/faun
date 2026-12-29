@@ -677,6 +677,19 @@ impl<'a> Front<'a, '_> {
             && (!matches!(token.kind, Ident | TypeIdent)
                 || matches!(token.text(file.source), ty::TRUE | ty::FALSE));
         if !literal {
+            let number = |t: &Token| matches!(t.kind, Number | Kind::Char | Comma);
+            if d.signature == 0
+                && token.kind == LBracket
+                && let [_, items @ .., _] = &file.tokens[value..d.end()]
+                && items.iter().all(number)
+            {
+                // Each use decides the type of the numerals.
+                let frame = self.frame;
+                (self.frame.file, self.frame.tokens, self.frame.at) = (file, &file.tokens, value);
+                let (v, t) = self.literal_list(EXPR_DEPTH)?;
+                self.frame = frame;
+                return Some((Arg::Data(t), v));
+            }
             return self.global(def);
         }
         let (v, mut ty) = self.literal(token, file.source, false)?;

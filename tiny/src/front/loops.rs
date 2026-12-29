@@ -1,9 +1,10 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value, pairs::Member};
 use crate::check::{
-    BOOL, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FAILED, FLAGS, INT, INTS, LAST, NAT, NUM,
-    NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty,
-    Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload, variable,
+    BOOL, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FAILED, FLAGS, INT, INTS, LAST, LONGS,
+    NAT, NATS, NUM, NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT,
+    TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
+    variable,
 };
 use crate::ssa::{Bin, BlockId, Host, Inst, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
@@ -93,7 +94,14 @@ impl Front<'_, '_> {
     pub(super) fn list_layout(&mut self, item: Ty, link: Ty) -> Option<(Ty, Ty)> {
         let list = self.list_type(item)?;
         let direct = matches!(list, NUMS | RECORDS..=END_RECORDS);
-        Some((list, if direct { item } else { link }))
+        let link = if direct { item } else { link };
+        // A use can decide the size of the items after the list is made.
+        let link = if numerals(list) {
+            self.types.open(link)
+        } else {
+            link
+        };
+        Some((list, link))
     }
 
     fn list_with(&mut self, v: Val, (x, t): Value) -> Option<Value> {
@@ -308,6 +316,7 @@ impl Front<'_, '_> {
         let [zero, one, two] = [0, 1, 2].map(|n| self.ssa.int(n));
         let size = self.ssa.binary(Bin::Mul, count, two, U64);
         let all = self.ssa.host(Host::Array, &[zero, size], t);
+        self.with_items(all, t, link);
         let (header, i) = self.ssa.loop_start(count, zero, []);
         let (piece, _) = self.read((v, t), i)?;
         let at = self.ssa.binary(Bin::Mul, i, two, U64);
@@ -647,7 +656,7 @@ impl Front<'_, '_> {
         let op = self.inputs_for_loop(&mut input, op, next)?;
         let (op, init, wanted) = self.loop_seed(op, ty, zero, next)?;
         let output = op.length().map(|length| {
-            let dst = self.ssa.host(Host::Array, &[zero, input.bound], NUMS);
+            let dst = self.ssa.host(Host::Array, &[zero, input.bound], LONGS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
                 self.set_length(dst, Local(input.bound));
             }
@@ -1123,6 +1132,7 @@ impl Front<'_, '_> {
             if key != INT {
                 self.types.unify(key, NAT)?;
             }
+            self.ssa.refine(dst, NATS);
             Host::SortNumbers
         };
         self.ssa.store(dst, body.i, result.0);

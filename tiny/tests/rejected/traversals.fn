@@ -1,4 +1,4 @@
-# error: invalid or unsupported expression at main.fn:4:51
+# error: wrong generic callback argument at main.fn:3:48
 change : (List(a), a -> b) -> List(b)
 change([], _) -> []
 change([x, *xs], g) -> [g(g(x)), *change(xs, g)]

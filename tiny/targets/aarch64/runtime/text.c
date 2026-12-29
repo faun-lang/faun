@@ -1,15 +1,7 @@
-// Text is a list with a byte in each word.
-
-static u64 *text_of(Heap *h, const u8 *bytes, u64 count) {
-  u64 *text = array(h, count, 8);
-  for (u64 i = 0; i < count; i++) text[i + 1] = bytes[i];
-  return text;
-}
-
 ROUTINE u64 *number_text(Heap *h, u64 number, u64 exact) {
   u8 buffer[24], *end = buffer + sizeof buffer, *at;
   at = exact ? write_number(h, number, &end) : write_word(end, number);
-  return text_of(h, at, end - at);
+  return copy_range(h, at, end - at, 1);
 }
 
 ROUTINE u64 print_word(Heap *h, u64 word) {
@@ -22,18 +14,7 @@ ROUTINE u64 print_int(Heap *h, u64 number) {
   return write_all(at, end - at);
 }
 
-// The bytes follow the length word of a constant.
-ROUTINE u64 print_text(Heap *h, u64 *text, u64 size) { return write_all((u8 *)(text + 1), size); }
-
-ROUTINE u64 write_bytes(Heap *h, u64 *list) {
-  u8 buffer[4096];
-  for (u64 i = 0; i < *list;) {
-    u64 n = 0;
-    while (i < *list && n < sizeof buffer) buffer[n++] = list[++i];
-    write_all(buffer, n);
-  }
-  return 0;
-}
+ROUTINE u64 write_bytes(Heap *h, u64 *text) { return write_all((u8 *)(text + 1), *text); }
 
 // Write a double with this many digits after the decimal point, and return where
 // it starts. Multiply the significand by 2^e, or by 5^-e and move the decimal
@@ -102,7 +83,7 @@ ROUTINE u64 print_fixed(Heap *h, u64 bits, i64 places) {
 
 ROUTINE u64 *fixed_text(Heap *h, u64 bits, i64 places) {
   u8 buffer[2048], *end = buffer + sizeof buffer, *at = write_fixed(end, bits, places);
-  return text_of(h, at, end - at);
+  return copy_range(h, at, end - at, 1);
 }
 
 // -0 is below +0, and every NaN is equal and above the rest. Compiled code has
@@ -138,20 +119,20 @@ ROUTINE u64 arg_nat(Heap *h, u64 index, u64 fallback) {
   return length > 18 ? parse_digits(h, text, length) : number;
 }
 
-ROUTINE u64 *from_ascii(Heap *h, u64 *bytes, u64 *fallback) {
-  for (u64 i = 1; i <= *bytes; i++) {
-    if (bytes[i] >= 128) return fallback;
+static inline u8 *bytes_of(u64 *text) { return (u8 *)(text + 1); }
+
+ROUTINE u64 *from_ascii(Heap *h, u64 *text, u64 *fallback) {
+  for (u64 i = 0; i < *text; i++) {
+    if (bytes_of(text)[i] >= 128) return fallback;
   }
-  return bytes;
+  return text;
 }
 
 ROUTINE u64 *hex_text(Heap *h, u64 *bytes) {
-  u64 *text = array(h, 2 * *bytes, 8);
-  for (u64 i = 1; i <= *bytes; i++) {
-    for (int low = 0; low < 2; low++) {
-      u64 digit = (low ? bytes[i] : bytes[i] >> 4) & 15;
-      text[2 * i - 1 + low] = digit + (digit < 10 ? '0' : 'a' - 10);
-    }
+  u64 *text = array(h, 2 * *bytes, 1);
+  for (u64 i = 0; i < *text; i++) {
+    u8 digit = bytes_of(bytes)[i / 2] >> (i & 1 ? 0 : 4) & 15;
+    bytes_of(text)[i] = digit + (digit < 10 ? '0' : 'a' - 10);
   }
   return text;
 }
@@ -164,12 +145,12 @@ ROUTINE u64 *split_text(Heap *h, u64 *text, u64 *separator) {
     int more = m && at + m <= n;
     if (more) {
       u64 i = 0;
-      while (i < m && text[1 + at + i] == separator[1 + i]) i++;
+      while (i < m && bytes_of(text)[at + i] == bytes_of(separator)[i]) i++;
       if (i < m) continue;
     } else {
       at = n;
     }
-    u64 *part = copy_range(h, text + 1 + start, at - start, 8);
+    u64 *part = copy_range(h, bytes_of(text) + start, at - start, 1);
     parts[++*parts] = (u64)part;
     if (!more) return parts;
     start = at + m;
@@ -187,7 +168,7 @@ typedef struct {
 } Input;
 
 // The number of bytes in the UTF-8 character at the start, or 0.
-static inline u64 character(const u64 *text, u64 left) {
+static inline u64 character(const u8 *text, u64 left) {
   u64 first = text[0], second = left > 1 ? text[1] : 0;
   if (first < 0x80) return 1;
   if (first < 0xc2 || first > 0xf4) return 0;
@@ -205,7 +186,7 @@ static inline u64 character(const u64 *text, u64 left) {
 
 // Returns 0 at the end of the input and -1 for a line that isn't UTF-8.
 ROUTINE u64 read_line(Heap *h, Input *input) {
-  u64 *line = array(h, 0, 8);
+  u64 *line = array(h, 0, 1);
   while (1) {
     if (input->next == input->end) {
       i64 n = read_input(input->bytes, sizeof input->bytes);
@@ -221,13 +202,13 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
     }
     u8 byte = input->bytes[input->next++];
     if (byte == '\n' && input->mode > TEXT) {
-      if (*line && line[*line] == '\r') --*line;
+      if (*line && bytes_of(line)[*line - 1] == '\r') --*line;
       break;
     }
-    line = append(h, line, byte, 0, 8);
+    line = append(h, line, byte, 0, 1);
   }
-  for (u64 i = 1; i <= *line;) {
-    u64 size = character(line + i, *line + 1 - i);
+  for (u64 i = 0; i < *line;) {
+    u64 size = character(bytes_of(line) + i, *line - i);
     if (!size) return -1;
     i += size;
   }

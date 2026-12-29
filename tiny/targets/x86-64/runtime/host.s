@@ -28,7 +28,7 @@
 table:
   entries host_start, equal_words
   entries heap_start, alloc, retain, release, recycle
-  entries host_start, arg_nat, print_word, print_int, print_text
+  entries host_start, arg_nat, print_word, print_int
   entries host_start, print_fixed, unsigned_div
   entries host_start, repeat_word, checkpoint, restore, flatten, write_bytes, array
   entries host_start, cons, concat, suffix
@@ -381,7 +381,7 @@ rotate_right:
   ror eax, cl
   ret
 hex_text:
-  mov r8d, 8
+  mov r8d, 1
   mov r12, rdi
   mov rsi, [rdi]
   add rsi, rsi
@@ -389,17 +389,16 @@ hex_text:
   lea rbx, [rip+hex_digits]
   xor ecx, ecx
 1:
-  cmp rcx, r13
+  cmp rcx, [r12]
   jae 2f
-  movzx edx, byte ptr [r12+rcx*4+8]
+  movzx edx, byte ptr [r12+rcx+8]
   mov esi, edx
   shr edx, 4
   and esi, 15
-  movzx edx, byte ptr [rbx+rdx]
-  movzx esi, byte ptr [rbx+rsi]
-  mov [rax+rcx*8+8], rdx
-  mov [rax+rcx*8+16], rsi
-  add rcx, 2
+  mov dl, [rbx+rdx]
+  mov dh, [rbx+rsi]
+  mov [rax+rcx*2+8], dx
+  inc rcx
   jmp 1b
 2:
   ret
@@ -497,7 +496,7 @@ large_decimal:
   push rdi
   imul rsi, [rdi], 20
   inc rsi
-  mov r8d, 8
+  mov r8d, 1
   call array
   mov r9, rax
   pop rdi
@@ -535,22 +534,20 @@ sign:
   cmp r9, 1
   jne 1f
   mov rsi, rdx
-  mov r8d, 8
+  mov r8d, 1
   call array
   mov rdx, r13
 1:
   mov [rax], rdx
   mov rcx, rdx
-3:
-  movzx edx, byte ptr [r12+rcx-1]
-  mov [rax+rcx*8], rdx
-  loop 3b
+  mov rsi, r12
+  lea rdi, [rax+8]
+  rep movsb
   add rsp, 2048
   ret
 
-# Skip the literal's word count. The second argument counts UTF-8 bytes.
-print_text:
-  mov rdx, rsi
+write_bytes:
+  mov rdx, [rdi]
   lea rsi, [rdi+8]
   test rdx, rdx
   jnz write_all
@@ -959,33 +956,6 @@ share_items:
 3:
   ret
 
-# Pack one byte from each word. A shared list must survive the write.
-write_bytes:
-  mov r8, [rdi]
-  lea r9, [rdi+8]
-  sub rsp, 4096
-1:
-  xor edx, edx
-  test r8, r8
-  jz 3f
-2:
-  mov al, [r9]
-  add r9, 8
-  mov [rsp+rdx], al
-  inc edx
-  dec r8
-  jz 4f
-  cmp edx, 4096
-  jb 2b
-4:
-  mov rsi, rsp
-  call write_all
-  jmp 1b
-3:
-  add rsp, 4096
-  xor eax, eax
-  ret
-
 # Reserve space at the end of a list. Return its header in rax and the
 # first free word in rdi. Only private, mutable lists may grow in place.
 grow:
@@ -1223,8 +1193,8 @@ from_ascii:
   mov rcx, [rdi]
   jrcxz 2f
 1:
-  cmp qword ptr [rdi+rcx*8], 128
-  jae fallback
+  test byte ptr [rdi+rcx+7], 128
+  jnz fallback
   dec rcx
   jnz 1b
 2:
@@ -1236,9 +1206,10 @@ split_text:
   mov rbx, rsi
   mov rsi, [rdi]
   lea r12, [rdi+8]
-  lea r14, [r12+rsi*8]
+  lea r14, [r12+rsi]
   inc rsi
   call array
+  mov r8d, 1
   mov qword ptr [rax], 0
   push rax
 1:
@@ -1247,14 +1218,14 @@ split_text:
   je 4f
 2:
   mov rcx, [rbx]
-  lea rdi, [rdx+rcx*8]
+  lea rdi, [rdx+rcx]
   cmp rdi, r14
   ja 4f
   mov rdi, rdx
   lea rsi, [rbx+8]
-  repe cmpsq
+  repe cmpsb
   je 5f
-  add rdx, 8
+  inc rdx
   jmp 2b
 4:
   mov rdx, r14
@@ -1263,7 +1234,6 @@ split_text:
   push rdi
   mov rsi, rdx
   sub rsi, r12
-  shr rsi, 3
   call copy_range
   pop r12
   mov rdi, [rsp]
@@ -1280,7 +1250,7 @@ split_text:
 read_all:
   mov [rdi], rsi
 read_line:
-  mov r8d, 8
+  mov r8d, 1
   push rdi
   xor esi, esi
   call array
@@ -1327,17 +1297,18 @@ last_line:
   ret
 line_end:
   mov rcx, [r14]
-  cmp qword ptr [r14+rcx*8], 13
+  cmp byte ptr [r14+rcx+7], 13
   jne validate_line
   dec qword ptr [r14]
 validate_line:
   mov rcx, [r14]
   lea rsi, [r14+8]
-  lea rdi, [rsi+rcx*8]
+  lea rdi, [rsi+rcx]
 1:
   cmp rsi, rdi
   je 5f
-  lodsq
+  lodsb
+  movzx eax, al
   cmp eax, 128
   jb 1b
   cmp eax, 0xc2
@@ -1375,7 +1346,7 @@ validate_line:
 3:
   cmp rsi, rdi
   je bad_line
-  lodsq
+  lodsb
   and al, 0xc0
   cmp al, 0x80
   jne bad_line

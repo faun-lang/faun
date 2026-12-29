@@ -317,14 +317,8 @@ impl Front<'_, '_> {
     }
 
     fn write(&mut self, text: &str) {
-        let words = text.as_bytes().chunks(8).map(|chunk| {
-            let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            i64::from_le_bytes(word)
-        });
-        let data = self.ssa.literal(words, LONGS);
-        let len = self.ssa.int(i64::try_from(text.len()).unwrap());
-        self.ssa.host(Host::PrintText, &[data, len], U64);
+        let text = self.ssa.literal(text.bytes().map(i64::from), TEXT);
+        self.ssa.host(Host::WriteBytes, &[text], U64);
     }
 
     pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {
