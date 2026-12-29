@@ -321,16 +321,40 @@ compare_f64:
 freeze:
   ud2
 
+# A private prefix needs only a shorter length. Give up all claims
+# beyond the new end before returning the original allocation.
 sublist:
-  cmp rsi, [rdi]
-  cmova rsi, [rdi]
-  mov rax, [rdi]
-  sub rax, rsi
+  mov rcx, [rdi]
+  test rsi, rsi
+  jnz 3f
+  cmp dword ptr [rdi-8], 1
+  jne 3f
+  cmp rdx, rcx
+  jae 2f
+  mov [rdi], rdx
+  cmp byte ptr [rdi-4], 1
+  jne 2f
+1:
+  mov rax, [rdi+rcx*8]
+  call drop
+  dec rcx
+  cmp rcx, rdx
+  jne 1b
+2:
+  mov rax, rdi
+  ret
+3:
+  push rdi
+  cmp rsi, rcx
+  cmova rsi, rcx
+  sub rcx, rsi
   imul rsi, r8
   lea r12, [rdi+rsi+8]
-  cmp rdx, rax
-  cmovb rax, rdx
-  mov rsi, rax
+  mov rsi, rdx
+  cmp rsi, rcx
+  cmova rsi, rcx
+  call copy_range
+  jmp copied_range
 copy_range:
   call array
   add rdi, 8
@@ -1146,6 +1170,7 @@ suffix:
   mov qword ptr [rax], 1
   add rax, 8
   mov [rax], rbx
+copied_range:
   pop r12
   cmp byte ptr [r12-4], 1
   jne drop_old
