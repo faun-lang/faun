@@ -1090,14 +1090,14 @@ state type while the body leaves the type of `n` open. For example,
 if the caller passes a `Nat`. If the body itself fixes `n` to `Nat`,
 each call can choose its own state type.
 
-The [loop checker](src/front/loops.rs) waits until the end of the body
-because even a later call can fix the receiver type. It follows arithmetic
-and jump arguments in SSA only when two uses of a method have different
-state types. It saves type equalities from list items, conversions and
-calls that can disappear during construction. This check needs a
-specialization. In an unused body the index can still rule out a negative
-literal expression as the receiver of a method that requires a natural
-number.
+As it reads `n % 8`, the [builder](src/builder.rs) links both operands
+and the result to the same type. In `n << 1`, only the left operand
+shares the type of the result. A branch links each result to its block
+parameter. The [loop checker](src/front/loops.rs) compares the state
+types at the end of the body, once even a later call has had a chance
+to fix the type of `n`. This check needs a specialization. In an unused
+body the index can still rule out a negative literal expression as the
+receiver of a method that requires a natural number.
 
 A pattern in `if xs is [x, *] then x else fallback` binds `x` in the
 first branch. For `p & q`, names from a successful `p` are available in

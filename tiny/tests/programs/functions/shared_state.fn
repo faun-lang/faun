@@ -57,11 +57,27 @@ literals(n) -> (
   [Nat.to_int(1), Nat.to_int(2), Nat.to_int(3)]
 )
 
+through_match(n) -> (
+  _ = known(n is (0 then 1 _ then n))
+  if n.times(True, |x| x) then n.times(13, |x| x) else 0
+)
+
+through_size(n, xs) -> (
+  _ = n + xs.size()
+  if n.times(True, |x| x) then n.times(14, |x| x) else 0
+)
+
+through_conversion(n, m) -> (
+  _ = n == (m > 0).to_nat()
+  if n.times(True, |x| x) then n.times(15, |x| x) else 0
+)
+
 main!(host) -> (
   host.println!("${named(1)} ${separate(1, 1)} ${fixed(1)}")
   host.println!("${called(1)} ${ranged(1)}")
   host.println!("${discarded(1)} ${listed(1)} ${joined(1, True)} ${offset(1)}")
   host.println!("${converted(1)} ${through_branch(1, False)} ${through_loop(1)}")
   host.println!("${literals(1).size()}")
+  host.println!("${through_match(1)} ${through_size(1, [True])} ${through_conversion(1, 2)}")
   host.exit!(0)
 )
