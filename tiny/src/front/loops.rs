@@ -264,8 +264,20 @@ impl Front<'_, '_> {
             Set | Update | Replace if matches!(t, INTS..=ROWS | TEXTS) => {
                 self.change_item(xs, op, next)
             }
+            KeepWhile => self.keep_while(xs, ty, next),
             _ => self.traverse(xs, ty, op, next),
         }
+    }
+
+    /// Count the items to keep before copying them.
+    fn keep_while(&mut self, (v, t): Value, ty: Ty, next: u16) -> Option<Value> {
+        let (n, _) = self.traverse((v, t), ty, KeepWhile, next)?;
+        if t == RANGE {
+            return Some((n, RANGE));
+        }
+        let zero = self.ssa.int(0);
+        let list = self.ssa.host(Host::Sublist, &[v, zero, n], t);
+        self.list_with(list, (v, ty))
     }
 
     /// Flatten a list that has the separator between every two pieces.
@@ -306,7 +318,10 @@ impl Front<'_, '_> {
         let n = self.typed(NAT, next)?;
         let (from, count) = match op {
             Keep | SplitAt => (self.ssa.int(0), n),
-            Drop => (n, self.bound(v)),
+            Drop => {
+                self.end_args()?;
+                return Some(self.without((v, t), n));
+            }
             _ => {
                 self.eat(Comma)?;
                 (n, self.typed(NAT, next)?)
@@ -315,11 +330,19 @@ impl Front<'_, '_> {
         self.end_args()?;
         let front = self.ssa.host(Host::Sublist, &[v, from, count], t);
         if op == SplitAt {
-            let end = self.bound(v);
-            let rest = self.ssa.host(Host::Sublist, &[v, n, end], t);
-            return self.pair((front, t), (rest, t));
+            let rest = self.without((v, t), n);
+            return self.pair((front, t), rest);
         }
         Some(self.with_items(front, t, self.link(v)))
+    }
+
+    /// A list without its first `n` items, or an empty list if it has fewer.
+    fn without(&mut self, (v, t): Value, n: Val) -> Value {
+        let size = self.bound(v);
+        let test = self.ssa.binary(Bin::Lt, n, size, BOOL);
+        let start = self.ssa.select(test, n, size, NAT);
+        let rest = self.ssa.suffix(v, start, t);
+        self.with_items(rest, t, self.link(v))
     }
 
     fn extend_or_swap(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
@@ -1040,10 +1063,7 @@ impl Front<'_, '_> {
         let advance = self.ssa.binary(Bin::Add, body.i, one, U64);
         let yes = self.ssa.start();
         let (a, b) = match op {
-            KeepWhile => {
-                self.ssa.store(body.output?, body.i, x.0);
-                ([advance, advance], [body.bound, body.i])
-            }
+            KeepWhile => ([advance, advance], [body.bound, body.i]),
             FindIndex => ([body.bound, body.i], [advance, init.0]),
             Any => ([body.bound, test], [advance, test]),
             _ => ([advance, test], [body.bound, test]),
@@ -1051,11 +1071,6 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         let step = self.ssa.join(test, (yes, a), (no, b), [U64, init.1]);
         self.ssa.loop_jump(body.header, step, [step + 1]);
-        if op == KeepWhile {
-            let length = self.ssa.int(-1);
-            self.ssa.store(body.output?, length, body.acc.0);
-            return self.list_with(body.output?, x);
-        }
         Some(body.acc)
     }
 

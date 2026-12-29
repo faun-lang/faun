@@ -321,13 +321,13 @@ body to a second function that also takes the position where the list starts.
 It reads `x` at that position and passes the position plus one with the same
 list. `total` calls this function with zero, so its callers don't change. The
 builder does this on the finished SSA, so the syntax of the pattern makes no
-difference. The recursive call doesn't have to come last, and several lists can
-have a position each. The body can also read the length or the items of the
-tail. If it needs the tail or the whole list in another way, as in
-`rest.append(x)`, it copies the items from the position on. A walk doesn't
-change its list in place. A list that a loop inside the function needs whole
-keeps the ordinary copies. So does a pattern such as `[a, *middle, b]`, and a
-tail that only comes back through another function.
+difference. `xs.drop(k)` works like a tail too. The recursive call doesn't have
+to come last, and several lists can have a position each. The body can also
+read the length or the items of the tail. If it needs the tail or the whole
+list in another way, as in `rest.append(x)`, it copies the items from the
+position on. A walk doesn't change its list in place. A list that a loop inside
+the function needs whole keeps the ordinary copies. So does a pattern such as
+`[a, *middle, b]`, and a tail that only comes back through another function.
 
 Two tests in [catalogue.rs](build/catalogue.rs) change the library before
 reading it. One renames its functions and types and expects the same operations
