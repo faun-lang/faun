@@ -429,9 +429,6 @@ impl Code {
         }
         self.copy(path.to, Loc::Reg(RESULT));
         self.restore(path.saved);
-        if super::PAIRED_DIVIDE && path.callee == Exact::Div.into() {
-            self.copy(RESULTS[1], Loc::Reg(REGS[1]));
-        }
         self.call(path.callee);
         for (to, from) in REGS.into_iter().zip(path.operands) {
             if from != Loc::None {

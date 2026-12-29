@@ -1,8 +1,8 @@
 //! Emit just the helpers reached by the program. A helper uses the ordinary
 //! instruction encoder and adds its own calls to the same list of fixups.
 use super::{
-    BELOW, BELOW_EQUAL, Code, EQUAL, Exact, HEAP, LESS, LOCALS, Loc, Mask, REGS, RESULT,
-    RETURN_ADDRESS, SECOND,
+    BELOW, BELOW_EQUAL, Code, EQUAL, Exact, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT,
+    RESULTS, RETURN_ADDRESS, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Host, wide};
@@ -18,8 +18,8 @@ fn home(n: u8, constants: &[i64]) -> Loc {
         }
         _ => {
             let i = usize::from(n - 1);
-            LOCALS.get(i).map_or_else(
-                || Loc::Slot(-8 * i32::try_from(i + 1 - LOCALS.len()).unwrap()),
+            REGS.get(i).map_or_else(
+                || Loc::Slot(-8 * i32::try_from(i + 1 - REGS.len()).unwrap()),
                 |&r| Loc::Reg(r),
             )
         }
@@ -81,11 +81,11 @@ impl Code {
         self.needs_heap |= f.heap;
         self.homes.wide.clear();
         self.homes.wide.extend(f.constants);
-        let locals = usize::from(f.slots).min(LOCALS.len());
+        let locals = usize::from(f.slots).min(REGS.len());
         let spills = 8 * (i32::from(f.slots) - i32::try_from(locals).unwrap());
         self.homes.frame = spills + f.stack;
         self.frame = self.homes.frame != 0;
-        let mut saved: Mask = LOCALS[..locals].iter().fold(0, |mask, r| mask | 1 << r);
+        let mut saved: Mask = REGS[..locals].iter().fold(0, |mask, r| mask | 1 << r) & !PRIMITIVE;
         if !self.frame && f.calls {
             saved |= RETURN_ADDRESS;
         }
@@ -103,7 +103,7 @@ impl Code {
                 self.drop_frame();
                 self.copy(Loc::Reg(RESULT), a);
                 if b != Loc::None {
-                    self.copy(Loc::Reg(SECOND), b);
+                    self.copy(RESULTS[1], b);
                 }
             } else if d == 0 && (op == Op::Jump || test(op).is_some()) {
                 let cc = test(op).map(|cc| cc ^ 1);
@@ -134,16 +134,21 @@ impl Code {
     }
 
     fn operation(&mut self, op: Op, to: Loc, a: Loc, b: Loc, n: i32, spills: i32) {
-        let arg = || Loc::Reg(REGS[usize::try_from(n).unwrap()]);
+        let arg = || argument(usize::try_from(n).unwrap(), false);
         match op {
             Op::Input => self.copy(to, arg()),
-            Op::Arg => self.copy(arg(), a),
+            Op::Arg => {
+                self.queue(arg(), a);
+                if n == 0 {
+                    self.shuffle();
+                }
+            }
             Op::Move => self.copy(to, a),
             Op::Call => {
                 self.copy(to, Loc::Reg(RESULT));
                 self.call(Callee::helper(usize::try_from(n).unwrap()));
             }
-            Op::Second => self.copy(to, Loc::Reg(SECOND)),
+            Op::Second => self.copy(to, RESULTS[1]),
             Op::Load(size) => {
                 self.load(to, Self::memory_at(Self::source(a, RESULT), n), size);
                 self.bring(a, RESULT);

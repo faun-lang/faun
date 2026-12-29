@@ -595,7 +595,9 @@ const fn bit(v: u8) -> u128 {
 
 // This small graph belongs to the compiler build. Compiling Faun programs
 // needs neither a liveness walk nor a register allocator for these routines.
-fn interference(code: &[Step]) -> [u128; 128] {
+fn interference(code: &[Step]) -> ([u128; 128], [u128; 128]) {
+    let mut avoid = [1u128; 128];
+    let x86 = env!("CARGO_PKG_NAME") == "faun-tiny-x86-64";
     let mut live = vec![0u128; code.len() + 1];
     let mut edges = [0u128; 128];
     loop {
@@ -617,6 +619,22 @@ fn interference(code: &[Step]) -> [u128; 128] {
                 }
             }
             let before = across | bit(a) | bit(b);
+            // A slot is the index of a register in REGS, plus one.
+            // The first five carry arguments. Linux on arm64 also uses
+            // x8 for system calls. On x86 division requires rdx and
+            // variable shifts use cl.
+            let (mut vars, reserved) = match op {
+                Op::Input => (bit(d), 0x3e ^ bit(d)),
+                Op::Call => (across, if x86 { 0x3e } else { 0x13e }),
+                Op::Div | Op::Rem | Op::High if x86 => (across | bit(b), bit(2)),
+                Op::Shl | Op::Shr | Op::Sar if x86 && b < HEAP_SLOT => (after | bit(a), bit(3)),
+                _ => (0, 0),
+            };
+            while vars != 0 {
+                avoid[usize::try_from(vars.trailing_zeros()).unwrap()] |= reserved;
+                vars &= vars - 1;
+            }
+
             changed |= live[i] != before;
             live[i] = before;
         }
@@ -625,14 +643,14 @@ fn interference(code: &[Step]) -> [u128; 128] {
         }
     }
     assert_eq!(live[0], 0, "read of an uninitialized local");
-    edges
+    (edges, avoid)
 }
 fn assign(code: &mut [Step]) -> u8 {
-    let edges = interference(code);
+    let (edges, avoid) = interference(code);
     let mut colors = [0u8; 128];
     let mut slots = 0;
     for v in 1..128 {
-        let mut used = 1u128;
+        let mut used = avoid[v];
         let mut edges = edges[v];
         while edges != 0 {
             used |= 1 << colors[usize::try_from(edges.trailing_zeros()).unwrap()];

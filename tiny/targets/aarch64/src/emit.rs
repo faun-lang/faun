@@ -31,10 +31,6 @@ const RESULT: u8 = X0;
 const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(X17), Loc::Double(0)];
 
 pub(super) const PRIMITIVE: u64 = 0x13e; // x1 through x5 and the syscall number x8
-const LOCALS: &[u8] = &[
-    9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27,
-];
-const SECOND: u8 = 1;
 const RETURN_ADDRESS: Mask = 1 << LINK;
 #[path = "../../carry.rs"]
 mod carry;

@@ -34,8 +34,6 @@ const RESULT: u8 = RAX;
 const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
-const LOCALS: &[u8] = &[7, 10, 11, 3, 12, 13];
-const SECOND: u8 = 2;
 const RETURN_ADDRESS: Mask = 0;
 #[path = "../../carry.rs"]
 mod carry;
