@@ -14,7 +14,7 @@ target/release/tiny-core build tiny/tests/programs/basics/fib.fn -o "$out/fib"
 echo $?
 ```
 
-Building tiny-core needs clang for the runtime. The compiler writes the executable directly.
+The compiler writes the executable directly.
 If the output already exists, it writes a new file and renames it, so that an
 older program can keep running.
 
@@ -98,7 +98,7 @@ for that arithmetic. Value numbers 64 apart share a bit, so a long body
 can still wait on more types than necessary.
 
 The emitter uses the resolved operand type to select the comparison.
-For doubles, `compare_f64` in [text.c](targets/runtime/text.c) orders negative
+For doubles, `compare_f64` in [text.ops](targets/runtime/text.ops) orders negative
 zero below positive zero and treats all NaNs as one value above infinity.
 Branches and comparisons that produce a Boolean use the same flags.
 
@@ -638,10 +638,11 @@ lists of pointers and records. The preceding word gives the allocation
 size. Literals have an all-ones count word and never change. A global
 keeps its initial reference until exit.
 
-A zero count releases the object's children. The
-[runtime](targets/runtime/heap.c) links dead objects
-through their count words, so even a long chain takes constant stack
-space. Values are immutable and a new aggregate can refer only to
+When a count reaches zero, [drop](targets/runtime/heap.ops) replaces
+the count with a link to the dead parent. It takes one child at a time,
+clearing a bit or shortening the list. Once no children remain it returns
+the storage and follows the link back. Even a long chain takes constant
+stack space. Values are immutable and a new aggregate can refer only to
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
@@ -685,12 +686,13 @@ only the discarded tail. Shared lists keep their original contents.
 ### Numbers and reference counts
 
 Pages of small allocations and large integers share a [word
-arena](targets/runtime/heap.c). When it fills, the allocator maps at least
+arena](targets/runtime/heap.ops). When it fills, the allocator maps at least
 1 MiB, and at least as much as it has so far. Linux can then use huge pages, which
 save time when a program reads all over a large heap.
 
-Large integer formatting keeps temporary digits alive until the runtime
-has copied them into the string. General closures are still unsupported.
+Formatting a large integer uses the result buffer for scratch space.
+Printing it directly borrows free space at the end of the arena until
+the output buffer has its copy. General closures are still unsupported.
 
 ### Integers
 
@@ -700,7 +702,7 @@ bits of the pointer. To add two numbers, the program adds the words and
 tests whether the result is in range. Adding anything to a pointer gives a
 result out of range, so this test also covers the operands. When it fails,
 code after the end of the function calls a routine in
-[big.c](targets/runtime/big.c). The emitter omits the test when the operands are
+[big.ops](targets/runtime/big.ops). The emitter omits the test when the operands are
 known to be small, such as a list length plus one. It also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
@@ -770,17 +772,34 @@ each function writes, and assumes an unknown function writes them all.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
 
-The two targets share the [C runtime](targets/runtime/runtime.h). A call
-to the runtime passes the heap first, then its arguments as words. Faun
-uses the same registers for its first five arguments on x86-64 and its
-first seven on arm64. Frequent calls such as allocating a record preserve
-more registers than other C calls.
+### Generating helpers on demand
 
-The [build script](targets/assemble.rs) compiles the runtime once for
-each target system and checks that its code occupies one section without
-relocations. Each emitter patches calls using the same [table of routine
-offsets](targets/runtime/runtime.c). A program starts by reserving a new
-stack and keeps the heap at its high end.
+The [list operations](targets/runtime/lists.ops), [heap](targets/runtime/heap.ops),
+[integer arithmetic](targets/runtime/big.ops), [text and I/O](targets/runtime/text.ops)
+and [startup](targets/runtime/system.ops) use the same word operations on both
+targets. A helper takes up to five words in the ordinary argument registers.
+It keeps the heap address in `r15` on x86-64 or `x28` on arm64.
+
+Cargo runs the [lowering code](targets/lower.rs) when it builds the compiler.
+The `.ops` files describe the helpers in terms of 64-bit words and byte
+addresses. The build resolves system constants, removes unreachable arms
+and assigns slots to locals and expression results. Two values can use the
+same slot if they never need it at the same time. The compiler contains
+[these operations](targets/runtime/steps.rs) and no prebuilt target code.
+
+When the [emitter](targets/primitives.rs) finds a call to a helper, it
+writes that helper once, with the same instruction encoder it uses for
+Faun functions. The helper can add calls to the list the emitter is
+working through. For example, growing a list can require allocation,
+and allocation can require a system call. The emitter patches the calls
+in the image. It writes no object files and invokes no external tools.
+
+The entry code can call `main!` and exit directly. If the program reads
+only the argument count, the entry keeps its address on the initial
+stack. A program that uses the heap reserves a guarded stack with heap
+state at its high end. A single complete output string can go straight
+to the system with its optional newline. Interpolation can still use a
+buffer to collect the parts of a line.
 
 ### The arm64 target
 
@@ -920,9 +939,8 @@ known empty input still evaluates its producer and skips the loop.
 
 After emission the next function can reuse the SSA buffers.
 The emitter patches local branches immediately. Calls and references to
-literal data wait until final assembly. The emitter copies the runtime
-into each executable once. The output file is created only after the
-whole check succeeds.
+literal data wait until the emitter finishes the image. The output file
+is created only after the whole check succeeds.
 
 ## Data types
 

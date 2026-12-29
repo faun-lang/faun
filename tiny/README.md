@@ -11,7 +11,8 @@ target/release/tiny-core run tiny/tests/programs/basics/fib.fn
 target/release/tiny-core build tiny/tests/programs/basics/fib.fn
 ```
 
-Building it needs clang, which comes with the Xcode command line tools.
+The Rust build includes the instructions for each target. Building Faun
+programs needs no C compiler, external assembler or linker.
 
 `run` compiles a program and runs it, `build` writes `./fib`, and `check` only
 looks for errors. The command line uses
@@ -36,11 +37,12 @@ traits in [target.rs](src/target.rs). `Target::begin` starts an executable.
 `Emitter::function` receives each function as [SSA](src/ssa.rs), and
 `Emitter::finish` returns the bytes of the file.
 
-The target also provides the runtime. SSA calls it for operations such as
-allocating a list, sorting and reading standard input. `Inst` and `Host` in
-[ssa.rs](src/ssa.rs) list these calls. Both targets use the same
-[freestanding C runtime](targets/runtime). The [build script](targets/assemble.rs)
-compiles it once per target system. The emitter copies it into the executable.
+[SSA](src/ssa.rs) calls helpers for operations such as growing a list,
+sorting and reading standard input. The two native targets share the
+[definitions](targets/runtime). Each target supplies its own instructions
+for operations on words, system calls and entry to the program. The emitter
+[generates the helpers](targets/primitives.rs) that the program calls.
+A program that only exits gets no helpers.
 
 A command for the new target needs a short `main`. It can include the other
 targets too, and `--target` then selects one.
