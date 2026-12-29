@@ -7,6 +7,7 @@ pub(crate) fn trials() -> Vec<Trial> {
     vec![
         Trial::test("generated/deep_expressions", deep_expressions),
         Trial::test("generated/deep_calls", deep_calls),
+        Trial::test("generated/alias_limits", alias_limits),
         Trial::test("generated/long_input", long_input),
     ]
 }
@@ -48,6 +49,28 @@ fn deep_calls() -> Check {
     writeln!(text, "f{DEPTH} : Nat -> Nat")?;
     assert_eq!(status(&format!("{text}f{DEPTH}(x) -> x + 7"))?, Some(9));
     rejects(&format!("{text}f{DEPTH}(x) -> True"))
+}
+
+fn alias_limits() -> Check {
+    let main = "main!(h) -> h.exit!(0)";
+    let mut types = String::from("A0 = Nat\n");
+    let mut bounds = String::from("C0(a) = where a.zero : a\n");
+    for i in 0..13 {
+        writeln!(types, "A{} = (A{i}, A{i})", i + 1)?;
+        writeln!(
+            bounds,
+            "C{}(a) = where C{i}(a) & C{i}(b) & a.m{i} : b",
+            i + 1
+        )?;
+        if i == 11 {
+            assert_eq!(status(&format!("{types}{bounds}{main}"))?, Some(0));
+        }
+    }
+    rejects(&format!("{types}{main}"))?;
+    rejects(&format!("{bounds}{main}"))?;
+    let shared = bounds.replace("(b)", "(a)");
+    assert_eq!(status(&format!("{shared}{main}"))?, Some(0));
+    Ok(())
 }
 
 /// Lines and input longer than the 8 KiB buffer.

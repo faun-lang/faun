@@ -1,5 +1,6 @@
 //! Parameter types and the result occupy consecutive slots in the file.
-use super::{Def, Index, SCHEMA};
+use super::{Def, Diagnostic, Index, SCHEMA};
+
 use crate::check::{
     BOOL, END_LIST, F64, INT, NAT, RECORD, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
 };
@@ -9,6 +10,8 @@ use faun_syntax::{
     ast::{Tree, TypeId},
     lex::Kind,
 };
+
+pub(super) const LIMIT: usize = 10_000;
 
 fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<TypeId>)> {
     match ty {
@@ -584,18 +587,85 @@ impl<'a> Index<'a> {
         self.outcomes.extend(set.map(|set| (narrow(at), set)));
     }
 
-    pub(super) fn constraint_alias(&mut self, tree: &Tree, a: ast::ConstraintAliasDecl) {
+    // Count a shared part once for each use. Stop before building the expanded type.
+    pub(super) fn parts(&self, t: Type) -> impl Iterator<Item = Type> {
+        let mut pending = Vec::new();
+        let mut root = Some(t);
+        std::iter::from_fn(move || {
+            let t = root.take().or_else(|| pending.pop())?;
+            match t {
+                Type::Applied(at, n) => {
+                    pending.extend_from_slice(applied(&self.signatures, at, n).1);
+                }
+                Type::List(at) => pending.push(self.signatures[wide(at)]),
+                _ => (),
+            }
+            Some(t)
+        })
+        .take(LIMIT + 1)
+    }
+
+    pub(super) fn grows(&self, ty: Ty, first: usize) -> bool {
+        let fields = self.constructors[first..]
+            .iter()
+            .flat_map(|c| c.fields.iter());
+        fields.filter(|&&t| t & SCHEMA != 0).any(|&field| {
+            self.parts(self.schema_type(field)).any(|part| {
+                let Type::Applied(at, n) = part else {
+                    return false;
+                };
+                let (owner, args) = applied(&self.signatures, at, n);
+                owner == ty
+                    && args.iter().enumerate().any(|(i, &arg)| {
+                        !matches!(arg, Type::Variable(_, false))
+                            && self
+                                .parts(arg)
+                                .any(|t| matches!(t, Type::Variable(j, _) if usize::from(j) == i))
+                    })
+            })
+        })
+    }
+
+    pub(super) fn constraint_alias(
+        &mut self,
+        tree: &Tree,
+        a: ast::ConstraintAliasDecl,
+    ) -> Result<(), Diagnostic> {
+        // Applications on different variables expand independently. Two aliases
+        // on the same variable can share bounds. Count the larger one.
+        let mut costs = rustc_hash::FxHashMap::default();
+        for &c in &tree[a.constraints] {
+            if let ast::Constraint::Alias {
+                name, arguments, ..
+            } = c
+                && let [arg] = tree[arguments]
+                && let Some((var, _)) = named(self.source, tree[arg])
+                && var.starts_with(char::is_lowercase)
+                && let Some((_, _, count)) = self
+                    .constraints
+                    .iter()
+                    .find(|c| c.0 == name.text(self.source))
+            {
+                let prev = costs.entry(var).or_insert(0);
+                *prev = (*prev).max(*count);
+            }
+        }
+        let count = 1 + costs.values().sum::<usize>();
+        if count > LIMIT {
+            return Err(self.at(a.span, "set of bounds expands to more than 10000 others"));
+        }
         let names = tree[a.parameters]
             .iter()
             .map(|n| n.text(self.source))
             .collect();
         let alias = self.requirements(tree, &tree[a.constraints], names);
         self.constraints
-            .push((a.name.text(self.source), alias.members));
+            .push((a.name.text(self.source), alias.members, count));
+        Ok(())
     }
 
     fn alias_bounds(&self, name: &str) -> &[Bound<'a>] {
-        if let Some((_, b)) = self.constraints.iter().find(|a| a.0 == name) {
+        if let Some((_, b, _)) = self.constraints.iter().find(|a| a.0 == name) {
             return b;
         }
         crate::standard::BOUNDS

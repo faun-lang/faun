@@ -1,0 +1,7 @@
+# error: unused alias parameter at main.fn:1:8
+Tagged(unit) = Nat
+main!(h) -> h.exit!(0)
+
+# error: recursive type grows at each step at main.fn:1:1
+Nest(a) : [Flat(a), Deeper(Nest((a, a)))]
+main!(h) -> h.exit!(0)

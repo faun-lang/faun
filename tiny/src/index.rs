@@ -218,7 +218,7 @@ pub(crate) struct Index<'a> {
     pub(crate) outcomes: Vec<(u32, u32)>,
     /// The type variables of each signature with a `where` clause.
     bounded: Vec<(u32, signature::Bounds<'a>)>,
-    constraints: Vec<(&'a str, Vec<Bound<'a>>)>,
+    constraints: Vec<(&'a str, Vec<Bound<'a>>, usize)>,
     /// Whether the last type that the index read names a set of errors.
     fallible: bool,
     /// Whether some signature has an error that isn't in such a set.
@@ -954,8 +954,8 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 Item::Header(header) => self.header(tree, *header)?,
-                Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a),
-                Item::Alias(a) => self.add_alias(tree, *a),
+                Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a)?,
+                Item::Alias(a) => self.add_alias(tree, *a)?,
                 Item::Data(d) => self.add_data(&mut batch, cursor, *d)?,
                 _ => (),
             }
@@ -1002,7 +1002,21 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
+    fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
+        for &param in &tree[a.params] {
+            let body = tree[a.ty].span();
+            let start = self.tokens.partition_point(|t| t.start < body.start);
+            let mut names = self.tokens[start..]
+                .windows(2)
+                .take_while(|t| t[0].start < body.end);
+            if !names.any(|t| {
+                t[0].kind == Ident
+                    && t[1].kind != Colon
+                    && t[0].text(self.source) == param.text(self.source)
+            }) {
+                return Err(self.at(param.0, "unused alias parameter"));
+            }
+        }
         let name = a.name.text(self.source);
         if let ast::Type::Variants {
             constructors,
@@ -1022,8 +1036,13 @@ impl<'a> Index<'a> {
                     methods: ast::Run::default(),
                 },
             );
-            return;
+            return Ok(());
         }
+        self.define_alias(tree, a)
+    }
+
+    fn define_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
+        let name = a.name.text(self.source);
         if let Some(set) = self.add_errors(tree, a.ty) {
             self.errors.push((name, set));
             if self.prelude.needs_fields(name, &self.error_sets[wide(set)])
@@ -1031,11 +1050,14 @@ impl<'a> Index<'a> {
             {
                 self.aliases.push((name, ty));
             }
-            return;
+            return Ok(());
         }
         let params = &tree[a.params];
         let mut vars = params.iter().map(|p| p.text(self.source)).collect();
         match self.atom(tree, a.ty, &mut vars) {
+            Some(t) if self.parts(t).nth(signature::LIMIT).is_some() => {
+                return Err(self.at(a.span, "alias expands to more than 10000 parts"));
+            }
             Some(t) if !params.is_empty() && vars.len() == params.len() => {
                 self.templates.push((name, params.len(), t));
             }
@@ -1043,6 +1065,7 @@ impl<'a> Index<'a> {
             Some(t @ (Type::Applied(..) | Type::List(_))) => self.synonyms.push((name, t)),
             _ => {}
         }
+        Ok(())
     }
 
     fn sign(
@@ -1118,6 +1141,7 @@ impl<'a> Index<'a> {
     ) -> Result<(), Diagnostic> {
         let tree = batch.tree;
         let name = d.name.text(self.source);
+        let first = self.constructors.len();
         let ty = match d.representation {
             DataRepresentation::Wrapper(t)
                 if d.params.is_empty() && matches!(tree[t], ast::Type::Record { .. }) =>
@@ -1129,6 +1153,9 @@ impl<'a> Index<'a> {
         let Some(ty) = ty else {
             return Ok(());
         };
+        if !d.params.is_empty() && self.grows(ty, first) {
+            return Err(self.at(d.span, "recursive type grows at each step"));
+        }
         // Methods share the file's definition IDs with ordinary functions.
         self.methods.push(Methods {
             name,
