@@ -340,12 +340,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn sources(&mut self) {
         for i in 0..self.ssa.blocks.len() {
-            let range = self.ssa.blocks[i].range();
-            let end = range.end;
-            for j in range {
-                if j + 2 < end && matches!(self.ssa.code[j].1, Inst::Host(Host::CopyList, _)) {
-                    hoist_length(&mut self.ssa.code, &self.ssa.operands, j + 2);
-                }
+            for j in self.ssa.blocks[i].range() {
                 self.define(j);
             }
             if let End::Jump(to, args) = self.ssa.blocks[i].end {
@@ -467,7 +462,20 @@ impl<'p, 's> Scan<'p, 's> {
                 End::Return(args) => self.give_all(end, args, Use::Return),
                 End::Branch(..) => {}
             }
-            for j in block.range().rev() {
+            let start = block.range().start;
+            for j in (start..end).rev() {
+                // Read the old length before the update so the list can move.
+                use Host::{Append, CopyList, SetWord, Swap};
+                if let (_, Inst::Length(v)) = self.ssa.code[j]
+                    && let [
+                        ..,
+                        (_, Inst::Host(CopyList, a)),
+                        (_, Inst::Host(Append | SetWord | Swap, _)),
+                    ] = self.ssa.code[start..j]
+                    && self.ssa.args(a) == [v]
+                {
+                    self.ssa.code[j - 2..=j].rotate_right(1);
+                }
                 self.instruction(j);
             }
             for p in block.params() {
@@ -900,21 +908,5 @@ fn rebuild(ssa: &mut Ssa, starts: &[usize], edits: &mut Vec<(usize, (Val, Inst))
         }
         ssa.code.extend_from_within(from..range.end);
         ssa.blocks[i].code = narrow(first)..narrow(ssa.code.len());
-    }
-}
-
-fn hoist_length(code: &mut [(Val, Inst)], operands: &[Val], j: usize) {
-    // Read the old length before the update so it need not
-    // keep a second copy of the whole list alive.
-    use Host::{Append, CopyList, SetWord, Swap};
-    if let [
-        ..,
-        (_, Inst::Host(CopyList, a)),
-        (_, Inst::Host(Append | SetWord | Swap, _)),
-        (_, Inst::Length(v)),
-    ] = code[..=j]
-        && operands[a.range()] == [v]
-    {
-        code[j - 2..=j].rotate_right(1);
     }
 }
