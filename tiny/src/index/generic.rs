@@ -513,7 +513,7 @@ impl Body<'_, '_> {
     }
 }
 
-fn member(op: Op) -> &'static str {
+const fn member(op: Op) -> &'static str {
     match op {
         Op::Equal | Op::NotEqual => "equals",
         Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => "compare",
