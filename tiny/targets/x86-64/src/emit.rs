@@ -10,6 +10,7 @@ mod homes;
 mod x86;
 
 use crate::elf::{BASE, HEADERS, headers};
+use exact::Exact;
 use faun_tiny::ssa::{Bin, FunId, Host, Inst, Val, fits, narrow, wide};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
@@ -25,7 +26,12 @@ const STRIDE: u8 = REGS[ARGS - 1];
 pub(super) type Mask = u32;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
-const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Double(0)];
+const EQUAL: u8 = 4;
+const BELOW: u8 = 2;
+const BELOW_EQUAL: u8 = 6;
+const LESS_EQUAL: u8 = 14;
+const RESULT: u8 = RAX;
+const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const HEAP_WORDS: i32 = 4;
 

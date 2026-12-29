@@ -12,39 +12,6 @@ use crate::runtime::Own;
 use faun_tiny::ssa::{Bin, Host, Repr, Val, narrow};
 
 impl Code {
-    /// The general register that has a value once `bring` has run.
-    pub(super) const fn source(loc: Loc, scratch: u8) -> u8 {
-        match loc {
-            Loc::Reg(r) => r,
-            _ => scratch,
-        }
-    }
-
-    /// Load a value into the scratch register given to `source`, if it's needed.
-    pub(super) fn bring(&mut self, loc: Loc, scratch: u8) {
-        if !matches!(loc, Loc::Reg(_)) {
-            self.copy(Loc::Reg(scratch), loc);
-        }
-    }
-
-    /// The same for the home of a value.
-    pub(super) fn input(&self, v: Val, scratch: u8) -> u8 {
-        Self::source(self.homes.loc(v), scratch)
-    }
-
-    pub(super) fn fetch(&mut self, v: Val, scratch: u8) {
-        self.bring(self.homes.loc(v), scratch);
-    }
-
-    /// The register that should receive a value.
-    pub(super) fn output(&self, v: Val) -> u8 {
-        self.input(v, X0)
-    }
-
-    pub(super) fn give(&mut self, v: Val, r: u8) {
-        self.copy(self.homes.loc(v), Loc::Reg(r));
-    }
-
     pub(super) fn double_source(&self, v: Val, scratch: u8) -> u8 {
         match self.homes.loc(v) {
             Loc::Double(x) => x,
@@ -63,45 +30,6 @@ impl Code {
         self.double_source(v, 0)
     }
 
-    /// The condition to test after `compare`.
-    pub(super) fn condition(&self, op: Bin, a: Val, b: Val) -> Option<u8> {
-        let (x, y) = (self.homes.ty(a), self.homes.ty(b));
-        // Naturals are never negative as words, and an index can use the top bit.
-        let unsigned =
-            x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT;
-        Some(match op {
-            Bin::Eq => EQUAL,
-            Bin::Ne => EQUAL ^ 1,
-            Bin::Lt if unsigned => NO_BORROW ^ 1,
-            Bin::Ge if unsigned => NO_BORROW,
-            Bin::Le if unsigned => 9,
-            Bin::Gt if unsigned => 8,
-            Bin::Lt => LESS,
-            Bin::Ge => LESS ^ 1,
-            Bin::Le => 13,
-            Bin::Gt => 12,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn compare(&mut self, a: Val, b: Val) {
-        if self.homes.double(a) {
-            self.compare_doubles(a, b);
-        } else if self.homes.small(a) || self.homes.small(b) {
-            self.compare_words(self.homes.loc(a), self.homes.loc(b));
-        } else {
-            self.compare_exact(a, b);
-        }
-    }
-
-    pub(super) fn comparison(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        let out = self.output(v);
-        let cc = self.condition(op, a, b).unwrap();
-        self.give(v, out);
-        self.set(cc, out);
-        self.compare(a, b);
-    }
-
     pub(super) fn compare_words(&mut self, a: Loc, b: Loc) {
         self.apply(SUBS, ZERO, Self::source(a, X0), b);
         self.bring(a, X0);
@@ -110,7 +38,7 @@ impl Code {
     // The flags work for unsigned conditions. Zeros differ by their sign and
     // every NaN is the same, so a routine compares what seems equal or doesn't
     // have an order.
-    fn compare_doubles(&mut self, a: Val, b: Val) {
+    pub(super) fn compare_doubles(&mut self, a: Val, b: Val) {
         let end = self.position();
         let unordered = self.back(Some(OVERFLOW));
         let equal = self.back(Some(EQUAL));

@@ -9,7 +9,7 @@
 //! with the original operands.
 use super::x86::{R14, RAX, Rm};
 use super::{Bin, Code, Host, Val, homes::Loc, host};
-use super::{narrow, wide};
+use super::{narrow, select::integer_routine};
 use faun_tiny::ssa::Repr;
 
 /// Operations on numbers of any size, in the order of the table in big.s.
@@ -49,9 +49,9 @@ pub(super) struct Slow {
     operands: [Loc; 2],
     to: Loc,
     /// Where to continue, as a position in the output.
-    end: u32,
+    pub(super) end: u32,
     /// The jumps to patch. A zero is unused.
-    tests: [u32; 2],
+    pub(super) tests: [u32; 2],
 }
 
 impl Code {
@@ -80,24 +80,12 @@ impl Code {
         });
     }
 
-    pub(super) fn slow_paths(&mut self) {
-        let mut slow = std::mem::take(&mut self.slow);
-        for path in &slow {
-            self.jump(None, wide(path.end));
-            self.copy(path.to, Loc::Reg(RAX));
-            self.routine(path.routine);
-            let [a, b] = path.operands;
-            self.copy(Loc::Reg(R14), b);
-            self.copy(Loc::Reg(RAX), a);
-            let start = self.out.position();
-            for test in path.tests {
-                if test != 0 {
-                    self.out.patch(wide(test), start);
-                }
-            }
-        }
-        slow.clear();
-        self.slow = slow;
+    pub(super) fn slow_call(&mut self, path: &Slow) {
+        self.copy(path.to, Loc::Reg(RAX));
+        self.routine(path.routine);
+        let [a, b] = path.operands;
+        self.copy(Loc::Reg(R14), b);
+        self.copy(Loc::Reg(RAX), a);
     }
 
     pub(super) fn routine(&mut self, routine: Exact) {
@@ -107,7 +95,8 @@ impl Code {
         self.external(0xe8, host(Host::TakeItem) + 1 + index);
     }
 
-    pub(super) fn compare_exact(&mut self, a: Loc, b: Loc) {
+    pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
+        let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         let end = self.out.position();
         self.compare_words(a, b);
         // A pointer is above or below every small number, as its sign says.
@@ -248,20 +237,5 @@ impl Code {
         }
         self.word(op, a, b, reg);
         tests
-    }
-}
-
-fn integer_routine(op: Bin, ty: Repr) -> Exact {
-    match op {
-        Bin::Add => Exact::Add,
-        Bin::Sub if ty == Repr::NAT => Exact::NatSub,
-        Bin::Sub => Exact::Sub,
-        Bin::Mul => Exact::Mul,
-        Bin::And => Exact::And,
-        Bin::Or => Exact::Or,
-        Bin::Xor => Exact::Xor,
-        Bin::Shl => Exact::Shl,
-        Bin::Shr => Exact::Shr,
-        _ => unreachable!("expected integer arithmetic"),
     }
 }

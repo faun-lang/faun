@@ -42,9 +42,10 @@ impl Target for Aarch64Linux {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum System {
     Macos,
+    #[default]
     Linux,
 }
 

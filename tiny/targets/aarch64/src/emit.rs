@@ -7,12 +7,13 @@
 //! from its end to its start, assigns registers and writes code.
 use crate::System;
 use crate::encode::{
-    ADD, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF, LOAD_SHORT,
-    NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE, STORE_HALF,
-    STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
+    ADD, EQUAL, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF,
+    LOAD_SHORT, NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
+    STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
+use crate::runtime::Own as Exact;
 use crate::runtime::{ARGC, Callee, GLOBALS, Own};
 use faun_tiny::ssa::{FunId, Host, Inst, Val, fits, narrow, wide};
 
@@ -25,7 +26,11 @@ pub(super) const ARGS: usize = 7;
 pub(super) type Mask = u64;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
-const RESULTS: [Loc; 3] = [Loc::Reg(X0), Loc::Reg(X17), Loc::Double(0)];
+const BELOW: u8 = NO_BORROW ^ 1;
+const BELOW_EQUAL: u8 = 9;
+const LESS_EQUAL: u8 = 13;
+const RESULT: u8 = X0;
+const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(X17), Loc::Double(0)];
 
 /// The registers that a C routine can change.
 pub(super) const C: u64 = WORDS & 0xffff | 0xffff_00ff << 32;
@@ -52,8 +57,10 @@ mod flow;
 mod select;
 use flow::Loop;
 use select::Insts;
+pub(super) use select::integer_routine;
 
 /// Positions in the output are distances from its end, in instructions.
+#[derive(Default)]
 pub(super) struct Code {
     system: System,
     /// Instructions, from the last to the first.
@@ -84,20 +91,7 @@ impl Code {
         Self {
             system,
             out: Vec::with_capacity(1024 + source),
-            constants: vec![],
-            starts: vec![],
-            changed: vec![],
-            calls: vec![],
-            labels: vec![],
-            homes: Homes::default(),
-            moves: vec![],
-            arrivals: vec![],
-            loops: vec![],
-            data: vec![],
-            pages: vec![],
-            frame: false,
-            slow: vec![],
-            image: vec![],
+            ..Self::default()
         }
     }
 

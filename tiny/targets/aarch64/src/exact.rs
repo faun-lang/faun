@@ -8,14 +8,14 @@
 //! After a failed test, code outside the function calls a routine in big.c
 //! with the original operands.
 use crate::arith::operation;
-use crate::emit::{C, Code};
+use crate::emit::{C, Code, integer_routine};
 use crate::encode::{
     ADDS, HEAP, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0,
     X16, X17, XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
 };
 use crate::homes::Loc;
 use crate::runtime::{Callee, Own};
-use faun_tiny::ssa::{Bin, Repr, Val, narrow, wide};
+use faun_tiny::ssa::{Bin, Repr, Val, narrow};
 
 /// The highest bit of a number in range, plus one.
 const BITS: u32 = 61;
@@ -94,33 +94,21 @@ impl Code {
         });
     }
 
-    pub(super) fn slow_paths(&mut self) {
-        let mut slow = std::mem::take(&mut self.slow);
-        for path in &slow {
-            self.jump(None, wide(path.end));
-            if path.to == Loc::None {
-                self.apply(SUBS, ZERO, X0, Loc::Num(1));
-            }
-            self.copy(path.to, Loc::Reg(X0));
-            self.restore(path.saved);
-            self.call(path.callee);
-            self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-            for (to, from) in (1..).zip(path.operands) {
-                if from != Loc::None {
-                    self.queue(Loc::Reg(to), from);
-                }
-            }
-            self.shuffle();
-            self.save(path.saved);
-            let start = self.position();
-            for test in path.tests {
-                if test != 0 {
-                    self.patch(wide(test), start);
-                }
+    pub(super) fn slow_call(&mut self, path: &Slow) {
+        if path.to == Loc::None {
+            self.apply(SUBS, ZERO, X0, Loc::Num(1));
+        }
+        self.copy(path.to, Loc::Reg(X0));
+        self.restore(path.saved);
+        self.call(path.callee);
+        self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
+        for (to, from) in (1..).zip(path.operands) {
+            if from != Loc::None {
+                self.queue(Loc::Reg(to), from);
             }
         }
-        slow.clear();
-        self.slow = slow;
+        self.shuffle();
+        self.save(path.saved);
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
@@ -271,20 +259,5 @@ impl Code {
         }
         self.word(operation(op), a, b, reg);
         tests
-    }
-}
-
-fn integer_routine(op: Bin, ty: Repr) -> Own {
-    match op {
-        Bin::Add => Own::Add,
-        Bin::Sub if ty == Repr::NAT => Own::NatSub,
-        Bin::Sub => Own::Sub,
-        Bin::Mul => Own::Mul,
-        Bin::And => Own::And,
-        Bin::Or => Own::Or,
-        Bin::Xor => Own::Xor,
-        Bin::Shl => Own::Shl,
-        Bin::Shr => Own::Shr,
-        _ => unreachable!("expected integer arithmetic"),
     }
 }

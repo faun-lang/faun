@@ -2,88 +2,31 @@
 //! Each function writes its last instruction first.
 use super::exact::Exact;
 use super::x86::{LEA, LOAD, R14, RAX, Rm};
-use super::{Bin, Code, Host, LESS, Val, homes::Loc, host};
+use super::{Bin, Code, Host, Val, homes::Loc, host};
 use faun_tiny::ssa::Repr;
 
 impl Code {
-    /// The general register that will hold the value, once it's fetched.
-    pub(super) fn input(&self, v: Val, scratch: u8) -> u8 {
-        match self.homes.loc(v) {
-            Loc::Reg(r) => r,
-            _ => scratch,
-        }
-    }
-
-    /// Load a value into the scratch register given to `input`, if it's needed.
-    pub(super) fn fetch(&mut self, v: Val, scratch: u8) {
-        let loc = self.homes.loc(v);
-        if !matches!(loc, Loc::Reg(_)) {
-            self.copy(Loc::Reg(scratch), loc);
-        }
-    }
-
     // A small constant, a general register or a slot. Others go through r14.
-    const fn source(loc: Loc) -> Loc {
+    const fn operand(loc: Loc) -> Loc {
         match loc {
             Loc::Wide(_) | Loc::Double(_) => Loc::Reg(R14),
             loc => loc,
         }
     }
 
-    /// The register that should receive a value.
-    pub(super) fn output(&self, v: Val) -> u8 {
-        self.input(v, RAX)
+    pub(super) fn compare_doubles(&mut self, a: Val, b: Val) {
+        self.external(0xe8, host(Host::CompareF64));
+        self.copy(Loc::Double(1), self.homes.loc(b));
+        self.copy(Loc::Double(0), self.homes.loc(a));
     }
 
-    pub(super) fn give(&mut self, v: Val, r: u8) {
-        self.copy(self.homes.loc(v), Loc::Reg(r));
-    }
-
-    /// The condition code to test after `compare`.
-    pub(super) fn condition(&self, op: Bin, a: Val, b: Val) -> Option<u8> {
-        let (x, y) = (self.homes.ty(a), self.homes.ty(b));
-        // Naturals are never negative as words, and an index can use the top bit.
-        let unsigned =
-            x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT;
-        Some(match op {
-            Bin::Eq => 4,
-            Bin::Ne => 5,
-            Bin::Lt if unsigned => 2,
-            Bin::Ge if unsigned => 3,
-            Bin::Le if unsigned => 6,
-            Bin::Gt if unsigned => 7,
-            Bin::Lt => LESS,
-            Bin::Ge => 13,
-            Bin::Le => 14,
-            Bin::Gt => 15,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn compare(&mut self, a: Val, b: Val) {
-        let (x, y) = (self.homes.loc(a), self.homes.loc(b));
-        if self.homes.double(a) {
-            self.external(0xe8, host(Host::CompareF64));
-            self.copy(Loc::Double(1), y);
-            self.copy(Loc::Double(0), x);
-        } else if self.homes.small(a) || self.homes.small(b) {
-            self.compare_words(x, y);
-        } else {
-            self.compare_exact(x, y);
-        }
-    }
-
-    pub(super) fn comparison(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        let out = self.output(v);
-        let cc = self.condition(op, a, b).unwrap();
-        self.give(v, out);
+    pub(super) fn set(&mut self, cc: u8, out: u8) {
         self.encode(0x40, 0x0fb6, out, Rm::Reg(RAX));
         self.put([0x0f, 0x90 | cc, 0xc0]); // setcc al
-        self.compare(a, b);
     }
 
     pub(super) fn compare_words(&mut self, a: Loc, b: Loc) {
-        let right = Self::source(b);
+        let right = Self::operand(b);
         let left = match (a, right) {
             (Loc::Reg(_), _) | (Loc::Slot(_), Loc::Num(_)) => a,
             _ => Loc::Reg(RAX),
@@ -131,7 +74,7 @@ impl Code {
         if op != Bin::Sub && matches!(a, Loc::Num(_) | Loc::Wide(_)) {
             (a, b) = (b, a);
         }
-        let right = Self::source(b);
+        let right = Self::operand(b);
         match (op, a, right) {
             (Bin::Mul, Loc::Reg(left), Loc::Num(n)) => {
                 self.immediate(n);

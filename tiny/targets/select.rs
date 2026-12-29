@@ -1,6 +1,9 @@
 //! Select instructions for one SSA function. Each target encodes them
 //! backwards, starting with the uses of a result.
-use super::{ARGS, Code, Loc, REGS, RESULTS, argument};
+use super::{
+    ARGS, BELOW, BELOW_EQUAL, Code, EQUAL, Exact, LESS, LESS_EQUAL, Loc, REGS, RESULT, RESULTS,
+    argument,
+};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, End, FunId, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
@@ -142,14 +145,14 @@ impl Code {
             8
         };
         self.load(value, from, size);
-        self.fetch(base, RESULTS[0].register().unwrap());
+        self.fetch(base, RESULT);
     }
 
     fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
         for &x in fields {
             self.homes.read(x, 0);
         }
-        self.give(v, RESULTS[0].register().unwrap());
+        self.give(v, RESULT);
         for (i, &x) in fields.iter().enumerate().rev() {
             self.write_field(x, field(i));
         }
@@ -217,4 +220,109 @@ fn tail<'a>(
     };
     (v == results[0] && args.len() <= f.arity().max(ARGS))
         .then(|| (&code[..i], (v, inst), f.args(args)))
+}
+
+impl Code {
+    /// The general register that has a value once `bring` has run.
+    pub(crate) const fn source(loc: Loc, scratch: u8) -> u8 {
+        match loc {
+            Loc::Reg(r) => r,
+            _ => scratch,
+        }
+    }
+
+    /// Load a value into the scratch register given to `source`, if it's needed.
+    pub(crate) fn bring(&mut self, loc: Loc, scratch: u8) {
+        if !matches!(loc, Loc::Reg(_)) {
+            self.copy(Loc::Reg(scratch), loc);
+        }
+    }
+
+    /// The same for the home of a value.
+    pub(crate) fn input(&self, v: Val, scratch: u8) -> u8 {
+        Self::source(self.homes.loc(v), scratch)
+    }
+
+    pub(crate) fn fetch(&mut self, v: Val, scratch: u8) {
+        self.bring(self.homes.loc(v), scratch);
+    }
+
+    /// The register that should receive a value.
+    pub(crate) fn output(&self, v: Val) -> u8 {
+        self.input(v, RESULT)
+    }
+
+    pub(crate) fn give(&mut self, v: Val, r: u8) {
+        self.copy(self.homes.loc(v), Loc::Reg(r));
+    }
+
+    /// The condition to test after `compare`.
+    pub(super) fn condition(&self, op: Bin, a: Val, b: Val) -> Option<u8> {
+        let (x, y) = (self.homes.ty(a), self.homes.ty(b));
+        // Naturals are never negative as words, and an index can use the top bit.
+        let unsigned =
+            x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT;
+        Some(match op {
+            Bin::Eq => EQUAL,
+            Bin::Ne => EQUAL ^ 1,
+            Bin::Lt if unsigned => BELOW,
+            Bin::Ge if unsigned => BELOW ^ 1,
+            Bin::Le if unsigned => BELOW_EQUAL,
+            Bin::Gt if unsigned => BELOW_EQUAL ^ 1,
+            Bin::Lt => LESS,
+            Bin::Ge => LESS ^ 1,
+            Bin::Le => LESS_EQUAL,
+            Bin::Gt => LESS_EQUAL ^ 1,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn compare(&mut self, a: Val, b: Val) {
+        if self.homes.double(a) {
+            self.compare_doubles(a, b);
+        } else if self.homes.small(a) || self.homes.small(b) {
+            self.compare_words(self.homes.loc(a), self.homes.loc(b));
+        } else {
+            self.compare_exact(a, b);
+        }
+    }
+
+    pub(super) fn comparison(&mut self, op: Bin, a: Val, b: Val, v: Val) {
+        let out = self.output(v);
+        let cc = self.condition(op, a, b).unwrap();
+        self.give(v, out);
+        self.set(cc, out);
+        self.compare(a, b);
+    }
+
+    pub(super) fn slow_paths(&mut self) {
+        let mut slow = std::mem::take(&mut self.slow);
+        for path in &slow {
+            self.jump(None, wide(path.end));
+            self.slow_call(path);
+            let start = self.position();
+            for test in path.tests {
+                if test != 0 {
+                    self.patch(wide(test), start);
+                }
+            }
+        }
+        slow.clear();
+        self.slow = slow;
+    }
+}
+
+pub(crate) fn integer_routine(op: Bin, ty: Repr) -> Exact {
+    match op {
+        Bin::Add => Exact::Add,
+        Bin::Sub if ty == Repr::NAT => Exact::NatSub,
+        Bin::Sub => Exact::Sub,
+        Bin::Mul => Exact::Mul,
+        Bin::And => Exact::And,
+        Bin::Or => Exact::Or,
+        Bin::Xor => Exact::Xor,
+        Bin::Shl => Exact::Shl,
+        Bin::Shr => Exact::Shr,
+        _ => unreachable!("expected integer arithmetic"),
+    }
 }
