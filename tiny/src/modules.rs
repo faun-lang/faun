@@ -1,7 +1,7 @@
 //! Load each sibling once, and index it after the files that it imports.
 use crate::{
     Diagnostic, Emitter, Target,
-    check::{RECORD, Ty},
+    check::{RECORD, Ty, UNDECLARED},
     front,
     index::{Index, Prelude, SCHEMA, index},
     standard::{EXPORTS, MODULES, module},
@@ -32,6 +32,8 @@ pub(super) struct Package<'a> {
     library: u64,
     /// Whether errors in a set keep their fields.
     error_fields: bool,
+    /// The fields of each kind of record that no type declares.
+    undeclared: Vec<Vec<String>>,
 }
 
 struct File<'a> {
@@ -83,22 +85,31 @@ impl<'a> Package<'a> {
     }
 
     /// Run `emit` on the files. Few programs need the text of floats or read the
-    /// fields of errors in a set, so the first run leaves both out.
+    /// fields of errors in a set, so the first run leaves both out. Another run also
+    /// follows if a record has no declaration.
     pub(super) fn emit<T>(mut self, emit: impl Fn(&[Index<'_>]) -> Result<T>) -> Result<T> {
         loop {
             let files = self.index()?;
             let read = || files.iter().any(|f| f.error_fields.get());
             let result = (!read()).then(|| emit(&files));
             let (floats, fields) = (files[0].float_text.get(), read());
+            let record = files[0].undeclared.get().cloned();
             if let Some(result) = result
                 && !floats
                 && !fields
+                && record.is_none()
             {
                 return result;
             }
             drop(files);
             self.library |= u64::from(floats) << (MODULES.len() - 1);
             self.error_fields |= fields;
+            if let Some(record) = record {
+                if self.undeclared.len() == crate::wide(UNDECLARED) {
+                    return Err(Diagnostic::new("too many records without a declaration"));
+                }
+                self.undeclared.push(record);
+            }
         }
     }
 
@@ -336,7 +347,7 @@ impl<'a> Package<'a> {
     fn library(&self) -> Result<(Vec<Index<'_>>, Prelude<'_>, (usize, Ty))> {
         let count = crate::wide(self.library.count_ones());
         let mut scopes = Vec::with_capacity(1 + count + self.files.len());
-        scopes.push(Index::builtin());
+        scopes.push(Index::builtin(&self.undeclared));
         let mut next = (scopes[0].defs.len(), RECORD);
         let mut prelude = Prelude::default();
         prelude.error_fields = self.error_fields;

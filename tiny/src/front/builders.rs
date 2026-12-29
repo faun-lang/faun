@@ -79,7 +79,7 @@ impl<'a> Front<'a, '_> {
         self.whole_record(&mut fields, None, None)
     }
 
-    fn parameter_value(&mut self, arg: Arg, slot: Val) -> Option<Value> {
+    pub(super) fn parameter_value(&mut self, arg: Arg, slot: Val) -> Option<Value> {
         match arg {
             Arg::Data(t) => Some((slot, t)),
             Arg::Pair(a, b) => self.pair((slot, a), (slot + 1, b)),

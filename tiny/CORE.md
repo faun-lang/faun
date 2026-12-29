@@ -465,8 +465,11 @@ one new `a`. Updating both `a` and `a.b` is an error in either order.
 A [record builder](src/front/builders.rs), `f.{a: x, b: y, c: z}`, calls `f`
 twice. The first call pairs `x` and `y`, and the second makes the record from
 that pair and `z`. The index lists the record as a lambda with two parameters,
-and the lambda that makes a pair is in the built-in file. A file has to
-declare a record or a wrapper with the same fields, as for any other literal.
+and the lambda that makes a pair is in the built-in file.
+
+If no type declares the fields of a literal, the front end notes their names and
+stops. The [next run](src/modules.rs) has a generic record with those names, and
+each literal decides the types of its fields.
 
 The [builder](src/builder.rs) gives a record a value number and keeps
 its fields together in declaration order in the SSA operand array.

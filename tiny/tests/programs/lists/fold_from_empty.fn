@@ -1,0 +1,28 @@
+# The type of a list that a fold starts empty comes from its steps.
+Mark : [Mark(Nat), Blank].(
+  equals : (Mark, Mark) -> Bool
+)
+
+mark : Nat -> Result(Mark, [Large])
+mark(n) -> if n > 90 then Error(Large) else Ok(Mark(n))
+
+marks : List(Nat) -> Result(List(Mark), [Large])
+marks(ns) -> ns.try_fold([], |all, n| (
+  found = mark(n)?
+  if n == 0 then Ok(all) else Ok(all.append(found))
+))
+
+main!(host) -> (
+  n = host.args!().size()
+  ns = [n, 2, 2, 0]
+  host.println!("${marks(ns).map(.size()).ok_or(9)} ${marks([91, n]).map(.size()).ok_or(9)}")
+  words = ns.try_fold([], |all, i| if i > 90 then Error(Large) else Ok(all.append("${i}")))
+  host.println!(words.ok_or([]).join(","))
+  same = ns.fold([], |all, i| if all == [7] then all else all.append(i))
+  host.println!("${same}")
+  distinct = ns.fold([], |all, i| if all.contains(i) then all else all.append(i))
+  host.println!("${distinct}")
+  first = ns.try_fold([], |all, i| if all.get(0) == Ok(i) then Ok(all) else Ok(all.append(i)))
+  host.println!("${first.map(.sum()).ok_or(0)}")
+  host.exit!(0)
+)

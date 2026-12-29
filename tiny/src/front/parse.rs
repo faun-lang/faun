@@ -6,8 +6,9 @@ use super::{
 use crate::standard::{Op, ty};
 use crate::{
     check::{
-        BYTES, EMPTY, END_LIST, END_RECORD, F64, FAILED, INTS, LAST, NAT, PAIR, RANGE, RECORD,
-        ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, integer,
+        BYTES, EMPTY, END_LIST, END_RECORD, F64, FAILED, INTS, LAST, NAT, NUMS, PAIR, RANGE,
+        RECORD, ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64,
+        integer,
     },
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
@@ -79,11 +80,7 @@ impl<'a> Front<'a, '_> {
             return self.built(d);
         }
         if self.frame.tokens[d.start()].kind == TypeIdent {
-            let name = self.frame.tokens[d.start()].text(self.frame.file.source);
-            let Arg::Data(t) = self.args[self.instances[self.frame.id].args().start] else {
-                return None;
-            };
-            return self.converted((Val::new(0), t), self.frame.file.scalar(name));
+            return self.made(self.frame.tokens[d.start()].text(self.frame.file.source));
         }
         (self.frame.tokens[d.start()].kind == Ident).then_some(())?;
         if d.arity() == 0 {
@@ -455,6 +452,21 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    /// The type of a value before a method call, if it's a list without items or
+    /// one whose items have no type yet.
+    fn receiver(&mut self, (v, t): Value) -> Ty {
+        let root = self.types.root(t);
+        if root != EMPTY && !self.unknown(root) {
+            return t;
+        }
+        match self.peek_method(ty::LIST) {
+            Some(Op::Append) => EMPTY,
+            // Assume that the items are numbers.
+            Some(Op::Get | Op::Contains) if self.growing((v, root)) => NUMS,
+            _ => t,
+        }
+    }
+
     /// The fields and method calls after a value.
     pub(super) fn methods(&mut self, mut v: Value, next: u16) -> Option<Value> {
         while matches!(self.kind(), Dot | Question) {
@@ -463,11 +475,7 @@ impl<'a> Front<'a, '_> {
                 v = self.attempt(v)?;
                 continue;
             }
-            let t = self.types.root(v.1);
-            if self.unknown(t) && self.peek_method(ty::LIST) == Some(Op::Append) {
-                // A list that no use has given an item yet.
-                v.1 = EMPTY;
-            }
+            v.1 = self.receiver(v);
             if let Some(value) = self.derived_method(v, next)? {
                 v = value;
                 continue;
@@ -932,10 +940,8 @@ impl<'a> Front<'a, '_> {
             }
             self.frame.at = start;
         }
-        let f = &self.frame;
         if self.kind() == TypeIdent
-            && matches!(f.tokens[f.at + 1].kind, Comma | RParen)
-            && let Some(def) = self.wrapper()
+            && let Some(def) = self.maker()
         {
             return Some(Arg::Callback(def));
         }

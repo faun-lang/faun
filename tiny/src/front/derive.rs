@@ -192,6 +192,12 @@ impl<'a> Front<'a, '_> {
             return Some(self.same_error(a.0, b.0));
         }
         let (a, b) = (self.boxed(a)?, self.boxed(b)?);
+        // Such a list has the type of the other one.
+        let types = [
+            if self.growing(a) { b.1 } else { a.1 },
+            if self.growing(b) { a.1 } else { b.1 },
+        ];
+        let (a, b) = ((a.0, types[0]), (b.0, types[1]));
         let types = [self.types.root(a.1), self.types.root(b.1)];
         if types.into_iter().any(scalar) || !self.composite(types[0]) && types[0] > LAST {
             return Some(self.arithmetic(Bin::Eq, a, b)?.0);
