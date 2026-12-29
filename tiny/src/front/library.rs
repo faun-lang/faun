@@ -11,14 +11,17 @@ use crate::{
 use faun_syntax::lex::Kind::*;
 use std::cell::OnceCell;
 
-pub(super) type Library = OnceCell<Vec<OnceCell<Box<Index<'static>>>>>;
+// An ordinary program calls only a few of the library's definitions.
+const GROUP: usize = 64;
+type Slots = [OnceCell<Box<Index<'static>>>; GROUP];
+pub(super) type Library = [OnceCell<Box<Slots>>; STANDARD.len().div_ceil(GROUP)];
 
 impl Front<'_, '_> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
         let i = usize::from(entry.slot.checked_sub(1)?);
-        let slots = self
-            .library
-            .get_or_init(|| (0..STANDARD.len()).map(|_| OnceCell::new()).collect());
+        let group =
+            self.library[i / GROUP].get_or_init(|| Box::new([const { OnceCell::new() }; GROUP]));
+        let slot = &group[i % GROUP];
         let packed = match entry.key() {
             "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),
             "f64.sine_moderate" | "f64.cosine_moderate" | "f64.sine_large" | "f64.cosine_large" => {
@@ -44,7 +47,7 @@ impl Front<'_, '_> {
             let def = *file.names.get(name)?;
             (file, def)
         } else {
-            if let Some(f) = slots[i].get() {
+            if let Some(f) = slot.get() {
                 return DefId::new(f.base);
             }
             let mut file = Index::library(entry, base)?;
@@ -52,7 +55,7 @@ impl Front<'_, '_> {
             (file, DefId::new(base)?)
         };
         self.heads.resize(base + file.defs.len(), 0);
-        self.files.push(slots[i].get_or_init(|| Box::new(file)));
+        self.files.push(slot.get_or_init(|| Box::new(file)));
         Some(def)
     }
 

@@ -265,9 +265,10 @@ source once. The [catalogue](build/catalogue.rs) uses the prelude imports and
 data declarations to find the type and constructor names for native
 representations. It packs the library clauses, signatures, lambda spans
 and facts into the compiler. Each entry gives the slot for its index.
-A cold compile fills that slot on the first ordinary call and appends a
-reference to the same file list used for program sources. It reads no
-library files and writes no cache.
+The first ordinary call fills the slot and appends a reference to the
+file list used for program sources. Slots are allocated in groups of 64,
+so a single call needs only one group. The compiler reads no library
+files and writes no cache.
 
 For a supported pure method, the checker can call the Faun definition
 directly. It lexes just the requested clauses and uses their precomputed

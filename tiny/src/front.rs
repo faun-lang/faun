@@ -248,7 +248,7 @@ pub(super) fn check(
         .get("main!")
         .filter(|&&id| id.index().wrapping_sub(file.base) < file.defs.len())
         .ok_or("missing main!")?;
-    let library = library::Library::default();
+    let library = [const { OnceCell::new() }; _];
     let layouts = Layouts {
         declared: OnceCell::new(),
         shapes: [const { OnceCell::new() }; crate::check::UNDECLARED],
