@@ -34,3 +34,9 @@ main!(h) -> (
   xs.append(4)
   h.exit!(U8.wrap(xs.size()))
 )
+
+# error: this expression's result is discarded at main.fn:2:3
+main!(h) -> (
+  h.args!().size()
+  h.exit!(0)
+)

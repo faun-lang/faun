@@ -228,8 +228,7 @@ struct Front<'a, 's> {
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
     program: Program,
-    emitter: &'s mut dyn Emitter,
-    unreachable: bool,
+    emitter: Option<&'s mut dyn Emitter>,
 }
 
 struct Layouts<'a> {
@@ -326,8 +325,7 @@ impl<'a, 's> Front<'a, 's> {
             spare: vec![],
             deferred: vec![],
             program: Program::default(),
-            emitter,
-            unreachable: false,
+            emitter: Some(emitter),
         }
     }
 
@@ -352,7 +350,7 @@ impl<'a, 's> Front<'a, 's> {
     // When a function has no caller its signature can still supply the arguments.
     fn unused(&mut self) -> Option<()> {
         let start = self.instances.len();
-        self.unreachable = true;
+        self.emitter = None;
         let mut args = std::mem::take(&mut self.spill);
         for n in 0..self.sources {
             let file = self.files[n];
@@ -407,9 +405,10 @@ impl<'a, 's> Front<'a, 's> {
                     id = first;
                     continue;
                 }
+                let emitter = self.emitter.as_deref_mut()?;
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
                     body.resolve(&mut self.types, Resolution::Defer)
-                        .map(|ssa| self.program.add(*id, ssa, self.emitter))
+                        .map(|ssa| self.program.add(*id, ssa, emitter))
                         .is_some()
                 }) {
                     self.spare.push(body);
@@ -420,7 +419,7 @@ impl<'a, 's> Front<'a, 's> {
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
-                self.program.add(id, ssa, self.emitter);
+                self.program.add(id, ssa, self.emitter.as_deref_mut()?);
             }
         }
         self.unused()
@@ -788,8 +787,11 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn emit(&mut self, id: usize) {
+        let Some(emitter) = self.emitter.as_deref_mut() else {
+            return;
+        };
         if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
-            self.program.add(id, ssa, self.emitter);
+            self.program.add(id, ssa, emitter);
         } else {
             let next = self.spare.pop().unwrap_or_default();
             self.deferred
@@ -838,12 +840,10 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.list(v, item);
             }
         }
-        if !self.unreachable {
-            if self.ssa.suffixes {
-                self.walk(id);
-            }
-            self.emit(id);
+        if self.ssa.suffixes && self.emitter.is_some() {
+            self.walk(id);
         }
+        self.emit(id);
         self.locals.truncate(self.frame.base);
         self.known.truncate(self.frame.known);
         self.members.truncate(members);

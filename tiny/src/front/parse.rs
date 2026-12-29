@@ -328,7 +328,6 @@ impl<'a> Front<'a, '_> {
         input: &mut Option<(&'a str, Val)>,
     ) -> Option<()> {
         let base = self.locals.len();
-        let start = self.frame.at;
         let mut failed = Failed::default();
         let value = if let Some((name, stream)) = input.take() {
             let value = self.close_after(name, stream)?;
@@ -352,15 +351,6 @@ impl<'a> Front<'a, '_> {
             let (yes, code, no) = self.required(value, failed, base, |f| f.exit(host))?;
             exits.push((Val::NONE, yes, code, no));
         } else {
-            // The grammar diagnoses a discarded expression. Printing and
-            // each! return the empty tuple. A write can return a status.
-            if value.1 != crate::check::TUPLES
-                && !self.frame.tokens[start..self.frame.at]
-                    .iter()
-                    .any(|t| matches!(t.kind, EffectIdent | Question))
-            {
-                return None;
-            }
             self.decided(value, &failed, base)?;
         }
         Some(())
@@ -1406,16 +1396,16 @@ impl Front<'_, '_> {
 impl Bin {
     pub(crate) fn fold(self, a: i64, b: i64) -> Option<i64> {
         let n = match self {
-            Bin::Add => a.checked_add(b),
-            Bin::Sub => a.checked_sub(b),
-            Bin::Mul => a.checked_mul(b),
-            Bin::Div => Some(a.checked_div_euclid(b).unwrap_or(0)),
-            Bin::Rem => Some(a.checked_rem_euclid(b).unwrap_or(a)),
-            Bin::And => Some(a & b),
-            Bin::Or => Some(a | b),
-            Bin::Xor => Some(a ^ b),
-            Bin::Shl if b < 61 => a.checked_mul(1 << b),
-            Bin::Shr => Some(if b < 64 { a >> b } else { 0 }),
+            Self::Add => a.checked_add(b),
+            Self::Sub => a.checked_sub(b),
+            Self::Mul => a.checked_mul(b),
+            Self::Div => Some(a.checked_div_euclid(b).unwrap_or(0)),
+            Self::Rem => Some(a.checked_rem_euclid(b).unwrap_or(a)),
+            Self::And => Some(a & b),
+            Self::Or => Some(a | b),
+            Self::Xor => Some(a ^ b),
+            Self::Shl if (0..61).contains(&b) => a.checked_mul(1 << b),
+            Self::Shr if b >= 0 => Some(if b < 64 { a >> b } else { 0 }),
             _ => None,
         }?;
         (-SMALL..SMALL).contains(&n).then_some(n)

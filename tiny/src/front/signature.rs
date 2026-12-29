@@ -156,10 +156,8 @@ impl<'a> Front<'a, '_> {
             Type::Data(t) => Some(Ty::from(t)),
             Type::Record => {
                 let t = self.types.layout(actual?);
-                if self.declared_type(t).is_some() || !(RECORD..=END_RECORD).contains(&t) {
-                    return self.types.fail("expected a record");
-                }
-                actual
+                (self.declared_type(t).is_none() && (RECORD..=END_RECORD).contains(&t))
+                    .then_some(actual?)
             }
             Type::Variable(name, list) => {
                 let i = usize::from(name);

@@ -573,8 +573,7 @@ impl<'a> Front<'a, '_> {
             return Some(first);
         }
         let mut all = vec![first];
-        let mut blocks = vec![];
-        let mut names = vec![];
+        let (mut blocks, mut names) = (vec![], vec![]);
         let mut known = usize::MAX;
         loop {
             self.rests()?;

@@ -612,7 +612,11 @@ impl<'a> Index<'a> {
         }
         self.declare(d, signature.take(), guarded || d.matched())
             .ok()?;
-        if d.matched() {
+        // Only effects can discard a value. The grammar distinguishes
+        // a call on its own from a call somewhere in its arguments.
+        if d.matched()
+            || self.tokens[d.start()].kind == EffectIdent && self.tokens[i + 1].kind == LParen
+        {
             self.defs.last_mut()?.end = 0;
         }
         Some(guard)
@@ -654,10 +658,7 @@ impl<'a> Index<'a> {
         for body in skip.iter().chain(once(&(tokens.len()..0))) {
             for i in start..body.start {
                 let (at, parameters) = match tokens[i].kind {
-                    Colon => {
-                        let Some((at, count)) = sum(i) else { continue };
-                        (at, Some(count))
-                    }
+                    Colon if let Some((at, count)) = sum(i) => (at, Some(count)),
                     Eq if i > start
                         && tokens[i - 1].kind == TypeIdent
                         && tokens[i + 1].kind == LBracket
@@ -1156,6 +1157,18 @@ impl<'a> Index<'a> {
         if !d.params.is_empty() && self.grows(ty, first) {
             return Err(self.at(d.span, "recursive type grows at each step"));
         }
+        self.add_methods(batch, cursor, d, ty)
+    }
+
+    fn add_methods(
+        &mut self,
+        batch: &mut Batch<'a, '_>,
+        cursor: &mut usize,
+        d: ast::DataDecl,
+        ty: Ty,
+    ) -> Result<(), Diagnostic> {
+        let tree = batch.tree;
+        let name = d.name.text(self.source);
         // Methods share the file's definition IDs with ordinary functions.
         self.methods.push(Methods {
             name,
@@ -1412,10 +1425,9 @@ impl<'a> Index<'a> {
                 .any(|&p| !matches!(batch.tree[p], Pattern::Bind(_) | Pattern::Wild(_)));
         if clause.name.is_effect(source) {
             let name = clause.name.text(source);
-            let same = self
-                .defs
-                .last()
-                .is_some_and(|f| self.tokens[f.start()].text(source) == name);
+            let same = self.defs.last().is_some_and(|f| {
+                f.end() == d.start() && self.tokens[f.start()].text(source) == name
+            });
             if same || more || sig.is_some() {
                 self.check_callbacks(batch, same, patterns, sig)?;
             }
@@ -1435,6 +1447,16 @@ impl<'a> Index<'a> {
             batch.signed.push((def, clause));
         }
         Ok(more)
+    }
+
+    // A second arrow means a callback. Like a type variable, it needs
+    // the body in the same syntax batch as its signature.
+    fn needs_body(&self, head: &[Token]) -> bool {
+        let mut arrows = 0;
+        head.iter().any(|t| {
+            arrows += u8::from(t.kind == Arrow);
+            t.kind == Ident || arrows > 1 && !self.in_library()
+        })
     }
 
     fn declare(
@@ -1469,16 +1491,7 @@ impl<'a> Index<'a> {
             }
         }
         if scan {
-            // A second arrow means a callback. Like a type variable, it
-            // needs the body in the same syntax batch as its signature.
-            let head = &self.tokens[first..d.start()];
-            let mut arrows = 0;
-            if d.signature != u32::MAX
-                || !head[1..].iter().any(|t| {
-                    arrows += u8::from(t.kind == Arrow);
-                    t.kind == Ident || arrows > 1 && !self.in_library()
-                })
-            {
+            if d.signature != u32::MAX || !self.needs_body(&self.tokens[first + 1..d.start()]) {
                 d.end = narrow(self.tokens.len() - 1);
             }
         } else {

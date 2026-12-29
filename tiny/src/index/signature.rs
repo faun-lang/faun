@@ -800,15 +800,19 @@ impl<'a> Index<'a> {
             }
         }
         (!terminal || vars.is_empty()).then_some(())?;
+        self.mark_signature(def, vars, terminal);
         let start = (start + 1).try_into().ok()?;
-        // A hole alone tells us nothing about the operations its caller allows.
-        def.patterns |= u8::from(!vars.is_empty()) * super::GENERIC;
-        let known = vars.is_empty() || vars.iter().any(|&n| n != "_");
-        def.patterns |= u8::from(known && !terminal && !self.in_library()) * super::CHECK;
         if !sig.constraints.is_empty() {
             let bounds = self.requirements(tree, &tree[sig.constraints], std::mem::take(vars));
             self.bounded.push((start, bounds));
         }
         Some(start)
+    }
+
+    fn mark_signature(&self, def: &mut Def, vars: &[&str], terminal: bool) {
+        // A hole alone tells us nothing about the operations its caller allows.
+        def.patterns |= u8::from(!vars.is_empty()) * super::GENERIC;
+        let known = vars.is_empty() || vars.iter().any(|&n| n != "_");
+        def.patterns |= u8::from(known && !terminal && !self.in_library()) * super::CHECK;
     }
 }
