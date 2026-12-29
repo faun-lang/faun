@@ -243,7 +243,7 @@ impl Live {
     }
 }
 
-/// Four masks for 64 values. The builder already indexed reads and jumps.
+/// Four masks for 64 values. The builder already indexed the reads.
 #[derive(Default)]
 struct Group {
     literals: u64,
@@ -373,19 +373,26 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
-    fn path(&self, mut v: Val) -> (Val, usize, bool) {
+    fn path(&self, mut v: Val) -> (Val, usize, bool, Val) {
         let mut depth = 0;
         let mut item = false;
-        while let Some((parent, key, _)) = self.parent(v) {
-            item |= key.is_none();
+        let mut replaced = Val::NONE;
+        while let Some((parent, key, i)) = self.parent(v) {
+            if key.is_none() {
+                item = true;
+                if self.live.hole == Some((parent, i)) {
+                    replaced = parent;
+                }
+            }
             v = parent;
             depth += 1;
         }
-        (v, depth, item)
+        (v, depth, item, replaced)
     }
 
-    /// Two paths from the same root may read the same field at different sites.
-    fn compare_paths(&self, mut a: Val, mut b: Val, left: usize, right: usize) -> (bool, bool) {
+    /// After aligning two paths from the same root, only different
+    /// fields can rule out an alias. Two indices might be equal.
+    fn overlaps(&self, mut a: Val, mut b: Val, left: usize, right: usize) -> bool {
         for _ in right..left {
             a = self.parent(a).unwrap().0;
         }
@@ -396,11 +403,11 @@ impl<'p, 's> Scan<'p, 's> {
             let (first, i, _) = self.parent(a).unwrap();
             let (second, j, _) = self.parent(b).unwrap();
             if i != j {
-                return (false, false);
+                return false;
             }
             (a, b) = (first, second);
         }
-        (left <= right, right <= left)
+        true
     }
 
     /// Find what to mark.
@@ -523,75 +530,34 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
-    /// Whether a value comes from the item that the hole replaces.
-    fn replaced(&self, mut v: Val) -> bool {
-        let Some((list, at)) = self.live.hole else {
-            return false;
-        };
-        while let Some((base, key, i)) = self.parent(v) {
-            if key.is_none() && base == list {
-                return i == at;
-            }
-            v = base;
-        }
-        false
-    }
-
-    /// Whether one place can contain another, and the other way around.
-    fn relation(&self, a: Val, b: Val) -> (bool, bool) {
-        let (first, left, _) = self.path(a);
-        let (second, right, _) = self.path(b);
-        if first == second {
-            self.compare_paths(a, b, left, right)
-        } else {
-            (false, false)
-        }
-    }
-
-    /// Whether later code can reach a value through another one, and the
-    /// values inside it that later code still has.
-    fn conflicts(&mut self, v: Val) -> (bool, usize) {
-        // Use the end of the live sets until we know which values to mark.
+    /// Give the caller's last use to the new owner. If the program
+    /// keeps a field of that value, the field itself becomes shared.
+    fn consume(&mut self, v: Val, how: Use) -> (bool, usize) {
+        let (root, depth, item, replaced) = self.path(v);
         let inside = self.found.saved.len();
-        let mut found = false;
+        let mut shared = self.live.places.0.iter().any(|&x| {
+            let (other, level, ..) = self.path(x);
+            root == other && self.overlaps(v, x, depth, level)
+        });
         for &x in &self.live.values.0 {
-            let (outside, within) = self.relation(x, v);
-            if outside {
-                let hole = self.live.hole.is_some_and(|h| h.0 == x);
-                found |= !(hole && self.replaced(v));
+            let (other, level, ..) = self.path(x);
+            if root == other && x != replaced && self.overlaps(v, x, depth, level) {
+                shared |= depth >= level;
+                if depth <= level && v != x {
+                    self.found.saved.push(x);
+                }
             }
-            if within && x != v {
-                self.found.saved.push(x);
-            }
         }
-        found |= self
-            .live
-            .places
-            .0
-            .iter()
-            .any(|&x| self.relation(x, v) != (false, false));
-        (found, inside)
-    }
-
-    /// Whether the function can give away a value without marking it. A
-    /// parameter that would allow this should come from the caller for good.
-    fn moves(&mut self, v: Val, found: bool, how: Use) -> bool {
-        if found {
-            return false;
+        if shared || self.found.groups[root.index() / 64].foreign & root.bit() != 0 {
+            return (false, inside);
         }
-        let (root, _, item) = self.path(v);
-        let g = &mut self.found.groups[root.index() / 64];
-        if g.foreign & root.bit() != 0 {
-            return false;
-        }
-        let wanted = !item && (how == Use::Give || v == root);
         if root.index() >= self.ssa.arity() {
-            return true;
+            return (true, inside);
         }
-        if wanted && root.index() < 128 {
+        if !item && (how == Use::Give || v == root) && root.index() < 128 {
             self.mask |= 1 << root.index();
         }
-        self.takes(root.index())
+        (self.takes(root.index()), inside)
     }
 
     const fn takes(&mut self, i: usize) -> bool {
@@ -607,8 +573,8 @@ impl<'p, 's> Scan<'p, 's> {
         if v == Val::NONE || !self.tracked(v) {
             return;
         }
-        let (found, inside) = self.conflicts(v);
-        if self.moves(v, found, how) {
+        let (moves, inside) = self.consume(v, how);
+        if moves {
             self.moved(v);
         } else {
             self.share(at, v, Val::NONE);
@@ -764,8 +730,7 @@ impl<'p, 's> Scan<'p, 's> {
         if !self.tracked(list) {
             return;
         }
-        let (found, inside) = self.conflicts(list);
-        let moves = self.moves(list, found, Use::Give);
+        let (moves, inside) = self.consume(list, Use::Give);
         let own = self.program.layouts.items(self.ssa, list);
         if let Some(op) = change {
             if moves {
