@@ -12,6 +12,7 @@
 # input: "ok\n\xf0\x80\x80\x80\nlater"
 # input: "ok\n\xf4\x90\x80\x80\nlater"
 # input: "ok\n\xff\nlater"
+# input: "é 12345678\x80\nlater"
 main!(host) -> (
   done = host.stdin.map_lines!(host.stdout, |line| line)
   host.exit!(if done.is_ok() then 0 else 1)
