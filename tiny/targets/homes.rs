@@ -1,7 +1,7 @@
 //! Give each value one home for its whole life while walking a function
 //! backwards. The first use met is the last to run, so a register is taken
 //! there and is free again above the definition.
-use crate::emit::{ARGS, REGS};
+use crate::emit::{ARGS, Mask, REGS, SPARE};
 use faun_tiny::ssa::{Inst, Repr, Ssa, Val};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -11,7 +11,7 @@ pub(super) enum Loc {
     None,
     Reg(u8),
     Double(u8),
-    /// An offset from x29.
+    /// An offset from the frame pointer.
     Slot(i32),
     /// A constant that can fit an instruction.
     Num(i32),
@@ -20,12 +20,14 @@ pub(super) enum Loc {
 }
 const _: () = assert!(size_of::<Loc>() == 8);
 
-/// Masks number 32 general registers, then 32 for doubles.
+// The low half of a mask holds general registers. The high half holds doubles.
+const BANK: u8 = if Mask::BITS == 32 { 16 } else { 32 };
+
 impl Loc {
     pub(super) const fn register(self) -> Option<u8> {
         match self {
             Self::Reg(r) => Some(r),
-            Self::Double(x) => Some(x + 32),
+            Self::Double(x) => Some(x + BANK),
             _ => None,
         }
     }
@@ -42,12 +44,12 @@ struct Home {
 pub(super) struct Homes {
     values: Vec<Home>,
     pub(super) wide: Vec<i64>,
-    free: u64,
+    free: Mask,
     pub(super) frame: i32,
 }
 
-pub(super) const DOUBLES: u64 = 0xffff_fffc << 32; // d0 and d1 are scratch
-pub(super) const WORDS: u64 = {
+pub(super) const DOUBLES: Mask = !3 << BANK; // The first two are scratch.
+pub(super) const WORDS: Mask = {
     let (mut mask, mut i) = (0, 0);
     while i < REGS.len() {
         mask |= 1 << REGS[i];
@@ -55,9 +57,6 @@ pub(super) const WORDS: u64 = {
     }
     mask
 };
-
-/// The registers that each loop keeps for its own values.
-const SPARE: u32 = 12;
 
 /// Where the caller puts an argument.
 pub(super) fn argument(i: usize, double: bool) -> Loc {
@@ -109,7 +108,7 @@ impl Homes {
     }
 
     /// The registers that hold values below this point.
-    pub(super) const fn held(&self) -> u64 {
+    pub(super) const fn held(&self) -> Mask {
         !self.free & (WORDS | DOUBLES)
     }
 
@@ -203,14 +202,14 @@ impl Homes {
         } else if open >> hint & 1 != 0 {
             hint
         } else if open != 0 {
-            63 - u8::try_from(open.leading_zeros()).unwrap()
+            u8::try_from(open.ilog2()).unwrap()
         } else {
             return self.spill(v);
         };
-        let loc = if r < 32 {
+        let loc = if r < BANK {
             Loc::Reg(r)
         } else {
-            Loc::Double(r - 32)
+            Loc::Double(r - BANK)
         };
         self.values[v.index()].loc = loc;
         self.free &= !(1 << r);

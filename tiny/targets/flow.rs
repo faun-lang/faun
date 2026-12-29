@@ -1,0 +1,229 @@
+//! Emit blocks from last to first. Each target provides its own branches,
+//! stack frame, instruction selection and register moves.
+use super::{Code, Homes, Insts, LESS, Loc, argument};
+use faun_tiny::ssa::{Bin, BlockId, End, Inst, Ssa, Val};
+
+/// A loop, from its last block until its header is written.
+pub(super) struct Loop {
+    header: usize,
+    body: usize,
+    /// The jump back to its body.
+    back: usize,
+    /// Where its parameters start in `Code::arrivals`.
+    arrivals: usize,
+}
+
+impl Code {
+    pub(super) fn body(&mut self, f: &Ssa) {
+        self.homes.begin(f);
+        self.labels.resize(f.blocks.len(), 0);
+        for (index, block) in f.blocks.iter().enumerate().rev() {
+            if index > 0 && self.skips(f, index) {
+                self.labels[index] = self.position();
+                continue;
+            }
+            self.block(f, index);
+            if self.loops.last().is_some_and(|l| l.body == index) {
+                self.enter(f);
+            }
+            // Nothing needs a register above the entry block.
+            if index > 0 {
+                for p in block.params() {
+                    self.homes.release(self.homes.loc(p));
+                }
+            }
+            if let Some(l) = self.loops.pop_if(|l| l.header == index) {
+                self.arrivals.truncate(l.arrivals);
+            }
+            self.labels[index] = self.position();
+        }
+        debug_assert!(self.frame || self.homes.frame == 0);
+        for (i, p) in f.blocks[0].params().enumerate() {
+            self.queue(self.homes.loc(p), argument(i, self.homes.double(p)));
+        }
+        self.shuffle();
+        if self.frame {
+            self.prologue();
+        }
+    }
+
+    /// Whether jumps skip a block, because it only forwards its values.
+    fn skips(&self, f: &Ssa, index: usize) -> bool {
+        let block = &f.blocks[index];
+        f.forwards(block)
+            && match block.end {
+                // Only a branch can go to a block without parameters. The code
+                // that follows then has to be what the block jumps to.
+                End::Jump(to, _) => {
+                    to.index() > index
+                        && (!block.params.is_empty() || self.falls_through(destination(f, to)))
+                }
+                _ => true,
+            }
+    }
+
+    // Emit the terminator first. A branch can consume a comparison, and
+    // a return can consume a call. Emit the instructions that remain.
+    fn block(&mut self, f: &Ssa, index: usize) {
+        let block = &f.blocks[index];
+        let code = &f.code[block.range()];
+        let code = match block.end {
+            End::Return(args) => self.leave(f, code, f.args(args)),
+            End::Branch(test, yes, no) => self.branch(index, code, test, yes, destination(f, no)),
+            End::Jump(to, args) => {
+                let to = destination(f, to);
+                let target = &f.blocks[to.index()];
+                if matches!(target.end, End::Return(_)) && f.forwards(target) {
+                    self.leave(f, code, f.args(args))
+                } else {
+                    self.edge(f, index, to, f.args(args));
+                    code
+                }
+            }
+        };
+        for i in (0..code.len()).rev() {
+            self.instruction(f, code, i);
+        }
+    }
+
+    fn branch<'a>(
+        &mut self,
+        index: usize,
+        code: Insts<'a>,
+        test: Val,
+        yes: BlockId,
+        no: BlockId,
+    ) -> Insts<'a> {
+        if yes.index() != index + 1 {
+            self.jump(None, self.labels[yes.index()]);
+        }
+        // Use the flags directly when nothing else needs the result.
+        if let Some((&(v, Inst::Binary(op, a, b)), before)) = code.split_last()
+            && v == test
+            && self.homes.loc(v) == Loc::None
+            && let Some(cc) = self.condition(op, a, b)
+        {
+            self.jump(Some(cc ^ 1), self.labels[no.index()]);
+            self.homes.read(a, 0);
+            self.homes.read(b, 0);
+            self.compare(a, b);
+            return before;
+        }
+        self.jump_if_zero(test, self.labels[no.index()]);
+        code
+    }
+
+    /// Whether the code written last, which runs next, belongs to a block.
+    fn falls_through(&self, to: BlockId) -> bool {
+        self.labels[to.index()] == self.position()
+    }
+
+    fn edge(&mut self, f: &Ssa, index: usize, to: BlockId, values: &[Val]) {
+        let target = &f.blocks[to.index()];
+        if to.index() < index {
+            return self.repeat(f, index, to.index(), values);
+        }
+        if !self.falls_through(to) {
+            self.jump(None, self.labels[to.index()]);
+        }
+        for (p, &v) in target.params().zip(values) {
+            let to = self.homes.loc(p);
+            if to != Loc::None {
+                let from = self.homes.read(v, to.register().unwrap_or(0));
+                self.queue(to, from);
+            }
+        }
+        self.shuffle();
+    }
+
+    // End a loop by testing for its next step. The exit follows this block.
+    fn repeat(&mut self, f: &Ssa, index: usize, header: usize, values: &[Val]) {
+        let target = &f.blocks[header];
+        let (&[(_, Inst::Binary(Bin::Lt, count, bound))], End::Branch(_, body, _)) =
+            (&f.code[target.range()], target.end)
+        else {
+            unreachable!("expected a counted loop");
+        };
+        let first = target.params().next().unwrap();
+        let used = self.loop_inputs(f, header, index, first);
+        let arrivals = self.arrivals.len();
+        arrive(&mut self.homes, first, values, used, &mut self.arrivals);
+        let back = self.back(Some(LESS));
+        self.loops.push(Loop {
+            header,
+            body: body.index(),
+            back,
+            arrivals,
+        });
+        let [count, bound] = [count, bound].map(|v| {
+            if v < first {
+                self.homes.loc(v)
+            } else {
+                self.arrivals[arrivals + v.index() - first.index()]
+            }
+        });
+        self.compare_words(count, bound);
+        for (i, &v) in values.iter().enumerate() {
+            self.queue(self.arrivals[arrivals + i], self.homes.loc(v));
+        }
+        self.shuffle();
+    }
+
+    fn loop_inputs(&mut self, f: &Ssa, header: usize, index: usize, first: Val) -> u32 {
+        let params = f.blocks[header].params.len();
+        // Values from outside need the same register in the whole loop.
+        // Parameters that nothing reads need none.
+        let mut used = 0_u32;
+        let homes = &mut self.homes;
+        f.inputs(header, index, |v| {
+            match v.index().checked_sub(first.index()) {
+                None => homes.outside(v),
+                Some(p) if p < params => used |= 1 << p.min(31),
+                Some(_) => {}
+            }
+        });
+        used
+    }
+
+    // At the top of a loop's body, move its parameters from where they arrive.
+    fn enter(&mut self, f: &Ssa) {
+        let l = self.loops.last().unwrap();
+        let (header, back, start) = (l.header, l.back, l.arrivals);
+        for (i, p) in (start..).zip(f.blocks[header].params()) {
+            let home = self.homes.loc(p);
+            self.homes.release(home);
+            self.queue(home, self.arrivals[i]);
+        }
+        for (i, p) in (start..).zip(f.blocks[header].params()) {
+            self.homes.occupy(self.arrivals[i]);
+            self.homes.set(p, self.arrivals[i]);
+        }
+        self.shuffle();
+        self.patch(back, self.position());
+    }
+}
+
+// Choose where jumps back put the parameters from `first`, if they're used.
+fn arrive(homes: &mut Homes, first: Val, values: &[Val], used: u32, arrivals: &mut Vec<Loc>) {
+    let start = arrivals.len();
+    for (i, &v) in values.iter().enumerate() {
+        let p = first + i;
+        let to = if used >> i.min(31) & 1 != 0 || homes.loc(p) != Loc::None {
+            homes.arrive(p, v, v >= first + values.len(), &arrivals[start..])
+        } else {
+            Loc::None
+        };
+        arrivals.push(to);
+    }
+}
+
+// Follow joins that only forward their values.
+fn destination(f: &Ssa, mut target: BlockId) -> BlockId {
+    loop {
+        let block = &f.blocks[target.index()];
+        match block.end {
+            End::Jump(next, _) if next > target && f.forwards(block) => target = next,
+            _ => return target,
+        }
+    }
+}

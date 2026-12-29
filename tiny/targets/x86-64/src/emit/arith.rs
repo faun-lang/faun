@@ -25,7 +25,7 @@ impl Code {
     // A small constant, a general register or a slot. Others go through r14.
     const fn source(loc: Loc) -> Loc {
         match loc {
-            Loc::Wide(_) | Loc::Xmm(_) => Loc::Reg(R14),
+            Loc::Wide(_) | Loc::Double(_) => Loc::Reg(R14),
             loc => loc,
         }
     }
@@ -64,8 +64,8 @@ impl Code {
         let (x, y) = (self.homes.loc(a), self.homes.loc(b));
         if self.homes.double(a) {
             self.external(0xe8, host(Host::CompareF64));
-            self.copy(Loc::Xmm(1), y);
-            self.copy(Loc::Xmm(0), x);
+            self.copy(Loc::Double(1), y);
+            self.copy(Loc::Double(0), x);
         } else if self.homes.small(a) || self.homes.small(b) {
             self.compare_words(x, y);
         } else {
@@ -249,7 +249,7 @@ impl Code {
 
     const fn double(loc: Loc, scratch: u8) -> u8 {
         match loc {
-            Loc::Xmm(x) => x,
+            Loc::Double(x) => x,
             _ => scratch,
         }
     }
@@ -257,7 +257,7 @@ impl Code {
     // An XMM register, a slot or a constant. General registers go through xmm1.
     const fn double_source(loc: Loc) -> Loc {
         match loc {
-            Loc::Reg(_) => Loc::Xmm(1),
+            Loc::Reg(_) => Loc::Double(1),
             loc => loc,
         }
     }
@@ -268,7 +268,7 @@ impl Code {
         let (from, mut a, mut b) = (a, self.homes.loc(a), self.homes.loc(b));
         let opcode = match op {
             Bin::To => {
-                self.copy(home, Loc::Xmm(out));
+                self.copy(home, Loc::Double(out));
                 let end = self.out.position();
                 let slot = matches!(a, Loc::Slot(_));
                 let rm = if slot {
@@ -283,7 +283,7 @@ impl Code {
                 self.copy(rm, a);
                 if !self.homes.small(from) {
                     let test = self.check(a);
-                    self.leave_fast(Exact::Double, [a, a], Loc::Xmm(out), end, [test, 0]);
+                    self.leave_fast(Exact::Double, [a, a], Loc::Double(out), end, [test, 0]);
                 }
                 return;
             }
@@ -298,9 +298,9 @@ impl Code {
         }
         let right = Self::double_source(b);
         let x = if b == home && a != home { 0 } else { out };
-        self.copy(home, Loc::Xmm(x));
+        self.copy(home, Loc::Double(x));
         self.sse(0xf2, opcode, x, self.rm(right));
-        self.copy(Loc::Xmm(x), a);
+        self.copy(Loc::Double(x), a);
         self.copy(right, b);
     }
 }

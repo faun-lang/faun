@@ -101,7 +101,7 @@ impl Code {
     /// A value's home as an operand.
     pub(super) fn rm(&self, loc: Loc) -> Rm {
         match loc {
-            Loc::Reg(r) | Loc::Xmm(r) => Rm::Reg(r),
+            Loc::Reg(r) | Loc::Double(r) => Rm::Reg(r),
             Loc::Slot(n) => Rm::Mem(RBP, n),
             Loc::Num(n) => Rm::Const(n.into()),
             Loc::Wide(i) => Rm::Const(self.homes.wide[wide(i)]),
@@ -310,14 +310,14 @@ impl Code {
             (Loc::None, _) => {}
             (Loc::Reg(r), Loc::Num(n)) => self.number(r, n.into()),
             (Loc::Reg(r), Loc::Wide(i)) => self.number(r, self.homes.wide[wide(i)]),
-            (Loc::Reg(r), Loc::Xmm(x)) => self.movq(0x7e, x, r),
+            (Loc::Reg(r), Loc::Double(x)) => self.movq(0x7e, x, r),
             (Loc::Reg(r), _) => self.op(LOAD, r, self.rm(from)),
             (_, Loc::Reg(r)) if matches!(to, Loc::Slot(_)) => self.op(STORE, r, self.rm(to)),
-            (Loc::Xmm(x), Loc::Reg(r)) => self.movq(0x6e, x, r),
-            (Loc::Xmm(x), Loc::Xmm(y)) => self.encode(0x40, 0x0f28, x, Rm::Reg(y)),
-            (Loc::Xmm(x), Loc::Num(0)) => self.encode(0x40, 0x0f57, x, Rm::Reg(x)),
-            (Loc::Xmm(x), _) => self.sse(0xf2, LOAD_DOUBLE, x, self.rm(from)),
-            (_, Loc::Xmm(x)) => self.sse(0xf2, STORE_DOUBLE, x, self.rm(to)),
+            (Loc::Double(x), Loc::Reg(r)) => self.movq(0x6e, x, r),
+            (Loc::Double(x), Loc::Double(y)) => self.encode(0x40, 0x0f28, x, Rm::Reg(y)),
+            (Loc::Double(x), Loc::Num(0)) => self.encode(0x40, 0x0f57, x, Rm::Reg(x)),
+            (Loc::Double(x), _) => self.sse(0xf2, LOAD_DOUBLE, x, self.rm(from)),
+            (_, Loc::Double(x)) => self.sse(0xf2, STORE_DOUBLE, x, self.rm(to)),
             (_, Loc::Num(n)) => {
                 self.put(n.to_le_bytes());
                 self.op(0xc7, 0, self.rm(to));

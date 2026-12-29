@@ -6,6 +6,7 @@ mod elf;
 mod emit;
 mod encode;
 mod exact;
+#[path = "../../homes.rs"]
 mod homes;
 mod macho;
 mod runtime;
