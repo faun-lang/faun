@@ -6,5 +6,8 @@ main!(host) -> host.run!(|{args}| (
   order = xs.sort_on(.key).fold(0, |s, row| s * 17 % 99991 + row.index)
   ranks = [1, 0, -1, 3, -7].sort()
   direct = List.range(n).sort_on(|i| Int.of_nat(i % 8) - 5)
-  "${order} ${ranks.first().ok_or(0)} ${direct.last().ok_or(0)} ${xs.size()}"
+  # Every key is the same, or they differ only in their third byte.
+  same = xs.sort_on(|_| 7).fold(0, |s, row| s * 17 % 99991 + row.index)
+  high = xs.sort_on(|row| row.index % 3 * 65536).fold(0, |s, row| s * 17 % 99991 + row.index)
+  "${order} ${same} ${high} ${ranks.first().ok_or(0)} ${direct.last().ok_or(0)} ${xs.size()}"
 ))
