@@ -11,7 +11,6 @@ use crate::{
         TRY_PAIR, TUPLE, Ty, U32, U64, integer, numerals,
     },
     index::{Constructor, SCHEMA},
-    share::SHARED,
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
     standard::ty,
 };
@@ -1122,23 +1121,13 @@ impl<'a> Front<'a, '_> {
     /// Build a value from fields that are already checked.
     fn build(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Option<Value> {
         if fields.is_empty() {
-            let tag = SHARED | i64::from(c.index);
+            let tag = i64::from(c.index);
             return Some((self.ssa.literal([tag], ty), ty));
         }
-        (fields.len() < 511).then_some(())?;
-        let words = i64::try_from(fields.len()).ok()? + 1;
+        (fields.len() < 64).then_some(())?;
         let tag = self.ssa.int(c.index.into());
         let slots = std::iter::once(tag).chain(fields.iter().map(|f| f.0));
-        if !self.is_linked(c.ty) {
-            return Some((self.ssa.record(slots, 0, c.ty), ty));
-        }
-        let bytes = self.ssa.int(8 * words);
-        let dst = self.ssa.host(Host::Cell, &[bytes], ty);
-        for (i, v) in slots.enumerate() {
-            let at = self.ssa.int(i.try_into().ok()?);
-            self.ssa.store(dst, at, v);
-        }
-        Some((dst, ty))
+        Some((self.ssa.record(slots, ty), ty))
     }
 
     pub(super) fn construct(&mut self, c: &Constructor<'a>, next: u16) -> Option<Value> {

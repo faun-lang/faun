@@ -42,13 +42,10 @@ impl Front<'_, '_> {
         let (v, t) = self.materialize(v);
         let length = self.bound(v);
         let zero = self.ssa.int(0);
-        // The only result of each iteration is the text already written.
-        let mark = self.ssa.checkpoint();
         let (header, i) = self.ssa.loop_start(length, zero, []);
         let x = self.read((v, t), i)?;
         self.apply(&[x], next)?;
         self.end_args()?;
-        self.ssa.host(Host::Restore, &[mark, zero, zero], U64);
         self.ssa.loop_end(header, i, []);
         self.construct_tuple(&[])
     }
@@ -289,7 +286,6 @@ impl Front<'_, '_> {
         let zero = self.ssa.int(0);
         let one = self.ssa.int(1);
         let stream = self.stream();
-        let mark = self.ssa.checkpoint();
         let (line, done) = self.next_line(stream);
         let (header, i) = self.ssa.loop_start(one, done, [(line, TEXT)]);
         let (out, ty) = self.apply(&[(i + 1, TEXT)], next)?;
@@ -297,7 +293,6 @@ impl Front<'_, '_> {
         self.end_args()?;
         self.ssa.host(Host::WriteBytes, &[out], U64);
         self.write("\n");
-        self.ssa.host(Host::Restore, &[mark, zero, zero], U64);
         let (line, done) = self.next_line(stream);
         self.ssa.loop_jump(header, done, [line]);
         Some((self.ssa.binary(Bin::Eq, i + 1, zero, STATUS), STATUS))

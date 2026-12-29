@@ -137,7 +137,7 @@ impl<'a> Front<'a, '_> {
                 && let Arg::Data(t @ RECORD..=END_RECORD) = arg
             {
                 let fields = self.fields(t)?;
-                let v = self.ssa.record((0..fields.len()).map(|i| slot + i), 0, t);
+                let v = self.ssa.record((0..fields.len()).map(|i| slot + i), t);
                 self.local(i, arg, v)?;
                 slot = slot + fields.len();
             } else {
@@ -1164,7 +1164,7 @@ impl<'a> Front<'a, '_> {
                 for (&(_, ty), read) in fields[1..].iter().zip([Inst::Second, Inst::Third]) {
                     self.ssa.bind(read, ty);
                 }
-                Some((self.ssa.record((0..fields.len()).map(|i| v + i), 0, t), t))
+                Some((self.ssa.record((0..fields.len()).map(|i| v + i), t), t))
             }
             Some(Output::Array(list, n)) => {
                 let ty = super::loops::item(list)?;

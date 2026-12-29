@@ -276,9 +276,7 @@ impl Front<'_, '_> {
             }
             return self.types.unify(result, ty);
         }
-        if !self.linked.is_empty()
-            && let Some(call) = self.field_call(id, result)
-        {
+        if let Some(call) = self.field_call(id, result) {
             self.aggregates.insert(id, call);
         } else if !crate::check::scalar(result) {
             self.aggregate(id, sig.result)?;

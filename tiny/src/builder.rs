@@ -4,7 +4,7 @@ mod owned;
 mod walk;
 
 use crate::{
-    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, numerals, scalar},
+    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, numerals},
     front::Data,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -36,10 +36,7 @@ struct Record {
     fields: Args,
     block: BlockId,
     at: u32,
-    mask: i64,
     needed: bool,
-    /// One bit per field that a later use reads back from the record.
-    reads: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,7 +78,6 @@ impl Builder {
         ssa.repr.clear();
         ssa.blocks.clear();
         ssa.code.clear();
-        ssa.sources.clear();
         ssa.operands.clear();
         ssa.literals.clear();
         ssa.constant = constant;
@@ -202,17 +198,7 @@ impl Builder {
 
     #[inline]
     fn emit(&mut self, value: Val, inst: Inst) {
-        let s = &mut self.ssa;
-        if match inst {
-            Inst::Call(..) | Inst::Literal(..) => true,
-            Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Num(_) => {
-                !scalar(s.repr[value.index()].ty())
-            }
-            _ => false,
-        } {
-            s.sources.push(narrow(s.code.len()));
-        }
-        s.code.push((value, inst));
+        self.ssa.code.push((value, inst));
     }
 
     #[inline]
@@ -268,7 +254,7 @@ impl Builder {
         }
         r.needed = true;
         self.needed += 1;
-        if r.mask != 0 {
+        if i != 0 {
             let fields = r.fields;
             self.require_args(fields);
         }
@@ -302,18 +288,6 @@ impl Builder {
         self.suffixes = true;
         self.host(Host::Suffix, &[list, count], ty)
     }
-    pub(crate) fn checkpoint(&mut self) -> Val {
-        self.host(Host::Checkpoint, &[], U64)
-    }
-
-    /// Call another routine before a loop than the one that saves a checkpoint.
-    pub(crate) fn start_with(&mut self, mark: Val, routine: Host) {
-        let mut code = self.ssa.code.iter_mut().rev();
-        if let Some((_, inst)) = code.find(|c| c.0 == mark) {
-            *inst = Inst::Host(routine, Args::default());
-        }
-    }
-
     /// The value of a number that the program states.
     pub(crate) fn number(&self, v: Val) -> Option<i64> {
         match self.ssa.code.iter().rev().find(|c| c.0 == v)?.1 {
@@ -336,73 +310,17 @@ impl Builder {
         self.arithmetic |= v.bit();
         v
     }
-    pub(crate) fn record(
-        &mut self,
-        fields: impl IntoIterator<Item = Val>,
-        mask: i64,
-        ty: Ty,
-    ) -> Val {
+    pub(crate) fn record(&mut self, fields: impl IntoIterator<Item = Val>, ty: Ty) -> Val {
         let fields = self.ssa.arguments(fields);
         let value = self.value(ty);
-        // Number potential reads of the record's pointers here, before
-        // the parameters of any following loop. Only used reads get code.
-        if mask != 0 && !self.trees {
-            for _ in fields.pointers(mask) {
-                self.ssa.repr.push(Repr::WORD);
-            }
-        }
         self.records.push(Record {
             value,
             fields,
             block: self.block(),
             at: narrow(self.ssa.code.len()),
-            mask,
             needed: false,
-            reads: 0,
         });
         value
-    }
-
-    /// After `next = {clauses, *solver}`, use `next.clauses` for `clauses`.
-    /// The update can then take the list when it is the last use of `next`.
-    /// Start with the last constructor so each still has its original operands
-    /// when we look for later uses of them.
-    fn read_fields(&mut self) -> usize {
-        let s = &mut self.ssa;
-        let mut count = 0;
-        let mut end = self.records.len();
-        for (i, b) in s.blocks.iter().enumerate().rev() {
-            let mut value = |x, rs: &mut [Record], args: &[Val]| {
-                field_read(x, rs, args, &mut s.repr, &s.blocks[..=i], &mut count)
-            };
-            if let End::Jump(_, a) | End::Return(a) = b.end {
-                rename_args(a, &mut s.operands, &mut self.records[..end], &mut value);
-            }
-            for j in (b.range().start..=b.range().end).rev() {
-                while end > 0
-                    && self.records[end - 1].block.index() == i
-                    && wide(self.records[end - 1].at) == j
-                {
-                    end -= 1;
-                    let fields = self.records[end].fields;
-                    let prior = &mut self.records[..end];
-                    rename_args(fields, &mut s.operands, prior, &mut value);
-                }
-                if end == 0 {
-                    return count;
-                }
-                if j > b.range().start {
-                    let inst = &mut s.code[j - 1].1;
-                    let prior = &mut self.records[..end];
-                    if let Some(a) = inst.args() {
-                        rename_args(*a, &mut s.operands, prior, &mut value);
-                    } else {
-                        inst.rename(|x| value(x, prior, &s.operands));
-                    }
-                }
-            }
-        }
-        count
     }
 
     // A call, jump, store or return can still need the address. Insert those
@@ -410,12 +328,8 @@ impl Builder {
     fn emit_records(&mut self) {
         let mut n = self.needed;
         self.records.retain(|r| r.needed);
-        if !self.trees && self.records.iter().any(|r| r.mask != 0) {
-            n += self.read_fields();
-        }
         let s = &mut self.ssa;
         let mut end = s.code.len();
-        let mut sources = s.sources.len();
         let mut block = s.blocks.len() - 1;
         s.code.resize(end + n, (Val::NONE, Inst::Num(0)));
         s.blocks[block].code.end += narrow(n);
@@ -426,23 +340,11 @@ impl Builder {
                 s.blocks[block].code.end += narrow(n);
             }
             let at = wide(r.at);
-            while sources > 0 && s.sources[sources - 1] >= r.at {
-                sources -= 1;
-                s.sources[sources] += narrow(n);
-            }
             s.code.copy_within(at..end, at + n);
-            n -= 1 + wide(r.reads.count_ones());
+            n -= 1;
             let mask = narrow(s.literals.len());
-            s.literals.push(r.mask);
+            s.literals.push(0);
             s.code[at + n] = (r.value, Inst::Record(r.fields, mask));
-            let mut next = at + n + 1;
-            for (j, i) in r.fields.pointers(r.mask).enumerate() {
-                if r.reads >> i & 1 != 0 {
-                    s.sources.push(narrow(next));
-                    s.code[next] = (r.value + (j + 1), Inst::Field(r.value, narrow(i)));
-                    next += 1;
-                }
-            }
             end = at;
         }
     }
@@ -503,9 +405,6 @@ impl Builder {
             Inst::Num(n) => Some(n),
             _ => None,
         }));
-        while ssa.sources.last().is_some_and(|&i| wide(i) >= mark) {
-            ssa.sources.pop();
-        }
         ssa.code.truncate(mark);
         ssa.repr.truncate(ssa.repr.len() - values.len());
         let end = narrow(ssa.literals.len());
@@ -635,7 +534,7 @@ impl Builder {
         };
         let (a, b) = (changed(a, &left), changed(b, &right));
         self.join_args(test, (yes, a), (no, b));
-        self.record(result[..width].iter().copied(), 0, ty)
+        self.record(result[..width].iter().copied(), ty)
     }
 
     fn join_args(&mut self, test: Val, (yes, a): (BlockId, Args), (no, b): (BlockId, Args)) {
@@ -804,56 +703,4 @@ impl Builder {
         *exit = done;
         self.loops -= 1;
     }
-}
-
-/// The most recent record that still has `x` on every path to this block.
-fn field_read(
-    x: Val,
-    records: &mut [Record],
-    operands: &[Val],
-    repr: &mut [Repr],
-    blocks: &[Block],
-    count: &mut usize,
-) -> Val {
-    let i = blocks.len() - 1;
-    if x == Val::NONE || repr[x.index()] == Repr::PENDING {
-        return x;
-    }
-    for r in records.iter_mut().rev().filter(|r| r.mask != 0) {
-        let fields = &operands[r.fields.range()];
-        let mut pointers = r.fields.pointers(r.mask).enumerate();
-        if let Some((n, slot)) = pointers.find(|&(_, slot)| fields[slot] == x)
-            && (r.block.index() == i || !bypass(blocks, r.block.index(), i))
-        {
-            let read = r.value + (n + 1);
-            if r.reads >> slot & 1 == 0 {
-                r.reads |= 1 << slot;
-                *count += 1;
-                repr[read.index()] = repr[x.index()];
-            }
-            return read;
-        }
-    }
-    x
-}
-
-fn rename_args(
-    args: Args,
-    operands: &mut [Val],
-    records: &mut [Record],
-    value: &mut impl FnMut(Val, &mut [Record], &[Val]) -> Val,
-) {
-    for i in args.range() {
-        operands[i] = value(operands[i], records, operands);
-    }
-}
-
-/// A jump from before the constructor can skip it.
-fn bypass(blocks: &[Block], start: usize, end: usize) -> bool {
-    let skips = |to: BlockId| start < to.index() && to.index() <= end;
-    blocks[..start].iter().any(|b| match b.end {
-        End::Jump(to, _) => skips(to),
-        End::Branch(_, a, b) => skips(a) || skips(b),
-        End::Return(_) => false,
-    })
 }

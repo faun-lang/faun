@@ -2,93 +2,21 @@
 use super::{Aggregate, Arg, Front, Output, Value};
 use crate::{
     check::{
-        EMPTY, END_RECORD, FLAGS, LAST, NAMED, NAT, NUM, NUMS, RANGE, RECORD, RESULT, ROWS, STRIDE,
-        TEXT, TEXTS, TRY, Ty, Types, inner, integer, leaf, numerals, scalar,
+        EMPTY, END_RECORD, NAMED, NAT, NUM, NUMS, RECORD, RESULT, ROWS, STRIDE, TEXTS, Ty, Types,
+        inner, integer, leaf, numerals, scalar,
     },
-    index::{Constructor, Index, SCHEMA},
-    share::Layouts,
-    ssa::{Owned, Val, narrow, wide},
+    index::{Constructor, SCHEMA},
+    ssa::{Val, wide},
 };
 use faun_syntax::lex::Kind::{
     CallParen, Colon, Comma, Dot, Ident, LBrace, LBracket, LParen, RBrace, RBracket, RParen, Star,
 };
 use faun_syntax::lex::Token;
 
-// One nibble per field. Low bits count list layers, bit 3 ends in a record.
-pub(super) fn shape(t: Ty) -> i64 {
-    match t {
-        TRY..=LAST => shape(t - TRY),
-        TEXT => 1,
-        TEXTS => 2,
-        RECORD..=END_RECORD => 8,
-        _ => inner(t).map_or(0, |(list, layers)| {
-            i64::from(1 + layers) + if list > FLAGS { 8 } else { 0 }
-        }),
-    }
-}
-
-fn contains(linked: &[bool], t: Ty) -> bool {
-    // The rest are generic types.
-    t >= SCHEMA
-        || matches!(leaf(t), RECORD..=END_RECORD)
-            && linked.get(wide(leaf(t) - RECORD)).copied().unwrap_or(true)
-}
-
-/// Which record types a loop can't free precisely. The collector frees values
-/// that can contain others of their own type.
-pub(super) fn linked(files: &[Index<'_>]) -> Vec<bool> {
-    // The first file has the built-in types.
-    let files = &files[1..];
-    let mut linked = vec![false; files.iter().map(|f| f.records.len()).sum()];
-    loop {
-        let mut changed = false;
-        for file in files {
-            for c in &file.constructors {
-                let generic = file.generics.iter().any(|g| g.0 == c.ty);
-                if generic || c.fields.iter().any(|&t| !scalar(t)) {
-                    linked[wide(c.ty - RECORD)] = true;
-                }
-            }
-            for (i, fields) in file.records.iter().enumerate() {
-                let slot = wide(file.record_base - RECORD) + i;
-                if !linked[slot] && fields.iter().any(|f| contains(&linked, f.1)) {
-                    linked[slot] = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            return linked;
-        }
-    }
-}
-
-/// Where the values of each record type have a bit for sharing, unless the
-/// program counts references.
-pub(super) fn layouts(files: &[Index<'_>], linked: &[bool]) -> Option<Layouts> {
-    let files = &files[1..];
-    let cells = files.iter().flat_map(|f| &f.constructors).map(|c| c.ty);
-    let cells: Vec<_> = cells.filter(|&t| linked[wide(t - RECORD)]).collect();
-    files.iter().all(|f| f.data.is_none()).then_some(())?;
-    let records = files.iter().flat_map(|f| &f.records).enumerate();
-    let layout = |(i, fields): (usize, &Vec<(&str, Ty)>)| {
-        if cells.contains(&(RECORD + narrow(i))) {
-            return Some(Owned::Tag);
-        }
-        let plain = fields.iter().all(|f| scalar(f.1) || f.1 == RANGE);
-        (!plain).then_some(Owned::Header)
-    };
-    Some(Layouts(records.map(layout).collect()))
-}
-
 /// A constructor with field names, and the type of each field if it's decided.
 pub(super) type Shape<'a> = (&'a Constructor<'a>, Vec<Option<Ty>>);
 
 impl<'a> Front<'a, '_> {
-    pub(super) fn is_linked(&self, t: Ty) -> bool {
-        contains(&self.linked, t)
-    }
-
     // What a field holds, or a list in it, with the type that the value alone
     // gives it. The field was declared with type `t`.
     fn holds(&mut self, (v, u): Value, t: Ty) -> Option<Ty> {
@@ -370,13 +298,8 @@ impl<'a> Front<'a, '_> {
         (count == 0).then_some(())?;
         let pending = if infer { &held[..fields.len()] } else { &[] };
         let ty = self.record_type(ty, pending)?;
-        let mask = fields
-            .iter()
-            .rev()
-            .fold(0, |bits, &(_, t)| 16 * bits + shape(t));
         Some((
-            self.ssa
-                .record(slots.into_iter().take(fields.len()), mask, ty),
+            self.ssa.record(slots.into_iter().take(fields.len()), ty),
             ty,
         ))
     }

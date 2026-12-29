@@ -315,6 +315,8 @@ impl Front<'_, '_> {
         let count = self.bound(v);
         let [zero, one, two] = [0, 1, 2].map(|n| self.ssa.int(n));
         let size = self.ssa.binary(Bin::Mul, count, two, U64);
+        let last = self.ssa.binary(Bin::Ne, count, zero, BOOL);
+        let size = self.ssa.binary(Bin::Sub, size, last, U64);
         let all = self.ssa.host(Host::Array, &[zero, size], t);
         self.with_items(all, t, link);
         let (header, i) = self.ssa.loop_start(count, zero, []);
@@ -322,12 +324,12 @@ impl Front<'_, '_> {
         let at = self.ssa.binary(Bin::Mul, i, two, U64);
         self.ssa.store(all, at, piece);
         let after = self.ssa.binary(Bin::Add, at, one, U64);
+        let more = self.ssa.binary(Bin::Lt, after, size, BOOL);
+        let yes = self.ssa.start();
         self.ssa.store(all, after, separator.0);
+        let no = self.ssa.start();
+        self.ssa.join(more, (yes, []), (no, []), []);
         self.ssa.loop_end(header, i, []);
-        let last = self.ssa.binary(Bin::Ne, count, zero, BOOL);
-        let size = self.ssa.binary(Bin::Sub, size, last, U64);
-        let end = self.ssa.int(-1);
-        self.ssa.store(all, end, size);
         let joined = self.ssa.host(Host::Flatten, &[all], ty);
         Some(self.with_items(joined, ty, link))
     }
@@ -636,7 +638,7 @@ struct Input {
     collect: bool,
 }
 
-// The values that cross a loop edge, plus storage to reclaim at the end of a step.
+// The values that cross a loop edge.
 struct Loop {
     header: BlockId,
     i: Val,
@@ -645,7 +647,6 @@ struct Loop {
     acc: Value,
     record: Option<Ty>,
     output: Option<Val>,
-    checkpoint: Option<Val>,
     /// The buffer of standard input and the line that this step reads.
     input: Option<(Val, Val)>,
 }
@@ -825,8 +826,9 @@ impl Front<'_, '_> {
                 width: 1,
             }),
         }
-        let dynamic = init.1 == TUPLE || op == TryEach || record.is_some() || stream.is_some();
-        let checkpoint = self.restores(base, dynamic).then(|| self.ssa.checkpoint());
+        for m in &mut self.members[base..] {
+            m.value.1 = self.types.open(m.value.1);
+        }
         let (header, i) = self.loop_header(base, (bound, zero, stream), init);
         let line = i + 1 + (self.members.len() - base);
         let acc = if record.is_some() {
@@ -844,7 +846,6 @@ impl Front<'_, '_> {
             acc,
             record,
             output,
-            checkpoint,
             input: stream.map(|s| (s, line)),
         })
     }
@@ -877,21 +878,7 @@ impl Front<'_, '_> {
             return body.acc;
         };
         let slots = &self.members[self.components(body.acc.0)];
-        (self.ssa.record(slots.iter().map(|m| m.value.0), 0, t), t)
-    }
-
-    /// Whether each step can free what it allocated. Only the collector can
-    /// free values that link to others of their type.
-    fn restores(&mut self, base: usize, mut dynamic: bool) -> bool {
-        let mut linked = false;
-        for i in base..self.members.len() {
-            let t = self.types.open(self.members[i].value.1);
-            self.members[i].value.1 = t;
-            let layout = self.types.layout(t);
-            dynamic |= matches!(layout, RECORD..=ROWS | EMPTY);
-            linked |= self.is_linked(layout);
-        }
-        dynamic && !linked
+        (self.ssa.record(slots.iter().map(|m| m.value.0), t), t)
     }
 
     fn loop_header(
@@ -1084,9 +1071,6 @@ impl Front<'_, '_> {
         let one = self.ssa.int(1);
         let advanced = self.ssa.binary(Bin::Add, body.i, one, U64);
         let step = self.ssa.select(failed, body.bound, advanced, U64);
-        if let Some(mark) = body.checkpoint {
-            self.restore(mark, result, (body.zero, U64));
-        }
         self.ssa.loop_jump(body.header, step, [result.0]);
         Some((body.acc.0, ty))
     }
@@ -1150,11 +1134,6 @@ impl Front<'_, '_> {
             let ty = self.state(body.acc, state)?;
             self.ssa.store(dst, body.i, value.0);
             let (_, list) = self.list_with(dst, value)?;
-            if let Some(mark) = body.checkpoint
-                && !matches!(list, RECORDS..=END_LIST | TEXTS)
-            {
-                self.restore(mark, (state.0, ty), (body.zero, U64));
-            }
             self.ssa.loop_end(body.header, body.i, [state.0]);
             return self.pair((body.i + 1, ty), (dst, list));
         }
@@ -1173,6 +1152,7 @@ impl Front<'_, '_> {
         }
         if op == FlatMap {
             matches!(ty, INTS..=END_LIST | TEXTS).then_some(())?;
+            self.ssa.refine(dst, list_of(ty).unwrap_or(ROWS));
             let list = self.ssa.host(Host::Flatten, &[dst], ty);
             return Some(self.with_items(list, ty, self.link(result.0)));
         }
@@ -1195,24 +1175,12 @@ impl Front<'_, '_> {
                 (start.width == end.width).then_some(())?;
                 self.members[x].value.1 = self.state(start.value, end.value)?;
             }
-            if let Some(mark) = body.checkpoint {
-                let zero = (body.zero, U64);
-                let (x, y) = if result.1 == PAIR {
-                    self.parts(result.0)
-                } else {
-                    (zero, zero)
-                };
-                self.restore(mark, x, y);
-            }
             let args = self.members[next].iter().map(|m| m.value.0).collect();
             self.step(body, args);
             return Some(self.loop_value(body));
         }
         (!matches!(result.1, PAIR | TRY_PAIR | TUPLE)).then_some(())?;
         let ty = self.state(body.acc, result)?;
-        if let Some(mark) = body.checkpoint {
-            self.restore(mark, result, (body.zero, U64));
-        }
         self.step(body, vec![result.0]);
         Some((body.acc.0, ty))
     }
@@ -1256,40 +1224,6 @@ impl Front<'_, '_> {
         self.ssa.refine(slot, t);
         self.with_items(slot, t, link);
         Some(t)
-    }
-
-    /// Whether a value contains a list whose items are pointers.
-    fn nested(&self, t: Ty) -> bool {
-        let fields = self.fields(t).filter(|_| t <= END_RECORD);
-        t == TEXTS
-            || inner(t).is_some_and(|(list, layers)| layers > 0 || list > FLAGS)
-            || fields.is_some_and(|fs| fs.iter().any(|f| self.nested(f.1)))
-    }
-
-    fn restore(&mut self, mark: Val, x: Value, y: Value) {
-        // A list that starts empty can end up with values for the collector.
-        let layouts = [x, y].map(|v| self.types.layout(v.1));
-        if layouts.iter().any(|&t| self.is_linked(t)) {
-            return self.ssa.start_with(mark, Host::Collects);
-        }
-        // Tracing a list that a step updates in place can take longer than
-        // the step.
-        if layouts.iter().any(|&t| self.nested(t)) {
-            self.ssa.start_with(mark, Host::Mark);
-            let shapes = layouts.map(|t| self.ssa.int(super::records::shape(t)));
-            let args = [mark, x.0, y.0, shapes[0], shapes[1]];
-            self.ssa.host(Host::Reclaim, &args, U64);
-            return;
-        }
-        for (v, t) in [x, y] {
-            let t = self.types.layout(t);
-            let shape = super::records::shape(t);
-            if shape > 1 {
-                let kind = self.ssa.int(shape);
-                self.ssa.host(Host::Keep, &[v, kind], U64);
-            }
-        }
-        self.ssa.host(Host::Restore, &[mark, x.0, y.0], U64);
     }
 
     pub(super) fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {

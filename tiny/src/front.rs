@@ -26,7 +26,7 @@ use crate::{
     builder::{Builder, Resolution},
     check::Ty,
     share::Program,
-    ssa::{FunId, Ssa, Val, narrow, wide},
+    ssa::{FunId, Val, narrow, wide},
 };
 pub(crate) use data::Data;
 pub(crate) use derive::Derived;
@@ -164,8 +164,6 @@ struct Front<'a, 's> {
     rests: Vec<cases::Rest<'a>>,
     /// The checks for `?` in the current function or lambda.
     attempts: cases::Failed,
-    /// Types with a constructor that contains a pointer, or that contain one.
-    linked: Vec<bool>,
     /// Functions whose results go through a type variable.
     boxes: FxHashSet<DefId>,
     /// Instances whose arguments leave some of the result's type open.
@@ -194,8 +192,7 @@ struct Front<'a, 's> {
     /// Builders to use again, so that they keep their buffers.
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
-    /// The finished functions, unless the program counts references.
-    program: Option<Program>,
+    program: Program,
     emitter: &'s mut dyn Emitter,
 }
 
@@ -237,15 +234,6 @@ fn types(files: &[Index<'_>]) -> Types {
     )
 }
 
-/// Emit a function, or keep it until the functions that it calls are known.
-fn output(program: &mut Option<Program>, emitter: &mut dyn Emitter, id: usize, ssa: &mut Ssa) {
-    if let Some(program) = program {
-        program.add(id, ssa, emitter);
-    } else {
-        emitter.function(FunId::new(id), ssa);
-    }
-}
-
 impl<'a, 's> Front<'a, 's> {
     fn new(
         files: &'a [Index<'a>],
@@ -254,8 +242,6 @@ impl<'a, 's> Front<'a, 's> {
         layouts: &'a Layouts<'a>,
     ) -> Self {
         let n = files.iter().map(|f| f.defs.len()).sum();
-        let linked = records::linked(files);
-        let program = records::layouts(files, &linked).map(Program::new);
         Self {
             files: files.iter().collect(),
             sources: files.len(),
@@ -265,7 +251,6 @@ impl<'a, 's> Front<'a, 's> {
             known: vec![],
             rests: vec![],
             attempts: cases::Failed::default(),
-            linked,
             boxes: FxHashSet::default(),
             varied: FxHashSet::default(),
             loose: false,
@@ -290,7 +275,7 @@ impl<'a, 's> Front<'a, 's> {
             ssa: Builder::default(),
             spare: vec![],
             deferred: vec![],
-            program,
+            program: Program::default(),
             emitter,
         }
     }
@@ -330,7 +315,7 @@ impl<'a, 's> Front<'a, 's> {
                 }
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
                     body.resolve(&mut self.types, Resolution::Defer)
-                        .map(|ssa| output(&mut self.program, self.emitter, *id, ssa))
+                        .map(|ssa| self.program.add(*id, ssa, self.emitter))
                         .is_some()
                 }) {
                     self.spare.push(body);
@@ -341,12 +326,8 @@ impl<'a, 's> Front<'a, 's> {
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
-                output(&mut self.program, self.emitter, id, ssa);
+                self.program.add(id, ssa, self.emitter);
             }
-        }
-        if let Some(program) = &mut self.program {
-            program.emit(self.emitter);
-            self.emitter.allow_list_views();
         }
         Some(())
     }
@@ -670,7 +651,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn emit(&mut self, id: usize) {
         if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
-            output(&mut self.program, self.emitter, id, ssa);
+            self.program.add(id, ssa, self.emitter);
         } else {
             let next = self.spare.pop().unwrap_or_default();
             self.deferred

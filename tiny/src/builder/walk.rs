@@ -126,7 +126,6 @@ impl Builder {
             views[p.index()] = Some((p, self.value(U64)));
         }
         let count = lists.len();
-        self.ssa.sources.clear();
         let mut walk = Walk {
             builder: self,
             this,
