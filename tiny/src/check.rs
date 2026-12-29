@@ -79,6 +79,17 @@ pub(super) const fn integer(t: Ty) -> bool {
     matches!(t, INT..=NUM)
 }
 
+/// The smallest word for an integer, or NUM if it needs an unbounded type.
+pub(super) const fn minimum(bits: u64) -> Ty {
+    match bits {
+        0..=8 => U8,
+        9..=16 => U16,
+        17..=32 => U32,
+        33..=64 => U64,
+        _ => NUM,
+    }
+}
+
 /// A value that isn't a pointer to a list or a record.
 pub(super) const fn scalar(t: Ty) -> bool {
     integer(t) || matches!(t, BOOL | F64)
@@ -216,12 +227,9 @@ impl Types {
         t
     }
     pub(super) fn literal(&mut self, bits: u64) -> Ty {
-        match bits {
-            0..=8 => NUM,
-            9..=16 => self.var(U16),
-            17..=32 => self.var(U32),
-            33..=64 => self.var(U64),
-            _ => self.var(NUM),
+        match minimum(bits) {
+            U8 => NUM,
+            t => self.var(t),
         }
     }
     /// Give a value that varies its own type if it starts as a numeral.

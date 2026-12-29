@@ -1399,8 +1399,13 @@ impl Front<'_, '_> {
         if repr[a.index()].ty() != NUM || repr[b.index()].ty() != NUM {
             return None;
         }
-        let (a, b) = (self.ssa.number(a)?, self.ssa.number(b)?);
-        let n = match op {
+        op.fold(self.ssa.number(a)?, self.ssa.number(b)?)
+    }
+}
+
+impl Bin {
+    pub(crate) fn fold(self, a: i64, b: i64) -> Option<i64> {
+        let n = match self {
             Bin::Add => a.checked_add(b),
             Bin::Sub => a.checked_sub(b),
             Bin::Mul => a.checked_mul(b),
