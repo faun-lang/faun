@@ -2,7 +2,10 @@
 //! block's are the function's. Each instruction defines one value.
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
-use crate::check::{BOOL, DATA, F64, FLAGS, INT, LAST, NAT, NUM, Ty, U8, U16, U32, U64, payload};
+use crate::check::{
+    BOOL, BYTES, DATA, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, SHORTS, TEXT, Ty, U8, U16, U32,
+    U64, payload,
+};
 use std::ops::{Add, Range};
 
 pub use crate::share::Owned;
@@ -138,7 +141,9 @@ impl Repr {
     pub fn stride(self) -> u8 {
         let ty = self.ty();
         match payload(ty).unwrap_or(ty) {
-            FLAGS => 1,
+            FLAGS | BYTES | TEXT => 1,
+            SHORTS => 2,
+            HALVES => 4,
             _ => 8,
         }
     }
@@ -501,7 +506,6 @@ routines! {
     ArgNat(INDEX, NAT) -> NAT,
     PrintWord(U64) -> U64,
     PrintInt(INT) -> U64,
-    PrintText(LONGS, INDEX) -> U64,
     PrintFixed(F64, INDEX) -> U64,
     UnsignedDiv,
     RepeatWord(ITEM, INDEX) -> LIST,

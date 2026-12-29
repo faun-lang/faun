@@ -3,9 +3,9 @@
 use super::{
     Diagnostic, Emitter,
     check::{
-        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FAILED, FLAGS, INT, INTS, LONGS, NAT, NATS, NUM,
-        NUMS, RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32,
-        U64, inner, payload,
+        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FAILED, INT, INTS, LONGS, NAT, NATS, NUM, NUMS,
+        RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64,
+        inner, numerals, payload,
     },
     front::loops::item,
     modules,
@@ -78,8 +78,8 @@ fn fits(actual: Ty, expected: Ty) -> bool {
     if let (Some((a, m)), Some((b, n))) = (layers(actual), layers(expected)) {
         return m == n
             && (a == b
-                || a == NUMS && b != FLAGS
-                || b == NUMS && a != FLAGS
+                || a == NUMS && matches!(b, NATS | LONGS)
+                || b == NUMS && matches!(a, NATS | LONGS)
                 || tuples(a - STRIDE, b - STRIDE));
     }
     let layout = |t| match payload(t).unwrap_or(t) {
@@ -119,7 +119,6 @@ fn layers(t: Ty) -> Option<(Ty, Ty)> {
     let (t, n) = inner(t)?;
     let t = match t {
         INTS | NATS => NATS,
-        BYTES..=LONGS => LONGS,
         t => t,
     };
     Some((t, n))
@@ -195,6 +194,8 @@ impl Program {
                 require!(v == Val::NONE || all.insert(v), "{v:?} is defined twice");
             }
         }
+        let open = |v: &Val| *v != Val::NONE && numerals(f.ty(*v));
+        require!(!all.iter().any(open), "a list of numerals of any size");
         let mut starts = vec![None; f.blocks.len()];
         starts[0] = Some(HashSet::new());
         for (i, b) in f.blocks.iter().enumerate() {
@@ -380,7 +381,7 @@ impl Program {
                     // A flat_map collects lists as words.
                     Host::Flatten => {
                         let lists = f.ty(args[0]);
-                        lists == NUMS || item(lists).is_some_and(|t| is(v, t))
+                        lists == LONGS || item(lists).is_some_and(|t| is(v, t))
                     }
                     Host::Record | Host::Cell => record(f.ty(v)),
                     _ => true,

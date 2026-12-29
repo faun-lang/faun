@@ -16,7 +16,7 @@
 __asm__(
   ".text\ntable:\n"
   ENTRY(equal_words) ENTRY(alloc) ENTRY(retain) ENTRY(release) ENTRY(recycle)
-  ENTRY(arg_nat) ENTRY(print_word) ENTRY(print_int) ENTRY(print_text)
+  ENTRY(arg_nat) ENTRY(print_word) ENTRY(print_int)
   ENTRY(print_fixed) NONE(unsigned_div) ENTRY(repeat_word)
   ENTRY(checkpoint) ENTRY(restore) ENTRY(flatten) ENTRY(write_bytes)
   ENTRY(new_array) ENTRY(cons) ENTRY(concat) ENTRY(suffix) ENTRY(swap)

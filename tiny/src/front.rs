@@ -714,6 +714,12 @@ impl<'a, 's> Front<'a, 's> {
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }
+        for (&v, facts) in &self.lists {
+            if let Some(item) = facts.item {
+                self.ssa.list(v, item);
+            }
+        }
+        self.ssa.list_reads();
         if self.ssa.suffixes {
             self.walk(id);
         }

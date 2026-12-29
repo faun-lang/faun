@@ -1,0 +1,43 @@
+# Lists of numbers of each size, whose items can be decided after the list.
+
+digits = ['1', '2', '3']
+
+bytes : List(U8) -> U8
+bytes(xs) -> xs.sum()
+
+shorts : List(U16) -> U16
+shorts(xs) -> xs.sum()
+
+halves : List(U32) -> U32
+halves(xs) -> xs.sum()
+
+Row = {cells: List(U16), name: Str}
+
+show : Row -> Str
+show({cells, name}) -> (
+  numbers = cells.map(|x| "${x}").join(" ")
+  "${name}: ${numbers}"
+)
+
+main!(h) -> h.run!(|{args}| (
+  n = args.size()
+  small = List.repeat(250, n + 8)
+  middle = [65535, 1, 2]
+  wide = [4294967295, 2].append(3)
+  grown = small.set(2, 9).append(7).concat([1, 2, 3])
+  row = {cells: middle.append(40000), name: "row"}
+  rows = [row, {name: "other", cells: middle.set(0, 7), *row}]
+  text = List.range(200).map(|i| if i % 7 == 0 then "," else "é").join("")
+  parts = text.split(",")
+  same = text == parts.join(",")
+  [
+    "${bytes(small)} ${shorts(middle)} ${halves(wide)} ${bytes(digits)}",
+    "${bytes(grown)} ${grown.size()} ${grown.swap(0, 2).keep(4).last().ok_or(0)}",
+    rows.map(show).join("; "),
+    wide.sort_on(|x| x).map(|x| "${x}").join(" "),
+    "${middle.append(3) == [65535, 1, 2, 3]} ${wide == [4294967295, 2, 4]}",
+    "${parts.size()} ${text.to_utf8().size()} ${same}",
+    parts.get(1).ok_or(""),
+    Str.hex(small.drop(3).append(17)),
+  ].join("\n")
+))

@@ -576,10 +576,17 @@ behind.
 
 ### Item sizes
 
-A `Bool` in a list takes one byte and any other item takes a word. The size
-comes from the [representation](src/ssa.rs) of the list, so the runtime has
-one routine for each list operation. The compiler passes the item size as its
-last argument.
+A `Bool`, a `U8` and a byte of a string take one byte in a list. A `U16` takes
+two, a `U32` four, and any other item takes a word. The size comes from the
+[representation](src/ssa.rs) of the list, so the runtime has one routine for
+each list operation. The compiler passes the item size as its last argument.
+
+A later use can decide what `[1, 2, 3]` holds. Until then its value has a type
+variable for the items, which `list_layout` makes and every list made from it
+shares. The builder reads the sizes from these variables when it finishes the
+function. A list that goes to or from another function has to have a size by
+then, so its numerals become `Nat` if nothing has decided them. A constant that
+only lists numbers has no size of its own. Each use makes the literal again.
 
 Every allocation keeps its size next to its length. When that many words
 wouldn't fit, the items are smaller than a word and can't be pointers, so the

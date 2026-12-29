@@ -123,6 +123,7 @@ impl Front<'_, '_> {
     }
 
     fn decode(&mut self, op: Op, value: Val, ty: Ty, next: u16) -> Option<Value> {
+        let ty = self.settle((value, ty), BYTES)?;
         self.types.argument(ty, BYTES)?;
         if op == Op::Hex {
             return Some((self.ssa.host(Host::HexText, &[value], TEXT), TEXT));
