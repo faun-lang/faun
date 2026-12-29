@@ -31,13 +31,10 @@ impl Emitter for Code {
         if f.constant {
             self.constants.push(id);
         }
-        if f.arity() != 1 || self.carry(id, f).is_none() {
-            // No value can spill if every value can have its own register.
-            self.frame = f.arity() > ARGS || f.repr.len() > REGS.len();
-            self.body(f);
-            self.functions[id].1 = self.homes.written;
-        }
-        self.functions[id].0 = narrow(self.position());
+        // No value can spill if every value can have its own register.
+        self.frame = f.arity() > ARGS || f.repr.len() > REGS.len();
+        self.body(f);
+        self.functions[id] = (narrow(self.position()), self.homes.written);
         self.slow_paths();
     }
 
@@ -92,6 +89,11 @@ impl Code {
         let home = self.homes.loc(result);
         self.homes.read(a, home.register().unwrap_or(0));
         self.homes.read(b, 0);
+        // Numbers that can't be large are like machine words, except that
+        // subtracting naturals stops at zero.
+        let plain = [a, b, result].iter().all(|&v| self.homes.small(v))
+            && !matches!(op, Bin::Shl | Bin::Shr)
+            && (op, self.homes.ty(result)) != (Bin::Sub, Repr::NAT);
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),
             Bin::To if self.homes.ty(a).exact() && self.homes.ty(result).exact() => {
@@ -114,27 +116,13 @@ impl Code {
             {
                 self.exact(op, a, b, result);
             }
-            // No operand or result can be a pointer to a large number.
-            Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor
-                if [a, b, result].iter().all(|&v| self.homes.small(v))
-                    && (op, self.homes.ty(result)) != (Bin::Sub, Repr::NAT) =>
-            {
-                self.binary(op, a, b, result);
-            }
-            _ if self.homes.ty(result).exact() => self.exact(op, a, b, result),
+            _ if self.homes.ty(result).exact() && !plain => self.exact(op, a, b, result),
             Bin::Shl | Bin::Shr => self.shift(op, a, b, result),
-            _ => self.binary(op, a, b, result),
+            _ => {
+                let [x, y] = [a, b].map(|v| self.homes.loc(v));
+                self.binary_word(op, x, y, home, self.homes.ty(result));
+            }
         }
-    }
-
-    pub(super) fn binary(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        self.binary_word(
-            op,
-            self.homes.loc(a),
-            self.homes.loc(b),
-            self.homes.loc(v),
-            self.homes.ty(v),
-        );
     }
 
     fn literal(&mut self, value: Val, inst: Inst, words: &[i64]) {

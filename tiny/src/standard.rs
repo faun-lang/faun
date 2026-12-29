@@ -1,9 +1,6 @@
 //! Immutable library facts. No library source or deserialization on startup.
 use crate::hash::hash;
 use faun_syntax::lex::{Kind, Token};
-#[path = "shape.rs"]
-mod shape;
-type Pattern = &'static [(Kind, u8)];
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 /// A library module that a program compiles if it names one of the types, or
@@ -48,14 +45,6 @@ impl Op {
             _ => None,
         }
     }
-}
-
-pub(crate) fn traversal(source: &str, tokens: &[Token], split: usize) -> Option<Op> {
-    let (first, rest) = tokens.split_at(split);
-    let matches = |body: &[Token], rule| shape::clause::<5>(source, body, rule, |_, _, _| true);
-    TRAVERSALS.iter().find_map(|&(op, base, step)| {
-        (rest.len() == step.len() && matches(first, base) && matches(rest, step)).then_some(op)
-    })
 }
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
@@ -130,21 +119,4 @@ fn packed_lambda_spans_point_into_their_own_clauses() {
             assert!(d.start() < d.end() && d.end() <= file.defs[0].end());
         }
     }
-}
-
-#[test]
-fn traversal_names() {
-    let map = "go([],_) -> [] go([x,*t],p) -> [p(x),*go(t,p)]";
-    let op = |s: &str| {
-        let package = crate::modules::load("test.fn", s).unwrap();
-        let files = package.index().unwrap();
-        crate::modules::entry(&files).defs[0].traversal
-    };
-    assert_eq!(size_of::<crate::index::Def>(), 16);
-    assert_eq!(op(map), Some(Op::Map));
-    assert_eq!(op(&format!("{map} go(_, _) -> []")), None);
-    assert_eq!(op(&map.replace('p', "go")), None);
-    assert_eq!(op(&map.replace('p', "x")), None);
-    assert_eq!(op(&map.replace("go(t", "f(t")), None);
-    assert_eq!(op(&map.replacen("go", "q", 1)), None);
 }

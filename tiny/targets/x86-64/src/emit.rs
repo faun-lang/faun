@@ -10,7 +10,7 @@ mod homes;
 mod x86;
 
 use crate::elf::{HEADERS, headers};
-use crate::runtime::{Callee, Own as Exact};
+use crate::runtime::{Callee, Helper, Own as Exact};
 use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
@@ -24,6 +24,8 @@ const REGS: [u8; 11] = [6, 2, 1, 8, 9, 7, 10, 11, 3, 12, 13];
 const ARGS: usize = 6;
 const HEAP: u8 = R15;
 pub(super) type Mask = u32;
+/// What the emitter writes and measures positions in.
+pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
 const EQUAL: u8 = 4;
@@ -35,23 +37,25 @@ const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const RETURN_ADDRESS: Mask = 0;
-#[path = "../../carry.rs"]
-mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "instructions.rs"]
 mod instructions;
+#[path = "../../link.rs"]
+mod link;
 #[path = "../../primitives.rs"]
 mod primitives;
 #[path = "../../select.rs"]
 mod select;
 use flow::Loop;
-use primitives::Start;
+use link::Start;
+pub(crate) use primitives::table;
 use select::{Insts, Slow};
 
 /// Positions in the output are distances from its end.
 #[derive(Default)]
 pub(crate) struct Code {
+    helpers: &'static [Helper],
     out: Image,
     constants: Vec<usize>,
     /// Entry position and registers changed by each function.
@@ -74,18 +78,25 @@ pub(crate) struct Code {
 
 impl Code {
     /// Allow room for the runtime and a few bytes of code per source byte.
-    pub(crate) fn new(source: usize) -> Self {
+    pub(crate) fn new(helpers: &'static [Helper], source: usize) -> Self {
         Self {
+            helpers,
             out: Image::new(512 + 3 * source),
             ..Self::default()
         }
     }
 
+    fn append(&mut self, code: &[Unit]) {
+        self.out.slice(code);
+    }
+    fn written(&mut self) -> &[Unit] {
+        self.out.written()
+    }
     fn pending(&self, at: usize) -> Callee {
         Callee(wide(self.out.read(at)))
     }
     fn link(&mut self) -> &[u8] {
-        self.complete(crate::runtime::LINUX);
+        self.complete();
         let entry = self.position();
         fits(entry);
         // Keep literal lists in the read-only image. Each LEA points to the
@@ -217,18 +228,6 @@ impl Code {
 
     fn ret(&mut self) {
         self.put([0xc3]);
-    }
-
-    fn repeat_step(&mut self) -> usize {
-        self.put([0xc3]);
-        let repeat = self.back(Some(3)); // no borrow
-        self.group(5, Rm::Reg(REGS[0]), 1);
-        repeat
-    }
-
-    fn check_seed(&mut self, width: u8) {
-        self.put([0x73, 1, 0xc3]); // return on borrow
-        self.group(5, Rm::Reg(REGS[0]), i32::from(width));
     }
 
     fn jump_if_zero(&mut self, test: Val, target: usize) {

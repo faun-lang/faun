@@ -348,14 +348,7 @@ pub(crate) enum Op {
     for op in variants {
         writeln!(source, "{op},").unwrap();
     }
-    source.push_str(
-        "}\nconst TRAVERSALS: &[(Op, Pattern, Pattern)] = { \
-         use Kind::{Ident, CallParen, LBracket, RBracket, Comma, Wild, RParen, Arrow, Star, KwIf, KwThen, KwElse}; &[\n",
-    );
-    for (op, base, step) in &rules.traversals {
-        writeln!(source, "(Op::{op}, &{base:?}, &{step:?}),").unwrap();
-    }
-    source.push_str("]};\n");
+    source.push_str("}\n");
     source
 }
 

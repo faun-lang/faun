@@ -1,111 +1,56 @@
-//! Emit just the helpers reached by the program. A helper uses the ordinary
-//! instruction encoder and adds its own calls to the same list of fixups.
+//! Encode the helpers when Cargo builds the compiler. They use the ordinary
+//! instruction encoder, and their calls stay open until a program needs them.
 use super::{
-    Code, EQUAL, Exact, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS,
-    argument,
+    Code, EQUAL, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
-use faun_tiny::ssa::{Bin, Host, Repr, wide};
+use faun_tiny::ssa::{Bin, Repr};
+use std::fmt::Write;
 
-/// What has to happen before `main!`. Each step includes what the ones before
-/// it provide.
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Start {
-    #[default]
-    Plain,
-    Argc,
-    Heap,
-    /// Report a stack overflow.
-    Watched,
+/// The place of a helper's slot.
+fn home(n: u8, constants: &[i64]) -> Loc {
+    let slot = usize::from(n);
+    if n > HEAP_SLOT {
+        let id = n - HEAP_SLOT - 1;
+        let small = i32::try_from(constants[usize::from(id)]);
+        small.map_or_else(|_| Loc::Wide(id.into()), Loc::Num)
+    } else if n == HEAP_SLOT {
+        Loc::Reg(HEAP)
+    } else if n == 0 {
+        Loc::None
+    } else if slot <= REGS.len() {
+        Loc::Reg(REGS[slot - 1])
+    } else {
+        Loc::Slot(8 * i32::try_from(REGS.len()).unwrap() - 8 * i32::from(n))
+    }
 }
 
-/// The places of a helper's slots. The last one is `HEAP_SLOT`.
-const HOMES: [Loc; 129] = {
-    let mut homes = [Loc::Reg(HEAP); 129];
-    homes[0] = Loc::None;
-    let (mut i, mut offset) = (1, 0);
-    while i < 128 {
-        homes[i] = if i <= REGS.len() {
-            Loc::Reg(REGS[i - 1])
+/// The table of `Helper`s in Rust. A system call has the number zero.
+pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
+    let mut table = String::from("&[");
+    for routine in std::iter::once(None).chain(routines.iter().map(Some)) {
+        let mut code = new();
+        if let Some(f) = routine {
+            code.routine(f);
         } else {
-            offset -= 8;
-            Loc::Slot(offset)
-        };
-        i += 1;
+            code.syscall();
+        }
+        assert!(code.data.is_empty(), "a helper has no constants in memory");
+        let heap = routine.is_some_and(|f| f.heap);
+        let calls = std::mem::take(&mut code.calls);
+        let code = code.written();
+        writeln!(
+            table,
+            "Helper {{ heap: {heap}, code: &{code:?}, calls: &{calls:?} }},"
+        )
+        .unwrap();
     }
-    homes
-};
-
-fn home(n: u8, constants: &[i64]) -> Loc {
-    if let Some(&home) = HOMES.get(usize::from(n)) {
-        return home;
-    }
-    let id = n - HEAP_SLOT - 1;
-    i32::try_from(constants[usize::from(id)]).map_or_else(|_| Loc::Wide(id.into()), Loc::Num)
+    table.push(']');
+    table
 }
 
 impl Code {
-    pub(super) fn complete(&mut self, routines: &[Routine]) {
-        let mut entries = [0; 256];
-        if self.start == Start::Watched {
-            self.primitive(Exact::Watch.into(), routines, &mut entries);
-            self.primitive(Exact::Overflow.into(), routines, &mut entries);
-        }
-        if !self.constants.is_empty() {
-            self.primitive(Host::Freeze.into(), routines, &mut entries);
-        }
-        let mut i = 0;
-        loop {
-            while i < self.calls.len() {
-                let at = wide(self.calls[i]);
-                self.primitive(self.pending(at), routines, &mut entries);
-                i += 1;
-            }
-            let start = Callee::from(Exact::Start);
-            if self.start < Start::Heap || entries[start.routine().unwrap()] != 0 {
-                break;
-            }
-            self.primitive(start, routines, &mut entries);
-        }
-        self.start_program();
-        if self.start == Start::Watched {
-            self.call(Exact::Watch);
-            self.helper_address(REGS[0], Exact::Overflow.into());
-        }
-        match self.start {
-            Start::Plain => (),
-            Start::Argc => self.point_to_argc(),
-            Start::Heap | Start::Watched => self.enter_heap(),
-        }
-        for at in std::mem::take(&mut self.calls) {
-            let at = wide(at);
-            let target = self.pending(at);
-            let start = target
-                .routine()
-                .map_or_else(|| wide(self.functions[target.0].0), |id| entries[id]);
-            assert_ne!(start, 0);
-            self.patch(at, start);
-        }
-    }
-
-    fn primitive(&mut self, callee: Callee, routines: &[Routine], entries: &mut [usize]) {
-        let Some(id) = callee.routine() else {
-            return;
-        };
-        if entries[id] != 0 {
-            return;
-        }
-        match id {
-            0 => self.syscall(),
-            _ => self.routine(&routines[id - 1]),
-        }
-        entries[id] = self.position();
-    }
-
     fn layout(&mut self, f: &Routine) -> (i32, Mask) {
-        if f.heap {
-            self.start = self.start.max(Start::Heap);
-        }
         self.homes.wide.clear();
         self.homes.wide.extend(f.constants);
         let locals = usize::from(f.slots).min(REGS.len());

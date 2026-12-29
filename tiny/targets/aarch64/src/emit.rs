@@ -8,11 +8,10 @@ use crate::System;
 use crate::encode::{
     ADD, EQUAL, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF,
     LOAD_SHORT, NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
-    STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
+    STORE_HALF, STORE_SHORT, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
-use crate::runtime::Callee;
-use crate::runtime::Own as Exact;
+use crate::runtime::{Callee, Helper, Own as Exact};
 use faun_tiny::ssa::{Constants, Host, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. Helpers keep the last ones, which
@@ -22,6 +21,8 @@ pub(super) const REGS: [u8; 24] = [
 ];
 pub(super) const ARGS: usize = 7;
 pub(super) type Mask = u64;
+/// What the emitter writes and measures positions in.
+pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
 const BELOW: u8 = NO_BORROW ^ 1;
@@ -32,18 +33,19 @@ const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(X17), Loc::Double(0)];
 
 pub(super) const PRIMITIVE: u64 = 0x13e; // x1 through x5 and the syscall number x8
 const RETURN_ADDRESS: Mask = 1 << LINK;
-#[path = "../../carry.rs"]
-mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "instructions.rs"]
 mod instructions;
+#[path = "../../link.rs"]
+mod link;
 #[path = "../../primitives.rs"]
 mod primitives;
 #[path = "../../select.rs"]
 mod select;
 use flow::Loop;
-use primitives::Start;
+use link::Start;
+pub(super) use primitives::table;
 pub(super) use select::integer_routine;
 use select::{Insts, Slow};
 
@@ -51,6 +53,7 @@ use select::{Insts, Slow};
 #[derive(Default)]
 pub(super) struct Code {
     system: System,
+    helpers: &'static [Helper],
     /// Instructions, from the last to the first.
     pub(super) out: Vec<u32>,
     constants: Vec<usize>,
@@ -75,31 +78,28 @@ pub(super) struct Code {
     image: Vec<u8>,
 }
 
-#[expect(clippy::unreadable_literal, reason = "generated numeric table")]
-const MACOS: &[crate::runtime::Routine] = {
-    use crate::runtime::{Op, Routine, Step};
-    use faun_tiny::ssa::Bin;
-    include!(concat!(env!("OUT_DIR"), "/macos.rs"))
-};
 impl Code {
     /// Allow room for a few bytes of code per source byte.
-    pub(super) fn new(system: System, source: usize) -> Self {
+    pub(super) fn new(system: System, helpers: &'static [Helper], source: usize) -> Self {
         Self {
             system,
+            helpers,
             out: Vec::with_capacity(1024 + source),
             ..Self::default()
         }
     }
 
+    fn append(&mut self, code: &[Unit]) {
+        self.out.extend(code);
+    }
+    fn written(&self) -> &[Unit] {
+        &self.out
+    }
     fn pending(&self, at: usize) -> Callee {
         Callee(wide(self.out[at - 1] & 0x3ff_ffff))
     }
     fn link(&mut self) -> &[u8] {
-        self.complete(if self.system == System::Linux {
-            crate::runtime::LINUX
-        } else {
-            MACOS
-        });
+        self.complete();
         let headers = self.system.headers();
         let end = headers + 4 * self.out.len();
         let data = end.next_multiple_of(8);
@@ -206,20 +206,6 @@ impl Code {
             self.pair(POP_PAIR, FRAME, LINK, 16);
             self.copy_stack(SP, FRAME);
         }
-    }
-
-    fn repeat_step(&mut self) -> usize {
-        self.ret();
-        let repeat = self.back(Some(NO_BORROW));
-        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(1));
-        repeat
-    }
-
-    fn check_seed(&mut self, width: u8) {
-        let enough = self.position();
-        self.ret();
-        self.jump(Some(NO_BORROW), enough);
-        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(width.into()));
     }
 
     fn jump_if_zero(&mut self, test: Val, target: usize) {

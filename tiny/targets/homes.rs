@@ -146,15 +146,6 @@ impl Homes {
         !self.free & (WORDS | DOUBLES)
     }
 
-    /// Put the first values in the registers that arguments use.
-    pub(super) fn fixed(&mut self) {
-        self.values.clear();
-        self.values.extend(REGS.map(|r| Home {
-            loc: Loc::Reg(r),
-            ..Home::default()
-        }));
-    }
-
     /// Start at the end of a function. Constants need no register.
     pub(super) fn begin(&mut self, f: &Ssa) {
         self.values.clear();
