@@ -74,68 +74,79 @@ impl Pat {
             Self::Case(_, _, fields) | Self::Or(fields) => fields.iter().all(Self::counts),
         }
     }
-}
 
-type Row<'p> = Vec<&'p Pat>;
-
-/// The rows that match a case, with its fields in place of the first pattern.
-fn narrowed<'p>(rows: &[Row<'p>], case: u64, arity: usize) -> Vec<Row<'p>> {
-    let mut out = Vec::new();
-    for row in rows {
-        let mut heads = vec![row[0]];
-        while let Some(head) = heads.pop() {
-            let fields = match head {
-                Pat::Case(c, _, fields) if *c == case => fields.iter().collect(),
-                Pat::Case(..) => continue,
-                Pat::Or(all) => {
-                    heads.extend(all);
-                    continue;
-                }
-                Pat::Any | Pat::Some => vec![&Pat::Any; arity],
-            };
-            out.push([&fields, &row[1..]].concat());
+    /// The alternatives at the head of a column.
+    fn each<'a>(&'a self, f: &mut impl FnMut(&'a Self)) {
+        match self {
+            Self::Or(all) => all.iter().for_each(|p| p.each(f)),
+            _ => f(self),
         }
     }
-    out
 }
 
-/// Whether some value matches `query` and none of the rows.
-fn useful(rows: &[Row<'_>], query: &[&Pat]) -> bool {
-    let Some((&first, rest)) = query.split_first() else {
-        return rows.is_empty();
-    };
-    match first {
+/// Does some value match the query but none of the earlier rows?
+/// The rows all have the same width as the query.
+fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
+    if rows.is_empty() {
+        return true;
+    }
+    let (head, rest) = query.split_first().unwrap();
+    let width = query.len();
+    match head {
         Pat::Or(all) => all.iter().any(|p| useful(rows, &[&[p], rest].concat())),
-        Pat::Case(case, _, fields) => {
-            let fields: Row<'_> = fields.iter().chain(rest.iter().copied()).collect();
-            useful(&narrowed(rows, *case, fields.len() - rest.len()), &fields)
-        }
+        Pat::Case(tag, _, fields) => missing(rows, *tag, fields.iter(), rest),
         Pat::Any | Pat::Some => {
-            let mut cases = Vec::new();
+            let mut cases = vec![];
             let mut total = 0;
-            let mut heads: Row<'_> = rows.iter().map(|row| row[0]).collect();
-            while let Some(head) = heads.pop() {
-                match head {
-                    Pat::Case(case, of, fields) => {
-                        total = *of;
-                        if !cases.contains(&(*case, fields.len())) {
-                            cases.push((*case, fields.len()));
+            for row in rows.chunks_exact(width) {
+                row[0].each(&mut |p| {
+                    if let Pat::Case(tag, n, fields) = p {
+                        total = *n;
+                        if !cases.contains(&(*tag, fields.len())) {
+                            cases.push((*tag, fields.len()));
                         }
                     }
-                    Pat::Or(all) => heads.extend(all),
-                    Pat::Any | Pat::Some => {}
-                }
-            }
-            if total != 0 && cases.len() == total {
-                return cases.into_iter().any(|(case, arity)| {
-                    let query = [&vec![&Pat::Any; arity], rest].concat();
-                    useful(&narrowed(rows, case, arity), &query)
                 });
             }
-            // A case that no row names only meets the other rows.
-            useful(&narrowed(rows, u64::MAX, 0), rest)
+            if total != 0 && cases.len() == total {
+                cases
+                    .into_iter()
+                    .any(|(tag, n)| missing(rows, tag, std::iter::repeat_n(&Pat::Any, n), rest))
+            } else {
+                // A case that no row names only meets the wildcards.
+                missing(rows, u64::MAX, [].iter(), rest)
+            }
         }
     }
+}
+
+/// Replace the first pattern in each matching row with its fields.
+fn missing<'a>(
+    rows: &[&'a Pat],
+    tag: u64,
+    fields: impl ExactSizeIterator<Item = &'a Pat>,
+    rest: &[&'a Pat],
+) -> bool {
+    let mut next = Vec::new();
+    let mut found = false;
+    for row in rows.chunks_exact(rest.len() + 1) {
+        row[0].each(&mut |p| {
+            match p {
+                Pat::Case(c, _, _) if *c != tag => return,
+                Pat::Case(_, _, fs) => next.extend(fs),
+                _ => next.extend(std::iter::repeat_n(&Pat::Any, fields.len())),
+            }
+            next.extend(&row[1..]);
+            found = true;
+        });
+    }
+    if !found || next.is_empty() {
+        return !found;
+    }
+    let at = next.len();
+    next.extend(fields);
+    next.extend(rest);
+    useful(&next[..at], &next[at..])
 }
 
 /// The ends of the clauses or arms that produce one value.
@@ -198,6 +209,7 @@ impl<'a> Front<'a, '_> {
                     Arg::Callback(_) => {
                         self.local(i, arg, slot)?;
                         slot = slot + self.slots(arg);
+                        row.push(Pat::Any);
                         continue;
                     }
                 };
@@ -306,22 +318,26 @@ impl<'a> Front<'a, '_> {
         failed: &Failed,
         more: bool,
     ) -> Option<()> {
-        let above: Vec<Row<'_>> = rows.iter().map(|r| r.iter().collect()).collect();
-        if !useful(&above, &row.iter().collect::<Row<'_>>()) {
+        let width = row.len();
+        let mut all: Vec<_> = rows.iter().flatten().chain(&row).collect();
+        let at = all.len() - width;
+        if !useful(&all[..at], &all[at..]) {
             return self.types.fail("unreachable clause");
         }
-        let any = vec![&Pat::Any; row.len()];
-        if total && row.iter().all(Pat::counts) {
-            rows.push(row);
-        }
+        let counts = total && row.iter().all(Pat::counts);
         if more {
             if failed.is_empty() {
                 return self.types.fail("unreachable clause");
             }
+            if counts {
+                rows.push(row);
+            }
             self.otherwise(failed)?;
         } else {
-            let rows: Vec<Row<'_>> = rows.iter().map(|r| r.iter().collect()).collect();
-            if useful(&rows, &any) {
+            if !counts {
+                all.truncate(at);
+            }
+            if useful(&all, &vec![&Pat::Any; width]) {
                 return self.types.fail("missing clause");
             }
             for block in failed.blocks() {
@@ -1293,9 +1309,9 @@ fn cover_nested_cases() {
         vec![any(), case(0, vec![])],
         vec![case(1, vec![case(0, vec![])]), any()],
     ];
-    let rows: Vec<Row<'_>> = rows.iter().map(|r| r.iter().collect()).collect();
+    let rows: Vec<_> = rows.iter().flatten().collect();
     let rest = [case(1, vec![case(1, vec![any()])]), case(1, vec![any()])];
-    let query = |p: &[Pat]| useful(&rows, &p.iter().collect::<Row<'_>>());
+    let query = |p: &[Pat]| useful(&rows, &p.iter().collect::<Vec<_>>());
     assert!(query(&rest));
     assert!(query(&[any(), any()]));
     assert!(!query(&[case(0, vec![]), any()]));
