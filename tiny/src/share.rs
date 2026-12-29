@@ -248,6 +248,8 @@ impl Live {
 struct Group {
     literals: u64,
     reads: u64,
+    /// The end of this group in the sparse list of reads.
+    end: usize,
     foreign: u64,
     moved: u64,
 }
@@ -282,6 +284,8 @@ impl Found {
             .resize_with(ssa.repr.len().div_ceil(64), Group::default);
         let pointer = |v: Val| layouts.of(ssa.repr[v.index()].ty()).is_some();
         // Calls have served their purpose. Keep just the reads with a parent.
+        ssa.sources.sort_unstable_by_key(|&at| ssa.code[wide(at)].0);
+        let mut count = 0;
         ssa.sources.retain(|&at| {
             let (v, inst) = ssa.code[wide(at)];
             if !pointer(v) {
@@ -290,6 +294,8 @@ impl Found {
             let i = v.index() / 64;
             match inst {
                 Inst::Field(x, _) | Inst::Read(x, _) if pointer(x) && !self.literal(x) => {
+                    count += 1;
+                    self.groups[i].end = count;
                     self.groups[i].reads |= v.bit();
                     return true;
                 }
@@ -301,7 +307,6 @@ impl Found {
             }
             false
         });
-        ssa.sources.sort_unstable_by_key(|&at| ssa.code[wide(at)].0);
         if self.before.len() < ssa.blocks.len() {
             self.before.resize_with(ssa.blocks.len(), Default::default);
         }
@@ -368,14 +373,14 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn parent(&self, v: Val) -> Option<(Val, Option<u32>, Val)> {
-        if self.found.groups[v.index() / 64].reads & v.bit() == 0 {
+        let group = &self.found.groups[v.index() / 64];
+        // Count this read and the ones after it in the group.
+        let rest = group.reads >> (v.index() % 64);
+        if rest & 1 == 0 {
             return None;
         }
-        let reads = &self.ssa.sources;
-        let i = reads
-            .binary_search_by_key(&v, |&at| self.ssa.code[wide(at)].0)
-            .unwrap();
-        match self.ssa.code[wide(reads[i])].1 {
+        let i = group.end - wide(rest.count_ones());
+        match self.ssa.code[wide(self.ssa.sources[i])].1 {
             Inst::Field(x, i) => Some((x, Some(i), Val::NONE)),
             Inst::Read(x, at) => Some((x, None, at)),
             _ => unreachable!(),
