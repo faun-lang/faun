@@ -50,7 +50,10 @@ fn general(tree: &Tree, source: &str, p: PatternId, declared: &dyn Fn(&str) -> b
         | Pattern::String { .. }
         | Pattern::Range { .. }
         | Pattern::Equal { .. } => true,
-        Pattern::Bind(_) | Pattern::Wild(_) | Pattern::Record { .. } => false,
+        Pattern::Record { fields, .. } => tree[fields]
+            .iter()
+            .any(|f| !matches!(tree[f.pattern], Pattern::Bind(_) | Pattern::Wild(_))),
+        Pattern::Bind(_) | Pattern::Wild(_) => false,
     }
 }
 

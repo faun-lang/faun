@@ -3,9 +3,7 @@ use super::boxed::spread;
 use super::{Arg, DefId, Front, Output, Type, Value};
 use crate::check::{FAILED, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, integer, numerals};
 use crate::ssa::{Inst, Val, narrow, wide};
-use faun_syntax::lex::Kind::{
-    CallParen, Comma, Eq, Ident, LBrace, LParen, RBrace, TypeIdent, Wild,
-};
+use faun_syntax::lex::Kind::{CallParen, Comma, Eq, Ident, LBrace, LParen, TypeIdent, Wild};
 use faun_syntax::lex::Token;
 
 // A group starts at its first field. Its width includes any group
@@ -179,9 +177,6 @@ impl Front<'_, '_> {
         if self.eat(Wild).is_some() {
             return Some(());
         }
-        if self.kind() == LBrace {
-            return self.record_pattern(value);
-        }
         if !matches!(self.kind(), Ident | LParen)
             || self.kind() == LParen && !matches!(value.1, TUPLE | PAIR)
         {
@@ -225,12 +220,18 @@ impl Front<'_, '_> {
                 break;
             }
         }
+        self.distinct(base)?;
+        self.end_args()
+    }
+
+    /// Check that a pattern binds each name once.
+    pub(super) fn distinct(&mut self, base: usize) -> Option<()> {
         for i in base..self.locals.len() {
             if self.locals[base..i].iter().any(|x| x.0 == self.locals[i].0) {
-                return self.types.fail("duplicate pair binding");
+                return self.types.fail("duplicate binding in a pattern");
             }
         }
-        self.end_args()
+        Some(())
     }
 
     pub(super) fn bindings(&mut self, next: u16) -> Option<()> {
@@ -240,7 +241,7 @@ impl Front<'_, '_> {
             let width = match self.kind() {
                 Ident | Wild => 1,
                 TypeIdent if tokens.get(1)?.kind == CallParen => closing(&tokens[1..])? + 2,
-                LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
+                LBrace => closing(tokens)? + 1,
                 LParen
                     if tokens.get(2)?.kind == Comma
                         || matches!(tokens[1].kind, LBrace | LParen) =>

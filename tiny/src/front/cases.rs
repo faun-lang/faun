@@ -482,10 +482,7 @@ impl<'a> Front<'a, '_> {
                 }
                 Some(Pat::Any)
             }
-            LBrace => {
-                self.record_pattern((v, t))?;
-                Some(Pat::Any)
-            }
+            LBrace => self.record_pattern((v, t), failed),
             LParen if matches!(t, PAIR | TUPLE) => self.grouped((v, t), failed),
             LParen if let Some(n) = self.group_size() => self.boxed_group((v, t), n, failed),
             LParen => {
@@ -665,9 +662,9 @@ impl<'a> Front<'a, '_> {
         {
             self.types.unify(owner.ty, t)?;
             self.eat(CallParen)?;
-            self.record_pattern((v, t))?;
+            let pat = self.record_pattern((v, t), failed)?;
             self.end_args()?;
-            return Some(Pat::Any);
+            return Some(pat);
         }
         self.frame.at = start;
         let c = self.constructor()?;
@@ -743,7 +740,7 @@ impl<'a> Front<'a, '_> {
     /// The fields after a constructor's name.
     fn with_fields(
         &mut self,
-        c: &Constructor<'a>,
+        c: &'a Constructor<'a>,
         (v, t): Value,
         failed: &mut Failed,
     ) -> Option<Pat> {
@@ -754,7 +751,7 @@ impl<'a> Front<'a, '_> {
         }
         if !c.names.is_empty() {
             self.eat(CallParen)?;
-            let fields = self.named_fields(c, v, &types, failed)?;
+            let fields = self.named_fields(Some(&(c, types)), (v, t), failed)?;
             self.end_args()?;
             return Some(Pat::Case(c.index.into(), count, fields));
         }
@@ -777,16 +774,32 @@ impl<'a> Front<'a, '_> {
         Some(Pat::Case(c.index.into(), count, fields))
     }
 
-    /// The fields in `Map({slots, size: 0, *})`.
+    fn record_pattern(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
+        let shape = self.named_shape(value.1);
+        let fields = self.named_fields(shape.as_ref(), value, failed)?;
+        let any = fields.iter().all(|f| matches!(f, Pat::Any));
+        Some(if any {
+            Pat::Any
+        } else {
+            Pat::Case(0, 1, fields)
+        })
+    }
+
+    /// The fields in `{waiting: True, input: [first, *], *}`.
     fn named_fields(
         &mut self,
-        c: &Constructor<'a>,
-        v: Val,
-        types: &[Option<Ty>],
+        shape: Option<&super::records::Shape<'a>>,
+        value: Value,
         failed: &mut Failed,
     ) -> Option<Vec<Pat>> {
         self.eat(LBrace)?;
-        let mut fields: Vec<_> = c.names.iter().map(|_| None).collect();
+        let count = if let Some((c, _)) = shape {
+            c.names.len()
+        } else {
+            let layout = self.types.layout(value.1);
+            self.fields(layout)?.len()
+        };
+        let mut fields = vec![None; count];
         while self.kind() != RBrace {
             if self.eat(Star).is_some() {
                 for field in &mut fields {
@@ -795,13 +808,11 @@ impl<'a> Front<'a, '_> {
                 break;
             }
             let name = self.take(Ident)?;
-            let i = c.names.iter().position(|&n| n == name)?;
             if self.eat(Colon).is_none() {
                 self.frame.at -= 1;
             }
-            let t = types[i]?;
-            let field = self.field_of(v, i + 1, t);
-            let pat = self.alternatives((field, t), failed)?;
+            let (i, field) = self.field(shape, value, name)?;
+            let pat = self.alternatives(field, failed)?;
             fields[i].replace(pat).is_none().then_some(())?;
             if self.eat(Comma).is_none() {
                 break;
@@ -958,14 +969,17 @@ impl<'a> Front<'a, '_> {
 
     /// A pattern that has to match every value.
     pub(super) fn certainly(&mut self, value: Value) -> Option<()> {
-        let known = self.known.len();
+        let (base, known) = (self.locals.len(), self.known.len());
         let mut failed = Failed::default();
         // A binding can have the name of an earlier one.
         let certain = std::mem::replace(&mut self.frame.certain, true);
-        let row = vec![self.single(value, &mut failed)?];
+        let pat = self.single(value, &mut failed)?;
         self.frame.certain = certain;
         self.rests()?;
-        self.covered(&mut vec![], (row, true), &failed, false)?;
+        self.distinct(base)?;
+        if !matches!(pat, Pat::Any) {
+            self.covered(&mut vec![], (vec![pat], true), &failed, false)?;
+        }
         self.known.truncate(known);
         Some(())
     }
