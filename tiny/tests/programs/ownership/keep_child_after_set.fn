@@ -1,0 +1,11 @@
+# count: 0, 1, 2, 6
+main!(h) -> h.run!(|{args}| (
+  rows = List.repeat([1, 2], args.size())
+  rows is (
+    [x, *_] then (
+      ys = rows.set(0, [3, 4])
+      "${ys.flatten().sum()} ${x.sum()}"
+    )
+    [] then ""
+  )
+))
