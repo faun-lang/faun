@@ -1,0 +1,31 @@
+# error: compare the whole value with == at main.fn:2:26
+same : (Nat, Nat) -> Bool
+same(n, limit) -> n is ==limit
+main!(h) -> h.exit!(0)
+
+# error: missing clause at main.fn:3:26
+pairs : List(Nat) -> Nat
+pairs([]) -> 0
+pairs([a, b, *_]) -> a + b
+main!(h) -> h.exit!(0)
+
+# error: an alternative cannot compare a name at main.fn:2:42
+pick : (Result(Nat, [Gone]), Nat) -> Bool
+pick(r, n) -> r is (Ok(==n) | Error(Gone))
+main!(h) -> h.exit!(0)
+
+# error: integer literal too large at main.fn:2:12
+byte : U8 -> Bool
+byte(0..300) -> True
+byte(_) -> False
+main!(h) -> h.exit!(0)
+
+# error: duplicate binding n at main.fn:2:18
+next : Nat -> Nat
+next(n) -> if (n = n + 1 n > 2) then n else 0
+main!(h) -> h.exit!(0)
+
+# error: `?` cannot return early from the right side of `&` or `|` at main.fn:2:24
+masked : (Nat, Str) -> Result(Nat, [Malformed])
+masked(n, s) -> Ok(n & Nat.from_str(s)?)
+main!(h) -> h.exit!(0)
