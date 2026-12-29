@@ -1,0 +1,7 @@
+main!(host) -> (
+  flags = [True, False, True, False].sort()
+  names = ["Al", "Bob", "Cleo", "Dee"].sort_on(|name| name.size() == 3)
+  host.println!("${False < True} ${True <= False} ${flags}")
+  host.println!(names.join(","))
+  host.exit!(0)
+)

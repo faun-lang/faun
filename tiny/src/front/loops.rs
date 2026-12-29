@@ -1341,20 +1341,21 @@ impl Front<'_, '_> {
 
     fn sort(&mut self, body: &Loop, (v, t): Value, dst: Val, result: Value) -> Option<Value> {
         let key = self.types.root(result.1);
-        if !integer(key) && !variable(key) {
-            self.types.fix(key)?;
-            let keys = self.collect_loop(body, Map, dst, result)?;
-            let def = self.library_def(crate::standard::lookup("list", "sort_by_keys")?)?;
-            return self.invoke_values(def, &[(v, t), keys]);
-        }
-        let sort = if matches!(key, U8 | U16 | U32 | U64) {
-            Host::Sort
-        } else {
-            if key != INT {
-                self.types.unify(key, NAT)?;
+        let sort = match key {
+            BOOL | U8 | U16 | U32 | U64 => Host::Sort,
+            _ if integer(key) || variable(key) => {
+                if key != INT {
+                    self.types.unify(key, NAT)?;
+                }
+                self.ssa.refine(dst, NATS);
+                Host::SortNumbers
             }
-            self.ssa.refine(dst, NATS);
-            Host::SortNumbers
+            _ => {
+                self.types.fix(key)?;
+                let keys = self.collect_loop(body, Map, dst, result)?;
+                let def = self.library_def(crate::standard::lookup("list", "sort_by_keys")?)?;
+                return self.invoke_values(def, &[(v, t), keys]);
+            }
         };
         self.ssa.store(dst, body.i, result.0);
         self.ssa.loop_end(body.header, body.i, [body.i + 1]);

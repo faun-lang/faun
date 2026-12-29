@@ -712,7 +712,7 @@ impl Types {
             return Some(if fixed { a } else { self.open(a) });
         }
         let ty = self.operand(a, b)?;
-        if matches!(op, Bin::Eq | Bin::Ne) {
+        if op.compares() {
             self.require(ty, Need::Field(false))?;
             return Some(BOOL);
         }
@@ -721,6 +721,6 @@ impl Types {
             return self.fail("an Int has no bitwise operators");
         }
         self.require(ty, Need::Number(!bits && op != Bin::Rem))?;
-        Some(if op.compares() { BOOL } else { ty })
+        Some(ty)
     }
 }
