@@ -204,6 +204,8 @@ fn missing<'a>(rows: &[&'a Pat], tag: Option<u64>, fields: &'a [Pat], rest: &[&'
 /// The ends of the clauses or arms that produce one value.
 #[derive(Default)]
 pub(super) struct Exits {
+    /// The parameters that every clause matches, with their values.
+    inputs: Vec<(Arg, Val)>,
     rows: Vec<Pat>,
     /// The function that returns the value.
     function: Option<usize>,
@@ -261,10 +263,14 @@ impl<'a> Front<'a, '_> {
         let mut exits = self.joins.pop().unwrap_or_default();
         exits.function = Some(self.frame.id);
         self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
-        let values = self.arrivals()?;
+        let mut slot = Val::new(0);
+        for p in args.clone() {
+            let arg = self.args[p];
+            exits.inputs.push((arg, self.incoming(arg, &mut slot)?));
+        }
         loop {
             let mut failed = Failed::default();
-            for (i, &(arg, slot)) in values.iter().enumerate() {
+            for (i, &(arg, slot)) in exits.inputs.iter().enumerate() {
                 let value = match arg {
                     Arg::Data(t) => (slot, t),
                     Arg::Pair(a, b) => self.pair((slot, a), (slot + 1, b))?,
@@ -523,6 +529,7 @@ impl<'a> Front<'a, '_> {
             self.met(&exits)?
         };
         exits.first = None;
+        exits.inputs.clear();
         exits.rows.clear();
         exits.blocks.clear();
         exits.fields.clear();

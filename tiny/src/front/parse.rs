@@ -138,20 +138,9 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    /// The parameters that every clause matches, with their values.
-    pub(super) fn arrivals(&mut self) -> Option<Vec<(Arg, Val)>> {
-        let mut slot = Val::new(0);
-        let args = self.instances[self.frame.id].args();
-        args.map(|p| {
-            let arg = self.args[p];
-            Some((arg, self.incoming(arg, &mut slot)?))
-        })
-        .collect()
-    }
-
     /// The value of the parameter at `slot`, which moves to the next one.
     /// A record that arrives one field at a time takes a slot for each field.
-    fn incoming(&mut self, arg: Arg, slot: &mut Val) -> Option<Val> {
+    pub(super) fn incoming(&mut self, arg: Arg, slot: &mut Val) -> Option<Val> {
         let first = *slot;
         if self.frame.fields
             && let Arg::Data(t @ RECORD..=END_RECORD) = arg
