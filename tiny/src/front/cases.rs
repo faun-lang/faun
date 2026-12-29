@@ -100,7 +100,7 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
     let width = query.len();
     match head {
         Pat::Or(all) => all.iter().any(|p| useful(rows, &[&[p], rest].concat())),
-        Pat::Case(tag, _, fields) => missing(rows, *tag, fields.iter(), rest),
+        Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields.iter(), rest),
         Pat::Any | Pat::Some => {
             let mut cases = vec![];
             let mut total = 0;
@@ -115,12 +115,12 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
                 });
             }
             if total != 0 && cases.len() == total {
-                cases
-                    .into_iter()
-                    .any(|(tag, n)| missing(rows, tag, std::iter::repeat_n(&Pat::Any, n), rest))
+                cases.into_iter().any(|(tag, n)| {
+                    missing(rows, Some(tag), std::iter::repeat_n(&Pat::Any, n), rest)
+                })
             } else {
                 // A case that no row names only meets the wildcards.
-                missing(rows, u64::MAX, [].iter(), rest)
+                missing(rows, None, [].iter(), rest)
             }
         }
     }
@@ -129,7 +129,7 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
 /// Replace the first pattern in each matching row with its fields.
 fn missing<'a>(
     rows: &[&'a Pat],
-    tag: u64,
+    tag: Option<u64>,
     fields: impl ExactSizeIterator<Item = &'a Pat>,
     rest: &[&'a Pat],
 ) -> bool {
@@ -138,7 +138,7 @@ fn missing<'a>(
     for row in rows.chunks_exact(rest.len() + 1) {
         row[0].each(&mut |p| {
             match p {
-                Pat::Case(c, _, _) if *c != tag => return,
+                Pat::Case(c, _, _) if Some(*c) != tag => return,
                 Pat::Case(_, _, fs) => next.extend(fs),
                 _ => next.extend(std::iter::repeat_n(&Pat::Any, fields.len())),
             }
@@ -1321,6 +1321,7 @@ fn cover_nested_cases() {
     let rest = [case(1, vec![case(1, vec![any()])]), case(1, vec![any()])];
     let query = |p: &[Pat]| useful(&rows, &p.iter().collect::<Vec<_>>());
     assert!(query(&rest));
+    assert!(useful(&[&Pat::Case(u64::MAX, 0, vec![])], &[&any()]));
     assert!(query(&[any(), any()]));
     assert!(!query(&[case(0, vec![]), any()]));
     assert!(!query(&[Pat::Or(vec![case(0, vec![])]), any()]));
