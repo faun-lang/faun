@@ -1,0 +1,24 @@
+# Raw calls are target instructions. Keep mapping policy shared.
+fn failed() {
+    exit_program(1);
+}
+
+fn map(size, flags) {
+    p = call(MMAP, 0, size, 3, ANONYMOUS | flags);
+    if slt(p, 0) { failed(); }
+    return p;
+}
+
+fn unmap(p, size) {
+    call(MUNMAP, p, size, 0, 0);
+}
+
+# A program that needs the heap gets a guarded stack with the heap state above.
+fn start(argc, argv) {
+    stack_base = map(134217728 + OUTPUT + OUTPUT_MAX, NORESERVE);
+    call(MPROTECT, stack_base, PAGE, 0, 0);
+    base = stack_base + 134217728;
+    store(base, argc);
+    store(base + 8, argv);
+    return base;
+}

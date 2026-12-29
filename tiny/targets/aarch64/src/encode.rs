@@ -318,11 +318,6 @@ impl Code {
         self.reach(position, from - to);
     }
 
-    /// Point the call at a position to the runtime, which follows the code.
-    pub(super) fn patch_routine(&mut self, position: usize, start: usize) {
-        self.reach(position, i64::try_from(position + start).unwrap());
-    }
-
     fn reach(&mut self, position: usize, distance: i64) {
         let instruction = &mut self.out[position - 1];
         let near = *instruction & 0x7c00_0000 != 0x1400_0000;

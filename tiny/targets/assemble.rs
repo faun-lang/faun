@@ -1,79 +1,420 @@
-//! Compile the shared runtime once for each system while building the target.
-use std::{env, fs, path::PathBuf, process::Command};
+//! Lower the shared primitive definitions to register operations once, at
+//! compiler build time. No target code is made until a program asks for it.
+#[path = "runtime/steps.rs"]
+mod steps;
+
+use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
+use steps::{HEAP_SLOT, Op, Step};
 
 fn main() {
     println!("cargo:rerun-if-changed=../runtime");
     println!("cargo:rerun-if-changed=../assemble.rs");
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
-    if env!("CARGO_PKG_NAME") == "faun-tiny-x86-64" {
-        // Faun calls can leave the stack aligned to just eight bytes.
-        assemble(
-            "linux",
-            &["--target=x86_64-none-elf", "-mstack-alignment=8", "-Os"],
-        );
-    } else {
-        // macOS keeps x18 for itself.
-        let arm = [
-            "--target=aarch64-none-elf",
-            "-mcmodel=tiny",
-            "-ffixed-x18",
-            "-O2",
-        ];
-        assemble("linux", &arm);
-        assemble("macos", &[arm.as_slice(), &["-DMACOS"]].concat());
+    let mut source = String::new();
+    for name in ["system", "heap", "lists", "big", "text"] {
+        source.push_str(&fs::read_to_string(format!("../runtime/{name}.ops")).unwrap());
+        source.push('\n');
     }
-}
-
-/// Compile a source file, and write `<name>.bin` to `OUT_DIR`. The code comes
-/// from an ELF file, whichever system it's for, and has to stand alone.
-fn assemble(name: &str, arguments: &[&str]) {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let object = out.join(format!("{name}.o"));
-    let mut clang = Command::new("clang");
-    clang.args(arguments).args([
-        "-Wall",
-        "-Werror",
-        "-ffreestanding",
-        "-fno-asynchronous-unwind-tables",
-        "-fomit-frame-pointer",
-        // Keep constants and tables out of other sections.
-        "-fno-jump-tables",
-        "-fno-vectorize",
-        "-fno-slp-vectorize",
-    ]);
-    if env::var_os("TINY_STRESS").is_some() {
-        clang.arg("-DSTRESS");
+    let x86 = env!("CARGO_PKG_NAME") == "faun-tiny-x86-64";
+    for mac in [false, true] {
+        if x86 && mac { break; }
+        let mut parser = Parser::new(&source, x86, mac);
+        let defs = parser.program();
+        if mac { fs::write(out.join("mac.rs"),"pub(crate) const MACOS: &[Routine] = include!(concat!(env!(\"OUT_DIR\"), \"/macos.rs\"));").unwrap(); } else {fs::write(out.join("mac.rs"),"").unwrap();}
+        fs::write(out.join("names.rs"),parser.exports()).unwrap();
+        fs::write(out.join(if mac { "macos.rs" } else { "linux.rs" }), defs).unwrap();
     }
-    clang
-        .args(["-c", "../runtime/runtime.c", "-o"])
-        .arg(&object);
-    let status = clang.status().expect("building the runtime needs clang");
-    assert!(status.success(), "{clang:?} failed");
-    fs::write(
-        out.join(format!("{name}.bin")),
-        code(&fs::read(object).unwrap()),
-    )
-    .unwrap();
 }
 
-/// The section with code. Everything it refers to must be inside it.
-fn code(elf: &[u8]) -> &[u8] {
-    let number = |at: usize, size: usize| {
-        let bytes = elf[at..at + size].iter().rev();
-        bytes.fold(0, |n, &byte| n << 8 | usize::from(byte))
-    };
-    let (table, size, count) = (number(40, 8), number(58, 2), number(60, 2));
-    let sections = (0..count).map(|i| table + i * size);
-    let mut found = None;
-    for section in sections {
-        let (kind, flags) = (number(section + 4, 4), number(section + 8, 8));
-        assert!(kind != 4 && kind != 9, "the runtime has a relocation");
-        let (start, len) = (number(section + 24, 8), number(section + 32, 8));
-        // SHF_ALLOC and SHF_EXECINSTR
-        if flags & 6 == 6 && len > 0 {
-            assert!(found.is_none(), "the runtime has two sections of code");
-            found = Some(&elf[start..start + len]);
+struct Parser<'a> {
+    tokens: Vec<&'a str>,
+    at: usize,
+    constants: BTreeMap<&'a str,u64>,
+    functions: Vec<&'a str>,
+    arity: BTreeMap<&'a str, usize>,
+    names: Vec<&'a str>,
+    literals: Vec<i64>,
+    code: Vec<Step>,
+    temp: u8,
+    stack: i32,
+    breaks: Vec<usize>,
+    header: usize,
+}
+
+fn tokens(mut s: &str) -> Vec<&str> {
+    let mut result = Vec::new();
+    while !s.is_empty() {
+        s = s.trim_start();
+        if s.is_empty() { break; }
+        if s.starts_with('#') {
+            s = s.split_once('\n').unwrap().1;
+            continue;
+        }
+        let len = if matches!(s.get(..2), Some("<<" | ">>" | "==" | "!=" | "<=" | ">=")) {2}
+            else {s.find(|c:char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(s.len()).max(1)};
+        result.push(&s[..len]);
+        s = &s[len..];
+    }
+    result
+}
+
+fn index(n:usize) -> i32 { i32::try_from(n).unwrap() }
+
+impl<'a> Parser<'a> {
+    fn new(source:&'a str,x86:bool,mac:bool) -> Self {
+        let sys = |linux,arm,apple| if mac {apple} else if x86 {linux} else {arm};
+        let constants = BTreeMap::from([
+            ("MACOS",u64::from(mac)), ("STRESS",u64::from(env::var_os("TINY_STRESS").is_some())),
+            ("PAGE",sys(4096,4096,16384)), ("OUTPUT",1<<20),("OUTPUT_MAX",1<<16),("GLOBALS",1<<14),
+            ("ANONYMOUS",sys(34,34,0x1002)),("NORESERVE",sys(0x4000,0x4000,64)),
+            ("MMAP",sys(9,222,197)),("MUNMAP",sys(11,215,73)),("MPROTECT",sys(10,226,74)),
+            ("READ",sys(0,63,3)),("WRITE",sys(1,64,4)),("CLOSE",sys(3,57,6)),
+            ("AGAIN",sys(11u64,11,35).wrapping_neg()),("INTERRUPTED",(-4i64).cast_unsigned())
+        ]);
+        let tokens = tokens(source);
+        let mut functions = vec!["call","exit_program"];
+        functions.extend(tokens.windows(2).filter(|w| w[0]=="fn").map(|w| w[1]));
+        assert!(functions.len() < 256);
+        Self {tokens,at:0,constants,functions,arity:BTreeMap::from([("call",5),("exit_program",1)]),
+            names:vec![],literals:vec![],code:vec![],temp:64,stack:0,breaks:vec![],header:0}
+    }
+
+    fn peek(&self) -> &'a str {self.tokens[self.at]}
+    fn next(&mut self) -> &'a str {self.at+=1; self.tokens[self.at-1]}
+    fn eat(&mut self,s:&str) -> bool {
+        if self.tokens.get(self.at)==Some(&s) {self.at+=1; true} else {false}
+    }
+    fn need(&mut self,s:&str) {
+        assert!(self.eat(s),"expected {s} after {:?}", &self.tokens[self.at.saturating_sub(16)..self.at]);
+    }
+    fn local(&mut self,name:&'a str) -> u8 {
+        let i = self.names.iter().position(|&s|s==name).unwrap_or_else(||{
+            self.names.push(name);
+            self.names.len()-1
+        });
+        assert!(i<63);
+        u8::try_from(i+1).unwrap()
+    }
+    fn constant(&mut self,n:u64) -> u8 {
+        let n=n.cast_signed();
+        let i=self.literals.iter().position(|&v|v==n).unwrap_or_else(||{
+            self.literals.push(n);
+            self.literals.len()-1
+        });
+        HEAP_SLOT+1+u8::try_from(i).unwrap()
+    }
+    fn literal(&self,r:u8)->Option<u64>{
+        (r>HEAP_SLOT).then(||self.literals[usize::from(r-HEAP_SLOT-1)].cast_unsigned())
+    }
+    fn emit(&mut self,op:Op,a:u8,b:u8,n:i32)->u8{
+        let to=self.temp;
+        self.temp+=1;
+        assert!(self.temp<HEAP_SLOT);
+        self.code.push(Step(op,to,a,b,n));
+        to
+    }
+    fn function(&self,name:&str)->i32{
+        index(self.functions.iter().position(|&s|s==name).unwrap_or_else(||panic!("unknown helper {name}")))
+    }
+    fn call(&mut self,name:&'a str)->u8{
+        let mut args=vec![];
+        while !self.eat(")") {
+            args.push(self.expr(0));
+            if !self.eat(","){self.need(")");break;}
+        }
+        match (name,args.as_slice()) {
+            ("stack",[size])=>{
+                self.stack+=(i32::try_from(self.literal(*size).unwrap()).unwrap()+7)& !7;
+                self.emit(Op::Stack,0,0,self.stack)
+            }
+            ("load"|"load8"|"load16"|"load32",[p])=>self.emit(Op::Load,*p,0,width(name)),
+            ("store"|"store8"|"store16"|"store32",[p,x])=>{
+                self.code.push(Step(Op::Store,0,*p,*x,width(name)));0
+            }
+            ("second",[])=>self.emit(Op::Second,0,0,0),
+            ("clz",[x])=>self.emit(Op::Clz,*x,0,0),
+            ("ctz",[x])=>self.emit(Op::Ctz,*x,0,0),
+            ("tofloat",[x])=>self.emit(Op::Float,*x,0,0),
+            ("mulhi",[a,b])=>self.emit(Op::High,*a,*b,0),
+            ("sar",[a,b])=>self.emit(Op::Sar,*a,*b,0),
+            ("slt",[a,b])=>self.emit(Op::Signed,*a,*b,0),
+            _=>{
+                self.check_arity(name,args.len());
+                for (i,x) in args.into_iter().enumerate() {
+                    self.code.push(Step(Op::Arg,0,x,0,index(i)));
+                }
+                self.emit(Op::Call,0,0,self.function(name))
+            }
         }
     }
-    found.expect("the runtime has code")
+    fn check_arity(&mut self,name:&'a str,n:usize){
+        assert!(n<=5,"too many arguments for {name}");
+        assert_eq!(*self.arity.entry(name).or_insert(n),n,"arity of {name}");
+    }
+    fn atom(&mut self)->u8{
+        let s=self.next();
+        if s=="(" {let r=self.expr(0);self.need(")");return r;}
+        if matches!(s,"!"|"-"|"~") {
+            let b=self.atom();
+            if let Some(x)=self.literal(b){
+                return self.constant(match s{"!"=>u64::from(x==0),"-"=>x.wrapping_neg(),_=>!x});
+            }
+            let a=self.constant(if s=="~"{u64::MAX}else{0});
+            return self.emit(match s{"!"=>Op::Eq,"-"=>Op::Sub,_=>Op::Xor},a,b,0);
+        }
+        if s=="heap"{return HEAP_SLOT;}
+        if let Some(&n)=self.constants.get(s){return self.constant(n);}
+        if s.as_bytes()[0].is_ascii_digit(){return self.constant(number(s));}
+        if self.eat("("){return self.call(s);}
+        assert!(self.names.contains(&s),"undefined {s} at {:?}", &self.tokens[self.at.saturating_sub(10)..self.at]);
+        self.local(s)
+    }
+    fn expr(&mut self,min:u8)->u8{
+        let mut a=self.atom();
+        loop {
+            let (p,op)=match self.peek(){
+                "|"=> (1,Op::Or),"^"=>(2,Op::Xor),"&"=>(3,Op::And),
+                "=="=>(4,Op::Eq),"!="=>(4,Op::Ne),
+                "<"=>(5,Op::Lt),"<="=>(5,Op::Le),">"=>(5,Op::Gt),">="=>(5,Op::Ge),
+                "<<"=>(6,Op::Shl),">>"=>(6,Op::Shr),
+                "+"=>(7,Op::Add),"-"=>(7,Op::Sub),
+                "*"=>(8,Op::Mul),"/"=>(8,Op::Div),"%"=>(8,Op::Rem),_=>break,
+            };
+            if p<=min{break;}
+            self.at+=1;
+            let b=self.expr(p);
+            a=if let (Some(x),Some(y))=(self.literal(a),self.literal(b)){
+                self.constant(fold(op,x,y))
+            }else{self.emit(op,a,b,0)};
+        }
+        a
+    }
+    fn block(&mut self){
+        self.need("{");
+        while !self.eat("}"){self.statement();}
+    }
+
+    fn statement(&mut self) {
+        self.temp=64;
+        let name=self.next();
+        if matches!(name,"if"|"while"){
+            let top=self.code.len();
+            let cond=self.expr(0);
+            let branch=self.code.len();
+            self.code.push(Step(Op::Zero,0,cond,0,0));
+            if name=="while" {
+                let old=std::mem::replace(&mut self.header,top);
+                let start=self.breaks.len();
+                self.block();
+                self.code.push(Step(Op::Jump,0,0,0,index(top)));
+                let end=index(self.code.len());
+                for i in self.breaks.drain(start..){self.code[i].4=end;}
+                self.header=old;
+            }else{
+                self.block();
+                if self.eat("else"){
+                    let skip=self.code.len();
+                    self.code.push(Step(Op::Jump,0,0,0,0));
+                    self.code[branch].4=index(self.code.len());
+                    if self.peek()=="if"{self.statement();}else{self.block();}
+                    self.code[skip].4=index(self.code.len());
+                    return;
+                }
+            }
+            self.code[branch].4=index(self.code.len());
+            return;
+        }
+        match name{
+            "return"=>{
+                let a=self.expr(0);
+                let b=if self.eat(","){self.expr(0)}else{0};
+                self.code.push(Step(Op::Return,0,a,b,0));
+            }
+            "break"|"continue"=>{
+                if name=="break"{self.breaks.push(self.code.len());}
+                self.code.push(Step(Op::Jump,0,0,0,index(self.header)));
+            }
+            _ if self.eat("(")=>{self.call(name);}
+            _=>{
+                self.need("=");
+                let from=self.expr(0);
+                let to=self.local(name);
+                if (64..HEAP_SLOT).contains(&from) {
+                    self.code.last_mut().unwrap().1=to;
+                }else{
+                    self.code.push(Step(Op::Move,to,from,0,0));
+                }
+            }
+        }
+        self.need(";");
+    }
+    fn program(&mut self)->String{
+        let mut result=String::from("&[");
+        let mut count=2;
+        while self.at<self.tokens.len(){
+            if self.eat("const"){
+                let name=self.next();
+                self.need("=");
+                let n=number(self.next());
+                assert!(self.constants.insert(name,n).is_none());
+                self.need(";");
+                continue;
+            }
+            self.need("fn");
+            let name=self.next();
+            assert_eq!(self.function(name),index(count),"duplicate {name}");
+            count+=1;
+            self.names.clear();self.literals.clear();self.code.clear();self.stack=0;
+            self.need("(");
+            while !self.eat(")"){
+                let arg=self.next();
+                let to=self.local(arg);
+                self.code.push(Step(Op::Input,to,0,0,index(self.code.len())));
+                if !self.eat(","){self.need(")");break;}
+            }
+            self.check_arity(name,self.code.len());
+            self.block();
+            let zero=self.constant(0);
+            self.code.push(Step(Op::Return,0,zero,0,0));
+            eliminate(&mut self.code,&self.literals);
+            let slots=assign(&mut self.code);
+            writeln!(result,"Routine {{ slots: {slots}, stack: {}, constants: &{:?}, code: &{:?} }},",self.stack,self.literals,self.code).unwrap();
+        }
+        result.push(']');
+        result
+    }
+}
+
+fn width(s:&str)->i32 {
+    if s.ends_with('8'){1}else if s.ends_with("16"){2}else if s.ends_with("32"){4}else{8}
+}
+fn number(s:&str)->u64{
+    s.strip_prefix("0x").map_or_else(||s.parse().unwrap(),|v|u64::from_str_radix(v,16).unwrap())
+}
+fn fold(op:Op,x:u64,y:u64)->u64{
+    match op {
+        Op::Add=>x.wrapping_add(y), Op::Sub=>x.wrapping_sub(y),Op::Mul=>x.wrapping_mul(y),
+        Op::Div=>x/y,Op::Rem=>x%y,Op::Shl=>x<<y,Op::Shr=>x>>y,Op::And=>x&y,
+        Op::Or=>x|y,Op::Xor=>x^y,Op::Eq=>u64::from(x==y),Op::Ne=>u64::from(x!=y),
+        Op::Lt=>u64::from(x<y),Op::Le=>u64::from(x<=y),Op::Gt=>u64::from(x>y),Op::Ge=>u64::from(x>=y),
+        _=>unreachable!()
+    }
+}
+
+// Remove dead arms for system constants, including all calls they contain.
+fn eliminate(code:&mut Vec<Step>,literals:&[i64]){
+    let mut live=vec![false;code.len()];
+    let mut work=vec![0];
+    while let Some(mut i)=work.pop(){
+        while !live[i] {
+            live[i]=true;
+            let Step(op,_,a,_,to)=code[i];
+            if op==Op::Return {break;}
+            if op==Op::Zero && a>HEAP_SLOT{
+                let dest=if literals[usize::from(a-HEAP_SLOT-1)]==0{to}else{index(i+1)};
+                code[i]=Step(Op::Jump,0,0,0,dest);
+            }
+            if matches!(code[i].0,Op::Jump|Op::Zero){
+                work.push(usize::try_from(code[i].4).unwrap());
+                if code[i].0==Op::Jump{break;}
+            }
+            i+=1;
+        }
+    }
+    let mut at=vec![0;code.len()];
+    let mut next=0;
+    for (i,step) in code.iter().enumerate(){
+        at[i]=next;
+        if live[i] && !(step.0==Op::Jump && step.4==index(i+1)){next+=1;}else{live[i]=false;}
+    }
+    let mut keep=live.into_iter();
+    code.retain_mut(|step|{
+        if !keep.next().unwrap(){return false;}
+        if matches!(step.0,Op::Jump|Op::Zero){step.4=at[usize::try_from(step.4).unwrap()];}
+        true
+    });
+}
+
+fn bit(v:u8)->u128{if v==0 || v>=HEAP_SLOT {0}else{1<<v}}
+
+// This small graph belongs to the compiler build. Compiling Faun programs
+// needs neither a liveness walk nor a register allocator for these routines.
+fn assign(code:&mut [Step])->u8{
+    let mut live=vec![0u128;code.len()+1];
+    let mut edges=[0u128;128];
+    loop{
+        let mut changed=false;
+        for (i,&Step(op,d,a,b,n)) in code.iter().enumerate().rev(){
+            let after=match op{
+                Op::Jump=>live[usize::try_from(n).unwrap()],
+                Op::Zero=>live[i+1]|live[usize::try_from(n).unwrap()],
+                Op::Return=>0,
+                _=>live[i+1],
+            };
+            let across=after & !bit(d);
+            if d!=0{
+                edges[usize::from(d)]|=across;
+                let mut rest=across;
+                while rest!=0{
+                    edges[usize::try_from(rest.trailing_zeros()).unwrap()]|=bit(d);
+                    rest &=rest-1;
+                }
+            }
+            let before=across|bit(a)|bit(b);
+            changed|=live[i]!=before;
+            live[i]=before;
+        }
+        if !changed{break;}
+    }
+    assert_eq!(live[0],0,"read of an uninitialized local");
+    let mut colors=[0u8;128];
+    let mut slots=0;
+    for v in 1..128 {
+        let mut used=1u128;
+        let mut edges=edges[v];
+        while edges!=0{
+            used|=1<<colors[usize::try_from(edges.trailing_zeros()).unwrap()];
+            edges&=edges-1;
+        }
+        colors[v]=u8::try_from(used.trailing_ones()).unwrap();
+    }
+    for Step(_,d,a,b,_) in code {
+        for v in [d,a,b] {
+            if *v<HEAP_SLOT{
+                *v=colors[usize::from(*v)];
+                slots=slots.max(*v);
+            }
+        }
+    }
+    slots
+}
+
+impl Parser<'_>{
+    // Bind calls by name. An unmatched Host or Own variant is a Rust error.
+    fn exports(&self)->String{
+        let mut out=String::new();
+        for (kind,names) in [
+            ("Host", "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort extend equal_numbers share_items sort_numbers hold drop manage take_item private arg_text open_read close_read report_error"),
+            ("Own","add sub nat_sub mul div rem and or xor shl shr compare word nat double start"),
+        ]{
+            writeln!(out,"impl From<{kind}> for Callee {{ fn from(r:{kind})->Self {{ Self::helper(match r {{").unwrap();
+            for name in names.split_whitespace(){
+                let variant=name.split('_').map(|s|s[..1].to_ascii_uppercase()+&s[1..]).collect::<String>();
+                let target=match (kind,name){
+                    ("Host","array")=>"new_array".to_owned(),
+                    ("Own","nat_sub")=>"natural_sub".to_owned(),
+                    ("Own","word")=>"low_word".to_owned(),
+                    ("Own","nat")=>"word_natural".to_owned(),
+                    ("Own","start") | ("Host",_)=>name.to_owned(),
+                    ("Own",_)=>format!("exact_{name}"),
+                    _=>unreachable!(),
+                };
+                writeln!(out,"{kind}::{variant} => {},",self.function(&target)).unwrap();
+            }
+            if kind=="Host"{out.push_str("Host::RotateRight|Host::UnsignedDiv=>unreachable!(),");}
+            out.push_str("}) } }\n");
+        }
+        out
+    }
 }

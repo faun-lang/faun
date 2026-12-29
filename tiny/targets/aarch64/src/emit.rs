@@ -1,6 +1,5 @@
-//! The private calling convention: the first seven arguments from x1, where C
-//! has them after the heap, and results in x0, x17 and d0. Doubles have the
-//! same numbers from d2. The caller saves the registers in use that the
+//! The first seven arguments use x1 through x7, with results in x0, x17 and d0.
+//! Doubles start at d2. The caller saves the registers in use that the
 //! callee can change, and the link register too in a function without a frame.
 //!
 //! Each value gets its own register or frame slot. One walk over each function,
@@ -13,10 +12,10 @@ use crate::encode::{
 };
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::Own as Exact;
-use crate::runtime::{ARGC, Callee, GLOBALS, Own};
+use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::ssa::{Host, Val, fits, narrow, wide};
 
-/// Arguments use the first of these. C routines keep the last ones, which
+/// Arguments use the first of these. Helpers keep the last ones, which
 /// values get first.
 pub(super) const REGS: [u8; 24] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27,
@@ -31,19 +30,21 @@ const LESS_EQUAL: u8 = 13;
 const RESULT: u8 = X0;
 const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(X17), Loc::Double(0)];
 
-/// The registers that a C routine can change.
-pub(super) const C: u64 = WORDS & 0xffff | 0xffff_00ff << 32;
-/// The ones that a routine marked `QUICK` can change.
-const QUICK: u64 = C & !0xfe00;
-
-const C_ARG: u8 = X0;
-
+pub(super) const PRIMITIVE: u64 = 0x13e; // x1 through x5 and the syscall number x8
+const LOCALS: &[u8] = &[9,10,11,12,13,14,15,19,20,21,22,23,24,25,26,27];
+const SECOND:u8=1;
+const AUX:u8=X17;
+const RETURN_ADDRESS:Mask=1<<LINK;
 #[path = "../../carry.rs"]
 mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "../../select.rs"]
 mod select;
+#[path="../../primitives.rs"]
+mod primitives;
+#[path="instructions.rs"]
+mod instructions;
 use flow::Loop;
 pub(super) use select::integer_routine;
 use select::{Insts, Slow};
@@ -70,6 +71,7 @@ pub(super) struct Code {
     pub(super) pages: Vec<(u32, u32)>,
     pub(super) frame: bool,
     slow: Vec<Slow>,
+    needs_heap:bool,
     image: Vec<u8>,
 }
 
@@ -83,36 +85,12 @@ impl Code {
         }
     }
 
-    fn startup(&mut self) {
-        self.start_program();
-        self.copy_stack(SP, HEAP);
-        self.copy(Loc::Reg(HEAP), Loc::Reg(X0));
-        self.call(Own::Start);
-        if self.system == System::Linux {
-            self.copy_stack(X0, SP);
-        }
-    }
-
-    /// Add the startup code, the runtime and the constants.
+    fn pending(&self,at:usize)->Callee{Callee(wide(self.out[at-1]&0x3ff_ffff))}
     fn link(&mut self) -> &[u8] {
-        self.startup();
-        let runtime = self.system.runtime();
-        for at in std::mem::take(&mut self.calls) {
-            let at = wide(at);
-            let callee = Callee(wide(self.out[at - 1] & 0x3ff_ffff));
-            if let Some(routine) = callee.routine() {
-                // The runtime comes after the code.
-                let start = &runtime[4 * routine..][..4];
-                let start = wide(u32::from_le_bytes(start.try_into().unwrap()));
-                debug_assert!(start != 0, "the runtime has no routine {routine}");
-                self.patch_routine(at, start / 4);
-            } else {
-                self.patch(at, wide(self.functions[callee.0].0));
-            }
-        }
+        self.complete(if self.system==System::Linux { crate::runtime::LINUX } else {crate::runtime::MACOS});
         let headers = self.system.headers();
         let end = headers + 4 * self.out.len();
-        let data = (end + runtime.len()).next_multiple_of(8);
+        let data = end.next_multiple_of(8);
         for (at, offset) in std::mem::take(&mut self.pages) {
             let at = wide(at);
             let (from, to) = (end - 4 * at, data + wide(offset));
@@ -133,7 +111,6 @@ impl Code {
         self.image.resize(headers, 0);
         let code = self.out.iter().rev().flat_map(|word| word.to_le_bytes());
         self.image.extend(code);
-        self.image.extend(runtime);
         self.image.resize(data, 0);
         self.image.extend(&self.data);
         self.system.finish(&mut self.image);
@@ -277,6 +254,7 @@ impl Code {
     }
 
     fn global(&mut self, value: Val, slot: u16) {
+        self.needs_heap=true;
         let offset = if slot == 0 {
             ARGC
         } else {

@@ -1,5 +1,4 @@
-//! Linux on x86-64. The emitter writes a static executable directly, with the
-//! assembled runtime at its end.
+//! Emit a complete executable directly.
 #[path = "../../elf.rs"]
 mod elf;
 mod emit;

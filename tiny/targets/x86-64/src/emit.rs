@@ -10,7 +10,7 @@ mod homes;
 mod x86;
 
 use crate::elf::{HEADERS, headers};
-use crate::runtime::{ARGC, Callee, GLOBALS, LINUX, Own as Exact};
+use crate::runtime::{ARGC, Callee, GLOBALS, Own as Exact};
 use faun_tiny::ssa::{Bin, Host, Val, fits, narrow, wide};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
@@ -19,11 +19,10 @@ use x86::{
     STORE_DOUBLE,
 };
 
-// The first five also pass arguments to C after the heap in rdi.
+// Helpers take up to five arguments in the same registers.
 const REGS: [u8; 11] = [6, 2, 1, 8, 9, 7, 10, 11, 3, 12, 13];
 const ARGS: usize = 6;
 const HEAP: u8 = R15;
-const C_ARG: u8 = 7;
 pub(super) type Mask = u32;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
@@ -34,17 +33,21 @@ const LESS_EQUAL: u8 = 14;
 const RESULT: u8 = RAX;
 const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
-// C preserves rbx, rbp and r12 to r15. A QUICK routine also preserves
-// the other words, apart from r11 and the registers we put arguments in.
-const C: u32 = 0xfc6 | DOUBLES;
-const QUICK: u32 = 0x8c4 | DOUBLES;
-
+const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
+const LOCALS: &[u8] = &[7, 10, 11, 3, 12, 13];
+const SECOND: u8 = 2;
+const AUX:u8=R14;
+const RETURN_ADDRESS: Mask=0;
 #[path = "../../carry.rs"]
 mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "../../select.rs"]
 mod select;
+#[path="../../primitives.rs"]
+mod primitives;
+#[path="instructions.rs"]
+mod instructions;
 use flow::Loop;
 use select::{Insts, Slow};
 
@@ -66,43 +69,23 @@ pub(crate) struct Code {
     literals: Vec<u32>,
     frame: bool,
     slow: Vec<Slow>,
+    needs_heap:bool,
 }
 
 impl Code {
     /// Allow room for the runtime and a few bytes of code per source byte.
     pub(crate) fn new(source: usize) -> Self {
         Self {
-            out: Image::new(LINUX.len() + 3 * source),
+            out: Image::new(512 + 3 * source),
             ..Self::default()
         }
     }
 
-    fn startup(&mut self) {
-        self.start_program();
-        self.copy(Loc::Reg(4), Loc::Reg(RAX));
-        self.copy(Loc::Reg(R15), Loc::Reg(RAX));
-        self.call(Exact::Start);
-        self.copy(Loc::Reg(7), Loc::Reg(4));
-    }
-
-    /// Add the startup code and the runtime, and return the executable.
+    fn pending(&self,at:usize)->Callee{Callee(wide(self.out.read(at)))}
     fn link(&mut self) -> &[u8] {
-        self.startup();
-        let entry = self.out.position();
+        self.complete(crate::runtime::LINUX);
+        let entry=self.position();
         fits(entry);
-        self.out.slice(LINUX);
-        for at in std::mem::take(&mut self.calls) {
-            let at = wide(at);
-            let target = Callee(wide(self.out.read(at)));
-            let start = if let Some(id) = target.routine() {
-                let offset = wide(u32::from_le_bytes(LINUX[4 * id..][..4].try_into().unwrap()));
-                debug_assert_ne!(offset, 0);
-                entry + LINUX.len() - offset
-            } else {
-                wide(self.functions[target.0].0)
-            };
-            self.out.patch(at, start);
-        }
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
         self.out.slice(&self.data);
@@ -275,6 +258,7 @@ impl Code {
     }
 
     fn global(&mut self, value: Val, slot: u16) {
+        self.needs_heap=true;
         let offset = if slot == 0 {
             ARGC
         } else {

@@ -1,5 +1,4 @@
-//! macOS and Linux on arm64. The emitter writes an executable directly, with
-//! the compiled runtime in it.
+//! Emit a complete executable directly.
 mod arith;
 #[path = "../../elf.rs"]
 mod elf;
@@ -52,13 +51,6 @@ enum System {
 }
 
 impl System {
-    const fn runtime(self) -> &'static [u8] {
-        match self {
-            Self::Macos => include_bytes!(concat!(env!("OUT_DIR"), "/macos.bin")),
-            Self::Linux => runtime::LINUX,
-        }
-    }
-
     /// The bytes before the code, a multiple of 8.
     const fn headers(self) -> usize {
         match self {
