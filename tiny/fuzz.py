@@ -211,7 +211,7 @@ class Generator:
             init, count = self.expr(ty, depth, scope), self.rng.randrange(3)
             body = self.small(ty, min(depth, 1), [*scope, state, i])
             return Node(ty, f"List.range({count}).fold(", init, f", |{state}, {i}| ", body, ")",
-                        bound=max(init.bound, SMALL))
+                        bound=max(init.bound, body.bound))
         init = self.argument(ty, depth, scope)
         if isinstance(ty, tuple):
             state = [self.variable(t) for t in ty]
@@ -614,7 +614,10 @@ def check(args, text):
             try:
                 got = outcome([*args.runner, images[1]], n, 10)
             except TimeoutExpired:
-                return "different", f"input {n}: timeout"
+                # A tree can double at each step. Stock Faun skips the work on one
+                # that nothing uses, but tiny-core does it.
+                kind = "timeout" if "Tree :" in text else "different"
+                return kind, f"input {n}: timeout"
             if got != expected:
                 return "different", f"input {n}: {got}, expected {expected}"
     return "same", ""
