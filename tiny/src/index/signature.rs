@@ -11,9 +11,9 @@ use faun_syntax::{
     lex::Kind,
 };
 
-pub(super) const LIMIT: usize = 10_000;
-
 use crate::clauses::{named, open_result};
+
+pub(super) const LIMIT: usize = 10_000;
 
 pub(crate) struct Bounds<'a> {
     pub(crate) names: Vec<&'a str>,
@@ -695,31 +695,7 @@ impl<'a> Index<'a> {
                     ty,
                     ..
                 } => {
-                    let var = variable.text(self.source);
-                    let fixed = found.names.len();
-                    let result = self
-                        .atom(tree, ty.result, &mut found.names)
-                        .unwrap_or(Type::Data(0));
-                    let name = member.text(self.source);
-                    found.add(var, name, ty.parameters.len(), result);
-                    let Some(sig) = sig else { continue };
-                    if found.names.len() > fixed {
-                        found.open = open_result(tree, self.source, ty).unwrap_or_default();
-                    }
-                    // A self-bound can wrap its own receiver in the same type at each step.
-                    let args = &tree[sig.ty.parameters];
-                    if sig.name.text(self.source) == name
-                        && let Some(&first) = args.first()
-                        && let Some((owner, _)) = named(self.source, tree[first])
-                    {
-                        let same = |t| named(self.source, tree[t]).is_some_and(|v| v.0 == var);
-                        found.grows = args.iter().zip(&tree[ty.parameters]).any(|(&old, &new)| {
-                            same(old)
-                                && named(self.source, tree[new]).is_some_and(|(ty, args)| {
-                                    ty == owner && tree[args].iter().copied().any(same)
-                                })
-                        });
-                    }
+                    self.require_method(tree, &mut found, sig, variable, member, ty);
                 }
                 Alias {
                     name, arguments, ..
@@ -739,6 +715,42 @@ impl<'a> Index<'a> {
             }
         }
         found
+    }
+
+    fn require_method(
+        &mut self,
+        tree: &Tree,
+        found: &mut Bounds<'a>,
+        sig: Option<ast::SignatureDecl>,
+        variable: ast::Name,
+        member: ast::Name,
+        ty: ast::SignatureType,
+    ) {
+        let var = variable.text(self.source);
+        let fixed = found.names.len();
+        let result = self
+            .atom(tree, ty.result, &mut found.names)
+            .unwrap_or(Type::Data(0));
+        let name = member.text(self.source);
+        found.add(var, name, ty.parameters.len(), result);
+        let Some(sig) = sig else { return };
+        if found.names.len() > fixed {
+            found.open = open_result(tree, self.source, ty).unwrap_or_default();
+        }
+        // A self-bound can wrap its own receiver in the same type at each step.
+        let args = &tree[sig.ty.parameters];
+        if sig.name.text(self.source) == name
+            && let Some(&first) = args.first()
+            && let Some((owner, _)) = named(self.source, tree[first])
+        {
+            let same = |t| named(self.source, tree[t]).is_some_and(|v| v.0 == var);
+            found.grows = args.iter().zip(&tree[ty.parameters]).any(|(&old, &new)| {
+                same(old)
+                    && named(self.source, tree[new]).is_some_and(|(ty, args)| {
+                        ty == owner && tree[args].iter().copied().any(same)
+                    })
+            });
+        }
     }
 
     fn callback_type(
@@ -821,12 +833,26 @@ impl<'a> Index<'a> {
         self.mark_signature(def, vars, terminal);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {
-            let constraints = &tree[sig.constraints];
-            let direct = (constraints.len() == 1).then_some(sig);
-            let bounds = self.requirements(tree, constraints, std::mem::take(vars), direct);
-            self.bounded.push((start, bounds));
+            self.add_bounds(start, batch, sig);
         }
         Some(start)
+    }
+
+    fn add_bounds(
+        &mut self,
+        start: u32,
+        batch: &mut super::Batch<'a, '_>,
+        sig: ast::SignatureDecl,
+    ) {
+        let constraints = &batch.tree[sig.constraints];
+        let direct = (constraints.len() == 1).then_some(sig);
+        let bounds = self.requirements(
+            batch.tree,
+            constraints,
+            std::mem::take(&mut batch.vars),
+            direct,
+        );
+        self.bounded.push((start, bounds));
     }
 
     fn mark_signature(&self, def: &mut Def, vars: &[&str], terminal: bool) {

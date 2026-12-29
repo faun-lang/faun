@@ -1,0 +1,9 @@
+A : [XA].(
+  apply! : (A, Nat -> {}) => {}
+  apply!(_, x) -> x(1)
+)
+B : [XB].(
+  apply! : (B, Nat => {}) => {}
+  apply!(_, x!) -> x!(1)
+)
+main!(h) -> h.exit!(0)
