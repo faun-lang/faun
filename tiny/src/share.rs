@@ -252,14 +252,16 @@ impl Live {
     }
 }
 
-/// A field or item has the index of its read instruction. Other values
-/// are scalars or literals, private roots, shared roots, or joins that
-/// can borrow their arguments.
-const NONE: u32 = u32::MAX;
-const LOCAL: u32 = NONE - 1;
-const FOREIGN: u32 = NONE - 2;
-/// A borrowed parameter names the first incoming jump of its block.
-const BORROWED: u32 = 1 << 31;
+/// One bit per value. Only reads and borrowed parameters need their
+/// instruction or jump, which the builder has already recorded.
+#[derive(Default)]
+struct Group {
+    tracked: u64,
+    reads: u64,
+    borrowed: u64,
+    foreign: u64,
+    moved: u64,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
@@ -270,10 +272,7 @@ enum Use {
 /// What a scan finds. The next one uses the same memory.
 #[derive(Default)]
 struct Found {
-    /// For a field or list item, the instruction that read it.
-    source: Vec<u32>,
-    /// Values that are given away if what they were read from has one owner.
-    moved: Set,
+    groups: Vec<Group>,
     /// Live inputs and the first edit of each block.
     before: Vec<(Live<Range<usize>>, usize)>,
     saved: Vec<Val>,
@@ -283,30 +282,50 @@ struct Found {
 }
 
 impl Found {
-    fn reset(&mut self, ssa: &Ssa, layouts: &Layouts) {
-        assert!(ssa.code.len() <= wide(BORROWED));
-        assert!(ssa.joins.len() <= wide(FOREIGN - BORROWED));
-        self.source.clear();
-        let root = |t: &Repr| layouts.of(t.ty()).map_or(NONE, |_| LOCAL);
-        self.source.extend(ssa.repr.iter().map(root));
-        for &at in &ssa.sources {
-            let (v, inst) = ssa.code[wide(at)];
-            if self.source[v.index()] != NONE {
-                self.source[v.index()] = match inst {
-                    Inst::Field(x, _) | Inst::Read(x, _) if self.source[x.index()] != NONE => at,
-                    Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => FOREIGN,
-                    Inst::Num(_) | Inst::Literal(..) => NONE,
-                    Inst::Call(..) => continue,
-                    _ => unreachable!(),
-                };
+    fn tracked(&self, v: Val) -> bool {
+        self.groups[v.index() / 64].tracked & v.bit() != 0
+    }
+
+    fn borrowed(&self, v: Val) -> bool {
+        self.groups[v.index() / 64].borrowed & v.bit() != 0
+    }
+
+    fn reset(&mut self, ssa: &mut Ssa, layouts: &Layouts) {
+        self.groups.clear();
+        self.groups.extend(ssa.repr.chunks(64).map(|types| {
+            let tracked = types
+                .iter()
+                .rev()
+                .fold(0, |m, t| m << 1 | u64::from(layouts.of(t.ty()).is_some()));
+            Group {
+                tracked,
+                ..Group::default()
             }
-        }
-        for (i, &from) in ssa.joins.iter().enumerate().rev() {
+        }));
+        ssa.sources.retain(|&at| {
+            let (v, inst) = ssa.code[wide(at)];
+            if self.tracked(v) {
+                let i = v.index() / 64;
+                match inst {
+                    Inst::Field(x, _) | Inst::Read(x, _) if self.tracked(x) => {
+                        self.groups[i].reads |= v.bit();
+                        return true;
+                    }
+                    Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => {
+                        self.groups[i].foreign |= v.bit()
+                    }
+                    Inst::Num(_) | Inst::Literal(..) => self.groups[i].tracked &= !v.bit(),
+                    _ => (),
+                }
+            }
+            false
+        });
+        ssa.sources.sort_unstable_by_key(|&at| ssa.code[wide(at)].0);
+        for &from in &ssa.joins {
             let (join, _) = edge(ssa, from);
             for p in ssa.blocks[join.index()].params() {
-                if self.source[p.index()] != NONE {
-                    self.source[p.index()] = BORROWED + narrow(i);
-                }
+                let g = &mut self.groups[p.index() / 64];
+                g.borrowed |= g.tracked & p.bit();
             }
         }
         if self.before.len() < ssa.blocks.len() {
@@ -364,15 +383,17 @@ impl<'p, 's> Scan<'p, 's> {
         scan.program.modes[id] = Mode::Done(scan.mask);
     }
 
-    fn tracked(&self, v: Val) -> bool {
-        self.found.source[v.index()] != NONE
-    }
-
-    /// Follow a path through the instructions that read fields and items.
-    fn parent(&self, v: Val) -> (Val, u32) {
-        match self.ssa.code[wide(self.found.source[v.index()])].1 {
-            Inst::Field(v, i) => (v, i),
-            Inst::Read(v, _) => (v, NONE),
+    fn parent(&self, v: Val) -> Option<(Val, u32, Val)> {
+        if self.found.groups[v.index() / 64].reads & v.bit() == 0 {
+            return None;
+        }
+        let reads = &self.ssa.sources;
+        let i = reads
+            .binary_search_by_key(&v, |&at| self.ssa.code[wide(at)].0)
+            .unwrap();
+        match self.ssa.code[wide(reads[i])].1 {
+            Inst::Field(x, i) => Some((x, i, Val::NONE)),
+            Inst::Read(x, at) => Some((x, u32::MAX, at)),
             _ => unreachable!(),
         }
     }
@@ -380,9 +401,8 @@ impl<'p, 's> Scan<'p, 's> {
     fn path(&self, mut v: Val) -> (Val, usize, bool) {
         let mut depth = 0;
         let mut item = false;
-        while self.found.source[v.index()] < BORROWED {
-            let (parent, key) = self.parent(v);
-            item |= key == NONE;
+        while let Some((parent, key, _)) = self.parent(v) {
+            item |= key == u32::MAX;
             v = parent;
             depth += 1;
         }
@@ -392,14 +412,14 @@ impl<'p, 's> Scan<'p, 's> {
     /// Two paths from the same root may read the same field at different sites.
     fn compare_paths(&self, mut a: Val, mut b: Val, left: usize, right: usize) -> (bool, bool) {
         for _ in right..left {
-            a = self.parent(a).0;
+            a = self.parent(a).unwrap().0;
         }
         for _ in left..right {
-            b = self.parent(b).0;
+            b = self.parent(b).unwrap().0;
         }
         while a != b {
-            let (first, i) = self.parent(a);
-            let (second, j) = self.parent(b);
+            let (first, i, _) = self.parent(a).unwrap();
+            let (second, j, _) = self.parent(b).unwrap();
             if i != j {
                 return (false, false);
             }
@@ -413,7 +433,6 @@ impl<'p, 's> Scan<'p, 's> {
         self.kept = 0;
         self.joined.set(false);
         self.found.edits.clear();
-        self.found.moved.0.clear();
         self.found.saved.clear();
         self.settled = true;
         for i in (0..self.ssa.blocks.len()).rev() {
@@ -489,7 +508,7 @@ impl<'p, 's> Scan<'p, 's> {
             for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
                 if let Inst::Field(..) | Inst::Read(..) = inst
                     && v != Val::NONE
-                    && self.tracked(v)
+                    && self.found.tracked(v)
                 {
                     live.places.insert(v);
                     if let Inst::Field(..) = inst {
@@ -497,14 +516,14 @@ impl<'p, 's> Scan<'p, 's> {
                     }
                 }
                 inst.inputs(&self.ssa.operands, |x| {
-                    if self.tracked(x) && outside(x) {
+                    if self.found.tracked(x) && outside(x) {
                         live.values.insert(x);
                     }
                 });
             }
             if let End::Jump(_, args) = self.ssa.blocks[i].end {
                 for &x in self.ssa.args(args) {
-                    if self.tracked(x) && outside(x) {
+                    if self.found.tracked(x) && outside(x) {
                         live.values.insert(x);
                     }
                 }
@@ -514,7 +533,7 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn borrow(&mut self, v: Val) {
-        if self.tracked(v) {
+        if self.found.tracked(v) {
             self.live.values.insert(v);
             if self.live.hole.is_some_and(|h| h.0 == v) {
                 self.live.hole = None;
@@ -523,18 +542,8 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn jump(&mut self, at: usize, to: BlockId, args: Args) {
-        let first = self.ssa.blocks[to.index()].params.start;
-        let params = wide(first)..wide(first) + args.len();
-        for (p, i) in params.clone().zip(args.range()) {
-            if (BORROWED..FOREIGN).contains(&self.found.source[p]) {
-                self.borrow(self.ssa.operands[i]);
-            }
-        }
-        for (p, i) in params.zip(args.range()).rev() {
-            if !(BORROWED..FOREIGN).contains(&self.found.source[p]) {
-                self.give(at, self.ssa.operands[i], Use::Give);
-            }
-        }
+        let first = Val::new(wide(self.ssa.blocks[to.index()].params.start));
+        self.call(at, args, |found, i| !found.borrowed(first + i));
     }
 
     fn give_all(&mut self, at: usize, args: Args, how: Use) {
@@ -548,21 +557,17 @@ impl<'p, 's> Scan<'p, 's> {
         let Some((list, at)) = self.live.hole else {
             return false;
         };
-        while self.found.source[v.index()] < BORROWED {
-            v = match self.ssa.code[wide(self.found.source[v.index()])].1 {
-                Inst::Read(base, i) if base == list => return i == at,
-                Inst::Read(base, _) | Inst::Field(base, _) => base,
-                _ => unreachable!(),
-            };
+        while let Some((base, key, i)) = self.parent(v) {
+            if key == u32::MAX && base == list {
+                return i == at;
+            }
+            v = base;
         }
         false
     }
 
     /// Whether one place can contain another, and the other way around.
     fn relation(&self, a: Val, b: Val) -> (bool, bool) {
-        if !self.tracked(a) || !self.tracked(b) {
-            return (false, false);
-        }
         let (first, left, _) = self.path(a);
         let (second, right, _) = self.path(b);
         if first == second {
@@ -570,11 +575,14 @@ impl<'p, 's> Scan<'p, 's> {
         }
         let meets = |root: Val, depth: usize, other: Val| {
             let mut found = (false, false);
-            let source = self.found.source[root.index()];
-            if source >= FOREIGN {
+            if !self.found.borrowed(root) {
                 return found;
             }
-            let jumps = &self.ssa.joins[wide(source - BORROWED)..];
+            let start = self.ssa.joins.partition_point(|&from| {
+                let (join, _) = edge(self.ssa, from);
+                wide(self.ssa.blocks[join.index()].params.end) <= root.index()
+            });
+            let jumps = &self.ssa.joins[start..];
             let (join, _) = edge(self.ssa, jumps[0]);
             let index = root.index() - wide(self.ssa.blocks[join.index()].params.start);
             for &from in jumps {
@@ -583,6 +591,9 @@ impl<'p, 's> Scan<'p, 's> {
                     break;
                 }
                 let x = self.ssa.args(args)[index];
+                if !self.found.tracked(x) {
+                    continue;
+                }
                 let (outside, within) = self.relation(x, other);
                 let either = depth != 0 && (outside || within);
                 found = (found.0 || outside || either, found.1 || within || either);
@@ -625,14 +636,15 @@ impl<'p, 's> Scan<'p, 's> {
     /// parameter that would allow this should come from the caller for good.
     fn moves(&mut self, v: Val, found: bool, how: Use) -> bool {
         let (root, _, item) = self.path(v);
-        if found || self.found.source[root.index()] == FOREIGN {
+        let g = &mut self.found.groups[root.index() / 64];
+        if found || g.foreign & root.bit() != 0 {
             return false;
         }
         let wanted = !item && (how == Use::Give || v == root);
         if root.index() >= self.ssa.arity() {
-            let reads = (BORROWED..FOREIGN).contains(&self.found.source[root.index()]);
+            let reads = g.borrowed & root.bit() != 0;
             if reads && wanted {
-                self.found.source[root.index()] = LOCAL;
+                g.borrowed &= !root.bit();
                 self.settled &= !self.joined.get();
             } else if reads {
                 self.joined.set(true);
@@ -662,7 +674,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Give a value to another owner.
     fn give(&mut self, at: usize, v: Val, how: Use) {
-        if v == Val::NONE || !self.tracked(v) {
+        if v == Val::NONE || !self.found.tracked(v) {
             return;
         }
         let (found, inside) = self.conflicts(v);
@@ -693,7 +705,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn instruction(&mut self, j: usize) {
         let (v, inst) = self.ssa.code[j];
-        if v != Val::NONE && self.tracked(v) {
+        if v != Val::NONE && self.found.tracked(v) {
             self.live.values.remove(v);
         }
         match inst {
@@ -714,30 +726,30 @@ impl<'p, 's> Scan<'p, 's> {
                 self.give(j, x, Use::Give);
             }
             Inst::Record(args, _) => self.give_all(j, args, Use::Give),
-            Inst::Call(f, args) if self.ssa.args(args).iter().any(|&x| self.tracked(x)) => {
+            Inst::Call(f, args) if self.ssa.args(args).iter().any(|&x| self.found.tracked(x)) => {
                 let mask = if f.index() == self.id {
                     (0..args.len().min(128)).for_each(|i| _ = self.takes(i));
                     self.mask
                 } else {
                     self.program.mask(f.index())
                 };
-                self.call(j, args, |i| takes(mask, i));
+                self.call(j, args, |_, i| takes(mask, i));
             }
             Inst::Host(op, args) => self.host(j, v, op, args),
             _ => {}
         }
     }
 
-    // Only a field or item needs to inherit a sharing bit from its parent.
     fn moved(&mut self, v: Val) {
-        if self.found.source[v.index()] < BORROWED {
-            self.found.moved.insert(v);
-        }
+        let g = &mut self.found.groups[v.index() / 64];
+        g.moved |= g.reads & v.bit();
     }
 
     fn read(&mut self, j: usize, v: Val, base: Val) {
-        if self.found.source[v.index()] < BORROWED {
-            if self.found.moved.remove(v) {
+        let g = &mut self.found.groups[v.index() / 64];
+        if g.reads & v.bit() != 0 {
+            if g.moved & v.bit() != 0 {
+                g.moved &= !v.bit();
                 self.moved(base);
                 self.share(j + 1, v, base);
             }
@@ -745,14 +757,14 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
-    fn call(&mut self, j: usize, args: Args, given: impl Fn(usize) -> bool) {
+    fn call(&mut self, j: usize, args: Args, given: impl Fn(&Found, usize) -> bool) {
         for (i, at) in args.range().enumerate() {
-            if !given(i) {
+            if !given(&self.found, i) {
                 self.borrow(self.ssa.operands[at]);
             }
         }
         for (i, at) in args.range().enumerate().rev() {
-            if given(i) {
+            if given(&self.found, i) {
                 self.give(j, self.ssa.operands[at], Use::Give);
             }
         }
@@ -789,7 +801,7 @@ impl<'p, 's> Scan<'p, 's> {
             Host::RepeatWord => self.share(j, list, Val::NONE),
             _ => {}
         }
-        let given = move |i| match op {
+        let given = move |_: &Found, i| match op {
             Host::Append | Host::FromAscii => true,
             Host::SetWord => i != 1,
             Host::Swap | Host::Suffix | Host::Cons => i == 0,
@@ -828,7 +840,7 @@ impl<'p, 's> Scan<'p, 's> {
     /// A trim or extension checks the sharing bit itself. Other updates
     /// need a private copy when the list has another owner.
     fn update(&mut self, j: usize, v: Val, list: Val, change: Option<Inst>) {
-        if !self.tracked(list) {
+        if !self.found.tracked(list) {
             return;
         }
         let (found, inside) = self.conflicts(list);
