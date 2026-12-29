@@ -704,6 +704,7 @@ impl<'a, 's> Front<'a, 's> {
         };
         self.returns_declared((file, d), value)?;
         let value = self.attempted(value, boxed::Attempts::default())?;
+        self.within(self.declared_errors(file, d, d.arity()), value)?;
         let result = self.finish_result(id, value)?;
         if d.signature != 0
             && self.args[self.instances[id].args()]

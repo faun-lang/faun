@@ -99,6 +99,10 @@ impl Front<'_, '_> {
             self.inputs.push(v.0);
             return Some(Arg::Data(v.1));
         }
+        if self.valued {
+            let (file, d) = self.definition(def);
+            self.within(self.declared_errors(file, d, i), v)?;
+        }
         let sure = self.attempts.sure.contains(&v);
         let v = if (sure || v.1 == PAIR) && self.takes_errors(def, i) {
             if let Some(arg) = self.only_error(v, def)? {

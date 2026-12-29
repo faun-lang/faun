@@ -224,7 +224,9 @@ impl<'a> Index<'a> {
             vars.push("_");
             return Some(Type::Variable((vars.len() - 1).try_into().ok()?, false));
         }
-        let (name, arguments) = named(self.source, tree[id])?;
+        let Some((name, arguments)) = named(self.source, tree[id]) else {
+            return self.standalone(tree, id);
+        };
         if let [item] = tree[arguments]
             && name == ty::LIST
         {
@@ -244,12 +246,28 @@ impl<'a> Index<'a> {
             });
             return Some(Type::Variable(i.try_into().ok()?, false));
         }
+        self.alias(name).or_else(|| self.standalone(tree, id))
+    }
+
+    #[inline]
+    fn alias(&self, name: &str) -> Option<Type> {
         if let Some(t) = self.synonyms.iter().find(|a| a.0 == name) {
             return Some(t.1);
         }
         let ty = self.scalar(name)?;
         (self.parameters(ty) == 0).then_some(())?;
         Some(Type::Data(ty.try_into().ok()?))
+    }
+
+    /// The type of a set of errors that isn't in a result.
+    fn standalone(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
+        let set = self.error_set(tree, id)?;
+        let fields = self.error_sets[wide(set)].iter().any(|t| t.1 > 0);
+        if fields && !self.prelude.error_fields {
+            self.error_fields.set(true);
+            return None;
+        }
+        self.set_type(tree, id)
     }
 
     fn result(&mut self, tree: &Tree, args: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Type> {
@@ -359,10 +377,20 @@ impl<'a> Index<'a> {
         };
         let name = named(self.source, tree[errors]).map(|n| n.0);
         // A function with a type variable only takes errors that are names.
-        let names = name.is_some_and(|n| n.starts_with(char::is_lowercase))
-            || self.error_set(tree, errors).is_some();
+        let set = self.error_set(tree, errors);
+        let fields = self.prelude.error_fields && self.set_type(tree, errors).is_some();
+        let names =
+            name.is_some_and(|n| n.starts_with(char::is_lowercase)) || set.is_some() && !fields;
         self.error_values |= !names;
         Some((value, (!names).then_some(errors)))
+    }
+
+    /// The type of a set of errors, or of an alias of one, if some have fields.
+    fn set_type(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
+        match named(self.source, tree[id]) {
+            Some((name, _)) => self.alias(name),
+            None => Some(Type::Data(self.union(tree, id)?.try_into().ok()?)),
+        }
     }
 
     fn error_set(&mut self, tree: &Tree, id: TypeId) -> Option<u32> {
@@ -373,6 +401,13 @@ impl<'a> Index<'a> {
 
     /// The errors of a result, or of the only one directly in a tuple or list.
     fn errors_in(&mut self, tree: &Tree, id: TypeId, nested: bool) -> Option<u32> {
+        let set = !self.errors.is_empty() || matches!(tree[id], ast::Type::Variants { .. });
+        if !nested
+            && set
+            && let Some(set) = self.error_set(tree, id)
+        {
+            return Some(set);
+        }
         if let ast::Type::Tuple { members, .. } = tree[id] {
             // A parameter or an alias can also be a result.
             let hidden = |name: &str| {

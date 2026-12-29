@@ -30,6 +30,8 @@ pub(super) struct Package<'a> {
     library_imports: Vec<(usize, Option<usize>, Exposure)>,
     /// Each module that a file names or imports, together with its dependencies.
     library: u64,
+    /// Whether errors in a set keep their fields.
+    error_fields: bool,
 }
 
 struct File<'a> {
@@ -80,17 +82,24 @@ impl<'a> Package<'a> {
         })
     }
 
-    /// Run `emit` on the files. Few programs need the text of floats, so the
-    /// first run leaves out the module for it.
+    /// Run `emit` on the files. Few programs need the text of floats or read the
+    /// fields of errors in a set, so the first run leaves both out.
     pub(super) fn emit<T>(mut self, emit: impl Fn(&[Index<'_>]) -> Result<T>) -> Result<T> {
-        let files = self.index()?;
-        let result = emit(&files);
-        if !files[0].float_text.get() {
-            return result;
+        loop {
+            let files = self.index()?;
+            let read = || files.iter().any(|f| f.error_fields.get());
+            let result = (!read()).then(|| emit(&files));
+            let (floats, fields) = (files[0].float_text.get(), read());
+            if let Some(result) = result
+                && !floats
+                && !fields
+            {
+                return result;
+            }
+            drop(files);
+            self.library |= u64::from(floats) << (MODULES.len() - 1);
+            self.error_fields |= fields;
         }
-        drop(files);
-        self.library |= 1 << (MODULES.len() - 1);
-        emit(&self.index()?)
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
@@ -330,6 +339,7 @@ impl<'a> Package<'a> {
         scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), RECORD);
         let mut prelude = Prelude::default();
+        prelude.error_fields = self.error_fields;
         let mut remaining = self.library;
         while remaining != 0 {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];

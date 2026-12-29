@@ -5,7 +5,7 @@
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
 use super::{
-    Arg, EXPR_DEPTH, Front, Value,
+    Arg, EXPR_DEPTH, Errors, Front, Value,
     boxed::spread,
     pairs::{Member, closing},
     signature::Bindings,
@@ -200,6 +200,8 @@ pub(super) struct Exits {
     first: Option<Value>,
     /// The type, link and width of each word.
     fields: Vec<(Ty, Ty, u32)>,
+    /// The errors that each word can be, if errors with fields are in use.
+    errors: Vec<Option<Errors>>,
 }
 
 /// The end of a list that a pattern names. Copy it once the pattern matches.
@@ -214,6 +216,15 @@ pub(super) struct Rest<'a> {
 impl Exits {
     pub(super) const fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    fn add_errors(&mut self, errors: impl Iterator<Item = Option<Errors>>) {
+        if self.errors.is_empty() {
+            return self.errors.extend(errors);
+        }
+        for (all, one) in self.errors.iter_mut().zip(errors) {
+            *all = all.zip(one).map(|(a, b)| a | b);
+        }
     }
 }
 
@@ -452,17 +463,16 @@ impl<'a> Front<'a, '_> {
         };
         let t = self.types.root(t);
         if let Some(id) = exits.function {
-            self.hint(id, (v, t))?;
-            // A recursive call in the next clause can use this type.
-            if matches!(t, RECORD..=END_LIST) && !numerals(t) {
-                self.types.unify(self.instances[id].result, t)?;
-            }
+            self.hint_result(id, (v, t))?;
         }
         let base = self.members.len();
         let words = self.words((v, t));
         let fields = &self.members[words.clone()];
         let values = fields.iter().map(|f| f.value.0);
         exits.blocks.push(self.ssa.exit(values));
+        if self.valued {
+            exits.add_errors(fields.iter().map(|f| self.errors_of(f.value.0)));
+        }
         if let Some((_, kind)) = exits.first {
             let widths = fields.iter().map(|f| f.width);
             let same = t == kind && widths.eq(exits.fields.iter().map(|f| f.2));
@@ -481,6 +491,15 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.members.truncate(base);
+        Some(())
+    }
+
+    /// Let a recursive call in the next clause use the type of this one's value.
+    fn hint_result(&mut self, id: usize, (v, t): Value) -> Option<()> {
+        self.hint(id, (v, t))?;
+        if matches!(t, RECORD..=END_LIST) && !numerals(t) {
+            self.types.unify(self.instances[id].result, t)?;
+        }
         Some(())
     }
 
@@ -503,6 +522,7 @@ impl<'a> Front<'a, '_> {
         exits.rows.clear();
         exits.blocks.clear();
         exits.fields.clear();
+        exits.errors.clear();
         exits.function = None;
         self.joins.push(exits);
         Some(value)
@@ -516,6 +536,9 @@ impl<'a> Front<'a, '_> {
         let start = self.members.len();
         for (i, &(t, link, width)) in exits.fields.iter().enumerate() {
             let value = self.with_items(first + i, t, link);
+            if let Some(&errors) = exits.errors.get(i) {
+                self.set_errors(value.0, errors);
+            }
             self.members.push(Member { value, width });
         }
         if spread(kind) {
@@ -779,6 +802,10 @@ impl<'a> Front<'a, '_> {
         };
         if found.is_none() {
             self.frame.at = start;
+            let fields = |set: &Vec<(_, usize)>| set.iter().any(|t| t.0 == name && t.1 > 0);
+            if self.error_sets().any(fields) {
+                self.keep_fields();
+            }
         }
         found
     }
@@ -893,8 +920,11 @@ impl<'a> Front<'a, '_> {
         failed: &mut Failed,
     ) -> Option<Pat> {
         let mut args = self.parameters_of(c.ty, t)?;
-        let (test, count) = self.has_tag(v, c);
-        if count > 1 {
+        let (test, mut count) = self.has_tag(v, c);
+        if self.is_union(c.ty) {
+            count = self.errors_with((v, c.ty), c.name)?;
+        }
+        if count != 1 {
             self.check(test, failed);
         }
         if !c.names.is_empty() {
@@ -1284,7 +1314,15 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Build a value from fields that are already checked.
-    fn build(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Value {
+    pub(super) fn build(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Value {
+        let value = self.build_fields(c, fields, ty);
+        if self.is_union(ty) {
+            self.set_errors(value.0, self.one_of(c.name));
+        }
+        value
+    }
+
+    fn build_fields(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Value {
         if fields.is_empty() {
             let tag = i64::from(c.index);
             return (self.ssa.literal([tag], ty), ty);

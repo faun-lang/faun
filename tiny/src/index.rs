@@ -69,6 +69,8 @@ pub(crate) struct Prelude<'a> {
     pub(crate) records: Vec<(Ty, Vec<(&'a str, Ty)>)>,
     /// Imported types whose file keeps their constructors to itself.
     pub(crate) sealed: Vec<Ty>,
+    /// Whether errors in a set keep their fields.
+    pub(crate) error_fields: bool,
     synonyms: Vec<(&'a str, Type)>,
     templates: Vec<(&'a str, usize, Type)>,
     errors: Vec<(&'a str, ErrorSet<'a>)>,
@@ -81,6 +83,9 @@ impl<'a> Prelude<'a> {
     pub(crate) fn share(&mut self, from: &Index<'a>, name: &str, local: &'a str) -> Option<()> {
         if let Some(ty) = from.scalar(name) {
             self.types.push((local, ty, from.parameters(ty)));
+            if from.union == Some(ty) {
+                self.share_errors(from, name, local);
+            }
         } else if let Some(&(_, t)) = from.synonyms.iter().find(|s| s.0 == name) {
             let t = from.copy(t, &mut self.signatures);
             self.synonyms.push((local, t));
@@ -88,10 +93,15 @@ impl<'a> Prelude<'a> {
             let t = from.copy(t, &mut self.signatures);
             self.templates.push((local, count, t));
         } else {
-            let &(_, set) = from.errors.iter().find(|e| e.0 == name)?;
-            self.errors
-                .push((local, from.error_sets[wide(set)].clone()));
+            self.share_errors(from, name, local)?;
         }
+        Some(())
+    }
+
+    fn share_errors(&mut self, from: &Index<'a>, name: &str, local: &'a str) -> Option<()> {
+        let &(_, set) = from.errors.iter().find(|e| e.0 == name)?;
+        let set = from.error_sets[wide(set)].clone();
+        self.errors.push((local, set));
         Some(())
     }
 
@@ -131,6 +141,8 @@ pub(crate) struct Index<'a> {
     pub(crate) library: bool,
     /// Set if a function needs the library's module for the text of floats.
     pub(crate) float_text: std::cell::Cell<bool>,
+    /// Set if the program reads the fields of errors in a set, but they aren't kept.
+    pub(crate) error_fields: std::cell::Cell<bool>,
     pub(crate) prelude: Prelude<'a>,
     /// The file that `source` is from, unless `origin` is set.
     pub(crate) path: Option<&'a Path>,
@@ -153,6 +165,8 @@ pub(crate) struct Index<'a> {
     templates: Vec<(&'a str, usize, Type)>,
     /// The sets of errors that signatures name, with how many fields each has.
     pub(crate) error_sets: Vec<ErrorSet<'a>>,
+    /// The type of every error from a set where one has fields.
+    pub(crate) union: Option<Ty>,
     /// A bit for each error in those sets, once a function needs them.
     pub(crate) error_bits: std::cell::OnceCell<Vec<Option<u128>>>,
     /// The set of each argument or result in `signatures` that is a `Result`, or
@@ -562,6 +576,46 @@ impl<'a> Index<'a> {
         Some(ty)
     }
 
+    /// The type of errors such as `[Missing, Malformed(Nat)]`, if one has fields.
+    /// All the sets of a file share it, so that an error can go from one to another.
+    fn union(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<Ty> {
+        let ast::Type::Variants {
+            constructors,
+            open: false,
+            ..
+        } = tree[id]
+        else {
+            return None;
+        };
+        let tags = &tree[constructors];
+        tags.iter().any(|c| !c.fields.is_empty()).then_some(())?;
+        self.prelude.error_fields.then_some(())?;
+        if self.union.is_none() {
+            self.union = Some(self.layout(vec![("", crate::check::U64)], true)?);
+        }
+        let ty = self.union?;
+        for tag in tags {
+            let name = tag.name.text(self.source);
+            let fields = tree[tag.fields].iter();
+            let fields = fields.map(|&t| self.schema(tree, t, ast::Run::default()));
+            let fields = fields.collect::<Option<Vec<_>>>()?;
+            let known = self.constructors.iter().filter(|c| c.ty == ty);
+            if let Some(c) = known.clone().find(|c| c.name == name) {
+                (*c.fields == *fields).then_some(())?;
+                continue;
+            }
+            let index = narrow(known.count());
+            self.constructors.push(Constructor {
+                name,
+                ty,
+                index,
+                fields: fields.into(),
+                names: vec![],
+            });
+        }
+        Some(ty)
+    }
+
     // Named wrappers have distinct layouts, even when their fields match.
     pub(crate) fn layouts(&self) -> impl Iterator<Item = (Ty, &[(&'a str, Ty)])> {
         self.records
@@ -738,7 +792,11 @@ impl<'a> Index<'a> {
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
         let name = a.name.text(self.source);
         if let Some(set) = self.add_errors(tree, a.ty) {
-            return self.errors.push((name, set));
+            self.errors.push((name, set));
+            if let Some(ty) = self.union(tree, a.ty) {
+                self.aliases.push((name, ty));
+            }
+            return;
         }
         let params = &tree[a.params];
         let mut vars = params.iter().map(|p| p.text(self.source)).collect();
