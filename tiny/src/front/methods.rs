@@ -228,11 +228,7 @@ impl Front<'_, '_> {
         Some(match op {
             Op::Hex | Op::FromAscii => self.decode(op, v, t, next)?,
             Op::Wrap => self.wrap((v, t), self.frame.file.scalar(tag)?)?,
-            Op::Sqrt => {
-                self.types.unify(t, F64)?;
-                (self.ssa.binary(Bin::Sqrt, v, v, F64), F64)
-            }
-            Op::ToNat => {
+            Op::Sqrt | Op::ToNat => {
                 let word = self.frame.file.scalar(tag)?;
                 self.types.unify(t, word)?;
                 self.numeric_unary(op, v, word, next)?
@@ -386,15 +382,20 @@ impl Front<'_, '_> {
             .or_else(|| crate::standard::lookup(owner, name))
     }
 
+    fn natural(&mut self, v: Val, ty: Ty) -> Value {
+        // A narrower word has the same bits as a natural.
+        if ty == U64 || self.types.undecided(ty) {
+            self.types.unsigned(ty);
+            (self.ssa.binary(Bin::To, v, v, NAT), NAT)
+        } else {
+            (v, NAT)
+        }
+    }
+
     fn numeric_unary(&mut self, op: Op, v: Val, ty: Ty, next: u16) -> Option<Value> {
         use Op::{OfNat, Sqrt, ToNat};
         Some(match op {
-            // A narrower word has the same bits as a natural.
-            ToNat if ty == U64 || self.types.undecided(ty) => {
-                self.types.unsigned(ty);
-                (self.ssa.binary(Bin::To, v, v, NAT), NAT)
-            }
-            ToNat => (v, NAT),
+            ToNat => self.natural(v, ty),
             OfNat if ty == U64 => (self.ssa.binary(Bin::To, v, v, INT), INT),
             OfNat => {
                 if !integer(ty) {

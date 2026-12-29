@@ -274,18 +274,7 @@ impl<'a> Index<'a> {
             return self.result(tree, &tree[arguments], vars);
         }
         if !arguments.is_empty() {
-            let args = &tree[arguments];
-            if let Some(&(_, count, t)) = self.templates.iter().find(|a| a.0 == name) {
-                (args.len() == count).then_some(())?;
-                let args = args
-                    .iter()
-                    .map(|&id| self.atom(tree, id, vars))
-                    .collect::<Option<Vec<_>>>()?;
-                return self.substitute(t, &args);
-            }
-            let ty = self.scalar(name)?;
-            (args.len() == self.parameters(ty)).then_some(())?;
-            return self.application(tree, ty, args, vars);
+            return self.generic(tree, name, &tree[arguments], vars);
         }
         if name.starts_with(char::is_lowercase) {
             let i = vars.iter().position(|&v| v == name).unwrap_or_else(|| {
@@ -327,6 +316,26 @@ impl<'a> Index<'a> {
         let error = self.atom(tree, error, vars)?;
         let error = self.result_type(error)?;
         self.apply(tuple(2)?, &[value, error])
+    }
+
+    fn generic(
+        &mut self,
+        tree: &Tree,
+        name: &str,
+        args: &[TypeId],
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        if let Some(&(_, count, t)) = self.templates.iter().find(|a| a.0 == name) {
+            (args.len() == count).then_some(())?;
+            let args = args
+                .iter()
+                .map(|&id| self.atom(tree, id, vars))
+                .collect::<Option<Vec<_>>>()?;
+            return self.substitute(t, &args);
+        }
+        let ty = self.scalar(name)?;
+        (args.len() == self.parameters(ty)).then_some(())?;
+        self.application(tree, ty, args, vars)
     }
 
     fn application(
@@ -648,6 +657,17 @@ impl<'a> Index<'a> {
         found
     }
 
+    fn callback_type(
+        &mut self,
+        tree: &Tree,
+        params: &[TypeId],
+        result: TypeId,
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        let at = self.atoms(tree, params, Some(result), vars)?;
+        Some(Type::Callback(at, params.len().try_into().ok()?))
+    }
+
     pub(super) fn types(
         &mut self,
         batch: &mut super::Batch<'a, '_>,
@@ -677,10 +697,7 @@ impl<'a> Index<'a> {
                     result,
                     arrow: ast::Arrow::Pure,
                     ..
-                } if !returns => {
-                    let at = self.atoms(tree, &tree[parameters], Some(result), vars)?;
-                    Type::Callback(at, parameters.len().try_into().ok()?)
-                }
+                } if !returns => self.callback_type(tree, &tree[parameters], result, vars)?,
                 _ => self.atom(tree, id, vars)?,
             };
             if self.fallible {
