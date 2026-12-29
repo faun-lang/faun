@@ -11,7 +11,7 @@ use faun_syntax::lex::Kind::{
     LBrace, LParen, RBrace, RParen, Star, StrEnd, StrStart, StrText, TypeIdent,
 };
 
-impl Front<'_, '_> {
+impl<'a> Front<'a, '_> {
     /// The status after running the program's function and printing its result.
     pub(super) fn run_host(&mut self, op: Op) -> Option<Value> {
         let rest = self.frame.tokens[self.frame.at..].iter().map(|t| t.kind);
@@ -294,7 +294,7 @@ impl Front<'_, '_> {
 
     fn stream(&mut self) -> Val {
         let zero = self.ssa.int(0);
-        let capacity = self.ssa.int(1026);
+        let capacity = self.ssa.int(1027);
         self.ssa.host(Host::RepeatWord, &[zero, capacity], LONGS)
     }
 
@@ -305,7 +305,44 @@ impl Front<'_, '_> {
             return self.map_lines(host, next);
         }
         let stream = self.stream();
-        let (value, read) = match op {
+        self.read_input(stream, op, next, false)
+    }
+
+    /// Keep the handle out of ordinary values. Only close_after! can consume it.
+    pub(super) fn open_input(&mut self) -> Option<(Val, &'a str, Val)> {
+        use faun_syntax::lex::Kind::{EffectIdent, KwIs};
+        self.expect([Ident, Dot, Ident, Dot])?;
+        (self.take(EffectIdent)? == "open!").then_some(())?;
+        self.eat(CallParen)?;
+        let path = self.typed(TEXT, EXPR_DEPTH)?;
+        self.end_args()?;
+        self.eat(KwIs)?;
+        (self.take(TypeIdent)? == ty::OK).then_some(())?;
+        self.eat(CallParen)?;
+        let name = self.take(Ident)?;
+        (self.binding(name).is_none() && self.frame.host != Some(name)).then_some(())?;
+        self.end_args()?;
+        let stream = self.stream();
+        let opened = self.ssa.host(Host::OpenRead, &[path, stream], BOOL);
+        Some((opened, name, stream))
+    }
+
+    pub(super) fn close_after(&mut self, name: &str, stream: Val) -> Option<Value> {
+        let use_file = self.take(faun_syntax::lex::Kind::EffectIdent)?;
+        let def = *self.frame.file.names.get(use_file)?;
+        let (file, _) = self.definition(def);
+        (file.library && file.names.get("close_after!") == Some(&def)).then_some(())?;
+        self.eat(CallParen)?;
+        (self.take(Ident)? == name && self.binding(name).is_none()).then_some(())?;
+        self.eat(Comma)?;
+        let op = self.method(ty::STDIN)?;
+        let value = self.read_input(stream, op, EXPR_DEPTH, true)?;
+        self.end_args()?;
+        Some(value)
+    }
+
+    fn read_input(&mut self, stream: Val, op: Op, next: u16, close: bool) -> Option<Value> {
+        let (value, mut read) = match op {
             Op::ReadAll | Op::ReadText => {
                 let (mode, t) = if op == Op::ReadText {
                     (2, TEXT)
@@ -325,6 +362,10 @@ impl Front<'_, '_> {
         };
         self.end_args()?;
         self.unnamed((false, true))?;
+        if close {
+            let closed = self.ssa.host(Host::CloseRead, &[stream], BOOL);
+            read = self.ssa.binary(Bin::And, read, closed, BOOL);
+        }
         let yes = self.ssa.start();
         let known = self.known.len();
         let value = self.boxed(value)?;
@@ -382,13 +423,19 @@ impl Front<'_, '_> {
         self.ssa.host(Host::WriteBytes, &[text], U64);
     }
 
-    pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {
+    pub(super) fn argument_at(&mut self, next: u16) -> Option<Value> {
         let index = self.typed(NAT, next)?;
         self.end_args()?;
         self.expect_method(ty::RESULT, Op::TryMap)?;
         let tag = self.take(TypeIdent)?;
         self.eat(Dot)?;
         (self.take(Ident)? == "from_utf8").then_some(())?;
+        if tag == ty::STR {
+            self.end_args()?;
+            self.unnamed((false, true))?;
+            let t = crate::check::result(TEXT)?;
+            return Some((self.ssa.host(Host::ArgText, &[index], t), t));
+        }
         if matches!(self.frame.file.scalar(tag)?, U8 | U16 | U32 | U64) {
             // An argument that isn't a number is too large for a word.
             let large = self.ssa.numeral([0, 1], NAT);

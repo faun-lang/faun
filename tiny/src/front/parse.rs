@@ -249,9 +249,14 @@ impl<'a> Front<'a, '_> {
         grouped: bool,
         exits: &mut Vec<(Val, BlockId, Value, BlockId)>,
     ) -> Option<Value> {
+        let mut input = None;
         loop {
             if grouped {
                 self.bindings(EXPR_DEPTH)?;
+                if input.is_some() {
+                    self.statement(host, exits, &mut input)?;
+                    continue;
+                }
                 if self.eat(KwIf).is_some() {
                     let test = self.typed(BOOL, EXPR_DEPTH)?;
                     self.eat(Kind::KwReturn)?;
@@ -265,7 +270,7 @@ impl<'a> Front<'a, '_> {
                     Some(Op::Exit | Op::Run | Op::RunStdin | Op::TryRunStdin)
                 );
                 if !ends {
-                    self.statement(host, exits)?;
+                    self.statement(host, exits, &mut input)?;
                     continue;
                 }
             }
@@ -311,11 +316,28 @@ impl<'a> Front<'a, '_> {
         &mut self,
         host: &str,
         exits: &mut Vec<(Val, BlockId, Value, BlockId)>,
+        input: &mut Option<(&'a str, Val)>,
     ) -> Option<()> {
         let base = self.locals.len();
         let mut failed = Failed::default();
-        let value = self.line(EXPR_DEPTH, &mut failed)?;
-        if self.kind() == KwElse {
+        let value = if let Some((name, stream)) = input.take() {
+            let value = self.close_after(name, stream)?;
+            self.eat(Kind::KwIs)?;
+            self.matches(value, &mut failed)?
+        } else if self
+            .frame
+            .tokens
+            .get(self.frame.at + 2)
+            .is_some_and(|t| t.text(self.frame.file.source) == "files")
+            && self.frame.tokens[self.frame.at].text(self.frame.file.source) == host
+        {
+            let (ok, name, stream) = self.open_input()?;
+            *input = Some((name, stream));
+            (ok, BOOL)
+        } else {
+            self.line(EXPR_DEPTH, &mut failed)?
+        };
+        if input.is_some() || self.kind() == KwElse {
             self.expect([KwElse, Kind::KwReturn])?;
             let (yes, code, no) = self.required(value, failed, base, |f| f.exit(host))?;
             exits.push((Val::NONE, yes, code, no));
@@ -769,7 +791,7 @@ impl<'a> Front<'a, '_> {
 
     fn arguments(&mut self, next: u16) -> Option<Value> {
         match self.method(ty::LIST)? {
-            Op::Get => self.arg_nat(next),
+            Op::Get => self.argument_at(next),
             Op::Size => {
                 self.eat(RParen)?;
                 Some((self.ssa.bind(Inst::Argc, U64), NAT))
