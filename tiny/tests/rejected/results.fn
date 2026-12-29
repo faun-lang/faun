@@ -4,6 +4,11 @@ main!(h) -> (
   h.exit!(if small then 1 else 0)
 )
 
+# error: can't tell Late from other errors at main.fn:3:57
+f : Nat -> Result(Nat, [Late, Early])
+f(n) -> if n > 1 then Error(Late) else Ok(n)
+main!(h) -> h.exit!(if f(h.args!().size()) is Error(Late) then 1 else 0)
+
 # error: expected Nat at main.fn:1:34
 f(text) -> Nat.from_str(text)? + 1
 main!(h) -> h.exit!(U8.wrap(f("1")))

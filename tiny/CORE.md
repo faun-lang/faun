@@ -366,13 +366,13 @@ return a `Result`, so a program can handle a failed read.
 A string uses the same storage as its UTF-8 byte list. Converting it to
 bytes preserves any aliases. Splitting a string produces a list of strings.
 The checker can bind a fixed number of elements in an `is` expression
-with a fallback arm. A restricted `Result` with one possible error can
+with a fallback arm. A `Result` can
 carry a natural number, a word list or a record in one register. A pair
 can use two registers when its first component is a pointer. All bits
 set in the first register represents the error.
 
-No value stores the name of its error. A pattern can name an error only
-if the program declares it or the library never combines it with others.
+No value stores the name of its error or the error's fields. A pattern can
+name an error only if every type that has it has no other error.
 
 Clauses with ranges, strings, several list elements or alternatives use the
 [general matcher](src/front/cases.rs), which also checks that they cover every

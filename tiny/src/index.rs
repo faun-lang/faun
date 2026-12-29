@@ -121,7 +121,11 @@ pub(crate) struct Index<'a> {
     synonyms: Vec<(&'a str, Type)>,
     /// Aliases with parameters, and how many each has.
     templates: Vec<(&'a str, usize, Type)>,
-    pub(crate) error_tags: Vec<&'a str>,
+    /// The errors that signatures name, how many fields each has, and whether a
+    /// pattern can name it because it always comes alone.
+    pub(crate) error_tags: Vec<(&'a str, usize, bool)>,
+    /// The names of sets of errors.
+    errors: Vec<&'a str>,
     signatures: Vec<Type>,
     pub(super) lambda_start: usize,
     /// How many definitions, from the first, can have unchecked syntax.
@@ -703,6 +707,9 @@ impl<'a> Index<'a> {
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
         let name = a.name.text(self.source);
+        if self.add_errors(tree, a.ty) {
+            return self.errors.push(name);
+        }
         let params = &tree[a.params];
         let mut vars = params.iter().map(|p| p.text(self.source)).collect();
         match self.atom(tree, a.ty, &mut vars) {

@@ -338,7 +338,7 @@ impl<'a> Front<'a, '_> {
             self.eat(CallParen)?;
             match tag {
                 ty::OK if matches!(self.kind(), Ident | Wild) => self.pattern((v, value))?,
-                ty::ERROR if self.eat(Wild).is_some() || self.error_tag(true).is_some() => {}
+                ty::ERROR if self.eat(Wild).is_some() || self.error_tag().is_some() => {}
                 _ => return None,
             }
             self.end_args()?;

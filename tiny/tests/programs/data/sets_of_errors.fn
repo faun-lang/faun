@@ -1,0 +1,57 @@
+# run: 5, +255, 256, 18446744073709551616
+#
+# Errors with fields, several at once and behind an alias. No clause names one.
+Problem = [
+  Empty,
+  Unexpected(Str),
+  Outside(Nat, List(Nat)),
+]
+
+Token : [Number(Nat), Plus]
+
+token : Str -> Result(Token, Problem)
+token("+") -> Ok(Plus)
+token(text) -> Nat.from_str(text).set_error(Unexpected(text)).map(Number)
+
+add : (List(Str), Nat) -> Result(Nat, Problem)
+add([], _) -> Error(Empty)
+add([text, *rest], total) -> token(text)? is (
+  Plus then add(rest, total)
+  Number(n) if n > 99 then Error(Outside(n, [0, 99]))
+  Number(n) if rest.is_empty() then Ok(total + n)
+  Number(n) then add(rest, total + n)
+)
+
+digits : (List(U8), Nat) -> Result(Nat, [Malformed, TooBig(Nat)])
+digits([], value) -> Ok(value)
+digits(_, value) if value > 999 then Error(TooBig(value))
+digits([byte, *rest], value) -> (
+  digit = byte - '0'
+  if digit < 10 then digits(rest, value * 10 + digit.to_nat())
+  else Error(Malformed)
+)
+
+# Without a signature, a call to itself is read before its result is known.
+total([], sum) -> Ok(sum)
+total([n, *rest], sum) -> if n < 10 then total(rest, sum + n) else Error(Missing)
+
+last_two([], a, b) -> Ok((a, b))
+last_two([n, *rest], _, b) -> if n < 10 then last_two(rest, b, n) else Error(Missing)
+
+main!(host) -> (
+  ["1 + 2", "4 + x", "7 + 100", "8 +"].each!(|text| (
+    sum = add(text.split(" "), 0).ok_or(77)
+    host.println!("${sum}")
+  ))
+  ["123", "12a", "123456"].each!(|text| (
+    host.println!("${digits(text.to_utf8(), 0).ok_or(77)}")
+  ))
+  [[1, 2, 3], [4, 50]].each!(|ns| (
+    (a, b) = last_two(ns, 0, 0).ok_or((8, 9))
+    host.println!("${total(ns, 0).ok_or(77)} ${a} ${b}")
+  ))
+  word = host.args!().get(1).try_map(U64.from_utf8).ok_or(7)
+  byte = host.args!().get(1).try_map(U8.from_utf8).ok_or(9)
+  host.println!("${word} ${byte}")
+  host.exit!(0)
+)
