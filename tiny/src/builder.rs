@@ -112,17 +112,17 @@ impl Builder {
     }
 
     pub(crate) fn same(&mut self, x: Val, y: Val) {
-        if !self.roots.is_empty() {
-            let a = self.source(x);
-            let b = self.source(y);
-            if a != b {
-                if b == Val::NONE {
-                    self.roots[a.index()] = b;
-                } else if a == Val::NONE {
-                    self.roots[b.index()] = a;
-                } else {
-                    self.roots[a.max(b).index()] = a.min(b);
-                }
+        if self.roots.is_empty() {
+            return;
+        }
+        let a = self.source(x);
+        let b = self.source(y);
+        if a != b {
+            // Prefer a concrete type, then the earlier parameter.
+            if b == Val::NONE || a != Val::NONE && a > b {
+                self.roots[a.index()] = b;
+            } else {
+                self.roots[b.index()] = a;
             }
         }
     }
@@ -367,7 +367,9 @@ impl Builder {
 
     pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty) -> Val {
         let args = self.arguments(values.iter().copied());
-        self.bind(Inst::Call(FunId::new(fun), args), ty)
+        let result = self.bind(Inst::Call(FunId::new(fun), args), ty);
+        self.fixed(result);
+        result
     }
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
         let args = self.arguments(values.iter().copied());
@@ -635,17 +637,25 @@ impl Builder {
         self.record(result[..width].iter().copied(), ty)
     }
 
+    fn incoming(&mut self, join: BlockId, args: Args, first: bool) {
+        if !self.roots.is_empty() {
+            for (p, i) in self.ssa.blocks[join.index()].params().zip(args.range()) {
+                let v = self.ssa.operands[i];
+                if first {
+                    self.roots[p.index()] = v;
+                } else {
+                    self.same(p, v);
+                }
+            }
+        }
+    }
+
     fn join_args(&mut self, test: Val, (yes, a): (BlockId, Args), (no, b): (BlockId, Args)) {
         let right = self.ssa.blocks.len() - 1;
         debug_assert_eq!(a.len(), b.len());
         let join = self.open_block(narrow(a.len()));
-        if !self.roots.is_empty() {
-            for (i, (x, y)) in a.range().zip(b.range()).enumerate() {
-                let left = self.ssa.operands[x];
-                self.same(left, self.ssa.operands[y]);
-                self.roots[self.ssa.repr.len() - a.len() + i] = left;
-            }
-        }
+        self.incoming(join, a, true);
+        self.incoming(join, b, false);
         if test != Val::NONE {
             self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
         }
@@ -721,12 +731,13 @@ impl Builder {
             self.value(ty);
         }
         let join = self.open_block(narrow(self.ssa.repr.len() - result.index()));
-        for exit in exits {
+        for (i, exit) in exits.iter().enumerate() {
             let End::Jump(to, args) = &mut self.ssa.blocks[exit.index()].end else {
                 unreachable!("an exit ends its block")
             };
             *to = join;
             let args = *args;
+            self.incoming(join, args, i == 0);
             self.require_args(args);
         }
         result

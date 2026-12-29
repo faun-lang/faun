@@ -34,15 +34,14 @@ pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
 }
 
 impl Front<'_, '_> {
-    // On an unknown parameter each member has one signature. Only repeated
-    // members need the equalities left by arithmetic in the body.
+    // Each member of an unknown parameter has one signature.
     pub(super) fn check_bounds(&mut self) -> Option<()> {
         let bounds = &self.ssa.bounds;
         for (i, &(a, op, state)) in bounds.iter().enumerate() {
-            for &(b, method, other) in &bounds[..i] {
-                if op == method && state != other {
-                    let key = self.ssa.source(a);
-                    if key.index() < self.frame.arity && self.ssa.source(b) == key {
+            let key = self.ssa.source(a);
+            if key.index() < self.frame.arity {
+                for &(b, method, other) in &bounds[..i] {
+                    if op == method && self.ssa.source(b) == key {
                         self.types.operand(state, other)?;
                         break;
                     }
