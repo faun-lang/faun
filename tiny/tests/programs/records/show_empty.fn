@@ -1,0 +1,19 @@
+# `{}` has no fields to show, alone or inside other values.
+P = {a: {}, b: Nat}
+T = [One({}), Two(Nat)]
+
+f(_) -> {}
+g(_) -> ({}, 1)
+
+p : P
+p = {a: {}, b: 2}
+t = One({})
+
+main!(host) -> (
+  u = f(1)
+  host.println!("${u} ${g(1)} ${[u, u]} ${u == f(2)}")
+  host.println!("${p} ${t} ${[Two(1), t]}")
+  xs = [1, 2].map(f)
+  host.println!("${xs} ${xs.size()}")
+  host.exit!(0)
+)

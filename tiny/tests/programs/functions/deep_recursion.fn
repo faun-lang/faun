@@ -1,0 +1,9 @@
+# A recursion that is too deep ends the program with a message.
+ones : Nat -> Nat
+ones(n) -> if n == 0 then 0 else ones(n - 1) * 2 + 1
+
+main!(host) -> (
+  host.println!("${ones(10)}")
+  host.println!("${ones(10000000) % 7}")
+  host.exit!(0)
+)

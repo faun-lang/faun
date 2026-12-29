@@ -42,6 +42,8 @@ pub(crate) enum Own {
     Nat,
     Double,
     Start,
+    Watch,
+    Overflow,
 }
 
 /// Something to call: a function that the compiler has numbered, or a routine

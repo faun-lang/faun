@@ -2,7 +2,8 @@
 //! each sequence starts with the last instruction to run.
 use super::x86::{LEA, LOAD, R14, RAX, RBP, RDX, RSP, Rm};
 use super::{Bin, Code, Exact, Loc};
-use crate::runtime::Op;
+use crate::runtime::{Callee, Op};
+use faun_tiny::ssa::narrow;
 
 impl Code {
     pub(super) fn exit(&mut self) {
@@ -29,6 +30,12 @@ impl Code {
             self.copy(Loc::Reg(dst), Loc::Reg(src));
         }
         self.save(saved);
+    }
+    pub(super) fn helper_address(&mut self, r: u8, Callee(helper): Callee) {
+        let at = self.position() + 4;
+        self.put(narrow(helper).to_le_bytes());
+        self.put([0x48 | r >> 3 << 2, 0x8d, (r & 7) << 3 | 5]); // lea r, [rip+helper]
+        self.calls.push(narrow(at));
     }
     pub(super) fn stack_address(&mut self, r: u8, bytes: i32) {
         self.op(LEA, r, Rm::Mem(RBP, -bytes));

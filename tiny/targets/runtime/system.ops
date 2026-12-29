@@ -9,12 +9,49 @@ fn unmap(p, size) {
     call(MUNMAP, p, size, 0, 0);
 }
 
+const HANDLER_STACK = 65536;
+const GUARD = 65536;
+const STACK = 134217728;
+
 # A program that needs the heap gets a guarded stack with the heap state above.
+# The stack of the signal handler is below the guard.
 fn start(argc, argv) {
-    stack_base = map(134217728 + OUTPUT + OUTPUT_MAX, NORESERVE);
-    call(MPROTECT, stack_base, PAGE, 0, 0);
-    base = stack_base + 134217728;
+    stack_base = map(HANDLER_STACK + GUARD + STACK + OUTPUT + OUTPUT_MAX, NORESERVE);
+    call(MPROTECT, stack_base + HANDLER_STACK, GUARD, 0, 0);
+    base = stack_base + HANDLER_STACK + GUARD + STACK;
     store(base, argc);
     store(base + 8, argv);
     return base;
+}
+
+# The structures for the system are in a part of the stack that is still zero.
+fn watch(handler) {
+    p = heap - 512;
+    store(p, heap - STACK - GUARD - HANDLER_STACK);
+    store(p + 16 - 8 * MACOS, HANDLER_STACK);
+    call(SIGALTSTACK, p, 0, 0, 0);
+    p = p + 64;
+    store(p, handler);
+    store(p + 8 + 8 * MACOS, ON_SIGNAL);
+    if MACOS {
+        store(p + 8, handler);
+        call(SIGACTION, 10, p, 0, 0);
+    }
+    call(SIGACTION, 11, p, 0, 8);
+}
+
+# The kernel calls this. The first argument of a helper is the second one in C,
+# and macOS passes the information about the fault two places later.
+fn overflow(info, context, mac_info) {
+    if MACOS { info = mac_info; }
+    fault = load(info + FAULT);
+    p = stack(16);
+    if fault - p >= HANDLER_STACK + GUARD {
+        # The signal is blocked here, so another fault ends the program.
+        store(fault, 0);
+    }
+    store(p, 8534075464491299955);
+    store(p + 8, 2946070210835045);
+    call(WRITE, 2, p, 15, 0);
+    call(EXIT, 3, 0, 0, 0);
 }

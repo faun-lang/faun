@@ -66,6 +66,8 @@ fail to compile, with the message that each one should give. The top of
 arguments and input. To add a program, write its `.fn` file and let the full
 compiler write the output.
 [commands.rs](cli/tests/commands.rs) tests the command line.
+[refused.rs](cli/tests/refused.rs) checks that this compiler also refuses the
+programs that the full compiler's tests refuse.
 
 ```sh
 cargo build --release --locked -p faun

@@ -46,6 +46,7 @@ mod primitives;
 #[path = "../../select.rs"]
 mod select;
 use flow::Loop;
+use primitives::Start;
 use select::{Insts, Slow};
 
 /// Positions in the output are distances from its end.
@@ -66,8 +67,9 @@ pub(crate) struct Code {
     literals: Vec<u32>,
     frame: bool,
     slow: Vec<Slow>,
-    needs_heap: bool,
-    reads_argc: bool,
+    /// The function that the code comes from.
+    caller: usize,
+    start: Start,
 }
 
 impl Code {
