@@ -24,3 +24,6 @@ main!(h) -> h.exit!(U8.wrap(List.range(2).size(,)))
 
 # error: expected a new line, found `->` at main.fn:1:27
 unused(x) -> x + main!(h) -> h.exit!(1)
+
+# error: invalid or unsupported expression at main.fn:1:29
+main!(h) -> (h.print!("abc"))

@@ -290,11 +290,10 @@ impl<'a> Front<'a, '_> {
 
     /// The method of the host that is called next, if any.
     fn host_method(&self, host: &str) -> Option<Op> {
-        let name = self.frame.tokens[self.frame.at].text(self.frame.file.source);
-        let next = self.frame.at + 1;
-        let method = self.frame.tokens[next + 1].text(self.frame.file.source);
-        (name == host && self.frame.tokens[next].kind == Dot).then_some(())?;
-        crate::standard::lookup(ty::HOST, method)?.op
+        let tokens = &self.frame.tokens[self.frame.at..];
+        let source = self.frame.file.source;
+        (tokens.get(1)?.kind == Dot && tokens[0].text(source) == host).then_some(())?;
+        crate::standard::lookup(ty::HOST, tokens.get(2)?.text(source))?.op
     }
 
     /// An expression for its effects, or `test else return host.exit!(code)`.
