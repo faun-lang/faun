@@ -1,0 +1,7 @@
+# The error can be a number, and the value text.
+# input: "abc"
+# input: "abcdef"
+app : {stdin: List(U8), *} -> Result(Str, Nat)
+app({stdin, *}) -> if stdin.size() > 4 then Error(stdin.size()) else Ok("short")
+
+main!(host) -> host.try_run_stdin!(app)

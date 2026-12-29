@@ -92,7 +92,7 @@ impl Code {
         // Their table follows the one in host.s.
         #[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
         let index = routine as usize;
-        self.external(0xe8, host(Host::TakeItem) + 1 + index);
+        self.external(0xe8, host(Host::ReportError) + 1 + index);
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {

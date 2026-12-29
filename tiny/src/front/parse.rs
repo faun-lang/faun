@@ -246,7 +246,7 @@ impl<'a> Front<'a, '_> {
                 }
                 let ends = matches!(
                     self.host_method(host),
-                    Some(Op::Exit | Op::Run | Op::RunStdin)
+                    Some(Op::Exit | Op::Run | Op::RunStdin | Op::TryRunStdin)
                 );
                 if !ends {
                     self.statement(host, exits)?;
@@ -257,10 +257,7 @@ impl<'a> Front<'a, '_> {
             (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
             match method {
-                Op::Run | Op::RunStdin => {
-                    self.run_host(method == Op::RunStdin)?;
-                    return Some((self.ssa.int(0), NUM));
-                }
+                Op::Run | Op::RunStdin | Op::TryRunStdin => return self.run_host(method),
                 Op::Exit => return self.exit_code(),
                 _ => return None,
             }

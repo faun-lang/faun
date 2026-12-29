@@ -1,0 +1,19 @@
+# An error goes to standard error, and the program exits with status 1.
+# input: "12"
+# input: "x"
+# input: ""
+Problem : [Empty, Wrong(Str)].(
+  message : Problem -> Str
+  message(Empty) -> "no input"
+  message(Wrong(text)) -> "not a number: ${text}"
+)
+
+number : Str -> Result(Nat, Problem)
+number("") -> Error(Empty)
+number(text) -> Nat.from_str(text).set_error(Wrong(text))
+
+main!(host) -> host.try_run_stdin!(|{stdin, *}| (
+  text = Str.from_utf8(stdin).set_error("not UTF-8")?
+  n = number(text).map_error(.message())?
+  Ok(n * 2)
+))

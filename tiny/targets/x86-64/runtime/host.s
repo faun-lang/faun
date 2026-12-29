@@ -29,6 +29,7 @@ table:
   entries host_start, share_items
   entries host_start, sort_numbers
   entries host_start, hold, drop, manage, take_item
+  entries host_start, report_error
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
@@ -556,6 +557,27 @@ write_all:
   sub rdx, rax
   jnz write_all
   xor eax, eax
+  ret
+
+# Write to standard error, and return the status for the program to exit with.
+report_error:
+  mov rdx, [rdi]
+  lea rsi, [rdi+8]
+1:
+  mov eax, 1
+  mov edi, 2
+  syscall
+  cmp rax, -4
+  je 1b
+  test rax, rax
+  jle 2f
+  add rsi, rax
+  sub rdx, rax
+  jnz 1b
+  mov eax, 1
+  ret
+2:
+  mov eax, 2
   ret
 
 # Print a binary64 value with rsi digits after the decimal point.

@@ -1,0 +1,8 @@
+> "12"
+24
+> "x"
+stderr: error: not a number: x
+exit 1
+> ""
+stderr: error: no input
+exit 1
