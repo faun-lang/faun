@@ -979,12 +979,17 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a function can be checked before its caller. The caller may have
     /// to decide a type variable first.
-    pub(super) fn early(&self, id: usize) -> bool {
-        let checked = self
-            .instances
-            .get(id)
-            .is_none_or(|i| i.state & STARTED != 0);
-        !checked && self.varied.get(&id) != Some(&true)
+    pub(super) fn early(&mut self, id: usize) -> bool {
+        let Some(instance) = self.instances.get(id) else {
+            return false;
+        };
+        instance.state & STARTED == 0
+            && self.varied.get(&id) != Some(&true)
+            && !(instance.result > LAST
+                && self.types.unsettled(instance.result)
+                && self.args[instance.args()]
+                    .iter()
+                    .any(|arg| matches!(arg, Arg::Callback(_))))
     }
 
     /// Whether a function without a signature can return part of a generic type.

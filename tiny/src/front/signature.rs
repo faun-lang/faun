@@ -333,13 +333,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.constrain_result(id, sig, &mut bindings)?;
-        if callbacks
-            && matches!(sig.result, Type::Applied(..))
-            && !self.loose
-            && self.types.unsettled(self.instances[id].result)
-        {
-            self.varied.insert(id, true);
-        }
         bindings.clear();
         self.types.substitutions = bindings;
         Some(())

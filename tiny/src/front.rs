@@ -803,6 +803,17 @@ fn limit_specializations_with_unresolved_arguments() {
     .unwrap();
     assert!(program.functions.len() < 1024);
 
+    let program = build(
+        "Box(a) : [Box(a)]
+         f : (Box(a), a, a -> a) -> Box(a)
+         f(state, x, change) -> g(state, change(x), change)
+         g : (Box(a), a, a -> a) -> Box(a)
+         g(state, x, change) -> f(state, change(x), change)
+         main!(h) -> (_ = f(Box(0), 0, .add(1)) h.exit!(0))",
+    )
+    .unwrap();
+    assert!(program.functions.len() < 16);
+
     for cycle in [
         "f(x) -> (_ = g(f(x)) 0)
          g(x) -> (_ = f(g(x)) 0)

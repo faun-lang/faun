@@ -256,7 +256,7 @@ impl Front<'_, '_> {
     /// Whether a value is a call whose result will take two words.
     fn awaits_pair(&mut self, (v, t): Value) -> bool {
         self.unknown(t)
-            && self.ssa.call_args(v).is_some_and(|(id, _)| {
+            && self.ssa.call_args(v).map(|(id, _)| id).is_some_and(|id| {
                 self.early(id) && (self.error_has_value(id) || self.ends_in_pair(id))
             })
     }
