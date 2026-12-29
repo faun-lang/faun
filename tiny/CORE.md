@@ -876,7 +876,8 @@ the type declares its own.
 
 `Map`, `Set` and `SortedMap` are ordinary Faun code. The build script
 [packs](build/packed.rs) their modules into the compiler without comments and
-tests. It keeps the tokens it already read to find module dependencies.
+tests. It checks the syntax of the packed text and keeps its tokens.
+Unused library functions need no further syntax check.
 A program that names one of these types compiles its module, and those
 that the module uses, like the program's own files.
 

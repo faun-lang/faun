@@ -4,7 +4,7 @@
 use super::{File, imported, representation};
 use faun_syntax::{
     ast::{Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl},
-    lex::{Kind, Token, lex},
+    lex::{Kind, Token},
 };
 use std::{collections::BTreeSet, fmt::Write, ops::Range};
 
@@ -186,7 +186,7 @@ impl<'a> Module<'a> {
         let source = file.packed();
         Some(Self {
             file,
-            tokens: lex(&source).unwrap(),
+            tokens: faun_syntax::parse_with_tokens(&source).unwrap().1,
             source,
             names: types,
             open,

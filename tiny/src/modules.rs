@@ -333,6 +333,8 @@ impl<'a> Package<'a> {
             let path = Path::new(module.name);
             let mut scope = index(path, module.source, module.tokens, None, next, &prelude)?;
             scope.library = true;
+            // The build script has checked the syntax of every packed body.
+            scope.unchecked = None;
             for &(from, name) in module.imports {
                 let imported = self.packed(&scopes, Some(from));
                 scope.names.insert(name, imported.names[name]);
