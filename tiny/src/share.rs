@@ -9,9 +9,8 @@ use crate::{
     Emitter,
     check::{EMPTY, END_RECORD, INTS, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     front::loops::item,
-    ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
-use std::ops::Range;
 
 /// Where a value has its bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,11 +211,12 @@ struct Live<T = Set> {
 }
 
 impl Live {
-    fn save(&self, buffer: &mut Vec<Val>) -> Live<Range<usize>> {
+    fn save(&self, buffer: &mut Vec<Val>) -> Live<Args> {
         let mut save = |s: &Set| {
             let at = buffer.len();
             buffer.extend_from_slice(&s.0);
-            at..buffer.len()
+            fits(buffer.len());
+            Args::new(at..buffer.len())
         };
         Live {
             values: save(&self.values),
@@ -231,15 +231,15 @@ impl Live {
         self.hole = None;
     }
 
-    fn merge(&mut self, saved: &Live<Range<usize>>, buffer: &[Val]) {
-        let values = &buffer[saved.values.clone()];
+    fn merge(&mut self, saved: &Live<Args>, buffer: &[Val]) {
+        let values = &buffer[saved.values.range()];
         let keep = |a: Option<(Val, Val)>, b, set: &[Val]| {
             a.filter(|(v, _)| a == b || set.binary_search(v).is_err())
         };
         self.hole = keep(self.hole, saved.hole, values)
             .or_else(|| keep(saved.hole, self.hole, &self.values.0));
         self.values.extend(values);
-        self.places.extend(&buffer[saved.places.clone()]);
+        self.places.extend(&buffer[saved.places.range()]);
     }
 }
 
@@ -266,7 +266,7 @@ enum Use {
 struct Found {
     groups: Vec<Group>,
     /// Live inputs and the first edit of each block.
-    before: Vec<(Live<Range<usize>>, usize)>,
+    before: Vec<(Live<Args>, u32)>,
     saved: Vec<Val>,
     /// Instructions to add before a position, or to replace the one that
     /// defines the same value there.
@@ -430,7 +430,8 @@ impl<'p, 's> Scan<'p, 's> {
         self.found.edits.clear();
         self.found.saved.clear();
         for i in (0..self.ssa.blocks.len()).rev() {
-            self.found.before[i].1 = self.found.edits.len();
+            fits(self.found.edits.len());
+            self.found.before[i].1 = narrow(self.found.edits.len());
             let block = self.ssa.blocks[i].clone();
             let end = wide(block.code.end);
             self.after(i, block.end, end);
@@ -772,6 +773,7 @@ impl<'p, 's> Scan<'p, 's> {
 fn rebuild(ssa: &mut Ssa, found: &mut Found) {
     let edits = &mut found.edits;
     for (block, &(_, start)) in ssa.blocks.iter_mut().zip(&found.before) {
+        let start = wide(start);
         if start == edits.len() {
             continue;
         }
