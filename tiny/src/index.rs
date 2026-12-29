@@ -1305,8 +1305,6 @@ impl<'a> Index<'a> {
             ..Self::default()
         };
         file.defs.push(def);
-        file.names
-            .insert(file.tokens.first()?.text(source), DefId::new(base)?);
         for &(start, end, n) in entry.lambdas() {
             file.defs
                 .push(file.lambda(start.into(), end.into(), n.into()));
