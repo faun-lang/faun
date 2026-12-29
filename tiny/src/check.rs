@@ -45,7 +45,7 @@ pub(super) const TUPLES: Ty = NAMED - 9;
 pub(super) const NAMED: Ty = END_RECORD - SHAPE_COUNT;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
-const _: () = assert!(LAST < 0xfffe);
+const _: () = assert!(LAST < 0x7ffe);
 
 /// The generic type of tuples with `n` members.
 pub(super) fn tuple(n: usize) -> Option<Ty> {

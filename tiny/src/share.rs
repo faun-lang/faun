@@ -16,7 +16,11 @@ fn managed(t: Ty) -> bool {
 }
 
 fn counts(ssa: &Ssa, v: Val) -> bool {
-    v != Val::NONE && managed(ssa.repr[v.index()].ty())
+    v != Val::NONE && counted(ssa.repr[v.index()])
+}
+
+fn counted(repr: Repr) -> bool {
+    !repr.permanent() && managed(repr.ty())
 }
 
 fn pointers(ssa: &Ssa, v: Val) -> bool {
@@ -77,7 +81,7 @@ pub(crate) struct Program {
 
 impl Program {
     pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
-        if ssa.repr.iter().any(|r| managed(r.ty())) {
+        if ssa.repr.iter().copied().any(counted) {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();

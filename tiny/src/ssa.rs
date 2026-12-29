@@ -106,8 +106,8 @@ impl Repr {
     pub const DOUBLE: Self = Self::of(F64);
     pub(crate) const TREE: Self = Self::of(DATA);
     /// The result of a call that doesn't return.
-    pub const NEVER: Self = Self(0xfffe);
-    pub(crate) const PENDING: Self = Self(0xffff);
+    pub const NEVER: Self = Self(0x7ffe);
+    pub(crate) const PENDING: Self = Self(0x7fff);
     /// A wrapping machine word, including a length or an index that the
     /// compiler counts itself. A value of a narrower type is one too.
     pub const WORD: Self = Self::of(U64);
@@ -117,7 +117,7 @@ impl Repr {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "LAST fits in one byte"
+        reason = "LAST fits in 15 bits"
     )]
     pub(crate) const fn of(ty: Ty) -> Self {
         debug_assert!(ty <= LAST);
@@ -125,7 +125,17 @@ impl Repr {
     }
 
     pub(crate) fn ty(self) -> Ty {
-        self.0.into()
+        (self.0 & 0x7fff).into()
+    }
+
+    /// A literal lives in the image. Even a record that stores it needs
+    /// no reference to it. Keep that fact alongside its item type.
+    pub(crate) const fn literal(self) -> Self {
+        Self(self.0 | 0x8000)
+    }
+
+    pub(crate) const fn permanent(self) -> bool {
+        self.0 >= 0x8000
     }
 
     /// A number of any size.

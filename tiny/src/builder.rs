@@ -121,7 +121,12 @@ impl Builder {
                 *slot = mode.decide(types, t, self.arithmetic & v.bit() != 0)?;
             } else if numerals(slot.ty()) {
                 let item = mode.decide(types, t, true)?;
-                *slot = Repr::of(slot.ty() - NUM + item.ty());
+                let list = Repr::of(slot.ty() - NUM + item.ty());
+                *slot = if slot.permanent() {
+                    list.literal()
+                } else {
+                    list
+                };
             }
             self.open.pop();
         }
@@ -177,6 +182,9 @@ impl Builder {
             self.require(v);
         }
         let value = self.value(ty);
+        if matches!(inst, Inst::Literal(..)) && ty <= LAST {
+            self.ssa.repr[value.index()] = Repr::of(ty).literal();
+        }
         self.emit(value, inst);
         value
     }
