@@ -440,7 +440,7 @@ impl<'p, 's> Scan<'p, 's> {
                 self.live.values.remove(p);
             }
             if i != 0 {
-                // A jump borrows or gives the whole argument. Its fields
+                // A jump gives the whole argument. Its fields
                 // only need separate entries on this side of the jump.
                 if !block.params.is_empty() && !self.live.places.0.is_empty() {
                     let mut places = std::mem::take(&mut self.live.places);

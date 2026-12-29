@@ -369,14 +369,18 @@ bytes preserves any aliases. Splitting a string produces a list of strings.
 The checker can bind a fixed number of elements in an `is` expression
 with a fallback arm. A `Result` can
 carry a natural number, a word list or a record in one register. A pair
-can use two registers when its first component is a pointer. All bits
-set in the first register represents the error.
+can use two registers when its first component is a pointer. An error
+sets every bit of the first register. In SSA the error has type `FAILED`,
+which fits any result even before the checker knows the payload type.
 
 No value stores the name of its error or the error's fields. A pattern can
 name an error only if every type that has it has no other error.
 The checker also rejects derived comparisons and hashing of results when a
 source file declares several errors together or an error with fields. The
 layout loses the information needed to distinguish two such failures.
+The checker can still accept an error with a field of the wrong type or
+a tag that another signature declares. It checks the name and number of
+fields without tracking the set of errors for each result.
 
 Clauses with ranges, strings, several list elements or alternatives use the
 [general matcher](src/front/cases.rs), which also checks that they cover every
