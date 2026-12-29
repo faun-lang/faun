@@ -349,6 +349,7 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
         simple
     });
     file.defs.first()?;
+    file.names.reserve(file.defs.len());
     for (i, d) in file.defs.iter().enumerate() {
         let name = tokens[d.start()].text(source);
         let id = DefId::new(file.base + i)?;
