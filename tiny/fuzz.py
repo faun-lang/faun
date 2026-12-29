@@ -614,10 +614,7 @@ def check(args, text):
             try:
                 got = outcome([*args.runner, images[1]], n, 10)
             except TimeoutExpired:
-                # A tree can double at each step. Stock Faun skips the work on one
-                # that nothing uses, but tiny-core does it.
-                kind = "timeout" if "Tree :" in text else "different"
-                return kind, f"input {n}: timeout"
+                return "timeout", f"input {n}: timeout"
             if got != expected:
                 return "different", f"input {n}: {got}, expected {expected}"
     return "same", ""
@@ -685,10 +682,10 @@ def main():
     with ThreadPoolExecutor() as pool:
         for seed, kind, detail in pool.map(one, range(args.seed, args.seed + args.count)):
             results[kind] += 1
-            if kind in ("crash", "different", *args.show):
+            if kind in ("crash", "different", "timeout", *args.show):
                 print(f"seed {seed}: {kind}\n{detail}\n", flush=True)
     print(dict(results))
-    if results["crash"] or results["different"]:
+    if results["crash"] or results["different"] or results["timeout"]:
         raise SystemExit(1)
 
 
