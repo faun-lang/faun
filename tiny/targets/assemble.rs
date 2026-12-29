@@ -61,6 +61,7 @@ impl System {
             ("MPROTECT", sys(10, 226, 74)),
             ("READ", sys(0, 63, 3)),
             ("WRITE", sys(1, 64, 4)),
+            ("WRITEV", sys(20, 66, 121)),
             ("CLOSE", sys(3, 57, 6)),
             ("AGAIN", sys(11u64, 11, 35).wrapping_neg()),
             ("INTERRUPTED", (-4i64).cast_unsigned()),
@@ -657,7 +658,7 @@ impl Parser<'_> {
         for (kind, names) in [
             (
                 "Host",
-                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort extend equal_numbers share_items sort_numbers hold drop manage take_item private arg_text open_read close_read report_error",
+                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort extend equal_numbers share_items sort_numbers hold drop manage take_item private arg_text open_read close_read report_error",
             ),
             (
                 "Own",

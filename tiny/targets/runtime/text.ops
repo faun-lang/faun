@@ -1,3 +1,24 @@
+# Write the text and its optional newline together, straight from the
+# original string. After a short write retry with the remaining bytes.
+fn output(text, newline) {
+    pieces = stack(40);
+    store(pieces + 16, pieces + 32);
+    store(pieces + 24, newline);
+    store8(pieces + 32, 10);
+    bytes = text + 8;
+    size = load(text);
+    while size | newline {
+        store(pieces, bytes);
+        store(pieces + 8, size);
+        n = call(WRITEV, 1, pieces, 2, 0);
+        if n == INTERRUPTED { continue; }
+        if slt(n, 1) { failed(); }
+        if n > size { break; }
+        bytes = bytes + n;
+        size = size - n;
+    }
+}
+
 fn write_to(file, bytes, size) {
     while size {
         n = call(WRITE, file, bytes, size, 0);

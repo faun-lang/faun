@@ -144,6 +144,7 @@ struct Frame<'a> {
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
+    printing: bool,
     fields: bool, // small record parameters arrive one field at a time
     inline: Option<faun_syntax::ast::Arrow>, // the innermost callback
     pending: bool, // a callee still has unresolved dependencies
@@ -163,6 +164,7 @@ impl<'a> Frame<'a> {
             known: 0,
             host: None,
             certain: false,
+            printing: false,
             inline: None,
             pending: false,
             fields: false,

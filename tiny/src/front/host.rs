@@ -38,11 +38,10 @@ impl<'a> Front<'a, '_> {
         if group {
             self.bindings(EXPR_DEPTH)?;
         }
-        self.print()?;
+        self.output(Op::Println)?;
         if group {
             self.eat(RParen)?;
         }
-        self.end_line();
         Some((self.ssa.int(0), NUM))
     }
 
@@ -98,6 +97,31 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn print_call(&mut self, op: Op) -> Option<()> {
+        self.output(op)?;
+        self.end_args()
+    }
+
+    fn output(&mut self, op: Op) -> Option<()> {
+        // Only a complete text can bypass the buffer. An enclosing print
+        // might already have written part of a line.
+        let parts = match self.kind() {
+            KwIf => true,
+            StrStart => {
+                self.frame.tokens[self.frame.at + 1..]
+                    .iter()
+                    .find(|t| t.kind != StrText)?
+                    .kind
+                    != StrEnd
+            }
+            _ => false,
+        };
+        if !self.frame.printing && !parts && matches!(op, Op::Print | Op::Println) {
+            let text = self.typed(TEXT, EXPR_DEPTH)?;
+            let newline = self.ssa.int(i64::from(op == Op::Println));
+            self.ssa.host(Host::Output, &[text, newline], U64);
+            return Some(());
+        }
+        let nested = std::mem::replace(&mut self.frame.printing, true);
         match op {
             Op::Print => self.print()?,
             Op::Println => {
@@ -107,8 +131,9 @@ impl<'a> Front<'a, '_> {
             Op::PrintLines => self.print_lines()?,
             _ => return None,
         }
+        self.frame.printing = nested;
         self.flush();
-        self.end_args()
+        Some(())
     }
 
     /// Write what the program has printed. The host doesn't keep output after
