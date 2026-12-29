@@ -192,12 +192,10 @@ impl Set {
         }
     }
 
-    fn remove(&mut self, v: Val) -> bool {
+    fn remove(&mut self, v: Val) {
         if let Ok(at) = self.0.binary_search(&v) {
             self.0.remove(at);
-            return true;
         }
-        false
     }
 
     fn extend(&mut self, other: &[Val]) {
@@ -383,7 +381,7 @@ impl<'p, 's> Scan<'p, 's> {
         scan.program.modes[id] = Mode::Done(scan.mask);
     }
 
-    fn parent(&self, v: Val) -> Option<(Val, u32, Val)> {
+    fn parent(&self, v: Val) -> Option<(Val, Option<u32>, Val)> {
         if self.found.groups[v.index() / 64].reads & v.bit() == 0 {
             return None;
         }
@@ -392,8 +390,8 @@ impl<'p, 's> Scan<'p, 's> {
             .binary_search_by_key(&v, |&at| self.ssa.code[wide(at)].0)
             .unwrap();
         match self.ssa.code[wide(reads[i])].1 {
-            Inst::Field(x, i) => Some((x, i, Val::NONE)),
-            Inst::Read(x, at) => Some((x, u32::MAX, at)),
+            Inst::Field(x, i) => Some((x, Some(i), Val::NONE)),
+            Inst::Read(x, at) => Some((x, None, at)),
             _ => unreachable!(),
         }
     }
@@ -402,7 +400,7 @@ impl<'p, 's> Scan<'p, 's> {
         let mut depth = 0;
         let mut item = false;
         while let Some((parent, key, _)) = self.parent(v) {
-            item |= key == u32::MAX;
+            item |= key.is_none();
             v = parent;
             depth += 1;
         }
@@ -438,13 +436,8 @@ impl<'p, 's> Scan<'p, 's> {
         for i in (0..self.ssa.blocks.len()).rev() {
             self.found.before[i].1 = self.found.edits.len();
             let block = self.ssa.blocks[i].clone();
-            self.after(i, block.end);
             let end = wide(block.code.end);
-            match block.end {
-                End::Jump(to, args) => self.jump(end, to, args),
-                End::Return(args) => self.give_all(end, args, Use::Return),
-                End::Branch(..) => {}
-            }
+            self.after(i, block.end, end);
             let start = block.range().start;
             for j in (start..end).rev() {
                 // Read the old length before the update so the list can move.
@@ -470,22 +463,27 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
-    fn after(&mut self, i: usize, end: End) {
+    fn after(&mut self, i: usize, end: End, at: usize) {
         self.live.clear();
         let merge = |live: &mut Live, b: BlockId| {
             live.merge(&self.found.before[b.index()].0, &self.found.saved);
         };
         match end {
-            End::Return(_) => (),
+            End::Return(args) => self.give_all(at, args, Use::Return),
             End::Branch(_, yes, no) => {
                 merge(&mut self.live, yes);
                 merge(&mut self.live, no);
             }
-            End::Jump(to, _) if to.index() > i => merge(&mut self.live, to),
-            End::Jump(to, _) => {
-                let mut live = std::mem::take(&mut self.live);
-                self.repeated(&mut live, to.index(), i);
-                self.live = live;
+            End::Jump(to, args) => {
+                if to.index() > i {
+                    merge(&mut self.live, to);
+                } else {
+                    let mut live = std::mem::take(&mut self.live);
+                    self.repeated(&mut live, to.index(), i);
+                    self.live = live;
+                }
+                let first = Val::new(wide(self.ssa.blocks[to.index()].params.start));
+                self.call(at, args, |found, i| !found.borrowed(first + i));
             }
         }
     }
@@ -493,11 +491,8 @@ impl<'p, 's> Scan<'p, 's> {
     /// What the next iteration of a loop needs from outside it, and what the
     /// code after the loop needs.
     fn repeated(&self, live: &mut Live, header: usize, last: usize) {
-        match self.ssa.blocks[header].end {
-            End::Branch(_, _, done) => {
-                live.merge(&self.found.before[done.index()].0, &self.found.saved);
-            }
-            _ => live.clear(),
+        if let End::Branch(_, _, done) = self.ssa.blocks[header].end {
+            live.merge(&self.found.before[done.index()].0, &self.found.saved);
         }
         live.hole = None;
         // Every iteration defines the values of the loop again.
@@ -541,11 +536,6 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
-    fn jump(&mut self, at: usize, to: BlockId, args: Args) {
-        let first = Val::new(wide(self.ssa.blocks[to.index()].params.start));
-        self.call(at, args, |found, i| !found.borrowed(first + i));
-    }
-
     fn give_all(&mut self, at: usize, args: Args, how: Use) {
         for i in args.range().rev() {
             self.give(at, self.ssa.operands[i], how);
@@ -558,7 +548,7 @@ impl<'p, 's> Scan<'p, 's> {
             return false;
         };
         while let Some((base, key, i)) = self.parent(v) {
-            if key == u32::MAX && base == list {
+            if key.is_none() && base == list {
                 return i == at;
             }
             v = base;
@@ -635,9 +625,12 @@ impl<'p, 's> Scan<'p, 's> {
     /// Whether the function can give away a value without marking it. A
     /// parameter that would allow this should come from the caller for good.
     fn moves(&mut self, v: Val, found: bool, how: Use) -> bool {
+        if found {
+            return false;
+        }
         let (root, _, item) = self.path(v);
         let g = &mut self.found.groups[root.index() / 64];
-        if found || g.foreign & root.bit() != 0 {
+        if g.foreign & root.bit() != 0 {
             return false;
         }
         let wanted = !item && (how == Use::Give || v == root);
@@ -651,17 +644,10 @@ impl<'p, 's> Scan<'p, 's> {
             }
             return wanted || !reads;
         }
-        if wanted {
-            self.take(root);
+        if wanted && root.index() < 128 {
+            self.mask |= 1 << root.index();
         }
         self.takes(root.index())
-    }
-
-    /// Take a parameter from the caller for good.
-    fn take(&mut self, param: Val) {
-        if param.index() < 128 {
-            self.mask |= 1 << param.index();
-        }
     }
 
     const fn takes(&mut self, i: usize) -> bool {
@@ -705,9 +691,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn instruction(&mut self, j: usize) {
         let (v, inst) = self.ssa.code[j];
-        if v != Val::NONE && self.found.tracked(v) {
-            self.live.values.remove(v);
-        }
+        self.live.values.remove(v);
         match inst {
             Inst::Field(base, _) | Inst::Read(base, _) => {
                 self.read(j, v, base);
