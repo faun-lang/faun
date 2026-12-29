@@ -354,8 +354,8 @@ impl Types {
         let root = self.root(t);
         root >= OPEN
             && self.has_arguments(root)
-            && self.given(root).into_iter().flatten().any(|t| {
-                let t = self.root(t);
+            && (0..self.records[wide(root - OPEN)].fields.len()).any(|i| {
+                let t = self.root(self.open_field(root, i));
                 variable(t) || self.unsettled(t)
             })
     }
@@ -376,9 +376,12 @@ impl Types {
         if !self.has_arguments(root) || root < OPEN {
             return root;
         }
-        let layout = self.records[wide(root - OPEN)].layout;
-        let args = self.given(root).unwrap_or_default();
-        let fields = args.into_iter().map(|t| self.varied(t)).map(|t| (t, t));
+        let record = &self.records[wide(root - OPEN)];
+        let layout = record.layout;
+        let fields = (0..record.fields.len()).map(|i| {
+            let t = self.varied(self.open_field(root, i));
+            (t, t)
+        });
         let fields = fields.collect();
         self.open_record(layout, fields)
     }
@@ -395,36 +398,36 @@ impl Types {
         if self.template(root) != template {
             return self.fail("expected another type");
         }
-        self.given(root)
+        (0..count).map(|i| self.given(root, i)).collect()
     }
-    fn given(&self, root: Ty) -> Option<Vec<Ty>> {
+    fn given(&self, root: Ty, at: usize) -> Option<Ty> {
         if root >= OPEN {
-            let fields = &self.records[wide(root - OPEN)].fields;
-            return Some(fields.iter().map(|f| f.0).collect());
+            return Some(self.open_field(root, at));
         }
         let value = payload(root);
         let i = wide(value.unwrap_or(root).wrapping_sub(self.generics.first));
         match (self.generics.applied.get(i), value) {
-            (Some((_, args)), None) => Some(args.clone()),
-            (Some((template, args)), _) if *template == TUPLES + 1 => Some(args.clone()),
-            (_, value) => Some(vec![value?]),
+            (Some((_, args)), None) => args.get(at).copied(),
+            (Some((template, args)), _) if *template == TUPLES + 1 => args.get(at).copied(),
+            (_, value) => value,
         }
     }
     /// Numerals that decide an argument of a generic type are naturals.
     pub(super) fn fix(&mut self, t: Ty) -> Option<Ty> {
         let root = self.root(t);
-        if root >= OPEN && self.is_generic(self.records[wide(root - OPEN)].layout) {
-            for t in self.given(root)? {
-                let t = self.root(t);
-                if self.undecided(t) {
-                    self.unify(t, NAT)?;
-                } else {
-                    self.fix(t)?;
-                }
-            }
-            self.layout(root);
+        if root < OPEN || !self.has_arguments(root) {
+            return Some(root);
         }
-        Some(self.root(t))
+        for i in 0..self.records[wide(root - OPEN)].fields.len() {
+            let t = self.root(self.open_field(root, i));
+            if self.undecided(t) {
+                self.unify(t, NAT)?;
+            } else {
+                self.fix(t)?;
+            }
+        }
+        self.record_layout(root);
+        Some(self.root(root))
     }
     /// Other uses may still constrain a record's numerals before defaulting.
     pub(super) fn declared(&mut self, t: Ty) {
@@ -437,25 +440,19 @@ impl Types {
     fn unify_record(&mut self, low: Ty, high: Ty) -> Option<()> {
         let i = wide(high - OPEN);
         let layout = self.records[i].layout;
-        if self.is_generic(layout) {
+        let generic = self.is_generic(layout);
+        if generic {
             if self.template(low) != layout || low == layout {
                 return self.fail("expected another type");
             }
-            let pairs = self.given(low)?.into_iter().zip(self.given(high)?);
-            self.records[i].parent = low;
-            for (a, b) in pairs {
-                self.unify(a, b)?;
-            }
-            return Some(());
-        }
-        if self.layout(low) != layout {
+        } else if self.layout(low) != layout {
             return self.fail("expected a record");
         }
         self.records[i].parent = low;
         let fields = std::mem::take(&mut self.records[i].fields);
         for (j, (t, declared)) in fields.into_iter().enumerate() {
-            let field = if low >= OPEN {
-                self.open_field(low, j)
+            let field = if generic || low >= OPEN {
+                self.given(low, j)?
             } else {
                 declared
             };
