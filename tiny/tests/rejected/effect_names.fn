@@ -1,0 +1,41 @@
+# error: the type of add needs -> at main.fn:1:18
+add : (Nat, Nat) => Nat
+add(x, y) -> x + y
+main!(h) -> h.exit!(0)
+
+# error: the type of say! needs => at main.fn:1:12
+say! : Str -> {}
+say!(_) -> {}
+main!(h) -> h.exit!(0)
+
+# error: the type of say! needs => at main.fn:1:32
+go! : a => {} where a.say! : a -> {}
+go!(x) -> x.say!()
+main!(h) -> h.exit!(0)
+
+# error: callback name and arrow disagree at main.fn:2:11
+go! : (Str, Str -> {}) => {}
+go!(word, say!) -> say!(word)
+main!(h) -> h.exit!(0)
+
+# error: callback name and arrow disagree at main.fn:3:11
+go! : (Bool, Str => {}) => {}
+go!(False, _) -> {}
+go!(True, say) -> say("yes")
+main!(h) -> h.exit!(0)
+
+# error: callback name and arrow disagree at main.fn:2:11
+go!(False, say) -> {}
+go!(True, say!) -> say!("yes")
+main!(h) -> h.exit!(0)
+
+# error: a pure function cannot take an effect at main.fn:4:25
+say! : Str => {}
+say!(_) -> {}
+go! : List(Str) => List({})
+go!(words) -> words.map(say!)
+main!(h) -> h.exit!(0)
+
+# error: effect in a pure function at main.fn:1:44
+send(host, lines) -> lines.map(|line| host.println!(line))
+main!(h) -> h.exit!(0)

@@ -393,6 +393,7 @@ struct Batch<'a, 'm> {
     tree: &'m ast::Tree,
     vars: Vec<&'a str>,
     signed: Vec<(Def, &'m Clause)>,
+    callbacks: Vec<Option<bool>>,
 }
 
 #[derive(Default)]
@@ -530,14 +531,14 @@ fn declared(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
 impl<'a> Index<'a> {
     fn scan(&mut self, tokens: &[Token]) -> Option<(Vec<Def>, bool)> {
         let mut depth = 0usize;
-        let mut signature = None;
-        let mut guarded = false;
+        let (mut signature, mut effect) = (None, None);
+        let (mut guarded, mut literals) = (false, false);
         let mut lambdas = Lambdas::default();
-        let mut literals = false;
         for i in 1..tokens.len() {
             let (prev, kind) = (tokens[i - 1].kind, tokens[i].kind);
             match kind {
                 Char | Decimal | StrText => literals = true,
+                EffectIdent => self.effect(i, &mut effect)?,
                 KwElse => guarded = false,
                 CallParen | LParen | LBracket | LBrace => depth += 1,
                 RBrace | RBracket => depth = depth.checked_sub(1)?,
@@ -560,13 +561,28 @@ impl<'a> Index<'a> {
                     }
                 }
                 Arrow | KwIf if prev == RParen && depth == 0 => {
-                    guarded = self.scan_head(i, &mut signature, guarded)?;
+                    guarded = self.scan_head(i, &mut signature, guarded, &mut effect)?;
                 }
                 _ => {}
             }
         }
-        (signature.is_none() && depth == 0 && lambdas.active.is_empty())
+        (effect.is_none() && signature.is_none() && depth == 0 && lambdas.active.is_empty())
             .then_some((lambdas.defs, literals))
+    }
+
+    fn effect(&self, i: usize, first: &mut Option<usize>) -> Option<()> {
+        // Leave passing an effect as an argument to the grammar.
+        if matches!(self.tokens.get(i + 1)?.kind, Comma | RParen) {
+            return None;
+        }
+        if self
+            .defs
+            .last()
+            .is_some_and(|d| self.tokens[d.start()].kind == Ident)
+        {
+            first.get_or_insert(i);
+        }
+        Some(())
     }
 
     fn scan_head(
@@ -574,12 +590,17 @@ impl<'a> Index<'a> {
         i: usize,
         signature: &mut Option<usize>,
         guarded: bool,
+        effect: &mut Option<usize>,
     ) -> Option<bool> {
         let guard = self.tokens[i].kind == KwIf;
         let Some(d) = head(&self.tokens[..i], self.source, guard) else {
             // A parenthesized type before an arrow has no clause head.
             return (guard || signature.is_some()).then_some(guarded);
         };
+        // The first effect after a pure head must begin the next definition.
+        if let Some(at) = effect.take() {
+            (d.start() == at).then_some(())?;
+        }
         self.declare(d, signature.take(), guarded || d.matched())
             .ok()?;
         if d.matched() {
@@ -893,6 +914,7 @@ impl<'a> Index<'a> {
             tree,
             vars: vec![],
             signed: vec![],
+            callbacks: vec![],
         };
         let mut continues = false;
         let mut items = module.items.iter();
@@ -962,10 +984,33 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn sign(&mut self, d: &mut Def, batch: &mut Batch<'a, '_>, sig: SignatureDecl) {
+    fn sign(
+        &mut self,
+        d: &mut Def,
+        batch: &mut Batch<'a, '_>,
+        sig: SignatureDecl,
+    ) -> Result<(), Diagnostic> {
+        let check = |name: ast::Name, ty: ast::SignatureType| {
+            let name = name.text(self.source);
+            let arrow = ast::Arrow::of_name(name);
+            if let Some(w) = ty.arrow
+                && arrow != w.arrow
+            {
+                let why = format!("the type of {name} needs {}", arrow.text());
+                return Err(self.at(w.span, why));
+            }
+            Ok(())
+        };
+        check(sig.name, sig.ty)?;
+        for &constraint in &batch.tree[sig.constraints] {
+            if let ast::Constraint::Member { member, ty, .. } = constraint {
+                check(member, ty)?;
+            }
+        }
         let count = self.outcomes.len();
         d.signature = self.types(batch, sig, d).unwrap_or(u32::MAX);
         d.patterns |= u8::from(self.outcomes.len() > count) * FAILS;
+        Ok(())
     }
 
     // A signature can need the grammar even when its body doesn't.
@@ -987,7 +1032,7 @@ impl<'a> Index<'a> {
             return Err(self.at(sig.span, "mismatched signature"));
         }
         let mut d = d;
-        self.sign(&mut d, batch, sig);
+        self.sign(&mut d, batch, sig)?;
         self.defs[i] = d;
         Ok(true)
     }
@@ -1168,6 +1213,96 @@ impl<'a> Index<'a> {
         Some(file)
     }
 
+    fn check_callbacks(
+        &self,
+        batch: &mut Batch<'a, '_>,
+        same: bool,
+        patterns: &[ast::PatternId],
+        sig: Option<SignatureDecl>,
+    ) -> Result<(), Diagnostic> {
+        let slots = &mut batch.callbacks;
+        let tree = batch.tree;
+        if !same {
+            slots.clear();
+            slots.resize(patterns.len(), None);
+            if let Some(sig) = sig {
+                for (slot, &id) in slots.iter_mut().zip(&tree[sig.ty.parameters]) {
+                    if let ast::Type::Function { arrow, .. } = tree[id] {
+                        *slot = Some(arrow == ast::Arrow::Effect);
+                    }
+                }
+            }
+        }
+        for (slot, &id) in slots.iter_mut().zip(patterns) {
+            let pattern = tree[id];
+            let effect = matches!(pattern, Pattern::Bind(n) if n.is_effect(self.source));
+            if !matches!(pattern, Pattern::Wild(_)) && *slot.get_or_insert(effect) != effect {
+                return Err(self.at(pattern.span(), "callback name and arrow disagree"));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_passed(&self, tree: &ast::Tree, id: ast::ExprId) -> Result<(), Diagnostic> {
+        use ast::ExprKind::{Call, Member, Method, Name};
+        if let Call(_, args)
+        | Method {
+            arguments: args, ..
+        } = tree[id].kind
+            && !tree.is_effect_call(id, self.source)
+        {
+            for &arg in &tree[args] {
+                if let Name(name) | Member(_, name) = tree[tree.bare(arg)].kind
+                    && name.is_effect(self.source)
+                {
+                    return Err(self.at(name.0, "a pure function cannot take an effect"));
+                }
+            }
+        }
+        tree.try_for_each_child(id, |child| self.check_passed(tree, child))
+    }
+
+    fn clause_span(
+        &self,
+        tree: &ast::Tree,
+        cursor: &mut usize,
+        clause: &Clause,
+        sig: Option<SignatureDecl>,
+    ) -> Result<(Option<usize>, Def), Diagnostic> {
+        // Items are ordered. Each token is visited at most once.
+        let mut effect = None;
+        let mut passes = false;
+        let mut token_at = |byte| {
+            while self.tokens[*cursor].start < byte {
+                let t = self.tokens[*cursor];
+                if t.kind == EffectIdent && t.start >= clause.span.start {
+                    effect.get_or_insert(*cursor);
+                    passes |= matches!(self.tokens[*cursor + 1].kind, Comma | RParen);
+                }
+                *cursor += 1;
+            }
+            *cursor
+        };
+        let signature = sig.map(|s| token_at(s.span.start));
+        let arity = u16::try_from(clause.patterns.len()).map_err(|_| "too many parameters")?;
+        let d = Def::new(
+            token_at(clause.span.start),
+            token_at(clause.span.end),
+            arity,
+        );
+        if let Some(i) = effect
+            && !clause.name.is_effect(self.source)
+        {
+            return Err(self.error(i, "effect in a pure function"));
+        }
+        if passes {
+            for id in tree.branches(clause.results).flat_map(ast::Branch::exprs) {
+                self.check_passed(tree, id)?;
+            }
+        }
+        Ok((signature, d))
+    }
+
     fn clause<'m>(
         &mut self,
         batch: &mut Batch<'a, 'm>,
@@ -1182,26 +1317,27 @@ impl<'a> Index<'a> {
             let name = clause.name.text(source);
             return Err(self.at(clause.name.0, format!("mismatched signature for {name}")));
         }
-        // Items are ordered. Each token is visited at most once.
-        let mut token_at = |byte| {
-            while self.tokens[*cursor].start < byte {
-                *cursor += 1;
+        let (signature, mut d) = self.clause_span(batch.tree, cursor, clause, sig)?;
+        let more = clause.results.otherwise.is_none()
+            || patterns
+                .iter()
+                .any(|&p| !matches!(batch.tree[p], Pattern::Bind(_) | Pattern::Wild(_)));
+        if clause.name.is_effect(source) {
+            let name = clause.name.text(source);
+            let same = self
+                .defs
+                .last()
+                .is_some_and(|f| self.tokens[f.start()].text(source) == name);
+            if same || more || sig.is_some() {
+                self.check_callbacks(batch, same, patterns, sig)?;
             }
-            *cursor
-        };
-        let signature = sig.map(|s| token_at(s.span.start));
-        let arity = u16::try_from(patterns.len()).map_err(|_| "too many parameters")?;
-        let mut d = Def::new(
-            token_at(clause.span.start),
-            token_at(clause.span.end),
-            arity,
-        );
+        }
         let matched = patterns.iter().any(|&p| tests(batch.tree[p], source));
         let cases = needs_cases(batch.tree, clause);
         d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
         if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
-            self.sign(&mut d, batch, sig);
+            self.sign(&mut d, batch, sig)?;
         }
         self.declare(d, signature, continues)
             .map_err(|message| self.error(d.start(), message))?;
@@ -1210,10 +1346,7 @@ impl<'a> Index<'a> {
         {
             batch.signed.push((def, clause));
         }
-        Ok(clause.results.otherwise.is_none()
-            || patterns
-                .iter()
-                .any(|&p| !matches!(batch.tree[p], Pattern::Bind(_) | Pattern::Wild(_))))
+        Ok(more)
     }
 
     fn declare(
