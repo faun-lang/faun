@@ -381,8 +381,15 @@ impl<'a> Package<'a> {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];
             remaining &= remaining - 1;
             let path = Path::new(module.name);
-            let mut scope = index(path, module.source, module.tokens, None, next, &prelude)?;
-            scope.library = true;
+            let mut scope = index(
+                path,
+                module.source,
+                module.tokens,
+                None,
+                next,
+                &prelude,
+                true,
+            )?;
             // The build script has checked the syntax of every packed body.
             scope.unchecked = 0;
             for &(from, name) in module.imports {
@@ -411,7 +418,7 @@ impl<'a> Package<'a> {
             let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
-            let scope = index(path, &file.source, tokens, parsed, next, &used)?;
+            let scope = index(path, &file.source, tokens, parsed, next, &used, false)?;
             next = scope.end();
             if shares {
                 let plain =

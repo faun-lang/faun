@@ -766,13 +766,6 @@ impl<'a, 's> Front<'a, 's> {
             self.within(self.declared_errors(file, d, d.arity()), value)?;
         }
         let result = self.finish_result(id, value)?;
-        if d.signature != 0
-            && self.args[self.instances[id].args()]
-                .iter()
-                .any(|a| matches!(a, Arg::Callback(_)))
-        {
-            self.check_callbacks(id, value.0, &file.signature(d)?)?;
-        }
         self.summarize_length(id, result);
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.ready(id);

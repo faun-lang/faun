@@ -1,0 +1,421 @@
+//! Check the variables of a declared function while its clauses are still
+//! in the syntax batch. A call can bind its own variables, never the caller's.
+use super::{
+    Def, Diagnostic, Index, SCHEMA, Type,
+    Type::{Applied, Callback, Data, Variable},
+};
+use crate::{
+    check::{BOOL, NUM, TEXT, Ty, tuple},
+    front::loops,
+    wide,
+};
+use faun_syntax::ast::{
+    BinaryOp as Op, Clause, ExprId, ExprKind as E, Pattern, PatternId, Statement, Tree,
+};
+
+type Check<T> = Result<T, &'static str>;
+const UNKNOWN: Type = Data(0);
+const WRONG: &str = "wrong generic result";
+
+struct Body<'a, 'b> {
+    file: &'b mut Index<'a>,
+    tree: &'b Tree,
+    locals: Vec<(&'a str, Type)>,
+    def: Def,
+}
+
+impl Index<'_> {
+    pub(super) fn check_generics(
+        &mut self,
+        tree: &Tree,
+        signed: &[(Def, Clause)],
+    ) -> Result<(), Diagnostic> {
+        // Substitutions are scratch space. No inferred types survive a clause.
+        let base = self.signatures.len();
+        let mut body = Body {
+            file: self,
+            tree,
+            locals: vec![],
+            def: Def::default(),
+        };
+        for &(def, c) in signed {
+            body.def = def;
+            body.locals.clear();
+            let result = body.check(c);
+            body.file.signatures.truncate(base);
+            if let Err(mut why) = result {
+                if why == WRONG
+                    && body
+                        .file
+                        .signature(def)
+                        .is_some_and(|s| s.args.iter().any(|t| matches!(t, Callback(..))))
+                {
+                    why = "wrong generic callback result";
+                }
+                return Err(body.file.error(def.end() - 1, why));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Body<'_, '_> {
+    fn check(&mut self, c: Clause) -> Check<()> {
+        let start = wide(self.def.signature - 1);
+        for (i, &p) in self.tree[c.patterns].iter().enumerate() {
+            self.bind(p, self.file.signatures[start + i])?;
+        }
+        for g in &self.tree[c.results.guarded] {
+            self.expect(g.condition, data(BOOL))?;
+            self.result(g.result)?;
+        }
+        if let Some(id) = c.results.otherwise {
+            self.result(id)?;
+        }
+        Ok(())
+    }
+
+    fn result(&mut self, id: ExprId) -> Check<()> {
+        self.expect(
+            id,
+            self.file.signatures[wide(self.def.signature - 1) + self.def.arity()],
+        )
+    }
+
+    fn expect(&mut self, id: ExprId, expected: Type) -> Check<()> {
+        let t = self.expr(id)?;
+        self.fit(expected, t, None)
+    }
+
+    fn bind(&mut self, pat: PatternId, t: Type) -> Check<()> {
+        let tree = self.tree;
+        match tree[pat] {
+            Pattern::Bind(n) => self.locals.push((n.text(self.file.source), t)),
+            Pattern::List { elements, rest, .. } => {
+                for &p in &tree[elements] {
+                    self.bind(p, self.item(t).unwrap_or(UNKNOWN))?;
+                }
+                if let Some(p) = rest {
+                    self.bind(p, t)?;
+                }
+            }
+            Pattern::Tuple { members, .. }
+            | Pattern::Constructor {
+                fields: members, ..
+            } => {
+                if let Applied(at, n) = t {
+                    for (i, &p) in tree[members].iter().enumerate() {
+                        let field = self.project(tree[pat], at, n, i);
+                        self.bind(p, field)?;
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn project(&mut self, pat: Pattern, at: u32, n: u16, i: usize) -> Type {
+        let all = self.file.all_types();
+        let (ty, params) = all.applied(at, n);
+        let Pattern::Constructor { name, .. } = pat else {
+            return params.get(i).copied().unwrap_or(UNKNOWN);
+        };
+        let tag = name.text(self.file.source);
+        let ctor = self
+            .file
+            .constructors
+            .iter()
+            .find(|ctor| ctor.ty == ty && ctor.name == tag);
+        let Some(&field) = ctor.and_then(|ctor| ctor.fields.get(i)) else {
+            return UNKNOWN;
+        };
+        match self.field(field) {
+            Variable(j, false) => params.get(usize::from(j)).copied().unwrap_or(UNKNOWN),
+            t @ Data(_) => t,
+            t => {
+                let args = params.to_vec();
+                self.file.substitute(t, &args).unwrap_or(UNKNOWN)
+            }
+        }
+    }
+
+    fn field(&self, t: Ty) -> Type {
+        if t & SCHEMA == 0 {
+            data(t)
+        } else {
+            self.file.schema_type(t)
+        }
+    }
+
+    fn item(&self, t: Type) -> Option<Type> {
+        match t {
+            Variable(i, true) => Some(Variable(i, false)),
+            Type::List(i) => Some(self.file.signatures[wide(i)]),
+            Data(t) => loops::item(t.into()).map(data),
+            _ => None,
+        }
+    }
+
+    fn fit(&self, t: Type, actual: Type, mut args: Option<&mut Vec<Type>>) -> Check<()> {
+        if t == UNKNOWN || actual == UNKNOWN {
+            return Ok(());
+        }
+        if let Variable(i, false) = t
+            && let Some(args) = args
+        {
+            let i = usize::from(i);
+            args.resize(args.len().max(i + 1), UNKNOWN);
+            let prev = args[i];
+            if prev == UNKNOWN {
+                args[i] = actual;
+                return Ok(());
+            }
+            return self.fit(prev, actual, None);
+        }
+        if let (Some(a), Some(b)) = (self.item(t), self.item(actual)) {
+            return self.fit(a, b, args);
+        }
+        if let (Applied(a, n), Applied(b, m)) = (t, actual) {
+            let all = self.file.all_types();
+            let (left, xs) = all.applied(a, n);
+            let (right, ys) = all.applied(b, m);
+            if left == right {
+                for (&x, &y) in xs.iter().zip(ys) {
+                    self.fit(x, y, args.as_deref_mut())?;
+                }
+            }
+            return Ok(());
+        }
+        if t != actual && matches!((t, actual), (Variable(..), _) | (_, Variable(..))) {
+            return Err(WRONG);
+        }
+        Ok(())
+    }
+
+    fn lookup(&self, name: &str) -> Type {
+        match name {
+            "True" | "False" => data(BOOL),
+            _ => self
+                .locals
+                .iter()
+                .rev()
+                .find(|p| p.0 == name)
+                .map_or(UNKNOWN, |p| p.1),
+        }
+    }
+
+    fn tuple(&mut self, items: &[ExprId]) -> Check<Type> {
+        let fields = items
+            .iter()
+            .map(|&e| self.expr(e))
+            .collect::<Check<Vec<_>>>()?;
+        Ok(tuple(items.len())
+            .and_then(|t| self.file.apply(t, &fields))
+            .unwrap_or(UNKNOWN))
+    }
+
+    fn expr(&mut self, id: ExprId) -> Check<Type> {
+        let tree = self.tree;
+        Ok(match tree[tree.bare(id)].kind {
+            E::Name(n) => self.lookup(n.text(self.file.source)),
+            E::Number(_) => data(NUM),
+            E::String(_) => data(TEXT),
+            E::Call(f, args) => self.call(f, &tree[args])?,
+            E::If { condition, yes, no } => {
+                self.expect(condition, data(BOOL))?;
+                let a = self.expr(yes)?;
+                let b = self.expr(no)?;
+                self.fit(a, b, None)?;
+                if a == UNKNOWN { b } else { a }
+            }
+            E::Binary { left, right, op } => {
+                let a = self.expr(left)?;
+                let b = self.expr(right)?;
+                self.binary(a, op, b)?
+            }
+            E::Block(lines) => self.block(&tree[lines])?,
+            E::Return(e) => {
+                self.result(e)?;
+                UNKNOWN
+            }
+            E::List(items, tail) => self.list(&tree[items], tail)?,
+            E::Tuple(items) => self.tuple(&tree[items])?,
+            E::Member(v, name) => self.method(v, name.text(self.file.source), &[])?,
+            E::Method {
+                receiver,
+                name,
+                arguments,
+            } => self.method(receiver, name.text(self.file.source), &tree[arguments])?,
+            _ => UNKNOWN,
+        })
+    }
+
+    fn method(&mut self, v: ExprId, name: &str, args: &[ExprId]) -> Check<Type> {
+        let t = self.expr(v)?;
+        self.require(t, name)?;
+        for &id in args {
+            self.expr(id)?;
+        }
+        Ok(UNKNOWN)
+    }
+
+    fn list(&mut self, items: &[ExprId], tail: Option<ExprId>) -> Check<Type> {
+        let mut t = UNKNOWN;
+        for &item in items {
+            let v = self.expr(item)?;
+            if t == UNKNOWN {
+                t = v;
+            } else {
+                self.fit(t, v, None)?;
+            }
+        }
+        let list = self.file.list_type(t).unwrap_or_else(|| {
+            self.file.signatures.push(t);
+            Type::List(crate::ssa::narrow(self.file.signatures.len() - 1))
+        });
+        if let Some(e) = tail {
+            self.expect(e, list)?;
+        }
+        Ok(list)
+    }
+
+    fn block(&mut self, lines: &[Statement]) -> Check<Type> {
+        let base = self.locals.len();
+        let mut t = UNKNOWN;
+        for &line in lines {
+            match line {
+                Statement::Value(id) => t = self.expr(id)?,
+                Statement::Binding { pattern, value } => {
+                    let t = self.expr(value)?;
+                    self.bind(pattern, t)?;
+                }
+                Statement::If {
+                    condition,
+                    early_return,
+                    ..
+                }
+                | Statement::Else {
+                    condition,
+                    early_return,
+                    ..
+                } => {
+                    self.expect(condition, data(BOOL))?;
+                    self.expr(early_return)?;
+                }
+            }
+        }
+        self.locals.truncate(base);
+        Ok(t)
+    }
+
+    fn call(&mut self, f: ExprId, args: &[ExprId]) -> Check<Type> {
+        let tree = self.tree;
+        if let Callback(at, n) = self.expr(f)? {
+            if usize::from(n) != args.len() {
+                return Err("wrong generic callback argument");
+            }
+            for (i, &arg) in args.iter().enumerate() {
+                self.expect(arg, self.file.signatures[wide(at) + i])
+                    .map_err(|_| "wrong generic callback argument")?;
+            }
+            return Ok(self.file.signatures[wide(at) + args.len()]);
+        }
+        let E::Name(name) = tree[tree.bare(f)].kind else {
+            return Ok(UNKNOWN);
+        };
+        let name = name.text(self.file.source);
+        let def = self
+            .file
+            .names
+            .get(name)
+            .and_then(|id| self.file.defs.get(id.index().checked_sub(self.file.base)?))
+            .copied();
+        let ctor = self.file.constructors.iter().position(|c| c.name == name);
+        let mut types = Vec::new();
+        for (i, &e) in args.iter().enumerate() {
+            let t = self.expr(e)?;
+            let expected = if let Some(j) = ctor {
+                self.file.constructors[j]
+                    .fields
+                    .get(i)
+                    .map(|&f| self.field(f))
+            } else {
+                def.and_then(|d| self.file.signature(d))
+                    .and_then(|s| s.args.get(i).copied())
+            };
+            if let Some(p) = expected {
+                self.fit(p, t, Some(&mut types))?;
+            }
+        }
+        self.output(ctor, def, types)
+    }
+
+    fn output(
+        &mut self,
+        ctor: Option<usize>,
+        def: Option<Def>,
+        mut types: Vec<Type>,
+    ) -> Check<Type> {
+        if let Some(j) = ctor {
+            let ty = self.file.constructors[j].ty;
+            types.resize(self.file.parameters(ty), UNKNOWN);
+            return Ok(self.file.apply(ty, &types).unwrap_or(UNKNOWN));
+        }
+        if let Some(d) = def
+            && let Some(sig) = self.file.signature(d)
+        {
+            let result = sig.result;
+            if let Some(bounds) = self.file.bounds(d) {
+                for b in &bounds.members {
+                    if let Some(&t) = types.get(b.variable) {
+                        self.require(t, b.name)?;
+                    }
+                }
+            }
+            return Ok(self.file.substitute(result, &types).unwrap_or(UNKNOWN));
+        }
+        Ok(UNKNOWN)
+    }
+
+    fn require(&self, t: Type, name: &str) -> Check<()> {
+        if let Variable(i, false) = t
+            && !self.file.bounds(self.def).is_some_and(|b| {
+                b.members
+                    .iter()
+                    .any(|m| m.variable == usize::from(i) && m.name == name)
+            })
+        {
+            return Err("the operation needs a constraint on the type variable");
+        }
+        Ok(())
+    }
+
+    fn binary(&self, a: Type, op: Op, b: Type) -> Check<Type> {
+        let member = match op {
+            Op::Equal | Op::NotEqual => "equals",
+            Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => "compare",
+            Op::Or => "or",
+            Op::Xor => "xor",
+            Op::And => "and",
+            Op::ShiftLeft => "shift_left",
+            Op::ShiftRight => "shift_right",
+            Op::Add => "add",
+            Op::Subtract => "sub",
+            Op::Multiply => "mul",
+            Op::Divide => "div",
+            Op::Remainder => "mod",
+        };
+        self.fit(a, b, None)?;
+        self.require(a, member)?;
+        Ok(if matches!(member, "equals" | "compare") {
+            data(BOOL)
+        } else {
+            a
+        })
+    }
+}
+
+fn data(t: Ty) -> Type {
+    t.try_into().map_or(UNKNOWN, Data)
+}

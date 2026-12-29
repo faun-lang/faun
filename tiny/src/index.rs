@@ -1,5 +1,6 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
 
+mod generic;
 mod signature;
 
 use crate::{
@@ -237,6 +238,7 @@ const MATCHED: u8 = 1;
 const CASES: u8 = 2;
 /// Whether the signature names an error.
 const FAILS: u8 = 4;
+const GENERIC: u8 = 8;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -307,8 +309,10 @@ pub(crate) fn index<'a>(
     parsed: Option<&Module>,
     (base, record_base): (usize, Ty),
     prelude: &Prelude<'a>,
+    library: bool,
 ) -> Result<Index<'a>, Diagnostic> {
     let new = || Index {
+        library,
         prelude: prelude.clone(),
         path: Some(path),
         source,
@@ -864,12 +868,13 @@ impl<'a> Index<'a> {
 
     fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
         let tree = &module.tree;
+        let mut signed = Vec::new();
         let mut continues = false;
         let mut items = module.items.iter();
         while let Some(&item) = items.next() {
             match item {
                 Item::Clause(c) => {
-                    continues = self.clause(module, cursor, c, None, continues)?;
+                    continues = self.clause(module, cursor, c, None, continues, &mut signed)?;
                     continue;
                 }
                 Item::Signature(sig) => {
@@ -877,18 +882,19 @@ impl<'a> Index<'a> {
                         let Some(&Item::Clause(c)) = items.next() else {
                             return Err(self.at(sig.span, "signature without a definition"));
                         };
-                        continues = self.clause(module, cursor, c, Some(sig), continues)?;
+                        continues =
+                            self.clause(module, cursor, c, Some(sig), continues, &mut signed)?;
                     }
                     continue;
                 }
                 Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, a),
                 Item::Alias(a) => self.add_alias(tree, a),
-                Item::Data(d) => self.add_data(module, cursor, d)?,
+                Item::Data(d) => self.add_data(module, cursor, d, &mut signed)?,
                 _ => (),
             }
             continues = false;
         }
-        Ok(())
+        self.check_generics(tree, &signed)
     }
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
@@ -934,7 +940,7 @@ impl<'a> Index<'a> {
 
     fn sign(&mut self, d: &mut Def, tree: &ast::Tree, sig: SignatureDecl) {
         let count = self.outcomes.len();
-        d.signature = self.types(tree, sig).unwrap_or(u32::MAX);
+        d.signature = self.types(tree, sig, d).unwrap_or(u32::MAX);
         d.patterns |= u8::from(self.outcomes.len() > count) * FAILS;
     }
 
@@ -979,6 +985,7 @@ impl<'a> Index<'a> {
         module: &Module,
         cursor: &mut usize,
         d: ast::DataDecl,
+        signed: &mut Vec<(Def, Clause)>,
     ) -> Result<(), Diagnostic> {
         let tree = &module.tree;
         let name = d.name.text(self.source);
@@ -1001,7 +1008,7 @@ impl<'a> Index<'a> {
             match method {
                 MethodItem::Signature(s) => signature = Some(s),
                 MethodItem::Clause(c) => {
-                    more = self.clause(module, cursor, c, signature.take(), more)?;
+                    more = self.clause(module, cursor, c, signature.take(), more, signed)?;
                 }
                 _ => (),
             }
@@ -1148,6 +1155,7 @@ impl<'a> Index<'a> {
         clause: Clause,
         sig: Option<SignatureDecl>,
         continues: bool,
+        signed: &mut Vec<(Def, Clause)>,
     ) -> Result<bool, Diagnostic> {
         let source = self.source;
         let patterns = &module.tree[clause.patterns];
@@ -1178,6 +1186,11 @@ impl<'a> Index<'a> {
         }
         self.declare(d, signature, continues)
             .map_err(|message| self.error(d.start(), message))?;
+        if let Some(&def) = self.defs.last()
+            && def.patterns & GENERIC != 0
+        {
+            signed.push((def, clause));
+        }
         Ok(clause.results.otherwise.is_none()
             || patterns
                 .iter()
@@ -1216,7 +1229,11 @@ impl<'a> Index<'a> {
             }
         }
         if scan {
-            d.end = narrow(self.tokens.len() - 1);
+            // A type variable needs the body in the same syntax batch.
+            let head = &self.tokens[first..d.start()];
+            if d.signature != u32::MAX || !head[1..].iter().any(|t| t.kind == Ident) {
+                d.end = narrow(self.tokens.len() - 1);
+            }
         } else {
             let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
             if self.names.insert(name, id).is_some() {

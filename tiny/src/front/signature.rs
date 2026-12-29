@@ -1,9 +1,6 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops, wide};
-use crate::{
-    index::{Bound, Index, Signature},
-    ssa::{End, Host, Inst},
-};
+use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops};
+use crate::index::{Bound, Index, Signature};
 
 /// What each type variable of a signature stands for, if known.
 pub(super) type Bindings = Vec<Option<Ty>>;
@@ -398,85 +395,5 @@ impl<'a> Front<'a, '_> {
         let actual = self.types.root(actual);
         let expected = self.resolve(sig, result, Some(actual), bindings)?;
         self.types.unify(actual, expected)
-    }
-
-    // Specialization can give two distinct type variables the same machine
-    // type. Keep their identities through parameters, list heads and calls.
-    pub(super) fn check_callbacks(
-        &mut self,
-        id: usize,
-        body: Val,
-        sig: &Signature<'_>,
-    ) -> Option<()> {
-        let args = &self.args[self.instances[id].args()];
-        let applied = |t: &Type| matches!(t, Type::Applied(..) | Type::List(_));
-        if !sig.args.iter().any(|t| variable(*t).is_some()) || sig.args.iter().any(applied) {
-            return Some(());
-        }
-        let ssa = self.ssa.ssa();
-        let mut origin = vec![None; ssa.repr.len()];
-        let mut slot = 0;
-        for (&arg, ty) in args.iter().zip(sig.args) {
-            if matches!(arg, Arg::Data(_)) {
-                origin[slot] = variable(*ty);
-            }
-            slot += self.slots(arg);
-        }
-        self.trace_variables(id, sig, &mut origin)?;
-        if let Type::Variable(name, false) = sig.result
-            && !self.definition(self.instances[id].def).1.matched()
-            && origin[body.index()] != Some(name)
-        {
-            return self.types.fail("wrong generic callback result");
-        }
-        Some(())
-    }
-
-    fn trace_variables(
-        &mut self,
-        id: usize,
-        sig: &Signature<'_>,
-        origin: &mut [Option<u16>],
-    ) -> Option<()> {
-        let ssa = self.ssa.ssa();
-        let args = &self.args[self.instances[id].args()];
-        for (i, block) in ssa.blocks.iter().enumerate() {
-            for &(v, inst) in &ssa.code[block.range()] {
-                let list = match inst {
-                    Inst::Read(list, ..) => Some(list),
-                    Inst::Host(Host::Suffix | Host::Sublist, args) => Some(ssa.args(args)[0]),
-                    _ => None,
-                };
-                if let Some(list) = list {
-                    origin[v.index()] = origin[list.index()];
-                }
-                if let Inst::Call(callee, values) = inst
-                    && let Some(f) = self.instances.get(callee.index())
-                    && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
-                    && let Type::Callback(start, n) = sig.args[p]
-                {
-                    let (params, output) = sig.callback(start, n);
-                    for (x, ty) in ssa.args(values).iter().zip(params) {
-                        if origin[x.index()] != variable(*ty) {
-                            return self.types.fail("wrong generic callback argument");
-                        }
-                    }
-                    origin[v.index()] = variable(output);
-                }
-            }
-            if let End::Jump(join, args) = block.end
-                && let &[value] = ssa.args(args)
-            {
-                let param = wide(ssa.blocks[join.index()].params.start);
-                let value = value.index();
-                // The second arm ends immediately before its join.
-                origin[param] = if join.index() == i + 1 && origin[param] != origin[value] {
-                    None
-                } else {
-                    origin[value]
-                };
-            }
-        }
-        Some(())
     }
 }

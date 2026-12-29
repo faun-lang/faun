@@ -153,7 +153,7 @@ impl<'a> Index<'a> {
         own.or_else(library).unwrap_or(0)
     }
 
-    fn apply(&mut self, template: Ty, args: &[Type]) -> Option<Type> {
+    pub(super) fn apply(&mut self, template: Ty, args: &[Type]) -> Option<Type> {
         let start = narrow(self.signatures.len());
         self.signatures.push(Type::Data(template.try_into().ok()?));
         self.signatures.extend(args);
@@ -191,7 +191,7 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn list_type(&mut self, mut item: Type) -> Option<Type> {
+    pub(super) fn list_type(&mut self, mut item: Type) -> Option<Type> {
         let result = match item {
             Type::Data(t) => crate::check::payload(t.into()).is_some(),
             Type::Applied(at, _) => {
@@ -315,7 +315,7 @@ impl<'a> Index<'a> {
     }
 
     /// A type with these arguments in place of its variables.
-    fn substitute(&mut self, t: Type, args: &[Type]) -> Option<Type> {
+    pub(super) fn substitute(&mut self, t: Type, args: &[Type]) -> Option<Type> {
         match t {
             Type::Variable(i, false) => args.get(usize::from(i)).copied(),
             Type::Variable(i, true) => self.list_type(*args.get(usize::from(i))?),
@@ -587,7 +587,26 @@ impl<'a> Index<'a> {
         Bounds { names, members }
     }
 
-    pub(super) fn types(&mut self, tree: &Tree, sig: ast::SignatureDecl) -> Option<u32> {
+    fn callback_type(
+        &mut self,
+        tree: &Tree,
+        parameters: ast::Run<TypeId>,
+        result: TypeId,
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        let mut types = self.atoms(tree, &tree[parameters], vars)?;
+        types.push(self.atom(tree, result, vars)?);
+        let offset = self.signatures.len().try_into().ok()?;
+        self.signatures.extend(types);
+        Some(Type::Callback(offset, parameters.len().try_into().ok()?))
+    }
+
+    pub(super) fn types(
+        &mut self,
+        tree: &Tree,
+        sig: ast::SignatureDecl,
+        def: &mut Def,
+    ) -> Option<u32> {
         (sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
         let start = self.signatures.len();
         let args = &tree[sig.ty.parameters];
@@ -609,14 +628,7 @@ impl<'a> Index<'a> {
                     result,
                     arrow: ast::Arrow::Pure,
                     ..
-                } if !returns => {
-                    // The arguments of a generic type go before all of these.
-                    let mut types = self.atoms(tree, &tree[parameters], &mut vars)?;
-                    types.push(self.atom(tree, result, &mut vars)?);
-                    let offset = self.signatures.len().try_into().ok()?;
-                    self.signatures.extend(types);
-                    Type::Callback(offset, parameters.len().try_into().ok()?)
-                }
+                } if !returns => self.callback_type(tree, parameters, result, &mut vars)?,
                 _ => self.atom(tree, id, &mut vars)?,
             };
             if self.fallible {
@@ -624,6 +636,8 @@ impl<'a> Index<'a> {
             }
         }
         let start = (start + 1).try_into().ok()?;
+        def.patterns |=
+            u8::from(!self.in_library() && vars.iter().any(|&name| name != "_")) * super::GENERIC;
         if !sig.constraints.is_empty() {
             self.bounded
                 .push((start, self.requirements(tree, sig, vars)));
