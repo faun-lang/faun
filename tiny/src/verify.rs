@@ -3,9 +3,9 @@
 use super::{
     Diagnostic, Emitter,
     check::{
-        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FLAGS, INT, INTS, LONGS, NAT, NATS, NUM, NUMS,
-        RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64,
-        inner, payload,
+        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FAILED, FLAGS, INT, INTS, LONGS, NAT, NATS, NUM,
+        NUMS, RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32,
+        U64, inner, payload,
     },
     front::loops::item,
     modules,
@@ -87,6 +87,8 @@ fn fits(actual: Ty, expected: Ty) -> bool {
     a == b
         || tuples(a, b)
         || actual == Repr::NEVER.ty()
+        // An error carries no payload, even when both arms of a join fail.
+        || actual == FAILED && payload(expected).is_some()
         || expected == ANY
         || a == U64 && b == NAT
         || a == NUM && matches!(b, NAT | U64 | INDEX)
@@ -301,7 +303,7 @@ impl Program {
         let is = |x: Val, t: Ty| fits(f.ty(x), t);
         match inst {
             // An error is -1 in the first word. Any second word is an unused 0.
-            Inst::Num(-1) if record(f.ty(v)) || list(f.ty(v)) => true,
+            Inst::Num(-1) if f.ty(v) == FAILED || record(f.ty(v)) || list(f.ty(v)) => true,
             Inst::Num(n) if f.repr[v.index()].exact() => (-SMALL..SMALL).contains(&n),
             Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
             Inst::Numeral(..) => is(v, INDEX),
@@ -344,7 +346,7 @@ impl Program {
             Inst::Binary(op, a, b) => match op {
                 _ if op.compares() => {
                     // A missing line is 0. A missing list or record and a failed read are -1.
-                    let pointer = record(f.ty(a)) || list(f.ty(a));
+                    let pointer = record(f.ty(a)) || list(f.ty(a)) || f.ty(a) == FAILED;
                     let missing = pointer && f.number(b, -1) || f.ty(a) == TEXT && f.number(b, 0);
                     let numbers = is(a, INDEX) && is(b, INDEX);
                     is(v, BOOL) && (numbers || is(a, F64) && is(b, F64) || missing)
@@ -447,6 +449,13 @@ fn no_record_pointer(text: &str) {
             ));
         }
     }
+}
+
+#[test]
+fn errors_join_before_the_result_type_is_known() {
+    let text = r#"main!(h) -> h.exit!(U8.wrap(U64.from_str("9").ok_or(0)))"#;
+    assert!(verify("main.fn", text));
+    assert!(!fits(FAILED, NAT));
 }
 
 #[test]

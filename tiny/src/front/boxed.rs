@@ -3,8 +3,8 @@
 use super::{Front, Output, Value, cases::Failed};
 use crate::{
     check::{
-        END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RECORD, RESULT, TRY, TRY_PAIR, TUPLE,
-        Ty, Types, integer, members, numerals, payload, result, scalar, tuple,
+        END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RECORD, RESULT, TRY_PAIR, TUPLE, Ty,
+        Types, integer, members, numerals, payload, result, scalar, tuple,
     },
     ssa::{Inst, Val},
 };
@@ -32,7 +32,6 @@ impl Front<'_, '_> {
         if t == FAILED {
             let value = self.types.fresh();
             let t = self.types.open_record(RESULT, vec![(value, value)]);
-            self.ssa.refine(v, t);
             return Some((v, t));
         }
         if !spread(t) {
@@ -104,7 +103,6 @@ impl Front<'_, '_> {
             if !self.is_result(expected) || matches!(expected, FAILED | TRY_PAIR) {
                 return Some(value);
             }
-            self.ssa.refine(value.0, expected);
             return Some((value.0, expected));
         }
         if spread(value.1) {
@@ -327,7 +325,7 @@ impl Front<'_, '_> {
 
     /// An error whose result has no known type yet.
     pub(super) fn missing(&mut self) -> Value {
-        (self.ssa.bind(Inst::Num(-1), TRY + RECORD), FAILED)
+        (self.ssa.bind(Inst::Num(-1), FAILED), FAILED)
     }
 }
 
@@ -358,7 +356,6 @@ impl Front<'_, '_> {
         }
         if value.1 == FAILED && first > LAST && !Types::is_open(first) {
             // A recursive call whose type isn't known yet.
-            self.ssa.refine(value.0, first);
             return Some((value.0, first));
         }
         if spread(first) == spread(value.1) && value.1 != FAILED {
