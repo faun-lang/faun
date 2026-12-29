@@ -105,6 +105,12 @@ impl<'a> Index<'a> {
         })
     }
 
+    /// The type variables of a signature with a `where` clause.
+    pub(crate) fn bounded(&self, d: Def) -> Option<&[&'a str]> {
+        let i = self.bounded.binary_search_by_key(&d.signature, |b| b.0);
+        Some(&self.bounded[i.ok()?].1)
+    }
+
     pub(crate) fn scalar(&self, name: &str) -> Option<Ty> {
         match name {
             ty::INT => Some(INT),
@@ -530,6 +536,10 @@ impl<'a> Index<'a> {
                 self.outcomes.push((narrow(start + i), set));
             }
         }
-        (start + 1).try_into().ok()
+        let start = (start + 1).try_into().ok()?;
+        if !sig.constraints.is_empty() {
+            self.bounded.push((start, vars));
+        }
+        Some(start)
     }
 }

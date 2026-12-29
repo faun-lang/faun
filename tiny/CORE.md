@@ -920,6 +920,13 @@ the type declares its own.
 [functions](src/front/inspect.rs) that the compiler also writes. A result, or an
 error that keeps no fields, can't be shown.
 
+### Functions of a type variable
+
+In `f : Nat -> a where a.of : Nat -> a`, the body of `f` can call `a.of(n)`. Each
+instance has a local `a` that holds the type and takes no space at run time. If
+only the result has the variable, each call gets its own instance, which the
+compiler checks after the caller has decided the type.
+
 ### Library types
 
 `Map`, `Set` and `SortedMap` are ordinary Faun code. The build script
