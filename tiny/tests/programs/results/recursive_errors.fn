@@ -1,0 +1,23 @@
+# A function that calls itself in its first clause can return a pair or text as an
+# error in a later one.
+fin(n) if n > 5 then fin(n - 1)
+fin(n) if n > 3 then Error("big ${n}")
+fin(n) -> Ok(n)
+two(n) if n > 5 then two(n - 1)
+two(n) -> (n, "a")
+look([_, *rest], n) if n > 0 then look(rest, n - 1)
+look([x, *], _) -> Ok([x])
+look([], n) -> Error(n + 1)
+sum(n) -> if n > 5 then sum(n - 2) else (n, n * 2)
+half(n) if n > 5 then half(n - 1)
+half(n) -> (1.5, n)
+main!(host) -> host.run!(|{args}| (
+  a = if fin(9) is Error(m) then m else "ok"
+  b = if fin(2) is Ok(m) then m else 0
+  (c, d) = two(9)
+  e = if look(["a", "b"], 1) is Ok(xs) then xs.join("") else ""
+  f = if look(["a"], 5) is Error(n) then n else 0
+  (g, h) = sum(9)
+  (k, l) = half(9)
+  "${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h} ${k} ${l}"
+))

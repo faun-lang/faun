@@ -325,7 +325,7 @@ impl<'a> Front<'a, '_> {
             self.set_errors(none.0, Some(0));
             return self.tuple(&[value, (none.0, b)]);
         }
-        if self.error_has_value() {
+        if self.frame.inline == 0 && self.error_has_value(self.frame.id) {
             self.valued = true;
             let value = self.boxed(value)?;
             let value = self.succeed(value, FAILED)?;
@@ -338,9 +338,10 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a function without a signature returns an error that holds a value,
     /// as in `Error("too long")`.
-    fn error_has_value(&self) -> bool {
-        let (file, d) = self.definition(self.instances[self.frame.id].def);
-        if d.signature != 0 || self.frame.inline > 0 {
+    #[cold]
+    pub(super) fn error_has_value(&self, id: usize) -> bool {
+        let (file, d) = self.definition(self.instances[id].def);
+        if d.signature != 0 || file.origin.is_some() {
             return false;
         }
         let tokens = &file.tokens[d.start()..d.end()];
@@ -358,7 +359,7 @@ impl<'a> Front<'a, '_> {
             _ => None,
         });
         // Whether the function takes a result whose error holds a value.
-        let takes = self.args[self.instances[self.frame.id].args()]
+        let takes = self.args[self.instances[id].args()]
             .iter()
             .any(|a| matches!(a, super::Arg::Pair(..)));
         errors.clone().any(|(i, pattern)| {

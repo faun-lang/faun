@@ -5,7 +5,9 @@ use crate::check::{
     FAILED, LAST, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, Ty, integer, numerals,
 };
 use crate::ssa::{Inst, Val, narrow, wide};
-use faun_syntax::lex::Kind::{CallParen, Comma, Eq, Ident, LBrace, LParen, TypeIdent, Wild};
+use faun_syntax::lex::Kind::{
+    Arrow, CallParen, Comma, Eq, Ident, KwElse, KwThen, LBrace, LParen, TypeIdent, Wild,
+};
 use faun_syntax::lex::Token;
 
 // A group starts at its first field. Its width includes any group
@@ -232,6 +234,58 @@ impl Front<'_, '_> {
         Some(())
     }
 
+    /// Give a function that calls itself first the result of a later clause, if that
+    /// is a pair or an error that holds a value. Each takes two words.
+    #[cold]
+    pub(super) fn expect_pair(&mut self, id: usize) -> Option<()> {
+        let (a, b) = if self.error_has_value(id) {
+            self.valued = true;
+            let [a, b] = [self.types.fresh(), self.types.fresh()];
+            let result = |f: &mut Self, t| f.types.apply(crate::check::RESULT, vec![t]);
+            (result(self, a)?, result(self, b)?)
+        } else if self.ends_in_pair(id) {
+            (self.types.fresh(), self.types.fresh())
+        } else {
+            return Some(());
+        };
+        self.types.unify(self.instances[id].result, PAIR)?;
+        self.aggregates.entry(id).or_default().output = Some(Output::Pair(a, b));
+        Some(())
+    }
+
+    /// Whether a value is a call whose result will take two words.
+    fn awaits_pair(&mut self, (v, t): Value) -> bool {
+        self.unknown(t)
+            && self.ssa.call_args(v).is_some_and(|(id, _)| {
+                self.early(id) && (self.error_has_value(id) || self.ends_in_pair(id))
+            })
+    }
+
+    /// Whether a branch or clause of a function is written `(a, b)`.
+    #[cold]
+    fn ends_in_pair(&self, id: usize) -> bool {
+        let (file, d) = self.definition(self.instances[id].def);
+        if d.signature != 0 || file.origin.is_some() {
+            return false;
+        }
+        let tokens = &file.tokens[d.start()..d.end()];
+        let mut starts = tokens
+            .windows(2)
+            .enumerate()
+            .filter(|(_, t)| matches!(t[0].kind, Arrow | KwThen | KwElse) && t[1].kind == LParen);
+        starts.any(|(i, _)| {
+            let Some(end) = closing(&tokens[i + 1..]) else {
+                return false;
+            };
+            let mut depth = 0;
+            let commas = tokens[i + 1..=i + 1 + end].iter().filter(|t| {
+                depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
+                depth == 1 && t.kind == Comma
+            });
+            commas.count() == 1
+        })
+    }
+
     pub(super) fn pattern(&mut self, value: Value) -> Option<()> {
         if self.eat(Wild).is_some() {
             return Some(());
@@ -314,12 +368,12 @@ impl Front<'_, '_> {
             }
             self.frame.at += width + 1;
             let first = self.ssa.ssa().code.len();
-            let value = self.expr(next)?;
+            let mut value = self.expr(next)?;
             if tokens[0].kind == Wild && self.scalar(value.1) {
                 self.discard_call(first, value.0);
             }
-            if width > 1 {
-                self.resolve_argument(value)?;
+            if width > 1 || self.awaits_pair(value) {
+                value = self.resolve_argument(value)?;
             }
             let end = self.frame.at;
             self.frame.at = start;

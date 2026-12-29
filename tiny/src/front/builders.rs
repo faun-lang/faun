@@ -50,7 +50,7 @@ impl<'a> Front<'a, '_> {
         let base = self.inputs.len();
         let mut args = [Arg::Callback(with); 3];
         for (i, value) in [a, b].into_iter().enumerate() {
-            self.resolve_argument(value)?;
+            let value = self.resolve_argument(value)?;
             args[i] = self.pass(value, f, i, true)?;
         }
         self.dispatch(f, &mut args, base, true)
