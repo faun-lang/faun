@@ -20,18 +20,16 @@ table:
   entries heap_start, alloc, retain, release, recycle
   entries host_start, arg_nat, print_word, print_int
   entries host_start, print_fixed, unsigned_div
-  entries host_start, repeat_word, checkpoint, restore, flatten, write_bytes, array
+  entries host_start, repeat_word, flatten, write_bytes, array
   entries host_start, cons, concat, suffix
   entries host_start, swap, append
   entries host_start, round_word, integer_part
-  entries host_start, record, keep, set_word
+  entries host_start, record, set_word
   entries host_start, from_ascii, number_text, fixed_text, split_text, read_line, read_all
   entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
-  entries host_start, floor, sort, trim
+  entries host_start, floor, sort
   entries host_start, extend, equal_numbers
-  entries host_start, cell
-  entries host_start, collects, mark, reclaim
-  entries host_start, share_items, share_copied
+  entries host_start, share_items
   entries host_start, sort_numbers
   entries host_start, hold, drop, manage, take_item
   # Operations on numbers of any size, in big.s
@@ -319,17 +317,8 @@ compare_f64:
 2:
   ret
 
-# Old operations kept only for the table.
+# Only arm64 calls a routine to save constants.
 freeze:
-trim:
-checkpoint:
-restore:
-keep:
-cell:
-collects:
-mark:
-reclaim:
-share_copied:
   ud2
 
 sublist:

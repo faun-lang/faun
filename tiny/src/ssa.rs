@@ -207,7 +207,6 @@ impl Ssa {
             | Host::SetWord
             | Host::Sublist
             | Host::Sort
-            | Host::Trim
             | Host::Extend
             | Host::SortNumbers => result,
             _ => return None,
@@ -491,8 +490,6 @@ routines! {
     PrintFixed(F64, INDEX) -> U64,
     UnsignedDiv,
     RepeatWord(ITEM, INDEX) -> LIST,
-    Checkpoint() -> U64,
-    Restore(U64, ANY, ANY) -> U64,
     Flatten(ANY) -> LIST,
     WriteBytes(BYTES) -> U64,
     Array(INDEX, INDEX) -> LIST,
@@ -503,8 +500,7 @@ routines! {
     Append(LIST, ITEM, INDEX) -> LIST,
     RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
-    Record(INDEX, INDEX) -> ANY,
-    Keep(ANY, INDEX) -> U64,
+    Record,
     SetWord(LIST, INDEX, ITEM, INDEX) -> LIST,
     FromAscii(BYTES, TEXT) -> TEXT,
     NumberText(INT, BOOL) -> TEXT,
@@ -519,18 +515,12 @@ routines! {
     CompareF64,
     Floor(F64) -> F64,
     Sort(LIST, LONGS) -> LIST,
-    Trim(LIST, INDEX, INDEX) -> LIST,
     Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
-    Cell(INDEX) -> ANY,
-    Collects() -> U64,
-    Mark() -> U64,
-    Reclaim(U64, ITEM, ITEM, INDEX, INDEX) -> U64,
     ShareItems(ANY) -> U64,
-    ShareCopied(ANY, INDEX) -> U64,
     SortNumbers(LIST, NATS) -> LIST,
     Hold(ANY) -> U64,
     Drop(ANY) -> U64,
     Manage(ANY) -> U64,
-    TakeItem(LIST, INDEX) -> ANY,
+    TakeItem(ANY, INDEX) -> ANY,
 }

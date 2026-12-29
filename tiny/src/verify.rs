@@ -74,6 +74,16 @@ macro_rules! require {
 /// has its own layout. A word fits it, because lengths and indices are words
 /// that can't be large. An empty list has no item type. `ROWS` is a list of
 /// such lists.
+fn effect(inst: Inst) -> bool {
+    matches!(
+        inst,
+        Inst::Retain(_)
+            | Inst::Release(_)
+            | Inst::Recycle(_)
+            | Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, _)
+    )
+}
+
 fn fits(actual: Ty, expected: Ty) -> bool {
     if let (Some((a, m)), Some((b, n))) = (layers(actual), layers(expected)) {
         return m == n
@@ -267,13 +277,7 @@ impl Program {
             let mut valid = true;
             inst.inputs(&f.operands, |x| valid &= known.contains(&x));
             require!(valid, "operand used before its definition in {inst:?}");
-            let effect = matches!(
-                inst,
-                Inst::Retain(_)
-                    | Inst::Release(_)
-                    | Inst::Recycle(_)
-                    | Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, _)
-            );
+            let effect = effect(inst);
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
             match (inst, pending) {
                 (Inst::Second, [Some(t), _]) => {
@@ -391,7 +395,6 @@ impl Program {
                         let lists = f.ty(args[0]);
                         lists == LONGS || item(lists).is_some_and(|t| is(v, t))
                     }
-                    Host::Record | Host::Cell => record(f.ty(v)),
                     _ => true,
                 };
                 related
@@ -456,10 +459,7 @@ fn no_record_pointer(text: &str) {
     for f in program.functions.values() {
         program.function(f).unwrap();
         for &(_, op) in &f.code {
-            assert!(!matches!(
-                op,
-                Inst::Host(Host::Record, _) | Inst::Record(..) | Inst::Field(..)
-            ));
+            assert!(!matches!(op, Inst::Record(..) | Inst::Field(..)));
         }
     }
 }
@@ -507,10 +507,7 @@ main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
     program.function(f).unwrap();
     for b in &f.blocks {
         for &(_, op) in &f.code[b.range()] {
-            assert!(!matches!(
-                op,
-                Inst::Host(Host::Suffix | Host::Sublist | Host::Trim, _)
-            ));
+            assert!(!matches!(op, Inst::Host(Host::Suffix | Host::Sublist, _)));
             if let Inst::Host(Host::SetWord, args) = op {
                 assert!(f.number(f.args(args)[3], 0));
             }
