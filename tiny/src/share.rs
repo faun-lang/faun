@@ -108,7 +108,7 @@ impl Program {
             return false;
         }
         let (reader, mask) = self.reads(id, ssa);
-        self.borrowed[id] = Some(mask);
+        self.borrowed[id] = Some(if reader { u64::MAX } else { mask });
         if !reader && mask != 0 {
             for p in ssa.blocks[0].params() {
                 if mask & p.bit() != 0 && counts(ssa, p) {
@@ -133,28 +133,29 @@ impl Program {
             }
             for &(v, inst) in &ssa.code[block.range()] {
                 match inst {
-                    Inst::Call(f, args) => {
+                    Inst::Call(f, a) => {
+                        let recurse = f.index() == id;
                         let known = self.borrowed.get(f.index()).copied().flatten().unwrap_or(0);
-                        reader &= !counts(ssa, v);
-                        for (i, &x) in ssa.args(args).iter().enumerate() {
+                        // Keep the tail jump on a possible cycle. A borrowed
+                        // parameter in a self call has to stay in its slot.
+                        if !recurse && known == 0 {
+                            mask = 0;
+                        }
+                        reader &= recurse || !counts(ssa, v);
+                        for (i, &x) in ssa.args(a).iter().enumerate() {
                             let p = Val::new(i);
-                            if f.index() == id {
-                                if x != p {
-                                    mask &= !(x.bit() | p.bit());
-                                }
-                            } else if known & p.bit() == 0 {
+                            if recurse && p != x {
+                                mask &= !(x.bit() | p.bit());
+                            } else if !recurse && known & p.bit() == 0 {
                                 mask &= !x.bit();
                                 reader &= !counts(ssa, x);
                             }
                         }
                     }
                     Inst::Field(x, _) | Inst::Read(x, _) if counts(ssa, v) => mask &= !x.bit(),
-                    Inst::Host(..) | Inst::Second | Inst::Third if !counts(ssa, v) => (),
-                    Inst::Host(..)
-                    | Inst::Record(..)
-                    | Inst::Store(..)
-                    | Inst::Second
-                    | Inst::Third => {
+                    Inst::Second | Inst::Third => reader &= !counts(ssa, v),
+                    Inst::Host(..) if !counts(ssa, v) => (),
+                    Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
                         reader = false;
                         inst.inputs(&ssa.operands, |x| mask &= !x.bit());
                     }
@@ -162,7 +163,7 @@ impl Program {
                 }
             }
         }
-        (reader, if reader { u64::MAX } else { mask })
+        (reader, mask)
     }
 
     fn call(&mut self, ssa: &mut Ssa, j: usize, after: usize, id: usize, args: Args) {

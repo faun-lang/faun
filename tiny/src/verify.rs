@@ -558,6 +558,48 @@ main!(h) -> h.exit!(U8.wrap(size([{items: [1, 2]}])))",
 }
 
 #[test]
+fn the_same_argument_can_be_borrowed_and_consumed() {
+    let text = "grow : (List(Nat), List(Nat), Nat) -> List(Nat)
+grow(xs, ys, 0) -> ys
+grow(xs, ys, n) -> grow(xs, ys.append(xs.size()), n - 1)
+main!(h) -> (n = h.args!().size() xs = [n, n] h.exit!(U8.wrap(grow(xs, xs, 5).sum())))";
+    let program = build("main.fn", text).unwrap();
+    let grow = &program.functions[&1];
+    program.function(grow).unwrap();
+    assert!(grow.repr[0].is_borrowed());
+    assert!(!grow.repr[1].is_borrowed());
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let code = &main.code[main.blocks[0].range()];
+    let i = code
+        .iter()
+        .position(|c| matches!(c.1, Inst::Call(..)))
+        .unwrap();
+    assert!(matches!(code[i - 1].1, Inst::Host(Host::Hold, _)));
+    assert!(matches!(code[i + 1].1, Inst::Host(Host::Drop, _)));
+}
+
+#[test]
+fn mutual_tail_calls_need_no_release_afterwards() {
+    let text = "first : (List(Nat), Nat) -> Nat
+first(xs, 0) -> xs.size()
+first(xs, n) -> second(xs, n - 1)
+second : (List(Nat), Nat) -> Nat
+second(xs, 0) -> xs.size()
+second(xs, n) -> first([xs.size()], n - 1)
+main!(h) -> h.exit!(U8.wrap(first([h.args!().size()], 10)))";
+    let program = build("main.fn", text).unwrap();
+    for id in [1, 2] {
+        let f = &program.functions[&id];
+        assert!(
+            f.blocks
+                .iter()
+                .any(|b| matches!(f.code[b.range()].last(), Some((_, Inst::Call(..)))))
+        );
+    }
+}
+
+#[test]
 fn a_literal_needs_no_release() {
     let text = "main!(h) -> h.exit!(U8.wrap([1, 2].get(0).ok_or(0)))";
     let program = build("main.fn", text).unwrap();
