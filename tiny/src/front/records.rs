@@ -1,5 +1,5 @@
 // A closed record has one word per field in declaration order.
-use super::{Aggregate, Arg, Front, Output, Value};
+use super::{Aggregate, Arg, DefId, Front, Output, Value};
 use crate::{
     check::{
         EMPTY, END_RECORD, NAMED, NAT, NUM, NUMS, RECORD, RESULT, ROWS, STRIDE, TEXTS, Ty, Types,
@@ -137,7 +137,10 @@ impl<'a> Front<'a, '_> {
         let file = self.frame.file;
         let ty = match (owner, spread) {
             (Some(t), None) | (None, Some((_, t))) => t,
-            (Some(_), Some(_)) => return None,
+            (Some(_), Some(_)) => {
+                let record = self.whole_record(values, None, spread)?;
+                return self.converted(record, owner);
+            }
             (None, None) => {
                 let fits = |fields: &[(&str, Ty)]| {
                     fields.len() == values.len()
@@ -155,6 +158,27 @@ impl<'a> Front<'a, '_> {
             }
         };
         self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())
+    }
+
+    /// The function `Log` in `logs.map(Log)`, if `Log` wraps a record.
+    pub(super) fn wrapper(&mut self) -> Option<DefId> {
+        let f = &mut self.frame;
+        let i = f.file.wrapper(f.tokens[f.at].text(f.file.source))?;
+        f.at += 1;
+        DefId::new(f.file.base + i)
+    }
+
+    /// The record of `Log(record)` as a `Log`, or the record in a `Log`.
+    pub(super) fn converted(&mut self, value: Value, owner: Option<Ty>) -> Option<Value> {
+        self.resolve_argument(value)?;
+        let layout = self.types.layout(value.1);
+        let declared = self.home(layout)?.methods.iter().any(|m| m.ty == layout);
+        (declared == owner.is_none()).then_some(())?;
+        let mut values = Vec::new();
+        for &(name, _) in self.fields(layout)? {
+            values.push((name, self.old_field(value, name)?));
+        }
+        self.whole_record(&mut values, owner, None)
     }
 
     fn initializer(

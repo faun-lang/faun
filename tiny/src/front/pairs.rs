@@ -17,7 +17,7 @@ pub(super) struct Member {
 }
 
 /// Where the bracket that `tokens` starts with closes.
-fn closing(tokens: &[Token]) -> Option<usize> {
+pub(super) fn closing(tokens: &[Token]) -> Option<usize> {
     let mut depth = 0;
     tokens.iter().position(|t| {
         depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
@@ -99,6 +99,15 @@ impl Front<'_, '_> {
             self.inputs.push(v.0);
             return Some(Arg::Data(v.1));
         }
+        let sure = self.attempts.sure.contains(&v);
+        let v = if (sure || v.1 == PAIR) && self.takes_errors(def, i) {
+            if let Some(arg) = self.only_error(v, def)? {
+                return Some(arg);
+            }
+            self.like(v, PAIR)?
+        } else {
+            v
+        };
         let v = self.sent(v, def, i)?;
         if v.1 == PAIR {
             let (left, right) = self.parts(v.0);
@@ -121,6 +130,29 @@ impl Front<'_, '_> {
         }
         self.inputs.push(value);
         Some(Arg::Data(t))
+    }
+
+    /// The argument for a value that is always an error. The type of the value
+    /// that it leaves out can stay unknown.
+    #[expect(clippy::option_option, reason = "the type of the error can be wrong")]
+    fn only_error(&mut self, v: Value, def: DefId) -> Option<Option<Arg>> {
+        if v.1 != PAIR || !self.carries(v) || !self.definition(def).1.cases() {
+            return Some(None);
+        }
+        let (value, error) = self.parts(v.0);
+        if self.ssa.number(value.0) != Some(-1) {
+            return Some(None);
+        }
+        self.inputs.extend([value.0, error.0]);
+        let t = self.settle(error, NUM)?;
+        Some(Some(Arg::Pair(FAILED, self.types.root(t))))
+    }
+
+    /// Whether a parameter is a generic result whose error has a value.
+    fn takes_errors(&self, def: DefId, i: usize) -> bool {
+        let (file, d) = self.definition(def);
+        let applied = |s: crate::index::Signature<'_>| matches!(s.args[i], Type::Applied(_, 2));
+        self.valued && file.signature(d).is_some_and(applied)
     }
 
     /// Make a named literal again for a function that takes any list, so that a

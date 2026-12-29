@@ -1,0 +1,20 @@
+# `Log(log)` binds the record in the value, and `Log` makes a value of a record.
+Log : {owner: Str, events: List(Nat)}.(
+  text : Log -> Str
+  text(Log(log)) -> "${log.owner} ${log.events.sum()}"
+
+  add : (Log, Nat) -> Log
+  add(Log(log), n) -> Log({events: log.events.append(n), *log})
+
+  same : (Log, Log) -> Bool
+  same(Log({owner, *}), Log(other)) -> owner == other.owner
+)
+
+main!(host) -> (
+  log = Log({owner: "ada", events: [1, 2]})
+  Log(inner) = log.add(4)
+  host.println!("${log.text()} ${inner.events.size()} ${log.same(log.add(3))}")
+  logs = [{owner: "b", events: [5]}].map(Log)
+  host.println!(logs.map(.text()).join(", "))
+  host.exit!(0)
+)

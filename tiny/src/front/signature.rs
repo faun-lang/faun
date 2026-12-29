@@ -235,6 +235,11 @@ impl Front<'_, '_> {
                     self.types.argument(b, y.into())?;
                     self.args[at] = Arg::Pair(x.into(), y.into());
                 }
+                (Arg::Pair(crate::check::FAILED, error), Type::Applied(at, 2)) => {
+                    let ty = sig.applied(at, 2).1[1];
+                    let expected = self.resolve(sig, ty, Some(error), &mut bindings)?;
+                    self.types.argument(error, expected)?;
+                }
                 (Arg::Data(t), _) => {
                     let actual = self.types.root(t);
                     let expected = self.resolve(sig, ty, Some(actual), &mut bindings)?;

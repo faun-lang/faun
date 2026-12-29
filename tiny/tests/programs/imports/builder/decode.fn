@@ -1,0 +1,19 @@
+export {Decode.*}
+
+Decode(a) : [Failed(Str), Decoded(a, Nat)].(
+  both : (Decode(a), Decode(b), (a, b) -> c) -> Decode(c)
+  both(Failed(error), _, _) -> Failed(error)
+  both(_, Failed(error), _) -> Failed(error)
+  both(Decoded(x, m), Decoded(y, n), f) -> Decoded(f(x, y), m + n)
+
+  of : a -> Decode(a)
+  of(x) -> Decoded(x, 1)
+
+  map : (Decode(a), a -> b) -> Decode(b)
+  map(Failed(error), _) -> Failed(error)
+  map(Decoded(x, n), f) -> Decoded(f(x), n)
+
+  ok_or : (Decode(a), a) -> a
+  ok_or(Decoded(x, _), _) -> x
+  ok_or(Failed(_), other) -> other
+)

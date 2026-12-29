@@ -39,6 +39,8 @@ impl DefId {
 
 pub(crate) struct Methods<'a> {
     pub(crate) name: &'a str,
+    /// The token of the name, where the type is declared.
+    start: usize,
     pub(crate) ty: Ty,
     pub(crate) body: Range<usize>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
@@ -674,10 +676,35 @@ impl<'a> Index<'a> {
                 .map_err(|errors| self.syntax(errors))?;
         }
         result?;
-        self.lambda_start = self.defs.len();
-        lambdas.sort_unstable_by_key(|d| d.start);
-        self.defs.extend(lambdas);
+        self.add_callbacks(lambdas);
         Ok(())
+    }
+
+    /// Add the lambdas. For each type that wraps a record, also add what `Log` in
+    /// `logs.map(Log)` calls, and a type for the record itself.
+    fn add_callbacks(&mut self, mut lambdas: Vec<Def>) {
+        for m in &self.methods {
+            let fields = &self.records[wide(m.ty - self.record_base)];
+            if fields.iter().any(|f| f.0.is_empty()) {
+                continue;
+            }
+            lambdas.push(Def::new(m.start, m.start + 1, 1));
+            let known = self.layouts().any(|(_, l)| {
+                l.len() == fields.len() && l.iter().all(|a| fields.iter().any(|b| a.0 == b.0))
+            });
+            if !known && self.record_base + narrow(self.records.len()) < TUPLES {
+                self.records.push(fields.clone());
+            }
+        }
+        lambdas.sort_unstable_by_key(|d| d.start);
+        self.lambda_start = self.defs.len();
+        self.defs.extend(lambdas);
+    }
+
+    /// What a type that wraps a record calls to make one.
+    pub(crate) fn wrapper(&self, name: &str) -> Option<usize> {
+        let m = self.methods.iter().find(|m| m.name == name)?;
+        self.callback(m.start)
     }
 
     fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
@@ -793,6 +820,7 @@ impl<'a> Index<'a> {
         }
         self.methods.push(Methods {
             name,
+            start: self.tokens.partition_point(|t| t.start < d.name.0.start),
             ty,
             body: begin..*cursor,
             names: std::mem::replace(&mut self.names, names),

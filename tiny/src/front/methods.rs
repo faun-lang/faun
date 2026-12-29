@@ -44,9 +44,7 @@ impl Front<'_, '_> {
             && matches!(ty, RECORD..=END_RECORD)
         {
             if self.eat(CallParen).is_some() {
-                let value = self.record(next, Some(ty))?;
-                self.end_args()?;
-                return Some(value);
+                return self.wrap_record(ty, next);
             }
             self.eat(Dot)?;
             let name = self.take(Ident)?;
@@ -65,6 +63,18 @@ impl Front<'_, '_> {
     fn before_builder(&self) -> bool {
         let next = self.frame.tokens[self.frame.at..].get(2..4);
         next.is_some_and(|t| t[0].kind == Dot && t[1].kind == LBrace)
+    }
+
+    /// The value of `Log(record)`, after the parenthesis.
+    fn wrap_record(&mut self, ty: Ty, next: u16) -> Option<Value> {
+        let value = if self.kind() == LBrace {
+            self.record(next, Some(ty))?
+        } else {
+            let record = self.expr(next)?;
+            self.converted(record, Some(ty))?
+        };
+        self.end_args()?;
+        Some(value)
     }
 
     /// The argument of `Str(bytes)`, `F64(word)` or `U8(n)` as that type.

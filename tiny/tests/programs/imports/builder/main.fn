@@ -1,0 +1,26 @@
+# Only the type that `map(Point)` makes gives the fields of the record.
+import decode {Decode}
+
+Point : {label: Str, x: Nat, y: Nat}.(
+  text : Point -> Str
+  text(Point({label, x, y})) -> "${label} ${x + 10 * y}"
+
+  equals : (Point, Point) -> Bool
+  equals(Point(a), Point(b)) -> a.x == b.x & a.y == b.y
+)
+
+point : Nat -> Decode(Point)
+point(n) -> Decode.both.{
+  x: Decode.of(n),
+  y: if n > 5 then Decode.Failed("big") else Decode.of(n + 1),
+  label: Decode.of("p${n}"),
+}.map(Point)
+
+main!(host) -> host.run!(|{args}| (
+  none = Point({label: "none", x: 1, y: 2})
+  points = [args.size(), args.size() + 1, 7].map(|n| point(n).ok_or(none))
+  same = points.map(|p| if p == none then "same" else "other")
+  texts = points.map(.text()).join(", ")
+  flags = same.join(" ")
+  "${texts}, ${flags}"
+))

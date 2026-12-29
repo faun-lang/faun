@@ -1,0 +1,36 @@
+# `contains` compares the items as `==` does.
+Shape : [Dot, Box(Nat, Nat)].(
+  equals : (Shape, Shape) -> Bool
+)
+Size = {width: Nat, name: Str}
+Even : Nat.(
+  equals : (Even, Even) -> Bool
+  equals(Even(a), Even(b)) -> a % 2 == b % 2
+)
+
+known : (List(Str), Str) -> Bool
+known(names, name) -> names.contains(name)
+
+shown : List(Bool) -> Str
+shown(found) -> found.map(|f| if f then "yes" else "no").join(" ")
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  names = ["a", "b${n}"]
+  strings = [known(names, "a"), known(names, "b${n}"), known(names, "c"), known([], "a")]
+  free = ["a", "c"].find(|key| !names.contains(key)).ok_or("none")
+  sizes = [{width: n, name: "x"}]
+  others = [
+    [Dot, Box(n, 2)].contains(Box(n, 2)),
+    [Dot, Box(n, 2)].contains(Box(n, 3)),
+    [(n, "x")].contains((n, "x")),
+    [[n], []].contains([n + 1]),
+    [Even(n)].contains(Even(n + 2)),
+    [Even(n)].contains(Even(n + 1)),
+    sizes.contains({width: n, name: "x"}),
+    [1.5].contains(1.5),
+    [True].contains(False),
+    [n].contains(n),
+  ]
+  "${shown(strings)}, ${free}, ${shown(others)}"
+))

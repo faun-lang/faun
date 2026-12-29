@@ -4,7 +4,12 @@
 //! If it fails, the next clause runs, so all of a clause's failed checks lead
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
-use super::{Arg, EXPR_DEPTH, Front, Value, boxed::spread, pairs::Member, signature::Bindings};
+use super::{
+    Arg, EXPR_DEPTH, Front, Value,
+    boxed::spread,
+    pairs::{Member, closing},
+    signature::Bindings,
+};
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_LIST, F64, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
@@ -237,6 +242,7 @@ impl<'a> Front<'a, '_> {
         let args = self.instances[self.frame.id].args();
         let mut exits = self.joins.pop().unwrap_or_default();
         exits.function = Some(self.frame.id);
+        self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
         loop {
             let mut failed = Failed::default();
             let mut slot = Val::new(0);
@@ -260,14 +266,60 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             self.frame.outer = self.frame.base;
             let total = self.outcome(Arrow, EXPR_DEPTH, &mut failed, &mut exits)?;
+            if self.frame.at != end {
+                self.expect([Ident, CallParen])?;
+                let own = exits.rows.len() - args.len();
+                self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
+                exits.rows[own..].rotate_left(args.len());
+            }
             let more = self.frame.at != end;
             self.covered(&mut exits.rows, (args.len(), total), &failed, more)?;
             if !more {
                 return self.finish(exits);
             }
             self.locals.truncate(self.frame.base);
-            self.expect([Ident, CallParen])?;
         }
+    }
+
+    /// Skip the clauses for `Ok(…)` from the one whose patterns start at `at`, if
+    /// the argument only ever has an error. No type is known for the value.
+    fn present(&self, mut at: usize, end: usize, rows: &mut Vec<Pat>) -> usize {
+        let args = &self.args[self.instances[self.frame.id].args()];
+        let failed = |a: &Arg| matches!(*a, Arg::Data(FAILED) | Arg::Pair(FAILED, _));
+        let Some(absent) = args.iter().position(failed) else {
+            return at;
+        };
+        let tokens = &self.frame.tokens[..end];
+        let after = |i| i + closing(&tokens[i..]).unwrap_or(0) + 1;
+        while at < end {
+            let mut pattern = at;
+            for _ in 0..absent {
+                while tokens[pattern].kind != Comma {
+                    pattern = after(pattern);
+                }
+                pattern += 1;
+            }
+            if tokens[pattern].text(self.frame.file.source) != ty::OK {
+                break;
+            }
+            rows.extend((0..args.len()).map(|i| match i {
+                i if i == absent => Pat::Case(1, 2, vec![Pat::Any]),
+                _ => Pat::Any,
+            }));
+            // Only the patterns of a clause come before `->` or `if`.
+            at -= 1;
+            loop {
+                at = after(at);
+                let open = tokens.get(at + 1).is_some_and(|t| t.kind == CallParen);
+                let head = open && tokens[at].kind == Ident;
+                let next = || tokens.get(after(at + 1)).map(|t| t.kind);
+                if at >= end || head && matches!(next(), Some(Arrow | KwIf)) {
+                    break;
+                }
+            }
+            at = end.min(at + 2);
+        }
+        at
     }
 
     /// The arms after `is`, which each match the same value.
@@ -763,10 +815,7 @@ impl<'a> Front<'a, '_> {
             && self.constructors(owner.ty).next().is_none()
         {
             self.types.unify(owner.ty, t)?;
-            self.eat(CallParen)?;
-            let pat = self.record_pattern((v, t), failed)?;
-            self.end_args()?;
-            return Some(pat);
+            return self.wrapped((v, owner.ty), failed);
         }
         self.frame.at = start;
         let c = self.constructor()?;
@@ -872,6 +921,19 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         }
         Some(Pat::Case(c.index.into(), count, fields))
+    }
+
+    /// The pattern `(log)` or `({events, *})` after the type `Log`.
+    fn wrapped(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
+        self.eat(CallParen)?;
+        let pat = if self.kind() == LBrace {
+            self.record_pattern(value, failed)?
+        } else {
+            let record = self.converted(value, None)?;
+            self.alternatives(record, failed)?
+        };
+        self.end_args()?;
+        Some(pat)
     }
 
     fn record_pattern(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {

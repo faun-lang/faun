@@ -400,11 +400,7 @@ impl Program {
             }
             Inst::Global(slot) => {
                 let id = self.constants.get(usize::from(slot).wrapping_sub(1));
-                // Each use of a generic constant has a type of its own.
-                id.is_some_and(|id| {
-                    let result = self.functions[id].result(0);
-                    self.returns(*id, f.ty(v)) || record(f.ty(v)) && result.is_some_and(record)
-                })
+                id.is_some_and(|id| self.returns(*id, f.ty(v)))
             }
             Inst::Call(callee, args) => {
                 let g = &self.functions[&callee.index()];
@@ -422,7 +418,10 @@ impl Program {
 
     /// Whether a function's first result can be used as `t`.
     fn returns(&self, id: usize, t: Ty) -> bool {
-        self.functions[&id].result(0).is_some_and(|x| fits(x, t))
+        // `fail : Str -> Step(a)` never decides `a`. Each call can, as can each
+        // use of a generic constant.
+        let result = self.functions[&id].result(0);
+        result.is_some_and(|x| fits(x, t) || record(x) && record(t))
     }
 }
 
