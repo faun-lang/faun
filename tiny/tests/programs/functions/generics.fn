@@ -1,0 +1,14 @@
+first : (a, b) -> a
+first(x, _) -> same(x)
+
+same : a -> a
+same(x) -> x
+
+both : (a, b) -> (b, a)
+both(x, y) -> (first(y, x), first(x, y))
+
+main!(h) -> (
+  (label, n) = both(7, "seven")
+  h.println!("${label} ${n}")
+  h.exit!(0)
+)

@@ -10,19 +10,19 @@ reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(x, s), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: invalid or unsupported expression at main.fn:4:36
+# error: wrong generic callback result at main.fn:3:45
 change : (List(a), a -> b) -> List(Bool)
 change([], _) -> []
 change([x, *xs], g) -> [g(x), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: invalid or unsupported expression at main.fn:4:36
+# error: wrong generic callback result at main.fn:3:45
 change : (List(a), a -> b) -> List(a)
 change([], _) -> []
 change([x, *xs], g) -> [g(x), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: invalid or unsupported expression at main.fn:4:36
+# error: wrong generic callback result at main.fn:3:71
 retain : (List(a), a -> Bool) -> List(b)
 retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
@@ -34,13 +34,13 @@ retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
 main!(h) -> h.exit!(U8.wrap(retain([1], |x| x > 0).sum()))
 
-# error: invalid or unsupported expression at main.fn:4:36
+# error: wrong generic callback result at main.fn:2:27
 reduce : (List(a), b, (b, a) -> b) -> a
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: invalid or unsupported expression at main.fn:4:36
+# error: wrong generic callback argument at main.fn:3:48
 reduce : (List(a), b, (a, b) -> b) -> b
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)

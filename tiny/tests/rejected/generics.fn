@@ -1,0 +1,87 @@
+# error: wrong generic result at main.fn:2:15
+pick : (a, b) -> a
+pick(x, y) -> y
+main!(h) -> h.exit!(pick(3, 4))
+
+# error: wrong generic result at main.fn:2:12
+f : (a, b) -> a
+f(x, y) -> y
+main!(h) -> h.exit!(0)
+
+# error: wrong generic result at main.fn:2:18
+f : (a, b) -> a
+f(x, y) -> same(y)
+same : a -> a
+same(x) -> x
+main!(h) -> h.exit!(f(1, 2))
+
+# error: wrong generic result at main.fn:4:21
+same : (a, a) -> a
+same(x, y) -> x
+f : (a, b) -> a
+f(x, y) -> same(x, y)
+main!(h) -> h.exit!(f(1, 2))
+
+# error: wrong generic result at main.fn:2:37
+f : (a, b, Bool) -> a
+f(x, y, flag) -> (if flag return y x)
+main!(h) -> h.exit!(f(1, 2, True))
+
+# error: wrong generic result at main.fn:3:19
+f : (a, b, Bool) -> a
+f(x, y, True) -> x
+f(x, y, False) -> y
+main!(h) -> h.exit!(f(1, 2, True))
+
+# error: wrong generic result at main.fn:4:15
+same : U8 -> U8
+same(x) -> x
+f : a -> a
+f(x) -> same(x)
+main!(h) -> h.exit!(f(2))
+
+# error: wrong generic result at main.fn:3:28
+f : (a, b, Nat) -> a
+f(x, y, 0) -> x
+f(x, y, n) -> f(y, x, n - 1)
+main!(h) -> h.exit!(f(1, 2, 2))
+
+# error: wrong generic result at main.fn:2:17
+f : (a, b) -> (a, b)
+f(x, y) -> (y, x)
+main!(h) -> h.exit!(0)
+
+# error: wrong generic result at main.fn:3:17
+f : (List(a), b) -> b
+f([], y) -> y
+f([x, *], _) -> x
+main!(h) -> h.exit!(f([3], 2))
+
+# error: wrong generic result at main.fn:3:17
+Box(a) : [Box(a)]
+f : (a, b) -> Box(a)
+f(x, y) -> Box(y)
+main!(h) -> h.exit!(0)
+
+# error: wrong generic result at main.fn:3:17
+Box(a) : [Box(a)]
+f : (Box(a), b) -> b
+f(Box(x), y) -> x
+main!(h) -> h.exit!(0)
+
+# error: wrong generic callback argument at main.fn:2:18
+f : (a, a -> b) -> b
+f(x, g) -> g(x, x)
+main!(h) -> h.exit!(0)
+
+# error: the operation needs a constraint on the type variable at main.fn:2:13
+f : a -> a where a.add : (a, a) -> a
+f(x) -> x * x
+main!(h) -> h.exit!(f(3))
+
+# error: the operation needs a constraint on the type variable at main.fn:4:12
+f : a -> a where a.add : (a, a) -> a
+f(x) -> x + x
+g : a -> a
+g(x) -> f(x)
+main!(h) -> h.exit!(g(3))

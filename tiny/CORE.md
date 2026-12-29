@@ -135,8 +135,8 @@ to send the clauses to the [matcher](src/front/cases.rs). It can leave
 the field names and the body for the checker. The checker can unpack a record and check operator
 precedence while building SSA. It uses the syntax crate's rule for when
 two operators need parentheses. Constants, type declarations, list
-patterns, `is` and early returns still go through the grammar. Other
-functions in the same file can defer their bodies.
+patterns, `is`, early returns and signatures with type variables go
+through the grammar. Other functions in the same file can defer their bodies.
 
 The index keeps the deferred definitions together at the start of the
 file's definition array. The syntax parser skips runs of those bodies, adding
@@ -985,8 +985,29 @@ shares them](#who-can-update-a-list).
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](tests/programs/literals/typed.fn). The
 supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
-`F64`, `Str`, lists, records and the program's data types. This subset
-does not implement generic constraints or effect signatures.
+`F64`, `Str`, lists, records and the program's data types. Effect
+signatures are outside this subset.
+
+For a pure user signature with named variables, the [index](src/index/generic.rs)
+checks each clause before discarding its syntax batch. Consider
+`first : (a, b) -> a`. Returning the second argument is an error even if
+every call passes two numbers, or if there are no calls. The variables of
+`first` stay distinct. A call to `same : a -> a` inside `first` gets its own
+bindings, so `same(y)` still has type `b`. The check borrows the signature
+array for temporary types and discards them after each clause. It needs
+neither an SSA instance nor a table of origins for SSA values.
+
+The check follows patterns, bindings, guards, branches, list items, tuple
+members, constructors, callbacks and calls with available signatures.
+It reads member requirements from `where`, earlier local aliases and
+[the prelude](../library/bounds.fn). Once a caller chooses a type, the
+compiler checks that its required members exist and take the right number
+of arguments. It does not compare complete member signatures.
+
+This is a partial check. Imported and later-batch definitions can lack a
+signature here. Results of unsigned helpers, method calls and unsupported
+expressions can remain unknown. Packed library bodies omit constraints.
+These cases still rely on checking concrete uses.
 
 The checker assigns a function number and uses a concrete declared
 result directly. Other results start with a fresh type variable. The
@@ -995,7 +1016,6 @@ a later argument can determine an earlier callback's input. Direct
 checking normally queues new instances. Pattern clauses and library
 definitions can demand a result immediately. A base clause can determine
 the slots of a recursive pair return.
-Checking identities across joins and arbitrary helper calls is incomplete.
 
 A use that needs a concrete representation can suspend its caller and
 check the callee immediately. Examples include calling a method on an
