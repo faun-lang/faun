@@ -542,11 +542,12 @@ impl Front<'_, '_> {
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let at = self.index(v, next)?;
         self.eat(Comma)?;
-        if matches!(t, RECORDS..=END_RECORDS)
+        if matches!(t, INTS..=END_RECORDS)
+            && t != NUMS
             && let Some(item) = self.item(v, t)
-            && self.packed(item).is_some()
+            && (t < RECORDS || self.packed(item).is_some())
         {
-            return self.change_record((v, t), at, item, op, next);
+            return self.change_flat((v, t), at, item, op, next);
         }
         let (x, item, link) = if op == Update {
             let length = self.bound(v);
@@ -583,7 +584,7 @@ impl Front<'_, '_> {
         found.map_or(Some(new), |old| self.pair(old, new))
     }
 
-    fn change_record(
+    fn change_flat(
         &mut self,
         (v, t): Value,
         at: Val,
@@ -597,7 +598,11 @@ impl Front<'_, '_> {
             let x = self.item_value((v, t), next)?;
             self.with((v, t), x)?;
             self.end_args()?;
-            Some(self.fields_of((x.0, item))?)
+            Some(if t < RECORDS {
+                x.0
+            } else {
+                self.fields_of((x.0, item))?
+            })
         };
         let found = match x {
             Some(x) if op == Replace => Some(self.replaced((v, t), at, (x, item), NUM)?),
