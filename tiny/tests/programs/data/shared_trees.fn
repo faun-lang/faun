@@ -1,4 +1,4 @@
-# The program checks at exit that every node was released once.
+# Share subtrees across constructors, branches, closures and folds.
 # run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
 Tree : [Empty, Node(Nat, Tree, Tree)]
 make : Nat -> Tree
