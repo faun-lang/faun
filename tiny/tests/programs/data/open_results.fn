@@ -1,0 +1,29 @@
+# A function without a signature can leave part of a generic type to its callers.
+M(a) : [Got(a), Failed(Str)].(
+  text : M(a) -> Str where Printable(a)
+  text(Got(x)) -> "${x}"
+  text(Failed(m)) -> m
+)
+P(a, b) : [L(a), R(b)].(
+  swap : P(a, b) -> P(b, a)
+  swap(L(x)) -> R(x)
+  swap(R(x)) -> L(x)
+)
+lost(message) -> M.Failed(message)
+some(x) -> Got(x)
+num(_) -> L(7)
+keep(x) -> (x, lost("kept"))
+later(n) -> if n > 0 then later(n - 1) else M.Failed("later")
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  a = if n > 9 then Got(5) else lost("small")
+  b = if n > 9 then Got(True) else lost("big")
+  c = if n > 9 then Got("x") else later(n)
+  d = if n > 9 then Got(1.5) else later(n)
+  e = if num(1) is L(i) then U8.wrap(i) else 0
+  f = if n > 9 then R("t") else num(1)
+  g = if f is L(i) then i + 1 else 0
+  p = if num(2).swap() is R(i) then i + 36893488147419103232 else 0
+  h = some("s").text()
+  "${a.text()} ${b.text()} ${c.text()} ${d.text()} ${e} ${g} ${p} ${some(1).text()} ${h}"
+))

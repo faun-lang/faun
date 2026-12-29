@@ -138,6 +138,7 @@ impl<'a> Front<'a, '_> {
         let file = self.frame.file;
         let ty = match (owner, spread) {
             (Some(t), None) | (None, Some((_, t))) => t,
+            (Some(owner), Some((_, t))) if self.types.layout(t) == owner => t,
             (Some(_), Some(_)) => {
                 let record = self.whole_record(values, None, spread)?;
                 return self.converted(record, owner);
@@ -201,6 +202,14 @@ impl<'a> Front<'a, '_> {
             Some(c) => self.construct_from(c, &values),
             None => self.converted(values[0], file.scalar(name)),
         }
+    }
+
+    /// The type `name` if it wraps a record and the file can use its constructor.
+    pub(super) fn wrapped_record(&self, name: &str) -> Option<Ty> {
+        let file = self.frame.file;
+        let ty = file.scalar(name)?;
+        let declared = self.home(ty)?.methods.iter().any(|m| m.ty == ty);
+        (declared && !file.prelude.sealed.contains(&ty)).then_some(ty)
     }
 
     /// The record of `Log(record)` as a `Log`, or the record in a `Log`.
