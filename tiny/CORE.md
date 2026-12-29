@@ -179,10 +179,6 @@ specialization captures different types or callback targets at the same
 location, it gets another definition number pointing to the same source.
 A single lambda supports up to 256 capture variants.
 
-For a wrapper like `apply(f, x) -> f(x)`, the first specialization
-records the callback position. Later calls can pass the arguments
-directly to the target, moving its captures after the ordinary arguments.
-
 The compiler uses full syntax indexing when it cannot identify boundaries,
 including some files with list patterns or type declarations. There is
 no expression IR between the checker and SSA. Storing the shape of each
@@ -294,31 +290,8 @@ the helper starts at the given value and advances by one. The caller
 must pass zero as the starting value. Renaming either function leaves
 the optimization available. Changing the step to two disables it.
 
-The same rules recognize `map`, `keep_if` and `fold` in a program.
-For example, this function can use the loop for `List.map`.
-
-```faun
-change : (List(a), a -> b) -> List(b)
-change([], _) -> []
-change([x, *xs], g) -> [g(x), *change(xs, g)]
-```
-
-At build time each rule becomes a sequence of token kinds and binding
-slots. For user functions the index tries these rules when it joins
-clauses of the same name with a pattern in the first head. It checks
-the token count on each side of the clause boundary before comparing
-tokens. The [matcher](src/shape.rs) lets each clause use its own
-parameter names. The recursive call must name the same function and
-use each binding in the position the rule specifies.
-
-A match puts an operation in a spare byte of the definition. A further
-clause clears it. An unused definition can get a tag, but it gets no
-SSA or native code. Every call reads the same tag. The checker compares
-generic variables before specialization can give them the same machine
-type. It accepts an omitted signature. More specific signatures and
-different bodies take the ordinary call path. The
-[traversal tests](cli/tests/support/traversals.rs) compare whole executables and
-check changed definitions against results from stock.
+The rules only read the library. A program that defines `map` or `fold` itself
+gets the code for its own definition.
 
 Other operations still need a specific implementation, including indexed
 access followed by `ok_or`, sorting by integer keys, flattening and sums
@@ -940,12 +913,6 @@ the input to the next callback. Each filter opens a branch around the
 rest of the pipeline. A failed test passes the old accumulator to the
 next iteration.
 
-For `retain(change(xs, f), p).sum()`, the reader remembers `retain`
-while reading its first argument. The comma after `change(xs, f)`
-introduces the filter callback just as a dot would in
-`xs.map(f).keep_if(p).sum()`. The function and expression depth keep commas
-inside callbacks separate. A fold uses its own loop in both spellings.
-
 The builder reserves an output array before the loop. If the pipeline
 ends in a sum, the builder shortens the preceding block to drop that
 allocation. Two block parameters carry the index and running sum.
@@ -956,23 +923,14 @@ operations.
 
 ## Finishing one specialization at a time
 
-In [fixed.fn](tests/programs/literals/fixed.fn), the imported function `fixed` returns
-three elements on either branch. Another import, `forward`, returns its
-argument. The caller can use 3 as a loop bound even after the checker has
-emitted both functions.
-
 The compiler registers a specialization before checking its body. This
 gives recursive calls a function number. A single table indexed by
 specialization records whether to pass a record's fields separately and
 how to return the result.
 An ordinary scalar function needs no entry. A pair result records both
-field types and a wider tuple records its array type and width. A list
-result can record its length once the body checks. This can be a constant or
-the length of a particular parameter. Callers substitute their own argument
-for that parameter when the checker emits the call, because following calls
-back at every use of a length is slow. If two branches disagree or a
-recursive call has no summary yet, the caller reads the length at runtime. A
-known empty input still evaluates its producer and skips the loop.
+field types and a wider tuple records its array type and width. The caller
+reads the length of a list at runtime. A known empty input still evaluates
+its producer and skips the loop.
 
 After emission the next function can reuse the SSA buffers.
 The emitter patches local branches immediately. Calls and references to

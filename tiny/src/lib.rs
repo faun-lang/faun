@@ -79,23 +79,10 @@ mod tests {
     use super::{ssa::Inst, verify::build};
 
     #[test]
-    fn keep_length_facts_after_releasing_the_callee() {
-        for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 1))] {
-            let path = format!(
-                "{}/tests/programs/literals/{name}.fn",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            let text = std::fs::read_to_string(&path).unwrap();
-            let loads = loads(&path, &text);
-            assert_eq!(loads, expected, "{name}");
-        }
-    }
-
-    #[test]
     fn compile_only_the_functions_that_main_reaches() {
         for (name, count) in [
             ("basics/fib", 2),
-            ("basics/imports/main", 7),
+            ("basics/imports/main", 8),
             ("functions/callbacks_across_modules/main", 8),
         ] {
             let path = format!("{}/tests/programs/{name}.fn", env!("CARGO_MANIFEST_DIR"));

@@ -6,9 +6,6 @@ use super::Row;
 use faun_syntax::lex::{Kind, Token, lex};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[allow(clippy::duplicate_mod, reason = "the tests also read the library")]
-#[path = "../src/shape.rs"]
-mod shape;
 type Code = Vec<(Kind, u8)>;
 
 fn words(source: &str) -> (Code, Vec<&str>) {
@@ -31,16 +28,41 @@ fn words(source: &str) -> (Code, Vec<&str>) {
         .unzip()
 }
 
+// A letter names a binding. Every other token has a literal spelling.
+fn clause<const N: usize>(
+    source: &str,
+    body: &[Token],
+    pattern: &[(Kind, u8)],
+    literal: impl Fn(usize, &str, &[&str]) -> bool,
+) -> bool {
+    let mut names = [""; N];
+    body.len() == pattern.len()
+        && body.iter().enumerate().all(|(i, t)| {
+            let (kind, slot) = pattern[i];
+            if t.kind != kind {
+                return false;
+            }
+            let word = t.text(source);
+            if slot == 0 {
+                return literal(i, word, &names);
+            }
+            let index = usize::from(slot - 1);
+            if names[index].is_empty() && !names.contains(&word) {
+                names[index] = word;
+            }
+            names[index] == word
+        })
+}
+
 #[derive(Default)]
 pub(super) struct Rules<'a> {
     pub(super) types: BTreeMap<&'static str, &'a str>,
-    pub(super) traversals: Vec<(&'static str, Code, Code)>,
     names: BTreeMap<&'static str, Vec<&'a str>>,
 }
 
 impl<'a> Rules<'a> {
     fn matches(&self, (code, text): &(Code, Vec<&str>), source: &str, body: &[Token]) -> bool {
-        shape::clause::<52>(source, body, code, |i, word, names| {
+        clause::<52>(source, body, code, |i, word, names| {
             let p = text[i];
             if let Some(role) = p.strip_prefix("r_") {
                 return self.names.get(role).is_some_and(|ns| ns.contains(&word))
@@ -74,10 +96,6 @@ impl<'a> Rules<'a> {
                     }
                     row.op = op.or(row.op);
                 }
-            }
-            if let Some(op @ ("Map" | "KeepIf" | "Fold")) = op {
-                let [(a, _), (b, _)] = pat.try_into().unwrap();
-                self.traversals.push((op, a, b));
             }
         }
 

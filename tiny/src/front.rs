@@ -64,12 +64,11 @@ impl Arg {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Length {
     Exact(u32),
-    Parameter(Val),
     Local(Val),
 }
 
-// A specialization can split its arguments, return several values or
-// preserve a list length. Scalar functions need no entry.
+// A specialization can split its arguments or return several values.
+// Scalar functions need no entry.
 #[derive(Default)]
 struct Aggregate {
     fields: bool,
@@ -81,7 +80,6 @@ enum Output {
     Pair(Ty, Ty),
     Record(Ty),
     Array(Ty, u16),
-    List(Length),
 }
 
 /// A bit for each error, from the lowest for -1, the highest number.
@@ -115,14 +113,13 @@ struct ListFacts {
 const EXPR_DEPTH: u16 = 512;
 const STARTED: u16 = 1 << 15;
 const READY: u16 = 1 << 14;
-const FORWARD: u16 = 1 << 9;
 
 struct Instance {
     def: DefId,
     start: u32,
     result: Ty,
     count: u16,
-    state: u16, // STARTED, READY, five bits for a forwarded callback, nine for extra variants
+    state: u16, // STARTED, READY, and the number of extra variants
 }
 
 impl Instance {
@@ -206,7 +203,6 @@ struct Front<'a, 's> {
     varied: FxHashMap<usize, bool>,
     /// Whether a type variable had no value yet.
     loose: bool,
-    consumers: Vec<(usize, u16, crate::standard::Op)>,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
     library: &'a library::Library,
@@ -304,7 +300,6 @@ impl<'a, 's> Front<'a, 's> {
             boxes: FxHashSet::default(),
             varied: FxHashMap::default(),
             loose: false,
-            consumers: vec![],
             locals: vec![],
             types: types(files),
             library,
@@ -581,7 +576,7 @@ impl<'a, 's> Front<'a, 's> {
         }
         // Unresolved results in a mutual cycle can keep creating fresh keys.
         let initial = &mut self.instances[first];
-        if initial.state % FORWARD < 256 {
+        if initial.state & !(STARTED | READY) < 256 {
             initial.state += 1;
         } else if args.iter().any(|&arg| match arg {
             Arg::Data(t) | Arg::Type(t) => t > LAST,
@@ -650,11 +645,7 @@ impl<'a, 's> Front<'a, 's> {
             start: narrow(start),
             count: args.len().try_into().ok()?,
             result,
-            state: if args.len() > 1 && d.signature == 0 {
-                Self::forward(file, d, args).unwrap_or(0)
-            } else {
-                0
-            },
+            state: 0,
         });
         if let Some(sig) = sig {
             self.constrain(id, &sig)?;
@@ -742,7 +733,7 @@ impl<'a, 's> Front<'a, 's> {
         Some(())
     }
 
-    fn finish_result(&mut self, id: usize, value: Value) -> Option<Value> {
+    fn finish_result(&mut self, id: usize, value: Value) -> Option<()> {
         let (body, ty) = self.returned(id, value)?;
         let result = self.instances[id].result;
         let expected = self.types.root(result);
@@ -779,7 +770,7 @@ impl<'a, 's> Front<'a, 's> {
         } else {
             self.ssa.finish([body]);
         }
-        Some((body, ty))
+        Some(())
     }
 
     fn emit(&mut self, id: usize) {
@@ -832,8 +823,7 @@ impl<'a, 's> Front<'a, 's> {
         if self.valued {
             self.within(self.declared_errors(file, d, d.arity()), value)?;
         }
-        let result = self.finish_result(id, value)?;
-        self.summarize_length(id, result);
+        self.finish_result(id, value)?;
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.ready(id);
         }
