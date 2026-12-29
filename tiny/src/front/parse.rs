@@ -1029,7 +1029,7 @@ impl<'a> Front<'a, '_> {
         base: usize,
         eager: bool,
     ) -> Option<Value> {
-        let force = eager || self.depth > 0;
+        let force = eager || (1..32).contains(&self.depth);
         if args.len() > 1
             && !force
             && let Some(i) = self.forwarded(def)
@@ -1049,7 +1049,10 @@ impl<'a> Front<'a, '_> {
             return self.call_bound(id, t, base);
         }
         let (id, t) = self.instance(def, args)?;
-        let reader = crate::check::scalar(t)
+        // A known reader can borrow its arguments. Leave deeper calls on
+        // the worklist so this optimization cannot exhaust the force stack.
+        let reader = self.depth == 0
+            && crate::check::scalar(t)
             && args
                 .iter()
                 .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));

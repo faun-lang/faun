@@ -530,23 +530,39 @@ main!(h) -> (
 }
 
 #[test]
-fn a_read_through_a_join_keeps_the_item_alive() {
-    let text = "size : (List(List(Nat)), Nat) -> Nat
+fn a_reader_borrows_through_a_join_and_a_fold() {
+    for text in [
+        "size : (List(List(Nat)), Nat) -> Nat
 size(xs, i) -> xs.get(i).ok_or([]).size()
-main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))";
-    let program = build("main.fn", text).unwrap();
-    let size = &program.functions[&1];
-    program.function(size).unwrap();
-    let mut code = size.blocks.iter().flat_map(|b| &size.code[b.range()]);
-    let &(row, Inst::Read(rows, _)) = code.find(|c| matches!(c.1, Inst::Read(..))).unwrap() else {
-        unreachable!()
-    };
-    for (op, x) in [(Host::Hold, row), (Host::Drop, rows)] {
-        let (_, Inst::Host(routine, a)) = *code.next().unwrap() else {
-            panic!()
-        };
-        assert_eq!((routine, size.args(a)), (op, [x].as_slice()));
+main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))",
+        "Row = {items: List(Nat)}
+size : List(Row) -> Nat
+size(rows) -> rows.fold(0, |n, row| n + row.items.size())
+main!(h) -> h.exit!(U8.wrap(size([{items: [1, 2]}])))",
+    ] {
+        let program = build("main.fn", text).unwrap();
+        let size = &program.functions[&1];
+        program.function(size).unwrap();
+        let mut code = size.blocks.iter().flat_map(|b| &size.code[b.range()]);
+        assert!(code.clone().any(|c| matches!(c.1, Inst::Read(..))));
+        assert!(!code.any(|c| matches!(c.1, Inst::Host(Host::Hold | Host::Drop, _))));
     }
+}
+
+#[test]
+fn a_literal_needs_no_release() {
+    let text = "main!(h) -> h.exit!(U8.wrap([1, 2].get(0).ok_or(0)))";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(main.repr.iter().any(|r| r.permanent()));
+    assert!(
+        !main
+            .blocks
+            .iter()
+            .flat_map(|b| &main.code[b.range()])
+            .any(|c| matches!(c.1, Inst::Host(Host::Hold | Host::Drop, _)))
+    );
 }
 
 #[test]

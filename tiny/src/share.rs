@@ -109,11 +109,14 @@ impl Program {
             }
             for &(v, inst) in &ssa.code[block.range()] {
                 match inst {
-                    Inst::Call(f, _) if self.readers.get(f.index()) != Some(&Some(true)) => {
+                    Inst::Call(f, a)
+                        if self.readers.get(f.index()) != Some(&Some(true))
+                            && (counts(ssa, v) || ssa.args(a).iter().any(|&x| counts(ssa, x))) =>
+                    {
                         return false;
                     }
                     Inst::Record(..) | Inst::Store(..) => return false,
-                    Inst::Host(..) if counts(ssa, v) => return false,
+                    Inst::Host(..) | Inst::Second | Inst::Third if counts(ssa, v) => return false,
                     _ => {}
                 }
             }
