@@ -181,7 +181,8 @@ typedef struct {
 ROUTINE u64 open_read(Heap *h, u64 *path, Input *input) {
   if (*path >= sizeof input->bytes) return 0;
   for (u64 i = 0; i < *path; i++) {
-    if (!(input->bytes[i] = bytes_of(path)[i])) return 0;
+    if (!bytes_of(path)[i]) return 0;
+    input->bytes[i] = bytes_of(path)[i];
   }
   input->bytes[*path] = 0;
   input->file = open_input(input->bytes);
@@ -211,7 +212,6 @@ static inline u64 character(const u8 *text, u64 left) {
   return size;
 }
 
-// Returns 0 at the end of the input and -1 for a line that isn't UTF-8.
 static u64 utf8(Heap *h, u64 *text) {
   for (u64 i = 0; i < *text;) {
     u64 size = character(bytes_of(text) + i, *text - i);
@@ -232,6 +232,7 @@ ROUTINE u64 arg_text(Heap *h, u64 index) {
   return utf8(h, copy_range(h, text, length, 1));
 }
 
+// Returns 0 at the end of the input and -1 for a line that isn't UTF-8.
 ROUTINE u64 read_line(Heap *h, Input *input) {
   u64 *line = array(h, 0, 1);
   while (1) {

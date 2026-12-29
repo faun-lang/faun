@@ -53,13 +53,12 @@ table:
   cmovz \to, rdi
 .endm
 
-# Routines for lists of any type take the size of an item in r8, and keep it.
 files_start:
 arg_text:
   mov rax, -1
   cmp rdi, [r15]
   jae 1f
-  push rdi
+  push rdi  # validate_line pops the input on return
   mov r12, [r15+8+rdi*8]
   xor esi, esi
 2:
@@ -107,9 +106,9 @@ open_read:
   ret
 
 close_read:
-  mov rax, -1
-  xchg [rdi+file], rax
-  mov rdi, rax
+  mov rax, rdi
+  mov edi, [rax+file]
+  mov qword ptr [rax+file], -1
   mov eax, 3
   syscall
   test rax, rax
@@ -117,6 +116,7 @@ close_read:
   movzx eax, al
   ret
 
+# Routines for lists of any type take the size of an item in r8, and keep it.
 host_start:
 # Compare words from the end. Up to seven bytes are left at the start.
 equal_words:
