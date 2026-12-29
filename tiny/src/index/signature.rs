@@ -631,16 +631,18 @@ impl<'a> Index<'a> {
 
     pub(super) fn types(
         &mut self,
-        tree: &Tree,
+        batch: &mut super::Batch<'a, '_>,
         sig: ast::SignatureDecl,
         def: &mut Def,
     ) -> Option<u32> {
         (sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
         let start = self.signatures.len();
+        let tree = batch.tree;
         let args = &tree[sig.ty.parameters];
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));
-        let mut vars = Vec::new();
+        let vars = &mut batch.vars;
+        vars.clear();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let returns = i == args.len();
             self.fallible = !self.errors.is_empty();
@@ -656,8 +658,8 @@ impl<'a> Index<'a> {
                     result,
                     arrow: ast::Arrow::Pure,
                     ..
-                } if !returns => self.callback_type(tree, parameters, result, &mut vars)?,
-                _ => self.atom(tree, id, &mut vars)?,
+                } if !returns => self.callback_type(tree, parameters, result, vars)?,
+                _ => self.atom(tree, id, vars)?,
             };
             if self.fallible {
                 self.record_errors(tree, id, start + i);
@@ -667,7 +669,7 @@ impl<'a> Index<'a> {
         def.patterns |=
             u8::from(!self.in_library() && vars.iter().any(|&name| name != "_")) * super::GENERIC;
         if !sig.constraints.is_empty() {
-            let bounds = self.requirements(tree, &tree[sig.constraints], vars);
+            let bounds = self.requirements(tree, &tree[sig.constraints], std::mem::take(vars));
             self.bounded.push((start, bounds));
         }
         Some(start)

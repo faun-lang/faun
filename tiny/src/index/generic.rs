@@ -30,7 +30,7 @@ impl Index<'_> {
     pub(super) fn check_generics(
         &mut self,
         tree: &Tree,
-        signed: &[(Def, Clause)],
+        signed: &[(Def, &Clause)],
     ) -> Result<(), Diagnostic> {
         // Substitutions are scratch space. No inferred types survive a clause.
         let base = self.signatures.len();
@@ -42,7 +42,7 @@ impl Index<'_> {
             def: Def::default(),
             depth: 0,
         };
-        for &(def, c) in signed {
+        for &(def, &c) in signed {
             body.def = def;
             body.locals.clear();
             let result = body.check(c);

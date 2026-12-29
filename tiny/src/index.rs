@@ -345,12 +345,14 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
     let mut mixed = file.defs.first()?.begin() != 0;
+    let count = file.defs.len();
     file.defs.retain(|d| {
         let simple = d.end != 0 && d.end - d.start <= faun_syntax::DEEPEST;
         mixed |= !simple || d.signature == u32::MAX;
         simple
     });
-    file.names.reserve(file.defs.len());
+    file.defs.first()?;
+    file.names.reserve(count);
     for (i, d) in file.defs.iter().enumerate() {
         let name = tokens[d.start()].text(source);
         let id = DefId::new(file.base + i)?;
@@ -358,7 +360,6 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
             return None;
         }
     }
-    file.defs.first()?;
     file.unchecked = file.defs.len();
     if mixed {
         lambdas.retain(|&d| file.enclosing(d).is_some());
@@ -372,6 +373,12 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
         file.defs.extend(lambdas);
     }
     Some(file)
+}
+
+struct Batch<'a, 'm> {
+    tree: &'m ast::Tree,
+    vars: Vec<&'a str>,
+    signed: Vec<(Def, &'m Clause)>,
 }
 
 #[derive(Default)]
@@ -868,33 +875,36 @@ impl<'a> Index<'a> {
 
     fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
         let tree = &module.tree;
-        let mut signed = Vec::new();
+        let mut batch = Batch {
+            tree,
+            vars: vec![],
+            signed: vec![],
+        };
         let mut continues = false;
         let mut items = module.items.iter();
-        while let Some(&item) = items.next() {
+        while let Some(item) = items.next() {
             match item {
                 Item::Clause(c) => {
-                    continues = self.clause(module, cursor, c, None, continues, &mut signed)?;
+                    continues = self.clause(&mut batch, cursor, c, None, continues)?;
                     continue;
                 }
                 Item::Signature(sig) => {
-                    if !self.attach_signature(tree, sig)? {
-                        let Some(&Item::Clause(c)) = items.next() else {
+                    if !self.attach_signature(&mut batch, *sig)? {
+                        let Some(Item::Clause(c)) = items.next() else {
                             return Err(self.at(sig.span, "signature without a definition"));
                         };
-                        continues =
-                            self.clause(module, cursor, c, Some(sig), continues, &mut signed)?;
+                        continues = self.clause(&mut batch, cursor, c, Some(*sig), continues)?;
                     }
                     continue;
                 }
-                Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, a),
-                Item::Alias(a) => self.add_alias(tree, a),
-                Item::Data(d) => self.add_data(module, cursor, d, &mut signed)?,
+                Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a),
+                Item::Alias(a) => self.add_alias(tree, *a),
+                Item::Data(d) => self.add_data(&mut batch, cursor, *d)?,
                 _ => (),
             }
             continues = false;
         }
-        self.check_generics(tree, &signed)
+        self.check_generics(tree, &batch.signed)
     }
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
@@ -938,16 +948,16 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn sign(&mut self, d: &mut Def, tree: &ast::Tree, sig: SignatureDecl) {
+    fn sign(&mut self, d: &mut Def, batch: &mut Batch<'a, '_>, sig: SignatureDecl) {
         let count = self.outcomes.len();
-        d.signature = self.types(tree, sig, d).unwrap_or(u32::MAX);
+        d.signature = self.types(batch, sig, d).unwrap_or(u32::MAX);
         d.patterns |= u8::from(self.outcomes.len() > count) * FAILS;
     }
 
     // A signature can need the grammar even when its body doesn't.
     fn attach_signature(
         &mut self,
-        tree: &ast::Tree,
+        batch: &mut Batch<'a, '_>,
         sig: SignatureDecl,
     ) -> Result<bool, Diagnostic> {
         let i = match self.names.get(sig.name.text(self.source)) {
@@ -963,7 +973,7 @@ impl<'a> Index<'a> {
             return Err(self.at(sig.span, "mismatched signature"));
         }
         let mut d = d;
-        self.sign(&mut d, tree, sig);
+        self.sign(&mut d, batch, sig);
         self.defs[i] = d;
         Ok(true)
     }
@@ -982,12 +992,11 @@ impl<'a> Index<'a> {
 
     fn add_data(
         &mut self,
-        module: &Module,
+        batch: &mut Batch<'a, '_>,
         cursor: &mut usize,
         d: ast::DataDecl,
-        signed: &mut Vec<(Def, Clause)>,
     ) -> Result<(), Diagnostic> {
-        let tree = &module.tree;
+        let tree = batch.tree;
         let name = d.name.text(self.source);
         let ty = match d.representation {
             DataRepresentation::Wrapper(t)
@@ -1004,11 +1013,11 @@ impl<'a> Index<'a> {
         let begin = *cursor;
         let names = std::mem::take(&mut self.names);
         let (mut signature, mut more) = (None, false);
-        for &method in &tree[d.methods] {
+        for method in &tree[d.methods] {
             match method {
-                MethodItem::Signature(s) => signature = Some(s),
+                MethodItem::Signature(s) => signature = Some(*s),
                 MethodItem::Clause(c) => {
-                    more = self.clause(module, cursor, c, signature.take(), more, signed)?;
+                    more = self.clause(batch, cursor, c, signature.take(), more)?;
                 }
                 _ => (),
             }
@@ -1148,17 +1157,16 @@ impl<'a> Index<'a> {
         Some(file)
     }
 
-    fn clause(
+    fn clause<'m>(
         &mut self,
-        module: &Module,
+        batch: &mut Batch<'a, 'm>,
         cursor: &mut usize,
-        clause: Clause,
+        clause: &'m Clause,
         sig: Option<SignatureDecl>,
         continues: bool,
-        signed: &mut Vec<(Def, Clause)>,
     ) -> Result<bool, Diagnostic> {
         let source = self.source;
-        let patterns = &module.tree[clause.patterns];
+        let patterns = &batch.tree[clause.patterns];
         if sig.is_some_and(|s| s.ty.parameters.len() != patterns.len()) {
             let name = clause.name.text(source);
             return Err(self.at(clause.name.0, format!("mismatched signature for {name}")));
@@ -1177,24 +1185,24 @@ impl<'a> Index<'a> {
             token_at(clause.span.end),
             arity,
         );
-        let matched = patterns.iter().any(|&p| tests(module.tree[p], source));
-        let cases = needs_cases(&module.tree, &clause);
+        let matched = patterns.iter().any(|&p| tests(batch.tree[p], source));
+        let cases = needs_cases(batch.tree, clause);
         d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
         if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
-            self.sign(&mut d, &module.tree, sig);
+            self.sign(&mut d, batch, sig);
         }
         self.declare(d, signature, continues)
             .map_err(|message| self.error(d.start(), message))?;
         if let Some(&def) = self.defs.last()
             && def.patterns & GENERIC != 0
         {
-            signed.push((def, clause));
+            batch.signed.push((def, clause));
         }
         Ok(clause.results.otherwise.is_none()
             || patterns
                 .iter()
-                .any(|&p| !matches!(module.tree[p], Pattern::Bind(_) | Pattern::Wild(_))))
+                .any(|&p| !matches!(batch.tree[p], Pattern::Bind(_) | Pattern::Wild(_))))
     }
 
     fn declare(
