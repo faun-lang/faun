@@ -86,15 +86,29 @@ enum Output {
 /// A bit for each error, from the lowest for -1, the highest number.
 type Errors = u128;
 
+/// An optional set of errors, in the space of a set. No set has every bit.
+#[derive(Clone, Copy, Default)]
+struct KnownErrors(Errors);
+
+impl KnownErrors {
+    const fn new(errors: Errors) -> Self {
+        Self(!errors)
+    }
+
+    fn get(self) -> Option<Errors> {
+        (self.0 != 0).then_some(!self.0)
+    }
+}
+
 #[derive(Default)]
 struct ListFacts {
     length: Option<Length>,
     // The leaf type shared by all nested lists once a use constrains it.
     item: Option<Ty>,
     /// The errors that a result can have, if they are known.
-    errors: Option<Errors>,
+    errors: KnownErrors,
     /// The same for the results in a list or a tuple.
-    inner: Option<Errors>,
+    inner: KnownErrors,
 }
 
 const EXPR_DEPTH: u16 = 512;
@@ -597,6 +611,14 @@ impl<'a, 's> Front<'a, 's> {
         crate::check::scalar(t) || self.types.undecided(t)
     }
 
+    fn declare_argument(&mut self, errors: Option<Errors>, v: Val, arg: Arg) -> Option<()> {
+        match arg {
+            Arg::Data(t) => self.declare_errors(errors, &[(v, t)]),
+            Arg::Pair(a, b) => self.declare_errors(errors, &[(v, a), (v + 1, b)]),
+            Arg::Callback(_) | Arg::Type(_) => Some(()),
+        }
+    }
+
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
         let constant =
@@ -608,11 +630,8 @@ impl<'a, 's> Front<'a, 's> {
         for (n, i) in inst.args().enumerate() {
             let arg = self.args[i];
             let v = Val::new(self.ssa.ssa().repr.len());
-            let errors = self.declared_errors(file, d, n);
-            match arg {
-                Arg::Data(t) => self.declare_errors(errors, &[(v, t)])?,
-                Arg::Pair(a, b) => self.declare_errors(errors, &[(v, a), (v + 1, b)])?,
-                Arg::Callback(_) | Arg::Type(_) => {}
+            if d.fails() {
+                self.declare_argument(self.declared_errors(file, d, n), v, arg)?;
             }
             if split && let Arg::Data(t @ RECORD..=END_RECORD) = arg {
                 for &(_, ty) in self.fields(t)? {
@@ -715,7 +734,9 @@ impl<'a, 's> Front<'a, 's> {
         };
         self.returns_declared((file, d), value)?;
         let value = self.attempted(value, boxed::Attempts::default())?;
-        self.within(self.declared_errors(file, d, d.arity()), value)?;
+        if self.valued {
+            self.within(self.declared_errors(file, d, d.arity()), value)?;
+        }
         let result = self.finish_result(id, value)?;
         if d.signature != 0
             && self.args[self.instances[id].args()]

@@ -1148,6 +1148,9 @@ impl<'a> Front<'a, '_> {
         let v = self.ssa.call(id, &self.inputs[base..], first);
         self.inputs.truncate(base);
         let value = self.call_result(v, t, output)?;
+        if crate::check::scalar(t) {
+            return Some(value);
+        }
         let (file, d) = self.definition(self.instances[id].def);
         let errors = self.declared_errors(file, d, d.arity());
         if errors.is_some() && matches!(value.1, PAIR | TUPLE) {

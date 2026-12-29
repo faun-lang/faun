@@ -400,6 +400,7 @@ impl<'a> Index<'a> {
     }
 
     fn error_set(&mut self, tree: &Tree, id: TypeId) -> Option<u32> {
+        self.fallible = true;
         let name = named(self.source, tree[id]).map(|n| n.0);
         let known = self.errors.iter().find(|e| name == Some(e.0));
         known.map(|e| e.1).or_else(|| self.add_errors(tree, id))
@@ -407,33 +408,35 @@ impl<'a> Index<'a> {
 
     /// The errors of a result, or of the only one directly in a tuple or list.
     fn errors_in(&mut self, tree: &Tree, id: TypeId, nested: bool) -> Option<u32> {
-        let set = !self.errors.is_empty() || matches!(tree[id], ast::Type::Variants { .. });
-        if !nested
-            && set
-            && let Some(set) = self.error_set(tree, id)
-        {
-            return Some(set);
-        }
-        if let ast::Type::Tuple { members, .. } = tree[id] {
-            // A parameter or an alias can also be a result.
-            let hidden = |name: &str| {
-                name.starts_with(char::is_lowercase)
-                    || self.templates.iter().any(|t| t.0 == name)
-                    || self.synonyms.iter().any(|t| t.0 == name)
-            };
-            let result = |t: &&_| {
-                named(self.source, tree[**t]).is_some_and(|n| n.0 == ty::RESULT || hidden(n.0))
-            };
-            let mut results = tree[members].iter().filter(result);
-            let (&first, None) = (results.next()?, results.next()) else {
-                return None;
-            };
-            return self.errors_in(tree, first, true);
-        }
-        let (name, args) = named(self.source, tree[id])?;
-        match tree[args] {
-            [_, errors] if name == ty::RESULT => self.error_set(tree, errors),
-            [item] if name == ty::LIST && !nested => self.errors_in(tree, item, true),
+        let (name, args) = match tree[id] {
+            ast::Type::Tuple { members, .. } => {
+                // A parameter or an alias can also be a result.
+                let hidden = |name: &str| {
+                    name.starts_with(char::is_lowercase)
+                        || self.templates.iter().any(|t| t.0 == name)
+                        || self.synonyms.iter().any(|t| t.0 == name)
+                };
+                let result = |t: &&_| {
+                    named(self.source, tree[**t]).is_some_and(|n| n.0 == ty::RESULT || hidden(n.0))
+                };
+                let mut results = tree[members].iter().filter(result);
+                let (&first, None) = (results.next()?, results.next()) else {
+                    return None;
+                };
+                return self.errors_in(tree, first, true);
+            }
+            ast::Type::Variants { .. } if !nested => return self.error_set(tree, id),
+            ast::Type::Named {
+                name, arguments, ..
+            } => (name, &tree[arguments]),
+            _ => return None,
+        };
+        match args {
+            [] if !nested && !self.errors.is_empty() => self.error_set(tree, id),
+            &[_, errors] if name.text(self.source) == ty::RESULT => self.error_set(tree, errors),
+            &[item] if !nested && name.text(self.source) == ty::LIST => {
+                self.errors_in(tree, item, true)
+            }
             _ => None,
         }
     }
@@ -500,6 +503,11 @@ impl<'a> Index<'a> {
         Some(Type::Tuple(a, fields.len().try_into().ok()?))
     }
 
+    fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
+        let set = self.errors_in(tree, id, false);
+        self.outcomes.extend(set.map(|set| (narrow(at), set)));
+    }
+
     pub(super) fn types(&mut self, tree: &Tree, sig: ast::SignatureDecl) -> Option<u32> {
         // Each instance checks the operations that a constraint allows.
         (sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
@@ -510,6 +518,7 @@ impl<'a> Index<'a> {
         let mut vars = Vec::new();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let returns = i == args.len();
+            self.fallible = !self.errors.is_empty();
             self.signatures[start + i] = match tree[id] {
                 ast::Type::Named { .. } if let Some(t) = self.try_pair(tree, id, returns) => t,
                 ast::Type::Tuple { members, .. }
@@ -532,8 +541,8 @@ impl<'a> Index<'a> {
                 }
                 _ => self.atom(tree, id, &mut vars)?,
             };
-            if let Some(set) = self.errors_in(tree, id, false) {
-                self.outcomes.push((narrow(start + i), set));
+            if self.fallible {
+                self.record_errors(tree, id, start + i);
             }
         }
         let start = (start + 1).try_into().ok()?;
