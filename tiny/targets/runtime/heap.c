@@ -43,7 +43,8 @@ QUICK __attribute__((noinline)) void refill(Heap *h, u64 size) {
 static inline u64 *take(Heap *h, u64 first, u64 size, u64 kind) {
   u64 *slot;
   // A record has at most 64 fields, one per bit in its mask.
-  if (kind == RECORD || size <= SMALL_MAX) {
+  if (kind == RECORD && size > SMALL_MAX) __builtin_trap();
+  if (size <= SMALL_MAX) {
     u64 **slots = &h->slots[size / 8];
     if (__builtin_expect(!*slots, 0)) refill(h, size);
     slot = *slots;

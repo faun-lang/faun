@@ -7,10 +7,18 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
     if env!("CARGO_PKG_NAME") == "faun-tiny-x86-64" {
         // Faun calls can leave the stack aligned to just eight bytes.
-        assemble("linux", &["--target=x86_64-none-elf", "-mstack-alignment=8"]);
+        assemble(
+            "linux",
+            &["--target=x86_64-none-elf", "-mstack-alignment=8", "-Os"],
+        );
     } else {
         // macOS keeps x18 for itself.
-        let arm = ["--target=aarch64-none-elf", "-mcmodel=tiny", "-ffixed-x18"];
+        let arm = [
+            "--target=aarch64-none-elf",
+            "-mcmodel=tiny",
+            "-ffixed-x18",
+            "-O2",
+        ];
         assemble("linux", &arm);
         assemble("macos", &[arm.as_slice(), &["-DMACOS"]].concat());
     }
@@ -23,7 +31,6 @@ fn assemble(name: &str, arguments: &[&str]) {
     let object = out.join(format!("{name}.o"));
     let mut clang = Command::new("clang");
     clang.args(arguments).args([
-        "-O2",
         "-Wall",
         "-Werror",
         "-ffreestanding",
