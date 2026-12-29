@@ -115,8 +115,7 @@ impl Program {
                 || !ssa.args(args).iter().copied().any(tracked)
         };
         if !waits && calls(ssa).all(known) {
-            let mask = Scan::new(self, id, ssa).run();
-            self.modes[id] = Mode::Done(mask);
+            Scan::run(self, id, ssa);
         } else {
             self.modes[id] = Mode::Waiting(self.pending.len());
             self.waits |= ssa.constant;
@@ -143,8 +142,7 @@ impl Program {
                     continue;
                 }
                 if !matches!(self.modes[*id], Mode::Done(_)) {
-                    let mask = Scan::new(self, *id, ssa).run();
-                    self.modes[*id] = Mode::Done(mask);
+                    Scan::run(self, *id, ssa);
                 }
                 stack.pop();
             }
@@ -276,12 +274,12 @@ struct Found {
     source: Vec<u32>,
     /// Values that are given away if what they were read from has one owner.
     moved: Set,
-    before: Vec<Live<Range<usize>>>,
+    /// Live inputs and the first edit of each block.
+    before: Vec<(Live<Range<usize>>, usize)>,
     saved: Vec<Val>,
     /// Instructions to add before a position, or to replace the one that
     /// defines the same value there.
     edits: Vec<(usize, (Val, Inst))>,
-    starts: Vec<usize>,
 }
 
 impl Found {
@@ -311,10 +309,8 @@ impl Found {
                 }
             }
         }
-        self.starts.clear();
-        self.starts.resize(ssa.blocks.len(), 0);
         if self.before.len() < ssa.blocks.len() {
-            self.before.resize_with(ssa.blocks.len(), Live::default);
+            self.before.resize_with(ssa.blocks.len(), Default::default);
         }
     }
 }
@@ -336,11 +332,12 @@ struct Scan<'p, 's> {
 }
 
 impl<'p, 's> Scan<'p, 's> {
-    /// Find the place of each value.
-    fn new(program: &'p mut Program, id: usize, ssa: &'s mut Ssa) -> Self {
+    /// Decide which parameters the function takes, and write the edits.
+    fn run(program: &'p mut Program, id: usize, ssa: &'s mut Ssa) {
         let (mut found, live) = std::mem::take(&mut program.spare);
         found.reset(ssa, &program.layouts);
-        Scan {
+        let sizes = (ssa.repr.len(), ssa.operands.len());
+        let mut scan = Scan {
             program,
             ssa,
             id,
@@ -350,26 +347,21 @@ impl<'p, 's> Scan<'p, 's> {
             kept: 0,
             joined: Cell::default(),
             settled: true,
-        }
-    }
-
-    /// Decide which parameters the function takes, and write the edits.
-    fn run(mut self) -> u128 {
-        let sizes = (self.ssa.repr.len(), self.ssa.operands.len());
+        };
         loop {
-            self.ssa.repr.truncate(sizes.0);
-            self.ssa.operands.truncate(sizes.1);
-            self.function();
-            if matches!(self.program.modes[self.id], Mode::Assumed) {
-                self.mask = u128::MAX;
+            scan.ssa.repr.truncate(sizes.0);
+            scan.ssa.operands.truncate(sizes.1);
+            scan.function();
+            if matches!(scan.program.modes[scan.id], Mode::Assumed) {
+                scan.mask = u128::MAX;
             }
-            if self.settled && self.mask & self.kept == 0 {
+            if scan.settled && scan.mask & scan.kept == 0 {
                 break;
             }
         }
-        rebuild(self.ssa, &self.found.starts, &mut self.found.edits);
-        self.program.spare = (self.found, self.live);
-        self.mask
+        rebuild(scan.ssa, &mut scan.found);
+        scan.program.spare = (scan.found, scan.live);
+        scan.program.modes[id] = Mode::Done(scan.mask);
     }
 
     fn tracked(&self, v: Val) -> bool {
@@ -425,7 +417,7 @@ impl<'p, 's> Scan<'p, 's> {
         self.found.saved.clear();
         self.settled = true;
         for i in (0..self.ssa.blocks.len()).rev() {
-            self.found.starts[i] = self.found.edits.len();
+            self.found.before[i].1 = self.found.edits.len();
             let block = self.ssa.blocks[i].clone();
             self.after(i, block.end);
             let end = wide(block.code.end);
@@ -454,7 +446,7 @@ impl<'p, 's> Scan<'p, 's> {
                 self.live.values.remove(p);
             }
             if i != 0 {
-                self.found.before[i] = self.live.save(&mut self.found.saved);
+                self.found.before[i].0 = self.live.save(&mut self.found.saved);
             }
         }
     }
@@ -462,7 +454,7 @@ impl<'p, 's> Scan<'p, 's> {
     fn after(&mut self, i: usize, end: End) {
         self.live.clear();
         let merge = |live: &mut Live, b: BlockId| {
-            live.merge(&self.found.before[b.index()], &self.found.saved);
+            live.merge(&self.found.before[b.index()].0, &self.found.saved);
         };
         match end {
             End::Return(_) => (),
@@ -484,7 +476,7 @@ impl<'p, 's> Scan<'p, 's> {
     fn repeated(&self, live: &mut Live, header: usize, last: usize) {
         match self.ssa.blocks[header].end {
             End::Branch(_, _, done) => {
-                live.merge(&self.found.before[done.index()], &self.found.saved);
+                live.merge(&self.found.before[done.index()].0, &self.found.saved);
             }
             _ => live.clear(),
         }
@@ -871,12 +863,13 @@ impl<'p, 's> Scan<'p, 's> {
 
 /// Write the blocks with edits after the others. The first has the last
 /// edits.
-fn rebuild(ssa: &mut Ssa, starts: &[usize], edits: &mut Vec<(usize, (Val, Inst))>) {
-    for (i, &start) in starts.iter().enumerate() {
+fn rebuild(ssa: &mut Ssa, found: &mut Found) {
+    let edits = &mut found.edits;
+    for (block, &(_, start)) in ssa.blocks.iter_mut().zip(&found.before) {
         if start == edits.len() {
             continue;
         }
-        let range = ssa.blocks[i].range();
+        let range = block.range();
         let first = ssa.code.len();
         let mut from = range.start;
         for (at, code) in edits.drain(start..).rev() {
@@ -886,6 +879,6 @@ fn rebuild(ssa: &mut Ssa, starts: &[usize], edits: &mut Vec<(usize, (Val, Inst))
             from = at + usize::from(replaces);
         }
         ssa.code.extend_from_within(from..range.end);
-        ssa.blocks[i].code = narrow(first)..narrow(ssa.code.len());
+        block.code = narrow(first)..narrow(ssa.code.len());
     }
 }
