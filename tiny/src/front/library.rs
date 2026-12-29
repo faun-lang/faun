@@ -162,10 +162,10 @@ impl Front<'_, '_> {
 
     pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {
         let values = self.inputs.split_off(base);
-        if self.ssa.inferred {
-            self.ssa
-                .equal
-                .extend(values.windows(2).map(|pair| (pair[0], pair[1])));
+        if !self.ssa.roots.is_empty() {
+            for item in values.windows(2) {
+                self.ssa.same(item[0], item[1]);
+            }
         }
         let len = values.len();
         let item = super::loops::item(t).unwrap_or(t);

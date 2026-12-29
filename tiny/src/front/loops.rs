@@ -6,7 +6,7 @@ use crate::check::{
     TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
     variable,
 };
-use crate::ssa::{Bin, Block, BlockId, End, Host, Inst, Repr, Val};
+use crate::ssa::{Bin, BlockId, Host, Inst, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
 use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
@@ -38,13 +38,11 @@ impl Front<'_, '_> {
     // members need the equalities left by arithmetic in the body.
     pub(super) fn check_bounds(&mut self) -> Option<()> {
         let bounds = &self.ssa.bounds;
-        let mut roots = None;
         for (i, &(a, op, state)) in bounds.iter().enumerate() {
             for &(b, method, other) in &bounds[..i] {
                 if op == method && state != other {
-                    let links = roots.get_or_insert_with(|| self.receivers());
-                    let key = source(links, a);
-                    if key.index() < self.frame.arity && source(links, b) == key {
+                    let key = self.ssa.source(a);
+                    if key.index() < self.frame.arity && self.ssa.source(b) == key {
                         self.types.operand(state, other)?;
                         break;
                     }
@@ -979,7 +977,7 @@ impl Front<'_, '_> {
             TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
                 let method = self.frame.tokens[self.frame.at - 1].kind == CallParen;
                 let x = self.expr(next)?;
-                if method && self.ssa.inferred {
+                if method && !self.ssa.roots.is_empty() {
                     self.ssa.bounds.push((receiver, op, x.1));
                 }
                 self.eat(Comma)?;
@@ -1217,6 +1215,7 @@ impl Front<'_, '_> {
                 // Drop the tentative array allocation just before the loop.
                 self.ssa.remove_last(body.header, dst);
             }
+            self.ssa.same(body.acc.0, x);
             self.ssa.refine(body.acc.0, ty);
             self.ssa.binary(Bin::Add, body.acc.0, x, ty)
         } else if filtered {
@@ -1488,6 +1487,7 @@ impl Front<'_, '_> {
     // The type of a loop's state after a step.
     fn state(&mut self, (slot, start): Value, next: Value) -> Option<Ty> {
         let (t, link) = self.either((slot, start), next)?;
+        self.ssa.same(slot, next.0);
         self.ssa.refine(slot, t);
         self.with_items(slot, t, link);
         Some(t)
@@ -1566,75 +1566,4 @@ impl Front<'_, '_> {
         let (id, t) = self.instance(def, &mut types)?;
         self.invoke(id, t, base)
     }
-}
-
-fn source(links: &[Val], mut v: Val) -> Val {
-    while v != Val::NONE && links[v.index()] != v {
-        v = links[v.index()];
-    }
-    v
-}
-
-impl Front<'_, '_> {
-    // A numeral can take the type of a parameter. A concrete operand
-    // fixes that type, so calls on it can use separate instantiations.
-    fn receivers(&self) -> Vec<Val> {
-        let ssa = self.ssa.ssa();
-        let mut links = vec![Val::NONE; ssa.repr.len()];
-        for v in ssa.blocks.iter().flat_map(Block::params) {
-            links[v.index()] = v;
-        }
-        for &(v, inst) in &ssa.code {
-            match inst {
-                Inst::Num(_) | Inst::Numeral(..) | Inst::Read(..)
-                    if matches!(ssa.repr[v.index()], Repr::NUMERAL | Repr::PENDING) =>
-                {
-                    links[v.index()] = v;
-                }
-                Inst::Length(list) if list.index() < self.frame.arity => links[v.index()] = v,
-                Inst::Binary(Bin::To | Bin::Shl | Bin::Shr | Bin::Sqrt, _, _) => (),
-                // The loop counter is a machine word even for n.times.
-                Inst::Binary(Bin::Lt, i, _) if ssa.repr[i.index()] == Repr::WORD => (),
-                // Counting adds a predicate to a word without equating them.
-                Inst::Binary(Bin::Add, x, y) if ssa.repr[y.index()] == Repr::BOOL => {
-                    links[v.index()] = x;
-                }
-                Inst::Binary(op, x, y) => {
-                    let root = connect(&mut links, x, y);
-                    if !op.compares() {
-                        links[v.index()] = root;
-                    }
-                }
-                _ => (),
-            }
-        }
-        for block in &ssa.blocks {
-            if let End::Jump(to, args) = block.end {
-                for (param, &arg) in ssa.blocks[to.index()].params().zip(ssa.args(args)) {
-                    connect(&mut links, param, arg);
-                }
-            }
-        }
-        for &(x, y) in &self.ssa.equal {
-            connect(&mut links, x, y);
-        }
-        links
-    }
-}
-
-fn connect(links: &mut [Val], x: Val, y: Val) -> Val {
-    let x = source(links, x);
-    let y = source(links, y);
-    let root = if x.max(y) == Val::NONE {
-        Val::NONE
-    } else {
-        x.min(y)
-    };
-    if x != Val::NONE {
-        links[x.index()] = root;
-    }
-    if y != Val::NONE {
-        links[y.index()] = root;
-    }
-    root
 }

@@ -1210,10 +1210,10 @@ impl<'a> Front<'a, '_> {
     }
 
     fn concrete_call(&mut self, d: Def, base: usize) {
-        if self.ssa.inferred && d.concrete() {
-            self.ssa
-                .equal
-                .extend(self.inputs[base..].iter().map(|&v| (v, Val::NONE)));
+        if !self.ssa.roots.is_empty() && d.concrete() {
+            for &v in &self.inputs[base..] {
+                self.ssa.fixed(v);
+            }
         }
     }
     pub(super) fn dispatch(
@@ -1390,7 +1390,16 @@ impl Front<'_, '_> {
             }
         }
         let ty = self.types.open(ty);
-        Some((self.ssa.binary(op, a.0, b.0, ty), ty))
+        let v = self.ssa.binary(op, a.0, b.0, ty);
+        if !self.ssa.roots.is_empty() {
+            if !matches!(op, Bin::Shl | Bin::Shr) {
+                self.ssa.same(a.0, b.0);
+            }
+            if !op.compares() {
+                self.ssa.roots[v.index()] = a.0;
+            }
+        }
+        Some((v, ty))
     }
 
     // Leave a result that isn't small to the running program.

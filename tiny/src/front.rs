@@ -817,7 +817,9 @@ impl<'a, 's> Front<'a, 's> {
         let members = self.members.len();
         let (file, d) = self.definition(self.instances[id].def);
         self.begin_function(id, file, d)?;
-        self.ssa.inferred = id != 0 && d.signature == 0 && !file.in_library();
+        if id != 0 && d.signature == 0 && !file.in_library() {
+            self.ssa.roots.extend((0..self.frame.arity).map(Val::new));
+        }
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,

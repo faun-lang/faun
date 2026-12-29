@@ -14,9 +14,8 @@ use std::iter::once;
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
     ssa: Ssa,
-    pub(crate) inferred: bool,
-    /// Equal types in the source. NONE fixes a type in the body.
-    pub(crate) equal: Vec<(Val, Val)>,
+    /// Values with the same source type share a root. NONE means concrete.
+    pub(crate) roots: Vec<Val>,
     /// Receiver, member and state of a traversal in an inferred signature.
     pub(crate) bounds: Vec<(Val, crate::standard::Op, Ty)>,
     /// Values whose types the checker still has to decide.
@@ -90,7 +89,7 @@ impl Builder {
         ssa.constant = constant;
         self.open.clear();
         self.bounds.clear();
-        self.equal.clear();
+        self.roots.clear();
         self.records.clear();
         self.word = None;
         self.taken = None;
@@ -101,10 +100,30 @@ impl Builder {
         self.start();
     }
 
-    /// A concrete argument can settle a receiver even if we drop the call.
+    pub(crate) fn source(&self, mut v: Val) -> Val {
+        while v != Val::NONE && self.roots[v.index()] != v {
+            v = self.roots[v.index()];
+        }
+        v
+    }
+
     pub(crate) fn fixed(&mut self, v: Val) {
-        if self.inferred {
-            self.equal.push((v, Val::NONE));
+        self.same(v, Val::NONE);
+    }
+
+    pub(crate) fn same(&mut self, x: Val, y: Val) {
+        if !self.roots.is_empty() {
+            let a = self.source(x);
+            let b = self.source(y);
+            if a != b {
+                if b == Val::NONE {
+                    self.roots[a.index()] = b;
+                } else if a == Val::NONE {
+                    self.roots[b.index()] = a;
+                } else {
+                    self.roots[a.max(b).index()] = a.min(b);
+                }
+            }
         }
     }
 
@@ -207,6 +226,13 @@ impl Builder {
         let value = Val::new(self.ssa.repr.len());
         let repr = self.layout(value, ty);
         self.ssa.repr.push(repr);
+        if !self.roots.is_empty() {
+            self.roots.push(if ty == NUM || ty > LAST {
+                value
+            } else {
+                Val::NONE
+            });
+        }
         value
     }
 
@@ -478,8 +504,7 @@ impl Builder {
         }));
         ssa.code.truncate(mark);
         ssa.repr.truncate(ssa.repr.len() - values.len());
-        // A conversion can leave a type constraint on a folded literal.
-        self.equal.retain(|(v, _)| v.index() < ssa.repr.len());
+        self.roots.truncate(ssa.repr.len());
         let end = narrow(ssa.literals.len());
         Some(self.bind(Inst::Literal(start, end), ty))
     }
@@ -614,6 +639,13 @@ impl Builder {
         let right = self.ssa.blocks.len() - 1;
         debug_assert_eq!(a.len(), b.len());
         let join = self.open_block(narrow(a.len()));
+        if !self.roots.is_empty() {
+            for (i, (x, y)) in a.range().zip(b.range()).enumerate() {
+                let left = self.ssa.operands[x];
+                self.same(left, self.ssa.operands[y]);
+                self.roots[self.ssa.repr.len() - a.len() + i] = left;
+            }
+        }
         if test != Val::NONE {
             self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
         }
@@ -742,8 +774,11 @@ impl Builder {
         let args = self.arguments(once(zero).chain(carried.clone().into_iter().map(|c| c.0)));
         self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
         let index = self.value(U64);
-        for (_, ty) in carried {
-            self.value(ty);
+        for (value, ty) in carried {
+            let slot = self.value(ty);
+            if !self.roots.is_empty() {
+                self.roots[slot.index()] = value;
+            }
         }
         let header = self.open_block(narrow(args.len()));
         let test = self.binary(Bin::Lt, index, bound, BOOL);
