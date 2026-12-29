@@ -166,7 +166,7 @@ impl Code {
         let amount = match (op, b) {
             (Bin::Shl | Bin::Shr, Loc::Num(n)) if n.cast_unsigned() < BITS => n.cast_unsigned(),
             (Bin::Shl | Bin::Shr, _) => {
-                return self.call_with(result, routine.into(), &[left, right], C);
+                return self.call_with(result, routine.into(), &[left, right], C, None);
             }
             _ => 0,
         };

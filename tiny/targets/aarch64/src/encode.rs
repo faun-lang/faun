@@ -66,7 +66,10 @@ pub(super) const fn shifted_right_signed(op: u32, n: u32) -> u32 {
 pub(super) const LOAD: u32 = 0xf940_0000;
 pub(super) const STORE: u32 = 0xf900_0000;
 pub(super) const LOAD_HALF: u32 = 0xb940_0000;
+pub(super) const LOAD_SHORT: u32 = 0x7940_0000;
 pub(super) const LOAD_BYTE: u32 = 0x3940_0000;
+pub(super) const STORE_HALF: u32 = 0xb900_0000;
+pub(super) const STORE_SHORT: u32 = 0x7900_0000;
 pub(super) const STORE_BYTE: u32 = 0x3900_0000;
 pub(super) const LOAD_DOUBLE: u32 = 0xfd40_0000;
 pub(super) const STORE_DOUBLE: u32 = 0xfd00_0000;

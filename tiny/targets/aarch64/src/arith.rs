@@ -218,7 +218,7 @@ impl Code {
         let (x, y) = (self.homes.loc(a), self.homes.loc(b));
         // The quotient of the smallest number by -1 isn't small.
         if signed && quotient && !matches!(y, Loc::Num(1..)) {
-            return self.call_with(v, routine.into(), &[a, b], C);
+            return self.call_with(v, routine.into(), &[a, b], C, None);
         }
         let reg = self.apart(v, x, y);
         self.give(v, reg);

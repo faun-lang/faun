@@ -59,13 +59,67 @@ table:
   cmovz \to, rdi
 .endm
 
+# Routines for lists of any type take the size of an item in r8, and keep it.
 host_start:
+# Compare words from the end. Up to seven bytes are left at the start.
 equal_words:
   mov rcx, [rdi]
-  inc rcx
+  cmp rcx, [rsi]
+  jne 3f
+  imul rcx, r8
+1:
+  sub rcx, 8
+  jb 2f
+  mov rax, [rdi+rcx+8]
+  cmp rax, [rsi+rcx+8]
+  je 1b
+  jmp 3f
+2:
+  neg ecx
+  shl ecx, 3
+  cmp ecx, 64
+  je 4f
+  mov rax, [rdi+8]
+  xor rax, [rsi+8]
+  shl rax, cl
+  jz 4f
+3:
   xor eax, eax
-  repe cmpsq
-  sete al
+  ret
+4:
+  mov eax, 1
+  ret
+
+# Write the item in rdx at rdi.
+put_item:
+  cmp r8d, 4
+  jbe 1f
+  mov [rdi], rdx
+  ret
+1:
+  je 1f
+  cmp r8d, 2
+  je 2f
+  mov [rdi], dl
+  ret
+2:
+  mov [rdi], dx
+  ret
+1:
+  mov [rdi], edx
+  ret
+
+# Copy rcx items from rsi to rdi. This also changes rdx.
+copy_items:
+  imul rcx, r8
+  mov edx, ecx
+  shr rcx, 3
+  rep movsq
+  mov ecx, edx
+  and ecx, 7
+  jz 1f
+  rep movsb
+1:
   ret
 
 # Large numbers can be equal at different addresses.
@@ -109,6 +163,7 @@ floor:
 # Both stable sorts move indices between two buffers, then gather the
 # original values once. r12 points to the callback's keys.
 sort_indices:
+  mov r8d, 8
   mov rbx, rdi
   lea r12, [rsi+8]
   mov rsi, [rdi]
@@ -146,6 +201,7 @@ sort_numbers:
 sort:
   cmp qword ptr [rdi], 1
   jbe copy_list
+  push r8
   call sort_indices
   sub rsp, 2048
   mov r8d, 8
@@ -185,16 +241,24 @@ sort:
   jnz 2b
   add rsp, 2048
 gather:
+  pop r8
+1:
   dec rcx
   mov rdx, [r10+rcx*8]
-  mov rax, [rbx+rdx*8+8]
-  mov [r11+rcx*8], rax
-  jnz gather
+  imul rdx, r8
+  mov rdx, [rbx+rdx+8]
+  mov rdi, rcx
+  imul rdi, r8
+  add rdi, r11
+  call put_item
+  test rcx, rcx
+  jnz 1b
   lea rax, [r11-8]
   ret
 
 # Merge ever longer runs when some keys have more than one word.
 merge_sort:
+  push r8
   call sort_indices
   mov r8d, 1
 2:
@@ -264,16 +328,16 @@ compare_f64:
 
 # Detach all allocations of this initializer, including lists inside records.
 # Like image literals they must be copied before any destructive update.
-# The collector finds them through their sizes, which nothing else reads.
+# The collector finds them through their links, which have all three low bits.
 freeze:
   mov rcx, [r15+recent]
   mov qword ptr [r15+recent], 0
 1:
   jrcxz 2f
   mov rdx, [rcx-8]
-  mov qword ptr [rcx-8], -1
   mov rdi, [r15+frozen]
-  mov [rcx-16], rdi
+  or rdi, 7
+  mov [rcx-8], rdi
   mov [r15+frozen], rcx
   mov rcx, rdx
   and rcx, -8
@@ -297,9 +361,10 @@ trim:
 sublist:
   cmp rsi, [rdi]
   cmova rsi, [rdi]
-  lea r12, [rdi+rsi*8+8]
   mov rax, [rdi]
   sub rax, rsi
+  imul rsi, r8
+  lea r12, [rdi+rsi+8]
   cmp rdx, rax
   cmovb rax, rdx
   mov rsi, rax
@@ -308,8 +373,7 @@ copy_range:
   add rdi, 8
   mov rsi, r12
   mov rcx, r13
-  rep movsq
-  ret
+  jmp copy_items
 
 rotate_right:
   mov eax, edi
@@ -317,6 +381,7 @@ rotate_right:
   ror eax, cl
   ret
 hex_text:
+  mov r8d, 8
   mov r12, rdi
   mov rsi, [rdi]
   add rsi, rsi
@@ -432,6 +497,7 @@ large_decimal:
   push rdi
   imul rsi, [rdi], 20
   inc rsi
+  mov r8d, 8
   call array
   mov r9, rax
   pop rdi
@@ -469,6 +535,7 @@ sign:
   cmp r9, 1
   jne 1f
   mov rsi, rdx
+  mov r8d, 8
   call array
   mov rdx, r13
 1:
@@ -645,34 +712,55 @@ sign_fixed:
   mov r9, r12
   jmp sign
 
-# Word arrays store the allocation size, previous array and element count.
+# Fill a word with copies of a small item first.
 repeat_word:
   mov r12, rdi
   call array
   mov rax, r12
+  mov ecx, r8d
+1:
+  shl ecx, 3
+  cmp ecx, 64
+  jae 2f
+  mov rdx, rax
+  shl rdx, cl
+  or rax, rdx
+  shr ecx, 2
+  jmp 1b
+2:
   add rdi, 8
   mov rcx, r13
+  imul rcx, r8
+  add rcx, 7
+  shr rcx, 3
   rep stosq
   mov rax, [r15+recent]
   ret
 
+# A list has the size of its allocation, the previous allocation, its length
+# and the items. Allocate one for rsi items.
 array:
-  cmp rsi, 125
+  mov rdi, rsi
+  imul rsi, r8
+  jo failed
+# The same for rsi bytes of items, with the length in rdi.
+array_bytes:
+  cmp rsi, 1000
   ja 1f
   # Round the 24-byte header and payload up to a power of two.
-  mov rdi, rsi
-  lea rcx, [rsi*8+23]
+  lea rcx, [rsi+23]
   bsr rcx, rcx
   mov esi, 2
   shl esi, cl
   jmp record
 1:
-  mov r13, rsi
+  mov r13, rdi
   mov rax, rsi
-  shr rax, 59
+  shr rax, 62
   jnz failed
-  lea rsi, [24+4095+rsi*8]
-  and rsi, -4096  # Reuse all words in the last mapped page.
+  # An item at the end can be read as a word.
+  lea rsi, [24+8+4095+rsi]
+  and rsi, -4096
   mov rdi, [r15+large]
   test rdi, rdi
   jz 1f
@@ -789,7 +877,7 @@ flatten:
   mov rsi, [rbx]
   mov rcx, [rsi]
   add rsi, 8
-  rep movsq
+  call copy_items
   add rbx, 8
   jmp 3b
 4:
@@ -826,7 +914,9 @@ writable:
 set_word:
   call writable
   jae 1f
-  mov [rax+rsi*8+8], rdx
+  imul rsi, r8
+  lea rdi, [rax+rsi+8]
+  jmp put_item
 1:
   ret
 
@@ -835,10 +925,17 @@ swap:
   jae 1f
   cmp rdx, [rax]
   jae 1f
-  mov rcx, [rax+rsi*8+8]
-  mov rdi, [rax+rdx*8+8]
-  mov [rax+rsi*8+8], rdi
-  mov [rax+rdx*8+8], rcx
+  imul rsi, r8
+  imul rdx, r8
+  lea rsi, [rax+rsi+8]
+  lea r9, [rax+rdx+8]
+  mov rcx, [rsi]
+  mov rdx, [r9]
+  mov rdi, rsi
+  call put_item
+  mov rdi, r9
+  mov rdx, rcx
+  jmp put_item
 1:
   ret
 
@@ -895,7 +992,9 @@ grow:
   mov rcx, [rdi]
   add rsi, rcx
   base_of r12
-  lea rax, [rdi+rsi*8+24]
+  mov rax, rsi
+  imul rax, r8
+  lea rax, [rdi+rax+24]
   sub rax, r12
   cmp rax, [r12-16]
   ja 1f
@@ -904,7 +1003,8 @@ grow:
   mov [r12], rax  # The collector reads this far.
   mov [rdi], rsi
   mov rax, rdi
-  lea rdi, [rdi+rcx*8+8]
+  imul rcx, r8
+  lea rdi, [rdi+rcx+8]
   ret
 1:
   mov r14, rsi
@@ -918,8 +1018,7 @@ copy_prefix:
   add rdi, 8
   lea rsi, [r12+8]
   mov rcx, [r12]
-  rep movsq
-  ret
+  jmp copy_items
 
 append:
   mov rbx, rsi
@@ -941,8 +1040,8 @@ append:
   mov esi, 1
   call grow
 3:
-  mov [rdi], rbx
-  ret
+  mov rdx, rbx
+  jmp put_item
 cons:
   push rdi
   push 1
@@ -967,8 +1066,7 @@ concat:
 copy_right:
   mov rcx, [rbx]
   lea rsi, [rbx+8]
-  rep movsq
-  ret
+  jmp copy_items
 # A list without its first rsi items. Without 0 items it's the same list.
 # The rest of a private list becomes a view. A copy leaves room for the header
 # of one, to drop more items from it later.
@@ -976,9 +1074,10 @@ suffix:
   mov rax, rdi
   test rsi, rsi
   jz 5f
-  lea r12, [rdi+rsi*8+8]
   mov rbx, [rdi]
   sub rbx, rsi
+  imul rsi, r8
+  lea r12, [rdi+rsi+8]
   cmp byte ptr [r15+views], 0
   je 4f
   test byte ptr [rdi-8], 4
@@ -987,15 +1086,19 @@ suffix:
   lea rax, [r12-8]
   cmp rcx, rdi
   jne 3f
-  cmp rsi, 3
+  cmp rsi, 24
   jae 3f
 2:
-  lea rsi, [rbx+3]
-  call array
+  mov rsi, rbx
+  imul rsi, r8
+  add rsi, 24
+  mov rdi, rsi
+  shr rdi, 3  # The collector reads this far.
+  call array_bytes
   lea rdi, [rax+32]
   mov rsi, r12
   mov rcx, rbx
-  rep movsq
+  call copy_items
   mov rcx, rax
   add rax, 24
 3:
@@ -1073,8 +1176,10 @@ record:
 keep:
   cmp rdi, -1
   je 4f
-  cmp qword ptr [rdi-8], -1
-  je 4f
+  mov al, [rdi-8]
+  not al
+  test al, 7
+  jz 4f
   base_of rcx
   or byte ptr [rcx-8], 1
   cmp esi, 1
@@ -1127,6 +1232,7 @@ from_ascii:
 
 # Split left to right without overlap. Keep empty fields, including the last.
 split_text:
+  mov r8d, 8
   mov rbx, rsi
   mov rsi, [rdi]
   lea r12, [rdi+8]
@@ -1174,6 +1280,7 @@ split_text:
 read_all:
   mov [rdi], rsi
 read_line:
+  mov r8d, 8
   push rdi
   xor esi, esi
   call array

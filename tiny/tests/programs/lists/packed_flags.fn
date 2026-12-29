@@ -1,0 +1,39 @@
+# Operations on lists of small items, whose length isn't a whole number of words.
+
+show : List(Bool) -> Str
+show(xs) -> xs.map(|x| if x then "#" else ".").join("")
+
+flags : Nat -> List(Bool)
+flags(n) -> List.range(n).map(|i| i % 3 == 0)
+
+queue : (List(Bool), Nat, Nat) -> Nat
+queue(_, 0, count) -> count
+queue([x, *rest], n, count) ->
+  queue(rest.append(!x).append(x), n - 1, if x then count + 1 else count)
+queue([], _, count) -> count
+
+main!(h) -> h.run!(|{args}| (
+  n = args.size() + 12
+  xs = flags(n)
+  long = flags(1000 * n)
+  shared = [xs, xs.set(1, True), xs.append(True), [False, *xs]]
+  changed = long.set(4097, True).swap(0, 8191).append(True)
+  [
+    show(xs),
+    show(xs.concat(xs).concat(flags(5))),
+    show(xs.drop(1)),
+    show(xs.drop(9).append(True)),
+    show(xs.slice(3, 7)),
+    show([True, *xs]),
+    show(xs.swap(0, n - 1)),
+    show(List.repeat(True, n)),
+    show(List.repeat(False, n).set(n, True)),
+    show(shared.flat_map(|row| row)),
+    show(xs.sort_on(|x| if x then 0 else 1)),
+    show(long.sort_on(|x| if x then 0 else 1).slice(4330, 9)),
+    "${xs == flags(n)} ${xs == flags(n).set(n - 1, True)} ${xs == flags(n + 1)}",
+    "${long == flags(1000 * n)} ${long == changed} ${changed.count(|x| x)}",
+    "${changed.size()} ${long.concat(changed).keep_if(|x| x).size()}",
+    "${queue(xs, 5000, 0)}",
+  ].join("\n")
+))

@@ -11,14 +11,19 @@ mod x86;
 use crate::elf::{BASE, HEADERS, headers};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
-    Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, narrow, wide,
+    Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, literal, narrow, wide,
 };
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
-use x86::{LEA, LOAD, LOAD_DOUBLE, R14, R15, RAX, Rm, STORE, STORE_DOUBLE};
+use x86::{
+    LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, Rm, STORE, STORE_BYTE,
+    STORE_DOUBLE,
+};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 6;
+/// Where a routine takes the size of an item.
+const STRIDE: u8 = REGS[ARGS - 1];
 const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Xmm(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const HEAP_WORDS: i32 = 15;
@@ -193,26 +198,39 @@ impl Code {
     }
 
     // Read memory into a value's home.
-    fn load(&mut self, v: Val, from: Rm) {
+    fn load(&mut self, v: Val, from: Rm, size: u8) {
         if let Loc::Xmm(x) = self.homes.loc(v) {
             return self.sse(0xf2, LOAD_DOUBLE, x, from);
         }
         let r = self.output(v);
         self.give(v, r);
-        self.op(LOAD, r, from);
+        let (rex, opcode) = match size {
+            1 => (0x40, LOAD_BYTE),
+            2 => (0x40, LOAD_SHORT),
+            4 => (0x40, LOAD),
+            _ => (0x48, LOAD),
+        };
+        self.encode(rex, opcode, r, from);
     }
 
-    // The address of an item, once `locate` has run. Items follow the length word.
-    fn item(&self, list: Val, index: Val) -> Rm {
+    // Where an item is, once `locate` has run, and its size. Items follow the
+    // length word, which has index -1.
+    fn item(&self, list: Val, index: Val) -> (Rm, u8) {
+        let size = self.stride(list);
         let list = self.input(list, RAX);
-        if let Loc::Num(n @ 0..1024) = self.homes.loc(index) {
-            return Rm::Mem(list, 8 + 8 * n);
+        match self.homes.loc(index) {
+            Loc::Num(-1) => (Rm::Mem(list, 0), 8),
+            Loc::Num(n @ 0..1024) => (Rm::Mem(list, 8 + i32::from(size) * n), size),
+            _ => (Rm::Index(list, self.input(index, R14), size, 8), size),
         }
-        Rm::Index(list, self.input(index, R14), 3, 8)
+    }
+
+    fn stride(&self, list: Val) -> u8 {
+        self.homes.ty(list).stride()
     }
 
     fn locate(&mut self, list: Val, index: Val) {
-        if !matches!(self.homes.loc(index), Loc::Num(0..1024)) {
+        if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
             self.fetch(index, R14);
         }
         self.fetch(list, RAX);
@@ -221,24 +239,37 @@ impl Code {
     fn read(&mut self, list: Val, index: Val, result: Val) {
         self.homes.read(list, 0);
         self.homes.read(index, 0);
-        self.load(result, self.item(list, index));
+        let (from, size) = self.item(list, index);
+        self.load(result, from, size);
         self.locate(list, index);
+    }
+
+    fn put_item(&mut self, r: u8, to: Rm, size: u8) {
+        match size {
+            1 => self.encode(0x40, STORE_BYTE, r, to),
+            2 => {
+                self.encode(0x40, STORE, r, to);
+                self.put([0x66]);
+            }
+            4 => self.encode(0x40, STORE, r, to),
+            _ => self.op(STORE, r, to),
+        }
     }
 
     fn store(&mut self, list: Val, index: Val, item: Val) {
         for input in [list, index, item] {
             self.homes.read(input, 0);
         }
-        let to = self.item(list, index);
+        let (to, size) = self.item(list, index);
         match self.homes.loc(item) {
             Loc::Xmm(x) => self.sse(0xf2, STORE_DOUBLE, x, to),
-            Loc::Reg(r) => self.op(STORE, r, to),
-            Loc::Num(n) => {
+            Loc::Reg(r) => self.put_item(r, to, size),
+            Loc::Num(n) if size == 8 => {
                 self.put(n.to_le_bytes());
                 self.op(0xc7, 0, to);
             }
             _ => {
-                self.op(STORE, RAX, Rm::Mem(R14, 0));
+                self.put_item(RAX, Rm::Mem(R14, 0), size);
                 self.fetch(item, RAX);
                 self.op(LEA, R14, to);
             }
@@ -323,12 +354,12 @@ impl Code {
 
     // Return, or replace a call by a jump. Give back the code that comes before.
     fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
-        if let Some((before, target, args)) = tail(f, code, results) {
+        if let Some((before, target, args, stride)) = tail(f, code, results) {
             self.external(0xe9, target);
             if self.frame {
                 self.put([0xc9]);
             }
-            self.arguments(args, target < HOST);
+            self.arguments(args, target < HOST, stride);
             return before;
         }
         self.put([0xc3]);
@@ -350,7 +381,10 @@ impl Code {
         code
     }
 
-    fn arguments(&mut self, args: &[Val], native: bool) {
+    fn arguments(&mut self, args: &[Val], native: bool, stride: Option<u8>) {
+        if let Some(size) = stride {
+            self.number(STRIDE, size.into());
+        }
         for (i, &x) in args.iter().enumerate() {
             let to = argument(i, native && self.homes.double(x));
             let from = self.homes.read(x, to.register().unwrap_or(0));
@@ -491,10 +525,11 @@ impl Code {
             Inst::Share(x, parent, own, outer) => self.share((x, own), (parent, outer)),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
-                self.call(value, target.index(), f.args(args), WORDS | DOUBLES);
+                self.call(value, target.index(), f.args(args), WORDS | DOUBLES, None);
             }
             Inst::Host(routine, args) => {
-                self.call(value, host(routine), f.args(args), changes(routine));
+                let (args, stride) = (f.args(args), f.stride(code[index]));
+                self.call(value, host(routine), args, changes(routine), stride);
             }
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
@@ -503,9 +538,9 @@ impl Code {
             Inst::Third => self.copy(home, RESULTS[2]),
             Inst::Global(slot) => {
                 let offset = -8 * (HEAP_WORDS + i32::from(slot));
-                self.load(value, Rm::Mem(R15, offset));
+                self.load(value, Rm::Mem(R15, offset), 8);
             }
-            Inst::Argc => self.load(value, Rm::Mem(R15, 0)),
+            Inst::Argc => self.load(value, Rm::Mem(R15, 0), 8),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
             Inst::Length(base) => self.load_field(value, base, 0),
             Inst::Record(fields, mask) => {
@@ -559,13 +594,12 @@ impl Code {
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
         self.homes.read(base, 0);
         let from = Rm::Mem(self.input(base, RAX), offset);
-        if self.homes.ty(value) == Repr::HALF {
-            let r = self.output(value);
-            self.give(value, r);
-            self.encode(0x40, LOAD, r, from);
+        let size = if self.homes.ty(value) == Repr::HALF {
+            4
         } else {
-            self.load(value, from);
-        }
+            8
+        };
+        self.load(value, from, size);
         self.fetch(base, RAX);
     }
 
@@ -573,14 +607,17 @@ impl Code {
         let reg = self.output(value);
         self.give(value, reg);
         if matches!(inst, Inst::Literal(..)) {
-            self.data.extend((-1i64).to_le_bytes()); // read-only list
-        } else if self.homes.ty(value).exact() {
+            let size = self.stride(value);
+            let at = literal(&mut self.data, words, size);
+            return self.op(LEA, reg, Rm::Image(at));
+        }
+        if self.homes.ty(value).exact() {
             self.put([62]);
             self.encode(0x48, 0x0fba, 5, Rm::Reg(reg)); // bts reg,62 tags a positive pointer
         } else {
             return self.number(reg, words[0]);
         }
-        self.op(LEA, reg, Rm::Image);
+        self.op(LEA, reg, Rm::Image(self.data.len()));
         self.data.extend(words.len().to_le_bytes());
         for word in words {
             self.data.extend(word.to_le_bytes());
@@ -612,7 +649,7 @@ impl Code {
         }
     }
 
-    fn call(&mut self, v: Val, target: usize, args: &[Val], changed: u32) {
+    fn call(&mut self, v: Val, target: usize, args: &[Val], changed: u32, stride: Option<u8>) {
         let saved = self.homes.held() & changed;
         self.give(v, RAX);
         self.restore(saved);
@@ -622,7 +659,7 @@ impl Code {
             self.group(0, Rm::Reg(4), size);
         }
         self.external(0xe8, target);
-        self.arguments(registers, target < HOST);
+        self.arguments(registers, target < HOST, stride);
         for &x in stack {
             if let loc @ Loc::Slot(_) = self.homes.read(x, 0) {
                 self.encode(0x40, 0xff, 6, self.rm(loc));
@@ -687,7 +724,11 @@ fn arrive(homes: &mut Homes, first: Val, values: &[Val], used: u32, arrivals: &m
 }
 
 // Find a call whose results the function returns unchanged.
-fn tail<'a>(f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Option<(Insts<'a>, usize, &'a [Val])> {
+fn tail<'a>(
+    f: &'a Ssa,
+    code: Insts<'a>,
+    results: &[Val],
+) -> Option<(Insts<'a>, usize, &'a [Val], Option<u8>)> {
     let mut last = code
         .iter()
         .enumerate()
@@ -710,7 +751,7 @@ fn tail<'a>(f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Option<(Insts<'a>, 
         _ => return None,
     };
     (v == results[0] && args.len() <= f.arity().max(ARGS))
-        .then(|| (&code[..i], target, f.args(args)))
+        .then(|| (&code[..i], target, f.args(args), f.stride((v, inst))))
 }
 
 // Follow joins that only forward their values.

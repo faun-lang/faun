@@ -4,7 +4,8 @@
 // The first argument of each routine is the heap, which compiled code keeps in
 // x28. The program's stack ends where it starts. Everything else is a 64-bit
 // word. A list points to its length, and its items follow. The word before holds
-// the previous allocation, and the one before that the size in bytes.
+// the previous allocation, and the one before that the size in bytes. Routines
+// for lists of any type take the bytes per item as their last argument.
 typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
@@ -61,12 +62,15 @@ COLD __attribute__((noreturn)) void failed(void) { exit_program(NULL, 1); }
 
 // The compiler doesn't use vectors by itself, because it could need constants
 // for them outside the code.
-typedef u64 Words4 __attribute__((vector_size(32), aligned(8)));
+typedef u64 Words4 __attribute__((vector_size(32), aligned(1)));
 
-// The two ranges can't overlap.
-static inline void copy(u64 *to, const u64 *from, u64 n) {
-  for (; n >= 4; n -= 4, to += 4, from += 4) *(Words4 *)to = *(const Words4 *)from;
-  while (n--) *to++ = *from++;
+// Copy a number of bytes. The two ranges can't overlap.
+static inline void copy(void *to, const void *from, u64 n) {
+  u8 *a = to;
+  const u8 *b = from;
+  for (; n >= 32; n -= 32, a += 32, b += 32) *(Words4 *)a = *(const Words4 *)b;
+  for (; n >= 8; n -= 8, a += 8, b += 8) *(u64 *)a = *(const u64 *)b;
+  while (n--) *a++ = *b++;
 }
 static inline void fill(u64 *to, u64 value, u64 n) {
   Words4 values = {value, value, value, value};

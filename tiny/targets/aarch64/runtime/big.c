@@ -215,7 +215,7 @@ static Division divide(Heap *h, u64 left, u64 right) {
   u64 length = n < m ? 1 : n - m + 2;
   u64 *quotient = zeros(h, length), *rest = zeros(h, n + m + 1);
   if (n < m) {
-    copy(rest + 1, a.digits + 1, n);
+    copy(rest + 1, a.digits + 1, 8 * n);
   } else {
     u64 *by = words(h, m + 1), bits = __builtin_clzll(b.digits[m]);
     shift_digits(by, b.digits, m, bits);
@@ -372,7 +372,7 @@ static u8 *write_number(Heap *h, u64 number, u8 **end) {
   u64 n = count(&a);
   reserve(h, 4 * n + 3);
   u64 *start = words(h, n), *digits = start, *text = words(h, 3 * n + 1);
-  copy(digits + 1, a.digits + 1, n);
+  copy(digits + 1, a.digits + 1, 8 * n);
   u8 *at = *end = (u8 *)(text + 3 * n + 2);
   while (1) {
     u64 rest = 0;

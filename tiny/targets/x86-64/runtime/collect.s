@@ -63,6 +63,7 @@ mark:
 1:
   mov byte ptr [r15+traced], 1
   mov esi, 1
+  mov r8d, 8
   call array
   mov rcx, [r15+total]
   add rcx, 4096
@@ -348,12 +349,10 @@ collect:
   mov rdi, [r15+frozen]
   jmp 2f
 1:
-  push [rdi-16]
-  lea rsi, [rdi+8]
-  mov r10, [rdi]
-  lea r10, [rsi+r10*8]
-  call visit
-  pop rdi
+  mov [rbp], rdi
+  add rbp, 8
+  mov rdi, [rdi-8]
+  and rdi, -8
 2:
   test rdi, rdi
   jnz 1b
@@ -376,8 +375,12 @@ collect:
   mov r10, [rsi-16]
   cmp r10, 4096
   jb 3f
-  mov r10, [rsi]  # Skip the unused end of a list.
+  # Skip the unused end of a list. One with more items than words has no
+  # pointers.
+  mov r10, [rsi]
   lea r10, [r10*8+24]
+  cmp r10, [rsi-16]
+  ja 1b
 3:
   lea r10, [rsi+r10-16]
 4:

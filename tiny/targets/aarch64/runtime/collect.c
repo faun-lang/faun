@@ -39,7 +39,7 @@ ROUTINE u64 *mark(Heap *h) {
   // Only a previous loop can have left garbage past its last trace.
   if (h->traced) collects(h);
   h->traced = 1;
-  u64 *list = array(h, 1);
+  u64 *list = array(h, 1, 8);
   list[1] = h->total + 4096;
   return list;
 }
@@ -208,9 +208,7 @@ COLD void collect(Heap *h) {
   visit_all(&m, stack, (u64 *)h);
   visit_all(&m, at(h, GLOBALS), (u64 *)at(h, GLOBALS) + h->constants);
   // A constant's lists can contain the only pointer to a cell.
-  for (u64 *list = h->frozen; list; list = (u64 *)*size_of(list)) {
-    visit_all(&m, list + 1, list + 1 + *list);
-  }
+  for (u64 *list = h->frozen; list; list = previous(*link_of(list))) *m.pending++ = list;
   while (m.pending > (u64 **)at(h, VISIT)) {
     u64 *next = *--m.pending, offset = (u64)next - (u64)at(h, CELLS);
     if (offset < m.cells) {
@@ -218,7 +216,8 @@ COLD void collect(Heap *h) {
       visit_all(&m, next + 1, next + size / 8);
     } else if (*size_of(next) < SMALL_MAX) {
       visit_all(&m, next, next + *size_of(next) / 8 - HEADER);
-    } else {  // Skip the unused end.
+    } else if (*next * 8 + LIST_HEADER <= *size_of(next)) {
+      // Skip the unused end. A list with more items than words has no pointers.
       visit_all(&m, next + 1, next + 1 + *next);
     }
   }

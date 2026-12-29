@@ -142,7 +142,7 @@ impl Code {
                 return self.op(LEA, r, Rm::Mem(left, n));
             }
             (Bin::Add, Loc::Reg(left), Loc::Reg(right)) if left != r && b == Loc::Reg(right) => {
-                return self.op(LEA, r, Rm::Index(left, right, 0, 0));
+                return self.op(LEA, r, Rm::Index(left, right, 1, 0));
             }
             _ => {}
         }
