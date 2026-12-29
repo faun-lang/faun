@@ -1,0 +1,44 @@
+# run: 0, 1, 2, 5, 40
+# Each function drops the start of a list, which can be longer than the list.
+words : (List(U8), List(Str)) -> List(Str)
+words([], found) -> found
+words(text, found) -> (
+  word = text.keep_while(|byte| byte != ' ')
+  words(text.drop(word.size() + 1), found.append(Str.from_utf8(word).ok_or("")))
+)
+
+every : (List(Nat), Nat, Nat) -> Nat
+every(xs, step, sum) -> xs.first() is (
+  Ok(x) then every(xs.drop(step), step + 1, 2 * sum + x)
+  _ then sum
+)
+
+rows : (List(Str), Nat, List(Str)) -> List(Str)
+rows([], _, done) -> done
+rows(items, width, done) -> (
+  (row, rest) = items.split_at(width)
+  rows(rest, width, done.append(row.join("+")))
+)
+
+# The whole list is still needed after the drop, and both change.
+kept : (List(Nat), Nat) -> Nat
+kept(xs, n) -> (
+  rest = xs.drop(n).set(0, 100)
+  whole = xs.set(0, 7)
+  3 * rest.sum() + whole.sum() + xs.sum()
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|i| i * 3 + 1)
+  text = List.range(n).map(|i| "w${i * i}").join(" ")
+  found = words(text.to_utf8(), [])
+  huge = 100000000000000000000 + n
+  below = xs.keep_while(|x| x < 10).append(5)
+  none = xs.keep_while(|x| x > 1000)
+  listed = found.join(",")
+  joined = rows(found, 3, []).join(" ")
+  a = "${found.size()} ${listed} ${every(xs, 1, 0)}"
+  b = "${joined} ${kept(xs, 0)} ${kept(xs, 2)} ${kept(xs, n)}"
+  "${a} ${b} ${xs.drop(huge).size()} ${below.sum()} ${none.size()} ${xs.sum()}"
+))

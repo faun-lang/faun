@@ -380,6 +380,7 @@ fn copy_only_what_escapes() {
         "f([a, b, *rest], n) -> f(rest, n + a * b)\nf([a], n) -> n + a\nf([], n) -> n",
         "f([x, *rest], n) -> if x > 2 then rest.size() + n else f(rest, n + 1)\nf([], n) -> n",
         "f([x, *rest], n) -> rest is ([y, *more] then f(more, n + x * y) _ then n)\nf([], n) -> n",
+        "f(xs, n) -> if xs.is_empty() then n else f(xs.drop(n), n + xs.size())",
         "f(xs, n) -> g(xs, xs, n)\ng([x, *xs], [y, *ys], n) -> g(xs, ys, n + x * y)\ng(_, _, n) -> n",
     ] {
         assert_eq!(copies(walks), 0, "{walks}");

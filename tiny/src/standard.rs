@@ -39,7 +39,7 @@ impl Op {
                 Some(Length::Input)
             }
             Self::Map2 => Some(Length::Minimum),
-            Self::KeepIf | Self::KeepWhile => Some(Length::AtMostInput),
+            Self::KeepIf => Some(Length::AtMostInput),
             Self::FlatMap => Some(Length::SumOfLengths),
             _ => None,
         }
