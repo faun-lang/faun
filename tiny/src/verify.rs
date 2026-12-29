@@ -176,13 +176,6 @@ impl Ssa {
             uses == usize::from(set)
         })
     }
-
-    /// Whether a list only collects the lists of a `flat_map`.
-    fn flattens(&self, list: Val) -> bool {
-        self.code.iter().any(
-            |(_, inst)| matches!(inst, Inst::Host(Host::Flatten, args) if self.args(*args) == [list]),
-        )
-    }
 }
 
 impl Program {
@@ -336,7 +329,7 @@ impl Program {
                 let fits = match item(f.ty(to)) {
                     _ if f.number(at, -1) => is(x, INDEX),
                     None => record(f.ty(to)),
-                    Some(t) => is(x, t) || list(f.ty(x)) && f.flattens(to),
+                    Some(t) => is(x, t),
                 };
                 fits && is(at, INDEX)
             }
@@ -392,11 +385,7 @@ impl Program {
                     Host::EqualWords => {
                         crate::check::word_equality(f.ty(args[0])) && is(args[1], f.ty(args[0]))
                     }
-                    // A flat_map collects lists as words.
-                    Host::Flatten => {
-                        let lists = f.ty(args[0]);
-                        lists == LONGS || item(lists).is_some_and(|t| is(v, t))
-                    }
+                    Host::Flatten => item(f.ty(args[0])).is_some_and(|t| is(v, t)),
                     _ => true,
                 };
                 related

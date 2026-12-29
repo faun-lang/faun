@@ -700,7 +700,6 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.list(v, item);
             }
         }
-        self.ssa.list_reads();
         if self.ssa.suffixes {
             self.walk(id);
         }

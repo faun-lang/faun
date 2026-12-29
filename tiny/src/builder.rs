@@ -147,21 +147,6 @@ impl Builder {
         }
     }
 
-    /// A field that is read back from a record has the items stored there.
-    pub(crate) fn list_reads(&mut self) {
-        for r in self.records.iter().filter(|r| r.reads != 0) {
-            for (n, i) in r.fields.pointers(r.mask).enumerate() {
-                let (read, x) = (r.value + (n + 1), self.ssa.args(r.fields)[i]);
-                if r.reads >> i & 1 != 0
-                    && numerals(self.ssa.repr[read.index()].ty())
-                    && let Some(&(_, item)) = self.open.iter().find(|o| o.0 == x)
-                {
-                    self.open.push((read, item));
-                }
-            }
-        }
-    }
-
     #[inline]
     fn layout(&mut self, value: Val, ty: Ty) -> Repr {
         if ty > LAST {

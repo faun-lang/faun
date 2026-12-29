@@ -1152,7 +1152,7 @@ impl Front<'_, '_> {
         }
         if op == FlatMap {
             matches!(ty, INTS..=END_LIST | TEXTS).then_some(())?;
-            self.ssa.refine(dst, list_of(ty).unwrap_or(ROWS));
+            self.ssa.refine(dst, ROWS);
             let list = self.ssa.host(Host::Flatten, &[dst], ty);
             return Some(self.with_items(list, ty, self.link(result.0)));
         }
