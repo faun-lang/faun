@@ -1,0 +1,18 @@
+# Without a signature, `set_error` can add text to a result that had none.
+checked(b) -> Str.from_utf8(b).set_error("not UTF-8")
+name([], _) -> Error("empty")
+name([first, *], _) if first > 64 then Str.from_utf8([first]).set_error("bad")
+name(_, long) -> Error("option ${long}")
+twice(b) -> (
+  a = checked(b)?
+  Ok("${a}${a}")
+)
+main!(host) -> host.run!(|{args}| (
+  c = if checked("A".to_utf8()) is Ok(m) then m else "bad"
+  d = if checked([U8.wrap(200)]) is Error(m) then m else "ok"
+  e = if name("AB".to_utf8(), "x") is Ok(m) then m else "bad"
+  f = if name("\n".to_utf8(), "x") is Error(m) then m else "ok"
+  g = if twice("B".to_utf8()) is Ok(m) then m else "bad"
+  h = if twice([U8.wrap(200)]) is Error(m) then m else "ok"
+  "${c} ${d} ${e} ${f} ${g} ${h}"
+))

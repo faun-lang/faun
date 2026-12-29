@@ -87,6 +87,14 @@ impl<'a> Prelude<'a> {
             self.types.push((local, ty, from.parameters(ty)));
             if from.union == Some(ty) {
                 self.share_errors(from, name, local);
+                // Its constructors need no import of their own.
+                let set = self.errors.last().map(|e| e.1.as_slice());
+                let named = |c: &&Constructor<'a>| {
+                    c.ty == ty && set.is_some_and(|s| s.iter().any(|t| t.0 == c.name))
+                };
+                let shared = from.constructors.iter().filter(named);
+                let shared = shared.map(|c| (c.name, ty, c.name));
+                self.constructors.extend(shared);
             }
         } else if let Some(&(_, t)) = from.synonyms.iter().find(|s| s.0 == name) {
             let t = from.copy(t, &mut self.signatures);

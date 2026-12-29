@@ -13,7 +13,9 @@ use crate::{
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::TAGS,
 };
-use faun_syntax::lex::Kind::{Bar, CallParen, Dot, Ident, RParen, TypeIdent, Wild};
+use faun_syntax::lex::Kind::{
+    Bar, CallParen, Comma, Dot, Ident, KwIs, KwThen, RParen, TypeIdent, Wild,
+};
 
 /// The place of an error that the library names, and whether reading the input can
 /// return it.
@@ -309,6 +311,7 @@ impl<'a> Front<'a, '_> {
             if error.1 == FAILED {
                 return self.with_fields_kept(error, expected);
             }
+            self.valued = true;
             let error = self.boxed(error)?;
             let error = self.succeed(error, wanted.map_or(FAILED, |w| w.1))?;
             return self.half(error, false);
@@ -322,9 +325,55 @@ impl<'a> Front<'a, '_> {
             self.set_errors(none.0, Some(0));
             return self.tuple(&[value, (none.0, b)]);
         }
+        if self.error_has_value() {
+            self.valued = true;
+            let value = self.boxed(value)?;
+            let value = self.succeed(value, FAILED)?;
+            return self.half(value, true);
+        }
         let value = self.succeeded_with(value, expected)?;
         self.attempts.sure.push(value);
         Some(value)
+    }
+
+    /// Whether a function without a signature returns an error that holds a value,
+    /// as in `Error("too long")`.
+    fn error_has_value(&self) -> bool {
+        let (file, d) = self.definition(self.instances[self.frame.id].def);
+        if d.signature != 0 || self.frame.inline > 0 {
+            return false;
+        }
+        let tokens = &file.tokens[d.start()..d.end()];
+        let text = |i: usize| tokens[i].text(file.source);
+        // Where an error starts, and whether it is a pattern.
+        let errors = (3..tokens.len() - 1).filter(|&i| tokens[i - 1].kind == CallParen);
+        let errors = errors.filter_map(|i| match tokens[i - 2].kind {
+            Ident if text(i - 2) == "set_error" => Some((i, false)),
+            TypeIdent if text(i - 2) == crate::standard::ty::ERROR => {
+                let end = super::pairs::closing(&tokens[i - 1..])? + i;
+                let then = tokens.get(end).is_some_and(|t| t.kind == KwThen);
+                let inside = matches!(tokens[i - 3].kind, CallParen | Comma | KwIs | Bar);
+                Some((i, then || inside))
+            }
+            _ => None,
+        });
+        // Whether the function takes a result whose error holds a value.
+        let takes = self.args[self.instances[self.frame.id].args()]
+            .iter()
+            .any(|a| matches!(a, super::Arg::Pair(..)));
+        errors.clone().any(|(i, pattern)| {
+            !pattern
+                && match tokens[i].kind {
+                    TypeIdent => self.error_named(text(i)).is_none(),
+                    // `Error(e)` can return the error that a pattern named `e`.
+                    Ident if tokens[i + 1].kind == RParen => {
+                        let mut patterns = errors.clone().filter(|e| e.1);
+                        (takes || !patterns.any(|(j, _)| text(i) == text(j)))
+                            && !matches!(self.binding(text(i)), Some((super::Arg::Data(FAILED), _)))
+                    }
+                    _ => true,
+                }
+        })
     }
 
     fn succeeded_with(&mut self, value: Value, expected: Ty) -> Option<Value> {
@@ -943,6 +992,7 @@ impl Front<'_, '_> {
             self.set_errors(code, errors);
             return Some(result);
         }
+        self.valued = true;
         let error = self.boxed(error)?;
         let error = self.succeed(error, FAILED)?;
         let error = self.half(error, false)?;

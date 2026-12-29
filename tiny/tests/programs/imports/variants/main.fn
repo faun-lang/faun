@@ -1,0 +1,10 @@
+# The fields of an imported type can hold sets such as `[N, M(Str)]`.
+import spec {A.*, S, T}
+f(A({s: M(n), x, *})) -> "${n}${x}"
+f(A({t: Short(n), *})) -> n
+f(_) -> "none"
+main!(host) -> host.run!(|{args}| (
+  a = A.new(3)
+  b = a.named("z")
+  "${f(a)} ${f(b)}"
+))

@@ -1,0 +1,9 @@
+# A call that returns a pair can be an argument without a signature for either.
+mk(n) -> (n, n + 1)
+sum((a, b)) -> a + b
+twice((a, b), n) -> (a * n, b * n)
+main!(host) -> host.run!(|{args}| (
+  r = sum(mk(3))
+  s = sum(twice(mk(args.size()), 5))
+  "${r} ${s}"
+))

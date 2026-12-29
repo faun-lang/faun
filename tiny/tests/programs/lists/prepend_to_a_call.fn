@@ -1,0 +1,25 @@
+# The new item decides the type of a list from a recursive call.
+Tree : [Leaf, Node(Tree, Str)]
+down(0) -> []
+down(n) -> down(n - 1).prepend(n)
+up(n) if n > 0 then up(n - 1).prepend("${n}")
+up(_) -> []
+names(Node(inner, name)) -> names(inner).prepend(name)
+names(_) -> []
+pairs(0) -> []
+pairs(n) -> pairs(n - 1).prepend((n, "p${n}"))
+rows(0) -> []
+rows(n) -> rows(n - 1).prepend([n, n])
+sums([]) -> []
+sums([x, *rest]) -> sums(rest).prepend(x * 1.5)
+main!(host) -> host.run!(|{args}| (
+  a = down(3).sum()
+  b = up(3).join("-")
+  c = names(Node(Node(Leaf, "x"), "y")).join("")
+  d = pairs(3).map(|(n, s)| "${n}${s}").join(",")
+  e = rows(3).map(.sum()).sum()
+  f = sums([1.0, 2.0]).sum()
+  g = [].prepend("z").join("")
+  h = List.range(4).fold([], |all, i| all.prepend(i * i)).size()
+  "${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h}"
+))

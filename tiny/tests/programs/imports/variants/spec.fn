@@ -1,0 +1,9 @@
+export {A.*, S, T}
+S = [N, M(Str)]
+T = [Long, Short(Str)]
+A : {x: Nat, s: S, t: T}.(
+  new : Nat -> A
+  new(x) -> A({x, s: N, t: Short("q")})
+  named : (A, Str) -> A
+  named(a, s) -> A({s: M(s), *a})
+)

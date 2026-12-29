@@ -258,6 +258,15 @@ impl Front<'_, '_> {
         {
             return self.sequence_call(v, op, next);
         }
+        if name == "prepend" && self.types.root(v.1) == EMPTY {
+            // The new item decides the type of the list.
+            let x = self.item_value(v, next)?;
+            self.end_args()?;
+            let (item, link) = self.with(v, x)?;
+            let (t, link) = self.list_layout(item, link)?;
+            let list = self.ssa.host(Host::Cons, &[x.0, v.0], t);
+            return Some(self.with_items(list, t, link));
+        }
         let def = self.library_def(entry)?;
         self.call(def, Some(v), next)
     }
