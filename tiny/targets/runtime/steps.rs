@@ -8,6 +8,7 @@ pub(crate) enum Op {
     Arg,
     Call,
     Return,
+    Fail,
     Second,
     Stack,
     Move,

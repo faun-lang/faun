@@ -1,11 +1,7 @@
 # Raw calls are target instructions. Keep mapping policy shared.
-fn failed() {
-    exit_program(1);
-}
-
 fn map(size, flags) {
     p = call(MMAP, 0, size, 3, ANONYMOUS | flags);
-    if slt(p, 0) { failed(); }
+    if slt(p, 0) { fail; }
     return p;
 }
 

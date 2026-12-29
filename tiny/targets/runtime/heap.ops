@@ -12,7 +12,7 @@ const RECORD = 0x200000000;
 fn reserve(count) {
     cursor = load(heap + CURSOR);
     if count < ((load(heap + LIMIT_ADDRESS) - cursor) >> 3) { return cursor; }
-    if count >> 40 { failed(); }
+    if count >> 40 { fail; }
     size = (count * 8 + PAGE) & -PAGE;
     mapped = load(heap + MAPPED);
     if size < 1048576 { size = 1048576; }
@@ -33,7 +33,7 @@ fn words(count) {
 
 # Free slots of one size link through their second word.
 fn record(mask, size) {
-    if size > SMALL_MAX { failed(); }
+    if size > SMALL_MAX { fail; }
     head = heap + SLOTS + size;
     slot = load(head);
     if slot {
@@ -49,9 +49,9 @@ fn record(mask, size) {
 }
 
 fn array(count, stride) {
-    if mulhi(count, stride) { failed(); }
+    if mulhi(count, stride) { fail; }
     bytes = count * stride;
-    if bytes >> 48 { failed(); }
+    if bytes >> 48 { fail; }
     size = bytes + 24;
     if size <= SMALL_MAX {
         # A small list starts as a record with no counted fields.
@@ -106,9 +106,9 @@ fn hold(value) {
     if slt(0, value) {
         count = load32(value - 8);
         if count == 0xffffffff {
-            if load(value - 8) != -1 { failed(); }
+            if load(value - 8) != -1 { fail; }
         } else {
-            if !count { failed(); }
+            if !count { fail; }
             store32(value - 8, count + 1);
         }
     }
@@ -130,7 +130,7 @@ fn drop(value) {
                     discard(value);
                 }
             } else if load(value - 8) != -1 {
-                if !count { failed(); }
+                if !count { fail; }
                 store32(value - 8, count - 1);
             }
         }

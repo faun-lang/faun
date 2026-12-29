@@ -71,8 +71,7 @@ impl Code {
         }
         match id {
             0 => self.syscall(),
-            1 => self.fail_exit(),
-            _ => self.routine(&routines[id - 2]),
+            _ => self.routine(&routines[id - 1]),
         }
         entries[id] = self.position();
     }
@@ -136,6 +135,10 @@ impl Code {
     fn operation(&mut self, op: Op, to: Loc, a: Loc, b: Loc, n: i32, spills: i32) {
         let arg = || argument(usize::try_from(n).unwrap(), false);
         match op {
+            Op::Fail => {
+                self.exit();
+                self.number(RESULT, 1);
+            }
             Op::Input => self.copy(to, arg()),
             Op::Arg => {
                 self.queue(arg(), a);

@@ -176,7 +176,7 @@ fn shift_down(to, from, n, bits) {
 
 fn exact_shl(left, amount) {
     if !left { return 0; }
-    if amount >> 45 { failed(); }
+    if amount >> 45 { fail; }
     if (left + LIMIT < POSITIVE) & (amount < 61) {
         result = left << amount;
         if (result + LIMIT < POSITIVE) & (sar(result, amount) == left) { return result; }

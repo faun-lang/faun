@@ -8,10 +8,6 @@ impl Code {
     pub(super) fn exit(&mut self) {
         self.put([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
     }
-    pub(super) fn fail_exit(&mut self) {
-        self.exit();
-        self.copy(Loc::Reg(RAX), Loc::Reg(6));
-    }
     pub(super) fn point_to_argc(&mut self) {
         self.copy(Loc::Reg(super::HEAP), Loc::Reg(RSP));
     }

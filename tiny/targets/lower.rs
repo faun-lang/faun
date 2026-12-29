@@ -120,7 +120,7 @@ impl<'a> Parser<'a> {
     fn new(source: &'a str, system: System) -> Self {
         let constants = system.constants();
         let tokens = tokens(source);
-        let mut functions = vec!["call", "exit_program"];
+        let mut functions = vec!["call"];
         functions.extend(tokens.windows(2).filter(|w| w[0] == "fn").map(|w| w[1]));
         assert!(functions.len() < 256);
         Self {
@@ -128,7 +128,7 @@ impl<'a> Parser<'a> {
             at: 0,
             constants,
             functions,
-            arity: BTreeMap::from([("call", 5), ("exit_program", 1)]),
+            arity: BTreeMap::from([("call", 5)]),
             names: vec![],
             literals: vec![],
             code: vec![],
@@ -401,6 +401,7 @@ impl<'a> Parser<'a> {
             return;
         }
         match name {
+            "fail" => self.code.push(Step(Op::Fail, 0, 0, 0, 0)),
             "return" => {
                 let a = self.expr(0);
                 let b = if self.eat(",") { self.expr(0) } else { 0 };
@@ -453,7 +454,7 @@ impl<'a> Parser<'a> {
     }
     fn program(&mut self) -> String {
         let mut result = String::from("&[");
-        let mut count = 2;
+        let mut count = 1;
         while self.at < self.tokens.len() {
             if self.eat("const") {
                 let name = self.next();
@@ -534,7 +535,7 @@ fn reachable(code: &mut [Step], literals: &[i64]) -> Vec<bool> {
         while !live[i] {
             live[i] = true;
             let Step(op, _, a, _, to) = code[i];
-            if op == Op::Return {
+            if matches!(op, Op::Return | Op::Fail) {
                 break;
             }
             if op == Op::Zero && a > HEAP_SLOT {
@@ -615,7 +616,7 @@ fn interference(code: &[Step]) -> ([u128; 128], [u128; 128]) {
             let after = match op {
                 Op::Jump => live[usize::try_from(n).unwrap()],
                 _ if code[i].branch() => live[i + 1] | live[usize::try_from(n).unwrap()],
-                Op::Return => 0,
+                Op::Return | Op::Fail => 0,
                 _ => live[i + 1],
             };
             let across = after & !bit(d);

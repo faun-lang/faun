@@ -115,7 +115,7 @@ fn flatten(lists, stride) {
     i = load(lists);
     while i {
         next = count + load(load(lists + i * 8));
-        if next < count { failed(); }
+        if next < count { fail; }
         count = next;
         i = i - 1;
     }

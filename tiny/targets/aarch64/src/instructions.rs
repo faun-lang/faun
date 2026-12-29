@@ -17,10 +17,6 @@ impl Code {
             self.number(X16, 1);
         }
     }
-    pub(super) fn fail_exit(&mut self) {
-        self.exit();
-        self.copy(Loc::Reg(X0), Loc::Reg(1));
-    }
     pub(super) fn syscall(&mut self) {
         self.ret();
         if self.system == System::Linux {
