@@ -1,23 +1,13 @@
 # Linux x86-64. Ordinary calls save live registers. r15 points to argc.
 .intel_syntax noprefix
 .text
-# Allocator state below argc. The words from region on are for collect.s.
+# Allocator state below argc.
 .set free, -8
 .set live, -16
-.set recent, -24
 .set large, -32
 .set slots, -40
 .set cursor, -48
 .set limit, -56
-.set region, -64
-.set pages, -72  # the next free page
-.set budget, -80  # pages to allocate before the next collection
-.set chunks, -88  # how many are in use
-.set empty, -96  # no chunk before this one is empty
-.set frozen, -104  # the last allocation that a constant has
-.set total, -112  # bytes of lists and records allocated so far
-.set views, -120  # whether a list can lose its start in place
-.set traced, -119  # a previous loop can have left allocations behind
 # Each entry gives the routine and the start of the code it needs.
 # host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg
@@ -39,10 +29,11 @@ table:
   entries host_start, hex_text, rotate_right, sublist, freeze, compare_f64
   entries host_start, floor, sort, trim
   entries host_start, extend, equal_numbers
-  entries collect_start, cell
-  entries collect_start, collects, mark, reclaim
+  entries host_start, cell
+  entries host_start, collects, mark, reclaim
   entries host_start, share_items, share_copied
   entries host_start, sort_numbers
+  entries host_start, hold, drop, manage, take_item
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
@@ -50,7 +41,7 @@ table:
   entries big_start, exact_compare, low_word, word_natural, exact_double
 
 # A list that lost its start is a view. It has the address of its allocation
-# plus one in place of the size, and only the sharing bit in place of the link.
+# plus one in place of the size.
 # Find the allocation of the list in rdi.
 .macro base_of to
   mov \to, [rdi-16]
@@ -253,6 +244,8 @@ gather:
   call put_item
   test rcx, rcx
   jnz 1b
+  lea rax, [r10-8]
+  call drop
   lea rax, [r11-8]
   ret
 
@@ -326,37 +319,18 @@ compare_f64:
 2:
   ret
 
-# Detach all allocations of this initializer, including lists inside records.
-# Like image literals they must be copied before any destructive update.
-# The collector finds them through their links, which have all three low bits.
+# Old operations kept only for the table.
 freeze:
-  mov rcx, [r15+recent]
-  mov qword ptr [r15+recent], 0
-1:
-  jrcxz 2f
-  mov rdx, [rcx-8]
-  mov rdi, [r15+frozen]
-  or rdi, 7
-  mov [rcx-8], rdi
-  mov [r15+frozen], rcx
-  mov rcx, rdx
-  and rcx, -8
-  jmp 1b
-2:
-  ret
-
-# A prefix of a dead private list can keep its storage.
 trim:
-  test rsi, rsi
-  jnz sublist
-  test byte ptr [rdi-8], 4
-  jnz sublist
-  mov rax, rdi
-  cmp rdx, [rax]
-  jae 1f
-  mov [rax], rdx
-1:
-  ret
+checkpoint:
+restore:
+keep:
+cell:
+collects:
+mark:
+reclaim:
+share_copied:
+  ud2
 
 sublist:
   cmp rsi, [rdi]
@@ -713,6 +687,7 @@ sign_fixed:
 repeat_word:
   mov r12, rdi
   call array
+  push rax
   mov rax, r12
   mov ecx, r8d
 1:
@@ -731,11 +706,12 @@ repeat_word:
   add rcx, 7
   shr rcx, 3
   rep stosq
-  mov rax, [r15+recent]
+  pop rax
   ret
 
-# A list has the size of its allocation, the previous allocation, its length
-# and the items. Allocate one for rsi items.
+# A list starts with its length. The two words before the length
+# hold the allocation size and reference count. A record has a bitmap
+# of pointer fields in place of the length.
 array:
   mov rdi, rsi
   imul rsi, r8
@@ -744,12 +720,11 @@ array:
 array_bytes:
   cmp rsi, 1000
   ja 1f
-  # Round the 24-byte header and payload up to a power of two.
   lea rcx, [rsi+23]
   bsr rcx, rcx
   mov esi, 2
   shl esi, cl
-  jmp record
+  jmp take_slot
 1:
   mov r13, rdi
   mov rax, rsi
@@ -765,65 +740,127 @@ array_bytes:
   jne 1f
   mov rax, [rdi+8]
   mov [r15+large], rax
-  jmp 2f
-1:
-  mov rax, rsi
-  shr rax, 12
-  sub [r15+budget], rax
-  jns 1f
-  cmp qword ptr [r15+region], 0
-  je 1f
-  call collect
+  jmp new_slot
 1:
   call allocate
   mov [rdi], rsi
-2:
-link_array:
-  add [r15+total], rsi
-  mov rax, [r15+recent]
-  mov [rdi+8], rax
+new_slot:
+  mov qword ptr [rdi+8], 1
   add rdi, 16
-  mov [r15+recent], rdi
   mov [rdi], r13
   mov rax, rdi
   ret
 
-# At each fold step only the next accumulator can refer to new arrays.
-checkpoint:
-  mov rax, [r15+recent]
+# One free list per size. Each slot holds its size and the next free slot.
+# This changes only rax, rcx, rsi, rdi and r13.
+record:
+  call take_slot
+  mov byte ptr [rax-4], 2
   ret
-restore:
-  mov r8, [r15+recent]
-  mov [r15+recent], rdi
-  mov r9, rdi
-  mov r10, rsi
-  xor r11d, r11d
+take_slot:
+  mov r13, rdi
+  mov rdi, [r15+slots]
+  test rdi, rdi
+  jnz 1f
+  mov ecx, 128
+  call zero_words
+  mov [r15+slots], rdi
 1:
-  cmp r8, r9
-  je 4f
-  mov rax, r8
-  mov r8, [rax-8]
-  mov ecx, r8d
-  and r8, -8
-  and ecx, 5
-  btr ecx, 0
-  jc 2f
-  # The address of a view is inside its allocation.
-  .irp reg, r10,rdx
-    mov rsi, \reg
-    sub rsi, rax
-    add rsi, 16
-    cmp rsi, [rax-16]
-    jb 2f
-  .endr
-  jmp 3f
+  add rdi, rsi
+  mov rcx, [rdi]
+  jrcxz 2f
+  mov rax, [rcx+8]
+  mov [rdi], rax
+  mov rdi, rcx
+  jmp new_slot
 2:
-  add r11, [rax-16]
-  add rcx, [r15+recent]
-  mov [rax-8], rcx
-  mov [r15+recent], rax
-  jmp 1b
+  push rdx
+  push rdi
+  mov ecx, 511
+  call allocate_words
+  lea rcx, [rdi+4096]
+  xor edx, edx
 3:
+  sub rcx, rsi
+  mov [rcx], rsi
+  mov [rcx+8], rdx
+  mov rdx, rcx
+  lea rax, [rsi+rdi]
+  cmp rcx, rax
+  jae 3b
+  pop rdi
+  mov [rdi], rdx
+  pop rdx
+  sub rdi, rsi
+  jmp 1b
+
+# Counts occupy the low half of the word. The high half is 0 for a
+# flat list, 1 for a list of pointers and 2 for a record.
+manage:
+  mov byte ptr [rax-4], 1
+  ret
+hold:
+  test rax, rax
+  jle 1f
+  cmp dword ptr [rax-8], -1
+  je 1f
+  add dword ptr [rax-8], 1
+  js invalid
+1:
+  ret
+
+# A dead object's count can hold a link to the next one. This lets
+# drop release even a deep tree on a fixed amount of stack.
+give_up:
+  test rax, rax
+  jle 1f
+  cmp dword ptr [rax-8], -1
+  je 1f
+  sub dword ptr [rax-8], 1
+  jb invalid
+  jnz 1f
+  movzx ecx, byte ptr [rax-4]
+  lea rcx, [rcx+r14*4]
+  mov [rax-8], rcx
+  mov r14, rax
+1:
+  ret
+
+drop:
+  push rcx
+  xor r14d, r14d
+  call give_up
+  test r14, r14
+  jz 6f
+  push rdi
+  push rsi
+  push r11
+1:
+  mov rdi, r14
+  mov r14, [rdi-8]
+  mov eax, r14d
+  shr r14, 2
+  and eax, 3
+  jz 4f
+  mov rsi, [rdi]
+  cmp eax, 2
+  je 3f
+2:
+  test rsi, rsi
+  jz 4f
+  mov rax, [rdi+rsi*8]
+  call give_up
+  dec rsi
+  jmp 2b
+3:
+  bsf rcx, rsi
+  jz 4f
+  btr rsi, rcx
+  mov rax, [rdi+rcx*8+8]
+  call give_up
+  jmp 3b
+4:
+  base_of rax
   lea rdi, [rax-16]
   mov rsi, [rdi]
   cmp rsi, 4096
@@ -832,26 +869,29 @@ restore:
   mov rax, [rcx+rsi]
   mov [rdi+8], rax
   mov [rcx+rsi], rdi
-  jmp 1b
-7:
-  # Recycle mappings of a single size. Other sizes go back to Linux.
-  mov rcx, [r15+large]
-  jrcxz 5f
-  cmp [rcx], rsi
-  jne 6f
 5:
+  test r14, r14
+  jnz 1b
+  pop r11
+  pop rsi
+  pop rdi
+6:
+  pop rcx
+  ret
+7:
+  # Recycle mappings of one size. Return the rest to Linux.
+  mov rcx, [r15+large]
+  jrcxz 8f
+  cmp [rcx], rsi
+  jne 9f
+8:
   mov [rdi+8], rcx
   mov [r15+large], rdi
-  jmp 1b
-6:
-  mov rax, rsi
-  shr rax, 12
-  add [r15+budget], rax
+  jmp 5b
+9:
   mov eax, 11
   syscall
-  jmp 1b
-4:
-  ret
+  jmp 5b
 
 flatten:
   lea rbx, [rdi+8]
@@ -885,38 +925,75 @@ copy_list:
   mov rsi, [rdi]
   jmp copy_range
 
-# The low bit of the last argument forces a copy. Otherwise only a
-# shared list needs one. Its other bits locate each item's sharing bit.
+# A copy owns each of the original list's items too.
+share_items:
+  call manage
+  push rax
+  push rcx
+  mov rcx, [rax]
+  jrcxz 2f
+1:
+  mov rax, [rsp+8]
+  mov rax, [rax+rcx*8]
+  call hold
+  dec rcx
+  jnz 1b
+2:
+  pop rcx
+  pop rax
+  ret
+
+# Move a row out of a private table while updating it. The store
+# that puts it back will find an empty slot.
+take_item:
+  mov rax, [rdi+rsi*8+8]
+  cmp dword ptr [rdi-8], 1
+  jne hold
+  mov qword ptr [rdi+rsi*8+8], 0
+  ret
+
+# A write takes one reference to the input list. On the copying path
+# it owns every item in the copy and gives the input reference up.
 writable:
   mov rax, rdi
-  test cl, 1
-  jnz 1f
-  test byte ptr [rdi-8], 4
-  jz 2f
-1:
+  cmp dword ptr [rdi-8], 1
+  je 2f
+  push rdi
   push rsi
   push rdx
-  mov rsi, rcx
-  and rsi, -2
+  push rcx
+  call copy_list
+  pop rcx
+  pop rdx
+  pop rsi
+  test ecx, ecx
   jz 1f
   call share_items
 1:
-  call copy_list
-  pop rdx
-  pop rsi
+  xchg rax, [rsp]
+  call drop
+  pop rax
 2:
   cmp rsi, [rax]
   ret
-
 set_word:
   call writable
-  jae 1f
+  jae 2f
   imul rsi, r8
   lea rdi, [rax+rsi+8]
-  jmp put_item
+  test ecx, ecx
+  jz put_item
+  xchg [rdi], rdx
 1:
+  push rax
+  mov rax, rdx
+  call drop
+  pop rax
   ret
-
+2:
+  test ecx, ecx
+  jnz 1b
+  ret
 swap:
   call writable
   jae 1f
@@ -936,28 +1013,8 @@ swap:
 1:
   ret
 
-# Mark the items of a shared list, before another list gets them too.
-share_copied:
-  test byte ptr [rdi-8], 4
-  jz 3f
-share_items:
-  mov rcx, [rdi]
-  jrcxz 3f
-1:
-  mov rdx, [rdi+rcx*8]
-  test rdx, rdx
-  jle 2f
-  test byte ptr [rdx+rsi], 4
-  jnz 2f
-  or byte ptr [rdx+rsi], 4
-2:
-  dec rcx
-  jnz 1b
-3:
-  ret
-
-# Reserve space at the end of a list. Return its header in rax and the
-# first free word in rdi. Only private, mutable lists may grow in place.
+# Reserve space at the end of a private list. Return its header in rax
+# and the first free byte in rdi.
 grow:
   mov rcx, [rdi]
   add rsi, rcx
@@ -968,9 +1025,6 @@ grow:
   sub rax, r12
   cmp rax, [r12-16]
   ja 1f
-  shr rax, 3
-  sub rax, 3
-  mov [r12], rax  # The collector reads this far.
   mov [rdi], rsi
   mov rax, rdi
   imul rcx, r8
@@ -981,6 +1035,14 @@ grow:
   add rsi, rsi
   call copy_prefix
   mov [rax], r14
+  # The items moved. Release the old allocation alone.
+  mov ecx, [r12-4]
+  mov [rax-4], ecx
+  mov dword ptr [r12-4], 0
+  push rax
+  mov rax, r12
+  call drop
+  pop rax
   ret
 copy_prefix:
   mov r12, rdi
@@ -992,21 +1054,25 @@ copy_prefix:
 
 append:
   mov rbx, rsi
-  test dl, 1
-  jnz 1f
-  test byte ptr [rdi-8], 4
-  jz 2f
-1:
-  mov rsi, rdx
-  and rsi, -2
-  jz 1f
-  call share_items
-1:
+  cmp dword ptr [rdi-8], 1
+  je 1f
+  push rdx
   mov rsi, [rdi]
   inc rsi
   call copy_prefix
-  jmp 3f
+  pop rdx
+  test edx, edx
+  jz 2f
+  dec qword ptr [rax]
+  call share_items
+  inc qword ptr [rax]
 2:
+  push rax
+  mov rax, r12
+  call drop
+  pop rax
+  jmp 3f
+1:
   mov esi, 1
   call grow
 3:
@@ -1020,14 +1086,21 @@ cons:
   add rsp, 16
   ret
 extend:
-  test byte ptr [rdi-8], 4
-  jnz concat
+  cmp dword ptr [rdi-8], 1
+  jne 1f
   cmp rdi, rsi
-  je concat
+  je 1f
   mov rbx, rsi
   mov rsi, [rbx]
   call grow
   jmp copy_right
+1:
+  push rdi
+  call concat
+  xchg rax, [rsp]
+  call drop
+  pop rax
+  ret
 concat:
   mov rbx, rsi
   mov rsi, [rbx]
@@ -1037,155 +1110,81 @@ copy_right:
   mov rcx, [rbx]
   lea rsi, [rbx+8]
   jmp copy_items
-# A list without its first rsi items. Without 0 items it's the same list.
-# The rest of a private list becomes a view. A copy leaves room for the header
-# of one, to drop more items from it later.
+
+# Dropping a prefix consumes one reference. If this is the last,
+# release the dropped elements and move the header into their space.
 suffix:
   mov rax, rdi
   test rsi, rsi
   jz 5f
   mov rbx, [rdi]
   sub rbx, rsi
+  cmp dword ptr [rdi-8], 1
+  jne 6f
+  mov edx, [rdi-4]
+  test edx, edx
+  jz 2f
+  mov rcx, rsi
+1:
+  mov rax, [rdi+rcx*8]
+  call drop
+  dec rcx
+  jnz 1b
+2:
   imul rsi, r8
   lea r12, [rdi+rsi+8]
-  cmp byte ptr [r15+views], 0
-  je 4f
-  test byte ptr [rdi-8], 4
-  jnz 2f
   base_of rcx
   lea rax, [r12-8]
   cmp rcx, rdi
   jne 3f
   cmp rsi, 24
   jae 3f
-2:
+  push rdx
+  mov dword ptr [rdi-4], 0
+  push rdi
+  call padded_copy
+  xchg rax, [rsp]
+  call drop
+  pop rax
+  pop rdx
+  lea rcx, [rax-24]
+3:
+  inc rcx
+  mov [rax-16], rcx
+  mov dword ptr [rax-8], 1
+  mov [rax-4], edx
+  mov [rax], rbx
+5:
+  ret
+6:
+  push rdi
+  imul rsi, r8
+  lea r12, [rdi+rsi+8]
+  call padded_copy
+  lea rcx, [rax-23]
+  mov [rax-16], rcx
+  mov qword ptr [rax-8], 1
+  mov [rax], rbx
+  mov rcx, [rsp]
+  cmp byte ptr [rcx-4], 1
+  jne 7f
+  call share_items
+7:
+  xchg rax, [rsp]
+  call drop
+  pop rax
+  ret
+padded_copy:
   mov rsi, rbx
   imul rsi, r8
   add rsi, 24
-  mov rdi, rsi
-  shr rdi, 3  # The collector reads this far.
+  xor edi, edi
   call array_bytes
   lea rdi, [rax+32]
   mov rsi, r12
   mov rcx, rbx
   call copy_items
-  mov rcx, rax
   add rax, 24
-3:
-  inc rcx
-  mov [rax-16], rcx
-  mov qword ptr [rax-8], 0
-  mov [rax], rbx
-  ret
-4:
-  mov rsi, rbx
-  jmp copy_range
-5:
-  ret
-
-# One free list per size. Each slot holds its size and the next free slot.
-# This changes only rax, rcx, rsi, rdi and r13.
-record:
-  mov r13, rdi
-  mov rdi, [r15+slots]
-  test rdi, rdi
-  jnz 1f
-  mov ecx, 128
-  call zero_words
-  mov [r15+slots], rdi
-1:
-  add rdi, rsi
-.ifdef STRESS
-  cmp qword ptr [r15+region], 0
-  je 4f
-  call collect
-4:
-.endif
-  mov rcx, [rdi]
-  jrcxz 2f
-  mov rax, [rcx+8]
-  mov [rdi], rax
-  mov rdi, rcx
-  jmp link_array
-2:
-  .irp reg, rdx,r8,r9,r10,r11
-    push \reg
-  .endr
-  dec qword ptr [r15+budget]
-  jns 4f
-  cmp qword ptr [r15+region], 0
-  je 4f
-  call collect
-  cmp qword ptr [rdi], 0
-  jne 7f
-4:
-  push rdi
-  call page
-  lea rcx, [rdi+4096]
-  xor edx, edx
-5:
-  sub rcx, rsi
-  mov [rcx], rsi
-  mov rax, rcx
-  sub rax, rsi
-  cmp rax, rdi
-  mov [rcx+8], rdx
-  mov rdx, rcx
-  jae 5b
-  pop rdi
-  mov [rdi], rdx
-7:
-  .irp reg, r11,r10,r9,r8,rdx
-    pop \reg
-  .endr
-  sub rdi, rsi
-  jmp 1b
-
-# Mark the low bit of each allocation link until restore visits it.
-# Static and frozen data can only refer to other permanent allocations.
-keep:
-  cmp rdi, -1
-  je 4f
-  mov al, [rdi-8]
-  not al
-  test al, 7
-  jz 4f
-  base_of rcx
-  or byte ptr [rcx-8], 1
-  cmp esi, 1
-  je 4f
-  mov rcx, [rdi]
-  cmp esi, 8
-  je 2f
-  dec esi
-1:
-  jrcxz 4f
-  push rcx
-  push rdi
-  push rsi
-  mov rdi, [rdi+rcx*8]
-  call keep
-  pop rsi
-  pop rdi
-  pop rcx
-  loop 1b
-  ret
-2:
-  jrcxz 4f
-  add rdi, 8
-  mov esi, ecx
-  and esi, 15
-  jz 3f
-  push rcx
-  push rdi
-  mov rdi, [rdi]
-  call keep
-  pop rdi
-  pop rcx
-3:
-  shr rcx, 4
-  jmp 2b
-4:
   ret
 
 from_ascii:
@@ -1194,11 +1193,14 @@ from_ascii:
   jrcxz 2f
 1:
   test byte ptr [rdi+rcx+7], 128
-  jnz fallback
+  jnz 3f
   dec rcx
   jnz 1b
 2:
-  ret
+  jmp hold
+3:
+  mov rax, rsi
+  jmp hold
 
 # Split left to right without overlap. Keep empty fields, including the last.
 split_text:
@@ -1245,7 +1247,7 @@ split_text:
   pop rax
   ret
 
-# The two cursors and the 8 KiB input buffer survive the line checkpoint.
+# Read from the caller’s 8 KiB input buffer.
 # The mode is 0 for bytes, 1 for bytes or -1 on an error, and 2 for text.
 read_all:
   mov [rdi], rsi
@@ -1293,6 +1295,9 @@ last_line:
   je validate_line
   cmp qword ptr [r14], 0
   jne validate_line
+  mov rax, r14
+  call drop
+  xor eax, eax
   pop rdi
   ret
 line_end:
@@ -1360,6 +1365,8 @@ return_line:
 bad_line:
   cmp qword ptr [rbx], 0
   je failed
+  mov rax, r14
+  call drop
   mov rax, -1
   pop rdi
   ret

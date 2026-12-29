@@ -11,7 +11,7 @@ mod x86;
 use crate::elf::{BASE, HEADERS, headers};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
-    Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, literal, narrow, wide,
+    Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, literal, narrow, wide,
 };
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
@@ -26,21 +26,13 @@ const ARGS: usize = 6;
 const STRIDE: u8 = REGS[ARGS - 1];
 const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Xmm(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 15;
+const HEAP_WORDS: i32 = 7;
 
 // In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
 
 // The registers that allocating a record changes: rax, rcx, rsi, rdi and r13.
 const ALLOCATE: u32 = 1 << 13 | 1 << 7 | 1 << 6 | 1 << 1 | 1;
-
-const fn changes(routine: Host) -> u32 {
-    if matches!(routine, Host::Cell) {
-        ALLOCATE
-    } else {
-        WORDS
-    }
-}
 
 #[expect(clippy::as_conversions, reason = "The table is in the enum's order.")]
 const fn host(routine: Host) -> usize {
@@ -73,7 +65,6 @@ pub(crate) struct Code {
     data: Vec<u8>,
     literals: Vec<u32>,
     frame: bool,
-    views: bool,
     slow: Vec<exact::Slow>,
 }
 
@@ -99,12 +90,8 @@ impl Code {
         // A nonzero live node count at exit is a compiler bug.
         self.put([0x49, 0x83, 0x7f, 0xf0, 0, 0x74, 2, 0x0f, 0x0b]);
         self.external(0xe8, 0);
-        if self.views {
-            self.put([0x41, 0xc6, 0x47, 0x88, 1]); // mov byte ptr [r15-120],1
-        }
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
-            self.external(0xe8, host(Host::Freeze));
             self.put([0x50]); // push rax
             self.external(0xe8, id);
         }
@@ -522,14 +509,16 @@ impl Code {
             Inst::Retain(x) => self.reference(x, Host::Retain),
             Inst::Release(x) => self.reference(x, Host::Release),
             Inst::Recycle(x) => self.reference(x, Host::Recycle),
-            Inst::Share(x, parent, own, outer) => self.share((x, own), (parent, outer)),
+            Inst::Host(op @ (Host::Hold | Host::Drop | Host::Manage | Host::ShareItems), args) => {
+                self.reference(f.args(args)[0], op);
+            }
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 self.call(value, target.index(), f.args(args), WORDS | DOUBLES, None);
             }
             Inst::Host(routine, args) => {
                 let (args, stride) = (f.args(args), f.stride(code[index]));
-                self.call(value, host(routine), args, changes(routine), stride);
+                self.call(value, host(routine), args, WORDS, stride);
             }
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
@@ -559,36 +548,6 @@ impl Code {
         let from = self.homes.read(input, 0);
         self.external(0xe8, host(op));
         self.copy(Loc::Reg(RAX), from);
-    }
-
-    /// Set a value's bit, unless it's an error or it's already set. A
-    /// literal's bit is always set.
-    fn share(&mut self, (x, own): (Val, Owned), (parent, outer): (Val, Owned)) {
-        let end = self.out.position();
-        self.homes.read(x, 0);
-        let r = self.input(x, RAX);
-        self.put([4]);
-        self.encode(0x40, 0x80, 1, Rm::Mem(r, own.offset()));
-        self.skip_to(end, 0x75);
-        self.put([4]);
-        self.encode(0x40, 0xf6, 0, Rm::Mem(r, own.offset()));
-        self.skip_to(end, 0x7e);
-        self.op(0x85, r, Rm::Reg(r));
-        self.fetch(x, RAX);
-        if parent != Val::NONE {
-            self.skip_to(end, 0x74);
-            self.homes.read(parent, 0);
-            self.put([4]);
-            let outside = Rm::Mem(self.input(parent, RAX), outer.offset());
-            self.encode(0x40, 0xf6, 0, outside);
-            self.fetch(parent, RAX);
-        }
-    }
-
-    /// A short conditional jump to code that is already written.
-    fn skip_to(&mut self, end: usize, opcode: u8) {
-        let distance = self.out.position() - end;
-        self.put([opcode, u8::try_from(distance).unwrap()]);
     }
 
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
@@ -695,10 +654,6 @@ impl Emitter for Code {
         }
         self.starts[id] = narrow(self.out.position());
         self.slow_paths();
-    }
-
-    fn allow_list_views(&mut self) {
-        self.views = true;
     }
 
     fn finish(&mut self) -> &[u8] {
