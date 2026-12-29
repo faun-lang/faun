@@ -144,9 +144,10 @@ pub(crate) struct Index<'a> {
     synonyms: Vec<(&'a str, Type)>,
     /// Aliases with parameters, and how many each has.
     templates: Vec<(&'a str, usize, Type)>,
-    /// The errors that signatures name, how many fields each has, and whether a
-    /// pattern can name it because it always comes alone.
-    pub(crate) error_tags: Vec<(&'a str, usize, bool)>,
+    /// The sets of errors that signatures name, with how many fields each has.
+    pub(crate) error_sets: Vec<Vec<(&'a str, usize)>>,
+    /// Whether some signature has an error that isn't in such a set.
+    pub(crate) error_values: bool,
     /// The names of sets of errors.
     errors: Vec<&'a str>,
     signatures: Vec<Type>,
@@ -387,8 +388,8 @@ fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
 }
 
 /// The name and number of parameters of each type that has constructors, as in
-/// `Tree(a) : [`, or that wraps another, as in `Age : Nat`. A record without
-/// parameters is left out. The tokens in `skip` contain only functions.
+/// `Tree(a) : [`, or that wraps another, as in `Age : Nat`. The tokens in `skip`
+/// contain only functions.
 fn declared(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
     let sum = |colon: usize| {
         let head = &tokens[..colon];
@@ -405,7 +406,6 @@ fn declared(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
         for (i, pair) in tokens[start..body.start].windows(2).enumerate() {
             if pair[0].kind == Colon
                 && let Some((name, parameters)) = sum(start + i)
-                && (pair[1].kind != LBrace || parameters > 0)
             {
                 found.push((name, parameters));
             }
@@ -495,7 +495,7 @@ impl<'a> Index<'a> {
             .collect()
     }
 
-    // Name every sum before reading fields, because types can refer to each other.
+    // Name every type before reading fields, because types can refer to each other.
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
         for (i, parameters) in declared(tokens, skip) {
             let name = tokens[i].text(self.source);
@@ -731,6 +731,18 @@ impl<'a> Index<'a> {
         Ok(true)
     }
 
+    /// Fill in the fields of a declared record, or forget it if a field isn't supported.
+    fn wrapped(&mut self, tree: &ast::Tree, name: &str, t: ast::TypeId) -> Option<Ty> {
+        let at = self.aliases.iter().position(|a| a.0 == name)?;
+        let Some(fields) = self.record_fields(tree, t) else {
+            self.aliases.remove(at);
+            return None;
+        };
+        let ty = self.aliases[at].1;
+        self.records[wide(ty - self.record_base)] = fields;
+        Some(ty)
+    }
+
     fn add_data(
         &mut self,
         module: &Module,
@@ -743,17 +755,12 @@ impl<'a> Index<'a> {
             DataRepresentation::Wrapper(t)
                 if d.params.is_empty() && matches!(tree[t], ast::Type::Record { .. }) =>
             {
-                let Some(fields) = self.record_fields(tree, t) else {
-                    return Ok(());
-                };
-                self.add_record(name, fields, true)?
+                self.wrapped(tree, name, t)
             }
-            _ => {
-                let Some(ty) = self.sum(tree, d) else {
-                    return Ok(());
-                };
-                ty
-            }
+            _ => self.sum(tree, d),
+        };
+        let Some(ty) = ty else {
+            return Ok(());
         };
         // Methods share the file's definition IDs with ordinary functions.
         let begin = *cursor;

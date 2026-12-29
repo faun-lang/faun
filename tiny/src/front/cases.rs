@@ -8,7 +8,7 @@ use super::{Arg, EXPR_DEPTH, Front, Value, boxed::spread, pairs::Member, signatu
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
-        TEXT, TEXTS, TRY_PAIR, TUPLE, Ty, U32, U64, integer, numerals,
+        TEXT, TEXTS, TUPLE, Ty, U32, U64, integer, numerals,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -57,7 +57,7 @@ pub(super) type Checks = Option<Box<Failed>>;
 
 /// What a pattern matches, without the names that it binds.
 #[derive(Clone)]
-enum Pat {
+pub(super) enum Pat {
     Any,
     /// Values that coverage doesn't count.
     Some,
@@ -203,6 +203,12 @@ pub(super) struct Rest<'a> {
     size: Val,
     before: usize,
     after: usize,
+}
+
+impl Exits {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
 }
 
 impl<'a> Front<'a, '_> {
@@ -376,7 +382,7 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    fn leave(&mut self, value: Value, exits: &mut Exits) -> Option<()> {
+    pub(super) fn leave(&mut self, value: Value, exits: &mut Exits) -> Option<()> {
         let value = self.materialize(value);
         let value = exits
             .function
@@ -431,8 +437,12 @@ impl<'a> Front<'a, '_> {
     }
 
     fn finish(&mut self, mut exits: Exits) -> Option<Value> {
-        let first = exits.first.take()?;
-        let value = self.join_arms(first, &exits);
+        let value = if exits.blocks.len() == 1 {
+            exits.first?
+        } else {
+            self.met(&exits)?
+        };
+        exits.first = None;
         exits.rows.clear();
         exits.blocks.clear();
         exits.fields.clear();
@@ -441,10 +451,9 @@ impl<'a> Front<'a, '_> {
         Some(value)
     }
 
-    fn join_arms(&mut self, (v, kind): Value, exits: &Exits) -> Value {
-        if exits.blocks.len() == 1 {
-            return (v, kind);
-        }
+    /// Start the block where these exits meet.
+    pub(super) fn met(&mut self, exits: &Exits) -> Option<Value> {
+        let (_, kind) = exits.first?;
         let types = exits.fields.iter().map(|f| f.0);
         let first = self.ssa.meet(&exits.blocks, types);
         let start = self.members.len();
@@ -453,9 +462,9 @@ impl<'a> Front<'a, '_> {
             self.members.push(Member { value, width });
         }
         if spread(kind) {
-            return (Val::new(start), kind);
+            return Some((Val::new(start), kind));
         }
-        self.members[start].value
+        Some(self.members[start].value)
     }
 
     /// `A(n) | B(n)` checks one after the other and then binds one set of names.
@@ -793,27 +802,24 @@ impl<'a> Front<'a, '_> {
 
     /// `Ok(x)` or `Error(tag)`, after its name.
     fn outcomes(&mut self, (v, t): Value, ok: bool, failed: &mut Failed) -> Option<Pat> {
-        let code = if t == TRY_PAIR {
-            self.members[v.index()].value.0
-        } else {
-            self.payload(t)?;
-            v
-        };
+        let (value, error) = self.halves((v, t))?;
+        let code = self.code(value)?;
         self.eat(CallParen)?;
         let test = self.succeeds(code, ok);
         self.check(test, failed);
-        let field = if ok {
-            if self.eat(Wild).is_some() {
-                Pat::Any
-            } else {
-                let value = self.success((v, t))?;
-                self.alternatives(value, failed)?
-            }
-        } else {
-            if self.eat(Wild).is_none() {
-                self.error_tag()?;
-            }
+        let field = if self.eat(Wild).is_some() {
             Pat::Any
+        } else if ok {
+            let value = self.success(value)?;
+            self.alternatives(value, failed)?
+        } else if let Some(error) = error {
+            let error = self.success(error)?;
+            self.alternatives(error, failed)?
+        } else if self.kind() == Ident {
+            let error = self.failure(code);
+            self.alternatives(error, failed)?
+        } else {
+            self.error_tag(code, failed)?
         };
         self.end_args()?;
         Some(Pat::Case(u64::from(ok), 2, vec![field]))
@@ -1106,12 +1112,8 @@ impl<'a> Front<'a, '_> {
 
     /// The comparison for `Ok(_)` or `Error(_)`.
     fn succeeded(&mut self, (v, t): Value, ok: bool) -> Option<Val> {
-        let code = if t == TRY_PAIR {
-            self.members[v.index()].value.0
-        } else {
-            self.payload(t)?;
-            v
-        };
+        let value = self.halves((v, t))?.0;
+        let code = self.code(value)?;
         self.expect([TypeIdent, CallParen])?;
         self.frame.at += 1;
         self.end_args()?;

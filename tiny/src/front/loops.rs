@@ -649,6 +649,8 @@ struct Loop {
     output: Option<Val>,
     /// The buffer of standard input and the line that this step reads.
     input: Option<(Val, Val)>,
+    /// The error of a fold that can fail, if errors have values.
+    error: Option<Value>,
 }
 
 impl Front<'_, '_> {
@@ -802,6 +804,18 @@ impl Front<'_, '_> {
         Some((op, init, wanted))
     }
 
+    /// Whether a loop needs a place for the error that stops it. Add the place.
+    fn keeps_error(&mut self, op: Op) -> Option<bool> {
+        let (named, valued) = self.errors;
+        let keeps = valued && op == TryFold || (named || valued) && op == Attempt;
+        if keeps {
+            let value = self.missing();
+            let value = self.boxed(value)?;
+            self.members.push(Member { value, width: 1 });
+        }
+        Some(keeps)
+    }
+
     fn begin_loop(
         &mut self,
         init: Value,
@@ -826,11 +840,13 @@ impl Front<'_, '_> {
                 width: 1,
             }),
         }
+        let error = self.keeps_error(op)?;
         for m in &mut self.members[base..] {
             m.value.1 = self.types.open(m.value.1);
         }
         let (header, i) = self.loop_header(base, (bound, zero, stream), init);
         let line = i + 1 + (self.members.len() - base);
+        let error = error.then(|| self.members.pop()).flatten().map(|m| m.value);
         let acc = if record.is_some() {
             (Val::new(base), TUPLE)
         } else if self.members.len() == base + 1 {
@@ -847,6 +863,7 @@ impl Front<'_, '_> {
             record,
             output,
             input: stream.map(|s| (s, line)),
+            error,
         })
     }
 
@@ -901,6 +918,10 @@ impl Front<'_, '_> {
             } else {
                 init.0
             };
+            if self.is_result(t) {
+                self.members[k].value.0 = slot;
+                continue;
+            }
             if init.1 != TUPLE && self.open(source, t) {
                 self.item(source, t);
                 self.with_items(slot, t, self.link(source));
@@ -1064,6 +1085,7 @@ impl Front<'_, '_> {
     }
 
     fn try_fold(&mut self, body: &Loop, result: Value) -> Option<Value> {
+        let (result, error) = self.halves(result)?;
         let ty = self.types.root(result.1);
         let state = self.state(body.acc, (result.0, payload(ty)?))?;
         (crate::check::result(self.types.root(state))? == ty).then_some(())?;
@@ -1071,12 +1093,24 @@ impl Front<'_, '_> {
         let one = self.ssa.int(1);
         let advanced = self.ssa.binary(Bin::Add, body.i, one, U64);
         let step = self.ssa.select(failed, body.bound, advanced, U64);
-        self.ssa.loop_jump(body.header, step, [result.0]);
-        Some((body.acc.0, ty))
+        let done = (body.acc.0, ty);
+        let Some(slot) = body.error else {
+            self.ssa.loop_jump(body.header, step, [result.0]);
+            return Some(done);
+        };
+        let carried = error.unwrap_or(slot);
+        self.ssa.loop_jump(body.header, step, [result.0, carried.0]);
+        if error.is_none() {
+            self.ssa.refine(slot.0, FAILED);
+            return Some(done);
+        }
+        let ty = self.state(slot, carried)?;
+        self.tuple(&[done, (slot.0, ty)])
     }
 
     /// Collect the values until a result is an error.
     fn try_map(&mut self, body: &Loop, dst: Val, result: Value) -> Option<Value> {
+        let (result, error) = self.halves(result)?;
         let (v, t) = self.boxed(result)?;
         self.payload(t)?;
         let one = self.ssa.int(1);
@@ -1089,17 +1123,48 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         let length = self.ssa.int(-1);
         self.ssa.store(dst, length, body.i);
-        let next = ((yes, [advanced, body.zero]), (no, [body.bound, one]));
-        let step = self.ssa.join(test, next.0, next.1, [U64, U64]);
-        self.ssa.loop_jump(body.header, step, [step + 1]);
+        let next = error.unwrap_or_else(|| self.failure(v));
+        let kept = body.error.map(|e| [e.0, next.0]);
+        let yes = (
+            yes,
+            [advanced, body.zero].into_iter().chain(kept.map(|e| e[0])),
+        );
+        let no = (no, [body.bound, one].into_iter().chain(kept.map(|e| e[1])));
+        let types = [U64, U64].into_iter().chain(kept.map(|_| next.1));
+        let step = self.ssa.join(test, yes, no, types);
+        let state = std::iter::once(step + 1).chain(kept.map(|_| step + 2));
+        self.ssa.loop_jump(body.header, step, state);
+        self.collected(body, (dst, value), next, error.is_some())
+    }
 
+    /// The list, or the error that stopped the loop.
+    fn collected(
+        &mut self,
+        body: &Loop,
+        (dst, value): (Val, Value),
+        next: Value,
+        valued: bool,
+    ) -> Option<Value> {
         let test = self.ssa.binary(Bin::Eq, body.acc.0, body.zero, BOOL);
         let yes = self.ssa.start();
         let list = self.list_with(dst, value)?;
-        let list = self.succeed(list, FAILED)?;
+        let mut list = self.succeed(list, FAILED)?;
+        if valued {
+            list = self.half(list, true)?;
+        }
         let no = self.ssa.start();
-        let missing = self.missing();
-        self.join(test, (yes, list), (no, missing))
+        let failed = match body.error {
+            Some(slot) if valued => {
+                let ty = self.state(slot, next)?;
+                self.half((slot.0, ty), false)?
+            }
+            Some(slot) => {
+                self.ssa.refine(slot.0, FAILED);
+                (slot.0, FAILED)
+            }
+            None => self.missing(),
+        };
+        self.join(test, (yes, list), (no, failed))
     }
 
     fn sort(&mut self, body: &Loop, (v, t): Value, dst: Val, result: Value) -> Option<Value> {

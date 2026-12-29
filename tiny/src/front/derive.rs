@@ -138,13 +138,15 @@ impl<'a> Front<'a, '_> {
         Some((a, b))
     }
 
-    // Result layouts keep only success or failure. With more than one
-    // possible error we can't tell whether two failures are equal.
-    fn comparable_errors(&mut self) -> Option<()> {
-        if self.files[..self.sources]
-            .iter()
-            .any(|f| f.error_tags.iter().any(|t| !t.2))
-        {
+    // A result keeps no fields of an error with a name, and the library's errors
+    // all have the same number. Their numbers have no useful order.
+    fn comparable_errors(&mut self, derived: Derived) -> Option<()> {
+        let library = |t: &&(&str, usize)| crate::standard::TAGS.iter().any(|l| l.0 == t.0);
+        let lost = self.error_sets().any(|s| {
+            s.len() > 1 && (derived != Derived::Equals || s.iter().filter(library).count() > 1)
+                || s.iter().any(|t| t.1 > 0)
+        });
+        if lost {
             return self
                 .types
                 .fail("can't compare results with distinct errors or error fields");
@@ -152,17 +154,41 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
+    /// Whether two results that aren't both `Ok` have the same error.
+    fn same_error(&mut self, a: Val, b: Val) -> Val {
+        let [a, b] = [a, b].map(|v| self.failure(v).0);
+        self.ssa.binary(Bin::Eq, a, b, BOOL)
+    }
+
+    /// Whether two results are equal if one is certainly `Ok`.
+    fn equal_values(&mut self, a: Value, b: Value) -> Option<Val> {
+        let (a, b) = (self.boxed(a)?, self.boxed(b)?);
+        let [x, y] = [a.0, b.0].map(|v| self.succeeds(v, true));
+        let both = self.ssa.binary(Bin::And, x, y, BOOL);
+        let yes = self.ssa.start();
+        let known = self.known.len();
+        let (a, b) = (self.success(a)?, self.success(b)?);
+        let same = self.equal(a, b)?;
+        self.known.truncate(known);
+        let no = self.ssa.start();
+        let other = self.ssa.bind(Inst::Num(0), BOOL);
+        Some(self.ssa.join(both, (yes, [same]), (no, [other]), [BOOL]))
+    }
+
     /// Whether two values are equal, as a `Bool`.
     pub(super) fn equal(&mut self, a: Value, b: Value) -> Option<Val> {
         let (a, b) = self.alike(a, b)?;
-        if a.1 == FAILED || b.1 == FAILED {
-            self.comparable_errors()?;
+        if self.errors.0 && [a, b].iter().any(|v| self.attempts.sure.contains(v)) {
+            return self.equal_values(a, b);
         }
-        match (a.1, b.1) {
-            (FAILED, FAILED) => return Some(self.ssa.bind(Inst::Num(1), BOOL)),
-            (FAILED, _) => return Some(self.succeeds(b.0, false)),
-            (_, FAILED) => return Some(self.succeeds(a.0, false)),
-            _ => {}
+        if a.1 == FAILED || b.1 == FAILED {
+            self.comparable_errors(Derived::Equals)?;
+            return Some(match (a.1, b.1) {
+                _ if self.errors.0 => self.same_error(a.0, b.0),
+                (FAILED, FAILED) => self.ssa.bind(Inst::Num(1), BOOL),
+                (FAILED, _) => self.succeeds(b.0, false),
+                _ => self.succeeds(a.0, false),
+            });
         }
         let (a, b) = (self.boxed(a)?, self.boxed(b)?);
         let types = [self.types.root(a.1), self.types.root(b.1)];
@@ -300,7 +326,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn derive_result(&mut self, derived: Derived, a: Value, b: Value) -> Option<Value> {
-        self.comparable_errors()?;
+        self.comparable_errors(derived)?;
         let left = self.succeeds(a.0, true);
         if derived == Derived::HashInto {
             let error = self.hash_bool(left, b)?;
@@ -313,14 +339,16 @@ impl<'a> Front<'a, '_> {
         let right = self.succeeds(b.0, true);
         let both = self.ssa.binary(Bin::And, left, right, BOOL);
         let yes = self.ssa.start();
-        let (a, b) = (self.success(a)?, self.success(b)?);
+        let (x, y) = (self.success(a)?, self.success(b)?);
         let (same, ty) = if derived == Derived::Equals {
-            (self.equal(a, b)?, BOOL)
+            (self.equal(x, y)?, BOOL)
         } else {
-            (self.compare(a, b)?, U64)
+            (self.compare(x, y)?, U64)
         };
         let no = self.ssa.start();
-        let other = if derived == Derived::Equals {
+        let other = if derived == Derived::Equals && self.errors.0 {
+            self.same_error(a.0, b.0)
+        } else if derived == Derived::Equals {
             self.ssa.binary(Bin::Eq, left, right, BOOL)
         } else {
             // `Ok` comes before `Error`.

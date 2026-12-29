@@ -1,0 +1,30 @@
+get : (List(Nat), Nat) -> Result(Nat, Str)
+get(xs, i) -> xs.get(i).set_error("no item ${i}")
+
+sum_all : (List(Nat), List(Nat)) -> Result(Nat, Str)
+sum_all(xs, at) -> at.try_fold(0, |total, i| (
+  x = get(xs, i)?
+  Ok(total + x)
+))
+
+all : (List(Nat), List(Nat)) -> Result(List(Nat), Str)
+all(xs, at) -> at.try_map(|i| get(xs, i))
+
+pair : (List(Nat), Nat) -> Result((List(Nat), Nat), (Str, List(Nat)))
+pair(xs, n) -> if n < 2 then Ok((xs, n)) else Error(("big", xs))
+
+main!(host) -> (
+  xs = [10, 20, 30]
+  [[0, 1], [2, 5, 6], []].each!(|at| (
+    s = sum_all(xs, at) is (Ok(n) then "sum ${n}"  Error(e) then e)
+    a = all(xs, at) is (Ok(ns) then "all ${ns.sum()}"  Error(e) then e)
+    p = pair(xs, at.size()) is (
+      Ok((ys, n)) then "p ${ys.size()} ${n}"
+      Error((e, ys)) then "${e} ${ys.sum()}"
+    )
+    b = sum_all(xs, at) == Error("no item 5")
+    c = all(xs, at) == Ok([10, 20])
+    host.println!("${s}; ${a}; ${p} ${sum_all(xs, at) == Ok(30)} ${b} ${c}")
+  ))
+  host.exit!(0)
+)

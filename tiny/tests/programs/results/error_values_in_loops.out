@@ -1,0 +1,4 @@
+> no arguments
+sum 30; all 30; big 60 True False True
+no item 5; no item 5; big 60 False True False
+sum 0; all 0; p 3 0 False False False

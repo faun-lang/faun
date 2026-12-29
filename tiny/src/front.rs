@@ -163,9 +163,11 @@ struct Front<'a, 's> {
     /// Fields that are already read on every path to this point.
     known: Vec<((Val, u32), Val)>,
     rests: Vec<cases::Rest<'a>>,
-    /// The checks for `?` in the current function or lambda.
-    attempts: cases::Failed,
     joins: Vec<cases::Exits>,
+    /// What leaves the current function or lambda at each `?`.
+    attempts: boxed::Attempts,
+    /// Whether errors have numbers of their own, and whether some have values.
+    errors: (bool, bool),
     /// Functions whose results go through a type variable.
     boxes: FxHashSet<DefId>,
     /// Instances whose arguments leave some of the result's type open.
@@ -251,8 +253,9 @@ impl<'a, 's> Front<'a, 's> {
             spill: vec![],
             known: vec![],
             rests: vec![],
-            attempts: cases::Failed::default(),
             joins: vec![],
+            attempts: boxed::Attempts::default(),
+            errors: boxed::errors(files),
             boxes: FxHashSet::default(),
             varied: FxHashSet::default(),
             loose: false,
@@ -678,7 +681,7 @@ impl<'a, 's> Front<'a, 's> {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
-        let value = self.attempted(value, cases::Failed::default())?;
+        let value = self.attempted(value, boxed::Attempts::default())?;
         let result = self.finish_result(id, value)?;
         if d.signature != 0
             && self.args[self.instances[id].args()]

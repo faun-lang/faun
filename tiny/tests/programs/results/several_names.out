@@ -1,0 +1,6 @@
+> no arguments
+early E False True
+ok 5 4 False False
+odd 6 False False
+late 10 False False
+late L True True

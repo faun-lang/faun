@@ -471,6 +471,7 @@ impl<'a> Front<'a, '_> {
                 t if t > LAST && self.types.template(t) == crate::check::RESULT => {
                     self.result_method((v.0, t), next)?
                 }
+                t if self.carries((v.0, t)) => self.result_method((v.0, t), next)?,
                 t @ (RECORD..=END_RECORD) => self.project(v.0, t, next)?,
                 t if Types::is_open(t) => self.project(v.0, t, next)?,
                 TEXT => self.text_method(v.0, next)?,
@@ -1074,7 +1075,10 @@ impl<'a> Front<'a, '_> {
         if self.instances[id].state & STARTED == 0
             && (self.resolution == Resolution::Initializer
                 || (self.ssa.loops != 0
-                    || matches!(self.kind(), Dot | Question | Kind::InterpolationEnd))
+                    || matches!(
+                        self.kind(),
+                        Dot | Question | Kind::KwIs | Kind::InterpolationEnd
+                    ))
                     && self.unknown(t))
         {
             self.force(id)?;

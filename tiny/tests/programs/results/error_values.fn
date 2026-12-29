@@ -1,0 +1,35 @@
+Bad : [Invalid(Str), Late(Nat, List(Nat)), Gone].(
+  message : Bad -> Str
+  message(Invalid(text)) -> "invalid ${text}"
+  message(Late(n, items)) -> "late ${n} ${items.size()}"
+  message(Gone) -> "gone"
+)
+
+check : Nat -> Result(Nat, Bad)
+check(0) -> Error(Gone)
+check(n) if n > 10 then Error(Late(n, [n, 1]))
+check(n) if n == 7 then Error(Invalid("seven"))
+check(n) -> Ok(n * 2)
+
+twice : Nat -> Result(Str, Bad)
+twice(n) -> (
+  a = check(n)?
+  b = check(a)?
+  Ok("${a} ${b}")
+)
+
+show : Result(Str, Bad) -> Str
+show(Ok(text)) -> text
+show(Error(Invalid(text))) -> "bad ${text}"
+show(Error(error)) -> error.message()
+
+text : Nat -> Result(Nat, Str)
+text(n) -> check(n).map(|x| x + 1).map_error(.message())
+
+main!(host) -> (
+  [0, 2, 5, 6, 7, 12].each!(|n| (
+    t = text(n) is (Ok(x) then "ok ${x}"  Error(e) then "error ${e}")
+    host.println!("${show(twice(n))} ${t} ${text(n).ok_or(99)}")
+  ))
+  host.exit!(0)
+)

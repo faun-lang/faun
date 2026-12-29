@@ -1,0 +1,34 @@
+# The record that wraps the error comes after the signature that names it, and
+# `forward` has no signature.
+main!(host) -> (
+  ['7', 'x', '0'].each!(|byte| (
+    text = forward(byte) is (
+      Ok(n) then "${n}"
+      Error(e) then e.message()
+    )
+    host.println!("${text} ${read(byte) is Ok(0)} ${show(byte)}")
+  ))
+  host.exit!(0)
+)
+
+forward(byte) -> read(byte)
+
+read : U8 -> Result(Nat, Bad)
+read(byte) if byte < '0' | byte > '9' then Error(Bad({place: 3, text: "not a digit"}))
+read(byte) -> Ok((byte - '0').to_nat())
+
+show : U8 -> Str
+show(byte) -> below(byte) is (
+  Ok(-1) then "one below"
+  Ok(n) then "${n}"
+  Error(Unknown) then "unknown"
+)
+
+below : U8 -> Result(Int, [Unknown])
+below('0') -> Ok(0)
+below(byte) -> if byte > '9' then Error(Unknown) else Ok(-1)
+
+Bad : {place: Nat, text: Str}.(
+  message : Bad -> Str
+  message(bad) -> "${bad.text} at ${bad.place}"
+)

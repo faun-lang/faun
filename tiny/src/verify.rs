@@ -158,6 +158,12 @@ impl Ssa {
         self.code.iter().any(num)
     }
 
+    /// Whether a value is zero or the number of an error.
+    fn stops(&self, v: Val) -> bool {
+        let num = |&(x, inst): &_| x == v && matches!(inst, Inst::Num(..=0));
+        self.code.iter().any(num)
+    }
+
     /// Whether a value is only the new item of a list.
     fn replaces(&self, item: Val) -> bool {
         self.code.iter().all(|&(_, inst)| {
@@ -298,8 +304,8 @@ impl Program {
     fn fits(&self, f: &Ssa, v: Val, inst: Inst) -> bool {
         let is = |x: Val, t: Ty| fits(f.ty(x), t);
         match inst {
-            // An error is -1 in the first word. Any second word is an unused 0.
-            Inst::Num(-1) if f.ty(v) == FAILED || record(f.ty(v)) || list(f.ty(v)) => true,
+            // An error is negative in the first word. Any second word is an unused 0.
+            Inst::Num(..0) if f.ty(v) == FAILED || record(f.ty(v)) || list(f.ty(v)) => true,
             Inst::Num(n) if f.repr[v.index()].exact() => (-SMALL..SMALL).contains(&n),
             Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
             Inst::Numeral(..) => is(v, INDEX),
@@ -343,13 +349,19 @@ impl Program {
             }
             Inst::Binary(op, a, b) => match op {
                 _ if op.compares() => {
-                    // A missing line is 0. A missing list or record and a failed read are -1.
+                    // A missing line is 0. An error in place of a list or a record is negative.
                     let pointer = record(f.ty(a)) || list(f.ty(a)) || f.ty(a) == FAILED;
-                    let missing = pointer && f.number(b, -1) || f.ty(a) == TEXT && f.number(b, 0);
+                    let missing = pointer && (f.stops(b) || f.ty(b) == FAILED)
+                        || f.ty(a) == TEXT && f.number(b, 0);
                     let numbers = is(a, INDEX) && is(b, INDEX);
                     is(v, BOOL) && (numbers || is(a, F64) && is(b, F64) || missing)
                 }
-                Bin::To => is(a, INDEX) && (is(v, INDEX) || is(v, F64)),
+                // An error can move to a result of another type.
+                Bin::To => {
+                    is(a, INDEX) && (is(v, INDEX) || is(v, F64))
+                        || f.ty(v) == FAILED
+                        || f.ty(a) == FAILED
+                }
                 Bin::Xor if is(v, F64) => is(a, F64) && f.number(b, i64::MIN),
                 Bin::Shl | Bin::Shr => is(a, f.ty(v)) && is(b, INDEX),
                 _ if matches!(f.ty(v), F64 | U8 | U16 | U32) => is(a, f.ty(v)) && is(b, f.ty(v)),
@@ -369,7 +381,9 @@ impl Program {
                 }
                 let related = match routine {
                     Host::EqualWords => {
-                        crate::check::word_equality(f.ty(args[0])) && is(args[1], f.ty(args[0]))
+                        // Both can be results that are known to have a value.
+                        let t = f.ty(args[0]);
+                        crate::check::word_equality(payload(t).unwrap_or(t)) && is(args[1], t)
                     }
                     Host::Flatten => item(f.ty(args[0])).is_some_and(|t| is(v, t)),
                     _ => true,
