@@ -116,10 +116,10 @@ impl Repr {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "LAST fits in 15 bits"
+        reason = "ordinary and packed types fit in 15 bits"
     )]
     pub(crate) const fn of(ty: Ty) -> Self {
-        debug_assert!(ty <= LAST);
+        debug_assert!(ty <= LAST || (ty >= PACKED && ty <= END_PACKED));
         Self(ty as u16)
     }
 
