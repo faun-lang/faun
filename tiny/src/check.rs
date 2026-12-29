@@ -307,7 +307,10 @@ impl Types {
     }
     /// The declared type that has the constructors and methods of `t`.
     pub(super) fn template(&mut self, t: Ty) -> Ty {
-        let t = self.layout(t);
+        let t = self.root(t);
+        if t >= OPEN {
+            return self.records[wide(t - OPEN)].layout;
+        }
         if payload(t).is_some() {
             return RESULT;
         }
@@ -389,16 +392,19 @@ impl Types {
     pub(super) fn arguments(&mut self, t: Ty, template: Ty) -> Option<Vec<Ty>> {
         let count = self.parameters(template);
         let root = self.root(t);
+        let mut args = Vec::with_capacity(count);
         if variable(root) {
-            let args: Vec<_> = (0..count).map(|_| self.fresh()).collect();
+            args.extend((0..count).map(|_| self.fresh()));
             let t = self.open_record(template, args.iter().map(|&a| (a, a)).collect());
             self.unify(root, t)?;
-            return Some(args);
-        }
-        if self.template(root) != template {
+        } else if self.template(root) == template {
+            for i in 0..count {
+                args.push(self.given(root, i)?);
+            }
+        } else {
             return self.fail("expected another type");
         }
-        (0..count).map(|i| self.given(root, i)).collect()
+        Some(args)
     }
     /// Read one argument of a known generic type without copying the others.
     pub(super) fn given(&self, root: Ty, at: usize) -> Option<Ty> {
@@ -439,7 +445,7 @@ impl Types {
         self.records[wide(root - OPEN)].fields[i].0
     }
 
-    fn unify_record(&mut self, low: Ty, high: Ty) -> Option<()> {
+    fn unify_record(&mut self, low: Ty, high: Ty) -> Option<Ty> {
         let i = wide(high - OPEN);
         let layout = self.records[i].layout;
         let generic = self.is_generic(layout);
@@ -460,7 +466,7 @@ impl Types {
             };
             self.unify(t, field)?;
         }
-        Some(())
+        Some(self.root(low))
     }
 
     fn fields_agree(&mut self, record: Ty) -> bool {
@@ -503,9 +509,8 @@ impl Types {
         } else if v.numeral && !integer(t) {
             return self.fail("expected an integer");
         }
-        let parent = if numerals(t) { t - NUMS + NATS } else { t };
-        self.vars[i].parent = parent;
-        Some(parent)
+        self.vars[i].parent = if numerals(t) { t - NUMS + NATS } else { t };
+        Some(self.vars[i].parent)
     }
 
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
@@ -523,10 +528,7 @@ impl Types {
             _ if low == high => return Some(low),
             FIRST..OPEN => return self.bind(low, high),
             OPEN.. if variable(low) => return self.bind(high, low),
-            OPEN.. => {
-                self.unify_record(low, high)?;
-                return Some(self.root(low));
-            }
+            OPEN.. => return self.unify_record(low, high),
             NUM if integer(low) => return Some(low),
             _ if holds_numerals(high, low) => return Some(low),
             TRY..=LAST | TRY_PAIR | FAILED => "incompatible result",
