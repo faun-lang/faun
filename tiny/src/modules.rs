@@ -334,7 +334,7 @@ impl<'a> Package<'a> {
             let mut scope = index(path, module.source, module.tokens, None, next, &prelude)?;
             scope.library = true;
             // The build script has checked the syntax of every packed body.
-            scope.unchecked = None;
+            scope.unchecked = 0;
             for &(from, name) in module.imports {
                 let imported = self.packed(&scopes, Some(from));
                 scope.names.insert(name, imported.names[name]);
@@ -450,10 +450,8 @@ pub(super) fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> Result<()
 
 // Check any syntax the checker did not reach, including after a type error.
 fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
-    for file in files {
-        let Some(count) = file.unchecked else {
-            continue;
-        };
+    for file in files.iter().filter(|f| f.unchecked != 0) {
+        let count = file.unchecked;
         if let Ok(heads) = &result {
             let heads = &heads[file.base..file.base + count];
             let Some(first) = heads.iter().position(|&h| h == 0) else {
@@ -555,7 +553,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let package = load("test.fn", source).unwrap();
     let files = package.index().unwrap();
     let file = &entry(&files);
-    let deferred = file.unchecked.unwrap();
+    let deferred = file.unchecked;
     assert_eq!(deferred, 6);
     let signature = |name: &str| {
         file.signature(file.defs[file.names[name].index() - file.base])
@@ -611,7 +609,7 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
     let package = load("test.fn", source).unwrap();
     let files = package.index().unwrap();
-    assert_eq!(entry(&files).unchecked, Some(4));
+    assert_eq!(entry(&files).unchecked, 4);
     assert_eq!(entry(&files).defs.len(), 7);
     build(source).unwrap();
     assert!(build(&source.replace("missing(z)", "z + ")).is_err());

@@ -152,7 +152,7 @@ pub(crate) struct Index<'a> {
     signatures: Vec<Type>,
     pub(super) lambda_start: usize,
     /// How many definitions, from the first, can have unchecked syntax.
-    pub(super) unchecked: Option<usize>,
+    pub(super) unchecked: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -283,7 +283,7 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
         }
     }
     file.defs.first()?;
-    file.unchecked = Some(file.defs.len());
+    file.unchecked = file.defs.len();
     if mixed {
         lambdas.retain(|&d| file.enclosing(d).is_some());
         file.read(tokens, None, lambdas).ok()?;
@@ -715,11 +715,8 @@ impl<'a> Index<'a> {
         tree: &ast::Tree,
         sig: SignatureDecl,
     ) -> Result<bool, Diagnostic> {
-        let Some(count) = self.unchecked else {
-            return Ok(false);
-        };
         let i = match self.names.get(sig.name.text(self.source)) {
-            Some(id) if id.index() - self.base < count => id.index() - self.base,
+            Some(id) if id.index() - self.base < self.unchecked => id.index() - self.base,
             _ => return Ok(false),
         };
         let d = self.defs[i];
@@ -781,7 +778,7 @@ impl<'a> Index<'a> {
     }
 
     pub(crate) fn enclosing(&self, lambda: Def) -> Option<usize> {
-        let deferred = &self.defs[..self.unchecked?];
+        let deferred = &self.defs[..self.unchecked];
         let i = deferred.partition_point(|d| d.end <= lambda.start);
         (deferred.get(i)?.start < lambda.start).then_some(self.base + i)
     }
