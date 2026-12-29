@@ -66,6 +66,7 @@ pub(super) enum Pat {
     Any,
     /// Values that coverage doesn't count.
     Some,
+    Equal,
     /// One of this many cases, or of infinitely many if zero.
     /// Omit trailing fields that match everything.
     Case(u64, usize, Vec<Self>),
@@ -76,7 +77,7 @@ impl Pat {
     fn counts(&self) -> bool {
         match self {
             Self::Any => true,
-            Self::Some => false,
+            Self::Some | Self::Equal => false,
             Self::Case(_, _, fields) | Self::Or(fields) => fields.iter().all(Self::counts),
         }
     }
@@ -136,7 +137,7 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
     match head {
         Pat::Or(all) => all.iter().any(|p| useful(rows, &[&[p], rest].concat())),
         Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields, rest),
-        Pat::Any | Pat::Some => {
+        Pat::Any | Pat::Some | Pat::Equal => {
             let mut cases = vec![];
             let mut total = 0;
             for row in rows.chunks_exact(width) {
@@ -351,7 +352,11 @@ impl<'a> Front<'a, '_> {
         let mut exits = self.joins.pop().unwrap_or_default();
         loop {
             let mut failed = Failed::default();
-            exits.rows.push(self.alternatives(value, &mut failed)?);
+            let pat = self.alternatives(value, &mut failed)?;
+            if matches!(pat, Pat::Equal) {
+                return self.types.fail("compare the whole value with ==");
+            }
+            exits.rows.push(pat);
             self.rests()?;
             self.frame.outer = outer;
             let total = self.outcome(KwThen, next, &mut failed, &mut exits)?;
@@ -560,6 +565,7 @@ impl<'a> Front<'a, '_> {
     /// `A(n) | B(n)` checks one after the other and then binds one set of names.
     fn alternatives(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
         let base = self.locals.len();
+        let start = self.frame.at;
         let mut mine = Failed::default();
         let first = self.single(value, &mut mine)?;
         if self.kind() != Bar {
@@ -583,6 +589,12 @@ impl<'a> Front<'a, '_> {
             self.otherwise(&mine)?;
             mine = Failed::default();
             all.push(self.single(value, &mut mine)?);
+        }
+        if self.frame.tokens[start..self.frame.at]
+            .iter()
+            .any(|t| t.kind == EqEq)
+        {
+            return self.types.fail("an alternative cannot compare a name");
         }
         mine.known = mine.known.min(known);
         failed.append(mine);
@@ -664,7 +676,11 @@ impl<'a> Front<'a, '_> {
 
     /// A string, or a name after `==`.
     fn same(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
-        let other = if self.eat(EqEq).is_some() {
+        let name = self.eat(EqEq).is_some();
+        let other = if name {
+            if self.frame.certain {
+                return self.types.fail("a binding cannot compare a name");
+            }
             let name = self.take(Ident)?;
             let (Arg::Data(t), v) = self.lookup(name)? else {
                 return None;
@@ -675,7 +691,7 @@ impl<'a> Front<'a, '_> {
         };
         let equal = self.equal(value, other)?;
         self.check(equal, failed);
-        Some(Pat::Some)
+        Some(if name { Pat::Equal } else { Pat::Some })
     }
 
     /// A number, or a range from one number to another.
@@ -1266,7 +1282,9 @@ impl<'a> Front<'a, '_> {
         }
         let outer = self.frame.outer;
         let value = self.materialize((v, t));
-        self.single(value, failed)?;
+        if matches!(self.single(value, failed)?, Pat::Equal) {
+            return self.types.fail("compare the whole value with ==");
+        }
         self.rests()?;
         self.frame.outer = outer;
         Some((Val::NONE, BOOL))

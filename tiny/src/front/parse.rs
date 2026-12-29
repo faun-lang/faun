@@ -506,11 +506,13 @@ impl<'a> Front<'a, '_> {
 
     /// Go on only if a condition holds, with the names it binds.
     pub(super) fn condition(&mut self, limit: u16, failed: &mut Failed) -> Option<()> {
+        let outer = std::mem::replace(&mut self.frame.outer, self.locals.len());
         let mut reader = Reader::new(self, limit)?;
         let (test, ty) = faun_syntax::expression(&mut reader, false).ok()?;
         if let Some(checks) = reader.failed {
             failed.append(*checks);
         }
+        self.frame.outer = outer;
         if test != Val::NONE {
             self.types.unify(ty, BOOL)?;
             self.check(test, failed);
