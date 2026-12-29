@@ -1,0 +1,27 @@
+# Large numbers that stay in use survive while many others come and go.
+Entry = {name: Str, total: Nat, delta: Int}
+
+start = 1 << 100
+
+mix : (Nat, Nat) -> Nat
+mix(0, a) -> a
+mix(k, a) -> mix(k - 1, (a * 3 + k) % (1 << 100))
+
+nested : Nat -> Nat
+nested(0) -> mix(20000, start)
+nested(k) -> (
+  kept = start * k + 7
+  below = nested(k - 1)
+  (below + kept) % (1 << 90)
+)
+
+main!(host) -> (
+  xs = List.range(300).map(|i| start + i)
+  entries = List.range(300).map(|i| {name: "e${i}", total: xs.sum() + i, delta: 0 - Int.of_nat(start * i)})
+  long = 1 << 3000000
+  host.println!("${mix(1000000, 1 << 99)}")
+  host.println!("${nested(200)}")
+  host.println!("${xs.sum()} ${entries.map(|e| e.total).sum()} ${entries.map(|e| e.delta).sum()}")
+  host.println!("${long >> 2999990} ${start}")
+  host.exit!(0)
+)
