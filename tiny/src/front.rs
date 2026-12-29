@@ -437,10 +437,11 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn instance(&mut self, def: DefId, args: &mut [Arg]) -> Option<(usize, Ty)> {
-        if args
-            .iter()
-            .any(|a| matches!(*a, Arg::Data(t) if self.types.has_arguments(t)))
-        {
+        let callback = args.iter().any(|a| matches!(a, Arg::Callback(_)));
+        if args.iter().any(|&a| {
+            // What a callback returns can decide the items of an empty list.
+            matches!(a, Arg::Data(t) if callback && t == EMPTY || self.types.has_arguments(t))
+        }) {
             self.declared_arguments(def, args)?;
             return self.keyed(def, args);
         }

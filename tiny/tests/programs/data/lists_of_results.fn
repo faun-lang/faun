@@ -1,0 +1,55 @@
+# Lists whose items are results, which are stored as cells.
+# run: 0, 1, 2, 5, 9
+Row = {cells: List(Result(Nat, [Odd])), name: Str}
+
+Label : [None, Some(List(Result(Str, [Odd])))]
+
+Parsed(a) = Result((a, Nat), [NoMatch])
+
+half : Nat -> Result(Nat, [Odd])
+half(n) -> if n % 2 == 0 then Ok(n / 2) else Error(Odd)
+
+first : List(Result(Nat, [Odd])) -> Nat
+first([Ok(n), *]) -> n
+first([_, *rest]) -> first(rest)
+first([]) -> 50
+
+products : List(Result((Nat, Nat), [Odd])) -> Nat
+products(xs) -> xs.fold(0, |sum, x| sum + x.map(|(a, b)| a * b).ok_or(1))
+
+digit : (Nat, Nat) -> Parsed(Nat)
+digit(at, n) -> if at < n then Ok((at * at, at + 1)) else Error(NoMatch)
+
+# What the callback returns decides the items of the list that starts empty.
+gather : (Nat, Nat -> Parsed(a), List(a)) -> (List(a), Nat)
+gather(at, parser, all) -> parser(at) is (
+  Ok((x, next)) then gather(next, parser, all.append(x))
+  Error(_) then (all, at)
+)
+
+many : (Nat, Nat -> Parsed(a)) -> Parsed(List(a))
+many(at, parser) -> Ok(gather(at, parser, []))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  halves = List.range(n).map(half)
+  more = halves.append(Ok(100)).append(Error(Odd))
+  row = {cells: more.reverse(), name: "row"}
+  same = halves == more.keep(n)
+  (state, late) = List.range(n).map_with_state(2, |sum, i|
+    (sum + i, if sum > 4 then Ok(sum) else Error(Odd))
+  )
+  label = Some(["a", "b"].map(|x| if n > 2 then Ok(x) else Error(Odd)))
+  shown = label is (
+    Some([Ok(x), *_]) then x
+    _ then "none"
+  )
+  squares = many(0, |at| digit(at, n)) is (
+    Ok((all, _)) then all.sum()
+    Error(_) then 1000
+  )
+  picked = more.get(1).ok_or(Ok(9)).ok_or(8) + first(row.cells) + first(halves.drop(1))
+  nested = [[Ok(n)], [Error(Odd), Ok(2)]].map(|r| r.map(.ok_or(5)).sum()).sum()
+  total = late.map(.ok_or(3)).sum() + state + products([Ok((n, 2)), Error(Odd)])
+  "${more.count(.is_ok())} ${picked} ${same} ${total} ${shown} ${squares} ${nested}"
+))

@@ -33,6 +33,10 @@ impl Front<'_, '_> {
                 };
                 if let Some(name) = variable(ty) {
                     self.grown(&sig, args, (name, t), &mut bindings)?;
+                    let bound = bindings.get(usize::from(name)).is_some_and(Option::is_some);
+                    if self.types.root(t) == EMPTY && !bound {
+                        self.callback_results(&sig, args, &mut bindings)?;
+                    }
                 }
                 let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
                 self.types.argument(t, u)?;
@@ -94,6 +98,34 @@ impl Front<'_, '_> {
             }
             let t = self.types.fix(t)?;
             return self.types.unify(bound?, t);
+        }
+        Some(())
+    }
+
+    /// Bind the type variables in what a callback returns, if the others decide
+    /// what it takes. An empty list can have their type.
+    fn callback_results(
+        &mut self,
+        sig: &Signature<'_>,
+        args: &[Arg],
+        bindings: &mut Bindings,
+    ) -> Option<()> {
+        for (&arg, &ty) in args.iter().zip(sig.args) {
+            let (Arg::Callback(def), Type::Callback(first, n)) = (arg, ty) else {
+                continue;
+            };
+            let (params, result) = sig.callback(first, n);
+            let params = params.iter();
+            let args = params.map(|&t| self.resolve(sig, t, None, bindings).map(Arg::Data));
+            if let Some(args) = args.collect::<Option<Vec<_>>>() {
+                self.boxes.insert(def);
+                let (id, t) = self.keyed(def, &args)?;
+                if self.instances[id].state & super::STARTED == 0 {
+                    self.force(id)?;
+                }
+                let t = self.types.fix(t)?;
+                self.resolve(sig, result, Some(t), bindings)?;
+            }
         }
         Some(())
     }
@@ -182,7 +214,10 @@ impl Front<'_, '_> {
     }
 
     /// The type of a list whose items are all known to have type `item`.
-    fn known_list(&mut self, item: Ty) -> Option<Ty> {
+    fn known_list(&mut self, mut item: Ty) -> Option<Ty> {
+        if self.is_result(item) {
+            item = self.types.apply(crate::check::tuple(1)?, vec![item])?;
+        }
         let t = self.types.layout(item);
         (t <= LAST && !self.types.is_generic(t)).then_some(())?;
         loops::list_of(t)
@@ -280,7 +315,7 @@ impl Front<'_, '_> {
         let fresh = self.instances.len();
         self.boxes.insert(def);
         let (id, actual) = self.instance(def, &mut args)?;
-        if id == fresh && matches!(result, Type::Variable(..)) {
+        if id == fresh && !matches!(result, Type::Data(_)) {
             self.force(id)?;
         }
         let actual = self.types.root(actual);

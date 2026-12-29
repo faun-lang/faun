@@ -235,8 +235,7 @@ have no size limit, as in full Faun.
 
 A program can declare several [data types](#data-types), with or without type
 parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
-General packages, effects, escaping lambdas and lists of `Result`s still require
-the stock compiler.
+General packages, effects and escaping lambdas still require the stock compiler.
 
 ### Library facts and user definitions
 
@@ -861,7 +860,8 @@ tuple in a cell, like a constructor with two fields. The
 and reads the members when it comes out.
 
 A `Result` is its value, or -1 for the error. The value goes into a cell if -1
-could be one of its values, as in `Result(Int, [Missing])`.
+could be one of its values, as in `Result(Int, [Missing])`. A list stores each
+`Result` in a cell too, as if it were the only member of a tuple.
 
 ### Comparing and hashing
 

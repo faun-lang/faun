@@ -170,7 +170,18 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn list_type(&mut self, item: Type) -> Option<Type> {
+    fn list_type(&mut self, mut item: Type) -> Option<Type> {
+        let result = match item {
+            Type::Data(t) => crate::check::payload(t.into()).is_some(),
+            Type::Applied(at, _) => {
+                self.signatures[wide(at)] == Type::Data(RESULT.try_into().ok()?)
+            }
+            _ => false,
+        };
+        if result {
+            // The same as `Front::stored` does.
+            item = self.apply(tuple(1)?, &[item])?;
+        }
         Some(match item {
             Type::Variable(i, false) => Type::Variable(i, true),
             Type::Data(t) => {

@@ -60,7 +60,8 @@ impl Front<'_, '_> {
         }
         let ty = self.item(v, t)?;
         let x = self.ssa.read(v, at, ty);
-        Some(self.with_items(x, ty, self.link(v)))
+        let x = self.with_items(x, ty, self.link(v));
+        self.loaded(x)
     }
 
     fn index(&mut self, next: u16) -> Option<Val> {
@@ -219,7 +220,7 @@ impl Front<'_, '_> {
         }
         (op == Repeat).then_some(())?;
         let v = self.expr(next)?;
-        let (v, t) = self.boxed(v)?;
+        let (v, t) = self.stored(v)?;
         self.eat(Comma)?;
         let n = self.typed(NAT, next)?;
         self.end_args()?;
@@ -391,7 +392,7 @@ impl Front<'_, '_> {
             let ty = self.item(v, t)?;
             x = self.like(x, ty)?;
         }
-        self.boxed(x)
+        self.stored(x)
     }
 
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
@@ -557,8 +558,6 @@ impl Front<'_, '_> {
             return self.compare_item(v, ty, at, bound, next);
         }
         if self.peek_method(ty::RESULT) != Some(OkOr) {
-            // Only a fallback says what an empty list would hold.
-            (t != EMPTY).then_some(())?;
             return self.found_item((v, t), at, bound);
         }
         self.expect_method(ty::RESULT, OkOr)?;
@@ -579,11 +578,14 @@ impl Front<'_, '_> {
                 s.read(v, at, ty)
             }
         });
-        Some(self.with_items(val, ty, link))
+        let value = self.with_items(val, ty, link);
+        self.loaded(value)
     }
 
     /// The item at an index as a result.
     fn found_item(&mut self, list: Value, at: Val, bound: Val) -> Option<Value> {
+        // Only a fallback says what an empty list would hold.
+        (list.1 != EMPTY).then_some(())?;
         let test = self.ssa.binary(Bin::Lt, at, bound, BOOL);
         let yes = self.ssa.start();
         let item = self.read(list, at)?;
@@ -660,7 +662,7 @@ impl Front<'_, '_> {
         let acc = self.loop_value(&body);
         let x = self.loop_item(input, op, body.i)?;
         if input.collect {
-            let x = self.boxed(x)?;
+            let x = self.stored(x)?;
             return self.finish_fusion(&body, x, Map, vec![]);
         }
         match op {
@@ -1006,7 +1008,7 @@ impl Front<'_, '_> {
         let x = if op == Sum {
             (x.0, ty)
         } else {
-            self.boxed((x.0, ty))?
+            self.stored((x.0, ty))?
         };
         self.finish_fusion(body, x, op, filters)
     }
@@ -1115,7 +1117,7 @@ impl Front<'_, '_> {
         let test = self.succeeds(v, true);
         let yes = self.ssa.start();
         let value = self.success((v, t))?;
-        let value = self.boxed(value)?;
+        let value = self.stored(value)?;
         self.ssa.store(dst, body.i, value.0);
         let no = self.ssa.start();
         let length = self.ssa.int(-1);
@@ -1160,7 +1162,7 @@ impl Front<'_, '_> {
         if op == MapWithState {
             (result.1 == PAIR).then_some(())?;
             let (state, value) = self.parts(result.0);
-            let value = self.boxed(value)?;
+            let value = self.stored(value)?;
             let ty = self.state(body.acc, state)?;
             self.ssa.store(dst, body.i, value.0);
             let (_, list) = self.list_with(dst, value)?;
@@ -1172,7 +1174,11 @@ impl Front<'_, '_> {
             self.ssa.loop_end(body.header, body.i, [state.0]);
             return self.pair((body.i + 1, ty), (dst, list));
         }
-        let result = self.boxed(result)?;
+        let result = if op == RunningFold {
+            self.boxed(result)? // It's also the next state.
+        } else {
+            self.stored(result)?
+        };
         let mut ty = self.types.root(result.1);
         self.ssa.store(dst, body.i, result.0);
         if op == RunningFold {
