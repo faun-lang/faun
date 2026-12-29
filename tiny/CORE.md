@@ -311,10 +311,19 @@ not support every definition in it.
 The [matcher](src/front/cases.rs) tests a list's length before reading its
 items. For example, [first_literal.fn](tests/programs/patterns/first_literal.fn)
 matches `[0, *]` even when no earlier clause rules out the empty list.
-The matcher keeps one row per clause and one column per argument in a
-flat array. To check coverage for a constructor, it replaces the first
-column with the constructor's fields. A row of wildcards covers every
-remaining possibility.
+
+The matcher records a row for each clause as it builds SSA. Suppose a tree
+has two constructors, `Empty` and `Node`. The patterns `Empty` and
+`Node(x, left, right)` each cover a whole constructor. When every clause
+does this in the same argument and leaves the others open, the matcher
+checks for a repeated tag and counts the distinct tags. A guard without
+an `else` can fail, so that row doesn't count towards coverage.
+
+For nested patterns like `Node(0, left, right)`, the matcher replaces a
+column with the constructor's fields and checks the remaining patterns
+together. A row of wildcards covers every remaining possibility. When
+the arms join, the next match can reuse the storage for the rows, the
+jumps and the types of their arguments.
 
 Constructing a nonempty list copies words. Taking a tail copies them only
 if [something else needs the list](#dropping-the-start-of-a-list).
@@ -878,6 +887,7 @@ the type declares its own.
 [packs](build/packed.rs) their modules into the compiler without comments and
 tests. It checks the syntax of the packed text and keeps its tokens.
 Unused library functions need no further syntax check.
+
 The build script gives each packed module one bit in a 64-bit word.
 For example, the entry for `Set` has bits for `Set`, `Map` and `Mixer`.
 Reading that name selects all three modules in dependency order.
