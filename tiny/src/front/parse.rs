@@ -1045,7 +1045,7 @@ impl<'a> Front<'a, '_> {
         // A known reader can borrow its arguments. Leave deeper calls on
         // the worklist so this optimization cannot exhaust the force stack.
         let reader = self.depth == 0
-            && crate::check::scalar(t)
+            && (t > LAST || crate::check::scalar(t))
             && args
                 .iter()
                 .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));
