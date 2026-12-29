@@ -435,7 +435,8 @@ impl<'a> Front<'a, '_> {
         (v, t): Value,
         name: &str,
     ) -> Option<(usize, Value)> {
-        if let Some((c, args)) = shape {
+        if let Some(shape) = shape {
+            let (c, args) = shape;
             let i = c.names.iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
             return Some((i, (self.field_of(v, i + 1, t), t)));
