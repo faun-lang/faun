@@ -6,11 +6,9 @@ pub(crate) const LINUX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linux.
 pub(crate) const MACOS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/macos.bin"));
 
 /// Fields of the heap: the number of arguments, how many counted nodes are in
-/// use, and the results of constants. Two words for each size of cell in words
-/// come before.
-pub(crate) const ARGC: i32 = 1 << 13;
+/// use, and the results of constants.
+pub(crate) const ARGC: i32 = 0;
 pub(crate) const LIVE: i32 = ARGC + 8;
-pub(crate) const VIEWS: i32 = ARGC + 16;
 pub(crate) const GLOBALS: i32 = 1 << 14;
 
 /// Routines that only this target calls. The table in `runtime.c` has them

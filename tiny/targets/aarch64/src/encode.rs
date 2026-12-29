@@ -24,9 +24,7 @@ pub(super) const EQUAL: u8 = 0;
 pub(super) const NOT_EQUAL: u8 = 1;
 pub(super) const NO_BORROW: u8 = 2;
 pub(super) const OVERFLOW: u8 = 6;
-pub(super) const HIGHER: u8 = 8;
 pub(super) const LESS: u8 = 11;
-pub(super) const LESS_OR_EQUAL: u8 = 13;
 
 /// Operations on two registers. They all have a form with a constant too. An S
 /// at the end sets the flags.

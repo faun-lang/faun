@@ -7,17 +7,16 @@
 //! from its end to its start, assigns registers and writes code.
 use crate::System;
 use crate::encode::{
-    ADD, EQUAL, FLOOR, FRAME, HEAP, HIGHER, LESS, LESS_OR_EQUAL, LINK, LOAD, LOAD_BYTE,
-    LOAD_DOUBLE, LOAD_HALF, LOAD_PAIR, LOAD_SHORT, NOT_EQUAL, POP_PAIR, PUSH_PAIR, ROTATE, SP,
-    STORE, STORE_BYTE, STORE_DOUBLE, STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X16, X17, ZERO,
-    shifted_left,
+    ADD, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF, LOAD_SHORT,
+    POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE, STORE_HALF, STORE_SHORT,
+    WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
-use crate::runtime::{ARGC, Callee, GLOBALS, LIVE, Own, VIEWS};
+use crate::runtime::{ARGC, Callee, GLOBALS, LIVE, Own};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
-    Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, literal, narrow, wide,
+    Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, literal, narrow, wide,
 };
 
 /// Arguments use the first of these. C routines keep the last ones, which
@@ -33,14 +32,18 @@ pub(super) const C: u64 = WORDS & 0xffff | 0xffff_00ff << 32;
 /// The ones that a routine marked `QUICK` can change.
 const QUICK: u64 = C & !0xfe00;
 
-/// The routine then collects before it allocates a cell.
-const STRESS: bool = option_env!("TINY_STRESS").is_some();
-
 const fn changes(routine: Host) -> u64 {
     match routine {
-        Host::Alloc | Host::Retain | Host::Release | Host::Recycle | Host::Record | Host::Cell => {
-            QUICK
-        }
+        Host::Alloc
+        | Host::Retain
+        | Host::Release
+        | Host::Recycle
+        | Host::Record
+        | Host::Hold
+        | Host::Drop
+        | Host::Manage
+        | Host::ShareItems
+        | Host::TakeItem => QUICK,
         _ => C,
     }
 }
@@ -74,7 +77,6 @@ pub(super) struct Code {
     /// The instructions with an address in `data`, and the offset.
     pub(super) pages: Vec<(u32, u32)>,
     pub(super) frame: bool,
-    views: bool,
     pub(super) slow: Vec<Slow>,
     image: Vec<u8>,
 }
@@ -100,7 +102,6 @@ impl Code {
             data: vec![],
             pages: vec![],
             frame: false,
-            views: false,
             slow: vec![],
             image: vec![],
         }
@@ -117,9 +118,6 @@ impl Code {
         self.memory(LOAD, X0, HEAP, LIVE);
         self.copy(Loc::Reg(1), Loc::Reg(X0));
         self.call(Callee(0));
-        if self.views {
-            self.memory(STORE, HEAP, HEAP, VIEWS); // Any value but 0
-        }
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
             self.call(Host::Freeze);
@@ -217,28 +215,6 @@ impl Code {
         self.number(1, i64::from(mask) << 32 | 1); // one reference
         self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
         self.save(saved);
-    }
-
-    /// Take the next free cell. The routine finds more of them.
-    fn cell(&mut self, value: Val, size: i32) {
-        let out = self.output(value);
-        self.give(value, out);
-        let end = self.position();
-        // A pointer to a cell is 8 less than its address.
-        self.apply(ADD, out, X0, Loc::Num(-8));
-        self.memory(STORE, X16, HEAP, 2 * size);
-        let test = self.back(Some(HIGHER));
-        self.op(SUBS, ZERO, X16, X17);
-        self.apply(ADD, X16, X0, Loc::Num(size));
-        self.pair_at(LOAD_PAIR, X0, X17, HEAP, 2 * size);
-        self.slow.push(Slow {
-            callee: Host::Cell.into(),
-            operands: [Loc::Num(size), Loc::None],
-            to: Loc::Reg(out),
-            end: narrow(end),
-            tests: [narrow(test), 0],
-            saved: self.saved(QUICK),
-        });
     }
 
     // Read memory into a value's home.
@@ -568,10 +544,9 @@ impl Code {
         let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
-            Inst::Retain(x) => self.reference(x, Host::Retain),
-            Inst::Release(x) => self.reference(x, Host::Release),
-            Inst::Recycle(x) => self.reference(x, Host::Recycle),
-            Inst::Share(x, parent, own, outer) => self.share((x, own), (parent, outer)),
+            Inst::Retain(x) => self.host(Host::Retain, value, &[x], None),
+            Inst::Release(x) => self.host(Host::Release, value, &[x], None),
+            Inst::Recycle(x) => self.host(Host::Recycle, value, &[x], None),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 let all = WORDS | DOUBLES;
@@ -605,11 +580,6 @@ impl Code {
 
     fn host(&mut self, routine: Host, value: Val, args: &[Val], stride: Option<u8>) {
         match (routine, args) {
-            (Host::Cell, &[size])
-                if !STRESS && let Loc::Num(size @ 0..=248) = self.homes.loc(size) =>
-            {
-                self.cell(value, size);
-            }
             (Host::Floor, &[x]) => {
                 self.homes.read(x, 0);
                 let out = self.double_output(value);
@@ -628,45 +598,6 @@ impl Code {
             }
             _ => self.call_with(value, routine.into(), args, changes(routine), stride),
         }
-    }
-
-    fn reference(&mut self, input: Val, op: Host) {
-        let from = self.homes.read(input, 0);
-        let saved = self.saved(QUICK);
-        self.restore(saved);
-        self.call(op);
-        self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-        self.copy(Loc::Reg(1), from);
-        self.save(saved);
-    }
-
-    /// Set a value's bit, unless it's an error or it's already set. A
-    /// literal's bit is always set.
-    fn share(&mut self, (x, own): (Val, Owned), (parent, outer): (Val, Owned)) {
-        let end = self.position();
-        self.homes.read(x, 0);
-        let r = self.input(x, X0);
-        self.memory(STORE_BYTE, X17, r, own.offset());
-        self.set_bits(X17, 4);
-        self.jump_if_bit(end);
-        self.memory(LOAD_BYTE, X17, r, own.offset());
-        self.jump(Some(LESS_OR_EQUAL), end);
-        self.apply(SUBS, ZERO, r, Loc::Num(0));
-        self.fetch(x, X0);
-        if parent != Val::NONE {
-            self.homes.read(parent, 0);
-            let at = self.back(Some(EQUAL));
-            self.patch(at, end);
-            self.test_bits(X17, 4);
-            self.memory(LOAD_BYTE, X17, self.input(parent, X17), outer.offset());
-            self.fetch(parent, X17);
-        }
-    }
-
-    /// Jump if the shared bit of a byte in x17 is set.
-    fn jump_if_bit(&mut self, end: usize) {
-        self.jump(Some(NOT_EQUAL), end);
-        self.test_bits(X17, 4);
     }
 
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
@@ -729,7 +660,9 @@ impl Code {
         stride: Option<u8>,
     ) {
         let saved = self.saved(changed);
-        self.give(v, X0);
+        if v != Val::NONE {
+            self.give(v, X0);
+        }
         self.restore(saved);
         let (registers, stack) = args.split_at(args.len().min(ARGS));
         let size = 8 * i32::try_from(stack.len().next_multiple_of(2)).unwrap();
@@ -768,10 +701,6 @@ impl Emitter for Code {
         }
         self.starts[id] = narrow(self.position());
         self.slow_paths();
-    }
-
-    fn allow_list_views(&mut self) {
-        self.views = true;
     }
 
     fn finish(&mut self) -> &[u8] {
@@ -822,7 +751,7 @@ fn tail<'a>(
     let (target, args) = match inst {
         Inst::Call(fun, args) => (Callee(fun.index()), args),
         // These need no call.
-        Inst::Host(Host::Cell | Host::Floor | Host::RotateRight, _) => return None,
+        Inst::Host(Host::Floor | Host::RotateRight, _) => return None,
         Inst::Host(routine, args) => (routine.into(), args),
         _ => return None,
     };
