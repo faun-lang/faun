@@ -566,7 +566,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         let (file, d) = self.definition(def);
-        if d.arity() != args.len() + usize::from(id == 0) {
+        if d.arity() != args.len() + usize::from(id == 0 && d.signature == 0) {
             return self.types.fail(format!(
                 "invalid call to {}",
                 file.tokens[d.start()].text(file.source)

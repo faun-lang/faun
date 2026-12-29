@@ -1,0 +1,6 @@
+> 0 arguments
+stderr: done
+exit 3
+> 1 arguments
+stderr: too many arguments
+exit 3

@@ -256,6 +256,7 @@ fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], ro
     let mut row = |path, name, module: &str| {
         writeln!(source, "({path:?}, {name:?}, {:?}),", position(module)).unwrap();
     };
+    row("host", "Host", "host");
     for (name, open) in roots[0].exports() {
         let from = roots.iter().flat_map(|f| f.imports());
         let mut from = from.filter(|(_, names)| !names.is_empty());

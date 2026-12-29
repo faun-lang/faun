@@ -83,6 +83,7 @@ pub(crate) struct Prelude<'a> {
     pub(crate) sealed: Vec<Ty>,
     /// Whether errors in a set keep their fields.
     pub(crate) error_fields: bool,
+    pub(crate) host: Option<&'a str>,
     /// The sets that a `Result` in the program names, if each other set is a type.
     pub(crate) failures: Option<Vec<&'a str>>,
     synonyms: Vec<(&'a str, Type)>,
@@ -134,6 +135,10 @@ impl<'a> Prelude<'a> {
     /// Add what `import faun {name: local}` names, if it is a type or a
     /// constructor. With `open`, a type's constructors come with it.
     pub(crate) fn import(&mut self, from: &Index<'a>, name: &str, local: &'a str, open: bool) {
+        if name == standard::ty::HOST {
+            self.host = Some(local);
+            return;
+        }
         let ty = if let Some(ty) = from.scalar(name) {
             self.types.push((local, ty, from.parameters(ty)));
             Some(ty)
@@ -153,7 +158,9 @@ impl<'a> Prelude<'a> {
     }
 
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.types.iter().any(|t| t.0 == name) || self.constructors.iter().any(|c| c.0 == name)
+        self.host == Some(name)
+            || self.types.iter().any(|t| t.0 == name)
+            || self.constructors.iter().any(|c| c.0 == name)
     }
 }
 

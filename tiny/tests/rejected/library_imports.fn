@@ -2,8 +2,8 @@
 import faun {Missing}
 main!(h) -> h.exit!(0)
 
-# error: can't import Host from the library at main.fn:1:19
-import faun.host {Host}
+# error: can't import Missing from the library at main.fn:1:19
+import faun.host {Missing}
 main!(h) -> h.exit!(0)
 
 # error: invalid import Reverse at main.fn:1:14

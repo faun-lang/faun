@@ -1,0 +1,13 @@
+# count: 0, 1
+import faun.host {Host}
+
+stop! : (Host, Str) => []
+stop!(h, message) -> (
+  _ = h.stderr.write!("${message}\n".to_utf8())
+  h.exit!(3)
+)
+
+main!(h) -> (
+  if h.args!().size() > 1 return stop!(h, "too many arguments")
+  stop!(h, "done")
+)

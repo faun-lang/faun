@@ -1,0 +1,11 @@
+# error: invalid or unsupported expression at main.fn:4:29
+import faun.host {Host}
+finish! : Host => []
+finish!(h) -> h.exit!(10)
+main!(h) -> h.run!(|{args}| finish!(h))
+
+# error: invalid or unsupported expression at main.fn:4:26
+import faun.host {Host}
+finish! : Host => []
+finish!(h) -> h.exit!(10)
+main!(h) -> finish!(other)

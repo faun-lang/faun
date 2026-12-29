@@ -674,10 +674,27 @@ impl<'a> Index<'a> {
         sig: ast::SignatureDecl,
         def: &mut Def,
     ) -> Option<u32> {
-        (sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
         let start = self.signatures.len();
         let tree = batch.tree;
-        let args = &tree[sig.ty.parameters];
+        let mut args = &tree[sig.ty.parameters];
+        // A terminal effect takes the host by name and returns the exit code.
+        let terminal = sig.ty.arrow() == ast::Arrow::Effect;
+        if terminal {
+            let (&host, rest) = args.split_first()?;
+            let (name, params) = named(self.source, tree[host])?;
+            (params.is_empty() && self.prelude.host == Some(name)).then_some(())?;
+            let ast::Type::Variants {
+                constructors,
+                open: false,
+                ..
+            } = tree[sig.ty.result]
+            else {
+                return None;
+            };
+            (constructors.is_empty() && sig.constraints.is_empty()).then_some(())?;
+            args = rest;
+            def.arity = args.len().try_into().ok()?;
+        }
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));
         let vars = &mut batch.vars;
@@ -686,6 +703,7 @@ impl<'a> Index<'a> {
             let returns = i == args.len();
             self.fallible = !self.errors.is_empty();
             self.signatures[start + i] = match tree[id] {
+                _ if returns && terminal => Type::Data(U8.try_into().ok()?),
                 ast::Type::Named { .. } if let Some(t) = self.try_pair(tree, id, returns) => t,
                 ast::Type::Tuple { members, .. }
                     if let Some(t) = self.tuple(tree, &tree[members], returns) =>
@@ -704,6 +722,7 @@ impl<'a> Index<'a> {
                 self.record_errors(tree, id, start + i);
             }
         }
+        (!terminal || vars.is_empty()).then_some(())?;
         let start = (start + 1).try_into().ok()?;
         def.patterns |=
             u8::from(!self.in_library() && vars.iter().any(|&name| name != "_")) * super::GENERIC;

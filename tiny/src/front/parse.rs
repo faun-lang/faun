@@ -56,7 +56,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn clauses(&mut self, d: Def) -> Option<Value> {
-        if self.frame.id == 0 {
+        if self.frame.tokens[d.start()].kind == EffectIdent {
             let v = self.entry()?;
             return (self.frame.at == d.end()).then_some(v);
         }
@@ -257,6 +257,11 @@ impl<'a> Front<'a, '_> {
                     self.statement(host, exits, &mut input)?;
                     continue;
                 }
+            }
+            if self.kind() == EffectIdent {
+                return self.terminal(host);
+            }
+            if grouped {
                 if self.eat(KwIf).is_some() {
                     let test = self.typed(BOOL, EXPR_DEPTH)?;
                     self.eat(Kind::KwReturn)?;
@@ -288,6 +293,10 @@ impl<'a> Front<'a, '_> {
     fn entry(&mut self) -> Option<Value> {
         let host = self.take(Ident)?;
         self.frame.host = Some(host);
+        if !self.instances[self.frame.id].args().is_empty() {
+            self.eat(Comma)?;
+            self.params()?;
+        }
         self.end_args()?;
         self.eat(Arrow)?;
         let grouped = self.eat(LParen).is_some();
@@ -347,10 +356,33 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    fn exit(&mut self, host: &str) -> Option<Value> {
+    fn terminal(&mut self, host: &str) -> Option<Value> {
+        let name = self.take(EffectIdent)?;
+        let def = *self.frame.file.names.get(name)?;
+        let (file, d) = self.definition(def);
+        file.signature(d)?;
+        self.eat(CallParen)?;
         (self.take(Ident)? == host).then_some(())?;
-        self.expect_method(ty::HOST, Op::Exit)?;
-        let code = self.exit_code()?;
+        let base = self.inputs.len();
+        let mut args = std::mem::take(&mut self.spill);
+        args.clear();
+        for i in 0..d.arity() {
+            self.eat(Comma)?;
+            args.push(self.argument(def, i, EXPR_DEPTH, true)?);
+        }
+        let result = self.dispatch(def, &mut args, base, false);
+        self.spill = args;
+        result
+    }
+
+    fn exit(&mut self, host: &str) -> Option<Value> {
+        let code = if self.kind() == EffectIdent {
+            self.terminal(host)?
+        } else {
+            (self.take(Ident)? == host).then_some(())?;
+            self.expect_method(ty::HOST, Op::Exit)?;
+            self.exit_code()?
+        };
         self.end_args()?;
         Some(code)
     }
@@ -811,11 +843,16 @@ impl<'a> Front<'a, '_> {
             if field == "stdin" {
                 return self.stdin(name, next);
             }
-            if field == "stdout" {
+            if matches!(field, "stdout" | "stderr") {
                 self.expect([Dot, Ident])?;
                 self.expect_method(ty::STDOUT, Op::Write)?;
                 let bytes = self.typed(BYTES, next)?;
                 self.end_args()?;
+                if field == "stderr" {
+                    let status = self.ssa.host(Host::ReportError, &[bytes], U64);
+                    let success = self.ssa.int(1);
+                    return Some((self.ssa.binary(Bin::Eq, status, success, STATUS), STATUS));
+                }
                 self.ssa.host(Host::WriteBytes, &[bytes], U64);
                 return Some((self.flush(), U64));
             }
