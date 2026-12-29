@@ -8,11 +8,9 @@
 //! After a failed test, code outside the function calls a routine in big.ops
 //! with the original operands.
 use super::x86::{R14, RAX, Rm};
-use super::{Bin, Code, Exact, Val, homes::Loc, select::integer_routine};
+use super::{BITS, Bin, Code, Exact, Val, homes::Loc, select::integer_routine};
 use faun_tiny::ssa::Repr;
 
-/// The highest bit of a number in range, plus one.
-pub(super) const BITS: u32 = 61;
 const OVERFLOW: u8 = 0;
 const NOT_ZERO: u8 = 5;
 
@@ -98,9 +96,8 @@ impl Code {
     fn check_inputs(&mut self, left: Val, right: Val) -> usize {
         let (a, b) = (self.homes.loc(left), self.homes.loc(right));
         match (self.homes.small(left), self.homes.small(right)) {
-            (true, true) => 0,
-            (false, true) => self.check(a),
-            (true, false) => self.check(b),
+            (true, _) => self.check(b),
+            (_, true) => self.check(a),
             (false, false) => self.check_either(a, b),
         }
     }
@@ -133,11 +130,10 @@ impl Code {
         result: Val,
         reg: u8,
     ) -> [usize; 2] {
-        let (bits_a, bits_b) = (self.homes.bits(left), self.homes.bits(right));
         let (a, b) = (self.homes.loc(left), self.homes.loc(right));
         let mut tests = [0; 2];
         match op {
-            Bin::Mul if bits_a + bits_b > BITS => {
+            Bin::Mul => {
                 if self.homes.ty(result).exact() {
                     tests[0] = self.check(Loc::Reg(reg));
                 }
@@ -153,14 +149,13 @@ impl Code {
                 self.op(0x33, reg, Rm::Reg(reg));
                 self.put([0x73, 3]); // Skip the xor when subtraction did not borrow.
             }
-            Bin::Add | Bin::Sub if bits_a.max(bits_b) >= BITS => {
+            _ => {
                 tests[0] = self.check(Loc::Reg(reg));
                 // Two pointers can be close to each other.
                 if op == Bin::Sub && !self.homes.small(left) && !self.homes.small(right) {
                     tests[1] = self.check(b);
                 }
             }
-            _ => {}
         }
         self.word(op, a, b, reg);
         tests

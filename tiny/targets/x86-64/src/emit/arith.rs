@@ -1,8 +1,7 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
-use super::exact::BITS;
 use super::x86::{LEA, LOAD, R14, RAX, RDX, Rm};
-use super::{Bin, Code, EQUAL, Exact, Host, Val, homes::Loc};
+use super::{BITS, Bin, Code, EQUAL, Exact, Host, Val, homes::Loc};
 use faun_tiny::ssa::Repr;
 
 impl Code {

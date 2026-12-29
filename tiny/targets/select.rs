@@ -1,7 +1,7 @@
 //! Select instructions for one SSA function. Each target encodes them
 //! backwards, starting with the uses of a result.
 use super::{
-    ARGS, BELOW, BELOW_EQUAL, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
+    ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
     RESULTS, argument,
 };
 use super::{Mask, PRIMITIVE};
@@ -106,11 +106,21 @@ impl Code {
                         if (prev, x, y) == (other, a, b) && self.homes.loc(value) != Loc::None);
                 self.divide(op, a, b, result, ready);
             }
-            _ if self.homes.ty(result).exact() => self.exact(op, a, b, result),
-            // A product that only adds to an index.
-            Bin::Mul if self.homes.ty(a).exact() || self.homes.ty(b).exact() => {
+            // An index can be a product too.
+            Bin::Mul
+                if (self.homes.ty(a).exact() || self.homes.ty(b).exact())
+                    && self.homes.bits(a) + self.homes.bits(b) > BITS =>
+            {
                 self.exact(op, a, b, result);
             }
+            // No operand or result can be a pointer to a large number.
+            Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor
+                if [a, b, result].iter().all(|&v| self.homes.small(v))
+                    && (op, self.homes.ty(result)) != (Bin::Sub, Repr::NAT) =>
+            {
+                self.binary(op, a, b, result);
+            }
+            _ if self.homes.ty(result).exact() => self.exact(op, a, b, result),
             Bin::Shl | Bin::Shr => self.shift(op, a, b, result),
             _ => self.binary(op, a, b, result),
         }

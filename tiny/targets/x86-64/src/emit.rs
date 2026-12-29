@@ -12,7 +12,7 @@ mod x86;
 use crate::elf::{HEADERS, headers};
 use crate::runtime::{Callee, Own as Exact};
 use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
-use homes::{DOUBLES, Homes, Loc, WORDS, argument};
+use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
     LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, Rm, STORE, STORE_BYTE,

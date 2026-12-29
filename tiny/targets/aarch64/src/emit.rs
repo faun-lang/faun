@@ -10,7 +10,7 @@ use crate::encode::{
     LOAD_SHORT, NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
     STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
 };
-use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
+use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::Callee;
 use crate::runtime::Own as Exact;
 use faun_tiny::ssa::{Constants, Host, Val, fits, narrow, wide};

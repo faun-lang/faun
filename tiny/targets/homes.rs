@@ -2,7 +2,7 @@
 //! backwards. The first use met is the last to run, so a register is taken
 //! there and is free again above the definition.
 use crate::emit::{ARGS, Mask, REGS, SPARE};
-use faun_tiny::ssa::{Inst, Repr, Ssa, Val};
+use faun_tiny::ssa::{Bin, Inst, Repr, Ssa, Val};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Loc {
@@ -38,7 +38,13 @@ struct Home {
     loc: Loc,
     hint: u8,
     ty: Repr,
+    /// A number is in `-2^bits..2^bits`. This is 64 if it can be a pointer.
+    bits: u8,
 }
+const _: () = assert!(size_of::<Home>() == 12);
+
+/// The highest bit of a number in range, plus one.
+pub(crate) const BITS: u32 = 61;
 
 #[derive(Default)]
 pub(super) struct Homes {
@@ -71,6 +77,20 @@ pub(super) fn argument(i: usize, double: bool) -> Loc {
     )
 }
 
+/// The most bits in any value of a type, or 64 if it can be a pointer.
+const fn type_bits(ty: Repr) -> u8 {
+    match ty {
+        Repr::BOOL => 1,
+        Repr::U8 => 8,
+        Repr::U16 => 16,
+        Repr::U32 => 32,
+        // A length or an index, which the address space limits.
+        Repr::WORD => 48,
+        Repr::NUMERAL => 61,
+        _ => 64,
+    }
+}
+
 impl Homes {
     #[inline]
     pub(super) fn loc(&self, v: Val) -> Loc {
@@ -87,22 +107,34 @@ impl Homes {
 
     /// Whether a value can't be a pointer to a large number.
     pub(super) fn small(&self, v: Val) -> bool {
-        !self.ty(v).exact() || matches!(self.loc(v), Loc::Num(_) | Loc::Wide(_))
+        self.bits(v) < 64 || !self.ty(v).exact()
     }
 
     /// The most bits that a number can have, or 64 if it can be a pointer.
     pub(super) fn bits(&self, v: Val) -> u32 {
-        match (self.loc(v), self.ty(v)) {
-            (Loc::Num(n), _) => 32 - n.unsigned_abs().leading_zeros(),
-            (_, Repr::BOOL) => 1,
-            (_, Repr::U8) => 8,
-            (_, Repr::U16) => 16,
-            (_, Repr::U32) => 32,
-            // A length or an index, which the address space limits.
-            (_, Repr::WORD) => 48,
-            (Loc::Wide(_), _) | (_, Repr::NUMERAL) => 61,
+        self.values[v.index()].bits.into()
+    }
+
+    /// The most bits in an exact result, from the bits in its operands.
+    fn result_bits(&self, op: Bin, a: Val, b: Val, natural: bool) -> u32 {
+        let (x, y) = (self.bits(a), self.bits(b));
+        let bits = match (op, self.loc(b)) {
+            (Bin::Div, Loc::Num(by @ 1..)) if x < 64 => x.saturating_sub(by.ilog2()),
+            (Bin::And, _) | (Bin::Rem, Loc::Num(1..)) if natural => x.min(y),
+            // A zero divisor leaves the dividend as the remainder.
+            (Bin::Sub | Bin::Div | Bin::Rem, _) if natural => x,
+            (Bin::Mul, _) if natural => x + y,
+            // The lowest number times or divided by -1 needs another bit.
+            (Bin::Mul, _) => x + y + 1,
+            (Bin::Div, _) => x + 1,
+            (Bin::Add | Bin::Sub, _) => x.max(y) + 1,
+            // A remainder is never negative unless the divisor is zero.
+            (Bin::Rem, Loc::Num(1..)) => y,
+            (Bin::Rem | Bin::Or | Bin::Xor, _) => x.max(y),
+            (Bin::To, _) if self.ty(a) != Repr::WORD => x,
             _ => 64,
-        }
+        };
+        if bits > BITS { 64 } else { bits }
     }
 
     pub(super) fn set(&mut self, v: Val, loc: Loc) {
@@ -128,6 +160,7 @@ impl Homes {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
             ty,
+            bits: type_bits(ty),
             ..Home::default()
         }));
         self.free = WORDS | DOUBLES;
@@ -145,15 +178,27 @@ impl Homes {
             }
         }
         for &(v, inst) in &f.code {
-            if let Inst::Num(n) = inst {
-                self.values[v.index()].loc = if let Ok(n) = i32::try_from(n) {
-                    Loc::Num(n)
-                } else {
-                    self.wide.push(n);
-                    Loc::Wide(u32::try_from(self.wide.len() - 1).unwrap())
-                };
-            }
+            let bits = match inst {
+                Inst::Num(n) => self.constant(v, n),
+                Inst::Binary(op, a, b) if self.ty(v).exact() => {
+                    self.result_bits(op, a, b, self.ty(v) == Repr::NAT)
+                }
+                _ => continue,
+            };
+            self.values[v.index()].bits = u8::try_from(bits).unwrap();
         }
+    }
+
+    fn constant(&mut self, v: Val, n: i64) -> u32 {
+        let (loc, bits) = if let Ok(n) = i32::try_from(n) {
+            (Loc::Num(n), 32 - n.unsigned_abs().leading_zeros())
+        } else {
+            self.wide.push(n);
+            let i = u32::try_from(self.wide.len() - 1).unwrap();
+            (Loc::Wide(i), BITS)
+        };
+        self.set(v, loc);
+        bits
     }
 
     #[inline]
