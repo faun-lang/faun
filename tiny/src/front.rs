@@ -357,11 +357,11 @@ impl<'a, 's> Front<'a, 's> {
             if file.in_library() {
                 continue;
             }
-            'body: for (i, &d) in file.defs[..file.lambda_start].iter().enumerate() {
-                if !d.concrete() || self.heads[file.base + i] != 0 {
+            'body: for (i, d) in file.defs[..file.lambda_start].iter().enumerate() {
+                if self.heads[file.base + i] != 0 || !d.concrete() {
                     continue;
                 }
-                let sig = file.signature(d)?;
+                let sig = file.signature(*d)?;
                 args.clear();
                 for &t in sig.args {
                     args.push(match t {
@@ -382,10 +382,6 @@ impl<'a, 's> Front<'a, 's> {
                 self.function(next)?;
             }
             next += 1;
-        }
-        // The grammar still checks every deferred body that main! did not reach.
-        for instance in &self.instances[start..] {
-            self.heads[instance.def.index()] = 0;
         }
         self.types.finish()
     }

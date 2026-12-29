@@ -682,4 +682,8 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
         assert!(build(&source.replace("run(z)", bad)).is_err());
     }
     assert!(build(&format!("{source} # \u{202e}")).is_err());
+    let unused = "test : Nat -> Nat test(x) -> ignore(|z| z + 1, x)";
+    build(&format!("{unused} {source}")).unwrap();
+    let invalid = unused.replace("z + 1", "z +");
+    assert!(build(&format!("{invalid} {source}")).is_err());
 }
