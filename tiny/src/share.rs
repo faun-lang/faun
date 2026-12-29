@@ -176,6 +176,13 @@ fn calls(ssa: &Ssa) -> impl Iterator<Item = (FunId, Args)> {
         })
 }
 
+fn edge(ssa: &Ssa, from: BlockId) -> (BlockId, Args) {
+    let End::Jump(to, args) = ssa.blocks[from.index()].end else {
+        unreachable!()
+    };
+    (to, args)
+}
+
 /// Only a few values are usually live, even in a large function.
 #[derive(Default)]
 struct Set(Vec<Val>);
@@ -253,7 +260,8 @@ impl Live {
 const NONE: u32 = u32::MAX;
 const LOCAL: u32 = NONE - 1;
 const FOREIGN: u32 = NONE - 2;
-const BORROWED: u32 = NONE - 3;
+/// A borrowed parameter names the first incoming jump of its block.
+const BORROWED: u32 = 1 << 31;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
@@ -266,8 +274,6 @@ enum Use {
 struct Found {
     /// For a field or list item, the instruction that read it.
     source: Vec<u32>,
-    /// Forward jump arguments grouped by the parameter they reach.
-    joins: Vec<(Val, Val)>,
     /// Values that are given away if what they were read from has one owner.
     moved: Set,
     before: Vec<Live<Range<usize>>>,
@@ -281,15 +287,10 @@ struct Found {
 impl Found {
     fn reset(&mut self, ssa: &Ssa, layouts: &Layouts) {
         assert!(ssa.code.len() <= wide(BORROWED));
-        self.joins.clear();
+        assert!(ssa.joins.len() <= wide(FOREIGN - BORROWED));
         self.source.clear();
-        self.source.extend(ssa.repr.iter().map(|t| {
-            if layouts.of(t.ty()).is_some() {
-                LOCAL
-            } else {
-                NONE
-            }
-        }));
+        let root = |t: &Repr| layouts.of(t.ty()).map_or(NONE, |_| LOCAL);
+        self.source.extend(ssa.repr.iter().map(root));
         for &at in &ssa.sources {
             let (v, inst) = ssa.code[wide(at)];
             if self.source[v.index()] != NONE {
@@ -302,21 +303,14 @@ impl Found {
                 };
             }
         }
-        for (i, block) in ssa.blocks.iter().enumerate() {
-            if let End::Jump(to, args) = block.end {
-                for (p, &x) in ssa.blocks[to.index()].params().zip(ssa.args(args)) {
-                    if self.source[p.index()] != NONE {
-                        if to.index() > i {
-                            self.joins.push((p, x));
-                            self.source[p.index()] = BORROWED;
-                        } else {
-                            self.source[p.index()] = LOCAL;
-                        }
-                    }
+        for (i, &from) in ssa.joins.iter().enumerate().rev() {
+            let (join, _) = edge(ssa, from);
+            for p in ssa.blocks[join.index()].params() {
+                if self.source[p.index()] != NONE {
+                    self.source[p.index()] = BORROWED + narrow(i);
                 }
             }
         }
-        self.joins.sort_unstable();
         self.starts.clear();
         self.starts.resize(ssa.blocks.len(), 0);
         if self.before.len() < ssa.blocks.len() {
@@ -540,12 +534,12 @@ impl<'p, 's> Scan<'p, 's> {
         let first = self.ssa.blocks[to.index()].params.start;
         let params = wide(first)..wide(first) + args.len();
         for (p, i) in params.clone().zip(args.range()) {
-            if self.found.source[p] == BORROWED {
+            if (BORROWED..FOREIGN).contains(&self.found.source[p]) {
                 self.borrow(self.ssa.operands[i]);
             }
         }
         for (p, i) in params.zip(args.range()).rev() {
-            if self.found.source[p] != BORROWED {
+            if !(BORROWED..FOREIGN).contains(&self.found.source[p]) {
                 self.give(at, self.ssa.operands[i], Use::Give);
             }
         }
@@ -584,12 +578,19 @@ impl<'p, 's> Scan<'p, 's> {
         }
         let meets = |root: Val, depth: usize, other: Val| {
             let mut found = (false, false);
-            if self.found.source[root.index()] != BORROWED {
+            let source = self.found.source[root.index()];
+            if source >= FOREIGN {
                 return found;
             }
-            let joins = &self.found.joins;
-            let start = joins.partition_point(|j| j.0 < root);
-            for &(_, x) in joins[start..].iter().take_while(|j| j.0 == root) {
+            let jumps = &self.ssa.joins[wide(source - BORROWED)..];
+            let (join, _) = edge(self.ssa, jumps[0]);
+            let index = root.index() - wide(self.ssa.blocks[join.index()].params.start);
+            for &from in jumps {
+                let (to, args) = edge(self.ssa, from);
+                if to != join {
+                    break;
+                }
+                let x = self.ssa.args(args)[index];
                 let (outside, within) = self.relation(x, other);
                 let either = depth != 0 && (outside || within);
                 found = (found.0 || outside || either, found.1 || within || either);
@@ -637,7 +638,7 @@ impl<'p, 's> Scan<'p, 's> {
         }
         let wanted = !item && (how == Use::Give || v == root);
         if root.index() >= self.ssa.arity() {
-            let reads = self.found.source[root.index()] == BORROWED;
+            let reads = (BORROWED..FOREIGN).contains(&self.found.source[root.index()]);
             if reads && wanted {
                 self.found.source[root.index()] = LOCAL;
                 self.settled &= !self.joined.get();

@@ -4,7 +4,7 @@ mod owned;
 mod walk;
 
 use crate::{
-    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64},
+    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, scalar},
     front::Data,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -82,6 +82,7 @@ impl Builder {
         let ssa = &mut self.ssa;
         ssa.repr.clear();
         ssa.blocks.clear();
+        ssa.joins.clear();
         ssa.code.clear();
         ssa.sources.clear();
         ssa.operands.clear();
@@ -184,7 +185,7 @@ impl Builder {
         if match inst {
             Inst::Call(..) | Inst::Literal(..) => true,
             Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Num(_) => {
-                !crate::check::scalar(s.repr[value.index()].ty())
+                !scalar(s.repr[value.index()].ty())
             }
             _ => false,
         } {
@@ -615,8 +616,17 @@ impl Builder {
         if test != Val::NONE {
             self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
         }
-        self.ssa.blocks[no.index() - 1].end = End::Jump(join, a);
+        let left = no.index() - 1;
+        self.ssa.blocks[left].end = End::Jump(join, a);
         self.ssa.blocks[right].end = End::Jump(join, b);
+        self.incoming(join, &[BlockId::new(left), BlockId::new(right)]);
+    }
+
+    fn incoming(&mut self, join: BlockId, exits: &[BlockId]) {
+        let mut params = self.ssa.blocks[join.index()].params();
+        if params.any(|p| !scalar(self.ssa.repr[p.index()].ty())) {
+            self.ssa.joins.extend_from_slice(exits);
+        }
     }
 
     /// The block that the next instruction goes to.
@@ -691,6 +701,7 @@ impl Builder {
             };
             *to = join;
         }
+        self.incoming(join, exits);
         result
     }
 
