@@ -1,0 +1,18 @@
+Box(a) : [Box(a)]
+
+wrap : (a, b) -> Box((a, b))
+wrap(x, y) -> Box((x, y))
+
+unbox : Box(a) -> a
+unbox(Box(x)) -> x
+
+twice : (a, b) -> (Box((b, a)), Box((a, b)))
+twice(x, y) -> (wrap(y, x), wrap(x, y))
+
+main!(h) -> (
+  (a, b) = twice(7, "seven")
+  (name, first) = unbox(a)
+  (n, second) = unbox(b)
+  h.println!("${name} ${first} ${n} ${second}")
+  h.exit!(0)
+)

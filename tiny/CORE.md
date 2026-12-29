@@ -1010,6 +1010,13 @@ until the clause ends. Specialization reuses a separate buffer for concrete
 types. A callback can start another specialization while the enclosing
 function still needs its bindings.
 
+When checking a call to `wrap : (a, b) -> Box((a, b))`, the checker can
+keep the declared result if the caller binds `a` to its own `a` and `b`
+to its own `b`. For `wrap(y, x)` it copies the tuple and the box as it
+finds the first changed argument in each. In specialization, a value
+of type `Box(Nat)` already gives the argument to match against `a`.
+The checker reads it from the box's type.
+
 The check follows patterns, bindings, guards, branches, list items, tuple
 members, constructors, callbacks and calls with available signatures.
 It reads member requirements from `where`, earlier local aliases and
