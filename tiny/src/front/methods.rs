@@ -8,18 +8,24 @@ use crate::{
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, Op, ty},
 };
-use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, TypeIdent};
+use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBrace, TypeIdent};
+
+const BUILTINS: [&str; 10] = {
+    use ty::{BOOL, F64, INT, LIST, NAT, STR, U8, U16, U32, U64};
+    [LIST, NAT, INT, BOOL, U16, U32, U64, F64, U8, STR]
+};
 
 impl Front<'_, '_> {
     pub(super) fn tag(&mut self, next: u16) -> Option<Value> {
-        const BUILTINS: [&str; 10] = {
-            use ty::{BOOL, F64, INT, LIST, NAT, STR, U8, U16, U32, U64};
-            [LIST, NAT, INT, BOOL, U16, U32, U64, F64, U8, STR]
-        };
         let tag = self.take(TypeIdent)?;
         if matches!(tag, ty::TRUE | ty::FALSE) {
             let bit = i64::from(tag == ty::TRUE);
             return Some((self.ssa.bind(Inst::Num(bit), BOOL), BOOL));
+        }
+        if tag == ty::RESULT || BUILTINS.contains(&tag) && self.before_builder() {
+            self.frame.at -= 1;
+            let def = self.function_named(None)?;
+            return self.call(def, None, next);
         }
         // `Str.join` names the type even if the program declares `Str(Str)`.
         let own = self.kind() != Dot && self.frame.file.origin.is_none();
@@ -52,6 +58,13 @@ impl Front<'_, '_> {
             };
         }
         self.counted(tag, next)
+    }
+
+    /// Whether `List.map2.{` comes next. The builder calls the library's own
+    /// definition, because a native operation reads its arguments from tokens.
+    fn before_builder(&self) -> bool {
+        let next = self.frame.tokens[self.frame.at..].get(2..4);
+        next.is_some_and(|t| t[0].kind == Dot && t[1].kind == LBrace)
     }
 
     fn counted(&mut self, tag: &str, next: u16) -> Option<Value> {

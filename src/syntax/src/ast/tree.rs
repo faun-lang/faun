@@ -181,10 +181,14 @@ impl Index<PatternId> for Tree {
 impl Tree {
     /// The source range and number of parameters of each lambda. A section
     /// such as `.append(x)` has one.
+    ///
+    /// The record of a builder, `f.{a: x, b: y}`, counts as one that takes the
+    /// fields combined so far and the last one.
     pub fn lambdas(&self) -> impl Iterator<Item = (Span, usize)> + '_ {
         self.exprs.iter().filter_map(|e| match e.kind {
             super::ExprKind::Lambda(params, _) => Some((e.span, params.len())),
             super::ExprKind::Section(_) => Some((e.span, 1)),
+            super::ExprKind::Build { record, .. } => Some((self[record].span, 2)),
             _ => None,
         })
     }

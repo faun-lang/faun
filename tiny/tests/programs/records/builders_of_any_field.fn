@@ -1,0 +1,32 @@
+# run: 0, 3
+P = {a: F64, b: (Nat, Nat), c: (Nat, Str)}
+Q = {a: List(Nat), b: List(Nat)}
+R = {x: Nat, y: Nat, z: Nat, w: Nat, v: Nat, u: Nat}
+Deep = {p: P, r: R}
+S = {x: Nat}
+
+with(a, b, f) -> f(a, b)
+start = with.{x: 1, y: 2, z: 3, w: 4, v: 5, u: 6}
+sum({x, y, z, w, v, u}) -> x + 10 * y + 100 * z + 1000 * w + 10000 * v + 100000 * u
+scaled(k) -> apply(|a, b, f| f(a * k, b + k))
+apply(g) -> (q = g.{x: 1, _: 2} q.x)
+deep : Nat -> Deep
+deep(n) -> with.{
+  r: with.{u: n, v: n, w: n, x: n, y: n, z: n},
+  p: with.{b: (n, 1), c: (n + 1, "s"), a: 1.5},
+}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  q = with.{a: [], b: [n],}
+  d = deep(n)
+  (i, s) = d.p.c
+  (j, k) = d.p.b
+  e = with.{x: n, _: 3}.x + 1
+  lone = with.{_: "a", x: n}
+  g = List.range(n).map(|p| with.{x: p, _: n}).map(.x).sum()
+  h = sum(with.{u: 1, v: 2, w: 3, x: 4, y: 5, z: 6})
+  o = Result.map2.{a: Ok([n]), b: Ok([n, n])}.map(|{a, b}| a.size() + b.size()).ok_or(9)
+  m = [Nat.from_str("1"), Nat.from_str("x")].map(|t| Result.map2.{x: t, _: Ok(n)}).map(|r| r.map(.x).ok_or(5)).sum()
+  "${sum(start)} ${q.a.size()} ${q.b.sum()} ${i}${s}${j}${k} ${sum(d.r)} ${e} ${lone.x} ${g} ${h} ${scaled(n)} ${o} ${m}"
+))

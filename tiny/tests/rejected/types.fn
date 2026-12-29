@@ -85,3 +85,20 @@ f(r) -> {a: .add(1) * 2, *r}
 main!(h) -> h.exit!(U8.wrap(f({q: {p: {x: 1}}}).q.p.x))
 P = {x: Nat} Q = {p: P} R = {q: Q}
 f(r) -> {q.p: {x: 2}, q.p.x: 3, *r}
+
+# error: a record builder needs two fields or more at main.fn:4:19
+main!(h) -> h.exit!(U8.wrap(f(2).x))
+R = {x: Nat, y: Nat}
+with(a, b, g) -> g(a, b)
+f(n) -> with.{x: n}
+
+# error: invalid call to add at main.fn:3:28
+main!(h) -> h.exit!(U8.wrap(f(2).x))
+R = {x: Nat, y: Nat}
+f(n) -> Nat.add.{x: n, y: 1}
+
+# error: expected Nat at main.fn:4:16
+main!(h) -> h.exit!(U8.wrap(f(2).x))
+R = {x: Nat, y: Nat}
+with(a, b, g) -> g(a, b)
+f(n) -> with.{x: n, y: "a"}

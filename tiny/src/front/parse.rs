@@ -75,6 +75,9 @@ impl<'a> Front<'a, '_> {
             let value = self.methods((Val::new(0), t), EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
+        if self.frame.tokens[d.start()].kind == Kind::LBrace {
+            return self.built(d);
+        }
         (self.frame.tokens[d.start()].kind == Ident).then_some(())?;
         if d.arity() == 0 {
             let value = self.expr(EXPR_DEPTH)?;
@@ -1032,8 +1035,8 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
-        if receiver.is_none() {
-            self.eat(CallParen)?;
+        if receiver.is_none() && self.eat(CallParen).is_none() {
+            return self.builder(def, next);
         }
         let (file, d) = self.definition(def);
         if let Some(op) = d.traversal
@@ -1073,7 +1076,7 @@ impl<'a> Front<'a, '_> {
         value
     }
 
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         def: DefId,
         args: &mut [Arg],

@@ -14,6 +14,7 @@ fn check_token_edits_against_the_full_parser() {
         "f([], _) -> [] f([x, *xs], g) -> [g(x), *f(xs, g)] main!(h) -> h.exit!(U8.wrap(f([1], |i| i).sum()))",
         "Row = {x: Nat} n = 1 f(x) -> {x} main!(h) -> h.exit!(U8.wrap(f(n).x))",
         "Row = {x: Nat, y: Nat} f({x, y: z}) -> x + z main!(h) -> h.exit!(U8.wrap(f({x: 1, y: 2})))",
+        "Row = {x: Nat, y: Nat} g(a, b, h) -> h(a, b) f(x) -> g.{x, y: 1} main!(h) -> h.exit!(U8.wrap(f(2).x))",
         "f(x) -> ((x << 2) ^ (x & 1)) main!(h) -> h.exit!(U8.wrap(f(2)))",
         "unused(x) -> if x then 2 else 3\nmain!(h) -> h.exit!(1)",
     ] {

@@ -158,6 +158,14 @@ impl Def {
         }
     }
 
+    /// The function that makes the record of `f.{a: x, b: y}`.
+    fn builder(start: usize, end: usize) -> Self {
+        Self {
+            patterns: CASES,
+            ..Self::new(start, end, 2)
+        }
+    }
+
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
     }
@@ -280,6 +288,16 @@ struct Lambdas {
 }
 
 impl Lambdas {
+    /// A section such as `.append(x)`, or the dot in `f.{a: x, b: y}`.
+    fn dot(&mut self, tokens: &[Token], i: usize, depth: usize) {
+        if depth != 0 && matches!(tokens[i - 1].kind, CallParen | Comma) {
+            self.active.push((depth, self.defs.len()));
+            self.defs.push(Def::new(i, 0, 1));
+        } else if tokens.get(i + 1).is_some_and(|t| t.kind == LBrace) {
+            self.defs.push(Def::builder(i + 1, i + 2));
+        }
+    }
+
     // An argument delimiter at the opening depth ends a lambda body.
     fn delimiter(&mut self, tokens: &[Token], i: usize, depth: usize) -> Option<()> {
         if tokens[i].kind == Bar {
@@ -392,10 +410,7 @@ impl<'a> Index<'a> {
                 KwElse => guarded = false,
                 CallParen | LParen | LBracket | LBrace => depth += 1,
                 RBrace | RBracket => depth = depth.checked_sub(1)?,
-                Dot if depth != 0 && matches!(prev, CallParen | Comma) => {
-                    lambdas.active.push((depth, lambdas.defs.len()));
-                    lambdas.defs.push(Def::new(i, 0, 1));
-                }
+                Dot => lambdas.dot(tokens, i, depth),
                 Comma | Bar | RParen => {
                     lambdas.delimiter(tokens, i, depth)?;
                     depth = depth.checked_sub(usize::from(kind == RParen))?;
@@ -811,7 +826,11 @@ impl<'a> Index<'a> {
 
     fn lambda(&self, start: u32, end: u32, arity: u16) -> Def {
         let at = |byte| self.tokens.partition_point(|t| t.start < byte);
-        Def::new(at(start), at(end), arity)
+        let (start, end) = (at(start), at(end));
+        if self.tokens[start].kind == LBrace {
+            return Def::builder(start, end);
+        }
+        Def::new(start, end, arity)
     }
 
     /// The definition and the type that come after this file's.
@@ -846,8 +865,10 @@ impl<'a> Index<'a> {
             [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
         };
         // The front end writes the bodies of these methods.
-        let source = "equals compare hash_into _ _";
+        let source = "equals compare hash_into |a, b| (a, b)";
         let methods = crate::front::Derived::ALL.len();
+        let tokens = faun_syntax::lex::lex(source).unwrap_or_default();
+        let pair = Def::new(methods, tokens.len() - 1, 2);
         let tuple = |n| Constructor {
             name: "",
             ty: TUPLES + narrow(n),
@@ -866,8 +887,11 @@ impl<'a> Index<'a> {
         Self {
             library: true,
             source,
-            tokens: faun_syntax::lex::lex(source).unwrap_or_default().into(),
-            defs: (0..methods).map(|i| Def::new(i, i, 2)).collect(),
+            tokens: tokens.into(),
+            defs: (0..methods)
+                .map(|i| Def::new(i, i, 2))
+                .chain(once(pair))
+                .collect(),
             lambda_start: methods,
             record_base: TUPLES,
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
