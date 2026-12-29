@@ -563,12 +563,10 @@ impl<'a> Index<'a> {
         let name = d.name.text(self.source);
         let ty = self.aliases.iter().find(|a| a.0 == name)?.1;
         let mut constructors = Vec::new();
-        let mut pointer = false;
         let mut add = |file: &mut Self, name, types: &[ast::TypeId], names| {
             let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
             let fields = fields.collect::<Option<Vec<_>>>()?;
             (fields.len() <= 100).then_some(())?;
-            pointer |= fields.iter().any(|&t| !crate::check::scalar(t));
             constructors.push(Constructor {
                 name,
                 ty,
@@ -593,10 +591,6 @@ impl<'a> Index<'a> {
                 }
                 _ => add(self, name, &[t], vec![])?,
             },
-        }
-        if pointer {
-            let slot = wide(ty - self.record_base);
-            self.records[slot].push(("", ty));
         }
         self.constructors.extend(constructors);
         Some(ty)
