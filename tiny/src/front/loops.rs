@@ -161,11 +161,17 @@ impl Front<'_, '_> {
         let u = self.types.root(u);
         let ty = self.types.common(t, u)?;
         let Some((_, layers)) = inner(ty) else {
+            for link in [self.link(value), other] {
+                if ty == TEXTS && !matches!(self.types.root(link), NUM | TEXTS) {
+                    self.types.unify(link, TEXT)?;
+                }
+            }
             return Some((ty, ty));
         };
         let known = |list, link| match list {
             INTS..=END_LIST if link == NUM => leaf(list),
-            INTS..=END_LIST => link,
+            // What was read from a list that starts empty also decides its items.
+            INTS..=END_LIST | EMPTY => link,
             _ => NUM,
         };
         let link = match (known(u, self.link(value)), known(t, other)) {
@@ -193,7 +199,13 @@ impl Front<'_, '_> {
     /// The element type after including x, and its leaf constraint.
     fn with(&mut self, (v, t): Value, x: Value) -> Option<(Ty, Ty)> {
         if t == EMPTY {
-            return Some((x.1, self.link(x.0)));
+            let link = self.link(x.0);
+            let leaf = if inner(x.1).is_some() { link } else { x.1 };
+            let leaf = self.types.open(leaf);
+            // A later item has to have the same type.
+            let first = *self.lists.entry(v).or_default().item.get_or_insert(leaf);
+            self.types.unify(first, leaf)?;
+            return Some((x.1, link));
         }
         let ty = self.item(v, t)?;
         self.lists(x, ty, self.link(v))
@@ -228,7 +240,10 @@ impl Front<'_, '_> {
         }
         if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY
-                || matches!(op, Append | Concat | Map | KeepIf | KeepWhile | Sum | Fold))
+                || matches!(
+                    op,
+                    Append | Concat | Map | KeepIf | KeepWhile | Sum | Fold | Get | First | Last
+                ))
         {
             return self.sequence_call(v, op, next);
         }
@@ -246,6 +261,7 @@ impl Front<'_, '_> {
         let ty = match op {
             Times => NAT, // The receiver counts the steps.
             Append if t == EMPTY => return self.extend_or_swap(xs, op, next),
+            Get | First | Last if t == EMPTY => NUM, // The fallback decides it.
             Keep | Drop | Slice | SplitAt | Concat => return self.sublist(xs, op, next),
             _ => self.item(v, t)?,
         };
@@ -428,7 +444,6 @@ impl Front<'_, '_> {
 
     fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
         let bound = match t {
-            EMPTY => self.ssa.int(0),
             RANGE | NAT => v,
             _ => self.bound(v),
         };
@@ -542,6 +557,8 @@ impl Front<'_, '_> {
             return self.compare_item(v, ty, at, bound, next);
         }
         if self.peek_method(ty::RESULT) != Some(OkOr) {
+            // Only a fallback says what an empty list would hold.
+            (t != EMPTY).then_some(())?;
             return self.found_item((v, t), at, bound);
         }
         self.expect_method(ty::RESULT, OkOr)?;
@@ -934,7 +951,7 @@ impl Front<'_, '_> {
             let offset = self.ssa.binary(Bin::Mul, i, width, U64);
             let block = self.ssa.host(Host::Sublist, &[v, offset, width], t);
             self.with_items(block, t, self.link(v))
-        } else if matches!(t, NAT | EMPTY) {
+        } else if t == NAT {
             (at, NAT)
         } else {
             self.read((v, t), at)?

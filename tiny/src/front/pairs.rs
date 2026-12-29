@@ -1,7 +1,9 @@
 //! Tuple fields cross calls, branches and loop edges in source order.
 use super::boxed::spread;
 use super::{Arg, DefId, Front, Output, Type, Value};
-use crate::check::{FAILED, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, integer, numerals};
+use crate::check::{
+    FAILED, LAST, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, integer, numerals,
+};
 use crate::ssa::{Inst, Val, narrow, wide};
 use faun_syntax::lex::Kind::{CallParen, Comma, Eq, Ident, LBrace, LParen, TypeIdent, Wild};
 use faun_syntax::lex::Token;
@@ -147,7 +149,9 @@ impl Front<'_, '_> {
 
     // A base clause can establish both result slots before a recursive call.
     pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
-        if matches!(value.1, PAIR | TRY_PAIR) {
+        let result = self.types.root(self.instances[id].result);
+        // A signature can already say that the function returns a cell.
+        if matches!(value.1, PAIR | TRY_PAIR) && (spread(result) || result > LAST) {
             let (a, b) = self.parts(value.0);
             self.types.unify(self.instances[id].result, value.1)?;
             let layout =

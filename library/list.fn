@@ -242,7 +242,9 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # Each part keeps the order of the list. See also `keep_if` and `drop_if`.
   partition : (List(a), a -> Bool) -> (List(a), List(a))
-  partition(values, test) -> partition_into(values, test, [], [])
+  partition(values, test) -> values.fold(([], []), |(kept, left), value|
+    if test(value) then (kept.append(value), left) else (kept, left.append(value))
+  )
   expect [1, 2, 3, 4].partition(|n| n % 2 == 0) == ([2, 4], [1, 3])
   expect [].partition(|n| n % 2 == 0) == ([], [])
 
@@ -361,7 +363,9 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Both lists keep the order of the pairs. Zipping them returns the original
   # list. See also `zip`.
   unzip : List((a, b)) -> (List(a), List(b))
-  unzip(pairs) -> unzip_into(pairs, [], [])
+  unzip(pairs) -> pairs.fold(([], []), |(firsts, seconds), (first, second)|
+    (firsts.append(first), seconds.append(second))
+  )
   expect [(1, "a"), (2, "b")].unzip() == ([1, 2], ["a", "b"])
   expect [].unzip() == ([], [])
 
@@ -811,17 +815,6 @@ find_index_from([head, *tail], test, at)
 keep_into : (List(a), Nat, List(a)) -> List(a)
 keep_into([head, *tail], Succ(count), built) -> keep_into(tail, count, [head, *built])
 keep_into(_, _, built) -> reverse_into(built, [])
-
-partition_into : (List(a), a -> Bool, List(a), List(a)) -> (List(a), List(a))
-partition_into([], _, kept, left) -> (reverse_into(kept, []), reverse_into(left, []))
-partition_into([head, *tail], test, kept, left)
-  if test(head) then partition_into(tail, test, [head, *kept], left)
-  else partition_into(tail, test, kept, [head, *left])
-
-unzip_into : (List((a, b)), List(a), List(b)) -> (List(a), List(b))
-unzip_into([], firsts, seconds) -> (reverse_into(firsts, []), reverse_into(seconds, []))
-unzip_into([(first, second), *tail], firsts, seconds) ->
-  unzip_into(tail, [first, *firsts], [second, *seconds])
 
 with_index_from : (List(a), Nat) -> List((Nat, a))
 with_index_from([], _) -> []
