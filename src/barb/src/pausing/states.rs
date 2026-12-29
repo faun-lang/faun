@@ -142,9 +142,8 @@ impl States<'_> {
         for class in classes {
             let places = waiting.remove(&class).unwrap_or_default();
             let after = &self.after[&class];
-            let ends = after.value == self.routines.step
-                || has_no_values(program, after.value)
-                || places.is_empty();
+            // Where nothing waits for a value it has no constructors, and so no values.
+            let ends = after.value == self.routines.step || has_no_values(program, after.value);
             let mut declared: Vec<(String, Vec<TypeId>)> = Vec::new();
             if ends {
                 declared.push(("End".to_owned(), Vec::new()));

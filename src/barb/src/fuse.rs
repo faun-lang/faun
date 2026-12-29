@@ -1101,7 +1101,9 @@ impl Fusion<'_> {
                     atom: value,
                     ty: self.program.function(callee).result,
                 }
-            } else if let Expr::Match(on, arms) = expr {
+            } else if let Expr::Match(on, arms) = expr
+                && !self.program.arms(arms).is_empty()
+            {
                 if at < count
                     && let Some((reader, taken)) = self.reader(body, base, at, arms)
                 {
@@ -1124,13 +1126,15 @@ impl Fusion<'_> {
                     inner.types.extend_from_slice(fields);
                     let mut arm_scope = Scope::at(scope.level() + fields.len());
                     let result = self.rewrite_into(arm.body, inner, &mut arm_scope);
-                    result_type = Some(result.ty);
+                    if result_type.is_none_or(|ty| never_returns(self.program, ty)) {
+                        result_type = Some(result.ty);
+                    }
                     arm.body = self.close(arm_scope, result.atom);
                 }
                 let value = scope.match_(self.program, locals.atoms[on.0.index()], &rebuilt);
                 TypedAtom {
                     atom: value,
-                    ty: result_type.expect("a match has an arm"),
+                    ty: result_type.expect("checked above"),
                 }
             } else {
                 let ty = typed(self.program, binding, &locals.types);
@@ -1436,17 +1440,30 @@ fn typed(program: &Program, id: ExprId, types: &[TypeId]) -> TypeId {
         Expr::Static(value) => program.constant(value).owner(),
         Expr::Con(ctor, _) => program.ctor(ctor).owner,
         Expr::Call(callee, _) => program.function(callee).result,
-        Expr::Match(_, arms) => {
-            let arm = program.arms(arms)[0];
-            let mut inner = types.to_vec();
-            inner.extend_from_slice(program.fields(arm.ctor));
-            for &binding in program.bindings(arm.body.bindings) {
-                let ty = typed(program, binding, &inner);
-                inner.push(ty);
-            }
-            typed(program, arm.body.tail, &inner)
+        Expr::Match(on, arms) => {
+            let of_arm = |arm: &Arm| {
+                let mut inner = types.to_vec();
+                inner.extend_from_slice(program.fields(arm.ctor));
+                for &binding in program.bindings(arm.body.bindings) {
+                    let ty = typed(program, binding, &inner);
+                    inner.push(ty);
+                }
+                typed(program, arm.body.tail, &inner)
+            };
+            // An arm that never returns has the type of the empty value it matches.
+            let returns = |&ty: &TypeId| !never_returns(program, ty);
+            program
+                .arms(arms)
+                .iter()
+                .map(of_arm)
+                .find(returns)
+                .unwrap_or_else(|| types[on.0.index()])
         }
     }
+}
+
+fn never_returns(program: &Program, ty: TypeId) -> bool {
+    super::type_shape(program, ty) == TypeShape::Uninhabited
 }
 
 fn but<T: Copy>(items: &[T], skip: usize) -> impl Iterator<Item = T> + '_ {
