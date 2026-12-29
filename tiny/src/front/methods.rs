@@ -15,6 +15,15 @@ const BUILTINS: [&str; 10] = {
     [LIST, NAT, INT, BOOL, U16, U32, U64, F64, U8, STR]
 };
 
+fn word_mask(t: Ty) -> i64 {
+    match t {
+        U8 => 255,
+        U16 => 0xffff,
+        U32 => i64::from(u32::MAX),
+        _ => -1,
+    }
+}
+
 impl Front<'_, '_> {
     pub(super) fn tag(&mut self, next: u16) -> Option<Value> {
         let tag = self.take(TypeIdent)?;
@@ -230,7 +239,7 @@ impl Front<'_, '_> {
             Op::Wrap => self.wrap((v, t), self.frame.file.scalar(tag)?)?,
             Op::Sqrt | Op::ToNat => {
                 let word = self.frame.file.scalar(tag)?;
-                self.types.unify(t, word)?;
+                self.word_input((v, t), word)?;
                 self.numeric_unary(op, v, word, next)?
             }
             Op::Decimal => self.numeric_unary(op, v, t, next)?,
@@ -272,21 +281,27 @@ impl Front<'_, '_> {
         (self.ssa.binary(Bin::Xor, v, zero, t), t)
     }
 
+    fn word_input(&mut self, (v, t): Value, word: Ty) -> Option<()> {
+        self.types.unify(t, word)?;
+        if let U8 | U16 | U32 | U64 = word
+            && let Some(digits) = self.ssa.digits(v)
+            && (digits.len() > 1 || digits[0] & !word_mask(word) != 0)
+        {
+            return self.types.fail("integer literal too large");
+        }
+        Some(())
+    }
+
     pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {
         let t = self.types.root(t);
         self.types.unify(t, NUM)?;
         let number = if t == NUM {
             self.ssa.number(v)
         } else {
-            self.ssa.low_digit(v)
+            self.ssa.digits(v).and_then(|n| n.first().copied())
         };
         if let Some(n) = number {
-            let mask = match out {
-                U8 => 255,
-                U16 => 0xffff,
-                U32 => i64::from(u32::MAX),
-                _ => -1,
-            };
+            let mask = word_mask(out);
             return Some((self.ssa.bind(Inst::Num(n & mask), out), out));
         }
         Some((self.ssa.binary(Bin::To, v, v, out), out))

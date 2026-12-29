@@ -345,10 +345,13 @@ impl Builder {
             _ => None,
         }
     }
-    /// The low digit of a large numeral.
-    pub(crate) fn low_digit(&self, v: Val) -> Option<i64> {
+    /// The digits of an integer literal just read, least significant first.
+    pub(crate) fn digits(&self, v: Val) -> Option<&[i64]> {
         match self.ssa.code.last()? {
-            &(x, Inst::Numeral(start, _)) if x == v => Some(self.ssa.literals[wide(start)]),
+            (x, Inst::Num(n)) if *x == v => Some(std::slice::from_ref(n)),
+            &(x, Inst::Numeral(start, end)) if x == v => {
+                Some(&self.ssa.literals[wide(start)..wide(end)])
+            }
             _ => None,
         }
     }
