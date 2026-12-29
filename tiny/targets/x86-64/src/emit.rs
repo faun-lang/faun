@@ -246,12 +246,12 @@ impl Code {
         self.locate(list, index);
     }
 
-    fn position(&self) -> usize {
+    const fn position(&self) -> usize {
         self.out.position()
     }
 
     fn patch(&mut self, at: usize, to: usize) {
-        self.out.patch(at, to)
+        self.out.patch(at, to);
     }
 
     fn prologue(&mut self) {
