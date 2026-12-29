@@ -676,7 +676,6 @@ impl Parser<'_> {
             for name in names.split_whitespace() {
                 let variant = camel_case(name);
                 let target = match (kind, name) {
-                    ("Host", "array") => "new_array".to_owned(),
                     ("Own", "nat_sub") => "natural_sub".to_owned(),
                     ("Own", "word") => "low_word".to_owned(),
                     ("Own", "nat") => "word_natural".to_owned(),

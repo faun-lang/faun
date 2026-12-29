@@ -70,7 +70,7 @@ impl Front<'_, '_> {
             return v;
         }
         let z = self.ssa.int(0);
-        let dst = self.ssa.host(Host::Array, &[z, v.0], NATS);
+        let dst = self.ssa.host(Host::Array, &[v.0], NATS);
         let (header, i) = self.ssa.loop_start(v.0, z, [(z, NUM)]);
         self.ssa.store(dst, i, i);
         self.ssa.loop_end(header, i, [i + 1]);
@@ -169,9 +169,8 @@ impl Front<'_, '_> {
         }
         let len = values.len();
         let item = super::loops::item(t).unwrap_or(t);
-        let zero = self.ssa.int(0);
         let n = self.ssa.int(len.try_into().ok()?);
-        let dst = self.ssa.host(Host::Array, &[zero, n], t);
+        let dst = self.ssa.host(Host::Array, &[n], t);
         for (i, &x) in values.iter().enumerate() {
             let at = self.ssa.int(i.try_into().ok()?);
             self.store(dst, at, (x, item))?;

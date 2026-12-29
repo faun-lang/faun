@@ -447,7 +447,7 @@ impl Front<'_, '_> {
         let size = self.ssa.binary(Bin::Mul, count, two, U64);
         let last = self.ssa.binary(Bin::Ne, count, zero, BOOL);
         let size = self.ssa.binary(Bin::Sub, size, last, U64);
-        let all = self.ssa.host(Host::Array, &[zero, size], t);
+        let all = self.ssa.host(Host::Array, &[size], t);
         self.with_items(all, t, link);
         let (header, i) = self.ssa.loop_start(count, zero, []);
         let (piece, _) = self.read((v, t), i)?;
@@ -632,7 +632,7 @@ impl Front<'_, '_> {
     fn repeat_record(&mut self, (v, t): Value, count: Val) -> Option<Val> {
         let x = self.fields_of((v, t))?;
         let zero = self.ssa.int(0);
-        let list = self.ssa.host(Host::Array, &[zero, count], NUMS);
+        let list = self.ssa.host(Host::Array, &[count], NUMS);
         let (header, i) = self.ssa.loop_start(count, zero, []);
         self.store(list, i, (x, t))?;
         self.ssa.loop_end(header, i, []);
@@ -723,7 +723,7 @@ impl Front<'_, '_> {
             let count = s.binary(Bin::Div, last, step, NAT);
             s.binary(Bin::Add, count, one, NAT)
         });
-        let dst = self.ssa.host(Host::Array, &[zero, count], NUMS);
+        let dst = self.ssa.host(Host::Array, &[count], NUMS);
         let (header, i) = self.ssa.loop_start(count, zero, []);
         let at = self.ssa.binary(Bin::Mul, i, step, NAT);
         let x = self.read((v, t), at)?;
@@ -853,7 +853,7 @@ impl Front<'_, '_> {
         let op = self.inputs_for_loop(&mut input, op, next)?;
         let (op, init, wanted) = self.loop_seed(op, (input.list.0, ty), zero, next)?;
         let output = op.length().map(|length| {
-            let dst = self.ssa.host(Host::Array, &[zero, input.bound], LONGS);
+            let dst = self.ssa.host(Host::Array, &[input.bound], LONGS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
                 self.set_length(dst, Local(input.bound));
             }

@@ -58,7 +58,9 @@ fn record(mask, size) {
     return slot + 16;
 }
 
-fn array_bytes(count, bytes) {
+fn array(count, stride) {
+    if mulhi(count, stride) { failed(); }
+    bytes = count * stride;
     if bytes >> 48 { failed(); }
     size = bytes + 24;
     if size <= SMALL_MAX {
@@ -82,15 +84,6 @@ fn array_bytes(count, bytes) {
     store(slot + 8, 1);
     store(slot + 16, count);
     return slot + 16;
-}
-
-fn array(count, stride) {
-    if mulhi(count, stride) { failed(); }
-    return array_bytes(count, count * stride);
-}
-
-fn new_array(zero, count, stride) {
-    return array(count, stride);
 }
 
 # A suffix stores the original base plus one where a size would go.

@@ -477,7 +477,7 @@ routines! {
     WriteBytes(BYTES) -> U64,
     Flush() -> U64,
     Output(BYTES, INDEX) -> U64,
-    Array(INDEX, INDEX) -> LIST,
+    Array(INDEX) -> LIST,
     Cons(ITEM, LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
     Suffix(LIST, INDEX) -> LIST,

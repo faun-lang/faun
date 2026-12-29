@@ -87,7 +87,7 @@ fn suffix(list, start, stride) {
         store(rest, count);
     } else {
         bytes = count * stride;
-        base = array_bytes(0, bytes + 8);
+        base = array(bytes + 8, 1);
         copy(base + 16, rest + 8, bytes);
         rest = base + 8;
         store(rest - 8, 1);
