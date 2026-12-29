@@ -9,7 +9,6 @@ pub trait Target: Sync {
     /// Starts an executable. `source` is the size of the main file in bytes,
     /// to estimate how much room the code needs.
     ///
-    /// The compiler can call this twice for one program and drop the first.
     fn begin(&self, source: usize) -> Box<dyn Emitter>;
 }
 
