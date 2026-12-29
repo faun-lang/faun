@@ -254,6 +254,7 @@ struct Group {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
+    Jump,
     Give,
     Return,
 }
@@ -317,6 +318,8 @@ struct Scan<'p, 's> {
     mask: u128,
     /// The parameters that this pass didn't take.
     kept: u128,
+    /// A value changes hands somewhere other than a jump.
+    consumed: bool,
 }
 
 impl<'p, 's> Scan<'p, 's> {
@@ -333,19 +336,25 @@ impl<'p, 's> Scan<'p, 's> {
             live,
             mask: 0,
             kept: 0,
+            consumed: false,
         };
         loop {
-            scan.ssa.repr.truncate(sizes.0);
-            scan.ssa.operands.truncate(sizes.1);
             scan.function();
             if matches!(scan.program.modes[scan.id], Mode::Assumed) {
                 scan.mask = u128::MAX;
             }
-            if scan.mask & scan.kept == 0 {
+            if scan.consumed && scan.mask & scan.kept == 0 {
+                rebuild(scan.ssa, &mut scan.found);
+                break;
+            }
+            scan.ssa.repr.truncate(sizes.0);
+            scan.ssa.operands.truncate(sizes.1);
+            // If only jumps take values, all paths can borrow them.
+            if !scan.consumed {
+                scan.mask = 0;
                 break;
             }
         }
-        rebuild(scan.ssa, &mut scan.found);
         scan.program.spare = (scan.found, scan.live);
         scan.program.modes[id] = Mode::Done(scan.mask);
     }
@@ -471,7 +480,7 @@ impl<'p, 's> Scan<'p, 's> {
                     self.repeated(&mut live, to.index(), i);
                     self.live = live;
                 }
-                self.give_all(at, args, Use::Give);
+                self.give_all(at, args, Use::Jump);
             }
         }
     }
@@ -531,6 +540,7 @@ impl<'p, 's> Scan<'p, 's> {
     /// Give the caller's last use to the new owner. If the program
     /// keeps a field of that value, the field itself becomes shared.
     fn consume(&mut self, v: Val, how: Use) -> (bool, usize) {
+        self.consumed |= how != Use::Jump;
         let (root, depth, item, replaced) = self.path(v);
         let inside = self.found.saved.len();
         let mut shared = self.live.places.0.iter().any(|&x| {
@@ -552,7 +562,7 @@ impl<'p, 's> Scan<'p, 's> {
         if root.index() >= self.ssa.arity() {
             return (true, inside);
         }
-        if !item && (how == Use::Give || v == root) && root.index() < 128 {
+        if !item && (how != Use::Return || v == root) && root.index() < 128 {
             self.mask |= 1 << root.index();
         }
         (self.takes(root.index()), inside)

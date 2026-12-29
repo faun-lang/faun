@@ -543,6 +543,22 @@ main!(h) -> (
 }
 
 #[test]
+fn a_read_through_a_join_borrows_the_item() {
+    let text = "size : (List(List(Nat)), Nat) -> Nat
+size(xs, i) -> xs.get(i).ok_or([]).size()
+main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))";
+    let program = build("main.fn", text).unwrap();
+    let size = &program.functions[&1];
+    program.function(size).unwrap();
+    assert!(
+        !size
+            .code
+            .iter()
+            .any(|(_, op)| matches!(op, Inst::Share(..)))
+    );
+}
+
+#[test]
 fn lookup_returns_the_existing_record() {
     let text = "Point = {x: Nat, y: Nat}
 at : (List(Point), Nat) -> Point
