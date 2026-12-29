@@ -196,7 +196,7 @@ impl Program {
         (reader, mask)
     }
 
-    fn call(&mut self, ssa: &mut Ssa, j: usize, after: usize, id: usize, args: Args) {
+    fn call(&mut self, ssa: &Ssa, j: usize, after: usize, id: usize, args: Args) {
         let mask = *self.mask(id).get_or_insert(0);
         // A call can borrow and take the same value. Keep the borrow live
         // while transferring ownership, and put releases after every result.
@@ -262,7 +262,7 @@ impl Program {
         }
     }
 
-    fn after(&mut self, ssa: &mut Ssa, i: usize, end: End, at: usize) {
+    fn after(&mut self, ssa: &Ssa, i: usize, end: End, at: usize) {
         self.live.values.clear();
         self.live.slot = None;
         let args = match end {
@@ -327,12 +327,11 @@ impl Program {
         ssa.args(args).iter().copied().for_each(read);
     }
 
-    fn effect(&mut self, ssa: &mut Ssa, at: usize, op: Host, v: Val) {
-        let args = ssa.arguments([v]);
-        self.edits.push((at, Val::NONE, Inst::Host(op, args)));
+    fn effect(&mut self, at: usize, op: Host, v: Val) {
+        self.edits.push((at, Val::NONE, Inst::Effect(op, v)));
     }
 
-    fn use_value(&mut self, ssa: &mut Ssa, v: Val, before: usize, takes: bool) -> bool {
+    fn use_value(&mut self, ssa: &Ssa, v: Val, before: usize, takes: bool) -> bool {
         if !counts(ssa, v) {
             return false;
         }
@@ -343,14 +342,14 @@ impl Program {
         if takes && last {
             self.barrier = self.edits.len();
         } else if takes {
-            self.effect(ssa, before, Host::Hold, v);
+            self.effect(before, Host::Hold, v);
         } else if last {
-            self.effect(ssa, before + 1, Host::Drop, v);
+            self.effect(before + 1, Host::Drop, v);
         }
         last
     }
 
-    fn give_all(&mut self, ssa: &mut Ssa, j: usize, args: Args) {
+    fn give_all(&mut self, ssa: &Ssa, j: usize, args: Args) {
         for i in args.range().rev() {
             self.use_value(ssa, ssa.operands[i], j, true);
         }
@@ -358,18 +357,18 @@ impl Program {
 
     // If only reads separate a projection from its release, borrow it
     // from the parent. If the parent dies here, release it there instead.
-    fn borrow(&mut self, ssa: &mut Ssa, v: Val, op: Inst) -> bool {
-        let Some(&(_, _, Inst::Host(Host::Drop, a))) = self.edits[self.barrier..].last() else {
+    fn borrow(&mut self, ssa: &Ssa, v: Val, op: Inst) -> bool {
+        let Some((_, _, Inst::Effect(Host::Drop, x))) = self.edits[self.barrier..].last_mut()
+        else {
             return false;
         };
-        let at = a.range().start;
-        if ssa.operands[at] != v {
+        if *x != v {
             return false;
         }
         match op {
             Inst::Read(base, ..) | Inst::Field(base, _) if counts(ssa, base) => {
                 if self.live.insert(base, u64::MAX) == 0 {
-                    ssa.operands[at] = base;
+                    *x = base;
                     return true;
                 }
             }
@@ -380,7 +379,7 @@ impl Program {
         true
     }
 
-    fn result(&mut self, ssa: &mut Ssa, v: Val, op: Inst, after: usize) -> bool {
+    fn result(&mut self, ssa: &Ssa, v: Val, op: Inst, after: usize) -> bool {
         if !counts(ssa, v) {
             return false;
         }
@@ -391,7 +390,7 @@ impl Program {
             op,
             Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Literal(..) | Inst::Num(_)
         ) {
-            self.effect(ssa, after, Host::Drop, v);
+            self.effect(after, Host::Drop, v);
         }
         false
     }
@@ -405,7 +404,7 @@ impl Program {
         let bit = 1u64.checked_shl(i).unwrap_or(u64::MAX);
         let live = self.live.insert(base, bit);
         if live == 0 {
-            self.effect(ssa, j + 1, Host::Drop, base);
+            self.effect(j + 1, Host::Drop, base);
         }
         if !used {
             return;
@@ -417,7 +416,7 @@ impl Program {
             let args = ssa.arguments([base, index]);
             ssa.code[j].1 = Inst::Host(Host::TakeItem, args);
         } else {
-            self.effect(ssa, j + 1, Host::Hold, ssa.code[j].0);
+            self.effect(j + 1, Host::Hold, ssa.code[j].0);
         }
     }
 
@@ -435,10 +434,10 @@ impl Program {
             Inst::Read(base, ..) => {
                 self.use_value(ssa, base, j, false);
                 if used {
-                    self.effect(ssa, after, Host::Hold, v);
+                    self.effect(after, Host::Hold, v);
                 }
             }
-            Inst::Global(_) if used => self.effect(ssa, after, Host::Hold, v),
+            Inst::Global(_) if used => self.effect(after, Host::Hold, v),
             Inst::Store(to, _, x, _) => {
                 self.use_value(ssa, to, j, false);
                 self.use_value(ssa, x, j, true);
@@ -490,7 +489,7 @@ impl Program {
                 Host::Array | Host::SplitText => Host::Manage,
                 _ => Host::ShareItems,
             };
-            self.effect(ssa, j + 1, mark, v);
+            self.effect(j + 1, mark, v);
         }
     }
 
@@ -502,8 +501,7 @@ impl Program {
             let start = ssa.code.len();
             for k in plan.dead.range().chain(plan.unused.range()) {
                 let x = self.saved[k].0;
-                let args = ssa.arguments([x]);
-                ssa.code.push((Val::NONE, Inst::Host(Host::Drop, args)));
+                ssa.code.push((Val::NONE, Inst::Effect(Host::Drop, x)));
             }
             let block = &mut ssa.blocks[i];
             let mut from = block.range().start;

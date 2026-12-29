@@ -63,13 +63,6 @@ macro_rules! require {
     };
 }
 
-fn effect(inst: Inst) -> bool {
-    matches!(
-        inst,
-        Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, _)
-    )
-}
-
 /// Whether a value of one type can be used as another. A number of any size
 /// has its own layout. A word fits it, because lengths and indices are words
 /// that can't be large. An empty list has no item type. `ROWS` is a list of
@@ -273,7 +266,7 @@ impl Program {
             let mut valid = true;
             inst.inputs(&f.operands, |x| valid &= known.contains(&x));
             require!(valid, "operand used before its definition in {inst:?}");
-            let effect = effect(inst);
+            let effect = matches!(inst, Inst::Effect(..));
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
             match (inst, pending) {
                 (Inst::Second, [Some(t), _]) => {
@@ -339,9 +332,11 @@ impl Program {
             }
             Inst::Field(x, _) => record(f.ty(x)),
             Inst::Record(args) => record(f.ty(v)) && args.len() <= 64,
-            Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, a) => {
-                let [x] = f.args(a) else { return false };
-                record(f.ty(*x)) || list(f.ty(*x))
+            Inst::Effect(op, x) => {
+                matches!(
+                    op,
+                    Host::Drop | Host::Hold | Host::Manage | Host::ShareItems
+                ) && (record(f.ty(x)) || list(f.ty(x)))
             }
             Inst::Host(Host::TakeItem, a) => {
                 let [x, at] = f.args(a) else { return false };
@@ -588,7 +583,7 @@ main!(h) -> h.exit!(U8.wrap(size([{items: [1, 2]}])))",
             code.clone()
                 .any(|c| matches!(c.1, Inst::Read(..) | Inst::Field(..)))
         );
-        assert!(!code.any(|c| matches!(c.1, Inst::Host(Host::Hold | Host::Drop, _))));
+        assert!(!code.any(|c| matches!(c.1, Inst::Effect(Host::Hold | Host::Drop, _))));
     }
 }
 
@@ -641,7 +636,7 @@ fn a_literal_needs_no_release() {
             .blocks
             .iter()
             .flat_map(|b| &main.code[b.range()])
-            .any(|c| matches!(c.1, Inst::Host(Host::Hold | Host::Drop, _)))
+            .any(|c| matches!(c.1, Inst::Effect(Host::Hold | Host::Drop, _)))
     );
 }
 

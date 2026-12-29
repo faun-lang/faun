@@ -61,6 +61,7 @@ impl Code {
         match inst {
             Inst::Store(list, at, item, i) => self.store((list, at, i), item),
             Inst::Call(target, args) => self.direct(value, target.index(), f.args(args)),
+            Inst::Effect(routine, x) => self.host(routine, value, &[x], None),
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.layout(code[index]));
             }

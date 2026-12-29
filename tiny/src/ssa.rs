@@ -1,5 +1,6 @@
 //! One finished function. Every block takes parameters, and the entry
-//! block's are the function's. Each instruction defines one value.
+//! block's are the function's. An instruction defines one value unless
+//! it only adjusts a reference count.
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
@@ -359,6 +360,8 @@ pub enum Inst {
     Binary(Bin, Val, Val),
     Call(FunId, Args),
     Host(Host, Args),
+    /// A reference count operation with no result.
+    Effect(Host, Val),
     /// Second result of the preceding call.
     Second,
     /// Third result, immediately after the second.
@@ -378,7 +381,7 @@ impl Inst {
             Self::Record(args) | Self::Call(_, args) | Self::Host(_, args) => {
                 operands[args.range()].iter().copied().for_each(mark);
             }
-            Self::Length(v) | Self::Field(v, _) => mark(v),
+            Self::Length(v) | Self::Field(v, _) | Self::Effect(_, v) => mark(v),
             Self::Literal(..)
             | Self::Numeral(..)
             | Self::Num(_)
@@ -397,7 +400,7 @@ impl Inst {
                 *a = to(*a);
                 *b = to(*b);
             }
-            Self::Length(v) | Self::Field(v, _) => *v = to(*v),
+            Self::Length(v) | Self::Field(v, _) | Self::Effect(_, v) => *v = to(*v),
             _ => {}
         }
     }
