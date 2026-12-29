@@ -36,7 +36,9 @@ ROUTINE void collects(Heap *h) {
 // Start a loop that traces its state only after allocating as much as the state
 // contained the last time. The checkpoint is a list with the total to wait for.
 ROUTINE u64 *mark(Heap *h) {
-  collects(h);
+  // Only a previous loop can have left garbage past its last trace.
+  if (h->traced) collects(h);
+  h->traced = 1;
   u64 *list = array(h, 1);
   list[1] = h->total + 4096;
   return list;

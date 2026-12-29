@@ -55,8 +55,13 @@ collects:
 
 # Start a loop that traces its state only after allocating as much as the state
 # contained the last time. The checkpoint is a list with the total to wait for.
+# Only a previous loop can have left garbage past its last trace.
 mark:
+  cmp byte ptr [r15+traced], 0
+  je 1f
   call collects
+1:
+  mov byte ptr [r15+traced], 1
   mov esi, 1
   call array
   mov rcx, [r15+total]

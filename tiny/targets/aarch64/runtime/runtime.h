@@ -49,6 +49,7 @@ typedef struct Heap {
   u64 empty;                       // no chunk before this one is empty
   u64 constants;                   // how many have a result
   u64 total;                       // bytes of lists and records allocated so far
+  u64 traced;                      // a previous loop can have left allocations behind
 } Heap;
 
 #define GLOBALS (1 << 14)  // the results of constants

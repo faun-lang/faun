@@ -17,6 +17,7 @@
 .set frozen, -104  # the last allocation that a constant has
 .set total, -112  # bytes of lists and records allocated so far
 .set views, -120  # whether a list can lose its start in place
+.set traced, -119  # a previous loop can have left allocations behind
 # Each entry gives the routine and the start of the code it needs.
 # host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg

@@ -843,10 +843,11 @@ another size.
 
 The heap can grow to 2 MiB plus twice what is in use before the next
 collection. A list that a loop frees doesn't count. If a loop's accumulator can
-contain cells, the loop leaves all of its garbage to the collector. If it can
-[take long to trace](#reclaiming-loop-allocations), the collector frees what the
-steps leave in between. A program without cells or such loops never collects,
-because scanning its long lists would make it slower.
+contain cells, the loop leaves all of its garbage to the collector. A loop
+that [traces its own state](#reclaiming-loop-allocations) can leave garbage
+after its last trace. The first such loop can run without starting the
+collector. The next one enables collection so that repeated loops don't
+accumulate those leftovers. This never switches off an active collector.
 
 Set `TINY_STRESS=1` when building `tiny-core` to collect at every small
 allocation. A pointer that the collector can't find then fails in the first
