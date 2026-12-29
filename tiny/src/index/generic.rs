@@ -280,26 +280,7 @@ impl Body<'_, '_> {
                 self.bind(pattern, t)?;
                 data(BOOL)
             }
-            E::Binary { left, right, op } => {
-                let base = self.locals.len();
-                let a = self.test(left)?;
-                let b = match op {
-                    Op::And => self.test(right)?,
-                    Op::Or => {
-                        let names = self.locals.split_off(base);
-                        let b = self.test(right)?;
-                        self.locals
-                            .extract_if(base.., |p| !names.iter().any(|q| p.0 == q.0))
-                            .for_each(drop);
-                        b
-                    }
-                    _ => {
-                        self.locals.truncate(base);
-                        self.expr(right)?
-                    }
-                };
-                self.binary(a, op, b)?
-            }
+            E::Binary { left, right, op } => self.binary(left, op, right)?,
             E::Block(lines) => self.block(&tree[lines])?,
             E::Return(e) => {
                 self.result(e)?;
@@ -474,30 +455,51 @@ impl Body<'_, '_> {
             .ok_or("the operation needs a constraint on the type variable")
     }
 
-    fn binary(&mut self, a: Type, op: Op, b: Type) -> Check<Type> {
-        let member = match op {
-            Op::Equal | Op::NotEqual => "equals",
-            Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => "compare",
-            Op::Or => "or",
-            Op::Xor => "xor",
-            Op::And => "and",
-            Op::ShiftLeft => "shift_left",
-            Op::ShiftRight => "shift_right",
-            Op::Add => "add",
-            Op::Subtract => "sub",
-            Op::Multiply => "mul",
-            Op::Divide => "div",
-            Op::Remainder => "mod",
+    fn binary(&mut self, left: ExprId, op: Op, right: ExprId) -> Check<Type> {
+        let base = self.locals.len();
+        let a = self.test(left)?;
+        let b = match op {
+            Op::And => self.test(right)?,
+            Op::Or => {
+                let names = self.locals.split_off(base);
+                let b = self.test(right)?;
+                self.locals
+                    .extract_if(base.., |p| !names.iter().any(|q| p.0 == q.0))
+                    .for_each(drop);
+                b
+            }
+            _ => {
+                self.locals.truncate(base);
+                self.expr(right)?
+            }
         };
         self.fit(a, b, None)?;
-        let result = self.require(a, member)?;
-        Ok(if matches!(member, "equals" | "compare") {
+        let name = member(op);
+        let result = self.require(a, name)?;
+        Ok(if matches!(name, "equals" | "compare") {
             data(BOOL)
         } else if matches!(a, Variable(_, false)) {
             result
         } else {
             a
         })
+    }
+}
+
+fn member(op: Op) -> &'static str {
+    match op {
+        Op::Equal | Op::NotEqual => "equals",
+        Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => "compare",
+        Op::Or => "or",
+        Op::Xor => "xor",
+        Op::And => "and",
+        Op::ShiftLeft => "shift_left",
+        Op::ShiftRight => "shift_right",
+        Op::Add => "add",
+        Op::Subtract => "sub",
+        Op::Multiply => "mul",
+        Op::Divide => "div",
+        Op::Remainder => "mod",
     }
 }
 
