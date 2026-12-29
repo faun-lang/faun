@@ -492,12 +492,27 @@ reference. After the loop reads the second list, its reference goes away
 and the first list can grow in place again.
 
 The [backward walk](src/share.rs) works on one function at a time.
-Calls, returns, jumps and constructors take their arguments. The last
+Returns, jumps, constructors and most calls take their arguments. The last
 such use takes the existing reference. Each earlier one needs a `Hold`.
 A length or a comparison only reads its inputs. A last read needs a
 `Drop` afterwards. A branch releases a value in the arm that doesn't
 use it. A loop owns its state and keeps its captures across the back
-edge. The walk skips functions without any counted values.
+edge. A literal carries a bit in its SSA type that exempts it from counts,
+even in the pointer bitmap of a record. The walk skips functions without
+any counted values.
+
+A function that only reads its arguments can borrow them from the caller.
+It can project fields and list items, call other known readers and call
+itself. It must neither create nor return an owned reference. The caller
+keeps the arguments alive through the call. The reader needs no counting
+instructions, even at joins and in loops. Once a caller passes ownership
+to an unfinished function, later callers must do the same.
+
+Inside other functions, the walk can borrow a field or list item up to
+its last read in the same block. When the next counting operation would
+release that item, the walk cancels the release if the parent stays live.
+Otherwise it releases the parent there instead. A transfer of ownership
+between the projection and the release prevents this change.
 
 A record can die one field at a time. For example, a cache update can
 take `run.cache` while the caller still needs `run.hits`. The walk keeps
@@ -603,7 +618,8 @@ image towards the start. A forward jump therefore knows its distance and
 can be short. Only jumps back and calls to unfinished functions need
 patching.
 
-The same walk [assigns registers](targets/x86-64/src/emit/homes.rs). The first
+Both targets share the [block walk](targets/flow.rs) and
+[register allocator](targets/homes.rs). The first
 use it meets is the last to run, so it takes a free register there and
 frees it at the definition. A pure instruction whose result nobody has
 used yet is skipped. When no register is free the value gets a stack slot.

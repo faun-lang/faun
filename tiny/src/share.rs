@@ -110,7 +110,8 @@ impl Program {
             for &(v, inst) in &ssa.code[block.range()] {
                 match inst {
                     Inst::Call(f, a)
-                        if self.readers.get(f.index()) != Some(&Some(true))
+                        if f.index() != id
+                            && self.readers.get(f.index()) != Some(&Some(true))
                             && (counts(ssa, v) || ssa.args(a).iter().any(|&x| counts(ssa, x))) =>
                     {
                         return false;

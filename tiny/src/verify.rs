@@ -530,8 +530,13 @@ main!(h) -> (
 }
 
 #[test]
-fn a_reader_borrows_through_a_join_and_a_fold() {
+fn readers_borrow_through_joins_folds_and_recursion() {
     for text in [
+        "Tree : [Empty, Node(Tree, Tree)]
+size : Tree -> Nat
+size(Empty) -> 0
+size(Node(a, b)) -> 1 + size(a) + size(b)
+main!(h) -> h.exit!(U8.wrap(size(Node(Empty, Empty))))",
         "size : (List(List(Nat)), Nat) -> Nat
 size(xs, i) -> xs.get(i).ok_or([]).size()
 main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))",
@@ -544,7 +549,10 @@ main!(h) -> h.exit!(U8.wrap(size([{items: [1, 2]}])))",
         let size = &program.functions[&1];
         program.function(size).unwrap();
         let mut code = size.blocks.iter().flat_map(|b| &size.code[b.range()]);
-        assert!(code.clone().any(|c| matches!(c.1, Inst::Read(..))));
+        assert!(
+            code.clone()
+                .any(|c| matches!(c.1, Inst::Read(..) | Inst::Field(..)))
+        );
         assert!(!code.any(|c| matches!(c.1, Inst::Host(Host::Hold | Host::Drop, _))));
     }
 }
