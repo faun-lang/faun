@@ -184,8 +184,6 @@ type ErrorSet<'a> = Vec<(&'a str, usize)>;
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
-    /// Additional library modules needed for floating point operations.
-    pub(crate) floats: std::cell::Cell<u64>,
     /// Set if the program reads the fields of errors in a set, but they aren't kept.
     pub(crate) error_fields: std::cell::Cell<bool>,
     pub(crate) prelude: Prelude<'a>,

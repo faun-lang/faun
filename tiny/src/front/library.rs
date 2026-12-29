@@ -3,6 +3,7 @@ use super::{DefId, Front, Index, Length, Value};
 #[allow(clippy::wildcard_imports, reason = "one name for each type")]
 use crate::check::*;
 use crate::{
+    index::Prelude,
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, STANDARD},
 };
@@ -18,9 +19,6 @@ impl Front<'_, '_> {
         let slots = self
             .library
             .get_or_init(|| (0..STANDARD.len()).map(|_| OnceCell::new()).collect());
-        if let Some(f) = slots[i].get() {
-            return DefId::new(f.base);
-        }
         let packed = match entry.key() {
             "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),
             "f64.sine_moderate" | "f64.cosine_moderate" | "f64.sine_large" | "f64.cosine_large" => {
@@ -28,22 +26,34 @@ impl Front<'_, '_> {
             }
             _ => None,
         };
-        if let Some(module) = packed {
-            let (_, name) = entry.key().split_once('.')?;
-            let mut modules = self.files[1..self.sources].iter();
-            let path = std::path::Path::new(module);
-            let Some(file) = modules.find(|f| f.library && f.path == Some(path)) else {
-                let m = crate::standard::MODULES.iter().find(|m| m.name == module)?;
-                self.files[0].floats.set(m.needs);
-                return None;
-            };
-            return file.names.get(name).copied();
-        }
         let base = self.heads.len();
-        let file = Index::library(entry, base)?;
+        let start = self.files.last()?.end().1;
+        let (file, def) = if let Some(module) = packed {
+            let (_, name) = entry.key().split_once('.')?;
+            let path = std::path::Path::new(module);
+            let mut files = self.files[self.sources..].iter();
+            if let Some(f) = files.find(|f| f.path == Some(path)) {
+                return f.names.get(name).copied();
+            }
+            let m = crate::standard::MODULES.iter().find(|m| m.name == module)?;
+            let mut file = m.index((base, start), &Prelude::default()).ok()?;
+            self.types.reserve_records(file.end().1)?;
+            let mut records = std::mem::take(&mut file.records);
+            self.resolve_records(&file, &mut records)?;
+            file.records = records;
+            let def = *file.names.get(name)?;
+            (file, def)
+        } else {
+            if let Some(f) = slots[i].get() {
+                return DefId::new(f.base);
+            }
+            let mut file = Index::library(entry, base)?;
+            file.record_base = start;
+            (file, DefId::new(base)?)
+        };
         self.heads.resize(base + file.defs.len(), 0);
         self.files.push(slots[i].get_or_init(|| Box::new(file)));
-        DefId::new(base)
+        Some(def)
     }
 
     pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {

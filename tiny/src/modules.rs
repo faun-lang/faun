@@ -4,7 +4,7 @@ use crate::{
     check::{RECORD, Ty},
     front,
     index::{Index, Prelude, SCHEMA, failures, index},
-    standard::{EXPORTS, MODULES, module},
+    standard::{EXPORTS, MODULES, Module, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
@@ -75,6 +75,20 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
     Ok(package)
 }
 
+impl Module {
+    pub(crate) fn index<'a>(
+        &'static self,
+        next: (usize, Ty),
+        prelude: &Prelude<'a>,
+    ) -> Result<Index<'a>> {
+        let path = Path::new(self.name);
+        let mut scope = index(path, self.source, self.tokens, None, next, prelude, true)?;
+        // The build script has checked the syntax of every packed body.
+        scope.unchecked = 0;
+        Ok(scope)
+    }
+}
+
 impl<'a> Package<'a> {
     pub(super) fn compile(self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
         self.emit(|files| {
@@ -84,8 +98,7 @@ impl<'a> Package<'a> {
         })
     }
 
-    /// Run `emit` on the files. Few programs need the text of floats or read the
-    /// fields of errors in a set, so the first run leaves both out.
+    /// Few programs read the fields of errors in a set, so the first run leaves them out.
     pub(super) fn emit<T>(mut self, emit: impl Fn(&[Index<'_>]) -> Result<T>) -> Result<T> {
         loop {
             let files = match self.index() {
@@ -98,12 +111,10 @@ impl<'a> Package<'a> {
                 }
                 Ok(files) => files,
             };
-            let read = || files.iter().any(|f| f.error_fields.get());
-            let result = (!read()).then(|| emit(&files));
-            let (floats, fields) = (files[0].floats.get(), read());
+            let fields = || files.iter().any(|f| f.error_fields.get());
+            let result = (!fields()).then(|| emit(&files));
             if let Some(result) = result
-                && floats == 0
-                && !fields
+                && !fields()
             {
                 drop(files);
                 if result.is_err() && self.error_fields && self.keep_more() {
@@ -111,9 +122,7 @@ impl<'a> Package<'a> {
                 }
                 return result;
             }
-            drop(files);
-            self.library |= floats;
-            self.error_fields |= fields;
+            self.error_fields = true;
         }
     }
 
@@ -369,18 +378,7 @@ impl<'a> Package<'a> {
         while remaining != 0 {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];
             remaining &= remaining - 1;
-            let path = Path::new(module.name);
-            let mut scope = index(
-                path,
-                module.source,
-                module.tokens,
-                None,
-                next,
-                &prelude,
-                true,
-            )?;
-            // The build script has checked the syntax of every packed body.
-            scope.unchecked = 0;
+            let mut scope = module.index(next, &prelude)?;
             for &(from, name) in module.imports {
                 let imported = self.packed(&scopes, Some(from));
                 scope.names.insert(name, imported.names[name]);
@@ -533,15 +531,19 @@ fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
 }
 
 #[test]
-fn index_new_record_shapes_in_one_run() {
+fn add_record_shapes_and_library_types_in_one_run() {
     let source = "main!(h) -> (
         a = {x: 1, y: 2}
         b = {y: True, x: a.x}
         c = {point: b}
         h.exit!(if c.point.y then a.y else b.x)
     )";
-    let files = load("test.fn", source).unwrap();
-    check(&files.index().unwrap(), &mut crate::verify::Program::default()).unwrap();
+    let trig = include_str!("../tests/programs/numbers/trigonometry.fn");
+    for text in [source, trig] {
+        let package = load("test.fn", text).unwrap();
+        let files = package.index().unwrap();
+        check(&files, &mut crate::verify::Program::default()).unwrap();
+    }
 }
 
 #[test]

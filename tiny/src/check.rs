@@ -161,7 +161,8 @@ enum Need {
 struct Generics {
     /// Each generic type, and how many parameters it has.
     declared: Vec<(Ty, usize)>,
-    /// The type after those that the program declares.
+    /// Declarations grow upwards and applications downwards. A library
+    /// module can declare more types after the first application.
     first: Ty,
     applied: Vec<(Ty, Vec<Ty>)>,
 }
@@ -327,7 +328,7 @@ impl Types {
         if payload(t).is_some() {
             return RESULT;
         }
-        let i = wide(t.wrapping_sub(self.generics.first));
+        let i = wide((TUPLES - 1).wrapping_sub(t));
         self.generics.applied.get(i).map_or(t, |a| a.0)
     }
     // The type for a generic one whose arguments are known.
@@ -354,8 +355,13 @@ impl Types {
             all.push(key);
             all.len() - 1
         });
-        let t = self.generics.first + narrow(at);
-        (t < TUPLES).then_some(t)
+        let t = (TUPLES - 1).checked_sub(narrow(at))?;
+        (t >= self.generics.first).then_some(t)
+    }
+    pub(super) fn reserve_records(&mut self, end: Ty) -> Option<()> {
+        (end + narrow(self.generics.applied.len()) <= TUPLES).then_some(())?;
+        self.generics.first = end;
+        Some(())
     }
     pub(super) fn apply(&mut self, template: Ty, args: Vec<Ty>) -> Option<Ty> {
         if args.iter().all(|&t| t <= LAST && !self.is_generic(t)) {
@@ -426,7 +432,7 @@ impl Types {
             return Some(self.records[wide(root - OPEN)].fields.get(at)?.0);
         }
         let value = payload(root);
-        let i = wide(value.unwrap_or(root).wrapping_sub(self.generics.first));
+        let i = wide((TUPLES - 1).wrapping_sub(value.unwrap_or(root)));
         match self.generics.applied.get(i) {
             Some((template, args)) if value.is_none() || *template == TUPLES + 1 => {
                 args.get(at).copied()

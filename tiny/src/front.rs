@@ -396,7 +396,7 @@ impl<'a, 's> Front<'a, 's> {
         match t {
             TUPLES..=END_RECORD => Some(self.files[0]),
             RECORD..TUPLES => {
-                let files = &self.files[1..self.sources];
+                let files = &self.files[1..];
                 let i = files.partition_point(|f| f.record_base <= t);
                 Some(files[i.checked_sub(1)?])
             }

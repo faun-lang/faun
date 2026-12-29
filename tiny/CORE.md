@@ -995,8 +995,9 @@ packed too. Only the files that import its names can use them.
 Two packed modules supply the private helpers of `F64`. One holds the code
 for decimal text, bit patterns and fused multiply-add. The other holds
 the tables and arithmetic for sine and cosine. Both use the library's
-two-word arithmetic. The compiler starts without these modules and tries
-again with each one when a function needs it.
+two-word arithmetic. The first call that needs either module adds its
+functions and types to the file list. Declared types count up and generic
+applications count down, so adding a module leaves earlier types in place.
 
 Sorting by numbers calls a routine of the runtime. Any other key goes through
 [sort.fn](library/sort.fn), which uses the library's merge sort.

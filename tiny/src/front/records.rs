@@ -457,8 +457,8 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         let slot = wide(t.checked_sub(RECORD)?);
-        if let Some(all) = self.layouts.declared.get() {
-            return all.get(slot).map(Vec::as_slice);
+        if let Some(fields) = self.layouts.declared.get().and_then(|all| all.get(slot)) {
+            return Some(fields);
         }
         self.files.iter().find_map(|file| {
             file.records
@@ -477,19 +477,26 @@ impl<'a> Front<'a, '_> {
         let mut all = Vec::new();
         for i in 1..self.sources {
             let file = self.files[i];
-            for record in &file.records {
-                let mut fields = record.clone();
-                for (_, t) in &mut fields {
-                    if *t >= SCHEMA {
-                        let types = file.all_types();
-                        let declared = file.schema_type(*t);
-                        *t = self.resolve(&types, declared, None, &mut Vec::new())?;
-                    }
-                }
-                all.push(fields);
-            }
+            let base = all.len();
+            all.extend(file.records.iter().cloned());
+            self.resolve_records(file, &mut all[base..])?;
         }
         self.layouts.declared.set(all).ok()
+    }
+
+    pub(super) fn resolve_records(
+        &mut self,
+        file: &super::Index<'_>,
+        records: &mut [Vec<(&str, Ty)>],
+    ) -> Option<()> {
+        for (_, t) in records.iter_mut().flatten() {
+            if *t >= SCHEMA {
+                let types = file.all_types();
+                let declared = file.schema_type(*t);
+                *t = self.resolve(&types, declared, None, &mut Vec::new())?;
+            }
+        }
+        Some(())
     }
 
     /// Find the records that a list can hold without a pointer to each. A
