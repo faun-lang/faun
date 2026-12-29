@@ -3,7 +3,7 @@ use crate::{
     Diagnostic, Emitter, Target,
     check::{RECORD, Ty, UNDECLARED},
     front,
-    index::{Index, Prelude, SCHEMA, index},
+    index::{Index, Prelude, SCHEMA, failures, index},
     standard::{EXPORTS, MODULES, module},
 };
 use faun_diagnostics::Source;
@@ -32,6 +32,8 @@ pub(super) struct Package<'a> {
     library: u64,
     /// Whether errors in a set keep their fields.
     error_fields: bool,
+    /// Whether each set that no `Result` names is a type of its own.
+    sets: bool,
     /// The fields of each kind of record that no type declares.
     undeclared: Vec<Vec<String>>,
 }
@@ -91,11 +93,13 @@ impl<'a> Package<'a> {
         loop {
             let files = match self.index() {
                 // A file can import a type that has a set of errors in a field.
-                Err(_) if !self.error_fields => {
-                    self.error_fields = true;
-                    continue;
+                Err(error) => {
+                    if self.keep_more() {
+                        continue;
+                    }
+                    return Err(error);
                 }
-                files => files?,
+                Ok(files) => files,
             };
             let read = || files.iter().any(|f| f.error_fields.get());
             let result = (!read()).then(|| emit(&files));
@@ -106,6 +110,10 @@ impl<'a> Package<'a> {
                 && !fields
                 && record.is_none()
             {
+                drop(files);
+                if result.is_err() && self.error_fields && self.keep_more() {
+                    continue;
+                }
                 return result;
             }
             drop(files);
@@ -118,6 +126,16 @@ impl<'a> Package<'a> {
                 self.undeclared.push(record);
             }
         }
+    }
+
+    /// Keep the fields of errors, or else also give a type to each set that isn't used
+    /// for errors. Return false if both are already so.
+    #[cold]
+    const fn keep_more(&mut self) -> bool {
+        let more = !self.sets;
+        self.sets = self.error_fields;
+        self.error_fields = true;
+        more
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
@@ -384,6 +402,11 @@ impl<'a> Package<'a> {
         let shares = self.files.len() > 1;
         let (mut scopes, mut prelude, mut next) = self.library()?;
         let first = scopes.len();
+        if self.sets {
+            let files = self.files.iter();
+            let names = files.flat_map(|f| failures(&f.source, &f.tokens));
+            prelude.failures = Some(names.collect());
+        }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
             let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];

@@ -1,0 +1,47 @@
+# A set that isn't used for errors is a type. Two of them can share a name.
+Speed = [Slow, Fast]
+Flags = [Absent, Found(Bool), Repeated(Str)]
+Values = [Absent, Found(Str), Repeated(Str)]
+
+pick : Nat -> Speed
+pick(0) -> Slow
+pick(_) -> Fast
+
+rate : Speed -> Nat
+rate(Slow) -> 1
+rate(Fast) -> 9
+
+# The caller's signature decides which set `scan` returns.
+flag : List(Str) -> Flags
+flag(words) -> scan(words)
+
+scan([]) -> Absent
+scan([word, *rest]) if word == "-v" then merge(word, scan(rest))
+scan([_, *rest]) -> scan(rest)
+
+merge(_, Absent) -> Found(True)
+merge(word, _) -> Repeated(word)
+
+value : List(Str) -> Values
+value([]) -> Absent
+value([word]) -> Found(word)
+value([word, *]) -> Repeated(word)
+
+show_flag(Absent) -> "absent"
+show_flag(Found(b)) -> "${b}"
+show_flag(Repeated(word)) -> "repeated ${word}"
+
+show_value(Absent) -> "absent"
+show_value(Found(s)) -> s
+show_value(Repeated(word)) -> "repeated ${word}"
+
+main!(host) -> host.run!(|{args}| (
+  speed = pick(args.size())
+  none = show_flag(flag(["a"]))
+  one = show_flag(flag(["-v"]))
+  two = show_flag(flag(["-v", "-v"]))
+  empty = show_value(value([]))
+  first = show_value(value(["b"]))
+  again = show_value(value(["c", "d"]))
+  "${rate(speed)} ${speed == Slow}, ${none}, ${one}, ${two}, ${empty}, ${first}, ${again}"
+))

@@ -1,0 +1,12 @@
+# The constructors of a set need no import.
+import options {parse, describe}
+
+name(Flag) -> "flag"
+name(Named(text)) -> text
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  names = name(parse("a")).concat(" ").concat(name(parse("bc")))
+  named = describe(Named("x"), Defaulted("${n}"))
+  "${names} ${named} ${describe(Flag, Required)}"
+))

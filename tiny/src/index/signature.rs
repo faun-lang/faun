@@ -267,9 +267,8 @@ impl<'a> Index<'a> {
 
     /// The type of a set of errors that isn't in a result.
     fn standalone(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
-        let set = self.error_set(tree, id)?;
-        let fields = self.error_sets[wide(set)].iter().any(|t| t.1 > 0);
-        if fields && !self.prelude.error_fields {
+        self.error_set(tree, id)?;
+        if !self.prelude.error_fields {
             self.error_fields.set(true);
             return None;
         }
