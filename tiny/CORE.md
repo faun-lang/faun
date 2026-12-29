@@ -67,8 +67,7 @@ The checker carries a value number and a type together while reading
 an expression. It checks argument types, joins and recursive results.
 Each SSA value has a 16-bit type number in a parallel array. The
 checker and emitter use the same numbers, so `Int` and `U64` stay apart.
-A record carries a bitmap of pointer fields and the update pass tracks
-which calls can return an alias of their input.
+A physical record carries a bitmap of the fields that own references.
 
 In `f(0) == f(1)`, the checker can finish the caller before it knows
 that `f` returns an `F64`. It keeps the pending value numbers and their
@@ -200,9 +199,9 @@ Values, blocks and functions have separate 32-bit [index types](src/ssa.rs).
 The entry block's parameters are the function's, and a jump passes a value
 for each parameter of its target. A [builder](src/builder.rs) emits
 the instructions and closes the blocks. It also holds the types that are
-still undecided and the edits for reference counts. The back end reads
-only the finished function. A function that has to wait for [what its callees
-take](#marking-shared-values) keeps a copy of its code until then.
+still undecided. Once the types settle, the [ownership walk](src/share.rs)
+can finish the function and hand it to the back end without looking up
+any of its callees.
 
 Each SSA instruction occupies 16 bytes, or 24 with its result number.
 Calls, constructors, jumps and returns refer to a run of the function's
@@ -474,105 +473,55 @@ for every key but takes much longer when they are all words.
 
 ### Who can update a list
 
-Dijkstra keeps its distances and heap in a record. A step can replace one
-entry in each list. Copying both lists at every step makes the cost of
-one update depend on the size of the graph.
+An update takes one reference to its list. If that is the only reference,
+the runtime can change the list in place. Otherwise it copies the list,
+takes a reference to each item of the copy and drops its reference to the
+original. An append can also need more room. Moving a private buffer
+transfers all its items together.
 
-An append, swap or replacement takes the original list. A [backwards
-walk](src/share.rs) over the finished function decides who can change
-it. It follows a record's fields separately, so a later read of
-the heap needn't keep an old copy of the distances alive.
+Two bindings can name the same SSA value. Only uses that take the value
+count. In [temporary_alias.fn](tests/programs/ownership/temporary_alias.fn)
+a loop sometimes gives one list to two parameters. Each parameter owns a
+reference. After the loop reads the second list, its reference goes away
+and the first list can grow in place again.
 
-In `if x == 0 then ys else ys.set(0, x)`, each arm gives its list to
-the join. A jump takes its arguments just as a record constructor takes
-its fields. If an arm keeps another use of the list, it marks the list
-shared. The join owns its parameter. A function that only reads values
-can borrow them through jumps. For example, `xs.get(i).ok_or([]).size()`
-can return the length without marking the chosen item. A loop owns its
-state and borrows its captures for the entire body.
+The [backward walk](src/share.rs) works on one function at a time.
+Calls, returns, jumps and constructors take their arguments. The last
+such use takes the existing reference. Each earlier one needs a `Hold`.
+A length or a comparison only reads its inputs. A last read needs a
+`Drop` afterwards. A branch releases a value in the arm that doesn't
+use it. A loop owns its state and keeps its captures across the back
+edge. The walk skips functions without any counted values.
 
-In `rows.update(i, .append(x))`, the update replaces the row it read at
-`i`. When the table and row are private, both can change in place.
-The same rules apply to a chain of updates inside a fold. The loop
-[reclaims allocations](#reclaiming-loop-allocations) as it would for
-any nested list.
+A record can die one field at a time. For example, a cache update can
+take `run.cache` while the caller still needs `run.hits`. The walk keeps
+a mask of the fields that later instructions read. Passing the whole
+record sets every bit. If only other fields remain live, `TakeItem`
+moves the field out of a private record and clears its slot. If the
+record has other owners, the read takes another reference instead.
+The same operation lets `rows.update(i, .append(x))` take a private row
+out of a private list when the next use replaces that slot.
 
-### Marking shared values
+### Releasing storage
 
-`graph.update_or(node, [], .append(edge))` changes one list inside a `Map`.
-The map can give the list away when this is the last use of the old map.
-Another owner may still reach the same list through a copy of the map.
+A list points at its length and a record at its pointer bitmap. The word
+before it holds a count and a kind. The kind distinguishes flat storage,
+lists of pointers and records. The preceding word gives the allocation
+size. Literals have an all-ones count word and never change. A global
+keeps its initial reference until exit.
 
-Each list, record and cell has a bit that says whether it's shared. It's clear
-in a new value. When a program stores a value that it also uses later, the
-backwards walk adds an instruction to set the bit there.
+A zero count releases the object's children. The
+[x86-64](targets/x86-64/runtime/host.s) and
+[arm64](targets/aarch64/runtime/heap.c) runtimes link dead objects
+through their count words, so even a long chain takes constant stack
+space. Values are immutable and a new aggregate can refer only to
+existing values. An in-place update is safe only when no other
+reference can observe it. These rules keep the graph acyclic.
 
-`append`, `set` and `swap` take the original list. The low bit of the
-last argument forces a copy if the program still needs the list. Otherwise
-the operation only copies a shared list. The rest of that word tells the
-runtime where to mark each item that both lists will contain. An append
-that needs a copy allocates room for the new item at the same time.
-A prefix or concatenation can also reuse a private list when its items
-need no marks.
-
-Reading `r.items` from a shared `r` gives a shared list. The generated code
-only tests this where the program changes the list or gives it away. To know
-what is still in use, the pass follows each value back to the parameter, field
-and item that it came from. An update that replaces the item it has just read
-moves that item without marking it.
-
-For `solver.clauses[i]`, the builder saves the instruction numbers of
-the field read and the item read. The same index lists calls, globals
-and literals that can affect sharing. Once the pass knows the callees,
-it keeps only reads with a parent, ordered by value number. The pass
-looks up pointer layouts as needed. Four bits per value say whether
-it's a literal, reads from a parent, comes from outside the function
-or has moved. For each group of 64 values the pass knows where its
-reads end. Counting the remaining read bits locates a value's parent
-in the index.
-
-When a value changes hands, the walk follows its reads back to their
-root. It keeps live values in order by root, then by value number.
-Giving away `solver` only needs to check the entries for `solver`. If
-the program keeps `solver.clauses`, the walk marks that field shared.
-Two paths can overlap if one is a prefix of the other. Different fields
-separate two paths, but two list indices might be equal.
-
-At the start of a block the walk drops every root from the first
-parameter onwards, along with all its fields. Repeated uses of a record
-field can share one SSA value when the builder finds the same read in
-the last 16 instructions of the current block.
-
-A function can take a parameter or only read it. The pass decides this for a
-function after the functions that it calls. In a cycle, it assumes that one of
-them takes every parameter. A program that [counts
-references](#counting-references) keeps its copies.
-
-In `next = {clauses, *solver}` the list can belong to `next` even when one arm
-of a later branch uses `clauses`. The [builder](src/builder.rs) reads
-`next.clauses` in its place. It stops at any jump that could have skipped
-the constructor. It reserves a value number for each pointer field and
-inserts the reads that have a use when it inserts the constructor.
-
-### Reclaiming loop allocations
-
-For an array or record accumulator the compiler saves the allocation
-list before entering the loop. The next state keeps reachable records
-and arrays alive. Four bits per field describe the number of list
-layers and whether they end in records. The runtime follows these
-pointers and marks their links before walking back to the checkpoint.
-
-If the accumulator contains a list of lists or records, tracing it can take
-longer than the step itself. The loop then waits until it has allocated as much
-as the accumulator contained the last time, plus 4 KiB. The time to trace is
-then proportional to what the loop allocates. An `each!` loop that only
-prints can reclaim temporary storage after each iteration.
-
-Records and arrays of up to 125 words share 4 KiB pages by size and
-reuse free slots. Short arrays round up to a power of two including the
-header. Larger arrays use separate mappings and can reuse one of the
-same size. The [collector](#collecting-garbage) frees what loops leave
-behind.
+Small allocations of each size share 4 KiB pages and return to a free
+list. Larger allocations use page mappings. The allocator reuses
+mappings of one size and returns the rest to the operating system.
+On arm64, building with `TINY_STRESS=1` overwrites discarded payloads.
 
 ### Item sizes
 
@@ -588,23 +537,14 @@ function. A list that goes to or from another function has to have a size by
 then, so its numerals become `Nat` if nothing has decided them. A constant that
 only lists numbers has no size of its own. Each use makes the literal again.
 
-Every allocation keeps its size next to its length. When that many words
-wouldn't fit, the items are smaller than a word and can't be pointers, so the
-collector skips them.
-
 ### Dropping the start of a list
 
-In `f([x, *rest]) -> g(rest.append(x))` nothing else needs the list, so `rest`
-keeps its items where they are. The runtime writes a new header over the
-dropped items. It holds the length and the address of the allocation, which the
-collector, a checkpoint and `append` use. A program can then parse a text by
-passing the rest from function to function, or use a list as a queue.
-
-The header has three words, so dropping fewer items from an allocation copies
-the rest once and leaves room for a header. A shared list is copied too. The
-allocation stays in use for as long as the rest of its list. Constants drop
-items by copying, because freezing them marks only whole allocations.
-Programs that count references also copy, since they skip the sharing pass.
+In `f([x, *rest]) -> g(rest.append(x))` a private list can keep its items
+in place. The runtime drops the removed items and slides the header
+forward, saving a pointer to the original allocation. If the first step
+removes less than a word, the runtime copies the remaining items once
+to make room for that pointer. Taking a prefix of a private list drops
+only the discarded tail. Shared lists keep their original contents.
 
 ### Numbers and reference counts
 
@@ -612,12 +552,8 @@ Reference-counted cells and large integers share a [word
 arena](targets/x86-64/runtime/heap.s). When it fills, the allocator maps at least
 1 MiB.
 
-Large integer formatting borrows the end of the arena for decimal
-digits. Interpolation allocates the destination first so the digits
-survive until they have been copied into the string.
-
-The prototype lacks general closures. Ownership of nested aggregates
-depends on the shapes above.
+Large integer formatting keeps temporary digits alive until the runtime
+has copied them into the string. General closures are still unsupported.
 
 ### Integers
 
@@ -718,7 +654,7 @@ The workspace limits functions to 40 lines by Clippy's count. To follow
 a list operation, start at `sequence_call` in
 [loops.rs](src/front/loops.rs). For a traversal, `pipeline` builds
 one loop. `Input` describes the lists and the bound, and `Loop` holds
-the block, accumulator and storage that a step can reclaim.
+the block, accumulator and optional output list.
 
 ### Measuring changes
 
@@ -852,10 +788,10 @@ first, as in `xs.fold(Empty, |tree, x| tree.insert(x))`. The checker then finds
 their type from a later `insert`, or from the signature of a function that takes
 the tree.
 
-A value is a pointer to a cell with the constructor's index and then the
-fields. A constructor without fields is a constant in the executable. A type
-whose fields are all scalars uses a record instead, so a loop can free it
-[like any other record](#reclaiming-loop-allocations).
+A constructor is a record with the constructor index first. A constructor
+without fields is a literal in the executable. The bitmap covers up to
+64 words. A constructor with more than 62 fields puts the remaining
+fields in a record in the last slot.
 
 [Clauses and arms](src/front/cases.rs) run from top to bottom. When a
 check fails, control goes to the next clause. Later clauses use the fields that
@@ -863,38 +799,12 @@ an earlier one has already read. The checker rejects a clause that can't match
 and a match that misses a case. It leaves out the checks of the last clause,
 because every other value has matched by then.
 
-### Collecting garbage
+### Small recursive nodes
 
-A program that has allocated enough since the last collection frees the
-allocations that nothing can reach. [The collector](targets/x86-64/runtime/collect.s) treats
-every word on the stack, in a register and in a constant's lists as a possible
-pointer. It then follows the words in each allocation that it finds. It never moves an
-allocation, so generated code doesn't have to describe its frames.
-
-Cells of one size share chunks of 64 KiB. A table outside the chunks marks the
-cells in use, so a cell has no header. Allocating takes the next cell from a
-run of free ones. After a collection the allocator looks for runs in the old
-chunks before it takes a new one. A chunk without any used cells can switch to
-another size.
-
-The heap can grow to 2 MiB plus twice what is in use before the next
-collection. A list that a loop frees doesn't count. If a loop's accumulator can
-contain cells, the loop leaves all of its garbage to the collector. A loop
-that [traces its own state](#reclaiming-loop-allocations) can leave garbage
-after its last trace. The first such loop can run without starting the
-collector. The next one enables collection so that repeated loops don't
-accumulate those leftovers. This never switches off an active collector.
-
-Set `TINY_STRESS=1` when building `tiny-core` to collect at every small
-allocation. A pointer that the collector can't find then fails in the first
-test that uses it.
-
-### Counting references
-
-A file whose only data type has one empty constructor and one with one to three
-integer or recursive fields counts references instead. If a program then uses
-the type in another way, such as in a nested pattern, the compiler starts again
-and uses cells.
+A file whose only data type has one empty constructor and one with one
+to three integer or recursive fields can use a smaller layout. For
+other uses, such as nested patterns, the compiler starts again with
+ordinary records.
 
 [update.fn](tests/programs/data/update.fn) copies one root-to-leaf path while retaining
 the old tree. It sums both versions. [irregular.fn](tests/programs/data/irregular.fn)
@@ -916,13 +826,13 @@ count or a nonzero live cell count at exit.
 
 A tuple in a local variable or a call has a register for each member. A list,
 a field or a type variable needs one word, so `[("a", 1), ("b", 2)]` stores each
-tuple in a cell, like a constructor with two fields. The
-[front end](src/front/boxed.rs) makes the cell when a tuple goes into the list
+tuple in a record, like a constructor with two fields. The
+[front end](src/front/boxed.rs) makes the record when a tuple goes into the list
 and reads the members when it comes out.
 
-A `Result` is its value, or -1 for the error. The value goes into a cell if -1
+A `Result` is its value, or -1 for the error. The value goes into a record if -1
 could be one of its values, as in `Result(Int, [Missing])`. A list stores each
-`Result` in a cell too, as if it were the only member of a tuple.
+`Result` in a record too, as if it were the only member of a tuple.
 
 ### Comparing and hashing
 
@@ -946,7 +856,7 @@ Sorting by numbers calls a routine of the runtime. Any other key goes through
 [sort.fn](library/sort.fn), which uses the library's merge sort.
 
 An insert changes the lists of a `Map` in place unless [another value
-shares them](#marking-shared-values).
+shares them](#who-can-update-a-list).
 
 ## Checking signatures and scheduling work
 
