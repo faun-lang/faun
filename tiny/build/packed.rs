@@ -3,7 +3,7 @@
 //! import compiles the module like a file of its own.
 use super::{File, imported, representation};
 use faun_syntax::{
-    ast::{Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl},
+    ast::{self, Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl},
     lex::{Kind, Token},
 };
 use std::{collections::BTreeSet, fmt::Write, ops::Range};
@@ -160,6 +160,10 @@ struct Module<'a> {
     file: &'a File,
     source: String,
     tokens: Vec<Token>,
+    /// The tokens without the bodies of functions.
+    outline: Vec<Token>,
+    /// Where each lambda starts and ends, and how many parameters it has.
+    lambdas: Vec<(u32, u32, usize)>,
     /// The types that programs can use.
     names: Vec<&'a str>,
     /// Whether the prelude has them, so that they need no import.
@@ -195,9 +199,13 @@ impl<'a> Module<'a> {
 
     fn packed(file: &'a File) -> Self {
         let source = file.packed();
+        let (module, tokens) = faun_syntax::parse_with_tokens(&source).unwrap();
+        let lambdas = module.tree.lambdas();
         Self {
             file,
-            tokens: faun_syntax::parse_with_tokens(&source).unwrap().1,
+            outline: outline(&module, &tokens),
+            lambdas: lambdas.map(|(s, n)| (s.start, s.end, n)).collect(),
+            tokens,
             source,
             names: vec![],
             open: false,
@@ -209,6 +217,69 @@ impl<'a> Module<'a> {
     fn constructors(&self) -> impl Iterator<Item = &'a str> {
         self.file.constructors().filter(|_| self.open)
     }
+}
+
+fn clauses(module: &ast::Module) -> impl Iterator<Item = &Clause> {
+    module.items.iter().flat_map(|item| {
+        let (clause, methods) = match item {
+            Item::Clause(c) => (Some(c), &[][..]),
+            Item::Data(d) => (None, &module.tree[d.methods]),
+            _ => (None, &[][..]),
+        };
+        let methods = methods.iter().filter_map(|m| match m {
+            MethodItem::Clause(c) => Some(c),
+            _ => None,
+        });
+        clause.into_iter().chain(methods)
+    })
+}
+
+/// The arrow, `if` or `=` that follows the head of a clause.
+const fn head_end(tokens: &[Token], mut at: usize) -> usize {
+    let mut depth = 0;
+    while depth > 0 || !matches!(tokens[at].kind, Kind::Arrow | Kind::KwIf | Kind::Eq) {
+        match tokens[at].kind {
+            Kind::CallParen | Kind::LParen | Kind::LBracket | Kind::LBrace => depth += 1,
+            Kind::RParen | Kind::RBracket | Kind::RBrace => depth -= 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    at
+}
+
+/// Put one name in place of each body, so that indexing reads one token for it.
+/// A clause that can go on to the next one keeps a guard.
+fn outline(module: &ast::Module, tokens: &[Token]) -> Vec<Token> {
+    let mut outline = Vec::new();
+    let mut next = 0;
+    for clause in clauses(module) {
+        let at = |byte| tokens.partition_point(|t| t.start < byte);
+        let start = head_end(tokens, at(clause.span.start));
+        let end = at(clause.span.end);
+        outline.extend_from_slice(&tokens[next..start]);
+        let join = |kind, i: usize, last: usize| Token {
+            kind,
+            start: tokens[i].start,
+            end: tokens[last].end,
+        };
+        if clause.results.otherwise.is_none() {
+            outline.extend([
+                join(Kind::KwIf, start, start),
+                join(Kind::Ident, start + 1, start + 1),
+                join(Kind::KwThen, start + 2, start + 2),
+                join(Kind::Ident, start + 3, end - 1),
+            ]);
+        } else {
+            let constant = tokens[start].kind == Kind::Eq;
+            let kind = if constant { Kind::Eq } else { Kind::Arrow };
+            outline.push(join(kind, start, start));
+            outline.push(join(Kind::Ident, start + 1, end - 1));
+        }
+        next = end;
+    }
+    outline.extend_from_slice(&tokens[next..]);
+    outline
 }
 
 /// The library's modules. Each one follows those that it uses.
@@ -299,22 +370,30 @@ pub(super) fn write(source: &mut String, files: &[File], floats: &[File]) {
         writeln!(
             source,
             "Module {{ name: {:?}, global: {}, types: &{:?}, constructors: &{:?}, \
-            needs: {needs}, imports: &{imports:?}, source: {:?}, tokens: &[",
+            needs: {needs}, imports: &{imports:?}, source: {:?}, lambdas: &{:?},",
             module.file.module,
             module.global,
             module.names,
             module.constructors().collect::<Vec<_>>(),
             module.source,
+            module.lambdas,
         )
         .unwrap();
-        for Token { kind, start, end } in &module.tokens {
-            let token = format_args!("kind: Kind::{kind:?}, start: {start}, end: {end}");
-            writeln!(source, "Token {{ {token} }},").unwrap();
-        }
-        source.push_str("]},\n");
+        write_tokens(source, "tokens", &module.tokens);
+        write_tokens(source, "outline", &module.outline);
+        source.push_str("},\n");
     }
     source.push_str("];\n");
     write_names(source, &modules, &masks);
+}
+
+fn write_tokens(source: &mut String, field: &str, tokens: &[Token]) {
+    write!(source, "{field}: &[").unwrap();
+    for Token { kind, start, end } in tokens {
+        let token = format_args!("kind: Kind::{kind:?}, start: {start}, end: {end}");
+        writeln!(source, "Token {{ {token} }},").unwrap();
+    }
+    source.push_str("],");
 }
 
 fn write_names(source: &mut String, modules: &[Module<'_>], masks: &[u64]) {

@@ -275,6 +275,11 @@ file list used for program sources. Slots are allocated in groups of 64,
 so a single call needs only one group. The compiler reads no library
 files and writes no cache.
 
+A program that names `Map` indexes the whole module. The build script has
+already checked it, so it adds a second list of tokens in which one name stands
+for each function's body. The index then reads the signatures, patterns and type
+declarations. The checker reads the body of a function when something calls it.
+
 For a supported pure method, the checker can call the Faun definition
 directly. It lexes just the requested clauses and uses their precomputed
 index. It checks private helpers and callbacks as needed. These functions

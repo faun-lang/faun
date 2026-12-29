@@ -39,7 +39,7 @@ impl Front<'_, '_> {
                 return f.names.get(name).copied();
             }
             let m = crate::standard::MODULES.iter().find(|m| m.name == module)?;
-            let mut file = m.index((base, start), &Prelude::default()).ok()?;
+            let mut file = Index::module(m, (base, start), &Prelude::default()).ok()?;
             self.types.reserve_records(file.end().1)?;
             let mut records = std::mem::take(&mut file.records);
             self.resolve_records(&file, &mut records)?;
