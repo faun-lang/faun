@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 1024
+# Reading a row to replace it must preserve older versions of the table.
+add : (List(List(Nat)), Nat) -> List(List(Nat))
+add(rows, i) -> (
+  rows.get(i) is Ok(row) else return rows
+  rows.set(i, row.append(3))
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  rows = List.repeat([n], 2)
+  more = n.times(rows, |xs| add(xs, 0))
+  last = add(more, n)
+  "${rows.flatten().sum()} ${more.flatten().sum()} ${last.flatten().sum()}"
+))
