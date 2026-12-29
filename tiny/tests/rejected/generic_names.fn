@@ -17,3 +17,8 @@ main!(h) -> h.exit!(0)
 f : (List(a), Bool) -> a
 f(xs, use) -> if xs is [x, *] | use then x else x
 main!(h) -> h.exit!(0)
+
+# error: unknown name v at main.fn:2:48
+either : (Result(Nat, [Gone]), Bool) -> Nat
+either(r, ready) -> if r is Ok(v) | ready then v else 0
+main!(h) -> h.exit!(0)

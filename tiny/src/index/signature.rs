@@ -734,8 +734,10 @@ impl<'a> Index<'a> {
         }
         (!terminal || vars.is_empty()).then_some(())?;
         let start = (start + 1).try_into().ok()?;
-        def.patterns |=
-            u8::from(!self.in_library() && vars.iter().any(|&name| name != "_")) * super::GENERIC;
+        // A hole alone tells us nothing about the operations its caller allows.
+        if !self.in_library() && !terminal && (vars.is_empty() || vars.iter().any(|&n| n != "_")) {
+            def.patterns |= super::CHECK;
+        }
         if !sig.constraints.is_empty() {
             let bounds = self.requirements(tree, &tree[sig.constraints], std::mem::take(vars));
             self.bounded.push((start, bounds));

@@ -252,7 +252,8 @@ const MATCHED: u8 = 1;
 const CASES: u8 = 2;
 /// Whether the signature names an error.
 const FAILS: u8 = 4;
-const GENERIC: u8 = 8;
+/// Check the signature while we have the syntax for the body.
+const CHECK: u8 = 8;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -918,7 +919,7 @@ impl<'a> Index<'a> {
             }
             continues = false;
         }
-        self.check_generics(batch)
+        self.check_signatures(batch)
     }
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
@@ -1199,7 +1200,7 @@ impl<'a> Index<'a> {
         self.declare(d, signature, continues)
             .map_err(|message| self.error(d.start(), message))?;
         if let Some(&def) = self.defs.last()
-            && def.patterns & GENERIC != 0
+            && def.patterns & CHECK != 0
         {
             batch.signed.push((def, clause));
         }

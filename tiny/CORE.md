@@ -1012,8 +1012,10 @@ supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
 `F64`, `Str`, lists, records and the program's data types. Effect
 signatures are outside this subset.
 
-For a pure user signature with named variables, the [index](src/index/generic.rs)
-checks each clause before discarding its syntax batch. Consider
+When a syntax batch contains the clauses of a function with a supported
+pure signature, the [index](src/index/generic.rs) checks them before
+discarding the batch. A named type variable requires this check. A simple
+concrete signature can leave the body for specialization. Consider
 `first : (a, b) -> a`. Returning the second argument is an error even if
 every call passes two numbers, or if there are no calls. The variables of
 `first` stay distinct. A call to `same : a -> a` inside `first` gets its own
@@ -1041,10 +1043,17 @@ It reads member requirements from `where`, earlier local aliases and
 compiler checks that its required members exist and take the right number
 of arguments. It does not compare complete member signatures.
 
-This is a partial check. Imported and later-batch definitions can lack a
-signature here. Results of unsigned helpers, method calls and unsupported
-expressions can remain unknown. Packed library bodies omit constraints.
-These cases still rely on checking concrete uses.
+A pattern in `if xs is [x, *] then x else fallback` binds `x` in the
+first branch. For `p & q`, names from a successful `p` are available in
+`q`. For `p | q`, only names that both sides bind are available on success.
+An unresolved name can still come from a later batch or an import. The
+index checks these names when it links the files.
+
+This is a partial check. For `second(_, y) -> y`, the caller supplies the
+result type even without a signature. Other unsigned helpers, method calls
+and definitions in imports or later batches can have unknown results.
+Packed library bodies omit constraints. These cases still rely on checking
+concrete uses.
 
 The checker assigns a function number and uses a concrete declared
 result directly. Other results start with a fresh type variable. The

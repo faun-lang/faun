@@ -47,7 +47,7 @@ impl Index<'_> {
             .position(|p| p.text(self.source) == name.text(self.source))
     }
 
-    pub(super) fn check_generics(&mut self, batch: Batch<'_, '_>) -> Result<(), Diagnostic> {
+    pub(super) fn check_signatures(&mut self, batch: Batch<'_, '_>) -> Result<(), Diagnostic> {
         // Substitutions are scratch space. No inferred types survive a clause.
         let base = self.signatures.len();
         let mut body = Body {
@@ -411,7 +411,11 @@ impl Body<'_, '_> {
             _ => (),
         }
         let name = n.text(self.file.source);
-        let ctor = self.file.constructors.iter().position(|c| c.name == name);
+        // Two sets can have a tag in common. The expected type will decide it.
+        let mut tags = self.file.constructors.iter();
+        let ctor = tags
+            .position(|c| c.name == name)
+            .filter(|_| !tags.any(|c| c.name == name));
         if def.is_some_and(|d| d.arity() != args.len())
             || ctor.is_some_and(|j| self.file.constructors[j].fields.len() != args.len())
         {
