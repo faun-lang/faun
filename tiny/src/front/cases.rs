@@ -7,7 +7,7 @@
 use super::{Arg, EXPR_DEPTH, Front, Value, boxed::spread, pairs::Member, signature::Bindings};
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
+        BOOL, BYTES, EMPTY, END_LIST, F64, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
         TEXT, TEXTS, TUPLE, Ty, U32, U64, integer, numerals,
     },
     index::{Constructor, SCHEMA},
@@ -748,9 +748,15 @@ impl<'a> Front<'a, '_> {
             _ => {}
         }
         let file = self.frame.file;
-        if file.origin.is_some() && matches!(name, ty::STR | ty::U8 | ty::U16 | ty::U32 | ty::U64) {
-            self.types.unify(t, file.scalar(name)?)?;
-            return self.representation(v, name == ty::STR, failed);
+        if file.in_library()
+            && matches!(
+                name,
+                ty::STR | ty::U8 | ty::U16 | ty::U32 | ty::U64 | ty::F64
+            )
+        {
+            let scalar = file.scalar(name)?;
+            self.types.unify(t, scalar)?;
+            return self.representation((v, scalar), failed);
         }
         if let Some(owner) = file.methods.iter().find(|m| m.name == name)
             && self.kind() == CallParen
@@ -767,14 +773,14 @@ impl<'a> Front<'a, '_> {
         self.with_fields(c, (v, t), failed)
     }
 
-    /// The bytes of a string or the value of a fixed-width integer, which only
-    /// the library can match.
-    fn representation(&mut self, v: Val, text: bool, failed: &mut Failed) -> Option<Pat> {
+    /// The bytes of a string, the bits of a float or the value of a fixed-width
+    /// integer, which only the library can match.
+    fn representation(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
         self.eat(CallParen)?;
-        let inner = if text {
-            (v, BYTES)
-        } else {
-            (self.ssa.binary(Bin::To, v, v, NAT), NAT)
+        let inner = match t {
+            TEXT => (v, BYTES),
+            F64 => self.same_bits(v, U64),
+            _ => (self.ssa.binary(Bin::To, v, v, NAT), NAT),
         };
         let pat = self.alternatives(inner, failed)?;
         self.end_args()?;

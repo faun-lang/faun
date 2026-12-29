@@ -1,0 +1,15 @@
+# The text and bits of an `F64`, compiled as part of `float/format.fn`. The new compiler
+# uses these definitions in place of the methods of `F64` with the same names.
+export {from_utf8, inspect, to_bits}
+
+from_utf8 : List(U8) -> Result(F64, [Malformed])
+from_utf8(bytes) -> parse(bytes).map(
+  |spelled| F64(U64.wrap(nearest(binary64, spelled)))
+)
+
+inspect : F64 -> Str
+inspect(F64(word)) ->
+  Str.from_ascii(text(binary64, unpack(binary64, word.to_nat()))).ok_or("")
+
+to_bits : F64 -> U64
+to_bits(F64(word)) -> U64.wrap(observe(binary64, word.to_nat()))

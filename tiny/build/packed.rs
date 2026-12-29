@@ -99,6 +99,7 @@ impl File {
                 Item::Signature(SignatureDecl { name, span, .. })
                 | Item::Clause(Clause { name, span, .. }) => Some(part(name, span.start, span.end)),
                 Item::Data(d) => Some(part(d.name, d.span.start, d.span.end)),
+                Item::Alias(a) => Some(part(a.name, a.span.start, a.span.end)),
                 _ => None,
             })
             .collect()
@@ -183,16 +184,26 @@ impl<'a> Module<'a> {
         } else {
             exposed(root).or_else(|| root.exports().any(|e| e.0 == file.module).then_some(false))
         }?;
-        let source = file.packed();
         Some(Self {
-            file,
-            tokens: faun_syntax::parse_with_tokens(&source).unwrap().1,
-            source,
             names: types,
             open,
             global: global.is_some(),
             needs: file.imports().map(|i| i.0).collect(),
+            ..Self::packed(file)
         })
+    }
+
+    fn packed(file: &'a File) -> Self {
+        let source = file.packed();
+        Self {
+            file,
+            tokens: faun_syntax::parse_with_tokens(&source).unwrap().1,
+            source,
+            names: vec![],
+            open: false,
+            global: false,
+            needs: BTreeSet::new(),
+        }
     }
 
     fn constructors(&self) -> impl Iterator<Item = &'a str> {
@@ -262,10 +273,11 @@ fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], ro
     source.push_str("];\n");
 }
 
-pub(super) fn write(source: &mut String, files: &[File], prelude: &File) {
-    let root = files.iter().find(|f| f.module == "faun");
-    let root = root.expect("the library's main file");
-    let modules = sorted(files, prelude, root);
+pub(super) fn write(source: &mut String, files: &[File], float_text: &File) {
+    let find = |name| files.iter().find(|f| f.module == name);
+    let [root, prelude] = ["faun", "prelude"].map(|n| find(n).expect("a library file"));
+    let mut modules = sorted(files, prelude, root);
+    modules.push(Module::packed(float_text));
     write_exports(source, files, &modules, [root, prelude]);
     source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
     let position = |name: &str| modules.iter().position(|m| m.file.module == name);

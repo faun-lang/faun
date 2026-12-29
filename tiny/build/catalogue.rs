@@ -294,6 +294,20 @@ fn read_library() -> Vec<File> {
     files
 }
 
+/// The library's code for the text of floats, with `float_text.fn` in place of
+/// the names that it exports.
+fn float_text() -> File {
+    let read = |path: &str| fs::read_to_string(path).unwrap();
+    let mut text = String::new();
+    for path in ["../library/float/wide.fn", "../library/float/format.fn"] {
+        let file = read(path);
+        let (_, rest) = file.split_once("\nexport {").expect("an export list");
+        text.push_str(rest.split_once('}').unwrap().1);
+    }
+    text.push_str(&read("library/float_text.fn"));
+    File::new("float_text".to_owned(), text)
+}
+
 fn qualify_duplicates(rows: &mut [Row]) {
     // Several modules define their own private Label type.
     rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
@@ -473,8 +487,7 @@ pub(crate) fn generate() {
         shapes.len()
     )
     .unwrap();
-    let prelude = files.iter().find(|f| f.module == "prelude");
-    packed::write(&mut source, &files, prelude.expect("library prelude"));
+    packed::write(&mut source, &files, &float_text());
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",

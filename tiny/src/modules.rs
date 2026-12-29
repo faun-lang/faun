@@ -73,10 +73,24 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
 
 impl<'a> Package<'a> {
     pub(super) fn compile(self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
+        self.emit(|files| {
+            let mut emitter = target.begin(entry(files).source.len());
+            check(files, &mut *emitter)?;
+            Ok(emitter)
+        })
+    }
+
+    /// Run `emit` on the files. Few programs need the text of floats, so the
+    /// first run leaves out the module for it.
+    pub(super) fn emit<T>(mut self, emit: impl Fn(&[Index<'_>]) -> Result<T>) -> Result<T> {
         let files = self.index()?;
-        let mut emitter = target.begin(entry(&files).source.len());
-        check(&files, &mut *emitter)?;
-        Ok(emitter)
+        let result = emit(&files);
+        if !files[0].float_text.get() {
+            return result;
+        }
+        drop(files);
+        self.library |= 1 << (MODULES.len() - 1);
+        emit(&self.index()?)
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
