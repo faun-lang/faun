@@ -133,6 +133,7 @@ impl Builder {
             views[p.index()] = Some((p, self.value(U64)));
         }
         let count = lists.len();
+        self.ssa.sources.clear();
         let mut walk = Walk {
             builder: self,
             this,
@@ -225,7 +226,7 @@ impl Walk<'_> {
         for j in self.builder.ssa.blocks[i].range() {
             let (v, inst) = self.builder.ssa.code[j];
             if let Some(inst) = self.instruction(v, inst) {
-                self.builder.ssa.code.push((v, inst));
+                self.builder.emit(v, inst);
             }
         }
         let end = match self.builder.ssa.blocks[i].end {

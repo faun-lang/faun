@@ -83,6 +83,7 @@ impl Builder {
         ssa.repr.clear();
         ssa.blocks.clear();
         ssa.code.clear();
+        ssa.sources.clear();
         ssa.operands.clear();
         ssa.literals.clear();
         ssa.constant = constant;
@@ -173,8 +174,21 @@ impl Builder {
             self.require(v);
         }
         let value = self.value(ty);
-        self.ssa.code.push((value, inst));
+        self.emit(value, inst);
         value
+    }
+
+    #[inline]
+    fn emit(&mut self, value: Val, inst: Inst) {
+        let s = &mut self.ssa;
+        if matches!(
+            inst,
+            Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Literal(..) | Inst::Num(_)
+        ) && !crate::check::scalar(s.repr[value.index()].ty())
+        {
+            s.sources.push(narrow(s.code.len()));
+        }
+        s.code.push((value, inst));
     }
 
     #[inline]
@@ -370,6 +384,7 @@ impl Builder {
         }
         let s = &mut self.ssa;
         let mut end = s.code.len();
+        let mut sources = s.sources.len();
         let mut block = s.blocks.len() - 1;
         s.code.resize(end + n, (Val::NONE, Inst::Num(0)));
         s.blocks[block].code.end += narrow(n);
@@ -380,6 +395,10 @@ impl Builder {
                 s.blocks[block].code.end += narrow(n);
             }
             let at = wide(r.at);
+            while sources > 0 && s.sources[sources - 1] >= r.at {
+                sources -= 1;
+                s.sources[sources] += narrow(n);
+            }
             s.code.copy_within(at..end, at + n);
             n -= 1 + wide(r.reads.count_ones());
             let mask = narrow(s.literals.len());
@@ -388,6 +407,7 @@ impl Builder {
             let mut next = at + n + 1;
             for (j, i) in r.fields.pointers(r.mask).enumerate() {
                 if r.reads >> i & 1 != 0 {
+                    s.sources.push(narrow(next));
                     s.code[next] = (r.value + (j + 1), Inst::Field(r.value, narrow(i)));
                     next += 1;
                 }
@@ -446,6 +466,9 @@ impl Builder {
             Inst::Num(n) => Some(n),
             _ => None,
         }));
+        while ssa.sources.last().is_some_and(|&i| wide(i) >= mark) {
+            ssa.sources.pop();
+        }
         ssa.code.truncate(mark);
         ssa.repr.truncate(ssa.repr.len() - values.len());
         let end = narrow(ssa.literals.len());

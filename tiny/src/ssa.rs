@@ -148,6 +148,8 @@ pub struct Ssa {
     pub blocks: Vec<Block>,
     /// The instructions of every block, each with the value it defines.
     pub code: Vec<(Val, Inst)>,
+    /// Instructions that may produce a pointer from another owner.
+    pub(crate) sources: Vec<u32>,
     /// What each [`Args`] refers to.
     pub operands: Vec<Val>,
     pub literals: Vec<i64>,

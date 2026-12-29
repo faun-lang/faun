@@ -284,11 +284,43 @@ struct Found {
 }
 
 impl Found {
-    fn reset(&mut self, ssa: &Ssa) {
+    fn reset(&mut self, ssa: &Ssa, layouts: &Layouts) {
         assert!(ssa.code.len() <= wide(BORROWED));
         self.joins.clear();
         self.source.clear();
-        self.source.resize(ssa.repr.len(), NONE);
+        self.source.extend(ssa.repr.iter().map(|t| {
+            if layouts.of(t.ty()).is_some() {
+                LOCAL
+            } else {
+                NONE
+            }
+        }));
+        for &at in &ssa.sources {
+            let (v, inst) = ssa.code[wide(at)];
+            if self.source[v.index()] != NONE {
+                self.source[v.index()] = match inst {
+                    Inst::Field(x, _) | Inst::Read(x, _) if self.source[x.index()] != NONE => at,
+                    Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => FOREIGN,
+                    Inst::Num(_) | Inst::Literal(..) => NONE,
+                    _ => unreachable!(),
+                };
+            }
+        }
+        for (i, block) in ssa.blocks.iter().enumerate() {
+            if let End::Jump(to, args) = block.end {
+                for (p, &x) in ssa.blocks[to.index()].params().zip(ssa.args(args)) {
+                    if self.source[p.index()] != NONE {
+                        if to.index() > i {
+                            self.joins.push((p, x));
+                            self.source[p.index()] = BORROWED;
+                        } else {
+                            self.source[p.index()] = LOCAL;
+                        }
+                    }
+                }
+            }
+        }
+        self.joins.sort_unstable();
         self.starts.clear();
         self.starts.resize(ssa.blocks.len(), 0);
         if self.before.len() < ssa.blocks.len() {
@@ -317,8 +349,8 @@ impl<'p, 's> Scan<'p, 's> {
     /// Find the place of each value.
     fn new(program: &'p mut Program, id: usize, ssa: &'s mut Ssa) -> Self {
         let (mut found, live) = std::mem::take(&mut program.spare);
-        found.reset(ssa);
-        let mut scan = Scan {
+        found.reset(ssa, &program.layouts);
+        Scan {
             program,
             ssa,
             id,
@@ -328,37 +360,7 @@ impl<'p, 's> Scan<'p, 's> {
             kept: 0,
             joined: Cell::default(),
             settled: true,
-        };
-        for p in scan.ssa.blocks[0].params() {
-            if scan.pointer(p) {
-                scan.found.source[p.index()] = LOCAL;
-            }
         }
-        scan.sources();
-        scan
-    }
-
-    fn sources(&mut self) {
-        for i in 0..self.ssa.blocks.len() {
-            for j in self.ssa.blocks[i].range() {
-                self.define(j);
-            }
-            if let End::Jump(to, args) = self.ssa.blocks[i].end {
-                let params = self.ssa.blocks[to.index()].params();
-                for (p, &x) in params.zip(self.ssa.args(args)) {
-                    if self.pointer(p) {
-                        if to.index() > i {
-                            self.found.joins.push((p, x));
-                            self.found.source[p.index()] = BORROWED;
-                        } else {
-                            // A loop owns its state across iterations.
-                            self.found.source[p.index()] = LOCAL;
-                        }
-                    }
-                }
-            }
-        }
-        self.found.joins.sort_unstable();
     }
 
     /// Decide which parameters the function takes, and write the edits.
@@ -382,26 +384,6 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn tracked(&self, v: Val) -> bool {
         self.found.source[v.index()] != NONE
-    }
-
-    fn pointer(&self, v: Val) -> bool {
-        self.program
-            .layouts
-            .of(self.ssa.repr[v.index()].ty())
-            .is_some()
-    }
-
-    fn define(&mut self, j: usize) {
-        let (v, inst) = self.ssa.code[j];
-        if v == Val::NONE || !self.pointer(v) {
-            return;
-        }
-        self.found.source[v.index()] = match inst {
-            Inst::Field(x, _) | Inst::Read(x, _) if self.tracked(x) => narrow(j),
-            Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => FOREIGN,
-            Inst::Num(_) | Inst::Literal(..) => NONE,
-            _ => LOCAL,
-        };
     }
 
     /// Follow a path through the instructions that read fields and items.
