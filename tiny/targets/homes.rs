@@ -5,7 +5,7 @@ use crate::emit::{ARGS, Mask, REGS, SPARE};
 use faun_tiny::ssa::{Inst, Repr, Ssa, Val};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Loc {
+pub(crate) enum Loc {
     /// Nothing below reads the value.
     #[default]
     None,

@@ -8,8 +8,8 @@
 use crate::System;
 use crate::encode::{
     ADD, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF, LOAD_SHORT,
-    POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE, STORE_HALF, STORE_SHORT,
-    WIDE, X0, X17, ZERO, shifted_left,
+    NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE, STORE_HALF,
+    STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
@@ -44,6 +44,8 @@ const fn changes(routine: Host) -> u64 {
     }
 }
 
+#[path = "../../carry.rs"]
+mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 use flow::Loop;
@@ -318,6 +320,20 @@ impl Code {
             self.queue(to, from);
         }
         self.shuffle();
+    }
+
+    fn repeat_step(&mut self) -> usize {
+        self.ret();
+        let repeat = self.back(Some(NO_BORROW));
+        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(1));
+        repeat
+    }
+
+    fn check_seed(&mut self, width: u8) {
+        let enough = self.position();
+        self.ret();
+        self.jump(Some(NO_BORROW), enough);
+        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(width.into()));
     }
 
     fn jump_if_zero(&mut self, test: Val, target: usize) {

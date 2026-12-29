@@ -3,7 +3,6 @@
 //! One walk over each function, from its end to its start, assigns registers and writes code.
 
 mod arith;
-mod carry;
 mod exact;
 #[path = "../../homes.rs"]
 mod homes;
@@ -40,6 +39,8 @@ const fn host(routine: Host) -> usize {
     HOST + routine as usize
 }
 
+#[path = "../../carry.rs"]
+mod carry;
 #[path = "../../flow.rs"]
 mod flow;
 use flow::Loop;
@@ -300,6 +301,18 @@ impl Code {
             self.queue(to, from);
         }
         self.shuffle();
+    }
+
+    fn repeat_step(&mut self) -> usize {
+        self.put([0xc3]);
+        let repeat = self.back(Some(3)); // no borrow
+        self.group(5, Rm::Reg(REGS[0]), 1);
+        repeat
+    }
+
+    fn check_seed(&mut self, width: u8) {
+        self.put([0x73, 1, 0xc3]); // return on borrow
+        self.group(5, Rm::Reg(REGS[0]), i32::from(width));
     }
 
     fn jump_if_zero(&mut self, test: Val, target: usize) {

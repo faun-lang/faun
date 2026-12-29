@@ -1,8 +1,6 @@
 //! In a pure recurrence, earlier terms are available in registers. A step
 //! can combine them with wrapping arithmetic in any order.
-use crate::emit::{Code, REGS};
-use crate::encode::{NO_BORROW, SUBS, X0};
-use crate::homes::Loc;
+use super::{Code, Loc, REGS, RESULTS};
 use faun_tiny::ssa::{Bin, End, Inst, Repr, Ssa, Val};
 
 type Operation = (Bin, usize, usize);
@@ -52,14 +50,12 @@ impl Code {
         self.homes.fixed();
         let slot = |d: usize| Loc::Reg(REGS[d]);
         let steps = usize::from(width);
-        self.ret();
-        let repeat = self.back(Some(NO_BORROW));
-        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(1));
-        self.copy(slot(1), Loc::Reg(X0));
+        let repeat = self.repeat_step();
+        self.copy(slot(1), RESULTS[0]);
         for d in 2..=steps {
             self.copy(slot(d), slot(d - 1));
         }
-        self.copy(Loc::Reg(X0), slot(answer));
+        self.copy(RESULTS[0], slot(answer));
         for (i, (op, a, b)) in ops.iter().copied().enumerate().rev() {
             self.binary(op, Val::new(a), Val::new(b), Val::new(steps + 1 + i));
         }
@@ -70,13 +66,10 @@ impl Code {
                 constant.unwrap_or_else(|| i64::from(width - d)),
             );
         }
-        let enough = self.position();
-        self.ret();
-        self.jump(Some(NO_BORROW), enough);
-        self.apply(SUBS, REGS[0], REGS[0], Loc::Num(width.into()));
+        self.check_seed(width);
         match constant {
-            Some(n) => self.number(X0, n),
-            None => self.copy(Loc::Reg(X0), slot(0)),
+            Some(n) => self.number(RESULTS[0].register().unwrap(), n),
+            None => self.copy(RESULTS[0], slot(0)),
         }
     }
 }

@@ -1,7 +1,6 @@
 //! macOS and Linux on arm64. The emitter writes an executable directly, with
 //! the compiled runtime in it.
 mod arith;
-mod carry;
 mod elf;
 mod emit;
 mod encode;

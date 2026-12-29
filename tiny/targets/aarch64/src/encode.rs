@@ -499,40 +499,4 @@ impl Code {
             _ => unreachable!("{from:?} can't be copied to {to:?}"),
         }
     }
-
-    /// Add a copy to those that `shuffle` carries out together.
-    #[inline]
-    pub(super) fn queue(&mut self, to: Loc, from: Loc) {
-        if to != from && to != Loc::None {
-            self.moves.push((to, from));
-        }
-    }
-
-    /// Carry out the queued copies as if they all happened at once.
-    #[inline]
-    pub(super) fn shuffle(&mut self) {
-        while !self.moves.is_empty() {
-            // We emit backwards, so first write the move that must run
-            // last. Its source cannot be overwritten by any earlier move.
-            let ready = self
-                .moves
-                .iter()
-                .position(|&(_, src)| self.moves.iter().all(|&(dst, _)| dst != src));
-            if let Some(i) = ready {
-                let (to, from) = self.moves.swap_remove(i);
-                self.copy(to, from);
-            } else {
-                // Every source is the target of another move. Following them
-                // back leaves any side branch and ends up on a cycle.
-                let source = |i: usize| {
-                    let from = self.moves[i].1;
-                    self.moves.iter().position(|m| m.0 == from).unwrap()
-                };
-                let i = (0..self.moves.len()).fold(0, |i, _| source(i));
-                // Break the cycle by sending one result through x17.
-                let to = std::mem::replace(&mut self.moves[i].0, Loc::Reg(X17));
-                self.copy(to, Loc::Reg(X17));
-            }
-        }
-    }
 }
