@@ -821,7 +821,7 @@ impl<'a, 's> Front<'a, 's> {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
-        if self.ssa.bounds.len() > 1 {
+        if d.signature == 0 && self.ssa.bounds.len() > 1 {
             self.check_bounds()?;
         }
         self.returns_declared((file, d), value)?;

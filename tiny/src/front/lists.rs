@@ -5,7 +5,7 @@ use super::{
     Output, Value,
 };
 use crate::{
-    check::{EMPTY, END_LIST, INTS, U64},
+    check::{EMPTY, END_LIST, INTS, NAT, U64},
     ssa::{Inst, Val},
 };
 
@@ -66,7 +66,7 @@ impl Front<'_, '_> {
         }
         match self.length(v) {
             Some(Local(n)) => n,
-            Some(Exact(n)) => self.ssa.int(n.into()),
+            Some(Exact(n)) => self.ssa.bind(Inst::Num(n.into()), NAT),
             _ => self.ssa.bind(Inst::Length(v), U64),
         }
     }

@@ -6,7 +6,7 @@ use crate::check::{
     TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
     variable,
 };
-use crate::ssa::{Bin, BlockId, Host, Inst, Val};
+use crate::ssa::{Bin, BlockId, Host, Inst, Repr, Ssa, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
 use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
@@ -34,19 +34,6 @@ pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
 }
 
 impl Front<'_, '_> {
-    fn infer_state(&mut self, receiver: Val, op: Op, state: Ty) {
-        if self.frame.id != 0
-            && !self.frame.file.in_library()
-            && self
-                .definition(self.instances[self.frame.id].def)
-                .1
-                .signature
-                == 0
-        {
-            self.ssa.bounds.push((receiver, op, state));
-        }
-    }
-
     // On an unknown parameter each member has one signature. Only repeated
     // members need the equalities left by arithmetic in the body.
     pub(super) fn check_bounds(&mut self) -> Option<()> {
@@ -864,13 +851,7 @@ impl Front<'_, '_> {
     fn pipeline(&mut self, mut input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
         let zero = self.ssa.int(0);
         let op = self.inputs_for_loop(&mut input, op, next)?;
-        let (op, init, wanted) = self.loop_seed(op, ty, zero, next)?;
-        if matches!(
-            op,
-            Fold | Times | FoldRight | TryFold | RunningFold | MapWithState
-        ) {
-            self.infer_state(input.list.0, op, init.1);
-        }
+        let (op, init, wanted) = self.loop_seed(op, (input.list.0, ty), zero, next)?;
         let output = op.length().map(|length| {
             let dst = self.ssa.host(Host::Array, &[zero, input.bound], LONGS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
@@ -980,7 +961,7 @@ impl Front<'_, '_> {
     fn loop_seed(
         &mut self,
         mut op: Op,
-        ty: Ty,
+        (receiver, ty): Value,
         zero: Val,
         next: u16,
     ) -> Option<(Op, Value, Option<Val>)> {
@@ -993,7 +974,11 @@ impl Front<'_, '_> {
                 (zero, BOOL)
             }
             TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
+                let method = self.frame.tokens[self.frame.at - 1].kind == CallParen;
                 let x = self.expr(next)?;
+                if method && self.frame.id != 0 && !self.frame.file.in_library() {
+                    self.ssa.bounds.push((receiver, op, x.1));
+                }
                 self.eat(Comma)?;
                 let (v, t) = self.materialize(x);
                 match t {
@@ -1482,7 +1467,7 @@ impl Front<'_, '_> {
         let init = if op == ReadLines {
             (self.ssa.literal([], TEXTS), TEXTS)
         } else {
-            self.loop_seed(Fold, NAT, zero, next)?.1
+            self.loop_seed(Fold, (stream, NAT), zero, next)?.1
         };
         // The index is whether there are no more lines.
         let body = self.begin_loop(init, Fold, one, zero, None, Some(stream))?;
@@ -1589,7 +1574,7 @@ fn source(links: &[Val], mut v: Val) -> Val {
 
 // A numeral can take the type of a parameter. A concrete operand
 // fixes that type, so calls on it can use separate instantiations.
-fn receivers(ssa: &crate::ssa::Ssa, arity: usize) -> Vec<Val> {
+fn receivers(ssa: &Ssa, arity: usize) -> Vec<Val> {
     let mut links = vec![Val::NONE; ssa.repr.len()];
     for (i, x) in links[..arity].iter_mut().enumerate() {
         *x = Val::new(i);
@@ -1597,12 +1582,9 @@ fn receivers(ssa: &crate::ssa::Ssa, arity: usize) -> Vec<Val> {
     for &(v, inst) in &ssa.code {
         match inst {
             Inst::Num(_) | Inst::Numeral(..)
-                if matches!(
-                    ssa.repr[v.index()],
-                    crate::ssa::Repr::NUMERAL | crate::ssa::Repr::PENDING
-                ) =>
+                if matches!(ssa.repr[v.index()], Repr::NUMERAL | Repr::PENDING) =>
             {
-                links[v.index()] = v
+                links[v.index()] = v;
             }
             Inst::Binary(Bin::To | Bin::Shl | Bin::Shr | Bin::Sqrt, _, _) => (),
             Inst::Binary(op, x, y) => {
@@ -1611,12 +1593,16 @@ fn receivers(ssa: &crate::ssa::Ssa, arity: usize) -> Vec<Val> {
                 if op.compares() && (x == Val::NONE || y == Val::NONE) {
                     continue;
                 }
-                let (mut root, mut old) = (x.min(y), x.max(y));
-                if old == Val::NONE {
-                    std::mem::swap(&mut root, &mut old);
+                let root = if x.max(y) == Val::NONE {
+                    Val::NONE
+                } else {
+                    x.min(y)
+                };
+                if x != Val::NONE {
+                    links[x.index()] = root;
                 }
-                if old != Val::NONE {
-                    links[old.index()] = root;
+                if y != Val::NONE {
+                    links[y.index()] = root;
                 }
                 if !op.compares() {
                     links[v.index()] = root;
