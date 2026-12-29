@@ -212,8 +212,8 @@ array. Nested calls push their inputs onto one scratch stack. Up to four
 logical argument types fit in a local array. Wider calls borrow a reusable
 vector. Each 32-byte block holds a range in the function's instruction
 array. Ownership analysis records where to insert retains and releases,
-then appends the revised blocks and redirects their ranges. List updates
-remove redundant copies in a backwards scan. The next function reuses
+then appends the revised blocks and redirects their ranges. A backwards scan
+sets the copy flag on each list update. The next function reuses
 the buffers. The emitter keeps literal bytes together. Each unresolved
 call stores its target in the displacement field, so only a four-byte
 patch position needs to live outside the image.
@@ -416,7 +416,8 @@ wrapper gets its own layout and method scope. A record literal evaluates
 its fields in source order and stores them in declaration order. A spread
 reads only the missing fields. An ambiguous layout can fail compilation.
 For `{ticks: .add(1), *m}`, the checker looks ahead for the `*` and reads
-`m` first. Paths that start with the same field build one inner record.
+`m` once. It groups paths by their first field, so `a.b` and `a.c` build
+one new `a`. Updating both `a` and `a.b` is an error in either order.
 
 The [builder](src/builder.rs) gives a record a value number and keeps
 its fields together in declaration order in the SSA operand array.
@@ -477,10 +478,9 @@ Dijkstra keeps its distances and heap in a record. A step can replace one
 entry in each list. Copying both lists at every step makes the cost of
 one update depend on the size of the graph.
 
-The checker emits a copy just before an append, swap or replacement.
-Passing a list to a function or a loop needs no copy. A [backwards
+An append, swap or replacement takes the original list. A [backwards
 walk](src/share.rs) over the finished function decides who can change
-the list. It follows a record's fields separately, so a later read of
+it. It follows a record's fields separately, so a later read of
 the heap needn't keep an old copy of the distances alive.
 
 In `if x == 0 then ys else ys.set(0, x)`, each arm gives its list to
@@ -532,11 +532,14 @@ reads end. Counting the remaining read bits locates a value's parent
 in the index.
 
 When a value changes hands, the walk follows its reads back to their
-root. Two paths from the same root can overlap if one is a prefix of
-the other. Different fields separate two paths. Two list indices might
-be equal. If the program gives away `solver` and keeps `solver.clauses`,
-the walk marks the field shared. It can stop following a field when it
-reaches the block parameter that owns it. Repeated uses of a record
+root. It keeps live values in order by root, then by value number.
+Giving away `solver` only needs to check the entries for `solver`. If
+the program keeps `solver.clauses`, the walk marks that field shared.
+Two paths can overlap if one is a prefix of the other. Different fields
+separate two paths, but two list indices might be equal.
+
+At the start of a block the walk drops every root from the first
+parameter onwards, along with all its fields. Repeated uses of a record
 field can share one SSA value when the builder finds the same read in
 the last 16 instructions of the current block.
 
