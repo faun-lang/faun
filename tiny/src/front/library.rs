@@ -160,8 +160,13 @@ impl Front<'_, '_> {
         if self.ssa.fields(v).is_some() {
             return self.ssa.bind(Inst::Num(i64::from(ok)), BOOL);
         }
-        let missing = self.ssa.int(-1);
-        let op = if ok { Bin::Ne } else { Bin::Eq };
-        self.ssa.binary(op, v, missing, BOOL)
+        let (limit, op) = match (self.errors.0, ok) {
+            (false, true) => (-1, Bin::Ne),
+            (false, false) => (-1, Bin::Eq),
+            (true, true) => (0, Bin::Ge),
+            (true, false) => (0, Bin::Lt),
+        };
+        let limit = self.ssa.int(limit);
+        self.ssa.binary(op, v, limit, BOOL)
     }
 }

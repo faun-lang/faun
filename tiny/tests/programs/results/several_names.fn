@@ -1,0 +1,27 @@
+step : Nat -> Result(Nat, [Late, Early])
+step(n) -> if n > 5 then Error(Late)
+           if n < 2 then Error(Early) else Ok(n)
+
+more : Nat -> Result(List(Nat), [Late, Early, Odd])
+more(n) -> (
+  a = step(n)?
+  b = step(a + 1)?
+  if b == 4 return Error(Odd)
+  Ok([a, b])
+)
+
+name : Result(List(Nat), [Late, Early, Odd]) -> Str
+name(Ok(ns)) -> "ok ${ns.sum()}"
+name(Error(Late)) -> "late"
+name(Error(Early)) -> "early"
+name(Error(Odd)) -> "odd"
+
+main!(host) -> (
+  [0, 2, 3, 5, 9].each!(|n| (
+    m = [n, n].try_map(step).map(|x| x.sum()) is (Ok(x) then "${x}"  Error(Late) then "L"  Error(Early) then "E"  Error(Odd) then "O")
+    k = [n].try_fold(1, |t, x| step(x).map(|y| y + t)) is Error(Late)
+    x = step(n).map_error(|_| "x") == Error("x")
+    host.println!("${name(more(n))} ${m} ${k} ${x}")
+  ))
+  host.exit!(0)
+)

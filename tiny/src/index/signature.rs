@@ -219,6 +219,10 @@ impl<'a> Index<'a> {
             let args = self.atoms(tree, &tree[members], vars)?;
             return self.apply(tuple(args.len())?, &args);
         }
+        if let ast::Type::Hole { .. } = tree[id] {
+            vars.push("_");
+            return Some(Type::Variable((vars.len() - 1).try_into().ok()?, false));
+        }
         let (name, arguments) = named(self.source, tree[id])?;
         if let [item] = tree[arguments]
             && name == ty::LIST
@@ -226,9 +230,7 @@ impl<'a> Index<'a> {
             return self.atom(tree, item, vars).and_then(|t| self.list_type(t));
         }
         if name == ty::RESULT {
-            let value = self.succeeds(tree, &tree[arguments])?;
-            let value = self.atom(tree, value, vars)?;
-            return self.result_type(value);
+            return self.result(tree, &tree[arguments], vars);
         }
         if !arguments.is_empty() {
             let args = self.atoms(tree, &tree[arguments], vars)?;
@@ -247,6 +249,18 @@ impl<'a> Index<'a> {
         let ty = self.scalar(name)?;
         (self.parameters(ty) == 0).then_some(())?;
         Some(Type::Data(ty.try_into().ok()?))
+    }
+
+    fn result(&mut self, tree: &Tree, args: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Type> {
+        let (value, error) = self.outcome(tree, args)?;
+        let value = self.atom(tree, value, vars)?;
+        let value = self.result_type(value)?;
+        let Some(error) = error else {
+            return Some(value);
+        };
+        let error = self.atom(tree, error, vars)?;
+        let error = self.result_type(error)?;
+        self.apply(tuple(2)?, &[value, error])
     }
 
     fn generic(&mut self, name: &str, args: &[Type]) -> Option<Type> {
@@ -335,20 +349,20 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// The type of the value in a result. No value stores the name of its error.
-    fn succeeds(&mut self, tree: &Tree, args: &[TypeId]) -> Option<TypeId> {
+    /// The types of the value and the error in a result. The error is missing if
+    /// it only has a name. The result is then the value or a negative number.
+    /// Otherwise it is a tuple of two such results, one of which is -1.
+    fn outcome(&mut self, tree: &Tree, args: &[TypeId]) -> Option<(TypeId, Option<TypeId>)> {
         let &[value, errors] = args else {
             return None;
         };
-        // No value stores its error, so a function with any error is the same.
-        if let Some((name, _)) = named(self.source, tree[errors])
-            && name.starts_with(char::is_lowercase)
-        {
-            return Some(value);
-        }
         let name = named(self.source, tree[errors]).map(|n| n.0);
-        (name.is_some_and(|n| self.errors.contains(&n)) || self.add_errors(tree, errors))
-            .then_some(value)
+        // A function with a type variable only takes errors that are names.
+        let names = name
+            .is_some_and(|n| n.starts_with(char::is_lowercase) || self.errors.contains(&n))
+            || self.add_errors(tree, errors);
+        self.error_values |= !names;
+        Some((value, (!names).then_some(errors)))
     }
 
     /// Take the names of a set of errors, such as `[Missing, Malformed(Nat)]`.
@@ -361,27 +375,32 @@ impl<'a> Index<'a> {
         else {
             return false;
         };
-        for error in &tree[constructors] {
-            let (tag, arity) = (error.name.text(self.source), error.fields.len());
-            let alone = constructors.len() == 1 && arity == 0;
-            if let Some(known) = self
-                .error_tags
-                .iter_mut()
-                .find(|t| (t.0, t.1) == (tag, arity))
-            {
-                known.2 &= alone;
-            } else {
-                self.error_tags.push((tag, arity, alone));
-            }
+        let tags = tree[constructors].iter();
+        let set = tags.map(|error| (error.name.text(self.source), error.fields.len()));
+        let set = set.collect();
+        if self.error_sets.last() != Some(&set) {
+            self.error_sets.push(set);
         }
         true
     }
 
-    // A pair that starts with a pointer needs no cell for its result.
-    fn try_pair(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
+    // A result with an error value needs no cell. Neither does the result of a
+    // function if its value is a pair that starts with a pointer.
+    fn try_pair(&mut self, tree: &Tree, id: TypeId, returns: bool) -> Option<Type> {
         let (name, args) = named(self.source, tree[id])?;
         (name == ty::RESULT).then_some(())?;
-        let value = self.succeeds(tree, &tree[args])?;
+        let (value, error) = self.outcome(tree, &tree[args])?;
+        if error.is_some() {
+            let Type::Applied(at, 2) = self.atom(tree, id, &mut vec![])? else {
+                return None;
+            };
+            let (_, types) = applied(&self.signatures, at, 2);
+            let &[Type::Data(a), Type::Data(b)] = types else {
+                return None;
+            };
+            return Some(Type::Pair(a, b));
+        }
+        returns.then_some(())?;
         let ast::Type::Tuple { members, .. } = tree[value] else {
             return None;
         };
@@ -419,7 +438,7 @@ impl<'a> Index<'a> {
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let returns = i == args.len();
             self.signatures[start + i] = match tree[id] {
-                ast::Type::Named { .. } if returns && let Some(t) = self.try_pair(tree, id) => t,
+                ast::Type::Named { .. } if let Some(t) = self.try_pair(tree, id, returns) => t,
                 ast::Type::Tuple { members, .. }
                     if let Some(t) = self.tuple(tree, &tree[members], returns) =>
                 {

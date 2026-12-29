@@ -383,17 +383,28 @@ The checker can bind a fixed number of elements in an `is` expression
 with a fallback arm. A `Result` can
 carry a natural number, a word list or a record in one register. A pair
 can use two registers when its first component is a pointer. An error
-sets every bit of the first register. In SSA the error has type `FAILED`,
+is negative in the first register. In SSA the error has type `FAILED`,
 which fits any result even before the checker knows the payload type.
 
-No value stores the name of its error or the error's fields. A pattern can
-name an error only if every type that has it has no other error.
-The checker also rejects derived comparisons and hashing of results when a
-source file declares several errors together or an error with fields. The
-layout loses the information needed to distinguish two such failures.
+An error without fields has a number if a signature lists it next to others,
+as in `[Late, Early]`. The [front end](src/front/boxed.rs) numbers these names
+down from -2. An error that is always alone is -1, and so is every error of the
+library. A pattern can name an error only if its number tells it apart from
+each error that signatures list with it, directly or through a third one.
+
+An error that carries a value makes the result a pair of two results, one for
+the value and one for the error. The half that is absent is -1. The error can
+be any value, such as `Str` or a data type. A name with fields that is written
+in the signature, as in `[Late(Nat)]`, doesn't keep its fields.
+
+The checker rejects derived equality of results if two errors in one set have the
+same number or an error has fields. It rejects ordering and hashing if a set has
+several errors.
 The checker can still accept an error with a field of the wrong type or
 a tag that another signature declares. It checks the name and number of
-fields without tracking the set of errors for each result.
+fields without tracking the set of errors for each result. If a function
+without a signature can fail with two errors that are never listed together,
+a pattern that names one also matches the other.
 
 ### Arrays and fold state
 
@@ -870,9 +881,10 @@ tuple in a record, like a constructor with two fields. The
 [front end](src/front/boxed.rs) makes the record when a tuple goes into the list
 and reads the members when it comes out.
 
-A `Result` is its value, or -1 for the error. The value goes into a record if -1
-could be one of its values, as in `Result(Int, [Missing])`. A list stores each
-`Result` in a record too, as if it were the only member of a tuple.
+A `Result` is its value, or a negative number for the error. If the error carries
+a value, the result is a tuple of two such results. The value goes into a record
+if -1 could be one of its values, as in `Result(Int, [Missing])`. A list stores
+each `Result` in a record too, as if it were the only member of a tuple.
 
 ### Comparing and hashing
 
