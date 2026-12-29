@@ -114,6 +114,9 @@ impl<'a> Front<'a, '_> {
         mut fields: Vec<(&str, usize, Ty)>,
         mut out: Val,
     ) -> Option<Val> {
+        if fields.is_empty() {
+            return Some(self.add_text(out, "{}"));
+        }
         let named = fields.first().is_some_and(|f| !f.0.is_empty());
         let (open, close) = if named { ("{", "}") } else { ("(", ")") };
         fields.sort_by_key(|f| f.0);

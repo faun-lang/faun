@@ -1434,6 +1434,8 @@ impl Bin {
 // Parsing a right operand can emit extra blocks, for example in a & b.
 struct Reader<'r, 'a, 's> {
     front: &'r mut Front<'a, 's>,
+    /// Where the names that this expression binds start.
+    base: usize,
     next: u16,
     remaining: u16,
     previous: Option<BinaryOp>,
@@ -1444,6 +1446,7 @@ impl<'r, 'a, 's> Reader<'r, 'a, 's> {
     fn new(front: &'r mut Front<'a, 's>, limit: u16) -> Option<Self> {
         let next = limit.checked_sub(1)?;
         Some(Self {
+            base: front.locals.len(),
             front,
             next,
             remaining: next.min(254),
@@ -1505,8 +1508,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return Ok((value.0, BOOL));
         }
         // Only `&` can follow a test whose names stay in scope.
-        let base = f.locals.len();
-        let left = f.checked(left, self.failed.take(), base).ok_or(())?;
+        let left = f.checked(left, self.failed.take(), self.base).ok_or(())?;
         let logical = matches!(op, Bin::And | Bin::Or) && {
             let t = f.types.root(left.1);
             !integer(t) && !f.types.undecided(t)
