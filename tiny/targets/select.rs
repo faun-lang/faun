@@ -4,7 +4,7 @@ use super::{
     ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
     RESULTS, argument,
 };
-use super::{Mask, PRIMITIVE};
+use super::{Mask, PRIMITIVE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
@@ -23,6 +23,7 @@ pub(super) struct Slow {
 impl Emitter for Code {
     fn function(&mut self, id: FunId, f: &Ssa) {
         let id = id.index();
+        self.caller = id;
         if self.functions.len() <= id {
             self.functions
                 .resize(id + 1, (0, super::WORDS | super::DOUBLES));
@@ -179,7 +180,9 @@ impl Code {
     }
 
     fn global(&mut self, value: Val, slot: u16) {
-        self.reads_argc |= slot == 0;
+        if slot == 0 {
+            self.start = self.start.max(Start::Argc);
+        }
         let offset = if slot == 0 {
             ARGC
         } else {
@@ -244,6 +247,10 @@ impl Code {
             Inst::Host(routine, _) => routine.into(),
             _ => unreachable!(),
         };
+        // Jumping back to the start of a function needs no more stack.
+        if target.0 < self.caller {
+            self.start = Start::Watched;
+        }
         self.go(target, false);
         self.drop_frame();
         self.homes.written |= self.changes(target);
@@ -259,6 +266,10 @@ impl Code {
         self.restore(saved);
         let (registers, stack) = args.split_at(args.len().min(ARGS));
         let size = self.pop_args(stack.len());
+        // Every cycle of calls has one to the same or a lower number.
+        if callee.0 <= self.caller {
+            self.start = Start::Watched;
+        }
         self.go(callee, true);
         self.arguments(registers, callee, constants);
         self.push_args(stack, size);

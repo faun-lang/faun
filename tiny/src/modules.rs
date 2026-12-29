@@ -4,7 +4,7 @@ use crate::{
     check::{RECORD, Ty},
     front,
     index::{Index, Prelude, SCHEMA, index},
-    standard::{EXPORTS, MODULES, Module, module},
+    standard::{EXPORTS, MODULES, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
@@ -71,20 +71,6 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
         package.sort()?;
     }
     Ok(package)
-}
-
-impl Module {
-    pub(crate) fn index<'a>(
-        &'static self,
-        next: (usize, Ty),
-        prelude: &Prelude<'a>,
-    ) -> Result<Index<'a>> {
-        let path = Path::new(self.name);
-        let mut scope = index(path, self.source, self.tokens, None, next, prelude, true)?;
-        // The build script has checked the syntax of every packed body.
-        scope.unchecked = 0;
-        Ok(scope)
-    }
 }
 
 impl<'a> Package<'a> {
@@ -340,7 +326,7 @@ impl<'a> Package<'a> {
         while remaining != 0 {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];
             remaining &= remaining - 1;
-            let mut scope = module.index(next, &prelude)?;
+            let mut scope = Index::module(module, next, &prelude)?;
             for &(from, name) in module.imports {
                 let imported = self.packed(&scopes, Some(from));
                 scope.names.insert(name, imported.names[name]);
@@ -367,7 +353,7 @@ impl<'a> Package<'a> {
             let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
-            let scope = index(path, &file.source, tokens, parsed, next, &used, false)?;
+            let scope = index(path, &file.source, tokens, parsed, next, &used)?;
             next = scope.end();
             if shares {
                 let plain =

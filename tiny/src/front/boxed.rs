@@ -1,7 +1,7 @@
 //! A tuple that a list, a field or a type variable contains is one value, like
 //! a constructor with a field for each member. The built-in file declares it.
 use super::{
-    Errors, Front, KnownErrors, Output, Value,
+    DefId, Errors, Front, KnownErrors, Output, Value,
     cases::{Exits, Failed, Pat},
 };
 use crate::{
@@ -475,6 +475,11 @@ impl<'a> Front<'a, '_> {
             let error = self.succeed(error, FAILED)?;
             self.leave(error, attempts.exits.get_or_insert_default())?;
         } else {
+            if self.frame.inline.is_none() {
+                let (file, d) = self.definition(self.instances[self.frame.id].def);
+                let declared = self.declared_errors(file, d, d.arity());
+                self.only_declared(declared, self.errors_of(code))?;
+            }
             let code = self.failure(code).0;
             attempts.codes.push(self.ssa.exit([code]));
         }
@@ -696,13 +701,38 @@ impl<'a> Front<'a, '_> {
         value: Value,
     ) -> Option<()> {
         let declared = self.declared_errors(file, d, d.arity());
-        if let Some(declared) = declared
-            && let Some(errors) = self.either_errors(value, value)
+        self.only_declared(declared, self.either_errors(value, value))
+    }
+
+    fn only_declared(&mut self, declared: Option<Errors>, errors: Option<Errors>) -> Option<()> {
+        if let (Some(declared), Some(errors)) = (declared, errors)
             && errors & !declared != 0
         {
             return self.types.fail("the signature has no such error");
         }
         Some(())
+    }
+
+    /// Check that an argument has no error that the signature leaves out.
+    pub(super) fn accepts(&mut self, def: DefId, i: usize, v: Value) -> Option<()> {
+        if v.1 == NUM || self.types.undecided(v.1) {
+            return Some(());
+        }
+        let (file, d) = self.definition(def);
+        if !d.fails() {
+            return Some(());
+        }
+        let declared = self.declared_errors(file, d, i);
+        if self.valued {
+            self.within(declared, v)?;
+        }
+        let errors = self.either_errors(v, v);
+        self.only_declared(declared, errors)?;
+        if spread(v.1) {
+            return Some(());
+        }
+        let inner = self.lists.get(&v.0).and_then(|f| f.inner.get());
+        self.only_declared(declared, inner)
     }
 
     /// The errors of the results in a list or a tuple also belong to its parts.

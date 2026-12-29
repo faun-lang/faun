@@ -316,7 +316,7 @@ fn reciprocals_divide_exactly() {
             let n = u64::try_from(n).unwrap();
             let most = u64::MAX >> (64 - bits);
             let last = most / n * n; // the last multiple
-            for x in [0, 1, n - 1, n, last - 1, last, most] {
+            for x in [0, 1, n - 1, n, last.saturating_sub(1), last, most] {
                 let quotient = (u128::from(x) * u128::from(factor)) >> (64 + shift);
                 assert_eq!(quotient, u128::from(x / n), "{x} / {n}");
             }

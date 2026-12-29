@@ -77,3 +77,26 @@ main!(h) -> h.exit!(if f(h.args!().size()) is Ok(_) then 1 else 0)
 f : Nat -> Result(Nat, [Late])
 f(n) -> if n > 3 then Error(Late) else Ok(n)
 main!(host) -> host.run!(|{args}| "${f(args.size())}")
+
+# error: the signature has no such error at main.fn:4:18
+f : Nat -> Result(Nat, [Late, Early])
+f(n) -> if n > 1 then Error(Late) else Ok(n)
+g : Nat -> Result(Nat, [Early])
+g(n) -> Ok(f(n)? + 1)
+main!(h) -> h.exit!(if g(h.args!().size()) is Error(_) then 1 else 0)
+
+# error: the signature has no such error at main.fn:6:42
+f : Nat -> Result(Nat, [Late, Early])
+f(n) -> if n > 1 then Error(Late) else Ok(n)
+g : Result(Nat, [Early]) -> U8
+g(Ok(_)) -> 0
+g(Error(Early)) -> 1
+main!(h) -> h.exit!(g(f(h.args!().size())))
+
+# error: the signature has no such error at main.fn:6:44
+f : Nat -> Result(Nat, [Late, Early])
+f(n) -> if n > 1 then Error(Late) else Ok(n)
+g : List(Result(Nat, [Early])) -> U8
+g([Error(Early), *_]) -> 1
+g(_) -> 0
+main!(h) -> h.exit!(g([f(h.args!().size())]))

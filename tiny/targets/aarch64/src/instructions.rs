@@ -4,7 +4,7 @@ use crate::encode::{
     ADD, FRAME, HEAP, LOAD, MUL_HIGH_UNSIGNED, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17,
     ZERO,
 };
-use crate::runtime::Op;
+use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::Bin;
 
 impl Code {
@@ -55,6 +55,12 @@ impl Code {
             self.copy(Loc::Reg(1), Loc::Reg(X0));
             self.copy(Loc::Reg(2), Loc::Reg(1));
         }
+    }
+    /// The address of a jump to the helper, which the code here skips.
+    pub(super) fn helper_address(&mut self, r: u8, helper: Callee) {
+        self.go(helper, false);
+        self.put(0x1400_0002); // b .+8
+        self.put(0x1000_0040 | u32::from(r)); // adr r, .+8
     }
     pub(super) fn stack_address(&mut self, r: u8, bytes: i32) {
         self.apply(SUB, r, FRAME, Loc::Num(bytes));

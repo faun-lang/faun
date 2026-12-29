@@ -322,33 +322,16 @@ pub(crate) fn index<'a>(
     source: &'a str,
     tokens: &'a [Token],
     parsed: Option<&Module>,
-    (base, record_base): (usize, Ty),
+    next: (usize, Ty),
     prelude: &Prelude<'a>,
-    library: bool,
 ) -> Result<Index<'a>, Diagnostic> {
-    let new = || Index {
-        library,
-        prelude: prelude.clone(),
-        path: Some(path),
-        source,
-        base,
-        record_base,
-        tokens: tokens.into(),
-        defs: Vec::with_capacity(tokens.len() / 16),
-        synonyms: prelude.synonyms.clone(),
-        templates: prelude.templates.clone(),
-        errors: prelude.errors.iter().map(|e| e.0).zip(0..).collect(),
-        error_sets: prelude.errors.iter().map(|e| e.1.clone()).collect(),
-        signatures: prelude.signatures.clone(),
-        ..Index::default()
-    };
+    let new = || Index::new(path, source, tokens, next, prelude);
     if parsed.is_none()
         && let Some(file) = defer(new(), tokens)
     {
         return Ok(file);
     }
     let mut file = new();
-    file.names.reserve(tokens.len() / 16);
     file.read(tokens, parsed, Vec::new())?;
     Ok(file)
 }
@@ -360,14 +343,13 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
     let mut mixed = file.defs.first()?.begin() != 0;
-    let count = file.defs.len();
     file.defs.retain(|d| {
         let simple = d.end != 0 && d.end - d.start <= faun_syntax::DEEPEST;
         mixed |= !simple || d.signature == u32::MAX;
         simple
     });
     file.defs.first()?;
-    file.names.reserve(count);
+    file.names.reserve(file.defs.len());
     for (i, d) in file.defs.iter().enumerate() {
         let name = tokens[d.start()].text(source);
         let id = DefId::new(file.base + i)?;
@@ -538,6 +520,46 @@ fn makes_error(before: &[Token], source: &str) -> bool {
 }
 
 impl<'a> Index<'a> {
+    fn new(
+        path: &'a Path,
+        source: &'a str,
+        tokens: &'a [Token],
+        (base, record_base): (usize, Ty),
+        prelude: &Prelude<'a>,
+    ) -> Self {
+        Self {
+            prelude: prelude.clone(),
+            path: Some(path),
+            source,
+            base,
+            record_base,
+            tokens: tokens.into(),
+            defs: Vec::with_capacity(tokens.len() / 16),
+            synonyms: prelude.synonyms.clone(),
+            templates: prelude.templates.clone(),
+            errors: prelude.errors.iter().map(|e| e.0).zip(0..).collect(),
+            error_sets: prelude.errors.iter().map(|e| e.1.clone()).collect(),
+            signatures: prelude.signatures.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The build script has checked the syntax of every body and left it out.
+    pub(crate) fn module(
+        module: &'static standard::Module,
+        next: (usize, Ty),
+        prelude: &Prelude<'a>,
+    ) -> Result<Self, Diagnostic> {
+        let path = Path::new(module.name);
+        let mut file = Self::new(path, module.source, module.tokens, next, prelude);
+        file.library = true;
+        let lambdas = module.lambdas.iter();
+        let lambdas = lambdas.map(|&(start, end, n)| file.lambda(start, end, n));
+        let lambdas = lambdas.collect();
+        file.read(module.outline, None, lambdas)?;
+        Ok(file)
+    }
+
     fn scan(&mut self, tokens: &[Token]) -> Option<(Vec<Def>, bool)> {
         let mut depth = 0usize;
         let (mut signature, mut effect) = (None, None);
@@ -850,6 +872,7 @@ impl<'a> Index<'a> {
         mut lambdas: Vec<Def>,
     ) -> Result<(), Diagnostic> {
         let source = self.source;
+        self.names.reserve(tokens.len() / 16);
         // Merge consecutive definitions so sparse exceptions need few ranges.
         let skip: Vec<_> = self
             .defs
@@ -1518,5 +1541,23 @@ fn tests(pattern: Pattern, source: &str) -> bool {
             matches!(name.text(source), TRUE | FALSE | OK | ERROR | SUCC)
         }
         _ => false,
+    }
+}
+
+#[test]
+fn an_outline_gives_the_same_definitions_as_the_whole_module() {
+    let path = Path::new("module.fn");
+    for m in standard::MODULES {
+        let mut whole = Index::new(path, m.source, m.tokens, (0, 0), &Prelude::default());
+        whole.library = true;
+        whole.read(m.tokens, None, vec![]).unwrap();
+        let short = Index::module(m, (0, 0), &Prelude::default()).unwrap();
+        let summary = |file: &Index<'_>| {
+            let def = |d: &Def| (d.start, d.end, d.arity, d.patterns, d.signature);
+            let defs: Vec<_> = file.defs.iter().map(def).collect();
+            let methods: Vec<_> = file.methods.iter().map(|m| m.body.clone()).collect();
+            format!("{defs:?} {methods:?} {}", file.signatures.len())
+        };
+        assert_eq!(summary(&short), summary(&whole), "{}", m.name);
     }
 }

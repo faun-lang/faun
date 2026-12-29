@@ -68,6 +68,12 @@ impl System {
             ("WRITEV", sys(20, 66, 121)),
             ("CLOSE", sys(3, 57, 6)),
             ("AGAIN", sys(11u64, 11, 35).wrapping_neg()),
+            ("EXIT", sys(60, 94, 1)),
+            ("SIGACTION", sys(13, 134, 46)),
+            ("SIGALTSTACK", sys(131, 132, 53)),
+            // SA_SIGINFO and SA_ONSTACK. Linux on x86-64 needs SA_RESTORER.
+            ("ON_SIGNAL", sys(0x0c00_0004, 0x0800_0004, 0x41 << 32)),
+            ("FAULT", sys(16, 16, 24)),
             ("INTERRUPTED", (-4i64).cast_unsigned()),
         ])
     }
@@ -684,7 +690,7 @@ impl Parser<'_> {
             ),
             (
                 "Own",
-                "add sub nat_sub mul div rem and or xor shl shr compare word nat double start",
+                "add sub nat_sub mul div rem and or xor shl shr compare word nat double start watch overflow",
             ),
         ] {
             if kind == "Host" {
@@ -701,7 +707,7 @@ impl Parser<'_> {
                     ("Own", "nat_sub") => "natural_sub".to_owned(),
                     ("Own", "word") => "low_word".to_owned(),
                     ("Own", "nat") => "word_natural".to_owned(),
-                    ("Own", "start") | ("Host", _) => name.to_owned(),
+                    ("Own", "start" | "watch" | "overflow") | ("Host", _) => name.to_owned(),
                     ("Own", _) => format!("exact_{name}"),
                     _ => unreachable!(),
                 };

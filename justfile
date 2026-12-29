@@ -24,10 +24,20 @@ bless:
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test refused
     FAUN_BLESS=1 cargo nextest run --locked -p faun --test compiler barb_recognition::float_table_matches_standard
 
-# Build target/tiny/tiny-core with static linking, which makes it start faster
+# Build target/tiny/tiny-core. With musl it starts faster than with glibc.
+[linux]
 tiny-core:
-    cargo rustc --locked --profile tiny -p faun-tiny-cli --bin tiny-core -- \
+    rustup target add {{ arch() }}-unknown-linux-musl
+    cargo rustc --locked --profile tiny -p faun-tiny-cli --bin tiny-core \
+        --target {{ arch() }}-unknown-linux-musl -- \
         -C target-feature=+crt-static -C relocation-model=static
+    mkdir -p target/tiny
+    cp target/{{ arch() }}-unknown-linux-musl/tiny/tiny-core target/tiny/
+
+# Build target/tiny/tiny-core
+[macos]
+tiny-core:
+    cargo build --locked --profile tiny -p faun-tiny-cli --bin tiny-core
 
 # Compare random programs across targets (see src/fuzz/README.md)
 [positional-arguments]

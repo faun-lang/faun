@@ -1,0 +1,4 @@
+> no arguments
+1023
+stderr: stack overflow
+exit 3
