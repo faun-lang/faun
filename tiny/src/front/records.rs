@@ -7,6 +7,7 @@ use crate::{
     },
     index::{Constructor, SCHEMA},
     ssa::{Val, wide},
+    standard::ty,
 };
 use faun_syntax::lex::Kind::{
     CallParen, Colon, Comma, Dot, Ident, LBrace, LBracket, LParen, RBrace, RBracket, RParen, Star,
@@ -160,12 +161,46 @@ impl<'a> Front<'a, '_> {
         self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())
     }
 
-    /// The function `Log` in `logs.map(Log)`, if `Log` wraps a record.
-    pub(super) fn wrapper(&mut self) -> Option<DefId> {
+    /// The function `Log` in `logs.map(Log)`, if `Log` wraps a record or is a
+    /// constructor with fields.
+    pub(super) fn maker(&mut self) -> Option<DefId> {
         let f = &mut self.frame;
+        let start = f.at;
+        if !matches!(f.tokens[start + 1].kind, Comma | RParen) {
+            return None;
+        }
+        if let Some(c) = self.constructor() {
+            let def = self.home(c.ty).and_then(|f| f.maker(c));
+            if def.is_none() {
+                self.frame.at = start;
+            }
+            return def;
+        }
+        let f = &mut self.frame;
+        if f.tokens[start].text(f.file.source) == ty::OK {
+            f.at += 1;
+            return DefId::new(super::Derived::ALL.len() + 1);
+        }
         let i = f.file.wrapper(f.tokens[f.at].text(f.file.source))?;
         f.at += 1;
         DefId::new(f.file.base + i)
+    }
+
+    /// The value that the current function makes, for a constructor or a type that
+    /// wraps a record.
+    pub(super) fn made(&mut self, name: &str) -> Option<Value> {
+        let file = self.frame.file;
+        let mut values = Vec::new();
+        let mut slot = Val::new(0);
+        for i in self.instances[self.frame.id].args() {
+            let arg = self.args[i];
+            values.push(self.parameter_value(arg, slot)?);
+            slot = slot + self.slots(arg);
+        }
+        match file.constructors.iter().find(|c| c.name == name) {
+            Some(c) => self.construct_from(c, &values),
+            None => self.converted(values[0], file.scalar(name)),
+        }
     }
 
     /// The record of `Log(record)` as a `Log`, or the record in a `Log`.
@@ -275,7 +310,15 @@ impl<'a> Front<'a, '_> {
                 && c.names
                     .iter()
                     .all(|n| values.binary_search_by_key(n, |v| v.0).is_ok())
-        })?;
+        });
+        let Some(c) = c else {
+            let twice = values.windows(2).any(|v| v[0].0 == v[1].0);
+            if !twice && matches!(values.len(), 1..=8) {
+                let names = values.iter().map(|v| v.0.to_owned()).collect();
+                let _ = self.files[0].undeclared.set(names);
+            }
+            return None;
+        };
         let value = |n| Some(values[values.binary_search_by_key(n, |v| v.0).ok()?].1);
         let args = c.names.iter().map(value).collect::<Option<Vec<_>>>()?;
         self.construct_from(c, &args)

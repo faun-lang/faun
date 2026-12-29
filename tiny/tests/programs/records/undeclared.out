@@ -1,18 +1,5 @@
-> 0
-65537
-> 1
-65536
-> 2
-65535
-> 3
-65534
-> 14
-65523
-> 63
-65474
-> 64
-65473
-> 127
-65410
-> 1024
-64513
+> no arguments
+[Circle(1), Circle(2), Circle(3)] Box(1, "wide")
+a 2 {label: "a", width: 1}
+[0, 10, 2] [{col: Circle(0), row: 0}, {col: Circle(1), row: 1}, {col: Circle(2), row: 2}]
+1 0

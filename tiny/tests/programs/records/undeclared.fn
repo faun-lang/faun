@@ -1,11 +1,25 @@
-# A record that nothing declares holds naturals.
-# run: 0, 1, 2, 3, 14, 63, 64, 127, 1024
-Counter = {limits: List(U16)}
-count(n) -> (
-  x = {limits: [65535, 2]}
-  x.limits.sum() - n
+# Records that no type declares, and constructors as functions.
+Shape : [Circle(Nat), Box(Nat, Str), Empty].(
+  inspect : Shape -> Str
+  equals : (Shape, Shape) -> Bool
 )
-main!(host) -> host.run!(|{args}| (
-  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
-  "${count(n)}"
-))
+
+both : (a, b, (a, b) -> c) -> c
+both(x, y, f) -> f(x, y)
+
+checked : (Nat, Nat -> Result(Nat, [Large])) -> Result(Nat, [Large])
+checked(n, f) -> if n > 9 then Error(Large) else f(n)
+
+main!(host) -> (
+  n = host.args!().size()
+  shapes = [n, 2, 3].map(Circle)
+  box = both(n, "wide", Box)
+  host.println!("${shapes} ${box}")
+  size = {width: n, label: "a"}
+  host.println!("${size.label} ${size.width + 1} ${size}")
+  points = List.range(3).map(|i| {row: i, col: Circle(i * n)})
+  rows = points.map(|{row, col}| if col == Circle(1) then 10 else row)
+  host.println!("${rows} ${points}")
+  host.println!("${checked(n, Ok).ok_or(0)} ${checked(n + 9, Ok).ok_or(0)}")
+  host.exit!(0)
+)

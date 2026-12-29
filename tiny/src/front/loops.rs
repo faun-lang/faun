@@ -791,8 +791,6 @@ impl Front<'_, '_> {
                     PAIR | TUPLE if matches!(op, TryFold | RunningFold | MapWithState) => {
                         self.boxed(x)?
                     }
-                    // A step must return a result, so its list can't stay open.
-                    _ if op == TryFold && self.types.root(t) == EMPTY => (v, NUMS),
                     _ => (v, t),
                 }
             }
@@ -1330,9 +1328,7 @@ impl Front<'_, '_> {
             }
         }
         if self.kind() == TypeIdent {
-            if self.frame.tokens[self.frame.at + 1].kind != Dot
-                && let Some(def) = self.wrapper()
-            {
+            if let Some(def) = self.maker() {
                 return self.invoke_values(def, args);
             }
             return self.referenced(args, next);

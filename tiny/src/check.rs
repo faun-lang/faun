@@ -39,10 +39,12 @@ pub(super) const ROWS: Ty = END_LIST + 1;
 pub(super) const TRY: Ty = ROWS + 1;
 pub(super) const TRY_NAT: Ty = TRY + NAT;
 /// The last record types are for tuples with 0 to 8 members, for the records
-/// that library signatures spell out, and for a result whose value isn't known
-/// yet.
+/// that library signatures spell out, for those that no type declares, and for a
+/// result whose value isn't known yet.
 pub(super) const TUPLES: Ty = NAMED - 9;
-pub(super) const NAMED: Ty = END_RECORD - SHAPE_COUNT;
+pub(super) const NAMED: Ty = END_RECORD - SHAPE_COUNT - UNDECLARED;
+/// How many kinds of records without a declaration a program can have.
+pub(super) const UNDECLARED: u32 = 32;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
 const _: () = assert!(LAST < 0x7ffe);
@@ -288,7 +290,7 @@ impl Types {
         match layout {
             RESULT => 1,
             TUPLES..NAMED => wide(layout - TUPLES),
-            NAMED..RESULT => SHAPES[wide(layout - NAMED)].len(),
+            NAMED..RESULT if let Some(names) = SHAPES.get(wide(layout - NAMED)) => names.len(),
             _ => {
                 let mut declared = self.generics.declared.iter();
                 declared.find(|g| g.0 == layout).map_or(0, |g| g.1)

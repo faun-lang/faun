@@ -49,6 +49,8 @@ pub(crate) struct Methods<'a> {
 /// A value has its constructor's place in the type, then the fields.
 pub(crate) struct Constructor<'a> {
     pub(crate) name: &'a str,
+    /// Where the source declares it.
+    start: u32,
     pub(crate) ty: Ty,
     pub(crate) index: u32,
     /// A field that uses a type parameter has `SCHEMA` and then its place in the
@@ -141,6 +143,8 @@ pub(crate) struct Index<'a> {
     pub(crate) library: bool,
     /// Set if a function needs the library's module for the text of floats.
     pub(crate) float_text: std::cell::Cell<bool>,
+    /// The fields of a record that no type declares.
+    pub(crate) undeclared: std::cell::OnceCell<Vec<String>>,
     /// Set if the program reads the fields of errors in a set, but they aren't kept.
     pub(crate) error_fields: std::cell::Cell<bool>,
     pub(crate) prelude: Prelude<'a>,
@@ -444,6 +448,14 @@ fn declared(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
     found
 }
 
+/// The fields of the records that library signatures spell out, and of those that
+/// no type declares.
+fn shapes(undeclared: &[Vec<String>]) -> impl Iterator<Item = Vec<&str>> {
+    let library = standard::SHAPES.iter().map(|names| names.to_vec());
+    let others = undeclared.iter();
+    library.chain(others.map(|names| names.iter().map(String::as_str).collect()))
+}
+
 impl<'a> Index<'a> {
     fn scan(&mut self, tokens: &[Token]) -> Option<(Vec<Def>, bool)> {
         let mut depth = 0usize;
@@ -545,12 +557,13 @@ impl<'a> Index<'a> {
         let name = d.name.text(self.source);
         let ty = self.aliases.iter().find(|a| a.0 == name)?.1;
         let mut constructors = Vec::new();
-        let mut add = |file: &mut Self, name, types: &[ast::TypeId], names| {
+        let mut add = |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names| {
             let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
             let fields = fields.collect::<Option<Vec<_>>>()?;
             (fields.len() <= 100).then_some(())?;
             constructors.push(Constructor {
-                name,
+                name: name.text(self.source),
+                start: name.0.start,
                 ty,
                 index: narrow(constructors.len()),
                 fields: fields.into(),
@@ -561,7 +574,7 @@ impl<'a> Index<'a> {
         match d.representation {
             DataRepresentation::Sum(all) => {
                 for c in &tree[all] {
-                    add(self, c.name.text(self.source), &tree[c.fields], vec![])?;
+                    add(self, c.name, &tree[c.fields], vec![])?;
                 }
             }
             DataRepresentation::Wrapper(t) => match tree[t] {
@@ -569,9 +582,9 @@ impl<'a> Index<'a> {
                     let fields = tree[fields].iter();
                     let types: Vec<_> = fields.clone().map(|f| f.ty).collect();
                     let names = fields.map(|f| f.name.text(self.source)).collect();
-                    (!open).then(|| add(self, name, &types, names))??;
+                    (!open).then(|| add(self, d.name, &types, names))??;
                 }
-                _ => add(self, name, &[t], vec![])?,
+                _ => add(self, d.name, &[t], vec![])?,
             },
         }
         self.constructors.extend(constructors);
@@ -609,6 +622,7 @@ impl<'a> Index<'a> {
             let index = narrow(known.count());
             self.constructors.push(Constructor {
                 name,
+                start: 0,
                 ty,
                 index,
                 fields: fields.into(),
@@ -752,6 +766,18 @@ impl<'a> Index<'a> {
                 self.records.push(fields.clone());
             }
         }
+        for c in self
+            .constructors
+            .iter()
+            .filter(|c| !c.fields.is_empty() && c.names.is_empty())
+        {
+            let start = self.tokens.partition_point(|t| t.start < c.start);
+            lambdas.push(Def::new(
+                start,
+                start + 1,
+                c.fields.len().try_into().unwrap_or(0),
+            ));
+        }
         lambdas.sort_unstable_by_key(|d| d.start);
         self.lambda_start = self.defs.len();
         self.defs.extend(lambdas);
@@ -894,6 +920,12 @@ impl<'a> Index<'a> {
         (deferred.get(i)?.start < lambda.start).then_some(self.base + i)
     }
 
+    /// What `xs.map(Leaf)` calls.
+    pub(crate) fn maker(&self, c: &Constructor<'_>) -> Option<DefId> {
+        let start = self.tokens.partition_point(|t| t.start < c.start);
+        DefId::new(self.base + self.callback(start)?)
+    }
+
     pub(crate) fn callback(&self, start: usize) -> Option<usize> {
         let i = self.defs[self.lambda_start..]
             .binary_search_by_key(&start, |d| d.start())
@@ -940,43 +972,46 @@ impl<'a> Index<'a> {
     }
 
     /// The constructors of tuples and results.
-    pub(crate) fn builtin() -> Self {
+    pub(crate) fn builtin(undeclared: &'a [Vec<String>]) -> Self {
         const FIELDS: [Ty; 8] = {
             let t = SCHEMA;
             [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
         };
         // The front end writes the bodies of these methods.
-        let source = "equals compare hash_into inspect |a, b| (a, b)";
+        let source = "equals compare hash_into inspect |a, b| (a, b), |a| Ok(a)";
         let methods = crate::front::Derived::ALL.len();
         let tokens = faun_syntax::lex::lex(source).unwrap_or_default();
-        let pair = Def::new(methods, tokens.len() - 1, 2);
-        let tuple = |n| Constructor {
+        let (end, ok) = (tokens.len() - 1, tokens.len() - 8);
+        let lambdas = [Def::new(methods, ok - 1, 2), Def::new(ok, end, 1)];
+        let record = |ty, n: usize, names| Constructor {
             name: "",
-            ty: TUPLES + narrow(n),
+            start: 0,
+            ty,
             index: 0,
             fields: Cow::Borrowed(&FIELDS[..n]),
-            names: vec![],
+            names,
         };
-        let named = standard::SHAPES.iter().enumerate();
-        let named = named.map(|(i, names)| Constructor {
-            name: "",
-            ty: NAMED + narrow(i),
-            index: 0,
-            fields: Cow::Borrowed(&FIELDS[..names.len()]),
-            names: names.to_vec(),
-        });
+        let named: Vec<_> = shapes(undeclared)
+            .enumerate()
+            .map(|(i, names)| record(NAMED + narrow(i), names.len(), names))
+            .collect();
+        let new = &named[standard::SHAPES.len()..];
         Self {
+            generics: new.iter().map(|c| (c.ty, c.names.len())).collect(),
             library: true,
             source,
             tokens: tokens.into(),
             defs: (0..methods)
                 .map(|i| Def::new(i, i, 2))
-                .chain(once(pair))
+                .chain(lambdas)
                 .collect(),
             lambda_start: methods,
             record_base: TUPLES,
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
-            constructors: (0..=FIELDS.len()).map(tuple).chain(named).collect(),
+            constructors: (0..=FIELDS.len())
+                .map(|n| record(TUPLES + narrow(n), n, vec![]))
+                .chain(named)
+                .collect(),
             ..Self::default()
         }
     }
