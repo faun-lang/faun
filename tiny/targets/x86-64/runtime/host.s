@@ -1102,57 +1102,56 @@ copy_right:
 
 # Dropping a prefix consumes one reference. If this is the last,
 # release the dropped elements and move the header into their space.
+# Only the allocation size at base-16 must stay intact. A prefix of
+# eight bytes is enough, so dropping one word needs no copy.
 suffix:
   mov rax, rdi
   test rsi, rsi
   jz 5f
   mov rbx, [rdi]
   sub rbx, rsi
+  mov rcx, rsi
+  imul rsi, r8
+  lea r12, [rdi+rsi]
   cmp dword ptr [rdi-8], 1
   jne 6f
-  mov edx, [rdi-4]
-  test edx, edx
-  jz 2f
-  mov rcx, rsi
+  base_of rdx
+  cmp rdx, rdi
+  jne 1f
+  cmp rsi, 8
+  jb 6f
 1:
+  cmp byte ptr [rdi-4], 1
+  jne 3f
+2:
   mov rax, [rdi+rcx*8]
   call drop
   dec rcx
-  jnz 1b
-2:
-  imul rsi, r8
-  lea r12, [rdi+rsi+8]
-  base_of rcx
-  lea rax, [r12-8]
-  cmp rcx, rdi
-  jne 3f
-  cmp rsi, 24
-  jae 3f
-  push rdx
-  mov dword ptr [rdi-4], 0
-  push rdi
-  call padded_copy
-  xchg rax, [rsp]
-  call drop
-  pop rax
-  pop rdx
-  lea rcx, [rax-24]
+  jnz 2b
 3:
-  inc rcx
-  mov [rax-16], rcx
-  mov dword ptr [rax-8], 1
-  mov [rax-4], edx
-  mov [rax], rbx
+  mov rax, [rdi-8]
+  mov [r12-8], rax
+  inc rdx
+  mov [r12-16], rdx
+  mov [r12], rbx
+  mov rax, r12
 5:
   ret
 6:
   push rdi
+  mov rsi, rbx
   imul rsi, r8
-  lea r12, [rdi+rsi+8]
-  call padded_copy
-  lea rcx, [rax-23]
-  mov [rax-16], rcx
-  mov qword ptr [rax-8], 1
+  add rsi, 8
+  xor edi, edi
+  call array_bytes
+  lea rdi, [rax+16]
+  lea rsi, [r12+8]
+  mov rcx, rbx
+  call copy_items
+  lea rcx, [rax+1]
+  mov [rax-8], rcx
+  mov qword ptr [rax], 1
+  add rax, 8
   mov [rax], rbx
   mov rcx, [rsp]
   cmp byte ptr [rcx-4], 1
@@ -1162,18 +1161,6 @@ suffix:
   xchg rax, [rsp]
   call drop
   pop rax
-  ret
-padded_copy:
-  mov rsi, rbx
-  imul rsi, r8
-  add rsi, 24
-  xor edi, edi
-  call array_bytes
-  lea rdi, [rax+32]
-  mov rsi, r12
-  mov rcx, rbx
-  call copy_items
-  add rax, 24
   ret
 
 from_ascii:
