@@ -88,7 +88,7 @@ impl<'a> Front<'a, '_> {
     fn holds(&mut self, (v, u): Value, t: Ty) -> Option<Ty> {
         let u = self.types.root(u);
         let declared = leaf(t);
-        if t != declared && matches!(u, EMPTY | ROWS) {
+        if (t != declared || t == TEXTS) && matches!(u, EMPTY | ROWS) {
             return Some(self.loosen(declared));
         }
         let item = if inner(u).is_some() {

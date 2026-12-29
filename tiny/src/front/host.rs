@@ -1,9 +1,7 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, NAT, Value};
-use crate::check::{
-    BOOL, BYTES, END_LIST, F64, FAILED, INTS, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64,
-};
+use crate::check::{BOOL, BYTES, F64, FAILED, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64};
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
@@ -40,35 +38,19 @@ impl Front<'_, '_> {
         Some(())
     }
 
-    pub(super) fn each(&mut self, host: &str, v: Val, t: Ty) -> Option<()> {
-        let t = self.types.root(t);
-        matches!(t, INTS..=END_LIST | TEXTS).then_some(())?;
-        self.expect_method(ty::LIST, Op::Each)?;
+    pub(super) fn each(&mut self, v: Value, next: u16) -> Option<Value> {
+        let (v, t) = self.materialize(v);
         let length = self.bound(v);
         let zero = self.ssa.int(0);
         // The only result of each iteration is the text already written.
         let mark = self.ssa.checkpoint();
         let (header, i) = self.ssa.loop_start(length, zero, []);
         let x = self.read((v, t), i)?;
-        let base = self.locals.len();
-        self.eat(Bar)?;
-        self.pattern(x)?;
-        self.eat(Bar)?;
-        let group = self.eat(LParen).is_some();
-        if group {
-            self.bindings(EXPR_DEPTH)?;
-        }
-        (self.take(Ident)? == host).then_some(())?;
-        let op = self.method(ty::HOST)?;
-        self.print_call(op)?;
-        if group {
-            self.eat(RParen)?;
-        }
-        self.locals.truncate(base);
+        self.apply(&[x], next)?;
         self.end_args()?;
         self.ssa.host(Host::Restore, &[mark, zero, zero], U64);
         self.ssa.loop_end(header, i, []);
-        Some(())
+        self.construct_tuple(&[])
     }
 
     pub(super) fn print_call(&mut self, op: Op) -> Option<()> {

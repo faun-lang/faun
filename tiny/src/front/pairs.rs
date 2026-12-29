@@ -241,7 +241,10 @@ impl Front<'_, '_> {
                 Ident | Wild => 1,
                 TypeIdent if tokens.get(1)?.kind == CallParen => closing(&tokens[1..])? + 2,
                 LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
-                LParen if tokens.get(2)?.kind == Comma || tokens[1].kind == LParen => {
+                LParen
+                    if tokens.get(2)?.kind == Comma
+                        || matches!(tokens[1].kind, LBrace | LParen) =>
+                {
                     closing(tokens)? + 1
                 }
                 _ => break,

@@ -1,0 +1,24 @@
+# run: 0, 1, 2, 5, 9
+Bag = {seed: Nat, items: List(Str)}
+
+round : ((Nat, Str), Nat) -> Result((Nat, Str), [Stopped])
+round((n, text), limit) -> if n > limit then Error(Stopped) else Ok((n * 3 + 1, "${text}${n},"))
+
+# The step reads fields that the caller reads again after the loop.
+grow : (Bag, Nat) -> Result(Bag, [Stopped])
+grow(bag, limit) ->
+  if bag.seed > limit then Error(Stopped)
+  else Ok({seed: bag.seed + bag.items.size() + 1, items: bag.items.append("${bag.seed}")})
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (end, text) = List.repeat(100, n).try_fold((n, ""), round).ok_or((n, "stopped"))
+  ({seed, items}, twice) = ({seed: n, items: []}, 2 * n)
+  bag = List.repeat(20, n).try_fold({seed, items}, grow).ok_or({seed: 7, items})
+  ((a, b), sums) = List.range(n).map_with_state((1, 1), |(a, b), i| ((b, a + b), a * i))
+  states = List.range(n).running_fold((0, 1), |(x, y), i| (y, x + i))
+  shown = states.map(|(x, y)| "${x}:${y}").join(" ")
+  owned = bag.items.join(",")
+  same = sums.get(1) == sums.get(2)
+  "${end} ${text} ${bag.seed} ${owned} ${twice} ${a} ${b} ${sums.sum()} ${shown} ${same}"
+))
