@@ -142,8 +142,9 @@ impl States<'_> {
         for class in classes {
             let places = waiting.remove(&class).unwrap_or_default();
             let after = &self.after[&class];
-            // Where nothing waits for a value it has no constructors, and so no values.
-            let ends = after.value == self.routines.step || has_no_values(program, after.value);
+            let ends = after.value == self.routines.step
+                || has_no_values(program, after.value)
+                || places.is_empty();
             let mut declared: Vec<(String, Vec<TypeId>)> = Vec::new();
             if ends {
                 declared.push(("End".to_owned(), Vec::new()));
@@ -215,11 +216,12 @@ impl States<'_> {
         let mut arms = Vec::new();
         if let Some(ctor) = after.end {
             let ends = after.value == self.routines.step;
-            // Nothing returns to the end of what has no value.
+            // Nothing returns to any other end, so that arm calls the function again.
             let result = if ends {
                 Expr::Atom(given())
             } else {
-                Expr::Match(given(), Range::EMPTY)
+                let args = stored(program, &[Atom::at(0), given()]);
+                Expr::Call(after.give, args)
             };
             let body = only(program, result);
             arms.push(Arm { ctor, body });
@@ -318,7 +320,7 @@ impl States<'_> {
             if let Expr::Call(callee, _) = program.expr(expr)
                 && never_returns(program, callee)
             {
-                return scope.push(program, Expr::Match(value, Range::EMPTY));
+                return value;
             }
             let args = stored(program, &[next, value]);
             let give = self.next(source.node).give;
