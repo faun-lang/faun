@@ -1,7 +1,7 @@
 //! A tuple that a list, a field or a type variable contains is one value, like
 //! a constructor with a field for each member. The built-in file declares it.
 use super::{
-    Errors, Front, Output, Value,
+    Errors, Front, KnownErrors, Output, Value,
     cases::{Exits, Failed, Pat},
 };
 use crate::{
@@ -11,8 +11,16 @@ use crate::{
     },
     index::{Def, Index},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
+    standard::TAGS,
 };
 use faun_syntax::lex::Kind::{Bar, CallParen, Dot, Ident, RParen, TypeIdent, Wild};
+
+/// The place of an error that the library names, and whether reading the input can
+/// return it.
+fn library_tag(tag: &str) -> Option<(usize, bool)> {
+    let i = TAGS.binary_search_by_key(&tag, |t| t.0).ok()?;
+    Some((i, TAGS[i].1))
+}
 
 /// The set of one error, if there is a bit for it.
 fn one_error(code: i64) -> Option<Errors> {
@@ -25,7 +33,7 @@ pub(super) struct Attempts {
     /// Blocks that end with the number of an error.
     codes: Vec<BlockId>,
     /// Blocks that end with an error that is a value.
-    exits: Exits,
+    exits: Option<Box<Exits>>,
     /// Values made by `Ok` before anything said if their errors have values.
     pub(super) sure: Vec<Value>,
 }
@@ -339,7 +347,9 @@ impl<'a> Front<'a, '_> {
         let value = self.succeed_as(value, expected)?;
         // The value can also be what `?` read from another result.
         let errors = &mut self.lists.entry(value.0).or_default().errors;
-        errors.get_or_insert(0);
+        if errors.get().is_none() {
+            *errors = KnownErrors::new(0);
+        }
         Some(value)
     }
 
@@ -399,11 +409,11 @@ impl<'a> Front<'a, '_> {
             _ => FAILED,
         };
         if let Some(error) = error {
-            self.leave(error, &mut attempts.exits)?;
+            self.leave(error, attempts.exits.get_or_insert_default())?;
         } else if let Some(union) = self.wanted_union(expected) {
             let error = self.widened(code, union)?;
             let error = self.succeed(error, FAILED)?;
-            self.leave(error, &mut attempts.exits)?;
+            self.leave(error, attempts.exits.get_or_insert_default())?;
         } else {
             let code = self.failure(code).0;
             attempts.codes.push(self.ssa.exit([code]));
@@ -416,7 +426,7 @@ impl<'a> Front<'a, '_> {
     /// The result of a function or lambda, whose body can leave at each `?`.
     /// `outer` has the attempts of the function around it.
     pub(super) fn attempted(&mut self, mut value: Value, outer: Attempts) -> Option<Value> {
-        if !self.attempts.exits.is_empty() {
+        if self.attempts.exits.is_some() {
             value = self.like(value, PAIR)?;
         }
         let left = std::mem::replace(&mut self.attempts, outer);
@@ -426,8 +436,8 @@ impl<'a> Front<'a, '_> {
         let yes = self.ssa.block();
         let error = if !left.codes.is_empty() {
             (self.ssa.meet(&left.codes, [FAILED]), FAILED)
-        } else if !left.exits.is_empty() {
-            let error = self.met(&left.exits)?;
+        } else if let Some(exits) = &left.exits {
+            let error = self.met(exits)?;
             self.half(error, false)?
         } else {
             return Some(value);
@@ -443,28 +453,33 @@ impl<'a> Front<'a, '_> {
         self.tuple(&if ok { [half, none] } else { [none, half] })
     }
 
-    pub(super) fn error_sets(&self) -> impl Iterator<Item = &'a Vec<(&'a str, usize)>> + use<'a> {
-        let files: Vec<_> = self.files[..self.sources].to_vec();
-        files.into_iter().flat_map(|f| &f.error_sets)
-    }
-
-    fn in_library(tag: &str) -> bool {
-        crate::standard::TAGS.iter().any(|t| t.0 == tag)
+    pub(super) fn error_sets(&self) -> impl Iterator<Item = &'a Vec<(&'a str, usize)>> {
+        self.files[..self.sources]
+            .iter()
+            .flat_map(|f| &f.error_sets)
     }
 
     /// The number that a result holds for an error without fields. -1 is an
     /// error without a name.
     fn error_code(&self, tag: &str) -> i64 {
-        let library = crate::standard::TAGS;
-        let own = || self.error_sets().flatten().position(|t| t.0 == tag);
-        let at = library.binary_search_by_key(&tag, |t| t.0).ok();
-        let at = at.or_else(|| Some(library.len() + own()?));
-        at.map_or(-1, |i| -2 - i64::from(narrow(i)))
+        self.error_named(tag).map_or(-1, |e| e.0)
+    }
+
+    /// The number of an error, and whether reading the input can return it.
+    fn error_named(&self, tag: &str) -> Option<(i64, bool)> {
+        let (i, read) = library_tag(tag).or_else(|| {
+            let i = self.error_sets().flatten().position(|t| t.0 == tag)?;
+            Some((TAGS.len() + i, false))
+        })?;
+        Some((-2 - i64::from(narrow(i)), read))
     }
 
     /// The error that the library calls `tag`.
     pub(super) fn known_error(&mut self, tag: &str) -> Value {
-        let code = self.error_code(tag);
+        self.numbered_error(self.error_code(tag))
+    }
+
+    fn numbered_error(&mut self, code: i64) -> Value {
         let error = self.ssa.bind(Inst::Num(code), FAILED);
         self.set_errors(error, one_error(code));
         (error, FAILED)
@@ -487,6 +502,9 @@ impl<'a> Front<'a, '_> {
             && entry.errors != 0
         {
             return Some(entry.errors.into());
+        }
+        if !d.fails() {
+            return None;
         }
         let at = d.signature.checked_sub(1)? + narrow(i);
         let i = file.outcomes.binary_search_by_key(&at, |o| o.0).ok()?;
@@ -597,9 +615,6 @@ impl<'a> Front<'a, '_> {
     /// Check that a value with an error whose fields are kept is one that a
     /// signature declares. A match relies on this to read the right fields.
     pub(super) fn within(&mut self, declared: Option<Errors>, value: Value) -> Option<()> {
-        if !self.valued {
-            return Some(());
-        }
         let Some(declared) = declared else {
             return Some(());
         };
@@ -635,24 +650,24 @@ impl<'a> Front<'a, '_> {
 
     /// The errors of the results in a list or a tuple also belong to its parts.
     pub(super) fn share_errors(&mut self, from: Val, to: Val) {
-        self.set_inner(to, self.lists.get(&from).and_then(|f| f.inner));
+        self.set_inner(to, self.lists.get(&from).and_then(|f| f.inner.get()));
     }
 
     pub(super) fn set_inner(&mut self, v: Val, errors: Option<Errors>) {
-        if errors.is_some() {
-            self.lists.entry(v).or_default().inner = errors;
+        if let Some(errors) = errors {
+            self.lists.entry(v).or_default().inner = KnownErrors::new(errors);
         }
     }
 
     /// The errors of the results in the items of a list, if all are known.
     pub(super) fn inner_errors(&self, base: usize) -> Option<Errors> {
         let mut items = self.inputs[base..].iter();
-        items.try_fold(0, |all, v| Some(all | self.lists.get(v)?.inner?))
+        items.try_fold(0, |all, v| Some(all | self.lists.get(v)?.inner.get()?))
     }
 
     /// The errors that a result can have, if they are known.
     pub(super) fn errors_of(&self, v: Val) -> Option<Errors> {
-        self.lists.get(&v)?.errors
+        self.lists.get(&v)?.errors.get()
     }
 
     /// The errors of either result, if both are known.
@@ -669,8 +684,8 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn set_errors(&mut self, v: Val, errors: Option<Errors>) {
-        if errors.is_some() {
-            self.lists.entry(v).or_default().errors = errors;
+        if let Some(errors) = errors {
+            self.lists.entry(v).or_default().errors = KnownErrors::new(errors);
         }
     }
 
@@ -684,8 +699,8 @@ impl<'a> Front<'a, '_> {
                 .types
                 .fail(format!("can't tell {tag} from other errors"));
         }
-        self.unnamed((crate::standard::TAGS.contains(&(tag, true)), false))?;
-        let code = self.error_code(tag);
+        let (code, read) = self.error_named(tag).unwrap_or((-1, false));
+        self.unnamed((read, false))?;
         let number = self.ssa.int(code);
         let test = self.ssa.binary(Bin::Eq, v, number, BOOL);
         self.check(test, failed);
@@ -705,7 +720,7 @@ impl<'a> Front<'a, '_> {
 
     /// Take the errors of a result from the tuple that it's a member of.
     pub(super) fn member_errors(&mut self, tuple: Val, (v, t): Value) {
-        if let Some(inner) = self.lists.get(&tuple).and_then(|f| f.inner)
+        if let Some(inner) = self.lists.get(&tuple).and_then(|f| f.inner.get())
             && self.is_result(t)
             && !self.payload(t).is_some_and(|t| self.is_union(t))
         {
@@ -714,18 +729,21 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Whether an error's name comes next, and not a constructor.
-    fn names_error(&mut self) -> bool {
+    fn next_error(&mut self) -> Option<(i64, bool)> {
         if self.kind() != TypeIdent {
-            return false;
+            return None;
         }
-        let tag = self.frame.tokens[self.frame.at].text(self.frame.file.source);
         let at = self.frame.at;
-        self.error_sets().flatten().any(|t| t.0 == tag)
-            || Self::in_library(tag) && {
-                let declared = self.constructor().is_some();
-                self.frame.at = at;
-                !declared
-            }
+        let tag = self.frame.tokens[at].text(self.frame.file.source);
+        let error = self.error_named(tag)?;
+        // A constructor can have the name of an error of the library.
+        let library = -1 - error.0 <= i64::try_from(TAGS.len()).ok()?;
+        if library && !self.error_sets().flatten().any(|t| t.0 == tag) {
+            let declared = self.constructor().is_some();
+            self.frame.at = at;
+            return (!declared).then_some(error);
+        }
+        Some(error)
     }
 
     /// Whether the name of an error comes next, and its fields are kept.
@@ -739,9 +757,10 @@ impl<'a> Front<'a, '_> {
     /// What `Error` holds. An error with a name has type `FAILED`, and no value
     /// stores its fields.
     fn written_error(&mut self, next: u16) -> Option<Value> {
-        if !self.names_error() || self.error_has_fields() {
+        let error = self.next_error().filter(|_| !self.error_has_fields());
+        let Some((code, read)) = error else {
             return self.expr(next);
-        }
+        };
         let tag = self.take(TypeIdent)?;
         let mut arity = 0;
         if self.eat(CallParen).is_some() {
@@ -753,12 +772,12 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         }
         let declared =
-            Self::in_library(tag) || self.error_sets().flatten().any(|&t| t == (tag, arity));
+            library_tag(tag).is_some() || self.error_sets().flatten().any(|&t| t == (tag, arity));
         declared.then_some(())?;
         // A comparison can use this error.
         let user = self.frame.file.origin.is_none();
-        self.unnamed((user && crate::standard::TAGS.contains(&(tag, true)), false))?;
-        Some(self.known_error(tag))
+        self.unnamed((user && read, false))?;
+        Some(self.numbered_error(code))
     }
 
     /// An error whose result has no known type yet.

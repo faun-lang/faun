@@ -178,6 +178,8 @@ pub(crate) struct Index<'a> {
     pub(crate) outcomes: Vec<(u32, u32)>,
     /// The type variables of each signature with a `where` clause.
     bounded: Vec<(u32, Vec<&'a str>)>,
+    /// Whether the last type that the index read names a set of errors.
+    fallible: bool,
     /// Whether some signature has an error that isn't in such a set.
     pub(crate) error_values: bool,
     /// The names of sets of errors.
@@ -190,7 +192,7 @@ pub(crate) struct Index<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
-    patterns: u8, // MATCHED and CASES
+    patterns: u8, // MATCHED, CASES and FAILS
     pub(crate) traversal: Option<standard::Op>,
     start: u32,
     end: u32,
@@ -202,6 +204,8 @@ pub(crate) struct Def {
 // whether any clause needs the pattern matcher.
 const MATCHED: u8 = 1;
 const CASES: u8 = 2;
+/// Whether the signature names an error.
+const FAILS: u8 = 4;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -223,6 +227,9 @@ impl Def {
 
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
+    }
+    pub(crate) const fn fails(self) -> bool {
+        self.patterns & FAILS != 0
     }
     pub(crate) const fn cases(self) -> bool {
         self.patterns & CASES != 0
@@ -838,6 +845,12 @@ impl<'a> Index<'a> {
         }
     }
 
+    fn sign(&mut self, d: &mut Def, tree: &ast::Tree, sig: SignatureDecl) {
+        let count = self.outcomes.len();
+        d.signature = self.types(tree, sig).unwrap_or(u32::MAX);
+        d.patterns |= u8::from(self.outcomes.len() > count) * FAILS;
+    }
+
     // A signature can need the grammar even when its body doesn't.
     fn attach_signature(
         &mut self,
@@ -856,7 +869,9 @@ impl<'a> Index<'a> {
         {
             return Err(self.at(sig.span, "mismatched signature"));
         }
-        self.defs[i].signature = self.types(tree, sig).unwrap_or(u32::MAX);
+        let mut d = d;
+        self.sign(&mut d, tree, sig);
+        self.defs[i] = d;
         Ok(true)
     }
 
@@ -1074,7 +1089,7 @@ impl<'a> Index<'a> {
         d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
         if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
-            d.signature = self.types(&module.tree, sig).unwrap_or(u32::MAX);
+            self.sign(&mut d, &module.tree, sig);
         }
         self.declare(d, signature, continues)
             .map_err(|message| self.error(d.start(), message))?;

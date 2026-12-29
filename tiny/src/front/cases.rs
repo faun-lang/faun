@@ -214,10 +214,6 @@ pub(super) struct Rest<'a> {
 }
 
 impl Exits {
-    pub(super) const fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-    }
-
     fn add_errors(&mut self, errors: impl Iterator<Item = Option<Errors>>) {
         if self.errors.is_empty() {
             return self.errors.extend(errors);
