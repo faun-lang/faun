@@ -491,12 +491,17 @@ must be scalars or such records. A lookup in a list can return a pointer
 that the caller stores again. Splitting that result would allocate a
 copy on every move through a heap.
 
-For a simple clause each incoming field is an entry parameter. The
-builder groups those parameters just like the fields of a literal.
+Each incoming field is an entry parameter. The builder groups those
+parameters just like the fields of a literal, so a pattern such as
+`Vec3({x, y, z})` binds them without a load.
 Calls returning a record do the same with up to three results. [Rotating a triple](tests/programs/records/rotate_fields.fn)
 can therefore pass through a recursive call without an allocation.
-Pattern dispatch still takes the original arguments. Constants keep
-their single global slot.
+A function with a pattern for a list, a number or a built-in tag still
+takes a pointer, because a walk over a list passes it on at every step.
+Constants keep their single global slot.
+
+A function's clauses meet in one block, where a record needs an address.
+A single clause has nothing to meet, so it returns the fields it built.
 
 When both arms of a branch construct a record of scalars, the joining
 block takes a parameter only for fields with different value numbers.

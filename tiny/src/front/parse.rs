@@ -129,24 +129,39 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn params(&mut self) -> Option<()> {
-        let id = self.frame.id;
         let mut slot = Val::new(0);
-        let range = self.instances[id].args();
-        for i in 0..range.len() {
-            let arg = self.args[range.start + i];
-            if self.frame.fields
-                && let Arg::Data(t @ RECORD..=END_RECORD) = arg
-            {
-                let fields = self.fields(t)?;
-                let v = self.ssa.record((0..fields.len()).map(|i| slot + i), t);
-                self.local(i, arg, v)?;
-                slot = slot + fields.len();
-            } else {
-                self.local(i, arg, slot)?;
-                slot = slot + self.slots(arg);
-            }
+        for (i, p) in self.instances[self.frame.id].args().enumerate() {
+            let arg = self.args[p];
+            let v = self.incoming(arg, &mut slot)?;
+            self.local(i, arg, v)?;
         }
         Some(())
+    }
+
+    /// The parameters that every clause matches, with their values.
+    pub(super) fn arrivals(&mut self) -> Option<Vec<(Arg, Val)>> {
+        let mut slot = Val::new(0);
+        let args = self.instances[self.frame.id].args();
+        args.map(|p| {
+            let arg = self.args[p];
+            Some((arg, self.incoming(arg, &mut slot)?))
+        })
+        .collect()
+    }
+
+    /// The value of the parameter at `slot`, which moves to the next one.
+    /// A record that arrives one field at a time takes a slot for each field.
+    fn incoming(&mut self, arg: Arg, slot: &mut Val) -> Option<Val> {
+        let first = *slot;
+        if self.frame.fields
+            && let Arg::Data(t @ RECORD..=END_RECORD) = arg
+        {
+            let n = self.fields(t)?.len();
+            *slot = first + n;
+            return Some(self.ssa.record((0..n).map(|i| first + i), t));
+        }
+        *slot = first + self.slots(arg);
+        Some(first)
     }
 
     pub(super) fn local(&mut self, i: usize, arg: Arg, slot: Val) -> Option<()> {

@@ -571,9 +571,10 @@ impl Builder {
         }
     }
 
-    /// End the current block by leaving with some values.
+    /// End the current block by leaving with some values. A record among them
+    /// needs an address only if the exit meets others.
     pub(crate) fn exit(&mut self, values: impl IntoIterator<Item = Val>) -> BlockId {
-        let args = self.arguments(values);
+        let args = self.ssa.arguments(values);
         let block = self.block();
         self.ssa.blocks[block.index()].end = End::Jump(block, args);
         block
@@ -587,10 +588,12 @@ impl Builder {
         }
         let join = self.open_block(narrow(self.ssa.repr.len() - result.index()));
         for exit in exits {
-            let End::Jump(to, _) = &mut self.ssa.blocks[exit.index()].end else {
+            let End::Jump(to, args) = &mut self.ssa.blocks[exit.index()].end else {
                 unreachable!("an exit ends its block")
             };
             *to = join;
+            let args = *args;
+            self.require_args(args);
         }
         result
     }

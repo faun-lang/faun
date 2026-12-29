@@ -250,24 +250,21 @@ impl<'a> Front<'a, '_> {
         let mut exits = self.joins.pop().unwrap_or_default();
         exits.function = Some(self.frame.id);
         self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
+        let values = self.arrivals()?;
         loop {
             let mut failed = Failed::default();
-            let mut slot = Val::new(0);
-            for (i, p) in args.clone().enumerate() {
-                let arg = self.args[p];
+            for (i, &(arg, slot)) in values.iter().enumerate() {
                 let value = match arg {
                     Arg::Data(t) => (slot, t),
                     Arg::Pair(a, b) => self.pair((slot, a), (slot + 1, b))?,
                     Arg::Callback(_) | Arg::Type(_) => {
                         self.local(i, arg, slot)?;
-                        slot = slot + self.slots(arg);
                         exits.rows.push(Pat::Any);
                         continue;
                     }
                 };
                 self.separator(i)?;
                 exits.rows.push(self.alternatives(value, &mut failed)?);
-                slot = slot + self.slots(arg);
             }
             self.rests()?;
             self.end_args()?;

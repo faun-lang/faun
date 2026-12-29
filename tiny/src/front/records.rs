@@ -419,9 +419,9 @@ impl<'a> Front<'a, '_> {
                 split = true;
             }
         }
-        // Pattern dispatch uses the original argument positions.
-        let d = self.definition(f.def).1;
-        let fields = split && !d.cases() && !d.matched();
+        // A walk over a list passes a record on at every step. A pointer takes
+        // one register.
+        let fields = split && !self.definition(f.def).1.matched();
         (fields || output.is_some()).then_some(Aggregate { fields, output })
     }
 
