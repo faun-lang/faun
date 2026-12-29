@@ -216,11 +216,8 @@ fn swap(list, i, j, mode, stride) {
     return list;
 }
 
-fn append(list, value, mode, stride) {
-    at = load(list);
-    list = grow(list, 1, mode, stride);
-    put_item(list + 8 + at * stride, value, stride);
-    return list;
+fn append(list, mode, stride) {
+    return grow(list, 1, mode, stride);
 }
 
 fn concat(a, b, stride) {

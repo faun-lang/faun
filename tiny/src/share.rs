@@ -470,8 +470,8 @@ impl Program {
             .find(|c| c.0 == mode)
             .unwrap();
         flag.1 = Inst::Num(n);
-        if op != Host::Swap {
-            let value = ssa.args(args)[args.len() - 2];
+        if op == Host::SetWord {
+            let value = ssa.args(args)[2];
             self.use_value(ssa, value, j, true);
         }
         let consumed = self.use_value(ssa, list, j, true);

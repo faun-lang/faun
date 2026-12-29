@@ -522,15 +522,10 @@ impl Front<'_, '_> {
         let (item, link) = self.with((v, t), x)?;
         let (t, link) = self.list_layout(item, link)?;
         let copy = self.ssa.int(1);
-        if self.packed(x.1).is_some() {
-            // Make room for the record, then write its fields there.
-            let end = self.bound(v);
-            let update = self.ssa.host(Host::Append, &[v, copy, copy], t);
-            self.store(update, end, x)?;
-            self.ssa.taken = Some((v, self.ssa.block(), end));
-            return Some(self.with_items(update, t, link));
-        }
-        let update = self.ssa.host(Host::Append, &[v, x.0, copy], t);
+        let end = self.bound(v);
+        let update = self.ssa.host(Host::Append, &[v, copy], t);
+        self.store(update, end, x)?;
+        self.ssa.taken = Some((v, self.ssa.block(), end));
         Some(self.with_items(update, t, link))
     }
 

@@ -482,7 +482,7 @@ routines! {
     Concat(LIST, LIST) -> LIST,
     Suffix(LIST, INDEX) -> LIST,
     Swap(LIST, INDEX, INDEX, INDEX) -> LIST,
-    Append(LIST, ITEM, INDEX) -> LIST,
+    Append(LIST, INDEX) -> LIST,
     RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
     Record,
