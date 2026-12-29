@@ -1,0 +1,10 @@
+# run: 7, 39614081275578912870481526783, 170141183460469231694793815564170035201
+# The last dividend is (2^32 - 2) * d - 1. The estimate from the highest
+# 32 bits of d exceeds the quotient by two.
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  d = 39614081275578912870481526783
+  x = -Int.of_nat(n)
+  y = Int.of_nat(d)
+  "${n / d} ${n % d} ${x / y} ${x % y} ${x / (-y)} ${x % (-y)}"
+))
