@@ -337,24 +337,34 @@ impl<'a> Index<'a> {
             Type::Variable(i, false) => args.get(usize::from(i)).copied(),
             Type::Variable(i, true) => self.list_type(*args.get(usize::from(i))?),
             Type::List(at) => {
-                let item = self.substitute(self.signatures[wide(at)], args)?;
-                self.list_type(item)
+                let item = self.signatures[wide(at)];
+                let inner = self.substitute(item, args)?;
+                if inner == item {
+                    Some(t)
+                } else {
+                    self.list_type(inner)
+                }
             }
             Type::Applied(start, n) => {
-                let (template, params) = applied(&self.signatures, start, n);
-                if template == RESULT {
-                    let value = self.substitute(params[0], args)?;
-                    return self.result_type(value);
+                let mut at = start;
+                for i in 1..=usize::from(n) {
+                    let param = self.signatures[wide(start) + i];
+                    let value = self.substitute(param, args)?;
+                    if param == value {
+                        continue;
+                    }
+                    // Only the first changed argument needs a new application.
+                    if at == start {
+                        if self.signatures[wide(start)] == Type::Data(RESULT.try_into().ok()?) {
+                            return self.result_type(value);
+                        }
+                        at = narrow(self.signatures.len());
+                        self.signatures
+                            .extend_from_within(wide(start)..=wide(start) + usize::from(n));
+                    }
+                    self.signatures[wide(at) + i] = value;
                 }
-                // Reserve the whole application before nested types append their own slots.
-                let at = self.signatures.len();
-                let start = wide(start);
-                self.signatures
-                    .extend_from_within(start..=start + usize::from(n));
-                for i in at + 1..self.signatures.len() {
-                    self.signatures[i] = self.substitute(self.signatures[i], args)?;
-                }
-                Some(Type::Applied(narrow(at), n))
+                Some(Type::Applied(at, n))
             }
             _ => Some(t),
         }
