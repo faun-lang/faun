@@ -346,6 +346,7 @@ impl<'a, 's> Front<'a, 's> {
         }
         if let Some(program) = &mut self.program {
             program.emit(self.emitter);
+            self.emitter.allow_list_views();
         }
         Some(())
     }

@@ -68,6 +68,7 @@ pub(crate) struct Code {
     data: Vec<u8>,
     literals: Vec<u32>,
     frame: bool,
+    views: bool,
     slow: Vec<exact::Slow>,
 }
 
@@ -93,7 +94,9 @@ impl Code {
         // A nonzero live node count at exit is a compiler bug.
         self.put([0x49, 0x83, 0x7f, 0xf0, 0, 0x74, 2, 0x0f, 0x0b]);
         self.external(0xe8, 0);
-        self.put([0x41, 0xc6, 0x47, 0x88, 1]); // mov byte ptr [r15-120],1
+        if self.views {
+            self.put([0x41, 0xc6, 0x47, 0x88, 1]); // mov byte ptr [r15-120],1
+        }
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
             self.external(0xe8, host(Host::Freeze));
@@ -655,6 +658,10 @@ impl Emitter for Code {
         }
         self.starts[id] = narrow(self.out.position());
         self.slow_paths();
+    }
+
+    fn allow_list_views(&mut self) {
+        self.views = true;
     }
 
     fn finish(&mut self) -> &[u8] {

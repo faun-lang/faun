@@ -73,6 +73,7 @@ pub(super) struct Code {
     /// The instructions with an address in `data`, and the offset.
     pub(super) pages: Vec<(u32, u32)>,
     pub(super) frame: bool,
+    views: bool,
     pub(super) slow: Vec<Slow>,
     image: Vec<u8>,
 }
@@ -98,6 +99,7 @@ impl Code {
             data: vec![],
             pages: vec![],
             frame: false,
+            views: false,
             slow: vec![],
             image: vec![],
         }
@@ -114,7 +116,9 @@ impl Code {
         self.memory(LOAD, X0, HEAP, LIVE);
         self.copy(Loc::Reg(1), Loc::Reg(X0));
         self.call(Callee(0));
-        self.memory(STORE, HEAP, HEAP, VIEWS); // Any value but 0
+        if self.views {
+            self.memory(STORE, HEAP, HEAP, VIEWS); // Any value but 0
+        }
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
             self.call(Host::Freeze);
@@ -730,6 +734,10 @@ impl Emitter for Code {
         }
         self.starts[id] = narrow(self.position());
         self.slow_paths();
+    }
+
+    fn allow_list_views(&mut self) {
+        self.views = true;
     }
 
     fn finish(&mut self) -> &[u8] {
