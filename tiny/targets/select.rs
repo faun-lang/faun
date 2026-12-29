@@ -77,6 +77,9 @@ impl Code {
         self.homes.read(b, 0);
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),
+            Bin::To if self.homes.ty(a).exact() && self.homes.ty(result).exact() => {
+                self.copy(home, self.homes.loc(a));
+            }
             Bin::To if !self.homes.double(result) => self.convert(a, result),
             _ if self.homes.double(result) && op != Bin::Xor => self.float(op, a, b, result),
             Bin::Div | Bin::Rem => {

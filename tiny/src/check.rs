@@ -153,6 +153,7 @@ struct Open {
 
 enum Need {
     Declared,
+    Unsigned,
     List,
     Field(bool),  // allow pointers
     Number(bool), // allow doubles
@@ -452,6 +453,12 @@ impl Types {
         self.record_layout(root);
         Some(self.root(root))
     }
+    /// A later use can choose the width of a word passed to `to_nat`.
+    pub(super) fn unsigned(&mut self, t: Ty) {
+        if self.undecided(t) {
+            self.pending.push((t, Need::Unsigned));
+        }
+    }
     /// Other uses may still constrain a record's numerals before defaulting.
     pub(super) fn declared(&mut self, t: Ty) {
         self.pending.push((t, Need::Declared));
@@ -594,6 +601,8 @@ impl Types {
         match need {
             Need::Declared if t < OPEN || self.fields_agree(t) => (),
             Need::Declared => return self.fail("a record of numerals needs a type"),
+            Need::Unsigned if matches!(t, NAT..=NUM) => (),
+            Need::Unsigned => return self.fail("expected an unsigned number"),
             Need::List if matches!(t, INTS..=END_LIST | EMPTY | TEXTS) => (),
             Need::List => return self.fail("expected a list"),
             _ if integer(t) || self.undecided(t) => (),

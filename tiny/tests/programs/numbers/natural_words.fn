@@ -1,0 +1,9 @@
+main!(h) -> h.run!(|{args}| (
+  {word, seen} = List.range(2).fold({word: 0, seen: 0}, |{word, *}, n|
+    {word: U64.wrap(0xffffffffffffffff), seen: n + word.to_nat()}
+  )
+  {big, value} = List.range(2).fold({big: 0, value: 0}, |{big, *}, n|
+    {big: 184467440737095516160, value: n + big.to_nat()}
+  )
+  "${word} ${seen} ${big} ${value}"
+))

@@ -1,0 +1,14 @@
+Bag = {values: List(U32), extra: List(U64)}
+add : (Bag, Nat) -> Bag
+add(bag, n) -> {values: bag.values.append(U32.wrap(n)), *bag}
+
+main!(h) -> h.run!(|{args}| (
+  ((bag, _), _) = List.range(3).map_with_state(
+    ({values: [0], extra: []}, 0),
+    |(bag, n), _| ((add(bag, n), n + 1), n),
+  )
+  {place, total} = List.range(4).fold({place: 0, total: 0}, |{place, total}, i|
+    {place: bag.values.get(i).ok_or(0), total: i + total + place.to_nat()}
+  )
+  "${place} ${total} ${bag.values.size()}"
+))

@@ -230,7 +230,12 @@ impl Front<'_, '_> {
                 self.types.unify(t, F64)?;
                 (self.ssa.binary(Bin::Sqrt, v, v, F64), F64)
             }
-            Op::ToNat | Op::Decimal => self.numeric_unary(op, v, t, next)?,
+            Op::ToNat => {
+                let word = self.frame.file.scalar(tag)?;
+                self.types.unify(t, word)?;
+                self.numeric_unary(op, v, word, next)?
+            }
+            Op::Decimal => self.numeric_unary(op, v, t, next)?,
             Op::OfU32 => {
                 self.types.argument(t, U32)?;
                 (v, U64)
@@ -383,7 +388,10 @@ impl Front<'_, '_> {
         use Op::{OfNat, Sqrt, ToNat};
         Some(match op {
             // A narrower word has the same bits as a natural.
-            ToNat if ty == U64 => (self.ssa.binary(Bin::To, v, v, NAT), NAT),
+            ToNat if ty == U64 || self.types.undecided(ty) => {
+                self.types.unsigned(ty);
+                (self.ssa.binary(Bin::To, v, v, NAT), NAT)
+            }
             ToNat => (v, NAT),
             OfNat if ty == U64 => (self.ssa.binary(Bin::To, v, v, INT), INT),
             OfNat => {

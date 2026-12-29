@@ -102,3 +102,11 @@ main!(h) -> h.exit!(U8.wrap(f(2).x))
 R = {x: Nat, y: Nat}
 with(a, b, g) -> g(a, b)
 f(n) -> with.{x: n, y: "a"}
+
+# error: expected an unsigned number
+main!(h) -> h.run!(|{args}| (
+  {word, seen} = List.range(2).fold({word: 0, seen: 0}, |{word, seen}, n|
+    {word: Int.of_nat(2), seen: n + word.to_nat()}
+  )
+  "${word} ${seen}"
+))

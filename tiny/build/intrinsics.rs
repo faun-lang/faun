@@ -153,6 +153,7 @@ const RULES: &[(&str, &str, Option<&str>, &str)] = &[
     ("List", "", Some("Min"), "f([]) -> Error(Empty); f([x,*t]) -> Ok(t.r_fold(x,|a,b| (b<a).r_choose(b,a)))"),
     ("List", "", Some("Max"), "f([]) -> Error(Empty); f([x,*t]) -> Ok(t.r_fold(x,|a,b| (b>a).r_choose(b,a)))"),
     ("Int", "positive", Some("OfNat"), "f(x) -> Pos(x)"),
+    ("Nat", "", Some("ToNat"), "f(x) -> x"),
     ("Nat", "integer", Some("OfNat"), "f(x) -> Int.r_positive(x)"),
     ("Nat", "low", Some("Min"), "f(x,y) -> (x<=y).r_choose(x,y)"),
     ("List", "reversed", Some("Reverse"), "f(x) -> r_reverse(x,[])"),
