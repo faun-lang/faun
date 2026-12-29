@@ -57,16 +57,43 @@ pub(crate) struct Constructor<'a> {
     pub(crate) names: Vec<&'a str>,
 }
 
-/// The types and constructors that a file can use from the library.
+/// The types and constructors that a file can use from the library and imports.
 #[derive(Clone, Default)]
 pub(crate) struct Prelude<'a> {
     /// Each type, and how many parameters it has.
     pub(crate) types: Vec<(&'a str, Ty, usize)>,
     /// The name of each constructor, its type and the name in its declaration.
     pub(crate) constructors: Vec<(&'a str, Ty, &'a str)>,
+    /// Records of the files before this one. The same fields are the same type.
+    pub(crate) records: Vec<(Ty, Vec<(&'a str, Ty)>)>,
+    /// Imported types whose file keeps their constructors to itself.
+    pub(crate) sealed: Vec<Ty>,
+    synonyms: Vec<(&'a str, Type)>,
+    templates: Vec<(&'a str, usize, Type)>,
+    errors: Vec<&'a str>,
+    /// The types inside those of `synonyms` and `templates`.
+    signatures: Vec<Type>,
 }
 
 impl<'a> Prelude<'a> {
+    /// Add the type that another file calls `name`, if it has one.
+    pub(crate) fn share(&mut self, from: &Index<'a>, name: &str, local: &'a str) -> Option<()> {
+        if let Some(ty) = from.scalar(name) {
+            self.types.push((local, ty, from.parameters(ty)));
+        } else if let Some(&(_, t)) = from.synonyms.iter().find(|s| s.0 == name) {
+            let t = from.copy(t, &mut self.signatures);
+            self.synonyms.push((local, t));
+        } else if let Some(&(_, count, t)) = from.templates.iter().find(|s| s.0 == name) {
+            let t = from.copy(t, &mut self.signatures);
+            self.templates.push((local, count, t));
+        } else {
+            from.errors
+                .contains(&name)
+                .then(|| self.errors.push(local))?;
+        }
+        Some(())
+    }
+
     /// Add what `import faun {name: local}` names, if it is a type or a
     /// constructor. With `open`, a type's constructors come with it.
     pub(crate) fn import(&mut self, from: &Index<'a>, name: &str, local: &'a str, open: bool) {
@@ -231,6 +258,10 @@ pub(crate) fn index<'a>(
         record_base,
         tokens: tokens.into(),
         defs: Vec::with_capacity(tokens.len() / 16),
+        synonyms: prelude.synonyms.clone(),
+        templates: prelude.templates.clone(),
+        errors: prelude.errors.clone(),
+        signatures: prelude.signatures.clone(),
         ..Index::default()
     };
     if parsed.is_none()
@@ -571,11 +602,6 @@ impl<'a> Index<'a> {
         Some(ty)
     }
 
-    pub(crate) fn constructor(&self, name: &str) -> Option<&Constructor<'a>> {
-        let mut found = self.constructors.iter().filter(|c| c.name == name);
-        found.next().filter(|_| found.next().is_none())
-    }
-
     // Named wrappers have distinct layouts, even when their fields match.
     pub(crate) fn layouts(&self) -> impl Iterator<Item = (Ty, &[(&'a str, Ty)])> {
         self.records
@@ -600,8 +626,12 @@ impl<'a> Index<'a> {
 
     fn layout(&mut self, fields: Vec<(&'a str, Ty)>, nominal: bool) -> Option<Ty> {
         let new = self.record_base + narrow(self.records.len());
-        let mut layouts = self.layouts();
-        if !nominal && let Some((ty, _)) = layouts.find(|&(_, f)| f == fields) {
+        let shared = self.prelude.records.iter();
+        let shared = shared.map(|(ty, fields)| (*ty, fields.as_slice()));
+        let mut layouts = self.layouts().chain(shared);
+        // Records have the same type if their fields are in another order.
+        let same = |f: &[_]| f.len() == fields.len() && f.iter().all(|f| fields.contains(f));
+        if !nominal && let Some((ty, _)) = layouts.find(|&(_, f)| same(f)) {
             return Some(ty);
         }
         drop(layouts);
@@ -853,9 +883,13 @@ impl<'a> Index<'a> {
             .extend(open.map(|c| (c.name, c.ty, c.name)));
     }
 
+    pub(crate) fn declares_type(&self, name: &str) -> bool {
+        self.aliases.iter().any(|a| a.0 == name)
+    }
+
     /// Whether the file declares a type or a constructor with this name.
     pub(crate) fn declares(&self, name: &str) -> bool {
-        self.aliases.iter().any(|a| a.0 == name) || self.constructor(name).is_some()
+        self.declares_type(name) || self.constructors.iter().any(|c| c.name == name)
     }
 
     /// The constructors of tuples and results.

@@ -713,6 +713,12 @@ All loaded files have their imports and exports checked. Use explicit
 sibling imports such as `import ops {apply}` or `import ops {apply: run}`. `import faun {Reverse}`
 and `import faun.combinatorics {product2}` import from the [packed
 library](#library-types).
+
+`import shapes {Shape.*, Size: Extent}` imports types. `Shape.*` includes the
+constructors if `shapes` exports them. Each file is indexed after those it
+imports, so the imports can't form a cycle. Records with the same fields are
+one type in every file. [This program](tests/programs/imports/types/main.fn)
+imports types from two files.
 Loading and checking use one thread.
 
 ## Filter, map and sum
@@ -786,6 +792,9 @@ simple(e) -> e
 A program can declare several types like this one, and they can refer to each
 other. A constructor takes up to 100 fields. A field can be a number, a
 string, a list, a tuple, a record or another data type.
+
+Two types can have a constructor with the same name. The methods of each type
+use its own, and other code writes `Store.Failed(n)`.
 
 A type can have parameters, such as `Tree(a) : [Empty, Node(Tree(a), a,
 Tree(a))]`. A program that uses `Tree(Nat)` and `Tree(Str)` gets a separate copy

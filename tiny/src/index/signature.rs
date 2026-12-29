@@ -288,6 +288,23 @@ impl<'a> Index<'a> {
         ids.iter().map(|&id| self.atom(tree, id, vars)).collect()
     }
 
+    /// Copy a type and those inside it, for a file that imports it.
+    pub(super) fn copy(&self, t: Type, to: &mut Vec<Type>) -> Type {
+        let (start, count) = match t {
+            Type::List(at) => (at, 1),
+            Type::Applied(at, n) => (at, usize::from(n) + 1),
+            _ => return t,
+        };
+        let inner = &self.signatures[wide(start)..][..count];
+        let inner: Vec<_> = inner.iter().map(|&t| self.copy(t, to)).collect();
+        let at = narrow(to.len());
+        to.extend(inner);
+        match t {
+            Type::Applied(_, n) => Type::Applied(at, n),
+            _ => Type::List(at),
+        }
+    }
+
     /// The type of a constructor's field.
     pub(super) fn schema(
         &mut self,

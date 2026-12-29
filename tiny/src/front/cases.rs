@@ -613,6 +613,33 @@ impl<'a> Front<'a, '_> {
         (self.ssa.binary(Bin::Eq, tag, index, BOOL), count)
     }
 
+    /// The constructor that a name means without its type. If more than one type
+    /// has it, the methods of each type use their own.
+    fn bare_constructor(&mut self, name: &str) -> Option<&'a Constructor<'a>> {
+        let file = self.frame.file;
+        let mut own = file.constructors.iter().filter(|c| c.name == name);
+        let first = own.next();
+        let shared = file.prelude.constructors.iter().filter(|c| c.0 == name);
+        // A declared constructor hides one from the library.
+        let shared = shared.filter(|c| {
+            first.is_none() || self.home(c.1).is_some_and(|home| home.origin.is_none())
+        });
+        let shared =
+            shared.filter_map(|&(_, ty, name)| self.constructors(ty).find(|c| c.name == name));
+        let mut all = first.into_iter().chain(own).chain(shared);
+        let found = all.next()?;
+        let Some(other) = all.find(|c| c.ty != found.ty) else {
+            return Some(found);
+        };
+        let at = self.frame.at;
+        let owner = file.methods.iter().find(|m| m.body.contains(&at));
+        let mut all = [found, other].into_iter().chain(all);
+        if let Some(c) = owner.and_then(|m| all.find(|c| c.ty == m.ty)) {
+            return Some(c);
+        }
+        self.types.fail(format!("{name} is in more than one type"))
+    }
+
     /// The constructor that a pattern or an expression names, if any.
     pub(super) fn constructor(&mut self) -> Option<&'a Constructor<'a>> {
         let start = self.frame.at;
@@ -621,14 +648,12 @@ impl<'a> Front<'a, '_> {
         let found = if self.kind() == Dot && file.tokens[self.frame.at + 1].kind == TypeIdent {
             self.frame.at += 1;
             let tag = self.take(TypeIdent)?;
-            self.constructors(file.scalar(name)?)
-                .find(|c| c.name == tag)
+            let ty = file.scalar(name)?;
+            let sealed = file.prelude.sealed.contains(&ty);
+            (!sealed).then_some(())?;
+            self.constructors(ty).find(|c| c.name == tag)
         } else {
-            let mut library = file.prelude.constructors.iter();
-            let found = file.constructor(name).or_else(|| {
-                let &(_, ty, name) = library.find(|c| c.0 == name)?;
-                self.constructors(ty).find(|c| c.name == name)
-            });
+            let found = self.bare_constructor(name);
             // `Set.empty` names the type.
             found.filter(|c| self.kind() != Dot || c.fields.is_empty())
         };

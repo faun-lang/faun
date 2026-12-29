@@ -248,3 +248,58 @@ inc(n) -> n + 1
 import lib {main!} f(x) -> x
 # file: lib.fn
 export {main!} main!(h) -> h.exit!(1)
+
+# error: lib does not export Hidden at main.fn:1:13
+import lib {Hidden}
+main!(h) -> h.exit!(1)
+# file: lib.fn
+export {Shape}
+Shape : [Dot, Line(Nat)]
+Hidden : [One, Two(Nat)]
+
+# error: lib does not export the constructors of Shape at main.fn:1:13
+import lib {Shape.*}
+main!(h) -> h.exit!(1)
+# file: lib.fn
+export {Shape}
+Shape : [Dot, Line(Nat)]
+
+# error: invalid or unsupported expression at main.fn:2:33
+import lib {Shape, size}
+main!(h) -> h.exit!(U8.wrap(size(Shape.Line(3))))
+# file: lib.fn
+export {Shape, size}
+Shape : [Dot, Line(Nat)]
+size : Shape -> Nat
+size(Dot) -> 0
+size(Line(n)) -> n
+
+# error: invalid import Shape at main.fn:1:13
+import lib {Shape}
+Shape : [Dot, Line(Nat)]
+main!(h) -> h.exit!(1)
+# file: lib.fn
+export {Shape}
+Shape : [Dot, Line(Nat)]
+
+# error: these imports form a cycle at b.fn:1:8
+import a {one}
+main!(h) -> h.exit!(U8.wrap(one(1)))
+# file: a.fn
+export {one}
+import b {two}
+one(n) -> two(n)
+# file: b.fn
+import a {one}
+export {two}
+two(n) -> n
+
+# error: Stop is in more than one type at main.fn:4:14
+import lib {Light.*}
+Sign : [Stop, Give(Nat)]
+size : Light -> Nat
+size(light) -> light == Stop then 1 else 2
+main!(h) -> h.exit!(U8.wrap(size(Go(1))))
+# file: lib.fn
+export {Light.*}
+Light : [Stop, Go(Nat)]

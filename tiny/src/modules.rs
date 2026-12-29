@@ -1,10 +1,9 @@
-//! Load each sibling once. Link imports after indexing every module so
-//! cycles can refer to functions whose bodies have not yet been read.
+//! Load each sibling once, and index it after the files that it imports.
 use crate::{
     Diagnostic, Emitter, Target,
     check::{RECORD, Ty},
     front,
-    index::{Index, Prelude, index},
+    index::{Index, Prelude, SCHEMA, index},
     standard::{EXPORTS, MODULES, module},
 };
 use faun_diagnostics::Source;
@@ -67,6 +66,9 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         package.add(Cow::Owned(text))?;
     }
+    if package.files.len() > 1 {
+        package.sort()?;
+    }
     package.read_library();
     Ok(package)
 }
@@ -81,6 +83,44 @@ impl<'a> Package<'a> {
             return result;
         }
         compile(&self.index(true)?, target)
+    }
+
+    /// Put each file after those that it imports, which leaves the main file last.
+    fn sort(&mut self) -> Result<()> {
+        let mut order = Vec::new();
+        self.visit(0, &mut vec![false; self.files.len()], &mut order)?;
+        let mut place = vec![0; order.len()];
+        for (at, &id) in order.iter().enumerate() {
+            place[id] = at;
+        }
+        let files = self.files.drain(..).zip(self.paths.drain(..));
+        let mut files: Vec<_> = place.iter().zip(files).collect();
+        files.sort_unstable_by_key(|f| f.0);
+        (self.files, self.paths) = files.into_iter().map(|f| f.1).unzip();
+        for import in &mut self.imports {
+            (import.0, import.1) = (place[import.0], place[import.1]);
+        }
+        for export in &mut self.exports {
+            export.0 = place[export.0];
+        }
+        for import in &mut self.library_imports {
+            import.0 = place[import.0];
+        }
+        Ok(())
+    }
+
+    fn visit(&self, id: usize, started: &mut [bool], order: &mut Vec<usize>) -> Result<()> {
+        started[id] = true;
+        for &(_, from, name, _) in self.imports.iter().filter(|i| i.0 == id) {
+            if !started[from] {
+                self.visit(from, started, order)?;
+            } else if !order.contains(&from) {
+                let file = source(&self.paths[id], &self.files[id].source);
+                return Err(Diagnostic::new("these imports form a cycle").at(&file, name.0));
+            }
+        }
+        order.push(id);
+        Ok(())
     }
 
     /// Read the library modules that the program uses, and the ones they need.
@@ -219,7 +259,67 @@ impl<'a> Package<'a> {
                 return Err(format!("can't rename {name}").into());
             }
         }
+        for &(_, from, module, item) in self.imports.iter().filter(|i| i.0 == id) {
+            let source: &str = &self.files[id].source;
+            if !item.exported.text(source).starts_with(char::is_uppercase) {
+                continue;
+            }
+            self.import_type(prelude.to_mut(), source, from, item, scopes)
+                .ok_or_else(|| {
+                    let [module, name] = [module, item.exported].map(|n| n.text(source));
+                    let theirs: &str = &self.files[from].source;
+                    let mut exports = self.exports.iter().filter(|e| e.0 == from);
+                    let exported = exports.any(|e| e.1.name.text(theirs) == name);
+                    let problem = if !exported {
+                        "does not export"
+                    } else if item.constructors {
+                        "does not export the constructors of"
+                    } else {
+                        "has an unsupported type"
+                    };
+                    Diagnostic::new(format!("{module} {problem} {name}"))
+                        .at(&self::source(&self.paths[id], source), item.exported.0)
+                })?;
+        }
         Ok(prelude)
+    }
+
+    /// Import a type, a constructor or both. `None` if the file exports neither.
+    fn import_type<'s>(
+        &'s self,
+        prelude: &mut Prelude<'s>,
+        source: &'s str,
+        from: usize,
+        item: Exposure,
+        scopes: &[Index<'s>],
+    ) -> Option<()> {
+        let [name, local] = [item.exported, item.local].map(|n| n.text(source));
+        let first = scopes.iter().take_while(|s| s.library).count();
+        let scope = &scopes[first + from];
+        let mut found = None;
+        for &(_, export) in self.exports.iter().filter(|e| e.0 == from) {
+            let public = export.name.text(scope.source);
+            let own = public == name;
+            if own {
+                found = prelude.share(scope, name, local);
+                let sealed = scope.scalar(name).filter(|_| !export.constructors);
+                prelude.sealed.extend(sealed);
+            }
+            let Some(ty) = scope.scalar(public).filter(|_| export.constructors) else {
+                (!own || !item.constructors).then_some(())?;
+                continue;
+            };
+            let all = scopes.iter().flat_map(|s| &s.constructors);
+            for c in all.filter(|c| c.ty == ty) {
+                if c.name == name {
+                    prelude.constructors.push((local, ty, c.name));
+                    found = Some(());
+                } else if own && item.constructors {
+                    prelude.constructors.push((c.name, ty, c.name));
+                }
+            }
+        }
+        found
     }
 
     /// The index of a library module, or of the built-in types.
@@ -263,15 +363,28 @@ impl<'a> Package<'a> {
 
     /// `general` stores every declared type in the same way.
     pub(super) fn index(&self, general: bool) -> Result<Vec<Index<'_>>> {
-        let general = general || !self.library.is_empty();
-        let (mut scopes, prelude, mut next) = self.library()?;
+        let shares = self.files.len() > 1;
+        let types = self.imports.iter().any(|i| {
+            let source = &self.files[i.0].source;
+            i.3.exported.text(source).starts_with(char::is_uppercase)
+        });
+        let general = general || types || !self.library.is_empty();
+        let (mut scopes, mut prelude, mut next) = self.library()?;
         let first = scopes.len();
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
-            let prelude = self.prelude(id, &scopes, &prelude)?;
+            let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
-            let scope = index(path, &file.source, tokens, parsed, next, general, &prelude)?;
+            let scope = index(path, &file.source, tokens, parsed, next, general, &used)?;
             next = scope.end();
+            if shares {
+                let plain =
+                    |fields: &[(&str, Ty)]| fields.iter().all(|f| !f.0.is_empty() && f.1 < SCHEMA);
+                let records = scope.layouts().filter(|l| plain(l.1));
+                prelude
+                    .records
+                    .extend(records.map(|(t, fields)| (t, fields.to_vec())));
+            }
             scopes.push(scope);
         }
         if scopes.iter().filter(|s| s.data.is_some()).count() > 1 {
@@ -304,6 +417,13 @@ impl<'a> Package<'a> {
         for &(id, export) in &self.exports {
             let scope = &scopes[id];
             let name = export.name.text(scope.source);
+            if name.starts_with(char::is_uppercase) {
+                let mut shared = Prelude::default();
+                shared
+                    .share(scope, name, name)
+                    .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
+                continue;
+            }
             let def = *scope
                 .names
                 .get(name)
@@ -316,6 +436,12 @@ impl<'a> Package<'a> {
             let scope = &mut scopes[id];
             let local = item.local.text(scope.source);
             let name = item.exported.text(scope.source);
+            if name.starts_with(char::is_uppercase) {
+                if scope.declares_type(local) && !scope.prelude.types.iter().all(|t| t.0 != local) {
+                    return Err(scope.at(item.local.0, format!("invalid import {local}")));
+                }
+                continue;
+            }
             let def = *public.get(&(from, name)).ok_or_else(|| {
                 let module = origin.text(scope.source);
                 scope.at(item.exported.0, format!("{module} does not export {name}"))
@@ -334,9 +460,9 @@ fn compile(files: &[Index<'_>], target: &dyn Target) -> Result<Box<dyn Emitter>>
     Ok(emitter)
 }
 
-/// The file that declares `main!`. It follows the library's modules.
-pub(super) fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
-    files.iter().find(|f| !f.library).expect("a main file")
+/// The file that declares `main!`. It follows all the others.
+pub(super) const fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
+    files.last().expect("a main file")
 }
 
 /// Emit every function that the program reaches, and check the syntax of the rest.

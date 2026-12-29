@@ -1,0 +1,31 @@
+# run: 0, 3, 8
+# Two types with a constructor of the same name. Methods use their own.
+Parse : [Failed(Nat), Parsed(Nat, Nat)].(
+  number : Nat -> Parse
+  number(n) -> if n > 5 then Failed(n) else Parsed(n, n * 2)
+
+  map : (Parse, Nat -> Nat) -> Parse
+  map(Failed(n), _) -> Failed(n)
+  map(Parsed(a, b), f) -> Parsed(f(a), b)
+
+  store : Parse -> Store
+  store(Failed(n)) -> Store.Failed(n + 100)
+  store(Parsed(a, b)) -> Stored(a + b)
+)
+
+Store : [Stored(Nat), Failed(Nat)].(
+  total : Store -> Nat
+  total(Stored(n)) -> n
+  total(Failed(n)) -> n * 10
+)
+
+value : Parse -> Nat
+value(Parse.Failed(n)) -> n
+value(Parsed(a, _)) -> a
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(0)
+  found = Parse.number(n).map(|x| x + 1)
+  host.println!("${value(found)} ${found.store().total()} ${Store.Failed(n).total()}")
+  host.exit!(0)
+)

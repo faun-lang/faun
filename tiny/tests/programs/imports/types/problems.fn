@@ -1,0 +1,9 @@
+export {Problem.*, Parsed}
+
+Problem : [Nothing, TooBig(Nat)].(
+  code : Problem -> Nat
+  code(Nothing) -> 0
+  code(TooBig(n)) -> n
+)
+
+Parsed(a) = (a, Problem)

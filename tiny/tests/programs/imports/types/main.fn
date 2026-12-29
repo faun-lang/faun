@@ -1,0 +1,35 @@
+# run: 0, 3, 7
+import shapes {
+  Shape.*, Size, Tile, Stack, On: Over, Named, Outcome, Problem: Trouble, area, grow, read
+}
+
+# The same fields are the same type in every file.
+Pixels = {height: Nat, width: Nat}
+Row = {shape: Shape, tile: Tile}
+
+double : Pixels -> Size
+double({width, height}) -> {width: width * 2, height: height * 2}
+
+label : Named(Nat) -> Str
+label((name, n)) -> "${name}${n}"
+
+checked : Nat -> Result(Nat, Outcome)
+checked(n) -> if n == 0 then Error(Empty) else Ok(n)
+
+code : Trouble -> Nat
+code(trouble) -> trouble.code()
+
+top : Stack(Nat) -> Nat
+top(Over(x, _)) -> x
+top(_) -> 0
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  size = double(grow({width: n, height: 2}))
+  row = {shape: Box(size), tile: Tile.of("t", size)}
+  stack = Stack.Bottom.push(n).push(n + 1)
+  (shape, trouble) = read(n)
+  named = label(("a", n))
+  sides = [row.shape, shape, Dot].map(.sides()).sum()
+  "${area(row.shape)} ${area(shape)} ${sides} ${row.tile.name()} ${stack.depth()} ${top(stack)} ${named} ${checked(n).ok_or(9)} ${code(trouble)}"
+))
