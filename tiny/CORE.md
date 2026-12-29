@@ -24,10 +24,12 @@ older program can keep running.
 
 `build` reads one main file and the sibling files that it imports. It checks
 the syntax of all definitions. After the calls from `main!` it checks unused
-functions whose signatures give all the argument and result types. For
+functions whose signatures give it concrete arguments it can build. For
 `count : List(Nat) -> Nat` it can supply the list parameter itself. The
 checker reuses its SSA buffer for these calls and skips ownership and machine
-code. A callback parameter still needs a caller to supply the function.
+code. A callback, an open record or some tuple layouts still need a caller.
+An unused function with a supported signature can now give an error if
+its body uses a feature outside the native subset.
 
 1. The loader keeps one array of 12-byte tokens per file. The grammar
    reads leading imports and exports, leaving bodies for the index.
@@ -711,7 +713,9 @@ The program reclaims large numbers only when it exits. A loop that
 computes many of them can use a lot of memory.
 
 `Int`, `Nat` and each machine word are separate types, also inside lists and
-records. `2 - 5` is 0 for a `Nat` and -3 for an `Int`. The type of a numeral
+records. For `x = 2` at run time, `x - 5` is 0 for a `Nat` and -3 for an
+`Int`. A difference of two literals, such as `2 - 5`, must fit the type of
+the expression. It needs an `Int` context to give -3. The type of a numeral
 can be decided by a later callee. In [late_integer.fn](tests/programs/basics/late_integer.fn),
 `signed` makes an earlier subtraction signed. For arithmetic in ordinary
 functions the checker waits for the queue to empty before defaulting to
@@ -981,7 +985,13 @@ each `Result` in a record too, as if it were the only member of a tuple.
 `x == y`, `x < y` and `x.hash_into(hasher)` work on numbers, strings, lists,
 tuples, records and data types. The compiler [writes these
 functions](src/front/derive.rs) for each type that a program compares, unless
-the type declares its own.
+the type supplies its own implementation. A declared type needs a
+`compare` signature to derive an order. An anonymous record has no order.
+
+For `Point : {x: Nat, y: Nat}`, the parameter of `x_of(p) -> p.x` takes a
+record. In the block of `Point` the same field read asks for a `Point`.
+A signature can say which one to take in either place. See
+[nominal.fn](tests/programs/data/nominal.fn).
 
 `"${x}"` and `x.inspect()` show the same types in the form of their source, in
 [functions](src/front/inspect.rs) that the compiler also writes. A result, or an
@@ -1027,8 +1037,11 @@ shares them](#who-can-update-a-list).
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](tests/programs/literals/typed.fn). The
 supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
-`F64`, `Str`, lists, records and the program's data types. Effect
-signatures are outside this subset.
+`F64`, `Str`, lists, records and the program's data types. The index checks
+that an effect such as `send!` has a `=>` arrow and that each clause names
+its effect parameters with `!`. Specialization supports only a subset of
+effects. A call that passes a callback on to another effect can still
+leave its arrow unchecked.
 
 When a syntax batch contains the clauses of a function with a supported
 pure signature, the [index](src/index/generic.rs) checks them before
