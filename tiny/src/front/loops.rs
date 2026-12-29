@@ -5,7 +5,7 @@ use crate::check::{
     NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT, TRY_PAIR, TUPLE, Ty,
     Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload, variable,
 };
-use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
+use crate::ssa::{Bin, BlockId, Host, Inst, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
 use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
@@ -409,9 +409,6 @@ impl Front<'_, '_> {
             let (ty, link) = self.with((v, t), new)?;
             self.ssa.refine(old.0, ty);
             let no = self.ssa.start();
-            if self.ssa.loops > 0 && yes.index() + 1 == no.index() && matches!(ty, INTS..=FLAGS) {
-                self.ssa.row_updates += 1;
-            }
             // The update ignores a missing element. Keep both arms in the same register class.
             let missing = self
                 .ssa
@@ -640,7 +637,6 @@ struct Loop {
     record: Option<Ty>,
     output: Option<Val>,
     checkpoint: Option<Val>,
-    rows: Option<(usize, Val, usize)>,
     /// The buffer of standard input and the line that this step reads.
     input: Option<(Val, Val)>,
 }
@@ -822,10 +818,8 @@ impl Front<'_, '_> {
         }
         let dynamic = init.1 == TUPLE || op == TryEach || record.is_some() || stream.is_some();
         let checkpoint = self.restores(base, dynamic).then(|| self.ssa.checkpoint());
-        let rows = self.row_slot(&self.members[base..]).filter(|_| folding);
-        let (header, i) = self.loop_header(base, (bound, zero, stream), rows.is_some(), init);
+        let (header, i) = self.loop_header(base, (bound, zero, stream), init);
         let line = i + 1 + (self.members.len() - base);
-        let rows = rows.map(|slot| (slot, self.ssa.checkpoint(), self.ssa.row_updates));
         let acc = if record.is_some() {
             (Val::new(base), TUPLE)
         } else if self.members.len() == base + 1 {
@@ -842,7 +836,6 @@ impl Front<'_, '_> {
             record,
             output,
             checkpoint,
-            rows,
             input: stream.map(|s| (s, line)),
         })
     }
@@ -892,32 +885,13 @@ impl Front<'_, '_> {
         dynamic && !linked
     }
 
-    fn row_slot(&self, slots: &[Member]) -> Option<usize> {
-        let (v, slot) = match slots {
-            [x] if x.value.1 == ROWS => (x.value.0, 1),
-            [x, y] if x.value.1 == ROWS && self.scalar(y.value.1) => (x.value.0, 1),
-            [x, y] if y.value.1 == ROWS && self.scalar(x.value.1) => (y.value.0, 2),
-            _ => return None,
-        };
-        empty_rows(self.ssa.ssa(), v).then_some(slot)
-    }
-
     fn loop_header(
         &mut self,
         base: usize,
         (bound, zero, stream): (Val, Val, Option<Val>),
-        rows: bool,
         init: Value,
     ) -> (BlockId, Val) {
         let slots = base..self.members.len();
-        if rows {
-            for k in slots.clone() {
-                let (v, t) = self.members[k].value;
-                if t == ROWS {
-                    self.members[k].value.0 = self.ssa.host(Host::CopyList, &[v], t);
-                }
-            }
-        }
         let line = stream.map(|s| self.next_line(s));
         let start = line.map_or(zero, |l| l.1);
         let carried = self.members[base..].iter().map(|m| m.value);
@@ -1218,7 +1192,7 @@ impl Front<'_, '_> {
                 } else {
                     (zero, zero)
                 };
-                self.restore_fold(body, mark, x, y);
+                self.restore(mark, x, y);
             }
             let args = self.members[next].iter().map(|m| m.value.0).collect();
             self.step(body, args);
@@ -1227,7 +1201,7 @@ impl Front<'_, '_> {
         (!matches!(result.1, PAIR | TRY_PAIR | TUPLE)).then_some(())?;
         let ty = self.state(body.acc, result)?;
         if let Some(mark) = body.checkpoint {
-            self.restore_fold(body, mark, result, (body.zero, U64));
+            self.restore(mark, result, (body.zero, U64));
         }
         self.step(body, vec![result.0]);
         Some((body.acc.0, ty))
@@ -1264,30 +1238,6 @@ impl Front<'_, '_> {
         };
         self.eat(Comma);
         Some((self.finish_fold(&body, result)?, line.0))
-    }
-
-    fn restore_fold(&mut self, body: &Loop, mark: Val, x: Value, y: Value) {
-        let Loop {
-            header, i, rows, ..
-        } = *body;
-        if let Some((slot, step, before)) = rows
-            && let (table, other) = if slot == 1 { (x, y) } else { (y, x) }
-            && self.scalar(other.1)
-            && matches!(item(self.types.layout(table.1)), Some(INTS..=FLAGS))
-            && let updates = self.ssa.row_updates - before
-            && updates > 0
-            && self.ssa.ssa().blocks.len() == header.index() + 2 + 3 * updates
-            && append_rows(self.ssa.edit(), header, i + slot, table.0, mark).is_some()
-        {
-            // The original checkpoint becomes the shape of one numeric list.
-            self.ssa.set_int(mark, 1);
-            self.ssa.host(Host::Restore, &[step, table.0, table.0], U64);
-        } else {
-            if rows.is_some() {
-                self.ssa.edit().blocks[header.index() + 1].code.start += 1;
-            }
-            self.restore(mark, x, y);
-        }
     }
 
     // The type of a loop's state after a step.
@@ -1389,86 +1339,5 @@ impl Front<'_, '_> {
         }
         let (id, t) = self.instance(def, &mut types)?;
         self.invoke(id, t, base)
-    }
-}
-
-// A shallow copy owns every nonempty row when all the rows start empty.
-fn empty_rows(f: &Ssa, v: Val) -> bool {
-    let def = |v| f.code.iter().rev().find(|x| x.0 == v).map(|x| x.1);
-    matches!(def(v), Some(Inst::Host(Host::RepeatWord, a))
-        if matches!(def(f.args(a)[0]), Some(Inst::Literal(i, j)) if i == j))
-}
-
-// Every straight-line update adds three blocks. If those account for
-// the entire body, each read and write uses the same checked index.
-// Prove that the updates form one chain and no old row or table escapes.
-fn append_rows(f: &mut Ssa, header: BlockId, mut table: Val, out: Val, one: Val) -> Option<()> {
-    let start = header.index() + 1;
-    let mut from = f.blocks[start].range().start;
-    let mut edits = Vec::new();
-    for arm in (start + 1..f.blocks.len()).step_by(3) {
-        let yes = &f.blocks[arm];
-        let (
-            End::Jump(_, pass),
-            [
-                (row, Inst::Read(source, _)),
-                middle @ ..,
-                (copy, Inst::Host(Host::CopyList, args)),
-                (new, Inst::Host(Host::Append, append)),
-            ],
-        ) = (yes.end, &f.code[yes.range()])
-        else {
-            return None;
-        };
-        (*source == table
-            && f.args(*args) == [*row]
-            && f.args(*append)[0] == *copy
-            && f.args(pass) == [*new])
-        .then_some(())?;
-        let prefix = &f.code[from..yes.range().start];
-        let unique = |code| unshared(f, code, *row, table);
-        (unique(prefix) && unique(middle) && f.repr[table.index()] == f.repr[out.index()])
-            .then_some(())?;
-        from = f.blocks[arm + 2].range().start + 2;
-        let (next, Inst::Host(Host::SetWord, set)) = f.code[from - 1] else {
-            return None;
-        };
-        edits.push((table, *append, pass, set));
-        table = next;
-    }
-    (out == table && from == f.code.len()).then_some(())?;
-    apply_row_edits(f, start, edits, one);
-    Some(())
-}
-
-fn unshared(f: &Ssa, code: &[(Val, Inst)], row: Val, table: Val) -> bool {
-    let layout = f.repr[table.index()];
-    code.iter().all(|&(_, op)| {
-        let mut shared = false;
-        if !matches!(op, Inst::Length(_)) {
-            op.inputs(&f.operands, |v| {
-                shared |= v == row || f.repr.get(v.index()) == Some(&layout);
-            });
-        }
-        !shared
-    })
-}
-
-fn apply_row_edits(f: &mut Ssa, start: usize, edits: Vec<(Val, Args, Args, Args)>, one: Val) {
-    // Keep only the changed rows at this iteration's checkpoint. Reuse the
-    // two calls in the success arm and drop the outer copy at each join.
-    for (i, (old, append, pass, set)) in edits.into_iter().enumerate() {
-        let yes = start + 3 * i + 1;
-        let arm = f.blocks[yes].range();
-        let k = arm.end - 2;
-        f.operands[append.range().start] = f.code[arm.start].0;
-        f.code[k].1 = Inst::Host(Host::Append, append);
-        let row = f.code[k].0;
-        f.operands[pass.range().start] = row;
-        let args = f.arguments([row, one]);
-        f.code[k + 1].1 = Inst::Host(Host::Keep, args);
-        f.repr[f.code[k + 1].0.index()] = Repr::of(U64);
-        f.blocks[yes + 2].code.start += 1;
-        f.operands[set.range().start] = old;
     }
 }

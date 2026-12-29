@@ -22,8 +22,6 @@ pub(crate) struct Builder {
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     edits: owned::Edits,
-    /// Checked row updates whose callback stays in the success block.
-    pub(crate) row_updates: usize,
     /// Whether the program has a recursive type.
     pub(crate) trees: bool,
     /// Loops around the current block.
@@ -91,7 +89,6 @@ impl Builder {
         self.open.clear();
         self.records.clear();
         self.needed = 0;
-        self.row_updates = 0;
         self.arithmetic = 0;
         self.loops = 0;
         self.suffixes = false;
@@ -510,11 +507,6 @@ impl Builder {
                 }
             }
         }
-    }
-
-    pub(crate) fn set_int(&mut self, v: Val, n: i64) {
-        let slot = self.ssa.code.iter_mut().rev().find(|c| c.0 == v);
-        slot.expect("a number").1 = Inst::Num(n);
     }
 
     /// Remove a value from the end of the block before `header`.
