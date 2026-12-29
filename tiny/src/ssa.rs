@@ -146,8 +146,6 @@ pub struct Ssa {
     /// The representation of each value, by its number.
     pub repr: Vec<Repr>,
     pub blocks: Vec<Block>,
-    /// Forward jumps that can borrow arguments, grouped by destination.
-    pub(crate) joins: Vec<BlockId>,
     /// The instructions of every block, each with the value it defines.
     pub code: Vec<(Val, Inst)>,
     /// Calls and instructions that may read a pointer from another owner.

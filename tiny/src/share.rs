@@ -11,7 +11,7 @@ use crate::{
     front::loops::item,
     ssa::{Args, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide},
 };
-use std::{cell::Cell, ops::Range};
+use std::ops::Range;
 
 /// Where a value has its bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,13 +174,6 @@ fn calls(ssa: &Ssa) -> impl Iterator<Item = (FunId, Args)> {
         })
 }
 
-fn edge(ssa: &Ssa, from: BlockId) -> (BlockId, Args) {
-    let End::Jump(to, args) = ssa.blocks[from.index()].end else {
-        unreachable!()
-    };
-    (to, args)
-}
-
 /// Only a few values are usually live, even in a large function.
 #[derive(Default)]
 struct Set(Vec<Val>);
@@ -250,12 +243,11 @@ impl Live {
     }
 }
 
-/// Five masks for 64 values. The builder already indexed reads and jumps.
+/// Four masks for 64 values. The builder already indexed reads and jumps.
 #[derive(Default)]
 struct Group {
     literals: u64,
     reads: u64,
-    borrowed: u64,
     foreign: u64,
     moved: u64,
 }
@@ -281,10 +273,6 @@ struct Found {
 impl Found {
     fn literal(&self, v: Val) -> bool {
         self.groups[v.index() / 64].literals & v.bit() != 0
-    }
-
-    fn borrowed(&self, v: Val) -> bool {
-        self.groups[v.index() / 64].borrowed & v.bit() != 0
     }
 
     fn reset(&mut self, ssa: &mut Ssa, layouts: &Layouts) {
@@ -313,12 +301,6 @@ impl Found {
             false
         });
         ssa.sources.sort_unstable_by_key(|&at| ssa.code[wide(at)].0);
-        for &from in &ssa.joins {
-            let (join, _) = edge(ssa, from);
-            for p in ssa.blocks[join.index()].params().filter(|&v| pointer(v)) {
-                self.groups[p.index() / 64].borrowed |= p.bit();
-            }
-        }
         if self.before.len() < ssa.blocks.len() {
             self.before.resize_with(ssa.blocks.len(), Default::default);
         }
@@ -335,10 +317,6 @@ struct Scan<'p, 's> {
     mask: u128,
     /// The parameters that this pass didn't take.
     kept: u128,
-    /// Whether something in this pass depends on what a reader reads.
-    joined: Cell<bool>,
-    /// Whether nothing depended on the readers that this pass removed.
-    settled: bool,
 }
 
 impl<'p, 's> Scan<'p, 's> {
@@ -355,8 +333,6 @@ impl<'p, 's> Scan<'p, 's> {
             live,
             mask: 0,
             kept: 0,
-            joined: Cell::default(),
-            settled: true,
         };
         loop {
             scan.ssa.repr.truncate(sizes.0);
@@ -365,7 +341,7 @@ impl<'p, 's> Scan<'p, 's> {
             if matches!(scan.program.modes[scan.id], Mode::Assumed) {
                 scan.mask = u128::MAX;
             }
-            if scan.settled && scan.mask & scan.kept == 0 {
+            if scan.mask & scan.kept == 0 {
                 break;
             }
         }
@@ -430,10 +406,8 @@ impl<'p, 's> Scan<'p, 's> {
     /// Find what to mark.
     fn function(&mut self) {
         self.kept = 0;
-        self.joined.set(false);
         self.found.edits.clear();
         self.found.saved.clear();
-        self.settled = true;
         for i in (0..self.ssa.blocks.len()).rev() {
             self.found.before[i].1 = self.found.edits.len();
             let block = self.ssa.blocks[i].clone();
@@ -492,8 +466,7 @@ impl<'p, 's> Scan<'p, 's> {
                     self.repeated(&mut live, to.index(), i);
                     self.live = live;
                 }
-                let first = Val::new(wide(self.ssa.blocks[to.index()].params.start));
-                self.call(at, args, |found, i| !found.borrowed(first + i));
+                self.give_all(at, args, Use::Give);
             }
         }
     }
@@ -569,40 +542,10 @@ impl<'p, 's> Scan<'p, 's> {
         let (first, left, _) = self.path(a);
         let (second, right, _) = self.path(b);
         if first == second {
-            return self.compare_paths(a, b, left, right);
+            self.compare_paths(a, b, left, right)
+        } else {
+            (false, false)
         }
-        let meets = |root: Val, depth: usize, other: Val| {
-            let mut found = (false, false);
-            if !self.found.borrowed(root) {
-                return found;
-            }
-            let start = self.ssa.joins.partition_point(|&from| {
-                let (join, _) = edge(self.ssa, from);
-                wide(self.ssa.blocks[join.index()].params.end) <= root.index()
-            });
-            let jumps = &self.ssa.joins[start..];
-            let (join, _) = edge(self.ssa, jumps[0]);
-            let index = root.index() - wide(self.ssa.blocks[join.index()].params.start);
-            for &from in jumps {
-                let (to, args) = edge(self.ssa, from);
-                if to != join {
-                    break;
-                }
-                let x = self.ssa.args(args)[index];
-                if !self.tracked(x) {
-                    continue;
-                }
-                let (outside, within) = self.relation(x, other);
-                let either = depth != 0 && (outside || within);
-                found = (found.0 || outside || either, found.1 || within || either);
-            }
-            found
-        };
-        let (x, y) = (meets(first, left, b), meets(second, right, a));
-        let found = (x.0 || y.1, x.1 || y.0);
-        self.joined
-            .set(self.joined.get() || found != (false, false));
-        found
     }
 
     /// Whether later code can reach a value through another one, and the
@@ -643,14 +586,7 @@ impl<'p, 's> Scan<'p, 's> {
         }
         let wanted = !item && (how == Use::Give || v == root);
         if root.index() >= self.ssa.arity() {
-            let reads = g.borrowed & root.bit() != 0;
-            if reads && wanted {
-                g.borrowed &= !root.bit();
-                self.settled &= !self.joined.get();
-            } else if reads {
-                self.joined.set(true);
-            }
-            return wanted || !reads;
+            return true;
         }
         if wanted && root.index() < 128 {
             self.mask |= 1 << root.index();
@@ -733,7 +669,7 @@ impl<'p, 's> Scan<'p, 's> {
                 } else {
                     self.program.mask(f.index())
                 };
-                self.call(j, args, |_, i| takes(mask, i));
+                self.call(j, args, |i| takes(mask, i));
             }
             Inst::Host(op, args) => self.host(j, v, op, args),
             _ => {}
@@ -745,14 +681,14 @@ impl<'p, 's> Scan<'p, 's> {
         g.moved |= g.reads & v.bit();
     }
 
-    fn call(&mut self, j: usize, args: Args, given: impl Fn(&Found, usize) -> bool) {
+    fn call(&mut self, j: usize, args: Args, given: impl Fn(usize) -> bool) {
         for (i, at) in args.range().enumerate() {
-            if !given(&self.found, i) {
+            if !given(i) {
                 self.borrow(self.ssa.operands[at]);
             }
         }
         for (i, at) in args.range().enumerate().rev() {
-            if given(&self.found, i) {
+            if given(i) {
                 self.give(j, self.ssa.operands[at], Use::Give);
             }
         }
@@ -786,7 +722,7 @@ impl<'p, 's> Scan<'p, 's> {
             Host::RepeatWord => self.share(j, list, Val::NONE),
             _ => {}
         }
-        let given = move |_: &Found, i| match op {
+        let given = move |i| match op {
             Host::Append | Host::FromAscii => true,
             Host::SetWord => i != 1,
             Host::Swap | Host::Suffix | Host::Cons => i == 0,

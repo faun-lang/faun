@@ -80,7 +80,6 @@ impl Builder {
         let ssa = &mut self.ssa;
         ssa.repr.clear();
         ssa.blocks.clear();
-        ssa.joins.clear();
         ssa.code.clear();
         ssa.sources.clear();
         ssa.operands.clear();
@@ -611,14 +610,6 @@ impl Builder {
         let left = no.index() - 1;
         self.ssa.blocks[left].end = End::Jump(join, a);
         self.ssa.blocks[right].end = End::Jump(join, b);
-        self.incoming(join, &[BlockId::new(left), BlockId::new(right)]);
-    }
-
-    fn incoming(&mut self, join: BlockId, exits: &[BlockId]) {
-        let mut params = self.ssa.blocks[join.index()].params();
-        if params.any(|p| !scalar(self.ssa.repr[p.index()].ty())) {
-            self.ssa.joins.extend_from_slice(exits);
-        }
     }
 
     /// The block that the next instruction goes to.
@@ -693,7 +684,6 @@ impl Builder {
             };
             *to = join;
         }
-        self.incoming(join, exits);
         result
     }
 
