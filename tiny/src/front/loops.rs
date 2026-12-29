@@ -566,7 +566,7 @@ impl Front<'_, '_> {
             return self.compare_item(v, ty, at, bound, next);
         }
         if self.peek_method(ty::RESULT) != Some(OkOr) {
-            return self.found_item((v, t), at, bound);
+            return self.found_item((v, t), at, bound, op);
         }
         self.expect_method(ty::RESULT, OkOr)?;
         let start = self.ssa.ssa().repr.len();
@@ -591,7 +591,7 @@ impl Front<'_, '_> {
     }
 
     /// The item at an index as a result.
-    fn found_item(&mut self, list: Value, at: Val, bound: Val) -> Option<Value> {
+    fn found_item(&mut self, list: Value, at: Val, bound: Val, op: Op) -> Option<Value> {
         // Only a fallback says what an empty list would hold.
         (list.1 != EMPTY).then_some(())?;
         let test = self.ssa.binary(Bin::Lt, at, bound, BOOL);
@@ -599,8 +599,8 @@ impl Front<'_, '_> {
         let item = self.read(list, at)?;
         let found = self.succeed(item, FAILED)?;
         let no = self.ssa.start();
-        let missing = self.missing();
-        self.join(test, (yes, found), (no, missing))
+        let error = self.known_error(if op == Get { "OutOfBounds" } else { "Empty" });
+        self.join(test, (yes, found), (no, error))
     }
 
     fn compare_item(&mut self, v: Val, ty: Ty, at: Val, bound: Val, next: u16) -> Option<Value> {
@@ -772,7 +772,7 @@ impl Front<'_, '_> {
     ) -> Option<(Op, Value, Option<Val>)> {
         let mut wanted = None;
         let init = match op {
-            FindIndex => (self.ssa.bind(Inst::Num(-1), TRY_NAT), TRY_NAT),
+            FindIndex => (self.known_error("Missing").0, TRY_NAT),
             Contains => {
                 self.types.scalar(ty)?;
                 wanted = Some(self.typed(ty, next)?);
@@ -806,8 +806,7 @@ impl Front<'_, '_> {
 
     /// Whether a loop needs a place for the error that stops it. Add the place.
     fn keeps_error(&mut self, op: Op) -> Option<bool> {
-        let (named, valued) = self.errors;
-        let keeps = valued && op == TryFold || (named || valued) && op == Attempt;
+        let keeps = self.valued && op == TryFold || op == Attempt;
         if keeps {
             let value = self.missing();
             let value = self.boxed(value)?;

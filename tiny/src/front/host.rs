@@ -183,7 +183,7 @@ impl Front<'_, '_> {
         self.ssa.select(v, yes, no, TEXT)
     }
 
-    fn interpolation(&mut self, v: Val, t: Ty, direct: bool) -> Option<Val> {
+    pub(super) fn interpolation(&mut self, v: Val, t: Ty, direct: bool) -> Option<Val> {
         let print = match t {
             TEXT => Host::WriteBytes,
             U64 | U32 | U16 | U8 => Host::PrintWord,
@@ -260,6 +260,7 @@ impl Front<'_, '_> {
             _ => return None,
         };
         self.end_args()?;
+        self.unnamed((false, true))?;
         let yes = self.ssa.start();
         let known = self.known.len();
         let value = self.boxed(value)?;

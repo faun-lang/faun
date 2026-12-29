@@ -1,0 +1,13 @@
+# count: 0, 1, 5
+main!(host) -> (
+  n = host.args!().size()
+  x = 2 - Int.of_nat(n) * 9223372036854775807
+  texts = [x, 0 - x, 0].map(Int.inspect)
+  joined = texts.join(",")
+  list = [x, -1].map(.inspect()).join(" ")
+  host.println!("${x.inspect()} ${joined} ${list} ${size(x)} ${x.is_negative()}")
+  host.exit!(0)
+)
+
+size : Int -> Nat
+size(x) -> Int.inspect(x).size()

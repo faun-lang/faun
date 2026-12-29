@@ -1,0 +1,43 @@
+# count: 0, 1, 7, 9
+# `item` has no signature, so none lists its two errors together.
+main!(host) -> (
+  n = host.args!().size()
+  found = item([10, 20], n)
+  late = found is Error(Late)
+  outside = found is Error(OutOfBounds)
+  same = found == Error(Late)
+  byte = small("${n}00") is (
+    Ok(b) then "${b}"
+    Error(TooBig) then "too big"
+    Error(Malformed) then "malformed"
+  )
+  whole = Str.from_utf8([97, U8.wrap(n * 30)]) is (
+    Ok(s) then "${s.size()}"
+    Error(NotUtf8) then "not UTF-8"
+  )
+  first = [n].drop(n) is (
+    [] then "none"
+    [_, *] then "some"
+  )
+  negative = Nat.from_int(3 - Int.of_nat(n)) is Error(Negative)
+  place = [1, 7].find_index(|x| x == n) is Error(Missing)
+  empty = [1].drop(n).first() is Error(Empty)
+  host.println!("${late} ${outside} ${same} ${byte} ${whole} ${first}")
+  host.println!("${negative} ${place} ${empty}")
+  host.exit!(0)
+)
+
+small : Str -> Result(Nat, [Malformed, TooBig])
+small(text) -> (
+  n = Nat.from_str(text)?
+  if n < 256 then Ok(n) else Error(TooBig)
+)
+
+step : Nat -> Result(Nat, [Late])
+step(n) -> if n > 8 then Error(Late) else Ok(n)
+
+item(items, n) -> (
+  at = step(n)?
+  found = items.get(at)?
+  Ok(found + 1)
+)

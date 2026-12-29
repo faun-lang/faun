@@ -380,10 +380,10 @@ fn shapes<'a>(rows: &[Row<'a>]) -> BTreeSet<Vec<&'a str>> {
     shapes
 }
 
-/// The error tags in the signatures of the library, and whether each always
-/// comes without others.
+/// The error tags in the signatures of the library, and whether reading the
+/// input can return each.
 fn tags<'a>(rows: &[Row<'a>]) -> BTreeMap<&'a str, bool> {
-    fn add<'a>(file: &'a File, id: TypeId, tags: &mut BTreeMap<&'a str, bool>) {
+    fn add<'a>(file: &'a File, id: TypeId, host: bool, tags: &mut BTreeMap<&'a str, bool>) {
         let tree = &file.ast.tree;
         let Type::Named { arguments, .. } = tree[id] else {
             return;
@@ -391,19 +391,19 @@ fn tags<'a>(rows: &[Row<'a>]) -> BTreeMap<&'a str, bool> {
         for &t in &tree[arguments] {
             if let Type::Variants { constructors, .. } = tree[t] {
                 for c in &tree[constructors] {
-                    let alone = constructors.len() == 1;
-                    *tags.entry(c.name.text(&file.text)).or_insert(true) &= alone;
+                    *tags.entry(c.name.text(&file.text)).or_default() |= host;
                 }
             }
-            add(file, t, tags);
+            add(file, t, host, tags);
         }
     }
     let mut tags = BTreeMap::new();
     for row in rows {
         if let Some(sig) = row.signature
-            && (sig.ty.arrow() == Arrow::Pure || row.op.is_some())
+            && let host = sig.ty.arrow() != Arrow::Pure
+            && (!host || row.op.is_some())
         {
-            add(row.file, sig.ty.result, &mut tags);
+            add(row.file, sig.ty.result, host, &mut tags);
         }
     }
     tags
