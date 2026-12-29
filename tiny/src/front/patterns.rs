@@ -86,7 +86,7 @@ impl Front<'_, '_> {
             } else {
                 self.like(x, item)?
             };
-            let (x, u) = self.boxed((x, u))?;
+            let (x, u) = self.stored((x, u))?;
             let u = self.types.root(u);
             if self.inputs.len() == base {
                 item = u;

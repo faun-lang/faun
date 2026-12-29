@@ -60,7 +60,8 @@ impl Front<'_, '_> {
         }
         let ty = self.item(v, t)?;
         let x = self.ssa.read(v, at, ty);
-        Some(self.with_items(x, ty, self.link(v)))
+        let x = self.with_items(x, ty, self.link(v));
+        self.loaded(x)
     }
 
     fn index(&mut self, next: u16) -> Option<Val> {
@@ -161,11 +162,17 @@ impl Front<'_, '_> {
         let u = self.types.root(u);
         let ty = self.types.common(t, u)?;
         let Some((_, layers)) = inner(ty) else {
+            for link in [self.link(value), other] {
+                if ty == TEXTS && !matches!(self.types.root(link), NUM | TEXTS) {
+                    self.types.unify(link, TEXT)?;
+                }
+            }
             return Some((ty, ty));
         };
         let known = |list, link| match list {
             INTS..=END_LIST if link == NUM => leaf(list),
-            INTS..=END_LIST => link,
+            // What was read from a list that starts empty also decides its items.
+            INTS..=END_LIST | EMPTY => link,
             _ => NUM,
         };
         let link = match (known(u, self.link(value)), known(t, other)) {
@@ -193,7 +200,13 @@ impl Front<'_, '_> {
     /// The element type after including x, and its leaf constraint.
     fn with(&mut self, (v, t): Value, x: Value) -> Option<(Ty, Ty)> {
         if t == EMPTY {
-            return Some((x.1, self.link(x.0)));
+            let link = self.link(x.0);
+            let leaf = if inner(x.1).is_some() { link } else { x.1 };
+            let leaf = self.types.open(leaf);
+            // A later item has to have the same type.
+            let first = *self.lists.entry(v).or_default().item.get_or_insert(leaf);
+            self.types.unify(first, leaf)?;
+            return Some((x.1, link));
         }
         let ty = self.item(v, t)?;
         self.lists(x, ty, self.link(v))
@@ -207,7 +220,7 @@ impl Front<'_, '_> {
         }
         (op == Repeat).then_some(())?;
         let v = self.expr(next)?;
-        let (v, t) = self.boxed(v)?;
+        let (v, t) = self.stored(v)?;
         self.eat(Comma)?;
         let n = self.typed(NAT, next)?;
         self.end_args()?;
@@ -228,7 +241,10 @@ impl Front<'_, '_> {
         }
         if let Some(op) = entry.op
             && (self.types.root(v.1) != EMPTY
-                || matches!(op, Append | Concat | Map | KeepIf | KeepWhile | Sum | Fold))
+                || matches!(
+                    op,
+                    Append | Concat | Map | KeepIf | KeepWhile | Sum | Fold | Get | First | Last
+                ))
         {
             return self.sequence_call(v, op, next);
         }
@@ -246,6 +262,7 @@ impl Front<'_, '_> {
         let ty = match op {
             Times => NAT, // The receiver counts the steps.
             Append if t == EMPTY => return self.extend_or_swap(xs, op, next),
+            Get | First | Last if t == EMPTY => NUM, // The fallback decides it.
             Keep | Drop | Slice | SplitAt | Concat => return self.sublist(xs, op, next),
             _ => self.item(v, t)?,
         };
@@ -375,7 +392,7 @@ impl Front<'_, '_> {
             let ty = self.item(v, t)?;
             x = self.like(x, ty)?;
         }
-        self.boxed(x)
+        self.stored(x)
     }
 
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
@@ -428,7 +445,6 @@ impl Front<'_, '_> {
 
     fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
         let bound = match t {
-            EMPTY => self.ssa.int(0),
             RANGE | NAT => v,
             _ => self.bound(v),
         };
@@ -562,11 +578,14 @@ impl Front<'_, '_> {
                 s.read(v, at, ty)
             }
         });
-        Some(self.with_items(val, ty, link))
+        let value = self.with_items(val, ty, link);
+        self.loaded(value)
     }
 
     /// The item at an index as a result.
     fn found_item(&mut self, list: Value, at: Val, bound: Val) -> Option<Value> {
+        // Only a fallback says what an empty list would hold.
+        (list.1 != EMPTY).then_some(())?;
         let test = self.ssa.binary(Bin::Lt, at, bound, BOOL);
         let yes = self.ssa.start();
         let item = self.read(list, at)?;
@@ -643,7 +662,7 @@ impl Front<'_, '_> {
         let acc = self.loop_value(&body);
         let x = self.loop_item(input, op, body.i)?;
         if input.collect {
-            let x = self.boxed(x)?;
+            let x = self.stored(x)?;
             return self.finish_fusion(&body, x, Map, vec![]);
         }
         match op {
@@ -934,7 +953,7 @@ impl Front<'_, '_> {
             let offset = self.ssa.binary(Bin::Mul, i, width, U64);
             let block = self.ssa.host(Host::Sublist, &[v, offset, width], t);
             self.with_items(block, t, self.link(v))
-        } else if matches!(t, NAT | EMPTY) {
+        } else if t == NAT {
             (at, NAT)
         } else {
             self.read((v, t), at)?
@@ -989,7 +1008,7 @@ impl Front<'_, '_> {
         let x = if op == Sum {
             (x.0, ty)
         } else {
-            self.boxed((x.0, ty))?
+            self.stored((x.0, ty))?
         };
         self.finish_fusion(body, x, op, filters)
     }
@@ -1098,7 +1117,7 @@ impl Front<'_, '_> {
         let test = self.succeeds(v, true);
         let yes = self.ssa.start();
         let value = self.success((v, t))?;
-        let value = self.boxed(value)?;
+        let value = self.stored(value)?;
         self.ssa.store(dst, body.i, value.0);
         let no = self.ssa.start();
         let length = self.ssa.int(-1);
@@ -1143,7 +1162,7 @@ impl Front<'_, '_> {
         if op == MapWithState {
             (result.1 == PAIR).then_some(())?;
             let (state, value) = self.parts(result.0);
-            let value = self.boxed(value)?;
+            let value = self.stored(value)?;
             let ty = self.state(body.acc, state)?;
             self.ssa.store(dst, body.i, value.0);
             let (_, list) = self.list_with(dst, value)?;
@@ -1155,7 +1174,11 @@ impl Front<'_, '_> {
             self.ssa.loop_end(body.header, body.i, [state.0]);
             return self.pair((body.i + 1, ty), (dst, list));
         }
-        let result = self.boxed(result)?;
+        let result = if op == RunningFold {
+            self.boxed(result)? // It's also the next state.
+        } else {
+            self.stored(result)?
+        };
         let mut ty = self.types.root(result.1);
         self.ssa.store(dst, body.i, result.0);
         if op == RunningFold {

@@ -49,6 +49,24 @@ impl Front<'_, '_> {
         self.construct_tuple(&fields)
     }
 
+    /// An item in a list. A result goes in a tuple with one member, which no
+    /// program can write.
+    pub(super) fn stored(&mut self, value: Value) -> Option<Value> {
+        let value = self.boxed(value)?;
+        if self.is_result(value.1) {
+            return self.construct_tuple(&[value]);
+        }
+        Some(value)
+    }
+
+    /// The value of an item that `stored` made.
+    pub(super) fn loaded(&mut self, value: Value) -> Option<Value> {
+        if self.width(value.1) == Some(1) {
+            return self.members_of(value)?.pop();
+        }
+        Some(value)
+    }
+
     pub(super) fn construct_tuple(&mut self, fields: &[Value]) -> Option<Value> {
         if self.data.is_some() && !fields.is_empty() {
             return self.types.fail("a counted tree can't be in a tuple");

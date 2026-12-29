@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn keep_length_facts_after_releasing_the_callee() {
-        for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 0))] {
+        for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 1))] {
             let path = format!(
                 "{}/tests/programs/literals/{name}.fn",
                 env!("CARGO_MANIFEST_DIR")

@@ -314,7 +314,8 @@ impl Program {
                 let t = f.ty(list);
                 let t = payload(t).unwrap_or(t);
                 let list = if t == TEXT { BYTES } else { t };
-                is(at, INDEX) && item(list).is_some_and(|t| is(v, t))
+                // The items of a list that starts empty can have any type.
+                is(at, INDEX) && (list == EMPTY || item(list).is_some_and(|t| is(v, t)))
             }
             Inst::Store(to, at, x) => {
                 // Slot -1 is the length. A record's fields have their own types.
