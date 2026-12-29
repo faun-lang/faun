@@ -66,8 +66,22 @@ COLD u64 write_to(u64 file, const u8 *bytes, u64 size) {
   return 0;
 }
 
-COLD u64 write_all(const u8 *bytes, u64 size) {
-  if (write_to(1, bytes, size)) failed();
+ROUTINE u64 flush(Heap *h) {
+  u64 size = h->printed;
+  h->printed = 0;
+  if (write_to(1, (u8 *)h + OUTPUT, size)) failed();
+  return 0;
+}
+
+// Add bytes to the output.
+COLD u64 write_all(Heap *h, const u8 *bytes, u64 size) {
+  if (size > OUTPUT_MAX - h->printed) flush(h);
+  if (size > OUTPUT_MAX) {
+    if (write_to(1, bytes, size)) failed();
+    return 0;
+  }
+  copy((u8 *)h + OUTPUT + h->printed, bytes, size);
+  h->printed += size;
   return 0;
 }
 

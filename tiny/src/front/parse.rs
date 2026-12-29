@@ -794,7 +794,8 @@ impl<'a> Front<'a, '_> {
                 self.expect_method(ty::STDOUT, Op::Write)?;
                 let bytes = self.typed(BYTES, next)?;
                 self.end_args()?;
-                return Some((self.ssa.host(Host::WriteBytes, &[bytes], U64), U64));
+                self.ssa.host(Host::WriteBytes, &[bytes], U64);
+                return Some((self.flush(), U64));
             }
             let op = self.method(ty::HOST)?;
             if op != Op::Args {

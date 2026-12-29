@@ -476,6 +476,7 @@ routines! {
     RepeatWord(ITEM, INDEX) -> LIST,
     Flatten(ANY) -> LIST,
     WriteBytes(BYTES) -> U64,
+    Flush() -> U64,
     Array(INDEX, INDEX) -> LIST,
     Cons(ITEM, LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,

@@ -9,7 +9,7 @@ ROUTINE Heap *start(u64 *arguments) {
   u64 argc = arguments[0];
   char **argv = (char **)(arguments + 1);
 #endif
-  u8 *stack = map(STACK + (1 << 20), NORESERVE);
+  u8 *stack = map(STACK + OUTPUT + OUTPUT_MAX, NORESERVE);
   call(MPROTECT, (u64)stack, PAGE, 0, 0);
   Heap *h = (Heap *)(stack + STACK);
   h->argc = argc;

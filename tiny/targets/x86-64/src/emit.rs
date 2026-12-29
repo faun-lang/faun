@@ -33,7 +33,7 @@ const LESS_EQUAL: u8 = 14;
 const RESULT: u8 = RAX;
 const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 4;
+const HEAP_WORDS: i32 = 5;
 
 // In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
@@ -91,6 +91,10 @@ impl Code {
     fn startup(&mut self) {
         self.put([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
         self.external(0xe8, 0);
+        // Reserve 64 KiB for printed text, and store the address of its length.
+        self.put([0x49, 0x89, 0x67, 0xd8]); // mov [r15-40],rsp
+        self.put([0x6a, 0]);
+        self.put([0x48, 0x81, 0xec, 0, 0, 1, 0]); // sub rsp,65536
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
             self.put([0x50]); // push rax

@@ -36,9 +36,12 @@ typedef struct Heap {
   u64 *cursor, *limit;            // room for small blocks
   u64 mapped;                     // bytes of room so far
   u64 constants;                  // how many have a result
+  u64 printed;                    // bytes of output to write
 } Heap;
 
 #define GLOBALS (1 << 14)  // the results of constants
+#define OUTPUT (1 << 20)   // text that a call has printed so far
+#define OUTPUT_MAX (1 << 16)
 _Static_assert(__builtin_offsetof(Heap, argc) == 0, "ARGC in runtime.rs");
 _Static_assert(sizeof(Heap) <= GLOBALS, "the heap's state fits");
 

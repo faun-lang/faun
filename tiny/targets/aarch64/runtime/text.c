@@ -9,18 +9,18 @@ ROUTINE u64 *number_text(Heap *h, u64 number, u64 exact) {
 
 ROUTINE u64 print_word(Heap *h, u64 word) {
   u8 buffer[24], *end = buffer + sizeof buffer, *at = write_word(end, word);
-  return write_all(at, end - at);
+  return write_all(h, at, end - at);
 }
 
 ROUTINE u64 print_int(Heap *h, u64 number) {
   u64 *scratch = NULL;
   u8 buffer[24], *end = buffer + sizeof buffer, *at = write_number(h, number, &end, &scratch);
-  u64 status = write_all(at, end - at);
+  u64 status = write_all(h, at, end - at);
   if (scratch) discard(h, scratch);
   return status;
 }
 
-ROUTINE u64 write_bytes(Heap *h, u64 *text) { return write_all((u8 *)(text + 1), *text); }
+ROUTINE u64 write_bytes(Heap *h, u64 *text) { return write_all(h, (u8 *)(text + 1), *text); }
 
 // Write to standard error, and return the status for the program to exit with.
 ROUTINE u64 report_error(Heap *h, u64 *text) { return 1 + write_to(2, (u8 *)(text + 1), *text); }
@@ -87,7 +87,7 @@ static u8 *write_fixed(u8 *at, u64 bits, i64 places) {
 
 ROUTINE u64 print_fixed(Heap *h, u64 bits, i64 places) {
   u8 buffer[2048], *end = buffer + sizeof buffer, *at = write_fixed(end, bits, places);
-  return write_all(at, end - at);
+  return write_all(h, at, end - at);
 }
 
 ROUTINE u64 *fixed_text(Heap *h, u64 bits, i64 places) {
@@ -199,6 +199,7 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
   u64 *line = array(h, 0, 1);
   while (1) {
     if (input->next == input->end) {
+      flush(h);  // Reading can wait, so the output so far has to be there.
       i64 n = read_input(input->bytes, sizeof input->bytes);
       if (n < 0 && input->mode == BYTES) failed();
       if (n < 0) goto error;
