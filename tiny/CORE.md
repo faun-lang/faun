@@ -503,6 +503,15 @@ keeps the arguments alive through the call. The reader needs no counting
 instructions, even at joins and in loops. Once a caller passes ownership
 to an unfinished function, later callers must do the same.
 
+A function can also borrow just some parameters. In
+`grow(xs, ys, n) -> grow(xs, ys.append(xs.size()), n - 1)`, a bit in the
+function's mask says that `xs` stays live through the call. The callee
+uses the same SSA bit for `xs` as for a literal. If the caller gives one
+list to both parameters, it keeps one reference and passes a second for
+`ys`. In a self call the borrowed list must stay in its slot. A tail
+call to an unfinished function can close a cycle, so all parameters
+keep their ordinary ownership in that case.
+
 Inside other functions, the walk can borrow a field or list item up to
 its last read in the same block. When the next counting operation would
 release that item, the walk cancels the release if the parent stays live.

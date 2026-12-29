@@ -23,6 +23,10 @@ fn counted(repr: Repr) -> bool {
     !repr.is_borrowed() && managed(repr.ty())
 }
 
+fn returns(ssa: &Ssa, end: End, v: Val) -> bool {
+    matches!(end, End::Jump(_, a) | End::Return(a) if ssa.args(a).first() == Some(&v))
+}
+
 fn pointers(ssa: &Ssa, v: Val) -> bool {
     let t = ssa.repr[v.index()].ty();
     item(payload(t).unwrap_or(t)).is_some_and(managed)
@@ -136,10 +140,10 @@ impl Program {
                     Inst::Call(f, a) => {
                         let recurse = f.index() == id;
                         let known = self.borrowed.get(f.index()).copied().flatten().unwrap_or(0);
-                        // Keep the tail jump on a possible cycle. A borrowed
-                        // parameter in a self call has to stay in its slot.
-                        if !recurse && known == 0 {
-                            mask = 0;
+                        // A tail call to an unfinished callee can close a cycle.
+                        // Releasing an argument afterwards would lose its tail jump.
+                        if !recurse && known == 0 && returns(ssa, block.end, v) {
+                            return (false, 0);
                         }
                         reader &= recurse || !counts(ssa, v);
                         for (i, &x) in ssa.args(a).iter().enumerate() {
