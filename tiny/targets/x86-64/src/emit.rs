@@ -190,13 +190,14 @@ impl Code {
 
     // Where an item is, once `locate` has run, and its size. Items follow the
     // length word, which has index -1.
-    fn item(&self, list: Val, index: Val) -> (Rm, u8) {
+    fn item(&self, list: Val, index: Val, field: u8) -> (Rm, u8) {
         let size = self.stride(list);
         let list = self.input(list, RAX);
+        let first = 8 + 8 * i32::from(field);
         match self.homes.loc(index) {
             Loc::Num(-1) => (Rm::Mem(list, 0), 8),
-            Loc::Num(n @ 0..1024) => (Rm::Mem(list, 8 + i32::from(size) * n), size),
-            _ => (Rm::Index(list, self.input(index, R14), size, 8), size),
+            Loc::Num(n @ 0..1024) => (Rm::Mem(list, first + i32::from(size) * n), size),
+            _ => (Rm::Index(list, self.input(index, R14), size, first), size),
         }
     }
 
@@ -219,11 +220,11 @@ impl Code {
         }
     }
 
-    fn store(&mut self, list: Val, index: Val, item: Val) {
+    fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
         for input in [list, index, item] {
             self.homes.read(input, 0);
         }
-        let (to, size) = self.item(list, index);
+        let (to, size) = self.item(list, index, i);
         match self.homes.loc(item) {
             Loc::Double(x) => self.sse(0xf2, STORE_DOUBLE, x, to),
             Loc::Reg(r) => self.put_item(r, to, size),

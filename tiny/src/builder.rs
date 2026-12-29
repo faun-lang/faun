@@ -3,7 +3,10 @@
 mod walk;
 
 use crate::{
-    check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, numerals},
+    check::{
+        BOOL, END_RECORDS, LAST, NAT, NUM, PACKED, RECORDS, SMALL, STRIDE, Ty, Types, U64,
+        numerals, payload,
+    },
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 use std::iter::once;
@@ -15,6 +18,10 @@ pub(crate) struct Builder {
     open: Vec<(Val, Ty)>,
     /// Local constructors in value order. Fields live in the SSA operand array.
     records: Vec<Record>,
+    /// The last product of an index and a size, and its block.
+    word: Option<(Val, u8, BlockId, Val)>,
+    /// A list that an operation took, a block after it, and the list's length.
+    pub(crate) taken: Option<(Val, BlockId, Val)>,
     /// How many of them need an address.
     needed: usize,
     /// Values whose exact integer type can change an instruction.
@@ -78,6 +85,8 @@ impl Builder {
         ssa.constant = constant;
         self.open.clear();
         self.records.clear();
+        self.word = None;
+        self.taken = None;
         self.needed = 0;
         self.arithmetic = 0;
         self.loops = 0;
@@ -125,7 +134,28 @@ impl Builder {
             }
             self.open.pop();
         }
+        self.pack(types);
         Some(&mut self.ssa)
+    }
+
+    /// Give the lists of records without pointers their own representation.
+    fn pack(&mut self, types: &Types) {
+        if types.widths.is_empty() {
+            return;
+        }
+        for slot in &mut self.ssa.repr {
+            let ty = slot.ty();
+            if let RECORDS..=END_RECORDS = payload(ty).unwrap_or(ty)
+                && let Some(n) = types.width(payload(ty).unwrap_or(ty) - STRIDE)
+            {
+                let list = Repr::of(PACKED + Ty::from(n));
+                *slot = if slot.is_borrowed() {
+                    list.borrowed()
+                } else {
+                    list
+                };
+            }
+        }
     }
 
     pub(crate) const fn ssa(&self) -> &Ssa {
@@ -170,7 +200,7 @@ impl Builder {
     pub(crate) fn bind(&mut self, inst: Inst, ty: Ty) -> Val {
         // Calls, allocations and control flow use arguments(). A tagged
         // pattern can also read a field through an address.
-        if let Inst::Field(v, _) | Inst::Store(_, _, v) = inst {
+        if let Inst::Field(v, _) | Inst::Store(_, _, v, _) = inst {
             self.require(v);
         }
         let value = self.value(ty);
@@ -221,10 +251,45 @@ impl Builder {
         self.bind(Inst::Field(base, narrow(index)), ty)
     }
     pub(crate) fn read(&mut self, base: Val, index: Val, ty: Ty) -> Val {
-        self.bind(Inst::Read(base, index), ty)
+        self.read_field(base, index, 0, ty)
+    }
+    pub(crate) fn read_field(&mut self, base: Val, index: Val, field: u8, ty: Ty) -> Val {
+        self.bind(Inst::Read(base, index, field), ty)
     }
     pub(crate) fn store(&mut self, base: Val, index: Val, value: Val) -> Val {
-        self.bind(Inst::Store(base, index, value), U64)
+        self.store_field(base, index, 0, value)
+    }
+    pub(crate) fn store_field(&mut self, base: Val, index: Val, field: u8, value: Val) -> Val {
+        self.bind(Inst::Store(base, index, value, field), U64)
+    }
+
+    /// The index of the first word of an item that takes several.
+    pub(crate) fn first_word(&mut self, at: Val, words: u8) -> Val {
+        if words == 1 {
+            return at;
+        }
+        if let Some((x, n, block, first)) = self.word
+            && (x, n, block) == (at, words, self.block())
+        {
+            return first;
+        }
+        let n = i64::from(words);
+        if let Some(&(v, Inst::Num(i))) = self.ssa.code.last()
+            && v == at
+        {
+            return self.int(i * n);
+        }
+        let index = at;
+        let at = if self.ssa.repr[at.index()] == Repr::WORD {
+            at
+        } else {
+            let zero = self.int(0);
+            self.bind(Inst::Binary(Bin::Xor, at, zero), U64)
+        };
+        let n = self.int(n);
+        let first = self.bind(Inst::Binary(Bin::Mul, at, n), U64);
+        self.word = Some((index, words, self.block(), first));
+        first
     }
 
     // Only uses of the whole record need an address. Fields precede
@@ -360,7 +425,7 @@ impl Builder {
 
     /// Turn the code since `mark` into one literal list if it is exactly
     /// the numbers in `values`.
-    pub(crate) fn pack(&mut self, mark: usize, values: &[Val], ty: Ty) -> Option<Val> {
+    pub(crate) fn literals(&mut self, mark: usize, values: &[Val], ty: Ty) -> Option<Val> {
         // A record can have a value number between two literals.
         if self.records.last().is_some_and(|r| wide(r.at) > mark) {
             return None;

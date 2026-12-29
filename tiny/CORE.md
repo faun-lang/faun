@@ -520,7 +520,8 @@ Otherwise an existing pointer stays intact, since splitting it can force
 another allocation on every step. Records with lists or other records
 still cross branches and loop edges by pointer.
 
-A list of records stores one pointer per element. Numeric, Boolean and
+A list stores small records [side by side](#item-sizes), and one pointer for
+each larger one. Numeric, Boolean and
 record lists nest up to four levels. Each level has the same sequence
 of type tags, so adding or removing one level takes a fixed offset.
 Boolean lists use one byte per element and share the ordinary list operations.
@@ -619,6 +620,13 @@ A `Bool`, a `U8` and a byte of a string take one byte in a list. A `U16` takes
 two, a `U32` four, and any other item takes a word. The size comes from the
 [representation](src/ssa.rs) of the list, so the runtime has one routine for
 each list operation. The compiler passes the item size as its last argument.
+
+A declared record of up to four numbers or `Bool`s takes a word per field, side
+by side. `Read` and `Store` then access one field, so reading an item doesn't
+allocate, and `update` writes only the fields that change. The record needs an
+allocation only where something asks for its address, such as a call that can't
+take its fields. Larger records keep a pointer, because rebuilding them for each
+call takes longer than following it. These lists have nothing to count.
 
 A later use can decide what `[1, 2, 3]` holds. Until then its value has a type
 variable for the items, which `list_layout` makes and every list made from it

@@ -122,13 +122,13 @@ impl Front<'_, '_> {
         let values = &self.inputs[base..];
         let dst = match (tail, values) {
             (Some(rest), []) => rest,
-            (Some(rest), &[x]) => self.ssa.host(Host::Cons, &[x, rest], t),
+            (Some(rest), &[x]) => self.cons((x, super::loops::item(t)?), rest, t)?,
             (Some(rest), _) => {
                 let dst = self.array(base, t)?;
                 return Some(self.ssa.host(Host::Concat, &[dst, rest], t));
             }
             (None, _) => {
-                let Some(dst) = self.ssa.pack(mark, values, t) else {
+                let Some(dst) = self.ssa.literals(mark, values, t) else {
                     return self.array(base, t);
                 };
                 self.set_length(dst, Length::Exact(crate::ssa::narrow(values.len())));
@@ -140,17 +140,17 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {
-        let values = &self.inputs[base..];
+        let values = self.inputs.split_off(base);
         let len = values.len();
+        let item = super::loops::item(t).unwrap_or(t);
         let zero = self.ssa.int(0);
         let n = self.ssa.int(len.try_into().ok()?);
         let dst = self.ssa.host(Host::Array, &[zero, n], t);
         for (i, &x) in values.iter().enumerate() {
             let at = self.ssa.int(i.try_into().ok()?);
-            self.ssa.store(dst, at, x);
+            self.store(dst, at, (x, item))?;
         }
         self.set_length(dst, Length::Exact(crate::ssa::narrow(len)));
-        self.inputs.truncate(base);
         Some(dst)
     }
     // An unannotated callee can determine the representation used by the caller.

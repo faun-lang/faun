@@ -60,10 +60,102 @@ impl Front<'_, '_> {
             return Some((at, NAT));
         }
         let ty = self.item(v, t)?;
-        let x = self.ssa.read(v, at, ty);
+        let x = self.read_item(v, at, ty)?;
         let x = self.with_items(x, ty, self.link(v));
         self.share_errors(v, x.0);
         self.loaded(x)
+    }
+
+    /// How many words an item takes in a list, unless it takes a pointer or less.
+    fn packed(&mut self, t: Ty) -> Option<u8> {
+        let t = self.types.layout(t);
+        self.types.width(t)
+    }
+
+    /// The types of a record's fields.
+    fn field_types(&mut self, t: Ty) -> Option<Vec<Ty>> {
+        let layout = self.types.layout(t);
+        let fields = self.fields(layout)?.iter().enumerate();
+        Some(fields.map(|(i, f)| self.field_type(t, i, f.1).0).collect())
+    }
+
+    /// Read an item of a known type.
+    pub(super) fn read_item(&mut self, list: Val, at: Val, ty: Ty) -> Option<Val> {
+        let Some(n) = self.packed(ty) else {
+            return Some(self.ssa.read(list, at, ty));
+        };
+        let first = self.ssa.first_word(at, n);
+        let start = self.inputs.len();
+        for (i, t) in (0..).zip(self.field_types(ty)?) {
+            let x = self.ssa.read_field(list, first, i, t);
+            self.inputs.push(x);
+        }
+        Some(self.ssa.record(self.inputs.drain(start..), ty))
+    }
+
+    /// Write an item to a private list, at an index that is in range.
+    pub(super) fn store(&mut self, list: Val, at: Val, x: Value) -> Option<()> {
+        self.store_changes(list, at, x, None)
+    }
+
+    /// Write the fields that differ from those of `old`, which was there.
+    fn store_changes(&mut self, list: Val, at: Val, (x, t): Value, old: Option<Val>) -> Option<()> {
+        let Some(n) = self.packed(t) else {
+            self.ssa.store(list, at, x);
+            return Some(());
+        };
+        let first = self.ssa.first_word(at, n);
+        for (i, ty) in self.field_types(t)?.into_iter().enumerate() {
+            let field = self.ssa.field(x, i, ty);
+            if old.is_none_or(|old| self.ssa.field(old, i, ty) != field) {
+                self.ssa.store_field(list, first, i.try_into().ok()?, field);
+            }
+        }
+        Some(())
+    }
+
+    /// Put an item before a list.
+    pub(super) fn cons(&mut self, (x, item): Value, list: Val, t: Ty) -> Option<Val> {
+        if self.packed(item).is_none() {
+            return Some(self.ssa.host(Host::Cons, &[x, list], t));
+        }
+        let base = self.inputs.len();
+        self.inputs.push(x);
+        let one = self.array(base, t)?;
+        Some(self.ssa.host(Host::Concat, &[one, list], t))
+    }
+
+    /// The item of a list, or `fallback` if a test is true. Only that arm needs
+    /// what comes after `start`.
+    fn read_unless(
+        &mut self,
+        missing: Val,
+        ((list, t), at): (Value, Val),
+        (fallback, ty): Value,
+        start: usize,
+    ) -> Option<Val> {
+        if t == RANGE || self.packed(ty).is_none() {
+            return Some(self.ssa.branch(missing, ty, |s, missing| {
+                if missing {
+                    if matches!(ty, RECORD..=END_RECORD) && fallback.index() >= start {
+                        s.sink_record(fallback);
+                    }
+                    fallback
+                } else if t == RANGE {
+                    at
+                } else {
+                    s.read(list, at, ty)
+                }
+            }));
+        }
+        let types = self.field_types(ty)?;
+        let yes = self.ssa.start();
+        let other = self.fields_of((fallback, ty))?;
+        let yes = (yes, self.ssa.fields(other)?);
+        let no = self.ssa.start();
+        let x = self.read_item(list, at, ty)?;
+        let no = (no, self.ssa.fields(x)?);
+        Some(self.ssa.join_record(missing, yes, no, types, ty))
     }
 
     fn index(&mut self, next: u16) -> Option<Val> {
@@ -234,7 +326,11 @@ impl Front<'_, '_> {
         self.eat(Comma)?;
         let n = self.typed(NAT, next)?;
         self.end_args()?;
-        let list = self.ssa.host(Host::RepeatWord, &[v, n], NUMS);
+        let list = if self.packed(t).is_some() {
+            self.repeat_record((v, t), n)?
+        } else {
+            self.ssa.host(Host::RepeatWord, &[v, n], NUMS)
+        };
         self.set_length(list, Local(n));
         self.list_with(list, (v, t))
     }
@@ -264,7 +360,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             let (item, link) = self.with(v, x)?;
             let (t, link) = self.list_layout(item, link)?;
-            let list = self.ssa.host(Host::Cons, &[x.0, v.0], t);
+            let list = self.cons(x, v.0, t)?;
             return Some(self.with_items(list, t, link));
         }
         let def = self.library_def(entry)?;
@@ -403,6 +499,14 @@ impl Front<'_, '_> {
         let (item, link) = self.with((v, t), x)?;
         let (t, link) = self.list_layout(item, link)?;
         let copy = self.ssa.int(1);
+        if self.packed(x.1).is_some() {
+            // Make room for the record, then write its fields there.
+            let end = self.bound(v);
+            let update = self.ssa.host(Host::Append, &[v, copy, copy], t);
+            self.store(update, end, x)?;
+            self.ssa.taken = Some((v, self.ssa.block(), end));
+            return Some(self.with_items(update, t, link));
+        }
         let update = self.ssa.host(Host::Append, &[v, x.0, copy], t);
         Some(self.with_items(update, t, link))
     }
@@ -420,6 +524,12 @@ impl Front<'_, '_> {
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let at = self.index(next)?;
         self.eat(Comma)?;
+        if matches!(t, RECORDS..=END_RECORDS)
+            && let Some(item) = self.item(v, t)
+            && self.packed(item).is_some()
+        {
+            return self.change_record((v, t), at, item, op, next);
+        }
         let (x, item, link) = if op == Update {
             let length = self.bound(v);
             let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
@@ -443,7 +553,11 @@ impl Front<'_, '_> {
             (x.0, item, link)
         };
         self.end_args()?;
-        let found = (op == Replace).then(|| self.replaced(v, at, item, link, x));
+        let found = if op == Replace {
+            Some(self.replaced((v, t), at, (x, item), link)?)
+        } else {
+            None
+        };
         let t = self.list_type(item)?;
         let copy = self.ssa.int(1);
         let new = self.ssa.host(Host::SetWord, &[v, at, x, copy], t);
@@ -451,15 +565,72 @@ impl Front<'_, '_> {
         found.map_or(Some(new), |old| self.pair(old, new))
     }
 
-    fn replaced(&mut self, v: Val, at: Val, item: Ty, link: Ty, fallback: Val) -> Value {
-        let n = self.bound(v);
-        let test = self.ssa.binary(Bin::Lt, at, n, BOOL);
-        let old = self.ssa.branch(
-            test,
-            item,
-            |s, yes| if yes { s.read(v, at, item) } else { fallback },
-        );
-        self.with_items(old, item, link)
+    fn change_record(
+        &mut self,
+        (v, t): Value,
+        at: Val,
+        item: Ty,
+        op: Op,
+        next: u16,
+    ) -> Option<Value> {
+        let x = if op == Update {
+            None
+        } else {
+            let x = self.item_value((v, t), next)?;
+            self.with((v, t), x)?;
+            self.end_args()?;
+            Some(self.fields_of((x.0, item))?)
+        };
+        let found = match x {
+            Some(x) if op == Replace => Some(self.replaced((v, t), at, (x, item), NUM)?),
+            _ => None,
+        };
+        let length = self.bound(v);
+        let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
+        let yes = self.ssa.start();
+        let (new, old) = if let Some(x) = x {
+            (x, None)
+        } else {
+            let old = self.read((v, t), at)?;
+            let new = self.apply(&[old], next)?;
+            let new = self.like(new, old.1)?;
+            self.with((v, t), new)?;
+            self.end_args()?;
+            (new.0, Some(old.0))
+        };
+        let list = self.ssa.host(Host::Private, &[v], t);
+        self.store_changes(list, at, (new, item), old)?;
+        let no = self.ssa.start();
+        let list = self.ssa.join(test, (yes, [list]), (no, [v]), [t]);
+        self.ssa.taken = Some((v, self.ssa.block(), length));
+        found.map_or(Some((list, t)), |old| self.pair(old, (list, t)))
+    }
+
+    fn repeat_record(&mut self, (v, t): Value, count: Val) -> Option<Val> {
+        let x = self.fields_of((v, t))?;
+        let zero = self.ssa.int(0);
+        let list = self.ssa.host(Host::Array, &[zero, count], NUMS);
+        let (header, i) = self.ssa.loop_start(count, zero, []);
+        self.store(list, i, (x, t))?;
+        self.ssa.loop_end(header, i, []);
+        Some(list)
+    }
+
+    /// Read every field of a flat record now.
+    fn fields_of(&mut self, (v, t): Value) -> Option<Val> {
+        if self.ssa.fields(v).is_some() {
+            return Some(v);
+        }
+        let fields = self.field_types(t)?.into_iter().enumerate();
+        let values: Vec<_> = fields.map(|(i, t)| self.ssa.field(v, i, t)).collect();
+        Some(self.ssa.record(values, t))
+    }
+
+    fn replaced(&mut self, list: Value, at: Val, (x, item): Value, link: Ty) -> Option<Value> {
+        let n = self.bound(list.0);
+        let test = self.ssa.binary(Bin::Ge, at, n, BOOL);
+        let old = self.read_unless(test, (list, at), (x, item), usize::MAX)?;
+        Some(self.with_items(old, item, link))
     }
 
     fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
@@ -533,7 +704,7 @@ impl Front<'_, '_> {
         let (header, i) = self.ssa.loop_start(count, zero, []);
         let at = self.ssa.binary(Bin::Mul, i, step, NAT);
         let x = self.read((v, t), at)?;
-        self.ssa.store(dst, i, x.0);
+        self.store(dst, i, x)?;
         self.ssa.loop_end(header, i, []);
         self.list_with(dst, x)
     }
@@ -585,18 +756,7 @@ impl Front<'_, '_> {
         let (ty, link) = self.with((v, t), (fallback, u))?;
         self.end_args()?;
         let test = self.ssa.binary(Bin::Ge, at, bound, BOOL);
-        let val = self.ssa.branch(test, ty, |s, missing| {
-            if missing {
-                if matches!(ty, RECORD..=END_RECORD) && fallback.index() >= start {
-                    s.sink_record(fallback);
-                }
-                fallback
-            } else if t == RANGE {
-                at
-            } else {
-                s.read(v, at, ty)
-            }
-        });
+        let val = self.read_unless(test, ((v, t), at), (fallback, ty), start)?;
         let value = self.with_items(val, ty, link);
         self.loaded(value)
     }
@@ -1029,12 +1189,12 @@ impl Front<'_, '_> {
             self.ssa.refine(body.acc.0, ty);
             self.ssa.binary(Bin::Add, body.acc.0, x, ty)
         } else if filtered {
-            self.ssa.store(body.output?, body.acc.0, x);
+            self.store(body.output?, body.acc.0, (x, ty))?;
             let one = self.ssa.int(1);
             self.ssa.binary(Bin::Add, body.acc.0, one, U64)
         } else {
             self.set_length(body.output?, Local(body.bound));
-            self.ssa.store(body.output?, body.i, x);
+            self.store(body.output?, body.i, (x, ty))?;
             body.acc.0
         };
         for (test, yes) in filters.into_iter().rev() {
@@ -1128,7 +1288,7 @@ impl Front<'_, '_> {
         let yes = self.ssa.start();
         let value = self.success((v, t))?;
         let value = self.stored(value)?;
-        self.ssa.store(dst, body.i, value.0);
+        self.store(dst, body.i, value)?;
         let no = self.ssa.start();
         let length = self.ssa.int(-1);
         self.ssa.store(dst, length, body.i);
@@ -1207,7 +1367,7 @@ impl Front<'_, '_> {
             let (state, value) = self.parts(result.0);
             let value = self.stored(value)?;
             let ty = self.state(body.acc, state)?;
-            self.ssa.store(dst, body.i, value.0);
+            self.store(dst, body.i, value)?;
             let (_, list) = self.list_with(dst, value)?;
             self.ssa.loop_end(body.header, body.i, [state.0]);
             return self.pair((body.i + 1, ty), (dst, list));
@@ -1218,7 +1378,7 @@ impl Front<'_, '_> {
             self.stored(result)?
         };
         let mut ty = self.types.root(result.1);
-        self.ssa.store(dst, body.i, result.0);
+        self.store(dst, body.i, (result.0, ty))?;
         if op == RunningFold {
             ty = self.state(body.acc, result)?;
             self.ssa.loop_end(body.header, body.i, [result.0]);

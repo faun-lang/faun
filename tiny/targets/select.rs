@@ -46,7 +46,7 @@ impl Code {
         let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
-            Inst::Store(list, at, item) => self.store(list, at, item),
+            Inst::Store(list, at, item, i) => self.store((list, at, i), item),
             Inst::Call(target, args) => self.direct(value, target.index(), f.args(args)),
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.stride(code[index]));
@@ -67,7 +67,7 @@ impl Code {
                 let words = &f.literals[wide(first)..wide(end)];
                 self.literal(value, inst, words);
             }
-            Inst::Read(list, at) => self.read(list, at, value),
+            Inst::Read(list, at, i) => self.read((list, at, i), value),
         }
     }
 
@@ -118,13 +118,14 @@ impl Code {
     }
 
     pub(super) fn stride(&self, list: Val) -> u8 {
-        self.homes.ty(list).stride()
+        // A record takes several words, which have indexes of their own.
+        self.homes.ty(list).stride().min(8)
     }
 
-    fn read(&mut self, list: Val, index: Val, result: Val) {
+    fn read(&mut self, (list, index, i): (Val, Val, u8), result: Val) {
         self.homes.read(list, 0);
         self.homes.read(index, 0);
-        let (from, size) = self.item(list, index);
+        let (from, size) = self.item(list, index, i);
         self.load(result, from, size);
         self.locate(list, index);
     }

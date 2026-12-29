@@ -5,7 +5,11 @@
 //! each such list starts. `f` calls it with zeros, so its callers don't change.
 
 use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow, wide};
-use crate::ssa::{Args, Bin, FunId, Repr};
+use crate::{
+    check::Types,
+    front::loops::item,
+    ssa::{Args, Bin, FunId, Repr},
+};
 
 /// A value that is the end of a parameter's list, or all of it.
 #[derive(Clone, Copy)]
@@ -104,12 +108,15 @@ struct Walk<'b> {
     views: Vec<Option<(Val, Val)>>,
     /// The views that this block has copied.
     copies: Vec<(Val, Val)>,
+    /// The last index that `word` computed in this block, after what it's for.
+    words: Option<(Val, Val, Val)>,
+    types: &'b Types,
 }
 
 impl Builder {
     /// Move the body to `walker` if it can walk a parameter. Return the
     /// function that calls it. No call has changed yet.
-    pub(crate) fn walk(&mut self, this: FunId, walker: FunId) -> Option<Self> {
+    pub(crate) fn walk(&mut self, this: FunId, walker: FunId, types: &Types) -> Option<Self> {
         let plan = Plan::new(&self.ssa, this);
         let arity = self.ssa.arity();
         let lists: Vec<_> = (0..arity)
@@ -134,6 +141,8 @@ impl Builder {
             lists,
             views,
             copies: vec![],
+            words: None,
+            types,
         };
         for block in 0..walk.builder.ssa.blocks.len() {
             walk.block(block);
@@ -211,6 +220,7 @@ impl Builder {
 impl Walk<'_> {
     fn block(&mut self, i: usize) {
         self.copies.clear();
+        self.words = None;
         let first = self.builder.ssa.code.len();
         for j in self.builder.ssa.blocks[i].range() {
             let (v, inst) = self.builder.ssa.code[j];
@@ -235,8 +245,8 @@ impl Walk<'_> {
                 let size = self.builder.bind(Inst::Length(list), U64);
                 return Some(Inst::Binary(Bin::Sub, size, start));
             }
-            Inst::Read(x, at) if let Some((list, start)) = self.view(x) => {
-                return Some(Inst::Read(list, self.after(start, at)));
+            Inst::Read(x, at, i) if let Some((list, start)) = self.view(x) => {
+                return Some(Inst::Read(list, self.word(list, start, at), i));
             }
             Inst::Host(op @ (Host::Suffix | Host::Sublist), args)
                 if let args = args.range()
@@ -273,6 +283,25 @@ impl Walk<'_> {
             Some(&(v, Inst::Num(0))) if v == n => start,
             _ => self.builder.bind(Inst::Binary(Bin::Add, start, n), U64),
         }
+    }
+
+    /// The index in a list for `at` in the items after `start`.
+    fn word(&mut self, list: Val, start: Val, at: Val) -> Val {
+        let item = item(self.builder.ty(list)).and_then(|t| self.types.width(t));
+        let Some(words) = item else {
+            return self.after(start, at);
+        };
+        if let Some((s, a, word)) = self.words
+            && (s, a) == (start, at)
+        {
+            return word;
+        }
+        let words = self.builder.int(words.into());
+        let first = Inst::Binary(Bin::Mul, start, words);
+        let first = self.builder.bind(first, U64);
+        let word = self.builder.bind(Inst::Binary(Bin::Add, first, at), U64);
+        self.words = Some((start, at, word));
+        word
     }
 
     /// The items of a list from `start`.

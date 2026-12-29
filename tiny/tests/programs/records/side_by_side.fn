@@ -1,0 +1,97 @@
+# Lists hold the fields of small records side by side.
+
+Point = {x: Int, y: Int}
+
+Mark = {weight: F64, seen: Bool, id: Nat}
+
+Cell = {value: Nat}
+
+Edge = {from: U32, to: U32, cost: U64, open: Bool}
+
+Shape = {name: Str, corners: List(Point)}
+
+origin : Point
+origin = {x: 0, y: 0}
+
+corners : List(Point)
+corners = [origin, {x: 4, y: 0}, {x: 4, y: 3}]
+
+large : Nat
+large = 2305843009213693952
+
+show : Point -> Str
+show({x, y}) -> "${x},${y}"
+
+line : List(Point) -> Str
+line(points) -> points.map(show).join(" ")
+
+at : (List(Point), Nat) -> Point
+at(points, i) -> points.get(i).ok_or(origin)
+
+# Walks a list from its start and from its end.
+path : (List(Point), Int) -> Int
+path([], sum) -> sum
+path([{x, y}, *rest], sum) -> path(rest, sum * 3 + x - y)
+
+last : List(Point) -> Result(Point, [Empty])
+last([]) -> Error(Empty)
+last([*_, p]) -> Ok(p)
+
+parse : Str -> Result(Cell, [Bad])
+parse(text) -> Nat.from_str(text) is (
+  Ok(value) then Ok({value})
+  Error(_) then Error(Bad)
+)
+
+grow : (List(Point), Nat) -> List(Point)
+grow(points, 0) -> points
+grow(points, n) -> grow(points.append({x: Int.of_nat(n), *at(points, n)}), n - 1)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  points = List.range(n + 5).map(|i| {x: Int.of_nat(i * i), y: 7 - Int.of_nat(i)})
+  moved = points
+    .set(1, {x: -1, y: -1})
+    .update(2, |p| {y: p.y * 100, *p})
+    .update(99, |p| {x: 5, *p})
+    .set(77, origin)
+    .swap(0, 3)
+    .swap(1, 50)
+  (old, replaced) = moved.replace(4, {x: Int.of_nat(large), y: -Int.of_nat(large)})
+  (missing, same) = moved.replace(40, {x: 1, y: 2})
+  sorted = replaced.sort_on(.x)
+  marks = List.range(n + 3).map(|id| {weight: 1.5 * F64.round_of_nat(id), seen: id % 2 == 0, id})
+  cells = List.repeat({value: large}, n + 1).append({value: n}).prepend({value: 3})
+  edges = List.range(300)
+    .map(|i| {from: U32.wrap(i), to: U32.wrap(i * 7 % 300), cost: U64.wrap(i), open: i > 9})
+    .sort_on(.to)
+  shapes = [{name: "a", corners}, {name: "b", corners: points.keep_if(|p| p.x % 2 == 0)}]
+  rows = [points, corners, []]
+  parsed = ["1", "20", "300"].try_map(parse)
+  failed = ["1", "x", "300"].try_map(parse)
+  [
+    line(points),
+    line(moved),
+    "${show(old)} ${line(replaced)}",
+    "${show(missing)} ${same == moved} ${moved == points}",
+    line(sorted),
+    line(corners.concat(sorted).slice(1, 6)),
+    line([origin, *points, origin]),
+    line(points.reverse()),
+    line(rows.flatten()),
+    line(rows.get(1).ok_or([]).append(at(points, 2))),
+    line(grow(corners, 4)),
+    "${path(points, 0)} ${path(corners, 1)}",
+    show(last(points).ok_or(origin)),
+    show(last([]).ok_or({x: 8, y: 9})),
+    marks.keep_if(.seen).map(|m| "${m.id}:${m.weight.to_fixed(1)}").join(" "),
+    marks.fold(0.0, |sum, m| if m.seen then sum else sum + m.weight).to_fixed(2),
+    cells.map(|c| "${c.value}").join(" "),
+    edges.slice(40, 3).map(|e| "${e.from}-${e.to}-${e.cost}-${e.open}").join(" "),
+    shapes.map(|s| "${s.name}: ${line(s.corners)}").join("; "),
+    shapes.map(|s| s.corners.size()).map(|k| "${k}").join(" "),
+    "${parsed.ok_or([]).map(.value).sum()}",
+    "${failed.ok_or([]).map(.value).sum()}",
+    points.zip(corners).map(|(p, q)| show({x: p.x + q.x, y: p.y * q.y})).join(" "),
+  ].join("\n")
+))

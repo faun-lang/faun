@@ -1218,7 +1218,7 @@ impl<'a> Front<'a, '_> {
                 let start = self.members.len();
                 for i in 0..n {
                     let at = self.ssa.int(i.into());
-                    let value = (self.ssa.read(v, at, ty), ty);
+                    let value = (self.read_item(v, at, ty)?, ty);
                     self.members.push(super::pairs::Member { value, width: 0 });
                 }
                 self.members[start].width = n.into();

@@ -218,12 +218,13 @@ impl Code {
 
     /// The base and offset of an item, once `locate` has run, and its size.
     /// Items follow the length word, which has index -1.
-    fn item(&self, list: Val, index: Val) -> ((u8, i32), u8) {
+    fn item(&self, list: Val, index: Val, field: u8) -> ((u8, i32), u8) {
         let size = self.stride(list);
+        let first = 8 + 8 * i32::from(field);
         match self.homes.loc(index) {
             Loc::Num(-1) => ((self.input(list, X0), 0), 8),
-            Loc::Num(n @ 0..1024) => ((self.input(list, X0), 8 + i32::from(size) * n), size),
-            _ => ((X17, 8), size),
+            Loc::Num(n @ 0..1024) => ((self.input(list, X0), first + i32::from(size) * n), size),
+            _ => ((X17, first), size),
         }
     }
 
@@ -237,11 +238,11 @@ impl Code {
         self.fetch(list, X0);
     }
 
-    fn store(&mut self, list: Val, index: Val, item: Val) {
+    fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
         for input in [list, index, item] {
             self.homes.read(input, 0);
         }
-        let (to, size) = self.item(list, index);
+        let (to, size) = self.item(list, index, i);
         // The list can be in the other scratch register.
         let scratch = if to.0 == X0 { X17 } else { X0 };
         self.put_item(item, to, scratch, size);

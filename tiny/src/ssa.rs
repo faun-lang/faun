@@ -3,8 +3,8 @@
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
-    BOOL, BYTES, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, SHORTS, TEXT, Ty, U8, U16, U32, U64,
-    payload,
+    BOOL, BYTES, END_PACKED, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, PACKED, SHORTS, TEXT, Ty, U8,
+    U16, U32, U64, payload,
 };
 use std::ops::{Add, Range};
 
@@ -151,6 +151,7 @@ impl Repr {
             FLAGS | BYTES | TEXT => 1,
             SHORTS => 2,
             HALVES => 4,
+            PACKED..=END_PACKED => self.0.to_le_bytes()[0] * 8,
             _ => 8,
         }
     }
@@ -214,6 +215,7 @@ impl Ssa {
             | Host::Swap
             | Host::Append
             | Host::SetWord
+            | Host::Private
             | Host::Sublist
             | Host::Sort
             | Host::Extend
@@ -331,11 +333,12 @@ pub enum Inst {
     Literal(u32, u32),
     /// The number of items in a list.
     Length(Val),
-    /// The item of a list at an index, which is in range.
-    Read(Val, Val),
-    /// Write to a list or a record in place, at an index, a value. Index -1 is
-    /// the length.
-    Store(Val, Val, Val),
+    /// The item of a list at an index, which is in range. In a list of records
+    /// the index counts words, and the last number is that of the field.
+    Read(Val, Val, u8),
+    /// Write to a list or a record in place, at an index and a field, a value.
+    /// Index -1 is the length.
+    Store(Val, Val, Val, u8),
     /// A small number, or the bits of a double.
     Num(i64),
     /// The digits of a numeral of at least 2^61, in base 2^64 in `literals`.
@@ -358,8 +361,8 @@ impl Inst {
     #[inline]
     pub fn inputs(self, operands: &[Val], mut mark: impl FnMut(Val)) {
         match self {
-            Self::Store(a, b, c) => [a, b, c].into_iter().for_each(mark),
-            Self::Read(a, b) | Self::Binary(_, a, b) => {
+            Self::Store(a, b, c, _) => [a, b, c].into_iter().for_each(mark),
+            Self::Read(a, b, _) | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
             }
@@ -380,8 +383,8 @@ impl Inst {
     /// Change the operands that aren't in a run.
     pub(crate) fn rename(&mut self, mut to: impl FnMut(Val) -> Val) {
         match self {
-            Self::Store(a, b, c) => [a, b, c].into_iter().for_each(|v| *v = to(*v)),
-            Self::Read(a, b) | Self::Binary(_, a, b) => {
+            Self::Store(a, b, c, _) => [a, b, c].into_iter().for_each(|v| *v = to(*v)),
+            Self::Read(a, b, _) | Self::Binary(_, a, b) => {
                 *a = to(*a);
                 *b = to(*b);
             }
@@ -504,5 +507,6 @@ routines! {
     Drop(ANY) -> U64,
     Manage(ANY) -> U64,
     TakeItem(ANY, INDEX) -> ANY,
+    Private(LIST) -> LIST,
     ReportError(BYTES) -> U64,
 }

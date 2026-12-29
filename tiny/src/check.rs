@@ -47,7 +47,11 @@ pub(super) const NAMED: Ty = END_RECORD - SHAPE_COUNT - UNDECLARED;
 pub(super) const UNDECLARED: u32 = 32;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
-const _: () = assert!(LAST < 0x7ffe);
+/// In a finished function, a list of records that have `PACKED` less than this
+/// many words, side by side.
+pub(super) const PACKED: Ty = 0x7f00;
+pub(super) const END_PACKED: Ty = PACKED + 14;
+const _: () = assert!(LAST < PACKED);
 
 /// The generic type of tuples with `n` members.
 pub(super) fn tuple(n: usize) -> Option<Ty> {
@@ -172,8 +176,16 @@ pub(super) struct Types {
     vars: Vec<Var>,
     pending: Vec<(Ty, Need)>,
     pub(super) error: Option<String>,
+    /// How many words an item takes in a list of each declared record, or 0
+    /// for a pointer. Empty if every record is behind one.
+    pub(super) widths: Vec<u8>,
 }
 impl Types {
+    /// How many fields the items of a list have, if it has no pointers to them.
+    pub(super) fn width(&self, item: Ty) -> Option<u8> {
+        let width = self.widths.get(wide(item.checked_sub(RECORD)?));
+        width.copied().filter(|&n| n != 0)
+    }
     pub(super) fn fresh(&mut self) -> Ty {
         self.var(false)
     }
