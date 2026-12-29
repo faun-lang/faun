@@ -133,14 +133,11 @@ impl Front<'_, '_> {
     }
 
     /// Put an item before a list.
-    pub(super) fn cons(&mut self, (x, item): Value, list: Val, t: Ty) -> Option<Val> {
-        if self.packed(item).is_none() {
-            return Some(self.ssa.host(Host::Cons, &[x, list], t));
-        }
-        let base = self.inputs.len();
-        self.inputs.push(x);
-        let one = self.array(base, t)?;
-        Some(self.ssa.host(Host::Concat, &[one, list], t))
+    pub(super) fn cons(&mut self, x: Value, list: Val, t: Ty) -> Option<Val> {
+        let update = self.ssa.host(Host::Cons, &[list], t);
+        let start = self.ssa.int(0);
+        self.store(update, start, x)?;
+        Some(update)
     }
 
     /// The item of a list, or `fallback` if a test is true. Only that arm needs

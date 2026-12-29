@@ -229,7 +229,7 @@ impl Ssa {
             _ => return None,
         };
         Some(Layout {
-            pointers: matches!(routine, Host::Swap | Host::Append | Host::SetWord)
+            pointers: matches!(routine, Host::Cons | Host::Swap | Host::Append | Host::SetWord)
                 .then(|| crate::share::pointers(self, result)),
             stride: self.repr[list.index()].stride(),
         })
@@ -458,7 +458,7 @@ routines! {
     Flush() -> U64,
     Output(BYTES, INDEX) -> U64,
     Array(INDEX) -> LIST,
-    Cons(ITEM, LIST) -> LIST,
+    Cons(LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
     Suffix(LIST, INDEX) -> LIST,
     Swap(LIST, INDEX, INDEX) -> LIST,

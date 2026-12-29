@@ -238,11 +238,32 @@ fn concat(a, b, stride) {
     return list;
 }
 
-fn cons(value, list, stride) {
+# Slide a private suffix back by one item. On growth leave room at
+# both ends so alternating prepend and append also take linear time.
+fn cons(list, mode, stride) {
     count = load(list);
-    result = array(count + 1, stride);
-    put_item(result + 8, value, stride);
-    copy(result + 8 + stride, list + 8, count * stride);
+    unique = load32(list - 8) == 1;
+    result = list - stride;
+    base = 0;
+    if unique {
+        word = load(list - 16);
+        if (word & 1) & (result >= word + 7) { base = word - 1; }
+    }
+    if !base {
+        bytes = count * stride;
+        base = array(2 * bytes + stride + 8, 1);
+        result = base + 8 + (count >> 1) * stride;
+        copy(result + 8 + stride, list + 8, bytes);
+        if unique { discard(list); }
+        else {
+            if mode { hold_items(list, 0); }
+            drop(list);
+        }
+    }
+    store(result - 16, base | 1);
+    store(result - 8, 1);
+    if mode { manage(result); }
+    store(result, count + 1);
     return result;
 }
 

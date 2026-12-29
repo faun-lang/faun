@@ -456,7 +456,7 @@ impl Program {
         }
     }
 
-    fn host(&mut self, ssa: &mut Ssa, j: usize, v: Val, op: Host, args: Args) {
+    fn host(&mut self, ssa: &Ssa, j: usize, v: Val, op: Host, args: Args) {
         match op {
             Host::SetWord => {
                 let [list, at, value] = *ssa.args(args) else {
@@ -468,7 +468,7 @@ impl Program {
                 }
                 return;
             }
-            Host::Swap | Host::Append | Host::Suffix | Host::Sublist | Host::Private => {
+            Host::Cons | Host::Swap | Host::Append | Host::Suffix | Host::Sublist | Host::Private => {
                 return self.give_all(ssa, j, args);
             }
             Host::Concat => {

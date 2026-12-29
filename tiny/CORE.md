@@ -344,9 +344,6 @@ every remaining possibility. When the arms join, the next match can
 reuse the storage for the rows, the jumps and the types of their
 arguments.
 
-Constructing a nonempty list copies words. Taking a tail copies them only
-if [something else needs the list](#dropping-the-start-of-a-list).
-
 In `total([x, *rest], n) -> total(rest, n + x)` the tail only goes back to
 `total` in the same argument. The [builder](src/builder/walk.rs) then moves the
 body to a second function that also takes the position where the list starts.
@@ -577,8 +574,8 @@ for every key but takes much longer when they are all words.
 An update takes one reference to its list. If that is the only reference,
 the runtime can change the list in place. Otherwise it copies the list,
 takes a reference to each item of the copy and drops its reference to the
-original. An append can also need more room. Moving a private buffer
-transfers all its items together.
+original. Growing at either end can need more room. Moving a private
+buffer transfers all its items together.
 
 Two bindings can name the same SSA value. Only uses that take the value
 count. In [temporary_alias.fn](tests/programs/ownership/temporary_alias.fn)
@@ -659,8 +656,8 @@ Building with `TINY_STRESS=1` overwrites discarded payloads.
 A `Bool`, a `U8` and a byte of a string take one byte in a list. A `U16` takes
 two, a `U32` four, and any other item takes a word. The size comes from the
 [representation](src/ssa.rs) of the list. List helpers take this size
-as their last argument. To append an item, the helper makes room and
-the ordinary SSA store writes the item. A scalar update with a known
+as their last argument. To append or prepend an item, the helper makes
+room and the ordinary SSA store writes the item. A scalar update with a known
 type uses the same bounds check and store as a flat record update.
 
 In `xs.concat(ys)`, the caller gives up one reference to `xs` and keeps
@@ -691,6 +688,11 @@ forward, saving a pointer to the original allocation. If the first step
 removes less than a word, the runtime copies the remaining items once
 to make room for that pointer. Taking a prefix of a private list drops
 only the discarded tail. Shared lists keep their original contents.
+
+In `[x, *rest]`, the header can slide the other way. When it runs out
+of room, the runtime copies the items to the middle of a larger buffer.
+That leaves room at both ends, so even alternating between adding items
+at the start and at the end builds a private list in linear time.
 
 ### Numbers and reference counts
 

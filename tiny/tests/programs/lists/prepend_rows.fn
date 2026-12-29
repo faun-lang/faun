@@ -1,0 +1,17 @@
+# Moving a suffix header back must preserve both the rows and any aliases.
+rows : Nat -> List(List(Nat))
+rows(0) -> []
+rows(n) -> [[n, n], *rows(n - 1)]
+
+bytes : Nat -> List(U8)
+bytes(0) -> []
+bytes(n) -> [U8.wrap(n), *bytes(n - 1)]
+
+main!(host) -> host.run!(|{args}| (
+  n = 1024 + args.size()
+  xs = rows(n)
+  ys = [xs.first().ok_or([]), *xs]
+  zs = ys.drop(3).prepend([9]).append([10])
+  bs = bytes(n).drop(15).prepend(7).append(9)
+  "${xs.map(.sum()).sum()} ${zs.map(.sum()).sum()} ${bs.size()} ${bs.sum()}"
+))
