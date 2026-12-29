@@ -319,7 +319,7 @@ impl<'a> Index<'a> {
         }
     }
 
-    // An error is one constructor without fields, so no value stores its name.
+    /// The type of the value in a result. No value stores the name of its error.
     fn succeeds(&mut self, tree: &Tree, args: &[TypeId]) -> Option<TypeId> {
         let &[value, errors] = args else {
             return None;
@@ -330,22 +330,35 @@ impl<'a> Index<'a> {
         {
             return Some(value);
         }
+        let name = named(self.source, tree[errors]).map(|n| n.0);
+        (name.is_some_and(|n| self.errors.contains(&n)) || self.add_errors(tree, errors))
+            .then_some(value)
+    }
+
+    /// Take the names of a set of errors, such as `[Missing, Malformed(Nat)]`.
+    pub(super) fn add_errors(&mut self, tree: &Tree, id: TypeId) -> bool {
         let ast::Type::Variants {
             constructors,
             open: false,
             ..
-        } = tree[errors]
+        } = tree[id]
         else {
-            return None;
+            return false;
         };
-        let [error] = tree[constructors] else {
-            return None;
-        };
-        let tag = error.name.text(self.source);
-        if !self.error_tags.contains(&tag) {
-            self.error_tags.push(tag);
+        for error in &tree[constructors] {
+            let (tag, arity) = (error.name.text(self.source), error.fields.len());
+            let alone = constructors.len() == 1 && arity == 0;
+            if let Some(known) = self
+                .error_tags
+                .iter_mut()
+                .find(|t| (t.0, t.1) == (tag, arity))
+            {
+                known.2 &= alone;
+            } else {
+                self.error_tags.push((tag, arity, alone));
+            }
         }
-        error.fields.is_empty().then_some(value)
+        true
     }
 
     // A pair that starts with a pointer needs no cell for its result.

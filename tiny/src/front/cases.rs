@@ -729,7 +729,7 @@ impl<'a> Front<'a, '_> {
             }
         } else {
             if self.eat(Wild).is_none() {
-                self.error_tag(true)?;
+                self.error_tag()?;
             }
             Pat::Any
         };

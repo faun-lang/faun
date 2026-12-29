@@ -8,7 +8,7 @@ use crate::{
     },
     ssa::{Inst, Val},
 };
-use faun_syntax::lex::Kind::{Bar, CallParen, Dot, Ident, TypeIdent, Wild};
+use faun_syntax::lex::Kind::{Bar, CallParen, Dot, Ident, RParen, TypeIdent, Wild};
 
 /// Whether each member of a value has a word of its own.
 pub(super) const fn spread(t: Ty) -> bool {
@@ -198,7 +198,7 @@ impl Front<'_, '_> {
             self.types.root(self.instances[self.frame.id].result)
         };
         if !ok {
-            self.error_tag(false)?;
+            self.dropped_error(next)?;
             self.end_args()?;
             return Some(self.missing());
         }
@@ -286,19 +286,40 @@ impl Front<'_, '_> {
         self.join(Val::NONE, (yes, value), (no, missing))
     }
 
-    /// The tag of an error. No value stores it, so a pattern can only name one
-    /// that comes without others.
-    pub(super) fn error_tag(&mut self, matched: bool) -> Option<()> {
+    /// An error's name. No value stores it, so a pattern can only name one that
+    /// comes without others.
+    pub(super) fn error_tag(&mut self) -> Option<()> {
         let tag = self.take(TypeIdent)?;
-        let mut files = self.files[..self.sources].iter();
+        let files = self.files[..self.sources].iter();
+        let mut tags = files.flat_map(|f| &f.error_tags).filter(|t| t.0 == tag);
         let mut library = crate::standard::TAGS.iter();
-        let declared = self.frame.file.origin.is_some()
-            || files.any(|f| f.error_tags.contains(&tag))
-            || library.any(|t| t.0 == tag && (t.1 || !matched));
-        if !declared && matched {
+        let alone = self.frame.file.origin.is_some()
+            || tags.clone().next().is_some() && tags.all(|t| t.2)
+            || library.any(|t| *t == (tag, true));
+        if !alone {
             let message = format!("can't tell {tag} from other errors");
             return self.types.fail(message);
         }
+        Some(())
+    }
+
+    /// An error with its fields, which no value stores either.
+    fn dropped_error(&mut self, next: u16) -> Option<()> {
+        let tag = self.take(TypeIdent)?;
+        let mut arity = 0;
+        if self.eat(CallParen).is_some() {
+            while self.kind() != RParen {
+                self.separator(arity)?;
+                self.expr(next)?;
+                arity += 1;
+            }
+            self.end_args()?;
+        }
+        let mut files = self.files[..self.sources].iter();
+        let mut library = crate::standard::TAGS.iter();
+        let declared = self.frame.file.origin.is_some()
+            || files.any(|f| f.error_tags.iter().any(|t| (t.0, t.1) == (tag, arity)))
+            || library.any(|t| t.0 == tag);
         declared.then_some(())
     }
 
@@ -332,6 +353,11 @@ impl Front<'_, '_> {
         if value.1 == FAILED && first == TRY_PAIR {
             let (a, b) = self.parts(v);
             return self.failed_pair(a.1, b.1);
+        }
+        if value.1 == FAILED && first > LAST && !Types::is_open(first) {
+            // A recursive call whose type isn't known yet.
+            self.ssa.refine(value.0, first);
+            return Some((value.0, first));
         }
         if spread(first) == spread(value.1) && value.1 != FAILED {
             return Some(value);
@@ -400,7 +426,7 @@ impl Front<'_, '_> {
             Some(Op::SetError) => {
                 // No value stores the name of its error.
                 self.method(RESULT)?;
-                self.error_tag(false)?;
+                self.dropped_error(next)?;
                 self.end_args()?;
                 Some(value)
             }

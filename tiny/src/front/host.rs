@@ -331,8 +331,17 @@ impl Front<'_, '_> {
         let index = self.typed(NAT, next)?;
         self.end_args()?;
         self.expect_method(ty::RESULT, Op::TryMap)?;
-        (self.take(TypeIdent)? == ty::NAT).then_some(())?;
-        (self.reference(ty::NAT)? == Op::FromUtf8).then_some(())?;
+        let tag = self.take(TypeIdent)?;
+        self.eat(Dot)?;
+        (self.take(Ident)? == "from_utf8").then_some(())?;
+        if matches!(self.frame.file.scalar(tag)?, U8 | U16 | U32 | U64) {
+            // An argument that isn't a number is too large for a word.
+            let large = self.ssa.numeral([0, 1], NAT);
+            let v = self.ssa.host(Host::ArgNat, &[index, large], NAT);
+            let def = self.library_def(crate::standard::lookup(tag, "from_nat")?)?;
+            return self.call(def, Some((v, NAT)), next);
+        }
+        (tag == ty::NAT).then_some(())?;
         self.end_args()?;
         self.expect_method(ty::RESULT, Op::OkOr)?;
         let default = self.typed(NAT, next)?;
