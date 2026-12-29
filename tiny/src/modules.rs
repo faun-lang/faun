@@ -173,10 +173,10 @@ impl<'a> Package<'a> {
                     .extend(ast.tree[list.exports].iter().map(|&e| (id, e))),
                 Item::Import(import) => {
                     let path = &ast.tree[import.path];
-                    let Imported::Names(names) = import.imported else {
-                        return Err("expected an explicit list of imported names".into());
+                    let names = match import.imported {
+                        Imported::Names(names) if !ast.tree[names].is_empty() => &ast.tree[names],
+                        _ => return Err("expected an explicit list of imported names".into()),
                     };
-                    let names = &ast.tree[names];
                     if path[0].text(source) == "faun" {
                         self.link_library(id, source, &path[1..], names)?;
                         continue;
@@ -597,7 +597,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let files = package.index().unwrap();
     let file = &entry(&files);
     let deferred = file.unchecked;
-    assert_eq!(deferred, 6);
+    assert_eq!(deferred, 7);
     let signature = |name: &str| {
         file.signature(file.defs[file.names[name].index() - file.base])
             .unwrap()
@@ -672,4 +672,9 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
     build(&format!("{unused} {source}")).unwrap();
     let invalid = unused.replace("z + 1", "z +");
     assert!(build(&format!("{invalid} {source}")).is_err());
+}
+
+#[test]
+fn reject_an_import_without_names() {
+    assert!(build("import ops {} main!(h) -> h.exit!(1)").is_err());
 }

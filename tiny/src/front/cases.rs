@@ -1085,6 +1085,7 @@ impl<'a> Front<'a, '_> {
             }
             let name = self.take(Ident)?;
             if self.eat(Colon).is_none() {
+                matches!(self.kind(), Comma | RBrace).then_some(())?;
                 self.frame.at -= 1;
             }
             let (i, field) = self.field(shape.as_mut(), value, name)?;

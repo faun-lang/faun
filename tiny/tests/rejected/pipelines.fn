@@ -10,7 +10,7 @@ main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 result(xs) -> xs.map(|x| x > 0).sum()
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 
-# error: unknown name missing at main.fn:1:37
+# error: unknown name missing at main.fn:1:30
 result(xs) -> xs.map(|x| x + missing).sum()
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 
