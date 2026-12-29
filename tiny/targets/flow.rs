@@ -1,6 +1,7 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
-use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, RESULTS, WORDS, argument};
+use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, PRIMITIVE, RESULTS, WORDS, argument};
+use crate::runtime::Callee;
 use faun_tiny::ssa::{Bin, BlockId, End, Inst, Ssa, Val};
 
 /// A loop, from its last block until its header is written.
@@ -15,9 +16,12 @@ pub(super) struct Loop {
 
 impl Code {
     /// An unfinished function can change any register.
-    pub(super) fn changes(&self, target: usize) -> Mask {
+    pub(super) fn changes(&self, target: Callee) -> Mask {
+        if target.routine().is_some() {
+            return PRIMITIVE;
+        }
         self.functions
-            .get(target)
+            .get(target.0)
             .map_or(WORDS | DOUBLES, |&(_, changed)| changed)
     }
 

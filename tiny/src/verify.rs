@@ -338,10 +338,12 @@ impl Program {
                     Host::Drop | Host::Hold | Host::Manage | Host::ShareItems
                 ) && (record(f.ty(x)) || list(f.ty(x)))
             }
-            Inst::Host(Host::TakeItem, a) => {
-                let [x, at] = f.args(a) else { return false };
-                is(*at, INDEX)
-                    && (record(f.ty(*x)) || item(f.ty(*x)).is_some_and(|t| is(v, t)))
+            Inst::TakeField(x, i) => {
+                record(f.ty(x)) && i < 64 && (record(f.ty(v)) || list(f.ty(v)))
+            }
+            Inst::TakeItem(x, at) => {
+                is(at, INDEX)
+                    && item(f.ty(x)).is_some_and(|t| is(v, t))
                     && (record(f.ty(v)) || list(f.ty(v)))
             }
             Inst::Binary(op, a, b) => match op {
@@ -537,7 +539,7 @@ main!(h) -> h.exit!(U8.wrap(add([[1]], 0).size()))";
     let add = &program.functions[&1];
     program.function(add).unwrap();
     let mut code = add.blocks.iter().flat_map(|b| &add.code[b.range()]);
-    assert!(code.any(|c| matches!(c.1, Inst::Host(Host::TakeItem, _))));
+    assert!(code.any(|c| matches!(c.1, Inst::TakeItem(..))));
 }
 
 #[test]

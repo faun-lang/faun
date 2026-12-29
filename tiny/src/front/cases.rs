@@ -245,7 +245,7 @@ impl<'a> Front<'a, '_> {
         self.checked_block(block, failed);
     }
 
-    fn checked_block(&mut self, block: BlockId, failed: &mut Failed) {
+    fn checked_block(&self, block: BlockId, failed: &mut Failed) {
         failed.append(Failed {
             first: Some(block),
             rest: vec![],

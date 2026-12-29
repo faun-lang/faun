@@ -164,12 +164,8 @@ impl Repr {
     }
 }
 
-/// Constants passed after a list routine's explicit operands.
-#[derive(Debug)]
-pub struct Layout {
-    pub pointers: Option<bool>,
-    pub stride: u8,
-}
+/// Immediate arguments following the SSA operands of a runtime call.
+pub type Constants = [Option<u8>; 2];
 
 /// A function. The first block is the entry.
 #[derive(Debug, Default, Clone)]
@@ -207,32 +203,27 @@ impl Ssa {
 
     /// Use the final item representation, even when the input was empty.
     #[must_use]
-    pub fn layout(&self, (result, inst): (Val, Inst)) -> Option<Layout> {
+    pub fn constants(&self, (result, inst): (Val, Inst)) -> Constants {
         let Inst::Host(routine, args) = inst else {
-            return None;
+            return [None; 2];
         };
-        let list = match routine {
-            Host::EqualWords => self.args(args)[0],
+        let (list, pointers) = match routine {
+            Host::EqualWords => (self.args(args)[0], None),
+            Host::Cons | Host::Swap | Host::Append | Host::SetWord => {
+                (result, Some(u8::from(crate::share::pointers(self, result))))
+            }
             Host::RepeatWord
             | Host::Flatten
             | Host::Array
-            | Host::Cons
             | Host::Concat
             | Host::Suffix
-            | Host::Swap
-            | Host::Append
-            | Host::SetWord
             | Host::Private
             | Host::Sublist
             | Host::Sort
-            | Host::SortNumbers => result,
-            _ => return None,
+            | Host::SortNumbers => (result, None),
+            _ => return [None; 2],
         };
-        Some(Layout {
-            pointers: matches!(routine, Host::Cons | Host::Swap | Host::Append | Host::SetWord)
-                .then(|| crate::share::pointers(self, result)),
-            stride: self.repr[list.index()].stride(),
-        })
+        [pointers, Some(self.repr[list.index()].stride())]
     }
 
     /// Read the inputs of a function or loop, last block first.
@@ -362,6 +353,9 @@ pub enum Inst {
     Host(Host, Args),
     /// A reference count operation with no result.
     Effect(Host, Val),
+    /// Move a child out of a private parent, or retain it if shared.
+    TakeField(Val, u8),
+    TakeItem(Val, Val),
     /// Second result of the preceding call.
     Second,
     /// Third result, immediately after the second.
@@ -374,14 +368,16 @@ impl Inst {
     pub fn inputs(self, operands: &[Val], mut mark: impl FnMut(Val)) {
         match self {
             Self::Store(a, b, c, _) => [a, b, c].into_iter().for_each(mark),
-            Self::Read(a, b, _) | Self::Binary(_, a, b) => {
+            Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
             }
             Self::Record(args) | Self::Call(_, args) | Self::Host(_, args) => {
                 operands[args.range()].iter().copied().for_each(mark);
             }
-            Self::Length(v) | Self::Field(v, _) | Self::Effect(_, v) => mark(v),
+            Self::Length(v) | Self::Field(v, _) | Self::TakeField(v, _) | Self::Effect(_, v) => {
+                mark(v);
+            }
             Self::Literal(..)
             | Self::Numeral(..)
             | Self::Num(_)
@@ -396,11 +392,13 @@ impl Inst {
     pub(crate) fn rename(&mut self, mut to: impl FnMut(Val) -> Val) {
         match self {
             Self::Store(a, b, c, _) => [a, b, c].into_iter().for_each(|v| *v = to(*v)),
-            Self::Read(a, b, _) | Self::Binary(_, a, b) => {
+            Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
                 *a = to(*a);
                 *b = to(*b);
             }
-            Self::Length(v) | Self::Field(v, _) | Self::Effect(_, v) => *v = to(*v),
+            Self::Length(v) | Self::Field(v, _) | Self::TakeField(v, _) | Self::Effect(_, v) => {
+                *v = to(*v);
+            }
             _ => {}
         }
     }

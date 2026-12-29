@@ -91,7 +91,7 @@ pub(crate) struct Program {
     borrowed: Vec<Option<u64>>,
     live: Live,
     saved: Vec<(Val, u64)>,
-    edits: Vec<(usize, Val, Inst)>,
+    edits: Vec<(usize, Host, Val)>,
     plan: Vec<Plan>,
     barrier: usize,
 }
@@ -219,16 +219,6 @@ impl Program {
         self.barrier = self.edits.len();
         let mut after = end;
         for j in (start..end).rev() {
-            // A cached length refers to the old list.
-            if let (_, Inst::Length(x)) = ssa.code[j]
-                && let [
-                    ..,
-                    (_, Inst::Host(Host::Append | Host::Swap | Host::SetWord, a)),
-                ] = ssa.code[start..j]
-                && ssa.args(a)[0] == x
-            {
-                ssa.code.swap(j - 1, j);
-            }
             self.instruction(ssa, j, after);
             if !matches!(ssa.code[j].1, Inst::Second | Inst::Third) {
                 after = j;
@@ -328,7 +318,7 @@ impl Program {
     }
 
     fn effect(&mut self, at: usize, op: Host, v: Val) {
-        self.edits.push((at, Val::NONE, Inst::Effect(op, v)));
+        self.edits.push((at, op, v));
     }
 
     fn use_value(&mut self, ssa: &Ssa, v: Val, before: usize, takes: bool) -> bool {
@@ -350,16 +340,15 @@ impl Program {
     }
 
     fn give_all(&mut self, ssa: &Ssa, j: usize, args: Args) {
-        for i in args.range().rev() {
-            self.use_value(ssa, ssa.operands[i], j, true);
+        for &x in ssa.args(args).iter().rev() {
+            self.use_value(ssa, x, j, true);
         }
     }
 
     // If only reads separate a projection from its release, borrow it
     // from the parent. If the parent dies here, release it there instead.
     fn borrow(&mut self, ssa: &Ssa, v: Val, op: Inst) -> bool {
-        let Some((_, _, Inst::Effect(Host::Drop, x))) = self.edits[self.barrier..].last_mut()
-        else {
+        let Some((_, Host::Drop, x)) = self.edits[self.barrier..].last_mut() else {
             return false;
         };
         if *x != v {
@@ -410,11 +399,8 @@ impl Program {
             return;
         }
         if live != 0 && live & bit == 0 {
-            let index = Val::new(ssa.repr.len());
-            ssa.repr.push(Repr::WORD);
-            self.edits.push((j, index, Inst::Num(i64::from(i))));
-            let args = ssa.arguments([base, index]);
-            ssa.code[j].1 = Inst::Host(Host::TakeItem, args);
+            ssa.code[j].1 = Inst::TakeField(base, u8::try_from(i).unwrap());
+            self.barrier = self.edits.len();
         } else {
             self.effect(j + 1, Host::Hold, ssa.code[j].0);
         }
@@ -425,8 +411,7 @@ impl Program {
         let used = self.result(ssa, v, op, after);
         match op {
             Inst::Read(base, at, _) if used && self.live.slot == Some((base, at)) => {
-                let args = ssa.arguments([base, at]);
-                ssa.code[j].1 = Inst::Host(Host::TakeItem, args);
+                ssa.code[j].1 = Inst::TakeItem(base, at);
                 self.barrier = self.edits.len();
                 self.use_value(ssa, base, j, false);
             }
@@ -457,32 +442,32 @@ impl Program {
     }
 
     fn host(&mut self, ssa: &Ssa, j: usize, v: Val, op: Host, args: Args) {
-        match op {
-            Host::SetWord => {
-                let [list, at, value] = *ssa.args(args) else {
-                    unreachable!()
-                };
+        match (op, ssa.args(args)) {
+            (Host::SetWord, &[list, at, value]) => {
                 self.use_value(ssa, value, j, true);
                 if self.use_value(ssa, list, j, true) && pointers(ssa, v) {
                     self.live.slot = Some((list, at));
                 }
                 return;
             }
-            Host::Cons | Host::Swap | Host::Append | Host::Suffix | Host::Sublist | Host::Private => {
-                return self.give_all(ssa, j, args);
-            }
-            Host::Concat => {
-                let [a, b] = *ssa.args(args) else {
-                    unreachable!()
-                };
+            (
+                Host::Cons
+                | Host::Swap
+                | Host::Append
+                | Host::Suffix
+                | Host::Sublist
+                | Host::Private,
+                _,
+            ) => return self.give_all(ssa, j, args),
+            (Host::Concat, &[a, b]) => {
                 self.use_value(ssa, b, j, false);
                 self.use_value(ssa, a, j, true);
                 return;
             }
             _ => {}
         }
-        for i in args.range() {
-            self.use_value(ssa, ssa.operands[i], j, false);
+        for &x in ssa.args(args) {
+            self.use_value(ssa, x, j, false);
         }
         if pointers(ssa, v) {
             let mark = match op {
@@ -505,15 +490,14 @@ impl Program {
             }
             let block = &mut ssa.blocks[i];
             let mut from = block.range().start;
-            for (at, value, inst) in self.edits.drain(plan.start..).rev() {
+            for (at, op, v) in self.edits.drain(plan.start..).rev() {
                 ssa.code.extend_from_within(from..at);
-                ssa.code.push((value, inst));
+                ssa.code.push((Val::NONE, Inst::Effect(op, v)));
                 from = at;
             }
             ssa.code.extend_from_within(from..block.range().end);
             block.code = narrow(start)..narrow(ssa.code.len());
         }
-        fits(ssa.operands.len());
         fits(ssa.code.len());
     }
 }

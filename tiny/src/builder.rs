@@ -28,7 +28,7 @@ pub(crate) struct Builder {
     pub(crate) taken: Option<(Val, BlockId, Val)>,
     /// A successful lookup and the bounds check for its pattern.
     pub(crate) found: Option<(Val, BlockId)>,
-    /// How many of them need an address.
+    /// How many records need an address.
     needed: usize,
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
@@ -382,6 +382,19 @@ impl Builder {
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
     }
+    /// Swap and set preserve length. Read it from the new list so the
+    /// update can take the last reference to the old one.
+    pub(crate) fn length(&mut self, mut list: Val) -> Val {
+        let start = self.ssa.blocks.last().unwrap().range().start;
+        if let Some(&(updated, Inst::Host(Host::Swap | Host::SetWord, args))) =
+            self.ssa.code[start..].last()
+            && self.ssa.args(args)[0] == list
+        {
+            list = updated;
+        }
+        self.bind(Inst::Length(list), U64)
+    }
+
     /// The items of a list after the first `count`, which is at least 1.
     pub(crate) fn suffix(&mut self, list: Val, count: Val, ty: Ty) -> Val {
         self.suffixes = true;

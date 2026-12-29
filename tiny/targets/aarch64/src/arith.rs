@@ -1,6 +1,6 @@
 //! Arithmetic on values in their homes. x0, x17, d0 and d1 are scratch. Each
 //! function writes its last instruction first.
-use crate::emit::{Code, PRIMITIVE};
+use crate::emit::Code;
 use crate::encode::{
     ADD, ADD_DOUBLE, AND, COMPARE_DOUBLE, DIV, DIV_DOUBLE, DIV_UNSIGNED, EQUAL, LESS, MUL,
     MUL_DOUBLE, NO_BORROW, OR, OVERFLOW, SHL, SHR, SQRT, SUB, SUB_DOUBLE, SUBS, TO_DOUBLE, WIDE,
@@ -144,7 +144,7 @@ impl Code {
         let (x, y) = (self.homes.loc(a), self.homes.loc(b));
         // The quotient of the smallest number by -1 isn't small.
         if signed && quotient && !matches!(y, Loc::Num(1..)) {
-            return self.call_with(v, routine.into(), &[a, b], PRIMITIVE, None);
+            return self.call_with(v, routine.into(), &[a, b], [None; 2]);
         }
         let reg = self.apart(v, x, y);
         self.give(v, reg);

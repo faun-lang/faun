@@ -11,7 +11,7 @@ mod x86;
 
 use crate::elf::{HEADERS, headers};
 use crate::runtime::{Callee, Own as Exact};
-use faun_tiny::ssa::{Bin, Host, Layout, Val, fits, narrow, wide};
+use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
@@ -237,7 +237,7 @@ impl Code {
         self.fetch(test, RAX);
     }
 
-    fn host(&mut self, op: Host, v: Val, args: &[Val], layout: Option<Layout>) {
+    fn host(&mut self, op: Host, v: Val, args: &[Val], constants: Constants) {
         if let (Host::RotateRight, &[x, n]) = (op, args) {
             self.homes.read(x, 0);
             self.homes.read(n, 0);
@@ -248,7 +248,7 @@ impl Code {
             self.put([0x51]); // push rcx
             return;
         }
-        self.call_with(v, op.into(), args, PRIMITIVE, layout);
+        self.call_with(v, op.into(), args, constants);
     }
 
     const fn memory_at(base: u8, offset: i32) -> Rm {

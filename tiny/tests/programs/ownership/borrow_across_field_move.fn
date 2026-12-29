@@ -1,0 +1,19 @@
+# Moving b must not clear a slot in a row borrowed from the original list.
+Row = {a: List(Nat), b: List(Nat), n: Nat}
+
+step : List(Row) -> List(Row)
+step(rows) -> rows.map(|r| (
+  a = r.a
+  b = r.b
+  {a: b, b: [], n: a.size() + r.n}
+))
+
+total : List(Row) -> Nat
+total(rows) -> rows.map(|r| r.a.sum() + r.b.sum() + r.n).sum()
+
+main!(h) -> h.run!(|{args}| (
+  n = args.size()
+  rows = List.repeat({a: List.repeat(n, 3), b: List.repeat(n, 2), n}, n)
+  ys = step(rows)
+  "${total(ys)} ${total(rows)}"
+))

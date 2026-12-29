@@ -7,7 +7,7 @@ use super::{
 use super::{Mask, PRIMITIVE};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
-use faun_tiny::ssa::{Bin, FunId, Host, Inst, Layout, Repr, Ssa, Val, literal, narrow, wide};
+use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
 /// A call after the function, reached when the inline operation fails.
 pub(super) struct Slow {
@@ -60,10 +60,14 @@ impl Code {
         self.homes.release(home);
         match inst {
             Inst::Store(list, at, item, i) => self.store((list, at, i), item),
-            Inst::Call(target, args) => self.direct(value, target.index(), f.args(args)),
-            Inst::Effect(routine, x) => self.host(routine, value, &[x], None),
+            Inst::Call(target, args) => {
+                self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);
+            }
+            Inst::Effect(routine, x) => self.host(routine, value, &[x], [None; 2]),
+            Inst::TakeField(x, i) => self.host(Host::TakeItem, value, &[x], [Some(i), None]),
+            Inst::TakeItem(x, i) => self.host(Host::TakeItem, value, &[x, i], [None; 2]),
             Inst::Host(routine, args) => {
-                self.host(routine, value, f.args(args), f.layout(code[index]));
+                self.host(routine, value, f.args(args), f.constants(code[index]));
             }
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
@@ -223,33 +227,22 @@ impl Code {
         self.save(saved);
     }
 
-    fn tail_call(&mut self, inst: Inst, args: &[Val], layout: Option<Layout>) -> bool {
-        let (target, changed) = match inst {
-            Inst::Call(fun, _) => (Callee(fun.index()), self.changes(fun.index())),
+    fn tail_call(&mut self, inst: Inst, args: &[Val], constants: Constants) -> bool {
+        let target = match inst {
+            Inst::Call(fun, _) => Callee(fun.index()),
             Inst::Host(Host::Floor | Host::RotateRight, _) => return false,
-            Inst::Host(routine, _) => (routine.into(), PRIMITIVE),
+            Inst::Host(routine, _) => routine.into(),
             _ => unreachable!(),
         };
         self.go(target, false);
         self.drop_frame();
-        self.homes.written |= changed;
-        self.arguments(args, target, layout);
+        self.homes.written |= self.changes(target);
+        self.arguments(args, target, constants);
         true
     }
 
-    fn direct(&mut self, value: Val, target: usize, args: &[Val]) {
-        self.call_with(value, Callee(target), args, self.changes(target), None);
-    }
-
-    pub(crate) fn call_with(
-        &mut self,
-        v: Val,
-        callee: Callee,
-        args: &[Val],
-        changed: Mask,
-        layout: Option<Layout>,
-    ) {
-        let saved = self.saved(changed);
+    pub(crate) fn call_with(&mut self, v: Val, callee: Callee, args: &[Val], constants: Constants) {
+        let saved = self.saved(self.changes(callee));
         if v != Val::NONE {
             self.give(v, RESULT);
         }
@@ -257,19 +250,14 @@ impl Code {
         let (registers, stack) = args.split_at(args.len().min(ARGS));
         let size = self.pop_args(stack.len());
         self.go(callee, true);
-        self.arguments(registers, callee, layout);
+        self.arguments(registers, callee, constants);
         self.push_args(stack, size);
         self.save(saved);
     }
 
-    fn arguments(&mut self, args: &[Val], callee: Callee, layout: Option<Layout>) {
-        if let Some(layout) = layout {
-            let mut i = args.len();
-            if let Some(pointers) = layout.pointers {
-                self.copy(argument(i, false), Loc::Num(i32::from(pointers)));
-                i += 1;
-            }
-            self.copy(argument(i, false), Loc::Num(layout.stride.into()));
+    fn arguments(&mut self, args: &[Val], callee: Callee, constants: Constants) {
+        for (i, n) in constants.into_iter().flatten().enumerate() {
+            self.copy(argument(args.len() + i, false), Loc::Num(n.into()));
         }
         let native = callee.routine().is_none();
         self.pass(args, native);
@@ -287,7 +275,7 @@ impl Code {
     // Return, or replace a call by a jump. Give back the code that comes before.
     pub(super) fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
         if let Some((before, call, args)) = tail(f, code, results)
-            && self.tail_call(call.1, args, f.layout(call))
+            && self.tail_call(call.1, args, f.constants(call))
         {
             return before;
         }
