@@ -258,3 +258,20 @@ size(Found(text)) -> text.size()
 flag : Flags -> Bool
 flag(found) -> found == Absent
 main!(h) -> h.exit!(U8.wrap(size(Found("a"))))
+
+# error: the type has no member missing
+keep : a -> a where a.missing : a -> a
+keep(x) -> x
+main!(h) -> h.exit!(keep(3))
+
+# error: the type has no member missing
+Readable(t) = where t.missing : t -> t
+Holder(t) = where Readable(t)
+keep : (a, b) -> a where Holder(b)
+keep(x, _) -> x
+main!(h) -> h.exit!(keep(3, False))
+
+# error: wrong number of arguments for add
+keep : a -> a where a.add : a -> a
+keep(x) -> x
+main!(h) -> h.exit!(keep(3))
