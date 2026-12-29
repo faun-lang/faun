@@ -300,7 +300,7 @@ impl Types {
     pub(super) fn is_generic(&self, layout: Ty) -> bool {
         self.parameters(layout) > 0
     }
-    fn parameters(&self, layout: Ty) -> usize {
+    pub(super) fn parameters(&self, layout: Ty) -> usize {
         match layout {
             RESULT => 1,
             TUPLES..NAMED => wide(layout - TUPLES),
@@ -402,23 +402,24 @@ impl Types {
         let fields = fields.collect();
         self.open_record(layout, fields)
     }
-    /// The arguments of a value with a generic type.
-    pub(super) fn arguments(&mut self, t: Ty, template: Ty) -> Option<Vec<Ty>> {
-        let count = self.parameters(template);
+    /// Match a type like Tree(a), opening an unknown type just once.
+    pub(super) fn expect(&mut self, t: Ty, template: Ty) -> Option<Ty> {
         let root = self.root(t);
-        let mut args = Vec::with_capacity(count);
         if variable(root) {
-            args.extend((0..count).map(|_| self.fresh()));
-            let t = self.open_record(template, args.iter().map(|&a| (a, a)).collect());
+            let fields = (0..self.parameters(template))
+                .map(|_| {
+                    let t = self.fresh();
+                    (t, t)
+                })
+                .collect();
+            let t = self.open_record(template, fields);
             self.unify(root, t)?;
+            Some(t)
         } else if self.template(root) == template {
-            for i in 0..count {
-                args.push(self.given(root, i)?);
-            }
+            Some(root)
         } else {
-            return self.fail("expected another type");
+            self.fail("expected another type")
         }
-        Some(args)
     }
     /// Read one argument of a known generic type without copying the others.
     pub(super) fn given(&self, root: Ty, at: usize) -> Option<Ty> {

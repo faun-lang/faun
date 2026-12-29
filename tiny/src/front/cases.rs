@@ -1483,8 +1483,10 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn parameters_of(&mut self, template: Ty, t: Ty) -> Option<Bindings> {
         if self.types.is_generic(template) {
-            let args = self.types.arguments(t, template)?;
-            Some(args.into_iter().map(Some).collect())
+            let root = self.types.expect(t, template)?;
+            (0..self.types.parameters(template))
+                .map(|i| self.types.given(root, i).map(Some))
+                .collect()
         } else {
             self.types.unify(t, template)?;
             Some(vec![])

@@ -184,30 +184,25 @@ impl<'a> Front<'a, '_> {
         bindings: &mut Bindings,
     ) -> Option<Ty> {
         let (template, params) = sig.applied(start, n);
-        let mut args = match actual {
-            Some(t) => self.types.arguments(t, template)?,
-            None => Vec::with_capacity(params.len()),
-        };
-        for (i, &param) in params.iter().enumerate() {
-            let actual = match (args.get(i), param) {
-                (Some(&t), _) => Some(t),
-                (None, Type::Variable(name, false))
-                    if bindings.get(usize::from(name)).is_none_or(Option::is_none) =>
-                {
-                    self.loose = true;
-                    Some(self.types.fresh())
-                }
-                _ => None,
-            };
-            let t = self.resolve(sig, param, actual, bindings)?;
-            if let Some(actual) = actual {
-                self.types.unify(actual, t)?;
+        if let Some(t) = actual {
+            let root = self.types.expect(t, template)?;
+            for (i, &param) in params.iter().enumerate() {
+                let given = self.types.given(root, i)?;
+                let expected = self.resolve(sig, param, Some(given), bindings)?;
+                self.types.unify(given, expected)?;
             }
-            if let Some(slot) = args.get_mut(i) {
-                *slot = t;
-            } else {
-                args.push(t);
+            self.types.layout(root);
+            return Some(self.types.root(root));
+        }
+        let mut args = Vec::with_capacity(params.len());
+        for &param in params {
+            if let Type::Variable(name, false) = param
+                && bindings.get(usize::from(name)).is_none_or(Option::is_none)
+            {
+                self.loose = true;
+                bind(bindings, usize::from(name), self.types.fresh());
             }
+            args.push(self.resolve(sig, param, None, bindings)?);
         }
         self.types.apply(template, args)
     }
