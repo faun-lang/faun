@@ -141,9 +141,6 @@ impl Front<'_, '_> {
         self.inputs.truncate(base);
         Some(dst)
     }
-}
-
-impl<'a> Front<'a, '_> {
     // An unannotated callee can determine the representation used by the caller.
     pub(super) fn force(&mut self, id: usize) -> Option<()> {
         use std::mem::{replace, take};

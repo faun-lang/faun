@@ -6,12 +6,12 @@ mod builders;
 mod cases;
 mod derive;
 mod host;
+mod library;
 mod lists;
 pub(super) mod loops;
 mod methods;
 mod pairs;
 mod parse;
-mod patterns;
 mod records;
 mod signature;
 
@@ -172,7 +172,7 @@ struct Front<'a, 's> {
     consumers: Vec<(usize, u16, crate::standard::Op)>,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
-    library: &'a patterns::Library,
+    library: &'a library::Library,
     layouts: &'a Layouts<'a>,
     heads: Vec<u32>, // first instance + 1, zero if unreachable
     extra: FxHashMap<(DefId, u32, Arg), u32>,
@@ -207,7 +207,7 @@ pub(super) fn check(
         .get("main!")
         .filter(|&&id| id.index().wrapping_sub(file.base) < file.defs.len())
         .ok_or("missing main!")?;
-    let library = patterns::Library::default();
+    let library = library::Library::default();
     let layouts = Layouts::new();
     let mut p = Front::new(files, emitter, &library, &layouts);
     if p.resolve_fields().and_then(|()| p.run(entry)).is_none() {
@@ -236,7 +236,7 @@ impl<'a, 's> Front<'a, 's> {
     fn new(
         files: &'a [Index<'a>],
         emitter: &'s mut dyn Emitter,
-        library: &'a patterns::Library,
+        library: &'a library::Library,
         layouts: &'a Layouts<'a>,
     ) -> Self {
         let n = files.iter().map(|f| f.defs.len()).sum();
