@@ -932,8 +932,7 @@ share_items:
   pop rax
   ret
 
-# Move a row out of a private table while updating it. The store
-# that puts it back will find an empty slot.
+# Move a field or item out of a private object. Its slot is now empty.
 take_item:
   mov rax, [rdi+rsi*8+8]
   cmp dword ptr [rdi-8], 1
@@ -959,9 +958,8 @@ writable:
   jz 1f
   call share_items
 1:
-  xchg rax, [rsp]
-  call drop
-  pop rax
+  pop r12
+  call drop_old
 2:
   cmp rsi, [rax]
   ret
@@ -972,16 +970,19 @@ set_word:
   lea rdi, [rax+rsi+8]
   test ecx, ecx
   jz put_item
-  xchg [rdi], rdx
-1:
+  mov r12, [rdi]
+  mov [rdi], rdx
+# Release the old value while keeping the new result.
+drop_old:
   push rax
-  mov rax, rdx
+  mov rax, r12
   call drop
   pop rax
   ret
 2:
+  mov r12, rdx
   test ecx, ecx
-  jnz 1b
+  jnz drop_old
   ret
 swap:
   call writable
@@ -1028,11 +1029,7 @@ grow:
   mov ecx, [r12-4]
   mov [rax-4], ecx
   mov dword ptr [r12-4], 0
-  push rax
-  mov rax, r12
-  call drop
-  pop rax
-  ret
+  jmp drop_old
 copy_prefix:
   mov r12, rdi
   call array
@@ -1056,12 +1053,12 @@ append:
   call share_items
   inc qword ptr [rax]
 2:
-  push rax
-  mov rax, r12
-  call drop
-  pop rax
+  call drop_old
   jmp 3f
 1:
+  # Appending can give an empty list its item type.
+  test edx, edx
+  setne byte ptr [rdi-4]
   mov esi, 1
   call grow
 3:
@@ -1084,12 +1081,8 @@ extend:
   call grow
   jmp copy_right
 1:
-  push rdi
   call concat
-  xchg rax, [rsp]
-  call drop
-  pop rax
-  ret
+  jmp drop_old
 concat:
   mov rbx, rsi
   mov rsi, [rbx]
@@ -1153,15 +1146,11 @@ suffix:
   mov qword ptr [rax], 1
   add rax, 8
   mov [rax], rbx
-  mov rcx, [rsp]
-  cmp byte ptr [rcx-4], 1
-  jne 7f
+  pop r12
+  cmp byte ptr [r12-4], 1
+  jne drop_old
   call share_items
-7:
-  xchg rax, [rsp]
-  call drop
-  pop rax
-  ret
+  jmp drop_old
 
 from_ascii:
   mov rax, rdi
