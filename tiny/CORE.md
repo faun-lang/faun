@@ -415,6 +415,8 @@ up to 14 word-sized fields. Aliases can share a layout. A nominal
 wrapper gets its own layout and method scope. A record literal evaluates
 its fields in source order and stores them in declaration order. A spread
 reads only the missing fields. An ambiguous layout can fail compilation.
+For `{ticks: .add(1), *m}`, the checker looks ahead for the `*` and reads
+`m` first. Paths that start with the same field build one inner record.
 
 The [builder](src/builder.rs) gives a record a value number and keeps
 its fields together in declaration order in the SSA operand array.

@@ -54,8 +54,8 @@ is_stop(KeyDown(key)) -> key == escape
 is_stop(_) -> False
 
 heard : (Square, WindowEvent) -> Square
-heard(square, KeyDown(key)) -> {held: square.held.append(key), *square}
-heard(square, KeyUp(key)) -> {held: square.held.drop_if(|other| other == key), *square}
+heard(square, KeyDown(key)) -> {held: .append(key), *square}
+heard(square, KeyUp(key)) -> {held: .drop_if(|other| other == key), *square}
 heard(square, Pointer(x, y)) -> {pointer_x: x, pointer_y: y, *square}
 heard(square, ButtonDown(_)) -> {hue: (square.hue + 1) % 3, *square}
 heard(square, _) -> square

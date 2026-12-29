@@ -142,8 +142,8 @@ postfix           = call
 call              = CALL_PAREN [ arguments ] ")" ;
 arguments         = argument [ "," [ arguments ] ] ;
 argument          = "|" operands "|" expr
-                  | section
-                  | expr ;
+                  | value ;
+value             = section | expr ;
 (* `.trim().size()`, a lambda of one parameter it does not write,
    `|x| x.trim().size()`: a chain of members read from that parameter,
    which stops before an operator. *)
@@ -205,10 +205,12 @@ elements          = ( expr | rest ) [ "," [ elements ] ] ;
 (* A field may be a path, given its value, `{a.b: e, *base}`, replacing a
    field of a field; a path in a record with no base is refused later. A
    field named `_` is a builder's, evaluated and left out of its record;
-   one anywhere else is refused later. *)
+   one anywhere else is refused later. A section as the value reads the
+   field's old value, `{a: .add(1), *base}`; one in a record with no base is
+   refused later. *)
 fields            = field [ "," [ fields ] ]
                   | rest [ "," ] ;
-field             = NAME ( "." NAME { "." NAME } ":" expr | [ ":" expr ] )
+field             = NAME ( "." NAME { "." NAME } ":" value | [ ":" value ] )
                   | "_" ":" expr ;
 rest              = "*" [ expr ] ;
 

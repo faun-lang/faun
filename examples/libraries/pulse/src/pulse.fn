@@ -192,7 +192,7 @@ opened!(socket, state) -> state.phase is (
 flushed! : (LocalSocket, State) => State
 flushed!(_, state) if state.outgoing.is_empty() then state
 flushed!(socket, state) -> socket.write_some!(state.outgoing) is (
-  Ok(count) then flushed!(socket, {outgoing: state.outgoing.drop(count), *state})
+  Ok(count) then flushed!(socket, {outgoing: .drop(count), *state})
   Error(WouldWait) then state
   Error(_) then lost(state)
 )
@@ -223,7 +223,7 @@ ended(state, error) -> state.phase is (
     phase: Ended(error),
     outgoing: [],
     room: 0,
-    events: state.events.append(Disconnected),
+    events: .append(Disconnected),
     *state,
   }
 )
@@ -240,11 +240,11 @@ heard(state, 0, _, values) -> ended(state, server_error(word(values, 1)))
 heard(state, 2, reply, values)
   if reply == authorizing & state.phase is Connecting then {phase: Asked, *state}
   if reply == creating & state.phase is Asked then created(state, values)
-  if reply == finishing then {events: state.events.append(Finished), *state}
+  if reply == finishing then {events: .append(Finished), *state}
   else state
 heard(state, 61, _, values) -> {room: state.room + word(values, 6) / frame_size, *state}
 heard(state, 63, _, _)
-  if state.phase is Open(_) then {events: state.events.append(Underrun), *state}
+  if state.phase is Open(_) then {events: .append(Underrun), *state}
 heard(state, 64, _, _) -> lost(state)
 heard(state, _, _, _) -> state
 
@@ -272,7 +272,7 @@ created(state, values) -> (
 offered : State -> State
 offered(state)
   if state.phase is Open(_) & state.room > state.offered then
-    {offered: state.room, events: state.events.append(Needs(state.room)), *state}
+    {offered: state.room, events: .append(Needs(state.room)), *state}
 offered(state) -> state
 
 played : (State, Nat, List(Frame)) -> State
@@ -282,7 +282,7 @@ played(state, id, frames) -> (
   {
     room,
     offered: room,
-    outgoing: state.outgoing.concat(packet(id, encoded(frames))),
+    outgoing: .concat(packet(id, encoded(frames))),
     *state,
   }
 )
@@ -300,11 +300,11 @@ finished(state) -> state.phase is (
   Open(id) then {
     phase: Finishing,
     room: 0,
-    outgoing: state.outgoing.concat(command(12, finishing, [uint(id)])),
+    outgoing: .concat(command(12, finishing, [uint(id)])),
     *state,
   }
   Connecting | Asked then
-    {phase: Finishing, events: state.events.append(Finished), *state}
+    {phase: Finishing, events: .append(Finished), *state}
   _ then state
 )
 

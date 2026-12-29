@@ -9,7 +9,9 @@ use crate::{
     share::Layouts,
     ssa::{Owned, Val, narrow, wide},
 };
-use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
+use faun_syntax::lex::Kind::{
+    CallParen, Colon, Comma, Dot, Ident, LBrace, LBracket, LParen, RBrace, RBracket, RParen, Star,
+};
 
 // One nibble per field. Low bits count list layers, bit 3 ends in a record.
 pub(super) fn shape(t: Ty) -> i64 {
@@ -161,33 +163,50 @@ impl<'a> Front<'a, '_> {
         let mut values = [("", (Val::new(0), 0)); 14];
         let mut count = 0;
         let mut spread = None;
+        let mut paths = Vec::new();
         while self.kind() != RBrace {
             if self.eat(Star).is_some() {
-                let (v, t) = self.expr(next)?;
-                spread = Some((v, self.types.root(t)));
+                self.base(&mut spread, self.frame.at, next)?;
                 self.take(Comma);
                 break;
             }
-            let name = self.take(Ident)?;
-            if self.eat(Colon).is_none() {
-                matches!(self.kind(), Comma | RBrace).then_some(())?;
-                self.frame.at -= 1;
+            let (name, path) = self.path()?;
+            let value = self.initializer(name, &path, &mut spread, next)?;
+            if path.is_empty() {
+                *values.get_mut(count)? = (name, value);
+                count += 1;
+            } else {
+                paths.push((path, value));
             }
-            *values.get_mut(count)? = (name, self.expr(next)?);
-            count += 1;
             if self.eat(Comma).is_none() {
                 break;
             }
         }
         self.eat(RBrace)?;
+        let spread = spread.map(|(base, _)| base);
         let values = &mut values[..count];
+        if !paths.is_empty() {
+            owner.is_none().then_some(())?;
+            paths.extend(values.iter().map(|&(name, value)| (vec![name], value)));
+            let paths: Vec<_> = paths.iter().map(|(path, v)| (&path[..], *v)).collect();
+            return self.with_paths(spread?, &paths);
+        }
+        self.whole_record(values, owner, spread)
+    }
+
+    fn whole_record(
+        &mut self,
+        values: &mut [(&str, Value)],
+        owner: Option<Ty>,
+        spread: Option<Value>,
+    ) -> Option<Value> {
         let file = self.frame.file;
         let ty = match (owner, spread) {
             (Some(t), None) | (None, Some((_, t))) => t,
             (Some(_), Some(_)) => return None,
             (None, None) => {
                 let mut layouts = file.layouts().filter(|(_, fields)| {
-                    fields.len() == count
+                    fields.len() == values.len()
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
                 });
                 let Some((ty, _)) = layouts.next() else {
@@ -197,6 +216,99 @@ impl<'a> Front<'a, '_> {
             }
         };
         self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())
+    }
+
+    /// `a`, or `a.b.c` with all of its names in a list.
+    fn path(&mut self) -> Option<(&'a str, Vec<&'a str>)> {
+        let name = self.take(Ident)?;
+        let mut path = Vec::new();
+        while self.eat(Dot).is_some() {
+            if path.is_empty() {
+                path.push(name);
+            }
+            path.push(self.take(Ident)?);
+        }
+        Some((name, path))
+    }
+
+    /// The `: 1` after a field's name, or nothing for `{a}`, short for `{a: a}`.
+    /// `{a: .add(1), *base}` starts from the field's old value.
+    fn initializer(
+        &mut self,
+        name: &str,
+        path: &[&str],
+        base: &mut Option<(Value, usize)>,
+        next: u16,
+    ) -> Option<Value> {
+        if self.eat(Colon).is_none() {
+            (path.is_empty() && matches!(self.kind(), Comma | RBrace)).then_some(())?;
+            self.frame.at -= 1;
+        } else if self.kind() == Dot {
+            let mut old = self.base(base, self.base_after()?, next)?;
+            let alone = [name];
+            for name in if path.is_empty() { &alone } else { path } {
+                old = self.old_field(old, name)?;
+            }
+            return self.methods(old, next);
+        }
+        self.expr(next)
+    }
+
+    /// Reads the base of an update at the token `at` and goes back, unless it has
+    /// been read. If the parser is at the base, it goes past it.
+    fn base(&mut self, read: &mut Option<(Value, usize)>, at: usize, next: u16) -> Option<Value> {
+        let back = self.frame.at;
+        if read.is_none() {
+            self.frame.at = at;
+            let (v, t) = self.expr(next)?;
+            *read = Some(((v, self.types.root(t)), self.frame.at));
+        }
+        let (base, end) = (*read)?;
+        self.frame.at = if back == at { end } else { back };
+        Some(base)
+    }
+
+    /// The token after the `*` of the record around the parser.
+    fn base_after(&self) -> Option<usize> {
+        let mut depth = 0_usize;
+        let tokens = &self.frame.tokens[self.frame.at..];
+        for (i, pair) in tokens.windows(2).enumerate() {
+            match pair[0].kind {
+                CallParen | LParen | LBracket | LBrace => depth += 1,
+                RParen | RBracket | RBrace => depth = depth.checked_sub(1)?,
+                Comma if depth == 0 && pair[1].kind == Star => return Some(self.frame.at + i + 2),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn old_field(&mut self, (v, t): Value, name: &str) -> Option<Value> {
+        let t = self.types.root(t);
+        Some(self.field(None, (v, t), name)?.1)
+    }
+
+    /// `{a.b: x, a.c: y, d: z, *base}`, with one new record for the paths that
+    /// start with the same field.
+    fn with_paths(&mut self, base: Value, paths: &[(&[&'a str], Value)]) -> Option<Value> {
+        let base = (base.0, self.types.root(base.1));
+        let mut values = Vec::with_capacity(paths.len());
+        for (i, &(path, value)) in paths.iter().enumerate() {
+            let (&name, rest) = path.split_first()?;
+            if rest.is_empty() {
+                values.push((name, value));
+                continue;
+            }
+            let same = |p: &&(&[&str], Value)| p.0.first() == Some(&name);
+            if paths[..i].iter().any(|p| same(&p)) {
+                continue;
+            }
+            let group = paths.iter().filter(same).map(|p| (&p.0[1..], p.1));
+            let group: Vec<_> = group.collect();
+            let old = self.old_field(base, name)?;
+            values.push((name, self.with_paths(old, &group)?));
+        }
+        self.fill_record(base.1, &mut values, Some(base), false)
     }
 
     /// A record whose fields are those of a library function's result.
@@ -381,7 +493,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         self.eat(Dot)?;
         let name = self.take(Ident)?;
-        if self.take(faun_syntax::lex::Kind::CallParen).is_some() {
+        if self.take(CallParen).is_some() {
             let owner = self.types.template(t);
             let def = self.method_named(owner, name)?;
             return self.call(def, Some((v, t)), next);

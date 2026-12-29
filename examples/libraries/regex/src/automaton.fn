@@ -155,9 +155,9 @@ state_row(dfa, id, kind) -> (
   row = U32.wrap(dfa.cells.size())
   (
     {
-      states: dfa.states.append(state),
-      rows: dfa.rows.insert(state, row),
-      cells: dfa.cells.concat(List.repeat(0, row_size(dfa.classes))),
+      states: .append(state),
+      rows: .insert(state, row),
+      cells: .concat(List.repeat(0, row_size(dfa.classes))),
       *dfa,
     },
     row,
@@ -180,7 +180,7 @@ stepped(dfa, row, column) -> (
   )
   (dfa, target) = state_row({patterns, *dfa}, next, after)
   cell = if matched then target + 1 else target
-  {cells: dfa.cells.set(row.to_nat() + column, cell), *dfa}
+  {cells: .set(row.to_nat() + column, cell), *dfa}
 )
 
 sides(direction, before, after) -> direction is (

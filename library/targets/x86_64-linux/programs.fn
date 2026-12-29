@@ -298,7 +298,7 @@ described({program, arguments, environment, directory}) -> (
     else with_string({strings: [], places: [U64.zero]}, directory.to_utf8())
   named = words.fold(directed, with_string)
   {strings, places} = variables.fold(
-    {places: named.places.append(none), *named}, with_string
+    {places: .append(none), *named}, with_string
   )
   Ok({
     strings,

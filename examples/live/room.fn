@@ -54,7 +54,7 @@ Room : {
   # Returns the room after the event. It keeps the last hundred.
   add : (Room, Event) -> Room
   add(room, event) -> Room({
-    events: room.events.append(event).drop(room.events.size() + 1 - 100),
+    events: .append(event).drop(room.events.size() + 1 - 100),
     end: room.end + 1,
     people: event is (
       Joined(name) then room.people.update_or(name, 0, |count| count + 1)
