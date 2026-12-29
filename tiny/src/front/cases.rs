@@ -90,6 +90,12 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
     if rows.is_empty() {
         return true;
     }
+    if rows
+        .chunks_exact(query.len())
+        .any(|r| r.iter().all(|p| matches!(p, Pat::Any)))
+    {
+        return false;
+    }
     let (head, rest) = query.split_first().unwrap();
     let width = query.len();
     match head {
@@ -199,7 +205,6 @@ impl<'a> Front<'a, '_> {
         };
         loop {
             let mut failed = Failed::default();
-            let mut row = Vec::new();
             let mut slot = Val::new(0);
             for (i, p) in args.clone().enumerate() {
                 let arg = self.args[p];
@@ -209,12 +214,12 @@ impl<'a> Front<'a, '_> {
                     Arg::Callback(_) => {
                         self.local(i, arg, slot)?;
                         slot = slot + self.slots(arg);
-                        row.push(Pat::Any);
+                        rows.push(Pat::Any);
                         continue;
                     }
                 };
                 self.separator(i)?;
-                row.push(self.alternatives(value, &mut failed)?);
+                rows.push(self.alternatives(value, &mut failed)?);
                 slot = slot + self.slots(arg);
             }
             self.rests()?;
@@ -222,7 +227,7 @@ impl<'a> Front<'a, '_> {
             self.frame.outer = self.frame.base;
             let total = self.outcome(Arrow, EXPR_DEPTH, &mut failed, &mut exits)?;
             let more = self.frame.at != end;
-            self.covered(&mut rows, (row, total), &failed, more)?;
+            self.covered(&mut rows, (args.len(), total), &failed, more)?;
             if !more {
                 return self.finish(&exits);
             }
@@ -241,13 +246,13 @@ impl<'a> Front<'a, '_> {
         let mut exits = Exits::default();
         loop {
             let mut failed = Failed::default();
-            let row = vec![self.alternatives(value, &mut failed)?];
+            rows.push(self.alternatives(value, &mut failed)?);
             self.rests()?;
             self.frame.outer = outer;
             let total = self.outcome(KwThen, next, &mut failed, &mut exits)?;
             self.locals.truncate(base);
             let more = self.kind() != RParen;
-            self.covered(&mut rows, (row, total), &failed, more)?;
+            self.covered(&mut rows, (1, total), &failed, more)?;
             if !more {
                 break;
             }
@@ -313,33 +318,36 @@ impl<'a> Front<'a, '_> {
     /// Add a clause to those before it, then start the next one.
     fn covered(
         &mut self,
-        rows: &mut Vec<Vec<Pat>>,
-        (row, total): (Vec<Pat>, bool),
+        rows: &mut Vec<Pat>,
+        (width, total): (usize, bool),
         failed: &Failed,
         more: bool,
     ) -> Option<()> {
-        let width = row.len();
-        let mut all: Vec<_> = rows.iter().flatten().chain(&row).collect();
-        let at = all.len() - width;
-        if !useful(&all[..at], &all[at..]) {
-            return self.types.fail("unreachable clause");
+        let at = rows.len() - width;
+        let counts = total && rows[at..].iter().all(Pat::counts);
+        if at != 0 || !more {
+            let mut all: Vec<_> = rows.iter().collect();
+            if !useful(&all[..at], &all[at..]) {
+                return self.types.fail("unreachable clause");
+            }
+            if !more {
+                if !counts {
+                    all.truncate(at);
+                }
+                if useful(&all, &vec![&Pat::Any; width]) {
+                    return self.types.fail("missing clause");
+                }
+            }
         }
-        let counts = total && row.iter().all(Pat::counts);
         if more {
             if failed.is_empty() {
                 return self.types.fail("unreachable clause");
             }
-            if counts {
-                rows.push(row);
+            if !counts {
+                rows.truncate(at);
             }
             self.otherwise(failed)?;
         } else {
-            if !counts {
-                all.truncate(at);
-            }
-            if useful(&all, &vec![&Pat::Any; width]) {
-                return self.types.fail("missing clause");
-            }
             for block in failed.blocks() {
                 self.ssa.certain(block);
             }
@@ -1027,7 +1035,7 @@ impl<'a> Front<'a, '_> {
         self.rests()?;
         self.distinct(base)?;
         if !matches!(pat, Pat::Any) {
-            self.covered(&mut vec![], (vec![pat], true), &failed, false)?;
+            self.covered(&mut vec![pat], (1, true), &failed, false)?;
         }
         self.known.truncate(known);
         Some(())
