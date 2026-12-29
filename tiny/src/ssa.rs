@@ -218,7 +218,6 @@ impl Ssa {
             | Host::Private
             | Host::Sublist
             | Host::Sort
-            | Host::Extend
             | Host::SortNumbers => result,
             _ => return None,
         };
@@ -468,7 +467,6 @@ routines! {
     CompareF64,
     Floor(F64) -> F64,
     Sort(LIST, LONGS) -> LIST,
-    Extend(LIST, LIST) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
     ShareItems(ANY) -> U64,
     SortNumbers(LIST, NATS) -> LIST,

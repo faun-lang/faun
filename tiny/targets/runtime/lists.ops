@@ -39,8 +39,12 @@ fn copy_range(items, count, stride) {
 
 fn share_items(list) {
     manage(list);
+    hold_items(list, 0);
+}
+
+fn hold_items(list, start) {
     i = load(list);
-    while i {
+    while i > start {
         hold(load(list + i * 8));
         i = i - 1;
     }
@@ -220,24 +224,16 @@ fn append(list, mode, stride) {
     return grow(list, 1, mode, stride);
 }
 
+# A private prefix keeps its claims. Only the copied suffix needs new ones.
 fn concat(a, b, stride) {
     n = load(a);
     m = load(b);
-    list = array(n + m, stride);
-    copy(list + 8, a + 8, n * stride);
+    if !m { return a; }
+    managed = load32(b - 4) == 1;
+    list = grow(a, m, managed, stride);
+    if a == b { b = list; }
     copy(list + 8 + n * stride, b + 8, m * stride);
-    return list;
-}
-
-fn extend(a, b, stride) {
-    if a == b {
-        result = concat(a, b, stride);
-        drop(a);
-        return result;
-    }
-    count = load(a);
-    list = grow(a, load(b), 0, stride);
-    copy(list + 8 + count * stride, b + 8, load(b) * stride);
+    if managed { hold_items(list, n); }
     return list;
 }
 

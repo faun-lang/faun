@@ -487,13 +487,12 @@ impl Program {
                 return;
             }
             Host::Suffix | Host::Sublist | Host::Private => return self.give_all(ssa, j, args),
-            Host::Concat if !pointers(ssa, v) => {
+            Host::Concat => {
                 let [a, b] = *ssa.args(args) else {
                     unreachable!()
                 };
                 self.use_value(ssa, b, j, false);
                 self.use_value(ssa, a, j, true);
-                ssa.code[j].1 = Inst::Host(Host::Extend, args);
                 return;
             }
             _ => {}

@@ -1,0 +1,13 @@
+# A row can be in both halves, in an older list, and in a changed list.
+# run: 0, 1, 7, 130
+total : List(List(Nat)) -> Nat
+total(rows) -> rows.map(.sum()).sum()
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  rows = List.range(n).map(|i| [i, i + 1])
+  twice = rows.concat(rows)
+  joined = twice.drop(1).concat(rows).concat([[n]])
+  changed = joined.update(0, .append(42))
+  "${total(rows)} ${total(twice)} ${total(joined)} ${total(changed)}"
+))
