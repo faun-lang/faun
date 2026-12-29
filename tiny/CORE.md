@@ -508,14 +508,18 @@ moves that item without marking it.
 
 For `solver.clauses[i]`, the builder saves the instruction numbers of
 the field read and the item read. The same index lists calls, globals
-and literals that can affect sharing. Once the types are known, the
-walk starts each pointer as a private root and uses the index to find
-the exceptions.
+and literals that can affect sharing. Once the pass knows the callees,
+it keeps only reads with a parent, ordered by value number. The pass
+looks up pointer layouts as needed. Five bits per value say whether
+it's a literal, reads from a parent, borrows a jump argument, comes
+from outside the function or has moved.
 
-The builder keeps the blocks that jump to a join together in a second
-list. A parameter that borrows its input points at the first block in
-that group. The walk can follow the jump arguments even if a later
-rewrite changed them. A loop always owns its state.
+The builder groups jumps by destination. To follow a borrowed parameter,
+the walk finds its group and reads the current arguments of those jumps.
+The field `solver.clauses` only needs a separate entry until the walk
+reaches the parameter for `solver`. Each jump already borrows or gives
+the whole argument. An item read borrows the whole list. A loop always
+owns its state.
 
 A function can take a parameter or only read it. The pass decides this for a
 function after the functions that it calls. In a cycle, it assumes that one of
