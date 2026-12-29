@@ -370,7 +370,18 @@ An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
 interpolations. Fixed precision takes a literal from 0 through 255.
 `host.run!` appends a newline. Direct host calls can print text and
-write a list of bytes to standard output.
+write a list of bytes to standard output or standard error. A helper that
+takes a `Host` first and returns `[]` can end the program. Its callers
+pass the other arguments and use its exit code. The host needs no slot.
+
+An entry can read a UTF-8 path from `host.args!().get(i).try_map(Str.from_utf8)`.
+It can open one input file at a time with `host.files.open!(path) is Ok(file)`
+and an early exit on failure. The next use of the file must be a read with
+`close_after!`, such as `close_after!(file, .fold_lines!(0, count))`.
+This reuses the standard input reader with a file descriptor in the buffer.
+The file closes even if a line is invalid. File names must resolve beneath
+the working directory. Opening files requires `openat2` on Linux and
+macOS 15.4 or later on Apple silicon.
 
 `host.run_stdin!` and `host.try_run_stdin!` can take any function of the input.
 The record they pass has no `args`. `try_run_stdin!` writes an error to
@@ -1037,6 +1048,11 @@ a later argument can determine an earlier callback's input. Direct
 checking normally queues new instances. Pattern clauses and library
 definitions can demand a result immediately. A base clause can determine
 the slots of a recursive pair return.
+
+In `counts.update_or(key, 0, .add(1))`, the enclosing function can still
+decide the width of the counter. When the result type has an undecided
+argument, the compiler can wait to check the callback. Recursive calls
+can still use the same specialization while it waits.
 
 A use that needs a concrete representation can suspend its caller and
 check the callee immediately. Examples include calling a method on an
