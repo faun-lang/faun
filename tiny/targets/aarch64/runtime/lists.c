@@ -39,16 +39,27 @@ static u64 *copy_list(Heap *h, u64 *list, u64 stride) {
   return copy_range(h, list + 1, *list, stride);
 }
 
-ROUTINE u64 *sublist(Heap *h, u64 *list, u64 start, u64 count, u64 stride) {
-  if (start > *list) start = *list;
-  if (count > *list - start) count = *list - start;
-  return copy_range(h, item(list, start, stride), count, stride);
-}
-
 // A non-consuming operation copied pointers into a new list.
 QUICK void share_items(Heap *h, u64 *list) {
   manage(h, list);
   for (u64 i = *list; i; i--) hold(h, (u64 *)list[i]);
+}
+
+// A prefix of a private list keeps the buffer and the claims it needs.
+ROUTINE u64 *sublist(Heap *h, u64 *list, u64 start, u64 count, u64 stride) {
+  if (start > *list) start = *list;
+  if (count > *list - start) count = *list - start;
+  if (!start && !is_shared(list)) {
+    if (managed(list)) {
+      for (u64 i = *list; i > count; i--) drop(h, (u64 *)list[i]);
+    }
+    *list = count;
+    return list;
+  }
+  u64 *result = copy_range(h, item(list, start, stride), count, stride);
+  if (managed(list)) share_items(h, result);
+  drop(h, list);
+  return result;
 }
 
 // Only the allocation size at base[-2] must survive a private drop. A copy
@@ -98,9 +109,8 @@ ROUTINE u64 *flatten(Heap *h, u64 *lists, u64 stride) {
   return list;
 }
 
-// Take one claim out for update. A private list gives up its own.
+// A private list or record gives up its own claim at a known position.
 QUICK u64 *take_item(Heap *h, u64 *list, u64 i) {
-  if (i >= *list) return NULL;
   u64 *value = (u64 *)list[i + 1];
   if (is_shared(list)) hold(h, value);
   else list[i + 1] = 0;
