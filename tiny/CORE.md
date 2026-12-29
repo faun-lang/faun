@@ -23,7 +23,11 @@ older program can keep running.
 ## Parsing on demand
 
 `build` reads one main file and the sibling files that it imports. It checks
-unused syntax and skips type checking unreachable definitions.
+the syntax of all definitions. After the calls from `main!` it checks unused
+functions whose signatures give all the argument and result types. For
+`count : List(Nat) -> Nat` it can supply the list parameter itself. The
+checker reuses its SSA buffer for these calls and skips ownership and machine
+code. A callback parameter still needs a caller to supply the function.
 
 1. The loader keeps one array of 12-byte tokens per file. The grammar
    reads leading imports and exports, leaving bodies for the index.

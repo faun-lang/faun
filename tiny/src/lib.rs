@@ -110,6 +110,18 @@ mod tests {
     }
 
     #[test]
+    fn check_an_unused_signature_without_emitting_its_callees() {
+        let text = "twice(n) -> n + n
+                    count : List(Nat) -> Nat
+                    count(xs) -> twice(xs.size())
+                    main!(h) -> h.exit!(0)";
+        assert_eq!(build("test.fn", text).unwrap().functions.len(), 1);
+        for bad in ["xs.size(1)", "if xs then 0 else 1", "twice(True)"] {
+            assert!(build("test.fn", &text.replace("twice(xs.size())", bad)).is_err());
+        }
+    }
+
+    #[test]
     fn reuse_map_lengths_until_a_filter_can_shorten_the_list() {
         assert_eq!(
             loads("main.fn", include_str!("../tests/programs/fusion/chain.fn")),

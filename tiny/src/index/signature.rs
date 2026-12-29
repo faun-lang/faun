@@ -737,6 +737,7 @@ impl<'a> Index<'a> {
         (!terminal || vars.is_empty()).then_some(())?;
         let start = (start + 1).try_into().ok()?;
         // A hole alone tells us nothing about the operations its caller allows.
+        def.patterns |= u8::from(!vars.is_empty()) * super::GENERIC;
         let known = vars.is_empty() || vars.iter().any(|&n| n != "_");
         def.patterns |= u8::from(known && !terminal && !self.in_library()) * super::CHECK;
         if !sig.constraints.is_empty() {

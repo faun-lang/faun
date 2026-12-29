@@ -253,6 +253,8 @@ const CASES: u8 = 2;
 const FAILS: u8 = 4;
 /// Check the signature while we have the syntax for the body.
 const CHECK: u8 = 8;
+/// A type variable in the signature needs a caller.
+const GENERIC: u8 = 16;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -272,6 +274,9 @@ impl Def {
         }
     }
 
+    pub(crate) const fn concrete(self) -> bool {
+        !matches!(self.signature, 0 | u32::MAX) && self.patterns & GENERIC == 0
+    }
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
     }

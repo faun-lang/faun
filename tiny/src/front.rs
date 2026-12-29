@@ -229,6 +229,7 @@ struct Front<'a, 's> {
     deferred: Vec<(usize, Builder)>,
     program: Program,
     emitter: &'s mut dyn Emitter,
+    unreachable: bool,
 }
 
 struct Layouts<'a> {
@@ -326,6 +327,7 @@ impl<'a, 's> Front<'a, 's> {
             deferred: vec![],
             program: Program::default(),
             emitter,
+            unreachable: false,
         }
     }
 
@@ -345,6 +347,47 @@ impl<'a, 's> Front<'a, 's> {
         let between = wide(file.tokens[at - 1].end)..wide(file.tokens[at].start);
         let ended = at + 1 == file.tokens.len() || file.source[between].contains('\n');
         file.error(at - usize::from(ended), reason)
+    }
+
+    // When a function has no caller its signature can still supply the arguments.
+    fn unused(&mut self) -> Option<()> {
+        let start = self.instances.len();
+        self.unreachable = true;
+        let mut args = std::mem::take(&mut self.spill);
+        for n in 0..self.sources {
+            let file = self.files[n];
+            if file.in_library() {
+                continue;
+            }
+            'body: for (i, &d) in file.defs[..file.lambda_start].iter().enumerate() {
+                if !d.concrete() || self.heads[file.base + i] != 0 {
+                    continue;
+                }
+                let sig = file.signature(d)?;
+                args.clear();
+                for &t in sig.args {
+                    args.push(match t {
+                        Type::Pair(a, b) => Arg::Pair(a.into(), b.into()),
+                        Type::Callback(..) => continue 'body,
+                        _ => Arg::Data(self.resolve(&sig, t, None, &mut vec![])?),
+                    });
+                }
+                self.keyed(DefId::new(file.base + i)?, &args)?;
+            }
+        }
+        self.spill = args;
+        let mut next = start;
+        while next < self.instances.len() {
+            if self.instances[next].state & STARTED == 0 {
+                self.function(next)?;
+            }
+            next += 1;
+        }
+        // The grammar still checks every deferred body that main! did not reach.
+        for instance in &self.instances[start..] {
+            self.heads[instance.def.index()] = 0;
+        }
+        self.types.finish()
     }
 
     fn run(&mut self, entry: DefId) -> Option<()> {
@@ -378,7 +421,7 @@ impl<'a, 's> Front<'a, 's> {
                 self.program.add(id, ssa, self.emitter);
             }
         }
-        Some(())
+        self.unused()
     }
 
     #[inline]
@@ -793,10 +836,12 @@ impl<'a, 's> Front<'a, 's> {
                 self.ssa.list(v, item);
             }
         }
-        if self.ssa.suffixes {
-            self.walk(id);
+        if !self.unreachable {
+            if self.ssa.suffixes {
+                self.walk(id);
+            }
+            self.emit(id);
         }
-        self.emit(id);
         self.locals.truncate(self.frame.base);
         self.known.truncate(self.frame.known);
         self.members.truncate(members);
