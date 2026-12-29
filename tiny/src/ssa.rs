@@ -334,8 +334,8 @@ pub enum End {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Inst {
-    /// A record in declaration order and the index of its bitmap in `literals`.
-    Record(Args, u32),
+    /// A record in declaration order.
+    Record(Args),
     /// A field of a record.
     Field(Val, u32),
     /// A read-only list of the words in this range of `literals`: start, length.
@@ -375,7 +375,7 @@ impl Inst {
                 mark(a);
                 mark(b);
             }
-            Self::Record(args, _) | Self::Call(_, args) | Self::Host(_, args) => {
+            Self::Record(args) | Self::Call(_, args) | Self::Host(_, args) => {
                 operands[args.range()].iter().copied().for_each(mark);
             }
             Self::Length(v) | Self::Field(v, _) => mark(v),
@@ -404,7 +404,7 @@ impl Inst {
 
     pub(crate) const fn args(&mut self) -> Option<&mut Args> {
         match self {
-            Self::Record(args, _) | Self::Call(_, args) | Self::Host(_, args) => Some(args),
+            Self::Record(args) | Self::Call(_, args) | Self::Host(_, args) => Some(args),
             _ => None,
         }
     }

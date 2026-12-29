@@ -16,11 +16,15 @@ fn managed(t: Ty) -> bool {
 }
 
 fn counts(ssa: &Ssa, v: Val) -> bool {
-    v != Val::NONE && counted(ssa.repr[v.index()])
+    v != Val::NONE && ssa.repr[v.index()].counted()
 }
 
-fn counted(repr: Repr) -> bool {
-    !repr.is_borrowed() && managed(repr.ty())
+impl Repr {
+    /// Whether this value owns a reference that needs a release.
+    #[must_use]
+    pub fn counted(self) -> bool {
+        !self.is_borrowed() && managed(self.ty())
+    }
 }
 
 // A string and its bytes share storage. Tag collisions only inhibit a borrow.
@@ -94,7 +98,7 @@ pub(crate) struct Program {
 
 impl Program {
     pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
-        if ssa.repr.iter().copied().any(counted) && !self.reader(id, ssa) {
+        if ssa.repr.iter().copied().any(Repr::counted) && !self.reader(id, ssa) {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();
@@ -439,14 +443,7 @@ impl Program {
                 self.use_value(ssa, to, j, false);
                 self.use_value(ssa, x, j, true);
             }
-            Inst::Record(args, mask) => {
-                ssa.literals[wide(mask)] = ssa
-                    .args(args)
-                    .iter()
-                    .rev()
-                    .fold(0, |m, &x| (m << 1) | i64::from(counts(ssa, x)));
-                self.give_all(ssa, j, args);
-            }
+            Inst::Record(args) => self.give_all(ssa, j, args),
             Inst::Call(f, args) => self.call(ssa, j, after, f.index(), args),
             Inst::Host(op, args) => self.host(ssa, j, v, op, args),
             Inst::Length(x) => {

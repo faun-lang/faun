@@ -338,12 +338,7 @@ impl Program {
                 fits && is(at, INDEX)
             }
             Inst::Field(x, _) => record(f.ty(x)),
-            Inst::Record(args, mask) => {
-                record(f.ty(v))
-                    && f.literals.get(crate::ssa::wide(mask)).is_some_and(|&m| {
-                        args.len() <= 64 && (args.len() == 64 || m >> args.len() == 0)
-                    })
-            }
+            Inst::Record(args) => record(f.ty(v)) && args.len() <= 64,
             Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, a) => {
                 let [x] = f.args(a) else { return false };
                 record(f.ty(*x)) || list(f.ty(*x))

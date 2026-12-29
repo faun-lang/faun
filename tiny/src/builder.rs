@@ -458,9 +458,7 @@ impl Builder {
             let at = wide(r.at);
             s.code.copy_within(at..end, at + n);
             n -= 1;
-            let mask = narrow(s.literals.len());
-            s.literals.push(0);
-            s.code[at + n] = (r.value, Inst::Record(r.fields, mask));
+            s.code[at + n] = (r.value, Inst::Record(r.fields));
             end = at;
         }
     }

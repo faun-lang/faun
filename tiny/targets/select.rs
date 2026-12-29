@@ -73,9 +73,7 @@ impl Code {
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
             Inst::Length(base) => self.load_field(value, base, 0),
-            Inst::Record(fields, mask) => {
-                self.record(f.args(fields), f.literals[wide(mask)], value);
-            }
+            Inst::Record(fields) => self.record(f.args(fields), value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
                 self.literal(value, inst, words);
@@ -187,12 +185,14 @@ impl Code {
         self.fetch(base, RESULT);
     }
 
-    fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
+    fn record(&mut self, fields: &[Val], v: Val) {
         for &x in fields {
             self.homes.read(x, 0);
         }
         self.give(v, RESULT);
+        let mut mask = 0;
         for (i, &x) in fields.iter().enumerate().rev() {
+            mask = (mask << 1) | i64::from(self.homes.ty(x).counted());
             self.write_item(self.homes.loc(x), Self::memory_at(RESULT, field(i)), 8);
         }
         self.allocate(mask, 24 + 8 * i64::try_from(fields.len()).unwrap());
