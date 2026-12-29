@@ -25,7 +25,7 @@ static u64 *copy_range(Heap *h, const u64 *items, u64 count) {
   return list;
 }
 
-ROUTINE u64 *copy_list(Heap *h, u64 *list) { return copy_range(h, list + 1, *list); }
+static u64 *copy_list(Heap *h, u64 *list) { return copy_range(h, list + 1, *list); }
 
 ROUTINE u64 *sublist(Heap *h, u64 *list, u64 start, u64 count) {
   if (start > *list) start = *list;
@@ -78,27 +78,6 @@ ROUTINE u64 *flatten(Heap *h, u64 *lists) {
   return list;
 }
 
-// Another function can return a constant list for one that this may change.
-static inline u64 *writable(Heap *h, u64 *list) {
-  return is_constant(list) ? copy_list(h, list) : list;
-}
-
-ROUTINE u64 *set_word(Heap *h, u64 *list, u64 at, u64 item) {
-  list = writable(h, list);
-  if (at < *list) list[at + 1] = item;
-  return list;
-}
-
-ROUTINE u64 *swap(Heap *h, u64 *list, u64 i, u64 j) {
-  list = writable(h, list);
-  if (i < *list && j < *list) {
-    u64 item = list[i + 1];
-    list[i + 1] = list[j + 1];
-    list[j + 1] = item;
-  }
-  return list;
-}
-
 // Mark each item as shared. A byte this far from an item says whether it is.
 ROUTINE void share_items(Heap *h, u64 *list, i64 offset) {
   for (u64 i = *list; i; i--) {
@@ -112,15 +91,27 @@ ROUTINE void share_copied(Heap *h, u64 *list, i64 offset) {
   if (is_shared(list)) share_items(h, list, offset);
 }
 
-ROUTINE u64 *copy_items(Heap *h, u64 *list, i64 offset) {
-  list = copy_list(h, list);
-  if (offset) share_items(h, list, offset);
+// The low bit forces a copy. The other bits locate each item's sharing bit.
+static int must_copy(Heap *h, u64 *list, i64 mode) {
+  if (!(mode & 1) && !is_shared(list)) return 0;
+  if (mode & ~1LL) share_items(h, list, mode & ~1LL);
+  return 1;
+}
+
+ROUTINE u64 *set_word(Heap *h, u64 *list, u64 at, u64 item, i64 mode) {
+  if (must_copy(h, list, mode)) list = copy_list(h, list);
+  if (at < *list) list[at + 1] = item;
   return list;
 }
 
-// Only a private list can be changed.
-ROUTINE u64 *own_list(Heap *h, u64 *list, i64 offset) {
-  return is_shared(list) ? copy_items(h, list, offset) : list;
+ROUTINE u64 *swap(Heap *h, u64 *list, u64 i, u64 j, i64 mode) {
+  if (must_copy(h, list, mode)) list = copy_list(h, list);
+  if (i < *list && j < *list) {
+    u64 item = list[i + 1];
+    list[i + 1] = list[j + 1];
+    list[j + 1] = item;
+  }
+  return list;
 }
 
 // Make room for more items at the end. A list that can change grows in place.
@@ -141,9 +132,13 @@ static inline u64 *grow(Heap *h, u64 *list, u64 more) {
   return result;
 }
 
-ROUTINE u64 *append(Heap *h, u64 *list, u64 item) {
+ROUTINE u64 *append(Heap *h, u64 *list, u64 item, i64 mode) {
   u64 at = *list + 1;
-  list = grow(h, list, 1);
+  if (must_copy(h, list, mode)) {
+    u64 *result = array(h, at);
+    copy(result + 1, list + 1, *list);
+    list = result;
+  } else list = grow(h, list, 1);
   list[at] = item;
   return list;
 }

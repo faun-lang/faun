@@ -486,23 +486,21 @@ fill([x, *xs], ys) -> (
 main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
     let program = build("main.fn", text).unwrap();
     let caller = &program.functions[&0];
-    assert!(
-        caller
-            .code
-            .iter()
-            .all(|c| !matches!(c.1, Inst::Host(Host::CopyList | Host::OwnList, _)))
-    );
+    assert!(caller.code.iter().all(|c| !matches!(
+        c.1,
+        Inst::Host(Host::SetWord | Host::Append | Host::Swap, _)
+    )));
     let f = program.functions.values().find(|f| f.arity() == 3).unwrap();
     program.function(f).unwrap();
     for b in &f.blocks {
         for &(_, op) in &f.code[b.range()] {
             assert!(!matches!(
                 op,
-                Inst::Host(
-                    Host::Suffix | Host::Sublist | Host::Trim | Host::CopyList,
-                    _
-                )
+                Inst::Host(Host::Suffix | Host::Sublist | Host::Trim, _)
             ));
+            if let Inst::Host(Host::SetWord, args) = op {
+                assert!(f.number(f.args(args)[3], 0));
+            }
             if let Inst::Call(_, args) = op {
                 assert_eq!(f.args(args)[0], Val::new(0));
             }

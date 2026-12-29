@@ -2,7 +2,7 @@
 //!
 //! A list or a cell has a bit that says whether it's shared. A value starts
 //! with one owner. This pass sets the bit where a program keeps a value that
-//! it also gives away, and turns the copy before an update into a test of it.
+//! it also gives away. An update can take the list if the bit is clear.
 //! A field of a shared value becomes shared when it's read to be given away.
 
 use crate::{
@@ -423,16 +423,14 @@ impl<'p, 's> Scan<'p, 's> {
             let start = block.range().start;
             for j in (start..end).rev() {
                 // Read the old length before the update so the list can move.
-                use Host::{Append, CopyList, SetWord, Swap};
                 if let (_, Inst::Length(v)) = self.ssa.code[j]
                     && let [
                         ..,
-                        (_, Inst::Host(CopyList, a)),
-                        (_, Inst::Host(Append | SetWord | Swap, _)),
+                        (_, Inst::Host(Host::Append | Host::SetWord | Host::Swap, a)),
                     ] = self.ssa.code[start..j]
-                    && self.ssa.args(a) == [v]
+                    && self.ssa.args(a)[0] == v
                 {
-                    self.ssa.code[j - 2..=j].rotate_right(1);
+                    self.ssa.code.swap(j - 1, j);
                 }
                 self.instruction(j);
             }
@@ -663,7 +661,7 @@ impl<'p, 's> Scan<'p, 's> {
     fn host(&mut self, j: usize, v: Val, op: Host, args: Args) {
         let list = self.ssa.args(args).first().copied().unwrap_or(Val::NONE);
         match op {
-            Host::CopyList => return self.update(j, v, list, None),
+            Host::Append | Host::SetWord | Host::Swap => return self.write(j, op, args),
             Host::Concat | Host::Sublist
                 if self.program.layouts.items(self.ssa, list).is_none() =>
             {
@@ -673,7 +671,10 @@ impl<'p, 's> Scan<'p, 's> {
                 } else {
                     Host::Trim
                 };
-                return self.update(j, v, list, Some(Inst::Host(op, args)));
+                if self.update(j, list) {
+                    self.found.edits.push((j, (v, Inst::Host(op, args))));
+                }
+                return;
             }
             Host::Sublist | Host::Flatten | Host::Sort | Host::SortNumbers => {
                 self.share_items(j + 1, v, Host::ShareItems);
@@ -689,58 +690,53 @@ impl<'p, 's> Scan<'p, 's> {
             _ => {}
         }
         let given = move |i| match op {
-            Host::Append | Host::FromAscii => true,
-            Host::SetWord => i != 1,
-            Host::Swap | Host::Suffix | Host::Cons => i == 0,
+            Host::FromAscii => true,
+            Host::Suffix | Host::Cons => i == 0,
             _ => false,
         };
         self.call(j, args, given);
-        if op == Host::SetWord {
-            self.live.hole = Some((list, self.ssa.args(args)[1]));
-        }
     }
 
     /// Mark the items of a list that another list can have too.
     fn share_items(&mut self, at: usize, list: Val, op: Host) {
         if let Some(own) = self.program.layouts.items(self.ssa, list) {
-            let done = self.value();
-            self.items(at, done, op, list, Some(own));
+            let v = Val::new(self.ssa.repr.len());
+            self.ssa.repr.extend([Repr::WORD; 2]);
+            let offset = v + 1;
+            let args = self.ssa.arguments([list, offset]);
+            let n = own.offset();
+            // An edit goes before those already at its position.
+            self.found.edits.push((at, (v, Inst::Host(op, args))));
+            self.found.edits.push((at, (offset, Inst::Num(n.into()))));
         }
     }
 
-    fn value(&mut self) -> Val {
-        self.ssa.repr.push(Repr::WORD);
-        Val::new(self.ssa.repr.len() - 1)
+    fn write(&mut self, j: usize, op: Host, args: Args) {
+        let a = self.ssa.args(args);
+        let list = a[0];
+        let flag = a[a.len() - 1];
+        if op != Host::Swap {
+            self.give(j, a[a.len() - 2], Use::Give);
+        }
+        let moves = self.update(j, list);
+        if moves && op == Host::SetWord {
+            self.live.hole = Some((list, self.ssa.args(args)[1]));
+        }
+        // The low bit forces a copy. The other bits locate each item's sharing bit.
+        let items = self.program.layouts.items(self.ssa, list);
+        let mode = i64::from(items.map_or(0, Owned::offset)) | i64::from(!moves);
+        // Walking a tail by index can insert a suffix after the mode.
+        let code = &mut self.ssa.code[..j];
+        let flag = code.iter_mut().rev().find(|c| c.0 == flag).unwrap();
+        debug_assert!(matches!(flag.1, Inst::Num(_)));
+        flag.1 = Inst::Num(mode);
     }
 
-    /// Call a routine with the distance to an item's bit, or 0 if the items
-    /// have none.
-    fn items(&mut self, at: usize, v: Val, op: Host, list: Val, own: Option<Owned>) {
-        let offset = self.value();
-        let args = self.ssa.arguments([list, offset]);
-        let n = own.map_or(0, Owned::offset);
-        // An edit goes before those already at its position.
-        self.found.edits.push((at, (v, Inst::Host(op, args))));
-        self.found.edits.push((at, (offset, Inst::Num(n.into()))));
-    }
-
-    /// A trim or extension checks the sharing bit itself. Other updates
-    /// need a private copy when the list has another owner.
-    fn update(&mut self, j: usize, v: Val, list: Val, change: Option<Inst>) {
+    fn update(&mut self, j: usize, list: Val) -> bool {
         if !self.tracked(list) {
-            return;
+            return false;
         }
         let (moves, inside) = self.consume(list, Use::Give);
-        let own = self.program.layouts.items(self.ssa, list);
-        if let Some(op) = change {
-            if moves {
-                self.found.edits.push((j, (v, op)));
-            }
-        } else if moves {
-            self.items(j, v, Host::OwnList, list, own);
-        } else if own.is_some() {
-            self.items(j, v, Host::CopyItems, list, own);
-        }
         if moves {
             self.moved(list);
             self.share_inside(j, inside);
@@ -748,14 +744,7 @@ impl<'p, 's> Scan<'p, 's> {
             self.found.saved.truncate(inside);
         }
         self.borrow(list);
-        if moves
-            && change.is_none()
-            && let Some(&(_, Inst::Host(Host::SetWord, next))) = self.ssa.code.get(j + 1)
-            && let [to, at, _] = *self.ssa.args(next)
-            && to == v
-        {
-            self.live.hole = Some((list, at));
-        }
+        moves
     }
 }
 

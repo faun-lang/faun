@@ -17,7 +17,7 @@ __asm__(
   ".text\ntable:\n"
   ENTRY(equal_words) ENTRY(alloc) ENTRY(retain) ENTRY(release) ENTRY(recycle)
   ENTRY(arg_nat) ENTRY(print_word) ENTRY(print_int) ENTRY(print_text)
-  ENTRY(copy_list) ENTRY(print_fixed) NONE(unsigned_div) ENTRY(repeat_word)
+  ENTRY(print_fixed) NONE(unsigned_div) ENTRY(repeat_word)
   ENTRY(checkpoint) ENTRY(restore) ENTRY(flatten) ENTRY(write_bytes)
   ENTRY(new_array) ENTRY(cons) ENTRY(concat) ENTRY(suffix) ENTRY(swap)
   ENTRY(append) ENTRY(round_word) ENTRY(integer_part) ENTRY(record) ENTRY(keep)
@@ -26,7 +26,7 @@ __asm__(
   ENTRY(sublist) ENTRY(freeze) ENTRY(compare_f64) NONE(floor) ENTRY(sort)
   ENTRY(trim) ENTRY(extend)
   ENTRY(equal_numbers) ENTRY(cell) ENTRY(collects) ENTRY(mark) ENTRY(reclaim)
-  ENTRY(own_list) ENTRY(copy_items) ENTRY(share_items) ENTRY(share_copied)
+  ENTRY(share_items) ENTRY(share_copied)
   ENTRY(sort_numbers)
 
   ENTRY(exact_add) ENTRY(exact_sub) ENTRY(natural_sub) ENTRY(exact_mul)

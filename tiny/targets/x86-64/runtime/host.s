@@ -29,7 +29,6 @@ table:
   entries host_start, equal_words
   entries heap_start, alloc, retain, release, recycle
   entries host_start, arg_nat, print_word, print_int, print_text
-  entries host_start, copy_list
   entries host_start, print_fixed, unsigned_div
   entries host_start, repeat_word, checkpoint, restore, flatten, write_bytes, array
   entries host_start, cons, concat, suffix
@@ -42,7 +41,7 @@ table:
   entries host_start, extend, equal_numbers
   entries collect_start, cell
   entries collect_start, collects, mark, reclaim
-  entries host_start, own_list, copy_items, share_items, share_copied
+  entries host_start, share_items, share_copied
   entries host_start, sort_numbers
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
@@ -796,17 +795,31 @@ flatten:
 4:
   ret
 
-# A list transformer can return a literal from the read-only image.
+copy_list:
+  lea r12, [rdi+8]
+  mov rsi, [rdi]
+  jmp copy_range
+
+# The low bit of the last argument forces a copy. Otherwise only a
+# shared list needs one. Its other bits locate each item's sharing bit.
 writable:
   mov rax, rdi
-  cmp qword ptr [rax-8], -1
-  jne 1f
+  test cl, 1
+  jnz 1f
+  test byte ptr [rdi-8], 4
+  jz 2f
+1:
   push rsi
   push rdx
+  mov rsi, rcx
+  and rsi, -2
+  jz 1f
+  call share_items
+1:
   call copy_list
   pop rdx
   pop rsi
-1:
+2:
   cmp rsi, [rax]
   ret
 
@@ -829,26 +842,6 @@ swap:
 1:
   ret
 
-copy_list:
-  lea r12, [rdi+8]
-  mov rsi, [rdi]
-  jmp copy_range
-
-# Bit 2 of a list's link says whether it's shared. rsi is the distance from
-# an item to the byte that says this about the item, or 0 if none does.
-own_list:
-  mov rax, rdi
-  test byte ptr [rdi-8], 4
-  jnz copy_items
-  ret
-copy_items:
-  push rsi
-  call copy_list
-  pop rsi
-  mov rdi, rax
-  test rsi, rsi
-  jz 3f
-  jmp share_items
 # Mark the items of a shared list, before another list gets them too.
 share_copied:
   test byte ptr [rdi-8], 4
@@ -931,6 +924,23 @@ copy_prefix:
   ret
 
 append:
+  test dl, 1
+  jnz 1f
+  test byte ptr [rdi-8], 4
+  jz append_private
+1:
+  mov rbx, rsi
+  mov rsi, rdx
+  and rsi, -2
+  jz 1f
+  call share_items
+1:
+  mov rsi, [rdi]
+  inc rsi
+  call copy_prefix
+  mov [rdi], rbx
+  ret
+append_private:
   mov rbx, rsi
   mov esi, 1
   call grow
@@ -1199,7 +1209,7 @@ read_line:
   je line_end
 4:
   mov rdi, r14
-  call append
+  call append_private
   mov r14, rax
   jmp 1b
 last_line:

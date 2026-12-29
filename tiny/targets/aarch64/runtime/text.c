@@ -224,7 +224,7 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
       if (*line && line[*line] == '\r') --*line;
       break;
     }
-    line = append(h, line, byte);
+    line = append(h, line, byte, 0);
   }
   for (u64 i = 1; i <= *line;) {
     u64 size = character(line + i, *line + 1 - i);
