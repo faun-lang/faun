@@ -77,7 +77,7 @@ pub(crate) struct Entry {
     source_len: u16,
     pub(crate) op: Option<Op>,
     pub(crate) matched: bool,
-    /// A clause needs tests that a pattern for one list or number doesn't.
+    /// One or more clauses use patterns that can fail.
     pub(crate) cases: bool,
     lambdas: std::ops::Range<u16>,
     pub(crate) arity: u8,

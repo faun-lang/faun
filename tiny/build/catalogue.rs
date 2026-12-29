@@ -100,12 +100,6 @@ fn matches_head(tree: &Tree, clause: &Clause) -> bool {
         .any(|&p| matches!(tree[p], List { .. } | Number { .. } | Constructor { .. }))
 }
 
-/// `Str(bytes)` and `U8(n)` read the bytes of a string or the number in a word,
-/// so their constructors count as declared.
-fn declared(name: &str) -> bool {
-    !matches!(name, "True" | "False" | "Ok" | "Error" | "Succ")
-}
-
 fn write_entry(
     id: usize,
     row: &Row,
@@ -124,9 +118,7 @@ fn write_entry(
     let callable = pure && arity > 0 && !clauses.is_empty();
     let slot = if callable { id } else { 0 };
     let matched = clauses.first().is_some_and(|c| matches_head(tree, c));
-    let cases = clauses
-        .iter()
-        .any(|c| needs_cases(tree, &file.text, c, &declared));
+    let cases = clauses.iter().any(|c| needs_cases(tree, c));
     let start = text.len();
     text.push_str(&file.module);
     let body = text.len();

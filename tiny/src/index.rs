@@ -166,7 +166,7 @@ pub(crate) struct Def {
 }
 
 // Whether a clause has a pattern for a list, a number or a built-in tag, and
-// whether one has a declared constructor or alternatives.
+// whether any clause needs the pattern matcher.
 const MATCHED: u8 = 1;
 const CASES: u8 = 2;
 
@@ -927,11 +927,7 @@ impl<'a> Index<'a> {
             arity,
         );
         let matched = patterns.iter().any(|&p| tests(module.tree[p], source));
-        let declared = |name: &str| {
-            self.constructors.iter().any(|c| c.name == name)
-                || self.prelude.constructors.iter().any(|c| c.0 == name)
-        };
-        let cases = needs_cases(&module.tree, source, &clause, &declared);
+        let cases = needs_cases(&module.tree, &clause);
         d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
         if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
