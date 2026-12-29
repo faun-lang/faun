@@ -358,11 +358,6 @@ impl Code {
         self.put(0xd65f_03c0);
     }
 
-    /// Stop the program.
-    pub(super) fn trap(&mut self) {
-        self.put(0xd420_0000);
-    }
-
     /// Save the registers in a mask below the stack pointer.
     pub(super) fn save(&mut self, registers: u64) {
         let (groups, size) = groups(registers);

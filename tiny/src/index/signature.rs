@@ -1,7 +1,7 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index, SCHEMA};
 use crate::check::{
-    BOOL, DATA, END_LIST, F64, INT, NAT, RECORD, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
+    BOOL, END_LIST, F64, INT, NAT, RECORD, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
 };
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
@@ -10,7 +10,7 @@ use faun_syntax::{
     lex::Kind,
 };
 
-pub(crate) fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<TypeId>)> {
+fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<TypeId>)> {
     match ty {
         ast::Type::Named {
             name, arguments, ..
@@ -116,7 +116,6 @@ impl<'a> Index<'a> {
             ty::U32 => Some(U32),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
-            _ if self.data.is_some_and(|d| d.name == name) => Some(DATA),
             _ => {
                 let alias = self.aliases.iter().find(|a| a.0 == name);
                 let library = || self.prelude.types.iter().find(|t| t.0 == name);

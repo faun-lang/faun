@@ -2,7 +2,6 @@
 
 mod signature;
 
-pub(crate) use crate::front::Data;
 use crate::{
     Diagnostic,
     check::{NAMED, TUPLES, Ty},
@@ -23,7 +22,7 @@ use faun_syntax::{
     lex::Token,
 };
 use rustc_hash::FxHashMap;
-pub(crate) use signature::{Signature, Type, named};
+pub(crate) use signature::{Signature, Type};
 use std::{borrow::Cow, iter::once, ops::Range, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -126,8 +125,6 @@ pub(crate) const SCHEMA: Ty = 1 << 31;
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
     pub(crate) prelude: Prelude<'a>,
-    /// Whether the one recursive type is stored like any other.
-    pub(crate) general: bool,
     /// The file that `source` is from, unless `origin` is set.
     pub(crate) path: Option<&'a Path>,
     pub(crate) source: &'a str,
@@ -136,7 +133,6 @@ pub(crate) struct Index<'a> {
     pub(crate) tokens: Cow<'a, [Token]>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
     pub(crate) defs: Vec<Def>,
-    pub(crate) data: Option<Data<'a>>,
     pub(crate) record_base: Ty,
     pub(crate) records: Vec<Vec<(&'a str, Ty)>>,
     pub(crate) methods: Vec<Methods<'a>>,
@@ -166,7 +162,6 @@ pub(crate) struct Def {
     start: u32,
     end: u32,
     arity: u16,
-    second: u32,               // second constructor clause, or zero
     pub(crate) signature: u32, // signature index plus one, or zero
 }
 
@@ -200,10 +195,7 @@ impl Def {
         self.patterns & CASES != 0
     }
 
-    fn extend(&mut self, source: &str, tokens: &[Token], clause: Self, constructor: bool) {
-        if self.second == 0 && constructor {
-            self.second = clause.start;
-        }
+    fn extend(&mut self, source: &str, tokens: &[Token], clause: Self) {
         self.patterns |= clause.patterns & CASES;
         if clause.end == 0 {
             return;
@@ -232,9 +224,6 @@ impl Def {
     pub(crate) fn end(self) -> usize {
         wide(self.end)
     }
-    pub(crate) fn second(self) -> usize {
-        wide(self.second)
-    }
     pub(crate) fn arity(self) -> usize {
         usize::from(self.arity)
     }
@@ -246,11 +235,9 @@ pub(crate) fn index<'a>(
     tokens: &'a [Token],
     parsed: Option<&Module>,
     (base, record_base): (usize, Ty),
-    general: bool,
     prelude: &Prelude<'a>,
 ) -> Result<Index<'a>, Diagnostic> {
     let new = || Index {
-        general,
         prelude: prelude.clone(),
         path: Some(path),
         source,
@@ -281,7 +268,7 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
     let (mut lambdas, literals) = file.scan(tokens)?;
     // A zero end requests the grammar. A token per level also bounds deep
     // host calls and method chains, which the expression budget doesn't see.
-    let mut mixed = file.data.is_none() && file.defs.first()?.begin() != 0;
+    let mut mixed = file.defs.first()?.begin() != 0;
     file.defs.retain(|d| {
         let simple = d.end != 0 && d.end - d.start <= faun_syntax::DEEPEST;
         mixed |= !simple || d.signature == u32::MAX;
@@ -482,17 +469,10 @@ impl<'a> Index<'a> {
         };
         self.declare(d, signature.take(), guarded || d.matched())
             .ok()?;
-        let first = self.tokens[d.start() + 2];
         if d.matched()
-            || first.kind == TypeIdent
-                && !self.data.is_some_and(|data| {
-                    let tag = first.text(self.source);
-                    tag == data.empty || tag == data.node
-                })
-            || self.data.is_none()
-                && self.tokens[d.start()..i]
-                    .iter()
-                    .any(|t| t.kind == TypeIdent)
+            || self.tokens[d.start()..i]
+                .iter()
+                .any(|t| t.kind == TypeIdent)
         {
             self.defs.last_mut()?.end = 0;
         }
@@ -513,38 +493,14 @@ impl<'a> Index<'a> {
             .iter()
             .map(|field| {
                 let ty = self.schema(tree, field.ty, ast::Run::default())?;
-                // Recursive nodes need separate reference counts.
-                (ty != crate::check::DATA).then_some((field.name.text(self.source), ty))
+                Some((field.name.text(self.source), ty))
             })
             .collect()
     }
 
-    // Name every sum before reading any fields, because types can refer to
-    // each other. A file with a single small recursive type can count
-    // references to it instead.
+    // Name every sum before reading fields, because types can refer to each other.
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
-        let types = declared(tokens, skip);
-        let Some(&(first, parameters)) = types.first() else {
-            return Ok(());
-        };
-        let sum = tokens[first + 1..].iter().find(|t| t.kind != Colon);
-        if types.len() == 1
-            && parameters == 0
-            && !self.general
-            && sum.is_some_and(|t| t.kind == LBracket)
-        {
-            if self.data.is_some() {
-                return Ok(());
-            }
-            let end = tokens[first..].iter().position(|t| t.kind == RBracket);
-            let end = first + end.ok_or("unclosed type")? + 1;
-            let text = tokens[first].span().through(tokens[end - 1].span());
-            self.data = Self::recursive(text.text(self.source));
-            if self.data.is_some() {
-                return Ok(());
-            }
-        }
-        for (i, parameters) in types {
+        for (i, parameters) in declared(tokens, skip) {
             let name = tokens[i].text(self.source);
             if self.aliases.iter().any(|a| a.0 == name) {
                 return Err(self.error(i, format!("duplicate type {name}")));
@@ -660,11 +616,6 @@ impl<'a> Index<'a> {
             self.source,
             errors,
         )
-    }
-
-    pub(crate) fn text(&self, start: usize, end: usize) -> &'a str {
-        let first = self.tokens[start].span();
-        first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
     fn read(
@@ -803,15 +754,12 @@ impl<'a> Index<'a> {
                 };
                 self.add_record(name, fields, true)?
             }
-            _ if self.data.is_none() => {
+            _ => {
                 let Some(ty) = self.sum(tree, d) else {
                     return Ok(());
                 };
                 ty
             }
-            DataRepresentation::Wrapper(_) => return Ok(()),
-            DataRepresentation::Sum(_) if d.methods.is_empty() => return Ok(()),
-            DataRepresentation::Sum(_) => crate::check::DATA,
         };
         // Methods share the file's definition IDs with ordinary functions.
         let begin = *cursor;
@@ -1012,19 +960,16 @@ impl<'a> Index<'a> {
         if let Some(prev) = self.defs.last_mut() {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
             {
-                let constructor = self.tokens[prev.start() + 2].kind == TypeIdent;
-                let more = continues || scan && (prev.matched() || constructor && prev.second == 0);
+                let more = continues || scan && prev.matched();
                 if signature.is_some() || prev.arity != d.arity || !more {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
-                prev.extend(self.source, &self.tokens, d, constructor);
+                prev.extend(self.source, &self.tokens, d);
                 return Ok(());
             }
             if scan && prev.end != 0 {
                 prev.end = narrow(first);
             }
-        } else if scan && first > 0 {
-            self.data = self.leading_type(first);
         }
         if let Some(start) = signature {
             if start + 2 >= d.start() || self.tokens[start].text(self.source) != name {
@@ -1044,20 +989,6 @@ impl<'a> Index<'a> {
         }
         self.defs.push(d);
         Ok(())
-    }
-
-    fn leading_type(&self, first: usize) -> Option<Data<'a>> {
-        let sum = self.tokens[1].kind == Colon && self.tokens[first - 1].kind == RBracket;
-        (sum && !self.general).then_some(())?;
-        Self::recursive(self.text(0, first))
-    }
-
-    fn recursive(text: &'a str) -> Option<Data<'a>> {
-        let ast = faun_syntax::parse(text).ok()?;
-        let [Item::Data(decl)] = ast.items[..] else {
-            return None;
-        };
-        Data::read(text, &ast.tree, decl)
     }
 }
 

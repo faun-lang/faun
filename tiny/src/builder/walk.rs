@@ -152,10 +152,7 @@ impl Builder {
 
     /// A function that calls `walker` with its parameters and `count` zeros.
     fn caller(&self, walker: FunId, count: usize) -> Self {
-        let mut caller = Self {
-            trees: self.trees,
-            ..Self::default()
-        };
+        let mut caller = Self { ..Self::default() };
         caller.begin(false);
         let mut args: Vec<_> = self.ssa.blocks[0]
             .params()

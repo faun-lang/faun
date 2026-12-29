@@ -26,7 +26,7 @@ const ARGS: usize = 6;
 const STRIDE: u8 = REGS[ARGS - 1];
 const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Xmm(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 7;
+const HEAP_WORDS: i32 = 4;
 
 // In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
@@ -87,8 +87,6 @@ impl Code {
 
     fn startup(&mut self) {
         self.put([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
-        // A nonzero live node count at exit is a compiler bug.
-        self.put([0x49, 0x83, 0x7f, 0xf0, 0, 0x74, 2, 0x0f, 0x0b]);
         self.external(0xe8, 0);
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
@@ -142,7 +140,7 @@ impl Code {
         self.out.written()
     }
 
-    fn fill(&mut self, fields: &[Val], v: Val) {
+    fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
         for &x in fields {
             self.homes.read(x, 0);
         }
@@ -151,23 +149,12 @@ impl Code {
             self.op(STORE, self.input(x, R14), Rm::Mem(RAX, field(i)));
             self.fetch(x, R14);
         }
-    }
-
-    fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
-        self.fill(fields, v);
         let saved = self.homes.held() & ALLOCATE;
         self.restore(saved);
         self.external(0xe8, host(Host::Record));
         self.number(REGS[1], 24 + 8 * i64::try_from(fields.len()).unwrap());
         self.number(REGS[0], mask);
         self.save(saved);
-    }
-
-    fn alloc(&mut self, fields: &[Val], mask: u8, v: Val) {
-        self.fill(fields, v);
-        self.put([1, 0, 0, 0, 0xc6, 0x40, 4, mask]);
-        self.op(0xc7, 0, Rm::Mem(RAX, 0)); // one reference
-        self.external(0xe8, host(Host::Alloc));
     }
 
     fn external(&mut self, opcode: u8, target: usize) {
@@ -506,9 +493,6 @@ impl Code {
         let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
-            Inst::Retain(x) => self.reference(x, Host::Retain),
-            Inst::Release(x) => self.reference(x, Host::Release),
-            Inst::Recycle(x) => self.reference(x, Host::Recycle),
             Inst::Host(op, a) if value == Val::NONE => self.reference(f.args(a)[0], op),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
@@ -533,7 +517,6 @@ impl Code {
             Inst::Record(fields, mask) => {
                 self.record(f.args(fields), f.literals[wide(mask)], value);
             }
-            Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
                 self.literal(value, inst, words);

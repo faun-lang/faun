@@ -5,10 +5,8 @@ use faun_tiny::ssa::Host;
 pub(crate) const LINUX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linux.bin"));
 pub(crate) const MACOS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/macos.bin"));
 
-/// Fields of the heap: the number of arguments, how many counted nodes are in
-/// use, and the results of constants.
+/// Fields of the heap: the number of arguments, and the results of constants.
 pub(crate) const ARGC: i32 = 0;
-pub(crate) const LIVE: i32 = ARGC + 8;
 pub(crate) const GLOBALS: i32 = 1 << 14;
 
 /// Routines that only this target calls. The table in `runtime.c` has them

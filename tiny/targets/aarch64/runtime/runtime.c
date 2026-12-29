@@ -14,7 +14,7 @@
 #define NONE(name) ".4byte 0\n"
 __asm__(
   ".text\ntable:\n"
-  ENTRY(equal_words) ENTRY(alloc) ENTRY(retain) ENTRY(release) ENTRY(recycle)
+  ENTRY(equal_words)
   ENTRY(arg_nat) ENTRY(print_word) ENTRY(print_int)
   ENTRY(print_fixed) NONE(unsigned_div) ENTRY(repeat_word)
   ENTRY(flatten) ENTRY(write_bytes)

@@ -60,9 +60,6 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn construct_tuple(&mut self, fields: &[Value]) -> Option<Value> {
-        if self.data.is_some() && !fields.is_empty() {
-            return self.types.fail("a counted tree can't be in a tuple");
-        }
         let c = self.constructors(tuple(fields.len())?).next()?;
         self.construct_from(c, fields)
     }

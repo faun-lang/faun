@@ -3,8 +3,8 @@
 use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
-        BOOL, BYTES, DATA, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT,
-        TRY, Ty, U32, U64, integer, payload, scalar, word_equality,
+        BOOL, BYTES, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT, TRY, Ty,
+        U32, U64, integer, payload, scalar, word_equality,
     },
     index::Constructor,
     ssa::{Bin, Host, Inst, Val},
@@ -60,7 +60,7 @@ impl<'a> Front<'a, '_> {
         let t = self.types.template(v.1);
         let own = self.method_named(t, name).is_some();
         // The library declares how to hash a number or a list.
-        if own || t == DATA || derived == Derived::HashInto && !self.writes(v.1) {
+        if own || derived == Derived::HashInto && !self.writes(v.1) {
             return Some(None);
         }
         self.eat(Dot)?;

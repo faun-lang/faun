@@ -345,7 +345,7 @@ impl<'a> Front<'a, '_> {
         }
         // Pattern dispatch uses the original argument positions.
         let d = self.definition(f.def).1;
-        let fields = split && !d.cases() && !d.matched() && d.second() == 0;
+        let fields = split && !d.cases() && !d.matched();
         (fields || output.is_some()).then_some(Aggregate { fields, output })
     }
 

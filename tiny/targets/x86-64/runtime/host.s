@@ -2,12 +2,10 @@
 .intel_syntax noprefix
 .text
 # Allocator state below argc.
-.set free, -8
-.set live, -16
-.set large, -32
-.set slots, -40
-.set cursor, -48
-.set limit, -56
+.set large, -8
+.set slots, -16
+.set cursor, -24
+.set limit, -32
 # Each entry gives the routine and the start of the code it needs.
 # host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg
@@ -17,7 +15,6 @@
 .endm
 table:
   entries host_start, equal_words
-  entries heap_start, alloc, retain, release, recycle
   entries host_start, arg_nat, print_word, print_int
   entries host_start, print_fixed, unsigned_div
   entries host_start, repeat_word, flatten, write_bytes, array

@@ -1,6 +1,6 @@
 use super::{
-    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, Output, READY,
-    Resolution, STARTED, Value,
+    Arg, BOOL, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, Output, READY, Resolution,
+    STARTED, Value,
     cases::{Checks, Failed},
 };
 use crate::standard::{Op, ty};
@@ -57,11 +57,11 @@ impl<'a> Front<'a, '_> {
     pub(super) fn clauses(&mut self, d: Def) -> Option<Value> {
         if self.frame.id == 0 {
             let v = self.entry()?;
-            return (d.second() == 0 && self.frame.at == d.end()).then_some(v);
+            return (self.frame.at == d.end()).then_some(v);
         }
         if self.frame.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
-            self.params(0)?;
+            self.params()?;
             self.eat(Bar)?;
             let body = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(body);
@@ -83,16 +83,13 @@ impl<'a> Front<'a, '_> {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
-        if d.cases() && self.data.is_none() {
+        if d.cases() {
             return self.cases(d.end());
         }
         if d.matched() {
             return self.matching(d.end(), u64::MAX);
         }
-        if d.second() != 0 {
-            return self.case(d, self.frame.file.data?);
-        }
-        self.params(0)?;
+        self.params()?;
         self.body(d.end(), EXPR_DEPTH)
     }
 
@@ -130,11 +127,11 @@ impl<'a> Front<'a, '_> {
         Some(usize::from(index.checked_sub(1)?))
     }
 
-    pub(super) fn params(&mut self, start: usize) -> Option<()> {
+    pub(super) fn params(&mut self) -> Option<()> {
         let id = self.frame.id;
-        let mut slot = Val::new(start);
+        let mut slot = Val::new(0);
         let range = self.instances[id].args();
-        for i in start..range.len() {
+        for i in 0..range.len() {
             let arg = self.args[range.start + i];
             if self.frame.fields
                 && let Arg::Data(t @ RECORD..=END_RECORD) = arg
@@ -333,53 +330,6 @@ impl<'a> Front<'a, '_> {
         Some((self.typed(U8, EXPR_DEPTH)?, U8))
     }
 
-    fn case(&mut self, d: Def, data: Data<'a>) -> Option<Value> {
-        let id = self.frame.id;
-        let args = &self.args[self.instances[id].args()];
-        let Arg::Data(t) = args[0] else {
-            return None;
-        };
-        self.types.unify(t, DATA)?;
-        let first = (d.start() + 2, d.second());
-        let second = (d.second() + 2, d.end());
-        let node_first = self.frame.tokens[first.0].text(self.frame.file.source) == data.node;
-        let [present, absent] = if node_first {
-            [first, second]
-        } else {
-            [second, first]
-        };
-        let yes = self.ssa.start();
-        self.ssa.unpack(data);
-        let node = self.arm(present, d.second(), data, true)?;
-        let no = self.ssa.start();
-        let empty = self.arm(absent, d.second(), data, false)?;
-        self.join(Val::new(0), (yes, node), (no, empty))
-    }
-
-    fn arm(
-        &mut self,
-        (start, end): (usize, usize),
-        second: usize,
-        data: Data<'a>,
-        node: bool,
-    ) -> Option<Value> {
-        self.frame.at = start;
-        self.locals.truncate(self.frame.base);
-        if start != second + 2 || self.eat(Wild).is_none() {
-            let tag = if node { data.node } else { data.empty };
-            (self.take(TypeIdent)? == tag).then_some(())?;
-            if node {
-                self.eat(CallParen)?;
-                for i in 0..usize::from(data.fields) {
-                    self.local(i, Arg::Data(data.field(i)), Val::new(self.frame.arity + i))?;
-                }
-                self.end_args()?;
-            }
-        }
-        self.params(1)?;
-        self.body(end, EXPR_DEPTH)
-    }
-
     #[inline]
     fn atom(&mut self, next: u16) -> Option<Value> {
         Some(match self.kind() {
@@ -524,7 +474,7 @@ impl<'a> Front<'a, '_> {
                 t if t > LAST && self.types.template(t) == crate::check::RESULT => {
                     self.result_method((v.0, t), next)?
                 }
-                t @ (DATA | RECORD..=END_RECORD) => self.project(v.0, t, next)?,
+                t @ (RECORD..=END_RECORD) => self.project(v.0, t, next)?,
                 t if Types::is_open(t) => self.project(v.0, t, next)?,
                 TEXT => self.text_method(v.0, next)?,
                 t if self.is_result(t) => self.result_method((v.0, t), next)?,
@@ -642,7 +592,7 @@ impl<'a> Front<'a, '_> {
             if remaining != 0 {
                 self.matching(end, remaining)?
             } else {
-                self.params(0)?;
+                self.params()?;
                 self.body(end, next)?
             }
         } else {
@@ -723,10 +673,6 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= self.constants;
         }
         let ty = self.types.root(t);
-        if self.data.is_some() && (ty == DATA || ty > LAST) {
-            // Nothing would release the constant at exit.
-            return self.types.fail("unsupported recursive constant");
-        }
         self.types.field(ty, true)?;
         let slot = self.instances[id].state & !STARTED;
         Some((Arg::Data(ty), self.ssa.bind(Inst::Global(slot), ty)))
@@ -1083,7 +1029,7 @@ impl<'a> Front<'a, '_> {
         base: usize,
         eager: bool,
     ) -> Option<Value> {
-        let force = eager || (self.depth > 0 && self.data.is_none());
+        let force = eager || self.depth > 0;
         if args.len() > 1
             && !force
             && let Some(i) = self.forwarded(def)
@@ -1201,19 +1147,6 @@ impl<'a> Front<'a, '_> {
     /// Whether a type is a number with a known layout.
     fn word(&self, t: Ty) -> bool {
         integer(t) || t == F64 || self.types.undecided(t)
-    }
-
-    pub(super) fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
-        let base = self.inputs.len();
-        for i in 0..usize::from(data.fields) {
-            self.separator(i)?;
-            let v = self.typed(data.field(i), next)?;
-            self.inputs.push(v);
-        }
-        self.end_args()?;
-        let v = self.ssa.alloc(&self.inputs[base..], data.mask, DATA);
-        self.inputs.truncate(base);
-        Some((v, DATA))
     }
 }
 

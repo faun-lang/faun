@@ -16,7 +16,7 @@ macro_rules! tags {
         tags!($name + 1; $($rest),*);
     };
 }
-tags!(1; RANGE, DATA, PAIR, EMPTY, TEXT, TEXTS, STATUS, TUPLE, TRY_PAIR, FAILED);
+tags!(1; RANGE, PAIR, EMPTY, TEXT, TEXTS, STATUS, TUPLE, TRY_PAIR, FAILED);
 
 // Each layer, starting at the element itself, has one slot per
 // scalar type and record layout. Wrapping a type adds one stride.
@@ -514,7 +514,6 @@ impl Types {
             _ if holds_numerals(high, low) => return Some(()),
             TRY..=LAST | TRY_PAIR | FAILED => "incompatible result",
             TEXT..=STATUS => "incompatible text or stream type",
-            DATA => "incompatible recursive type",
             F64 => "expected F64",
             RECORD..=END_RECORD => "expected a record",
             PAIR => "expected a pair",
@@ -556,7 +555,7 @@ impl Types {
 
     // A constraint on a forward call can be checked once the callee is read.
     fn require(&mut self, t: Ty, need: Need) -> Option<()> {
-        let pointer = matches!(t, DATA | RECORD..=ROWS | EMPTY | TEXT..=STATUS |
+        let pointer = matches!(t, RECORD..=ROWS | EMPTY | TEXT..=STATUS |
             TRY..=LAST | OPEN..);
         match need {
             Need::Declared if t < OPEN || self.fields_agree(t) => (),

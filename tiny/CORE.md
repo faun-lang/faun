@@ -554,7 +554,7 @@ only the discarded tail. Shared lists keep their original contents.
 
 ### Numbers and reference counts
 
-Reference-counted cells and large integers share a [word
+Pages of small allocations and large integers share a [word
 arena](targets/x86-64/runtime/heap.s). When it fills, the allocator maps at least
 1 MiB.
 
@@ -635,7 +635,7 @@ saves it with its live registers, unless the function has a frame.
 The [runtime](targets/aarch64/runtime/runtime.h) is C. Its routines take the heap
 first and then their arguments, and the emitter passes values in the same
 registers. A routine that programs call often, such as the one for records, keeps
-more registers than other C functions. Compiled code takes a free cell itself.
+more registers than other C functions.
 
 The build script compiles the runtime once for each system. It checks that all of
 the runtime is in one section without relocations, and the emitter then copies
@@ -814,28 +814,13 @@ an earlier one has already read. The checker rejects a clause that can't match
 and a match that misses a case. It leaves out the checks of the last clause,
 because every other value has matched by then.
 
-### Small recursive nodes
-
-A file whose only data type has one empty constructor and one with one
-to three integer or recursive fields can use a smaller layout. For
-other uses, such as nested patterns, the compiler starts again with
-ordinary records.
+In `Node(1, t, t)` both fields own a reference to the same tree. When the
+node dies, the runtime drops both references. An empty constructor can
+appear in any number of nodes because its literal lives until exit.
 
 [update.fn](tests/programs/data/update.fn) copies one root-to-leaf path while retaining
 the old tree. It sums both versions. [irregular.fn](tests/programs/data/irregular.fn)
 combines two different traversals of an uneven tree.
-
-An empty value is zero. Nonempty values use 32-byte cells with their
-own free list. Each cell stores a reference count and a child bitmap.
-Once every type in a function is known, [a backward walk](src/builder/owned.rs)
-over its SSA blocks counts references to the recursive values. In
-`Node(1, t, t)` the walk adds a retain for the first `t` and the second
-takes the reference. If only one arm of an `if` reads `t`, the other
-releases it. A list callback that reads `t` retains it on each step, and the
-loop's exit releases it. Opening a unique cell transfers its children.
-Opening a shared one retains them.
-The free list recycles cells until exit. The runtime traps on an invalid
-count or a nonzero live cell count at exit.
 
 ### Tuples and results as one value
 

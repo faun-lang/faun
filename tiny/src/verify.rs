@@ -3,9 +3,9 @@
 use super::{
     Diagnostic, Emitter,
     check::{
-        BOOL, BYTES, DATA, EMPTY, END_RECORD, F64, FAILED, INT, INTS, LONGS, NAT, NATS, NUM, NUMS,
-        RANGE, RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64,
-        inner, numerals, payload,
+        BOOL, BYTES, EMPTY, END_RECORD, F64, FAILED, INT, INTS, LONGS, NAT, NATS, NUM, NUMS, RANGE,
+        RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner,
+        numerals, payload,
     },
     front::loops::item,
     modules,
@@ -27,15 +27,9 @@ pub(super) struct Program {
 
 pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
     let package = modules::load(name, text)?;
-    let files = package.index(false)?;
     let mut program = Program::default();
-    let result = modules::check(&files, &mut program);
-    if result.is_err() && files.iter().any(|f| f.data.is_some()) {
-        program = Program::default();
-        modules::check(&package.index(true)?, &mut program)?;
-        return Ok(program);
-    }
-    result.map(|()| program)
+    modules::check(&package.index()?, &mut program)?;
+    Ok(program)
 }
 
 impl Emitter for Program {
@@ -73,10 +67,7 @@ macro_rules! require {
 fn effect(inst: Inst) -> bool {
     matches!(
         inst,
-        Inst::Retain(_)
-            | Inst::Release(_)
-            | Inst::Recycle(_)
-            | Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, _)
+        Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, _)
     )
 }
 
@@ -231,8 +222,8 @@ impl Program {
                 }
                 End::Branch(test, a, b) => {
                     defined(test)?;
-                    let tag = matches!(f.ty(test), BOOL | STATUS | DATA)
-                        || f.repr[test.index()] == Repr::NEVER;
+                    let tag =
+                        matches!(f.ty(test), BOOL | STATUS) || f.repr[test.index()] == Repr::NEVER;
                     require!(tag, "{test:?} is not a condition");
                     for to in [a, b] {
                         require!(
@@ -333,18 +324,13 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
-            Inst::Field(x, _) => record(f.ty(x)) || f.ty(x) == DATA,
+            Inst::Field(x, _) => record(f.ty(x)),
             Inst::Record(args, mask) => {
                 record(f.ty(v))
                     && f.literals.get(crate::ssa::wide(mask)).is_some_and(|&m| {
                         args.len() <= 64 && (args.len() == 64 || m >> args.len() == 0)
                     })
             }
-            Inst::Alloc(args, mask) => {
-                let field = |(i, &x)| is(x, if mask >> i & 1 == 1 { DATA } else { INT });
-                f.args(args).iter().enumerate().all(field) && is(v, DATA)
-            }
-            Inst::Retain(x) | Inst::Release(x) | Inst::Recycle(x) => is(x, DATA),
             Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, a) => {
                 let [x] = f.args(a) else { return false };
                 record(f.ty(*x)) || list(f.ty(*x))

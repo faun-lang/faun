@@ -7,7 +7,7 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=runtime");
     println!("cargo:rerun-if-changed=../assemble.rs");
-    // The heap comes last because some programs need only that part.
+    // Big integers can use the heap without the rest of the runtime.
     let sources = ["host", "big", "heap"]
         .map(|name| fs::read_to_string(format!("runtime/{name}.s")).unwrap());
     let all = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("host.s");

@@ -13,7 +13,7 @@ use crate::encode::{
 };
 use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
-use crate::runtime::{ARGC, Callee, GLOBALS, LIVE, Own};
+use crate::runtime::{ARGC, Callee, GLOBALS, Own};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
     Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, literal, narrow, wide,
@@ -34,11 +34,7 @@ const QUICK: u64 = C & !0xfe00;
 
 const fn changes(routine: Host) -> u64 {
     match routine {
-        Host::Alloc
-        | Host::Retain
-        | Host::Release
-        | Host::Recycle
-        | Host::Record
+        Host::Record
         | Host::Hold
         | Host::Drop
         | Host::Manage
@@ -110,12 +106,6 @@ impl Code {
     fn startup(&mut self) {
         self.call(Own::Exit);
         self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-        // A live node at exit is a compiler bug.
-        self.trap();
-        let end = self.position() - 1;
-        let test = self.back_zero(X0, true);
-        self.patch(test, end);
-        self.memory(LOAD, X0, HEAP, LIVE);
         self.copy(Loc::Reg(1), Loc::Reg(X0));
         self.call(Callee(0));
         // A constant is emitted after the constants it reads.
@@ -185,8 +175,7 @@ impl Code {
         self.homes.held() & changed | link
     }
 
-    /// Write the fields of a new record or node in x0.
-    fn fill(&mut self, fields: &[Val], v: Val) {
+    fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
         for &x in fields {
             self.homes.read(x, 0);
         }
@@ -194,25 +183,11 @@ impl Code {
         for (i, &x) in fields.iter().enumerate().rev() {
             self.put_item(x, (X0, field(i)), X17, 8);
         }
-    }
-
-    fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
-        self.fill(fields, v);
         let saved = self.saved(QUICK);
         self.restore(saved);
         self.call(Host::Record);
         self.number(2, 24 + 8 * i64::try_from(fields.len()).unwrap());
         self.number(1, mask);
-        self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
-        self.save(saved);
-    }
-
-    fn alloc(&mut self, fields: &[Val], mask: u8, v: Val) {
-        self.fill(fields, v);
-        let saved = self.saved(QUICK);
-        self.restore(saved);
-        self.call(Host::Alloc);
-        self.number(1, i64::from(mask) << 32 | 1); // one reference
         self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
         self.save(saved);
     }
@@ -544,9 +519,6 @@ impl Code {
         let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
-            Inst::Retain(x) => self.host(Host::Retain, value, &[x], None),
-            Inst::Release(x) => self.host(Host::Release, value, &[x], None),
-            Inst::Recycle(x) => self.host(Host::Recycle, value, &[x], None),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 let all = WORDS | DOUBLES;
@@ -569,7 +541,6 @@ impl Code {
             Inst::Record(fields, mask) => {
                 self.record(f.args(fields), f.literals[wide(mask)], value);
             }
-            Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
                 self.literal(value, inst, words);

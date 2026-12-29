@@ -74,15 +74,8 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
 }
 
 impl<'a> Package<'a> {
-    /// Compile a package. Counting references doesn't support every use of a
-    /// recursive type, so an error starts again without it.
     pub(super) fn compile(&self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
-        let files = self.index(false)?;
-        let result = compile(&files, target);
-        if result.is_ok() || files.iter().all(|f| f.data.is_none()) {
-            return result;
-        }
-        compile(&self.index(true)?, target)
+        compile(&self.index()?, target)
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
@@ -338,15 +331,7 @@ impl<'a> Package<'a> {
         for &i in &self.library {
             let module = &MODULES[i];
             let path = Path::new(module.name);
-            let mut scope = index(
-                path,
-                module.source,
-                module.tokens,
-                None,
-                next,
-                true,
-                &prelude,
-            )?;
+            let mut scope = index(path, module.source, module.tokens, None, next, &prelude)?;
             scope.library = true;
             for &(from, name) in module.imports {
                 let imported = self.packed(&scopes, Some(from));
@@ -361,21 +346,15 @@ impl<'a> Package<'a> {
         Ok((scopes, prelude, next))
     }
 
-    /// `general` stores every declared type in the same way.
-    pub(super) fn index(&self, general: bool) -> Result<Vec<Index<'_>>> {
+    pub(super) fn index(&self) -> Result<Vec<Index<'_>>> {
         let shares = self.files.len() > 1;
-        let types = self.imports.iter().any(|i| {
-            let source = &self.files[i.0].source;
-            i.3.exported.text(source).starts_with(char::is_uppercase)
-        });
-        let general = general || types || !self.library.is_empty();
         let (mut scopes, mut prelude, mut next) = self.library()?;
         let first = scopes.len();
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
             let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
-            let scope = index(path, &file.source, tokens, parsed, next, general, &used)?;
+            let scope = index(path, &file.source, tokens, parsed, next, &used)?;
             next = scope.end();
             if shares {
                 let plain =
@@ -386,9 +365,6 @@ impl<'a> Package<'a> {
                     .extend(records.map(|(t, fields)| (t, fields.to_vec())));
             }
             scopes.push(scope);
-        }
-        if scopes.iter().filter(|s| s.data.is_some()).count() > 1 {
-            return self.index(true);
         }
 
         self.link_functions(&mut scopes, first)?;
@@ -517,7 +493,7 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let package = load("test.fn", source).unwrap();
     assert!(package.files[0].parsed.is_none());
     let original = package.files[0].tokens.as_ptr();
-    let files = package.index(false).unwrap();
+    let files = package.index().unwrap();
     assert_eq!(entry(&files).tokens.as_ptr(), original);
     assert_eq!(entry(&files).defs.len(), 2);
 }
@@ -575,7 +551,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   unused(x) -> missing(x)
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
     let package = load("test.fn", source).unwrap();
-    let files = package.index(false).unwrap();
+    let files = package.index().unwrap();
     let file = &entry(&files);
     let deferred = file.unchecked.unwrap();
     assert_eq!(deferred, 6);
@@ -632,7 +608,7 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
     let package = load("test.fn", source).unwrap();
-    let files = package.index(false).unwrap();
+    let files = package.index().unwrap();
     assert_eq!(entry(&files).unchecked, Some(4));
     assert_eq!(entry(&files).defs.len(), 7);
     build(source).unwrap();

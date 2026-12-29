@@ -1,11 +1,9 @@
 //! Build one function at a time. The builder owns everything that is still
 //! undecided. Passes and the back end read the finished [`Ssa`].
-mod owned;
 mod walk;
 
 use crate::{
     check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, numerals},
-    front::Data,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 use std::iter::once;
@@ -21,9 +19,6 @@ pub(crate) struct Builder {
     needed: usize,
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
-    edits: owned::Edits,
-    /// Whether the program has a recursive type.
-    pub(crate) trees: bool,
     /// Loops around the current block.
     pub(crate) loops: u32,
     /// Whether a pattern names the end of a list.
@@ -113,7 +108,7 @@ impl Builder {
     }
 
     /// The function, once every type is known. A queued callee can settle a
-    /// type after its caller finishes. Recursive values get reference counts.
+    /// type after its caller finishes.
     pub(crate) fn resolve(&mut self, types: &mut Types, mode: Resolution) -> Option<&mut Ssa> {
         while let Some(&(v, t)) = self.open.last() {
             let slot = &mut self.ssa.repr[v.index()];
@@ -129,9 +124,6 @@ impl Builder {
                 };
             }
             self.open.pop();
-        }
-        if self.trees {
-            owned::insert(&mut self.ssa, &mut self.edits);
         }
         Some(&mut self.ssa)
     }
@@ -342,11 +334,6 @@ impl Builder {
         }
     }
 
-    pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
-        let args = self.arguments(fields.iter().copied());
-        self.bind(Inst::Alloc(args, mask), ty)
-    }
-
     /// The function and arguments of the call that produced a value.
     pub(crate) fn call_args(&self, v: Val) -> Option<(usize, &[Val])> {
         let &(out, Inst::Call(fun, args)) = self.ssa.code.iter().rev().find(|c| c.0 <= v)? else {
@@ -365,15 +352,6 @@ impl Builder {
     pub(crate) fn literal_again(&mut self, v: Val, ty: Ty) -> Option<Val> {
         let inst = self.ssa.code.iter().rev().find(|c| c.0 == v)?.1;
         matches!(inst, Inst::Literal(..)).then(|| self.bind(inst, ty))
-    }
-
-    /// Read a node's fields, then give up its reference.
-    pub(crate) fn unpack(&mut self, data: Data<'_>) {
-        let node = Val::new(0);
-        for index in 0..usize::from(data.fields) {
-            self.field(node, index, data.field(index));
-        }
-        self.ssa.code.push((Val::NONE, Inst::Recycle(node)));
     }
 
     pub(crate) const fn mark(&self) -> usize {

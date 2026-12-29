@@ -3,8 +3,8 @@
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
-    BOOL, BYTES, DATA, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, SHORTS, TEXT, Ty, U8, U16, U32,
-    U64, payload,
+    BOOL, BYTES, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, SHORTS, TEXT, Ty, U8, U16, U32, U64,
+    payload,
 };
 use std::ops::{Add, Range};
 
@@ -104,7 +104,6 @@ impl Repr {
     /// A numeral below 2^61, used as any type of integer.
     pub const NUMERAL: Self = Self::of(NUM);
     pub const DOUBLE: Self = Self::of(F64);
-    pub(crate) const TREE: Self = Self::of(DATA);
     /// The result of a call that doesn't return.
     pub const NEVER: Self = Self(0x7ffe);
     pub(crate) const PENDING: Self = Self(0x7fff);
@@ -324,20 +323,10 @@ pub enum End {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Inst {
-    /// A counted node with these fields. Bit `i` of the mask is set if field
-    /// `i` is a counted node too.
-    Alloc(Args, u8),
     /// A record in declaration order and the index of its bitmap in `literals`.
     Record(Args, u32),
-    /// A field of a record or a node.
+    /// A field of a record.
     Field(Val, u32),
-    /// Add a reference to a node.
-    Retain(Val),
-    /// Drop a reference to a node, and free it after the last.
-    Release(Val),
-    /// Drop a reference to a node after reading its fields. They keep the
-    /// node's references to them, or get new ones if the node has other owners.
-    Recycle(Val),
     /// A read-only list of the words in this range of `literals`: start, length.
     Literal(u32, u32),
     /// The number of items in a list.
@@ -374,17 +363,10 @@ impl Inst {
                 mark(a);
                 mark(b);
             }
-            Self::Record(args, _)
-            | Self::Call(_, args)
-            | Self::Host(_, args)
-            | Self::Alloc(args, _) => {
+            Self::Record(args, _) | Self::Call(_, args) | Self::Host(_, args) => {
                 operands[args.range()].iter().copied().for_each(mark);
             }
-            Self::Length(v)
-            | Self::Retain(v)
-            | Self::Release(v)
-            | Self::Recycle(v)
-            | Self::Field(v, _) => mark(v),
+            Self::Length(v) | Self::Field(v, _) => mark(v),
             Self::Literal(..)
             | Self::Numeral(..)
             | Self::Num(_)
@@ -403,21 +385,14 @@ impl Inst {
                 *a = to(*a);
                 *b = to(*b);
             }
-            Self::Length(v)
-            | Self::Retain(v)
-            | Self::Release(v)
-            | Self::Recycle(v)
-            | Self::Field(v, _) => *v = to(*v),
+            Self::Length(v) | Self::Field(v, _) => *v = to(*v),
             _ => {}
         }
     }
 
     pub(crate) const fn args(&mut self) -> Option<&mut Args> {
         match self {
-            Self::Record(args, _)
-            | Self::Call(_, args)
-            | Self::Host(_, args)
-            | Self::Alloc(args, _) => Some(args),
+            Self::Record(args, _) | Self::Call(_, args) | Self::Host(_, args) => Some(args),
             _ => None,
         }
     }
@@ -490,10 +465,6 @@ macro_rules! routines {
 
 routines! {
     EqualWords(ANY, ANY) -> BOOL,
-    Alloc,
-    Retain,
-    Release,
-    Recycle,
     ArgNat(INDEX, NAT) -> NAT,
     PrintWord(U64) -> U64,
     PrintInt(INT) -> U64,

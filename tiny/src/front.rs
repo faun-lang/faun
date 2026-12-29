@@ -4,7 +4,6 @@
 mod boxed;
 mod builders;
 mod cases;
-mod data;
 mod derive;
 mod host;
 mod lists;
@@ -18,8 +17,8 @@ mod signature;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, DATA, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR,
-    TUPLE, TUPLES, Types, U8, holds_numerals, integer, numerals,
+    BOOL, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLE,
+    TUPLES, Types, U8, holds_numerals, integer, numerals,
 };
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
@@ -29,7 +28,6 @@ use crate::{
     share::Program,
     ssa::{FunId, Val, narrow, wide},
 };
-pub(crate) use data::Data;
 pub(crate) use derive::Derived;
 use faun_syntax::lex::Token;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -181,7 +179,6 @@ struct Front<'a, 's> {
     args: Vec<Arg>,
     instances: Vec<Instance>,
     depth: usize,
-    data: Option<Data<'a>>,
     constants: u16,
     resolution: Resolution,
     closures: FxHashMap<DefId, Closure>,
@@ -265,7 +262,6 @@ impl<'a, 's> Front<'a, 's> {
             args: Vec::with_capacity(n),
             instances: Vec::with_capacity(n),
             depth: 0,
-            data: files.iter().find_map(|f| f.data),
             constants: 0,
             resolution: Resolution::Defer,
             closures: FxHashMap::default(),
@@ -346,10 +342,6 @@ impl<'a, 's> Front<'a, 's> {
     /// The file that declares a type. The first file has the built-in ones.
     fn home(&self, t: Ty) -> Option<&'a Index<'a>> {
         match t {
-            DATA => self.files[..self.sources]
-                .iter()
-                .copied()
-                .find(|f| f.data.is_some()),
             TUPLES..=END_RECORD => Some(self.files[0]),
             RECORD..TUPLES => {
                 let files = &self.files[1..self.sources];
@@ -531,7 +523,7 @@ impl<'a, 's> Front<'a, 's> {
             start: narrow(start),
             count: args.len().try_into().ok()?,
             result,
-            state: if args.len() > 1 && d.signature == 0 && self.data.is_none() {
+            state: if args.len() > 1 && d.signature == 0 {
                 Self::forward(file, d, args).unwrap_or(0)
             } else {
                 0
@@ -579,7 +571,6 @@ impl<'a, 's> Front<'a, 's> {
         let constant =
             d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
         self.ssa.begin(constant);
-        self.ssa.trees = self.data.is_some();
         let def = inst.def;
         let split = self.aggregates.get(&id).is_some_and(|a| a.fields);
         for i in inst.args() {

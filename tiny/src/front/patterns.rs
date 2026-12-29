@@ -219,7 +219,7 @@ impl<'a> Front<'a, '_> {
         self.locals.truncate(self.frame.base);
         let no = self.ssa.start();
         let b = if literal {
-            self.params(0)?;
+            self.params()?;
             self.body(end, EXPR_DEPTH)?
         } else {
             self.matching(end, remaining ^ covered)?

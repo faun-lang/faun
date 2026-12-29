@@ -130,7 +130,7 @@ fn traversal_names() {
     let map = "go([],_) -> [] go([x,*t],p) -> [p(x),*go(t,p)]";
     let op = |s: &str| {
         let package = crate::modules::load("test.fn", s).unwrap();
-        let files = package.index(false).unwrap();
+        let files = package.index().unwrap();
         crate::modules::entry(&files).defs[0].traversal
     };
     assert_eq!(size_of::<crate::index::Def>(), 20);

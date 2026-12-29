@@ -29,9 +29,7 @@ typedef unsigned __int128 u128;
 
 typedef struct Heap {
   u64 argc;
-  u64 live;  // counted nodes in use
   char **argv;
-  u64 *free;                      // counted nodes to reuse
   u64 *slots[SMALL_MAX / 8 + 1];  // free records and lists by size in words
   u64 *large;                     // free large allocations of one size
   u64 *cursor, *limit;            // room for small blocks

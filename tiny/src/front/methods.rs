@@ -2,8 +2,8 @@
 use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
-        BOOL, BYTES, DATA, END_RECORD, F64, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16, U32,
-        U64, integer,
+        BOOL, BYTES, END_RECORD, F64, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16, U32, U64,
+        integer,
     },
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, Op, ty},
@@ -41,7 +41,7 @@ impl Front<'_, '_> {
         }
         self.frame.at += 1;
         if let Some(ty) = self.frame.file.scalar(tag)
-            && matches!(ty, DATA | RECORD..=END_RECORD)
+            && matches!(ty, RECORD..=END_RECORD)
         {
             if self.eat(CallParen).is_some() {
                 let value = self.record(next, Some(ty))?;
@@ -57,7 +57,7 @@ impl Front<'_, '_> {
                 _ => None,
             };
         }
-        self.counted(tag, next)
+        None
     }
 
     /// Whether `List.map2.{` comes next. The builder calls the library's own
@@ -65,16 +65,6 @@ impl Front<'_, '_> {
     fn before_builder(&self) -> bool {
         let next = self.frame.tokens[self.frame.at..].get(2..4);
         next.is_some_and(|t| t[0].kind == Dot && t[1].kind == LBrace)
-    }
-
-    fn counted(&mut self, tag: &str, next: u16) -> Option<Value> {
-        let data = self.frame.file.data?;
-        if tag == data.empty {
-            return Some((self.ssa.bind(Inst::Num(0), DATA), DATA));
-        }
-        (tag == data.node).then_some(())?;
-        self.eat(CallParen)?;
-        self.node(data, next)
     }
 
     fn builtin(&mut self, tag: &str, next: u16) -> Option<Value> {
@@ -195,7 +185,7 @@ impl Front<'_, '_> {
         let tag = self.take(TypeIdent)?;
         self.eat(Dot)?;
         let name = self.take(Ident)?;
-        if let Some(t @ (DATA | RECORD..=END_RECORD)) = own {
+        if let Some(t @ (RECORD..=END_RECORD)) = own {
             return self.method_named(t, name);
         }
         self.library_def(crate::standard::lookup(tag, name)?)
