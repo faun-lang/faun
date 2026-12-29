@@ -84,21 +84,27 @@ impl Pat {
     }
 }
 
-/// A row like `Node(x, left, right)` covers its entire tag. Earlier
-/// rows of this form have distinct tags, so their count gives coverage.
+/// Can the last row match? If it ends the clauses, do they cover every value?
 fn reach(rows: &[Pat], width: usize, last: bool) -> (bool, bool) {
     let at = rows.len() - width;
-    if width == 1
-        && let Pat::Case(tag, total, _) = &rows[at]
-        && rows.iter().all(|p| {
-            matches!(p, Pat::Case(_, _, fields)
-            if fields.iter().all(|f| matches!(f, Pat::Any)))
+    // When every row tests one tag in the same column, earlier rows
+    // have distinct tags. Their count gives coverage.
+    let mut seen = false;
+    let column = rows[at..].iter().position(|p| !matches!(p, Pat::Any));
+    if let Some(i) = column
+        && let Pat::Case(tag, n, _) = &rows[at + i]
+        && rows.iter().enumerate().all(|(j, p)| {
+            if j % width != i {
+                return matches!(p, Pat::Any);
+            }
+            let Pat::Case(t, _, fields) = p else {
+                return false;
+            };
+            seen |= j < at && t == tag;
+            fields.iter().all(|f| matches!(f, Pat::Any))
         })
     {
-        let seen = rows[..at]
-            .iter()
-            .any(|p| matches!(p, Pat::Case(t, ..) if t == tag));
-        return (!seen, rows.len() == *total);
+        return (!seen, rows.len() / width == *n);
     }
     let all: Vec<_> = rows.iter().collect();
     (
@@ -346,11 +352,11 @@ impl<'a> Front<'a, '_> {
         let at = rows.len() - width;
         let counts = total && rows[at..].iter().all(Pat::counts);
         if at != 0 || !more {
-            let (reachable, complete) = reach(rows, width, !more);
+            let (reachable, complete) = reach(rows, width, !more && counts);
             if !reachable {
                 return self.types.fail("unreachable clause");
             }
-            if !more && !(counts && complete) {
+            if !(more || counts && complete) {
                 return self.types.fail("missing clause");
             }
         }
@@ -1332,12 +1338,21 @@ impl<'a> Front<'a, '_> {
 fn cover_nested_cases() {
     let case = |i, fields| Pat::Case(i, 2, fields);
     let any = || Pat::Any;
+    let pair = |i| case(i, vec![]);
     let rows = [
-        vec![case(0, vec![]), any()],
-        vec![any(), case(0, vec![])],
-        vec![case(1, vec![case(0, vec![])]), any()],
+        pair(0),
+        any(),
+        any(),
+        pair(0),
+        case(1, vec![pair(0)]),
+        any(),
     ];
-    let rows: Vec<_> = rows.iter().flatten().collect();
+    assert_eq!(reach(&rows[..4], 2, true), (true, false));
+    assert_eq!(
+        reach(&[any(), pair(0), any(), pair(1)], 2, true),
+        (true, true)
+    );
+    let rows: Vec<_> = rows.iter().collect();
     let rest = [case(1, vec![case(1, vec![any()])]), case(1, vec![any()])];
     let query = |p: &[Pat]| useful(&rows, &p.iter().collect::<Vec<_>>());
     assert!(query(&rest));
