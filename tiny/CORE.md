@@ -1084,6 +1084,20 @@ alone leaves `c` unknown. The catalogue records these places for short
 signatures. Longer ones and bounds that depend on each other can still
 leave an unknown type unchecked.
 
+In a function without a signature, two calls to `n.times` share one
+state type while the body leaves the type of `n` open. For example,
+`n.times(True, |x| x)` and `(n % 8).times(1, |x| x)` disagree even
+if the caller passes a `Nat`. If the body itself fixes `n` to `Nat`,
+each call can choose its own state type.
+
+The [loop checker](src/front/loops.rs) waits until the end of the body
+because even a later call can fix the receiver type. It follows arithmetic
+in SSA only when two uses of a method have different state types. It
+keeps type equalities from joins, list items and calls that can disappear
+during construction. This check needs a specialization. In an unused
+body the index can still rule out a negative literal expression as the
+receiver of a method that requires a natural number.
+
 A pattern in `if xs is [x, *] then x else fallback` binds `x` in the
 first branch. For `p & q`, names from a successful `p` are available in
 `q`. For `p | q`, only names that both sides bind are available on success.
