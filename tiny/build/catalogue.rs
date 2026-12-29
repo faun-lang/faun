@@ -11,13 +11,7 @@ use faun_syntax::ast::{
 };
 use faun_syntax::visit::{self, Visit};
 use intrinsics::Rules;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    env,
-    fmt::Write,
-    fs,
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 
 struct File {
     module: String,
@@ -389,35 +383,6 @@ fn entries(source: &mut String, rows: &[Row], tags: &BTreeMap<&str, bool>) {
     writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
 }
 
-/// The names of the fields of each record that a pure function returns, and of
-/// the one that `host.run_stdin!` passes to the program.
-fn shapes<'a>(rows: &[Row<'a>]) -> BTreeSet<Vec<&'a str>> {
-    fn add<'a>(file: &'a File, id: TypeId, shapes: &mut BTreeSet<Vec<&'a str>>) {
-        let tree = &file.ast.tree;
-        match tree[id] {
-            Type::Named { arguments, .. } => {
-                for &t in &tree[arguments] {
-                    add(file, t, shapes);
-                }
-            }
-            Type::Record { fields, .. } if !fields.is_empty() => {
-                let names = tree[fields].iter().map(|f| f.name.text(&file.text));
-                shapes.insert(names.collect());
-            }
-            _ => {}
-        }
-    }
-    let mut shapes = BTreeSet::from([vec!["stdin"]]);
-    for row in rows {
-        if let Some(sig) = row.signature
-            && sig.ty.arrow() == Arrow::Pure
-        {
-            add(row.file, sig.ty.result, &mut shapes);
-        }
-    }
-    shapes
-}
-
 /// The errors in a result, as a bit for each, if it names them.
 fn outcome(file: &File, id: TypeId, tags: &BTreeMap<&str, bool>) -> Option<u64> {
     let tree = &file.ast.tree;
@@ -542,18 +507,6 @@ pub(crate) fn generate() {
     writeln!(
         source,
         "pub(crate) const TAGS: &[(&str, bool)] = &{tags:?};"
-    )
-    .unwrap();
-    writeln!(source, "pub(crate) const SHAPES: &[&[&str]] = &[").unwrap();
-    let shapes = shapes(&rows);
-    for names in &shapes {
-        writeln!(source, "&{names:?},").unwrap();
-    }
-    source.push_str("];\n");
-    writeln!(
-        source,
-        "pub(crate) const SHAPE_COUNT: u32 = {};",
-        shapes.len()
     )
     .unwrap();
     bounds(&mut source, &files);

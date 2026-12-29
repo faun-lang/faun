@@ -982,7 +982,7 @@ impl<'a> Front<'a, '_> {
             let test = self.has_tag(v, c);
             self.check(test, failed);
         }
-        if !c.names().is_empty() {
+        if !c.names.is_empty() {
             self.eat(CallParen)?;
             let fields = self.named_fields(Some((c, args)), (v, t), failed)?;
             self.end_args()?;
@@ -1044,7 +1044,7 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Vec<Pat>> {
         self.eat(LBrace)?;
         let count = if let Some((c, _)) = &shape {
-            c.names().len()
+            c.names.len()
         } else {
             let layout = self.types.layout(value.1);
             self.fields(layout)?.len()
@@ -1393,7 +1393,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn construct(&mut self, c: &Constructor<'a>, next: u16) -> Option<Value> {
-        if !c.names().is_empty() {
+        if !c.names.is_empty() {
             let fields = self.written_fields(c, next)?;
             return self.construct_from(c, &fields);
         }
@@ -1421,13 +1421,13 @@ impl<'a> Front<'a, '_> {
     /// The fields in `Map({slots, size})`, in the order of their declaration.
     fn written_fields(&mut self, c: &Constructor<'a>, next: u16) -> Option<Vec<Value>> {
         self.expect([CallParen, LBrace])?;
-        let mut fields = vec![None; c.names().len()];
+        let mut fields = vec![None; c.names.len()];
         while self.kind() != RBrace {
             let name = self.take(Ident)?;
             if self.eat(Colon).is_none() {
                 self.frame.at -= 1;
             }
-            let i = c.names().iter().position(|&n| n == name)?;
+            let i = c.names.iter().position(|&n| n == name)?;
             let value = self.expr(next)?;
             fields[i].replace(value).is_none().then_some(())?;
             if self.eat(Comma).is_none() {

@@ -1,9 +1,6 @@
 //! Scalar and recursive type constraints for a compilation.
 
-use super::{
-    ssa::{Bin, narrow, wide},
-    standard::{SHAPE_COUNT, SHAPES},
-};
+use super::ssa::{Bin, narrow, wide};
 
 pub(crate) type Ty = u32;
 
@@ -38,13 +35,12 @@ pub(super) const ROWS: Ty = END_LIST + 1;
 /// A result has the tag of its value plus this. -1 stands for an error.
 pub(super) const TRY: Ty = ROWS + 1;
 pub(super) const TRY_NAT: Ty = TRY + NAT;
-/// The last record types are for tuples with 0 to 8 members, for the records
-/// that library signatures spell out, for those that no type declares, and for a
-/// result whose value isn't known yet.
+/// The last record types are for tuples with 0 to 8 members, records with
+/// no declaration and a result whose value isn't known yet.
 pub(super) const TUPLES: Ty = NAMED - 9;
-pub(super) const NAMED: Ty = END_RECORD - SHAPE_COUNT - UNDECLARED;
+pub(super) const NAMED: Ty = END_RECORD - UNDECLARED;
 /// How many kinds of records without a declaration a program can have.
-pub(super) const UNDECLARED: u32 = 32;
+pub(super) const UNDECLARED: u32 = 38;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
 /// In a finished function, a list of records that have `PACKED` less than this
@@ -298,6 +294,9 @@ impl Types {
             ..Self::default()
         }
     }
+    pub(super) fn declare(&mut self, layout: Ty, fields: usize) {
+        self.generics.declared.push((layout, fields));
+    }
     pub(super) fn is_generic(&self, layout: Ty) -> bool {
         self.parameters(layout) > 0
     }
@@ -305,7 +304,6 @@ impl Types {
         match layout {
             RESULT => 1,
             TUPLES..NAMED => wide(layout - TUPLES),
-            NAMED..RESULT if let Some(names) = SHAPES.get(wide(layout - NAMED)) => names.len(),
             _ => {
                 let mut declared = self.generics.declared.iter();
                 declared.find(|g| g.0 == layout).map_or(0, |g| g.1)

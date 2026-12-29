@@ -488,9 +488,11 @@ twice. The first call pairs `x` and `y`, and the second makes the record from
 that pair and `z`. The index lists the record as a lambda with two parameters,
 and the lambda that makes a pair is in the built-in file.
 
-If no type declares the fields of a literal, the front end notes their names and
-stops. The [next run](src/modules.rs) has a generic record with those names, and
-each literal decides the types of its fields.
+If no type declares the fields of a literal, the front end sorts the names
+after evaluating the fields. The first `{width: n, label: text}` makes a
+generic constructor with fields `label` and `width`. Later literals with
+the same names use that constructor, even if they come from the library
+or have different field types.
 
 The [builder](src/builder.rs) gives a record a value number and keeps
 its fields together in declaration order in the SSA operand array.

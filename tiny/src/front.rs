@@ -32,6 +32,7 @@ use crate::{
 pub(crate) use derive::Derived;
 use faun_syntax::lex::Token;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::OnceCell;
 
 type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
 
@@ -210,6 +211,8 @@ struct Front<'a, 's> {
     types: Types,
     library: &'a library::Library,
     layouts: &'a Layouts<'a>,
+    /// Constructors for records first seen in an expression.
+    shapes: &'a [OnceCell<Constructor<'a>>],
     heads: Vec<u32>, // first instance + 1, zero if unreachable
     extra: FxHashMap<(DefId, u32, Arg), u32>,
     args: Vec<Arg>,
@@ -231,7 +234,7 @@ struct Front<'a, 's> {
 }
 
 /// The fields of every record, once they contain no `SCHEMA` types.
-type Layouts<'a> = std::cell::OnceCell<Vec<Vec<(&'a str, Ty)>>>;
+type Layouts<'a> = OnceCell<Vec<Vec<(&'a str, Ty)>>>;
 
 pub(super) fn check(
     files: &[Index<'_>],
@@ -245,7 +248,8 @@ pub(super) fn check(
         .ok_or("missing main!")?;
     let library = library::Library::default();
     let layouts = Layouts::new();
-    let mut p = Front::new(files, emitter, &library, &layouts);
+    let shapes = [const { OnceCell::new() }; crate::check::UNDECLARED as usize];
+    let mut p = Front::new(files, emitter, &library, &layouts, &shapes);
     if p.resolve_fields()
         .map(|()| p.pack_records())
         .and_then(|()| p.run(entry))
@@ -278,6 +282,7 @@ impl<'a, 's> Front<'a, 's> {
         emitter: &'s mut dyn Emitter,
         library: &'a library::Library,
         layouts: &'a Layouts<'a>,
+        shapes: &'a [OnceCell<Constructor<'a>>],
     ) -> Self {
         let n = files.iter().map(|f| f.defs.len()).sum();
         Self {
@@ -301,6 +306,7 @@ impl<'a, 's> Front<'a, 's> {
             types: types(files),
             library,
             layouts,
+            shapes,
             heads: vec![0; n],
             extra: FxHashMap::default(),
             args: Vec::with_capacity(n),
@@ -397,7 +403,11 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn constructors(&self, t: Ty) -> impl Iterator<Item = &'a Constructor<'a>> + Clone + use<'a> {
-        let all = self.home(t).map_or(&[][..], |f| &f.constructors);
+        let all = if let Some(slot) = self.shapes.get(wide(t.wrapping_sub(crate::check::NAMED))) {
+            slot.get().map_or(&[][..], std::slice::from_ref)
+        } else {
+            self.home(t).map_or(&[][..], |f| &f.constructors)
+        };
         all.iter().filter(move |c| c.ty == t)
     }
 

@@ -5,7 +5,7 @@ mod signature;
 
 use crate::{
     Diagnostic,
-    check::{NAMED, TUPLES, Ty},
+    check::{TUPLES, Ty},
     clauses::needs_cases,
     modules,
     ssa::narrow,
@@ -60,13 +60,20 @@ pub(crate) struct Constructor<'a> {
     /// file's signature types.
     pub(crate) fields: Cow<'a, [Ty]>,
     /// The names of the fields in `Map({slots, *})`, if it has any.
-    names: Vec<&'a str>,
+    pub(crate) names: Vec<&'a str>,
 }
 
 impl<'a> Constructor<'a> {
-    pub(crate) fn names(&self) -> &[&'a str] {
-        let i = wide(self.ty.wrapping_sub(NAMED));
-        standard::SHAPES.get(i).copied().unwrap_or(&self.names)
+    pub(crate) fn record(ty: Ty, n: usize, names: Vec<&'a str>) -> Self {
+        Self {
+            name: "",
+            start: 0,
+            ty,
+            index: 0,
+            variants: 1,
+            fields: Cow::Borrowed(&BUILTIN_FIELDS[..n]),
+            names,
+        }
     }
 }
 
@@ -179,8 +186,6 @@ pub(crate) struct Index<'a> {
     pub(crate) library: bool,
     /// Additional library modules needed for floating point operations.
     pub(crate) floats: std::cell::Cell<u64>,
-    /// The fields of a record that no type declares.
-    pub(crate) undeclared: std::cell::OnceCell<Vec<String>>,
     /// Set if the program reads the fields of errors in a set, but they aren't kept.
     pub(crate) error_fields: std::cell::Cell<bool>,
     pub(crate) prelude: Prelude<'a>,
@@ -860,7 +865,7 @@ impl<'a> Index<'a> {
         for c in self
             .constructors
             .iter()
-            .filter(|c| !c.fields.is_empty() && c.names().is_empty())
+            .filter(|c| !c.fields.is_empty() && c.names.is_empty())
         {
             let start = self.tokens.partition_point(|t| t.start < c.start);
             lambdas.push(Def::new(
@@ -1097,7 +1102,7 @@ impl<'a> Index<'a> {
     }
 
     /// The constructors of tuples and results.
-    pub(crate) fn builtin(undeclared: &'a [Vec<String>]) -> Self {
+    pub(crate) fn builtin() -> Self {
         // The front end writes the bodies of these methods.
         let source = "equals compare hash_into inspect |a, b| (a, b), |a| Ok(a)";
         let methods = crate::front::Derived::ALL.len();
@@ -1105,28 +1110,9 @@ impl<'a> Index<'a> {
         let (end, ok) = (tokens.len() - 1, tokens.len() - 8);
         let defs = (0..methods).map(|i| Def::new(i, i, 2));
         let lambdas = [Def::new(methods, ok - 1, 2), Def::new(ok, end, 1)];
-        let record = |ty, n: usize, names| Constructor {
-            name: "",
-            start: 0,
-            ty,
-            index: 0,
-            variants: 1,
-            fields: Cow::Borrowed(&BUILTIN_FIELDS[..n]),
-            names,
-        };
-        let tuples = (0..=BUILTIN_FIELDS.len()).map(|n| record(TUPLES + narrow(n), n, vec![]));
-        let library = standard::SHAPES.iter().map(|names| (names.len(), vec![]));
-        let local = undeclared
-            .iter()
-            .map(|names| (names.len(), names.iter().map(String::as_str).collect()));
-        let named = library
-            .chain(local)
-            .enumerate()
-            .map(|(i, (n, names))| record(NAMED + narrow(i), n, names));
-        let constructors: Vec<_> = tuples.chain(named).collect();
-        let new = &constructors[constructors.len() - undeclared.len()..];
+        let tuples =
+            (0..=BUILTIN_FIELDS.len()).map(|n| Constructor::record(TUPLES + narrow(n), n, vec![]));
         Self {
-            generics: new.iter().map(|c| (c.ty, c.fields.len())).collect(),
             library: true,
             source,
             tokens: tokens.into(),
@@ -1134,7 +1120,7 @@ impl<'a> Index<'a> {
             lambda_start: methods,
             record_base: TUPLES,
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
-            constructors,
+            constructors: tuples.collect(),
             ..Self::default()
         }
     }

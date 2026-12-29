@@ -1,7 +1,7 @@
 //! Load each sibling once, and index it after the files that it imports.
 use crate::{
     Diagnostic, Emitter, Target,
-    check::{RECORD, Ty, UNDECLARED},
+    check::{RECORD, Ty},
     front,
     index::{Index, Prelude, SCHEMA, failures, index},
     standard::{EXPORTS, MODULES, module},
@@ -34,8 +34,6 @@ pub(super) struct Package<'a> {
     error_fields: bool,
     /// Whether each set that no `Result` names is a type of its own.
     sets: bool,
-    /// The fields of each kind of record that no type declares.
-    undeclared: Vec<Vec<String>>,
 }
 
 struct File<'a> {
@@ -87,8 +85,7 @@ impl<'a> Package<'a> {
     }
 
     /// Run `emit` on the files. Few programs need the text of floats or read the
-    /// fields of errors in a set, so the first run leaves both out. Another run also
-    /// follows if a record has no declaration.
+    /// fields of errors in a set, so the first run leaves both out.
     pub(super) fn emit<T>(mut self, emit: impl Fn(&[Index<'_>]) -> Result<T>) -> Result<T> {
         loop {
             let files = match self.index() {
@@ -104,11 +101,9 @@ impl<'a> Package<'a> {
             let read = || files.iter().any(|f| f.error_fields.get());
             let result = (!read()).then(|| emit(&files));
             let (floats, fields) = (files[0].floats.get(), read());
-            let record = files[0].undeclared.get().cloned();
             if let Some(result) = result
                 && floats == 0
                 && !fields
-                && record.is_none()
             {
                 drop(files);
                 if result.is_err() && self.error_fields && self.keep_more() {
@@ -119,12 +114,6 @@ impl<'a> Package<'a> {
             drop(files);
             self.library |= floats;
             self.error_fields |= fields;
-            if let Some(record) = record {
-                if self.undeclared.len() == crate::wide(UNDECLARED) {
-                    return Err(Diagnostic::new("too many records without a declaration"));
-                }
-                self.undeclared.push(record);
-            }
         }
     }
 
@@ -372,7 +361,7 @@ impl<'a> Package<'a> {
     fn library(&self) -> Result<(Vec<Index<'_>>, Prelude<'_>, (usize, Ty))> {
         let count = crate::wide(self.library.count_ones());
         let mut scopes = Vec::with_capacity(1 + count + self.files.len());
-        scopes.push(Index::builtin(&self.undeclared));
+        scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), RECORD);
         let mut prelude = Prelude::default();
         prelude.error_fields = self.error_fields;
@@ -533,6 +522,18 @@ fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
             .map_err(|errors| file.syntax(errors))?;
     }
     result.map(|_| ())
+}
+
+#[test]
+fn index_new_record_shapes_in_one_run() {
+    let source = "main!(h) -> (
+        a = {x: 1, y: 2}
+        b = {y: True, x: a.x}
+        c = {point: b}
+        h.exit!(if c.point.y then a.y else b.x)
+    )";
+    let files = load("test.fn", source).unwrap();
+    check(&files.index().unwrap(), &mut crate::verify::Program::default()).unwrap();
 }
 
 #[test]

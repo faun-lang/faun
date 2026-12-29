@@ -87,7 +87,7 @@ impl<'a> Front<'a, '_> {
 
     fn inspect_case(&mut self, v: Val, t: Ty, c: &Constructor<'a>, out: Val) -> Option<Val> {
         let mut args = self.parameters_of(c.ty, t)?;
-        let names = c.names().iter().copied().chain(repeat(""));
+        let names = c.names.iter().copied().chain(repeat(""));
         let fields = names.zip(&*c.fields).enumerate();
         let fields: Vec<_> = fields
             .map(|(i, (name, &f))| Some((name, i + 1, self.schema(c.ty, f, None, &mut args)?)))
@@ -99,7 +99,7 @@ impl<'a> Front<'a, '_> {
         if fields.is_empty() {
             return Some(out);
         }
-        if c.names().is_empty() {
+        if c.names.is_empty() {
             return self.inspect_fields(v, fields, out);
         }
         let out = self.add_text(out, "(");

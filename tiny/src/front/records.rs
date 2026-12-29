@@ -6,7 +6,7 @@ use crate::{
         inner, integer, leaf, numerals, scalar,
     },
     index::{Constructor, SCHEMA},
-    ssa::{Val, wide},
+    ssa::{Val, narrow, wide},
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
@@ -131,7 +131,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn whole_record(
         &mut self,
-        values: &mut [(&str, Value)],
+        values: &mut [(&'a str, Value)],
         owner: Option<Ty>,
         spread: Option<Value>,
     ) -> Option<Value> {
@@ -310,30 +310,30 @@ impl<'a> Front<'a, '_> {
         Some(count)
     }
 
-    /// A record whose fields are those of a library function's result.
-    pub(super) fn named_record(&mut self, values: &mut [(&str, Value)]) -> Option<Value> {
+    /// Field order gives each set of names a single constructor.
+    pub(super) fn named_record(&mut self, values: &mut [(&'a str, Value)]) -> Option<Value> {
         values.sort_unstable_by_key(|v| v.0);
-        let mut all = self.files[0].constructors.iter();
-        let c = all.find(|c| {
-            c.names().len() == values.len()
-                && c.names()
-                    .iter()
-                    .all(|n| values.binary_search_by_key(n, |v| v.0).is_ok())
-        });
-        let Some(c) = c else {
-            let twice = values.windows(2).any(|v| v[0].0 == v[1].0);
-            if !twice && matches!(values.len(), 1..=8) {
-                let names = values.iter().map(|v| v.0.to_owned()).collect();
-                let _ = self.files[0].undeclared.set(names);
-            }
+        if !matches!(values.len(), 1..=8) || values.windows(2).any(|v| v[0].0 == v[1].0) {
             return None;
-        };
-        let value = |n| Some(values[values.binary_search_by_key(n, |v| v.0).ok()?].1);
-        let args = c.names().iter().map(value).collect::<Option<Vec<_>>>()?;
-        self.construct_from(c, &args)
+        }
+        let names = || values.iter().map(|v| v.0);
+        for (i, slot) in self.shapes.iter().enumerate() {
+            let c = slot.get_or_init(|| {
+                let ty = NAMED + narrow(i);
+                self.types.declare(ty, values.len());
+                Constructor::record(ty, values.len(), names().collect())
+            });
+            if c.names.iter().copied().eq(names()) {
+                let mut args = [(Val::NONE, 0); 8];
+                for (a, v) in args.iter_mut().zip(values.iter()) {
+                    *a = v.1;
+                }
+                return self.construct_from(c, &args[..values.len()]);
+            }
+        }
+        self.types.fail("too many records without a declaration")
     }
 
-    /// The constructor of a record that a library function returns.
     pub(super) fn named_shape(&mut self, t: Ty) -> Option<Shape<'a>> {
         let template = self.types.template(t);
         let named = (NAMED..RESULT).contains(&template);
@@ -344,7 +344,7 @@ impl<'a> Front<'a, '_> {
     fn fill_record(
         &mut self,
         ty: Ty,
-        values: &mut [(&str, Value)],
+        values: &mut [(&'a str, Value)],
         spread: Option<Value>,
         infer: bool,
     ) -> Option<Value> {
@@ -497,7 +497,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn pack_records(&mut self) {
         let n: usize = self.files.iter().map(|f| f.records.len()).sum();
         let width = |i| {
-            let fields = self.flat_record(RECORD + crate::ssa::narrow(i))?;
+            let fields = self.flat_record(RECORD + narrow(i))?;
             u8::try_from(fields.len()).ok().filter(|&n| n <= 4)
         };
         let widths = (0..n).map(|i| width(i).unwrap_or(0));
@@ -527,7 +527,7 @@ impl<'a> Front<'a, '_> {
     ) -> Option<(usize, Value)> {
         if let Some(shape) = shape {
             let (c, args) = shape;
-            let i = c.names().iter().position(|&n| n == name)?;
+            let i = c.names.iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
             return Some((i, (self.field_of(v, i + 1, t), t)));
         }
