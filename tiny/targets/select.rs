@@ -31,13 +31,10 @@ impl Emitter for Code {
         if f.constant {
             self.constants.push(id);
         }
-        if f.arity() != 1 || self.carry(id, f).is_none() {
-            // No value can spill if every value can have its own register.
-            self.frame = f.arity() > ARGS || f.repr.len() > REGS.len();
-            self.body(f);
-            self.functions[id].1 = self.homes.written;
-        }
-        self.functions[id].0 = narrow(self.position());
+        // No value can spill if every value can have its own register.
+        self.frame = f.arity() > ARGS || f.repr.len() > REGS.len();
+        self.body(f);
+        self.functions[id] = (narrow(self.position()), self.homes.written);
         self.slow_paths();
     }
 
@@ -113,18 +110,11 @@ impl Code {
                 self.exact(op, a, b, result);
             }
             Bin::Shl | Bin::Shr => self.shift(op, a, b, result),
-            _ => self.binary(op, a, b, result),
+            _ => {
+                let [x, y] = [a, b].map(|v| self.homes.loc(v));
+                self.binary_word(op, x, y, home, self.homes.ty(result));
+            }
         }
-    }
-
-    pub(super) fn binary(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        self.binary_word(
-            op,
-            self.homes.loc(a),
-            self.homes.loc(b),
-            self.homes.loc(v),
-            self.homes.ty(v),
-        );
     }
 
     fn literal(&mut self, value: Val, inst: Inst, words: &[i64]) {
