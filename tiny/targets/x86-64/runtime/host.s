@@ -894,8 +894,6 @@ write_bytes:
 grow:
   mov rcx, [rdi]
   add rsi, rcx
-  cmp qword ptr [rdi-8], -1
-  je copy_prefix
   base_of r12
   lea rax, [rdi+rsi*8+24]
   sub rax, r12
@@ -924,12 +922,12 @@ copy_prefix:
   ret
 
 append:
+  mov rbx, rsi
   test dl, 1
   jnz 1f
   test byte ptr [rdi-8], 4
-  jz append_private
+  jz 2f
 1:
-  mov rbx, rsi
   mov rsi, rdx
   and rsi, -2
   jz 1f
@@ -938,12 +936,11 @@ append:
   mov rsi, [rdi]
   inc rsi
   call copy_prefix
-  mov [rdi], rbx
-  ret
-append_private:
-  mov rbx, rsi
+  jmp 3f
+2:
   mov esi, 1
   call grow
+3:
   mov [rdi], rbx
   ret
 cons:
@@ -1209,7 +1206,8 @@ read_line:
   je line_end
 4:
   mov rdi, r14
-  call append_private
+  xor edx, edx
+  call append
   mov r14, rax
   jmp 1b
 last_line:

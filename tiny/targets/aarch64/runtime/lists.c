@@ -1,4 +1,3 @@
-static inline int is_constant(u64 *list) { return *link_of(list) == CONSTANT; }
 // This includes constants.
 static inline int is_shared(u64 *list) { return *link_of(list) & SHARED; }
 
@@ -115,9 +114,9 @@ ROUTINE u64 *swap(Heap *h, u64 *list, u64 i, u64 j, i64 mode) {
 }
 
 // Make room for more items at the end. A list that can change grows in place.
-static inline u64 *grow(Heap *h, u64 *list, u64 more) {
+static inline u64 *grow(Heap *h, u64 *list, u64 more, int shared) {
   u64 count = *list, *result = list;
-  if (is_constant(list)) {
+  if (shared) {
     result = array(h, count + more);
   } else {
     u64 *base = base_of(list), end = list - base + count + more;
@@ -134,11 +133,7 @@ static inline u64 *grow(Heap *h, u64 *list, u64 more) {
 
 ROUTINE u64 *append(Heap *h, u64 *list, u64 item, i64 mode) {
   u64 at = *list + 1;
-  if (must_copy(h, list, mode)) {
-    u64 *result = array(h, at);
-    copy(result + 1, list + 1, *list);
-    list = result;
-  } else list = grow(h, list, 1);
+  list = grow(h, list, 1, must_copy(h, list, mode));
   list[at] = item;
   return list;
 }
@@ -151,8 +146,7 @@ ROUTINE u64 *concat(Heap *h, u64 *a, u64 *b) {
 }
 
 ROUTINE u64 *extend(Heap *h, u64 *a, u64 *b) {
-  if (a == b || is_shared(a)) return concat(h, a, b);
-  u64 count = *a, *list = grow(h, a, *b);
+  u64 count = *a, *list = grow(h, a, *b, a == b || is_shared(a));
   copy(list + 1 + count, b + 1, *b);
   return list;
 }
