@@ -1,7 +1,10 @@
 ROUTINE u64 *number_text(Heap *h, u64 number, u64 exact) {
   u8 buffer[24], *end = buffer + sizeof buffer, *at;
-  at = exact ? write_number(h, number, &end) : write_word(end, number);
-  return copy_range(h, at, end - at, 1);
+  u64 *scratch = NULL;
+  at = exact ? write_number(h, number, &end, &scratch) : write_word(end, number);
+  u64 *text = copy_range(h, at, end - at, 1);
+  if (scratch) discard(h, scratch);
+  return text;
 }
 
 ROUTINE u64 print_word(Heap *h, u64 word) {
@@ -10,8 +13,11 @@ ROUTINE u64 print_word(Heap *h, u64 word) {
 }
 
 ROUTINE u64 print_int(Heap *h, u64 number) {
-  u8 buffer[24], *end = buffer + sizeof buffer, *at = write_number(h, number, &end);
-  return write_all(at, end - at);
+  u64 *scratch = NULL;
+  u8 buffer[24], *end = buffer + sizeof buffer, *at = write_number(h, number, &end, &scratch);
+  u64 status = write_all(at, end - at);
+  if (scratch) discard(h, scratch);
+  return status;
 }
 
 ROUTINE u64 write_bytes(Heap *h, u64 *text) { return write_all((u8 *)(text + 1), *text); }

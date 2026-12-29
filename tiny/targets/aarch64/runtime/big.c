@@ -358,22 +358,21 @@ static u8 *write_word(u8 *end, u64 word) {
   return end;
 }
 
-// Write the decimal digits of a number before `end`, or in new memory that the
-// next number overwrites.
-static u8 *write_number(Heap *h, u64 number, u8 **end) {
+// Big numbers need room for the quotient and up to 20 bytes per word.
+// Keep that buffer until the caller has copied or printed the digits.
+static u8 *write_number(Heap *h, u64 number, u8 **end, u64 **scratch) {
   Number a;
   unpack(&a, number);
-  if (SMALL_NUMBER(number)) {
-    u8 *at = write_word(*end, a.small[1]);
+  if (count(&a) <= 1) {
+    u8 *at = write_word(*end, a.digits[1]);
     if (a.negative) *--at = '-';
     return at;
   }
   const u64 chunk = 10000000000000000000ULL;  // 10^19, whose highest bit is set
   u64 n = count(&a);
-  reserve(h, 4 * n + 3);
-  u64 *start = words(h, n), *digits = start, *text = words(h, 3 * n + 1);
+  u64 *digits = *scratch = array(h, 4 * n, 8);
   copy(digits + 1, a.digits + 1, 8 * n);
-  u8 *at = *end = (u8 *)(text + 3 * n + 2);
+  u8 *at = *end = (u8 *)(digits + 4 * n + 1);
   while (1) {
     u64 rest = 0;
     for (u64 i = n; i; i--) digits[i] = divide_two(rest, digits[i], chunk, &rest);
@@ -384,7 +383,6 @@ static u8 *write_number(Heap *h, u64 number, u8 **end) {
     }
     for (int i = 0; i < 19; i++, rest /= 10) *--at = '0' + rest % 10;
   }
-  h->cursor = start;  // Nothing is left to keep.
   if (a.negative) *--at = '-';
   return at;
 }
