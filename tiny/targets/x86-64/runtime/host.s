@@ -821,14 +821,18 @@ hold:
 
 # A dead object's count can hold a link to the next one. This lets
 # drop release even a deep tree on a fixed amount of stack.
-give_up:
+.macro decrement done
   test rax, rax
-  jle 1f
+  jle \done
   cmp dword ptr [rax-8], -1
-  je 1f
+  je \done
   sub dword ptr [rax-8], 1
   jb invalid
-  jnz 1f
+  jnz \done
+.endm
+
+give_up:
+  decrement 1f
   movzx ecx, byte ptr [rax-4]
   lea rcx, [rcx+r14*4]
   mov [rax-8], rcx
@@ -837,20 +841,23 @@ give_up:
   ret
 
 drop:
+  decrement 6f
   push rcx
-  xor r14d, r14d
-  call give_up
-  test r14, r14
-  jz 6f
   push rdi
   push rsi
   push r11
+  mov rdi, rax
+  xor r14d, r14d
+  movzx eax, byte ptr [rax-4]
+  test eax, eax
+  jmp 8f
 1:
   mov rdi, r14
   mov r14, [rdi-8]
   mov eax, r14d
   shr r14, 2
   and eax, 3
+8:
   jz 4f
   mov rsi, [rdi]
   cmp eax, 2
@@ -885,8 +892,8 @@ drop:
   pop r11
   pop rsi
   pop rdi
-6:
   pop rcx
+6:
   ret
 7:
   # Recycle mappings of one size. Return the rest to Linux.
