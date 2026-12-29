@@ -181,6 +181,11 @@ type Path = (Val, Val);
 struct Set(Vec<Path>);
 
 impl Set {
+    fn before(&mut self, first: u32) {
+        self.0
+            .truncate(self.0.partition_point(|&(r, _)| r.index() < wide(first)));
+    }
+
     fn rooted_at(&self, root: Val) -> std::ops::Range<usize> {
         let start = self.0.partition_point(|&(r, _)| r < root);
         let n = self.0[start..].partition_point(|&(r, _)| r == root);
@@ -463,18 +468,10 @@ impl<'p, 's> Scan<'p, 's> {
                 }
                 self.instruction(j);
             }
-            for p in block.params() {
-                self.live.values.remove((p, p));
-            }
             if i != 0 {
-                // A jump gives the whole argument. Its fields
-                // only need separate entries on this side of the jump.
-                if !block.params.is_empty() {
-                    self.live
-                        .places
-                        .0
-                        .retain(|&(root, _)| !block.params.contains(&narrow(root.index())));
-                }
+                // Only earlier owners can be live before the block's parameters.
+                self.live.values.before(block.params.start);
+                self.live.places.before(block.params.start);
                 // The yes arm has only one predecessor, the branch just before it.
                 if !matches!(self.ssa.blocks[i - 1].end, End::Branch(..)) {
                     self.found.before[i].0 = self.live.save(&mut self.found.saved);
@@ -542,7 +539,7 @@ impl<'p, 's> Scan<'p, 's> {
                 }
             }
         }
-        live.places.0.retain(|&(root, _)| outside(root));
+        live.places.before(self.ssa.blocks[header].params.start);
     }
 
     fn borrow(&mut self, v: Val) {
@@ -633,7 +630,7 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn instruction(&mut self, j: usize) {
         let (v, inst) = self.ssa.code[j];
-        if v != Val::NONE {
+        if v != Val::NONE && self.tracked(v) {
             self.live.values.remove(self.key(v));
         }
         match inst {
