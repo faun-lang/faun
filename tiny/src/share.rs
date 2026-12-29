@@ -466,7 +466,15 @@ impl<'p, 's> Scan<'p, 's> {
                 {
                     self.ssa.code.swap(j - 1, j);
                 }
-                self.instruction(j);
+                let (v, inst) = self.ssa.code[j];
+                if v != Val::NONE && self.tracked(v) {
+                    let path = self.key(v);
+                    self.live.values.remove(path);
+                    if matches!(inst, Inst::Field(..)) && path.0 != v {
+                        self.live.places.insert(path);
+                    }
+                }
+                self.instruction(j, v, inst);
             }
             if i != 0 {
                 // Only earlier owners can be live before the block's parameters.
@@ -628,15 +636,10 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
-    fn instruction(&mut self, j: usize) {
-        let (v, inst) = self.ssa.code[j];
-        if v != Val::NONE && self.tracked(v) {
-            self.live.values.remove(self.key(v));
-        }
+    fn instruction(&mut self, j: usize, v: Val, inst: Inst) {
         match inst {
             Inst::Field(base, _) | Inst::Read(base, _) => {
                 let g = &mut self.found.groups[v.index() / 64];
-                let read = g.reads & v.bit() != 0;
                 if g.moved & v.bit() != 0 {
                     g.moved &= !v.bit();
                     self.moved(base);
@@ -644,8 +647,6 @@ impl<'p, 's> Scan<'p, 's> {
                 }
                 if matches!(inst, Inst::Read(..)) {
                     self.borrow(base);
-                } else if read {
-                    self.live.places.insert(self.key(v));
                 }
             }
             // A new item doesn't change the length.
