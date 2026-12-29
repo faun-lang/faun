@@ -8,7 +8,7 @@
 //! After a failed test, code outside the function calls a routine in big.c
 //! with the original operands.
 use super::x86::{R14, RAX, Rm};
-use super::{Bin, PRIMITIVE, Code, Exact, Val, homes::Loc, select::integer_routine};
+use super::{Bin, Code, Exact, PRIMITIVE, Val, homes::Loc, select::integer_routine};
 use faun_tiny::ssa::Repr;
 
 /// The highest bit of a number in range, plus one.

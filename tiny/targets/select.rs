@@ -4,7 +4,7 @@ use super::{
     ARGS, BELOW, BELOW_EQUAL, Code, EQUAL, Exact, LESS, LESS_EQUAL, Loc, REGS, RESULT, RESULTS,
     argument,
 };
-use super::{PRIMITIVE, Mask};
+use super::{Mask, PRIMITIVE};
 use crate::runtime::Callee;
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};

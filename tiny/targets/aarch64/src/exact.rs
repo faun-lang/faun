@@ -8,7 +8,7 @@
 //! After a failed test, code outside the function calls a routine in big.c
 //! with the original operands.
 use crate::arith::operation;
-use crate::emit::{PRIMITIVE, Code, integer_routine};
+use crate::emit::{Code, PRIMITIVE, integer_routine};
 use crate::encode::{
     ADDS, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0, X16, X17,
     XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,

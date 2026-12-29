@@ -36,18 +36,18 @@ const LESS: u8 = 12; // the condition code of a signed comparison
 const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const LOCALS: &[u8] = &[7, 10, 11, 3, 12, 13];
 const SECOND: u8 = 2;
-const AUX:u8=R14;
-const RETURN_ADDRESS: Mask=0;
+const AUX: u8 = R14;
+const RETURN_ADDRESS: Mask = 0;
 #[path = "../../carry.rs"]
 mod carry;
 #[path = "../../flow.rs"]
 mod flow;
+#[path = "instructions.rs"]
+mod instructions;
+#[path = "../../primitives.rs"]
+mod primitives;
 #[path = "../../select.rs"]
 mod select;
-#[path="../../primitives.rs"]
-mod primitives;
-#[path="instructions.rs"]
-mod instructions;
 use flow::Loop;
 use select::{Insts, Slow};
 
@@ -69,7 +69,7 @@ pub(crate) struct Code {
     literals: Vec<u32>,
     frame: bool,
     slow: Vec<Slow>,
-    needs_heap:bool,
+    needs_heap: bool,
 }
 
 impl Code {
@@ -81,10 +81,12 @@ impl Code {
         }
     }
 
-    fn pending(&self,at:usize)->Callee{Callee(wide(self.out.read(at)))}
+    fn pending(&self, at: usize) -> Callee {
+        Callee(wide(self.out.read(at)))
+    }
     fn link(&mut self) -> &[u8] {
         self.complete(crate::runtime::LINUX);
-        let entry=self.position();
+        let entry = self.position();
         fits(entry);
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
@@ -258,7 +260,7 @@ impl Code {
     }
 
     fn global(&mut self, value: Val, slot: u16) {
-        self.needs_heap=true;
+        self.needs_heap = true;
         let offset = if slot == 0 {
             ARGC
         } else {

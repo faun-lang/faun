@@ -2,17 +2,17 @@
 use faun_tiny::ssa::Host;
 #[path = "runtime/steps.rs"]
 mod steps;
-pub(crate) use steps::{HEAP_SLOT, Op, Step};
 use Op::*;
+pub(crate) use steps::{HEAP_SLOT, Op, Step};
 
 pub(crate) struct Routine {
-    pub(crate) slots:u8,
-    pub(crate) stack:i32,
-    pub(crate) constants:&'static [i64],
-    pub(crate) code:&'static [Step],
+    pub(crate) slots: u8,
+    pub(crate) stack: i32,
+    pub(crate) constants: &'static [i64],
+    pub(crate) code: &'static [Step],
 }
 
-pub(crate) const LINUX:&[Routine]=include!(concat!(env!("OUT_DIR"), "/linux.rs"));
+pub(crate) const LINUX: &[Routine] = include!(concat!(env!("OUT_DIR"), "/linux.rs"));
 
 /// Fields of the heap: the number of arguments, and the results of constants.
 pub(crate) const ARGC: i32 = 0;
@@ -50,7 +50,9 @@ pub(crate) struct Callee(pub(crate) usize);
 const FIRST: usize = (1 << 26) - 256;
 
 impl Callee {
-    pub(crate) const fn helper(id:usize)->Self { Self(FIRST+id) }
+    pub(crate) const fn helper(id: usize) -> Self {
+        Self(FIRST + id)
+    }
     /// The place of a routine in the table.
     pub(crate) const fn routine(self) -> Option<usize> {
         self.0.checked_sub(FIRST)
@@ -58,4 +60,3 @@ impl Callee {
 }
 
 include!(concat!(env!("OUT_DIR"), "/names.rs"));
-include!(concat!(env!("OUT_DIR"), "/mac.rs"));

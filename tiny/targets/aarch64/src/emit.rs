@@ -31,20 +31,22 @@ const RESULT: u8 = X0;
 const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(X17), Loc::Double(0)];
 
 pub(super) const PRIMITIVE: u64 = 0x13e; // x1 through x5 and the syscall number x8
-const LOCALS: &[u8] = &[9,10,11,12,13,14,15,19,20,21,22,23,24,25,26,27];
-const SECOND:u8=1;
-const AUX:u8=X17;
-const RETURN_ADDRESS:Mask=1<<LINK;
+const LOCALS: &[u8] = &[
+    9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+];
+const SECOND: u8 = 1;
+const AUX: u8 = X17;
+const RETURN_ADDRESS: Mask = 1 << LINK;
 #[path = "../../carry.rs"]
 mod carry;
 #[path = "../../flow.rs"]
 mod flow;
+#[path = "instructions.rs"]
+mod instructions;
+#[path = "../../primitives.rs"]
+mod primitives;
 #[path = "../../select.rs"]
 mod select;
-#[path="../../primitives.rs"]
-mod primitives;
-#[path="instructions.rs"]
-mod instructions;
 use flow::Loop;
 pub(super) use select::integer_routine;
 use select::{Insts, Slow};
@@ -71,10 +73,14 @@ pub(super) struct Code {
     pub(super) pages: Vec<(u32, u32)>,
     pub(super) frame: bool,
     slow: Vec<Slow>,
-    needs_heap:bool,
+    needs_heap: bool,
     image: Vec<u8>,
 }
 
+const MACOS: &[crate::runtime::Routine] = {
+    use crate::runtime::{Op::*, Routine, Step};
+    include!(concat!(env!("OUT_DIR"), "/macos.rs"))
+};
 impl Code {
     /// Allow room for a few bytes of code per source byte.
     pub(super) fn new(system: System, source: usize) -> Self {
@@ -85,9 +91,15 @@ impl Code {
         }
     }
 
-    fn pending(&self,at:usize)->Callee{Callee(wide(self.out[at-1]&0x3ff_ffff))}
+    fn pending(&self, at: usize) -> Callee {
+        Callee(wide(self.out[at - 1] & 0x3ff_ffff))
+    }
     fn link(&mut self) -> &[u8] {
-        self.complete(if self.system==System::Linux { crate::runtime::LINUX } else {crate::runtime::MACOS});
+        self.complete(if self.system == System::Linux {
+            crate::runtime::LINUX
+        } else {
+            MACOS
+        });
         let headers = self.system.headers();
         let end = headers + 4 * self.out.len();
         let data = end.next_multiple_of(8);
@@ -254,7 +266,7 @@ impl Code {
     }
 
     fn global(&mut self, value: Val, slot: u16) {
-        self.needs_heap=true;
+        self.needs_heap = true;
         let offset = if slot == 0 {
             ARGC
         } else {
