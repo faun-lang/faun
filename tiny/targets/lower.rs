@@ -593,6 +593,13 @@ const fn bit(v: u8) -> u128 {
     if v == 0 || v >= HEAP_SLOT { 0 } else { 1 << v }
 }
 
+fn mark(table: &mut [u128; 128], mut vars: u128, mask: u128) {
+    while vars != 0 {
+        table[usize::try_from(vars.trailing_zeros()).unwrap()] |= mask;
+        vars &= vars - 1;
+    }
+}
+
 // This small graph belongs to the compiler build. Compiling Faun programs
 // needs neither a liveness walk nor a register allocator for these routines.
 fn interference(code: &[Step]) -> ([u128; 128], [u128; 128]) {
@@ -612,28 +619,21 @@ fn interference(code: &[Step]) -> ([u128; 128], [u128; 128]) {
             let across = after & !bit(d);
             if d != 0 {
                 edges[usize::from(d)] |= across;
-                let mut rest = across;
-                while rest != 0 {
-                    edges[usize::try_from(rest.trailing_zeros()).unwrap()] |= bit(d);
-                    rest &= rest - 1;
-                }
+                mark(&mut edges, across, bit(d));
             }
             let before = across | bit(a) | bit(b);
             // A slot is the index of a register in REGS, plus one.
             // The first five carry arguments. Linux on arm64 also uses
             // x8 for system calls. On x86 division requires rdx and
             // variable shifts use cl.
-            let (mut vars, reserved) = match op {
+            let (vars, reserved) = match op {
                 Op::Input => (bit(d), 0x3e ^ bit(d)),
                 Op::Call => (across, if x86 { 0x3e } else { 0x13e }),
                 Op::Div | Op::Rem | Op::High if x86 => (across | bit(b), bit(2)),
-                Op::Shl | Op::Shr | Op::Sar if x86 && b < HEAP_SLOT => (after | bit(a), bit(3)),
+                Op::Shl | Op::Shr | Op::Sar if x86 && b <= HEAP_SLOT => (after | bit(a), bit(3)),
                 _ => (0, 0),
             };
-            while vars != 0 {
-                avoid[usize::try_from(vars.trailing_zeros()).unwrap()] |= reserved;
-                vars &= vars - 1;
-            }
+            mark(&mut avoid, vars, reserved);
 
             changed |= live[i] != before;
             live[i] = before;
