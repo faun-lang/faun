@@ -118,6 +118,19 @@ main!(h) -> (
 }
 
 #[test]
+fn check_loads_the_same_definitions_as_build() {
+    let folder = Folder::new("check_modules");
+    for text in [
+        include_str!("../../tests/programs/numbers/trigonometry.fn"),
+        include_str!("../../tests/programs/records/undeclared.fn"),
+    ] {
+        folder.write("main.fn", text);
+        let (status, _, error) = folder.run(&["check"]);
+        assert_eq!(status, 0, "{error}");
+    }
+}
+
+#[test]
 fn build_names_and_replaces_the_executable() {
     let folder = Folder::new("build");
     folder.write("main.fn", COUNT);
