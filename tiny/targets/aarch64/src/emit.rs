@@ -13,7 +13,7 @@ use crate::encode::{
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::Callee;
 use crate::runtime::Own as Exact;
-use faun_tiny::ssa::{Host, Val, fits, narrow, wide};
+use faun_tiny::ssa::{Host, Layout, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. Helpers keep the last ones, which
 /// values get first.
@@ -227,7 +227,7 @@ impl Code {
         self.fetch(test, X0);
     }
 
-    fn host(&mut self, routine: Host, value: Val, args: &[Val], stride: Option<u8>) {
+    fn host(&mut self, routine: Host, value: Val, args: &[Val], layout: Option<Layout>) {
         match (routine, args) {
             (Host::Floor, &[x]) => {
                 self.homes.read(x, 0);
@@ -245,7 +245,7 @@ impl Code {
                 self.fetch(n, X17);
                 self.fetch(x, X0);
             }
-            _ => self.runtime(routine, value, args, stride),
+            _ => self.call_with(value, routine.into(), args, PRIMITIVE, layout),
         }
     }
 

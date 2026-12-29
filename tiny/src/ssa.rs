@@ -163,6 +163,13 @@ impl Repr {
     }
 }
 
+/// Constants passed after a list routine's explicit operands.
+#[derive(Debug)]
+pub struct Layout {
+    pub pointers: Option<bool>,
+    pub stride: u8,
+}
+
 /// A function. The first block is the entry.
 #[derive(Debug, Default, Clone)]
 pub struct Ssa {
@@ -197,10 +204,9 @@ impl Ssa {
         Args::new(start..self.operands.len())
     }
 
-    /// The size of an item, which a routine for lists of any type takes after
-    /// its arguments.
+    /// Use the final item representation, even when the input was empty.
     #[must_use]
-    pub fn stride(&self, (result, inst): (Val, Inst)) -> Option<u8> {
+    pub fn layout(&self, (result, inst): (Val, Inst)) -> Option<Layout> {
         let Inst::Host(routine, args) = inst else {
             return None;
         };
@@ -221,7 +227,11 @@ impl Ssa {
             | Host::SortNumbers => result,
             _ => return None,
         };
-        Some(self.repr[list.index()].stride())
+        Some(Layout {
+            pointers: matches!(routine, Host::Swap | Host::Append | Host::SetWord)
+                .then(|| crate::share::pointers(self, result)),
+            stride: self.repr[list.index()].stride(),
+        })
     }
 
     /// Read the inputs of a function or loop, last block first.
@@ -448,12 +458,12 @@ routines! {
     Cons(ITEM, LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
     Suffix(LIST, INDEX) -> LIST,
-    Swap(LIST, INDEX, INDEX, INDEX) -> LIST,
-    Append(LIST, INDEX) -> LIST,
+    Swap(LIST, INDEX, INDEX) -> LIST,
+    Append(LIST) -> LIST,
     RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
     Record,
-    SetWord(LIST, INDEX, ITEM, INDEX) -> LIST,
+    SetWord(LIST, INDEX, ITEM) -> LIST,
     FromAscii(BYTES, TEXT) -> TEXT,
     NumberText(INT, BOOL) -> TEXT,
     FixedText(F64, INDEX) -> TEXT,

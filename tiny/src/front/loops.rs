@@ -509,8 +509,7 @@ impl Front<'_, '_> {
             self.eat(Comma)?;
             let j = self.typed(NAT, next)?;
             self.end_args()?;
-            let copy = self.ssa.int(1);
-            let update = self.ssa.host(Host::Swap, &[v, i, j, copy], t);
+            let update = self.ssa.host(Host::Swap, &[v, i, j], t);
             return Some(self.with_items(update, t, self.link(v)));
         }
         let x = self.item_value((v, t), next)?;
@@ -521,9 +520,8 @@ impl Front<'_, '_> {
     fn append(&mut self, (v, t): Value, x: Value) -> Option<Value> {
         let (item, link) = self.with((v, t), x)?;
         let (t, link) = self.list_layout(item, link)?;
-        let copy = self.ssa.int(1);
         let end = self.bound(v);
-        let update = self.ssa.host(Host::Append, &[v, copy], t);
+        let update = self.ssa.host(Host::Append, &[v], t);
         self.store(update, end, x)?;
         self.ssa.taken = Some((v, self.ssa.block(), end));
         Some(self.with_items(update, t, link))
@@ -577,8 +575,7 @@ impl Front<'_, '_> {
             None
         };
         let t = self.list_type(item)?;
-        let copy = self.ssa.int(1);
-        let new = self.ssa.host(Host::SetWord, &[v, at, x, copy], t);
+        let new = self.ssa.host(Host::SetWord, &[v, at, x], t);
         let new = self.with_items(new, t, link);
         found.map_or(Some(new), |old| self.pair(old, new))
     }

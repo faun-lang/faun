@@ -34,7 +34,7 @@ fn returns(ssa: &Ssa, end: End, v: Val) -> bool {
     matches!(end, End::Jump(_, a) | End::Return(a) if ssa.args(a).first() == Some(&v))
 }
 
-fn pointers(ssa: &Ssa, v: Val) -> bool {
+pub(crate) fn pointers(ssa: &Ssa, v: Val) -> bool {
     let t = ssa.repr[v.index()].ty();
     item(payload(t).unwrap_or(t)).is_some_and(managed)
 }
@@ -460,33 +460,21 @@ impl Program {
         }
     }
 
-    fn update(&mut self, ssa: &mut Ssa, j: usize, v: Val, op: Host, args: Args) {
-        let a = ssa.args(args);
-        let (list, at, mode) = (a[0], a[1], a[a.len() - 1]);
-        let n = i64::from(pointers(ssa, v)) * 2;
-        let flag = ssa.code[..j]
-            .iter_mut()
-            .rev()
-            .find(|c| c.0 == mode)
-            .unwrap();
-        flag.1 = Inst::Num(n);
-        if op == Host::SetWord {
-            let value = ssa.args(args)[2];
-            self.use_value(ssa, value, j, true);
-        }
-        let consumed = self.use_value(ssa, list, j, true);
-        if op == Host::SetWord && n != 0 && consumed {
-            self.live.slot = Some((list, at));
-        }
-    }
-
     fn host(&mut self, ssa: &mut Ssa, j: usize, v: Val, op: Host, args: Args) {
         match op {
-            Host::SetWord | Host::Swap | Host::Append => {
-                self.update(ssa, j, v, op, args);
+            Host::SetWord => {
+                let [list, at, value] = *ssa.args(args) else {
+                    unreachable!()
+                };
+                self.use_value(ssa, value, j, true);
+                if self.use_value(ssa, list, j, true) && pointers(ssa, v) {
+                    self.live.slot = Some((list, at));
+                }
                 return;
             }
-            Host::Suffix | Host::Sublist | Host::Private => return self.give_all(ssa, j, args),
+            Host::Swap | Host::Append | Host::Suffix | Host::Sublist | Host::Private => {
+                return self.give_all(ssa, j, args);
+            }
             Host::Concat => {
                 let [a, b] = *ssa.args(args) else {
                     unreachable!()
