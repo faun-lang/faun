@@ -19,6 +19,18 @@ fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<TypeId>)> {
     }
 }
 
+pub(crate) struct Bounds<'a> {
+    pub(crate) names: Vec<&'a str>,
+    pub(crate) members: Vec<Bound<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Bound<'a> {
+    pub(crate) variable: usize,
+    pub(crate) name: &'a str,
+    pub(crate) arity: usize,
+}
+
 pub(crate) struct Signature<'a> {
     pub(crate) args: &'a [Type],
     pub(crate) result: Type,
@@ -107,6 +119,10 @@ impl<'a> Index<'a> {
 
     /// The type variables of a signature with a `where` clause.
     pub(crate) fn bounded(&self, d: Def) -> Option<&[&'a str]> {
+        Some(&self.bounds(d)?.names)
+    }
+
+    pub(crate) fn bounds(&self, d: Def) -> Option<&Bounds<'a>> {
         let i = self.bounded.binary_search_by_key(&d.signature, |b| b.0);
         Some(&self.bounded[i.ok()?].1)
     }
@@ -507,8 +523,71 @@ impl<'a> Index<'a> {
         self.outcomes.extend(set.map(|set| (narrow(at), set)));
     }
 
+    pub(super) fn constraint_alias(&mut self, tree: &Tree, a: ast::ConstraintAliasDecl) {
+        let names: Vec<_> = tree[a.parameters]
+            .iter()
+            .map(|n| n.text(self.source))
+            .collect();
+        let mut members = Vec::new();
+        for &c in &tree[a.constraints] {
+            if let Some(bound) = self.member(c, &names) {
+                members.push(bound);
+            }
+        }
+        self.constraints.push((a.name.text(self.source), members));
+    }
+
+    fn member(&self, c: ast::Constraint, vars: &[&str]) -> Option<Bound<'a>> {
+        let ast::Constraint::Member {
+            variable,
+            member,
+            ty,
+            ..
+        } = c
+        else {
+            return None;
+        };
+        Some(Bound {
+            variable: vars.iter().position(|&n| n == variable.text(self.source))?,
+            name: member.text(self.source),
+            arity: ty.parameters.len(),
+        })
+    }
+
+    fn requirements(
+        &self,
+        tree: &Tree,
+        sig: ast::SignatureDecl,
+        names: Vec<&'a str>,
+    ) -> Bounds<'a> {
+        let mut members = Vec::new();
+        if !self.in_library() {
+            for &c in &tree[sig.constraints] {
+                if let Some(bound) = self.member(c, &names) {
+                    members.push(bound);
+                } else if let ast::Constraint::Alias {
+                    name, arguments, ..
+                } = c
+                    && let Some((_, bounds)) = self
+                        .constraints
+                        .iter()
+                        .find(|a| a.0 == name.text(self.source))
+                {
+                    for &bound in bounds {
+                        if let Some(&id) = tree[arguments].get(bound.variable)
+                            && let Some((name, _)) = named(self.source, tree[id])
+                            && let Some(variable) = names.iter().position(|&n| n == name)
+                        {
+                            members.push(Bound { variable, ..bound });
+                        }
+                    }
+                }
+            }
+        }
+        Bounds { names, members }
+    }
+
     pub(super) fn types(&mut self, tree: &Tree, sig: ast::SignatureDecl) -> Option<u32> {
-        // Each instance checks the operations that a constraint allows.
         (sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
         let start = self.signatures.len();
         let args = &tree[sig.ty.parameters];
@@ -546,7 +625,8 @@ impl<'a> Index<'a> {
         }
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {
-            self.bounded.push((start, vars));
+            self.bounded
+                .push((start, self.requirements(tree, sig, vars)));
         }
         Some(start)
     }

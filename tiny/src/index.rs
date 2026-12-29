@@ -22,7 +22,7 @@ use faun_syntax::{
     lex::Token,
 };
 use rustc_hash::FxHashMap;
-pub(crate) use signature::{Signature, Type};
+pub(crate) use signature::{Bound, Signature, Type};
 use std::{borrow::Cow, iter::once, ops::Range, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -207,7 +207,8 @@ pub(crate) struct Index<'a> {
     /// has one as its item or member.
     pub(crate) outcomes: Vec<(u32, u32)>,
     /// The type variables of each signature with a `where` clause.
-    bounded: Vec<(u32, Vec<&'a str>)>,
+    bounded: Vec<(u32, signature::Bounds<'a>)>,
+    constraints: Vec<(&'a str, Vec<Bound<'a>>)>,
     /// Whether the last type that the index read names a set of errors.
     fallible: bool,
     /// Whether some signature has an error that isn't in such a set.
@@ -880,6 +881,7 @@ impl<'a> Index<'a> {
                     }
                     continue;
                 }
+                Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, a),
                 Item::Alias(a) => self.add_alias(tree, a),
                 Item::Data(d) => self.add_data(module, cursor, d)?,
                 _ => (),

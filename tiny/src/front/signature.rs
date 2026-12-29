@@ -1,7 +1,7 @@
 //! Match a declaration to one specialization and check its callbacks.
 use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops, wide};
 use crate::{
-    index::{Index, Signature},
+    index::{Bound, Index, Signature},
     ssa::{End, Host, Inst},
 };
 
@@ -230,7 +230,7 @@ impl<'a> Front<'a, '_> {
 
     /// Let the body of a function with a `where` clause use its type variables.
     pub(super) fn name_types(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
-        let Some(names) = file.bounded(d) else {
+        let Some(bounds) = file.bounds(d) else {
             return Some(());
         };
         let sig = file.signature(d)?;
@@ -247,13 +247,47 @@ impl<'a> Front<'a, '_> {
                 self.resolve(&sig, ty, Some(t), &mut bindings);
             }
         }
-        for (&name, t) in names.iter().zip(bindings) {
+        for &bound in &bounds.members {
+            if let Some(&Some(t)) = bindings.get(bound.variable) {
+                self.require_member(t, bound)?;
+            }
+        }
+        for (&name, t) in bounds.names.iter().zip(bindings) {
             if let Some(t) = t {
                 self.locals
                     .push((name, Arg::Type(self.types.root(t)), Val::NONE));
             }
         }
         Some(())
+    }
+
+    /// A caller supplies all the members in the signature, including unused ones.
+    fn require_member(&mut self, t: Ty, bound: Bound<'_>) -> Option<()> {
+        use crate::check::{END_LIST, INTS, RESULT, TEXT, TEXTS};
+        use crate::standard::{lookup, ty};
+        let t = self.types.template(t);
+        let name = bound.name;
+        let arity = if let Some(id) = self.method_named(t, name) {
+            Some(self.definition(id).1.arity())
+        } else if let Some(d) = super::Derived::ALL.into_iter().find(|d| d.name() == name) {
+            Some(usize::from(d != super::Derived::Inspect) + 1)
+        } else {
+            let entry = match t {
+                TEXT => lookup(ty::STR, name),
+                INTS..=END_LIST | TEXTS => lookup(ty::LIST, name),
+                RESULT => lookup(ty::RESULT, name),
+                _ if self.unknown(t) => return Some(()),
+                _ => self.numeric_entry(t, name),
+            };
+            entry.map(|e| usize::from(e.arity))
+        };
+        match arity {
+            Some(n) if n == bound.arity => Some(()),
+            Some(_) => self
+                .types
+                .fail(format!("wrong number of arguments for {name}")),
+            None => self.types.fail(format!("the type has no member {name}")),
+        }
     }
 
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
