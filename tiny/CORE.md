@@ -374,6 +374,9 @@ set in the first register represents the error.
 
 No value stores the name of its error or the error's fields. A pattern can
 name an error only if every type that has it has no other error.
+The checker also rejects derived comparisons and hashing of results when a
+source file declares several errors together or an error with fields. The
+layout loses the information needed to distinguish two such failures.
 
 Clauses with ranges, strings, several list elements or alternatives use the
 [general matcher](src/front/cases.rs), which also checks that they cover every
@@ -474,17 +477,17 @@ walk](src/share.rs) over the finished function decides who can change
 the list. It follows a record's fields separately, so a later read of
 the heap needn't keep an old copy of the distances alive.
 
-In `if x == 0 then ys else ys.set(0, x)`, either arm can pass its list
-on to another update. If the next step just reads the list, the join
-can borrow it. When the next step takes it, both arms give it away.
-A loop borrows its captures for the entire body.
+In `if x == 0 then ys else ys.set(0, x)`, each arm gives its list to
+the join. A jump takes its arguments just as a record constructor takes
+its fields. If an arm keeps another use of the list, it marks the list
+shared. The join owns its parameter. A loop owns its state and borrows
+its captures for the entire body.
 
-For a table of initially empty rows the compiler can recognize a chain
-of checked updates that each append a scalar to one row. A straight-line
-update emits three blocks and writes back to the index it read. The
-checker counts these updates as it emits them. If they account for all
-the branches in the loop, it checks that no old row or table escapes.
-The fold copies the table once and retains each changed row.
+In `rows.update(i, .append(x))`, the update replaces the row it read at
+`i`. When the table and row are private, both can change in place.
+The same rules apply to a chain of updates inside a fold. The loop
+[reclaims allocations](#reclaiming-loop-allocations) as it would for
+any nested list.
 
 ### Marking shared values
 
@@ -510,16 +513,16 @@ For `solver.clauses[i]`, the builder saves the instruction numbers of
 the field read and the item read. The same index lists calls, globals
 and literals that can affect sharing. Once the pass knows the callees,
 it keeps only reads with a parent, ordered by value number. The pass
-looks up pointer layouts as needed. Five bits per value say whether
-it's a literal, reads from a parent, borrows a jump argument, comes
-from outside the function or has moved.
+looks up pointer layouts as needed. Four bits per value say whether
+it's a literal, reads from a parent, comes from outside the function
+or has moved.
 
-The builder groups jumps by destination. To follow a borrowed parameter,
-the walk finds its group and reads the current arguments of those jumps.
-The field `solver.clauses` only needs a separate entry until the walk
-reaches the parameter for `solver`. Each jump already borrows or gives
-the whole argument. An item read borrows the whole list. A loop always
-owns its state.
+When a value changes hands, the walk follows its reads back to their
+root. Two paths from the same root can overlap if one is a prefix of
+the other. Different fields separate two paths. Two list indices might
+be equal. If the program gives away `solver` and keeps `solver.clauses`,
+the walk marks the field shared. It can stop following a field when it
+reaches the block parameter that owns it.
 
 A function can take a parameter or only read it. The pass decides this for a
 function after the functions that it calls. In a cycle, it assumes that one of
@@ -564,6 +567,7 @@ The header has three words, so dropping fewer items from an allocation copies
 the rest once and leaves room for a header. A shared list is copied too. The
 allocation stays in use for as long as the rest of its list. Constants drop
 items by copying, because freezing them marks only whole allocations.
+Programs that count references also copy, since they skip the sharing pass.
 
 ### Numbers and reference counts
 
