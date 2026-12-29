@@ -607,8 +607,10 @@ existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
 Small allocations of each size share 4 KiB pages and return to a free
-list. Larger allocations use page mappings. The allocator reuses
-mappings of one size and returns the rest to the operating system.
+list. A larger allocation has its own mapping, rounded up to a power of
+two so that a later list of a similar size can use it. Pages that nothing
+touches take no memory. Mappings above 32 MiB go back to the operating
+system.
 On arm64, building with `TINY_STRESS=1` overwrites discarded payloads.
 
 ### Item sizes
@@ -638,7 +640,8 @@ only the discarded tail. Shared lists keep their original contents.
 
 Pages of small allocations and large integers share a [word
 arena](targets/x86-64/runtime/heap.s). When it fills, the allocator maps at least
-1 MiB.
+1 MiB, and at least as much as it has so far. Linux can then use huge pages, which
+save time when a program reads all over a large heap.
 
 Large integer formatting keeps temporary digits alive until the runtime
 has copied them into the string. General closures are still unsupported.
@@ -655,6 +658,11 @@ code after the end of the function calls a routine in
 known to be small, such as a list length plus one. It also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
+
+On x86-64, dividing takes much longer than multiplying. To divide by a constant,
+the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
+result is exact for any small number. Other divisions use the 32-bit instruction
+when both operands fit.
 
 The program reclaims large numbers only when it exits. A loop that
 computes many of them can use a lot of memory.

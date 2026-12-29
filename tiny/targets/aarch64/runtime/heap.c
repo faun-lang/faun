@@ -16,7 +16,10 @@ static inline u64 *reserve(Heap *h, u64 count) {
   if (__builtin_expect((u64)(h->limit - h->cursor) <= count, 0)) {
     if (count >> 40) failed();
     u64 size = (count * 8 + 8 + PAGE - 1) & -PAGE;
-    if (size < 1 << 20) size = 1 << 20;
+    // Map at least as much as all before, so that a large heap gets huge pages.
+    u64 least = h->mapped > 1 << 20 ? h->mapped : 1 << 20;
+    if (size < least) size = least;
+    h->mapped += size;
     h->cursor = map(size, 0);
     h->limit = h->cursor + size / 8;
   }
@@ -45,10 +48,12 @@ static inline u64 *take(Heap *h, u64 first, u64 size, u64 kind) {
     slot = *slots;
     *slots = (u64 *)slot[1];
   } else {
-    size = (size + PAGE - 1) & -PAGE;
-    slot = h->large;
-    if (slot && slot[0] == size) {
-      h->large = (u64 *)slot[1];
+    // A power of two, so that a later list of a similar size can use it.
+    u64 log = 64 - __builtin_clzll((size - 1) | PAGE / 2);
+    size = 1ULL << log;
+    slot = log <= KEEP_LOG ? h->large[log] : NULL;
+    if (slot) {
+      h->large[log] = (u64 *)slot[1];
     } else {
       slot = map(size, 0);
       slot[0] = size;
@@ -85,7 +90,7 @@ static inline void discard(Heap *h, u64 *value) {
 #endif
   u64 **slots;
   if (size <= SMALL_MAX) slots = &h->slots[size / 8];
-  else if (!h->large || h->large[0] == size) slots = &h->large;
+  else if (size <= 1 << KEEP_LOG) slots = &h->large[__builtin_ctzll(size)];
   else return unmap(slot, size);
   slot[1] = (u64)*slots;
   *slots = slot;

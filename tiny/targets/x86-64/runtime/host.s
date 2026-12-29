@@ -2,10 +2,12 @@
 .intel_syntax noprefix
 .text
 # Allocator state below argc.
-.set large, -8
+.set mapped, -8
 .set slots, -16
 .set cursor, -24
 .set limit, -32
+# Where the free lists of larger mappings start in the table.
+.set LARGE, 1024
 # Each entry gives the routine and the start of the code it needs.
 # host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg
@@ -99,6 +101,29 @@ put_item:
 # Copy rcx items from rsi to rdi. This also changes rdx.
 copy_items:
   imul rcx, r8
+  cmp rcx, 256
+  ja 3f
+  # rep takes longer to start than a short copy takes.
+  sub rcx, 16
+  jb 2f
+1:
+  movups xmm0, [rsi]
+  movups [rdi], xmm0
+  add rsi, 16
+  add rdi, 16
+  sub rcx, 16
+  jae 1b
+2:
+  test cl, 8
+  jz 1f
+  movsq
+1:
+  and ecx, 7
+  jz 1f
+  rep movsb
+1:
+  ret
+3:
   mov edx, ecx
   shr rcx, 3
   rep movsq
@@ -747,6 +772,15 @@ repeat_word:
   pop rax
   ret
 
+# Set rdi to the table of free lists.
+.macro find_slots
+  mov rdi, [r15+slots]
+  test rdi, rdi
+  jnz 1f
+  call slot_table
+1:
+.endm
+
 # A list starts with its length. The two words before the length
 # hold the allocation size and reference count. A record has a bitmap
 # of pointer fields in place of the length.
@@ -764,22 +798,23 @@ array_bytes:
   shl esi, cl
   jmp take_slot
 1:
+  # A larger one has a mapping of its own. A power of two lets a later list
+  # of a similar size use it.
   mov r13, rdi
   mov rax, rsi
-  shr rax, 62
+  shr rax, 61
   jnz failed
+  find_slots
   # An item at the end can be read as a word.
-  lea rsi, [24+8+4095+rsi]
-  and rsi, -4096
-  mov rdi, [r15+large]
-  test rdi, rdi
-  jz 1f
-  cmp [rdi], rsi
-  jne 1f
-  mov rax, [rdi+8]
-  mov [r15+large], rax
-  jmp new_slot
-1:
+  lea rcx, [rsi+31]
+  or ecx, 2048
+  bsr rcx, rcx
+  mov esi, 2
+  shl rsi, cl
+  lea rdi, [rdi+rcx*8+LARGE]
+  mov rcx, [rdi]
+  test rcx, rcx
+  jnz reuse_slot
   call allocate
   mov [rdi], rsi
 new_slot:
@@ -789,7 +824,8 @@ new_slot:
   mov rax, rdi
   ret
 
-# One free list per size. Each slot holds its size and the next free slot.
+# One free list for each size up to 1024 bytes, then for each power of two.
+# Each slot holds its size and the next free slot.
 # This changes only rax, rcx, rsi, rdi and r13.
 record:
   call take_slot
@@ -797,16 +833,11 @@ record:
   ret
 take_slot:
   mov r13, rdi
-  mov rdi, [r15+slots]
-  test rdi, rdi
-  jnz 1f
-  mov ecx, 128
-  call zero_words
-  mov [r15+slots], rdi
-1:
+  find_slots
   add rdi, rsi
   mov rcx, [rdi]
   jrcxz 2f
+reuse_slot:
   mov rax, [rcx+8]
   mov [rdi], rax
   mov rdi, rcx
@@ -829,8 +860,13 @@ take_slot:
   pop rdi
   mov [rdi], rdx
   pop rdx
-  sub rdi, rsi
-  jmp 1b
+  mov rcx, [rdi]
+  jmp reuse_slot
+slot_table:
+  mov ecx, 192
+  call zero_words
+  mov [r15+slots], rdi
+  ret
 
 # Counts occupy the low half of the word. The high half is 0 for a
 # flat list, 1 for a list of pointers and 2 for a record.
@@ -908,12 +944,14 @@ drop:
   base_of rax
   lea rdi, [rax-16]
   mov rsi, [rdi]
-  cmp rsi, 4096
-  jae 7f
   mov rcx, [r15+slots]
-  mov rax, [rcx+rsi]
+  cmp rsi, 1024
+  ja 7f
+  add rcx, rsi
+9:
+  mov rax, [rcx]
   mov [rdi+8], rax
-  mov [rcx+rsi], rdi
+  mov [rcx], rdi
 5:
   test r14, r14
   jnz 1b
@@ -924,16 +962,13 @@ drop:
 6:
   ret
 7:
-  # Recycle mappings of one size. Return the rest to Linux.
-  mov rcx, [r15+large]
-  jrcxz 8f
-  cmp [rcx], rsi
-  jne 9f
+  # Return a long mapping to Linux.
+  cmp rsi, 1<<25
+  ja 8f
+  bsr rsi, rsi
+  lea rcx, [rcx+rsi*8+LARGE-8]
+  jmp 9b
 8:
-  mov [rdi+8], rcx
-  mov [r15+large], rdi
-  jmp 5b
-9:
   mov eax, 11
   syscall
   jmp 5b
