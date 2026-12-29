@@ -14,6 +14,8 @@ use std::iter::once;
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
     ssa: Ssa,
+    /// Receiver, member and state of a traversal in an inferred signature.
+    pub(crate) bounds: Vec<(Val, crate::standard::Op, Ty)>,
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
     /// Local constructors in value order. Fields live in the SSA operand array.
@@ -84,6 +86,7 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
+        self.bounds.clear();
         self.records.clear();
         self.word = None;
         self.taken = None;

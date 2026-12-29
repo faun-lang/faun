@@ -34,6 +34,40 @@ pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
 }
 
 impl Front<'_, '_> {
+    fn infer_state(&mut self, receiver: Val, op: Op, state: Ty) {
+        if self.frame.id != 0
+            && !self.frame.file.in_library()
+            && self
+                .definition(self.instances[self.frame.id].def)
+                .1
+                .signature
+                == 0
+        {
+            self.ssa.bounds.push((receiver, op, state));
+        }
+    }
+
+    // On an unknown parameter each member has one signature. Only repeated
+    // members need the equalities left by arithmetic in the body.
+    pub(super) fn check_bounds(&mut self) -> Option<()> {
+        let bounds = &self.ssa.bounds;
+        let mut roots = None;
+        for (i, &(a, op, state)) in bounds.iter().enumerate() {
+            for &(b, method, other) in &bounds[..i] {
+                if op == method && state != other {
+                    let links =
+                        roots.get_or_insert_with(|| receivers(self.ssa.ssa(), self.frame.arity));
+                    let key = source(links, a);
+                    if key.index() < self.frame.arity && source(links, b) == key {
+                        self.types.operand(state, other)?;
+                        break;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn numeral_item(&mut self, v: Val) -> Ty {
         let leaf = &mut self.lists.entry(v).or_default().item;
         *leaf.get_or_insert_with(|| self.types.numeral())
@@ -831,6 +865,12 @@ impl Front<'_, '_> {
         let zero = self.ssa.int(0);
         let op = self.inputs_for_loop(&mut input, op, next)?;
         let (op, init, wanted) = self.loop_seed(op, ty, zero, next)?;
+        if matches!(
+            op,
+            Fold | Times | FoldRight | TryFold | RunningFold | MapWithState
+        ) {
+            self.infer_state(input.list.0, op, init.1);
+        }
         let output = op.length().map(|length| {
             let dst = self.ssa.host(Host::Array, &[zero, input.bound], LONGS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
@@ -1538,4 +1578,52 @@ impl Front<'_, '_> {
         let (id, t) = self.instance(def, &mut types)?;
         self.invoke(id, t, base)
     }
+}
+
+fn source(links: &[Val], mut v: Val) -> Val {
+    while v != Val::NONE && links[v.index()] != v {
+        v = links[v.index()];
+    }
+    v
+}
+
+// A numeral can take the type of a parameter. A concrete operand
+// fixes that type, so calls on it can use separate instantiations.
+fn receivers(ssa: &crate::ssa::Ssa, arity: usize) -> Vec<Val> {
+    let mut links = vec![Val::NONE; ssa.repr.len()];
+    for (i, x) in links[..arity].iter_mut().enumerate() {
+        *x = Val::new(i);
+    }
+    for &(v, inst) in &ssa.code {
+        match inst {
+            Inst::Num(_) | Inst::Numeral(..)
+                if matches!(
+                    ssa.repr[v.index()],
+                    crate::ssa::Repr::NUMERAL | crate::ssa::Repr::PENDING
+                ) =>
+            {
+                links[v.index()] = v
+            }
+            Inst::Binary(Bin::To | Bin::Shl | Bin::Shr | Bin::Sqrt, _, _) => (),
+            Inst::Binary(op, x, y) => {
+                let x = source(&links, x);
+                let y = source(&links, y);
+                if op.compares() && (x == Val::NONE || y == Val::NONE) {
+                    continue;
+                }
+                let (mut root, mut old) = (x.min(y), x.max(y));
+                if old == Val::NONE {
+                    std::mem::swap(&mut root, &mut old);
+                }
+                if old != Val::NONE {
+                    links[old.index()] = root;
+                }
+                if !op.compares() {
+                    links[v.index()] = root;
+                }
+            }
+            _ => (),
+        }
+    }
+    links
 }

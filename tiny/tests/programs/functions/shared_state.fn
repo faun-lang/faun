@@ -1,0 +1,11 @@
+named : Nat -> Nat
+named(n) -> if n.times(True, |x| x) then n.times(1, |x| x) else 0
+
+separate(n, m) -> if n.times(True, |x| x) then m.times(2, |x| x) else 0
+
+fixed(n) -> if n.times(True, |x| x) then n.times(3, |x| x) else n + Nat.zero
+
+main!(host) -> (
+  host.println!("${named(1)} ${separate(1, 1)} ${fixed(1)}")
+  host.exit!(0)
+)

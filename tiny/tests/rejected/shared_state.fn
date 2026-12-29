@@ -1,0 +1,7 @@
+# error: cannot mix Bool and integer
+f(n) -> if n.times(True, |x| x) then (n % 8).times(1, |x| x) else 0
+main!(h) -> h.exit!(U8.wrap(f(1)))
+
+# error: cannot mix Bool and integer
+f(xs) -> if xs.fold(True, |x, _| x) then xs.fold(1, |x, _| x) else 0
+main!(h) -> h.exit!(U8.wrap(f([1])))
