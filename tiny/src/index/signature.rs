@@ -668,18 +668,15 @@ impl<'a> Index<'a> {
         Some(Type::Callback(at, params.len().try_into().ok()?))
     }
 
-    pub(super) fn types(
-        &mut self,
-        batch: &mut super::Batch<'a, '_>,
+    fn parameters_for<'b>(
+        &self,
+        tree: &'b Tree,
         sig: ast::SignatureDecl,
         def: &mut Def,
-    ) -> Option<u32> {
-        let start = self.signatures.len();
-        let tree = batch.tree;
+    ) -> Option<&'b [TypeId]> {
         let mut args = &tree[sig.ty.parameters];
         // A terminal effect takes the host by name and returns the exit code.
-        let terminal = sig.ty.arrow() == ast::Arrow::Effect;
-        if terminal {
+        if sig.ty.arrow() == ast::Arrow::Effect {
             let (&host, rest) = args.split_first()?;
             let (name, params) = named(self.source, tree[host])?;
             (params.is_empty() && self.prelude.host == Some(name)).then_some(())?;
@@ -695,6 +692,19 @@ impl<'a> Index<'a> {
             args = rest;
             def.arity = args.len().try_into().ok()?;
         }
+        Some(args)
+    }
+
+    pub(super) fn types(
+        &mut self,
+        batch: &mut super::Batch<'a, '_>,
+        sig: ast::SignatureDecl,
+        def: &mut Def,
+    ) -> Option<u32> {
+        let start = self.signatures.len();
+        let tree = batch.tree;
+        let args = self.parameters_for(tree, sig, def)?;
+        let terminal = sig.ty.arrow() == ast::Arrow::Effect;
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));
         let vars = &mut batch.vars;

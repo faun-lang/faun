@@ -87,6 +87,33 @@ fn run_passes_on_arguments_and_the_exit_status() {
 }
 
 #[test]
+fn read_named_input() {
+    let folder = Folder::new("files");
+    folder.write(
+        "main.fn",
+        r#"import faun {close_after!}
+
+main!(h) -> (
+  h.args!().get(1).try_map(Str.from_utf8) is Ok(path)
+    else return h.exit!(2)
+  h.files.open!(path) is Ok(lines) else return h.exit!(3)
+  close_after!(lines, .fold_lines!(0, |n, _| n + 1)) is Ok(n)
+    else return h.exit!(4)
+  h.println!("${n}")
+  h.exit!(0)
+)
+"#,
+    );
+    folder.write("é", &format!("{}\r\nlast", "x".repeat(8191)));
+    let (status, lines, _) = folder.run(&["run", "main.fn", "é"]);
+    assert_eq!((status, lines.as_str()), (0, "2\n"));
+    assert_eq!(folder.run(&["run"]).0, 2);
+    assert_eq!(folder.run(&["run", "main.fn", "missing"]).0, 3);
+    fs::write(folder.0.join("bad"), [0xff]).unwrap();
+    assert_eq!(folder.run(&["run", "main.fn", "bad"]).0, 4);
+}
+
+#[test]
 fn build_names_and_replaces_the_executable() {
     let folder = Folder::new("build");
     folder.write("main.fn", COUNT);

@@ -308,7 +308,7 @@ impl<'a> Front<'a, '_> {
         self.read_input(stream, op, next, false)
     }
 
-    /// Keep the handle out of ordinary values. Only close_after! can consume it.
+    /// Keep the handle out of ordinary values. Only `close_after!` can consume it.
     pub(super) fn open_input(&mut self) -> Option<(Val, &'a str, Val)> {
         use faun_syntax::lex::Kind::{EffectIdent, KwIs};
         self.expect([Ident, Dot, Ident, Dot])?;
