@@ -141,6 +141,7 @@ struct Frame<'a> {
     base: usize,
     known: usize, // first projection in this function
     arity: usize,
+    fixed: u64,   // parameters with a type supplied by the body
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
@@ -159,6 +160,7 @@ impl<'a> Frame<'a> {
             id,
             base,
             arity,
+            fixed: 0,
             outer: base,
             known: 0,
             host: None,

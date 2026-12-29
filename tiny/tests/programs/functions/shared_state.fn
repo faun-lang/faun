@@ -5,7 +5,18 @@ separate(n, m) -> if n.times(True, |x| x) then m.times(2, |x| x) else 0
 
 fixed(n) -> if n.times(True, |x| x) then n.times(3, |x| x) else n + Nat.zero
 
+known : Nat -> Nat
+known(n) -> n
+
+called(n) -> if n.times(True, |x| x) then n.times(4, |x| x) else known(n)
+
+ranged(n) -> (
+  _ = List.range(n)
+  if n.times(True, |x| x) then n.times(5, |x| x) else 0
+)
+
 main!(host) -> (
   host.println!("${named(1)} ${separate(1, 1)} ${fixed(1)}")
+  host.println!("${called(1)} ${ranged(1)}")
   host.exit!(0)
 )

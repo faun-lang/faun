@@ -6,7 +6,7 @@ use crate::check::{
     TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
     variable,
 };
-use crate::ssa::{Bin, BlockId, Host, Inst, Repr, Ssa, Val};
+use crate::ssa::{Bin, BlockId, Host, Inst, Repr, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
 use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
@@ -42,8 +42,7 @@ impl Front<'_, '_> {
         for (i, &(a, op, state)) in bounds.iter().enumerate() {
             for &(b, method, other) in &bounds[..i] {
                 if op == method && state != other {
-                    let links =
-                        roots.get_or_insert_with(|| receivers(self.ssa.ssa(), self.frame.arity));
+                    let links = roots.get_or_insert_with(|| self.receivers());
                     let key = source(links, a);
                     if key.index() < self.frame.arity && source(links, b) == key {
                         self.types.operand(state, other)?;
@@ -1572,44 +1571,61 @@ fn source(links: &[Val], mut v: Val) -> Val {
     v
 }
 
-// A numeral can take the type of a parameter. A concrete operand
-// fixes that type, so calls on it can use separate instantiations.
-fn receivers(ssa: &Ssa, arity: usize) -> Vec<Val> {
-    let mut links = vec![Val::NONE; ssa.repr.len()];
-    for (i, x) in links[..arity].iter_mut().enumerate() {
-        *x = Val::new(i);
-    }
-    for &(v, inst) in &ssa.code {
-        match inst {
-            Inst::Num(_) | Inst::Numeral(..)
-                if matches!(ssa.repr[v.index()], Repr::NUMERAL | Repr::PENDING) =>
-            {
-                links[v.index()] = v;
+impl Front<'_, '_> {
+    // A numeral can take the type of a parameter. A concrete operand
+    // fixes that type, so calls on it can use separate instantiations.
+    fn receivers(&self) -> Vec<Val> {
+        let ssa = self.ssa.ssa();
+        let mut links = vec![Val::NONE; ssa.repr.len()];
+        for (i, x) in links[..self.frame.arity].iter_mut().enumerate() {
+            if self.frame.fixed & Val::new(i).bit() == 0 {
+                *x = Val::new(i);
             }
-            Inst::Binary(Bin::To | Bin::Shl | Bin::Shr | Bin::Sqrt, _, _) => (),
-            Inst::Binary(op, x, y) => {
-                let x = source(&links, x);
-                let y = source(&links, y);
-                if op.compares() && (x == Val::NONE || y == Val::NONE) {
-                    continue;
-                }
-                let root = if x.max(y) == Val::NONE {
-                    Val::NONE
-                } else {
-                    x.min(y)
-                };
-                if x != Val::NONE {
-                    links[x.index()] = root;
-                }
-                if y != Val::NONE {
-                    links[y.index()] = root;
-                }
-                if !op.compares() {
-                    links[v.index()] = root;
-                }
-            }
-            _ => (),
         }
+        for &(v, inst) in &ssa.code {
+            match inst {
+                Inst::Num(_) | Inst::Numeral(..)
+                    if matches!(ssa.repr[v.index()], Repr::NUMERAL | Repr::PENDING) =>
+                {
+                    links[v.index()] = v;
+                }
+                Inst::Call(id, args) => {
+                    let (_, d) = self.definition(self.instances[id.index()].def);
+                    if d.concrete() {
+                        for &x in ssa.args(args) {
+                            let key = source(&links, x);
+                            if key != Val::NONE {
+                                links[key.index()] = Val::NONE;
+                            }
+                        }
+                    }
+                }
+                Inst::Binary(Bin::To | Bin::Shl | Bin::Shr | Bin::Sqrt, _, _) => (),
+                // The loop counter is a machine word even for n.times.
+                Inst::Binary(Bin::Lt, i, _) if ssa.repr[i.index()] == Repr::WORD => (),
+                Inst::Binary(op, x, y) => connect(&mut links, v, op, x, y),
+                _ => (),
+            }
+        }
+        links
     }
-    links
+}
+
+fn connect(links: &mut [Val], v: Val, op: Bin, x: Val, y: Val) {
+    let x = source(links, x);
+    let y = source(links, y);
+    let root = if x.max(y) == Val::NONE {
+        Val::NONE
+    } else {
+        x.min(y)
+    };
+    if x != Val::NONE {
+        links[x.index()] = root;
+    }
+    if y != Val::NONE {
+        links[y.index()] = root;
+    }
+    if !op.compares() {
+        links[v.index()] = root;
+    }
 }
