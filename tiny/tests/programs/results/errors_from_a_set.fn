@@ -1,0 +1,28 @@
+# Functions without a signature can return the errors of a set with their fields.
+Problem = [Help(Str), Invalid(Str)]
+Box(a) : [Full(a), Broken(Str), Wrap(Box(a))]
+
+finish(n, Wrap(inner)) -> finish(n, inner)
+finish(_, Broken(message)) -> Error(Invalid(message))
+finish(n, Full(value)) -> (
+  rest = small(n).map_error(Invalid)?
+  add(value, rest)
+)
+
+small(n) -> if n > 3 then Error("too big") else Ok(n)
+
+add(value, rest) if rest < 2 then Ok(value + rest)
+add(_, rest) -> Error(Invalid("got ${rest}"))
+
+run : (Nat, Box(Nat)) -> Result(Nat, Problem)
+run(n, box) -> if n > 9 then Error(Help("help")) else finish(n, box)
+
+show(Ok(n)) -> "${n}"
+show(Error(Help(text))) -> text
+show(Error(Invalid(text))) -> text
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  all = [run(n, Full(5)), run(n + 1, Wrap(Full(5))), run(4, Full(1)), run(1, Wrap(Broken("broken"))), run(10, Full(1))]
+  all.map(show).join(", ")
+))

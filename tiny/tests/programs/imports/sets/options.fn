@@ -1,0 +1,16 @@
+import modes {Mode}
+
+export {Kind, Mode, parse, describe}
+
+Kind = [Flag, Named(Str)]
+
+parse : Str -> Kind
+parse(text) -> if text.to_utf8().size() == 1 then Flag else Named(text)
+
+describe : (Kind, Mode) -> Str
+describe(Flag, mode) -> "flag${suffix(mode)}"
+describe(Named(name), mode) -> "${name}${suffix(mode)}"
+
+suffix(Required) -> " (required)"
+suffix(Optional) -> ""
+suffix(Defaulted(text)) -> " [${text}]"

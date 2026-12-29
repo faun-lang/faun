@@ -38,6 +38,8 @@ pub(super) struct Attempts {
     exits: Option<Box<Exits>>,
     /// Values made by `Ok` before anything said if their errors have values.
     pub(super) sure: Vec<Value>,
+    /// What the nearest caller with a known result returns.
+    pub(super) expected: Ty,
 }
 
 /// Whether each member of a value has a word of its own.
@@ -365,7 +367,10 @@ impl<'a> Front<'a, '_> {
         errors.clone().any(|(i, pattern)| {
             !pattern
                 && match tokens[i].kind {
-                    TypeIdent => self.error_named(text(i)).is_none(),
+                    TypeIdent => {
+                        self.error_named(text(i)).is_none()
+                            || Self::error_has_fields(file, &tokens[i..])
+                    }
                     // `Error(e)` can return the error that a pattern named `e`.
                     Ident if tokens[i + 1].kind == RParen => {
                         let mut patterns = errors.clone().filter(|e| e.1);
@@ -796,18 +801,19 @@ impl<'a> Front<'a, '_> {
         Some(error)
     }
 
-    /// Whether the name of an error comes next, and its fields are kept.
-    fn error_has_fields(&self) -> bool {
-        let f = &self.frame;
-        let tag = f.tokens[f.at].text(f.file.source);
-        let kept = |c: &crate::index::Constructor<'_>| c.name == tag && self.is_union(c.ty);
-        f.tokens[f.at + 1].kind == CallParen && f.file.constructors.iter().any(kept)
+    /// Whether these tokens start with an error of the file whose fields are kept.
+    fn error_has_fields(file: &Index<'_>, tokens: &[faun_syntax::lex::Token]) -> bool {
+        let tag = tokens[0].text(file.source);
+        let kept = |c: &crate::index::Constructor<'_>| c.name == tag && file.union == Some(c.ty);
+        tokens[1].kind == CallParen && file.constructors.iter().any(kept)
     }
 
     /// What `Error` holds. An error with a name has type `FAILED`, and no value
     /// stores its fields.
     fn written_error(&mut self, next: u16) -> Option<Value> {
-        let error = self.next_error().filter(|_| !self.error_has_fields());
+        let error = self.next_error().filter(|_| {
+            !Self::error_has_fields(self.frame.file, &self.frame.tokens[self.frame.at..])
+        });
         let Some((code, read)) = error else {
             return self.expr(next);
         };

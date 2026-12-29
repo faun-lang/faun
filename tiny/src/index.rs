@@ -73,6 +73,8 @@ pub(crate) struct Prelude<'a> {
     pub(crate) sealed: Vec<Ty>,
     /// Whether errors in a set keep their fields.
     pub(crate) error_fields: bool,
+    /// The sets that a `Result` in the program names, if each other set is a type.
+    pub(crate) failures: Option<Vec<&'a str>>,
     synonyms: Vec<(&'a str, Type)>,
     templates: Vec<(&'a str, usize, Type)>,
     errors: Vec<(&'a str, ErrorSet<'a>)>,
@@ -95,6 +97,10 @@ impl<'a> Prelude<'a> {
                 let shared = from.constructors.iter().filter(named);
                 let shared = shared.map(|c| (c.name, ty, c.name));
                 self.constructors.extend(shared);
+            } else if from.sets.contains(&ty) {
+                let shared = from.constructors.iter().filter(|c| c.ty == ty);
+                self.constructors
+                    .extend(shared.map(|c| (c.name, ty, c.name)));
             }
         } else if let Some(&(_, t)) = from.synonyms.iter().find(|s| s.0 == name) {
             let t = from.copy(t, &mut self.signatures);
@@ -171,6 +177,8 @@ pub(crate) struct Index<'a> {
     /// Types with parameters, and how many.
     pub(crate) generics: Vec<(Ty, usize)>,
     aliases: Vec<(&'a str, Ty)>,
+    /// The types of sets such as `[Flag, Named(Str)]` that no `Result` names.
+    pub(crate) sets: Vec<Ty>,
     /// The names of types such as `Map(Str, Nat)`.
     synonyms: Vec<(&'a str, Type)>,
     /// Aliases with parameters, and how many each has.
@@ -435,6 +443,22 @@ fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
     None
 }
 
+/// The names that end a `Result`, as `ReadError` does in `Result(Str, ReadError)`.
+#[cold]
+pub(crate) fn failures<'a>(source: &'a str, tokens: &[Token]) -> Vec<&'a str> {
+    let mut depths = Vec::new();
+    let mut found = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            CallParen => depths.push(tokens[i - 1].text(source) == "Result"),
+            LParen => depths.push(false),
+            RParen if depths.pop() == Some(true) => found.push(tokens[i - 1].text(source)),
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The name and number of parameters of each type that has constructors, as in
 /// `Tree(a) : [`, or that wraps another, as in `Age : Nat`. The tokens in `skip`
 /// contain only functions.
@@ -562,6 +586,27 @@ impl<'a> Index<'a> {
             let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
             if parameters > 0 {
                 self.generics.push((ty, parameters));
+            }
+        }
+        if self.prelude.failures.is_some() {
+            self.declare_sets(tokens, skip)?;
+        }
+        Ok(())
+    }
+
+    /// Give each set that isn't used for errors a type of its own.
+    #[cold]
+    fn declare_sets(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
+        let failures = self.prelude.failures.clone().unwrap_or_default();
+        for (i, t) in tokens.windows(4).enumerate() {
+            let name = t[0].text(self.source);
+            if [t[0].kind, t[1].kind, t[2].kind, t[3].kind] == [TypeIdent, Eq, LBracket, TypeIdent]
+                && !skip.iter().any(|body| body.contains(&i))
+                && !failures.contains(&name)
+                && self.aliases.iter().all(|a| a.0 != name)
+            {
+                let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
+                self.sets.push(ty);
             }
         }
         Ok(())
@@ -834,6 +879,26 @@ impl<'a> Index<'a> {
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
         let name = a.name.text(self.source);
+        if let ast::Type::Variants {
+            constructors,
+            open: false,
+            ..
+        } = tree[a.ty]
+            && self.scalar(name).is_some_and(|ty| self.sets.contains(&ty))
+        {
+            let representation = DataRepresentation::Sum(constructors);
+            self.sum(
+                tree,
+                ast::DataDecl {
+                    span: a.span,
+                    name: a.name,
+                    params: a.params,
+                    representation,
+                    methods: ast::Run::default(),
+                },
+            );
+            return;
+        }
         if let Some(set) = self.add_errors(tree, a.ty) {
             self.errors.push((name, set));
             if let Some(ty) = self.union(tree, a.ty) {

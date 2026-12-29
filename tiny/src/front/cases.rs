@@ -755,7 +755,7 @@ impl<'a> Front<'a, '_> {
 
     /// The constructor that a name means without its type. If more than one type
     /// has it, the methods of each type use their own.
-    fn bare_constructor(&mut self, name: &str) -> Option<&'a Constructor<'a>> {
+    fn bare_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
         let file = self.frame.file;
         let mut own = file.constructors.iter().filter(|c| c.name == name);
         let first = own.next();
@@ -767,21 +767,69 @@ impl<'a> Front<'a, '_> {
         let shared =
             shared.filter_map(|&(_, ty, name)| self.constructors(ty).find(|c| c.name == name));
         let mut all = first.into_iter().chain(own).chain(shared);
-        let found = all.next()?;
+        let Some(found) = all.next() else {
+            file.prelude.failures.as_ref()?;
+            return self.set_constructor(name, wanted);
+        };
         let Some(other) = all.find(|c| c.ty != found.ty) else {
             return Some(found);
         };
+        let all: Vec<_> = [found, other].into_iter().chain(all).collect();
+        let wanted = self.decided_type(wanted);
         let at = self.frame.at;
         let owner = file.methods.iter().find(|m| m.body.contains(&at));
-        let mut all = [found, other].into_iter().chain(all);
-        if let Some(c) = owner.and_then(|m| all.find(|c| c.ty == m.ty)) {
-            return Some(c);
+        for t in [Some(wanted), owner.map(|m| m.ty)] {
+            if let Some(c) = all.iter().find(|c| Some(c.ty) == t) {
+                return Some(c);
+            }
         }
         self.types.fail(format!("{name} is in more than one type"))
     }
 
-    /// The constructor that a pattern or an expression names, if any.
+    /// The constructor of a set in another file, which needs no import.
+    #[cold]
+    fn set_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
+        let wanted = self.decided_type(wanted);
+        let files = self.files[..self.sources].iter();
+        let all = files.flat_map(|f| f.constructors.iter().filter(|c| f.sets.contains(&c.ty)));
+        let mut all = all.filter(|c| c.name == name);
+        let found = all
+            .clone()
+            .find(|c| c.ty == wanted)
+            .or_else(|| all.next())?;
+        if found.ty != wanted && all.next().is_some() {
+            return self.types.fail(format!("{name} is in more than one type"));
+        }
+        Some(found)
+    }
+
+    /// The constructor that an expression names, if any. If more than one type has
+    /// it, the function's result can decide.
     pub(super) fn constructor(&mut self) -> Option<&'a Constructor<'a>> {
+        self.constructor_of(None)
+    }
+
+    /// The type of the value that a constructor makes or matches, if it is known.
+    fn decided_type(&mut self, wanted: Option<Ty>) -> Ty {
+        match wanted {
+            Some(t) => self.types.root(t),
+            None => self.expected_result(),
+        }
+    }
+
+    /// The type that the current function returns, or that its nearest caller with a
+    /// known result does.
+    pub(super) fn expected_result(&mut self) -> Ty {
+        let result = self.types.root(self.instances[self.frame.id].result);
+        if self.unknown(result) {
+            self.attempts.expected
+        } else {
+            result
+        }
+    }
+
+    /// The constructor that a pattern for a value of the type `wanted` names, if any.
+    fn constructor_of(&mut self, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
         let start = self.frame.at;
         let file = self.frame.file;
         let name = self.take(TypeIdent)?;
@@ -792,14 +840,13 @@ impl<'a> Front<'a, '_> {
                 .filter(|ty| !file.prelude.sealed.contains(ty))
                 .and_then(|ty| self.constructors(ty).find(|c| c.name == tag))
         } else {
-            let found = self.bare_constructor(name);
+            let found = self.bare_constructor(name, wanted);
             // `Set.empty` names the type.
             found.filter(|c| self.kind() != Dot || c.fields.is_empty())
         };
         if found.is_none() {
             self.frame.at = start;
-            let fields = |set: &Vec<(_, usize)>| set.iter().any(|t| t.0 == name && t.1 > 0);
-            if self.error_sets().any(fields) {
+            if self.error_sets().flatten().any(|t| t.0 == name) {
                 self.keep_fields();
             }
         }
@@ -834,7 +881,7 @@ impl<'a> Front<'a, '_> {
             return self.representation((v, scalar), failed);
         }
         self.frame.at = start;
-        if let Some(c) = self.constructor() {
+        if let Some(c) = self.constructor_of(Some(t)) {
             return self.with_fields(c, (v, t), failed);
         }
         self.frame.at = start + 1;
@@ -1194,7 +1241,7 @@ impl<'a> Front<'a, '_> {
                 }
                 ty::OK | ty::ERROR | ty::TRUE | ty::FALSE => {}
                 _ => {
-                    if let Some(c) = self.constructor() {
+                    if let Some(c) = self.constructor_of(Some(ty)) {
                         return Some((self.constructed_by(c, (v, ty))?, BOOL));
                     }
                 }
