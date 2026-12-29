@@ -386,25 +386,27 @@ can use two registers when its first component is a pointer. An error
 is negative in the first register. In SSA the error has type `FAILED`,
 which fits any result even before the checker knows the payload type.
 
-An error without fields has a number if a signature lists it next to others,
-as in `[Late, Early]`. The [front end](src/front/boxed.rs) numbers these names
-down from -2. An error that is always alone is -1, and so is every error of the
-library. A pattern can name an error only if its number tells it apart from
-each error that signatures list with it, directly or through a third one.
+Every error without fields has a number of its own. The
+[front end](src/front/boxed.rs) numbers the names of the library down from -2,
+and then the names in the program's signatures. A pattern compares the number,
+so it can tell the errors of a function without a signature apart too.
+
+An error from reading standard input is -1 and has no name. The checker rejects
+a program that reads the input and handles its errors if it also names one of
+them, or compares two results whose errors aren't known.
 
 An error that carries a value makes the result a pair of two results, one for
 the value and one for the error. The half that is absent is -1. The error can
 be any value, such as `Str` or a data type. A name with fields that is written
 in the signature, as in `[Late(Nat)]`, doesn't keep its fields.
 
-The checker rejects derived equality of results if two errors in one set have the
-same number or an error has fields. It rejects ordering and hashing if a set has
-several errors.
+The checker rejects comparisons of results if an error has fields. It rejects
+ordering and hashing if a signature lists several errors together.
 The checker can still accept an error with a field of the wrong type or
 a tag that another signature declares. It checks the name and number of
-fields without tracking the set of errors for each result. If a function
-without a signature can fail with two errors that are never listed together,
-a pattern that names one also matches the other.
+fields without tracking the set of errors for each result. When clauses name an
+error of the library, or one that no signature lists next to others, the
+checker assumes that they cover every error.
 
 ### Arrays and fold state
 

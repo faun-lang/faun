@@ -199,7 +199,7 @@ impl Front<'_, '_> {
                 self.types.unify(t, F64)?;
                 (self.ssa.binary(Bin::Sqrt, v, v, F64), F64)
             }
-            Op::ToNat => self.numeric_unary(op, v, t, next)?,
+            Op::ToNat | Op::Decimal => self.numeric_unary(op, v, t, next)?,
             Op::OfU32 => {
                 self.types.argument(t, U32)?;
                 (v, U64)
@@ -213,7 +213,7 @@ impl Front<'_, '_> {
                 self.types.unify(t, INT)?;
                 let zero = self.ssa.int(0);
                 let neg = self.ssa.binary(Bin::Lt, v, zero, BOOL);
-                let bad = self.ssa.bind(Inst::Num(-1), TRY_NAT);
+                let bad = self.known_error("Negative").0;
                 (self.ssa.select(neg, bad, v, TRY_NAT), TRY_NAT)
             }
             Op::OfNat => {
@@ -365,6 +365,14 @@ impl Front<'_, '_> {
                 (self.ssa.select(neg, opposite, v, NAT), NAT)
             }
             Op::IntegerPart => self.integer_part(v, next)?,
+            Op::Decimal => {
+                let ty = self.types.root(ty);
+                (self.interpolation(v, ty, false)?, TEXT)
+            }
+            Op::IsNegative => {
+                let zero = self.ssa.int(0);
+                (self.ssa.binary(Bin::Lt, v, zero, BOOL), BOOL)
+            }
             Op::Floor => (self.ssa.host(Host::Floor, &[v], F64), F64),
             Sqrt => (self.ssa.binary(Bin::Sqrt, v, v, F64), F64),
             _ => return None,

@@ -2,32 +2,20 @@
 //! a constructor with a field for each member. The built-in file declares it.
 use super::{
     Front, Output, Value,
-    cases::{Exits, Failed, Pat},
+    cases::{Exits, Failed, OPEN, Pat},
 };
 use crate::{
     check::{
         BOOL, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RECORD, RESULT, TRY_PAIR, TUPLE,
         Ty, Types, integer, members, numerals, payload, result, scalar, tuple,
     },
-    index::Index,
     ssa::{Bin, BlockId, Inst, Val, narrow},
 };
 use faun_syntax::lex::Kind::{Bar, CallParen, Dot, Ident, RParen, TypeIdent, Wild};
 
-/// Whether some set of errors has several names, and whether an error has a value.
-pub(super) fn errors(files: &[Index]) -> (bool, bool) {
-    let several = |f: &Index| f.error_sets.iter().any(|s| s.len() > 1);
-    (
-        files.iter().any(several),
-        files.iter().any(|f| f.error_values),
-    )
-}
-
 /// What leaves a function or a lambda early.
 #[derive(Default)]
 pub(super) struct Attempts {
-    /// Checks for an error that is always -1.
-    failed: Failed,
     /// Blocks that end with the number of an error.
     codes: Vec<BlockId>,
     /// Blocks that end with an error that is a value.
@@ -126,7 +114,7 @@ impl<'a> Front<'a, '_> {
     /// Store a value in the same way as another of type `expected`.
     pub(super) fn like(&mut self, value: Value, expected: Ty) -> Option<Value> {
         let expected = self.types.root(expected);
-        if self.errors.1
+        if self.valued
             && self.attempts.sure.contains(&value)
             && (expected == PAIR || self.width(expected) == Some(2))
         {
@@ -214,7 +202,7 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a value is a result whose error is a value.
     pub(super) fn carries(&mut self, (v, t): Value) -> bool {
-        self.errors.1
+        self.valued
             && if t == PAIR {
                 let (a, b) = self.parts(v);
                 self.is_result(a.1) && self.is_result(b.1)
@@ -246,9 +234,6 @@ impl<'a> Front<'a, '_> {
 
     /// The error in a result that isn't `Ok`, for a result of any type.
     pub(super) fn failure(&mut self, code: Val) -> Value {
-        if !self.errors.0 {
-            return self.missing();
-        }
         (self.ssa.binary(Bin::To, code, code, FAILED), FAILED)
     }
 
@@ -273,7 +258,7 @@ impl<'a> Front<'a, '_> {
 
     /// The halves of what the current function returns.
     fn wanted(&mut self, expected: Ty) -> Option<(Ty, Ty)> {
-        if !self.errors.1 {
+        if !self.valued {
             return None;
         }
         if expected != PAIR {
@@ -313,9 +298,7 @@ impl<'a> Front<'a, '_> {
             return self.tuple(&[value, (none.0, b)]);
         }
         let value = self.succeeded_with(value, expected)?;
-        if self.errors != (false, false) {
-            self.attempts.sure.push(value);
-        }
+        self.attempts.sure.push(value);
         Some(value)
     }
 
@@ -382,21 +365,17 @@ impl<'a> Front<'a, '_> {
         let code = self.code(value)?;
         let test = self.succeeds(code, true);
         let mut attempts = std::mem::take(&mut self.attempts);
-        if error.is_none() && !self.errors.0 {
-            self.check(test, &mut attempts.failed);
+        let mut failed = Failed::default();
+        self.check(test, &mut failed);
+        let passed = self.ssa.exit([]);
+        self.otherwise(&failed)?;
+        if let Some(error) = error {
+            self.leave(error, &mut attempts.exits)?;
         } else {
-            let mut failed = Failed::default();
-            self.check(test, &mut failed);
-            let passed = self.ssa.exit([]);
-            self.otherwise(&failed)?;
-            if let Some(error) = error {
-                self.leave(error, &mut attempts.exits)?;
-            } else {
-                let code = self.failure(code).0;
-                attempts.codes.push(self.ssa.exit([code]));
-            }
-            self.ssa.meet(&[passed], []);
+            let code = self.failure(code).0;
+            attempts.codes.push(self.ssa.exit([code]));
         }
+        self.ssa.meet(&[passed], []);
         self.attempts = attempts;
         self.success(value)
     }
@@ -412,11 +391,7 @@ impl<'a> Front<'a, '_> {
             self.attempts.sure.push(value);
         }
         let yes = self.ssa.block();
-        let error = if !left.failed.is_empty() {
-            let no = self.otherwise(&left.failed)?;
-            let missing = self.missing();
-            return self.join(Val::NONE, (yes, value), (no, missing));
-        } else if !left.codes.is_empty() {
+        let error = if !left.codes.is_empty() {
             (self.ssa.meet(&left.codes, [FAILED]), FAILED)
         } else if !left.exits.is_empty() {
             let error = self.met(&left.exits)?;
@@ -443,13 +418,30 @@ impl<'a> Front<'a, '_> {
         crate::standard::TAGS.iter().any(|t| t.0 == tag)
     }
 
-    /// The number that a result holds for an error without fields. It is -1
-    /// unless a signature of the program names the error next to others.
+    /// The number that a result holds for an error without fields. -1 is an
+    /// error without a name.
     fn error_code(&self, tag: &str) -> i64 {
-        let sets = self.error_sets().filter(|s| s.len() > 1);
-        let at = sets.flatten().position(|t| t.0 == tag);
-        at.filter(|_| !Self::in_library(tag))
-            .map_or(-1, |i| -2 - i64::from(narrow(i)))
+        let library = crate::standard::TAGS;
+        let own = || self.error_sets().flatten().position(|t| t.0 == tag);
+        let at = library.iter().position(|t| t.0 == tag);
+        let at = at.or_else(|| Some(library.len() + own()?));
+        at.map_or(-1, |i| -2 - i64::from(narrow(i)))
+    }
+
+    /// The error that the library calls `tag`.
+    pub(super) fn known_error(&mut self, tag: &str) -> Value {
+        let code = self.error_code(tag);
+        (self.ssa.bind(Inst::Num(code), FAILED), FAILED)
+    }
+
+    /// Check that the program needs no name for an error of the input.
+    pub(super) fn unnamed(&mut self, (named, read): (bool, bool)) -> Option<()> {
+        self.unnamed.0 |= named;
+        self.unnamed.1 |= read;
+        if self.unnamed == (true, true) {
+            return self.types.fail("can't tell the errors of the input apart");
+        }
+        Some(())
     }
 
     /// `tag` and the errors that can come in its place, through any signatures.
@@ -473,24 +465,21 @@ impl<'a> Front<'a, '_> {
     pub(super) fn error_tag(&mut self, v: Val, failed: &mut Failed) -> Option<Pat> {
         let tag = self.take(TypeIdent)?;
         let all = self.alternatives_to(tag);
-        // The library's functions return -1 for each of their errors.
-        let library = crate::standard::TAGS;
-        let mut known = library.iter().filter(|t| all.contains(&t.0));
-        let first = known.next();
         let fields = |s: &Vec<(_, usize)>| s.iter().any(|t| t.0 == tag && t.1 > 0);
-        if first.is_some_and(|t| !t.1) || known.next().is_some() || self.error_sets().any(fields) {
+        if self.error_sets().any(fields) {
             return self
                 .types
                 .fail(format!("can't tell {tag} from other errors"));
         }
-        if all.len() == 1 {
-            return Some(Pat::Any);
-        }
-        let code = self.ssa.int(self.error_code(tag));
-        let test = self.ssa.binary(Bin::Eq, v, code, BOOL);
+        self.unnamed((crate::standard::TAGS.contains(&(tag, true)), false))?;
+        let code = self.error_code(tag);
+        let number = self.ssa.int(code);
+        let test = self.ssa.binary(Bin::Eq, v, number, BOOL);
         self.check(test, failed);
-        let at = all.iter().filter(|&&t| t < tag).count();
-        Some(Pat::Case(narrow(at).into(), all.len(), vec![]))
+        // The signatures don't say what can come in place of other errors.
+        let open = all.len() == 1 || all.iter().any(|t| Self::in_library(t));
+        let count = if open { OPEN } else { all.len() };
+        Some(Pat::Case(code.unsigned_abs(), count, vec![]))
     }
 
     /// Whether an error's name comes next, and not a constructor.
@@ -527,8 +516,10 @@ impl<'a> Front<'a, '_> {
         let declared =
             Self::in_library(tag) || self.error_sets().flatten().any(|&t| t == (tag, arity));
         declared.then_some(())?;
-        let code = self.error_code(tag);
-        Some((self.ssa.bind(Inst::Num(code), FAILED), FAILED))
+        // A comparison can use this error.
+        let user = self.frame.file.origin.is_none();
+        self.unnamed((user && crate::standard::TAGS.contains(&(tag, true)), false))?;
+        Some(self.known_error(tag))
     }
 
     /// An error whose result has no known type yet.
@@ -573,11 +564,7 @@ impl Front<'_, '_> {
     }
 
     fn failed_pair(&mut self, code: Val, a: Ty, b: Ty) -> Option<Value> {
-        let bad = if self.errors.0 {
-            self.ssa.binary(Bin::To, code, code, a)
-        } else {
-            self.ssa.bind(Inst::Num(-1), a)
-        };
+        let bad = self.ssa.binary(Bin::To, code, code, a);
         let unused = self.ssa.bind(Inst::Num(0), b);
         Some((self.pair((bad, a), (unused, b))?.0, TRY_PAIR))
     }
@@ -640,11 +627,6 @@ impl Front<'_, '_> {
             }
             Some(Op::SetError) => {
                 self.method(RESULT)?;
-                if self.names_error() && !self.errors.0 && !self.carries(value) {
-                    self.written_error(next)?;
-                    self.end_args()?;
-                    return Some(value);
-                }
                 self.change_error(value, |f, _| f.written_error(next))
             }
             Some(_) => self.result_operation(value, next),

@@ -166,8 +166,11 @@ struct Front<'a, 's> {
     joins: Vec<cases::Exits>,
     /// What leaves the current function or lambda at each `?`.
     attempts: boxed::Attempts,
-    /// Whether errors have numbers of their own, and whether some have values.
-    errors: (bool, bool),
+    /// Whether some errors have values.
+    valued: bool,
+    /// Whether the program needs the name of an error that reading the input can
+    /// return, and whether it handles such an error. The error has no name.
+    unnamed: (bool, bool),
     /// Functions whose results go through a type variable.
     boxes: FxHashSet<DefId>,
     /// Instances whose arguments leave some of the result's type open.
@@ -255,7 +258,8 @@ impl<'a, 's> Front<'a, 's> {
             rests: vec![],
             joins: vec![],
             attempts: boxed::Attempts::default(),
-            errors: boxed::errors(files),
+            valued: files.iter().any(|f| f.error_values),
+            unnamed: (false, false),
             boxes: FxHashSet::default(),
             varied: FxHashSet::default(),
             loose: false,

@@ -138,14 +138,12 @@ impl<'a> Front<'a, '_> {
         Some((a, b))
     }
 
-    // A result keeps no fields of an error with a name, and the library's errors
-    // all have the same number. Their numbers have no useful order.
+    // A result keeps no fields of an error with a name. The numbers of errors
+    // have no useful order.
     fn comparable_errors(&mut self, derived: Derived) -> Option<()> {
-        let library = |t: &&(&str, usize)| crate::standard::TAGS.iter().any(|l| l.0 == t.0);
-        let lost = self.error_sets().any(|s| {
-            s.len() > 1 && (derived != Derived::Equals || s.iter().filter(library).count() > 1)
-                || s.iter().any(|t| t.1 > 0)
-        });
+        let lost = self
+            .error_sets()
+            .any(|s| s.len() > 1 && derived != Derived::Equals || s.iter().any(|t| t.1 > 0));
         if lost {
             return self
                 .types
@@ -178,17 +176,13 @@ impl<'a> Front<'a, '_> {
     /// Whether two values are equal, as a `Bool`.
     pub(super) fn equal(&mut self, a: Value, b: Value) -> Option<Val> {
         let (a, b) = self.alike(a, b)?;
-        if self.errors.0 && [a, b].iter().any(|v| self.attempts.sure.contains(v)) {
+        if [a, b].iter().any(|v| self.attempts.sure.contains(v)) {
             return self.equal_values(a, b);
         }
         if a.1 == FAILED || b.1 == FAILED {
             self.comparable_errors(Derived::Equals)?;
-            return Some(match (a.1, b.1) {
-                _ if self.errors.0 => self.same_error(a.0, b.0),
-                (FAILED, FAILED) => self.ssa.bind(Inst::Num(1), BOOL),
-                (FAILED, _) => self.succeeds(b.0, false),
-                _ => self.succeeds(a.0, false),
-            });
+            self.unnamed((a.1 == b.1, false))?;
+            return Some(self.same_error(a.0, b.0));
         }
         let (a, b) = (self.boxed(a)?, self.boxed(b)?);
         let types = [self.types.root(a.1), self.types.root(b.1)];
@@ -346,10 +340,9 @@ impl<'a> Front<'a, '_> {
             (self.compare(x, y)?, U64)
         };
         let no = self.ssa.start();
-        let other = if derived == Derived::Equals && self.errors.0 {
+        let other = if derived == Derived::Equals {
+            self.unnamed((true, false))?;
             self.same_error(a.0, b.0)
-        } else if derived == Derived::Equals {
-            self.ssa.binary(Bin::Eq, left, right, BOOL)
         } else {
             // `Ok` comes before `Error`.
             self.order_of(right, left)
