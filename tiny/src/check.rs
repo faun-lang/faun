@@ -400,16 +400,18 @@ impl Types {
         }
         (0..count).map(|i| self.given(root, i)).collect()
     }
-    fn given(&self, root: Ty, at: usize) -> Option<Ty> {
+    /// Read one argument of a known generic type without copying the others.
+    pub(super) fn given(&self, root: Ty, at: usize) -> Option<Ty> {
         if root >= OPEN {
-            return Some(self.open_field(root, at));
+            return Some(self.records[wide(root - OPEN)].fields.get(at)?.0);
         }
         let value = payload(root);
         let i = wide(value.unwrap_or(root).wrapping_sub(self.generics.first));
-        match (self.generics.applied.get(i), value) {
-            (Some((_, args)), None) => args.get(at).copied(),
-            (Some((template, args)), _) if *template == TUPLES + 1 => args.get(at).copied(),
-            (_, value) => value,
+        match self.generics.applied.get(i) {
+            Some((template, args)) if value.is_none() || *template == TUPLES + 1 => {
+                args.get(at).copied()
+            }
+            _ => value.filter(|_| at == 0),
         }
     }
     /// Numerals that decide an argument of a generic type are naturals.

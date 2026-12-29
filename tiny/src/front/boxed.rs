@@ -195,8 +195,9 @@ impl<'a> Front<'a, '_> {
 
     /// The type of the value in a result.
     pub(super) fn payload(&mut self, t: Ty) -> Option<Ty> {
-        (t != FAILED && self.is_result(t)).then_some(())?;
-        self.types.arguments(t, RESULT)?.first().copied()
+        (self.types.template(t) == RESULT).then_some(())?;
+        let root = self.types.root(t);
+        self.types.given(root, 0)
     }
 
     /// Check functions that wait for their turn until the type of the list in a
@@ -242,9 +243,9 @@ impl<'a> Front<'a, '_> {
         if spread(t) || self.width(t) != Some(2) {
             return None;
         }
-        let args = self.types.arguments(t, tuple(2)?)?;
-        let results = args.iter().all(|&t| self.is_result(t));
-        results.then(|| (args[0], args[1]))
+        let root = self.types.root(t);
+        let (a, b) = (self.types.given(root, 0)?, self.types.given(root, 1)?);
+        (self.is_result(a) && self.is_result(b)).then_some((a, b))
     }
 
     /// The word that says whether a result is `Ok`.
