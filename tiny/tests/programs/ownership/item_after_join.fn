@@ -1,0 +1,17 @@
+# run: 0, 1, 2, 3, 64
+Row = {items: List(Nat)}
+change : (List(Row), Nat) -> (List(Row), List(Nat))
+change(rows, i) -> (
+  row = rows.get(i).ok_or({items: [9]})
+  saved = row.items
+  changed = {items: saved.set(0, 7)}
+  (rows.set(i, changed), saved)
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  rows = List.repeat({items: List.repeat(n, 3)}, 2)
+  (changed, saved) = change(rows, n)
+  old = rows.get(0).ok_or({items: []})
+  next = changed.get(0).ok_or({items: []})
+  "${old.items.sum()} ${saved.sum()} ${next.items.sum()}"
+))
