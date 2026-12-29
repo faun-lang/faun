@@ -1,0 +1,469 @@
+# A small integer is its own word. Larger magnitudes have a count and
+# that many words, least significant first. The tag holds the sign.
+const LIMIT = 0x2000000000000000;
+const POSITIVE = 0x4000000000000000;
+const NEGATIVE = 0x9000000000000000;
+
+fn unpack(number, small) {
+    if number + LIMIT >= POSITIVE { return number & 0xffffffffffff; }
+    if slt(number, 0) { number = -number; }
+    store(small, number != 0);
+    store(small + 8, number);
+    return small;
+}
+
+fn seal(digits, negative) {
+    n = load(digits);
+    while n {
+        if load(digits + n * 8) { break; }
+        n = n - 1;
+    }
+    store(digits, n);
+    if !n { return 0; }
+    if n == 1 {
+        word = load(digits + 8);
+        # The range includes -2^61.
+        if word - negative < LIMIT {
+            if negative { return -word; }
+            return word;
+        }
+    }
+    if negative { return NEGATIVE + digits; }
+    return POSITIVE + digits;
+}
+
+# Return the unused end of the last allocation to the arena.
+fn finish(digits, negative) {
+    result = seal(digits, negative);
+    end = digits;
+    if result + LIMIT >= POSITIVE { end = end + 8 + load(digits) * 8; }
+    store(heap + CURSOR, end);
+    return result;
+}
+
+fn compare_digits(a, b) {
+    n = load(a);
+    m = load(b);
+    if n != m { return (n > m) * 2; }
+    while n {
+        x = load(a + n * 8);
+        y = load(b + n * 8);
+        if x != y { return (x > y) * 2; }
+        n = n - 1;
+    }
+    return 1;
+}
+
+fn exact_compare(left, right) {
+    if left == right { return 1; }
+    if ((left ^ right) >> 63) | (left + LIMIT < POSITIVE) | (right + LIMIT < POSITIVE) {
+        return slt(right, left) * 2;
+    }
+    order = compare_digits(left & 0xffffffffffff, right & 0xffffffffffff);
+    if slt(left, 0) { return 2 - order; }
+    return order;
+}
+
+# x is at least as long as y. Subtraction adds ~y + 1.
+fn combine(to, x, y, subtract) {
+    n = load(x) * 8;
+    m = load(y) * 8;
+    carry = subtract;
+    i = 8;
+    while i <= n {
+        a = load(x + i);
+        b = 0;
+        if i <= m { b = load(y + i); }
+        sum = a + (b ^ -subtract);
+        total = sum + carry;
+        carry = (sum < a) | (total < sum);
+        store(to + i, total);
+        i = i + 8;
+    }
+    if !subtract { store(to + i, carry); }
+}
+
+fn add(left, right, subtract) {
+    x = unpack(left, stack(16));
+    y = unpack(right, stack(16));
+    sign = left >> 63;
+    other = (right >> 63) ^ subtract;
+    difference = sign ^ other;
+    if !difference {
+        swap = load(x) < load(y);
+    } else {
+        order = compare_digits(x, y);
+        if order == 1 { return 0; }
+        swap = order == 0;
+    }
+    if swap {
+        temp = x;
+        x = y;
+        y = temp;
+        sign = other;
+    }
+    result = words(load(x) + !difference);
+    combine(result, x, y, difference);
+    return finish(result, sign);
+}
+
+fn exact_add(left, right) {
+    return add(left, right, 0);
+}
+
+fn exact_sub(left, right) {
+    return add(left, right, 1);
+}
+
+fn natural_sub(left, right) {
+    result = add(left, right, 1);
+    if slt(result, 0) { return 0; }
+    return result;
+}
+
+fn exact_mul(left, right) {
+    if !left | !right { return 0; }
+    a = unpack(left, stack(16));
+    b = unpack(right, stack(16));
+    n = load(a);
+    m = load(b);
+    product = words(n + m);
+    fill(product + 8, 0, m);
+    i = 1;
+    while i <= n {
+        x = load(a + i * 8);
+        carry = 0;
+        at = product + i * 8;
+        j = 1;
+        while j <= m {
+            y = load(b + j * 8);
+            low = x * y;
+            sum = low + load(at);
+            total = sum + carry;
+            carry = mulhi(x, y) + (sum < low) + (total < sum);
+            store(at, total);
+            j = j + 1;
+            at = at + 8;
+        }
+        store(at, carry);
+        i = i + 1;
+    }
+    return finish(product, (left ^ right) >> 63);
+}
+
+# Shift n words into n + 1 words.
+fn shift_up(to, from, n, bits) {
+    carry = 0;
+    i = 1;
+    while i <= n {
+        x = load(from + i * 8);
+        store(to + i * 8, (x << bits) | carry);
+        if bits { carry = x >> (64 - bits); }
+        i = i + 1;
+    }
+    store(to + i * 8, carry);
+}
+
+fn shift_down(to, from, n, bits) {
+    carry = 0;
+    while n {
+        x = load(from + n * 8);
+        store(to + n * 8, (x >> bits) | carry);
+        if bits { carry = x << (64 - bits); }
+        n = n - 1;
+    }
+}
+
+fn exact_shl(left, amount) {
+    if !left { return 0; }
+    if amount >> 45 { failed(); }
+    if (left + LIMIT < POSITIVE) & (amount < 61) {
+        result = left << amount;
+        if (result + LIMIT < POSITIVE) & (sar(result, amount) == left) { return result; }
+    }
+    a = unpack(left, stack(16));
+    skip = amount >> 6;
+    n = load(a);
+    digits = words(n + skip + 1);
+    fill(digits + 8, 0, skip);
+    shift_up(digits + skip * 8, a, n, amount & 63);
+    return finish(digits, left >> 63);
+}
+
+fn exact_shr(left, amount) {
+    if left < LIMIT {
+        if amount >= 64 { return 0; }
+        return left >> amount;
+    }
+    a = left & 0xffffffffffff;
+    skip = amount >> 6;
+    if skip >= load(a) { return 0; }
+    n = load(a) - skip;
+    digits = words(n);
+    shift_down(digits, a + skip * 8, n, amount & 63);
+    return finish(digits, 0);
+}
+
+# Knuth's algorithm D using 32-bit digits. With the divisor normalized,
+# the estimate fits a word and exceeds the quotient digit by at most two.
+fn divide_digits(quotient, rest, n, by, size) {
+    top = load32(by + size - 4);
+    i = n * 8 - size + 4;
+    while i {
+        i = i - 4;
+        at = rest + i;
+        q = load(at + size - 4) / top;
+        if q > 0xffffffff { q = 0xffffffff; }
+        j = 0;
+        borrow = 0;
+        while j < size {
+            product = load32(by + j) * q + borrow;
+            diff = load32(at + j) - (product & 0xffffffff);
+            store32(at + j, diff);
+            borrow = (product >> 32) + (diff >> 63);
+            j = j + 4;
+        }
+        high = load32(at + size) - borrow;
+        while slt(high, 0) {
+            q = q - 1;
+            j = 0;
+            carry = 0;
+            while j < size {
+                sum = load32(at + j) + load32(by + j) + carry;
+                store32(at + j, sum);
+                carry = sum >> 32;
+                j = j + 4;
+            }
+            high = high + carry;
+        }
+        store32(at + size, 0);
+        store32(quotient + i, q);
+    }
+}
+
+# The remainder is nonnegative except when zero divides a negative number.
+fn exact_div(left, right) {
+    if !right { return 0, left; }
+    a = unpack(left, stack(16));
+    b = unpack(right, stack(16));
+    n = load(a);
+    m = load(b);
+    # Keep both results and the temporary divisor in one arena block.
+    if n < m {
+        width = 1;
+        quotient = reserve(m + 2);
+    } else {
+        width = n - m + 2;
+        quotient = reserve(width + n + m + 4);
+    }
+    store(quotient, width);
+    fill(quotient + 8, 0, width);
+    rest = quotient + 8 + width * 8;
+    store(rest, m);
+    if n < m {
+        copy(rest + 8, a + 8, n * 8);
+        fill(rest + 8 + n * 8, 0, m - n);
+    } else {
+        by = rest + 16 + n * 8;
+        leading = clz(load(b + m * 8));
+        bits = leading & 31;
+        size = m * 8 - (leading >> 5) * 4;
+        shift_up(by, b, m, bits);
+        shift_up(rest, a, n, bits);
+        divide_digits(quotient + 8, rest + 8, n, by + 8, size);
+        shift_down(rest, rest, m, bits);
+    }
+    if slt(left, 0) {
+        i = m;
+        while i {
+            if load(rest + i * 8) {
+                at = quotient + 8;
+                while load(at) == -1 {
+                    store(at, 0);
+                    at = at + 8;
+                }
+                store(at, load(at) + 1);
+                combine(rest, b, rest, 1);
+                break;
+            }
+            i = i - 1;
+        }
+    }
+    q = seal(quotient, (left ^ right) >> 63);
+    r = finish(rest, 0);
+    if (q + LIMIT < POSITIVE) & (r < LIMIT) { store(heap + CURSOR, quotient); }
+    return q, r;
+}
+
+fn exact_rem(left, right) {
+    exact_div(left, right);
+    return second();
+}
+
+fn bitwise(left, right, operation) {
+    a = unpack(left, stack(16));
+    b = unpack(right, stack(16));
+    n = load(a);
+    if load(b) > n { n = load(b); }
+    result = words(n);
+    while n {
+        x = 0;
+        y = 0;
+        if n <= load(a) { x = load(a + n * 8); }
+        if n <= load(b) { y = load(b + n * 8); }
+        if operation == 0 {
+            word = x & y;
+        } else if operation == 1 {
+            word = x | y;
+        } else {
+            word = x ^ y;
+        }
+        store(result + n * 8, word);
+        n = n - 1;
+    }
+    return finish(result, 0);
+}
+
+fn exact_and(left, right) { return bitwise(left, right, 0); }
+fn exact_or(left, right) { return bitwise(left, right, 1); }
+fn exact_xor(left, right) { return bitwise(left, right, 2); }
+
+fn low_word(number) {
+    if number + LIMIT < POSITIVE { return number; }
+    word = load((number & 0xffffffffffff) + 8);
+    if slt(number, 0) { return -word; }
+    return word;
+}
+
+fn word_natural(word) {
+    if word < LIMIT { return word; }
+    digits = words(1);
+    store(digits + 8, word);
+    return POSITIVE + digits;
+}
+
+# For a large unsigned word, keep a sticky low bit when dividing by
+# two, round, then double the result by incrementing the exponent.
+fn round_word(word) {
+    if slt(word, 0) {
+        return tofloat((word >> 1) | (word & 1)) + 0x10000000000000;
+    }
+    return tofloat(word);
+}
+
+fn floor(bits) {
+    exponent = (bits >> 52) & 2047;
+    if (exponent >= 1075) | !(bits << 1) { return bits; }
+    if exponent < 1023 {
+        if bits >> 63 { return 0xbff0000000000000; }
+        return 0;
+    }
+    unit = 1 << (1075 - exponent);
+    if bits >> 63 { bits = bits + unit - 1; }
+    return bits & -unit;
+}
+
+fn exact_double(number) {
+    if number + LIMIT < POSITIVE { return tofloat(number); }
+    digits = number & 0xffffffffffff;
+    sign = number & 0x8000000000000000;
+    n = load(digits);
+    top = load(digits + n * 8);
+    if n == 1 { return sign | round_word(top); }
+    bits = clz(top);
+    next = load(digits + n * 8 - 8);
+    high = top << bits;
+    if bits { high = high | (next >> (64 - bits)); }
+    below = next << bits;
+    i = n - 2;
+    while i {
+        below = below | load(digits + i * 8);
+        i = i - 1;
+    }
+    result = round_word(high | (below != 0));
+    exponent = 64 * (n - 1) - bits;
+    if (result >> 52) + exponent >= 2047 { return sign | 0x7ff0000000000000; }
+    return sign | (result + (exponent << 52));
+}
+
+fn parse_digits(text, length) {
+    digits = words((length >> 4) + 1);
+    n = 0;
+    while length {
+        carry = load8(text) - 48;
+        i = 1;
+        while i <= n {
+            x = load(digits + i * 8);
+            value = x * 10 + carry;
+            store(digits + i * 8, value);
+            carry = mulhi(x, 10) + (value < carry);
+            i = i + 1;
+        }
+        if carry {
+            n = n + 1;
+            store(digits + n * 8, carry);
+        }
+        text = text + 1;
+        length = length - 1;
+    }
+    store(digits, n);
+    return finish(digits, 0);
+}
+
+fn write_word(end, word) {
+    while 1 {
+        end = end - 1;
+        q = word / 10;
+        store8(end, 48 + word - q * 10);
+        if !q { return end; }
+        word = q;
+    }
+}
+
+# Divide 32 bits at a time by a billion. Write each group of nine
+# digits backwards from the end of the scratch list.
+fn write_number(number, buffer) {
+    digits = unpack(number, stack(16));
+    n = load(digits);
+    if n <= 1 {
+        store(buffer, buffer + 40);
+        store(buffer + 8, 0);
+        at = write_word(buffer + 40, load(digits + 8));
+    } else {
+        scratch = array(4 * n, 8);
+        at = scratch + 8 + 32 * n;
+        store(buffer, at);
+        store(buffer + 8, scratch);
+        start = scratch + 8;
+        size = 8 * n;
+        copy(start, digits + 8, size);
+        while size {
+            rest = 0;
+            i = size;
+            while i {
+                i = i - 4;
+                pair = (rest << 32) | load32(start + i);
+                q = pair / 1000000000;
+                store32(start + i, q);
+                rest = pair - q * 1000000000;
+            }
+            while size {
+                if load32(start + size - 4) { break; }
+                size = size - 4;
+            }
+            limit = at - 9;
+            at = write_word(at, rest);
+            if size {
+                while at > limit {
+                    at = at - 1;
+                    store8(at, 48);
+                }
+            }
+        }
+    }
+    if slt(number, 0) {
+        at = at - 1;
+        store8(at, 45);
+    }
+    return at;
+}
