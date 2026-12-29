@@ -109,6 +109,10 @@ main!(h) -> (
     assert_eq!((status, lines.as_str()), (0, "2\n"));
     assert_eq!(folder.run(&["run"]).0, 2);
     assert_eq!(folder.run(&["run", "main.fn", "missing"]).0, 3);
+    let absolute = folder.0.join("é");
+    let name = absolute.to_str().unwrap();
+    assert_eq!(folder.run(&["run", "main.fn", name]).0, 3);
+    assert_eq!(folder.run(&["run", "main.fn", "../files/é"]).0, 3);
     fs::write(folder.0.join("bad"), [0xff]).unwrap();
     assert_eq!(folder.run(&["run", "main.fn", "bad"]).0, 4);
 }

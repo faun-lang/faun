@@ -70,9 +70,9 @@ class Bench:
         run(["cc", "-O2", "-x", "c", "-", "-o", self.timer], input=TIMER, text=True, check=True)
         self.builds = 0
 
-    def measure(self, command, status=0, data=b""):
+    def measure(self, command, status=0, data=b"", cwd=None):
         """Return the output and (wall ns, CPU ns, peak KiB)."""
-        result = run([self.timer, *command], input=data, stdout=PIPE, stderr=PIPE)
+        result = run([self.timer, *command], input=data, stdout=PIPE, stderr=PIPE, cwd=cwd)
         *errors, last = result.stderr.splitlines() or [b""]
         if result.returncode or int(last.split()[3]) != status:
             raise SystemExit(f"{command} failed: {errors or result}")
@@ -119,8 +119,8 @@ def invocation(folder, settings, size, work):
         return [str(size)], b""
     if settings["input"] == "fasta":
         source = folder.parent / "fasta" / "main.c"
-        with TemporaryDirectory() as work:
-            maker = Path(work) / "fasta"
+        with TemporaryDirectory() as build:
+            maker = Path(build) / "fasta"
             run(["cc", "-O2", source, "-o", maker, "-lm"], check=True)
             return [], run([maker, str(size)], stdout=PIPE, check=True).stdout
     generate = runpy.run_path(str(folder.parents[1] / "inputs.py"))["GENERATORS"][settings["input"]]
@@ -128,7 +128,7 @@ def invocation(folder, settings, size, work):
         path = work / "input"
         with path.open("wb") as out:
             generate(int(size), out)
-        return [str(path)], b""
+        return [path.name], b""
     out = io.BytesIO()
     generate(int(size), out)
     return [], out.getvalue()
@@ -169,7 +169,7 @@ def check_outputs(args, bench, compilers, source, settings):
     sizes = [*range(9 if steep else 16)] if len(images) > 1 else []
     for size in [*sizes, settings["check"]]:
         command, data = invocation(source.parent, settings, size, bench.work)
-        outputs = {bench.measure([image, *command], data=data)[0] for image in images}
+        outputs = {bench.measure([image, *command], data=data, cwd=bench.work)[0] for image in images}
         if size == settings["check"]:
             outputs.add((folder / "expected.out").read_bytes())
         if len(outputs) != 1:
@@ -186,7 +186,7 @@ def time_program(args, bench, compilers, source, settings):
         bench_order.shuffle(names)
         for name in names:
             image, build = bench.build(compilers[name], source.read_text() + f"\n# {trial}\n")
-            _, ran = bench.measure([image, *command], data=data)
+            _, ran = bench.measure([image, *command], data=data, cwd=bench.work)
             builds[name].append(build)
             runs[name].append(ran)
             bench.save(source.parent.name, size, name, trial, *build, *ran, image.stat().st_size)
