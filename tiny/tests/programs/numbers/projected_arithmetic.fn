@@ -1,0 +1,13 @@
+Step = {count: Nat, delta: Int}
+Limit = {byte: U8}
+
+left : Nat -> Nat
+left(x) -> x.min(0 - {count: 255, delta: 0}.count)
+
+added : U8 -> U8
+added(x) -> x.min(10 + {byte: 255}.byte)
+
+main!(host) -> (
+  host.println!("${left(1)} ${added(20)}")
+  host.exit!(0)
+)

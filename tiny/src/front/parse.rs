@@ -1368,7 +1368,9 @@ impl<'a> Front<'a, '_> {
 impl Front<'_, '_> {
     pub(super) fn arithmetic(&mut self, op: Bin, a: Value, b: Value) -> Option<Value> {
         let ty = self.types.binary(op, a.1, b.1)?;
-        if (ty == NUM || self.types.undecided(ty))
+        if self.types.exact(ty)
+            && self.types.exact(a.1)
+            && self.types.exact(b.1)
             && let Some(n) = self.fold(op, a.0, b.0)
         {
             // The operands and the result must all fit the chosen word.

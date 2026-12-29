@@ -135,7 +135,10 @@ struct Var {
     parent: Ty,
     /// Smallest word that can hold this numeral. NUM needs a Nat or Int.
     /// Zero means that no numeral has been seen.
-    minimum: Ty,
+    minimum: u16,
+    /// Only arithmetic on literal operands can be evaluated before we know
+    /// whether subtraction saturates, wraps or returns a negative number.
+    exact: bool,
 }
 
 // A record with numerals takes the only layout that has its field names, but
@@ -193,7 +196,11 @@ impl Types {
     fn var(&mut self, minimum: Ty) -> Ty {
         let parent = FIRST + narrow(self.vars.len());
         assert!(parent < OPEN, "too many type variables");
-        self.vars.push(Var { parent, minimum });
+        self.vars.push(Var {
+            parent,
+            minimum: minimum.try_into().unwrap(),
+            exact: minimum > U8,
+        });
         parent
     }
     /// The type of an integer that isn't a numeral, but was computed from some.
@@ -211,7 +218,16 @@ impl Types {
     }
     /// Give a value that varies its own type if it starts as a numeral.
     pub(super) fn open(&mut self, t: Ty) -> Ty {
-        if t == NUM { self.numeral() } else { t }
+        if t == NUM {
+            return self.numeral();
+        }
+        if variable(t) {
+            self.vars[slot(t)].exact = false;
+        }
+        t
+    }
+    pub(super) fn exact(&self, t: Ty) -> bool {
+        t == NUM || variable(t) && self.vars[slot(t)].exact
     }
     /// A variable that started as a numeral. On a root its type is still open.
     pub(super) fn undecided(&self, t: Ty) -> bool {
@@ -537,13 +553,16 @@ impl Types {
         let i = slot(var);
         let v = self.vars[i];
         if t == NUM {
-            self.vars[i].minimum = v.minimum.max(U8);
+            if v.minimum == 0 {
+                self.vars[i].minimum = U8.try_into().unwrap();
+            }
             return Some(var);
         }
         if variable(t) {
-            let minimum = &mut self.vars[slot(t)].minimum;
-            *minimum = (*minimum).max(v.minimum);
-        } else if matches!(t, U8..=U64) && t < v.minimum {
+            let root = &mut self.vars[slot(t)];
+            root.minimum = root.minimum.max(v.minimum);
+            root.exact &= v.exact;
+        } else if matches!(t, U8..=U64) && t < Ty::from(v.minimum) {
             return self.fail("integer literal too large");
         } else if v.minimum != 0 && !integer(t) {
             return self.fail("expected an integer");
