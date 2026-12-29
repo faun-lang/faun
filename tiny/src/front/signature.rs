@@ -23,7 +23,7 @@ impl<'a> Front<'a, '_> {
         let (file, d) = self.definition(def);
         if d.signature != 0 {
             let sig = file.signature(d)?;
-            let mut bindings = Vec::new();
+            let mut bindings = std::mem::take(&mut self.substitutions);
             for (i, &ty) in sig.args.iter().enumerate() {
                 let Arg::Data(t) = *args.get(i)? else {
                     continue;
@@ -39,6 +39,8 @@ impl<'a> Front<'a, '_> {
                 self.types.argument(t, u)?;
                 args[i] = Arg::Data(u);
             }
+            bindings.clear();
+            self.substitutions = bindings;
         }
         for arg in args {
             if let Arg::Data(t) = arg {
@@ -231,7 +233,7 @@ impl<'a> Front<'a, '_> {
             return Some(());
         };
         let sig = file.signature(d)?;
-        let mut bindings = Bindings::new();
+        let mut bindings = std::mem::take(&mut self.substitutions);
         let args = self.args[self.instances[id].args()].to_vec();
         let result = Arg::Data(self.instances[id].result);
         for (arg, &ty) in args
@@ -249,12 +251,13 @@ impl<'a> Front<'a, '_> {
                 self.require_member(t, bound)?;
             }
         }
-        for (&name, t) in bounds.names.iter().zip(bindings) {
+        for (&name, t) in bounds.names.iter().zip(bindings.drain(..)) {
             if let Some(t) = t {
                 self.locals
                     .push((name, Arg::Type(self.types.root(t)), Val::NONE));
             }
         }
+        self.substitutions = bindings;
         Some(())
     }
 
@@ -288,7 +291,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
-        let mut bindings = Bindings::new();
+        let mut bindings = std::mem::take(&mut self.substitutions);
         let mut callbacks = false;
         let range = self.instances[id].args();
         for (p, &ty) in sig.args.iter().enumerate() {
@@ -323,7 +326,10 @@ impl<'a> Front<'a, '_> {
                 }
             }
         }
-        self.constrain_result(id, sig, &mut bindings)
+        self.constrain_result(id, sig, &mut bindings)?;
+        bindings.clear();
+        self.substitutions = bindings;
+        Some(())
     }
 
     fn constrain_result(
