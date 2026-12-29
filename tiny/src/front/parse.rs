@@ -1212,7 +1212,7 @@ impl<'a> Front<'a, '_> {
         value
     }
 
-    fn concrete_call(&mut self, d: super::Def, base: usize) {
+    fn concrete_call(&mut self, d: Def, base: usize) {
         if self.ssa.inferred && d.concrete() {
             self.ssa
                 .equal
