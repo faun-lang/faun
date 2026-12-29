@@ -11,7 +11,7 @@ mod x86;
 
 use crate::elf::{HEADERS, headers};
 use exact::Exact;
-use faun_tiny::ssa::{Bin, FunId, Host, Inst, Val, fits, narrow, wide};
+use faun_tiny::ssa::{Bin, Host, Inst, Val, fits, narrow, wide};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
@@ -257,18 +257,14 @@ impl Code {
     }
 
     fn tail_call(&mut self, inst: Inst, args: &[Val], stride: Option<u8>) -> bool {
-        let target = match inst {
-            Inst::Call(fun, _) => fun.index(),
-            Inst::Host(routine, _) => host(routine),
+        let (target, changed) = match inst {
+            Inst::Call(fun, _) => (fun.index(), self.changes(fun.index())),
+            Inst::Host(routine, _) => (host(routine), WORDS),
             _ => unreachable!(),
         };
         self.external(0xe9, target);
         self.drop_frame();
-        self.homes.written |= if target < HOST {
-            self.changes(target, args)
-        } else {
-            WORDS
-        };
+        self.homes.written |= changed;
         self.arguments(args, target < HOST, stride);
         true
     }
@@ -310,14 +306,8 @@ impl Code {
         self.fetch(test, RAX);
     }
 
-    fn direct(&mut self, value: Val, target: FunId, args: &[Val]) {
-        self.call(
-            value,
-            target.index(),
-            args,
-            self.changes(target.index(), args),
-            None,
-        );
+    fn direct(&mut self, value: Val, target: usize, args: &[Val]) {
+        self.call(value, target, args, self.changes(target), None);
     }
 
     fn host(&mut self, op: Host, v: Val, args: &[Val], stride: Option<u8>) {

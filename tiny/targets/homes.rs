@@ -137,6 +137,8 @@ impl Homes {
         for i in 0..f.arity() {
             let loc = argument(i, f.repr[i] == Repr::DOUBLE);
             if let Some(r) = loc.register() {
+                // A caller writes the argument registers even for unused inputs.
+                self.written |= 1 << r;
                 self.values[i].hint = r;
             } else {
                 self.values[i].loc = loc;

@@ -14,15 +14,9 @@ pub(super) struct Loop {
 }
 
 impl Code {
-    /// The registers that a call to a function changes, with those that take
-    /// its arguments. A function that hasn't arrived can change them all.
-    pub(super) fn changes(&self, target: usize, args: &[Val]) -> Mask {
-        let changed = self.changed.get(target).copied();
-        let arguments = args.iter().enumerate();
-        arguments.fold(changed.unwrap_or(WORDS | DOUBLES), |changed, (i, &x)| {
-            let to = argument(i, self.homes.double(x));
-            changed | to.register().map_or(0, |r| 1 << r)
-        })
+    /// An unfinished function can change any register.
+    pub(super) fn changes(&self, target: usize) -> Mask {
+        self.changed.get(target).copied().unwrap_or(WORDS | DOUBLES)
     }
 
     pub(super) fn body(&mut self, f: &Ssa) {

@@ -26,7 +26,6 @@ impl Emitter for Code {
                     .iter()
                     .enumerate()
                     .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
-            self.slow.clear();
             self.body(f);
             self.changed[id] = self.homes.written;
         }
@@ -54,7 +53,7 @@ impl Code {
         self.homes.release(home);
         match inst {
             Inst::Store(list, at, item) => self.store(list, at, item),
-            Inst::Call(target, args) => self.direct(value, target, f.args(args)),
+            Inst::Call(target, args) => self.direct(value, target.index(), f.args(args)),
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.stride(code[index]));
             }

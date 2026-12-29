@@ -15,7 +15,7 @@ use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::Own as Exact;
 use crate::runtime::{ARGC, Callee, GLOBALS, Own};
-use faun_tiny::ssa::{FunId, Host, Inst, Val, fits, narrow, wide};
+use faun_tiny::ssa::{Host, Inst, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. C routines keep the last ones, which
 /// values get first.
@@ -258,19 +258,15 @@ impl Code {
     }
 
     fn tail_call(&mut self, inst: Inst, args: &[Val], stride: Option<u8>) -> bool {
-        let target = match inst {
-            Inst::Call(fun, _) => Callee(fun.index()),
+        let (target, changed) = match inst {
+            Inst::Call(fun, _) => (Callee(fun.index()), self.changes(fun.index())),
             Inst::Host(Host::Floor | Host::RotateRight, _) => return false,
-            Inst::Host(routine, _) => routine.into(),
+            Inst::Host(routine, _) => (routine.into(), C),
             _ => unreachable!(),
         };
         self.go(target, false);
         self.drop_frame();
-        self.homes.written |= if target.routine().is_none() {
-            self.changes(target.0, args)
-        } else {
-            C
-        };
+        self.homes.written |= changed;
         self.arguments(args, target, stride);
         true
     }
@@ -314,14 +310,8 @@ impl Code {
         self.fetch(test, X0);
     }
 
-    fn direct(&mut self, value: Val, target: FunId, args: &[Val]) {
-        self.call_with(
-            value,
-            Callee(target.index()),
-            args,
-            self.changes(target.index(), args),
-            None,
-        );
+    fn direct(&mut self, value: Val, target: usize, args: &[Val]) {
+        self.call_with(value, Callee(target), args, self.changes(target), None);
     }
 
     fn host(&mut self, routine: Host, value: Val, args: &[Val], stride: Option<u8>) {
