@@ -933,30 +933,62 @@ impl<'a> Front<'a, '_> {
         }
         let start = self.environment.len();
         let base = self.inputs.len();
+        self.free_names(tokens, body, start)?;
+        self.frame.at = d.end();
+        self.capture(def, start, self.inputs.len() - base)
+            .map(Arg::Callback)
+    }
+
+    fn free_names(&mut self, tokens: &'a [Token], body: usize, start: usize) -> Option<()> {
+        let file = self.frame.file;
+        // A pattern can bind more names in the body. A call's head is a use
+        // even when the surrounding expression introduces a name.
+        let patterns = tokens
+            .get(body..)?
+            .iter()
+            .any(|t| matches!(t.kind, Kind::Eq | Kind::KwIs | Kind::LBrace | Bar));
+        let mentions = |part: &[Token], name| {
+            part.iter()
+                .any(|t| t.kind == Ident && t.text(file.source) == name)
+        };
         for i in body..tokens.len() {
+            if tokens[i].kind == EffectIdent {
+                self.frame.at += i + 1;
+                return self.types.fail("effect in a pure callback");
+            }
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
                 continue;
             }
             let name = tokens[i].text(file.source);
-            // Parameters cannot shadow locals, so only a local can be captured.
-            if let Some((mut arg, v)) = self.binding(name)
-                && !self.environment[start..].iter().any(|&(n, _)| n == name)
-            {
-                let mut v = v;
-                if let Arg::Data(t) = arg {
-                    let (whole, t) = self.boxed((v, t))?;
-                    v = whole;
-                    let t = self.settle((v, t), NUM)?;
-                    self.types.field(t, true)?;
-                    arg = Arg::Data(self.types.root(t));
+            if let Some((arg, v)) = self.binding(name) {
+                if !self.environment[start..].iter().any(|&(n, _)| n == name) {
+                    self.capture_local(name, arg, v)?;
                 }
-                self.environment.push((name, arg));
-                self.push_slots(v, self.slots(arg));
+            } else if (!patterns || tokens.get(i + 1).is_some_and(|t| t.kind == CallParen))
+                && !file.in_library()
+                && self.frame.host != Some(name)
+                && !mentions(&tokens[..body], name)
+                && file.find(self.frame.at, name).is_none()
+                && !(patterns && mentions(&tokens[body..i], name))
+            {
+                self.frame.at += i + 1;
+                return self.types.fail(format!("unknown name {name}"));
             }
         }
-        self.frame.at = d.end();
-        self.capture(def, start, self.inputs.len() - base)
-            .map(Arg::Callback)
+        Some(())
+    }
+
+    fn capture_local(&mut self, name: &'a str, mut arg: Arg, mut v: Val) -> Option<()> {
+        if let Arg::Data(t) = arg {
+            let (whole, t) = self.boxed((v, t))?;
+            v = whole;
+            let t = self.settle((v, t), NUM)?;
+            self.types.field(t, true)?;
+            arg = Arg::Data(self.types.root(t));
+        }
+        self.environment.push((name, arg));
+        self.push_slots(v, self.slots(arg));
+        Some(())
     }
 
     fn capture(&mut self, source: DefId, start: usize, slots: usize) -> Option<DefId> {

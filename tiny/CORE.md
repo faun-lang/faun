@@ -153,8 +153,11 @@ tracks the nesting depth at an argument lambda's opening bar. The next
 comma or closing parenthesis at that depth ends the body. When a body
 needs a syntax tree, the grammar reuses storage in batches of about
 2,048 tokens. The index merges the two sets of spans in source order.
-The checker finds a lambda by binary search. An ignored lambda sends
-its enclosing body back through the grammar for syntax checks.
+The checker finds a lambda by binary search. While collecting captures it
+checks names and looks for effects. In a body with more patterns, a bare
+name might introduce a binding. Only call heads are checked there.
+An ignored lambda sends its enclosing body back through the grammar for
+syntax checks. Its argument types can remain unknown.
 
 A lambda that captures locals passes their values as extra arguments.
 Only lambdas passed as arguments get an entry in the closure table.

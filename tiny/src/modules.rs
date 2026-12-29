@@ -671,12 +671,23 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
     let source = "apply(f, x) -> f(x)
                   ignore(_, x) -> x
                   run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
-                  main!(h) -> h.exit!(U8.wrap(ignore(|z| missing(z), run(3))))";
+                  main!(h) -> h.exit!(U8.wrap(ignore(|z| run(z), run(3))))";
     let package = load("test.fn", source).unwrap();
     let files = package.index().unwrap();
     assert_eq!(entry(&files).unchecked, 4);
     assert_eq!(entry(&files).defs.len(), 7);
     build(source).unwrap();
-    assert!(build(&source.replace("missing(z)", "z + ")).is_err());
+    for good in ["z", "z(1)", "(x = z x)", "apply(|x| z, 3)"] {
+        build(&source.replace("run(z)", good)).unwrap();
+    }
+    for bad in [
+        "z + ",
+        "missing(z)",
+        "missing",
+        "h.exit!(1)",
+        "apply(|x| missing(x), z)",
+    ] {
+        assert!(build(&source.replace("run(z)", bad)).is_err());
+    }
     assert!(build(&format!("{source} # \u{202e}")).is_err());
 }
