@@ -503,7 +503,11 @@ impl<'a> Front<'a, '_> {
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
         let b = self.agree(a, b)?;
-        let a = if a.1 == FAILED { (a.0, b.1) } else { a };
+        let a = if a.1 == FAILED && !super::boxed::spread(b.1) {
+            (a.0, b.1)
+        } else {
+            a
+        };
         let (ty, item) = self.either(a, b)?;
         if matches!(ty, PAIR | TRY_PAIR | TUPLE) {
             (a.1 == ty && b.1 == ty).then_some(())?;
