@@ -73,6 +73,7 @@ struct Plan {
 /// exactly one predecessor, so a release on an edge goes at the arm's start.
 #[derive(Default)]
 pub(crate) struct Program {
+    readers: Vec<Option<bool>>,
     live: Live,
     saved: Vec<(Val, u64)>,
     edits: Vec<(usize, Val, Inst)>,
@@ -81,7 +82,7 @@ pub(crate) struct Program {
 
 impl Program {
     pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
-        if ssa.repr.iter().copied().any(counted) {
+        if ssa.repr.iter().copied().any(counted) && !self.reader(id, ssa) {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();
@@ -91,6 +92,49 @@ impl Program {
             self.rebuild(ssa);
         }
         emitter.function(FunId::new(id), ssa);
+    }
+
+    // If no call has committed to taking these parameters, a function that
+    // only reads them can borrow them and their projections for its whole body.
+    fn reader(&mut self, id: usize, ssa: &Ssa) -> bool {
+        if self.readers.get(id) == Some(&Some(false)) {
+            return false;
+        }
+        for block in &ssa.blocks {
+            if let End::Return(a) = block.end
+                && ssa.args(a).iter().any(|&v| counts(ssa, v))
+            {
+                return false;
+            }
+            for &(v, inst) in &ssa.code[block.range()] {
+                match inst {
+                    Inst::Call(f, _) if self.readers.get(f.index()) != Some(&Some(true)) => {
+                        return false;
+                    }
+                    Inst::Record(..) | Inst::Store(..) => return false,
+                    Inst::Host(..) if counts(ssa, v) => return false,
+                    _ => {}
+                }
+            }
+        }
+        if self.readers.len() <= id {
+            self.readers.resize(id + 1, None);
+        }
+        self.readers[id] = Some(true);
+        true
+    }
+
+    fn call(&mut self, ssa: &mut Ssa, j: usize, after: usize, id: usize, args: Args) {
+        if self.readers.len() <= id {
+            self.readers.resize(id + 1, None);
+        }
+        if *self.readers[id].get_or_insert(false) {
+            for i in args.range() {
+                self.use_value(ssa, ssa.operands[i], after - 1, false);
+            }
+        } else {
+            self.give_all(ssa, j, args);
+        }
     }
 
     fn block(&mut self, ssa: &mut Ssa, i: usize) {
@@ -306,7 +350,7 @@ impl Program {
                     .fold(0, |m, &x| (m << 1) | i64::from(counts(ssa, x)));
                 self.give_all(ssa, j, args);
             }
-            Inst::Call(_, args) => self.give_all(ssa, j, args),
+            Inst::Call(f, args) => self.call(ssa, j, after, f.index(), args),
             Inst::Host(op, args) => self.host(ssa, j, v, op, args),
             Inst::Length(x) => {
                 self.use_value(ssa, x, j, false);

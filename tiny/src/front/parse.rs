@@ -1049,7 +1049,11 @@ impl<'a> Front<'a, '_> {
             return self.call_bound(id, t, base);
         }
         let (id, t) = self.instance(def, args)?;
-        if force && self.instances[id].state & STARTED == 0 {
+        let reader = crate::check::scalar(t)
+            && args
+                .iter()
+                .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));
+        if (force || reader) && self.instances[id].state & STARTED == 0 {
             self.force(id)?;
         }
         self.invoke(id, t, base)
