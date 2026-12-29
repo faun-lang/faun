@@ -5,12 +5,14 @@ use super::{
     Type::{Applied, Callback, Data, Variable},
 };
 use crate::{
-    check::{BOOL, NUM, TEXT, Ty, tuple},
+    check::{BOOL, NUM, TEXT, Ty, U8, U64, minimum, tuple},
     front::loops,
+    ssa::Bin,
     wide,
 };
 use faun_syntax::ast::{
-    BinaryOp as Op, Clause, ExprId, ExprKind as E, Name, Pattern, PatternId, Statement, Tree,
+    BinaryOp as Op, Clause, ExprId, ExprKind as E, Name, NumeralKind, Pattern, PatternId,
+    Statement, Tree,
 };
 
 type Check<T> = Result<T, &'static str>;
@@ -104,7 +106,56 @@ impl Body<'_, '_> {
 
     fn expect(&mut self, id: ExprId, expected: Type) -> Check<()> {
         let t = self.expr(id)?;
+        if t == data(NUM)
+            && let Data(word) = expected
+            && matches!(Ty::from(word), U8..=U64)
+        {
+            self.word(id, word.into())?;
+        }
         self.fit(expected, t, None)
+    }
+
+    // A bound can supply the operation at specialization. Its written
+    // operands still have to fit the declared word.
+    fn word(&self, id: ExprId, ty: Ty) -> Check<Option<i64>> {
+        const LARGE: &str = "integer literal too large";
+        let source = self.file.source;
+        let n = match self.tree[self.tree.bare(id)].kind {
+            E::Number(n) => match n.kind {
+                NumeralKind::Number => {
+                    u64::from_str_radix(n.digits(source), n.radix(source)).map_err(|_| LARGE)?
+                }
+                NumeralKind::Character => {
+                    let c = faun_syntax::literal::scalar(n, source).map_err(|_| LARGE)?;
+                    if ty == U8 && !c.is_ascii() {
+                        return Err(LARGE);
+                    }
+                    u64::from(c)
+                }
+                NumeralKind::Decimal => return Ok(None),
+            },
+            E::Binary { left, op, right } => {
+                let shift = matches!(op, Op::ShiftLeft | Op::ShiftRight);
+                let a = self.word(left, ty)?;
+                let b = self.word(right, if shift { NUM } else { ty })?;
+                let Some((a, b)) = a.zip(b) else {
+                    return Ok(None);
+                };
+                if self.file.bounds(self.def).is_some() {
+                    return Ok(None);
+                }
+                match Bin::from(op).fold(a, b) {
+                    Some(n) => u64::try_from(n).map_err(|_| LARGE)?,
+                    None if ty >= U64 || a == 0 => return Ok(None),
+                    None => return Err(LARGE),
+                }
+            }
+            _ => return Ok(None),
+        };
+        if minimum(n.bit_width().into()) > ty {
+            return Err(LARGE);
+        }
+        Ok(i64::try_from(n).ok())
     }
 
     fn bind(&mut self, pat: PatternId, t: Type) -> Check<()> {
@@ -536,4 +587,16 @@ const fn member(op: Op) -> &'static str {
 
 fn data(t: Ty) -> Type {
     t.try_into().map_or(UNKNOWN, Data)
+}
+
+#[test]
+fn check_words_before_a_caller_supplies_the_type_or_callback() {
+    for (signature, body, fits, large) in [
+        ("a -> U8 where a.to_nat : a -> Nat", "0xff", "0xff", "0x100"),
+        ("(U8 -> U8) -> U8", "x(15 * 17)", "15 * 17", "16 * 16"),
+    ] {
+        let text = format!("f : {signature}\nf(x) -> {body}\nmain!(h) -> h.exit!(0)");
+        crate::verify::build("main.fn", &text).unwrap();
+        assert!(crate::verify::build("main.fn", &text.replace(fits, large)).is_err());
+    }
 }

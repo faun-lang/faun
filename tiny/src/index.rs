@@ -1469,9 +1469,16 @@ impl<'a> Index<'a> {
             }
         }
         if scan {
-            // A type variable needs the body in the same syntax batch.
+            // A second arrow means a callback. Like a type variable, it
+            // needs the body in the same syntax batch as its signature.
             let head = &self.tokens[first..d.start()];
-            if d.signature != u32::MAX || !head[1..].iter().any(|t| t.kind == Ident) {
+            let mut arrows = 0;
+            if d.signature != u32::MAX
+                || !head[1..].iter().any(|t| {
+                    arrows += u8::from(t.kind == Arrow);
+                    t.kind == Ident || arrows > 1 && !self.in_library()
+                })
+            {
                 d.end = narrow(self.tokens.len() - 1);
             }
         } else {
