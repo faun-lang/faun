@@ -159,6 +159,11 @@ impl Front<'_, '_> {
 
     pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {
         let values = self.inputs.split_off(base);
+        if self.ssa.inferred {
+            self.ssa
+                .equal
+                .extend(values.windows(2).map(|pair| (pair[0], pair[1])));
+        }
         let len = values.len();
         let item = super::loops::item(t).unwrap_or(t);
         let zero = self.ssa.int(0);

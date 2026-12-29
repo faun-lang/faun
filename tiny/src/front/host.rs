@@ -456,8 +456,8 @@ impl<'a> Front<'a, '_> {
         let (v, t) = self.like(v, ty)?;
         let t = self.settle((v, t), ty)?;
         self.types.argument(t, ty)?;
-        if v.index() < self.frame.arity {
-            self.frame.fixed |= v.bit();
+        if self.ssa.inferred {
+            self.ssa.equal.push((v, Val::NONE));
         }
         Some(v)
     }

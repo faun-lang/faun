@@ -975,7 +975,7 @@ impl Front<'_, '_> {
             TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
                 let method = self.frame.tokens[self.frame.at - 1].kind == CallParen;
                 let x = self.expr(next)?;
-                if method && self.frame.fixed != u64::MAX {
+                if method && self.ssa.inferred {
                     self.ssa.bounds.push((receiver, op, x.1));
                 }
                 self.eat(Comma)?;
@@ -1578,9 +1578,7 @@ impl Front<'_, '_> {
         let ssa = self.ssa.ssa();
         let mut links = vec![Val::NONE; ssa.repr.len()];
         for (i, x) in links[..self.frame.arity].iter_mut().enumerate() {
-            if self.frame.fixed & Val::new(i).bit() == 0 {
-                *x = Val::new(i);
-            }
+            *x = Val::new(i);
         }
         for &(v, inst) in &ssa.code {
             match inst {
@@ -1589,29 +1587,26 @@ impl Front<'_, '_> {
                 {
                     links[v.index()] = v;
                 }
-                Inst::Call(id, args) => {
-                    let (_, d) = self.definition(self.instances[id.index()].def);
-                    if d.concrete() {
-                        for &x in ssa.args(args) {
-                            let key = source(&links, x);
-                            if key != Val::NONE {
-                                links[key.index()] = Val::NONE;
-                            }
-                        }
-                    }
-                }
                 Inst::Binary(Bin::To | Bin::Shl | Bin::Shr | Bin::Sqrt, _, _) => (),
                 // The loop counter is a machine word even for n.times.
                 Inst::Binary(Bin::Lt, i, _) if ssa.repr[i.index()] == Repr::WORD => (),
-                Inst::Binary(op, x, y) => connect(&mut links, v, op, x, y),
+                Inst::Binary(op, x, y) => {
+                    let root = connect(&mut links, x, y);
+                    if !op.compares() {
+                        links[v.index()] = root;
+                    }
+                }
                 _ => (),
             }
+        }
+        for &(x, y) in &self.ssa.equal {
+            connect(&mut links, x, y);
         }
         links
     }
 }
 
-fn connect(links: &mut [Val], v: Val, op: Bin, x: Val, y: Val) {
+fn connect(links: &mut [Val], x: Val, y: Val) -> Val {
     let x = source(links, x);
     let y = source(links, y);
     let root = if x.max(y) == Val::NONE {
@@ -1625,7 +1620,5 @@ fn connect(links: &mut [Val], v: Val, op: Bin, x: Val, y: Val) {
     if y != Val::NONE {
         links[y.index()] = root;
     }
-    if !op.compares() {
-        links[v.index()] = root;
-    }
+    root
 }

@@ -141,7 +141,6 @@ struct Frame<'a> {
     base: usize,
     known: usize, // first projection in this function
     arity: usize,
-    fixed: u64,   // parameters with a type supplied by the body
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
@@ -160,7 +159,6 @@ impl<'a> Frame<'a> {
             id,
             base,
             arity,
-            fixed: 0,
             outer: base,
             known: 0,
             host: None,
@@ -819,9 +817,7 @@ impl<'a, 's> Front<'a, 's> {
         let members = self.members.len();
         let (file, d) = self.definition(self.instances[id].def);
         self.begin_function(id, file, d)?;
-        if id == 0 || d.signature != 0 || file.in_library() {
-            self.frame.fixed = u64::MAX;
-        }
+        self.ssa.inferred = id != 0 && d.signature == 0 && !file.in_library();
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,

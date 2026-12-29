@@ -14,6 +14,9 @@ use std::iter::once;
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
     ssa: Ssa,
+    pub(crate) inferred: bool,
+    /// Equal types in the source. NONE fixes a type in the body.
+    pub(crate) equal: Vec<(Val, Val)>,
     /// Receiver, member and state of a traversal in an inferred signature.
     pub(crate) bounds: Vec<(Val, crate::standard::Op, Ty)>,
     /// Values whose types the checker still has to decide.
@@ -87,6 +90,7 @@ impl Builder {
         ssa.constant = constant;
         self.open.clear();
         self.bounds.clear();
+        self.equal.clear();
         self.records.clear();
         self.word = None;
         self.taken = None;

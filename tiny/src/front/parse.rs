@@ -604,6 +604,9 @@ impl<'a> Front<'a, '_> {
                     .join_record(test, (yes, x), (no, y), fields.iter().map(|f| f.1), ty);
             return Some((result, ty));
         }
+        if self.ssa.inferred {
+            self.ssa.equal.push((a.0, b.0));
+        }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         self.set_errors(id, errors);
         if matches!(ty, INTS..=END_LIST | EMPTY) {
@@ -1201,6 +1204,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.end_args()?;
+        self.concrete_call(d, base);
         let value = self.dispatch(def, args, base, eager);
         if !spill.is_empty() {
             self.spill = spill;
@@ -1208,6 +1212,13 @@ impl<'a> Front<'a, '_> {
         value
     }
 
+    fn concrete_call(&mut self, d: super::Def, base: usize) {
+        if self.ssa.inferred && d.concrete() {
+            self.ssa
+                .equal
+                .extend(self.inputs[base..].iter().map(|&v| (v, Val::NONE)));
+        }
+    }
     pub(super) fn dispatch(
         &mut self,
         def: DefId,
