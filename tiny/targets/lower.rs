@@ -276,12 +276,11 @@ impl<'a> Parser<'a> {
             });
         }
         let a = self.constant(if s == "~" { u64::MAX } else { 0 });
-        let op = match s {
-            "!" => Bin::Eq,
-            "-" => Bin::Sub,
-            _ => Bin::Xor,
-        };
-        self.emit(Op::Binary(op), a, b, 0)
+        match s {
+            "!" => self.emit(Op::Binary(Bin::Eq), b, a, 0),
+            "-" => self.emit(Op::Binary(Bin::Sub), a, b, 0),
+            _ => self.emit(Op::Binary(Bin::Xor), b, a, 0),
+        }
     }
     fn atom(&mut self) -> u8 {
         let s = self.next();

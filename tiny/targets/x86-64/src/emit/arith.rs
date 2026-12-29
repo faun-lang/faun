@@ -38,6 +38,7 @@ impl Code {
             _ => Loc::Reg(RAX),
         };
         match (left, right) {
+            (Loc::Reg(r), Loc::Num(0)) => self.op(0x85, r, Rm::Reg(r)),
             (_, Loc::Num(n)) => self.group(7, self.rm(left), n),
             (Loc::Reg(r), _) => self.op(0x3b, r, self.rm(right)),
             _ => unreachable!("only a constant is compared with a slot"),
