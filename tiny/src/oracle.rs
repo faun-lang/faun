@@ -23,7 +23,9 @@ fn check_token_edits_against_the_full_parser() {
         for pair in faun_syntax::lex::lex(seed).unwrap().windows(2) {
             let start = crate::wide(pair[0].start);
             for end in [start, crate::wide(pair[1].start)] {
-                for token in ["", ",", "(", ")", " -> ", " else ", " + ", "x ", " = ", "|"] {
+                for token in [
+                    "", " ", ",", "(", ")", " -> ", " else ", " + ", "x ", " = ", "|",
+                ] {
                     let text = format!("{}{token}{}", &seed[..start], &seed[end..]);
                     if faun_syntax::parse(&text).is_err() {
                         assert!(compile(&text).is_err(), "{text}");

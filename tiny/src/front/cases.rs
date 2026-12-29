@@ -618,8 +618,7 @@ impl<'a> Front<'a, '_> {
 
     fn boxed_group(&mut self, (v, t): Value, n: usize, failed: &mut Failed) -> Option<Pat> {
         let c = self.constructors(crate::check::tuple(n)?).next()?;
-        let pat = self.with_fields(c, (v, t), failed)?;
-        Some(pat)
+        self.with_fields(c, (v, t), failed)
     }
 
     /// Whether a value has a constructor, with the number of its case.
@@ -802,7 +801,7 @@ impl<'a> Front<'a, '_> {
         let mut fields = Vec::with_capacity(c.fields.len());
         if !c.fields.is_empty() {
             // A tuple pattern has no name.
-            self.eat(CallParen).or_else(|| self.eat(LParen))?;
+            self.eat(if c.name.is_empty() { LParen } else { CallParen })?;
             for (i, t) in types.into_iter().enumerate() {
                 self.separator(i)?;
                 if self.eat(Wild).is_some() {
