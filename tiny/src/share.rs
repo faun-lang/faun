@@ -109,7 +109,12 @@ impl Program {
         if self.modes.len() <= id {
             self.modes.resize(id + 1, Mode::New);
         }
-        if !waits && self.known(id, ssa) {
+        let known = |(f, args): (FunId, Args)| {
+            f.index() == id
+                || matches!(self.modes.get(f.index()), Some(Mode::Done(_)))
+                || !ssa.args(args).iter().copied().any(tracked)
+        };
+        if !waits && calls(ssa).all(known) {
             let mask = Scan::new(self, id, ssa).run();
             self.modes[id] = Mode::Done(mask);
         } else {
@@ -118,21 +123,6 @@ impl Program {
             return self.pending.push((id, ssa.clone()));
         }
         emitter.function(FunId::new(id), ssa);
-    }
-
-    /// Whether it's known what each function takes that this one calls.
-    fn known(&self, id: usize, ssa: &Ssa) -> bool {
-        let mut code = ssa.blocks.iter().flat_map(|b| &ssa.code[b.range()]);
-        code.all(|c| match c.1 {
-            Inst::Call(f, args) if f.index() != id => {
-                matches!(self.modes.get(f.index()), Some(Mode::Done(_)))
-                    || !ssa
-                        .args(args)
-                        .iter()
-                        .any(|v| self.layouts.of(ssa.repr[v.index()].ty()).is_some())
-            }
-            _ => true,
-        })
     }
 
     /// Mark the shared values of every function and emit it.
@@ -145,13 +135,9 @@ impl Program {
                 let (id, ssa) = &mut pending[slot];
                 if matches!(self.modes[*id], Mode::Waiting(_)) {
                     self.modes[*id] = Mode::Open;
-                    for block in &ssa.blocks {
-                        for &(_, inst) in &ssa.code[block.range()] {
-                            if let Inst::Call(f, _) = inst
-                                && let Some(&Mode::Waiting(next)) = self.modes.get(f.index())
-                            {
-                                stack.push(next);
-                            }
+                    for (f, _) in calls(ssa) {
+                        if let Some(&Mode::Waiting(next)) = self.modes.get(f.index()) {
+                            stack.push(next);
                         }
                     }
                     continue;
@@ -179,6 +165,15 @@ impl Program {
             _ => u128::MAX,
         }
     }
+}
+
+fn calls(ssa: &Ssa) -> impl Iterator<Item = (FunId, Args)> {
+    ssa.sources
+        .iter()
+        .filter_map(|&at| match ssa.code[wide(at)].1 {
+            Inst::Call(f, args) => Some((f, args)),
+            _ => None,
+        })
 }
 
 /// Only a few values are usually live, even in a large function.
@@ -302,6 +297,7 @@ impl Found {
                     Inst::Field(x, _) | Inst::Read(x, _) if self.source[x.index()] != NONE => at,
                     Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => FOREIGN,
                     Inst::Num(_) | Inst::Literal(..) => NONE,
+                    Inst::Call(..) => continue,
                     _ => unreachable!(),
                 };
             }

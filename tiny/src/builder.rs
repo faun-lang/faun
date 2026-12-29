@@ -181,11 +181,13 @@ impl Builder {
     #[inline]
     fn emit(&mut self, value: Val, inst: Inst) {
         let s = &mut self.ssa;
-        if matches!(
-            inst,
-            Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Literal(..) | Inst::Num(_)
-        ) && !crate::check::scalar(s.repr[value.index()].ty())
-        {
+        if match inst {
+            Inst::Call(..) | Inst::Literal(..) => true,
+            Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Num(_) => {
+                !crate::check::scalar(s.repr[value.index()].ty())
+            }
+            _ => false,
+        } {
             s.sources.push(narrow(s.code.len()));
         }
         s.code.push((value, inst));

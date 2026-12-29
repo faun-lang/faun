@@ -273,6 +273,7 @@ impl Front<'_, '_> {
         let code = &mut self.ssa.edit().code;
         if code.len() > first && matches!(code.last(), Some((v, Inst::Call(..))) if *v == result) {
             code.pop();
+            self.ssa.edit().sources.pop();
         }
     }
 }
