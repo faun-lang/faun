@@ -4,7 +4,7 @@
 //! If it fails, the next clause runs, so all of a clause's failed checks lead
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
-use super::{Arg, EXPR_DEPTH, Front, Value, pairs::Member, signature::Bindings};
+use super::{Arg, EXPR_DEPTH, Front, Value, boxed::spread, pairs::Member, signature::Bindings};
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
@@ -349,10 +349,9 @@ impl<'a> Front<'a, '_> {
 
     fn leave(&mut self, value: Value, exits: &mut Exits) -> Option<()> {
         let value = self.materialize(value);
-        let value = match exits.function {
-            Some(id) => self.returned(id, value)?,
-            None => value,
-        };
+        let value = exits
+            .function
+            .map_or(Some(value), |id| self.returned(id, value))?;
         let (v, t) = match exits.first {
             Some(first) => self.agree(first, value)?,
             // A later arm can decide the payload of an initial Error.
@@ -367,37 +366,39 @@ impl<'a> Front<'a, '_> {
                 self.types.unify(self.instances[id].result, t)?;
             }
         }
-        let fields = self.words((v, t));
+        let base = self.members.len();
+        let words = self.words((v, t));
+        let fields = &self.members[words.clone()];
+        let values = fields.iter().map(|f| f.value.0);
+        exits.blocks.push(self.ssa.exit(values));
         if let Some((_, kind)) = exits.first {
-            let several = |t| matches!(t, TUPLE | PAIR | TRY_PAIR);
             let widths = fields.iter().map(|f| f.width);
-            if (several(t) || several(kind))
-                && (t != kind || !widths.eq(exits.fields.iter().map(|f| f.2)))
-            {
+            let same = t == kind && widths.eq(exits.fields.iter().map(|f| f.2));
+            if (spread(t) || spread(kind)) && !same {
                 return self.types.fail("arms of different types");
             }
-            for (field, (t, link, _)) in fields.iter().zip(&mut exits.fields) {
-                (*t, *link) = self.lists(field.value, *t, *link)?;
+            for (i, (ty, link, _)) in words.zip(&mut exits.fields) {
+                (*ty, *link) = self.lists(self.members[i].value, *ty, *link)?;
             }
         } else {
             exits.first = Some((v, t));
-            for field in &fields {
+            for field in fields {
                 let (v, t) = field.value;
                 let t = self.types.root(t);
                 exits.fields.push((t, self.link(v), field.width));
             }
         }
-        let block = self.ssa.exit(fields.iter().map(|f| f.value.0));
-        exits.blocks.push(block);
+        self.members.truncate(base);
         Some(())
     }
 
-    /// The words of a value.
-    fn words(&self, value: Value) -> Vec<Member> {
-        if matches!(value.1, TUPLE | PAIR | TRY_PAIR) {
-            return self.members[self.components(value.0)].to_vec();
+    fn words(&mut self, value: Value) -> std::ops::Range<usize> {
+        if spread(value.1) {
+            return self.components(value.0);
         }
-        vec![Member { value, width: 1 }]
+        let start = self.members.len();
+        self.members.push(Member { value, width: 1 });
+        start..start + 1
     }
 
     fn finish(&mut self, exits: &Exits) -> Option<Value> {
@@ -412,7 +413,7 @@ impl<'a> Front<'a, '_> {
             let value = self.with_items(first + i, t, link);
             self.members.push(Member { value, width });
         }
-        if matches!(kind, TUPLE | PAIR | TRY_PAIR) {
+        if spread(kind) {
             return Some((Val::new(start), kind));
         }
         Some(self.members[start].value)
