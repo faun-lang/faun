@@ -712,6 +712,11 @@ functions the checker waits for the queue to empty before defaulting to
 With `Shape = {count: Nat, delta: Int}` declared, the record
 `{count: 0, delta: 0}` only becomes a `Shape` when it is used as one.
 
+The type variable of a numeral keeps the smallest word that can hold it.
+For `n = 300`, a later call can use `n` as a `U16`. Passing it as a `U8`
+is an error. Only ASCII characters fit a `U8`. An explicit `U8.wrap(300)`
+still gives 44.
+
 Some programs that stock Faun accepts don't compile. A function without a
 signature can't take the same numerals as both `Nat` and `Int`. A record
 of numerals can need a declared type when it is passed to such a function.

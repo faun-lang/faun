@@ -776,12 +776,9 @@ impl<'a> Front<'a, '_> {
                 } else {
                     word.parse()
                 };
-                let Ok(x) = number else {
+                let Some(x) = number.ok().filter(|&x| x < SMALL) else {
                     return self.large(n, source, negative);
                 };
-                if x >= SMALL {
-                    return self.large(n, source, negative);
-                }
                 if !negative {
                     return Some(self.numeral(x));
                 }
@@ -792,7 +789,7 @@ impl<'a> Front<'a, '_> {
                     faun_syntax::literal::scalar(numeral(NumeralKind::Character), source).ok()?;
                 let n = u32::from(c);
                 // Character literals stand for ASCII when used as bytes.
-                let bits = (u32::BITS - n.leading_zeros()).max(if c.is_ascii() { 0 } else { 9 });
+                let bits = n.bit_width().max(if c.is_ascii() { 0 } else { 9 });
                 return Some((self.ssa.int(n.into()), self.types.literal(bits.into())));
             }
             Kind::Decimal => {
@@ -811,7 +808,7 @@ impl<'a> Front<'a, '_> {
         if n < 0 {
             return (self.ssa.bind(Inst::Num(n), INT), INT);
         }
-        let bits = i64::BITS - n.leading_zeros();
+        let bits = n.cast_unsigned().bit_width();
         (self.ssa.int(n), self.types.literal(bits.into()))
     }
 
@@ -883,14 +880,12 @@ impl<'a> Front<'a, '_> {
             self.eat(RParen)?;
             return self.arguments(next);
         }
-        let Some((arg, v)) = self.lookup(name) else {
-            return self.library_call(name, next);
-        };
-        match arg {
-            Arg::Data(t) => Some((v, t)),
-            Arg::Callback(def) => self.call(def, None, next),
-            Arg::Type(t) => self.type_function(t, next),
-            Arg::Pair(..) => unreachable!("pair parameters are bound as locals"),
+        match self.lookup(name) {
+            Some((Arg::Data(t), v)) => Some((v, t)),
+            Some((Arg::Callback(def), _)) => self.call(def, None, next),
+            Some((Arg::Type(t), _)) => self.type_function(t, next),
+            Some((Arg::Pair(..), _)) => unreachable!("pair parameters are bound as locals"),
+            None => self.library_call(name, next),
         }
     }
 
