@@ -139,14 +139,19 @@ impl<'a> Front<'a, '_> {
             (Some(t), None) | (None, Some((_, t))) => t,
             (Some(_), Some(_)) => return None,
             (None, None) => {
-                let mut layouts = file.layouts().filter(|(_, fields)| {
+                let fits = |fields: &[(&str, Ty)]| {
                     fields.len() == values.len()
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
-                });
-                let Some((ty, _)) = layouts.next() else {
-                    return self.named_record(values);
                 };
-                layouts.next().is_none().then_some(ty)?
+                let mut own = file.layouts().filter(|l| fits(l.1));
+                let mut shared = file.prelude.records.iter().filter(|l| fits(&l.1));
+                if let Some((ty, _)) = own.next() {
+                    own.next().is_none().then_some(ty)?
+                } else if let Some(&(ty, _)) = shared.next() {
+                    shared.next().is_none().then_some(ty)?
+                } else {
+                    return self.named_record(values);
+                }
             }
         };
         self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())

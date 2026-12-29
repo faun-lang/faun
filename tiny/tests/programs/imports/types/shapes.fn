@@ -1,0 +1,44 @@
+import problems {Problem.*, Parsed}
+
+export {Shape.*, Size, Tile, Stack.*, Named, Outcome, Problem, area, grow, read}
+
+Size = {width: Nat, height: Nat}
+
+Shape : [Square(Nat), Box(Size), Dot].(
+  sides : Shape -> Nat
+  sides(Dot) -> 0
+  sides(_) -> 4
+)
+
+Named(a) = (Str, a)
+
+Outcome = [Empty, Huge]
+
+# Other files can't see the constructor.
+Tile : {size: Size, name: Str}.(
+  of : (Str, Size) -> Tile
+  of(name, size) -> Tile({size, name})
+
+  name : Tile -> Str
+  name(Tile({name, *})) -> name
+)
+
+Stack(a) : [Bottom, On(a, Stack(a))].(
+  push : (Stack(a), a) -> Stack(a)
+  push(stack, x) -> On(x, stack)
+
+  depth : Stack(a) -> Nat
+  depth(Bottom) -> 0
+  depth(On(_, rest)) -> 1 + depth(rest)
+)
+
+area : Shape -> Nat
+area(Square(n)) -> n * n
+area(Box({width, height})) -> width * height
+area(Dot) -> 0
+
+grow : Size -> Size
+grow(size) -> {width: .add(1), *size}
+
+read : Nat -> Parsed(Shape)
+read(n) -> if n < 5 then (Square(n), Nothing) else (Dot, TooBig(n))
