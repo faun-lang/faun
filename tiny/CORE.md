@@ -418,6 +418,12 @@ For `{ticks: .add(1), *m}`, the checker looks ahead for the `*` and reads
 `m` once. It groups paths by their first field, so `a.b` and `a.c` build
 one new `a`. Updating both `a` and `a.b` is an error in either order.
 
+A [record builder](src/front/builders.rs), `f.{a: x, b: y, c: z}`, calls `f`
+twice. The first call pairs `x` and `y`, and the second makes the record from
+that pair and `z`. The index lists the record as a lambda with two parameters,
+and the lambda that makes a pair is in the built-in file. A file has to name
+the type of the record, as it does for any other literal.
+
 The [builder](src/builder.rs) gives a record a value number and keeps
 its fields together in declaration order in the SSA operand array.
 For `q = {left: x, *p}`, reading `q.left` gives the value number of `x`.

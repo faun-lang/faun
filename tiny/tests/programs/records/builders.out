@@ -1,0 +1,6 @@
+> 0
+box 0 0x7 0 False none 0x0 0 False  stuck 0 0 0 0 1
+> 3
+box 3 3x7 12 False none 0x0 0 False a0True,b1False p 4x3 3 True 15 6 3 3 1
+> 40
+box 40 40x7 2380 True none 0x0 0 False a0True,b1False p 41x40 40 True 15 80 40 40 1

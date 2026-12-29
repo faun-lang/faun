@@ -37,14 +37,7 @@ impl Front<'_, '_> {
         if !spread(t) {
             return Some((v, t));
         }
-        let mut fields = Vec::new();
-        for (i, k) in self.components(v).enumerate() {
-            let (field, last) = self.member(i, k);
-            fields.push(field);
-            if last {
-                break;
-            }
-        }
+        let fields = self.members_of((v, t))?;
         self.construct_tuple(&fields)
     }
 
@@ -74,13 +67,24 @@ impl Front<'_, '_> {
         self.construct_from(c, fields)
     }
 
-    /// Read every member of a boxed tuple.
     pub(super) fn unboxed(&mut self, value: Value) -> Option<Value> {
         let fields = self.members_of(value)?;
         self.tuple(&fields)
     }
 
+    /// Read every member of a tuple.
     pub(super) fn members_of(&mut self, (v, t): Value) -> Option<Vec<Value>> {
+        if spread(t) {
+            let mut fields = Vec::new();
+            for (i, k) in self.components(v).enumerate() {
+                let (field, last) = self.member(i, k);
+                fields.push(field);
+                if last {
+                    break;
+                }
+            }
+            return Some(fields);
+        }
         let n = self.width(t)?;
         let c = self.constructors(tuple(n)?).next()?;
         let types = self.field_types(c, t)?;
@@ -284,9 +288,19 @@ impl Front<'_, '_> {
         self.join(Val::NONE, (yes, value), (no, missing))
     }
 
+    /// The name in `map2(Error(error), _, _) -> Error(error)`. Only the library
+    /// can use one, because the program's names have to be checked.
+    fn any_error(&mut self) -> Option<()> {
+        self.frame.file.origin?;
+        self.eat(Ident)
+    }
+
     /// An error's name. No value stores it, so a pattern can only name one that
     /// comes without others.
     pub(super) fn error_tag(&mut self) -> Option<()> {
+        if self.any_error().is_some() {
+            return Some(());
+        }
         let tag = self.take(TypeIdent)?;
         let files = self.files[..self.sources].iter();
         let mut tags = files.flat_map(|f| &f.error_tags).filter(|t| t.0 == tag);
@@ -305,6 +319,9 @@ impl Front<'_, '_> {
 
     /// An error with its fields, which no value stores either.
     fn dropped_error(&mut self, next: u16) -> Option<()> {
+        if self.any_error().is_some() {
+            return Some(());
+        }
         let tag = self.take(TypeIdent)?;
         let mut arity = 0;
         if self.eat(CallParen).is_some() {

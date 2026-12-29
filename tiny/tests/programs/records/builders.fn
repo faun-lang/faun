@@ -1,0 +1,67 @@
+# run: 0, 3, 40
+Size = {width: Nat, height: Nat}
+Box = {name: Str, sides: Size, tags: List(Nat), deep: Bool}
+Row = {key: Str, count: Nat, pair: (Nat, Nat)}
+
+Parser(a) : [Parser(a, Nat), Stuck].(
+  both : (Parser(a), Parser(b), (a, b) -> c) -> Parser(c)
+  both(Parser(x, used), Parser(y, more), f) -> Parser(f(x, y), used + more)
+  both(_, _, _) -> Stuck
+
+  used : Parser(a) -> Nat
+  used(Parser(_, n)) -> n
+  used(Stuck) -> 0
+)
+
+size : (Str, Str) -> Result(Size, [Malformed, TooBig])
+size(w, h) -> Result.map2.{width: Nat.from_str(w), height: Nat.from_str(h)}
+
+box : (Nat, Result(Size, [Malformed, TooBig])) -> Result(Box, [Malformed, TooBig])
+box(n, sides) -> (
+  name = Ok("box ${n}")
+  Result.map2.{
+    name,
+    _: Nat.from_str("1"),
+    sides,
+    tags: Ok(List.range(n).map(|i| i + n)),
+    deep: Ok(n > 5),
+  }
+)
+
+rows : Nat -> List(Row)
+rows(n) -> List.map2.{
+  count: List.range(n),
+  key: ["a", "b", "c"],
+  pair: [(n, 1), (n + 1, 2)],
+}
+
+parsed : Nat -> Parser(Box)
+parsed(n) -> Parser.both.{
+  tags: Parser([n], 1),
+  deep: if n == 0 then Stuck else Parser(True, 2),
+  sides: Parser.both.{height: Parser(n, 3), width: Parser(n + 1, 4)},
+  name: Parser("p", 5),
+}
+
+with(a, b, f) -> f(a, b)
+
+local : Nat -> Size
+local(n) -> with.{width: n * 2, height: n}
+
+through(f, n) -> f.{height: n, width: 1}
+
+shown : Box -> Str
+shown(b) -> "${b.name} ${b.sides.width}x${b.sides.height} ${b.tags.sum()} ${b.deep}"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  none = {name: "none", sides: {width: 0, height: 0}, tags: [], deep: False}
+  whole = shown(box(n, size("${n}", "7")).ok_or(none))
+  bad = shown(box(n, size("${n}", "x")).ok_or(none))
+  listed = rows(n).map(|r| "${r.key}${r.count}${r.pair.equals((n, 1))}").join(",")
+  p = parsed(n)
+  tried = if p is Parser(b, _) then shown(b) else "stuck"
+  l = local(n)
+  t = through(|a, b, f| f(b, a), n)
+  "${whole} ${bad} ${listed} ${tried} ${p.used()} ${l.width} ${l.height} ${t.width} ${t.height}"
+))

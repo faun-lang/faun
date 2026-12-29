@@ -128,7 +128,7 @@ impl<'a> Front<'a, '_> {
         self.whole_record(&mut values[..count], owner, spread)
     }
 
-    fn whole_record(
+    pub(super) fn whole_record(
         &mut self,
         values: &mut [(&str, Value)],
         owner: Option<Ty>,
