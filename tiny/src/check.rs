@@ -491,20 +491,21 @@ impl Types {
     }
 
     // A variable bound to a list may later receive more than just numerals.
-    fn bind(&mut self, t: Ty, var: Ty) -> Option<()> {
+    fn bind(&mut self, t: Ty, var: Ty) -> Option<Ty> {
         let i = slot(var);
         let v = self.vars[i];
         if t == NUM {
             self.vars[i].numeral = true;
-            return Some(());
+            return Some(var);
         }
         if variable(t) {
             self.vars[slot(t)].numeral |= v.numeral;
         } else if v.numeral && !integer(t) {
             return self.fail("expected an integer");
         }
-        self.vars[i].parent = if numerals(t) { t - NUMS + NATS } else { t };
-        Some(())
+        let parent = if numerals(t) { t - NUMS + NATS } else { t };
+        self.vars[i].parent = parent;
+        Some(parent)
     }
 
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
@@ -512,14 +513,22 @@ impl Types {
             return Some(());
         }
         let (a, b) = (self.root(a), self.root(b));
+        self.merge(a, b).map(|_| ())
+    }
+
+    /// Unify two roots and return their common type.
+    fn merge(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (low, high) = (a.min(b), a.max(b));
         self.fail(match high {
-            _ if low == high => return Some(()),
+            _ if low == high => return Some(low),
             FIRST..OPEN => return self.bind(low, high),
             OPEN.. if variable(low) => return self.bind(high, low),
-            OPEN.. => return self.unify_record(low, high),
-            NUM if integer(low) => return Some(()),
-            _ if holds_numerals(high, low) => return Some(()),
+            OPEN.. => {
+                self.unify_record(low, high)?;
+                return Some(self.root(low));
+            }
+            NUM if integer(low) => return Some(low),
+            _ if holds_numerals(high, low) => return Some(low),
             TRY..=LAST | TRY_PAIR | FAILED => "incompatible result",
             TEXT..=STATUS => "incompatible text or stream type",
             F64 => "expected F64",
@@ -547,7 +556,7 @@ impl Types {
             self.vars[slot(root)].parent = ty;
             return Some(());
         }
-        self.unify(root, ty)
+        self.merge(root, ty).map(|_| ())
     }
 
     // A forward call may produce a pointer. Check unresolved uses once
@@ -600,17 +609,13 @@ impl Types {
     fn operand(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (a, b) = (self.root(a), self.root(b));
         match (a, b) {
-            _ if a == b => return Some(a),
-            (NUM, t) | (t, NUM) if integer(t) => return Some(t),
             (EMPTY, t @ (TEXTS | INTS..=END_LIST)) | (t @ (TEXTS | INTS..=END_LIST), EMPTY) => {
-                return Some(t);
+                Some(t)
             }
             // An empty row fits any list of lists.
-            (ROWS, t) | (t, ROWS) if (END_RECORDS + 1..=END_LIST).contains(&t) => return Some(t),
-            _ => self.unify(a, b)?,
+            (ROWS, t) | (t, ROWS) if (END_RECORDS + 1..=END_LIST).contains(&t) => Some(t),
+            _ => self.merge(a, b),
         }
-        let (a, b) = (self.root(a), self.root(b));
-        Some(if a == NUM || numerals(a) { b } else { a })
     }
 
     /// The result type of an operator. Numerals give a numeral.
@@ -628,7 +633,7 @@ impl Types {
         }
         let ty = self.operand(a, b)?;
         if matches!(op, Bin::Eq | Bin::Ne) {
-            self.scalar(ty)?;
+            self.require(ty, Need::Field(false))?;
             return Some(BOOL);
         }
         let bits = matches!(op, Bin::And | Bin::Or | Bin::Xor);
