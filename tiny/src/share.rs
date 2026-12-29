@@ -3,7 +3,7 @@
 
 use crate::{
     Emitter,
-    check::{EMPTY, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
+    check::{BYTES, EMPTY, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     front::loops::item,
     ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -21,6 +21,13 @@ fn counts(ssa: &Ssa, v: Val) -> bool {
 
 fn counted(repr: Repr) -> bool {
     !repr.is_borrowed() && managed(repr.ty())
+}
+
+// A string and its bytes share storage. Tag collisions only inhibit a borrow.
+fn family(repr: Repr) -> u64 {
+    let t = repr.ty();
+    let t = payload(t).unwrap_or(t);
+    1u64.wrapping_shl(if t == TEXT { BYTES } else { t })
 }
 
 fn returns(ssa: &Ssa, end: End, v: Val) -> bool {
@@ -111,15 +118,30 @@ impl Program {
         if self.mask(id).is_some() || ssa.arity() > 64 {
             return false;
         }
-        let (reader, mask) = self.reads(id, ssa);
-        self.borrowed[id] = Some(if reader { u64::MAX } else { mask });
-        if !reader && mask != 0 {
+        let (reader, mut mask) = self.reads(id, ssa);
+        if reader {
+            mask = u64::MAX;
+        } else {
+            // In grow(a, a), a read of the first list can finish before the
+            // second grows. Borrowing the first would force a copy each time.
+            let mut owned = 0;
+            for p in ssa.blocks[0].params() {
+                if mask & p.bit() == 0 && counts(ssa, p) {
+                    owned |= family(ssa.repr[p.index()]);
+                }
+            }
             for p in ssa.blocks[0].params() {
                 if mask & p.bit() != 0 && counts(ssa, p) {
-                    ssa.repr[p.index()] = ssa.repr[p.index()].borrowed();
+                    let slot = &mut ssa.repr[p.index()];
+                    if owned & family(*slot) != 0 {
+                        mask &= !p.bit();
+                    } else {
+                        *slot = slot.borrowed();
+                    }
                 }
             }
         }
+        self.borrowed[id] = Some(mask);
         reader
     }
 
