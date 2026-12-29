@@ -173,24 +173,33 @@ fn calls(ssa: &Ssa) -> impl Iterator<Item = (FunId, Args)> {
         })
 }
 
+/// Group live values by the root of their path.
+type Path = (Val, Val);
+
 /// Only a few values are usually live, even in a large function.
 #[derive(Default)]
-struct Set(Vec<Val>);
+struct Set(Vec<Path>);
 
 impl Set {
-    fn insert(&mut self, v: Val) {
+    fn rooted_at(&self, root: Val) -> std::ops::Range<usize> {
+        let start = self.0.partition_point(|&(r, _)| r < root);
+        let n = self.0[start..].partition_point(|&(r, _)| r == root);
+        start..start + n
+    }
+
+    fn insert(&mut self, v: Path) {
         if let Err(at) = self.0.binary_search(&v) {
             self.0.insert(at, v);
         }
     }
 
-    fn remove(&mut self, v: Val) {
+    fn remove(&mut self, v: Path) {
         if let Ok(at) = self.0.binary_search(&v) {
             self.0.remove(at);
         }
     }
 
-    fn extend(&mut self, other: &[Val]) {
+    fn extend(&mut self, other: &[Path]) {
         if self.0.is_empty() {
             return self.0.extend_from_slice(other);
         }
@@ -211,7 +220,7 @@ struct Live<T = Set> {
 }
 
 impl Live {
-    fn save(&self, buffer: &mut Vec<Val>) -> Live<Args> {
+    fn save(&self, buffer: &mut Vec<Path>) -> Live<Args> {
         let mut save = |s: &Set| {
             let at = buffer.len();
             buffer.extend_from_slice(&s.0);
@@ -231,10 +240,10 @@ impl Live {
         self.hole = None;
     }
 
-    fn merge(&mut self, saved: &Live<Args>, buffer: &[Val]) {
+    fn merge(&mut self, saved: &Live<Args>, buffer: &[Path]) {
         let values = &buffer[saved.values.range()];
-        let keep = |a: Option<(Val, Val)>, b, set: &[Val]| {
-            a.filter(|(v, _)| a == b || set.binary_search(v).is_err())
+        let keep = |a: Option<(Val, Val)>, b, set: &[Path]| {
+            a.filter(|(v, _)| a == b || !set.iter().any(|(_, x)| v == x))
         };
         self.hole = keep(self.hole, saved.hole, values)
             .or_else(|| keep(saved.hole, self.hole, &self.values.0));
@@ -268,7 +277,7 @@ struct Found {
     groups: Vec<Group>,
     /// Live inputs and the first edit of each block.
     before: Vec<(Live<Args>, u32)>,
-    saved: Vec<Val>,
+    saved: Vec<Path>,
     /// Instructions to add before a position, or to replace the one that
     /// defines the same value there.
     edits: Vec<(usize, (Val, Inst))>,
@@ -388,6 +397,10 @@ impl<'p, 's> Scan<'p, 's> {
         }
     }
 
+    fn key(&self, v: Val) -> Path {
+        (self.path(v).0, v)
+    }
+
     fn path(&self, mut v: Val) -> (Val, usize, bool, Val) {
         let mut depth = 0;
         let mut item = false;
@@ -451,17 +464,16 @@ impl<'p, 's> Scan<'p, 's> {
                 self.instruction(j);
             }
             for p in block.params() {
-                self.live.values.remove(p);
+                self.live.values.remove((p, p));
             }
             if i != 0 {
                 // A jump gives the whole argument. Its fields
                 // only need separate entries on this side of the jump.
-                if !block.params.is_empty() && !self.live.places.0.is_empty() {
-                    let mut places = std::mem::take(&mut self.live.places);
-                    places
+                if !block.params.is_empty() {
+                    self.live
+                        .places
                         .0
-                        .retain(|&v| !block.params.contains(&narrow(self.path(v).0.index())));
-                    self.live.places = places;
+                        .retain(|&(root, _)| !block.params.contains(&narrow(root.index())));
                 }
                 // The yes arm has only one predecessor, the branch just before it.
                 if !matches!(self.ssa.blocks[i - 1].end, End::Branch(..)) {
@@ -506,36 +518,36 @@ impl<'p, 's> Scan<'p, 's> {
         // Every iteration defines the values of the loop again.
         let first = wide(self.ssa.blocks[header].params.start);
         let outside = |x: Val| x.index() < first;
-        live.values.0.retain(|&v| outside(v));
+        live.values.0.retain(|&(_, v)| outside(v));
         for i in header..=last {
             for &(v, inst) in &self.ssa.code[self.ssa.blocks[i].range()] {
                 if let Inst::Field(..) = inst
                     && v != Val::NONE
                     && self.tracked(v)
                 {
-                    live.places.insert(v);
+                    live.places.insert(self.key(v));
                     continue;
                 }
                 inst.inputs(&self.ssa.operands, |x| {
                     if self.tracked(x) && outside(x) {
-                        live.values.insert(x);
+                        live.values.insert(self.key(x));
                     }
                 });
             }
             if let End::Jump(_, args) = self.ssa.blocks[i].end {
                 for &x in self.ssa.args(args) {
                     if self.tracked(x) && outside(x) {
-                        live.values.insert(x);
+                        live.values.insert(self.key(x));
                     }
                 }
             }
         }
-        live.places.0.retain(|&p| outside(self.path(p).0));
+        live.places.0.retain(|&(root, _)| outside(root));
     }
 
     fn borrow(&mut self, v: Val) {
         if self.tracked(v) {
-            self.live.values.insert(v);
+            self.live.values.insert(self.key(v));
             if self.live.hole.is_some_and(|h| h.0 == v) {
                 self.live.hole = None;
             }
@@ -571,18 +583,19 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn take(&mut self, at: usize, v: Val, how: Use) -> bool {
         let (root, depth, item, replaced) = self.path(v);
+        let places = &self.live.places;
         let mut shared = self.found.groups[root.index() / 64].foreign & root.bit() != 0
-            || self.live.places.0.iter().any(|&x| {
-                let (other, level, ..) = self.path(x);
-                root == other && self.overlaps(v, x, depth, level)
+            || places.rooted_at(root).any(|i| {
+                let x = places.0[i].1;
+                self.overlaps(v, x, depth, self.path(x).1)
             });
-        for i in 0..self.live.values.0.len() {
+        for i in self.live.values.rooted_at(root) {
             if how == Use::Update && shared {
                 return false;
             }
-            let x = self.live.values.0[i];
-            let (other, level, ..) = self.path(x);
-            if root == other && x != replaced && self.overlaps(v, x, depth, level) {
+            let x = self.live.values.0[i].1;
+            let level = self.path(x).1;
+            if x != replaced && self.overlaps(v, x, depth, level) {
                 shared |= depth >= level;
                 if depth <= level && v != x {
                     self.share(at, x, Val::NONE);
@@ -620,7 +633,9 @@ impl<'p, 's> Scan<'p, 's> {
 
     fn instruction(&mut self, j: usize) {
         let (v, inst) = self.ssa.code[j];
-        self.live.values.remove(v);
+        if v != Val::NONE {
+            self.live.values.remove(self.key(v));
+        }
         match inst {
             Inst::Field(base, _) | Inst::Read(base, _) => {
                 let g = &mut self.found.groups[v.index() / 64];
@@ -633,7 +648,7 @@ impl<'p, 's> Scan<'p, 's> {
                 if matches!(inst, Inst::Read(..)) {
                     self.borrow(base);
                 } else if read {
-                    self.live.places.insert(v);
+                    self.live.places.insert(self.key(v));
                 }
             }
             // A new item doesn't change the length.
