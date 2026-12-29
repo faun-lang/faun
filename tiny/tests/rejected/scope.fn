@@ -1,7 +1,7 @@
-# error: unknown name s at main.fn:1:32
+# error: unknown name s at main.fn:1:31
 f(xs) -> xs.get(5) is Ok(s) | s.size() > 8
 main!(h) -> h.exit!(if f(["ab"]) then 1 else 0)
 
-# error: unknown name d at main.fn:1:46
+# error: unknown name d at main.fn:1:44
 f(n, m) -> (n.checked_sub(m) is Ok(d)) == (d > 1)
 main!(h) -> h.exit!(if f(1, 2) then 1 else 0)

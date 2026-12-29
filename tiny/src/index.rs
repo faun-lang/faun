@@ -576,7 +576,7 @@ impl<'a> Index<'a> {
                 Colon | Eq if depth != 0 => {}
                 Colon if i == 1 => (),
                 KwWhere => return None,
-                Eq | Colon | KwExpect | KwIs | KwReturn => {
+                Eq | Colon | KwExpect | KwReturn => {
                     // A constant can have a signature. Leave both to the grammar.
                     signature = signature.filter(|_| depth != 0);
                     if let Some(d) = self.defs.last_mut() {
@@ -628,9 +628,7 @@ impl<'a> Index<'a> {
             .ok()?;
         // Only effects can discard a value. The grammar distinguishes
         // a call on its own from a call somewhere in its arguments.
-        if d.matched()
-            || self.tokens[d.start()].kind == EffectIdent && self.tokens[i + 1].kind == LParen
-        {
+        if self.tokens[d.start()].kind == EffectIdent && self.tokens[i + 1].kind == LParen {
             self.defs.last_mut()?.end = 0;
         }
         Some(guard)

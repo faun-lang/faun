@@ -17,6 +17,9 @@ fn check_token_edits_against_the_full_parser() {
         "Row = {x: Nat, y: Nat} g(a, b, h) -> h(a, b) f(x) -> g.{x, y: 1} main!(h) -> h.exit!(U8.wrap(f(2).x))",
         "f(x) -> ((x << 2) ^ (x & 1)) main!(h) -> h.exit!(U8.wrap(f(2)))",
         "A : [Leaf, Node(A, A)] n(Leaf) -> 1 n(Node(x, y)) -> n(x) + n(y) main!(h) -> h.exit!(U8.wrap(n(Node(Leaf, Leaf))))",
+        "f(r) -> if r is Ok(v) & v > 1 then v else 0 main!(h) -> h.exit!(U8.wrap(f(5.checked_sub(3))))",
+        "f(xs) -> xs is ([] then 0 [x, *] then x) main!(h) -> h.exit!(U8.wrap(f([1, 2])))",
+        "R = {x: Nat, y: Nat} f({x: 1, y}) -> y f({x, *}) -> x main!(h) -> h.exit!(U8.wrap(f({x: 1, y: 2})))",
         "unused(x) -> if x then 2 else 3\nmain!(h) -> h.exit!(1)",
     ] {
         compile(seed).unwrap();
@@ -24,7 +27,7 @@ fn check_token_edits_against_the_full_parser() {
             let start = crate::wide(pair[0].start);
             for end in [start, crate::wide(pair[1].start)] {
                 for token in [
-                    "", " ", ",", "(", ")", " -> ", " else ", " + ", "x ", " = ", "|",
+                    "", " ", ",", "(", ")", " -> ", " else ", " + ", "x ", " = ", " is ", "|",
                 ] {
                     let text = format!("{}{token}{}", &seed[..start], &seed[end..]);
                     if faun_syntax::parse(&text).is_err() {

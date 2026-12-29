@@ -140,8 +140,8 @@ another argument. A constructor like `Node(left, right)` tells the index
 to send the clauses to the [matcher](src/front/cases.rs). It can leave
 the field names and the body for the checker. The checker can unpack a record and check operator
 precedence while building SSA. It uses the syntax crate's rule for when
-two operators need parentheses. Constants, type declarations, list
-patterns, `is`, early returns and signatures with type variables go
+two operators need parentheses. Constants, type declarations, early
+returns, blocks with effects and signatures with type variables go
 through the grammar. Other functions in the same file can defer their bodies.
 
 The index keeps the deferred definitions together at the start of the
@@ -180,7 +180,7 @@ location, it gets another definition number pointing to the same source.
 A single lambda supports up to 256 capture variants.
 
 The compiler uses full syntax indexing when it cannot identify boundaries,
-including some files with list patterns or type declarations. There is
+including some files with type declarations. There is
 no expression IR between the checker and SSA. Storing the shape of each
 expression didn't make builds faster than reading the tokens again. A failed
 check ends the build after syntax diagnostics.
