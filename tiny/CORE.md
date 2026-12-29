@@ -484,8 +484,10 @@ the heap needn't keep an old copy of the distances alive.
 In `if x == 0 then ys else ys.set(0, x)`, each arm gives its list to
 the join. A jump takes its arguments just as a record constructor takes
 its fields. If an arm keeps another use of the list, it marks the list
-shared. The join owns its parameter. A loop owns its state and borrows
-its captures for the entire body.
+shared. The join owns its parameter. A function that only reads values
+can borrow them through jumps. For example, `xs.get(i).ok_or([]).size()`
+can return the length without marking the chosen item. A loop owns its
+state and borrows its captures for the entire body.
 
 In `rows.update(i, .append(x))`, the update replaces the row it read at
 `i`. When the table and row are private, both can change in place.
@@ -501,11 +503,15 @@ Another owner may still reach the same list through a copy of the map.
 
 Each list, record and cell has a bit that says whether it's shared. It's clear
 in a new value. When a program stores a value that it also uses later, the
-backwards walk adds an instruction to set the bit there. At a final use it
-replaces the copy before an update with a call that copies only a shared
-list. A copy has the same items as the original, so the call marks them
-too. A prefix or concatenation can also reuse a private list when its
-items need no marks. Both operations test the bit themselves.
+backwards walk adds an instruction to set the bit there.
+
+`append`, `set` and `swap` take the original list. The low bit of the
+last argument forces a copy if the program still needs the list. Otherwise
+the operation only copies a shared list. The rest of that word tells the
+runtime where to mark each item that both lists will contain. An append
+that needs a copy allocates room for the new item at the same time.
+A prefix or concatenation can also reuse a private list when its items
+need no marks.
 
 Reading `r.items` from a shared `r` gives a shared list. The generated code
 only tests this where the program changes the list or gives it away. To know
@@ -519,14 +525,18 @@ and literals that can affect sharing. Once the pass knows the callees,
 it keeps only reads with a parent, ordered by value number. The pass
 looks up pointer layouts as needed. Four bits per value say whether
 it's a literal, reads from a parent, comes from outside the function
-or has moved.
+or has moved. For each group of 64 values the pass knows where its
+reads end. Counting the remaining read bits locates a value's parent
+in the index.
 
 When a value changes hands, the walk follows its reads back to their
 root. Two paths from the same root can overlap if one is a prefix of
 the other. Different fields separate two paths. Two list indices might
 be equal. If the program gives away `solver` and keeps `solver.clauses`,
 the walk marks the field shared. It can stop following a field when it
-reaches the block parameter that owns it.
+reaches the block parameter that owns it. Repeated uses of a record
+field can share one SSA value when the builder finds the same read in
+the last 16 instructions of the current block.
 
 A function can take a parameter or only read it. The pass decides this for a
 function after the functions that it calls. In a cycle, it assumes that one of
