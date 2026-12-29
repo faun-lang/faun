@@ -275,3 +275,10 @@ main!(h) -> h.exit!(keep(3, False))
 keep : a -> a where a.add : a -> a
 keep(x) -> x
 main!(h) -> h.exit!(keep(3))
+
+# error: an anonymous record has no order
+main!(h) -> (
+  a = {before: 2, after: 1}
+  b = {after: 2, before: 1}
+  h.exit!(if a < b then 1 else 0)
+)
