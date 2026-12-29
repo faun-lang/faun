@@ -1,0 +1,464 @@
+fn write_to(file, bytes, size) {
+    while size {
+        n = call(WRITE, file, bytes, size, 0);
+        if n == INTERRUPTED { continue; }
+        if slt(n, 1) { return 1; }
+        bytes = bytes + n;
+        size = size - n;
+    }
+    return 0;
+}
+
+fn flush() {
+    size = load(heap + 1288);
+    store(heap + 1288, 0);
+    if write_to(1, heap + OUTPUT, size) { failed(); }
+}
+
+fn write_all(bytes, size) {
+    used = load(heap + 1288);
+    if size > OUTPUT_MAX - used {
+        flush();
+        if size > OUTPUT_MAX {
+            if write_to(1, bytes, size) { failed(); }
+            return 0;
+        }
+        used = 0;
+    }
+    copy(heap + OUTPUT + used, bytes, size);
+    store(heap + 1288, used + size);
+}
+
+fn write_bytes(text) {
+    return write_all(text + 8, load(text));
+}
+
+fn report_error(text) {
+    return 1 + write_to(2, text + 8, load(text));
+}
+
+fn print_word(word) {
+    end = stack(24) + 24;
+    at = write_word(end, word);
+    return write_all(at, end - at);
+}
+
+fn print_int(number) {
+    buffer = stack(40);
+    at = write_number(number, buffer);
+    status = write_all(at, load(buffer) - at);
+    scratch = load(buffer + 8);
+    if scratch { discard(scratch); }
+    return status;
+}
+
+fn number_text(number, exact) {
+    buffer = stack(40);
+    if exact {
+        at = write_number(number, buffer);
+        end = load(buffer);
+        scratch = load(buffer + 8);
+    } else {
+        end = buffer + 40;
+        at = write_word(end, number);
+        scratch = 0;
+    }
+    text = copy_range(at, end - at, 1);
+    if scratch { discard(scratch); }
+    return text;
+}
+
+# The digits start with the units. Round a tie to an even digit.
+fn round_digits(digits, n, first) {
+    last = load8(digits + first - 1);
+    if last < 5 { return n; }
+    if last == 5 {
+        up = 0;
+        if first < n { up = load8(digits + first) & 1; }
+        i = 0;
+        while i < first - 1 {
+            up = up | load8(digits + i);
+            i = i + 1;
+        }
+        if !up { return n; }
+    }
+    while first < n {
+        d = load8(digits + first) + 1;
+        if d < 10 {
+            store8(digits + first, d);
+            return n;
+        }
+        store8(digits + first, 0);
+        first = first + 1;
+    }
+    store8(digits + n, 1);
+    return n + 1;
+}
+
+# Multiply the significand by powers of 2, or by powers of 5 and
+# move the decimal point. Even 2^53 * 5^1074 fits in 768 digits.
+fn write_fixed(at, bits, places) {
+    significand = bits & 0xfffffffffffff;
+    exponent = (bits >> 52) & 2047;
+    if exponent == 2047 {
+        if significand {
+            store16(at - 3, 0x614e);
+            store8(at - 1, 78);
+            return at - 3;
+        }
+        at = at - 8;
+        store(at, 0x7974696e69666e49);
+    } else {
+        if exponent { significand = significand | 0x10000000000000; }
+        else { exponent = 1; }
+        digits = stack(776);
+        n = 0;
+        while 1 {
+            store8(digits + n, significand % 10);
+            n = n + 1;
+            significand = significand / 10;
+            if !significand { break; }
+        }
+        first = -places;
+        if exponent < 1075 {
+            exponent = 1075 - exponent;
+            first = first + exponent;
+            factor = 5;
+        } else {
+            exponent = exponent - 1075;
+            factor = 2;
+        }
+        while exponent {
+            carry = 0;
+            i = 0;
+            while i < n {
+                carry = carry + load8(digits + i) * factor;
+                store8(digits + i, carry % 10);
+                carry = carry / 10;
+                i = i + 1;
+            }
+            if carry {
+                store8(digits + n, carry);
+                n = n + 1;
+            }
+            exponent = exponent - 1;
+        }
+        if (first != 0) & (first <= n) { n = round_digits(digits, n, first); }
+        i = 0;
+        while slt(first + i, n) | (i <= places) {
+            if (i == places) & (i != 0) {
+                at = at - 1;
+                store8(at, 46);
+            }
+            digit = 0;
+            if first + i < n { digit = load8(digits + first + i); }
+            at = at - 1;
+            store8(at, 48 + digit);
+            i = i + 1;
+        }
+    }
+    if bits >> 63 {
+        at = at - 1;
+        store8(at, 45);
+    }
+    return at;
+}
+
+# Up to 309 integral digits and 255 decimal places, a point and a sign.
+fn print_fixed(bits, places) {
+    end = stack(568) + 568;
+    at = write_fixed(end, bits, places);
+    return write_all(at, end - at);
+}
+
+fn fixed_text(bits, places) {
+    end = stack(568) + 568;
+    at = write_fixed(end, bits, places);
+    return copy_range(at, end - at, 1);
+}
+
+# Compiled code has already compared everything except NaNs and zeros.
+fn compare_f64(a, b) {
+    nan_a = (a << 1) > 0xffe0000000000000;
+    nan_b = (b << 1) > 0xffe0000000000000;
+    if nan_a | nan_b { return 1 + nan_a - nan_b; }
+    if a == b { return 1; }
+    if a >> 63 { return 0; }
+    return 2;
+}
+
+fn integer_part(bits, fallback, is_natural) {
+    exponent = (bits >> 52) & 2047;
+    if exponent == 2047 { return fallback; }
+    if exponent < 1023 { return 0; }
+    n = (bits & 0xfffffffffffff) | 0x10000000000000;
+    if exponent < 1075 { n = n >> (1075 - exponent); }
+    if bits >> 63 {
+        if is_natural { return fallback; }
+        n = -n;
+    }
+    if exponent <= 1075 { return n; }
+    if exponent < 1084 { return n << (exponent - 1075); }
+    return exact_shl(n, exponent - 1075);
+}
+
+fn arg_nat(index, fallback) {
+    if index >= load(heap) { return fallback; }
+    text = load(load(heap + 8) + index * 8);
+    if load8(text) == 43 { text = text + 1; }
+    length = 0;
+    number = 0;
+    while 1 {
+        digit = load8(text + length) - 48;
+        if digit > 9 { return fallback; }
+        number = number * 10 + digit;
+        length = length + 1;
+        if !load8(text + length) { break; }
+    }
+    if length > 18 { return parse_digits(text, length); }
+    return number;
+}
+
+fn from_ascii(text, fallback) {
+    n = load(text);
+    i = 0;
+    while i < n {
+        if load8(text + 8 + i) >= 128 {
+            text = fallback;
+            break;
+        }
+        i = i + 1;
+    }
+    hold(text);
+    return text;
+}
+
+fn hex_digit(digit) {
+    if digit < 10 { return digit + 48; }
+    return digit + 87;
+}
+
+fn hex_text(bytes) {
+    n = load(bytes);
+    text = array(2 * n, 1);
+    i = 0;
+    while i < n {
+        byte = load8(bytes + 8 + i);
+        store8(text + 8 + 2 * i, hex_digit(byte >> 4));
+        store8(text + 9 + 2 * i, hex_digit(byte & 15));
+        i = i + 1;
+    }
+    return text;
+}
+
+# Keep empty parts, including the last.
+fn split_text(text, separator) {
+    n = load(text);
+    m = load(separator);
+    parts = array(n + 1, 8);
+    count = 0;
+    start = 0;
+    at = 0;
+    while 1 {
+        more = (m != 0) & (at + m <= n);
+        if more {
+            i = 0;
+            while i < m {
+                if load8(text + 8 + at + i) != load8(separator + 8 + i) { break; }
+                i = i + 1;
+            }
+            if i < m {
+                at = at + 1;
+                continue;
+            }
+        } else { at = n; }
+        part = copy_range(text + 8 + start, at - start, 1);
+        count = count + 1;
+        store(parts + 8 * count, part);
+        if !more { break; }
+        start = at + m;
+        at = start;
+    }
+    store(parts, count);
+    return parts;
+}
+
+# Darwin kernels before 24.4 ignore O_RESOLVE_BENEATH.
+fn resolves_beneath() {
+    name = stack(8);
+    store(name, 0x200000001);
+    size = stack(8);
+    store(size, 64);
+    release = stack(64);
+    if call(202, name, 2, release, size) { return 0; }
+    if load(size) < 5 { return 0; }
+    if load8(release + 2) != 46 { return 0; }
+    major = (load8(release) - 48) * 10 + load8(release + 1) - 48;
+    if major != 24 { return major > 24; }
+    return (load8(release + 3) >= 52) | (load8(release + 4) - 48 <= 9);
+}
+
+# Like path in calls.fn, count the components before following links.
+fn relative_path(path) {
+    if load8(path) == 47 { return 0; }
+    depth = 0;
+    while load8(path) {
+        end = path;
+        while load8(end) {
+            if load8(end) == 47 { break; }
+            end = end + 1;
+        }
+        length = end - path;
+        if (length == 2) & (load16(path) == 0x2e2e) {
+            if !depth { return 0; }
+            depth = depth - 1;
+        } else if (length != 0) & ((length != 1) | (load8(path) != 46)) {
+            depth = depth + 1;
+        }
+        path = end + (load8(end) != 0);
+    }
+    return 1;
+}
+
+fn open_input(path) {
+    if MACOS {
+        if !relative_path(path) { return -1; }
+        if !resolves_beneath() { return -1; }
+    }
+    how = stack(24);
+    if !MACOS {
+        store(how, 0x80000);  # O_CLOEXEC
+        store(how + 8, 0);
+        store(how + 16, 8);   # RESOLVE_BENEATH
+    }
+    attempts = 9;
+    while 1 {
+        if MACOS {
+            file = call(5, path, 0x1001000, 0, 0);
+        } else {
+            file = call(437, -100, path, how, 24);
+        }
+        attempts = attempts - 1;
+        if !attempts { return file; }
+        if (file != INTERRUPTED) & (file != AGAIN) { return file; }
+    }
+}
+
+# A stream holds the mode, two positions, 8192 bytes and a file descriptor.
+fn open_read(path, input) {
+    n = load(path);
+    if n >= 8192 { return 0; }
+    bytes = input + 24;
+    i = 0;
+    while i < n {
+        byte = load8(path + 8 + i);
+        if !byte { return 0; }
+        store8(bytes + i, byte);
+        i = i + 1;
+    }
+    store8(bytes + n, 0);
+    file = open_input(bytes);
+    store(input + 8216, file);
+    return !slt(file, 0);
+}
+
+fn close_read(input) {
+    file = load(input + 8216);
+    store(input + 8216, -1);
+    return !call(CLOSE, file, 0, 0, 0);
+}
+
+# The leading byte sets the length. The second rules out overlong
+# encodings, surrogate code points and values above U+10FFFF.
+fn valid_utf8(at, end) {
+    while at < end {
+        first = load8(at);
+        at = at + 1;
+        if first < 128 { continue; }
+        if (first < 0xc2) | (first > 0xf4) { return 0; }
+        limit = at + 1 + (first >= 0xe0) + (first >= 0xf0);
+        if limit > end { return 0; }
+        second = load8(at);
+        if (first == 0xe0) & (second < 0xa0) { return 0; }
+        if (first == 0xed) & (second >= 0xa0) { return 0; }
+        if (first == 0xf0) & (second < 0x90) { return 0; }
+        if (first == 0xf4) & (second >= 0x90) { return 0; }
+        while at < limit {
+            if load8(at) >> 6 != 2 { return 0; }
+            at = at + 1;
+        }
+    }
+    return 1;
+}
+
+fn utf8(text) {
+    if valid_utf8(text + 8, text + 8 + load(text)) { return text; }
+    discard(text);
+    return -1;
+}
+
+fn arg_text(index) {
+    if index >= load(heap) { return -1; }
+    text = load(load(heap + 8) + index * 8);
+    length = 0;
+    while load8(text + length) { length = length + 1; }
+    return utf8(copy_range(text, length, 1));
+}
+
+# Mode 0 reads bytes or exits, 1 and 2 read bytes and UTF-8 or return
+# an error. The original buffer length means one line at a time.
+fn read_all(input, mode) {
+    store(input, mode);
+    return read_line(input);
+}
+
+fn read_line(input) {
+    mode = load(input);
+    bytes = input + 24;
+    line = array(0, 1);
+    while 1 {
+        start = load(input + 8);
+        limit = load(input + 16);
+        if start == limit {
+            flush();
+            n = call(READ, load(input + 8216), bytes, 8192, 0);
+            if n == INTERRUPTED { continue; }
+            if slt(n, 0) {
+                if !mode { failed(); }
+                discard(line);
+                return -1;
+            }
+            if !n {
+                if mode < 2 { return line; }
+                if (mode > 2) & !load(line) {
+                    discard(line);
+                    return 0;
+                }
+                break;
+            }
+            start = 0;
+            limit = n;
+            store(input + 16, n);
+        }
+        end = limit;
+        if mode > 2 {
+            end = start;
+            while end < limit {
+                if load8(bytes + end) == 10 { break; }
+                end = end + 1;
+            }
+        }
+        size = load(line);
+        line = grow(line, end - start, 0, 1);
+        copy(line + 8 + size, bytes + start, end - start);
+        store(input + 8, end + (end < limit));
+        if end < limit {
+            size = load(line);
+            if size {
+                if load8(line + 7 + size) == 13 { store(line, size - 1); }
+            }
+            break;
+        }
+    }
+    return utf8(line);
+}
