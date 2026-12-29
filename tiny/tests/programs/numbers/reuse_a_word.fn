@@ -1,0 +1,9 @@
+low : U16 -> U16
+low(x) -> x
+main!(host) -> (
+  x = 6000
+  host.println!("${low(x)}")
+  y = x + x - 1
+  host.println!("${y} ${low(y / 7)} ${y % 1000} ${x > 300} ${x << 1}")
+  host.exit!(0)
+)

@@ -1,0 +1,10 @@
+set_second(xs) -> xs.set(1, 9)
+
+main!(host) -> (
+  xs = List.range(3)
+  host.println!("${xs.set(1, 9)} ${xs.set(5, 9)}")
+  host.println!("${xs.append(7)} ${xs.swap(0, 2)}")
+  host.println!("${xs.update(1, .add(5))} ${xs}")
+  host.println!("${set_second(xs)} ${set_second([1, 2])}")
+  host.exit!(0)
+)

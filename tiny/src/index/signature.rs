@@ -744,20 +744,17 @@ impl<'a> Index<'a> {
         def: &mut Def,
     ) -> Option<&'b [TypeId]> {
         let mut args = &tree[sig.ty.parameters];
-        // A terminal effect takes the host by name and returns the exit code.
+        // An effect takes the host by name. One that returns `[]` gives the exit code.
         if sig.ty.arrow() == ast::Arrow::Effect {
             let (&host, rest) = args.split_first()?;
             let (name, params) = named(self.source, tree[host])?;
             (params.is_empty() && self.prelude.host == Some(name)).then_some(())?;
-            let ast::Type::Variants {
-                constructors,
-                open: false,
-                ..
-            } = tree[sig.ty.result]
-            else {
-                return None;
-            };
-            (constructors.is_empty() && sig.constraints.is_empty()).then_some(())?;
+            sig.constraints.is_empty().then_some(())?;
+            let ends = matches!(tree[sig.ty.result], ast::Type::Variants {
+                constructors, open: false, ..
+            } if constructors.is_empty());
+            def.patterns |= super::HOST;
+            def.patterns |= u8::from(!ends) * super::RETURNS;
             args = rest;
             def.arity = args.len().try_into().ok()?;
         }
@@ -773,7 +770,7 @@ impl<'a> Index<'a> {
         let start = self.signatures.len();
         let tree = batch.tree;
         let args = self.parameters_for(tree, sig, def)?;
-        let terminal = sig.ty.arrow() == ast::Arrow::Effect;
+        let terminal = sig.ty.arrow() == ast::Arrow::Effect && !def.returns();
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));
         let vars = &mut batch.vars;

@@ -384,9 +384,13 @@ impl Front<'_, '_> {
     // Check the call but discard it before ownership counts its tree arguments.
     // An earlier binding can also name the last call, as in x = f(y), _ = x.
     fn discard_call(&mut self, first: usize, result: Val) {
-        let code = &mut self.ssa.edit().code;
-        if code.len() > first && matches!(code.last(), Some((v, Inst::Call(..))) if *v == result) {
-            code.pop();
+        let code = &self.ssa.ssa().code;
+        if code.len() > first
+            && let Some(&(v, Inst::Call(f, _))) = code.last()
+            && v == result
+            && !self.definition(self.instances[f.index()].def).1.returns()
+        {
+            self.ssa.edit().code.pop();
         }
     }
 }
