@@ -49,36 +49,22 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
         time,
         args,
     } = invocation;
-    match command {
-        Command::Build => build(target, source, output, time),
-        Command::Run => {
-            let (path, text) = read(source)?;
-            let mut emitter = modules::load(&path, &text)?.compile(target)?;
-            image::run(&image::name(&path), emitter.finish(), &args)
-        }
-        Command::Check => {
-            let (path, text) = read(source)?;
-            modules::load(&path, &text)?.compile(&Unwritten)?;
-            print(format_args!("checked {}\n", path.display()))
-        }
-    }
-}
-
-fn build(
-    target: &dyn Target,
-    source: PathBuf,
-    output: Option<PathBuf>,
-    time: bool,
-) -> Result<ExitCode> {
     let start = Instant::now();
     let (source, text) = read(source)?;
     let read = start.elapsed();
     let package = modules::load(&source, &text)?;
     let loaded = start.elapsed();
+    if command == Command::Check {
+        modules::check(&package.index()?, &mut Unwritten)?;
+        return print(format_args!("checked {}\n", source.display()));
+    }
     let mut emitter = package.compile(target)?;
     let compiled = start.elapsed();
     let image = emitter.finish();
     let finished = start.elapsed();
+    if command == Command::Run {
+        return image::run(&image::name(&source), image, &args);
+    }
     let output = output.unwrap_or_else(|| image::name(&source).into());
     image::write(&source, &output, image)?;
     if time {
@@ -88,6 +74,7 @@ fn build(
 }
 
 /// Prints how long each stage took, from the times at which they ended.
+#[cold]
 fn report_times(ends: [Duration; 5]) {
     let mut start = Duration::ZERO;
     for (stage, end) in ["read", "load", "compile", "finish", "write"]
@@ -123,16 +110,6 @@ fn read(mut path: PathBuf) -> Result<(PathBuf, String)> {
 /// Checks a program without writing an executable.
 struct Unwritten;
 
-impl Target for Unwritten {
-    fn name(&self) -> &'static str {
-        "none"
-    }
-
-    fn begin(&self, _: usize) -> Box<dyn Emitter> {
-        Box::new(Self)
-    }
-}
-
 impl Emitter for Unwritten {
     fn function(&mut self, _: FunId, _: &Ssa) {}
 
@@ -151,6 +128,7 @@ fn print(text: impl Display) -> Result<ExitCode> {
     }
 }
 
+#[cold]
 fn report_error(error: &Diagnostic) {
     if colors(&io::stderr()) {
         report(format_args!("{}\n", error.colored(highlight)));

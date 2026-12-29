@@ -74,8 +74,11 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
 }
 
 impl<'a> Package<'a> {
-    pub(super) fn compile(&self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
-        compile(&self.index()?, target)
+    pub(super) fn compile(self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
+        let files = self.index()?;
+        let mut emitter = target.begin(entry(&files).source.len());
+        check(&files, &mut *emitter)?;
+        Ok(emitter)
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
@@ -430,12 +433,6 @@ impl<'a> Package<'a> {
         }
         Ok(())
     }
-}
-
-fn compile(files: &[Index<'_>], target: &dyn Target) -> Result<Box<dyn Emitter>> {
-    let mut emitter = target.begin(entry(files).source.len());
-    check(files, &mut *emitter)?;
-    Ok(emitter)
 }
 
 /// The file that declares `main!`. It follows all the others.
