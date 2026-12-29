@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 7
+Row = {items: List(Nat)}
+extend : (Row, Bool) -> (List(Nat), Nat)
+extend(row, keep) -> (
+  xs = if keep then row.items else List.repeat(5, 2)
+  ys = xs.append(9)
+  (ys, xs.size())
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  items = List.repeat(3, n)
+  row = {items}
+  (ys, size) = extend(row, n != 1)
+  "${size} ${ys.size()} ${items.size()} ${ys.sum()} ${items.sum()}"
+))
