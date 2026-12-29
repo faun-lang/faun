@@ -1,0 +1,14 @@
+Row = {count: Nat, delta: Int}
+
+read(row) -> row.delta
+
+natural : Nat -> Nat
+natural(n) -> read({count: n, delta: 3}) - n
+
+signed : Nat -> Int
+signed(n) -> read({count: n, delta: 3}) - Int.of_nat(n)
+
+main!(host) -> (
+  host.println!("${natural(5)} ${signed(5)}")
+  host.exit!(0)
+)

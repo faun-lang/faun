@@ -214,7 +214,12 @@ impl Front<'_, '_> {
             }
             return self.types.fix(t);
         }
+        // An unsigned parameter can use the record's field types directly.
+        // Only a signature requires the numerals to take the declared types.
         let link = if Types::is_open(t) {
+            if expected == NUM {
+                return Some(t);
+            }
             t
         } else if inner(t).is_some() {
             self.types.root(self.link(v))
