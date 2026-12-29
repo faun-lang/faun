@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 7
+# Only the last component is read after the loop. The others reach it later.
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (_, once) = n.times((7, 5), |(a, _)| (n, a))
+  (_, _, twice) = n.times((1, 2, 3), |(a, b, _)| (n + 9, a, b))
+  (last, _, _) = n.times((4, 5, 6), |(_, b, c)| (c, n, b))
+  "${once} ${twice} ${last}"
+))
