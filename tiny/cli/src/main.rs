@@ -3,6 +3,19 @@ use faun_tiny_aarch64::{Aarch64Linux, Aarch64Macos};
 use faun_tiny_x86_64::X86_64Linux;
 use std::process::ExitCode;
 
+const LINUX: X86_64Linux = {
+    use faun_tiny_x86_64::Helper;
+    X86_64Linux(include!(concat!(env!("OUT_DIR"), "/x86_64-linux.rs")))
+};
+#[expect(clippy::unreadable_literal, reason = "generated instructions")]
+const ARM: (Aarch64Macos, Aarch64Linux) = {
+    use faun_tiny_aarch64::Helper;
+    (
+        Aarch64Macos(include!(concat!(env!("OUT_DIR"), "/aarch64-macos.rs"))),
+        Aarch64Linux(include!(concat!(env!("OUT_DIR"), "/aarch64-linux.rs"))),
+    )
+};
+
 /// The allocator of musl maps and unmaps memory dozens of times to build a
 /// small program. This one asks for a few larger pieces and reuses them.
 #[cfg(target_os = "linux")]
@@ -10,5 +23,5 @@ use std::process::ExitCode;
 static HEAP: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
 fn main() -> ExitCode {
-    faun_tiny::cli::main(&[&X86_64Linux, &Aarch64Macos, &Aarch64Linux])
+    faun_tiny::cli::main(&[&LINUX, &ARM.0, &ARM.1])
 }

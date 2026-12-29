@@ -798,7 +798,7 @@ each function writes, and assumes an unknown function writes them all.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
 
-### Generating helpers on demand
+### Copying helpers on demand
 
 The [list operations](targets/runtime/lists.ops), [heap](targets/runtime/heap.ops),
 [integer arithmetic](targets/runtime/big.ops), [text and I/O](targets/runtime/text.ops)
@@ -813,13 +813,14 @@ and assigns slots to locals and expression results. Two values can use the
 same slot if they never need it at the same time. Helpers can use
 the argument registers for values that die before the next call.
 A fatal error ends the path, so no value needs saving across it.
-The compiler contains [these operations](targets/runtime/steps.rs)
-and no prebuilt target code.
+Then the [emitter encodes](targets/primitives.rs) these
+[operations](targets/runtime/steps.rs) for each target. Helpers and Faun functions
+use the [same operators](src/binary.rs), argument moves, result registers
+and instructions for loads and stores. The compiler contains the
+code of each helper and the positions of its calls.
 
-When the [emitter](targets/primitives.rs) finds a call to a helper, it
-writes that helper once. Both helpers and Faun functions use the
-[same operators](src/binary.rs), argument moves, result registers and
-instructions for loads and stores. The helper can add calls to the list the emitter is
+When a program calls a helper, the [emitter copies](targets/link.rs) that
+helper into the image once. The calls in the helper join the list that the emitter is
 working through. For example, growing a list can require allocation,
 and allocation can require a system call. The emitter patches the calls
 in the image. It writes no object files and invokes no external tools.
