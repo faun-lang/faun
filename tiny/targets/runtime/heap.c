@@ -27,7 +27,7 @@ static inline u64 *reserve(Heap *h, u64 count) {
 }
 
 // Free slots of one size link through their second word.
-COLD void refill(Heap *h, u64 size) {
+QUICK __attribute__((noinline)) void refill(Heap *h, u64 size) {
   u64 *start = reserve(h, 511), *next = NULL;
   h->cursor = start + 512;
   for (u64 at = 4096; at >= size;) {
@@ -42,7 +42,8 @@ COLD void refill(Heap *h, u64 size) {
 
 static inline u64 *take(Heap *h, u64 first, u64 size, u64 kind) {
   u64 *slot;
-  if (size <= SMALL_MAX) {
+  // A record has at most 64 fields, one per bit in its mask.
+  if (kind == RECORD || size <= SMALL_MAX) {
     u64 **slots = &h->slots[size / 8];
     if (__builtin_expect(!*slots, 0)) refill(h, size);
     slot = *slots;
@@ -113,10 +114,9 @@ static inline u64 *decrement(u64 *value, u64 *dead) {
   return value;
 }
 
-QUICK void drop(Heap *h, u64 *value) {
-  u64 *dead = decrement(value, NULL);
+QUICK __attribute__((noinline)) void release(Heap *h, u64 *dead) {
   while (dead) {
-    value = dead;
+    u64 *value = dead;
     u64 header = value[-1];
     dead = (u64 *)(header << 2 >> 2);
     if (header >> 62 == 1) {
@@ -128,6 +128,10 @@ QUICK void drop(Heap *h, u64 *value) {
     }
     discard(h, value);
   }
+}
+
+QUICK void drop(Heap *h, u64 *value) {
+  if (decrement(value, NULL)) release(h, value);
 }
 
 // A constant keeps its claim until the program exits.
