@@ -506,11 +506,16 @@ what is still in use, the pass follows each value back to the parameter, field
 and item that it came from. An update that replaces the item it has just read
 moves that item without marking it.
 
-The walk keeps the instruction number for each field and item. For
-`solver.clauses[i]` it follows the read of item `i` to the field read and
-then to `solver`. At a join, the incoming jumps say which values a
-parameter can borrow. Each block saves its live value numbers in a
-single buffer shared by the function.
+For `solver.clauses[i]`, the builder saves the instruction numbers of
+the field read and the item read. The same index lists calls, globals
+and literals that can affect sharing. Once the types are known, the
+walk starts each pointer as a private root and uses the index to find
+the exceptions.
+
+The builder keeps the blocks that jump to a join together in a second
+list. A parameter that borrows its input points at the first block in
+that group. The walk can follow the jump arguments even if a later
+rewrite changed them. A loop always owns its state.
 
 A function can take a parameter or only read it. The pass decides this for a
 function after the functions that it calls. In a cycle, it assumes that one of
