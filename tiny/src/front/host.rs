@@ -91,7 +91,7 @@ impl<'a> Front<'a, '_> {
         let zero = self.ssa.int(0);
         let (header, i) = self.ssa.loop_start(length, zero, []);
         let x = self.read((v, t), i)?;
-        self.apply(&[x], next)?;
+        self.apply_as(&[x], next, faun_syntax::ast::Arrow::Effect)?;
         self.end_args()?;
         self.ssa.loop_end(header, i, []);
         self.construct_tuple(&[])

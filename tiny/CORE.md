@@ -159,6 +159,11 @@ name might introduce a binding. Only call heads are checked there.
 An ignored lambda sends its enclosing body back through the grammar for
 syntax checks. Its argument types can remain unknown.
 
+In an inlined callback the frame holds its arrow. A step of `map` or `fold`
+has a pure arrow. Only `each!` and `try_each!` give their steps an effect
+arrow. An inner `map` therefore can't call `host.println!` even inside
+`each!`. The outer arrow is restored after the step.
+
 A lambda that captures locals passes their values as extra arguments.
 Only lambdas passed as arguments get an entry in the closure table.
 Each entry points into one array of captured names and types. The checker

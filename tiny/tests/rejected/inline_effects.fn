@@ -1,0 +1,23 @@
+# error: effect in a pure callback at main.fn:2:26
+main!(host) -> (
+  _ = [1, 2].map(|x| host.println!("${x}"))
+  host.exit!(0)
+)
+
+# error: effect in a pure callback at main.fn:2:39
+main!(host) -> (
+  [1, 2].each!(|x| [2, 3].map(|y| host.println!("${x + y}")))
+  host.exit!(0)
+)
+
+# error: effect in a pure callback at main.fn:2:35
+main!(host) -> (
+  _ = [1, 2].map(|x| [2, 3].each!(|y| x + y))
+  host.exit!(0)
+)
+
+# error: effect in a pure callback at main.fn:2:37
+main!(host) -> (
+  _ = [1, 2].fold(0, |n, x| n + host.args!().size() * x)
+  host.exit!(0)
+)

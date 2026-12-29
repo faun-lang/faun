@@ -10,6 +10,7 @@ use crate::ssa::{Bin, BlockId, Host, Inst, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
 use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
+use faun_syntax::ast::Arrow;
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
 };
@@ -874,7 +875,8 @@ impl Front<'_, '_> {
         match op {
             Times => self.apply(&[acc], next),
             FoldRight => self.apply(&[x, acc], next),
-            SortOn | TryEach | FlatMap | Attempt => self.apply(&[x], next),
+            TryEach => self.apply_as(&[x], next, Arrow::Effect),
+            SortOn | FlatMap | Attempt => self.apply(&[x], next),
             _ => self.apply(&[acc, x], next),
         }
     }
@@ -1462,12 +1464,24 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
+        self.apply_as(args, next, Arrow::Pure)
+    }
+
+    pub(super) fn apply_as<const N: usize>(
+        &mut self,
+        args: &[Value; N],
+        next: u16,
+        arrow: Arrow,
+    ) -> Option<Value> {
+        if arrow == Arrow::Effect {
+            self.allow_effect()?;
+        }
         let outer = std::mem::take(&mut self.attempts);
         // What a step reads doesn't hold after the loop.
         let known = self.known.len();
-        self.frame.inline += 1;
+        let previous = self.frame.inline.replace(arrow);
         let value = self.applied(args, next)?;
-        self.frame.inline -= 1;
+        self.frame.inline = previous;
         self.known.truncate(known);
         self.attempted(value, outer)
     }

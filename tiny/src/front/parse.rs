@@ -843,12 +843,20 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    pub(super) fn allow_effect(&mut self) -> Option<()> {
+        if self.frame.inline == Some(faun_syntax::ast::Arrow::Pure) || self.frame.host.is_none() {
+            return self.types.fail("effect in a pure callback");
+        }
+        Some(())
+    }
+
     fn name(&mut self, next: u16) -> Option<Value> {
         let name = self.take(Ident)?;
         if self.frame.id == 0 && name == "args" && self.frame.host.is_none() {
             return self.arguments(next);
         }
         if self.frame.host == Some(name) {
+            self.allow_effect()?;
             let file = self.frame.file;
             let field = file.tokens.get(self.frame.at + 1)?.text(file.source);
             if field == "stdin" {
@@ -961,10 +969,12 @@ impl<'a> Front<'a, '_> {
         let file = self.frame.file;
         // A pattern can bind more names in the body. A call's head is a use
         // even when the surrounding expression introduces a name.
-        let patterns = tokens
-            .get(body..)?
-            .iter()
-            .any(|t| matches!(t.kind, Kind::Eq | Kind::KwIs | Kind::LBrace | Bar));
+        let inner = tokens.get(body..)?;
+        let patterns = std::cell::LazyCell::new(|| {
+            inner
+                .iter()
+                .any(|t| matches!(t.kind, Kind::Eq | Kind::KwIs | Kind::LBrace | Bar))
+        });
         let mentions = |part: &[Token], name| {
             part.iter()
                 .any(|t| t.kind == Ident && t.text(file.source) == name)
@@ -982,12 +992,13 @@ impl<'a> Front<'a, '_> {
                 if !self.environment[start..].iter().any(|&(n, _)| n == name) {
                     self.capture_local(name, arg, v)?;
                 }
-            } else if (!patterns || tokens.get(i + 1).is_some_and(|t| t.kind == CallParen))
-                && !file.in_library()
+            } else if !file.in_library()
                 && self.frame.host != Some(name)
                 && !mentions(&tokens[..body], name)
                 && file.find(self.frame.at, name).is_none()
-                && !(patterns && mentions(&tokens[body..i], name))
+                && (!*patterns
+                    || tokens.get(i + 1).is_some_and(|t| t.kind == CallParen)
+                        && !mentions(&tokens[body..i], name))
             {
                 self.frame.at += i + 1;
                 return self.types.fail(format!("unknown name {name}"));

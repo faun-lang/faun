@@ -299,14 +299,18 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    /// `Ok(value)` or `Error(error)`, after its name.
-    pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
-        self.eat(CallParen)?;
-        let expected = if self.frame.inline > 0 {
+    fn return_type(&mut self) -> Ty {
+        if self.frame.inline.is_some() {
             FAILED
         } else {
             self.types.root(self.instances[self.frame.id].result)
-        };
+        }
+    }
+
+    /// `Ok(value)` or `Error(error)`, after its name.
+    pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
+        self.eat(CallParen)?;
+        let expected = self.return_type();
         let wanted = self.wanted(expected);
         if !ok {
             let error = self.written_error(next)?;
@@ -328,7 +332,7 @@ impl<'a> Front<'a, '_> {
             self.set_errors(none.0, Some(0));
             return self.tuple(&[value, (none.0, b)]);
         }
-        if self.frame.inline == 0 && self.error_has_value(self.frame.id) {
+        if self.frame.inline.is_none() && self.error_has_value(self.frame.id) {
             self.valued = true;
             let value = self.boxed(value)?;
             let value = self.succeed(value, FAILED)?;
@@ -460,10 +464,7 @@ impl<'a> Front<'a, '_> {
         self.check(test, &mut failed);
         let passed = self.ssa.exit([]);
         self.otherwise(&failed)?;
-        let expected = match self.frame.inline {
-            0 => self.types.root(self.instances[self.frame.id].result),
-            _ => FAILED,
-        };
+        let expected = self.return_type();
         if let Some(error) = error {
             self.leave(error, attempts.exits.get_or_insert_default())?;
         } else if let Some(union) = self.wanted_union(expected) {
