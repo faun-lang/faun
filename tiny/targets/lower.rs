@@ -8,7 +8,7 @@ use steps::{HEAP_SLOT, Op, Step};
 
 fn main() {
     println!("cargo:rerun-if-changed=../runtime");
-    println!("cargo:rerun-if-changed=../assemble.rs");
+    println!("cargo:rerun-if-changed=../lower.rs");
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
     let mut source = String::new();
     for name in ["system", "heap", "lists", "big", "text"] {
@@ -674,11 +674,7 @@ impl Parser<'_> {
             )
             .unwrap();
             for name in names.split_whitespace() {
-                let mut variant = String::new();
-                for part in name.split('_') {
-                    variant.push_str(&part[..1].to_ascii_uppercase());
-                    variant.push_str(&part[1..]);
-                }
+                let variant = camel_case(name);
                 let target = match (kind, name) {
                     ("Host", "array") => "new_array".to_owned(),
                     ("Own", "nat_sub") => "natural_sub".to_owned(),
@@ -697,4 +693,13 @@ impl Parser<'_> {
         }
         out
     }
+}
+
+fn camel_case(name: &str) -> String {
+    let mut variant = String::new();
+    for part in name.split('_') {
+        variant.push_str(&part[..1].to_ascii_uppercase());
+        variant.push_str(&part[1..]);
+    }
+    variant
 }

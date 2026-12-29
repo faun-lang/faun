@@ -34,6 +34,8 @@ pub(crate) struct Builder {
     pub(crate) loops: u32,
     /// Whether a pattern names the end of a list.
     pub(crate) suffixes: bool,
+    /// A partial line in this function may still need to be flushed.
+    pub(crate) printing: bool,
 }
 
 #[derive(Debug)]
@@ -97,6 +99,7 @@ impl Builder {
         self.arithmetic = 0;
         self.loops = 0;
         self.suffixes = false;
+        self.printing = false;
         self.start();
     }
 

@@ -115,13 +115,17 @@ impl<'a> Front<'a, '_> {
             }
             _ => false,
         };
-        if !self.frame.printing && !parts && matches!(op, Op::Print | Op::Println) {
+        if self.frame.id == 0
+            && !self.ssa.printing
+            && !parts
+            && matches!(op, Op::Print | Op::Println)
+        {
             let text = self.typed(TEXT, EXPR_DEPTH)?;
             let newline = self.ssa.int(i64::from(op == Op::Println));
             self.ssa.host(Host::Output, &[text, newline], U64);
             return Some(());
         }
-        let nested = std::mem::replace(&mut self.frame.printing, true);
+        let nested = std::mem::replace(&mut self.ssa.printing, true);
         match op {
             Op::Print => self.print()?,
             Op::Println => {
@@ -131,7 +135,7 @@ impl<'a> Front<'a, '_> {
             Op::PrintLines => self.print_lines()?,
             _ => return None,
         }
-        self.frame.printing = nested;
+        self.ssa.printing = nested;
         self.flush();
         Some(())
     }

@@ -298,3 +298,27 @@ fn help_is_printed_when_asked_for() {
         assert_eq!(folder.run(args), help, "{args:?}");
     }
 }
+
+#[test]
+fn linux_programs_only_pay_for_the_helpers_they_call() {
+    let folder = Folder::new("small");
+    for target in ["x86_64-linux", "aarch64-linux"] {
+        // The ELF headers take 176 bytes. Leave room for entry, main and
+        // exit, and for a single write in the last program.
+        for (source, limit) in [
+            ("main!(h) -> h.exit!(0)", 256),
+            (COUNT, 256),
+            (r#"main!(h) -> h.run!(|{args}| "hi")"#, 768),
+        ] {
+            folder.write("main.fn", source);
+            let result = folder
+                .command(&["build", "--target", target, "main.fn", "-o", "program"])
+                .env("PATH", &folder.0)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            let size = fs::metadata(folder.0.join("program")).unwrap().len();
+            assert!(size < limit, "{target} built {size} bytes for {source}");
+        }
+    }
+}

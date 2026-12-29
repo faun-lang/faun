@@ -5,7 +5,7 @@
 //! An operation first computes as if its operands were small. The tags are
 //! placed so that the sum of a pointer and anything else is out of range
 //! too. One test of the result then covers an addition and its operands.
-//! After a failed test, code outside the function calls a routine in big.c
+//! After a failed test, code outside the function calls a routine in big.ops
 //! with the original operands.
 use crate::arith::operation;
 use crate::emit::{Code, PRIMITIVE, integer_routine};
