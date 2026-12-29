@@ -63,3 +63,7 @@ difference = (
   3 - n
 )
 main!(h) -> h.exit!(U8.wrap(difference))
+
+# error: negative result needs Int at main.fn:1:13
+times(x) -> ((0 - 1) % 40).times(x, |y| y)
+main!(h) -> h.exit!(0)

@@ -482,7 +482,17 @@ fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
                 start = body.end;
                 (!range.is_empty()).then_some(range)
             });
-            if faun_syntax::try_batches(file.source, &file.tokens, skip, |_| {}) {
+            let mut checked = Ok(());
+            let calls = file.source.contains('.');
+            if faun_syntax::try_batches(file.source, &file.tokens, skip, |m| {
+                if calls && checked.is_ok() {
+                    checked = m.items.iter().try_for_each(|item| match item {
+                        Item::Clause(c) => file.check_clause(&m.tree, c),
+                        _ => Ok(()),
+                    });
+                }
+            }) {
+                checked?;
                 continue;
             }
         }

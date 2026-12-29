@@ -5,9 +5,10 @@ use super::{
     Type::{Applied, Callback, Data, Variable},
 };
 use crate::{
-    check::{BOOL, NUM, TEXT, Ty, U8, U64, minimum, tuple},
+    check::{BOOL, NAT, NUM, TEXT, Ty, U8, U64, minimum, tuple},
     front::loops,
     ssa::Bin,
+    standard::{lookup, ty},
     wide,
 };
 use faun_syntax::ast::{
@@ -30,6 +31,66 @@ struct Body<'a, 'b> {
 }
 
 impl Index<'_> {
+    // A method unique to Nat settles an otherwise untyped receiver.
+    pub(super) fn receiver(&self, tree: &Tree, id: ExprId) -> Result<(), Diagnostic> {
+        if let E::Method { receiver, name, .. } = tree[id].kind
+            && matches!(tree[tree.bare(receiver)].kind, E::Binary { .. })
+            && let Ok(Some(n)) = self.word(tree, receiver, NAT, false)
+            && n < 0
+            && lookup(ty::NAT, name.text(self.source)).is_some()
+            && lookup(ty::INT, name.text(self.source)).is_none()
+        {
+            return Err(self.at(tree[receiver].span, "negative result needs Int"));
+        }
+        Ok(())
+    }
+
+    // A bound can supply the operation at specialization. Its written
+    // operands still have to fit the declared word.
+    fn word(&self, tree: &Tree, id: ExprId, ty: Ty, bounded: bool) -> Check<Option<i64>> {
+        const LARGE: &str = "integer literal too large";
+        let source = self.source;
+        let n = match tree[tree.bare(id)].kind {
+            E::Number(n) => match n.kind {
+                NumeralKind::Number => {
+                    u64::from_str_radix(n.digits(source), n.radix(source)).map_err(|_| LARGE)?
+                }
+                NumeralKind::Character => {
+                    let c = faun_syntax::literal::scalar(n, source).map_err(|_| LARGE)?;
+                    if ty == U8 && !c.is_ascii() {
+                        return Err(LARGE);
+                    }
+                    u64::from(c)
+                }
+                NumeralKind::Decimal => return Ok(None),
+            },
+            E::Binary { left, op, right } => {
+                let shift = matches!(op, Op::ShiftLeft | Op::ShiftRight);
+                let a = self.word(tree, left, ty, bounded)?;
+                let amount = if shift && ty != NAT { NUM } else { ty };
+                let b = self.word(tree, right, amount, bounded)?;
+                let Some((a, b)) = a.zip(b) else {
+                    return Ok(None);
+                };
+                let op = Bin::from(op);
+                match op.fold(a, b) {
+                    _ if bounded || op.compares() => return Ok(None),
+                    // A negative operand already rules out Nat.
+                    _ if ty == NAT && a.min(b) < 0 => return Ok(Some(a.min(b))),
+                    value if ty == NAT => return Ok(value),
+                    Some(n) => u64::try_from(n).map_err(|_| LARGE)?,
+                    None if ty >= U64 || a == 0 => return Ok(None),
+                    None => return Err(LARGE),
+                }
+            }
+            _ => return Ok(None),
+        };
+        if ty != NAT && minimum(n.bit_width().into()) > ty {
+            return Err(LARGE);
+        }
+        Ok(i64::try_from(n).ok())
+    }
+
     /// In `first(x, _) -> x` the caller already has the result type.
     fn projection(&self, d: Def) -> Option<usize> {
         use faun_syntax::lex::Kind::{Arrow, Ident, LParen, RParen};
@@ -110,52 +171,14 @@ impl Body<'_, '_> {
             && let Data(word) = expected
             && matches!(Ty::from(word), U8..=U64)
         {
-            self.word(id, word.into())?;
+            self.file.word(
+                self.tree,
+                id,
+                word.into(),
+                self.file.bounds(self.def).is_some(),
+            )?;
         }
         self.fit(expected, t, None)
-    }
-
-    // A bound can supply the operation at specialization. Its written
-    // operands still have to fit the declared word.
-    fn word(&self, id: ExprId, ty: Ty) -> Check<Option<i64>> {
-        const LARGE: &str = "integer literal too large";
-        let source = self.file.source;
-        let n = match self.tree[self.tree.bare(id)].kind {
-            E::Number(n) => match n.kind {
-                NumeralKind::Number => {
-                    u64::from_str_radix(n.digits(source), n.radix(source)).map_err(|_| LARGE)?
-                }
-                NumeralKind::Character => {
-                    let c = faun_syntax::literal::scalar(n, source).map_err(|_| LARGE)?;
-                    if ty == U8 && !c.is_ascii() {
-                        return Err(LARGE);
-                    }
-                    u64::from(c)
-                }
-                NumeralKind::Decimal => return Ok(None),
-            },
-            E::Binary { left, op, right } => {
-                let shift = matches!(op, Op::ShiftLeft | Op::ShiftRight);
-                let a = self.word(left, ty)?;
-                let b = self.word(right, if shift { NUM } else { ty })?;
-                let Some((a, b)) = a.zip(b) else {
-                    return Ok(None);
-                };
-                if self.file.bounds(self.def).is_some() {
-                    return Ok(None);
-                }
-                match Bin::from(op).fold(a, b) {
-                    Some(n) => u64::try_from(n).map_err(|_| LARGE)?,
-                    None if ty >= U64 || a == 0 => return Ok(None),
-                    None => return Err(LARGE),
-                }
-            }
-            _ => return Ok(None),
-        };
-        if minimum(n.bit_width().into()) > ty {
-            return Err(LARGE);
-        }
-        Ok(i64::try_from(n).ok())
     }
 
     fn bind(&mut self, pat: PatternId, t: Type) -> Check<()> {

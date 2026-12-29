@@ -1344,7 +1344,14 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn check_passed(&self, tree: &ast::Tree, id: ast::ExprId) -> Result<(), Diagnostic> {
+    pub(super) fn check_clause(&self, tree: &ast::Tree, clause: &Clause) -> Result<(), Diagnostic> {
+        for id in tree.branches(clause.results).flat_map(ast::Branch::exprs) {
+            self.check_body(tree, id)?;
+        }
+        Ok(())
+    }
+
+    fn check_body(&self, tree: &ast::Tree, id: ast::ExprId) -> Result<(), Diagnostic> {
         use ast::ExprKind::{Call, Member, Method, Name};
         if let Call(_, args)
         | Method {
@@ -1360,7 +1367,8 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        tree.try_for_each_child(id, |child| self.check_passed(tree, child))
+        self.receiver(tree, id)?;
+        tree.try_for_each_child(id, |child| self.check_body(tree, child))
     }
 
     fn clause_span(
@@ -1396,10 +1404,8 @@ impl<'a> Index<'a> {
         {
             return Err(self.error(i, "effect in a pure function"));
         }
-        if passes {
-            for id in tree.branches(clause.results).flat_map(ast::Branch::exprs) {
-                self.check_passed(tree, id)?;
-            }
+        if passes || sig.is_none() && !self.in_library() {
+            self.check_clause(tree, clause)?;
         }
         Ok((signature, d))
     }
