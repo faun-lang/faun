@@ -228,9 +228,14 @@ array. Nested calls push their inputs onto one scratch stack. Up to four
 logical argument types fit in a local array. Wider calls borrow a reusable
 vector. Each 32-byte block holds a range in the function's instruction
 array. Ownership analysis records where to insert retains and releases,
-then appends the revised blocks and redirects their ranges. A backwards scan
-sets the copy flag on each list update. The next function reuses
-the buffers. The emitter keeps literal bytes together. Each unresolved
+then appends the revised blocks and redirects their ranges. Each retain
+or release holds its one operand directly. The walk adds no values or
+operand runs. The next function reuses the buffers.
+
+The emitter builds a record's pointer bitmap while storing its fields.
+It passes the item size and, for updates, whether the items own references
+as constants from the final list type. Even an append to an empty list has
+a result type by then. The emitter keeps literal bytes together. Each unresolved
 call stores its target in the displacement field, so only a four-byte
 patch position needs to live outside the image.
 
@@ -621,11 +626,18 @@ between the projection and the release prevents this change.
 A record can die one field at a time. For example, a cache update can
 take `run.cache` while the caller still needs `run.hits`. The walk keeps
 a mask of the fields that later instructions read. Passing the whole
-record sets every bit. If only other fields remain live, `TakeItem`
+record sets every bit. If only other fields remain live, `TakeField`
 moves the field out of a private record and clears its slot. If the
 record has other owners, the read takes another reference instead.
-The same operation lets `rows.update(i, .append(x))` take a private row
-out of a private list when the next use replaces that slot.
+`TakeItem` lets `rows.update(i, .append(x))` take a private row out of
+a private list when the next use replaces that slot. Both moves end
+borrows. A borrowed parent can have a count of one even when its
+owner still needs every child.
+
+In `rows.get(i) is Ok(row) else return rows`, the bounds check can
+branch straight to the failure path. The successful path reads the
+item directly, so a subsequent `rows.set(i, ...)` can take the row
+without first joining it with an error.
 
 ### Releasing storage
 
