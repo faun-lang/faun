@@ -203,6 +203,10 @@ sort:
   inc qword ptr [rsp+rdx*8]
   test rcx, rcx
   jnz 3b
+  # Skip a byte that is the same in every key.
+  movzx edx, byte ptr [r12]
+  cmp [rsp+rdx*8], r13
+  je 6f
   # Prefix sums give the next free slot in each bucket.
 4:
   mov rdx, [rsp+rcx*8]
@@ -222,10 +226,12 @@ sort:
   cmp rcx, r13
   jb 5b
   xchg r10, r11
+6:
   inc r12
   dec r8d
   jnz 2b
   add rsp, 2048
+  mov rcx, r13
 gather:
   pop r8
 1:
@@ -1217,10 +1223,15 @@ split_text:
   lea rdi, [rdx+rcx]
   cmp rdi, r14
   ja 4f
-  mov rdi, rdx
-  lea rsi, [rbx+8]
-  repe cmpsb
-  je 5f
+  # Compare from the end. A match leaves rdi after it.
+3:
+  movzx eax, byte ptr [rdx+rcx-1]
+  cmp al, [rbx+rcx+7]
+  jne 6f
+  dec rcx
+  jnz 3b
+  jmp 5f
+6:
   inc rdx
   jmp 2b
 4:
