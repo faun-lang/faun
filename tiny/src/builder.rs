@@ -215,6 +215,13 @@ impl Builder {
         if let Some(args) = self.fields(base) {
             return self.ssa.args(args)[index];
         }
+        // Reuse nearby projections in the same block. A record doesn't change.
+        let start = self.ssa.blocks.last().unwrap().range().start;
+        for &(v, op) in self.ssa.code[start..].iter().rev().take(16) {
+            if matches!(op, Inst::Field(x, i) if x == base && wide(i) == index) {
+                return v;
+            }
+        }
         self.bind(Inst::Field(base, narrow(index)), ty)
     }
     pub(crate) fn read(&mut self, base: Val, index: Val, ty: Ty) -> Val {
