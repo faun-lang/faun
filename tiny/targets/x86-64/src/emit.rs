@@ -9,7 +9,7 @@ mod exact;
 mod homes;
 mod x86;
 
-use crate::elf::{BASE, HEADERS, headers};
+use crate::elf::{HEADERS, headers};
 use exact::Exact;
 use faun_tiny::ssa::{Bin, FunId, Host, Inst, Val, fits, narrow, wide};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
@@ -140,7 +140,7 @@ impl Code {
         }
         self.out.slice(&[0; HEADERS]);
         let entry = self.out.position() - entry;
-        headers(self.out.written(), BASE + entry);
+        headers(self.out.written(), entry, 62, 4096); // EM_X86_64
         self.out.written()
     }
 

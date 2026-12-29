@@ -1,6 +1,7 @@
 //! macOS and Linux on arm64. The emitter writes an executable directly, with
 //! the compiled runtime in it.
 mod arith;
+#[path = "../../elf.rs"]
 mod elf;
 mod emit;
 mod encode;
@@ -70,7 +71,7 @@ impl System {
     fn finish(self, image: &mut Vec<u8>) {
         match self {
             Self::Macos => macho::finish(image),
-            Self::Linux => elf::finish(image),
+            Self::Linux => elf::headers(image, elf::HEADERS, 183, 65536), // EM_AARCH64
         }
     }
 }
