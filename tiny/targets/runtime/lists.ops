@@ -251,3 +251,139 @@ fn cons(value, list, stride) {
     copy(result + 8 + stride, list + 8, count * stride);
     return result;
 }
+
+# Both stable sorts move indices between two buffers. Gather each
+# original value once, after the last pass.
+fn indices(n) {
+    order = array(n, 8);
+    i = 0;
+    while i < n {
+        store(order + 8 + i * 8, i);
+        i = i + 1;
+    }
+    return order;
+}
+
+fn gather(list, order, other, stride) {
+    discard(other);
+    n = load(list);
+    result = array(n, stride);
+    i = 0;
+    while i < n {
+        index = load(order + 8 + i * 8);
+        copy(result + 8 + i * stride, list + 8 + index * stride, stride);
+        i = i + 1;
+    }
+    discard(order);
+    return result;
+}
+
+# Radix sort skips each byte that is the same in every key.
+fn sort(list, keys, stride) {
+    n = load(list);
+    if n <= 1 { return copy_range(list + 8, n, stride); }
+    from = indices(n);
+    to = array(n, 8);
+    all = -1;
+    any = 0;
+    i = n;
+    while i {
+        key = load(keys + i * 8);
+        all = all & key;
+        any = any | key;
+        i = i - 1;
+    }
+    next = stack(2048);
+    shift = 0;
+    while shift < 64 {
+        if ((all ^ any) >> shift) & 255 {
+            fill(next, 0, 256);
+            i = n;
+            while i {
+                at = next + load8(keys + i * 8 + (shift >> 3)) * 8;
+                store(at, load(at) + 8);
+                i = i - 1;
+            }
+            sum = to + 8;
+            while i < 2048 {
+                size = load(next + i);
+                store(next + i, sum);
+                sum = sum + size;
+                i = i + 8;
+            }
+            i = 0;
+            while i < n {
+                index = load(from + 8 + i * 8);
+                at = next + load8(keys + 8 + index * 8 + (shift >> 3)) * 8;
+                dest = load(at);
+                store(dest, index);
+                store(at, dest + 8);
+                i = i + 1;
+            }
+            other = from;
+            from = to;
+            to = other;
+        }
+        shift = shift + 8;
+    }
+    return gather(list, from, to, stride);
+}
+
+fn merge_sort(list, keys, stride) {
+    n = load(list);
+    from = indices(n);
+    to = array(n, 8);
+    run = 1;
+    while run < n {
+        start = 1;
+        while start <= n {
+            middle = start + run;
+            end = middle + run;
+            if middle > n + 1 { middle = n + 1; }
+            if end > n + 1 { end = n + 1; }
+            i = start;
+            j = middle;
+            while start < end {
+                left = i < middle;
+                if left & (j < end) {
+                    a = load(keys + 8 + load(from + i * 8) * 8);
+                    b = load(keys + 8 + load(from + j * 8) * 8);
+                    left = exact_compare(a, b) < 2;
+                }
+                if left {
+                    index = load(from + i * 8);
+                    i = i + 1;
+                } else {
+                    index = load(from + j * 8);
+                    j = j + 1;
+                }
+                store(to + start * 8, index);
+                start = start + 1;
+            }
+        }
+        other = from;
+        from = to;
+        to = other;
+        run = run * 2;
+    }
+    return gather(list, from, to, stride);
+}
+
+# Small numbers become sortable words when their sign bit flips.
+fn sort_numbers(list, keys, stride) {
+    n = load(list);
+    if n <= 1 { return copy_range(list + 8, n, stride); }
+    i = n;
+    while i {
+        if load(keys + i * 8) + (1 << 61) >= (1 << 62) {
+            return merge_sort(list, keys, stride);
+        }
+        i = i - 1;
+    }
+    while i < n {
+        i = i + 1;
+        at = keys + i * 8;
+        store(at, load(at) ^ (1 << 63));
+    }
+    return sort(list, keys, stride);
+}
