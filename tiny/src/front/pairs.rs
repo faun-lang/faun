@@ -2,7 +2,7 @@
 use super::boxed::spread;
 use super::{Arg, DefId, Front, Output, Type, Value};
 use crate::check::{
-    FAILED, LAST, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, integer, numerals,
+    FAILED, LAST, NATS, NUM, NUMS, PAIR, RANGE, TRY_PAIR, TUPLE, Ty, integer, numerals,
 };
 use crate::ssa::{Inst, Val, narrow, wide};
 use faun_syntax::lex::Kind::{CallParen, Comma, Eq, Ident, LBrace, LParen, TypeIdent, Wild};
@@ -106,17 +106,36 @@ impl Front<'_, '_> {
             let (x, y) = (self.settle(left, NUM)?, self.settle(right, NUM)?);
             return Some(Arg::Pair(self.types.root(x), self.types.root(y)));
         }
-        self.inputs.push(v.0);
         let mut t = self.types.root(v.1);
-        if self.open(v.0, t) && !self.types.has_arguments(t) {
+        let mut value = v.0;
+        if self.open(value, t) && !self.types.has_arguments(t) {
             let (file, d) = self.definition(def);
             let expected = match file.signature(d).map(|s| s.args[i]) {
                 Some(Type::Data(t)) => t.into(),
                 _ => NUM,
             };
-            t = self.settle((v.0, t), expected)?;
+            if expected == NUM && numerals(t) {
+                value = self.another(value, t);
+            }
+            t = self.settle((value, t), expected)?;
         }
+        self.inputs.push(value);
         Some(Arg::Data(t))
+    }
+
+    /// Make a named literal again for a function that takes any list, so that a
+    /// later use can still decide the numerals in the first one.
+    fn another(&mut self, v: Val, t: Ty) -> Val {
+        let named = self.locals[self.frame.base..].iter().any(|l| l.2 == v);
+        let link = self.types.root(self.link(v));
+        if !named || !self.types.undecided(link) {
+            return v;
+        }
+        let Some(copy) = self.ssa.literal_again(v, t) else {
+            return v;
+        };
+        self.numeral_item(copy);
+        copy
     }
 
     /// Store an argument in the way that the callee reads it.

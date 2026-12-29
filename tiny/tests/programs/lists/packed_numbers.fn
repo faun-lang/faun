@@ -11,6 +11,11 @@ shorts(xs) -> xs.sum()
 halves : List(U32) -> U32
 halves(xs) -> xs.sum()
 
+count : List(a) -> Nat
+count(xs) -> xs.size()
+
+double(xs) -> 2 * xs.size()
+
 Row = {cells: List(U16), name: Str}
 
 show : Row -> Str
@@ -23,6 +28,7 @@ main!(h) -> h.run!(|{args}| (
   n = args.size()
   small = List.repeat(250, n + 8)
   middle = [65535, 1, 2]
+  sizes = "${count(middle)} ${double(middle)}"
   wide = [4294967295, 2].append(3)
   grown = small.set(2, 9).append(7).concat([1, 2, 3])
   row = {cells: middle.append(40000), name: "row"}
@@ -31,6 +37,7 @@ main!(h) -> h.run!(|{args}| (
   parts = text.split(",")
   same = text == parts.join(",")
   [
+    sizes,
     "${bytes(small)} ${shorts(middle)} ${halves(wide)} ${bytes(digits)}",
     "${bytes(grown)} ${grown.size()} ${grown.swap(0, 2).keep(4).last().ok_or(0)}",
     rows.map(show).join("; "),

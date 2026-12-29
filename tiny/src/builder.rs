@@ -466,6 +466,12 @@ impl Builder {
         self.bind(Inst::Literal(start, narrow(self.ssa.literals.len())), ty)
     }
 
+    /// Repeat the literal that made a value.
+    pub(crate) fn literal_again(&mut self, v: Val, ty: Ty) -> Option<Val> {
+        let inst = self.ssa.code.iter().rev().find(|c| c.0 == v)?.1;
+        matches!(inst, Inst::Literal(..)).then(|| self.bind(inst, ty))
+    }
+
     /// Read a node's fields, then give up its reference.
     pub(crate) fn unpack(&mut self, data: Data<'_>) {
         let node = Val::new(0);
