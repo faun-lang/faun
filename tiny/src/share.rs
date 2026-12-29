@@ -774,16 +774,13 @@ impl<'p, 's> Scan<'p, 's> {
                 return self.update(j, v, list, Some(Inst::Host(op, args)));
             }
             Host::Sublist | Host::Flatten | Host::Sort | Host::SortNumbers => {
-                self.share_items(j + 1, v);
+                self.share_items(j + 1, v, Host::ShareItems);
             }
-            Host::Cons | Host::Concat | Host::Suffix => {
-                let lists = match op {
-                    Host::Suffix => 0..1,
-                    Host::Concat => 0..2,
-                    _ => 1..2,
-                };
-                for i in lists {
-                    self.share_items(j, self.ssa.args(args)[i]);
+            // A list without other owners keeps the rest of its items.
+            Host::Suffix => self.share_items(j, list, Host::ShareCopied),
+            Host::Cons | Host::Concat => {
+                for i in usize::from(op == Host::Cons)..2 {
+                    self.share_items(j, self.ssa.args(args)[i], Host::ShareItems);
                 }
             }
             Host::RepeatWord => self.share(j, list, Val::NONE),
@@ -802,10 +799,10 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     /// Mark the items of a list that another list can have too.
-    fn share_items(&mut self, at: usize, list: Val) {
+    fn share_items(&mut self, at: usize, list: Val, op: Host) {
         if let Some(own) = self.program.layouts.items(self.ssa, list) {
             let done = self.value();
-            self.items(at, done, Host::ShareItems, list, Some(own));
+            self.items(at, done, op, list, Some(own));
         }
     }
 

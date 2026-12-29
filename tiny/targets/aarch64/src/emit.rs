@@ -13,7 +13,7 @@ use crate::encode::{
 };
 use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
-use crate::runtime::{ARGC, Callee, GLOBALS, LIVE, Own};
+use crate::runtime::{ARGC, Callee, GLOBALS, LIVE, Own, VIEWS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
     Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, narrow, wide,
@@ -114,6 +114,7 @@ impl Code {
         self.memory(LOAD, X0, HEAP, LIVE);
         self.copy(Loc::Reg(1), Loc::Reg(X0));
         self.call(Callee(0));
+        self.memory(STORE, HEAP, HEAP, VIEWS); // Any value but 0
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
             self.call(Host::Freeze);

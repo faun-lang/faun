@@ -10,6 +10,12 @@
 
 static inline u64 *size_of(u64 *list) { return list - 2; }
 static inline u64 *link_of(u64 *list) { return list - 1; }
+// A list that lost its start is a view. It has the address of its allocation
+// plus one in place of the size, and only the sharing bit in place of the link.
+static inline u64 *base_of(u64 *list) {
+  u64 size = *size_of(list);
+  return size & 1 ? (u64 *)(size - 1) : list;
+}
 static inline u64 *previous(u64 link) { return (u64 *)(link & ~7ULL); }
 
 COLD void collect(Heap *h);
@@ -94,7 +100,8 @@ ROUTINE u64 restore(Heap *h, u64 *mark, u64 *x, u64 *y) {
   u64 *list = h->recent, *kept = mark, bytes = 0;
   while (list != mark) {
     u64 *start = size_of(list), link = *link_of(list), size = start[0];
-    if (link & KEEP || list == x || list == y) {
+    // The address of a view is inside its allocation.
+    if (link & KEEP || (u64)x - (u64)start < size || (u64)y - (u64)start < size) {
       bytes += size;
       *link_of(list) = (u64)kept | (link & SHARED);
       kept = list;
@@ -118,7 +125,7 @@ ROUTINE u64 restore(Heap *h, u64 *mark, u64 *x, u64 *y) {
 // bitmap has a shape for each field.
 ROUTINE void keep(Heap *h, u64 *list, u64 shape) {
   if ((i64)list == -1 || *link_of(list) == CONSTANT) return;
-  *link_of(list) |= KEEP;
+  *link_of(base_of(list)) |= KEEP;
   if (shape == 1) return;
   if (shape == 8) {
     u64 *field = list + 1;

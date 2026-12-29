@@ -7,7 +7,7 @@
 use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow, wide};
 use crate::ssa::{Args, Bin, FunId, Repr};
 
-/// A value that is the end of a parameter's list, or a copy of the whole list.
+/// A value that is the end of a parameter's list, or all of it.
 #[derive(Clone, Copy)]
 struct View {
     param: usize,
@@ -21,7 +21,7 @@ struct Plan {
     early: Vec<bool>,
     /// The parameters that get the end of their own list in a call.
     passed: Vec<bool>,
-    /// The parameters that change in place, or that a loop would copy.
+    /// The parameters that a loop would copy.
     kept: Vec<bool>,
     /// The first value of the block.
     first: usize,
@@ -74,10 +74,10 @@ impl Plan {
     fn instruction(&mut self, ssa: &Ssa, this: FunId, (v, inst): (Val, Inst), looped: bool) {
         match inst {
             Inst::Length(_) | Inst::Read(..) | Inst::Host(Host::Sublist, _) => {}
-            Inst::Host(op @ (Host::Suffix | Host::CopyList), args) => {
+            Inst::Host(Host::Suffix, args) => {
                 let view = self.views[ssa.args(args)[0].index()];
                 self.views[v.index()] = view.map(|view| View {
-                    shorter: view.shorter || op == Host::Suffix,
+                    shorter: true,
                     ..view
                 });
             }
@@ -89,14 +89,7 @@ impl Plan {
                     }
                 }
             }
-            _ => {
-                if let Inst::Store(list, ..) = inst
-                    && let Some(view) = self.views[list.index()]
-                {
-                    self.kept[view.param] = true;
-                }
-                inst.inputs(&ssa.operands, |x| self.escape(x, looped));
-            }
+            _ => inst.inputs(&ssa.operands, |x| self.escape(x, looped)),
         }
     }
 }
@@ -249,15 +242,12 @@ impl Walk<'_> {
             Inst::Read(x, at) if let Some((list, start)) = self.view(x) => {
                 return Some(Inst::Read(list, self.after(start, at)));
             }
-            Inst::Host(op @ (Host::Suffix | Host::CopyList | Host::Sublist), args)
+            Inst::Host(op @ (Host::Suffix | Host::Sublist), args)
                 if let args = args.range()
-                    && let Some((list, mut start)) =
+                    && let Some((list, start)) =
                         self.view(self.builder.ssa.operands[args.start]) =>
             {
-                if op != Host::CopyList {
-                    let more = self.builder.ssa.operands[args.start + 1];
-                    start = self.after(start, more);
-                }
+                let start = self.after(start, self.builder.ssa.operands[args.start + 1]);
                 if op == Host::Sublist {
                     let size = self.builder.ssa.operands[args.start + 2];
                     let args = self.builder.arguments([list, start, size]);
@@ -289,10 +279,9 @@ impl Walk<'_> {
         }
     }
 
-    /// Copy the items of a list from `start`.
+    /// The items of a list from `start`.
     fn rest(&mut self, list: Val, start: Val) -> Inst {
-        let size = self.builder.bind(Inst::Length(list), U64);
-        Inst::Host(Host::Sublist, self.builder.arguments([list, start, size]))
+        Inst::Host(Host::Suffix, self.builder.arguments([list, start]))
     }
 
     /// Whether a value needs a copy where it escapes.
@@ -311,11 +300,7 @@ impl Walk<'_> {
         let Some((list, start)) = self.view(v) else {
             unreachable!("a view has a start")
         };
-        let inst = if list == v {
-            Inst::Host(Host::Suffix, self.builder.arguments([v, start]))
-        } else {
-            self.rest(list, start)
-        };
+        let inst = self.rest(list, start);
         let copy = self.builder.bind(inst, self.builder.ty(v));
         self.copies.push((v, copy));
         copy

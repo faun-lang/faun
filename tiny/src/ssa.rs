@@ -495,5 +495,6 @@ routines! {
     OwnList(LIST, INDEX) -> LIST,
     CopyItems(LIST, INDEX) -> LIST,
     ShareItems(ANY, INDEX) -> U64,
+    ShareCopied(ANY, INDEX) -> U64,
     SortNumbers(LIST, NATS) -> LIST,
 }

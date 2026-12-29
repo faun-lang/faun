@@ -40,9 +40,22 @@ ROUTINE u64 *trim(Heap *h, u64 *list, u64 start, u64 count) {
   return list;
 }
 
-// Without 0 items it's the same list.
+// Without 0 items it's the same list. The rest of a private list becomes a view.
+// A copy leaves room for the header of one, to drop more items from it later.
 ROUTINE u64 *suffix(Heap *h, u64 *list, u64 start) {
-  return start ? copy_range(h, list + 1 + start, *list - start) : list;
+  if (!start) return list;
+  u64 *rest = list + start, count = *list - start, *base = NULL;
+  if (!h->views) return copy_range(h, rest + 1, count);
+  if (!is_shared(list)) base = base_of(list);
+  if (!base || (base == list && start < 3)) {
+    base = array(h, count + 3);
+    copy(base + 4, rest + 1, count);
+    rest = base + 3;
+  }
+  *size_of(rest) = (u64)base | 1;
+  *link_of(rest) = 0;
+  *rest = count;
+  return rest;
 }
 
 ROUTINE u64 *repeat_word(Heap *h, u64 word, u64 count) {
@@ -94,6 +107,11 @@ ROUTINE void share_items(Heap *h, u64 *list, i64 offset) {
   }
 }
 
+// Mark the items of a shared list, before another list gets them too.
+ROUTINE void share_copied(Heap *h, u64 *list, i64 offset) {
+  if (is_shared(list)) share_items(h, list, offset);
+}
+
 ROUTINE u64 *copy_items(Heap *h, u64 *list, i64 offset) {
   list = copy_list(h, list);
   if (offset) share_items(h, list, offset);
@@ -110,8 +128,13 @@ static inline u64 *grow(Heap *h, u64 *list, u64 more) {
   u64 count = *list, *result = list;
   if (is_constant(list)) {
     result = array(h, count + more);
-  } else if ((count + more) * 8 + LIST_HEADER > *size_of(list)) {
-    result = array(h, 2 * (count + more));
+  } else {
+    u64 *base = base_of(list), end = list - base + count + more;
+    if (end * 8 + LIST_HEADER > *size_of(base)) {
+      result = array(h, 2 * (count + more));
+    } else {
+      *base = end;  // The collector reads this far.
+    }
   }
   if (result != list) copy(result + 1, list + 1, count);
   *result = count + more;

@@ -16,6 +16,7 @@
 .set empty, -96  # no chunk before this one is empty
 .set frozen, -104  # the last allocation that a constant has
 .set total, -112  # bytes of lists and records allocated so far
+.set views, -120  # whether a list can lose its start in place
 # Each entry gives the routine and the start of the code it needs.
 # host.s uses the files after it. Big integers need only the heap.
 .macro entries first, names:vararg
@@ -40,13 +41,23 @@ table:
   entries host_start, extend, equal_numbers
   entries collect_start, cell
   entries collect_start, collects, mark, reclaim
-  entries host_start, own_list, copy_items, share_items
+  entries host_start, own_list, copy_items, share_items, share_copied
   entries host_start, sort_numbers
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
   entries big_start, exact_and, exact_or, exact_xor, exact_shl, exact_shr
   entries big_start, exact_compare, low_word, word_natural, exact_double
+
+# A list that lost its start is a view. It has the address of its allocation
+# plus one in place of the size, and only the sharing bit in place of the link.
+# Find the allocation of the list in rdi.
+.macro base_of to
+  mov \to, [rdi-16]
+  test \to, 1
+  lea \to, [\to-1]
+  cmovz \to, rdi
+.endm
 
 host_start:
 equal_words:
@@ -712,10 +723,15 @@ restore:
   and ecx, 5
   btr ecx, 0
   jc 2f
-  cmp rax, r10
-  je 2f
-  cmp rax, rdx
-  jne 3f
+  # The address of a view is inside its allocation.
+  .irp reg, r10,rdx
+    mov rsi, \reg
+    sub rsi, rax
+    add rsi, 16
+    cmp rsi, [rax-16]
+    jb 2f
+  .endr
+  jmp 3f
 2:
   add r11, [rax-16]
   add rcx, [r15+recent]
@@ -831,6 +847,11 @@ copy_items:
   mov rdi, rax
   test rsi, rsi
   jz 3f
+  jmp share_items
+# Mark the items of a shared list, before another list gets them too.
+share_copied:
+  test byte ptr [rdi-8], 4
+  jz 3f
 share_items:
   mov rcx, [rdi]
   jrcxz 3f
@@ -881,9 +902,14 @@ grow:
   add rsi, rcx
   cmp qword ptr [rdi-8], -1
   je copy_prefix
-  lea rax, [rsi*8+24]
-  cmp rax, [rdi-16]
+  base_of r12
+  lea rax, [rdi+rsi*8+24]
+  sub rax, r12
+  cmp rax, [r12-16]
   ja 1f
+  shr rax, 3
+  sub rax, 3
+  mov [r12], rax  # The collector reads this far.
   mov [rdi], rsi
   mov rax, rdi
   lea rdi, [rdi+rcx*8+8]
@@ -936,15 +962,44 @@ copy_right:
   rep movsq
   ret
 # A list without its first rsi items. Without 0 items it's the same list.
+# The rest of a private list becomes a view. A copy leaves room for the header
+# of one, to drop more items from it later.
 suffix:
   mov rax, rdi
   test rsi, rsi
-  jz 1f
+  jz 5f
   lea r12, [rdi+rsi*8+8]
-  neg rsi
-  add rsi, [rdi]
+  mov rbx, [rdi]
+  sub rbx, rsi
+  cmp byte ptr [r15+views], 0
+  je 4f
+  test byte ptr [rdi-8], 4
+  jnz 2f
+  base_of rcx
+  lea rax, [r12-8]
+  cmp rcx, rdi
+  jne 3f
+  cmp rsi, 3
+  jae 3f
+2:
+  lea rsi, [rbx+3]
+  call array
+  lea rdi, [rax+32]
+  mov rsi, r12
+  mov rcx, rbx
+  rep movsq
+  mov rcx, rax
+  add rax, 24
+3:
+  inc rcx
+  mov [rax-16], rcx
+  mov qword ptr [rax-8], 0
+  mov [rax], rbx
+  ret
+4:
+  mov rsi, rbx
   jmp copy_range
-1:
+5:
   ret
 
 # One free list per size. Each slot holds its size and the next free slot.
@@ -1012,7 +1067,8 @@ keep:
   je 4f
   cmp qword ptr [rdi-8], -1
   je 4f
-  or byte ptr [rdi-8], 1
+  base_of rcx
+  or byte ptr [rcx-8], 1
   cmp esi, 1
   je 4f
   mov rcx, [rdi]

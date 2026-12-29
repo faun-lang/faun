@@ -26,7 +26,8 @@ __asm__(
   ENTRY(sublist) ENTRY(freeze) ENTRY(compare_f64) NONE(floor) ENTRY(sort)
   ENTRY(trim) ENTRY(extend)
   ENTRY(equal_numbers) ENTRY(cell) ENTRY(collects) ENTRY(mark) ENTRY(reclaim)
-  ENTRY(own_list) ENTRY(copy_items) ENTRY(share_items) ENTRY(sort_numbers)
+  ENTRY(own_list) ENTRY(copy_items) ENTRY(share_items) ENTRY(share_copied)
+  ENTRY(sort_numbers)
 
   ENTRY(exact_add) ENTRY(exact_sub) ENTRY(natural_sub) ENTRY(exact_mul)
   ENTRY(exact_div) ENTRY(exact_rem) ENTRY(exact_and) ENTRY(exact_or)
