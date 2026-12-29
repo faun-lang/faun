@@ -273,11 +273,11 @@ fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], ro
     source.push_str("];\n");
 }
 
-pub(super) fn write(source: &mut String, files: &[File], float_text: &File) {
+pub(super) fn write(source: &mut String, files: &[File], floats: &[File]) {
     let find = |name| files.iter().find(|f| f.module == name);
     let [root, prelude] = ["faun", "prelude"].map(|n| find(n).expect("a library file"));
     let mut modules = sorted(files, prelude, root);
-    modules.push(Module::packed(float_text));
+    modules.extend(floats.iter().map(Module::packed));
     write_exports(source, files, &modules, [root, prelude]);
     source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
     let position = |name: &str| modules.iter().position(|m| m.file.module == name);

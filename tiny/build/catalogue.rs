@@ -294,18 +294,35 @@ fn read_library() -> Vec<File> {
     files
 }
 
-/// The library's code for the text of floats, with `float_text.fn` in place of
-/// the names that it exports.
-fn float_text() -> File {
-    let read = |path: &str| fs::read_to_string(path).unwrap();
-    let mut text = String::new();
-    for path in ["../library/float/wide.fn", "../library/float/format.fn"] {
-        let file = read(path);
-        let (_, rest) = file.split_once("\nexport {").expect("an export list");
+/// Pack the floating point helpers with the private definitions they use.
+fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
+    let file = |name: &str| files.iter().find(|f| f.module == name).unwrap();
+    let mut text = exports.to_owned();
+    for &name in parts {
+        let (_, rest) = file(name)
+            .text
+            .split_once("\nexport {")
+            .expect("an export list");
         text.push_str(rest.split_once('}').unwrap().1);
     }
-    text.push_str(&read("library/float_text.fn"));
-    File::new("float_text".to_owned(), text)
+    // The format and trigonometry helpers each have a private `scaled`.
+    let f = file("f64");
+    for item in &f.ast.items {
+        let (name, span) = match item {
+            Item::Signature(s) => (s.name, s.span),
+            Item::Clause(c) => (c.name, c.span),
+            _ => continue,
+        };
+        if (module == "float_text") != (name.text(&f.text) == "fused64") {
+            continue;
+        }
+        text.push_str(span.text(&f.text));
+        text.push('\n');
+    }
+    if module == "float_text" {
+        text.push_str(&fs::read_to_string("library/float_text.fn").unwrap());
+    }
+    File::new(module.to_owned(), text)
 }
 
 fn qualify_duplicates(rows: &mut [Row]) {
@@ -529,7 +546,14 @@ pub(crate) fn generate() {
     )
     .unwrap();
     bounds(&mut source, &files);
-    packed::write(&mut source, &files, &float_text());
+    let text = floats(&files, "float_text", &["wide", "format"], "");
+    let trig = floats(
+        &files,
+        "float_trig",
+        &["wide", "pair", "trig"],
+        "export {sine_moderate, cosine_moderate, sine_large, cosine_large}\n",
+    );
+    packed::write(&mut source, &files, &[text, trig]);
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",

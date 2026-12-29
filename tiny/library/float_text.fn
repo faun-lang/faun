@@ -1,6 +1,6 @@
-# The text and bits of an `F64`, compiled as part of `float/format.fn`. The new compiler
-# uses these definitions in place of the methods of `F64` with the same names.
-export {from_utf8, inspect, to_bits}
+# Decimal text, bit patterns and fused multiply-add share the library's
+# binary64 format. The compiler packs fused64 from float/f64.fn.
+export {from_utf8, inspect, to_bits, fused64}
 
 from_utf8 : List(U8) -> Result(F64, [Malformed])
 from_utf8(bytes) -> parse(bytes).map(

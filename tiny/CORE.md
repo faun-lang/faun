@@ -976,10 +976,11 @@ The compiler checks them like the program's own files.
 A module that the prelude doesn't have, such as the one with `Reverse`, is
 packed too. Only the files that import its names can use them.
 
-The last packed module holds the library's code for the text of an `F64`, with
-[a few functions](library/float_text.fn) in place of the methods that use it.
-Few programs need it, so the compiler first leaves it out. If a function needs
-it, the compiler starts again with the module.
+Two packed modules supply the private helpers of `F64`. One holds the code
+for decimal text, bit patterns and fused multiply-add. The other holds
+the tables and arithmetic for sine and cosine. Both use the library's
+two-word arithmetic. The compiler starts without these modules and tries
+again with each one when a function needs it.
 
 Sorting by numbers calls a routine of the runtime. Any other key goes through
 [sort.fn](library/sort.fn), which uses the library's merge sort.

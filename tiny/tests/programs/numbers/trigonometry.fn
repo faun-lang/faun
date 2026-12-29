@@ -1,0 +1,11 @@
+# Compare every bit, including the sign of zero.
+angles : F64 -> Str
+angles(x) -> "${x.sin().to_bits()} ${x.cos().to_bits()}"
+
+main!(host) -> (
+  [0.0, -0.0, 1.0, -1.0, F64.pi, 1e-10, 1e22, F64.largest, F64.infinity, F64.nan]
+    .each!(|x| host.println!(angles(x)))
+  host.println!("${F64.largest.fma(2.0, -F64.largest).to_bits()}")
+  host.println!("${(1.5).fma(2.0, 0.5).to_bits()}")
+  host.exit!(0)
+)

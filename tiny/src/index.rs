@@ -170,8 +170,8 @@ type ErrorSet<'a> = Vec<(&'a str, usize)>;
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
-    /// Set if a function needs the library's module for the text of floats.
-    pub(crate) float_text: std::cell::Cell<bool>,
+    /// Additional library modules needed for floating point operations.
+    pub(crate) floats: std::cell::Cell<u64>,
     /// The fields of a record that no type declares.
     pub(crate) undeclared: std::cell::OnceCell<Vec<String>>,
     /// Set if the program reads the fields of errors in a set, but they aren't kept.

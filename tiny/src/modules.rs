@@ -103,10 +103,10 @@ impl<'a> Package<'a> {
             };
             let read = || files.iter().any(|f| f.error_fields.get());
             let result = (!read()).then(|| emit(&files));
-            let (floats, fields) = (files[0].float_text.get(), read());
+            let (floats, fields) = (files[0].floats.get(), read());
             let record = files[0].undeclared.get().cloned();
             if let Some(result) = result
-                && !floats
+                && floats == 0
                 && !fields
                 && record.is_none()
             {
@@ -117,7 +117,7 @@ impl<'a> Package<'a> {
                 return result;
             }
             drop(files);
-            self.library |= u64::from(floats) << (MODULES.len() - 1);
+            self.library |= floats;
             self.error_fields |= fields;
             if let Some(record) = record {
                 if self.undeclared.len() == crate::wide(UNDECLARED) {

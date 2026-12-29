@@ -21,12 +21,20 @@ impl Front<'_, '_> {
         if let Some(f) = slots[i].get() {
             return DefId::new(f.base);
         }
-        if let Some(name @ ("inspect" | "from_utf8" | "to_bits")) = entry.key().strip_prefix("F64.")
-        {
+        let packed = match entry.key() {
+            "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),
+            "f64.sine_moderate" | "f64.cosine_moderate" | "f64.sine_large" | "f64.cosine_large" => {
+                Some("float_trig")
+            }
+            _ => None,
+        };
+        if let Some(module) = packed {
+            let (_, name) = entry.key().split_once('.')?;
             let mut modules = self.files[1..self.sources].iter();
-            let path = std::path::Path::new("float_text");
+            let path = std::path::Path::new(module);
             let Some(file) = modules.find(|f| f.library && f.path == Some(path)) else {
-                self.files[0].float_text.set(true);
+                let m = crate::standard::MODULES.iter().find(|m| m.name == module)?;
+                self.files[0].floats.set(m.needs);
                 return None;
             };
             return file.names.get(name).copied();
