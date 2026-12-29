@@ -23,7 +23,7 @@ impl<'a> Front<'a, '_> {
         let (file, d) = self.definition(def);
         if d.signature != 0 {
             let sig = file.signature(d)?;
-            let mut bindings = std::mem::take(&mut self.substitutions);
+            let mut bindings = std::mem::take(&mut self.types.substitutions);
             for (i, &ty) in sig.args.iter().enumerate() {
                 let Arg::Data(t) = *args.get(i)? else {
                     continue;
@@ -40,7 +40,7 @@ impl<'a> Front<'a, '_> {
                 args[i] = Arg::Data(u);
             }
             bindings.clear();
-            self.substitutions = bindings;
+            self.types.substitutions = bindings;
         }
         for arg in args {
             if let Arg::Data(t) = arg {
@@ -233,14 +233,11 @@ impl<'a> Front<'a, '_> {
             return Some(());
         };
         let sig = file.signature(d)?;
-        let mut bindings = std::mem::take(&mut self.substitutions);
-        let args = self.args[self.instances[id].args()].to_vec();
+        let mut bindings = std::mem::take(&mut self.types.substitutions);
+        let args = self.instances[id].args().map(Some).chain([None]);
         let result = Arg::Data(self.instances[id].result);
-        for (arg, &ty) in args
-            .into_iter()
-            .chain([result])
-            .zip(sig.args.iter().chain([&sig.result]))
-        {
+        for (i, &ty) in args.zip(sig.args.iter().chain([&sig.result])) {
+            let arg = i.map_or(result, |i| self.args[i]);
             if let Arg::Data(t) = arg {
                 let t = self.types.root(t);
                 self.resolve(&sig, ty, Some(t), &mut bindings);
@@ -251,13 +248,14 @@ impl<'a> Front<'a, '_> {
                 self.require_member(t, bound)?;
             }
         }
-        for (&name, t) in bounds.names.iter().zip(bindings.drain(..)) {
+        for (&name, &t) in bounds.names.iter().zip(&bindings) {
             if let Some(t) = t {
                 self.locals
                     .push((name, Arg::Type(self.types.root(t)), Val::NONE));
             }
         }
-        self.substitutions = bindings;
+        bindings.clear();
+        self.types.substitutions = bindings;
         Some(())
     }
 
@@ -291,7 +289,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
-        let mut bindings = std::mem::take(&mut self.substitutions);
+        let mut bindings = std::mem::take(&mut self.types.substitutions);
         let mut callbacks = false;
         let range = self.instances[id].args();
         for (p, &ty) in sig.args.iter().enumerate() {
@@ -328,7 +326,7 @@ impl<'a> Front<'a, '_> {
         }
         self.constrain_result(id, sig, &mut bindings)?;
         bindings.clear();
-        self.substitutions = bindings;
+        self.types.substitutions = bindings;
         Some(())
     }
 

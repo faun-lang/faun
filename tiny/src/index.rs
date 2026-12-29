@@ -904,7 +904,7 @@ impl<'a> Index<'a> {
             }
             continues = false;
         }
-        self.check_generics(tree, &batch.signed)
+        self.check_generics(batch)
     }
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {

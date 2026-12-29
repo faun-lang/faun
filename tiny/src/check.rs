@@ -174,6 +174,8 @@ pub(super) struct Types {
     generics: Generics,
     records: Vec<Open>,
     vars: Vec<Var>,
+    /// Taken while matching one signature, so nested callbacks get their own bindings.
+    pub(super) substitutions: Vec<Option<Ty>>,
     pending: Vec<(Ty, Need)>,
     pub(super) error: Option<String>,
     /// How many words an item takes in a list of each declared record, or 0

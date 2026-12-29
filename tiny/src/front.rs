@@ -185,7 +185,6 @@ struct Front<'a, 's> {
     frame: Frame<'a>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
-    substitutions: signature::Bindings,
     /// Fields that are already read on every path to this point.
     known: Vec<((Val, u32), Val)>,
     rests: Vec<cases::Rest<'a>>,
@@ -287,7 +286,6 @@ impl<'a, 's> Front<'a, 's> {
             frame: Frame::new(super::modules::entry(files), 0, 0, 0, 0),
             inputs: vec![],
             spill: vec![],
-            substitutions: vec![],
             known: vec![],
             rests: vec![],
             joins: vec![],

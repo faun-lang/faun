@@ -348,10 +348,10 @@ impl<'a> Index<'a> {
                 }
                 // Reserve the whole application before nested types append their own slots.
                 let at = self.signatures.len();
-                let end = at + usize::from(n);
+                let start = wide(start);
                 self.signatures
-                    .extend_from_within(wide(start)..=wide(start) + usize::from(n));
-                for i in at + 1..=end {
+                    .extend_from_within(start..=start + usize::from(n));
+                for i in at + 1..self.signatures.len() {
                     self.signatures[i] = self.substitute(self.signatures[i], args)?;
                 }
                 Some(Type::Applied(narrow(at), n))

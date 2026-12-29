@@ -1,7 +1,7 @@
 //! Check the variables of a declared function while its clauses are still
 //! in the syntax batch. A call can bind its own variables, never the caller's.
 use super::{
-    Def, Diagnostic, Index, SCHEMA, Type,
+    Batch, Def, Diagnostic, Index, SCHEMA, Type,
     Type::{Applied, Callback, Data, Variable},
 };
 use crate::{
@@ -20,6 +20,7 @@ const WRONG: &str = "wrong generic result";
 struct Body<'a, 'b> {
     file: &'b mut Index<'a>,
     tree: &'b Tree,
+    /// A nested call appends its bindings after those of its caller.
     bindings: Vec<Type>,
     locals: Vec<(&'a str, Type)>,
     def: Def,
@@ -27,32 +28,26 @@ struct Body<'a, 'b> {
 }
 
 impl Index<'_> {
-    pub(super) fn check_generics(
-        &mut self,
-        tree: &Tree,
-        signed: &[(Def, &Clause)],
-    ) -> Result<(), Diagnostic> {
+    pub(super) fn check_generics(&mut self, batch: Batch<'_, '_>) -> Result<(), Diagnostic> {
         // Substitutions are scratch space. No inferred types survive a clause.
         let base = self.signatures.len();
         let mut body = Body {
             file: self,
-            tree,
+            tree: batch.tree,
             bindings: vec![],
             locals: vec![],
             def: Def::default(),
             depth: 0,
         };
-        for &(def, &c) in signed {
+        for (def, c) in batch.signed {
             body.def = def;
             body.locals.clear();
             let result = body.check(c);
             body.file.signatures.truncate(base);
             if let Err(mut why) = result {
+                let sig = body.file.signature(def);
                 if why == WRONG
-                    && body
-                        .file
-                        .signature(def)
-                        .is_some_and(|s| s.args.iter().any(|t| matches!(t, Callback(..))))
+                    && sig.is_some_and(|s| s.args.iter().any(|t| matches!(t, Callback(..))))
                 {
                     why = "wrong generic callback result";
                 }
@@ -64,7 +59,7 @@ impl Index<'_> {
 }
 
 impl Body<'_, '_> {
-    fn check(&mut self, c: Clause) -> Check<()> {
+    fn check(&mut self, c: &Clause) -> Check<()> {
         let start = wide(self.def.signature - 1);
         for (i, &p) in self.tree[c.patterns].iter().enumerate() {
             self.bind(p, self.file.signatures[start + i])?;
