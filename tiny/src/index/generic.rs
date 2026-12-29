@@ -20,6 +20,7 @@ const WRONG: &str = "wrong generic result";
 struct Body<'a, 'b> {
     file: &'b mut Index<'a>,
     tree: &'b Tree,
+    bindings: Vec<Type>,
     locals: Vec<(&'a str, Type)>,
     def: Def,
     depth: u32,
@@ -36,6 +37,7 @@ impl Index<'_> {
         let mut body = Body {
             file: self,
             tree,
+            bindings: vec![],
             locals: vec![],
             def: Def::default(),
             depth: 0,
@@ -145,14 +147,13 @@ impl Body<'_, '_> {
         let Some(&field) = ctor.and_then(|ctor| ctor.fields.get(i)) else {
             return UNKNOWN;
         };
-        match self.field(field) {
-            Variable(j, false) => params.get(usize::from(j)).copied().unwrap_or(UNKNOWN),
-            t @ Data(_) => t,
-            t => {
-                let args = params.to_vec();
-                self.file.substitute(t, &args).unwrap_or(UNKNOWN)
-            }
-        }
+        let base = self.bindings.len();
+        self.bindings.extend_from_slice(params);
+        let projected = self
+            .file
+            .substitute(self.field(field), &self.bindings[base..]);
+        self.bindings.truncate(base);
+        projected.unwrap_or(UNKNOWN)
     }
 
     fn field(&self, t: Ty) -> Type {
@@ -172,45 +173,41 @@ impl Body<'_, '_> {
         }
     }
 
-    fn fit(&self, expected: Type, actual: Type, mut args: Option<&mut Vec<Type>>) -> Check<()> {
+    fn fit(&mut self, expected: Type, actual: Type, base: Option<usize>) -> Check<()> {
         if expected == UNKNOWN || actual == UNKNOWN {
             return Ok(());
         }
         if let Variable(i, false) = expected
-            && let Some(args) = args
+            && let Some(base) = base
         {
-            let i = usize::from(i);
-            args.resize(args.len().max(i + 1), UNKNOWN);
-            let prev = args[i];
+            let i = base + usize::from(i);
+            let bindings = &mut self.bindings;
+            bindings.resize(bindings.len().max(i + 1), UNKNOWN);
+            let prev = bindings[i];
             if prev == UNKNOWN {
-                args[i] = actual;
+                bindings[i] = actual;
                 return Ok(());
             }
             return self.fit(prev, actual, None);
         }
         if let (Some(a), Some(b)) = (self.item(expected), self.item(actual)) {
-            return self.fit(a, b, args);
+            return self.fit(a, b, base);
         }
-        let types = &self.file.signatures;
+        let strict = |v| matches!(Ty::from(v), BOOL | TEXT);
         match (expected, actual) {
             (Applied(a, n), Applied(b, m)) | (Callback(a, n), Callback(b, m)) => {
-                if n != m || matches!(expected, Applied(..)) && types[wide(a)] != types[wide(b)] {
+                let ty = &self.file.signatures;
+                if n != m || matches!(expected, Applied(..)) && ty[wide(a)] != ty[wide(b)] {
                     return Err(WRONG);
                 }
                 // An application starts with the constructor. A callback ends with the result.
                 for i in 0..=usize::from(n) {
-                    self.fit(types[wide(a) + i], types[wide(b) + i], args.as_deref_mut())?;
+                    let ty = &self.file.signatures;
+                    self.fit(ty[wide(a) + i], ty[wide(b) + i], base)?;
                 }
             }
             (Variable(..), _) | (_, Variable(..)) if expected != actual => return Err(WRONG),
-            (Data(a), Data(b))
-                if a != b
-                    && [a, b]
-                        .into_iter()
-                        .any(|v| matches!(Ty::from(v), BOOL | TEXT)) =>
-            {
-                return Err(WRONG);
-            }
+            (Data(a), Data(b)) if a != b && (strict(a) || strict(b)) => return Err(WRONG),
             _ => (),
         }
         Ok(())
@@ -229,13 +226,14 @@ impl Body<'_, '_> {
     }
 
     fn tuple(&mut self, items: &[ExprId]) -> Check<Type> {
-        let fields = items
-            .iter()
-            .map(|&e| self.expr(e))
-            .collect::<Check<Vec<_>>>()?;
-        Ok(tuple(items.len())
-            .and_then(|t| self.file.apply(t, &fields))
-            .unwrap_or(UNKNOWN))
+        let base = self.bindings.len();
+        for &item in items {
+            let field = self.expr(item)?;
+            self.bindings.push(field);
+        }
+        let result = tuple(items.len()).and_then(|t| self.file.apply(t, &self.bindings[base..]));
+        self.bindings.truncate(base);
+        Ok(result.unwrap_or(UNKNOWN))
     }
 
     fn expr(&mut self, id: ExprId) -> Check<Type> {
@@ -363,13 +361,12 @@ impl Body<'_, '_> {
     }
 
     fn call(&mut self, f: ExprId, args: &[ExprId]) -> Check<Type> {
-        let tree = self.tree;
         match self.expr(f)? {
             Callback(at, n) => return self.callback(at, n, args),
             Variable(..) => return Err("expected a function"),
             _ => (),
         }
-        let E::Name(name) = tree[tree.bare(f)].kind else {
+        let E::Name(name) = self.tree[self.tree.bare(f)].kind else {
             return Ok(UNKNOWN);
         };
         let name = name.text(self.file.source);
@@ -385,40 +382,36 @@ impl Body<'_, '_> {
         {
             return Err("wrong number of arguments");
         }
-        let mut types = Vec::new();
+        let base = self.bindings.len();
         for (i, &e) in args.iter().enumerate() {
             let t = self.expr(e)?;
             let expected = if let Some(j) = ctor {
-                self.file.constructors[j]
-                    .fields
-                    .get(i)
-                    .map(|&f| self.field(f))
+                Some(self.field(self.file.constructors[j].fields[i]))
             } else {
-                def.and_then(|d| self.file.signature(d))
-                    .and_then(|s| s.args.get(i).copied())
+                def.and_then(|d| self.file.signature(d)).map(|s| s.args[i])
             };
             if let Some(p) = expected {
-                self.fit(p, t, Some(&mut types))?;
+                self.fit(p, t, Some(base))?;
             }
         }
-        self.output(ctor, def, types)
+        let result = self.output(ctor, def, base);
+        self.bindings.truncate(base);
+        result
     }
 
-    fn output(
-        &mut self,
-        ctor: Option<usize>,
-        def: Option<Def>,
-        mut types: Vec<Type>,
-    ) -> Check<Type> {
+    fn output(&mut self, ctor: Option<usize>, def: Option<Def>, base: usize) -> Check<Type> {
         if let Some(j) = ctor {
             let ty = self.file.constructors[j].ty;
-            types.resize(self.file.parameters(ty), UNKNOWN);
-            return Ok(self.file.apply(ty, &types).unwrap_or(UNKNOWN));
+            self.bindings
+                .resize(base + self.file.parameters(ty), UNKNOWN);
+            let fields = &self.bindings[base..];
+            return Ok(self.file.apply(ty, fields).unwrap_or(UNKNOWN));
         }
         if let Some(d) = def
             && let Some(sig) = self.file.signature(d)
         {
             let result = sig.result;
+            let types = &self.bindings[base..];
             if let Some(bounds) = self.file.bounds(d) {
                 for b in &bounds.members {
                     if let Some(&t) = types.get(b.variable) {
@@ -426,7 +419,7 @@ impl Body<'_, '_> {
                     }
                 }
             }
-            return Ok(self.file.substitute(result, &types).unwrap_or(UNKNOWN));
+            return Ok(self.file.substitute(result, types).unwrap_or(UNKNOWN));
         }
         Ok(UNKNOWN)
     }
@@ -446,7 +439,7 @@ impl Body<'_, '_> {
             .ok_or("the operation needs a constraint on the type variable")
     }
 
-    fn binary(&self, a: Type, op: Op, b: Type) -> Check<Type> {
+    fn binary(&mut self, a: Type, op: Op, b: Type) -> Check<Type> {
         let member = match op {
             Op::Equal | Op::NotEqual => "equals",
             Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual => "compare",
