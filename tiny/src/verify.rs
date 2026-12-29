@@ -70,10 +70,6 @@ macro_rules! require {
     };
 }
 
-/// Whether a value of one type can be used as another. A number of any size
-/// has its own layout. A word fits it, because lengths and indices are words
-/// that can't be large. An empty list has no item type. `ROWS` is a list of
-/// such lists.
 fn effect(inst: Inst) -> bool {
     matches!(
         inst,
@@ -84,6 +80,10 @@ fn effect(inst: Inst) -> bool {
     )
 }
 
+/// Whether a value of one type can be used as another. A number of any size
+/// has its own layout. A word fits it, because lengths and indices are words
+/// that can't be large. An empty list has no item type. `ROWS` is a list of
+/// such lists.
 fn fits(actual: Ty, expected: Ty) -> bool {
     if let (Some((a, m)), Some((b, n))) = (layers(actual), layers(expected)) {
         return m == n
@@ -358,7 +358,9 @@ impl Program {
             }
             Inst::Host(Host::TakeItem, a) => {
                 let [x, at] = f.args(a) else { return false };
-                is(*at, INDEX) && item(f.ty(*x)).is_some_and(|t| is(v, t))
+                is(*at, INDEX)
+                    && (record(f.ty(*x)) || item(f.ty(*x)).is_some_and(|t| is(v, t)))
+                    && (record(f.ty(v)) || list(f.ty(v)))
             }
             Inst::Binary(op, a, b) => match op {
                 _ if op.compares() => {
@@ -553,19 +555,23 @@ main!(h) -> (
 }
 
 #[test]
-fn a_read_through_a_join_borrows_the_item() {
+fn a_read_through_a_join_keeps_the_item_alive() {
     let text = "size : (List(List(Nat)), Nat) -> Nat
 size(xs, i) -> xs.get(i).ok_or([]).size()
 main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))";
     let program = build("main.fn", text).unwrap();
     let size = &program.functions[&1];
     program.function(size).unwrap();
-    assert!(
-        !size
-            .code
-            .iter()
-            .any(|(_, op)| matches!(op, Inst::Host(Host::ShareItems, _)))
-    );
+    let mut code = size.blocks.iter().flat_map(|b| &size.code[b.range()]);
+    let &(row, Inst::Read(rows, _)) = code.find(|c| matches!(c.1, Inst::Read(..))).unwrap() else {
+        unreachable!()
+    };
+    for (op, x) in [(Host::Hold, row), (Host::Drop, rows)] {
+        let (_, Inst::Host(routine, a)) = *code.next().unwrap() else {
+            panic!()
+        };
+        assert_eq!((routine, size.args(a)), (op, [x].as_slice()));
+    }
 }
 
 #[test]

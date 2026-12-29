@@ -1,0 +1,11 @@
+# run: 0, 1, 2, 7, 32000
+# The second copy dies before the next append, even across the join.
+main!(h) -> h.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (a, b, total) = List.range(n).fold(([1], [1], 0), |(xs, ys, total), i| (
+    total = total + ys.get(0).ok_or(0)
+    zs = xs.append(i)
+    (zs, if i % 2 == n % 2 then zs else [i], total)
+  ))
+  "${a.sum()} ${b.get(0).ok_or(0)} ${total}"
+))

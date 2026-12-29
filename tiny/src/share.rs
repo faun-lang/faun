@@ -5,7 +5,7 @@ use crate::{
     Emitter,
     check::{EMPTY, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     front::loops::item,
-    ssa::{Args, End, FunId, Host, Inst, Ssa, Val, fits, narrow, wide},
+    ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 
 fn managed(t: Ty) -> bool {
@@ -24,24 +24,31 @@ fn pointers(ssa: &Ssa, v: Val) -> bool {
     item(payload(t).unwrap_or(t)).is_some_and(managed)
 }
 
-/// A set of live owners and the slot the next write will replace.
+/// Each live reference needs either the whole value (all bits set) or
+/// specific fields. A list update also names the slot it will replace.
 #[derive(Default)]
 struct Live {
-    values: Vec<Val>,
+    values: Vec<(Val, u64)>,
     slot: Option<(Val, Val)>,
 }
 
 impl Live {
-    fn insert(&mut self, v: Val) -> bool {
-        if let Err(i) = self.values.binary_search(&v) {
-            self.values.insert(i, v);
-            return true;
+    fn insert(&mut self, v: Val, fields: u64) -> u64 {
+        match self.values.binary_search_by_key(&v, |x| x.0) {
+            Ok(i) => {
+                let old = self.values[i].1;
+                self.values[i].1 |= fields;
+                old
+            }
+            Err(i) => {
+                self.values.insert(i, (v, fields));
+                0
+            }
         }
-        false
     }
 
     fn remove(&mut self, v: Val) -> bool {
-        if let Ok(i) = self.values.binary_search(&v) {
+        if let Ok(i) = self.values.binary_search_by_key(&v, |x| x.0) {
             self.values.remove(i);
             return true;
         }
@@ -55,6 +62,7 @@ struct Plan {
     live: Args,
     slot: Option<(Val, Val)>,
     dead: Args,
+    unused: Args,
 }
 
 /// Scratch storage for one function. The two arms of a branch each have
@@ -62,8 +70,8 @@ struct Plan {
 #[derive(Default)]
 pub(crate) struct Program {
     live: Live,
-    saved: Vec<Val>,
-    edits: Vec<(usize, Inst)>,
+    saved: Vec<(Val, u64)>,
+    edits: Vec<(usize, Val, Inst)>,
     plan: Vec<Plan>,
 }
 
@@ -104,10 +112,25 @@ impl Program {
                 after = j;
             }
         }
+        self.parameters(ssa, i);
+    }
+
+    fn parameters(&mut self, ssa: &Ssa, i: usize) {
+        let block = &ssa.blocks[i];
+        let first = self.saved.len();
         for p in block.params() {
             if counts(ssa, p) && !self.live.remove(p) {
-                self.effect(ssa, start, Host::Drop, p);
+                self.saved.push((p, 0));
             }
+        }
+        // Both targets also emit the header test at the back edge. Keep it
+        // alone by dropping unused parameters at the start of either arm.
+        let unused = Args::new(first..self.saved.len());
+        if let End::Branch(_, yes, no) = block.end {
+            self.plan[yes.index()].unused = unused;
+            self.plan[no.index()].unused = unused;
+        } else {
+            self.plan[i].unused = unused;
         }
         if i != 0 {
             let at = self.saved.len();
@@ -151,13 +174,13 @@ impl Program {
     fn arm(&mut self, arm: usize, other: usize) {
         let start = self.saved.len();
         for i in self.plan[arm].live.range() {
-            let v = self.saved[i];
-            self.live.insert(v);
+            let (v, mask) = self.saved[i];
+            self.live.insert(v, mask);
             if self.saved[self.plan[other].live.range()]
-                .binary_search(&v)
+                .binary_search_by_key(&v, |x| x.0)
                 .is_err()
             {
-                self.saved.push(v);
+                self.saved.push((v, mask));
             }
         }
         self.plan[other].dead = Args::new(start..self.saved.len());
@@ -172,11 +195,11 @@ impl Program {
         let first = wide(ssa.blocks[header].params.start);
         let mut read = |x: Val| {
             if x.index() < first && counts(ssa, x) {
-                self.live.insert(x);
+                self.live.insert(x, u64::MAX);
             }
         };
         for i in self.plan[done.index()].live.range() {
-            read(self.saved[i]);
+            read(self.saved[i].0);
         }
         ssa.inputs(header, last, &mut read);
         ssa.args(args).iter().copied().for_each(read);
@@ -184,7 +207,7 @@ impl Program {
 
     fn effect(&mut self, ssa: &mut Ssa, at: usize, op: Host, v: Val) {
         let args = ssa.arguments([v]);
-        self.edits.push((at, Inst::Host(op, args)));
+        self.edits.push((at, Val::NONE, Inst::Host(op, args)));
     }
 
     fn use_value(&mut self, ssa: &mut Ssa, v: Val, before: usize, takes: bool) -> bool {
@@ -194,7 +217,7 @@ impl Program {
         if self.live.slot.is_some_and(|(x, _)| x == v) {
             self.live.slot = None;
         }
-        let last = self.live.insert(v);
+        let last = self.live.insert(v, u64::MAX) == 0;
         if takes && !last {
             self.effect(ssa, before, Host::Hold, v);
         } else if !takes && last {
@@ -209,29 +232,58 @@ impl Program {
         }
     }
 
-    fn instruction(&mut self, ssa: &mut Ssa, j: usize, after: usize) {
-        let (v, op) = ssa.code[j];
-        let used = counts(ssa, v) && self.live.remove(v);
-        if counts(ssa, v)
-            && !used
-            && !matches!(
-                op,
-                Inst::Field(..)
-                    | Inst::Read(..)
-                    | Inst::Global(_)
-                    | Inst::Literal(..)
-                    | Inst::Num(_)
-            )
-        {
+    fn result(&mut self, ssa: &mut Ssa, v: Val, op: Inst, after: usize) -> bool {
+        if !counts(ssa, v) {
+            return false;
+        }
+        if self.live.remove(v) {
+            return true;
+        }
+        if !matches!(
+            op,
+            Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Literal(..) | Inst::Num(_)
+        ) {
             self.effect(ssa, after, Host::Drop, v);
         }
+        false
+    }
+
+    // Move a field out of a private record when only its siblings remain
+    // live. A shared record supplies a new reference instead.
+    fn field(&mut self, ssa: &mut Ssa, j: usize, base: Val, i: u32, used: bool) {
+        if !counts(ssa, base) {
+            return;
+        }
+        let bit = 1u64.checked_shl(i).unwrap_or(u64::MAX);
+        let live = self.live.insert(base, bit);
+        if live == 0 {
+            self.effect(ssa, j + 1, Host::Drop, base);
+        }
+        if !used {
+            return;
+        }
+        if live != 0 && live & bit == 0 {
+            let index = Val::new(ssa.repr.len());
+            ssa.repr.push(Repr::WORD);
+            self.edits.push((j, index, Inst::Num(i64::from(i))));
+            let args = ssa.arguments([base, index]);
+            ssa.code[j].1 = Inst::Host(Host::TakeItem, args);
+        } else {
+            self.effect(ssa, j + 1, Host::Hold, ssa.code[j].0);
+        }
+    }
+
+    fn instruction(&mut self, ssa: &mut Ssa, j: usize, after: usize) {
+        let (v, op) = ssa.code[j];
+        let used = self.result(ssa, v, op, after);
         match op {
             Inst::Read(base, at) if used && self.live.slot == Some((base, at)) => {
                 let args = ssa.arguments([base, at]);
                 ssa.code[j].1 = Inst::Host(Host::TakeItem, args);
                 self.use_value(ssa, base, j, false);
             }
-            Inst::Field(base, _) | Inst::Read(base, _) => {
+            Inst::Field(base, i) => self.field(ssa, j, base, i, used),
+            Inst::Read(base, _) => {
                 self.use_value(ssa, base, j, false);
                 if used {
                     self.effect(ssa, after, Host::Hold, v);
@@ -263,29 +315,33 @@ impl Program {
         }
     }
 
+    fn update(&mut self, ssa: &mut Ssa, j: usize, v: Val, op: Host, args: Args) {
+        let a = ssa.args(args);
+        let (list, at, mode) = (a[0], a[1], a[a.len() - 1]);
+        let n = i64::from(pointers(ssa, v)) * 2;
+        let flag = ssa.code[..j]
+            .iter_mut()
+            .rev()
+            .find(|c| c.0 == mode)
+            .unwrap();
+        flag.1 = Inst::Num(n);
+        if op != Host::Swap {
+            let value = ssa.args(args)[args.len() - 2];
+            self.use_value(ssa, value, j, true);
+        }
+        let consumed = self.use_value(ssa, list, j, true);
+        if op == Host::SetWord && n != 0 && consumed {
+            self.live.slot = Some((list, at));
+        }
+    }
+
     fn host(&mut self, ssa: &mut Ssa, j: usize, v: Val, op: Host, args: Args) {
         match op {
             Host::SetWord | Host::Swap | Host::Append => {
-                let a = ssa.args(args);
-                let (list, at, mode) = (a[0], a[1], a[a.len() - 1]);
-                let n = i64::from(pointers(ssa, v)) * 2;
-                let flag = ssa.code[..j]
-                    .iter_mut()
-                    .rev()
-                    .find(|c| c.0 == mode)
-                    .unwrap();
-                flag.1 = Inst::Num(n);
-                if op != Host::Swap {
-                    let value = ssa.args(args)[args.len() - 2];
-                    self.use_value(ssa, value, j, true);
-                }
-                let last = self.use_value(ssa, list, j, true);
-                if op == Host::SetWord && n != 0 && last {
-                    self.live.slot = Some((list, at));
-                }
+                self.update(ssa, j, v, op, args);
                 return;
             }
-            Host::Suffix => return self.give_all(ssa, j, args),
+            Host::Suffix | Host::Sublist => return self.give_all(ssa, j, args),
             Host::Concat if !pointers(ssa, v) => {
                 let [a, b] = *ssa.args(args) else {
                     unreachable!()
@@ -311,19 +367,20 @@ impl Program {
 
     fn rebuild(&mut self, ssa: &mut Ssa) {
         for (i, plan) in self.plan.iter().enumerate() {
-            if plan.start == self.edits.len() && plan.dead.is_empty() {
+            if plan.start == self.edits.len() && plan.dead.is_empty() && plan.unused.is_empty() {
                 continue;
             }
             let start = ssa.code.len();
-            for &x in &self.saved[plan.dead.range()] {
+            for k in plan.dead.range().chain(plan.unused.range()) {
+                let x = self.saved[k].0;
                 let args = ssa.arguments([x]);
                 ssa.code.push((Val::NONE, Inst::Host(Host::Drop, args)));
             }
             let block = &mut ssa.blocks[i];
             let mut from = block.range().start;
-            for (at, inst) in self.edits.drain(plan.start..).rev() {
+            for (at, value, inst) in self.edits.drain(plan.start..).rev() {
                 ssa.code.extend_from_within(from..at);
-                ssa.code.push((Val::NONE, inst));
+                ssa.code.push((value, inst));
                 from = at;
             }
             ssa.code.extend_from_within(from..block.range().end);

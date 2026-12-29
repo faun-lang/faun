@@ -509,9 +509,7 @@ impl Code {
             Inst::Retain(x) => self.reference(x, Host::Retain),
             Inst::Release(x) => self.reference(x, Host::Release),
             Inst::Recycle(x) => self.reference(x, Host::Recycle),
-            Inst::Host(op @ (Host::Hold | Host::Drop | Host::Manage | Host::ShareItems), args) => {
-                self.reference(f.args(args)[0], op);
-            }
+            Inst::Host(op, a) if value == Val::NONE => self.reference(f.args(a)[0], op),
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 self.call(value, target.index(), f.args(args), WORDS | DOUBLES, None);
