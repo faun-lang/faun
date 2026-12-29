@@ -509,5 +509,8 @@ routines! {
     Manage(ANY) -> U64,
     TakeItem(ANY, INDEX) -> ANY,
     Private(LIST) -> LIST,
+    ArgText(INDEX) -> TEXT,
+    OpenRead(TEXT, LONGS) -> BOOL,
+    CloseRead(LONGS) -> BOOL,
     ReportError(BYTES) -> U64,
 }

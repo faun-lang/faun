@@ -27,7 +27,7 @@ __asm__(
   ENTRY(equal_numbers)
   ENTRY(share_items)
   ENTRY(sort_numbers) ENTRY(hold) ENTRY(drop) ENTRY(manage) ENTRY(take_item)
-  ENTRY(private) ENTRY(report_error)
+  ENTRY(private) ENTRY(arg_text) ENTRY(open_read) ENTRY(close_read) ENTRY(report_error)
 
   ENTRY(exact_add) ENTRY(exact_sub) ENTRY(natural_sub) ENTRY(exact_mul)
   ENTRY(exact_div) ENTRY(exact_rem) ENTRY(exact_and) ENTRY(exact_or)

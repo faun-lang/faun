@@ -175,7 +175,24 @@ enum { BYTES, TRY_BYTES, TEXT };
 typedef struct {
   u64 mode, next, end;
   u8 bytes[8192];
+  u64 file;  // zero for standard input
 } Input;
+
+ROUTINE u64 open_read(Heap *h, u64 *path, Input *input) {
+  if (*path >= sizeof input->bytes) return 0;
+  for (u64 i = 0; i < *path; i++) {
+    if (!(input->bytes[i] = bytes_of(path)[i])) return 0;
+  }
+  input->bytes[*path] = 0;
+  input->file = open_input(input->bytes);
+  return (i64)input->file >= 0;
+}
+
+ROUTINE u64 close_read(Heap *h, Input *input) {
+  u64 file = input->file;
+  input->file = -1;
+  return !call(CLOSE, file, 0, 0, 0);
+}
 
 // The number of bytes in the UTF-8 character at the start, or 0.
 static inline u64 character(const u8 *text, u64 left) {
@@ -195,12 +212,32 @@ static inline u64 character(const u8 *text, u64 left) {
 }
 
 // Returns 0 at the end of the input and -1 for a line that isn't UTF-8.
+static u64 utf8(Heap *h, u64 *text) {
+  for (u64 i = 0; i < *text;) {
+    u64 size = character(bytes_of(text) + i, *text - i);
+    if (!size) {
+      discard(h, text);
+      return -1;
+    }
+    i += size;
+  }
+  return (u64)text;
+}
+
+ROUTINE u64 arg_text(Heap *h, u64 index) {
+  if (index >= h->argc) return -1;
+  const char *text = h->argv[index];
+  u64 length = 0;
+  while (text[length]) length++;
+  return utf8(h, copy_range(h, text, length, 1));
+}
+
 ROUTINE u64 read_line(Heap *h, Input *input) {
   u64 *line = array(h, 0, 1);
   while (1) {
     if (input->next == input->end) {
       flush(h);  // Reading can wait, so the output so far has to be there.
-      i64 n = read_input(input->bytes, sizeof input->bytes);
+      i64 n = read_input(input->file, input->bytes, sizeof input->bytes);
       if (n < 0 && input->mode == BYTES) failed();
       if (n < 0) goto error;
       if (n == 0) {
@@ -228,12 +265,7 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
       break;
     }
   }
-  for (u64 i = 0; i < *line;) {
-    u64 size = character(bytes_of(line) + i, *line - i);
-    if (!size) goto error;
-    i += size;
-  }
-  return (u64)line;
+  return utf8(h, line);
 error:
   discard(h, line);
   return -1;

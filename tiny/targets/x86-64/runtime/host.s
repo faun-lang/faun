@@ -34,7 +34,9 @@ table:
   entries host_start, share_items
   entries host_start, sort_numbers
   entries host_start, hold, drop, manage, take_item
-  entries host_start, private, report_error
+  entries host_start, private
+  entries files_start, arg_text, open_read, close_read
+  entries host_start, report_error
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
@@ -52,6 +54,69 @@ table:
 .endm
 
 # Routines for lists of any type take the size of an item in r8, and keep it.
+files_start:
+arg_text:
+  mov rax, -1
+  cmp rdi, [r15]
+  jae 1f
+  push rdi
+  mov r12, [r15+8+rdi*8]
+  xor esi, esi
+2:
+  cmp byte ptr [r12+rsi], 0
+  je 3f
+  inc rsi
+  jmp 2b
+3:
+  mov r8d, 1
+  call copy_range
+  mov r14, rax
+  jmp validate_line
+1:
+  ret
+
+# Use the input buffer for the path. Its last word holds the file descriptor.
+.set file, 24+8192
+open_read:
+  mov rcx, [rdi]
+  test rcx, rcx
+  jz zero
+  cmp rcx, 8192
+  jae zero
+  mov rbx, rsi
+  lea rsi, [rdi+8]
+  lea rdi, [rbx+24]
+1:
+  lodsb
+  test al, al
+  jz zero
+  stosb
+  loop 1b
+  mov byte ptr [rdi], 0
+  lea rdi, [rbx+24]
+  xor esi, esi
+2:
+  mov eax, 2  # open
+  syscall
+  cmp rax, -4
+  je 2b
+  mov [rbx+file], rax
+  test rax, rax
+  setns al
+  movzx eax, al
+  ret
+
+close_read:
+  mov rax, -1
+  xchg [rdi+file], rax
+  mov rdi, rax
+  mov eax, 3
+  syscall
+  test rax, rax
+  sete al
+  movzx eax, al
+  ret
+
 host_start:
 # Compare words from the end. Up to seven bytes are left at the start.
 equal_words:
@@ -1394,14 +1459,14 @@ read_line:
   call flush
 2:
   xor eax, eax
-  xor edi, edi
+  mov edi, [rbx+file]
   lea rsi, [rbx+24]
   mov edx, 8192
   syscall
   cmp rax, -4
   je 2b
   test rax, rax
-  js bad_line
+  js read_error
   jz last_line
   mov [rbx+16], rax
   xor ecx, ecx
@@ -1520,9 +1585,10 @@ return_line:
   mov rax, r14
   pop rdi
   ret
-bad_line:
+read_error:
   cmp qword ptr [rbx], 0
   je failed
+bad_line:
   mov rax, r14
   call drop
   mov rax, -1

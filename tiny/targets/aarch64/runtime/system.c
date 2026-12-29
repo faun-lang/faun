@@ -3,6 +3,7 @@
 #define EXIT 1
 #define READ 3
 #define WRITE 4
+#define CLOSE 6
 #define MUNMAP 73
 #define MPROTECT 74
 #define MMAP 197
@@ -13,6 +14,7 @@
 #define PAGE 16384
 #else
 #define EXIT 94
+#define CLOSE 57
 #define READ 63
 #define WRITE 64
 #define MUNMAP 215
@@ -85,9 +87,21 @@ COLD u64 write_all(Heap *h, const u8 *bytes, u64 size) {
   return 0;
 }
 
-static i64 read_input(void *to, u64 size) {
+static i64 open_input(u8 *path) {
+  i64 file;
+  do {
+#ifdef MACOS
+    file = call(5, (u64)path, 0, 0, 0);       // open
+#else
+    file = call(56, -100, (u64)path, 0, 0);   // openat(AT_FDCWD, ...)
+#endif
+  } while (file == INTERRUPTED);
+  return file;
+}
+
+static i64 read_input(u64 file, void *to, u64 size) {
   i64 n;
-  do n = call(READ, 0, (u64)to, size, 0);
+  do n = call(READ, file, (u64)to, size, 0);
   while (n == INTERRUPTED);
   return n;
 }
