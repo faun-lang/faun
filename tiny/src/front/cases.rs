@@ -648,10 +648,9 @@ impl<'a> Front<'a, '_> {
         let found = if self.kind() == Dot && file.tokens[self.frame.at + 1].kind == TypeIdent {
             self.frame.at += 1;
             let tag = self.take(TypeIdent)?;
-            let ty = file.scalar(name)?;
-            let sealed = file.prelude.sealed.contains(&ty);
-            (!sealed).then_some(())?;
-            self.constructors(ty).find(|c| c.name == tag)
+            file.scalar(name)
+                .filter(|ty| !file.prelude.sealed.contains(ty))
+                .and_then(|ty| self.constructors(ty).find(|c| c.name == tag))
         } else {
             let found = self.bare_constructor(name);
             // `Set.empty` names the type.

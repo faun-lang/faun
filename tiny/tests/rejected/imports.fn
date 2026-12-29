@@ -264,7 +264,7 @@ main!(h) -> h.exit!(1)
 export {Shape}
 Shape : [Dot, Line(Nat)]
 
-# error: invalid or unsupported expression at main.fn:2:33
+# error: invalid or unsupported expression at main.fn:2:40
 import lib {Shape, size}
 main!(h) -> h.exit!(U8.wrap(size(Shape.Line(3))))
 # file: lib.fn
@@ -294,11 +294,11 @@ import a {one}
 export {two}
 two(n) -> n
 
-# error: Stop is in more than one type at main.fn:4:14
+# error: Stop is in more than one type at main.fn:4:33
 import lib {Light.*}
 Sign : [Stop, Give(Nat)]
 size : Light -> Nat
-size(light) -> light == Stop then 1 else 2
+size(light) -> if light == Stop then 1 else 2
 main!(h) -> h.exit!(U8.wrap(size(Go(1))))
 # file: lib.fn
 export {Light.*}
