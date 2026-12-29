@@ -67,6 +67,7 @@ pub(super) enum Pat {
     /// Values that coverage doesn't count.
     Some,
     /// One of this many cases, or of infinitely many if zero.
+    /// Omit trailing fields that match everything.
     Case(u64, usize, Vec<Self>),
     Or(Vec<Self>),
 }
@@ -134,59 +135,69 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
     let width = query.len();
     match head {
         Pat::Or(all) => all.iter().any(|p| useful(rows, &[&[p], rest].concat())),
-        Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields.iter(), rest),
+        Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields, rest),
         Pat::Any | Pat::Some => {
             let mut cases = vec![];
             let mut total = 0;
             for row in rows.chunks_exact(width) {
                 row[0].each(&mut |p| {
-                    if let Pat::Case(tag, n, fields) = p {
+                    if let Pat::Case(tag, n, _) = p {
                         total = *n;
-                        if !cases.contains(&(*tag, fields.len())) {
-                            cases.push((*tag, fields.len()));
+                        if !cases.contains(tag) {
+                            cases.push(*tag);
                         }
                     }
                 });
             }
             if total != 0 && cases.len() == total {
-                cases.into_iter().any(|(tag, n)| {
-                    let fields = std::iter::repeat_n(&Pat::Any, n);
-                    missing(rows, Some(tag), fields, rest)
-                })
+                cases
+                    .into_iter()
+                    .any(|tag| missing(rows, Some(tag), &[], rest))
             } else {
                 // A case that no row names only meets the wildcards.
-                missing(rows, None, [].iter(), rest)
+                missing(rows, None, &[], rest)
             }
         }
     }
 }
 
 /// Replace the first pattern in each matching row with its fields.
-fn missing<'a>(
-    rows: &[&'a Pat],
-    tag: Option<u64>,
-    fields: impl ExactSizeIterator<Item = &'a Pat>,
-    rest: &[&'a Pat],
-) -> bool {
-    let mut next = Vec::new();
-    let mut found = false;
-    for row in rows.chunks_exact(rest.len() + 1) {
+fn missing<'a>(rows: &[&'a Pat], tag: Option<u64>, fields: &'a [Pat], rest: &[&'a Pat]) -> bool {
+    let rows = rows.chunks_exact(rest.len() + 1);
+    // Only columns constrained by some row or the query matter.
+    let mut width = fields.len();
+    for row in rows.clone() {
         row[0].each(&mut |p| {
-            match p {
-                Pat::Case(c, _, _) if Some(*c) != tag => return,
-                Pat::Case(_, _, fs) => next.extend(fs),
-                _ => next.extend(std::iter::repeat_n(&Pat::Any, fields.len())),
+            if let Pat::Case(c, _, fs) = p
+                && Some(*c) == tag
+            {
+                width = width.max(fs.len());
             }
-            next.extend(&row[1..]);
+        });
+    }
+    let mut next = Vec::new();
+    let mut add = |fs: &'a [Pat], tail: &[&'a Pat]| {
+        next.extend(fs);
+        next.extend(std::iter::repeat_n(&Pat::Any, width - fs.len()));
+        next.extend(tail);
+    };
+    let mut found = false;
+    for row in rows {
+        row[0].each(&mut |p| {
+            let fs = match p {
+                Pat::Case(c, _, _) if Some(*c) != tag => return,
+                Pat::Case(_, _, fs) => fs.as_slice(),
+                _ => &[],
+            };
+            add(fs, &row[1..]);
             found = true;
         });
     }
-    if !found || next.is_empty() {
+    if !found || width + rest.len() == 0 {
         return !found;
     }
-    let at = next.len();
-    next.extend(fields);
-    next.extend(rest);
+    add(fields, rest);
+    let at = next.len() - width - rest.len();
     useful(&next[..at], &next[at..])
 }
 
@@ -971,20 +982,23 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             return Some(Pat::Case(c.index.into(), count, fields));
         }
-        let mut fields = Vec::with_capacity(c.fields.len());
+        let mut fields = Vec::new();
         if !c.fields.is_empty() {
             // A tuple pattern has no name.
             self.eat(if c.name.is_empty() { LParen } else { CallParen })?;
             for (i, &field) in c.fields.iter().enumerate() {
                 self.separator(i)?;
                 if self.eat(Wild).is_some() {
-                    fields.push(Pat::Any);
                     continue;
                 }
                 let t = self.schema(c.ty, field, None, &mut args)?;
                 let field = self.field_of(v, i + 1, t);
                 self.member_errors(v, (field, t));
-                fields.push(self.alternatives((field, t), failed)?);
+                let pat = self.alternatives((field, t), failed)?;
+                if !matches!(pat, Pat::Any) {
+                    fields.resize(i, Pat::Any);
+                    fields.push(pat);
+                }
             }
             self.end_args()?;
         }
@@ -1504,6 +1518,12 @@ fn cover_nested_cases() {
         reach(&[any(), pair(0), any(), pair(1)], 2, true),
         (true, true)
     );
+    // The first row constrains only the first field, the second only the last.
+    let partial = [case(1, vec![pair(0)]), case(1, vec![any(), pair(1)])];
+    let earlier = [&partial[0], &partial[1]];
+    assert!(useful(&earlier, &[&pair(1)]));
+    assert!(!useful(&earlier, &[&case(1, vec![pair(0), pair(0)])]));
+    assert!(!useful(&[&pair(1)], &[&partial[1]]));
     let rows: Vec<_> = rows.iter().collect();
     let rest = [case(1, vec![case(1, vec![any()])]), case(1, vec![any()])];
     let query = |p: &[Pat]| useful(&rows, &p.iter().collect::<Vec<_>>());
