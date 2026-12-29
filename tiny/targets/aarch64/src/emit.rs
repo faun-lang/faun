@@ -12,6 +12,7 @@ use crate::encode::{
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{Callee, Helper, Own as Exact};
+use faun_tiny::range::Range;
 use faun_tiny::ssa::{Constants, Host, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. Helpers keep the last ones, which
@@ -57,8 +58,8 @@ pub(super) struct Code {
     /// Instructions, from the last to the first.
     pub(super) out: Vec<u32>,
     constants: Vec<usize>,
-    /// Entry position and registers changed by each function.
-    pub(super) functions: Vec<(u32, Mask)>,
+    /// Entry position, registers changed and bounds of the result of each function.
+    pub(super) functions: Vec<(u32, Mask, Range)>,
     /// The calls and jumps to a function that hadn't arrived.
     pub(super) calls: Vec<u32>,
     labels: Vec<usize>,

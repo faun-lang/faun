@@ -2,6 +2,7 @@
 //! stack frame and register moves.
 use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, PRIMITIVE, RESULTS, WORDS, argument};
 use crate::runtime::Callee;
+use faun_tiny::range::Range;
 use faun_tiny::ssa::{Bin, BlockId, End, Inst, Ssa, Val};
 
 /// A loop, from its last block until its header is written.
@@ -22,11 +23,13 @@ impl Code {
         }
         self.functions
             .get(target.0)
-            .map_or(WORDS | DOUBLES, |&(_, changed)| changed)
+            .map_or(WORDS | DOUBLES, |&(_, changed, _)| changed)
     }
 
     pub(super) fn body(&mut self, f: &Ssa) {
-        self.homes.begin(f);
+        let functions = &self.functions;
+        self.homes
+            .begin(f, |id| functions.get(id).map_or(Range::ANY, |f| f.2));
         self.labels.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
             if index > 0 && self.skips(f, index) {

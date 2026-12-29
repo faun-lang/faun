@@ -11,6 +11,7 @@ mod x86;
 
 use crate::elf::{HEADERS, headers};
 use crate::runtime::{Callee, Helper, Own as Exact};
+use faun_tiny::range::Range;
 use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
@@ -58,8 +59,8 @@ pub(crate) struct Code {
     helpers: &'static [Helper],
     out: Image,
     constants: Vec<usize>,
-    /// Entry position and registers changed by each function.
-    functions: Vec<(u32, Mask)>,
+    /// Entry position, registers changed and bounds of the result of each function.
+    functions: Vec<(u32, Mask, Range)>,
     calls: Vec<u32>,
     labels: Vec<usize>,
     homes: Homes,
@@ -127,7 +128,7 @@ impl Code {
         let next = self.out.position();
         // Store an unresolved target directly in the displacement until patching.
         let (delta, known) = match self.functions.get(target) {
-            Some(&(start, _)) if start != 0 => (next.wrapping_sub(wide(start)), true),
+            Some(&(start, ..)) if start != 0 => (next.wrapping_sub(wide(start)), true),
             _ => (target, false),
         };
         let [a, b, c, d, ..] = delta.to_le_bytes();

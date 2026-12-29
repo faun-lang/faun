@@ -7,6 +7,7 @@ use super::{
 use super::{Mask, PRIMITIVE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
+use faun_tiny::range::Range;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
 /// A call after the function, reached when the inline operation fails.
@@ -26,7 +27,7 @@ impl Emitter for Code {
         self.caller = id;
         if self.functions.len() <= id {
             self.functions
-                .resize(id + 1, (0, super::WORDS | super::DOUBLES));
+                .resize(id + 1, (0, super::WORDS | super::DOUBLES, Range::ANY));
         }
         if f.constant {
             self.constants.push(id);
@@ -34,7 +35,11 @@ impl Emitter for Code {
         // No value can spill if every value can have its own register.
         self.frame = f.arity() > ARGS || f.repr.len() > REGS.len();
         self.body(f);
-        self.functions[id] = (narrow(self.position()), self.homes.written);
+        self.functions[id] = (
+            narrow(self.position()),
+            self.homes.written,
+            self.homes.returned.unwrap_or(Range::ANY),
+        );
         self.slow_paths();
     }
 
@@ -283,7 +288,12 @@ impl Code {
 
     // Return, or replace a call by a jump. Give back the code that comes before.
     pub(super) fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
-        if let Some((before, call, args)) = tail(f, code, results)
+        let call = tail(f, code, results);
+        // Calling itself again can't add to what a function returns.
+        if !matches!(call, Some((_, (_, Inst::Call(to, _)), _)) if to.index() == self.caller) {
+            self.homes.returns(results[0]);
+        }
+        if let Some((before, call, args)) = call
             && self.tail_call(call.1, args, f.constants(call))
         {
             return before;

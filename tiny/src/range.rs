@@ -1,0 +1,151 @@
+//! The least and the greatest value that a number can have.
+use crate::ssa::{Bin, Repr};
+
+/// Bounds of an integer, which lie within `LIMIT`, or [`Range::ANY`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub min: i64,
+    pub max: i64,
+}
+
+/// Integers from `-LIMIT` to `LIMIT - 1` aren't pointers to large numbers.
+const LIMIT: i64 = 1 << 61;
+
+impl Range {
+    /// Any number, which includes large ones and words with their top bits set.
+    pub const ANY: Self = Self::new(i64::MIN, i64::MAX);
+    /// A length or an index, which the address space limits.
+    pub const INDEX: Self = Self::new(0, (1 << 48) - 1);
+
+    #[must_use]
+    pub const fn new(min: i64, max: i64) -> Self {
+        Self { min, max }
+    }
+
+    /// The bounds that a type gives.
+    #[must_use]
+    pub const fn of(ty: Repr) -> Self {
+        match ty {
+            Repr::BOOL => Self::new(0, 1),
+            Repr::U8 => Self::new(0, 0xff),
+            Repr::U16 => Self::new(0, 0xffff),
+            Repr::U32 => Self::new(0, 0xffff_ffff),
+            Repr::NUMERAL => Self::new(-LIMIT, LIMIT - 1),
+            _ => Self::ANY,
+        }
+    }
+
+    /// Whether the bounds rule out a pointer to a large number.
+    #[must_use]
+    pub const fn small(self) -> bool {
+        self.min >= -LIMIT && self.max < LIMIT
+    }
+
+    /// The most bits in a number, apart from its sign.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        64 - (self.min ^ self.min >> 63 | self.max ^ self.max >> 63).leading_zeros()
+    }
+
+    #[must_use]
+    pub fn join(self, b: Self) -> Self {
+        Self::new(self.min.min(b.min), self.max.max(b.max))
+    }
+
+    #[inline]
+    fn corners(self, by: Self, f: impl Fn(i64, i64) -> i64) -> Self {
+        let ends = |n| [f(self.min, n), f(self.max, n)];
+        let [low, high] = [by.min, by.max].map(|n| {
+            let [x, y] = ends(n);
+            Self::new(x.min(y), x.max(y))
+        });
+        low.join(high)
+    }
+
+    /// The bounds of an exact result, which stops at zero if it's a natural.
+    #[must_use]
+    pub fn result(self, op: Bin, b: Self, natural: bool) -> Self {
+        let least = if natural { 0 } else { i64::MIN };
+        let [a, b] = [self, b].map(|x| Self::new(x.min.max(least), x.max.max(least)));
+        let most = |x: Self| if x.min >= 0 { x.max } else { i64::MAX };
+        let r = match op {
+            Bin::Add => Self::new(a.min.saturating_add(b.min), a.max.saturating_add(b.max)),
+            Bin::Sub => Self::new(a.min.saturating_sub(b.max), a.max.saturating_sub(b.min)),
+            Bin::Mul => a.corners(b, i64::saturating_mul),
+            Bin::Shl | Bin::Shr if b.min != b.max || !(0..61).contains(&b.min) => Self::ANY,
+            Bin::Shl => a.corners(b, |x, n| x.saturating_mul(1 << n)),
+            Bin::Shr if a.small() => a.corners(b, |x, n| x >> n),
+            Bin::Div if a.small() && b.min > 0 => a.corners(b, i64::div_euclid),
+            Bin::Div if a.small() => {
+                let most = a.max.max(-a.min);
+                Self::new(-most, most)
+            }
+            // A zero divisor leaves the dividend. Other remainders aren't negative.
+            Bin::Rem if b.min > 0 => Self::new(0, most(a).min(b.max - 1)),
+            Bin::Rem if a.min >= 0 => a.join(Self::new(0, 0)),
+            Bin::And if a.min >= 0 || b.min >= 0 => Self::new(0, most(a).min(most(b))),
+            Bin::Rem | Bin::And | Bin::Or | Bin::Xor if a.small() && b.small() => {
+                // Bits that neither operand has stay clear.
+                let end = 1 << a.join(b).bits();
+                Self::new(if a.min.min(b.min) < 0 { -end } else { 0 }, end - 1)
+            }
+            Bin::To => a,
+            _ => Self::ANY,
+        };
+        let r = Self::new(r.min.max(least), r.max.max(least));
+        if r.small() { r } else { Self::ANY }
+    }
+}
+
+#[cfg(test)]
+fn apply(op: Bin, x: i64, y: i64) -> i128 {
+    let (p, q) = (i128::from(x), i128::from(y));
+    match op {
+        Bin::Add => p + q,
+        Bin::Sub => p - q,
+        Bin::Mul => p * q,
+        Bin::Div => p.checked_div_euclid(q).unwrap_or(0),
+        Bin::Rem => p.checked_rem_euclid(q).unwrap_or(p),
+        Bin::And => p & q,
+        Bin::Or => p | q,
+        Bin::Xor => p ^ q,
+        Bin::Shl => p << y,
+        _ => p >> y,
+    }
+}
+
+#[test]
+fn ranges_hold() {
+    use Bin::{Add, And, Div, Mul, Or, Rem, Shl, Shr, Sub, Xor};
+    let edges = [0, 1, 2, 7, 8, 200, 1 << 30, 1 << 48, 1 << 60, LIMIT];
+    let mut points: Vec<i64> = edges.iter().flat_map(|x| [-x, (x - 1).max(0)]).collect();
+    points.sort_unstable();
+    points.dedup();
+    let mut spans = Vec::new();
+    for (i, &min) in points.iter().enumerate() {
+        spans.extend(points[i..].iter().map(|&max| Range::new(min, max)));
+    }
+    let pairs = |a| spans.iter().map(move |&b| (a, b));
+    let some = |r: Range| [r.min, r.max, r.min.midpoint(r.max), 0.clamp(r.min, r.max)];
+    let mut known = 0;
+    for (a, b) in spans.iter().flat_map(|&a| pairs(a)) {
+        for op in [Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr] {
+            for natural in [true, false] {
+                let r = a.result(op, b, natural);
+                if natural && a.min.min(b.min) < 0 || r == Range::ANY {
+                    continue;
+                }
+                known += 1;
+                for (x, y) in some(a).into_iter().flat_map(|x| some(b).map(|y| (x, y))) {
+                    let v = apply(op, x, y).max(if natural { 0 } else { i128::MIN });
+                    let holds = (r.min.into()..=r.max.into()).contains(&v);
+                    assert!(
+                        holds,
+                        "{x} {op:?} {y} is {v}, but {a:?} and {b:?} give {r:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(known > 100_000);
+}
