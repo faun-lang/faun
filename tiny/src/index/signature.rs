@@ -342,13 +342,19 @@ impl<'a> Index<'a> {
             }
             Type::Applied(start, n) => {
                 let (template, params) = applied(&self.signatures, start, n);
-                let params = params.to_vec();
-                let params = params.into_iter().map(|t| self.substitute(t, args));
-                let params = params.collect::<Option<Vec<_>>>()?;
                 if template == RESULT {
-                    return self.result_type(params[0]);
+                    let value = self.substitute(params[0], args)?;
+                    return self.result_type(value);
                 }
-                self.apply(template, &params)
+                // Reserve the whole application before nested types append their own slots.
+                let at = self.signatures.len();
+                let end = at + usize::from(n);
+                self.signatures
+                    .extend_from_within(wide(start)..=wide(start) + usize::from(n));
+                for i in at + 1..=end {
+                    self.signatures[i] = self.substitute(self.signatures[i], args)?;
+                }
+                Some(Type::Applied(narrow(at), n))
             }
             _ => Some(t),
         }
