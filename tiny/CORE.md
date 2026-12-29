@@ -1061,6 +1061,15 @@ It reads member requirements from `where`, earlier local aliases and
 compiler checks that its required members exist and take the right number
 of arguments. It does not compare complete member signatures.
 
+For a single member in a `where`, the checker can detect a method that
+requires itself with an argument wrapped in another layer of its type.
+It can also tell when neither the caller nor the library fixes the result
+of a bound. In `r.fold : (r, c, (c, Nat) -> c) -> c`, the state `c` occurs
+in the same places as the state of `List.fold`. A call with `r = List(Nat)`
+alone leaves `c` unknown. The catalogue records these places for short
+signatures. Longer ones and bounds that depend on each other can still
+leave an unknown type unchecked.
+
 A pattern in `if xs is [x, *] then x else fallback` binds `x` in the
 first branch. For `p & q`, names from a successful `p` are available in
 `q`. For `p | q`, only names that both sides bind are available on success.

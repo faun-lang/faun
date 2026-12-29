@@ -259,7 +259,8 @@ impl<'a> Front<'a, '_> {
         }
         for &bound in &bounds.members {
             if let Some(&Some(t)) = bindings.get(bound.variable) {
-                self.require_member(t, bound)?;
+                let grows = bounds.grows.then_some(self.instances[id].def);
+                self.require_member(t, bound, grows, bounds.open)?;
             }
         }
         for (&name, &t) in bounds.names.iter().zip(&bindings) {
@@ -274,12 +275,21 @@ impl<'a> Front<'a, '_> {
     }
 
     /// A caller supplies all the members in the signature, including unused ones.
-    fn require_member(&mut self, t: Ty, bound: Bound<'_>) -> Option<()> {
+    fn require_member(
+        &mut self,
+        t: Ty,
+        bound: Bound<'_>,
+        grows: Option<DefId>,
+        open: u16,
+    ) -> Option<()> {
         use crate::check::{END_LIST, INTS, RESULT, TEXT, TEXTS};
         use crate::standard::{lookup, ty};
         let t = self.types.template(t);
         let name = bound.name;
         let arity = if let Some(id) = self.method_named(t, name) {
+            if grows == Some(id) {
+                return self.types.fail("this bound needs larger and larger types");
+            }
             Some(self.definition(id).1.arity())
         } else if let Some(d) = super::Derived::ALL.into_iter().find(|d| d.name() == name) {
             Some(usize::from(d != super::Derived::Inspect) + 1)
@@ -291,6 +301,9 @@ impl<'a> Front<'a, '_> {
                 _ if self.unknown(t) => return Some(()),
                 _ => self.numeric_entry(t, name),
             };
+            if open != 0 && entry.is_some_and(|e| e.open == open) {
+                return self.types.fail("the bound leaves its result type open");
+            }
             entry.map(|e| usize::from(e.arity))
         };
         match arity {

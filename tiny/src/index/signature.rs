@@ -13,18 +13,13 @@ use faun_syntax::{
 
 pub(super) const LIMIT: usize = 10_000;
 
-fn named(source: &str, ty: ast::Type) -> Option<(&str, ast::Run<TypeId>)> {
-    match ty {
-        ast::Type::Named {
-            name, arguments, ..
-        } => Some((name.text(source), arguments)),
-        _ => None,
-    }
-}
+use crate::clauses::{named, open_result};
 
 pub(crate) struct Bounds<'a> {
     pub(crate) names: Vec<&'a str>,
     pub(crate) members: Vec<Bound<'a>>,
+    pub(crate) grows: bool,
+    pub(crate) open: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -658,7 +653,7 @@ impl<'a> Index<'a> {
             .iter()
             .map(|n| n.text(self.source))
             .collect();
-        let alias = self.requirements(tree, &tree[a.constraints], names);
+        let alias = self.requirements(tree, &tree[a.constraints], names, None);
         self.constraints
             .push((a.name.text(self.source), alias.members, count));
         Ok(())
@@ -680,11 +675,14 @@ impl<'a> Index<'a> {
         tree: &Tree,
         constraints: &[ast::Constraint],
         names: Vec<&'a str>,
+        sig: Option<ast::SignatureDecl>,
     ) -> Bounds<'a> {
         use ast::Constraint::{Alias, Member};
         let mut found = Bounds {
             names,
             members: Vec::new(),
+            grows: false,
+            open: 0,
         };
         if self.in_library() {
             return found;
@@ -698,10 +696,30 @@ impl<'a> Index<'a> {
                     ..
                 } => {
                     let var = variable.text(self.source);
+                    let fixed = found.names.len();
                     let result = self
                         .atom(tree, ty.result, &mut found.names)
                         .unwrap_or(Type::Data(0));
-                    found.add(var, member.text(self.source), ty.parameters.len(), result);
+                    let name = member.text(self.source);
+                    found.add(var, name, ty.parameters.len(), result);
+                    let Some(sig) = sig else { continue };
+                    if found.names.len() > fixed {
+                        found.open = open_result(tree, self.source, ty).unwrap_or_default();
+                    }
+                    // A self-bound can wrap its own receiver in the same type at each step.
+                    let args = &tree[sig.ty.parameters];
+                    if sig.name.text(self.source) == name
+                        && let Some(&first) = args.first()
+                        && let Some((owner, _)) = named(self.source, tree[first])
+                    {
+                        let same = |t| named(self.source, tree[t]).is_some_and(|v| v.0 == var);
+                        found.grows = args.iter().zip(&tree[ty.parameters]).any(|(&old, &new)| {
+                            same(old)
+                                && named(self.source, tree[new]).is_some_and(|(ty, args)| {
+                                    ty == owner && tree[args].iter().copied().any(same)
+                                })
+                        });
+                    }
                 }
                 Alias {
                     name, arguments, ..
@@ -803,7 +821,9 @@ impl<'a> Index<'a> {
         self.mark_signature(def, vars, terminal);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {
-            let bounds = self.requirements(tree, &tree[sig.constraints], std::mem::take(vars));
+            let constraints = &tree[sig.constraints];
+            let direct = (constraints.len() == 1).then_some(sig);
+            let bounds = self.requirements(tree, constraints, std::mem::take(vars), direct);
             self.bounded.push((start, bounds));
         }
         Some(start)

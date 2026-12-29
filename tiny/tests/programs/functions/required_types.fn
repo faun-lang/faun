@@ -1,0 +1,13 @@
+Box(a) : [B(a)].(
+  read : (Box(a), b) -> Nat where b.read : (b, b) -> Nat
+  read(_, _) -> 6
+)
+
+count : r -> Nat where r.fold : (r, Nat, (Nat, Nat) -> Nat) -> c
+count(_) -> 7
+
+main!(host) -> (
+  total = B(1).read(B(2)) + count([1, 2])
+  host.println!("${total}")
+  host.exit!(0)
+)

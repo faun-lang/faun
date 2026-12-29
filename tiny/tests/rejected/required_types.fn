@@ -1,0 +1,11 @@
+# error: this bound needs larger and larger types at main.fn:5:50
+Box(a) : [B(a)].(
+  read : (Box(a), b) -> Nat where b.read : (b, Box(b)) -> Nat
+  read(_, _) -> 6
+)
+main!(host) -> host.exit!(U8.wrap(B(1).read(B(2))))
+
+# error: the bound leaves its result type open at main.fn:3:48
+count : r -> Nat where r.fold : (r, c, (c, Nat) -> c) -> c
+count(_) -> 7
+main!(host) -> host.exit!(U8.wrap(count([1, 2])))

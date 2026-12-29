@@ -122,6 +122,10 @@ fn write_entry(
     spans[first..].sort_unstable();
     let errors = sig.and_then(|s| outcome(file, s.ty.result, tags));
     let errors = errors.unwrap_or_default();
+    let open = sig
+        .filter(|s| s.constraints.is_empty())
+        .and_then(|s| crate::clauses::open_result(tree, &file.text, s.ty))
+        .unwrap_or_default();
     let op = row
         .op
         .map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
@@ -129,7 +133,7 @@ fn write_entry(
         source,
         "Entry {{ slot:{slot}, lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
         module_len:{}, source_len:{}, arity:{arity}, op:{op}, matched:{matched}, \
-        cases:{cases}, errors:{errors} }},",
+        cases:{cases}, open:{open}, errors:{errors} }},",
         spans.len(),
         keys.len(),
         row.key.len(),
