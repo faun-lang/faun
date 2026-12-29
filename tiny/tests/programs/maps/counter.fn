@@ -1,0 +1,8 @@
+# run: 0, 1, 255, 256, 300
+counts : List(Nat) -> Map(Nat, U8)
+counts(items) -> items.fold(Map.empty, |m, key| m.update_or(key, 0, .add(1)))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${counts(List.repeat(7, n)).get(7).ok_or(0)}"
+))

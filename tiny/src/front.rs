@@ -461,7 +461,7 @@ impl<'a, 's> Front<'a, 's> {
             // What a callback returns can decide the items of an empty list.
             matches!(a, Arg::Data(t) if callback && t == EMPTY || self.types.has_arguments(t))
         }) {
-            self.declared_arguments(def, args)?;
+            self.declared_arguments(def, args, callback)?;
             return self.keyed(def, args);
         }
         let (id, t) = self.keyed(def, args)?;

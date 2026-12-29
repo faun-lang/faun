@@ -19,7 +19,12 @@ fn bind(bindings: &mut Bindings, i: usize, t: Ty) {
 
 impl<'a> Front<'a, '_> {
     /// Match the types of arguments with a signature that names a generic type.
-    pub(super) fn declared_arguments(&mut self, def: DefId, args: &mut [Arg]) -> Option<()> {
+    pub(super) fn declared_arguments(
+        &mut self,
+        def: DefId,
+        args: &mut [Arg],
+        callback: bool,
+    ) -> Option<()> {
         let (file, d) = self.definition(def);
         if d.signature != 0 {
             let sig = file.signature(d)?;
@@ -41,6 +46,14 @@ impl<'a> Front<'a, '_> {
             }
             bindings.clear();
             self.types.substitutions = bindings;
+            // In a call like m.update_or(k, 0, .add(1)), the callback and 0
+            // share a type that the caller can still decide from the result.
+            if callback
+                && matches!(sig.result, Type::Applied(..))
+                && self.resolution != super::Resolution::Initializer
+            {
+                return Some(());
+            }
         }
         for arg in args {
             if let Arg::Data(t) = arg {
@@ -320,6 +333,13 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.constrain_result(id, sig, &mut bindings)?;
+        if callbacks
+            && matches!(sig.result, Type::Applied(..))
+            && !self.loose
+            && self.types.unsettled(self.instances[id].result)
+        {
+            self.varied.insert(id, true);
+        }
         bindings.clear();
         self.types.substitutions = bindings;
         Some(())
