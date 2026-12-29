@@ -1,6 +1,6 @@
 use super::{
-    Arg, BOOL, Def, DefId, EXPR_DEPTH, Errors, FORWARD, Front, INT, NUM, Output, READY, Resolution,
-    STARTED, Value,
+    Arg, BOOL, Def, DefId, EXPR_DEPTH, Errors, Front, INT, NUM, Output, READY, Resolution, STARTED,
+    Value,
     cases::{Checks, Failed},
 };
 use crate::standard::{Op, ty};
@@ -92,40 +92,6 @@ impl<'a> Front<'a, '_> {
         }
         self.params()?;
         self.body(d.end(), EXPR_DEPTH)
-    }
-
-    // The first instance checks g(x, f, y) -> f(x, y). Later calls can skip g.
-    pub(super) fn forward(file: &super::Index, d: Def, args: &[Arg]) -> Option<u16> {
-        let n = args.len();
-        let tokens = &file.tokens[d.start()..d.end()];
-        if n >= usize::from(READY / FORWARD) || tokens.len() != n * 4 + 3 || tokens[0].kind != Ident
-        {
-            return None;
-        }
-        let i = args.iter().position(|a| matches!(a, Arg::Callback(_)))?;
-        let (head, call) = tokens.split_at(n * 2 + 3);
-        if head[n * 2 + 2].kind != Arrow || call[1].kind != CallParen {
-            return None;
-        }
-        let params = head[2..].iter().step_by(2).take(n);
-        let mut args = call[2..].as_chunks::<2>().0.iter();
-        for (p, name) in params.enumerate() {
-            let arg = if p == i {
-                call[0]
-            } else {
-                let a = args.next()?;
-                matches!(a[1].kind, Comma | RParen).then_some(())?;
-                a[0]
-            };
-            (name.kind == Ident && name.text(file.source) == arg.text(file.source)).then_some(())?;
-        }
-        Some(u16::try_from(i + 1).ok()? * FORWARD)
-    }
-
-    fn forwarded(&self, def: DefId) -> Option<usize> {
-        let first = wide(self.heads[def.index()].checked_sub(1)?);
-        let index = (self.instances[first].state & !(STARTED | READY)) / FORWARD;
-        Some(usize::from(index.checked_sub(1)?))
     }
 
     pub(super) fn params(&mut self) -> Option<()> {
@@ -1138,44 +1104,11 @@ impl<'a> Front<'a, '_> {
         Some(value)
     }
 
-    fn traversal_call(&mut self, receiver: Option<Value>, op: Op, next: u16) -> Option<Value> {
-        let input = if let Some(v) = receiver {
-            v
-        } else if op == Op::Fold || self.kind() == KwIf {
-            let v = self.expr(next)?;
-            self.eat(Comma)?;
-            v
-        } else {
-            // Read just the list operand. If a loop consumes our callback,
-            // the next infix operator belongs to the caller.
-            let depth = next.checked_sub(1)?;
-            let mark = self.consumers.len();
-            self.consumers.push((self.frame.id, depth, op));
-            let mut v = self.operand(depth)?;
-            if self.consumers.len() <= mark {
-                return Some(v);
-            }
-            self.consumers.pop();
-            if self.eat(Kind::KwIs).is_some() {
-                v = self.arms(v, depth)?;
-            }
-            self.eat(Comma)?;
-            v
-        };
-        let input = self.resolve_argument(input)?;
-        self.sequence_call(input, op, next)
-    }
-
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
         if receiver.is_none() && self.eat(CallParen).is_none() {
             return self.builder(def, next);
         }
         let (file, d) = self.definition(def);
-        if let Some(op) = d.traversal
-            && (d.signature == 0 || file.signature(d)?.traversal(op)?)
-        {
-            return self.traversal_call(receiver, op, next);
-        }
         let arity = d.arity();
         (arity > 0).then_some(())?;
         let mut local = [Arg::Data(INT); 4];
@@ -1224,24 +1157,6 @@ impl<'a> Front<'a, '_> {
         eager: bool,
     ) -> Option<Value> {
         let force = eager || (1..32).contains(&self.depth);
-        if args.len() > 1
-            && !force
-            && let Some(i) = self.forwarded(def)
-            && let Arg::Callback(target) = args[i]
-            && self.instances[self.frame.id].def != target
-            && args
-                .iter()
-                .enumerate()
-                .all(|(j, a)| j == i || matches!(*a, Arg::Data(t) if self.word(t) || t == BOOL))
-            && !self.definition(target).1.matched()
-        {
-            // Captures travel after the ordinary parameters of a direct call.
-            let captured = self.slots(args[i]);
-            self.inputs[base + i..].rotate_left(captured);
-            args[i..].rotate_left(1);
-            let (id, t) = self.instance(target, args.split_last_mut()?.1)?;
-            return self.call_bound(id, t, base);
-        }
         let (id, mut t) = self.instance(def, args)?;
         // Check readers early to propagate borrows up the call chain. Main
         // has no parameters to lend and should constrain inferred results first.
@@ -1355,10 +1270,6 @@ impl<'a> Front<'a, '_> {
                 let second = self.ssa.bind(Inst::Second, y);
                 Some((self.pair((v, x), (second, y))?.0, t))
             }
-            Some(Output::List(n)) => {
-                self.call_length(n, v);
-                Some((v, t))
-            }
             None => Some((v, t)),
         }
     }
@@ -1367,11 +1278,6 @@ impl<'a> Front<'a, '_> {
     pub(super) fn unknown(&mut self, t: Ty) -> bool {
         let ty = self.types.root(t);
         ty > LAST && !self.types.undecided(ty)
-    }
-
-    /// Whether a type is a number with a known layout.
-    fn word(&self, t: Ty) -> bool {
-        integer(t) || t == F64 || self.types.undecided(t)
     }
 }
 

@@ -52,7 +52,6 @@ fn main() {
         for path in files(&tests().join("rejected"), "fn") {
             trials.push(Trial::test(name(&path), move || rejected(&path)));
         }
-        trials.extend(support::traversals::trials());
         trials.extend(support::generated::trials());
     }
     libtest_mimic::run(&arguments, trials).exit();

@@ -82,33 +82,6 @@ impl Signature<'_> {
         self.types[wide(at)]
     }
 
-    pub(crate) fn traversal(&self, op: crate::standard::Op) -> Option<bool> {
-        use crate::standard::Op::{Fold, KeepIf, Map};
-        use Type::{Callback, Data, Variable as V};
-        let (&Callback(start, n), inputs) = self.args.split_last()? else {
-            return Some(false);
-        };
-        let (params, output) = self.callback(start, n);
-        let a = V(0, false);
-        let b = V(1, false);
-        let list = V(0, true);
-        // A more specific signature still needs ordinary call constraints.
-        if inputs[0] != list {
-            return Some(false);
-        }
-        match op {
-            Map if output == b => (params == [a] && self.result == V(1, true)).then_some(true),
-            KeepIf => {
-                (params == [a] && output == Data(BOOL.try_into().ok()?) && self.result == list)
-                    .then_some(true)
-            }
-            Fold if inputs[1] == b => {
-                (params == [b, a] && output == b && self.result == b).then_some(true)
-            }
-            _ => Some(false),
-        }
-    }
-
     pub(crate) fn callback(&self, start: u32, n: u16) -> (&[Type], Type) {
         let types = &self.types[wide(start)..];
         (&types[..usize::from(n)], types[usize::from(n)])
