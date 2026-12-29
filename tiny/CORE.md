@@ -646,8 +646,9 @@ stack space. Values are immutable and a new aggregate can refer only to
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
-Small allocations of each size share 4 KiB pages and return to a free
-list. A larger allocation has its own mapping, rounded up to a power of
+A small allocation takes an object of the same size from a free list.
+When the list is empty, the allocator advances the arena cursor by the
+size of one object. A larger allocation has its own mapping, rounded up to a power of
 two so that a later list of a similar size can use it. Pages that nothing
 touches take no memory. Mappings above 32 MiB go back to the operating
 system.
@@ -657,8 +658,16 @@ Building with `TINY_STRESS=1` overwrites discarded payloads.
 
 A `Bool`, a `U8` and a byte of a string take one byte in a list. A `U16` takes
 two, a `U32` four, and any other item takes a word. The size comes from the
-[representation](src/ssa.rs) of the list, so the runtime has one routine for
-each list operation. The compiler passes the item size as its last argument.
+[representation](src/ssa.rs) of the list. List helpers take this size
+as their last argument. To append an item, the helper makes room and
+the ordinary SSA store writes the item. A scalar update with a known
+type uses the same bounds check and store as a flat record update.
+
+In `xs.concat(ys)`, the caller gives up one reference to `xs` and keeps
+`ys` live through the call. A private `xs` keeps its claims on the old
+items even if it needs a larger allocation. When the items are pointers,
+only the ones copied from `ys` need new claims. A shared `xs` needs a
+copy and new claims for its items too.
 
 A declared record of up to four numbers or `Bool`s takes a word per field, side
 by side. `Read` and `Store` then access one field, so reading an item doesn't
@@ -685,7 +694,7 @@ only the discarded tail. Shared lists keep their original contents.
 
 ### Numbers and reference counts
 
-Pages of small allocations and large integers share a [word
+Small allocations and the digits of large integers share a [word
 arena](targets/runtime/heap.ops). When it fills, the allocator maps at least
 1 MiB, and at least as much as it has so far. Linux can then use huge pages, which
 save time when a program reads all over a large heap.
@@ -784,12 +793,16 @@ Cargo runs the [lowering code](targets/lower.rs) when it builds the compiler.
 The `.ops` files describe the helpers in terms of 64-bit words and byte
 addresses. The build resolves system constants, removes unreachable arms
 and assigns slots to locals and expression results. Two values can use the
-same slot if they never need it at the same time. The compiler contains
-[these operations](targets/runtime/steps.rs) and no prebuilt target code.
+same slot if they never need it at the same time. Helpers can use
+the argument registers for values that die before the next call.
+A fatal error ends the path, so no value needs saving across it.
+The compiler contains [these operations](targets/runtime/steps.rs)
+and no prebuilt target code.
 
 When the [emitter](targets/primitives.rs) finds a call to a helper, it
-writes that helper once, with the same instruction encoder it uses for
-Faun functions. The helper can add calls to the list the emitter is
+writes that helper once. Both helpers and Faun functions use the
+[same operators](src/binary.rs), argument moves, result registers and
+instructions for loads and stores. The helper can add calls to the list the emitter is
 working through. For example, growing a list can require allocation,
 and allocation can require a system call. The emitter patches the calls
 in the image. It writes no object files and invokes no external tools.
