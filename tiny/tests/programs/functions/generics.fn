@@ -7,6 +7,10 @@ same(x) -> x
 both : (a, b) -> (b, a)
 both(x, y) -> (first(y, x), first(x, y))
 
+# The type of an operator's result comes from its constraint.
+test : a -> Bool where a.add : (a, a) -> Bool
+test(x) -> x + x
+
 main!(h) -> (
   (label, n) = both(7, "seven")
   h.println!("${label} ${n}")

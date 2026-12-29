@@ -491,7 +491,7 @@ fn bounds(out: &mut String, files: &[File]) {
                 .unwrap();
             write!(
                 out,
-                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}}},",
+                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}, result:crate::index::Type::Data(0)}},",
                 member.text(&f.text),
                 ty.parameters.len()
             )

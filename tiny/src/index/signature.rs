@@ -29,15 +29,17 @@ pub(crate) struct Bound<'a> {
     pub(crate) variable: usize,
     pub(crate) name: &'a str,
     pub(crate) arity: usize,
+    pub(crate) result: Type,
 }
 
 impl<'a> Bounds<'a> {
-    fn add(&mut self, var: &str, name: &'a str, arity: usize) {
+    fn add(&mut self, var: &str, name: &'a str, arity: usize, result: Type) {
         if let Some(variable) = self.names.iter().position(|&n| n == var) {
             let bound = Bound {
                 variable,
                 name,
                 arity,
+                result,
             };
             if !self.members.contains(&bound) {
                 self.members.push(bound);
@@ -560,7 +562,7 @@ impl<'a> Index<'a> {
 
     /// Expand local aliases as the index reads the signature.
     fn requirements(
-        &self,
+        &mut self,
         tree: &Tree,
         constraints: &[ast::Constraint],
         names: Vec<&'a str>,
@@ -582,17 +584,23 @@ impl<'a> Index<'a> {
                     ..
                 } => {
                     let var = variable.text(self.source);
-                    found.add(var, member.text(self.source), ty.parameters.len());
+                    let result = self
+                        .atom(tree, ty.result, &mut found.names)
+                        .unwrap_or(Type::Data(0));
+                    found.add(var, member.text(self.source), ty.parameters.len(), result);
                 }
                 Alias {
                     name, arguments, ..
                 } => {
-                    let name = name.text(self.source);
-                    for b in self.alias_bounds(name) {
+                    for b in self.alias_bounds(name.text(self.source)) {
                         if let Some(&id) = tree[arguments].get(b.variable)
                             && let Some((var, _)) = named(self.source, tree[id])
                         {
-                            found.add(var, b.name, b.arity);
+                            let result = match b.result {
+                                t @ Type::Data(_) => t,
+                                _ => Type::Data(0),
+                            };
+                            found.add(var, b.name, b.arity, result);
                         }
                     }
                 }

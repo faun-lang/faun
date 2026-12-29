@@ -203,6 +203,14 @@ impl Body<'_, '_> {
                 }
             }
             (Variable(..), _) | (_, Variable(..)) if expected != actual => return Err(WRONG),
+            (Data(a), Data(b))
+                if a != b
+                    && [a, b]
+                        .into_iter()
+                        .any(|v| matches!(Ty::from(v), BOOL | TEXT)) =>
+            {
+                return Err(WRONG);
+            }
             _ => (),
         }
         Ok(())
@@ -278,22 +286,24 @@ impl Body<'_, '_> {
 
     fn method(&mut self, v: ExprId, name: &str, args: &[ExprId]) -> Check<Type> {
         let t = self.expr(v)?;
-        self.require(t, name)?;
-        if let E::Name(n) = self.tree[self.tree.bare(v)].kind
+        let receiver = if let E::Name(n) = self.tree[self.tree.bare(v)].kind
             && let Some(names) = self.file.bounded(self.def)
             && let Some(i) = names.iter().position(|&s| s == n.text(self.file.source))
             && let Ok(i) = u16::try_from(i)
         {
-            self.require(Variable(i, false), name)?;
-        }
+            Variable(i, false)
+        } else {
+            t
+        };
         for &id in args {
             self.expr(id)?;
         }
-        Ok(UNKNOWN)
+        self.require(receiver, name)
     }
 
     fn list(&mut self, items: &[ExprId], tail: Option<ExprId>) -> Check<Type> {
-        let mut t = UNKNOWN;
+        let rest = tail.map(|e| self.expr(e)).transpose()?;
+        let mut t = rest.and_then(|v| self.item(v)).unwrap_or(UNKNOWN);
         for &item in items {
             let v = self.expr(item)?;
             if t == UNKNOWN {
@@ -306,8 +316,8 @@ impl Body<'_, '_> {
             self.file.signatures.push(t);
             Type::List(crate::ssa::narrow(self.file.signatures.len() - 1))
         });
-        if let Some(e) = tail {
-            self.expect(e, list)?;
+        if let Some(v) = rest {
+            self.fit(list, v, None)?;
         }
         Ok(list)
     }
@@ -421,17 +431,19 @@ impl Body<'_, '_> {
         Ok(UNKNOWN)
     }
 
-    fn require(&self, t: Type, name: &str) -> Check<()> {
-        if let Variable(i, false) = t
-            && !self.file.bounds(self.def).is_some_and(|b| {
+    fn require(&self, t: Type, name: &str) -> Check<Type> {
+        let Variable(i, false) = t else {
+            return Ok(UNKNOWN);
+        };
+        self.file
+            .bounds(self.def)
+            .and_then(|b| {
                 b.members
                     .iter()
-                    .any(|m| m.variable == usize::from(i) && m.name == name)
+                    .find(|m| m.variable == usize::from(i) && m.name == name)
             })
-        {
-            return Err("the operation needs a constraint on the type variable");
-        }
-        Ok(())
+            .map(|m| m.result)
+            .ok_or("the operation needs a constraint on the type variable")
     }
 
     fn binary(&self, a: Type, op: Op, b: Type) -> Check<Type> {
@@ -450,9 +462,11 @@ impl Body<'_, '_> {
             Op::Remainder => "mod",
         };
         self.fit(a, b, None)?;
-        self.require(a, member)?;
+        let result = self.require(a, member)?;
         Ok(if matches!(member, "equals" | "compare") {
             data(BOOL)
+        } else if matches!(a, Variable(_, false)) {
+            result
         } else {
             a
         })

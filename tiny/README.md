@@ -1,8 +1,9 @@
 # The new compiler
 
 This compiler checks generic definitions with supported signatures and
-checks concrete calls as it follows them from `main!`. It writes an executable for macOS on Apple silicon, or for Linux on x86-64 or arm64. It
-supports [part of the language](CORE.md#supported-programs).
+checks concrete calls as it follows them from `main!`. It writes an executable
+for macOS on Apple silicon, or for Linux on x86-64 or arm64. It supports
+[part of the language](CORE.md#supported-programs).
 
 ```sh
 cargo build --release --locked -p faun-tiny-cli
