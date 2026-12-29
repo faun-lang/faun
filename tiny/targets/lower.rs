@@ -475,7 +475,11 @@ impl<'a> Parser<'a> {
             count += 1;
             self.body(name);
             eliminate(&mut self.code, &self.literals);
-            let slots = assign(&mut self.code);
+            let mut slots = assign(&mut self.code);
+            if name == "collect" {
+                // Having more slots than registers saves them all.
+                slots = slots.max(32);
+            }
             let heap = self
                 .code
                 .iter()

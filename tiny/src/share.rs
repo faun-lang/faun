@@ -126,6 +126,12 @@ impl Program {
         if reader {
             mask = u64::MAX;
         } else {
+            if ssa.blocks[0]
+                .params()
+                .any(|p| mask & p.bit() != 0 && counts(ssa, p))
+            {
+                mask &= Self::late(id, ssa);
+            }
             // In grow(a, a), a read of the first list can finish before the
             // second grows. Borrowing the first would force a copy each time.
             let mut owned = 0;
@@ -147,6 +153,26 @@ impl Program {
         }
         self.borrowed[id] = Some(mask);
         reader
+    }
+
+    // The values that a function reads after its last allocation. It takes the
+    // others, so that it can free them first. A recursive function borrows
+    // everything instead of counting on each call.
+    fn late(id: usize, ssa: &Ssa) -> u64 {
+        let mut late = 0;
+        let mut allocated = false;
+        for block in ssa.blocks.iter().rev() {
+            for &(v, inst) in ssa.code[block.range()].iter().rev() {
+                if matches!(inst, Inst::Call(f, _) if f.index() == id) {
+                    return u64::MAX;
+                }
+                if !allocated {
+                    inst.inputs(&ssa.operands, |x| late |= x.bit());
+                    allocated = matches!(inst, Inst::Call(..) | Inst::Host(..)) && counts(ssa, v);
+                }
+            }
+        }
+        if allocated { late } else { u64::MAX }
     }
 
     // A reader can borrow projections and joins too. In a mixed function

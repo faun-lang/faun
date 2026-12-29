@@ -1,10 +1,12 @@
-# The arena holds small objects and the digits of large integers.
+# The arena holds small objects. Large ones have a mapping each.
 const SLOTS = 16;
 const LARGE = 1048;
 const CURSOR = 1256;
 const LIMIT_ADDRESS = 1264;
 const MAPPED = 1272;
 const CONSTANTS = 1280;
+const OUTPUT_USED = 1288;
+const MAPPINGS = 1296;
 const SMALL_MAX = 1024;
 const KEEP_LOG = 25;
 const RECORD = 0x200000000;
@@ -18,17 +20,32 @@ fn reserve(count) {
     if size < 1048576 { size = 1048576; }
     if size < mapped { size = mapped; }
     store(heap + MAPPED, mapped + size);
-    cursor = map(size, 0);
-    store(heap + LIMIT_ADDRESS, cursor + size);
+    slot = map_slot(size);
+    store(heap + LIMIT_ADDRESS, slot + size);
+    cursor = slot + 16;
     store(heap + CURSOR, cursor);
     return cursor;
 }
 
-fn words(count) {
-    at = reserve(count);
-    store(heap + CURSOR, at + 8 + count * 8);
-    store(at, count);
-    return at;
+# Keep a list of the mappings for the collector of large integers.
+fn map_slot(size) {
+    slot = map(size, 0);
+    store(slot, size);
+    n = load(heap + MAPPINGS);
+    if n >> MAPPINGS_LOG { fail; }
+    store(heap + OUTPUT + OUTPUT_MAX + n * 8, slot);
+    store(heap + MAPPINGS, n + 1);
+    return slot;
+}
+
+fn unmap_slot(slot, size) {
+    n = load(heap + MAPPINGS) - 1;
+    store(heap + MAPPINGS, n);
+    last = heap + OUTPUT + OUTPUT_MAX + n * 8;
+    at = last;
+    while load(at) != slot { at = at - 8; }
+    store(at, load(last));
+    unmap(slot, size);
 }
 
 # Free slots of one size link through their second word.
@@ -68,8 +85,7 @@ fn array(count, stride) {
         if slot { store(head, load(slot + 8)); }
     }
     if !slot {
-        slot = map(size, 0);
-        store(slot, size);
+        slot = map_slot(size);
     }
     store(slot + 8, 1);
     store(slot + 16, count);
@@ -89,7 +105,7 @@ fn discard(value) {
         head = heap + SLOTS + size;
     } else {
         if size > (1 << KEEP_LOG) {
-            unmap(slot, size);
+            unmap_slot(slot, size);
             return 0;
         }
         head = heap + LARGE + ctz(size) * 8;

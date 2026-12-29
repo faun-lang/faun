@@ -12,11 +12,12 @@ fn unmap(p, size) {
 const HANDLER_STACK = 65536;
 const GUARD = 65536;
 const STACK = 134217728;
+const MAPPINGS_LOG = 24;
 
 # A program that needs the heap gets a guarded stack with the heap state above.
 # The stack of the signal handler is below the guard.
 fn start(argc, argv) {
-    stack_base = map(HANDLER_STACK + GUARD + STACK + OUTPUT + OUTPUT_MAX, NORESERVE);
+    stack_base = map(HANDLER_STACK + GUARD + STACK + OUTPUT + OUTPUT_MAX + (8 << MAPPINGS_LOG), NORESERVE);
     call(MPROTECT, stack_base + HANDLER_STACK, GUARD, 0, 0);
     base = stack_base + HANDLER_STACK + GUARD + STACK;
     store(base, argc);
