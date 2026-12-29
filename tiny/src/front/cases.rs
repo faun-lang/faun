@@ -242,6 +242,10 @@ impl<'a> Front<'a, '_> {
     /// Go on only if a test succeeds.
     pub(super) fn check(&mut self, test: Val, failed: &mut Failed) {
         let block = self.ssa.check(test);
+        self.checked_block(block, failed);
+    }
+
+    fn checked_block(&mut self, block: BlockId, failed: &mut Failed) {
         failed.append(Failed {
             first: Some(block),
             rest: vec![],
@@ -962,8 +966,13 @@ impl<'a> Front<'a, '_> {
         let (value, error) = self.halves((v, t))?;
         let code = self.code(value)?;
         self.eat(CallParen)?;
-        let test = self.succeeds(code, ok);
-        self.check(test, failed);
+        if let Some((result, block)) = self.ssa.found.take() {
+            (ok && result == v).then_some(())?;
+            self.checked_block(block, failed);
+        } else {
+            let test = self.succeeds(code, ok);
+            self.check(test, failed);
+        }
         let field = if self.eat(Wild).is_some() {
             Pat::Any
         } else if ok {

@@ -26,6 +26,8 @@ pub(crate) struct Builder {
     word: Option<(Val, u8, BlockId, Val)>,
     /// A list that an operation took, a block after it, and the list's length.
     pub(crate) taken: Option<(Val, BlockId, Val)>,
+    /// A successful lookup and the bounds check for its pattern.
+    pub(crate) found: Option<(Val, BlockId)>,
     /// How many of them need an address.
     needed: usize,
     /// Values whose exact integer type can change an instruction.
@@ -95,6 +97,7 @@ impl Builder {
         self.records.clear();
         self.word = None;
         self.taken = None;
+        self.found = None;
         self.needed = 0;
         self.arithmetic = 0;
         self.loops = 0;
@@ -155,6 +158,7 @@ impl Builder {
     /// The function, once every type is known. A queued callee can settle a
     /// type after its caller finishes.
     pub(crate) fn resolve(&mut self, types: &mut Types, mode: Resolution) -> Option<&mut Ssa> {
+        self.found.is_none().then_some(())?;
         while let Some(&(v, t)) = self.open.last() {
             let slot = &mut self.ssa.repr[v.index()];
             if *slot == Repr::PENDING {

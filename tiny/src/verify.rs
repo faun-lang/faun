@@ -526,6 +526,21 @@ main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
 }
 
 #[test]
+fn move_a_checked_item_that_gets_replaced() {
+    let text = "add : (List(List(Nat)), Nat) -> List(List(Nat))
+add(xs, i) -> (
+  xs.get(i) is Ok(x) else return xs
+  xs.set(i, x.append(3))
+)
+main!(h) -> h.exit!(U8.wrap(add([[1]], 0).size()))";
+    let program = build("main.fn", text).unwrap();
+    let add = &program.functions[&1];
+    program.function(add).unwrap();
+    let mut code = add.blocks.iter().flat_map(|b| &add.code[b.range()]);
+    assert!(code.any(|c| matches!(c.1, Inst::Host(Host::TakeItem, _))));
+}
+
+#[test]
 fn only_changed_fields_need_join_parameters() {
     let text = "Point = {x: Nat, y: Nat, z: Nat}
 move : (Point, Bool) -> Point

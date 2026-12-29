@@ -12,7 +12,7 @@ use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
 use faun_syntax::ast::Arrow;
 use faun_syntax::lex::Kind::{
-    Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
+    Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, KwIs, Le, Lt, Ne, RParen, TypeIdent,
 };
 
 pub(crate) const fn item(t: Ty) -> Option<Ty> {
@@ -782,6 +782,18 @@ impl Front<'_, '_> {
         // Only a fallback says what an empty list would hold.
         (list.1 != EMPTY).then_some(())?;
         let test = self.ssa.binary(Bin::Lt, at, bound, BOOL);
+        // In a pattern the bounds test is already the check for Ok. Keep
+        // the load in the successful arm, where a later set can take it.
+        if self.kind() == KwIs
+            && self.frame.tokens[self.frame.at + 1].text(self.frame.file.source) == ty::OK
+            && self.frame.tokens.get(self.frame.at + 3)?.kind == Ident
+        {
+            let block = self.ssa.check(test);
+            let item = self.read(list, at)?;
+            let found = self.succeed(item, FAILED)?;
+            self.ssa.found = Some((found.0, block));
+            return Some(found);
+        }
         let yes = self.ssa.start();
         let item = self.read(list, at)?;
         let found = self.succeed(item, FAILED)?;
