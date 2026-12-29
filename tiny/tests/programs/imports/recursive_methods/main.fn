@@ -1,0 +1,9 @@
+import local {find, gcd, bisect_between}
+
+main!(h) -> (
+  xs = List.range(10)
+  a = 48
+  h.println!("${xs.find(|x| x > 7).ok_or(0)} ${a.gcd(18)} ${xs.bisect(|x| x < 5)}")
+  h.println!("${find(0)} ${gcd(0)} ${bisect_between(0)}")
+  h.exit!(0)
+)

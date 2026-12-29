@@ -1,0 +1,4 @@
+export {find, gcd, bisect_between}
+find(n) -> n + 20
+gcd(n) -> n + 30
+bisect_between(n) -> n + 40
