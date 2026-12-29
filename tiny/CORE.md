@@ -466,8 +466,10 @@ The checker tracks which errors each result can have. They come from
 signatures, library functions and the errors that a function makes, and follow
 the result through `?`, joins, tuples and lists. The clauses of a match must
 cover each of them. If they aren't known, the match needs a clause for any
-error, such as `Error(_)`. The checker can then also miss a returned error that
-the signature leaves out.
+error, such as `Error(_)`. A result with an error that a signature leaves out
+can't be returned from the function, passed to it or go through its `?`. The
+checker doesn't know the errors of every function without a signature, so it can
+still miss one that comes from there.
 
 ### Arrays and fold state
 
@@ -827,6 +829,12 @@ stack. A program that uses the heap reserves a guarded stack with heap
 state at its high end. A single complete output string can go straight
 to the system with its optional newline. Interpolation can still use a
 buffer to collect the parts of a line.
+
+A program that runs out of stack prints `stack overflow` and exits with status 3.
+The program installs a signal handler, which has its own stack below the guard.
+The emitter includes it once a function calls itself or one with a lower number,
+because every cycle has such a call. Any other fault still
+ends the program with a signal.
 
 ### The arm64 target
 

@@ -7,28 +7,50 @@ use super::{
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Host, Repr, wide};
 
-fn home(n: u8, constants: &[i64]) -> Loc {
-    match n {
-        0 => Loc::None,
-        HEAP_SLOT => Loc::Reg(HEAP),
-        _ if n > HEAP_SLOT => {
-            let id = n - HEAP_SLOT - 1;
-            i32::try_from(constants[usize::from(id)])
-                .map_or_else(|_| Loc::Wide(id.into()), Loc::Num)
-        }
-        _ => {
-            let i = usize::from(n - 1);
-            REGS.get(i).map_or_else(
-                || Loc::Slot(-8 * i32::try_from(i + 1 - REGS.len()).unwrap()),
-                |&r| Loc::Reg(r),
-            )
-        }
+/// What has to happen before `main!`. Each step includes what the ones before
+/// it provide.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Start {
+    #[default]
+    Plain,
+    Argc,
+    Heap,
+    /// Report a stack overflow.
+    Watched,
+}
+
+/// The places of a helper's slots. The last one is `HEAP_SLOT`.
+const HOMES: [Loc; 129] = {
+    let mut homes = [Loc::Reg(HEAP); 129];
+    homes[0] = Loc::None;
+    let (mut i, mut offset) = (1, 0);
+    while i < 128 {
+        homes[i] = if i <= REGS.len() {
+            Loc::Reg(REGS[i - 1])
+        } else {
+            offset -= 8;
+            Loc::Slot(offset)
+        };
+        i += 1;
     }
+    homes
+};
+
+fn home(n: u8, constants: &[i64]) -> Loc {
+    if let Some(&home) = HOMES.get(usize::from(n)) {
+        return home;
+    }
+    let id = n - HEAP_SLOT - 1;
+    i32::try_from(constants[usize::from(id)]).map_or_else(|_| Loc::Wide(id.into()), Loc::Num)
 }
 
 impl Code {
     pub(super) fn complete(&mut self, routines: &[Routine]) {
         let mut entries = [0; 256];
+        if self.start == Start::Watched {
+            self.primitive(Exact::Watch.into(), routines, &mut entries);
+            self.primitive(Exact::Overflow.into(), routines, &mut entries);
+        }
         if !self.constants.is_empty() {
             self.primitive(Host::Freeze.into(), routines, &mut entries);
         }
@@ -40,16 +62,20 @@ impl Code {
                 i += 1;
             }
             let start = Callee::from(Exact::Start);
-            if !self.needs_heap || entries[start.routine().unwrap()] != 0 {
+            if self.start < Start::Heap || entries[start.routine().unwrap()] != 0 {
                 break;
             }
             self.primitive(start, routines, &mut entries);
         }
         self.start_program();
-        if self.needs_heap {
-            self.enter_heap();
-        } else if self.reads_argc {
-            self.point_to_argc();
+        if self.start == Start::Watched {
+            self.call(Exact::Watch);
+            self.helper_address(REGS[0], Exact::Overflow.into());
+        }
+        match self.start {
+            Start::Plain => (),
+            Start::Argc => self.point_to_argc(),
+            Start::Heap | Start::Watched => self.enter_heap(),
         }
         for at in std::mem::take(&mut self.calls) {
             let at = wide(at);
@@ -77,7 +103,9 @@ impl Code {
     }
 
     fn layout(&mut self, f: &Routine) -> (i32, Mask) {
-        self.needs_heap |= f.heap;
+        if f.heap {
+            self.start = self.start.max(Start::Heap);
+        }
         self.homes.wide.clear();
         self.homes.wide.extend(f.constants);
         let locals = usize::from(f.slots).min(REGS.len());

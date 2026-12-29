@@ -43,6 +43,7 @@ mod primitives;
 #[path = "../../select.rs"]
 mod select;
 use flow::Loop;
+use primitives::Start;
 pub(super) use select::integer_routine;
 use select::{Insts, Slow};
 
@@ -68,8 +69,9 @@ pub(super) struct Code {
     pub(super) pages: Vec<(u32, u32)>,
     pub(super) frame: bool,
     slow: Vec<Slow>,
-    needs_heap: bool,
-    reads_argc: bool,
+    /// The function that the code comes from.
+    caller: usize,
+    start: Start,
     image: Vec<u8>,
 }
 
