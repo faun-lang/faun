@@ -78,6 +78,13 @@ impl<'a> Front<'a, '_> {
         if self.frame.tokens[d.start()].kind == Kind::LBrace {
             return self.built(d);
         }
+        if self.frame.tokens[d.start()].kind == TypeIdent {
+            let name = self.frame.tokens[d.start()].text(self.frame.file.source);
+            let Arg::Data(t) = self.args[self.instances[self.frame.id].args().start] else {
+                return None;
+            };
+            return self.converted((Val::new(0), t), self.frame.file.scalar(name));
+        }
         (self.frame.tokens[d.start()].kind == Ident).then_some(())?;
         if d.arity() == 0 {
             let value = self.expr(EXPR_DEPTH)?;
@@ -919,6 +926,13 @@ impl<'a> Front<'a, '_> {
                 return Some(Arg::Callback(def));
             }
             self.frame.at = start;
+        }
+        let f = &self.frame;
+        if self.kind() == TypeIdent
+            && matches!(f.tokens[f.at + 1].kind, Comma | RParen)
+            && let Some(def) = self.wrapper()
+        {
+            return Some(Arg::Callback(def));
         }
         let f = &self.frame;
         let value = if self.kind() == Ident && matches!(f.tokens[f.at + 1].kind, Comma | RParen) {

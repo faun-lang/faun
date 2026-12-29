@@ -776,7 +776,6 @@ impl Front<'_, '_> {
         let init = match op {
             FindIndex => (self.known_error("Missing").0, TRY_NAT),
             Contains => {
-                self.types.scalar(ty)?;
                 wanted = Some(self.typed(ty, next)?);
                 op = Any;
                 (zero, BOOL)
@@ -1057,7 +1056,7 @@ impl Front<'_, '_> {
         next: u16,
     ) -> Option<Value> {
         let test = if let Some(y) = wanted {
-            self.ssa.binary(Bin::Eq, x.0, y, BOOL)
+            self.equal(x, (y, x.1))?
         } else {
             let (test, ty) = self.apply(&[x], next)?;
             self.types.unify(ty, BOOL)?;
@@ -1331,6 +1330,11 @@ impl Front<'_, '_> {
             }
         }
         if self.kind() == TypeIdent {
+            if self.frame.tokens[self.frame.at + 1].kind != Dot
+                && let Some(def) = self.wrapper()
+            {
+                return self.invoke_values(def, args);
+            }
             return self.referenced(args, next);
         }
         let name = self.take(Ident)?;

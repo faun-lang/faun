@@ -1,0 +1,45 @@
+# A call with `Error(…)` skips the clauses for `Ok`, whose value has no type yet.
+Bad : [Low(Nat), Word(Str)].(
+  text : Bad -> Str
+  text(Low(n)) -> "low ${n}"
+  text(Word(s)) -> s
+)
+
+Step(a) : [Failed(Bad), Done(a, Nat)].(
+  of : a -> Step(a)
+  of(x) -> Done(x, 1)
+
+  of_result : Result(a, Bad) -> Step(a)
+  of_result(Ok(value)) -> of(value)
+  of_result(Error(error)) -> Failed(error)
+
+  text : (Step(a), a -> Str) -> Str
+  text(Failed(e), _) -> e.text()
+  text(Done(x, n), show) -> "${show(x)} ${n}"
+)
+
+last : (Nat, Result(a, Bad)) -> Step(a)
+last(0, Error(_)) -> Failed(Low(0))
+last(n, Error(Low(m))) if m > n then Failed(Low(m - n))
+last(_, Error(error)) -> Failed(error)
+last(n, Ok(value)) if n > 100 then (
+  twice = [value, value]
+  Done(twice.get(0).ok_or(value), n)
+)
+last(_, Ok(value)) -> Step.of(value)
+
+level : Str -> Step(Str)
+level("a") -> Step.of("A")
+level(s) -> Step.of_result(Error(Word("no level ${s}")))
+
+count : (Nat, Bool) -> Step(Nat)
+count(n, fails) -> if fails then last(n, Error(Low(5))) else last(n, Ok(n + 1))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  later = Step.of_result(Ok("ok ${n}"))
+  steps = [level("a"), level("b${n}"), later].map(.text(|s| s)).join(", ")
+  counts = [count(n, True), count(n + 101, True), count(n, False), count(n + 101, False)]
+  sums = counts.map(.text(|c| "${c}")).join(", ")
+  "${steps}, ${sums}"
+))

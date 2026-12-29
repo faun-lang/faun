@@ -406,6 +406,9 @@ the value and one for the error. The half that is absent is -1. The error can
 be any value, such as `Str` or a data type. A name with fields that is written
 in the signature, as in `[Late(Nat)]`, doesn't keep its fields.
 
+When `f(Error(e))` leaves out the type of the value, the call skips the clauses
+for `Ok`.
+
 The checker rejects comparisons of results if an error has fields. It rejects
 ordering and hashing if a signature lists several errors together.
 The checker can still accept an error with a field of the wrong type.
@@ -443,7 +446,9 @@ one scalar type in an array. The caller reads out the fields.
 
 The index assigns up to 2,048 record layouts across the package. Each has
 up to 14 word-sized fields. Aliases can share a layout. A nominal
-wrapper gets its own layout and method scope. A record literal evaluates
+wrapper gets its own layout and method scope. The record in it has a layout
+without methods, and `Log(record)` and the pattern `Log(record)` copy the
+fields from one to the other. A record literal evaluates
 its fields in source order and stores them in declaration order. A spread
 reads only the missing fields. An ambiguous layout can fail compilation.
 For `{ticks: .add(1), *m}`, the checker looks ahead for the `*` and reads
@@ -453,8 +458,8 @@ one new `a`. Updating both `a` and `a.b` is an error in either order.
 A [record builder](src/front/builders.rs), `f.{a: x, b: y, c: z}`, calls `f`
 twice. The first call pairs `x` and `y`, and the second makes the record from
 that pair and `z`. The index lists the record as a lambda with two parameters,
-and the lambda that makes a pair is in the built-in file. A file has to name
-the type of the record, as it does for any other literal.
+and the lambda that makes a pair is in the built-in file. A file has to
+declare a record or a wrapper with the same fields, as for any other literal.
 
 The [builder](src/builder.rs) gives a record a value number and keeps
 its fields together in declaration order in the SSA operand array.
