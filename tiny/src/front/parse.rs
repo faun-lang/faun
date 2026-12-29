@@ -186,7 +186,8 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn available(&mut self, name: &str, end: usize) -> Option<()> {
         let scope = &self.locals[self.frame.base..end];
-        if scope.iter().any(|p| p.0 == name) {
+        let named = |p: &&(&str, Arg, Val)| p.0 == name && !matches!(p.1, Arg::Type(_));
+        if scope.iter().any(|p| named(&p)) {
             return self.types.fail(format!("duplicate binding {name}"));
         }
         Some(())
@@ -789,6 +790,7 @@ impl<'a> Front<'a, '_> {
         match arg {
             Arg::Data(t) => Some((v, t)),
             Arg::Callback(def) => self.call(def, None, next),
+            Arg::Type(t) => self.type_function(t, next),
             Arg::Pair(..) => unreachable!("pair parameters are bound as locals"),
         }
     }
@@ -953,11 +955,21 @@ impl<'a> Front<'a, '_> {
         self.pass(value, def, i, concrete)
     }
 
+    /// Whether a function can be checked before its caller. The caller may have
+    /// to decide a type variable first.
+    fn early(&self, id: usize) -> bool {
+        let checked = self
+            .instances
+            .get(id)
+            .is_none_or(|i| i.state & STARTED != 0);
+        !checked && self.varied.get(&id) != Some(&true)
+    }
+
     pub(super) fn resolve_argument(&mut self, value: Value) -> Option<()> {
         // An argument's representation is part of the callee's specialization.
         if self.unknown(value.1)
             && let Some((id, _)) = self.ssa.call_args(value.0)
-            && self.instances.get(id)?.state & STARTED == 0
+            && self.early(id)
         {
             self.force(id)?;
             if let Some(Output::List(n)) = self.aggregates.get(&id).and_then(|a| a.output) {
@@ -1071,7 +1083,7 @@ impl<'a> Front<'a, '_> {
             && args
                 .iter()
                 .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));
-        if (force || reader) && self.instances[id].state & STARTED == 0 {
+        if (force || reader) && self.early(id) {
             self.force(id)?;
         }
         self.invoke(id, t, base)
@@ -1100,7 +1112,8 @@ impl<'a> Front<'a, '_> {
                         self.kind(),
                         Dot | Question | Kind::KwIs | Kind::InterpolationEnd
                     ))
-                    && self.unknown(t))
+                    && self.unknown(t)
+                    && self.early(id))
         {
             self.force(id)?;
         }

@@ -172,6 +172,8 @@ pub(crate) struct Index<'a> {
     /// The set of each argument or result in `signatures` that is a `Result`, or
     /// has one as its item or member.
     pub(crate) outcomes: Vec<(u32, u32)>,
+    /// The type variables of each signature with a `where` clause.
+    bounded: Vec<(u32, Vec<&'a str>)>,
     /// Whether some signature has an error that isn't in such a set.
     pub(crate) error_values: bool,
     /// The names of sets of errors.

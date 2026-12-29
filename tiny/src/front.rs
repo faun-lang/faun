@@ -40,6 +40,8 @@ enum Arg {
     Data(Ty),
     Pair(Ty, Ty),
     Callback(DefId),
+    /// What `a` is in `a.zero`, for a type variable of the current function.
+    Type(Ty),
 }
 
 impl Arg {
@@ -47,6 +49,7 @@ impl Arg {
         match self {
             Self::Data(t) => Self::Data(f(t)),
             Self::Pair(a, b) => Self::Pair(f(a), f(b)),
+            Self::Type(t) => Self::Type(f(t)),
             Self::Callback(_) => self,
         }
     }
@@ -183,8 +186,9 @@ struct Front<'a, 's> {
     unnamed: (bool, bool),
     /// Functions whose results go through a type variable.
     boxes: FxHashSet<DefId>,
-    /// Instances whose arguments leave some of the result's type open.
-    varied: FxHashSet<usize>,
+    /// Instances whose arguments leave some of the result's type open, and whether
+    /// the body needs that type. Each call then has its own instance.
+    varied: FxHashMap<usize, bool>,
     /// Whether a type variable had no value yet.
     loose: bool,
     consumers: Vec<(usize, u16, crate::standard::Op)>,
@@ -272,7 +276,7 @@ impl<'a, 's> Front<'a, 's> {
             unnamed: (false, false),
             unsure: false,
             boxes: FxHashSet::default(),
-            varied: FxHashSet::default(),
+            varied: FxHashMap::default(),
             loose: false,
             consumers: vec![],
             locals: vec![],
@@ -443,7 +447,7 @@ impl<'a, 's> Front<'a, 's> {
             return self.keyed(def, args);
         }
         let (id, t) = self.keyed(def, args)?;
-        if self.varied.contains(&id) {
+        if self.varied.get(&id) == Some(&false) {
             return Some((id, self.types.varied(t)));
         }
         Some((id, t))
@@ -467,6 +471,9 @@ impl<'a, 's> Front<'a, 's> {
             return self.reuse(self.frame.id, args, true);
         }
         let id = self.instances.len();
+        if self.varied.get(&first) == Some(&true) {
+            return self.register(id, def, args);
+        }
         if self.instances[first].args().len() != args.len() {
             return self.register(id, def, args);
         }
@@ -479,7 +486,7 @@ impl<'a, 's> Front<'a, 's> {
         if initial.state % FORWARD < 256 {
             initial.state += 1;
         } else if args.iter().any(|&arg| match arg {
-            Arg::Data(t) => t > LAST,
+            Arg::Data(t) | Arg::Type(t) => t > LAST,
             Arg::Pair(x, y) => x.max(y) > LAST,
             Arg::Callback(_) => false,
         }) {
@@ -560,6 +567,7 @@ impl<'a, 's> Front<'a, 's> {
     fn slots(&self, arg: Arg) -> usize {
         match arg {
             Arg::Data(_) => 1,
+            Arg::Type(_) => 0,
             Arg::Pair(..) => 2,
             Arg::Callback(def) => self.closures.get(&def).map_or(0, |c| wide(c.slots)),
         }
@@ -567,6 +575,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn parameter(&mut self, arg: Arg) {
         match arg {
+            Arg::Type(_) => {}
             Arg::Data(t) => {
                 self.ssa.value(t);
             }
@@ -603,7 +612,7 @@ impl<'a, 's> Front<'a, 's> {
             match arg {
                 Arg::Data(t) => self.declare_errors(errors, &[(v, t)])?,
                 Arg::Pair(a, b) => self.declare_errors(errors, &[(v, a), (v + 1, b)])?,
-                Arg::Callback(_) => {}
+                Arg::Callback(_) | Arg::Type(_) => {}
             }
             if split && let Arg::Data(t @ RECORD..=END_RECORD) = arg {
                 for &(_, ty) in self.fields(t)? {
@@ -614,6 +623,7 @@ impl<'a, 's> Front<'a, 's> {
             }
         }
         let base = self.locals.len();
+        self.name_types(id, file, d)?;
         if self.closures.contains_key(&def) {
             for i in self.closures[&def].env.clone() {
                 let (name, arg) = self.environment[wide(i)];

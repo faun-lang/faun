@@ -83,7 +83,7 @@ impl<'a> Front<'a, '_> {
         match arg {
             Arg::Data(t) => Some((slot, t)),
             Arg::Pair(a, b) => self.pair((slot, a), (slot + 1, b)),
-            Arg::Callback(_) => None,
+            Arg::Callback(_) | Arg::Type(_) => None,
         }
     }
 

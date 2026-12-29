@@ -226,3 +226,15 @@ Point = {x: Nat, y: Nat}
 f({x: 0, y}) -> y
 f({x, y: 0}) -> x
 main!(h) -> h.exit!(U8.wrap(f({x: 1, y: 2})))
+
+# error: can't tell what this type variable is at main.fn:6:13
+Unit : [Unit].(
+  read : Nat -> Unit
+  read(_) -> Unit
+)
+read : Nat -> a where a.read : Nat -> a
+read(n) -> a.read(n)
+main!(host) -> (
+  _ = read(host.args!().size())
+  host.exit!(0)
+)

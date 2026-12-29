@@ -3,7 +3,7 @@ use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
         BOOL, BYTES, END_RECORD, F64, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16, U32, U64,
-        integer,
+        integer, scalar,
     },
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, Op, ty},
@@ -46,16 +46,33 @@ impl Front<'_, '_> {
             if self.eat(CallParen).is_some() {
                 return self.wrap_record(ty, next);
             }
-            self.eat(Dot)?;
-            let name = self.take(Ident)?;
-            let def = self.method_named(ty, name)?;
-            return match self.named(def)? {
-                (Arg::Callback(_), _) => self.call(def, None, next),
-                (Arg::Data(t), v) => Some((v, t)),
-                _ => None,
-            };
+            return self.own_function(ty, next);
         }
         None
+    }
+
+    fn own_function(&mut self, ty: Ty, next: u16) -> Option<Value> {
+        self.eat(Dot)?;
+        let name = self.take(Ident)?;
+        let def = self.method_named(ty, name)?;
+        match self.named(def)? {
+            (Arg::Callback(_), _) => self.call(def, None, next),
+            (Arg::Data(t), v) => Some((v, t)),
+            _ => None,
+        }
+    }
+
+    /// The value of `a.zero` or `a.of(x)`, if the caller decides what `a` is.
+    pub(super) fn type_function(&mut self, t: Ty, next: u16) -> Option<Value> {
+        let t = self.types.fix(t)?;
+        let template = self.types.template(t);
+        if self.home(template).is_some() {
+            return self.own_function(template, next);
+        }
+        let Some(owner) = self.number(template) else {
+            return self.types.fail("can't tell what this type variable is");
+        };
+        self.builtin(owner, next)
     }
 
     /// Whether `List.map2.{` comes next. The builder calls the library's own
@@ -100,23 +117,21 @@ impl Front<'_, '_> {
         }
         self.eat(Dot)?;
         let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
-        if entry.arity == 0 && tag == ty::F64 {
+        if entry.arity == 0
+            && let Some(t) = self.frame.file.scalar(tag).filter(|&t| scalar(t))
+        {
+            // Such as `F64(0x7ff0000000000000)`, `Pos(0)` or `0`.
             let (_, body) = entry.code().1.split_once('=')?;
-            let digits = body
-                .trim()
-                .strip_prefix(tag)?
-                .strip_prefix("(0x")?
-                .strip_suffix(')')?;
-            let bits = u64::from_str_radix(digits, 16).ok()?;
-            return Some((self.ssa.bind(Inst::Num(bits.cast_signed()), F64), F64));
+            let digits = body.rsplit('(').next()?.trim().trim_end_matches(')');
+            let hex = digits.strip_prefix("0x");
+            let bits =
+                u64::from_str_radix(hex.unwrap_or(digits), 10 + 6 * u32::from(hex.is_some()));
+            return Some((self.ssa.bind(Inst::Num(bits.ok()?.cast_signed()), t), t));
         }
         let Some(op) = entry.op.filter(|&op| op != Op::FromUtf8) else {
             let def = self.library_def(entry)?;
             return self.call(def, None, next);
         };
-        if op == Op::Zero {
-            return Some((self.ssa.bind(Inst::Num(0), U64), U64));
-        }
         self.eat(CallParen)?;
         if tag == ty::LIST {
             return self.list(op, next);
@@ -337,9 +352,8 @@ impl Front<'_, '_> {
         self.join(test, (yes, left), (no, right))
     }
 
-    pub(super) fn numeric_entry(&self, ty: Ty, name: &str) -> Option<&'static Entry> {
-        use Op::{Add, Max, Min, Mul, Sub};
-        let owner = match ty {
+    fn number(&self, ty: Ty) -> Option<&'static str> {
+        Some(match ty {
             INT => ty::INT,
             NAT | NUM => ty::NAT,
             BOOL => ty::BOOL,
@@ -350,7 +364,12 @@ impl Front<'_, '_> {
             F64 => ty::F64,
             _ if self.types.undecided(ty) => ty::NAT,
             _ => return None,
-        };
+        })
+    }
+
+    pub(super) fn numeric_entry(&self, ty: Ty, name: &str) -> Option<&'static Entry> {
+        use Op::{Add, Max, Min, Mul, Sub};
+        let owner = self.number(ty)?;
         let shared = if ty == INT {
             crate::standard::lookup(ty::NAT, name)
         } else {

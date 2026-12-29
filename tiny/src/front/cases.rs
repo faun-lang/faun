@@ -262,7 +262,7 @@ impl<'a> Front<'a, '_> {
                 let value = match arg {
                     Arg::Data(t) => (slot, t),
                     Arg::Pair(a, b) => self.pair((slot, a), (slot + 1, b))?,
-                    Arg::Callback(_) => {
+                    Arg::Callback(_) | Arg::Type(_) => {
                         self.local(i, arg, slot)?;
                         slot = slot + self.slots(arg);
                         exits.rows.push(Pat::Any);

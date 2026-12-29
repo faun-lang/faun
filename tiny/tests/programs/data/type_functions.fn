@@ -1,0 +1,68 @@
+# A function with a `where` clause calls the functions of a type that its caller decides.
+Meters : Nat.(
+  unit : Meters
+  unit = Meters(1)
+
+  read : Nat -> Meters
+  read(n) -> Meters(n * 10)
+
+  show : Meters -> Str
+  show(Meters(n)) -> "${n} m"
+)
+
+Tag : [Tag(Str)].(
+  unit : Tag
+  unit = Tag("none")
+
+  read : Nat -> Tag
+  read(n) -> Tag("t${n}")
+
+  show : Tag -> Str
+  show(Tag(text)) -> text
+)
+
+Readable(a) = where a.read : Nat -> a & a.unit : a
+
+sum : List(a) -> a where a.zero : a & a.add : (a, a) -> a
+sum(xs) -> xs.fold(a.zero, |total, x| total + x)
+
+first : List(Nat) -> a where Readable(a)
+first(ns) -> ns.get(0).map(|n| a.read(n)).ok_or(a.unit)
+
+meters : List(Nat) -> Meters
+meters(ns) -> first(ns)
+
+tag : List(Nat) -> Tag
+tag(ns) -> first(ns.drop(1))
+
+Box(a) : [Box(a)].(
+  map : (Box(a), a -> b) -> Box(b)
+  map(Box(x), f) -> Box(f(x))
+)
+
+User : {n: Nat}.(
+  read : Nat -> Box(User)
+  read(n) -> Box(User({n: n * 2}))
+)
+
+Log : {owner: User}.(
+  read : Nat -> Box(Log)
+  read(n) -> pick(n).map(|owner| {owner: owner}).map(Log)
+)
+
+apply : (Nat, Nat -> Box(a)) -> Box(a)
+
+apply(n, f) -> f(n + 1)
+
+pick : Nat -> Box(a) where a.read : Nat -> Box(a)
+pick(n) -> apply(n, |m| a.read(m))
+
+main!(host) -> (
+  n = host.args!().size()
+  ns = [n, 5]
+  host.println!("${meters(ns).show()} ${tag(ns).show()} ${tag([]).show()}")
+  host.println!("${sum(ns)} ${sum([1.5, 2.0])} ${sum([Int.of_nat(n), -4])}")
+  Box(log) = Log.read(n)
+  host.println!("${log.owner.n}")
+  host.exit!(0)
+)

@@ -1,7 +1,7 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops, wide};
+use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops, wide};
 use crate::{
-    index::Signature,
+    index::{Index, Signature},
     ssa::{End, Host, Inst},
 };
 
@@ -20,7 +20,7 @@ fn bind(bindings: &mut Bindings, i: usize, t: Ty) {
     bindings[i] = Some(t);
 }
 
-impl Front<'_, '_> {
+impl<'a> Front<'a, '_> {
     /// Match the types of arguments with a signature that names a generic type.
     pub(super) fn declared_arguments(&mut self, def: DefId, args: &mut [Arg]) -> Option<()> {
         let (file, d) = self.definition(def);
@@ -223,6 +223,39 @@ impl Front<'_, '_> {
         loops::list_of(t)
     }
 
+    fn bounds(&self, id: usize) -> Option<&[&'a str]> {
+        let (file, d) = self.definition(self.instances[id].def);
+        file.bounded(d)
+    }
+
+    /// Let the body of a function with a `where` clause use its type variables.
+    pub(super) fn name_types(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
+        let Some(names) = file.bounded(d) else {
+            return Some(());
+        };
+        let sig = file.signature(d)?;
+        let mut bindings = Bindings::new();
+        let args = self.args[self.instances[id].args()].to_vec();
+        let result = Arg::Data(self.instances[id].result);
+        for (arg, &ty) in args
+            .into_iter()
+            .chain([result])
+            .zip(sig.args.iter().chain([&sig.result]))
+        {
+            if let Arg::Data(t) = arg {
+                let t = self.types.root(t);
+                self.resolve(&sig, ty, Some(t), &mut bindings);
+            }
+        }
+        for (&name, t) in names.iter().zip(bindings) {
+            if let Some(t) = t {
+                self.locals
+                    .push((name, Arg::Type(self.types.root(t)), Val::NONE));
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
         let mut bindings = Bindings::new();
         let mut callbacks = false;
@@ -275,9 +308,16 @@ impl Front<'_, '_> {
         );
         if open || id == 0 {
             self.loose = false;
+            if let Type::Variable(name, false) = sig.result
+                && bindings.get(usize::from(name)).is_none_or(Option::is_none)
+                && self.bounds(id).is_some()
+            {
+                self.loose = true;
+                bind(bindings, name.into(), result);
+            }
             let ty = self.resolve(sig, sig.result, None, bindings)?;
             if self.loose {
-                self.varied.insert(id);
+                self.varied.insert(id, self.bounds(id).is_some());
             }
             return self.types.unify(result, ty);
         }
