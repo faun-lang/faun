@@ -239,7 +239,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The types of both halves, in one place.
-    fn carried(&mut self, t: Ty) -> Option<(Ty, Ty)> {
+    pub(super) fn carried(&mut self, t: Ty) -> Option<(Ty, Ty)> {
         if spread(t) || self.width(t) != Some(2) {
             return None;
         }
@@ -641,6 +641,9 @@ impl<'a> Front<'a, '_> {
         let (_, error) = self.wanted(expected)?;
         let error = self.payload(error)?;
         let error = self.types.root(error);
+        if crate::check::variable(error) {
+            return self.frame.file.union;
+        }
         self.is_union(error).then_some(error)
     }
 

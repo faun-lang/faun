@@ -1,0 +1,19 @@
+divide : Nat -> Result(Nat, _)
+divide(n) -> (
+  if n == 0 return Error(Zero)
+  if n > 10 then Error(TooBig(n)) else Ok(10 / n)
+)
+
+explain : [Zero, TooBig(Nat)] -> Str
+explain(Zero) -> "zero"
+explain(TooBig(n)) -> "too big: ${n}"
+
+show(n) -> divide(n) is (
+  Ok(x) then "${x}"
+  Error(e) then explain(e)
+)
+
+main!(h) -> (
+  h.println!("${show(0)} ${show(2)} ${show(11)}")
+  h.exit!(0)
+)

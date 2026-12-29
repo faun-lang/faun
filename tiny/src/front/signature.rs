@@ -366,7 +366,8 @@ impl<'a> Front<'a, '_> {
                 bind(bindings, name.into(), result);
             }
             let ty = self.resolve(sig, sig.result, None, bindings)?;
-            if self.loose {
+            // In Result(a, _), the body decides the error for all callers.
+            if self.loose && !(self.valued && self.carried(ty).is_some()) {
                 self.varied.insert(id, self.bounds(id).is_some());
             }
             return self.types.unify(result, ty);
