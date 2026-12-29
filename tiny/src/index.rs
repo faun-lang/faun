@@ -14,8 +14,8 @@ use crate::{
 use faun_diagnostics::Span;
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Char, Colon, Comma, Decimal, Dot, EffectIdent, Eq, Ident, KwElse,
-    KwExpect, KwIf, KwIs, KwReturn, KwWhere, LBrace, LBracket, LParen, Number, RBrace, RBracket,
-    RParen, Star, StrText, TypeIdent, Wild,
+    KwExpect, KwIf, KwIs, KwReturn, KwThen, KwWhere, LBrace, LBracket, LParen, Number, RBrace,
+    RBracket, RParen, Star, StrText, TypeIdent, Wild,
 };
 use faun_syntax::{
     Module, SyntaxError,
@@ -24,7 +24,7 @@ use faun_syntax::{
 };
 use rustc_hash::FxHashMap;
 pub(crate) use signature::{Bound, Signature, Type};
-use std::{borrow::Cow, iter::once, ops::Range, path::Path};
+use std::{borrow::Cow, iter::once, ops::Range, path::Path, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(u32);
@@ -89,11 +89,9 @@ pub(crate) struct Prelude<'a> {
     pub(crate) records: Vec<(Ty, Vec<(&'a str, Ty)>)>,
     /// Imported types whose file keeps their constructors to itself.
     pub(crate) sealed: Vec<Ty>,
-    /// Whether errors in a set keep their fields.
-    pub(crate) error_fields: bool,
     pub(crate) host: Option<&'a str>,
-    /// The sets that a `Result` in the program names, if each other set is a type.
-    pub(crate) failures: Option<Vec<&'a str>>,
+    /// Names in packages with set aliases.
+    pub(crate) sets: Option<Rc<FxHashMap<&'a str, SetUse>>>,
     synonyms: Vec<(&'a str, Type)>,
     templates: Vec<(&'a str, usize, Type)>,
     errors: Vec<(&'a str, ErrorSet<'a>)>,
@@ -185,8 +183,6 @@ type ErrorSet<'a> = Vec<(&'a str, usize)>;
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
-    /// Set if the program reads the fields of errors in a set, but they aren't kept.
-    pub(crate) error_fields: std::cell::Cell<bool>,
     pub(crate) prelude: Prelude<'a>,
     /// The file that `source` is from, unless `origin` is set.
     pub(crate) path: Option<&'a Path>,
@@ -489,48 +485,56 @@ fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
     None
 }
 
-/// The names that end a `Result`, as `ReadError` does in `Result(Str, ReadError)`.
-#[cold]
-pub(crate) fn failures<'a>(source: &'a str, tokens: &[Token]) -> Vec<&'a str> {
-    let mut depths = Vec::new();
-    let mut found = Vec::new();
-    for (i, t) in tokens.iter().enumerate() {
-        match t.kind {
-            CallParen => depths.push(tokens[i - 1].text(source) == "Result"),
-            LParen => depths.push(false),
-            RParen if depths.pop() == Some(true) => found.push(tokens[i - 1].text(source)),
-            _ => {}
-        }
-    }
-    found
+#[derive(Default, Clone)]
+pub(crate) struct SetUse {
+    error: bool,
+    mentions: usize,
 }
 
-/// The name and number of parameters of each type that has constructors, as in
-/// `Tree(a) : [`, or that wraps another, as in `Age : Nat`. The tokens in `skip`
-/// contain only functions.
-fn declared(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
-    let sum = |colon: usize| {
-        let head = &tokens[..colon];
-        let i = head
-            .iter()
-            .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
-        let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
-        let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
-        (head[i].kind == TypeIdent && whole).then_some((i, parameters))
-    };
-    let mut found = Vec::new();
-    let mut start = 0;
-    for body in skip.iter().chain(once(&(tokens.len()..0))) {
-        for (i, pair) in tokens[start..body.start].windows(2).enumerate() {
-            if pair[0].kind == Colon
-                && let Some((name, parameters)) = sum(start + i)
-            {
-                found.push((name, parameters));
+impl<'a> Prelude<'a> {
+    /// `Result(Str, Problem)` makes `Problem` an error set. A constructor that
+    /// only makes errors has one mention outside those calls, its declaration.
+    #[cold]
+    pub(crate) fn note_sets(&mut self, source: &'a str, tokens: &[Token]) {
+        let uses = Rc::make_mut(self.sets.get_or_insert_default());
+        let mut depths = Vec::new();
+        for (i, t) in tokens.iter().enumerate() {
+            match t.kind {
+                CallParen => depths.push(tokens[i - 1].text(source) == "Result"),
+                LParen => depths.push(false),
+                RParen => {
+                    depths.pop();
+                }
+                TypeIdent => {
+                    let usage = uses.entry(t.text(source)).or_default();
+                    if tokens[i + 1].kind == RParen && depths.last() == Some(&true) {
+                        usage.error = true;
+                    } else if !makes_error(&tokens[..i], source) {
+                        usage.mentions += 1;
+                    }
+                }
+                _ => {}
             }
         }
-        start = body.end;
     }
-    found
+
+    fn needs_fields(&self, name: &str, set: &ErrorSet<'_>) -> bool {
+        let Some(uses) = &self.sets else { return true };
+        let read = |n: &str| uses.get(n).is_none_or(|s| s.mentions > 1);
+        read(name) || set.iter().any(|&(n, fields)| fields > 0 && read(n))
+    }
+}
+
+fn makes_error(before: &[Token], source: &str) -> bool {
+    let [.., start, call, open] = before else {
+        return false;
+    };
+    open.kind == CallParen
+        && match call.text(source) {
+            "set_error" => start.kind == Dot,
+            "Error" => matches!(start.kind, Arrow | KwThen | KwElse | KwReturn | Eq),
+            _ => false,
+        }
 }
 
 impl<'a> Index<'a> {
@@ -635,37 +639,49 @@ impl<'a> Index<'a> {
 
     // Name every type before reading fields, because types can refer to each other.
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
-        for (i, parameters) in declared(tokens, skip) {
-            let name = tokens[i].text(self.source);
-            if self.aliases.iter().any(|a| a.0 == name) {
-                return Err(self.error(i, format!("duplicate type {name}")));
-            }
-            // The empty names keep a record literal from having this type.
-            let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
-            if parameters > 0 {
-                self.generics.push((ty, parameters));
-            }
-        }
-        if self.prelude.failures.is_some() {
-            self.declare_sets(tokens, skip)?;
-        }
-        Ok(())
-    }
-
-    /// Give each set that isn't used for errors a type of its own.
-    #[cold]
-    fn declare_sets(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
-        let failures = self.prelude.failures.clone().unwrap_or_default();
-        for (i, t) in tokens.windows(4).enumerate() {
-            let name = t[0].text(self.source);
-            if [t[0].kind, t[1].kind, t[2].kind, t[3].kind] == [TypeIdent, Eq, LBracket, TypeIdent]
-                && !skip.iter().any(|body| body.contains(&i))
-                && !failures.contains(&name)
-                && self.aliases.iter().all(|a| a.0 != name)
-            {
+        // `Tree(a) : [` or `Age : Nat`. A set such as `Speed = [Slow, Fast]`
+        // has a type of its own unless a `Result` uses it for errors.
+        let sum = |colon: usize| {
+            let head = &tokens[..colon];
+            let i = head
+                .iter()
+                .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
+            let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
+            let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
+            (head[i].kind == TypeIdent && whole).then_some((i, parameters))
+        };
+        let mut start = 0;
+        for body in skip.iter().chain(once(&(tokens.len()..0))) {
+            for i in start..body.start {
+                let (at, parameters) = match tokens[i].kind {
+                    Colon => {
+                        let Some((at, count)) = sum(i) else { continue };
+                        (at, Some(count))
+                    }
+                    Eq if i > start
+                        && tokens[i - 1].kind == TypeIdent
+                        && tokens[i + 1].kind == LBracket
+                        && tokens[i + 2].kind == TypeIdent
+                        && let Some(uses) = &self.prelude.sets
+                        && !uses[tokens[i - 1].text(self.source)].error =>
+                    {
+                        (i - 1, None)
+                    }
+                    _ => continue,
+                };
+                let name = tokens[at].text(self.source);
+                if self.aliases.iter().any(|a| a.0 == name) {
+                    return Err(self.error(at, format!("duplicate type {name}")));
+                }
+                // The empty names keep a record literal from having this type.
                 let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
-                self.sets.push(ty);
+                match parameters {
+                    Some(0) => (),
+                    Some(n) => self.generics.push((ty, n)),
+                    None => self.sets.push(ty),
+                }
             }
+            start = body.end;
         }
         Ok(())
     }
@@ -727,7 +743,6 @@ impl<'a> Index<'a> {
         };
         let tags = &tree[constructors];
         tags.iter().any(|c| !c.fields.is_empty()).then_some(())?;
-        self.prelude.error_fields.then_some(())?;
         if self.union.is_none() {
             self.union = Some(self.layout(vec![("", crate::check::U64)], true)?);
         }
@@ -972,7 +987,9 @@ impl<'a> Index<'a> {
         }
         if let Some(set) = self.add_errors(tree, a.ty) {
             self.errors.push((name, set));
-            if let Some(ty) = self.union(tree, a.ty) {
+            if self.prelude.needs_fields(name, &self.error_sets[wide(set)])
+                && let Some(ty) = self.union(tree, a.ty)
+            {
                 self.aliases.push((name, ty));
             }
             return;

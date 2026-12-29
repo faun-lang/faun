@@ -376,7 +376,7 @@ impl<'a> Front<'a, '_> {
                 && match tokens[i].kind {
                     TypeIdent => {
                         self.error_named(text(i)).is_none()
-                            || Self::error_has_fields(file, &tokens[i..])
+                            || self.error_has_fields(file, &tokens[i..])
                     }
                     // `Error(e)` can return the error that a pattern named `e`.
                     Ident if tokens[i + 1].kind == RParen => {
@@ -584,12 +584,6 @@ impl<'a> Front<'a, '_> {
         one_error(self.error_code(tag))
     }
 
-    /// Compile the program again, and keep the fields of errors in a set.
-    pub(super) fn keep_fields(&self) {
-        let kept = self.files[self.sources - 1].prelude.error_fields;
-        self.files[0].error_fields.set(!kept);
-    }
-
     /// The errors that a value whose type is a union can be.
     fn union_errors(&self, (v, t): Value) -> Option<Errors> {
         if let Some(errors) = self.errors_of(v) {
@@ -757,7 +751,6 @@ impl<'a> Front<'a, '_> {
         let tag = self.take(TypeIdent)?;
         let fields = |s: &Vec<(_, usize)>| s.iter().any(|t| t.0 == tag && t.1 > 0);
         if self.error_sets().any(fields) {
-            self.keep_fields();
             return self
                 .types
                 .fail(format!("can't tell {tag} from other errors"));
@@ -810,17 +803,23 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Whether these tokens start with an error of the file whose fields are kept.
-    fn error_has_fields(file: &Index<'_>, tokens: &[faun_syntax::lex::Token]) -> bool {
+    fn error_has_fields(&self, file: &Index<'_>, tokens: &[faun_syntax::lex::Token]) -> bool {
         let tag = tokens[0].text(file.source);
         let kept = |c: &crate::index::Constructor<'_>| c.name == tag && file.union == Some(c.ty);
-        tokens[1].kind == CallParen && file.constructors.iter().any(kept)
+        tokens[1].kind == CallParen
+            && (file.constructors.iter().any(kept)
+                || file
+                    .prelude
+                    .constructors
+                    .iter()
+                    .any(|&(n, t, _)| n == tag && self.is_union(t)))
     }
 
     /// What `Error` holds. An error with a name has type `FAILED`, and no value
     /// stores its fields.
     fn written_error(&mut self, next: u16) -> Option<Value> {
         let error = self.next_error().filter(|_| {
-            !Self::error_has_fields(self.frame.file, &self.frame.tokens[self.frame.at..])
+            !self.error_has_fields(self.frame.file, &self.frame.tokens[self.frame.at..])
         });
         let Some((code, read)) = error else {
             return self.expr(next);

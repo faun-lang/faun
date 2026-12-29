@@ -26,11 +26,9 @@ pub(super) struct Program {
 }
 
 pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
-    modules::load(name, text)?.emit(|files| {
-        let mut program = Program::default();
-        modules::check(files, &mut program)?;
-        Ok(program)
-    })
+    let mut program = Program::default();
+    modules::check(&modules::load(name, text)?.index()?, &mut program)?;
+    Ok(program)
 }
 
 impl Emitter for Program {

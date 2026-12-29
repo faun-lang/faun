@@ -300,10 +300,6 @@ impl<'a> Index<'a> {
     /// The type of a set of errors that isn't in a result.
     fn standalone(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
         self.error_set(tree, id)?;
-        if !self.prelude.error_fields {
-            self.error_fields.set(true);
-            return None;
-        }
         self.set_type(tree, id)
     }
 
@@ -465,9 +461,8 @@ impl<'a> Index<'a> {
         let name = named(self.source, tree[errors]).map(|n| n.0);
         // A function with a type variable only takes errors that are names.
         let set = self.error_set(tree, errors);
-        let fields = self.prelude.error_fields && self.set_type(tree, errors).is_some();
-        let names =
-            name.is_some_and(|n| n.starts_with(char::is_lowercase)) || set.is_some() && !fields;
+        let names = name.is_some_and(|n| n.starts_with(char::is_lowercase))
+            || set.is_some() && self.set_type(tree, errors).is_none();
         self.error_values |= !names;
         Some((value, (!names).then_some(errors)))
     }

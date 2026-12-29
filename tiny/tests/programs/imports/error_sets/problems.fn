@@ -1,0 +1,6 @@
+export {Problem, parse}
+
+Problem = [Late(Nat), Early]
+
+parse : Nat -> Result(Nat, Problem)
+parse(n) -> if n > 1 then Error(Late(n)) else Error(Early)

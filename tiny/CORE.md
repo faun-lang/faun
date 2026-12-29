@@ -438,10 +438,13 @@ An error that carries a value makes the result a pair of two results, one for
 the value and one for the error. The half that is absent is -1. The error can
 be any value, such as `Str` or a data type.
 
-The errors of a set such as `[Late(Nat), Early]` are numbers too, without their
-fields. If the program reads the fields or uses the set outside a result, the
-compiler starts again and makes the set a data type. All such sets in a file
-share one type, so an error can go from one set to a larger one without a copy.
+For `Problem = [Late(Nat), Early]`, the index checks how the package uses
+`Problem` and `Late`. With only `Result(Nat, Problem)` and
+`then Error(Late(n))`, the program can store a number for `Late`. A pattern
+like `Error(Late(n))` needs the field. In each file all error sets that keep
+their fields share a type, so an error can go from one set to a larger one
+without a copy. A set that no `Result` names gets its own type.
+
 A match has to cover the errors that the checker knows a value can have, or
 else every error of that type. The type of a field in one doesn't narrow what
 it can be. When `?` meets an error that is a number, it makes the value for it.

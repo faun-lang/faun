@@ -1,0 +1,6 @@
+export {get}
+
+Failure = [Big(Nat), Empty]
+
+get : Nat -> Result(Nat, Failure)
+get(n) -> if n > 0 then Error(Big(n)) else Error(Empty)

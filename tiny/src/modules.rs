@@ -3,7 +3,7 @@ use crate::{
     Diagnostic, Emitter, Target,
     check::{RECORD, Ty},
     front,
-    index::{Index, Prelude, SCHEMA, failures, index},
+    index::{Index, Prelude, SCHEMA, index},
     standard::{EXPORTS, MODULES, Module, module},
 };
 use faun_diagnostics::Source;
@@ -30,9 +30,7 @@ pub(super) struct Package<'a> {
     library_imports: Vec<(usize, Option<usize>, Exposure)>,
     /// Each module that a file names or imports, together with its dependencies.
     library: u64,
-    /// Whether errors in a set keep their fields.
-    error_fields: bool,
-    /// Whether each set that no `Result` names is a type of its own.
+    /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
 }
 
@@ -91,49 +89,10 @@ impl Module {
 
 impl<'a> Package<'a> {
     pub(super) fn compile(self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
-        self.emit(|files| {
-            let mut emitter = target.begin(entry(files).source.len());
-            check(files, &mut *emitter)?;
-            Ok(emitter)
-        })
-    }
-
-    /// Few programs read the fields of errors in a set, so the first run leaves them out.
-    pub(super) fn emit<T>(mut self, emit: impl Fn(&[Index<'_>]) -> Result<T>) -> Result<T> {
-        loop {
-            let files = match self.index() {
-                // A file can import a type that has a set of errors in a field.
-                Err(error) => {
-                    if self.keep_more() {
-                        continue;
-                    }
-                    return Err(error);
-                }
-                Ok(files) => files,
-            };
-            let fields = || files.iter().any(|f| f.error_fields.get());
-            let result = (!fields()).then(|| emit(&files));
-            if let Some(result) = result
-                && !fields()
-            {
-                drop(files);
-                if result.is_err() && self.error_fields && self.keep_more() {
-                    continue;
-                }
-                return result;
-            }
-            self.error_fields = true;
-        }
-    }
-
-    /// Keep the fields of errors, or else also give a type to each set that isn't used
-    /// for errors. Return false if both are already so.
-    #[cold]
-    const fn keep_more(&mut self) -> bool {
-        let more = !self.sets;
-        self.sets = self.error_fields;
-        self.error_fields = true;
-        more
+        let files = self.index()?;
+        let mut emitter = target.begin(entry(&files).source.len());
+        check(&files, &mut *emitter)?;
+        Ok(emitter)
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
@@ -209,7 +168,11 @@ impl<'a> Package<'a> {
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
                 Kind::KwImport | Kind::KwExport => last = Some(i),
-                Kind::TypeIdent => self.library |= module(t.text(source)),
+                Kind::TypeIdent => {
+                    self.library |= module(t.text(source));
+                    self.sets |=
+                        tokens[i + 1].kind == Kind::Eq && tokens[i + 2].kind == Kind::LBracket;
+                }
                 _ => {}
             }
         }
@@ -373,7 +336,6 @@ impl<'a> Package<'a> {
         scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), RECORD);
         let mut prelude = Prelude::default();
-        prelude.error_fields = self.error_fields;
         let mut remaining = self.library;
         while remaining != 0 {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];
@@ -397,9 +359,9 @@ impl<'a> Package<'a> {
         let (mut scopes, mut prelude, mut next) = self.library()?;
         let first = scopes.len();
         if self.sets {
-            let files = self.files.iter();
-            let names = files.flat_map(|f| failures(&f.source, &f.tokens));
-            prelude.failures = Some(names.collect());
+            for file in &self.files {
+                prelude.note_sets(&file.source, &file.tokens);
+            }
         }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
             let used = self.prelude(id, &scopes, &prelude)?;
@@ -542,6 +504,24 @@ fn add_record_shapes_and_library_types_in_one_run() {
     for text in [source, trig] {
         let package = load("test.fn", text).unwrap();
         let files = package.index().unwrap();
+        check(&files, &mut crate::verify::Program::default()).unwrap();
+    }
+}
+
+#[test]
+fn keep_error_fields_when_a_pattern_reads_them() {
+    let source = "Problem = [Late(Nat), Early]
+        read : Nat -> Result(Nat, Problem)
+        read(n) -> if n == 0 then Error(Late(n)) else Ok(n)
+        main!(h) -> h.exit!(U8.wrap(read(1).ok_or(0)))";
+    let reading = source.replace(
+        "read(1).ok_or(0)",
+        "if read(1) is Error(Late(n)) then n else 0",
+    );
+    for (text, fields) in [(source, false), (reading.as_str(), true)] {
+        let package = load("test.fn", text).unwrap();
+        let files = package.index().unwrap();
+        assert_eq!(entry(&files).union.is_some(), fields);
         check(&files, &mut crate::verify::Program::default()).unwrap();
     }
 }

@@ -796,7 +796,7 @@ impl<'a> Front<'a, '_> {
             shared.filter_map(|&(_, ty, name)| self.constructors(ty).find(|c| c.name == name));
         let mut all = first.into_iter().chain(own).chain(shared);
         let Some(found) = all.next() else {
-            file.prelude.failures.as_ref()?;
+            file.prelude.sets.as_ref()?;
             return self.set_constructor(name, wanted);
         };
         let Some(other) = all.find(|c| c.ty != found.ty) else {
@@ -874,9 +874,6 @@ impl<'a> Front<'a, '_> {
         };
         if found.is_none() {
             self.frame.at = start;
-            if self.error_sets().flatten().any(|t| t.0 == name) {
-                self.keep_fields();
-            }
         }
         found
     }
@@ -907,6 +904,11 @@ impl<'a> Front<'a, '_> {
             let scalar = file.scalar(name)?;
             self.types.unify(t, scalar)?;
             return self.representation((v, scalar), failed);
+        }
+        // A result can bring its errors from a file the caller never imported.
+        if self.is_union(t) && self.kind() != Dot {
+            let c = self.constructors(t).find(|c| c.name == name)?;
+            return self.with_fields(c, (v, t), failed);
         }
         self.frame.at = start;
         if let Some(c) = self.constructor_of(Some(t)) {

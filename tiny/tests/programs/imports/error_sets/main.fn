@@ -1,0 +1,19 @@
+import problems {Problem: Wrong, parse}
+import other {get}
+
+read : Nat -> Result(Nat, Wrong)
+read(n) -> if n > 8 then Error(Late(n)) else parse(n)
+
+name(Ok(_)) -> "ok"
+name(Error(Early)) -> "early"
+name(Error(Late(n))) -> "late ${n}"
+
+main!(host) -> (
+  line = [read(1), read(8), read(9)].map(name).join(", ")
+  text = get(42) is (
+    Error(Big(n)) then "${n}"
+    _ then "none"
+  )
+  host.println!("${line} ${text}")
+  host.exit!(0)
+)
