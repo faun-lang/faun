@@ -1,5 +1,5 @@
-//! The methods that the compiler writes for a type: `equals`, `compare` and
-//! `hash_into`. Numbers need no call. Each other type has its own instance.
+//! The methods that the compiler writes for a type: `equals`, `compare`,
+//! `hash_into` and `inspect`. Numbers need no call. Each other type has its own instance.
 use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
@@ -18,16 +18,18 @@ pub(crate) enum Derived {
     Equals,
     Compare,
     HashInto,
+    Inspect,
 }
 
 impl Derived {
-    pub(crate) const ALL: [Self; 3] = [Self::Equals, Self::Compare, Self::HashInto];
+    pub(crate) const ALL: [Self; 4] = [Self::Equals, Self::Compare, Self::HashInto, Self::Inspect];
 
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Equals => "equals",
             Self::Compare => "compare",
             Self::HashInto => "hash_into",
+            Self::Inspect => "inspect",
         }
     }
 
@@ -36,7 +38,7 @@ impl Derived {
         Self::ALL.get(def.index()).copied()
     }
 
-    fn definition(self) -> Option<DefId> {
+    pub(super) fn definition(self) -> Option<DefId> {
         DefId::new(Self::ALL.iter().position(|&d| d == self)?)
     }
 }
@@ -59,12 +61,17 @@ impl<'a> Front<'a, '_> {
         };
         let t = self.types.template(v.1);
         let own = self.method_named(t, name).is_some();
-        // The library declares how to hash a number or a list.
-        if own || derived == Derived::HashInto && !self.writes(v.1) {
+        // The library declares how to hash or show a number or a list.
+        let library = matches!(derived, Derived::HashInto | Derived::Inspect);
+        if own || library && !self.writes(v.1) {
             return Some(None);
         }
         self.eat(Dot)?;
         self.expect([Ident, CallParen])?;
+        if derived == Derived::Inspect {
+            self.end_args()?;
+            return Some(Some((self.inspect(v)?, TEXT)));
+        }
         let other = self.expr(next)?;
         self.end_args()?;
         Some(Some(match derived {
@@ -73,7 +80,7 @@ impl<'a> Front<'a, '_> {
                 let code = self.compare(v, other)?;
                 self.order(code)?
             }
-            Derived::HashInto => self.hash_into(v, other)?,
+            Derived::HashInto | Derived::Inspect => self.hash_into(v, other)?,
         }))
     }
 
@@ -99,7 +106,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Whether a type has fields.
-    fn composite(&mut self, t: Ty) -> bool {
+    pub(super) fn composite(&mut self, t: Ty) -> bool {
         let t = self.types.layout(t);
         super::boxed::spread(t) || matches!(t, FAILED | RECORD..=END_RECORD | TRY..=LAST)
     }
@@ -228,7 +235,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The method that a type declares for an operator, if any.
-    fn own(&mut self, t: Ty, derived: Derived) -> Option<DefId> {
+    pub(super) fn own(&mut self, t: Ty, derived: Derived) -> Option<DefId> {
         let t = self.types.template(t);
         self.method_named(t, derived.name())
     }
@@ -296,12 +303,15 @@ impl<'a> Front<'a, '_> {
         let out = match derived {
             Derived::Equals => BOOL,
             Derived::Compare => U64,
-            Derived::HashInto => u,
+            Derived::HashInto | Derived::Inspect => u,
         };
         self.types.unify(result, out)?;
         let (a, b) = (Val::new(0), Val::new(1));
         let t = self.types.layout(t);
         let u = self.types.layout(u);
+        if derived == Derived::Inspect {
+            return Some((self.derive_inspect(a, t, b)?, TEXT));
+        }
         if payload(t).is_some() {
             return self.derive_result(derived, (a, t), (b, u));
         }
@@ -373,7 +383,7 @@ impl<'a> Front<'a, '_> {
             return Some(match derived {
                 Derived::Equals => (self.ssa.bind(Inst::Num(1), BOOL), BOOL),
                 Derived::Compare => (self.ssa.int(EQUAL), U64),
-                Derived::HashInto => (pairs.b, pairs.u),
+                Derived::HashInto | Derived::Inspect => (pairs.b, pairs.u),
             });
         };
         let x = (self.field_of(pairs.a, i, t), t);

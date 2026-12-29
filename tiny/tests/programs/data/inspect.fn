@@ -1,0 +1,50 @@
+# `inspect` gives the form that a value has in the source.
+Level : [Quiet, Loud(Nat), Both(Str, Bool)].(
+  inspect : Level -> Str
+)
+
+Point : {x: Nat, name: Str}.(
+  inspect : Point -> Str
+)
+
+Tree(a) : [Leaf, Node(Tree(a), a, Tree(a))].(
+  inspect : Tree(a) -> Str where Printable(a)
+)
+
+Side : [Left, Right].(
+  inspect : Side -> Str
+  inspect(Left) -> "<-"
+  inspect(Right) -> "->"
+)
+
+Area : [Area({size: Nat, level: Level})].(
+  inspect : Area -> Str
+)
+
+Age : Nat.(
+  inspect : Age -> Str
+)
+
+Mix : [Mix(Side, List(Level), (Nat, Str), F64, Int)].(
+  inspect : Mix -> Str
+)
+
+main!(host) -> (
+  n = host.args!().size()
+  level = Both("a\"b\n\${", n > 0)
+  host.println!("${level} ${Quiet} ${Loud(n)}")
+  point = Point({x: n, name: "p"})
+  host.println!("${point} ${Left} ${Age(3)}")
+  tree = Node(Leaf, n, Node(Leaf, 7, Leaf))
+  host.println!("${tree}")
+  area = Area({size: 2, level: Loud(4)})
+  host.println!("${area}")
+  mix = Mix(Right, [Quiet, Loud(2)], (n, "x"), 1.5, 0 - 4)
+  host.println!(mix.inspect())
+  pairs = [(n, True)]
+  host.println!("${pairs} ${n.times((0, 1, 2), |(x, y, z)| (y, z, x))}")
+  counts = Map.empty.insert("one", Loud(1))
+  host.println!("${counts} ${counts.keys()}")
+  host.println!(level.inspect().inspect())
+  host.exit!(0)
+)

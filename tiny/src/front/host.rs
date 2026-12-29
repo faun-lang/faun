@@ -1,7 +1,9 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, NAT, NUM, Value};
-use crate::check::{BOOL, BYTES, F64, FAILED, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64};
+use crate::check::{
+    BOOL, BYTES, F64, FAILED, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64, integer, variable,
+};
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
@@ -221,19 +223,14 @@ impl Front<'_, '_> {
     fn shown(&mut self, (v, t): Value, direct: bool) -> Option<Val> {
         self.resolve_argument((v, t))?;
         let t = self.types.root(t);
-        if t == F64 {
-            let def = self.library_def(crate::standard::lookup(ty::F64, "inspect")?)?;
-            let (text, _) = self.invoke_values(def, &[(v, t)])?;
-            return self.interpolation(text, TEXT, direct);
+        if t == TEXT || integer(t) || variable(t) {
+            return self.interpolation(v, t, direct);
         }
-        if t == BOOL {
-            let text = self.flag_text(v);
-            return self.interpolation(text, TEXT, direct);
-        }
-        self.interpolation(v, t, direct)
+        let text = self.inspect((v, t))?;
+        self.interpolation(text, TEXT, direct)
     }
 
-    fn flag_text(&mut self, v: Val) -> Val {
+    pub(super) fn flag_text(&mut self, v: Val) -> Val {
         let [yes, no] = ["True", "False"].map(|s| self.ssa.literal(s.bytes().map(i64::from), TEXT));
         self.ssa.select(v, yes, no, TEXT)
     }
