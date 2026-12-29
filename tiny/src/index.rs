@@ -234,7 +234,6 @@ pub(crate) struct Index<'a> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
     patterns: u8, // MATCHED, CASES and FAILS
-    pub(crate) traversal: Option<standard::Op>,
     start: u32,
     end: u32,
     arity: u16,
@@ -283,17 +282,10 @@ impl Def {
         self.patterns & CASES != 0
     }
 
-    fn extend(&mut self, source: &str, tokens: &[Token], clause: Self) {
+    const fn extend(&mut self, clause: Self) {
         self.patterns |= clause.patterns & CASES;
         if clause.end == 0 {
             return;
-        }
-
-        // A further clause invalidates any earlier match.
-        if self.matched() {
-            let split = self.end() - self.start();
-            let body = &tokens[self.start()..clause.end()];
-            self.traversal = standard::traversal(source, body, split);
         }
         self.end = clause.end;
     }
@@ -1502,7 +1494,7 @@ impl<'a> Index<'a> {
                 if signature.is_some() || prev.arity != d.arity || !more {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
-                prev.extend(self.source, &self.tokens, d);
+                prev.extend(d);
                 return Ok(());
             }
             if scan && prev.end != 0 {

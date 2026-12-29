@@ -1159,7 +1159,7 @@ impl Front<'_, '_> {
         Some(x)
     }
 
-    fn fuse(&mut self, body: &Loop, mut x: Value, mut op: Op, mut next: u16) -> Option<Value> {
+    fn fuse(&mut self, body: &Loop, mut x: Value, mut op: Op, next: u16) -> Option<Value> {
         let mut filters = Vec::new();
         while op != Sum {
             let y = self.apply(&[x], next)?;
@@ -1170,18 +1170,8 @@ impl Front<'_, '_> {
                 self.types.unify(y.1, BOOL)?;
                 filters.push((y.0, self.ssa.start()));
             }
-            // A surrounding call consumes its first argument at the comma,
-            // just as a method consumes its receiver at the dot.
             if matches!(self.peek_method(ty::LIST), Some(Map | KeepIf | Sum)) {
                 op = self.method(ty::LIST)?;
-            } else if self.kind() == Comma
-                && let Some((_, _, outer)) = self
-                    .consumers
-                    .pop_if(|s| s.0 == self.frame.id && s.1 == next)
-            {
-                self.eat(Comma)?;
-                op = outer;
-                next += 1;
             } else {
                 break;
             }
