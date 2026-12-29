@@ -212,7 +212,7 @@ impl Set {
 #[derive(Default)]
 struct Live<T = Set> {
     values: T,
-    /// The places that it reads a pointer from.
+    /// The fields it reads. An item read borrows the whole list.
     places: T,
     /// A list and the position of an item that it replaces without reading it.
     hole: Option<(Val, Val)>,
@@ -279,9 +279,8 @@ struct Found {
 }
 
 impl Found {
-    fn tracked(&self, layouts: &Layouts, ssa: &Ssa, v: Val) -> bool {
-        layouts.of(ssa.repr[v.index()].ty()).is_some()
-            && self.groups[v.index() / 64].literals & v.bit() == 0
+    fn literal(&self, v: Val) -> bool {
+        self.groups[v.index() / 64].literals & v.bit() != 0
     }
 
     fn borrowed(&self, v: Val) -> bool {
@@ -293,24 +292,23 @@ impl Found {
         self.groups
             .resize_with(ssa.repr.len().div_ceil(64), Group::default);
         let pointer = |v: Val| layouts.of(ssa.repr[v.index()].ty()).is_some();
-        // All callees are known. Keep just the reads that have a parent.
+        // Calls have served their purpose. Keep just the reads with a parent.
         ssa.sources.retain(|&at| {
             let (v, inst) = ssa.code[wide(at)];
-            if pointer(v) {
-                let i = v.index() / 64;
-                match inst {
-                    Inst::Field(x, _) | Inst::Read(x, _)
-                        if pointer(x) && self.groups[x.index() / 64].literals & x.bit() == 0 =>
-                    {
-                        self.groups[i].reads |= v.bit();
-                        return true;
-                    }
-                    Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => {
-                        self.groups[i].foreign |= v.bit()
-                    }
-                    Inst::Num(_) | Inst::Literal(..) => self.groups[i].literals |= v.bit(),
-                    _ => (),
+            if !pointer(v) {
+                return false;
+            }
+            let i = v.index() / 64;
+            match inst {
+                Inst::Field(x, _) | Inst::Read(x, _) if pointer(x) && !self.literal(x) => {
+                    self.groups[i].reads |= v.bit();
+                    return true;
                 }
+                Inst::Global(_) | Inst::Read(..) | Inst::Field(..) => {
+                    self.groups[i].foreign |= v.bit()
+                }
+                Inst::Num(_) | Inst::Literal(..) => self.groups[i].literals |= v.bit(),
+                _ => (),
             }
             false
         });
@@ -377,7 +375,11 @@ impl<'p, 's> Scan<'p, 's> {
     }
 
     fn tracked(&self, v: Val) -> bool {
-        self.found.tracked(&self.program.layouts, self.ssa, v)
+        self.program
+            .layouts
+            .of(self.ssa.repr[v.index()].ty())
+            .is_some()
+            && !self.found.literal(v)
     }
 
     fn parent(&self, v: Val) -> Option<(Val, Option<u32>, Val)> {
