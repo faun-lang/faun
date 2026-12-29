@@ -66,9 +66,8 @@ pub(super) struct Code {
     /// Instructions, from the last to the first.
     pub(super) out: Vec<u32>,
     constants: Vec<usize>,
-    pub(super) starts: Vec<u32>,
-    /// The registers that each function changes.
-    changed: Vec<Mask>,
+    /// Entry position and registers changed by each function.
+    pub(super) functions: Vec<(u32, Mask)>,
     /// The calls and jumps to a function that hadn't arrived.
     pub(super) calls: Vec<u32>,
     labels: Vec<usize>,
@@ -129,7 +128,7 @@ impl Code {
                 debug_assert!(start != 0, "the runtime has no routine {routine}");
                 self.patch_routine(at, start / 4);
             } else {
-                self.patch(at, wide(self.starts[callee.0]));
+                self.patch(at, wide(self.functions[callee.0].0));
             }
         }
         let headers = self.system.headers();

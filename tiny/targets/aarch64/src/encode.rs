@@ -340,8 +340,8 @@ impl Code {
     pub(super) fn go(&mut self, callee: Callee, call: bool) {
         self.put(if call { 0x9400_0000 } else { 0x1400_0000 });
         let at = self.position();
-        match self.starts.get(callee.0) {
-            Some(&start) if start != 0 => self.patch(at, wide(start)),
+        match self.functions.get(callee.0) {
+            Some(&(start, _)) if start != 0 => self.patch(at, wide(start)),
             _ => {
                 // Keep the number in the instruction until then.
                 *self.out.last_mut().unwrap() |= narrow(callee.0);

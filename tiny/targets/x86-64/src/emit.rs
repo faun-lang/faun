@@ -60,9 +60,8 @@ use select::Insts;
 pub(crate) struct Code {
     out: Image,
     constants: Vec<usize>,
-    starts: Vec<u32>,
-    /// The registers that each function changes.
-    changed: Vec<Mask>,
+    /// Entry position and registers changed by each function.
+    functions: Vec<(u32, Mask)>,
     calls: Vec<u32>,
     labels: Vec<usize>,
     homes: Homes,
@@ -119,7 +118,7 @@ impl Code {
             let at = wide(at);
             let target = wide(self.out.read(at));
             let start = if target < HOST {
-                wide(self.starts[target])
+                wide(self.functions[target].0)
             } else {
                 // Positions count from the end, so the call displacement
                 // stays valid if a later call needs a longer runtime suffix.
@@ -162,8 +161,8 @@ impl Code {
     fn external(&mut self, opcode: u8, target: usize) {
         let next = self.out.position();
         // Store an unresolved target directly in the displacement until patching.
-        let (delta, known) = match self.starts.get(target) {
-            Some(&start) if start != 0 => (next.wrapping_sub(wide(start)), true),
+        let (delta, known) = match self.functions.get(target) {
+            Some(&(start, _)) if start != 0 => (next.wrapping_sub(wide(start)), true),
             _ => (target, false),
         };
         let [a, b, c, d, ..] = delta.to_le_bytes();

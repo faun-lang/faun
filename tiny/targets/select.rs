@@ -10,9 +10,9 @@ use faun_tiny::ssa::{Bin, End, FunId, Inst, Repr, Ssa, Val, literal, narrow, wid
 impl Emitter for Code {
     fn function(&mut self, id: FunId, f: &Ssa) {
         let id = id.index();
-        if self.starts.len() <= id {
-            self.starts.resize(id + 1, 0);
-            self.changed.resize(id + 1, super::WORDS | super::DOUBLES);
+        if self.functions.len() <= id {
+            self.functions
+                .resize(id + 1, (0, super::WORDS | super::DOUBLES));
         }
         if f.constant {
             self.constants.push(id);
@@ -27,9 +27,9 @@ impl Emitter for Code {
                     .enumerate()
                     .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
             self.body(f);
-            self.changed[id] = self.homes.written;
+            self.functions[id].1 = self.homes.written;
         }
-        self.starts[id] = narrow(self.position());
+        self.functions[id].0 = narrow(self.position());
         self.slow_paths();
     }
 

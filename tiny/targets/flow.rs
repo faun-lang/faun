@@ -16,7 +16,9 @@ pub(super) struct Loop {
 impl Code {
     /// An unfinished function can change any register.
     pub(super) fn changes(&self, target: usize) -> Mask {
-        self.changed.get(target).copied().unwrap_or(WORDS | DOUBLES)
+        self.functions
+            .get(target)
+            .map_or(WORDS | DOUBLES, |&(_, changed)| changed)
     }
 
     pub(super) fn body(&mut self, f: &Ssa) {
