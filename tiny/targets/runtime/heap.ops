@@ -1,4 +1,4 @@
-# The arena holds pages of small objects and the digits of large integers.
+# The arena holds small objects and the digits of large integers.
 const SLOTS = 16;
 const LARGE = 1048;
 const CURSOR = 1256;
@@ -33,26 +33,17 @@ fn words(count) {
 }
 
 # Free slots of one size link through their second word.
-fn refill(size) {
-    start = reserve(511);
-    next = 0;
-    at = start + 4096;
-    store(heap + CURSOR, at);
-    while at >= start + size {
-        at = at - size;
-        store(at, size);
-        store(at + 8, next);
-        next = at;
-    }
-    return next;
-}
-
 fn record(mask, size) {
     if size > SMALL_MAX { failed(); }
     head = heap + SLOTS + size;
     slot = load(head);
-    if !slot { slot = refill(size); }
-    store(head, load(slot + 8));
+    if slot {
+        store(head, load(slot + 8));
+    } else {
+        slot = reserve((size >> 3) - 1);
+        store(heap + CURSOR, slot + size);
+        store(slot, size);
+    }
     if mask { store(slot + 8, RECORD | 1); } else { store(slot + 8, 1); }
     store(slot + 16, mask);
     return slot + 16;
