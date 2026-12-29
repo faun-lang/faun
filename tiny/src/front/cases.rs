@@ -84,6 +84,29 @@ impl Pat {
     }
 }
 
+/// A row like `Node(x, left, right)` covers its entire tag. Earlier
+/// rows of this form have distinct tags, so their count gives coverage.
+fn reach(rows: &[Pat], width: usize, last: bool) -> (bool, bool) {
+    let at = rows.len() - width;
+    if width == 1
+        && let Pat::Case(tag, total, _) = &rows[at]
+        && rows.iter().all(|p| {
+            matches!(p, Pat::Case(_, _, fields)
+            if fields.iter().all(|f| matches!(f, Pat::Any)))
+        })
+    {
+        let seen = rows[..at]
+            .iter()
+            .any(|p| matches!(p, Pat::Case(t, ..) if t == tag));
+        return (!seen, rows.len() == *total);
+    }
+    let all: Vec<_> = rows.iter().collect();
+    (
+        useful(&all[..at], &all[at..]),
+        last && !useful(&all, &vec![&Pat::Any; width]),
+    )
+}
+
 /// Does some value match the query but none of the earlier rows?
 /// The rows all have the same width as the query.
 fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
@@ -323,17 +346,12 @@ impl<'a> Front<'a, '_> {
         let at = rows.len() - width;
         let counts = total && rows[at..].iter().all(Pat::counts);
         if at != 0 || !more {
-            let mut all: Vec<_> = rows.iter().collect();
-            if !useful(&all[..at], &all[at..]) {
+            let (reachable, complete) = reach(rows, width, !more);
+            if !reachable {
                 return self.types.fail("unreachable clause");
             }
-            if !more {
-                if !counts {
-                    all.truncate(at);
-                }
-                if useful(&all, &vec![&Pat::Any; width]) {
-                    return self.types.fail("missing clause");
-                }
+            if !more && !(counts && complete) {
+                return self.types.fail("missing clause");
             }
         }
         if more {
