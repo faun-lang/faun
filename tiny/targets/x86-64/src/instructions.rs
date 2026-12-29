@@ -41,15 +41,10 @@ impl Code {
         let dest = Loc::Reg(out);
         match op {
             Op::High | Op::Binary(Bin::Div | Bin::Rem) => {
-                self.copy(
-                    dest,
-                    Loc::Reg(if op == Op::Binary(Bin::Div) { RAX } else { RDX }),
-                );
-                self.op(
-                    0xf7,
-                    if op == Op::High { 4 } else { 6 },
-                    Rm::Reg(Self::source(b, R14)),
-                );
+                let r = if op == Op::Binary(Bin::Div) { RAX } else { RDX };
+                self.copy(dest, Loc::Reg(r));
+                let by = Rm::Reg(Self::source(b, R14));
+                self.op(0xf7, if op == Op::High { 4 } else { 6 }, by);
                 if op != Op::High {
                     self.put([0x31, 0xd2]);
                 }
@@ -67,23 +62,21 @@ impl Code {
                 self.op(0x0f2a, 0, self.rm(a));
                 self.put([0xf2]);
             }
-            Op::Binary(Bin::Shl | Bin::Shr) | Op::Sar => {
-                let extension = match op {
-                    Op::Binary(Bin::Shl) => 4,
-                    Op::Binary(Bin::Shr) => 5,
-                    _ => 7,
-                };
-                if let Loc::Num(n) = b {
-                    self.shift_by(extension, out, n.cast_unsigned());
-                } else {
-                    self.op(0xd3, extension, Rm::Reg(out));
-                }
-                self.copy(dest, a);
-                if !matches!(b, Loc::Num(_)) {
-                    self.copy(Loc::Reg(1), b);
-                }
-            }
+            Op::Binary(Bin::Shl) => self.shift_word(4, out, a, b),
+            Op::Binary(Bin::Shr) => self.shift_word(5, out, a, b),
+            Op::Sar => self.shift_word(7, out, a, b),
             _ => unreachable!(),
+        }
+    }
+
+    fn shift_word(&mut self, extension: u8, out: u8, a: Loc, b: Loc) {
+        if let Loc::Num(n) = b {
+            self.shift_by(extension, out, n.cast_unsigned());
+            self.copy(Loc::Reg(out), a);
+        } else {
+            self.op(0xd3, extension, Rm::Reg(out));
+            self.copy(Loc::Reg(out), a);
+            self.copy(Loc::Reg(1), b);
         }
     }
 }
