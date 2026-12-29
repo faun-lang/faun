@@ -402,11 +402,14 @@ in the signature, as in `[Late(Nat)]`, doesn't keep its fields.
 
 The checker rejects comparisons of results if an error has fields. It rejects
 ordering and hashing if a signature lists several errors together.
-The checker can still accept an error with a field of the wrong type or
-a tag that another signature declares. It checks the name and number of
-fields without tracking the set of errors for each result. When clauses name an
-error of the library, or one that no signature lists next to others, the
-checker assumes that they cover every error.
+The checker can still accept an error with a field of the wrong type.
+
+The checker tracks which errors each result can have. They come from
+signatures, library functions and the errors that a function makes, and follow
+the result through `?`, joins, tuples and lists. The clauses of a match must
+cover each of them. If they aren't known, the match needs a clause for any
+error, such as `Error(_)`. The checker can then also miss a returned error that
+the signature leaves out.
 
 ### Arrays and fold state
 

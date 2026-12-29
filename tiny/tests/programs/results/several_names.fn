@@ -18,7 +18,7 @@ name(Error(Odd)) -> "odd"
 
 main!(host) -> (
   [0, 2, 3, 5, 9].each!(|n| (
-    m = [n, n].try_map(step).map(|x| x.sum()) is (Ok(x) then "${x}"  Error(Late) then "L"  Error(Early) then "E"  Error(Odd) then "O")
+    m = [n, n].try_map(step).map(|x| x.sum()) is (Ok(x) then "${x}"  Error(Late) then "L"  Error(Early) then "E")
     k = [n].try_fold(1, |t, x| step(x).map(|y| y + t)) is Error(Late)
     x = step(n).map_error(|_| "x") == Error("x")
     host.println!("${name(more(n))} ${m} ${k} ${x}")

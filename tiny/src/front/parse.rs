@@ -1,5 +1,5 @@
 use super::{
-    Arg, BOOL, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, Output, READY, Resolution,
+    Arg, BOOL, Def, DefId, EXPR_DEPTH, Errors, FORWARD, Front, INT, NUM, Output, READY, Resolution,
     STARTED, Value,
     cases::{Checks, Failed},
 };
@@ -503,6 +503,7 @@ impl<'a> Front<'a, '_> {
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
         let b = self.agree(a, b)?;
+        let errors = self.either_errors(a, b);
         let a = if a.1 == FAILED && !super::boxed::spread(b.1) {
             (a.0, b.1)
         } else {
@@ -511,7 +512,7 @@ impl<'a> Front<'a, '_> {
         let (ty, item) = self.either(a, b)?;
         if matches!(ty, PAIR | TRY_PAIR | TUPLE) {
             (a.1 == ty && b.1 == ty).then_some(())?;
-            return self.join_tuple(test, (yes, a), (no, b), ty);
+            return self.join_tuple(test, (yes, a), (no, b), (ty, errors));
         }
         if matches!(ty, RECORD..=END_RECORD)
             && let (Some(x), Some(y)) = (self.ssa.fields(a.0), self.ssa.fields(b.0))
@@ -523,6 +524,7 @@ impl<'a> Front<'a, '_> {
             return Some((result, ty));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
+        self.set_errors(id, errors);
         if matches!(ty, INTS..=END_LIST | EMPTY) {
             self.join_length(id, a.0, b.0);
         }
@@ -534,7 +536,7 @@ impl<'a> Front<'a, '_> {
         test: Val,
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
-        ty: Ty,
+        (ty, errors): (Ty, Option<Errors>),
     ) -> Option<Value> {
         let (left, right) = (self.components(a.0), self.components(b.0));
         (left.len() == right.len()).then_some(())?;
@@ -558,6 +560,7 @@ impl<'a> Front<'a, '_> {
             (no, right.map(values)),
             self.members[start..].iter().map(|m| m.value.1),
         );
+        self.set_errors(self.members[start].value.0, errors);
         Some((Val::new(start), ty))
     }
 
@@ -1111,7 +1114,16 @@ impl<'a> Front<'a, '_> {
         };
         let v = self.ssa.call(id, &self.inputs[base..], first);
         self.inputs.truncate(base);
-        self.call_result(v, t, output)
+        let value = self.call_result(v, t, output)?;
+        let (file, d) = self.definition(self.instances[id].def);
+        let errors = self.declared_errors(file, d, d.arity());
+        if errors.is_some() && matches!(value.1, PAIR | TUPLE) {
+            let members = self.members_of(value)?;
+            self.declare_errors(errors, &members)?;
+        } else {
+            self.declare_errors(errors, &[value])?;
+        }
+        Some(value)
     }
 
     fn call_result(&mut self, v: Val, t: Ty, output: Option<Output>) -> Option<Value> {

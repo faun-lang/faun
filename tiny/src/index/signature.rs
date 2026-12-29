@@ -358,22 +358,53 @@ impl<'a> Index<'a> {
         };
         let name = named(self.source, tree[errors]).map(|n| n.0);
         // A function with a type variable only takes errors that are names.
-        let names = name
-            .is_some_and(|n| n.starts_with(char::is_lowercase) || self.errors.contains(&n))
-            || self.add_errors(tree, errors);
+        let names = name.is_some_and(|n| n.starts_with(char::is_lowercase))
+            || self.error_set(tree, errors).is_some();
         self.error_values |= !names;
         Some((value, (!names).then_some(errors)))
     }
 
+    fn error_set(&mut self, tree: &Tree, id: TypeId) -> Option<u32> {
+        let name = named(self.source, tree[id]).map(|n| n.0);
+        let known = self.errors.iter().find(|e| name == Some(e.0));
+        known.map(|e| e.1).or_else(|| self.add_errors(tree, id))
+    }
+
+    /// The errors of a result, or of the only one directly in a tuple or list.
+    fn errors_in(&mut self, tree: &Tree, id: TypeId, nested: bool) -> Option<u32> {
+        if let ast::Type::Tuple { members, .. } = tree[id] {
+            // A parameter or an alias can also be a result.
+            let hidden = |name: &str| {
+                name.starts_with(char::is_lowercase)
+                    || self.templates.iter().any(|t| t.0 == name)
+                    || self.synonyms.iter().any(|t| t.0 == name)
+            };
+            let result = |t: &&_| {
+                named(self.source, tree[**t]).is_some_and(|n| n.0 == ty::RESULT || hidden(n.0))
+            };
+            let mut results = tree[members].iter().filter(result);
+            let (&first, None) = (results.next()?, results.next()) else {
+                return None;
+            };
+            return self.errors_in(tree, first, true);
+        }
+        let (name, args) = named(self.source, tree[id])?;
+        match tree[args] {
+            [_, errors] if name == ty::RESULT => self.error_set(tree, errors),
+            [item] if name == ty::LIST && !nested => self.errors_in(tree, item, true),
+            _ => None,
+        }
+    }
+
     /// Take the names of a set of errors, such as `[Missing, Malformed(Nat)]`.
-    pub(super) fn add_errors(&mut self, tree: &Tree, id: TypeId) -> bool {
+    pub(super) fn add_errors(&mut self, tree: &Tree, id: TypeId) -> Option<u32> {
         let ast::Type::Variants {
             constructors,
             open: false,
             ..
         } = tree[id]
         else {
-            return false;
+            return None;
         };
         let tags = tree[constructors].iter();
         let set = tags.map(|error| (error.name.text(self.source), error.fields.len()));
@@ -381,7 +412,7 @@ impl<'a> Index<'a> {
         if self.error_sets.last() != Some(&set) {
             self.error_sets.push(set);
         }
-        true
+        Some(narrow(self.error_sets.len() - 1))
     }
 
     // A result with an error value needs no cell. Neither does the result of a
@@ -459,6 +490,9 @@ impl<'a> Index<'a> {
                 }
                 _ => self.atom(tree, id, &mut vars)?,
             };
+            if let Some(set) = self.errors_in(tree, id, false) {
+                self.outcomes.push((narrow(start + i), set));
+            }
         }
         (start + 1).try_into().ok()
     }

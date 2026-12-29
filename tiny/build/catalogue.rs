@@ -103,6 +103,7 @@ fn matches_head(tree: &Tree, clause: &Clause) -> bool {
 fn write_entry(
     id: usize,
     row: &Row,
+    tags: &BTreeMap<&str, bool>,
     source: &mut String,
     text: &mut String,
     keys: &mut String,
@@ -125,6 +126,8 @@ fn write_entry(
     let first = spans.len();
     pack_body(row, text, spans, arity);
     spans[first..].sort_unstable();
+    let errors = sig.and_then(|s| outcome(file, s.ty.result, tags));
+    let errors = errors.unwrap_or_default();
     let op = row
         .op
         .map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op})"));
@@ -132,7 +135,7 @@ fn write_entry(
         source,
         "Entry {{ slot:{slot}, lambdas:{first}..{}, key:{}, start:0x{start:04x}, name_len:{}, \
         module_len:{}, source_len:{}, arity:{arity}, op:{op}, matched:{matched}, \
-        cases:{cases} }},",
+        cases:{cases}, errors:{errors} }},",
         spans.len(),
         keys.len(),
         row.key.len(),
@@ -327,8 +330,11 @@ pub(crate) enum Op {
     source
 }
 
-fn entries(source: &mut String, rows: &[Row]) {
-    source.push_str("pub(crate) static STANDARD: &[Entry] = &[\n");
+fn entries(source: &mut String, rows: &[Row], tags: &BTreeMap<&str, bool>) {
+    source.push_str(
+        "#[allow(clippy::unreadable_literal, reason = \"generated\")]\n\
+        pub(crate) static STANDARD: &[Entry] = &[\n",
+    );
     // Keep lookup keys together and all three tables free of relocations.
     let mut text = String::new();
     let mut keys = String::new();
@@ -344,7 +350,7 @@ fn entries(source: &mut String, rows: &[Row]) {
             slot = (slot + 1) & last;
         }
         slots[slot] = i + 1;
-        write_entry(i + 1, row, source, &mut text, &mut keys, &mut spans);
+        write_entry(i + 1, row, tags, source, &mut text, &mut keys, &mut spans);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
@@ -378,6 +384,24 @@ fn shapes<'a>(rows: &[Row<'a>]) -> BTreeSet<Vec<&'a str>> {
         }
     }
     shapes
+}
+
+/// The errors in a result, as a bit for each, if it names them.
+fn outcome(file: &File, id: TypeId, tags: &BTreeMap<&str, bool>) -> Option<u64> {
+    let tree = &file.ast.tree;
+    let Type::Named { arguments, .. } = tree[id] else {
+        return None;
+    };
+    let &[_, errors] = &tree[arguments] else {
+        return None;
+    };
+    let Type::Variants { constructors, .. } = tree[errors] else {
+        return None;
+    };
+    tree[constructors].iter().try_fold(0, |all, c| {
+        let at = tags.keys().position(|t| *t == c.name.text(&file.text))?;
+        Some(all | 2 << at)
+    })
 }
 
 /// The error tags in the signatures of the library, and whether reading the
@@ -429,8 +453,9 @@ pub(crate) fn generate() {
     let files = read_library();
     let (mut rows, mut rules) = definitions_and_rules(&files);
     let mut source = operations(&mut rules, &mut rows);
-    entries(&mut source, &rows);
-    let tags: Vec<_> = tags(&rows).into_iter().collect();
+    let tags = tags(&rows);
+    entries(&mut source, &rows, &tags);
+    let tags: Vec<_> = tags.into_iter().collect();
     writeln!(
         source,
         "pub(crate) const TAGS: &[(&str, bool)] = &{tags:?};"

@@ -62,6 +62,7 @@ impl Front<'_, '_> {
         let ty = self.item(v, t)?;
         let x = self.ssa.read(v, at, ty);
         let x = self.with_items(x, ty, self.link(v));
+        self.share_errors(v, x.0);
         self.loaded(x)
     }
 
@@ -107,6 +108,7 @@ impl Front<'_, '_> {
     fn list_with(&mut self, v: Val, (x, t): Value) -> Option<Value> {
         let (list, link) = self.list_layout(t, self.link(x))?;
         self.ssa.refine(v, list);
+        self.share_errors(x, v);
         Some(self.with_items(v, list, link))
     }
 
@@ -1080,6 +1082,7 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         let step = self.ssa.join(test, (yes, a), (no, b), [U64, init.1]);
         self.ssa.loop_jump(body.header, step, [step + 1]);
+        self.set_errors(body.acc.0, self.errors_of(init.0));
         Some(body.acc)
     }
 
@@ -1093,6 +1096,7 @@ impl Front<'_, '_> {
         let advanced = self.ssa.binary(Bin::Add, body.i, one, U64);
         let step = self.ssa.select(failed, body.bound, advanced, U64);
         let done = (body.acc.0, ty);
+        self.set_errors(done.0, self.errors_of(result.0));
         let Some(slot) = body.error else {
             self.ssa.loop_jump(body.header, step, [result.0]);
             return Some(done);
@@ -1159,6 +1163,7 @@ impl Front<'_, '_> {
             }
             Some(slot) => {
                 self.ssa.refine(slot.0, FAILED);
+                self.set_errors(slot.0, self.errors_of(next.0));
                 (slot.0, FAILED)
             }
             None => self.missing(),

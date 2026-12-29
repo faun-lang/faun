@@ -69,7 +69,7 @@ pub(crate) struct Prelude<'a> {
     pub(crate) sealed: Vec<Ty>,
     synonyms: Vec<(&'a str, Type)>,
     templates: Vec<(&'a str, usize, Type)>,
-    errors: Vec<&'a str>,
+    errors: Vec<(&'a str, ErrorSet<'a>)>,
     /// The types inside those of `synonyms` and `templates`.
     signatures: Vec<Type>,
 }
@@ -86,9 +86,9 @@ impl<'a> Prelude<'a> {
             let t = from.copy(t, &mut self.signatures);
             self.templates.push((local, count, t));
         } else {
-            from.errors
-                .contains(&name)
-                .then(|| self.errors.push(local))?;
+            let &(_, set) = from.errors.iter().find(|e| e.0 == name)?;
+            self.errors
+                .push((local, from.error_sets[wide(set)].clone()));
         }
         Some(())
     }
@@ -121,6 +121,9 @@ impl<'a> Prelude<'a> {
 
 pub(crate) const SCHEMA: Ty = 1 << 31;
 
+/// The name of each error and how many fields it has.
+type ErrorSet<'a> = Vec<(&'a str, usize)>;
+
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
@@ -145,11 +148,16 @@ pub(crate) struct Index<'a> {
     /// Aliases with parameters, and how many each has.
     templates: Vec<(&'a str, usize, Type)>,
     /// The sets of errors that signatures name, with how many fields each has.
-    pub(crate) error_sets: Vec<Vec<(&'a str, usize)>>,
+    pub(crate) error_sets: Vec<ErrorSet<'a>>,
+    /// A bit for each error in those sets, once a function needs them.
+    pub(crate) error_bits: std::cell::OnceCell<Vec<Option<u128>>>,
+    /// The set of each argument or result in `signatures` that is a `Result`, or
+    /// has one as its item or member.
+    pub(crate) outcomes: Vec<(u32, u32)>,
     /// Whether some signature has an error that isn't in such a set.
     pub(crate) error_values: bool,
     /// The names of sets of errors.
-    errors: Vec<&'a str>,
+    errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
     pub(super) lambda_start: usize,
     /// How many definitions, from the first, can have unchecked syntax.
@@ -248,7 +256,8 @@ pub(crate) fn index<'a>(
         defs: Vec::with_capacity(tokens.len() / 16),
         synonyms: prelude.synonyms.clone(),
         templates: prelude.templates.clone(),
-        errors: prelude.errors.clone(),
+        errors: prelude.errors.iter().map(|e| e.0).zip(0..).collect(),
+        error_sets: prelude.errors.iter().map(|e| e.1.clone()).collect(),
         signatures: prelude.signatures.clone(),
         ..Index::default()
     };
@@ -694,8 +703,8 @@ impl<'a> Index<'a> {
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {
         let name = a.name.text(self.source);
-        if self.add_errors(tree, a.ty) {
-            return self.errors.push(name);
+        if let Some(set) = self.add_errors(tree, a.ty) {
+            return self.errors.push((name, set));
         }
         let params = &tree[a.params];
         let mut vars = params.iter().map(|p| p.text(self.source)).collect();

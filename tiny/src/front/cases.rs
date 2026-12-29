@@ -66,9 +66,6 @@ pub(super) enum Pat {
     Or(Vec<Self>),
 }
 
-/// The number of cases in a set of errors that signatures don't give.
-pub(super) const OPEN: usize = usize::MAX;
-
 impl Pat {
     fn counts(&self) -> bool {
         match self {
@@ -107,19 +104,18 @@ fn reach(rows: &[Pat], width: usize, last: bool) -> (bool, bool) {
             fields.iter().all(|f| matches!(f, Pat::Any))
         })
     {
-        return (!seen, *n == OPEN || rows.len() / width == *n);
+        return (!seen, rows.len() / width == *n);
     }
     let all: Vec<_> = rows.iter().collect();
     (
-        useful(&all[..at], &all[at..], false),
-        last && !useful(&all, &vec![&Pat::Any; width], true),
+        useful(&all[..at], &all[at..]),
+        last && !useful(&all, &vec![&Pat::Any; width]),
     )
 }
 
 /// Does some value match the query but none of the earlier rows?
-/// The rows all have the same width as the query. At the end of the clauses,
-/// the rows have every tag of an open type.
-fn useful(rows: &[&Pat], query: &[&Pat], end: bool) -> bool {
+/// The rows all have the same width as the query.
+fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
     if rows.is_empty() {
         return true;
     }
@@ -132,10 +128,8 @@ fn useful(rows: &[&Pat], query: &[&Pat], end: bool) -> bool {
     let (head, rest) = query.split_first().unwrap();
     let width = query.len();
     match head {
-        Pat::Or(all) => all
-            .iter()
-            .any(|p| useful(rows, &[&[p], rest].concat(), end)),
-        Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields.iter(), rest, end),
+        Pat::Or(all) => all.iter().any(|p| useful(rows, &[&[p], rest].concat())),
+        Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields.iter(), rest),
         Pat::Any | Pat::Some => {
             let mut cases = vec![];
             let mut total = 0;
@@ -149,14 +143,14 @@ fn useful(rows: &[&Pat], query: &[&Pat], end: bool) -> bool {
                     }
                 });
             }
-            if cases.len() == total && total != 0 || end && total == OPEN {
+            if total != 0 && cases.len() == total {
                 cases.into_iter().any(|(tag, n)| {
                     let fields = std::iter::repeat_n(&Pat::Any, n);
-                    missing(rows, Some(tag), fields, rest, end)
+                    missing(rows, Some(tag), fields, rest)
                 })
             } else {
                 // A case that no row names only meets the wildcards.
-                missing(rows, None, [].iter(), rest, end)
+                missing(rows, None, [].iter(), rest)
             }
         }
     }
@@ -168,7 +162,6 @@ fn missing<'a>(
     tag: Option<u64>,
     fields: impl ExactSizeIterator<Item = &'a Pat>,
     rest: &[&'a Pat],
-    end: bool,
 ) -> bool {
     let mut next = Vec::new();
     let mut found = false;
@@ -189,7 +182,7 @@ fn missing<'a>(
     let at = next.len();
     next.extend(fields);
     next.extend(rest);
-    useful(&next[..at], &next[at..], end)
+    useful(&next[..at], &next[at..])
 }
 
 /// The ends of the clauses or arms that produce one value.
@@ -371,7 +364,11 @@ impl<'a> Front<'a, '_> {
                 return self.types.fail("unreachable clause");
             }
             if !(more || counts && complete) {
-                return self.types.fail("missing clause");
+                return self.types.fail(if self.unsure {
+                    "missing clause, or the errors need a signature"
+                } else {
+                    "missing clause"
+                });
             }
         }
         if more {
@@ -863,6 +860,7 @@ impl<'a> Front<'a, '_> {
                 }
                 let t = self.schema(c.ty, field, None, &mut args)?;
                 let field = self.field_of(v, i + 1, t);
+                self.member_errors(v, (field, t));
                 fields.push(self.alternatives((field, t), failed)?);
             }
             self.end_args()?;
@@ -1364,9 +1362,9 @@ fn cover_nested_cases() {
     );
     let rows: Vec<_> = rows.iter().collect();
     let rest = [case(1, vec![case(1, vec![any()])]), case(1, vec![any()])];
-    let query = |p: &[Pat]| useful(&rows, &p.iter().collect::<Vec<_>>(), false);
+    let query = |p: &[Pat]| useful(&rows, &p.iter().collect::<Vec<_>>());
     assert!(query(&rest));
-    assert!(useful(&[&Pat::Case(u64::MAX, 0, vec![])], &[&any()], false));
+    assert!(useful(&[&Pat::Case(u64::MAX, 0, vec![])], &[&any()]));
     assert!(query(&[any(), any()]));
     assert!(!query(&[case(0, vec![]), any()]));
     assert!(!query(&[Pat::Or(vec![case(0, vec![])]), any()]));
