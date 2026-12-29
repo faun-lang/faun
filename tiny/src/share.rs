@@ -78,6 +78,7 @@ pub(crate) struct Program {
     saved: Vec<(Val, u64)>,
     edits: Vec<(usize, Val, Inst)>,
     plan: Vec<Plan>,
+    barrier: usize,
 }
 
 impl Program {
@@ -143,6 +144,7 @@ impl Program {
         let start = block.range().start;
         let end = wide(block.code.end);
         self.after(ssa, i, block.end, end);
+        self.barrier = self.edits.len();
         let mut after = end;
         for j in (start..end).rev() {
             // A cached length refers to the old list.
@@ -266,9 +268,11 @@ impl Program {
             self.live.slot = None;
         }
         let last = self.live.insert(v, u64::MAX) == 0;
-        if takes && !last {
+        if takes && last {
+            self.barrier = self.edits.len();
+        } else if takes {
             self.effect(ssa, before, Host::Hold, v);
-        } else if !takes && last {
+        } else if last {
             self.effect(ssa, before + 1, Host::Drop, v);
         }
         last
@@ -280,12 +284,36 @@ impl Program {
         }
     }
 
+    // If only reads separate a projection from its release, borrow it
+    // from the parent. If the parent dies here, release it there instead.
+    fn borrow(&mut self, ssa: &mut Ssa, v: Val, op: Inst) -> bool {
+        let Some(&(_, _, Inst::Host(Host::Drop, a))) = self.edits[self.barrier..].last() else {
+            return false;
+        };
+        let at = a.range().start;
+        if ssa.operands[at] != v {
+            return false;
+        }
+        match op {
+            Inst::Read(base, _) | Inst::Field(base, _) if counts(ssa, base) => {
+                if self.live.insert(base, u64::MAX) == 0 {
+                    ssa.operands[at] = base;
+                    return true;
+                }
+            }
+            Inst::Global(_) | Inst::Literal(..) | Inst::Num(_) => (),
+            _ => return false,
+        }
+        self.edits.pop();
+        true
+    }
+
     fn result(&mut self, ssa: &mut Ssa, v: Val, op: Inst, after: usize) -> bool {
         if !counts(ssa, v) {
             return false;
         }
         if self.live.remove(v) {
-            return true;
+            return !self.borrow(ssa, v, op);
         }
         if !matches!(
             op,
@@ -328,6 +356,7 @@ impl Program {
             Inst::Read(base, at) if used && self.live.slot == Some((base, at)) => {
                 let args = ssa.arguments([base, at]);
                 ssa.code[j].1 = Inst::Host(Host::TakeItem, args);
+                self.barrier = self.edits.len();
                 self.use_value(ssa, base, j, false);
             }
             Inst::Field(base, i) => self.field(ssa, j, base, i, used),
