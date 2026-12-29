@@ -255,8 +255,7 @@ impl<'a> Index<'a> {
             return Some(Type::Data(self.layout(fields, false)?.try_into().ok()?));
         }
         if let ast::Type::Tuple { members, .. } = tree[id] {
-            let args = self.atoms(tree, &tree[members], vars)?;
-            return self.apply(tuple(args.len())?, &args);
+            return self.application(tree, tuple(members.len())?, &tree[members], vars);
         }
         // Each use of a function decides the other fields of `{x: Nat, *}`.
         if let ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } = tree[id] {
@@ -275,8 +274,18 @@ impl<'a> Index<'a> {
             return self.result(tree, &tree[arguments], vars);
         }
         if !arguments.is_empty() {
-            let args = self.atoms(tree, &tree[arguments], vars)?;
-            return self.generic(name, &args);
+            let args = &tree[arguments];
+            if let Some(&(_, count, t)) = self.templates.iter().find(|a| a.0 == name) {
+                (args.len() == count).then_some(())?;
+                let args = args
+                    .iter()
+                    .map(|&id| self.atom(tree, id, vars))
+                    .collect::<Option<Vec<_>>>()?;
+                return self.substitute(t, &args);
+            }
+            let ty = self.scalar(name)?;
+            (args.len() == self.parameters(ty)).then_some(())?;
+            return self.application(tree, ty, args, vars);
         }
         if name.starts_with(char::is_lowercase) {
             let i = vars.iter().position(|&v| v == name).unwrap_or_else(|| {
@@ -320,15 +329,17 @@ impl<'a> Index<'a> {
         self.apply(tuple(2)?, &[value, error])
     }
 
-    fn generic(&mut self, name: &str, args: &[Type]) -> Option<Type> {
-        let mut templates = self.templates.iter();
-        if let Some(&(_, count, t)) = templates.find(|a| a.0 == name) {
-            (args.len() == count).then_some(())?;
-            return self.substitute(t, args);
-        }
-        let ty = self.scalar(name)?;
-        (args.len() == self.parameters(ty)).then_some(())?;
-        self.apply(ty, args)
+    fn application(
+        &mut self,
+        tree: &Tree,
+        ty: Ty,
+        args: &[TypeId],
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        let start = narrow(self.signatures.len());
+        self.signatures.push(Type::Data(ty.try_into().ok()?));
+        self.atoms(tree, args, None, vars)?;
+        Some(Type::Applied(start, args.len().try_into().ok()?))
     }
 
     /// A type with these arguments in place of its variables.
@@ -370,25 +381,37 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn atoms(&mut self, tree: &Tree, ids: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Vec<Type>> {
-        ids.iter().map(|&id| self.atom(tree, id, vars)).collect()
+    fn atoms(
+        &mut self,
+        tree: &Tree,
+        args: &[TypeId],
+        result: Option<TypeId>,
+        vars: &mut Vec<&'a str>,
+    ) -> Option<u32> {
+        let at = self.signatures.len();
+        self.signatures.resize(
+            at + args.len() + usize::from(result.is_some()),
+            Type::Data(0),
+        );
+        for (i, &id) in args.iter().chain(&result).enumerate() {
+            self.signatures[at + i] = self.atom(tree, id, vars)?;
+        }
+        at.try_into().ok()
     }
 
     /// Copy a type and those inside it, for a file that imports it.
     pub(super) fn copy(&self, t: Type, to: &mut Vec<Type>) -> Type {
-        let (start, count) = match t {
-            Type::List(at) => (at, 1),
-            Type::Applied(at, n) => (at, usize::from(n) + 1),
+        let at = narrow(to.len());
+        let (start, count, ty) = match t {
+            Type::List(i) => (i, 1, Type::List(at)),
+            Type::Applied(i, n) => (i, usize::from(n) + 1, Type::Applied(at, n)),
             _ => return t,
         };
-        let inner = &self.signatures[wide(start)..][..count];
-        let inner: Vec<_> = inner.iter().map(|&t| self.copy(t, to)).collect();
-        let at = narrow(to.len());
-        to.extend(inner);
-        match t {
-            Type::Applied(_, n) => Type::Applied(at, n),
-            _ => Type::List(at),
+        to.extend_from_slice(&self.signatures[wide(start)..][..count]);
+        for i in wide(at)..to.len() {
+            to[i] = self.copy(to[i], to);
         }
+        ty
     }
 
     /// The type of a constructor's field.
@@ -625,20 +648,6 @@ impl<'a> Index<'a> {
         found
     }
 
-    fn callback_type(
-        &mut self,
-        tree: &Tree,
-        parameters: ast::Run<TypeId>,
-        result: TypeId,
-        vars: &mut Vec<&'a str>,
-    ) -> Option<Type> {
-        let mut types = self.atoms(tree, &tree[parameters], vars)?;
-        types.push(self.atom(tree, result, vars)?);
-        let offset = self.signatures.len().try_into().ok()?;
-        self.signatures.extend(types);
-        Some(Type::Callback(offset, parameters.len().try_into().ok()?))
-    }
-
     pub(super) fn types(
         &mut self,
         batch: &mut super::Batch<'a, '_>,
@@ -668,7 +677,10 @@ impl<'a> Index<'a> {
                     result,
                     arrow: ast::Arrow::Pure,
                     ..
-                } if !returns => self.callback_type(tree, parameters, result, vars)?,
+                } if !returns => {
+                    let at = self.atoms(tree, &tree[parameters], Some(result), vars)?;
+                    Type::Callback(at, parameters.len().try_into().ok()?)
+                }
                 _ => self.atom(tree, id, vars)?,
             };
             if self.fallible {
