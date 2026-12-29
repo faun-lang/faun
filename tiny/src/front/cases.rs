@@ -157,7 +157,8 @@ fn missing<'a>(
 
 /// The ends of the clauses or arms that produce one value.
 #[derive(Default)]
-struct Exits {
+pub(super) struct Exits {
+    rows: Vec<Pat>,
     /// The function that returns the value.
     function: Option<usize>,
     blocks: Vec<BlockId>,
@@ -198,11 +199,8 @@ impl<'a> Front<'a, '_> {
     /// Clauses of a function. The first one starts at the current token.
     pub(super) fn cases(&mut self, end: usize) -> Option<Value> {
         let args = self.instances[self.frame.id].args();
-        let mut rows = Vec::new();
-        let mut exits = Exits {
-            function: Some(self.frame.id),
-            ..Exits::default()
-        };
+        let mut exits = self.joins.pop().unwrap_or_default();
+        exits.function = Some(self.frame.id);
         loop {
             let mut failed = Failed::default();
             let mut slot = Val::new(0);
@@ -214,12 +212,12 @@ impl<'a> Front<'a, '_> {
                     Arg::Callback(_) => {
                         self.local(i, arg, slot)?;
                         slot = slot + self.slots(arg);
-                        rows.push(Pat::Any);
+                        exits.rows.push(Pat::Any);
                         continue;
                     }
                 };
                 self.separator(i)?;
-                rows.push(self.alternatives(value, &mut failed)?);
+                exits.rows.push(self.alternatives(value, &mut failed)?);
                 slot = slot + self.slots(arg);
             }
             self.rests()?;
@@ -227,9 +225,9 @@ impl<'a> Front<'a, '_> {
             self.frame.outer = self.frame.base;
             let total = self.outcome(Arrow, EXPR_DEPTH, &mut failed, &mut exits)?;
             let more = self.frame.at != end;
-            self.covered(&mut rows, (args.len(), total), &failed, more)?;
+            self.covered(&mut exits.rows, (args.len(), total), &failed, more)?;
             if !more {
-                return self.finish(&exits);
+                return self.finish(exits);
             }
             self.locals.truncate(self.frame.base);
             self.expect([Ident, CallParen])?;
@@ -242,24 +240,23 @@ impl<'a> Front<'a, '_> {
         self.resolve_argument(value)?;
         let value = self.materialize(value);
         let (base, known, outer) = (self.locals.len(), self.known.len(), self.frame.outer);
-        let mut rows = Vec::new();
-        let mut exits = Exits::default();
+        let mut exits = self.joins.pop().unwrap_or_default();
         loop {
             let mut failed = Failed::default();
-            rows.push(self.alternatives(value, &mut failed)?);
+            exits.rows.push(self.alternatives(value, &mut failed)?);
             self.rests()?;
             self.frame.outer = outer;
             let total = self.outcome(KwThen, next, &mut failed, &mut exits)?;
             self.locals.truncate(base);
             let more = self.kind() != RParen;
-            self.covered(&mut rows, (1, total), &failed, more)?;
+            self.covered(&mut exits.rows, (1, total), &failed, more)?;
             if !more {
                 break;
             }
         }
         self.eat(RParen)?;
         self.known.truncate(known);
-        self.finish(&exits)
+        self.finish(exits)
     }
 
     /// Whether the parentheses after `is` have arms and not just a pattern.
@@ -409,10 +406,20 @@ impl<'a> Front<'a, '_> {
         start..start + 1
     }
 
-    fn finish(&mut self, exits: &Exits) -> Option<Value> {
-        let (v, kind) = exits.first?;
+    fn finish(&mut self, mut exits: Exits) -> Option<Value> {
+        let first = exits.first.take()?;
+        let value = self.join_arms(first, &exits);
+        exits.rows.clear();
+        exits.blocks.clear();
+        exits.fields.clear();
+        exits.function = None;
+        self.joins.push(exits);
+        Some(value)
+    }
+
+    fn join_arms(&mut self, (v, kind): Value, exits: &Exits) -> Value {
         if exits.blocks.len() == 1 {
-            return Some((v, kind));
+            return (v, kind);
         }
         let types = exits.fields.iter().map(|f| f.0);
         let first = self.ssa.meet(&exits.blocks, types);
@@ -422,9 +429,9 @@ impl<'a> Front<'a, '_> {
             self.members.push(Member { value, width });
         }
         if spread(kind) {
-            return Some((Val::new(start), kind));
+            return (Val::new(start), kind);
         }
-        Some(self.members[start].value)
+        self.members[start].value
     }
 
     /// `A(n) | B(n)` checks one after the other and then binds one set of names.

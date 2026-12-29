@@ -165,6 +165,7 @@ struct Front<'a, 's> {
     rests: Vec<cases::Rest<'a>>,
     /// The checks for `?` in the current function or lambda.
     attempts: cases::Failed,
+    joins: Vec<cases::Exits>,
     /// Functions whose results go through a type variable.
     boxes: FxHashSet<DefId>,
     /// Instances whose arguments leave some of the result's type open.
@@ -251,6 +252,7 @@ impl<'a, 's> Front<'a, 's> {
             known: vec![],
             rests: vec![],
             attempts: cases::Failed::default(),
+            joins: vec![],
             boxes: FxHashSet::default(),
             varied: FxHashSet::default(),
             loose: false,
