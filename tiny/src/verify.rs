@@ -519,17 +519,20 @@ main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
     )));
     let f = program.functions.values().find(|f| f.arity() == 3).unwrap();
     program.function(f).unwrap();
+    let mut stored = false;
     for b in &f.blocks {
         for &(_, op) in &f.code[b.range()] {
-            assert!(!matches!(op, Inst::Host(Host::Suffix | Host::Sublist, _)));
-            if let Inst::Host(Host::SetWord, args) = op {
-                assert!(f.number(f.args(args)[3], 0));
-            }
+            assert!(!matches!(
+                op,
+                Inst::Host(Host::Suffix | Host::Sublist | Host::SetWord, _)
+            ));
+            stored |= matches!(op, Inst::Store(..));
             if let Inst::Call(_, args) = op {
                 assert_eq!(f.args(args)[0], Val::new(0));
             }
         }
     }
+    assert!(stored);
 }
 
 #[test]
