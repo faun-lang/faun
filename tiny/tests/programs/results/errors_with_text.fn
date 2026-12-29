@@ -1,0 +1,20 @@
+# The clauses of a function without a signature can return text as an error.
+f(x) -> if x > 2 then Error("big") else Ok(x)
+g(x) -> if x > 2 then Ok([x]) else Error(x * 2)
+h(n) if n > 2 then Error("big ${n}")
+h(n) -> Ok([n])
+walk([], _) -> Ok([])
+walk([arg, *], _) if arg == "z" then Error("unknown ${arg}")
+walk([arg, *rest], i) -> walk(rest, i + 1).map(.prepend(arg))
+walk2([arg, *], _) if arg == "z" then Error("unknown ${arg}")
+walk2([], i) -> Ok(i)
+walk2([_, *rest], i) -> walk2(rest, i + 1)
+main!(host) -> host.run!(|{args}| (
+  a = if f(3) is Error(m) then m else "ok"
+  b = if g(1) is Error(m) then m else 0
+  c = if h(1) is Ok(m) then m.size() else 0
+  d = if walk(["a", "z"], 0) is Error(m) then m else "ok"
+  e = if walk(["a", "b"], 0) is Ok(m) then m.size() else 0
+  g = if walk2(["a", "b"], 0) is Ok(m) then m else 9
+  "${a} ${b} ${c} ${d} ${e} ${g}"
+))

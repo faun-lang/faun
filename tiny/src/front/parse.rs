@@ -216,6 +216,13 @@ impl<'a> Front<'a, '_> {
         crate::standard::lookup(owner, name.text(f.file.source))?.op
     }
 
+    /// Whether the token after the next one is `name`, as in `.prepend(x)`.
+    fn names(&self, name: &str) -> bool {
+        let f = &self.frame;
+        let token = f.tokens.get(f.at + 1);
+        token.is_some_and(|t| t.text(f.file.source) == name)
+    }
+
     pub(super) fn reference(&mut self, owner: &str) -> Option<Op> {
         let op = self.peek_method(owner)?;
         self.frame.at += 2;
@@ -461,6 +468,7 @@ impl<'a> Front<'a, '_> {
         }
         match self.peek_method(ty::LIST) {
             Some(Op::Append) => EMPTY,
+            None if self.names("prepend") => EMPTY,
             // Assume that the items are numbers.
             Some(Op::Get | Op::Contains) if self.growing((v, root)) => NUMS,
             _ => t,
@@ -695,7 +703,7 @@ impl<'a> Front<'a, '_> {
         Some((Arg::Data(ty), self.ssa.bind(Inst::Global(slot), ty)))
     }
 
-    fn binding(&self, name: &str) -> Option<(Arg, Val)> {
+    pub(super) fn binding(&self, name: &str) -> Option<(Arg, Val)> {
         let &(_, arg, v) = self.locals[self.frame.base..]
             .iter()
             .rev()
@@ -957,7 +965,7 @@ impl<'a> Front<'a, '_> {
         } else {
             self.expr(next)?
         };
-        self.resolve_argument(value)?;
+        let value = self.resolve_argument(value)?;
         self.pass(value, def, i, concrete)
     }
 
@@ -979,18 +987,32 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    pub(super) fn resolve_argument(&mut self, value: Value) -> Option<()> {
+    #[inline]
+    pub(super) fn resolve_argument(&mut self, value: Value) -> Option<Value> {
+        if value.1 <= LAST {
+            return Some(value);
+        }
+        self.resolve_call(value)
+    }
+
+    fn resolve_call(&mut self, value: Value) -> Option<Value> {
         // An argument's representation is part of the callee's specialization.
         if self.unknown(value.1)
             && let Some((id, _)) = self.ssa.call_args(value.0)
             && self.early(id)
         {
             self.force(id)?;
-            if let Some(Output::List(n)) = self.aggregates.get(&id).and_then(|a| a.output) {
-                self.call_length(n, value.0);
+            let output = self.aggregates.get(&id).and_then(|a| a.output);
+            if let Some(Output::Pair(first, _) | Output::Array(first, _)) = output {
+                // The other results have to come right after the call.
+                let last = self.ssa.ssa().repr.len() - 1;
+                (value.0.index() == last).then_some(())?;
+                self.ssa.refine(value.0, first);
             }
+            let t = self.types.root(value.1);
+            return self.call_result(value.0, t, output);
         }
-        Some(())
+        Some(value)
     }
 
     fn traversal_call(&mut self, receiver: Option<Value>, op: Op, next: u16) -> Option<Value> {

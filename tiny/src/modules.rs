@@ -89,7 +89,14 @@ impl<'a> Package<'a> {
     /// follows if a record has no declaration.
     pub(super) fn emit<T>(mut self, emit: impl Fn(&[Index<'_>]) -> Result<T>) -> Result<T> {
         loop {
-            let files = self.index()?;
+            let files = match self.index() {
+                // A file can import a type that has a set of errors in a field.
+                Err(_) if !self.error_fields => {
+                    self.error_fields = true;
+                    continue;
+                }
+                files => files?,
+            };
             let read = || files.iter().any(|f| f.error_fields.get());
             let result = (!read()).then(|| emit(&files));
             let (floats, fields) = (files[0].float_text.get(), read());

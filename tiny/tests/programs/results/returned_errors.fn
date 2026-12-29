@@ -1,0 +1,28 @@
+# A function without a signature can return an error that a pattern named.
+Bad : [Help(Str), Invalid(Str)]
+parse(n) if n > 5 then Error(Help("h${n}"))
+parse(n) if n > 3 then Error(Invalid("i${n}"))
+parse(n) -> Ok(n)
+report(Error(Help(text))) -> Ok(text)
+report(Error(Invalid(message))) -> Error(message)
+report(Ok(n)) -> Ok("n${n}")
+again(r) -> r is (
+  Ok(x) then Ok(x)
+  Error(e) then Error(e)
+)
+named : Nat -> Result(Nat, [Odd])
+named(n) -> if n % 2 == 0 then Ok(n) else Error(Odd)
+pass(r) -> if r is Error(e) then Error(e) else Ok(1)
+fail(n, message) -> if n > 2 then Ok(n) else Error(message)
+show(Ok(text)) -> text
+show(Error(message)) -> "!${message}"
+main!(host) -> host.run!(|{args}| (
+  a = show(report(parse(6)))
+  b = show(report(parse(4)))
+  c = show(report(parse(2)))
+  d = if again(fail(1, "bad")) is Error(m) then m else "ok"
+  e = if pass(named(3)) is Error(Odd) then "odd" else "even"
+  f = if again(named(3)) is Error(Odd) then "odd" else "even"
+  h = if fail(5, 7) is Ok(n) then n else 0
+  "${a} ${b} ${c} ${d} ${e} ${f} ${h}"
+))
