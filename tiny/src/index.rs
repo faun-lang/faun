@@ -944,7 +944,7 @@ impl<'a> Index<'a> {
             [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
         };
         // The front end writes the bodies of these methods.
-        let source = "equals compare hash_into |a, b| (a, b)";
+        let source = "equals compare hash_into inspect |a, b| (a, b)";
         let methods = crate::front::Derived::ALL.len();
         let tokens = faun_syntax::lex::lex(source).unwrap_or_default();
         let pair = Def::new(methods, tokens.len() - 1, 2);

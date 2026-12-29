@@ -1,0 +1,9 @@
+> no arguments
+Both("a\"b\n\${", True) Quiet Loud(1)
+Point({name: "p", x: 1}) <- Age(3)
+Node(Leaf, 1, Node(Leaf, 7, Leaf))
+Area({level: Loud(4), size: 2})
+Mix(->, [Quiet, Loud(2)], (1, "x"), 1.5, -4)
+[(1, True)] (1, 2, 0)
+Map.of_list([("one", Loud(1))]) ["one"]
+"Both(\"a\\\"b\\n\\\${\", True)"

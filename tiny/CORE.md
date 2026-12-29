@@ -916,6 +916,10 @@ tuples, records and data types. The compiler [writes these
 functions](src/front/derive.rs) for each type that a program compares, unless
 the type declares its own.
 
+`"${x}"` and `x.inspect()` show the same types in the form of their source, in
+[functions](src/front/inspect.rs) that the compiler also writes. A result, or an
+error that keeps no fields, can't be shown.
+
 ### Library types
 
 `Map`, `Set` and `SortedMap` are ordinary Faun code. The build script

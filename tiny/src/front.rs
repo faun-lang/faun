@@ -6,6 +6,7 @@ mod builders;
 mod cases;
 mod derive;
 mod host;
+mod inspect;
 mod library;
 mod lists;
 pub(super) mod loops;

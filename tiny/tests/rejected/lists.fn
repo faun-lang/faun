@@ -22,12 +22,6 @@ main!(host) -> host.run!(|{args}| (
   "${n.times((0, 1), |(x, y)| x)}"
 ))
 
-# error: expected Nat at main.fn:3:48
-main!(host) -> host.run!(|{args}| (
-  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
-  "${n.times((0, 1, 2), |(x, y, z)| (y, z, x))}"
-))
-
 # error: invalid or unsupported expression at main.fn:3:59
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
