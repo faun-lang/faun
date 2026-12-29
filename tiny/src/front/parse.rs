@@ -1370,14 +1370,16 @@ impl<'a> Front<'a, '_> {
 impl Front<'_, '_> {
     pub(super) fn arithmetic(&mut self, op: Bin, a: Value, b: Value) -> Option<Value> {
         let ty = self.types.binary(op, a.1, b.1)?;
-        if self.types.exact(ty)
-            && self.types.exact(a.1)
-            && self.types.exact(b.1)
-            && let Some(n) = self.fold(op, a.0, b.0)
-        {
-            // The operands and the result must all fit the chosen word.
-            let (v, result) = self.numeral(n);
-            return Some((v, self.types.operand(ty, result)?));
+        if self.types.exact(ty) && self.types.exact(a.1) && self.types.exact(b.1) {
+            if let Some(n) = self.fold(op, a.0, b.0) {
+                // The operands and the result must all fit the chosen word.
+                let (v, result) = self.numeral(n);
+                return Some((v, self.types.operand(ty, result)?));
+            }
+            if op == Bin::Sub && self.ssa.smaller(a.0, b.0) == Some(true) {
+                let signed = self.types.difference();
+                self.types.unify(ty, signed)?;
+            }
         }
         let ty = self.types.open(ty);
         Some((self.ssa.binary(op, a.0, b.0, ty), ty))

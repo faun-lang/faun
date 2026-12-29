@@ -347,13 +347,31 @@ impl Builder {
     }
     /// The digits of an integer literal just read, least significant first.
     pub(crate) fn digits(&self, v: Val) -> Option<&[i64]> {
-        match self.ssa.code.last()? {
-            (x, Inst::Num(n)) if *x == v => Some(std::slice::from_ref(n)),
-            &(x, Inst::Numeral(start, end)) if x == v => {
-                Some(&self.ssa.literals[wide(start)..wide(end)])
-            }
+        let (x, i) = self.ssa.code.last()?;
+        (*x == v).then_some(())?;
+        self.words(i)
+    }
+
+    fn words<'a>(&'a self, i: &'a Inst) -> Option<&'a [i64]> {
+        match i {
+            Inst::Num(n) => Some(std::slice::from_ref(n)),
+            &Inst::Numeral(start, end) => Some(&self.ssa.literals[wide(start)..wide(end)]),
             _ => None,
         }
+    }
+
+    /// Only the sign matters when a difference is too large to fold.
+    pub(crate) fn smaller(&self, a: Val, b: Val) -> Option<bool> {
+        let words = |v| self.words(&self.ssa.code.iter().rev().find(|c| c.0 == v)?.1);
+        let (left, right) = (words(a)?, words(b)?);
+        let order = left.len().cmp(&right.len()).then_with(|| {
+            let digits = |n: &i64| n.cast_unsigned();
+            left.iter()
+                .rev()
+                .map(digits)
+                .cmp(right.iter().rev().map(digits))
+        });
+        Some(order.is_lt())
     }
     pub(crate) fn numeral(&mut self, digits: impl IntoIterator<Item = i64>, ty: Ty) -> Val {
         let start = narrow(self.ssa.literals.len());
