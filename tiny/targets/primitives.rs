@@ -1,8 +1,8 @@
 //! Emit just the helpers reached by the program. A helper uses the ordinary
 //! instruction encoder and adds its own calls to the same list of fixups.
 use super::{
-    Code, EQUAL, Exact, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT,
-    RESULTS, RETURN_ADDRESS, argument,
+    Code, EQUAL, Exact, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS,
+    argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Host, Repr, wide};

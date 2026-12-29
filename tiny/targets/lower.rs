@@ -632,7 +632,9 @@ fn interference(code: &[Step]) -> ([u128; 128], [u128; 128]) {
                 Op::Input => (bit(d), 0x3e ^ bit(d)),
                 Op::Call => (across, if x86 { 0x3e } else { 0x13e }),
                 Op::Binary(Bin::Div | Bin::Rem) | Op::High if x86 => (across | bit(b), bit(2)),
-                Op::Binary(Bin::Shl | Bin::Shr) | Op::Sar if x86 && b <= HEAP_SLOT => (after | bit(a), bit(3)),
+                Op::Binary(Bin::Shl | Bin::Shr) | Op::Sar if x86 && b <= HEAP_SLOT => {
+                    (after | bit(a), bit(3))
+                }
                 _ => (0, 0),
             };
             mark(&mut avoid, vars, reserved);
