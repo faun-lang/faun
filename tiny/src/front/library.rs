@@ -21,6 +21,16 @@ impl Front<'_, '_> {
         if let Some(f) = slots[i].get() {
             return DefId::new(f.base);
         }
+        if let Some(name @ ("inspect" | "from_utf8" | "to_bits")) = entry.key().strip_prefix("F64.")
+        {
+            let mut modules = self.files[1..self.sources].iter();
+            let path = std::path::Path::new("float_text");
+            let Some(file) = modules.find(|f| f.library && f.path == Some(path)) else {
+                self.files[0].float_text.set(true);
+                return None;
+            };
+            return file.names.get(name).copied();
+        }
         let base = self.heads.len();
         let file = Index::library(entry, base)?;
         self.heads.resize(base + file.defs.len(), 0);

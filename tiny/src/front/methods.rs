@@ -28,7 +28,7 @@ impl Front<'_, '_> {
             return self.call(def, None, next);
         }
         // `Str.join` names the type even if the program declares `Str(Str)`.
-        let own = self.kind() != Dot && self.frame.file.origin.is_none();
+        let own = self.kind() != Dot && !self.frame.file.in_library();
         if BUILTINS.contains(&tag) && !own {
             return self.builtin(tag, next);
         }
@@ -67,19 +67,26 @@ impl Front<'_, '_> {
         next.is_some_and(|t| t[0].kind == Dot && t[1].kind == LBrace)
     }
 
+    /// The argument of `Str(bytes)`, `F64(word)` or `U8(n)` as that type.
+    fn represented(&mut self, tag: &str, next: u16) -> Option<Value> {
+        Some(match tag {
+            ty::STR => (self.typed(BYTES, next)?, TEXT),
+            ty::F64 => {
+                let word = self.typed(U64, next)?;
+                self.same_bits(word, F64)
+            }
+            _ => {
+                let n = self.typed(NAT, next)?;
+                self.wrap((n, NAT), self.frame.file.scalar(tag)?)?
+            }
+        })
+    }
+
     fn builtin(&mut self, tag: &str, next: u16) -> Option<Value> {
-        if tag == ty::STR && self.frame.file.origin.is_some() && self.eat(CallParen).is_some() {
-            let bytes = self.typed(BYTES, next)?;
+        if self.frame.file.in_library() && self.eat(CallParen).is_some() {
+            let value = self.represented(tag, next)?;
             self.end_args()?;
-            return Some((bytes, TEXT));
-        }
-        if let ty::U8 | ty::U16 | ty::U32 | ty::U64 = tag
-            && self.frame.file.origin.is_some()
-            && self.eat(CallParen).is_some()
-        {
-            let n = self.typed(NAT, next)?;
-            self.end_args()?;
-            return self.wrap((n, NAT), self.frame.file.scalar(tag)?);
+            return Some(value);
         }
         self.eat(Dot)?;
         let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
@@ -230,6 +237,12 @@ impl Front<'_, '_> {
             }
             _ => return None,
         })
+    }
+
+    /// The bits of a float as a word, or the reverse.
+    pub(super) fn same_bits(&mut self, v: Val, t: Ty) -> Value {
+        let zero = self.ssa.bind(Inst::Num(0), U64);
+        (self.ssa.binary(Bin::Xor, v, zero, t), t)
     }
 
     pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {

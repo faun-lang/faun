@@ -160,6 +160,12 @@ impl Front<'_, '_> {
         let (v, t) = self.expr(next)?;
         self.resolve_argument((v, t))?;
         let t = self.types.root(t);
+        if t == F64 && self.kind() == InterpolationEnd {
+            self.eat(InterpolationEnd)?;
+            let def = self.library_def(crate::standard::lookup(ty::F64, "inspect")?)?;
+            let (text, _) = self.invoke_values(def, &[(v, t)])?;
+            return self.interpolation(text, TEXT, direct);
+        }
         if t == F64 {
             let print = if direct {
                 Host::PrintFixed

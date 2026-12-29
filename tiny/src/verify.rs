@@ -26,10 +26,11 @@ pub(super) struct Program {
 }
 
 pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
-    let package = modules::load(name, text)?;
-    let mut program = Program::default();
-    modules::check(&package.index()?, &mut program)?;
-    Ok(program)
+    modules::load(name, text)?.emit(|files| {
+        let mut program = Program::default();
+        modules::check(files, &mut program)?;
+        Ok(program)
+    })
 }
 
 impl Emitter for Program {
@@ -362,7 +363,8 @@ impl Program {
                         || f.ty(v) == FAILED
                         || f.ty(a) == FAILED
                 }
-                Bin::Xor if is(v, F64) => is(a, F64) && f.number(b, i64::MIN),
+                Bin::Xor if is(v, F64) => is(a, F64) && f.number(b, i64::MIN) || f.number(b, 0),
+                Bin::Xor if is(a, F64) => is(v, U64) && f.number(b, 0),
                 Bin::Shl | Bin::Shr => is(a, f.ty(v)) && is(b, INDEX),
                 _ if matches!(f.ty(v), F64 | U8 | U16 | U32) => is(a, f.ty(v)) && is(b, f.ty(v)),
                 // The compiler also counts with words, from a length that a program gave it.

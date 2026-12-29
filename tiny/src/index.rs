@@ -127,6 +127,8 @@ type ErrorSet<'a> = Vec<(&'a str, usize)>;
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
+    /// Set if a function needs the library's module for the text of floats.
+    pub(crate) float_text: std::cell::Cell<bool>,
     pub(crate) prelude: Prelude<'a>,
     /// The file that `source` is from, unless `origin` is set.
     pub(crate) path: Option<&'a Path>,
@@ -594,6 +596,11 @@ impl<'a> Index<'a> {
         (new < TUPLES).then_some(())?;
         self.records.push(fields);
         Some(new)
+    }
+
+    /// Whether this is library code, which can use how numbers and text are stored.
+    pub(crate) const fn in_library(&self) -> bool {
+        self.library || self.origin.is_some()
     }
 
     /// An error at a token.
