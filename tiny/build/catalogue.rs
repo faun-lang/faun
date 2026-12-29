@@ -519,6 +519,17 @@ fn bounds(out: &mut String, files: &[File]) {
     out.push_str("];\n");
 }
 
+fn float_modules(files: &[File]) -> [File; 2] {
+    let text = floats(files, "float_text", &["wide", "format"], "");
+    let trig = floats(
+        files,
+        "float_trig",
+        &["wide", "pair", "trig"],
+        "export {sine_moderate, cosine_moderate, sine_large, cosine_large}\n",
+    );
+    [text, trig]
+}
+
 pub(crate) fn generate() {
     println!("cargo:rerun-if-changed=../library");
     println!("cargo:rerun-if-changed=library");
@@ -546,14 +557,7 @@ pub(crate) fn generate() {
     )
     .unwrap();
     bounds(&mut source, &files);
-    let text = floats(&files, "float_text", &["wide", "format"], "");
-    let trig = floats(
-        &files,
-        "float_trig",
-        &["wide", "pair", "trig"],
-        "export {sine_moderate, cosine_moderate, sine_large, cosine_large}\n",
-    );
-    packed::write(&mut source, &files, &[text, trig]);
+    packed::write(&mut source, &files, &float_modules(&files));
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",

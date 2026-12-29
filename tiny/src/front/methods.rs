@@ -108,11 +108,7 @@ impl Front<'_, '_> {
         })
     }
 
-    pub(super) fn scalar_constant(
-        &mut self,
-        tag: &str,
-        entry: &crate::standard::Entry,
-    ) -> Option<Value> {
+    pub(super) fn scalar_constant(&mut self, tag: &str, entry: &Entry) -> Option<Value> {
         let t = self.frame.file.scalar(tag).filter(|&t| scalar(t))?;
         // Such as `F64(0x7ff0000000000000)`, `Pos(0)` or `0`.
         let (_, body) = entry.code().1.split_once('=')?;
