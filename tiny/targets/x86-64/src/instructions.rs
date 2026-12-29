@@ -1,6 +1,6 @@
 //! Operations needed by generated helpers. Like the rest of the emitter,
 //! each sequence starts with the last instruction to run.
-use super::x86::{LEA, LOAD, LOAD_BYTE, LOAD_SHORT, R14, RAX, RBP, RDX, RSP, Rm};
+use super::x86::{LEA, LOAD, R14, RAX, RBP, RDX, RSP, Rm};
 use super::{Bin, Code, Exact, Loc};
 use crate::runtime::Op;
 
@@ -36,18 +36,6 @@ impl Code {
     }
     pub(super) fn stack_address(&mut self, r: u8, bytes: i32) {
         self.op(LEA, r, Rm::Mem(RBP, -bytes));
-    }
-    pub(super) fn read_memory(&mut self, r: u8, base: u8, n: u8, offset: i32) {
-        let (rex, opcode) = match n {
-            1 => (0x40, LOAD_BYTE),
-            2 => (0x40, LOAD_SHORT),
-            4 => (0x40, LOAD),
-            _ => (0x48, LOAD),
-        };
-        self.encode(rex, opcode, r, Rm::Mem(base, offset));
-    }
-    pub(super) fn write_memory(&mut self, base: u8, r: u8, n: u8, offset: i32) {
-        self.put_item(r, Rm::Mem(base, offset), n);
     }
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let dest = Loc::Reg(out);

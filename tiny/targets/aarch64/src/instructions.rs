@@ -1,9 +1,8 @@
 //! Extra instructions for the shared word operations.
 use super::{Code, Exact, Loc, System};
 use crate::encode::{
-    ADD, AND, DIV_UNSIGNED, FRAME, HEAP, LOAD, LOAD_BYTE, LOAD_HALF, LOAD_SHORT, MUL,
-    MUL_HIGH_UNSIGNED, OR, SHL, SHR, SP, STORE, STORE_BYTE, STORE_HALF, STORE_SHORT, SUB, SUBS, X0,
-    X16, X17, XOR, ZERO,
+    ADD, AND, DIV_UNSIGNED, FRAME, HEAP, LOAD, MUL, MUL_HIGH_UNSIGNED, OR, SHL, SHR, SP, SUB, SUBS,
+    X0, X16, X17, XOR, ZERO,
 };
 
 use crate::runtime::Op;
@@ -62,32 +61,6 @@ impl Code {
     }
     pub(super) fn stack_address(&mut self, r: u8, bytes: i32) {
         self.apply(SUB, r, FRAME, Loc::Num(bytes));
-    }
-    pub(super) fn read_memory(&mut self, r: u8, base: u8, n: u8, offset: i32) {
-        self.memory(
-            match n {
-                1 => LOAD_BYTE,
-                2 => LOAD_SHORT,
-                4 => LOAD_HALF,
-                _ => LOAD,
-            },
-            r,
-            base,
-            offset,
-        );
-    }
-    pub(super) fn write_memory(&mut self, base: u8, r: u8, n: u8, offset: i32) {
-        self.memory(
-            match n {
-                1 => STORE_BYTE,
-                2 => STORE_SHORT,
-                4 => STORE_HALF,
-                _ => STORE,
-            },
-            r,
-            base,
-            offset,
-        );
     }
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let x = Self::source(a, X0);

@@ -1,11 +1,11 @@
 //! Select instructions for one SSA function. Each target encodes them
 //! backwards, starting with the uses of a result.
 use super::{
-    ARGS, BELOW, BELOW_EQUAL, Code, EQUAL, Exact, LESS, LESS_EQUAL, Loc, REGS, RESULT, RESULTS,
-    argument,
+    ARGS, BELOW, BELOW_EQUAL, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
+    RESULTS, argument,
 };
 use super::{Mask, PRIMITIVE};
-use crate::runtime::Callee;
+use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
@@ -142,19 +142,38 @@ impl Code {
         self.homes.read(list, 0);
         self.homes.read(index, 0);
         let (from, size) = self.item(list, index, i);
-        self.load(result, from, size);
+        self.load(self.homes.loc(result), from, size);
         self.locate(list, index);
+    }
+
+    fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
+        for input in [list, index, item] {
+            self.homes.read(input, 0);
+        }
+        let (to, size) = self.item(list, index, i);
+        self.write_item(self.homes.loc(item), to, size);
+        self.locate(list, index);
+    }
+
+    fn global(&mut self, value: Val, slot: u16) {
+        self.reads_argc |= slot == 0;
+        let offset = if slot == 0 {
+            ARGC
+        } else {
+            GLOBALS + 8 * (i32::from(slot) - 1)
+        };
+        self.load(self.homes.loc(value), Self::memory_at(HEAP, offset), 8);
     }
 
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
         self.homes.read(base, 0);
-        let from = self.memory_at(base, offset);
+        let from = Self::memory_at(self.input(base, RESULT), offset);
         let size = if self.homes.ty(value) == Repr::HALF {
             4
         } else {
             8
         };
-        self.load(value, from, size);
+        self.load(self.homes.loc(value), from, size);
         self.fetch(base, RESULT);
     }
 
@@ -164,7 +183,7 @@ impl Code {
         }
         self.give(v, RESULT);
         for (i, &x) in fields.iter().enumerate().rev() {
-            self.write_field(x, field(i));
+            self.write_item(self.homes.loc(x), Self::memory_at(RESULT, field(i)), 8);
         }
         self.allocate(mask, 24 + 8 * i64::try_from(fields.len()).unwrap());
     }

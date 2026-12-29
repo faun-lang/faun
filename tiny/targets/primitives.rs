@@ -1,7 +1,7 @@
 //! Emit just the helpers reached by the program. A helper uses the ordinary
 //! instruction encoder and adds its own calls to the same list of fixups.
 use super::{
-    AUX, BELOW, BELOW_EQUAL, Code, EQUAL, Exact, HEAP, LESS, LOCALS, Loc, Mask, REGS, RESULT,
+    BELOW, BELOW_EQUAL, Code, EQUAL, Exact, HEAP, LESS, LOCALS, Loc, Mask, REGS, RESULT,
     RETURN_ADDRESS, SECOND,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
@@ -144,9 +144,12 @@ impl Code {
                 self.call(Callee::helper(usize::try_from(n).unwrap()));
             }
             Op::Second => self.copy(to, Loc::Reg(SECOND)),
+            Op::Load(size) => {
+                self.load(to, Self::memory_at(Self::source(a, RESULT), n), size);
+                self.bring(a, RESULT);
+            }
             Op::Store(size) => {
-                self.write_memory(Self::source(a, RESULT), Self::source(b, AUX), size, n);
-                self.bring(b, AUX);
+                self.write_item(b, Self::memory_at(Self::source(a, RESULT), n), size);
                 self.bring(a, RESULT);
             }
             _ => {
@@ -155,9 +158,6 @@ impl Code {
                 if let Some(cc) = test(op) {
                     self.set(cc, out);
                     self.compare_words(a, b);
-                } else if let Op::Load(size) = op {
-                    self.read_memory(out, Self::source(a, RESULT), size, n);
-                    self.bring(a, RESULT);
                 } else if op == Op::Stack {
                     self.stack_address(out, spills + n);
                 } else {

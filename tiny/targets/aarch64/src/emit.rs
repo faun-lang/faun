@@ -11,8 +11,8 @@ use crate::encode::{
     STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
+use crate::runtime::Callee;
 use crate::runtime::Own as Exact;
-use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::ssa::{Host, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. Helpers keep the last ones, which
@@ -35,7 +35,6 @@ const LOCALS: &[u8] = &[
     9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27,
 ];
 const SECOND: u8 = 1;
-const AUX: u8 = X17;
 const RETURN_ADDRESS: Mask = 1 << LINK;
 #[path = "../../carry.rs"]
 mod carry;
@@ -138,17 +137,13 @@ impl Code {
         self.homes.held() & changed | link
     }
 
-    fn write_field(&mut self, x: Val, offset: i32) {
-        self.put_item(x, (X0, offset), X17, 8);
-    }
-
     // Read memory into a value's home.
-    fn load(&mut self, v: Val, (from, offset): (u8, i32), size: u8) {
-        if let Loc::Double(x) = self.homes.loc(v) {
+    fn load(&mut self, to: Loc, (from, offset): (u8, i32), size: u8) {
+        if let Loc::Double(x) = to {
             return self.memory(LOAD_DOUBLE, x, from, offset);
         }
-        let r = self.output(v);
-        self.give(v, r);
+        let r = Self::source(to, RESULT);
+        self.copy(to, Loc::Reg(r));
         let op = match size {
             1 => LOAD_BYTE,
             2 => LOAD_SHORT,
@@ -159,17 +154,18 @@ impl Code {
     }
 
     /// Write a value to memory, through a scratch register if it needs one.
-    fn put_item(&mut self, v: Val, (base, offset): (u8, i32), scratch: u8, size: u8) {
+    fn write_item(&mut self, item: Loc, (base, offset): (u8, i32), size: u8) {
         let op = match size {
             1 => STORE_BYTE,
             2 => STORE_SHORT,
             4 => STORE_HALF,
             _ => STORE,
         };
-        match self.homes.loc(v) {
+        match item {
             Loc::Double(x) => self.memory(STORE_DOUBLE, x, base, offset),
             Loc::Num(0) => self.memory(op, ZERO, base, offset),
             loc => {
+                let scratch = if base == X17 { X0 } else { X17 };
                 self.memory(op, Self::source(loc, scratch), base, offset);
                 self.bring(loc, scratch);
             }
@@ -196,17 +192,6 @@ impl Code {
             self.fetch(index, X17);
         }
         self.fetch(list, X0);
-    }
-
-    fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
-        for input in [list, index, item] {
-            self.homes.read(input, 0);
-        }
-        let (to, size) = self.item(list, index, i);
-        // The list can be in the other scratch register.
-        let scratch = if to.0 == X0 { X17 } else { X0 };
-        self.put_item(item, to, scratch, size);
-        self.locate(list, index);
     }
 
     fn prologue(&mut self) {
@@ -267,18 +252,8 @@ impl Code {
         }
     }
 
-    fn global(&mut self, value: Val, slot: u16) {
-        self.reads_argc |= slot == 0;
-        let offset = if slot == 0 {
-            ARGC
-        } else {
-            GLOBALS + 8 * (i32::from(slot) - 1)
-        };
-        self.load(value, (HEAP, offset), 8);
-    }
-
-    fn memory_at(&self, base: Val, offset: i32) -> (u8, i32) {
-        (self.input(base, X0), offset)
+    const fn memory_at(base: u8, offset: i32) -> (u8, i32) {
+        (base, offset)
     }
 
     fn tag_pointer(&mut self, reg: u8) {
@@ -294,7 +269,7 @@ impl Code {
     fn push_args(&mut self, stack: &[Val], size: i32) {
         for (i, &x) in (0..).zip(stack) {
             self.homes.read(x, 0);
-            self.put_item(x, (SP, 8 * i), X17, 8);
+            self.write_item(self.homes.loc(x), (SP, 8 * i), 8);
         }
         self.move_stack(-size);
     }

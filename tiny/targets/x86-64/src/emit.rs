@@ -10,7 +10,7 @@ mod homes;
 mod x86;
 
 use crate::elf::{HEADERS, headers};
-use crate::runtime::{ARGC, Callee, GLOBALS, Own as Exact};
+use crate::runtime::{Callee, Own as Exact};
 use faun_tiny::ssa::{Bin, Host, Val, fits, narrow, wide};
 use homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
@@ -36,7 +36,6 @@ const LESS: u8 = 12; // the condition code of a signed comparison
 const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const LOCALS: &[u8] = &[7, 10, 11, 3, 12, 13];
 const SECOND: u8 = 2;
-const AUX: u8 = R14;
 const RETURN_ADDRESS: Mask = 0;
 #[path = "../../carry.rs"]
 mod carry;
@@ -103,11 +102,6 @@ impl Code {
         self.out.written()
     }
 
-    fn write_field(&mut self, x: Val, offset: i32) {
-        self.op(STORE, self.input(x, R14), Rm::Mem(RAX, offset));
-        self.fetch(x, R14);
-    }
-
     const fn saved(&mut self, changed: u32) -> u32 {
         self.homes.written |= changed;
         self.homes.held() & changed
@@ -133,12 +127,12 @@ impl Code {
     }
 
     // Read memory into a value's home.
-    fn load(&mut self, v: Val, from: Rm, size: u8) {
-        if let Loc::Double(x) = self.homes.loc(v) {
+    fn load(&mut self, to: Loc, from: Rm, size: u8) {
+        if let Loc::Double(x) = to {
             return self.sse(0xf2, LOAD_DOUBLE, x, from);
         }
-        let r = self.output(v);
-        self.give(v, r);
+        let r = Self::source(to, RESULT);
+        self.copy(to, Loc::Reg(r));
         let (rex, opcode) = match size {
             1 => (0x40, LOAD_BYTE),
             2 => (0x40, LOAD_SHORT),
@@ -180,25 +174,24 @@ impl Code {
         }
     }
 
-    fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
-        for input in [list, index, item] {
-            self.homes.read(input, 0);
-        }
-        let (to, size) = self.item(list, index, i);
-        match self.homes.loc(item) {
+    fn write_item(&mut self, item: Loc, to: Rm, size: u8) {
+        match item {
             Loc::Double(x) => self.sse(0xf2, STORE_DOUBLE, x, to),
             Loc::Reg(r) => self.put_item(r, to, size),
             Loc::Num(n) if size == 8 => {
                 self.put(n.to_le_bytes());
                 self.op(0xc7, 0, to);
             }
+            _ if matches!(to, Rm::Mem(..)) => {
+                self.put_item(R14, to, size);
+                self.bring(item, R14);
+            }
             _ => {
                 self.put_item(RAX, Rm::Mem(R14, 0), size);
-                self.fetch(item, RAX);
+                self.bring(item, RAX);
                 self.op(LEA, R14, to);
             }
         }
-        self.locate(list, index);
     }
 
     const fn position(&self) -> usize {
@@ -260,18 +253,8 @@ impl Code {
         self.runtime(op, v, args, stride);
     }
 
-    fn global(&mut self, value: Val, slot: u16) {
-        self.reads_argc |= slot == 0;
-        let offset = if slot == 0 {
-            ARGC
-        } else {
-            GLOBALS + 8 * (i32::from(slot) - 1)
-        };
-        self.load(value, Rm::Mem(R15, offset), 8);
-    }
-
-    fn memory_at(&self, base: Val, offset: i32) -> Rm {
-        Rm::Mem(self.input(base, RAX), offset)
+    const fn memory_at(base: u8, offset: i32) -> Rm {
+        Rm::Mem(base, offset)
     }
 
     fn tag_pointer(&mut self, reg: u8) {
