@@ -28,7 +28,7 @@ retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
 main!(h) -> h.exit!(U8.wrap(retain([1], |x| x > 0).sum()))
 
-# error: invalid or unsupported expression at main.fn:4:36
+# error: wrong generic callback result at main.fn:3:71
 retain : (List(a), a -> Nat) -> List(a)
 retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
@@ -46,7 +46,7 @@ reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: cannot mix Bool and integer at main.fn:3:38
+# error: wrong generic result at main.fn:2:15
 length : List(a) -> Bool
 length([]) -> 0
 length([_, *more]) -> 1 + length(more)
