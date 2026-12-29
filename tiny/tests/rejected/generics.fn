@@ -111,3 +111,20 @@ f : a -> Nat
 f([]) -> 0
 f(_) -> 1
 main!(h) -> h.exit!(0)
+
+# error: wrong generic result at main.fn:6:40
+equal_inputs : (a, a) -> a
+equal_inputs(x, _) -> x
+same : a -> a
+same(x) -> x
+choose : (a, b) -> a
+choose(x, y) -> equal_inputs(x, same(y))
+main!(h) -> h.exit!(0)
+
+# error: wrong generic result at main.fn:5:27
+Box(a) : [Box(a)]
+both : (a, b) -> Box((a, b))
+both(x, y) -> Box((x, y))
+reverse : (a, b) -> Box((a, b))
+reverse(x, y) -> both(y, x)
+main!(h) -> h.exit!(0)

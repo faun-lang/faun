@@ -1000,9 +1000,15 @@ checks each clause before discarding its syntax batch. Consider
 `first : (a, b) -> a`. Returning the second argument is an error even if
 every call passes two numbers, or if there are no calls. The variables of
 `first` stay distinct. A call to `same : a -> a` inside `first` gets its own
-bindings, so `same(y)` still has type `b`. The check borrows the signature
-array for temporary types and discards them after each clause. It needs
-neither an SSA instance nor a table of origins for SSA values.
+bindings, so `same(y)` still has type `b`.
+
+Each syntax batch borrows the clauses that need checking and reuses the
+list of variable names across signatures. A nested call such as `same(y)`
+in `first(x, same(y))` appends its bindings after those of `first` and drops
+them when it returns. The resulting types live in the signature array
+until the clause ends. Specialization reuses a separate buffer for concrete
+types. A callback can start another specialization while the enclosing
+function still needs its bindings.
 
 The check follows patterns, bindings, guards, branches, list items, tuple
 members, constructors, callbacks and calls with available signatures.
