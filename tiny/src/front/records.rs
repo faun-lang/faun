@@ -317,7 +317,7 @@ impl<'a> Front<'a, '_> {
             return None;
         }
         let names = || values.iter().map(|v| v.0);
-        for (i, slot) in self.shapes.iter().enumerate() {
+        for (i, slot) in self.layouts.shapes.iter().enumerate() {
             let c = slot.get_or_init(|| {
                 let ty = NAMED + narrow(i);
                 self.types.declare(ty, values.len());
@@ -457,7 +457,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         let slot = wide(t.checked_sub(RECORD)?);
-        if let Some(all) = self.layouts.get() {
+        if let Some(all) = self.layouts.declared.get() {
             return all.get(slot).map(Vec::as_slice);
         }
         self.files.iter().find_map(|file| {
@@ -489,7 +489,7 @@ impl<'a> Front<'a, '_> {
                 all.push(fields);
             }
         }
-        self.layouts.set(all).ok()
+        self.layouts.declared.set(all).ok()
     }
 
     /// Find the records that a list can hold without a pointer to each. A

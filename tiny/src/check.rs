@@ -38,9 +38,9 @@ pub(super) const TRY_NAT: Ty = TRY + NAT;
 /// The last record types are for tuples with 0 to 8 members, records with
 /// no declaration and a result whose value isn't known yet.
 pub(super) const TUPLES: Ty = NAMED - 9;
-pub(super) const NAMED: Ty = END_RECORD - UNDECLARED;
+pub(super) const NAMED: Ty = END_RECORD - narrow(UNDECLARED);
 /// How many kinds of records without a declaration a program can have.
-pub(super) const UNDECLARED: u32 = 38;
+pub(super) const UNDECLARED: usize = 38;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
 /// In a finished function, a list of records that have `PACKED` less than this
