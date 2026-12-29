@@ -315,8 +315,8 @@ impl<'a> Front<'a, '_> {
         values.sort_unstable_by_key(|v| v.0);
         let mut all = self.files[0].constructors.iter();
         let c = all.find(|c| {
-            c.names.len() == values.len()
-                && c.names
+            c.names().len() == values.len()
+                && c.names()
                     .iter()
                     .all(|n| values.binary_search_by_key(n, |v| v.0).is_ok())
         });
@@ -329,7 +329,7 @@ impl<'a> Front<'a, '_> {
             return None;
         };
         let value = |n| Some(values[values.binary_search_by_key(n, |v| v.0).ok()?].1);
-        let args = c.names.iter().map(value).collect::<Option<Vec<_>>>()?;
+        let args = c.names().iter().map(value).collect::<Option<Vec<_>>>()?;
         self.construct_from(c, &args)
     }
 
@@ -513,7 +513,7 @@ impl<'a> Front<'a, '_> {
     ) -> Option<(usize, Value)> {
         if let Some(shape) = shape {
             let (c, args) = shape;
-            let i = c.names.iter().position(|&n| n == name)?;
+            let i = c.names().iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
             return Some((i, (self.field_of(v, i + 1, t), t)));
         }

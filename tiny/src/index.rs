@@ -59,7 +59,14 @@ pub(crate) struct Constructor<'a> {
     /// file's signature types.
     pub(crate) fields: Cow<'a, [Ty]>,
     /// The names of the fields in `Map({slots, *})`, if it has any.
-    pub(crate) names: Vec<&'a str>,
+    names: Vec<&'a str>,
+}
+
+impl<'a> Constructor<'a> {
+    pub(crate) fn names(&self) -> &[&'a str] {
+        let i = wide(self.ty.wrapping_sub(NAMED));
+        standard::SHAPES.get(i).copied().unwrap_or(&self.names)
+    }
 }
 
 /// The types and constructors that a file can use from the library and imports.
@@ -150,6 +157,11 @@ impl<'a> Prelude<'a> {
 }
 
 pub(crate) const SCHEMA: Ty = 1 << 31;
+
+const BUILTIN_FIELDS: [Ty; 8] = {
+    let t = SCHEMA;
+    [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
+};
 
 /// The name of each error and how many fields it has.
 type ErrorSet<'a> = Vec<(&'a str, usize)>;
@@ -487,14 +499,6 @@ fn declared(tokens: &[Token], skip: &[Range<usize>]) -> Vec<(usize, usize)> {
         start = body.end;
     }
     found
-}
-
-/// The fields of the records that library signatures spell out, and of those that
-/// no type declares.
-fn shapes(undeclared: &[Vec<String>]) -> impl Iterator<Item = Vec<&str>> {
-    let library = standard::SHAPES.iter().map(|names| names.to_vec());
-    let others = undeclared.iter();
-    library.chain(others.map(|names| names.iter().map(String::as_str).collect()))
 }
 
 impl<'a> Index<'a> {
@@ -837,7 +841,7 @@ impl<'a> Index<'a> {
         for c in self
             .constructors
             .iter()
-            .filter(|c| !c.fields.is_empty() && c.names.is_empty())
+            .filter(|c| !c.fields.is_empty() && c.names().is_empty())
         {
             let start = self.tokens.partition_point(|t| t.start < c.start);
             lambdas.push(Def::new(
@@ -1069,15 +1073,12 @@ impl<'a> Index<'a> {
 
     /// The constructors of tuples and results.
     pub(crate) fn builtin(undeclared: &'a [Vec<String>]) -> Self {
-        const FIELDS: [Ty; 8] = {
-            let t = SCHEMA;
-            [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
-        };
         // The front end writes the bodies of these methods.
         let source = "equals compare hash_into inspect |a, b| (a, b), |a| Ok(a)";
         let methods = crate::front::Derived::ALL.len();
         let tokens = faun_syntax::lex::lex(source).unwrap_or_default();
         let (end, ok) = (tokens.len() - 1, tokens.len() - 8);
+        let defs = (0..methods).map(|i| Def::new(i, i, 2));
         let lambdas = [Def::new(methods, ok - 1, 2), Def::new(ok, end, 1)];
         let record = |ty, n: usize, names| Constructor {
             name: "",
@@ -1085,30 +1086,30 @@ impl<'a> Index<'a> {
             ty,
             index: 0,
             variants: 1,
-            fields: Cow::Borrowed(&FIELDS[..n]),
+            fields: Cow::Borrowed(&BUILTIN_FIELDS[..n]),
             names,
         };
-        let named: Vec<_> = shapes(undeclared)
+        let tuples = (0..=BUILTIN_FIELDS.len()).map(|n| record(TUPLES + narrow(n), n, vec![]));
+        let library = standard::SHAPES.iter().map(|names| (names.len(), vec![]));
+        let local = undeclared
+            .iter()
+            .map(|names| (names.len(), names.iter().map(String::as_str).collect()));
+        let named = library
+            .chain(local)
             .enumerate()
-            .map(|(i, names)| record(NAMED + narrow(i), names.len(), names))
-            .collect();
-        let new = &named[standard::SHAPES.len()..];
+            .map(|(i, (n, names))| record(NAMED + narrow(i), n, names));
+        let constructors: Vec<_> = tuples.chain(named).collect();
+        let new = &constructors[constructors.len() - undeclared.len()..];
         Self {
-            generics: new.iter().map(|c| (c.ty, c.names.len())).collect(),
+            generics: new.iter().map(|c| (c.ty, c.fields.len())).collect(),
             library: true,
             source,
             tokens: tokens.into(),
-            defs: (0..methods)
-                .map(|i| Def::new(i, i, 2))
-                .chain(lambdas)
-                .collect(),
+            defs: defs.chain(lambdas).collect(),
             lambda_start: methods,
             record_base: TUPLES,
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
-            constructors: (0..=FIELDS.len())
-                .map(|n| record(TUPLES + narrow(n), n, vec![]))
-                .chain(named)
-                .collect(),
+            constructors,
             ..Self::default()
         }
     }
