@@ -1042,10 +1042,10 @@ impl<'a> Front<'a, '_> {
             return self.call_bound(id, t, base);
         }
         let (id, t) = self.instance(def, args)?;
-        // A known reader can borrow its arguments. Leave deeper calls on
-        // the worklist so this optimization cannot exhaust the force stack.
+        // Check readers early to propagate borrows up the call chain. Main
+        // has no parameters to lend and should constrain inferred results first.
         let reader = self.depth == 0
-            && (t > LAST || crate::check::scalar(t))
+            && (crate::check::scalar(t) || t > LAST && self.frame.id != 0)
             && args
                 .iter()
                 .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));
