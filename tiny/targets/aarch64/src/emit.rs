@@ -1,7 +1,7 @@
 //! The private calling convention: the first seven arguments from x1, where C
 //! has them after the heap, and results in x0, x17 and d0. Doubles have the
-//! same numbers from d2. The caller saves every register that is in use, and
-//! the link register too in a function without a frame.
+//! same numbers from d2. The caller saves the registers in use that the
+//! callee can change, and the link register too in a function without a frame.
 //!
 //! Each value gets its own register or frame slot. One walk over each function,
 //! from its end to its start, assigns registers and writes code.
@@ -32,7 +32,7 @@ pub(super) const C: u64 = WORDS & 0xffff | 0xffff_00ff << 32;
 /// The ones that a routine marked `QUICK` can change.
 const QUICK: u64 = C & !0xfe00;
 
-const fn changes(routine: Host) -> u64 {
+const fn routine_changes(routine: Host) -> u64 {
     match routine {
         Host::Record
         | Host::Hold
@@ -57,6 +57,8 @@ pub(super) struct Code {
     pub(super) out: Vec<u32>,
     constants: Vec<usize>,
     pub(super) starts: Vec<u32>,
+    /// The registers that each function changes.
+    changed: Vec<Mask>,
     /// The calls and jumps to a function that hadn't arrived.
     pub(super) calls: Vec<u32>,
     labels: Vec<usize>,
@@ -85,6 +87,7 @@ impl Code {
             out: Vec::with_capacity(1024 + source),
             constants: vec![],
             starts: vec![],
+            changed: vec![],
             calls: vec![],
             labels: vec![],
             homes: Homes::default(),
@@ -166,7 +169,8 @@ impl Code {
     }
 
     /// The registers to save around a call that changes these.
-    pub(super) const fn saved(&self, changed: u64) -> u64 {
+    pub(super) const fn saved(&mut self, changed: u64) -> u64 {
+        self.homes.written |= changed;
         let link = if self.frame { 0 } else { 1 << LINK };
         self.homes.held() & changed | link
     }
@@ -279,6 +283,11 @@ impl Code {
         if let Some((before, target, args, stride)) = tail(f, code, results) {
             self.go(target, false);
             self.drop_frame();
+            self.homes.written |= if target.routine().is_none() {
+                self.changes(target.0, args)
+            } else {
+                C
+            };
             self.arguments(args, target, stride);
             return before;
         }
@@ -351,8 +360,9 @@ impl Code {
         match inst {
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
-                let all = WORDS | DOUBLES;
-                self.call_with(value, Callee(target.index()), f.args(args), all, None);
+                let (target, args) = (target.index(), f.args(args));
+                let changed = self.changes(target, args);
+                self.call_with(value, Callee(target), args, changed, None);
             }
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.stride(code[index]));
@@ -397,7 +407,13 @@ impl Code {
                 self.fetch(n, X17);
                 self.fetch(x, X0);
             }
-            _ => self.call_with(value, routine.into(), args, changes(routine), stride),
+            _ => self.call_with(
+                value,
+                routine.into(),
+                args,
+                routine_changes(routine),
+                stride,
+            ),
         }
     }
 
@@ -484,6 +500,7 @@ impl Emitter for Code {
         let id = id.index();
         if self.starts.len() <= id {
             self.starts.resize(id + 1, 0);
+            self.changed.resize(id + 1, WORDS | DOUBLES);
         }
         if f.constant {
             self.constants.push(id);
@@ -499,6 +516,7 @@ impl Emitter for Code {
                     .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
             self.slow.clear();
             self.body(f);
+            self.changed[id] = self.homes.written;
         }
         self.starts[id] = narrow(self.position());
         self.slow_paths();

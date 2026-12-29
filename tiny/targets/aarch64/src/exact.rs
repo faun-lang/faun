@@ -83,13 +83,14 @@ impl Code {
         }
         // The result has its register from here on.
         let result = to.register().map_or(0, |r| 1 << r);
+        let saved = self.saved(C) & !result;
         self.slow.push(Slow {
             callee: routine.into(),
             operands,
             to,
             end: narrow(end),
             tests: tests.map(narrow),
-            saved: self.saved(C) & !result,
+            saved,
         });
     }
 

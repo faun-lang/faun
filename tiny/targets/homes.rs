@@ -45,6 +45,8 @@ pub(super) struct Homes {
     values: Vec<Home>,
     pub(super) wide: Vec<i64>,
     free: Mask,
+    /// The registers that the function has written.
+    pub(super) written: Mask,
     pub(super) frame: i32,
 }
 
@@ -129,6 +131,7 @@ impl Homes {
             ..Home::default()
         }));
         self.free = WORDS | DOUBLES;
+        self.written = 0;
         self.frame = 0;
         self.wide.clear();
         for i in 0..f.arity() {
@@ -161,6 +164,7 @@ impl Homes {
     pub(super) const fn occupy(&mut self, loc: Loc) {
         if let Some(r) = loc.register() {
             self.free &= !(1 << r);
+            self.written |= 1 << r;
         }
     }
 
@@ -211,8 +215,8 @@ impl Homes {
         } else {
             Loc::Double(r - BANK)
         };
-        self.values[v.index()].loc = loc;
-        self.free &= !(1 << r);
+        self.set(v, loc);
+        self.occupy(loc);
         loc
     }
 
