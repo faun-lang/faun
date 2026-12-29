@@ -409,7 +409,7 @@ impl<'a> Front<'a, '_> {
         for (i, block) in ssa.blocks.iter().enumerate() {
             for &(v, inst) in &ssa.code[block.range()] {
                 let list = match inst {
-                    Inst::Read(list, _) => Some(list),
+                    Inst::Read(list, ..) => Some(list),
                     Inst::Host(Host::Suffix | Host::Sublist, args) => Some(ssa.args(args)[0]),
                     _ => None,
                 };

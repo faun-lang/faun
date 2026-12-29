@@ -31,7 +31,7 @@ table:
   entries host_start, share_items
   entries host_start, sort_numbers
   entries host_start, hold, drop, manage, take_item
-  entries host_start, report_error
+  entries host_start, private, report_error
   # Operations on numbers of any size, in big.s
   entries big_start, exact_add, exact_sub, natural_sub, exact_mul
   entries big_start, signed_exact, unsigned_exact, remainder_big, remainder_big
@@ -259,19 +259,34 @@ sort:
   add rsp, 2048
   mov rcx, r13
 gather:
+  # An item can take more space than an index.
+  mov r12, r10
+  lea rax, [r11-8]
+  call drop
   pop r8
+  mov rsi, rcx
+  call array
+  lea r11, [rax+8]
+  mov rcx, r13
 1:
   dec rcx
-  mov rdx, [r10+rcx*8]
+  mov rdx, [r12+rcx*8]
   imul rdx, r8
-  mov rdx, [rbx+rdx+8]
+  lea rsi, [rbx+rdx+8]
   mov rdi, rcx
   imul rdi, r8
   add rdi, r11
+  mov r9, r8
+2:
+  mov rdx, [rsi]
   call put_item
+  add rsi, 8
+  add rdi, 8
+  sub r9, 8
+  ja 2b
   test rcx, rcx
   jnz 1b
-  lea rax, [r10-8]
+  lea rax, [r12-8]
   call drop
   lea rax, [r11-8]
   ret
@@ -1084,15 +1099,24 @@ swap:
   imul rdx, r8
   lea rsi, [rax+rsi+8]
   lea r9, [rax+rdx+8]
+  mov r10, r8
+2:
   mov rcx, [rsi]
   mov rdx, [r9]
   mov rdi, rsi
   call put_item
   mov rdi, r9
   mov rdx, rcx
-  jmp put_item
+  call put_item
+  add rsi, 8
+  add r9, 8
+  sub r10, 8
+  ja 2b
 1:
   ret
+private:
+  xor ecx, ecx
+  jmp writable
 
 # Reserve space at the end of a private list. Return its header in rax
 # and the first free byte in rdi.

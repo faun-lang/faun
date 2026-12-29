@@ -246,7 +246,11 @@ pub(super) fn check(
     let library = library::Library::default();
     let layouts = Layouts::new();
     let mut p = Front::new(files, emitter, &library, &layouts);
-    if p.resolve_fields().and_then(|()| p.run(entry)).is_none() {
+    if p.resolve_fields()
+        .map(|()| p.pack_records())
+        .and_then(|()| p.run(entry))
+        .is_none()
+    {
         return Err(p.error());
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
@@ -733,7 +737,9 @@ impl<'a, 's> Front<'a, 's> {
     /// Pass the end of a list back to the function as a position in it.
     fn walk(&mut self, id: usize) {
         let walker = self.instances.len();
-        let caller = self.ssa.walk(FunId::new(id), FunId::new(walker));
+        let caller = self
+            .ssa
+            .walk(FunId::new(id), FunId::new(walker), &self.types);
         if let Some(caller) = caller {
             self.instances.push(Instance {
                 state: STARTED | READY,

@@ -3,7 +3,7 @@
 
 use crate::{
     Emitter,
-    check::{BYTES, EMPTY, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
+    check::{BYTES, EMPTY, END_PACKED, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     front::loops::item,
     ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -11,7 +11,7 @@ use crate::{
 fn managed(t: Ty) -> bool {
     matches!(
         payload(t).unwrap_or(t),
-        EMPTY | TEXT | TEXTS | RECORD..=ROWS
+        EMPTY | TEXT | TEXTS | RECORD..=ROWS | PACKED..=END_PACKED
     )
 }
 
@@ -178,7 +178,7 @@ impl Program {
                             }
                         }
                     }
-                    Inst::Field(x, _) | Inst::Read(x, _) if counts(ssa, v) => mask &= !x.bit(),
+                    Inst::Field(x, _) | Inst::Read(x, ..) if counts(ssa, v) => mask &= !x.bit(),
                     Inst::Second | Inst::Third => reader &= !counts(ssa, v),
                     Inst::Host(..) if !counts(ssa, v) => (),
                     Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
@@ -363,7 +363,7 @@ impl Program {
             return false;
         }
         match op {
-            Inst::Read(base, _) | Inst::Field(base, _) if counts(ssa, base) => {
+            Inst::Read(base, ..) | Inst::Field(base, _) if counts(ssa, base) => {
                 if self.live.insert(base, u64::MAX) == 0 {
                     ssa.operands[at] = base;
                     return true;
@@ -421,21 +421,21 @@ impl Program {
         let (v, op) = ssa.code[j];
         let used = self.result(ssa, v, op, after);
         match op {
-            Inst::Read(base, at) if used && self.live.slot == Some((base, at)) => {
+            Inst::Read(base, at, _) if used && self.live.slot == Some((base, at)) => {
                 let args = ssa.arguments([base, at]);
                 ssa.code[j].1 = Inst::Host(Host::TakeItem, args);
                 self.barrier = self.edits.len();
                 self.use_value(ssa, base, j, false);
             }
             Inst::Field(base, i) => self.field(ssa, j, base, i, used),
-            Inst::Read(base, _) => {
+            Inst::Read(base, ..) => {
                 self.use_value(ssa, base, j, false);
                 if used {
                     self.effect(ssa, after, Host::Hold, v);
                 }
             }
             Inst::Global(_) if used => self.effect(ssa, after, Host::Hold, v),
-            Inst::Store(to, _, x) => {
+            Inst::Store(to, _, x, _) => {
                 self.use_value(ssa, to, j, false);
                 self.use_value(ssa, x, j, true);
             }
@@ -486,7 +486,7 @@ impl Program {
                 self.update(ssa, j, v, op, args);
                 return;
             }
-            Host::Suffix | Host::Sublist => return self.give_all(ssa, j, args),
+            Host::Suffix | Host::Sublist | Host::Private => return self.give_all(ssa, j, args),
             Host::Concat if !pointers(ssa, v) => {
                 let [a, b] = *ssa.args(args) else {
                     unreachable!()

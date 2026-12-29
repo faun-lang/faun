@@ -150,14 +150,16 @@ ROUTINE u64 *set_word(Heap *h, u64 *list, u64 at, u64 value, u64 mode, u64 strid
   return list;
 }
 
+ROUTINE u64 *private(Heap *h, u64 *list, u64 stride) { return grow(h, list, 0, 0, stride); }
+
 ROUTINE u64 *swap(Heap *h, u64 *list, u64 i, u64 j, u64 mode, u64 stride) {
   if (i != j && i < *list && j < *list) {
     list = grow(h, list, 0, mode, stride);
     u8 *a = item(list, i, stride), *b = item(list, j, stride);
-    u64 first;
-    copy(&first, a, stride);
+    u64 first[14];
+    copy(first, a, stride);
     copy(a, b, stride);
-    copy(b, &first, stride);
+    copy(b, first, stride);
   }
   return list;
 }
@@ -196,7 +198,9 @@ ROUTINE u64 *cons(Heap *h, u64 value, u64 *list, u64 stride) {
 
 // Both stable sorts move indices between two buffers, then gather the original
 // values once.
-static u64 *gather(Heap *h, u64 *list, u64 *order, u64 *result, u64 stride) {
+static u64 *gather(Heap *h, u64 *list, u64 *order, u64 *other, u64 stride) {
+  discard(h, other);
+  u64 *result = array(h, *list, stride);
   for (u64 i = 0; i < *list; i++) {
     copy(item(result, i, stride), item(list, order[i + 1], stride), stride);
   }

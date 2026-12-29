@@ -74,7 +74,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The type of field `i` in a record, and of the numerals in it.
-    fn field_type(&mut self, t: Ty, i: usize, declared: Ty) -> (Ty, Ty) {
+    pub(super) fn field_type(&mut self, t: Ty, i: usize, declared: Ty) -> (Ty, Ty) {
         let root = self.types.root(t);
         if !Types::is_open(root) {
             return (declared, NUM);
@@ -490,6 +490,20 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.layouts.set(all).ok()
+    }
+
+    /// Find the records that a list can hold without a pointer to each. A
+    /// larger record takes too long to rebuild for a call that needs a pointer.
+    pub(super) fn pack_records(&mut self) {
+        let n: usize = self.files.iter().map(|f| f.records.len()).sum();
+        let width = |i| {
+            let fields = self.flat_record(RECORD + crate::ssa::narrow(i))?;
+            u8::try_from(fields.len()).ok().filter(|&n| n <= 4)
+        };
+        let widths = (0..n).map(|i| width(i).unwrap_or(0));
+        if widths.clone().any(|n| n != 0) {
+            self.types.widths = widths.collect();
+        }
     }
 
     pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {

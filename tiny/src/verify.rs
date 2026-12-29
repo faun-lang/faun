@@ -3,9 +3,9 @@
 use super::{
     Diagnostic, Emitter,
     check::{
-        BOOL, BYTES, EMPTY, END_RECORD, F64, FAILED, INT, INTS, LONGS, NAT, NATS, NUM, NUMS, RANGE,
-        RECORD, ROWS, SMALL, STATUS, STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner,
-        numerals, payload,
+        BOOL, BYTES, EMPTY, END_PACKED, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LONGS,
+        NAT, NATS, NUM, NUMS, PACKED, RANGE, RECORD, RECORDS, ROWS, SMALL, STATUS, STRIDE, TEXT,
+        TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
     front::loops::item,
     modules,
@@ -92,9 +92,12 @@ fn fits(actual: Ty, expected: Ty) -> bool {
     let (a, b) = (layout(actual), layout(expected));
     a == b
         || tuples(a, b)
+        // A list in another one still has the type of its records.
+        || packed(a) && (RECORDS..=END_RECORDS).contains(&b)
+        || packed(b) && (RECORDS..=END_RECORDS).contains(&a)
         || actual == Repr::NEVER.ty()
         // An error carries no payload, even when both arms of a join fail.
-        || actual == FAILED && payload(expected).is_some()
+        || actual == FAILED && (payload(expected).is_some() || packed(expected))
         || expected == ANY
         || a == U64 && b == NAT
         || a == NUM && matches!(b, NAT | U64 | INDEX)
@@ -127,7 +130,11 @@ fn layers(t: Ty) -> Option<(Ty, Ty)> {
 }
 
 fn list(t: Ty) -> bool {
-    matches!(payload(t).unwrap_or(t), INTS..=ROWS | EMPTY | TEXT | TEXTS)
+    matches!(payload(t).unwrap_or(t), INTS..=ROWS | EMPTY | TEXT | TEXTS | PACKED..=END_PACKED)
+}
+
+fn packed(t: Ty) -> bool {
+    (PACKED..=END_PACKED).contains(&t)
 }
 
 /// A successful result has the representation of its payload.
@@ -314,19 +321,20 @@ impl Program {
             // A constructor without fields is a literal too.
             Inst::Literal(..) => list(f.ty(v)) || record(f.ty(v)),
             Inst::Length(x) => list(f.ty(x)) && is(v, U64),
-            Inst::Read(list, at) => {
+            Inst::Read(list, at, _) => {
                 // Strings are compared as lists of bytes.
                 let t = f.ty(list);
                 let t = payload(t).unwrap_or(t);
                 let list = if t == TEXT { BYTES } else { t };
                 // The items of a list that starts empty can have any type.
-                is(at, INDEX) && (list == EMPTY || item(list).is_some_and(|t| is(v, t)))
+                is(at, INDEX)
+                    && (list == EMPTY || packed(list) || item(list).is_some_and(|t| is(v, t)))
             }
-            Inst::Store(to, at, x) => {
+            Inst::Store(to, at, x, _) => {
                 // Slot -1 is the length. A record's fields have their own types.
                 let fits = match item(f.ty(to)) {
                     _ if f.number(at, -1) => is(x, INDEX),
-                    None => record(f.ty(to)),
+                    None => record(f.ty(to)) || packed(f.ty(to)),
                     Some(t) => is(x, t),
                 };
                 fits && is(at, INDEX)

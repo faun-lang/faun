@@ -58,6 +58,12 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn bound(&mut self, v: Val) -> Val {
+        // Another use of the list itself would force a copy.
+        if let Some((list, block, n)) = self.ssa.taken
+            && (list, block) == (v, self.ssa.block())
+        {
+            return n;
+        }
         match self.length(v) {
             Some(Local(n)) => n,
             Some(Exact(n)) => self.ssa.int(n.into()),
