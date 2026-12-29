@@ -11,6 +11,9 @@ pub(super) const R15: u8 = 15;
 pub(super) const LOAD: u16 = 0x8b;
 pub(super) const STORE: u16 = 0x89;
 pub(super) const LEA: u16 = 0x8d;
+pub(super) const LOAD_BYTE: u16 = 0x0fb6;
+pub(super) const LOAD_SHORT: u16 = 0x0fb7;
+pub(super) const STORE_BYTE: u16 = 0x88;
 pub(super) const LOAD_DOUBLE: u16 = 0x10;
 pub(super) const STORE_DOUBLE: u16 = 0x11;
 
@@ -19,12 +22,12 @@ pub(super) const STORE_DOUBLE: u16 = 0x11;
 pub(super) enum Rm {
     Reg(u8),
     Mem(u8, i32),
-    /// Base, index, scale as a power of two, offset.
+    /// Base, index, what to multiply it by, offset.
     Index(u8, u8, u8, i32),
     /// A constant in the image.
     Const(i64),
-    /// Data in the image. The caller records what the last four bytes refer to.
-    Image,
+    /// An offset in the data of the image.
+    Image(usize),
 }
 
 /// Bytes that grow towards lower addresses.
@@ -141,19 +144,24 @@ impl Code {
         }
     }
 
+    /// A RIP-relative operand at an offset in the data.
+    fn image(&mut self, at: usize) -> (u8, u8, u8) {
+        self.out.word(u64::try_from(at).unwrap(), 4);
+        self.literals.push(narrow(self.out.position()));
+        (5, 0, 0)
+    }
+
     pub(super) fn encode(&mut self, rex: u8, opcode: u16, reg: u8, rm: Rm) {
         let (base, index, mode) = match rm {
             Rm::Reg(r) => (r, 0, 0xc0),
             Rm::Mem(r, n) => (r, 0, self.displacement(r, n)),
             Rm::Index(r, i, _, n) => (r, i, self.displacement(r, n)),
-            Rm::Const(_) | Rm::Image => {
-                self.out.word(u64::try_from(self.data.len()).unwrap(), 4);
-                self.literals.push(narrow(self.out.position()));
-                if let Rm::Const(n) = rm {
-                    self.data.extend(n.to_le_bytes());
-                }
-                (5, 0, 0) // RIP-relative
+            Rm::Const(n) => {
+                let at = self.data.len();
+                self.data.extend(n.to_le_bytes());
+                self.image(at)
             }
+            Rm::Image(at) => self.image(at),
         };
         let rex = rex | reg >> 3 << 2 | index >> 3 << 1 | base >> 3;
         let (mut word, mut len) = (0, 0);
@@ -161,7 +169,8 @@ impl Code {
             word |= u64::from(byte) << (8 * len);
             len += 1;
         };
-        if rex != 0x40 {
+        // Without a prefix, registers 4 to 7 would be the second bytes of others.
+        if rex != 0x40 || opcode == STORE_BYTE {
             push(rex);
         }
         if opcode > 0xff {
@@ -169,7 +178,9 @@ impl Code {
         }
         push(opcode.to_le_bytes()[0]);
         let sib = match rm {
-            Rm::Index(_, i, scale, _) => Some(scale << 6 | (i & 7) << 3 | base & 7),
+            Rm::Index(_, i, scale, _) => {
+                Some(scale.ilog2().to_le_bytes()[0] << 6 | (i & 7) << 3 | base & 7)
+            }
             Rm::Mem(4 | 12, _) => Some(0x24),
             _ => None,
         };

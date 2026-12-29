@@ -2,7 +2,7 @@
 //! block's are the function's. Each instruction defines one value.
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
-use crate::check::{BOOL, DATA, F64, INT, LAST, NAT, NUM, Ty, U8, U16, U32, U64};
+use crate::check::{BOOL, DATA, F64, FLAGS, INT, LAST, NAT, NUM, Ty, U8, U16, U32, U64, payload};
 use std::ops::{Add, Range};
 
 pub use crate::share::Owned;
@@ -133,6 +133,16 @@ impl Repr {
         matches!(self.ty(), INT | NAT)
     }
 
+    /// How many bytes an item takes in this list.
+    #[must_use]
+    pub fn stride(self) -> u8 {
+        let ty = self.ty();
+        match payload(ty).unwrap_or(ty) {
+            FLAGS => 1,
+            _ => 8,
+        }
+    }
+
     /// An integer that wraps at a fixed width.
     #[must_use]
     pub fn wraps(self) -> bool {
@@ -174,6 +184,34 @@ impl Ssa {
         let start = self.operands.len();
         self.operands.extend(values);
         Args::new(start..self.operands.len())
+    }
+
+    /// The size of an item, which a routine for lists of any type takes after
+    /// its arguments.
+    #[must_use]
+    pub fn stride(&self, (result, inst): (Val, Inst)) -> Option<u8> {
+        let Inst::Host(routine, args) = inst else {
+            return None;
+        };
+        let list = match routine {
+            Host::EqualWords => self.args(args)[0],
+            Host::RepeatWord
+            | Host::Flatten
+            | Host::Array
+            | Host::Cons
+            | Host::Concat
+            | Host::Suffix
+            | Host::Swap
+            | Host::Append
+            | Host::SetWord
+            | Host::Sublist
+            | Host::Sort
+            | Host::Trim
+            | Host::Extend
+            | Host::SortNumbers => result,
+            _ => return None,
+        };
+        Some(self.repr[list.index()].stride())
     }
 
     /// Read the inputs of a function or loop, last block first.
@@ -221,6 +259,19 @@ impl Block {
     pub fn params(&self) -> impl DoubleEndedIterator<Item = Val> + use<> {
         self.params.clone().map(Val)
     }
+}
+
+/// Add a literal list to the data of a program and return where it starts. The
+/// word before it marks it as read-only. Every list starts at a whole word.
+pub fn literal(data: &mut Vec<u8>, items: &[i64], stride: u8) -> usize {
+    data.extend((-1i64).to_le_bytes());
+    let start = data.len();
+    data.extend(items.len().to_le_bytes());
+    for item in items {
+        data.extend(&item.to_le_bytes()[..stride.into()]);
+    }
+    data.resize(data.len().next_multiple_of(8), 0);
+    start
 }
 
 /// A run of the function's operands.

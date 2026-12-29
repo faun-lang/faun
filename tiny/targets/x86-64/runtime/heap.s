@@ -132,6 +132,7 @@ done:
   ret
 
 allocate:
+  push r8
   mov eax, 9
   xor edi, edi
   mov edx, 3
@@ -146,6 +147,7 @@ allocate:
   mov eax, 28
   mov edx, 14  # madvise(MADV_HUGEPAGE), optional
   syscall
+  pop r8
   ret
 
 failed:

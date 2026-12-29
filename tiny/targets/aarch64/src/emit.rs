@@ -8,15 +8,16 @@
 use crate::System;
 use crate::encode::{
     ADD, EQUAL, FLOOR, FRAME, HEAP, HIGHER, LESS, LESS_OR_EQUAL, LINK, LOAD, LOAD_BYTE,
-    LOAD_DOUBLE, LOAD_HALF, LOAD_PAIR, NOT_EQUAL, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE,
-    STORE_BYTE, STORE_DOUBLE, SUBS, WIDE, X0, X16, X17, ZERO, shifted_left,
+    LOAD_DOUBLE, LOAD_HALF, LOAD_PAIR, LOAD_SHORT, NOT_EQUAL, POP_PAIR, PUSH_PAIR, ROTATE, SP,
+    STORE, STORE_BYTE, STORE_DOUBLE, STORE_HALF, STORE_SHORT, SUBS, WIDE, X0, X16, X17, ZERO,
+    shifted_left,
 };
 use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{ARGC, Callee, GLOBALS, LIVE, Own, VIEWS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
-    Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, narrow, wide,
+    Bin, BlockId, End, FunId, Host, Inst, Owned, Repr, Ssa, Val, fits, literal, narrow, wide,
 };
 
 /// Arguments use the first of these. C routines keep the last ones, which
@@ -193,7 +194,7 @@ impl Code {
         }
         self.give(v, X0);
         for (i, &x) in fields.iter().enumerate().rev() {
-            self.put_word(x, X0, field(i), X17);
+            self.put_item(x, (X0, field(i)), X17, 8);
         }
     }
 
@@ -241,40 +242,59 @@ impl Code {
     }
 
     // Read memory into a value's home.
-    fn load(&mut self, v: Val, from: u8, offset: i32) {
+    fn load(&mut self, v: Val, from: u8, offset: i32, size: u8) {
         if let Loc::Double(x) = self.homes.loc(v) {
             return self.memory(LOAD_DOUBLE, x, from, offset);
         }
         let r = self.output(v);
         self.give(v, r);
-        self.memory(LOAD, r, from, offset);
+        let op = match size {
+            1 => LOAD_BYTE,
+            2 => LOAD_SHORT,
+            4 => LOAD_HALF,
+            _ => LOAD,
+        };
+        self.memory(op, r, from, offset);
     }
 
     /// Write a value to memory, through a scratch register if it needs one.
-    fn put_word(&mut self, v: Val, base: u8, offset: i32, scratch: u8) {
+    fn put_item(&mut self, v: Val, (base, offset): (u8, i32), scratch: u8, size: u8) {
+        let op = match size {
+            1 => STORE_BYTE,
+            2 => STORE_SHORT,
+            4 => STORE_HALF,
+            _ => STORE,
+        };
         match self.homes.loc(v) {
             Loc::Double(x) => self.memory(STORE_DOUBLE, x, base, offset),
-            Loc::Num(0) => self.memory(STORE, ZERO, base, offset),
+            Loc::Num(0) => self.memory(op, ZERO, base, offset),
             loc => {
-                self.memory(STORE, Self::source(loc, scratch), base, offset);
+                self.memory(op, Self::source(loc, scratch), base, offset);
                 self.bring(loc, scratch);
             }
         }
     }
 
-    /// The base and offset of an item, once `locate` has run. Items follow the
-    /// length word.
-    fn item(&self, list: Val, index: Val) -> (u8, i32) {
-        if let Loc::Num(n @ 0..1024) = self.homes.loc(index) {
-            return (self.input(list, X0), 8 + 8 * n);
+    /// The base and offset of an item, once `locate` has run, and its size.
+    /// Items follow the length word, which has index -1.
+    fn item(&self, list: Val, index: Val) -> ((u8, i32), u8) {
+        let size = self.stride(list);
+        match self.homes.loc(index) {
+            Loc::Num(-1) => ((self.input(list, X0), 0), 8),
+            Loc::Num(n @ 0..1024) => ((self.input(list, X0), 8 + i32::from(size) * n), size),
+            _ => ((X17, 8), size),
         }
-        (X17, 8)
+    }
+
+    fn stride(&self, list: Val) -> u8 {
+        self.homes.ty(list).stride()
     }
 
     fn locate(&mut self, list: Val, index: Val) {
-        if !matches!(self.homes.loc(index), Loc::Num(0..1024)) {
+        if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
             let (base, index_register) = (self.input(list, X0), self.input(index, X17));
-            self.op(shifted_left(ADD, 3), X17, base, index_register);
+            let scale = self.stride(list).trailing_zeros();
+            self.op(shifted_left(ADD, scale), X17, base, index_register);
             self.fetch(index, X17);
         }
         self.fetch(list, X0);
@@ -283,8 +303,8 @@ impl Code {
     fn read(&mut self, list: Val, index: Val, result: Val) {
         self.homes.read(list, 0);
         self.homes.read(index, 0);
-        let (base, offset) = self.item(list, index);
-        self.load(result, base, offset);
+        let ((base, offset), size) = self.item(list, index);
+        self.load(result, base, offset, size);
         self.locate(list, index);
     }
 
@@ -292,10 +312,10 @@ impl Code {
         for input in [list, index, item] {
             self.homes.read(input, 0);
         }
-        let (base, offset) = self.item(list, index);
+        let (to, size) = self.item(list, index);
         // The list can be in the other scratch register.
-        let scratch = if base == X0 { X17 } else { X0 };
-        self.put_word(item, base, offset, scratch);
+        let scratch = if to.0 == X0 { X17 } else { X0 };
+        self.put_item(item, to, scratch, size);
         self.locate(list, index);
     }
 
@@ -377,10 +397,10 @@ impl Code {
 
     // Return, or replace a call by a jump. Give back the code that comes before.
     fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
-        if let Some((before, target, args)) = tail(f, code, results) {
+        if let Some((before, target, args, stride)) = tail(f, code, results) {
             self.go(target, false);
             self.drop_frame();
-            self.arguments(args, target);
+            self.arguments(args, target, stride);
             return before;
         }
         self.ret();
@@ -407,7 +427,10 @@ impl Code {
         }
     }
 
-    fn arguments(&mut self, args: &[Val], callee: Callee) {
+    fn arguments(&mut self, args: &[Val], callee: Callee, stride: Option<u8>) {
+        if let Some(size) = stride {
+            self.copy(argument(args.len(), false), Loc::Num(size.into()));
+        }
         let native = callee.routine().is_none();
         if !native {
             self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
@@ -552,18 +575,20 @@ impl Code {
             Inst::Store(list, at, item) => self.store(list, at, item),
             Inst::Call(target, args) => {
                 let all = WORDS | DOUBLES;
-                self.call_with(value, Callee(target.index()), f.args(args), all);
+                self.call_with(value, Callee(target.index()), f.args(args), all, None);
             }
-            Inst::Host(routine, args) => self.host(routine, value, f.args(args)),
+            Inst::Host(routine, args) => {
+                self.host(routine, value, f.args(args), f.stride(code[index]));
+            }
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value),
             Inst::Second => self.copy(home, RESULTS[1]),
             Inst::Third => self.copy(home, RESULTS[2]),
             Inst::Global(slot) => {
-                self.load(value, HEAP, GLOBALS + 8 * (i32::from(slot) - 1));
+                self.load(value, HEAP, GLOBALS + 8 * (i32::from(slot) - 1), 8);
             }
-            Inst::Argc => self.load(value, HEAP, ARGC),
+            Inst::Argc => self.load(value, HEAP, ARGC, 8),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
             Inst::Length(base) => self.load_field(value, base, 0),
             Inst::Record(fields, mask) => {
@@ -578,7 +603,7 @@ impl Code {
         }
     }
 
-    fn host(&mut self, routine: Host, value: Val, args: &[Val]) {
+    fn host(&mut self, routine: Host, value: Val, args: &[Val], stride: Option<u8>) {
         match (routine, args) {
             (Host::Cell, &[size])
                 if !STRESS && let Loc::Num(size @ 0..=248) = self.homes.loc(size) =>
@@ -601,7 +626,7 @@ impl Code {
                 self.fetch(n, X17);
                 self.fetch(x, X0);
             }
-            _ => self.call_with(value, routine.into(), args, changes(routine)),
+            _ => self.call_with(value, routine.into(), args, changes(routine), stride),
         }
     }
 
@@ -647,13 +672,12 @@ impl Code {
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
         self.homes.read(base, 0);
         let from = self.input(base, X0);
-        if self.homes.ty(value) == Repr::HALF {
-            let r = self.output(value);
-            self.give(value, r);
-            self.memory(LOAD_HALF, r, from, offset);
+        let size = if self.homes.ty(value) == Repr::HALF {
+            4
         } else {
-            self.load(value, from, offset);
-        }
+            8
+        };
+        self.load(value, from, offset, size);
         self.fetch(base, X0);
     }
 
@@ -661,8 +685,11 @@ impl Code {
         let reg = self.output(value);
         self.give(value, reg);
         if matches!(inst, Inst::Literal(..)) {
-            self.data.extend((-1i64).to_le_bytes()); // read-only list
-        } else if self.homes.ty(value).exact() {
+            let size = self.stride(value);
+            let at = literal(&mut self.data, words, size);
+            return self.address(reg, at);
+        }
+        if self.homes.ty(value).exact() {
             self.set_bits(reg, 1 << 62); // the tag of a positive pointer
         } else {
             return self.number(reg, words[0]);
@@ -693,7 +720,14 @@ impl Code {
         }
     }
 
-    pub(super) fn call_with(&mut self, v: Val, callee: Callee, args: &[Val], changed: u64) {
+    pub(super) fn call_with(
+        &mut self,
+        v: Val,
+        callee: Callee,
+        args: &[Val],
+        changed: u64,
+        stride: Option<u8>,
+    ) {
         let saved = self.saved(changed);
         self.give(v, X0);
         self.restore(saved);
@@ -701,10 +735,10 @@ impl Code {
         let size = 8 * i32::try_from(stack.len().next_multiple_of(2)).unwrap();
         self.move_stack(size);
         self.go(callee, true);
-        self.arguments(registers, callee);
+        self.arguments(registers, callee, stride);
         for (i, &x) in (0..).zip(stack) {
             self.homes.read(x, 0);
-            self.put_word(x, SP, 8 * i, X17);
+            self.put_item(x, (SP, 8 * i), X17, 8);
         }
         self.move_stack(-size);
         self.save(saved);
@@ -768,7 +802,7 @@ fn tail<'a>(
     f: &'a Ssa,
     code: Insts<'a>,
     results: &[Val],
-) -> Option<(Insts<'a>, Callee, &'a [Val])> {
+) -> Option<(Insts<'a>, Callee, &'a [Val], Option<u8>)> {
     let mut last = code
         .iter()
         .enumerate()
@@ -793,7 +827,7 @@ fn tail<'a>(
         _ => return None,
     };
     (v == results[0] && args.len() <= f.arity().max(ARGS))
-        .then(|| (&code[..i], target, f.args(args)))
+        .then(|| (&code[..i], target, f.args(args), f.stride((v, inst))))
 }
 
 // Follow joins that only forward their values.

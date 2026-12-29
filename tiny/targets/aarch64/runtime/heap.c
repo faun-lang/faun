@@ -1,11 +1,11 @@
 // Lists and records. Each has the size in bytes, a link to the previous
 // allocation, and the length or a bitmap of pointer fields, where pointers to
-// it lead. The link is -1 for a constant, which must not change. Otherwise its
-// low bits mark an allocation to keep (1), one in use (2) and a shared one (4).
+// it lead. The low bits of the link mark an allocation to keep (1), one in use (2)
+// and a shared one (4). A constant has all three, and must not change.
 #define KEEP 1
 #define USED 2
 #define SHARED 4
-#define CONSTANT -1ULL
+#define CONSTANT 7
 #define LIST_HEADER 24
 
 static inline u64 *size_of(u64 *list) { return list - 2; }
@@ -65,15 +65,16 @@ static inline u64 *take(Heap *h, u64 first, u64 size) {
 
 QUICK u64 *record(Heap *h, u64 mask, u64 size) { return take(h, mask, size); }
 
-// The items aren't set.
-static u64 *array(Heap *h, u64 count) {
-  if (count <= (1024 - LIST_HEADER) / 8) {
+// A list with room for this many bytes of items, which aren't set.
+static u64 *array_bytes(Heap *h, u64 count, u64 bytes) {
+  if (bytes <= 1024 - LIST_HEADER) {
     // Round up to a power of two.
-    u64 size = 2ULL << (63 - __builtin_clzll(count * 8 + LIST_HEADER - 1));
+    u64 size = 2ULL << (63 - __builtin_clzll(bytes + LIST_HEADER - 1));
     return take(h, count, size);
   }
-  if (count >> 45) failed();
-  u64 size = (count * 8 + LIST_HEADER + PAGE - 1) & -PAGE;
+  if (bytes >> 48) failed();
+  // An item at the end can be read as a word.
+  u64 size = (bytes + 8 + LIST_HEADER + PAGE - 1) & -PAGE;
   u64 *start = h->large;
   if (start && start[0] == size) {
     h->large = (u64 *)start[1];
@@ -85,7 +86,13 @@ static u64 *array(Heap *h, u64 count) {
   return link_array(h, start, count);
 }
 
-ROUTINE u64 *new_array(Heap *h, u64 zero, u64 count) { return array(h, count); }
+static u64 *array(Heap *h, u64 count, u64 stride) {
+  u64 bytes;
+  if (__builtin_mul_overflow(count, stride, &bytes)) failed();
+  return array_bytes(h, count, bytes);
+}
+
+ROUTINE u64 *new_array(Heap *h, u64 zero, u64 count, u64 stride) { return array(h, count, stride); }
 
 static inline void free_slot(Heap *h, u64 *start) {
   u64 **slots = &h->slots[start[0] / 8];
@@ -124,7 +131,7 @@ ROUTINE u64 restore(Heap *h, u64 *mark, u64 *x, u64 *y) {
 // otherwise a number of list layers, plus 8 if they end in records. A record's
 // bitmap has a shape for each field.
 ROUTINE void keep(Heap *h, u64 *list, u64 shape) {
-  if ((i64)list == -1 || *link_of(list) == CONSTANT) return;
+  if ((i64)list == -1 || (*link_of(list) & CONSTANT) == CONSTANT) return;
   *link_of(base_of(list)) |= KEEP;
   if (shape == 1) return;
   if (shape == 8) {
@@ -138,16 +145,14 @@ ROUTINE void keep(Heap *h, u64 *list, u64 shape) {
 }
 
 // Save the result of a constant, and detach what its initializer has allocated,
-// so that everything copies it before a change. The collector finds these
-// allocations through their sizes, which nothing else reads.
+// so that everything copies it before a change.
 ROUTINE void freeze(Heap *h, u64 result) {
   ((u64 *)((u8 *)h + GLOBALS))[h->constants++] = result;
   u64 *list = h->recent;
   h->recent = NULL;
   while (list) {
     u64 *next = previous(*link_of(list));
-    *link_of(list) = CONSTANT;
-    *size_of(list) = (u64)h->frozen;
+    *link_of(list) = (u64)h->frozen | CONSTANT;
     h->frozen = list;
     list = next;
   }

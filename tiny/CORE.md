@@ -390,7 +390,7 @@ value. [Simpler clauses](src/front/patterns.rs) compile directly to branches.
 
 A range travels as its exclusive bound through inferred calls. A concrete
 list parameter can require materializing the elements. Other numeric
-lists use a length and one machine word per element. The checker builds
+lists use a length and one [item](#item-sizes) per element. The checker builds
 loops for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
 `running_fold`, `flat_map`, `map_with_state`, `count`, `find_index`, `any`,
 `all`, `try_fold` and `times`. A fold over zipped lists stops at the shorter
@@ -463,7 +463,7 @@ still cross branches and loop edges by pointer.
 A list of records stores one pointer per element. Numeric, Boolean and
 record lists nest up to four levels. Each level has the same sequence
 of type tags, so adding or removing one level takes a fixed offset.
-Boolean lists use one word per element and share the ordinary list operations.
+Boolean lists use one byte per element and share the ordinary list operations.
 The checker stores a list's known length and any constraint on its leaf
 type together, keyed by SSA value. A record needs per-field constraints
 only while its types are open.
@@ -573,6 +573,17 @@ reuse free slots. Short arrays round up to a power of two including the
 header. Larger arrays use separate mappings and can reuse one of the
 same size. The [collector](#collecting-garbage) frees what loops leave
 behind.
+
+### Item sizes
+
+A `Bool` in a list takes one byte and any other item takes a word. The size
+comes from the [representation](src/ssa.rs) of the list, so the runtime has
+one routine for each list operation. The compiler passes the item size as its
+last argument.
+
+Every allocation keeps its size next to its length. When that many words
+wouldn't fit, the items are smaller than a word and can't be pointers, so the
+collector skips them.
 
 ### Dropping the start of a list
 

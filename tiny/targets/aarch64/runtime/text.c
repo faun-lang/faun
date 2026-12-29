@@ -1,7 +1,7 @@
 // Text is a list with a byte in each word.
 
 static u64 *text_of(Heap *h, const u8 *bytes, u64 count) {
-  u64 *text = array(h, count);
+  u64 *text = array(h, count, 8);
   for (u64 i = 0; i < count; i++) text[i + 1] = bytes[i];
   return text;
 }
@@ -146,7 +146,7 @@ ROUTINE u64 *from_ascii(Heap *h, u64 *bytes, u64 *fallback) {
 }
 
 ROUTINE u64 *hex_text(Heap *h, u64 *bytes) {
-  u64 *text = array(h, 2 * *bytes);
+  u64 *text = array(h, 2 * *bytes, 8);
   for (u64 i = 1; i <= *bytes; i++) {
     for (int low = 0; low < 2; low++) {
       u64 digit = (low ? bytes[i] : bytes[i] >> 4) & 15;
@@ -158,7 +158,7 @@ ROUTINE u64 *hex_text(Heap *h, u64 *bytes) {
 
 // Split from left to right. Keep empty parts, including the last.
 ROUTINE u64 *split_text(Heap *h, u64 *text, u64 *separator) {
-  u64 n = *text, m = *separator, *parts = array(h, n + 1);
+  u64 n = *text, m = *separator, *parts = array(h, n + 1, 8);
   *parts = 0;
   for (u64 start = 0, at = 0;; at++) {
     int more = m && at + m <= n;
@@ -169,7 +169,7 @@ ROUTINE u64 *split_text(Heap *h, u64 *text, u64 *separator) {
     } else {
       at = n;
     }
-    u64 *part = copy_range(h, text + 1 + start, at - start);
+    u64 *part = copy_range(h, text + 1 + start, at - start, 8);
     parts[++*parts] = (u64)part;
     if (!more) return parts;
     start = at + m;
@@ -205,7 +205,7 @@ static inline u64 character(const u64 *text, u64 left) {
 
 // Returns 0 at the end of the input and -1 for a line that isn't UTF-8.
 ROUTINE u64 read_line(Heap *h, Input *input) {
-  u64 *line = array(h, 0);
+  u64 *line = array(h, 0, 8);
   while (1) {
     if (input->next == input->end) {
       i64 n = read_input(input->bytes, sizeof input->bytes);
@@ -224,7 +224,7 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
       if (*line && line[*line] == '\r') --*line;
       break;
     }
-    line = append(h, line, byte, 0);
+    line = append(h, line, byte, 0, 8);
   }
   for (u64 i = 1; i <= *line;) {
     u64 size = character(line + i, *line + 1 - i);

@@ -76,7 +76,11 @@ macro_rules! require {
 /// such lists.
 fn fits(actual: Ty, expected: Ty) -> bool {
     if let (Some((a, m)), Some((b, n))) = (layers(actual), layers(expected)) {
-        return m == n && (a == b || a == NUMS || b == NUMS || tuples(a - STRIDE, b - STRIDE));
+        return m == n
+            && (a == b
+                || a == NUMS && b != FLAGS
+                || b == NUMS && a != FLAGS
+                || tuples(a - STRIDE, b - STRIDE));
     }
     let layout = |t| match payload(t).unwrap_or(t) {
         INT | NAT | RANGE => NAT,
@@ -115,7 +119,7 @@ fn layers(t: Ty) -> Option<(Ty, Ty)> {
     let (t, n) = inner(t)?;
     let t = match t {
         INTS | NATS => NATS,
-        BYTES..=LONGS | FLAGS => LONGS,
+        BYTES..=LONGS => LONGS,
         t => t,
     };
     Some((t, n))
