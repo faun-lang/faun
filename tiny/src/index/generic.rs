@@ -22,6 +22,7 @@ struct Body<'a, 'b> {
     tree: &'b Tree,
     locals: Vec<(&'a str, Type)>,
     def: Def,
+    depth: u32,
 }
 
 impl Index<'_> {
@@ -37,6 +38,7 @@ impl Index<'_> {
             tree,
             locals: vec![],
             def: Def::default(),
+            depth: 0,
         };
         for &(def, c) in signed {
             body.def = def;
@@ -91,6 +93,19 @@ impl Body<'_, '_> {
         let tree = self.tree;
         match tree[pat] {
             Pattern::Bind(n) => self.locals.push((n.text(self.file.source), t)),
+            Pattern::As { name, pattern, .. } => {
+                self.locals.push((name.text(self.file.source), t));
+                self.bind(pattern, t)?;
+            }
+            Pattern::Paren { pattern, .. } => self.bind(pattern, t)?,
+            Pattern::List { .. }
+            | Pattern::Tuple { .. }
+            | Pattern::Constructor { .. }
+            | Pattern::Number { .. }
+                if matches!(t, Variable(_, false)) =>
+            {
+                return Err("cannot match a type variable against a concrete pattern");
+            }
             Pattern::List { elements, rest, .. } => {
                 for &p in &tree[elements] {
                     self.bind(p, self.item(t).unwrap_or(UNKNOWN))?;
@@ -157,11 +172,11 @@ impl Body<'_, '_> {
         }
     }
 
-    fn fit(&self, t: Type, actual: Type, mut args: Option<&mut Vec<Type>>) -> Check<()> {
-        if t == UNKNOWN || actual == UNKNOWN {
+    fn fit(&self, expected: Type, actual: Type, mut args: Option<&mut Vec<Type>>) -> Check<()> {
+        if expected == UNKNOWN || actual == UNKNOWN {
             return Ok(());
         }
-        if let Variable(i, false) = t
+        if let Variable(i, false) = expected
             && let Some(args) = args
         {
             let i = usize::from(i);
@@ -173,22 +188,22 @@ impl Body<'_, '_> {
             }
             return self.fit(prev, actual, None);
         }
-        if let (Some(a), Some(b)) = (self.item(t), self.item(actual)) {
+        if let (Some(a), Some(b)) = (self.item(expected), self.item(actual)) {
             return self.fit(a, b, args);
         }
-        if let (Applied(a, n), Applied(b, m)) = (t, actual) {
-            let all = self.file.all_types();
-            let (left, xs) = all.applied(a, n);
-            let (right, ys) = all.applied(b, m);
-            if left == right {
-                for (&x, &y) in xs.iter().zip(ys) {
-                    self.fit(x, y, args.as_deref_mut())?;
+        let types = &self.file.signatures;
+        match (expected, actual) {
+            (Applied(a, n), Applied(b, m)) | (Callback(a, n), Callback(b, m)) => {
+                if n != m || matches!(expected, Applied(..)) && types[wide(a)] != types[wide(b)] {
+                    return Err(WRONG);
+                }
+                // An application starts with the constructor. A callback ends with the result.
+                for i in 0..=usize::from(n) {
+                    self.fit(types[wide(a) + i], types[wide(b) + i], args.as_deref_mut())?;
                 }
             }
-            return Ok(());
-        }
-        if t != actual && matches!((t, actual), (Variable(..), _) | (_, Variable(..))) {
-            return Err(WRONG);
+            (Variable(..), _) | (_, Variable(..)) if expected != actual => return Err(WRONG),
+            _ => (),
         }
         Ok(())
     }
@@ -216,6 +231,16 @@ impl Body<'_, '_> {
     }
 
     fn expr(&mut self, id: ExprId) -> Check<Type> {
+        if self.depth == faun_syntax::DEEPEST {
+            return Err("expression nested too deeply");
+        }
+        self.depth += 1;
+        let t = self.expression(id);
+        self.depth -= 1;
+        t
+    }
+
+    fn expression(&mut self, id: ExprId) -> Check<Type> {
         let tree = self.tree;
         Ok(match tree[tree.bare(id)].kind {
             E::Name(n) => self.lookup(n.text(self.file.source)),
@@ -254,6 +279,13 @@ impl Body<'_, '_> {
     fn method(&mut self, v: ExprId, name: &str, args: &[ExprId]) -> Check<Type> {
         let t = self.expr(v)?;
         self.require(t, name)?;
+        if let E::Name(n) = self.tree[self.tree.bare(v)].kind
+            && let Some(names) = self.file.bounded(self.def)
+            && let Some(i) = names.iter().position(|&s| s == n.text(self.file.source))
+            && let Ok(i) = u16::try_from(i)
+        {
+            self.require(Variable(i, false), name)?;
+        }
         for &id in args {
             self.expr(id)?;
         }
@@ -309,17 +341,23 @@ impl Body<'_, '_> {
         Ok(t)
     }
 
+    fn callback(&mut self, at: u32, n: u16, args: &[ExprId]) -> Check<Type> {
+        if usize::from(n) != args.len() {
+            return Err("wrong generic callback argument");
+        }
+        for (i, &arg) in args.iter().enumerate() {
+            self.expect(arg, self.file.signatures[wide(at) + i])
+                .map_err(|_| "wrong generic callback argument")?;
+        }
+        Ok(self.file.signatures[wide(at) + args.len()])
+    }
+
     fn call(&mut self, f: ExprId, args: &[ExprId]) -> Check<Type> {
         let tree = self.tree;
-        if let Callback(at, n) = self.expr(f)? {
-            if usize::from(n) != args.len() {
-                return Err("wrong generic callback argument");
-            }
-            for (i, &arg) in args.iter().enumerate() {
-                self.expect(arg, self.file.signatures[wide(at) + i])
-                    .map_err(|_| "wrong generic callback argument")?;
-            }
-            return Ok(self.file.signatures[wide(at) + args.len()]);
+        match self.expr(f)? {
+            Callback(at, n) => return self.callback(at, n, args),
+            Variable(..) => return Err("expected a function"),
+            _ => (),
         }
         let E::Name(name) = tree[tree.bare(f)].kind else {
             return Ok(UNKNOWN);
@@ -332,6 +370,11 @@ impl Body<'_, '_> {
             .and_then(|id| self.file.defs.get(id.index().checked_sub(self.file.base)?))
             .copied();
         let ctor = self.file.constructors.iter().position(|c| c.name == name);
+        if def.is_some_and(|d| d.arity() != args.len())
+            || ctor.is_some_and(|j| self.file.constructors[j].fields.len() != args.len())
+        {
+            return Err("wrong number of arguments");
+        }
         let mut types = Vec::new();
         for (i, &e) in args.iter().enumerate() {
             let t = self.expr(e)?;

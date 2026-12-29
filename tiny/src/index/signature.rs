@@ -548,6 +548,16 @@ impl<'a> Index<'a> {
             .push((a.name.text(self.source), alias.members));
     }
 
+    fn alias_bounds(&self, name: &str) -> &[Bound<'a>] {
+        if let Some((_, b)) = self.constraints.iter().find(|a| a.0 == name) {
+            return b;
+        }
+        crate::standard::BOUNDS
+            .iter()
+            .find(|a| a.0 == name)
+            .map_or(&[], |a| a.1)
+    }
+
     /// Expand local aliases as the index reads the signature.
     fn requirements(
         &self,
@@ -578,10 +588,7 @@ impl<'a> Index<'a> {
                     name, arguments, ..
                 } => {
                     let name = name.text(self.source);
-                    let Some((_, bounds)) = self.constraints.iter().find(|a| a.0 == name) else {
-                        continue;
-                    };
-                    for b in bounds {
+                    for b in self.alias_bounds(name) {
                         if let Some(&id) = tree[arguments].get(b.variable)
                             && let Some((var, _)) = named(self.source, tree[id])
                         {

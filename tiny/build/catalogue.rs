@@ -462,6 +462,46 @@ fn definitions_and_rules(files: &[File]) -> (Vec<Row<'_>>, Rules<'_>) {
     (rows, rules)
 }
 
+/// Keep the prelude's member requirements even though packed code omits them.
+fn bounds(out: &mut String, files: &[File]) {
+    let f = files
+        .iter()
+        .find(|f| f.module == "bounds")
+        .expect("library bounds");
+    let tree = &f.ast.tree;
+    out.push_str("pub(crate) const BOUNDS: &[(&str, &[crate::index::Bound<'static>])] = &[");
+    for item in &f.ast.items {
+        let Item::Constraints(alias) = item else {
+            continue;
+        };
+        write!(out, "({:?}, &[", alias.name.text(&f.text)).unwrap();
+        for c in &tree[alias.constraints] {
+            let faun_syntax::ast::Constraint::Member {
+                variable,
+                member,
+                ty,
+                ..
+            } = c
+            else {
+                continue;
+            };
+            let i = tree[alias.parameters]
+                .iter()
+                .position(|p| p.text(&f.text) == variable.text(&f.text))
+                .unwrap();
+            write!(
+                out,
+                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}}},",
+                member.text(&f.text),
+                ty.parameters.len()
+            )
+            .unwrap();
+        }
+        out.push_str("]),");
+    }
+    out.push_str("];\n");
+}
+
 pub(crate) fn generate() {
     println!("cargo:rerun-if-changed=../library");
     println!("cargo:rerun-if-changed=library");
@@ -488,6 +528,7 @@ pub(crate) fn generate() {
         shapes.len()
     )
     .unwrap();
+    bounds(&mut source, &files);
     packed::write(&mut source, &files, &float_text());
     source.push_str("pub(crate) mod ty {\n");
     for role in [
