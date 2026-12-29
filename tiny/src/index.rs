@@ -343,7 +343,7 @@ impl Lambdas {
 }
 
 // Walk back over the parameter list, including constructor patterns.
-fn head(tokens: &[Token], guard: bool) -> Option<Def> {
+fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
     let mut d = Def::new(0, 0, 1);
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
@@ -354,10 +354,12 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 depth += 1;
             }
             Star | Colon if depth > 1 => (),
-            // A list with several items, or with a tuple in it.
-            Comma if depth > 1 => {
-                let several = !matches!(tokens[i + 1].kind, Star | RBracket);
-                d.patterns |= u8::from(several && d.matched()) * CASES;
+            TypeIdent if depth > 0 => {
+                use crate::standard::ty::{ERROR, FALSE, OK, SUCC, TRUE};
+                d.patterns |= match token.text(source) {
+                    TRUE | FALSE | OK | ERROR | SUCC => MATCHED,
+                    _ => CASES,
+                };
             }
             Number | KwIs if depth > 0 => d.patterns |= MATCHED,
             CallParen if depth == 1 => {
@@ -375,10 +377,9 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 d.arity = d.arity.checked_add(1)?;
             }
             LBrace | LBracket | CallParen | LParen if depth > 1 => {
-                d.patterns |= u8::from(token.kind == LParen && d.matched()) * CASES;
                 depth -= 1;
             }
-            Ident | TypeIdent | Wild | Comma if depth > 0 => {}
+            Ident | Wild | Comma if depth > 0 => {}
             _ => break,
         }
     }
@@ -463,17 +464,13 @@ impl<'a> Index<'a> {
         guarded: bool,
     ) -> Option<bool> {
         let guard = self.tokens[i].kind == KwIf;
-        let Some(d) = head(&self.tokens[..i], guard) else {
+        let Some(d) = head(&self.tokens[..i], self.source, guard) else {
             // A parenthesized type before an arrow has no clause head.
             return (guard || signature.is_some()).then_some(guarded);
         };
         self.declare(d, signature.take(), guarded || d.matched())
             .ok()?;
-        if d.matched()
-            || self.tokens[d.start()..i]
-                .iter()
-                .any(|t| t.kind == TypeIdent)
-        {
+        if d.matched() {
             self.defs.last_mut()?.end = 0;
         }
         Some(guard)
@@ -960,7 +957,7 @@ impl<'a> Index<'a> {
         if let Some(prev) = self.defs.last_mut() {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
             {
-                let more = continues || scan && prev.matched();
+                let more = continues || scan && (prev.matched() || prev.cases());
                 if signature.is_some() || prev.arity != d.arity || !more {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
