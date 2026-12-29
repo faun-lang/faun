@@ -306,11 +306,10 @@ Both `Nat.distance` and `Nat.gcd` use their ordinary Faun definitions. The
 build does not type check or compile the entire library, so the checker may
 not support every definition in it.
 
-The general clause path supports empty, singleton, head and suffix
-list patterns, wildcards, Boolean tags, zero and successor. A nonzero
-integer literal needs an irrefutable fallback. It tracks coverage for up to six
-argument positions. List patterns can project several arguments after
-testing their lengths. Constructing a nonempty list copies words. Taking a
+The [matcher](src/front/cases.rs) tests a list's length before reading its
+items. For example, [first_literal.fn](tests/programs/patterns/first_literal.fn)
+matches `[0, *]` even when no earlier clause rules out the empty list.
+Constructing a nonempty list copies words. Taking a
 tail copies them only if [something else needs the
 list](#dropping-the-start-of-a-list).
 
@@ -380,10 +379,6 @@ layout loses the information needed to distinguish two such failures.
 The checker can still accept an error with a field of the wrong type or
 a tag that another signature declares. It checks the name and number of
 fields without tracking the set of errors for each result.
-
-Clauses with ranges, strings, several list elements or alternatives use the
-[general matcher](src/front/cases.rs), which also checks that they cover every
-value. [Simpler clauses](src/front/patterns.rs) compile directly to branches.
 
 ### Arrays and fold state
 
@@ -618,8 +613,8 @@ image towards the start. A forward jump therefore knows its distance and
 can be short. Only jumps back and calls to unfinished functions need
 patching.
 
-Both targets share the [block walk](targets/flow.rs) and
-[register allocator](targets/homes.rs). The first
+Both targets share the [block walk](targets/flow.rs),
+[instruction selector](targets/select.rs) and [register allocator](targets/homes.rs). The first
 use it meets is the last to run, so it takes a free register there and
 frees it at the definition. A pure instruction whose result nobody has
 used yet is skipped. When no register is free the value gets a stack slot.

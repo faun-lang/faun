@@ -83,11 +83,8 @@ impl<'a> Front<'a, '_> {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
-        if d.cases() {
+        if d.cases() || d.matched() {
             return self.cases(d.end());
-        }
-        if d.matched() {
-            return self.matching(d.end(), u64::MAX);
         }
         self.params()?;
         self.body(d.end(), EXPR_DEPTH)
@@ -193,7 +190,7 @@ impl<'a> Front<'a, '_> {
         let result = if self.eat(Arrow).is_some() {
             self.expr(EXPR_DEPTH)?
         } else {
-            self.guards(limit, end, 0)?
+            self.guards(limit, end)?
         };
         (self.frame.at == end).then_some(result)
     }
@@ -563,7 +560,7 @@ impl<'a> Front<'a, '_> {
         self.expression(limit, false)
     }
 
-    pub(super) fn guards(&mut self, limit: u16, end: usize, remaining: u64) -> Option<Value> {
+    pub(super) fn guards(&mut self, limit: u16, end: usize) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.eat(KwIf)?;
         let (base, known) = (self.locals.len(), self.known.len());
@@ -582,19 +579,15 @@ impl<'a> Front<'a, '_> {
         let b = if early {
             self.lines(next)?
         } else if self.kind() == KwIf {
-            self.guards(next, end, remaining)?
+            self.guards(next, end)?
         } else if self.eat(KwElse).is_some() {
             self.branch(next)?
         } else if self.frame.at < end {
             // The next clause binds its own names to the same parameters.
             self.expect([Ident, CallParen])?;
             self.locals.truncate(self.frame.base);
-            if remaining != 0 {
-                self.matching(end, remaining)?
-            } else {
-                self.params()?;
-                self.body(end, next)?
-            }
+            self.params()?;
+            self.body(end, next)?
         } else {
             return self.types.fail("missing else or final clause");
         };
@@ -1231,7 +1224,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
 
     #[inline]
     fn conditional(&mut self) -> Result<Value, ()> {
-        self.front.guards(self.next, 0, 0).ok_or(())
+        self.front.guards(self.next, 0).ok_or(())
     }
 
     fn is_pattern(&mut self, v: Value) -> Result<Value, ()> {

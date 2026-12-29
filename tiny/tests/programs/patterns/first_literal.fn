@@ -1,0 +1,7 @@
+# run: 0, 1, 2, 14
+head([0, *]) -> 1
+head(_) -> 2
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${head([])} ${head([n])} ${head([n, 0])}"
+))
