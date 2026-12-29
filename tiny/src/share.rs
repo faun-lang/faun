@@ -258,6 +258,7 @@ struct Group {
 enum Use {
     Jump,
     Give,
+    Update,
     Return,
 }
 
@@ -549,33 +550,55 @@ impl<'p, 's> Scan<'p, 's> {
 
     /// Give the caller's last use to the new owner. If the program
     /// keeps a field of that value, the field itself becomes shared.
-    fn consume(&mut self, v: Val, how: Use) -> (bool, usize) {
+    fn give(&mut self, at: usize, v: Val, how: Use) -> bool {
+        if v == Val::NONE || !self.tracked(v) {
+            return false;
+        }
         self.consumed |= how != Use::Jump;
+        let start = self.found.edits.len();
+        let moves = self.take(at, v, how);
+        if moves {
+            self.moved(v);
+        } else if how == Use::Update {
+            // The copy leaves the old list and its items alone.
+            self.found.edits.truncate(start);
+        } else {
+            self.share(at, v, Val::NONE);
+        }
+        self.borrow(v);
+        moves
+    }
+
+    fn take(&mut self, at: usize, v: Val, how: Use) -> bool {
         let (root, depth, item, replaced) = self.path(v);
-        let inside = self.found.saved.len();
-        let mut shared = self.live.places.0.iter().any(|&x| {
-            let (other, level, ..) = self.path(x);
-            root == other && self.overlaps(v, x, depth, level)
-        });
-        for &x in &self.live.values.0 {
+        let mut shared = self.found.groups[root.index() / 64].foreign & root.bit() != 0
+            || self.live.places.0.iter().any(|&x| {
+                let (other, level, ..) = self.path(x);
+                root == other && self.overlaps(v, x, depth, level)
+            });
+        for i in 0..self.live.values.0.len() {
+            if how == Use::Update && shared {
+                return false;
+            }
+            let x = self.live.values.0[i];
             let (other, level, ..) = self.path(x);
             if root == other && x != replaced && self.overlaps(v, x, depth, level) {
                 shared |= depth >= level;
                 if depth <= level && v != x {
-                    self.found.saved.push(x);
+                    self.share(at, x, Val::NONE);
                 }
             }
         }
-        if shared || self.found.groups[root.index() / 64].foreign & root.bit() != 0 {
-            return (false, inside);
+        if shared {
+            return false;
         }
         if root.index() >= self.ssa.arity() {
-            return (true, inside);
+            return true;
         }
         if !item && (how != Use::Return || v == root) && root.index() < 128 {
             self.mask |= 1 << root.index();
         }
-        (self.takes(root.index()), inside)
+        self.takes(root.index())
     }
 
     const fn takes(&mut self, i: usize) -> bool {
@@ -584,28 +607,6 @@ impl<'p, 's> Scan<'p, 's> {
             self.kept |= 1 << i;
         }
         taken
-    }
-
-    /// Give a value to another owner.
-    fn give(&mut self, at: usize, v: Val, how: Use) {
-        if v == Val::NONE || !self.tracked(v) {
-            return;
-        }
-        let (moves, inside) = self.consume(v, how);
-        if moves {
-            self.moved(v);
-        } else {
-            self.share(at, v, Val::NONE);
-        }
-        self.share_inside(at, inside);
-        self.live.values.insert(v);
-    }
-
-    fn share_inside(&mut self, at: usize, start: usize) {
-        for i in start..self.found.saved.len() {
-            self.share(at, self.found.saved[i], Val::NONE);
-        }
-        self.found.saved.truncate(start);
     }
 
     /// Mark a value, or mark it if `parent` is marked.
@@ -691,7 +692,7 @@ impl<'p, 's> Scan<'p, 's> {
                 } else {
                     Host::Trim
                 };
-                if self.update(j, list) {
+                if self.give(j, list, Use::Update) {
                     self.found.edits.push((j, (v, Inst::Host(op, args))));
                 }
                 return;
@@ -738,7 +739,7 @@ impl<'p, 's> Scan<'p, 's> {
         if op != Host::Swap {
             self.give(j, a[a.len() - 2], Use::Give);
         }
-        let moves = self.update(j, list);
+        let moves = self.give(j, list, Use::Update);
         if moves && op == Host::SetWord {
             self.live.hole = Some((list, self.ssa.args(args)[1]));
         }
@@ -750,21 +751,6 @@ impl<'p, 's> Scan<'p, 's> {
         let flag = code.iter_mut().rev().find(|c| c.0 == flag).unwrap();
         debug_assert!(matches!(flag.1, Inst::Num(_)));
         flag.1 = Inst::Num(mode);
-    }
-
-    fn update(&mut self, j: usize, list: Val) -> bool {
-        if !self.tracked(list) {
-            return false;
-        }
-        let (moves, inside) = self.consume(list, Use::Give);
-        if moves {
-            self.moved(list);
-            self.share_inside(j, inside);
-        } else {
-            self.found.saved.truncate(inside);
-        }
-        self.borrow(list);
-        moves
     }
 }
 
