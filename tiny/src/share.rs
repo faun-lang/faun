@@ -9,7 +9,7 @@ use crate::{
     Emitter,
     check::{EMPTY, END_RECORD, INTS, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     front::loops::item,
-    ssa::{Args, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide},
 };
 use std::ops::Range;
 
@@ -461,29 +461,36 @@ impl<'p, 's> Scan<'p, 's> {
                         .retain(|&v| !block.params.contains(&narrow(self.path(v).0.index())));
                     self.live.places = places;
                 }
-                self.found.before[i].0 = self.live.save(&mut self.found.saved);
+                // The yes arm has only one predecessor, the branch just before it.
+                if !matches!(self.ssa.blocks[i - 1].end, End::Branch(..)) {
+                    self.found.before[i].0 = self.live.save(&mut self.found.saved);
+                }
             }
         }
     }
 
     fn after(&mut self, i: usize, end: End, at: usize) {
-        self.live.clear();
-        let merge = |live: &mut Live, b: BlockId| {
-            live.merge(&self.found.before[b.index()].0, &self.found.saved);
-        };
+        // The next block is the yes arm, the loop exit, or a common
+        // destination of several jumps. Its live inputs are already here.
         match end {
-            End::Return(args) => self.give_all(at, args, Use::Return),
+            End::Return(args) => {
+                self.live.clear();
+                self.give_all(at, args, Use::Return);
+            }
             End::Branch(_, yes, no) => {
-                merge(&mut self.live, yes);
-                merge(&mut self.live, no);
+                debug_assert_eq!(yes.index(), i + 1);
+                self.live
+                    .merge(&self.found.before[no.index()].0, &self.found.saved);
             }
             End::Jump(to, args) => {
-                if to.index() > i {
-                    merge(&mut self.live, to);
-                } else {
+                if to.index() <= i {
                     let mut live = std::mem::take(&mut self.live);
                     self.repeated(&mut live, to.index(), i);
                     self.live = live;
+                } else if to.index() != i + 1 {
+                    self.live.clear();
+                    self.live
+                        .merge(&self.found.before[to.index()].0, &self.found.saved);
                 }
                 self.give_all(at, args, Use::Jump);
             }
@@ -493,9 +500,6 @@ impl<'p, 's> Scan<'p, 's> {
     /// What the next iteration of a loop needs from outside it, and what the
     /// code after the loop needs.
     fn repeated(&self, live: &mut Live, header: usize, last: usize) {
-        if let End::Branch(_, _, done) = self.ssa.blocks[header].end {
-            live.merge(&self.found.before[done.index()].0, &self.found.saved);
-        }
         live.hole = None;
         // Every iteration defines the values of the loop again.
         let first = wide(self.ssa.blocks[header].params.start);
