@@ -80,3 +80,8 @@ f(r) -> {a: .add(1), c: 2}
 main!(h) -> h.exit!(U8.wrap(f({a: 1, c: 2}).c))
 R = {a: Nat, c: Nat}
 f(r) -> {a: .add(1) * 2, *r}
+
+# error: invalid or unsupported expression at main.fn:3:35
+main!(h) -> h.exit!(U8.wrap(f({q: {p: {x: 1}}}).q.p.x))
+P = {x: Nat} Q = {p: P} R = {q: Q}
+f(r) -> {q.p: {x: 2}, q.p.x: 3, *r}
