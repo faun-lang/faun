@@ -214,6 +214,20 @@ impl<'a> Parser<'a> {
         (p, 0)
     }
     fn call(&mut self, name: &'a str) -> u8 {
+        // Fold the address before computing the value to store.
+        if let Some(size) = width(name) {
+            let p = self.expr(0);
+            let (a, n) = self.address(p);
+            if name.starts_with("load") {
+                self.need(")");
+                return self.emit(Op::Load(size), a, 0, n);
+            }
+            self.need(",");
+            let x = self.expr(0);
+            self.need(")");
+            self.code.push(Step(Op::Store(size), 0, a, x, n));
+            return 0;
+        }
         let mut args = vec![];
         while !self.eat(")") {
             args.push(self.expr(0));
@@ -226,15 +240,6 @@ impl<'a> Parser<'a> {
             ("stack", [size]) => {
                 self.stack += (i32::try_from(self.literal(*size).unwrap()).unwrap() + 7) & !7;
                 self.emit(Op::Stack, 0, 0, self.stack)
-            }
-            ("load" | "load8" | "load16" | "load32", [p]) => {
-                let (a, n) = self.address(*p);
-                self.emit(Op::Load(width(name)), a, 0, n)
-            }
-            ("store" | "store8" | "store16" | "store32", [p, x]) => {
-                let (a, n) = self.address(*p);
-                self.code.push(Step(Op::Store(width(name)), 0, a, *x, n));
-                0
             }
             ("second", []) => self.emit(Op::Second, 0, 0, 0),
             ("clz", [x]) => self.emit(Op::Clz, *x, 0, 0),
@@ -482,15 +487,13 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn width(s: &str) -> u8 {
-    if s.ends_with('8') {
-        1
-    } else if s.ends_with("16") {
-        2
-    } else if s.ends_with("32") {
-        4
-    } else {
-        8
+fn width(s: &str) -> Option<u8> {
+    match s {
+        "load" | "store" => Some(8),
+        "load8" | "store8" => Some(1),
+        "load16" | "store16" => Some(2),
+        "load32" | "store32" => Some(4),
+        _ => None,
     }
 }
 fn number(s: &str) -> u64 {
