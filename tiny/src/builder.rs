@@ -101,6 +101,13 @@ impl Builder {
         self.start();
     }
 
+    /// A concrete argument can settle a receiver even if we drop the call.
+    pub(crate) fn fixed(&mut self, v: Val) {
+        if self.inferred {
+            self.equal.push((v, Val::NONE));
+        }
+    }
+
     /// Take the values so far as the entry block's parameters.
     pub(crate) fn entry(&mut self) -> usize {
         let arity = self.ssa.repr.len();
@@ -471,6 +478,8 @@ impl Builder {
         }));
         ssa.code.truncate(mark);
         ssa.repr.truncate(ssa.repr.len() - values.len());
+        // A conversion can leave a type constraint on a folded literal.
+        self.equal.retain(|(v, _)| v.index() < ssa.repr.len());
         let end = narrow(ssa.literals.len());
         Some(self.bind(Inst::Literal(start, end), ty))
     }

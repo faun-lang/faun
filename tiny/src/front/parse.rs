@@ -604,9 +604,6 @@ impl<'a> Front<'a, '_> {
                     .join_record(test, (yes, x), (no, y), fields.iter().map(|f| f.1), ty);
             return Some((result, ty));
         }
-        if self.ssa.inferred {
-            self.ssa.equal.push((a.0, b.0));
-        }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         self.set_errors(id, errors);
         if matches!(ty, INTS..=END_LIST | EMPTY) {

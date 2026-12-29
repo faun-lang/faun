@@ -6,7 +6,7 @@ use crate::check::{
     TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
     variable,
 };
-use crate::ssa::{Bin, BlockId, Host, Inst, Repr, Val};
+use crate::ssa::{Bin, Block, BlockId, End, Host, Inst, Repr, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
 use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
@@ -179,9 +179,13 @@ impl Front<'_, '_> {
         Some(self.ssa.join_record(missing, yes, no, types, ty))
     }
 
-    fn index(&mut self, next: u16) -> Option<Val> {
+    fn index(&mut self, list: Val, next: u16) -> Option<Val> {
         let mark = self.ssa.mark();
-        let at = self.typed(NAT, next)?;
+        let at = self.expect_value(NAT, next)?;
+        // Only specialization knows the index type of an inferred member.
+        if list.index() >= self.frame.arity {
+            self.ssa.fixed(at);
+        }
         self.ssa.index(mark, at);
         Some(at)
     }
@@ -544,7 +548,7 @@ impl Front<'_, '_> {
     }
 
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
-        let at = self.index(next)?;
+        let at = self.index(v, next)?;
         self.eat(Comma)?;
         if matches!(t, RECORDS..=END_RECORDS)
             && let Some(item) = self.item(v, t)
@@ -759,7 +763,7 @@ impl Front<'_, '_> {
             }
             // An index in a range is also the element there.
             _ if t == RANGE => self.typed(NAT, next)?,
-            _ => self.index(next)?,
+            _ => self.index(v, next)?,
         };
         self.end_args()?;
         let tag = &self.frame.tokens[self.frame.at + 1];
@@ -1577,19 +1581,24 @@ impl Front<'_, '_> {
     fn receivers(&self) -> Vec<Val> {
         let ssa = self.ssa.ssa();
         let mut links = vec![Val::NONE; ssa.repr.len()];
-        for (i, x) in links[..self.frame.arity].iter_mut().enumerate() {
-            *x = Val::new(i);
+        for v in ssa.blocks.iter().flat_map(Block::params) {
+            links[v.index()] = v;
         }
         for &(v, inst) in &ssa.code {
             match inst {
-                Inst::Num(_) | Inst::Numeral(..)
+                Inst::Num(_) | Inst::Numeral(..) | Inst::Read(..)
                     if matches!(ssa.repr[v.index()], Repr::NUMERAL | Repr::PENDING) =>
                 {
                     links[v.index()] = v;
                 }
+                Inst::Length(list) if list.index() < self.frame.arity => links[v.index()] = v,
                 Inst::Binary(Bin::To | Bin::Shl | Bin::Shr | Bin::Sqrt, _, _) => (),
                 // The loop counter is a machine word even for n.times.
                 Inst::Binary(Bin::Lt, i, _) if ssa.repr[i.index()] == Repr::WORD => (),
+                // Counting adds a predicate to a word without equating them.
+                Inst::Binary(Bin::Add, x, y) if ssa.repr[y.index()] == Repr::BOOL => {
+                    links[v.index()] = x;
+                }
                 Inst::Binary(op, x, y) => {
                     let root = connect(&mut links, x, y);
                     if !op.compares() {
@@ -1597,6 +1606,13 @@ impl Front<'_, '_> {
                     }
                 }
                 _ => (),
+            }
+        }
+        for block in &ssa.blocks {
+            if let End::Jump(to, args) = block.end {
+                for (param, &arg) in ssa.blocks[to.index()].params().zip(ssa.args(args)) {
+                    connect(&mut links, param, arg);
+                }
             }
         }
         for &(x, y) in &self.ssa.equal {

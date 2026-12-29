@@ -452,13 +452,16 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<Val> {
+        let v = self.expect_value(ty, next)?;
+        self.ssa.fixed(v);
+        Some(v)
+    }
+
+    pub(super) fn expect_value(&mut self, ty: Ty, next: u16) -> Option<Val> {
         let v = self.expr(next)?;
         let (v, t) = self.like(v, ty)?;
         let t = self.settle((v, t), ty)?;
         self.types.argument(t, ty)?;
-        if self.ssa.inferred {
-            self.ssa.equal.push((v, Val::NONE));
-        }
         Some(v)
     }
 }

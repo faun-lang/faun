@@ -36,9 +36,32 @@ offset(n) -> (
   if n.times(True, |x| x) then n.times(9, |x| x) else 0
 )
 
+converted(n) -> (
+  _ = Nat.to_int(n)
+  if n.times(True, |x| x) then n.times(10, |x| x) else 0
+)
+
+through_branch(n, keep) -> (
+  _ = known(if keep then n else n + 1)
+  if n.times(True, |x| x) then n.times(11, |x| x) else 0
+)
+
+through_loop(n) -> (
+  _ = Nat.zero.times(n, |x| x + Nat.zero)
+  if n.times(True, |x| x) then n.times(12, |x| x) else 0
+)
+
+literals(n) -> (
+  _ = n.times(1, |x| x)
+  _ = n.times(U8.wrap(2), |x| x)
+  [Nat.to_int(1), Nat.to_int(2), Nat.to_int(3)]
+)
+
 main!(host) -> (
   host.println!("${named(1)} ${separate(1, 1)} ${fixed(1)}")
   host.println!("${called(1)} ${ranged(1)}")
   host.println!("${discarded(1)} ${listed(1)} ${joined(1, True)} ${offset(1)}")
+  host.println!("${converted(1)} ${through_branch(1, False)} ${through_loop(1)}")
+  host.println!("${literals(1).size()}")
   host.exit!(0)
 )

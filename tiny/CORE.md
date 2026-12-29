@@ -1092,11 +1092,12 @@ each call can choose its own state type.
 
 The [loop checker](src/front/loops.rs) waits until the end of the body
 because even a later call can fix the receiver type. It follows arithmetic
-in SSA only when two uses of a method have different state types. It
-keeps type equalities from joins, list items and calls that can disappear
-during construction. This check needs a specialization. In an unused
-body the index can still rule out a negative literal expression as the
-receiver of a method that requires a natural number.
+and jump arguments in SSA only when two uses of a method have different
+state types. It saves type equalities from list items, conversions and
+calls that can disappear during construction. This check needs a
+specialization. In an unused body the index can still rule out a negative
+literal expression as the receiver of a method that requires a natural
+number.
 
 A pattern in `if xs is [x, *] then x else fallback` binds `x` in the
 first branch. For `p & q`, names from a successful `p` are available in
