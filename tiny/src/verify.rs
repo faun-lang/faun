@@ -465,7 +465,7 @@ fn errors_join_before_the_result_type_is_known() {
 #[test]
 fn discard_only_the_call_in_the_wildcard_binding() {
     let text = "f : Nat -> Nat
-f(n) -> n + 1
+f(n) -> if n == 0 then 1 else f(n - 1)
 main!(h) -> (
   x = f(2)
   _ = x
@@ -477,6 +477,21 @@ main!(h) -> (
     program.function(main).unwrap();
     let calls = main.code.iter().filter(|c| matches!(c.1, Inst::Call(..)));
     assert_eq!(calls.count(), 1);
+}
+
+#[test]
+fn inline_a_tiny_function_without_its_record() {
+    let text = "Row = {a: Nat, b: Nat, c: Nat, d: Nat}
+row : Nat -> Row
+row(n) -> {a: n, b: 1, c: n, d: 0}
+first(row) -> row.a + row.b
+main!(h) -> h.exit!(U8.wrap(first(row(h.args!().size()))))";
+    let program = build("main.fn", text).unwrap();
+    assert_eq!(program.functions.len(), 1);
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let code = || main.blocks.iter().flat_map(|b| &main.code[b.range()]);
+    assert!(!code().any(|c| matches!(c.1, Inst::Call(..) | Inst::Record(..))));
 }
 
 #[test]
@@ -552,7 +567,7 @@ size(Empty) -> 0
 size(Node(a, b)) -> 1 + size(a) + size(b)
 main!(h) -> h.exit!(U8.wrap(size(Node(Empty, Empty))))",
         "size : (List(List(Nat)), Nat) -> Nat
-size(xs, i) -> xs.get(i).ok_or([]).size()
+size(xs, i) -> if i > 9 then size(xs, i - 1) else xs.get(i).ok_or([]).size()
 main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))",
         "Row = {items: List(Nat)}
 size : List(Row) -> Nat

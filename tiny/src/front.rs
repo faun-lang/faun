@@ -23,7 +23,7 @@ use super::check::{
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
     Emitter,
-    builder::{Builder, Resolution},
+    builder::{Bodies, Builder, Resolution},
     check::Ty,
     share::Program,
     ssa::{FunId, Val, narrow, wide},
@@ -87,6 +87,9 @@ struct ListFacts {
 }
 
 const EXPR_DEPTH: u16 = 512;
+/// A function with fewer tokens is checked before its caller goes on.
+const TINY: usize = 24;
+const CALLED: u32 = u32::MAX;
 const STARTED: u16 = 1 << 15;
 const READY: u16 = 1 << 14;
 const FORWARD: u16 = 1 << 9;
@@ -96,6 +99,9 @@ struct Instance {
     start: u32,
     result: Ty,
     count: u16,
+    /// Its place in `bodies` if calls can inline it, `CALLED` once a function
+    /// calls it, or zero.
+    body: u32,
     state: u16, // STARTED, READY, five bits for a forwarded callback, nine for extra variants
 }
 
@@ -195,6 +201,10 @@ struct Front<'a, 's> {
     /// Builders to use again, so that they keep their buffers.
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
+    /// Small functions, which are written only if a call can't inline them.
+    bodies: Bodies,
+    /// Storage for `Builder::inline`.
+    names: Vec<Val>,
     program: Program,
     emitter: &'s mut dyn Emitter,
 }
@@ -279,6 +289,8 @@ impl<'a, 's> Front<'a, 's> {
             ssa: Builder::default(),
             spare: vec![],
             deferred: vec![],
+            bodies: Bodies::default(),
+            names: vec![],
             program: Program::default(),
             emitter,
         }
@@ -530,6 +542,7 @@ impl<'a, 's> Front<'a, 's> {
             start: narrow(start),
             count: args.len().try_into().ok()?,
             result,
+            body: 0,
             state: if args.len() > 1 && d.signature == 0 {
                 Self::forward(file, d, args).unwrap_or(0)
             } else {
@@ -657,6 +670,23 @@ impl<'a, 's> Front<'a, 's> {
         }
     }
 
+    /// Keep a small function to inline it instead of writing it now.
+    fn keep(&mut self, id: usize) -> bool {
+        let instance = &self.instances[id];
+        if id == 0
+            || instance.body == CALLED
+            || instance.state & READY == 0
+            || !self.ssa.small()
+            || !self.ssa.decided(&mut self.types)
+            || self.ssa.resolve(&mut self.types, self.resolution).is_none()
+        {
+            return false;
+        }
+        self.bodies.push(self.ssa.ssa());
+        self.instances[id].body = narrow(self.bodies.len());
+        true
+    }
+
     /// Pass the end of a list back to the function as a position in it.
     fn walk(&mut self, id: usize) {
         let walker = self.instances.len();
@@ -664,6 +694,7 @@ impl<'a, 's> Front<'a, 's> {
         if let Some(caller) = caller {
             self.instances.push(Instance {
                 state: STARTED | READY,
+                body: CALLED,
                 ..self.instances[id]
             });
             self.emit(walker);
@@ -702,7 +733,9 @@ impl<'a, 's> Front<'a, 's> {
         if self.ssa.suffixes {
             self.walk(id);
         }
-        self.emit(id);
+        if !self.keep(id) {
+            self.emit(id);
+        }
         self.locals.truncate(self.frame.base);
         self.known.truncate(self.frame.known);
         self.members.truncate(members);

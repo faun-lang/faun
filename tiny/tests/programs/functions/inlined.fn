@@ -1,0 +1,37 @@
+# run: 0, 1, 2, 5
+Shape : [Dot, Line(Nat), Box(Nat, List(Nat))]
+Point = {x: Nat, y: Nat, name: Str, tags: List(Str)}
+
+second : Shape -> Nat
+second(Box(_, xs)) -> xs.size()
+second(_) -> 7
+
+size(Line(n)) -> n
+size(_) -> 1
+
+at(xs, i) -> xs.get(i).ok_or(0)
+point(x, y) -> {x: x, y: y, name: "p${x}", tags: ["a", "b"]}
+moved(p, n) -> {x: p.x + n, *p}
+swap((a, b)) -> (b, a)
+clamp(n, low, high) -> n.max(low).min(high)
+is_far(p) -> p.x > 3 & p.y < 9
+same(x) -> x
+twice : (Nat -> Nat, Nat) -> Nat
+twice(f, n) -> f(f(n))
+
+walk(n, sum) ->
+  if n == 0 then sum
+  else walk(n - 1, sum + clamp(at([4, 5, 6], n), 1, 5))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  shapes = [Dot, Line(n), Box(n, [n, n])].map(|shape| size(shape) * 10 + second(shape))
+  p = moved(point(n, 2), 2)
+  q = same(p)
+  (a, b) = swap((n, q.x))
+  kept = [p, q].map(.tags).map(.size()).sum()
+  sizes = "${second(Dot)} ${second(Line(n))} ${second(Box(1, [n]))} ${size(Line(n))}"
+  line = shapes.map(|x| "${x}").join(" ")
+  far = if is_far(p) then "far" else "near"
+  "${line} ${sizes} ${q.name} ${p.x} ${a} ${b} ${kept} ${far} ${twice(|x| x * 3 + n, n)} ${walk(n, 0)}"
+))

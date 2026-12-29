@@ -53,7 +53,7 @@ main!(host) -> host.run!(|{args}| (
 ))
 
 # error: expected a scalar value
-make(n) -> List.repeat(True, n)
+make(n) -> if n > 9 then make(n - 1) else List.repeat(True, n)
 main!(h) -> h.run!(|{args}| if make(1) == make(1) then "1" else "2")
 
 # error: expected a tuple at main.fn:3:62

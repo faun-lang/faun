@@ -1,6 +1,9 @@
 //! Build one function at a time. The builder owns everything that is still
 //! undecided. Passes and the back end read the finished [`Ssa`].
+mod inline;
 mod walk;
+
+pub(crate) use inline::Bodies;
 
 use crate::{
     check::{BOOL, LAST, NAT, NUM, SMALL, Ty, Types, U64, numerals},
@@ -126,6 +129,11 @@ impl Builder {
             self.open.pop();
         }
         Some(&mut self.ssa)
+    }
+
+    /// Whether every type is known, not only every representation.
+    pub(crate) fn decided(&self, types: &mut Types) -> bool {
+        self.open.iter().all(|&(_, t)| types.layout(t) <= LAST)
     }
 
     pub(crate) const fn ssa(&self) -> &Ssa {
@@ -298,6 +306,11 @@ impl Builder {
     pub(crate) fn record(&mut self, fields: impl IntoIterator<Item = Val>, ty: Ty) -> Val {
         let fields = self.ssa.arguments(fields);
         let value = self.value(ty);
+        self.place_record(value, fields);
+        value
+    }
+
+    fn place_record(&mut self, value: Val, fields: Args) {
         self.records.push(Record {
             value,
             fields,
@@ -305,7 +318,6 @@ impl Builder {
             at: narrow(self.ssa.code.len()),
             needed: false,
         });
-        value
     }
 
     // A call, jump, store or return can still need the address. Insert those

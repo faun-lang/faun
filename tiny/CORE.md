@@ -122,6 +122,25 @@ python3 tiny/fuzz.py target/release/faun target/release/tiny-core --seed 0 --cou
 CASES="$out/random" cargo test --release --locked -p faun-tiny verify::
 ```
 
+### Inlining small functions
+
+At a call of a function with fewer than 24 tokens, the checker reads the
+callee before it goes on with the caller, if the types of the arguments
+are known. If the callee's SSA turns out to be small and has no loop, the
+checker [keeps it](src/builder/inline.rs) instead of passing it to the
+target. Each later call appends a copy of its blocks to the caller. A kept
+function reaches the target only if something still has to call it.
+
+A field of a record that the caller has just made becomes the value that
+went into it. A record that `row(n) -> {a: n, b: n + 1}` returns needs no
+memory if the caller only reads its fields. The copy happens before the
+ownership walk, so the walk sees both functions as one.
+
+A small function has at most 8 blocks and instructions together, not
+counting numbers. Each copy goes through the ownership walk and the target
+again. Higher limits made programs a little faster, but building took over
+1% longer.
+
 ### Choosing which bodies to parse
 
 In Primes, the syntax parser reads the signature of `strike` because

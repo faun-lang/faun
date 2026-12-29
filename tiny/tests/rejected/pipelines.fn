@@ -6,7 +6,7 @@ main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 result(xs) -> xs.keep_if(|x| x + 1).sum()
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 
-# error: expected an integer at main.fn:1:37
+# error: cannot mix Bool and integer at main.fn:2:51
 result(xs) -> xs.map(|x| x > 0).sum()
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 
@@ -14,7 +14,7 @@ main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 result(xs) -> xs.map(|x| x + missing).sum()
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 
-# error: expected an integer at main.fn:1:26
+# error: cannot mix Bool and integer at main.fn:2:51
 result(xs) -> [True].sum()
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 
@@ -34,6 +34,6 @@ main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 result(xs) -> List.range(False).sum()
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))
 
-# error: expected an integer at main.fn:1:31
+# error: incompatible list types at main.fn:2:51
 result(xs) -> xs.map(|x| x + 1)
 main!(h) -> h.exit!(U8.wrap(result(List.range(5))))

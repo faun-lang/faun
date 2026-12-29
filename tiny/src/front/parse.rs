@@ -1,6 +1,6 @@
 use super::{
-    Arg, BOOL, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, Output, READY, Resolution,
-    STARTED, Value,
+    Arg, BOOL, CALLED, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, NUM, Output, READY, Resolution,
+    STARTED, TINY, Value,
     cases::{Checks, Failed},
 };
 use crate::standard::{Op, ty};
@@ -1054,10 +1054,23 @@ impl<'a> Front<'a, '_> {
             && args
                 .iter()
                 .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));
-        if (force || reader) && self.instances[id].state & STARTED == 0 {
+        if (force || reader || self.tiny(def, args)) && self.instances[id].state & STARTED == 0 {
             self.force(id)?;
         }
         self.invoke(id, t, base)
+    }
+
+    /// Whether a function is short enough to check before its caller goes on, so
+    /// that the call can be inlined.
+    fn tiny(&mut self, def: DefId, args: &[Arg]) -> bool {
+        let d = self.definition(def).1;
+        self.depth < 32
+            && d.end() - d.start() < TINY
+            && args.iter().all(|&arg| match arg {
+                Arg::Data(t) => self.types.root(t) <= LAST,
+                Arg::Pair(a, b) => self.types.root(a).max(self.types.root(b)) <= LAST,
+                Arg::Callback(_) => true,
+            })
     }
 
     pub(super) fn invoke(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
@@ -1109,19 +1122,62 @@ impl<'a> Front<'a, '_> {
             _ if matches!(t, PAIR | TRY_PAIR | TUPLE) => return None,
             _ => t,
         };
-        let v = self.ssa.call(id, &self.inputs[base..], first);
+        let length = match output {
+            Some(Output::List(super::Length::Parameter(i))) => {
+                self.length(self.inputs[base + i.index()])
+            }
+            Some(Output::List(n)) => Some(n),
+            _ => None,
+        };
+        let values = self.enter(id, base, first, t)?;
         self.inputs.truncate(base);
-        self.call_result(v, t, output)
+        if let Some(n) = length {
+            self.set_length(values[0], n);
+        }
+        self.call_result(values, t, output)
     }
 
-    fn call_result(&mut self, v: Val, t: Ty, output: Option<Output>) -> Option<Value> {
+    /// Inline a call or write it. Return its results.
+    fn enter(&mut self, id: usize, base: usize, first: Ty, t: Ty) -> Option<[Val; 3]> {
+        let args = &self.inputs[base..];
+        let body = self.instances[id].body;
+        if body != 0 && body != CALLED {
+            let body = self.bodies.get(wide(body));
+            if !self.traced(id) {
+                return Some(self.ssa.inline(body, args, &mut self.names));
+            }
+            self.program.add(id, &mut body.ssa(), self.emitter);
+        }
+        self.instances[id].body = CALLED;
+        let mut values = [self.ssa.call(id, args, first); 3];
+        match self.aggregates.get(&id).and_then(|a| a.output) {
+            Some(Output::Pair(_, y)) => values[1] = self.ssa.bind(Inst::Second, y),
+            Some(Output::Record(_)) => {
+                let fields = self.fields(t)?[1..].iter();
+                for (i, (&(_, ty), read)) in fields.zip([Inst::Second, Inst::Third]).enumerate() {
+                    values[i + 1] = self.ssa.bind(read, ty);
+                }
+            }
+            _ => {}
+        }
+        Some(values)
+    }
+
+    /// Whether the signature of this function names what a callback returns. The
+    /// check of that looks for the call.
+    fn traced(&self, id: usize) -> bool {
+        let current = &self.instances[self.frame.id];
+        let callback = Arg::Callback(self.instances[id].def);
+        self.args[current.args()].contains(&callback)
+            && self.definition(current.def).1.signature != 0
+    }
+
+    fn call_result(&mut self, values: [Val; 3], t: Ty, output: Option<Output>) -> Option<Value> {
+        let v = values[0];
         match output {
             Some(Output::Record(_)) => {
-                let fields = self.fields(t)?;
-                for (&(_, ty), read) in fields[1..].iter().zip([Inst::Second, Inst::Third]) {
-                    self.ssa.bind(read, ty);
-                }
-                Some((self.ssa.record((0..fields.len()).map(|i| v + i), t), t))
+                let n = self.fields(t)?.len();
+                Some((self.ssa.record(values.into_iter().take(n), t), t))
             }
             Some(Output::Array(list, n)) => {
                 let ty = super::loops::item(list)?;
@@ -1134,15 +1190,8 @@ impl<'a> Front<'a, '_> {
                 self.members[start].width = n.into();
                 Some((Val::new(start), TUPLE))
             }
-            Some(Output::Pair(x, y)) => {
-                let second = self.ssa.bind(Inst::Second, y);
-                Some((self.pair((v, x), (second, y))?.0, t))
-            }
-            Some(Output::List(n)) => {
-                self.call_length(n, v);
-                Some((v, t))
-            }
-            None => Some((v, t)),
+            Some(Output::Pair(x, y)) => Some((self.pair((v, x), (values[1], y))?.0, t)),
+            Some(Output::List(_)) | None => Some((v, t)),
         }
     }
 

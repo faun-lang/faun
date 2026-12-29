@@ -10,7 +10,7 @@ use crate::{
 };
 
 impl Front<'_, '_> {
-    fn length(&self, v: Val) -> Option<Length> {
+    pub(super) fn length(&self, v: Val) -> Option<Length> {
         if v.index() < self.frame.arity {
             Some(Parameter(v))
         } else {

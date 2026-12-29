@@ -277,8 +277,14 @@ impl Program {
                 args
             }
             End::Branch(_, yes, no) => {
-                self.arm(yes.index(), no.index());
-                self.arm(no.index(), yes.index());
+                let a = &self.saved[self.plan[yes.index()].live.range()];
+                let b = &self.saved[self.plan[no.index()].live.range()];
+                if a == b {
+                    self.live.values.extend_from_slice(a);
+                } else {
+                    self.arm(yes.index(), no.index());
+                    self.arm(no.index(), yes.index());
+                }
                 let slot = self.plan[yes.index()].slot;
                 if slot == self.plan[no.index()].slot {
                     self.live.slot = slot;

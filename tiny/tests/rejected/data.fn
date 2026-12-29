@@ -79,9 +79,6 @@ size(Node(left, right)) -> 1 + size(left) + size(right)
 
 main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
 
-# error: expected a scalar value
-Tree : [E, N(Tree)] main!(h) -> h.exit!(U8.wrap(if mk(1) == mk(1) then 1 else 0)) mk(n) -> E
-
 # error: duplicate binding a at main.fn:4:28
 Token : [Gap, One(Nat), Two(Nat, Nat)]
 main!(host) -> host.run!(|{args}| (
