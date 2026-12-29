@@ -795,14 +795,14 @@ impl<'a> Front<'a, '_> {
         (v, t): Value,
         failed: &mut Failed,
     ) -> Option<Pat> {
-        let types = self.field_types(c, t)?;
+        let mut args = self.parameters_of(c.ty, t)?;
         let (test, count) = self.has_tag(v, c);
         if count > 1 {
             self.check(test, failed);
         }
         if !c.names.is_empty() {
             self.eat(CallParen)?;
-            let fields = self.named_fields(Some(&(c, types)), (v, t), failed)?;
+            let fields = self.named_fields(Some((c, args)), (v, t), failed)?;
             self.end_args()?;
             return Some(Pat::Case(c.index.into(), count, fields));
         }
@@ -810,13 +810,13 @@ impl<'a> Front<'a, '_> {
         if !c.fields.is_empty() {
             // A tuple pattern has no name.
             self.eat(if c.name.is_empty() { LParen } else { CallParen })?;
-            for (i, t) in types.into_iter().enumerate() {
+            for (i, &field) in c.fields.iter().enumerate() {
                 self.separator(i)?;
                 if self.eat(Wild).is_some() {
                     fields.push(Pat::Any);
                     continue;
                 }
-                let t = t?;
+                let t = self.schema(c.ty, field, None, &mut args)?;
                 let field = self.field_of(v, i + 1, t);
                 fields.push(self.alternatives((field, t), failed)?);
             }
@@ -827,7 +827,7 @@ impl<'a> Front<'a, '_> {
 
     fn record_pattern(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
         let shape = self.named_shape(value.1);
-        let fields = self.named_fields(shape.as_ref(), value, failed)?;
+        let fields = self.named_fields(shape, value, failed)?;
         let any = fields.iter().all(|f| matches!(f, Pat::Any));
         Some(if any {
             Pat::Any
@@ -839,12 +839,12 @@ impl<'a> Front<'a, '_> {
     /// The fields in `{waiting: True, input: [first, *], *}`.
     fn named_fields(
         &mut self,
-        shape: Option<&super::records::Shape<'a>>,
+        mut shape: Option<super::records::Shape<'a>>,
         value: Value,
         failed: &mut Failed,
     ) -> Option<Vec<Pat>> {
         self.eat(LBrace)?;
-        let count = if let Some((c, _)) = shape {
+        let count = if let Some((c, _)) = &shape {
             c.names.len()
         } else {
             let layout = self.types.layout(value.1);
@@ -862,7 +862,7 @@ impl<'a> Front<'a, '_> {
             if self.eat(Colon).is_none() {
                 self.frame.at -= 1;
             }
-            let (i, field) = self.field(shape, value, name)?;
+            let (i, field) = self.field(shape.as_mut(), value, name)?;
             let pat = self.alternatives(field, failed)?;
             fields[i].replace(pat).is_none().then_some(())?;
             if self.eat(Comma).is_none() {
@@ -1089,7 +1089,7 @@ impl<'a> Front<'a, '_> {
 
     /// The comparison for a constructor whose fields are all `_`.
     fn constructed_by(&mut self, c: &Constructor<'a>, (v, t): Value) -> Option<Val> {
-        self.field_types(c, t)?;
+        self.parameters_of(c.ty, t)?;
         let (test, _) = self.has_tag(v, c);
         if !c.fields.is_empty() {
             self.eat(CallParen)?;
@@ -1278,18 +1278,7 @@ impl<'a> Front<'a, '_> {
         Some(self.build(c, &args, ty))
     }
 
-    /// The types of a constructor's fields in a value of type `t`. One is
-    /// missing if it's a list whose items could still have any type.
-    pub(super) fn field_types(&mut self, c: &Constructor<'a>, t: Ty) -> Option<Vec<Option<Ty>>> {
-        let mut args = self.parameters_of(c.ty, t)?;
-        let fields = c
-            .fields
-            .iter()
-            .map(|&t| self.schema(c.ty, t, None, &mut args));
-        Some(fields.collect())
-    }
-
-    fn parameters_of(&mut self, template: Ty, t: Ty) -> Option<Bindings> {
+    pub(super) fn parameters_of(&mut self, template: Ty, t: Ty) -> Option<Bindings> {
         if self.types.is_generic(template) {
             let args = self.types.arguments(t, template)?;
             Some(args.into_iter().map(Some).collect())
@@ -1299,7 +1288,13 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    fn schema(&mut self, ty: Ty, t: Ty, actual: Option<Ty>, args: &mut Bindings) -> Option<Ty> {
+    pub(super) fn schema(
+        &mut self,
+        ty: Ty,
+        t: Ty,
+        actual: Option<Ty>,
+        args: &mut Bindings,
+    ) -> Option<Ty> {
         if t < SCHEMA {
             return Some(t);
         }

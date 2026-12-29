@@ -13,8 +13,8 @@ use faun_syntax::lex::Kind::{
 };
 use faun_syntax::lex::Token;
 
-/// A constructor with field names, and the type of each field if it's decided.
-pub(super) type Shape<'a> = (&'a Constructor<'a>, Vec<Option<Ty>>);
+/// A named constructor and the arguments to its type.
+pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
 
 impl<'a> Front<'a, '_> {
     // What a field holds, or a list in it, with the type that the value alone
@@ -262,7 +262,7 @@ impl<'a> Front<'a, '_> {
         let template = self.types.template(t);
         let named = (NAMED..RESULT).contains(&template);
         let c = named.then(|| self.constructors(template))?.next()?;
-        Some((c, self.field_types(c, t)?))
+        Some((c, self.parameters_of(c.ty, t)?))
     }
 
     fn fill_record(
@@ -424,20 +424,20 @@ impl<'a> Front<'a, '_> {
             let def = self.method_named(owner, name)?;
             return self.call(def, Some((v, t)), next);
         }
-        let shape = self.named_shape(t);
-        Some(self.field(shape.as_ref(), (v, t), name)?.1)
+        let mut shape = self.named_shape(t);
+        Some(self.field(shape.as_mut(), (v, t), name)?.1)
     }
 
     /// The field of a record, or of the constructor `shape` if there is one.
     pub(super) fn field(
         &mut self,
-        shape: Option<&Shape<'a>>,
+        shape: Option<&mut Shape<'a>>,
         (v, t): Value,
         name: &str,
     ) -> Option<(usize, Value)> {
-        if let Some((c, types)) = shape {
+        if let Some((c, args)) = shape {
             let i = c.names.iter().position(|&n| n == name)?;
-            let t = types[i]?;
+            let t = self.schema(c.ty, c.fields[i], None, args)?;
             return Some((i, (self.field_of(v, i + 1, t), t)));
         }
         let layout = self.types.layout(t);

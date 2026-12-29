@@ -446,10 +446,10 @@ impl<'a> Front<'a, '_> {
         t: Ty,
         c: &Constructor<'a>,
     ) -> Option<Value> {
-        let types = self.field_types(c, t)?;
-        let fields = types.into_iter().enumerate();
+        let mut args = self.parameters_of(c.ty, t)?;
+        let fields = c.fields.iter().enumerate();
         let mut fields: Vec<_> = fields
-            .map(|(i, t)| Some((i + 1, t?)))
+            .map(|(i, &t)| Some((i + 1, self.schema(c.ty, t, None, &mut args)?)))
             .collect::<Option<_>>()?;
         if derived == Derived::Equals {
             // A number is quick to compare.

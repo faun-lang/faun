@@ -84,12 +84,12 @@ impl Front<'_, '_> {
         }
         let n = self.width(t)?;
         let c = self.constructors(tuple(n)?).next()?;
-        let types = self.field_types(c, t)?;
-        let read = |(i, t): (usize, Option<Ty>)| {
-            let t = t?;
+        let mut args = self.parameters_of(c.ty, t)?;
+        let read = |(i, &field)| {
+            let t = self.schema(c.ty, field, None, &mut args)?;
             Some((self.field_of(v, i + 1, t), t))
         };
-        types.into_iter().enumerate().map(read).collect()
+        c.fields.iter().enumerate().map(read).collect()
     }
 
     /// How many members a boxed tuple has.
