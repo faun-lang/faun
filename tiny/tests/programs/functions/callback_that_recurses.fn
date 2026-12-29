@@ -1,0 +1,17 @@
+Tree : [Leaf(Nat), Node(List(Tree))]
+
+each : (Str, List(a), Str, (Str, a) -> Str) -> Str
+each(text, [], _, _) -> text
+each(text, [first, *rest], sep, item) -> rest.fold(
+  item(text, first),
+  |written, x| item(written.concat(sep), x),
+)
+
+write : (Str, Tree) -> Str
+write(text, Leaf(n)) -> "${text}${n}"
+write(text, Node(items)) -> each("${text}[", items, ",", write).concat("]")
+
+main!(host) -> (
+  host.println!(write("", Node([Leaf(1), Node([Leaf(2), Leaf(3)]), Leaf(4)])))
+  host.exit!(0)
+)

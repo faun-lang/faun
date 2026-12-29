@@ -2,7 +2,7 @@
 use super::{Arg, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops, wide};
 use crate::{
     index::Signature,
-    ssa::{End, Inst},
+    ssa::{End, Host, Inst},
 };
 
 /// What each type variable of a signature stands for, if known.
@@ -363,7 +363,12 @@ impl Front<'_, '_> {
         let args = &self.args[self.instances[id].args()];
         for (i, block) in ssa.blocks.iter().enumerate() {
             for &(v, inst) in &ssa.code[block.range()] {
-                if let Inst::Read(list, _) = inst {
+                let list = match inst {
+                    Inst::Read(list, _) => Some(list),
+                    Inst::Host(Host::Suffix | Host::Sublist, args) => Some(ssa.args(args)[0]),
+                    _ => None,
+                };
+                if let Some(list) = list {
                     origin[v.index()] = origin[list.index()];
                 }
                 if let Inst::Call(callee, values) = inst
