@@ -92,18 +92,30 @@ open_read:
   stosb
   loop 1b
   mov byte ptr [rdi], 0
-  lea rdi, [rbx+24]
-  xor esi, esi
+  mov rdi, -100  # AT_FDCWD
+  lea rsi, [rbx+24]
+  lea rdx, [rip+how]
+  mov r10d, 24
+  mov r8d, 9
 2:
-  mov eax, 2  # open
+  mov eax, 437  # openat2
   syscall
   cmp rax, -4
-  je 2b
+  je 3f
+  cmp rax, -11
+  jne 4f
+3:
+  dec r8d
+  jnz 2b
+4:
   mov [rbx+file], rax
   test rax, rax
   setns al
   movzx eax, al
   ret
+
+how:
+  .quad 0x80000, 0, 8  # O_CLOEXEC, no mode, RESOLVE_BENEATH
 
 close_read:
   mov rax, rdi
@@ -709,6 +721,8 @@ write_now:
 # Write to standard error, and return the status for the program to exit with.
 report_error:
   mov rdx, [rdi]
+  test rdx, rdx
+  jz 3f
   lea rsi, [rdi+8]
 1:
   mov eax, 1
@@ -721,6 +735,7 @@ report_error:
   add rsi, rax
   sub rdx, rax
   jnz 1b
+3:
   mov eax, 1
   ret
 2:

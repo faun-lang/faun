@@ -4,6 +4,7 @@
 #define READ 3
 #define WRITE 4
 #define CLOSE 6
+#define AGAIN -35
 #define MUNMAP 73
 #define MPROTECT 74
 #define MMAP 197
@@ -15,6 +16,7 @@
 #else
 #define EXIT 94
 #define CLOSE 57
+#define AGAIN -11
 #define READ 63
 #define WRITE 64
 #define MUNMAP 215
@@ -34,7 +36,7 @@ static inline i64 call(u64 number, u64 a, u64 b, u64 c, u64 d) {
   register u64 x1 __asm__("x1") = b;
   register u64 x2 __asm__("x2") = c;
   register u64 x3 __asm__("x3") = d;
-  register u64 x4 __asm__("x4") = -1;  // the file and the offset of a mapping
+  register u64 x4 __asm__("x4") = number == MMAP ? -1 : 0;  // the file and the offset of a mapping
   register u64 x5 __asm__("x5") = 0;
   __asm__ volatile(CALL
                    : "+r"(x0), "+r"(x1)
@@ -87,15 +89,49 @@ COLD u64 write_all(Heap *h, const u8 *bytes, u64 size) {
   return 0;
 }
 
+#ifdef MACOS
+// Older kernels ignore O_RESOLVE_BENEATH. It first worked in Darwin 24.4.
+static int resolves_beneath(void) {
+  u32 name[2] = {1, 2};  // CTL_KERN, KERN_OSRELEASE
+  u8 release[64];
+  u64 size = sizeof release;
+  if (call(202, (u64)name, 2, (u64)release, (u64)&size)) return 0;
+  if (size < 5 || release[2] != '.') return 0;
+  u64 major = (release[0] - '0') * 10 + release[1] - '0';
+  return major > 24 || (major == 24 && (release[3] >= '4' || (release[4] >= '0' && release[4] <= '9')));
+}
+#endif
+
 static i64 open_input(u8 *path) {
   i64 file;
-  do {
 #ifdef MACOS
-    file = call(5, (u64)path, 0, 0, 0);       // open
+  if (*path == '/' || !resolves_beneath()) return -1;
+  // Like path in calls.fn, count the components before following links.
+  u64 depth = 0;
+  for (u8 *start = path; *start;) {
+    u8 *end = start;
+    while (*end && *end != '/') end++;
+    if (end - start == 2 && start[0] == '.' && start[1] == '.') {
+      if (!depth) return -1;
+      depth--;
+    } else if (end != start && (end - start != 1 || *start != '.')) depth++;
+    start = end + (*end != 0);
+  }
 #else
-    file = call(56, -100, (u64)path, 0, 0);   // openat(AT_FDCWD, ...)
+  // Write the three words directly to avoid a separate constant section.
+  volatile u64 how[3];
+  how[0] = 0x80000;  // O_CLOEXEC
+  how[1] = 0;
+  how[2] = 8;        // RESOLVE_BENEATH
 #endif
-  } while (file == INTERRUPTED);
+  for (u64 i = 0; i < 9; i++) {
+#ifdef MACOS
+    file = call(5, (u64)path, 0x1001000, 0, 0);  // O_CLOEXEC | O_RESOLVE_BENEATH
+#else
+    file = call(437, -100, (u64)path, (u64)how, sizeof how);  // openat2(AT_FDCWD, ...)
+#endif
+    if (file != INTERRUPTED && file != AGAIN) break;
+  }
   return file;
 }
 
