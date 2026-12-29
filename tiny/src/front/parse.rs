@@ -328,6 +328,7 @@ impl<'a> Front<'a, '_> {
         input: &mut Option<(&'a str, Val)>,
     ) -> Option<()> {
         let base = self.locals.len();
+        let start = self.frame.at;
         let mut failed = Failed::default();
         let value = if let Some((name, stream)) = input.take() {
             let value = self.close_after(name, stream)?;
@@ -351,6 +352,15 @@ impl<'a> Front<'a, '_> {
             let (yes, code, no) = self.required(value, failed, base, |f| f.exit(host))?;
             exits.push((Val::NONE, yes, code, no));
         } else {
+            // The grammar diagnoses a discarded expression. Printing and
+            // each! return the empty tuple. A write can return a status.
+            if value.1 != crate::check::TUPLES
+                && !self.frame.tokens[start..self.frame.at]
+                    .iter()
+                    .any(|t| matches!(t.kind, EffectIdent | Question))
+            {
+                return None;
+            }
             self.decided(value, &failed, base)?;
         }
         Some(())
@@ -806,7 +816,7 @@ impl<'a> Front<'a, '_> {
 
     fn numeral(&mut self, n: i64) -> Value {
         if n < 0 {
-            return (self.ssa.bind(Inst::Num(n), INT), INT);
+            return (self.ssa.int(n), self.types.difference());
         }
         let bits = n.cast_unsigned().bit_width();
         (self.ssa.int(n), self.types.literal(bits.into()))

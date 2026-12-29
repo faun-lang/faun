@@ -47,3 +47,11 @@ main!(h) -> h.exit!(if large(233) then 1 else 0)
 byte : U8 -> U8
 byte(x) -> x
 main!(h) -> h.exit!(byte(-0))
+
+# error: negative result needs Int
+main!(h) -> (
+  n = 3
+  n = n - 1
+  n = n - 5
+  h.exit!(U8.wrap(n))
+)

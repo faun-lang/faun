@@ -154,6 +154,7 @@ struct Open {
 enum Need {
     Declared,
     Unsigned,
+    Signed,
     List,
     Field(bool),  // allow pointers
     Number(bool), // allow doubles
@@ -206,6 +207,13 @@ impl Types {
     /// The type of an integer that isn't a numeral, but was computed from some.
     pub(super) fn numeral(&mut self) -> Ty {
         self.var(U8)
+    }
+    /// A negative difference of numerals needs an Int context. Left to
+    /// itself, the expression would default to Nat.
+    pub(super) fn difference(&mut self) -> Ty {
+        let t = self.var(NUM);
+        self.pending.push((t, Need::Signed));
+        t
     }
     pub(super) fn literal(&mut self, bits: u64) -> Ty {
         match bits {
@@ -637,6 +645,8 @@ impl Types {
         match need {
             Need::Declared if t < OPEN || self.fields_agree(t) => (),
             Need::Declared => return self.fail("a record of numerals needs a type"),
+            Need::Signed if t == INT => (),
+            Need::Signed => return self.fail("negative result needs Int"),
             Need::Unsigned if matches!(t, NAT..=NUM) => (),
             Need::Unsigned => return self.fail("expected an unsigned number"),
             Need::List if matches!(t, INTS..=END_LIST | EMPTY | TEXTS) => (),
@@ -655,7 +665,7 @@ impl Types {
     pub(super) fn finish(&mut self) -> Option<()> {
         while let Some((t, need)) = self.pending.pop() {
             let t = self.root(t);
-            if !variable(t) || matches!(need, Need::List) {
+            if !variable(t) || matches!(need, Need::List | Need::Signed) {
                 self.require(t, need)?;
             }
         }

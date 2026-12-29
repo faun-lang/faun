@@ -27,3 +27,10 @@ unused(x) -> x + main!(h) -> h.exit!(1)
 
 # error: invalid or unsupported expression at main.fn:1:29
 main!(h) -> (h.print!("abc"))
+
+# error: this expression's result is discarded at main.fn:3:3
+main!(h) -> (
+  xs = [1]
+  xs.append(4)
+  h.exit!(U8.wrap(xs.size()))
+)
