@@ -953,6 +953,7 @@ impl<'a> Index<'a> {
                     }
                     continue;
                 }
+                Item::Header(header) => self.header(tree, *header)?,
                 Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a),
                 Item::Alias(a) => self.add_alias(tree, *a),
                 Item::Data(d) => self.add_data(&mut batch, cursor, *d)?,
@@ -961,6 +962,44 @@ impl<'a> Index<'a> {
             continues = false;
         }
         self.check_signatures(batch)
+    }
+
+    /// A dependency has a local name. Its URL can name one version.
+    fn header(&self, tree: &ast::Tree, header: ast::HeaderDecl) -> Result<(), Diagnostic> {
+        use ast::HeaderValue::{Packages, Text};
+        for field in &tree[header.fields] {
+            let deps = match (field.name.text(self.source), field.value) {
+                ("faun", Text(_)) => continue,
+                ("uses", Packages(deps)) => deps,
+                ("uses", Text(_)) => {
+                    return Err(self.at(field.span, "each dependency needs a name"));
+                }
+                _ => return Err(self.at(field.span, "invalid package field")),
+            };
+            for dep in &tree[deps] {
+                let path = tree[dep.path]
+                    .iter()
+                    .map(|p| faun_syntax::literal::decode_text(p.text(self.source)))
+                    .collect::<Result<String, _>>()
+                    .map_err(|_| self.at(dep.span, "invalid dependency path"))?;
+                let Some((_, rest)) = path.split_once("://") else {
+                    continue;
+                };
+                let Some((prefix, _)) = rest.rsplit_once('/') else {
+                    continue;
+                };
+                let parts = prefix.split(|c: char| !c.is_ascii_digit() && c != '.');
+                let version = |s: &&str| {
+                    let mut fields = s.split('.');
+                    (0..3).all(|_| fields.next().is_some_and(|n| n.parse::<u64>().is_ok()))
+                        && fields.next().is_none()
+                };
+                if parts.filter(version).nth(1).is_some() {
+                    return Err(self.at(dep.span, "a dependency URL has two versions"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) {

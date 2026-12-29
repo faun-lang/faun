@@ -326,3 +326,11 @@ Spec : {long: Str}.(
   new : Str -> Spec
   new(long) -> Spec({long})
 )
+
+# error: each dependency needs a name at main.fn:1:10
+package {uses: "https://example.com/pcg.tar.zst"}
+main!(h) -> h.exit!(0)
+
+# error: a dependency URL has two versions at main.fn:1:17
+package {uses: {pcg: "https://example.com/1.0.0/2.0.0/11111111111111111111111111111111.tar.zst"}}
+main!(h) -> h.exit!(0)
