@@ -422,6 +422,14 @@ impl<'a> Package<'a> {
 
         self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;
+        for scope in &mut scopes[first..] {
+            for use_ in std::mem::take(&mut scope.unresolved) {
+                let name = use_.text(scope.source);
+                if !scope.names.contains_key(name) {
+                    return Err(scope.at(use_.0, format!("unknown name {name}")));
+                }
+            }
+        }
         Ok(scopes)
     }
 

@@ -196,6 +196,8 @@ pub(crate) struct Index<'a> {
     pub(crate) base: usize,
     pub(crate) tokens: Cow<'a, [Token]>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
+    /// Free names that may refer to an import or a later batch.
+    pub(super) unresolved: Vec<ast::Name>,
     pub(crate) defs: Vec<Def>,
     pub(crate) record_base: Ty,
     pub(crate) records: Vec<Vec<(&'a str, Ty)>>,

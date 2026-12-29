@@ -10,7 +10,7 @@ use crate::{
     wide,
 };
 use faun_syntax::ast::{
-    BinaryOp as Op, Clause, ExprId, ExprKind as E, Pattern, PatternId, Statement, Tree,
+    BinaryOp as Op, Clause, ExprId, ExprKind as E, Name, Pattern, PatternId, Statement, Tree,
 };
 
 type Check<T> = Result<T, &'static str>;
@@ -64,9 +64,11 @@ impl Body<'_, '_> {
         for (i, &p) in self.tree[c.patterns].iter().enumerate() {
             self.bind(p, self.file.signatures[start + i])?;
         }
+        let base = self.locals.len();
         for g in &self.tree[c.results.guarded] {
-            self.expect(g.condition, data(BOOL))?;
+            self.condition(g.condition)?;
             self.result(g.result)?;
+            self.locals.truncate(base);
         }
         if let Some(id) = c.results.otherwise {
             self.result(id)?;
@@ -114,15 +116,13 @@ impl Body<'_, '_> {
             Pattern::Tuple { members, .. }
             | Pattern::Constructor {
                 fields: members, ..
-            } => {
-                if let Applied(at, n) = t {
-                    for (i, &p) in tree[members].iter().enumerate() {
-                        let field = self.project(tree[pat], at, n, i);
-                        self.bind(p, field)?;
-                    }
+            } if let Applied(at, n) = t => {
+                for (i, &p) in tree[members].iter().enumerate() {
+                    let field = self.project(tree[pat], at, n, i);
+                    self.bind(p, field)?;
                 }
             }
-            _ => (),
+            _ => tree.try_for_each_subpattern(pat, |p| self.bind(p, UNKNOWN))?,
         }
         Ok(())
     }
@@ -208,16 +208,22 @@ impl Body<'_, '_> {
         Ok(())
     }
 
-    fn lookup(&self, name: &str) -> Type {
-        match name {
-            "True" | "False" => data(BOOL),
-            _ => self
-                .locals
-                .iter()
-                .rev()
-                .find(|p| p.0 == name)
-                .map_or(UNKNOWN, |p| p.1),
+    fn lookup(&mut self, n: Name) -> (Type, Option<Def>) {
+        let name = n.text(self.file.source);
+        if matches!(name, "True" | "False") {
+            return (data(BOOL), None);
         }
+        if n.is_capitalised(self.file.source) {
+            return (UNKNOWN, None);
+        }
+        if let Some(&(_, ty)) = self.locals.iter().rev().find(|p| p.0 == name) {
+            return (ty, None);
+        }
+        if let Some(id) = self.file.find(self.def.start(), name) {
+            return (UNKNOWN, Some(self.file.defs[id.index() - self.file.base]));
+        }
+        self.file.unresolved.push(n);
+        (UNKNOWN, None)
     }
 
     fn tuple(&mut self, items: &[ExprId]) -> Check<Type> {
@@ -232,6 +238,18 @@ impl Body<'_, '_> {
     }
 
     fn expr(&mut self, id: ExprId) -> Check<Type> {
+        let base = self.locals.len();
+        let t = self.test(id)?;
+        self.locals.truncate(base);
+        Ok(t)
+    }
+
+    fn condition(&mut self, id: ExprId) -> Check<()> {
+        let t = self.test(id)?;
+        self.fit(data(BOOL), t, None)
+    }
+
+    fn test(&mut self, id: ExprId) -> Check<Type> {
         if self.depth == faun_syntax::DEEPEST {
             return Err("expression nested too deeply");
         }
@@ -244,20 +262,42 @@ impl Body<'_, '_> {
     fn expression(&mut self, id: ExprId) -> Check<Type> {
         let tree = self.tree;
         Ok(match tree[tree.bare(id)].kind {
-            E::Name(n) => self.lookup(n.text(self.file.source)),
+            E::Name(n) => self.lookup(n).0,
             E::Number(_) => data(NUM),
             E::String(_) => data(TEXT),
             E::Call(f, args) => self.call(f, &tree[args])?,
             E::If { condition, yes, no } => {
-                self.expect(condition, data(BOOL))?;
+                let base = self.locals.len();
+                self.condition(condition)?;
                 let a = self.expr(yes)?;
+                self.locals.truncate(base);
                 let b = self.expr(no)?;
                 self.fit(a, b, None)?;
                 if a == UNKNOWN { b } else { a }
             }
+            E::Is(value, pattern) => {
+                let t = self.expr(value)?;
+                self.bind(pattern, t)?;
+                data(BOOL)
+            }
             E::Binary { left, right, op } => {
-                let a = self.expr(left)?;
-                let b = self.expr(right)?;
+                let base = self.locals.len();
+                let a = self.test(left)?;
+                let b = match op {
+                    Op::And => self.test(right)?,
+                    Op::Or => {
+                        let names = self.locals.split_off(base);
+                        let b = self.test(right)?;
+                        self.locals
+                            .extract_if(base.., |p| !names.iter().any(|q| p.0 == q.0))
+                            .for_each(drop);
+                        b
+                    }
+                    _ => {
+                        self.locals.truncate(base);
+                        self.expr(right)?
+                    }
+                };
                 self.binary(a, op, b)?
             }
             E::Block(lines) => self.block(&tree[lines])?,
@@ -278,7 +318,6 @@ impl Body<'_, '_> {
     }
 
     fn method(&mut self, v: ExprId, name: &str, args: &[ExprId]) -> Check<Type> {
-        let t = self.expr(v)?;
         let receiver = if let E::Name(n) = self.tree[self.tree.bare(v)].kind
             && let Some(names) = self.file.bounded(self.def)
             && let Some(i) = names.iter().position(|&s| s == n.text(self.file.source))
@@ -286,7 +325,7 @@ impl Body<'_, '_> {
         {
             Variable(i, false)
         } else {
-            t
+            self.expr(v)?
         };
         for &id in args {
             self.expr(id)?;
@@ -329,14 +368,19 @@ impl Body<'_, '_> {
                     condition,
                     early_return,
                     ..
+                } => {
+                    let before = self.locals.len();
+                    self.condition(condition)?;
+                    self.expr(early_return)?;
+                    self.locals.truncate(before);
                 }
-                | Statement::Else {
+                Statement::Else {
                     condition,
                     early_return,
                     ..
                 } => {
-                    self.expect(condition, data(BOOL))?;
                     self.expr(early_return)?;
+                    self.condition(condition)?;
                 }
             }
         }
@@ -356,21 +400,17 @@ impl Body<'_, '_> {
     }
 
     fn call(&mut self, f: ExprId, args: &[ExprId]) -> Check<Type> {
-        match self.expr(f)? {
+        let E::Name(n) = self.tree[self.tree.bare(f)].kind else {
+            self.expr(f)?;
+            return Ok(UNKNOWN);
+        };
+        let (t, def) = self.lookup(n);
+        match t {
             Callback(at, n) => return self.callback(at, n, args),
             Variable(..) => return Err("expected a function"),
             _ => (),
         }
-        let E::Name(name) = self.tree[self.tree.bare(f)].kind else {
-            return Ok(UNKNOWN);
-        };
-        let name = name.text(self.file.source);
-        let def = self
-            .file
-            .names
-            .get(name)
-            .and_then(|id| self.file.defs.get(id.index().checked_sub(self.file.base)?))
-            .copied();
+        let name = n.text(self.file.source);
         let ctor = self.file.constructors.iter().position(|c| c.name == name);
         if def.is_some_and(|d| d.arity() != args.len())
             || ctor.is_some_and(|j| self.file.constructors[j].fields.len() != args.len())
