@@ -14,8 +14,7 @@ use crate::encode::{
 use crate::exact::Slow;
 use crate::homes::{DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{ARGC, Callee, GLOBALS, Own};
-use faun_tiny::Emitter;
-use faun_tiny::ssa::{Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, literal, narrow, wide};
+use faun_tiny::ssa::{FunId, Host, Inst, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. C routines keep the last ones, which
 /// values get first.
@@ -25,6 +24,7 @@ pub(super) const REGS: [u8; 24] = [
 pub(super) const ARGS: usize = 7;
 pub(super) type Mask = u64;
 pub(super) const SPARE: u32 = 12;
+const PAIRED_DIVIDE: bool = false;
 const RESULTS: [Loc; 3] = [Loc::Reg(X0), Loc::Reg(X17), Loc::Double(0)];
 
 /// The registers that a C routine can change.
@@ -48,7 +48,10 @@ const fn routine_changes(routine: Host) -> u64 {
 mod carry;
 #[path = "../../flow.rs"]
 mod flow;
+#[path = "../../select.rs"]
+mod select;
 use flow::Loop;
+use select::Insts;
 
 /// Positions in the output are distances from its end, in instructions.
 pub(super) struct Code {
@@ -73,10 +76,6 @@ pub(super) struct Code {
     pub(super) frame: bool,
     pub(super) slow: Vec<Slow>,
     image: Vec<u8>,
-}
-
-fn field(index: usize) -> i32 {
-    8 + 8 * i32::try_from(index).unwrap()
 }
 
 impl Code {
@@ -123,7 +122,7 @@ impl Code {
     }
 
     /// Add the startup code, the runtime and the constants.
-    fn link(&mut self) {
+    fn link(&mut self) -> &[u8] {
         self.startup();
         let runtime = self.system.runtime();
         for at in std::mem::take(&mut self.calls) {
@@ -166,6 +165,7 @@ impl Code {
         self.image.resize(data, 0);
         self.image.extend(&self.data);
         self.system.finish(&mut self.image);
+        &self.image
     }
 
     /// The registers to save around a call that changes these.
@@ -175,25 +175,22 @@ impl Code {
         self.homes.held() & changed | link
     }
 
-    fn record(&mut self, fields: &[Val], mask: i64, v: Val) {
-        for &x in fields {
-            self.homes.read(x, 0);
-        }
-        self.give(v, X0);
-        for (i, &x) in fields.iter().enumerate().rev() {
-            self.put_item(x, (X0, field(i)), X17, 8);
-        }
+    fn write_field(&mut self, x: Val, offset: i32) {
+        self.put_item(x, (X0, offset), X17, 8);
+    }
+
+    fn allocate(&mut self, mask: i64, size: i64) {
         let saved = self.saved(QUICK);
         self.restore(saved);
         self.call(Host::Record);
-        self.number(2, 24 + 8 * i64::try_from(fields.len()).unwrap());
+        self.number(2, size);
         self.number(1, mask);
         self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
         self.save(saved);
     }
 
     // Read memory into a value's home.
-    fn load(&mut self, v: Val, from: u8, offset: i32, size: u8) {
+    fn load(&mut self, v: Val, (from, offset): (u8, i32), size: u8) {
         if let Loc::Double(x) = self.homes.loc(v) {
             return self.memory(LOAD_DOUBLE, x, from, offset);
         }
@@ -237,10 +234,6 @@ impl Code {
         }
     }
 
-    fn stride(&self, list: Val) -> u8 {
-        self.homes.ty(list).stride()
-    }
-
     fn locate(&mut self, list: Val, index: Val) {
         if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
             let (base, index_register) = (self.input(list, X0), self.input(index, X17));
@@ -249,14 +242,6 @@ impl Code {
             self.fetch(index, X17);
         }
         self.fetch(list, X0);
-    }
-
-    fn read(&mut self, list: Val, index: Val, result: Val) {
-        self.homes.read(list, 0);
-        self.homes.read(index, 0);
-        let ((base, offset), size) = self.item(list, index);
-        self.load(result, base, offset, size);
-        self.locate(list, index);
     }
 
     fn store(&mut self, list: Val, index: Val, item: Val) {
@@ -278,34 +263,22 @@ impl Code {
         self.pair(PUSH_PAIR, FRAME, LINK, -16);
     }
 
-    // Return, or replace a call by a jump. Give back the code that comes before.
-    fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
-        if let Some((before, target, args, stride)) = tail(f, code, results) {
-            self.go(target, false);
-            self.drop_frame();
-            self.homes.written |= if target.routine().is_none() {
-                self.changes(target.0, args)
-            } else {
-                C
-            };
-            self.arguments(args, target, stride);
-            return before;
-        }
-        self.ret();
+    fn tail_call(&mut self, inst: Inst, args: &[Val], stride: Option<u8>) -> bool {
+        let target = match inst {
+            Inst::Call(fun, _) => Callee(fun.index()),
+            Inst::Host(Host::Floor | Host::RotateRight, _) => return false,
+            Inst::Host(routine, _) => routine.into(),
+            _ => unreachable!(),
+        };
+        self.go(target, false);
         self.drop_frame();
-        // The last instruction can leave its result in x0.
-        if let Some(&(v, inst)) = code.last()
-            && v == results[0]
-            && !matches!(inst, Inst::Num(_))
-        {
-            self.homes.set(v, Loc::Reg(X0));
-        }
-        for (&v, to) in results.iter().zip(RESULTS) {
-            let from = self.homes.read(v, 0);
-            self.queue(to, from);
-        }
-        self.shuffle();
-        code
+        self.homes.written |= if target.routine().is_none() {
+            self.changes(target.0, args)
+        } else {
+            C
+        };
+        self.arguments(args, target, stride);
+        true
     }
 
     fn drop_frame(&mut self) {
@@ -323,12 +296,7 @@ impl Code {
         if !native {
             self.copy(Loc::Reg(X0), Loc::Reg(HEAP));
         }
-        for (i, &x) in args.iter().enumerate() {
-            let to = argument(i, native && self.homes.double(x));
-            let from = self.homes.read(x, to.register().unwrap_or(0));
-            self.queue(to, from);
-        }
-        self.shuffle();
+        self.pass(args, native);
     }
 
     fn repeat_step(&mut self) -> usize {
@@ -352,41 +320,14 @@ impl Code {
         self.fetch(test, X0);
     }
 
-    fn instruction(&mut self, f: &Ssa, code: Insts<'_>, index: usize) {
-        let (value, inst) = code[index];
-        let home = (value != Val::NONE).then(|| self.homes.loc(value));
-        let home = home.unwrap_or(Loc::None);
-        self.homes.release(home);
-        match inst {
-            Inst::Store(list, at, item) => self.store(list, at, item),
-            Inst::Call(target, args) => {
-                let (target, args) = (target.index(), f.args(args));
-                let changed = self.changes(target, args);
-                self.call_with(value, Callee(target), args, changed, None);
-            }
-            Inst::Host(routine, args) => {
-                self.host(routine, value, f.args(args), f.stride(code[index]));
-            }
-            Inst::Num(_) => (),
-            _ if home == Loc::None => (),
-            Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value),
-            Inst::Second => self.copy(home, RESULTS[1]),
-            Inst::Third => self.copy(home, RESULTS[2]),
-            Inst::Global(slot) => {
-                self.load(value, HEAP, GLOBALS + 8 * (i32::from(slot) - 1), 8);
-            }
-            Inst::Argc => self.load(value, HEAP, ARGC, 8),
-            Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
-            Inst::Length(base) => self.load_field(value, base, 0),
-            Inst::Record(fields, mask) => {
-                self.record(f.args(fields), f.literals[wide(mask)], value);
-            }
-            Inst::Numeral(first, end) | Inst::Literal(first, end) => {
-                let words = &f.literals[wide(first)..wide(end)];
-                self.literal(value, inst, words);
-            }
-            Inst::Read(list, at) => self.read(list, at, value),
-        }
+    fn direct(&mut self, value: Val, target: FunId, args: &[Val]) {
+        self.call_with(
+            value,
+            Callee(target.index()),
+            args,
+            self.changes(target.index(), args),
+            None,
+        );
     }
 
     fn host(&mut self, routine: Host, value: Val, args: &[Val], stride: Option<u8>) {
@@ -417,55 +358,21 @@ impl Code {
         }
     }
 
-    fn load_field(&mut self, value: Val, base: Val, offset: i32) {
-        self.homes.read(base, 0);
-        let from = self.input(base, X0);
-        let size = if self.homes.ty(value) == Repr::HALF {
-            4
+    fn global(&mut self, value: Val, slot: u16) {
+        let offset = if slot == 0 {
+            ARGC
         } else {
-            8
+            GLOBALS + 8 * (i32::from(slot) - 1)
         };
-        self.load(value, from, offset, size);
-        self.fetch(base, X0);
+        self.load(value, (HEAP, offset), 8);
     }
 
-    fn literal(&mut self, value: Val, inst: Inst, words: &[i64]) {
-        let reg = self.output(value);
-        self.give(value, reg);
-        if matches!(inst, Inst::Literal(..)) {
-            let size = self.stride(value);
-            let at = literal(&mut self.data, words, size);
-            return self.address(reg, at);
-        }
-        if self.homes.ty(value).exact() {
-            self.set_bits(reg, 1 << 62); // the tag of a positive pointer
-        } else {
-            return self.number(reg, words[0]);
-        }
-        self.address(reg, self.data.len());
-        self.data.extend(words.len().to_le_bytes());
-        for word in words {
-            self.data.extend(word.to_le_bytes());
-        }
+    fn memory_at(&self, base: Val, offset: i32) -> (u8, i32) {
+        (self.input(base, X0), offset)
     }
 
-    fn arithmetic(&mut self, op: Bin, a: Val, b: Val, result: Val) {
-        let home = self.homes.loc(result);
-        self.homes.read(a, home.register().unwrap_or(0));
-        self.homes.read(b, 0);
-        match op {
-            _ if op.compares() => self.comparison(op, a, b, result),
-            Bin::To if !self.homes.double(result) => self.convert(a, result),
-            _ if self.homes.double(result) && op != Bin::Xor => self.float(op, a, b, result),
-            Bin::Div | Bin::Rem => self.divide(op, a, b, result),
-            _ if self.homes.ty(result).exact() => self.exact(op, a, b, result),
-            // A product that only adds to an index.
-            Bin::Mul if self.homes.ty(a).exact() || self.homes.ty(b).exact() => {
-                self.exact(op, a, b, result);
-            }
-            Bin::Shl | Bin::Shr => self.shift(op, a, b, result),
-            _ => self.binary(op, a, b, result),
-        }
+    fn tag_pointer(&mut self, reg: u8) {
+        self.set_bits(reg, 1 << 62);
     }
 
     pub(super) fn call_with(
@@ -493,73 +400,4 @@ impl Code {
         self.move_stack(-size);
         self.save(saved);
     }
-}
-
-impl Emitter for Code {
-    fn function(&mut self, id: FunId, f: &Ssa) {
-        let id = id.index();
-        if self.starts.len() <= id {
-            self.starts.resize(id + 1, 0);
-            self.changed.resize(id + 1, WORDS | DOUBLES);
-        }
-        if f.constant {
-            self.constants.push(id);
-        }
-        if f.arity() != 1 || self.carry(id, f).is_none() {
-            // A straight-line body fits without a frame if every value can
-            // have its own register. Loops reserve registers for the body.
-            self.frame = f.arity() > ARGS
-                || f.repr.len() > REGS.len()
-                || f.blocks
-                    .iter()
-                    .enumerate()
-                    .any(|(i, b)| matches!(b.end, End::Jump(to, _) if to.index() <= i));
-            self.slow.clear();
-            self.body(f);
-            self.changed[id] = self.homes.written;
-        }
-        self.starts[id] = narrow(self.position());
-        self.slow_paths();
-    }
-
-    fn finish(&mut self) -> &[u8] {
-        self.link();
-        &self.image
-    }
-}
-
-/// Instructions and the values they define.
-type Insts<'a> = &'a [(Val, Inst)];
-
-// Find a call whose results the function returns unchanged.
-fn tail<'a>(
-    f: &'a Ssa,
-    code: Insts<'a>,
-    results: &[Val],
-) -> Option<(Insts<'a>, Callee, &'a [Val], Option<u8>)> {
-    let mut last = code
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|c| !matches!(c.1.1, Inst::Num(_)));
-    if let Some(third) = results.get(2)
-        && !matches!(last.next(), Some((_, (v, Inst::Third))) if v == third)
-    {
-        return None;
-    }
-    if let Some(second) = results.get(1)
-        && !matches!(last.next(), Some((_, (v, Inst::Second))) if v == second)
-    {
-        return None;
-    }
-    let (i, &(v, inst)) = last.next()?;
-    let (target, args) = match inst {
-        Inst::Call(fun, args) => (Callee(fun.index()), args),
-        // These need no call.
-        Inst::Host(Host::Floor | Host::RotateRight, _) => return None,
-        Inst::Host(routine, args) => (routine.into(), args),
-        _ => return None,
-    };
-    (v == results[0] && args.len() <= f.arity().max(ARGS))
-        .then(|| (&code[..i], target, f.args(args), f.stride((v, inst))))
 }

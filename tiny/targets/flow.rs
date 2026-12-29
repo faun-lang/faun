@@ -1,5 +1,5 @@
 //! Emit blocks from last to first. Each target provides its own branches,
-//! stack frame, instruction selection and register moves.
+//! stack frame and register moves.
 use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, RESULTS, WORDS, argument};
 use faun_tiny::ssa::{Bin, BlockId, End, Inst, Ssa, Val};
 

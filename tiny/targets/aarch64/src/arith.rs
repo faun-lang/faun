@@ -212,7 +212,7 @@ impl Code {
     /// The machine divides by zero as Faun does: the quotient is zero and the
     /// remainder is the dividend.
     #[expect(clippy::many_single_char_names, reason = "these are operands")]
-    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val) {
+    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, _: bool) {
         let quotient = op == Bin::Div;
         let routine = if quotient { Own::Div } else { Own::Rem };
         let signed = self.homes.ty(v) == Repr::INT;
