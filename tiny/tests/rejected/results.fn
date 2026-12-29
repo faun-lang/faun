@@ -17,3 +17,18 @@ main!(h) -> h.exit!(U8.wrap(f("1")))
 f : List(Str) -> U8
 f(["a", *_]) -> 1
 main!(h) -> h.exit!(f([]))
+
+# error: can't tell Missing from other errors at main.fn:3:60
+f : Nat -> Result(Nat, [Missing, Early])
+f(n) -> if n > 1 then Error(Missing) else Error(Early)
+main!(h) -> h.exit!(if f(h.args!().size()) is Error(Missing) then 1 else 0)
+
+# error: can't compare results with distinct errors or error fields
+f : Nat -> Result(Nat, [Late, Early])
+f(n) -> if n > 1 then Error(Late) else Error(Early)
+main!(h) -> h.exit!(if f(h.args!().size()) == f(2) then 1 else 0)
+
+# error: can't compare results with distinct errors or error fields
+f : Nat -> Result(Nat, [Late(Nat)])
+f(n) -> Error(Late(n))
+main!(h) -> h.exit!(if [f(h.args!().size())] == [f(2)] then 1 else 0)

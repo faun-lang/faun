@@ -292,10 +292,12 @@ impl Front<'_, '_> {
         let tag = self.take(TypeIdent)?;
         let files = self.files[..self.sources].iter();
         let mut tags = files.flat_map(|f| &f.error_tags).filter(|t| t.0 == tag);
-        let mut library = crate::standard::TAGS.iter();
         let alone = self.frame.file.origin.is_some()
-            || tags.clone().next().is_some() && tags.all(|t| t.2)
-            || library.any(|t| *t == (tag, true));
+            || if tags.clone().next().is_some() {
+                tags.all(|t| t.2)
+            } else {
+                crate::standard::TAGS.contains(&(tag, true))
+            };
         if !alone {
             let message = format!("can't tell {tag} from other errors");
             return self.types.fail(message);

@@ -138,9 +138,26 @@ impl<'a> Front<'a, '_> {
         Some((a, b))
     }
 
+    // Result layouts keep only success or failure. With more than one
+    // possible error we can't tell whether two failures are equal.
+    fn comparable_errors(&mut self) -> Option<()> {
+        if self.files[..self.sources]
+            .iter()
+            .any(|f| f.error_tags.iter().any(|t| !t.2))
+        {
+            return self
+                .types
+                .fail("can't compare results with distinct errors or error fields");
+        }
+        Some(())
+    }
+
     /// Whether two values are equal, as a `Bool`.
     pub(super) fn equal(&mut self, a: Value, b: Value) -> Option<Val> {
         let (a, b) = self.alike(a, b)?;
+        if a.1 == FAILED || b.1 == FAILED {
+            self.comparable_errors()?;
+        }
         match (a.1, b.1) {
             (FAILED, FAILED) => return Some(self.ssa.bind(Inst::Num(1), BOOL)),
             (FAILED, _) => return Some(self.succeeds(b.0, false)),
@@ -283,6 +300,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn derive_result(&mut self, derived: Derived, a: Value, b: Value) -> Option<Value> {
+        self.comparable_errors()?;
         let left = self.succeeds(a.0, true);
         if derived == Derived::HashInto {
             let error = self.hash_bool(left, b)?;
