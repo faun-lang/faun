@@ -551,6 +551,9 @@ impl<'a> Front<'a, '_> {
             (x.width == y.width).then_some(())?;
             let (field_ty, link) = self.either(x.value, y.value)?;
             let value = self.with_items(slot, field_ty, link);
+            if self.valued {
+                self.set_errors(slot, self.either_errors(x.value, y.value));
+            }
             self.members.push(super::pairs::Member {
                 value,
                 width: x.width,

@@ -403,8 +403,15 @@ them, or compares two results whose errors aren't known.
 
 An error that carries a value makes the result a pair of two results, one for
 the value and one for the error. The half that is absent is -1. The error can
-be any value, such as `Str` or a data type. A name with fields that is written
-in the signature, as in `[Late(Nat)]`, doesn't keep its fields.
+be any value, such as `Str` or a data type.
+
+The errors of a set such as `[Late(Nat), Early]` are numbers too, without their
+fields. If the program reads the fields or uses the set outside a result, the
+compiler starts again and makes the set a data type. All such sets in a file
+share one type, so an error can go from one set to a larger one without a copy.
+A match has to cover the errors that the checker knows a value can have, or
+else every error of that type. The type of a field in one doesn't narrow what
+it can be. When `?` meets an error that is a number, it makes the value for it.
 
 When `f(Error(e))` leaves out the type of the value, the call skips the clauses
 for `Ok`.

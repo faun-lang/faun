@@ -1,0 +1,67 @@
+# Errors in a set can have fields. A match reads them, and a set can go to a
+# function or into a larger set.
+Bad : [Low(Nat), Word(Str)].(
+  text : Bad -> Str
+  text(Low(n)) -> "low ${n}"
+  text(Word(s)) -> "word ${s}"
+)
+
+Wrong = [Empty, Unparsed(Bad), Outside(Nat, List(Nat))]
+
+part : Str -> Result(Nat, Bad)
+part("") -> Error(Low(3))
+part(text) -> Nat.from_str(text).set_error(Word(text))
+
+read : Str -> Result(Nat, [Unparsed(Bad), Undecoded(Str)])
+read("none") -> Error(Undecoded("none"))
+read(text) -> part(text).map_error(Unparsed)
+
+message : [Unparsed(Bad), Undecoded(Str)] -> Str
+message(Unparsed(bad)) -> bad.text()
+message(Undecoded(s)) -> "un ${s}"
+
+# `Malformed` has no fields, and comes from the library.
+number : Str -> Result(Nat, [Malformed, TooBig(Nat)])
+number(text) -> (
+  n = Nat.from_str(text)?
+  if n > 99 then Error(TooBig(n)) else Ok(n)
+)
+
+add : (List(Str), Nat) -> Result(Nat, Wrong)
+add([], _) -> Error(Empty)
+add([text], total) -> part(text).map_error(Unparsed).map(|n| n + total)
+add([text, *rest], total) -> (
+  n = part(text).map_error(Unparsed)?
+  if n > 99 then Error(Outside(n, [total, 99])) else add(rest, total + n)
+)
+
+wrong : Wrong -> Str
+wrong(Empty) -> "empty"
+wrong(Outside(n, bounds)) -> "${n} outside ${bounds.sum()}"
+wrong(Unparsed(bad)) -> bad.text()
+
+main!(host) -> (
+  ["12", "", "none", "x"].each!(|text| (
+    line = read(text) is (
+      Ok(n) then "${n}"
+      Error(error) then message(error)
+    )
+    host.println!(line)
+  ))
+  ["7", "700", "x7"].each!(|text| (
+    line = number(text) is (
+      Ok(n) then "${n}"
+      Error(TooBig(n)) then "big ${n}"
+      Error(Malformed) then "malformed"
+    )
+    host.println!(line)
+  ))
+  ["1 2", "4 x", "7 100 1", ""].each!(|text| (
+    line = add(if text.is_empty() then [] else text.split(" "), 0) is (
+      Ok(n) then "${n}"
+      Error(error) then wrong(error)
+    )
+    host.println!(line)
+  ))
+  host.exit!(0)
+)
