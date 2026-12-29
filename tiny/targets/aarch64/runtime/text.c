@@ -214,12 +214,19 @@ ROUTINE u64 read_line(Heap *h, Input *input) {
       input->next = 0;
       input->end = n;
     }
-    u8 byte = input->bytes[input->next++];
-    if (byte == '\n' && input->mode > TEXT) {
+    // Add the bytes before the end of the line, or all of them.
+    u64 start = input->next, end = input->end, size = *line;
+    if (input->mode > TEXT) {
+      for (end = start; end < input->end && input->bytes[end] != '\n';) end++;
+    }
+    line = grow(h, line, end - start, 0, 1);
+    copy(bytes_of(line) + size, input->bytes + start, end - start);
+    input->next = end;
+    if (end < input->end) {
+      input->next++;
       if (*line && bytes_of(line)[*line - 1] == '\r') --*line;
       break;
     }
-    line = append(h, line, byte, 0, 1);
   }
   for (u64 i = 0; i < *line;) {
     u64 size = character(bytes_of(line) + i, *line - i);

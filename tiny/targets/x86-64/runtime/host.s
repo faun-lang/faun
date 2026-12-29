@@ -1406,19 +1406,37 @@ read_line:
   mov [rbx+16], rax
   xor ecx, ecx
 3:
-  movzx esi, byte ptr [rbx+rcx+24]
+  # Add the bytes before the end of the line, or all of them.
+  mov rdx, [rbx+16]
+  mov rax, rdx
+  cmp qword ptr [rbx], 2
+  jbe 5f
+  mov rax, rcx
+4:
+  cmp byte ptr [rbx+rax+24], 10
+  je 5f
+  inc rax
+  cmp rax, rdx
+  jb 4b
+5:
+  mov [rbx+8], rax
+  push rcx
+  sub rax, rcx
+  mov rsi, rax
+  mov rdi, r14
+  call grow
+  mov r14, rax
+  pop rcx
+  lea rsi, [rbx+rcx+24]
+  neg rcx
+  add rcx, [rbx+8]
+  call copy_items
+  mov rcx, [rbx+8]
+  cmp rcx, [rbx+16]
+  je 1b
   inc rcx
   mov [rbx+8], rcx
-  cmp qword ptr [rbx], 2
-  jbe 4f
-  cmp esi, 10
-  je line_end
-4:
-  mov rdi, r14
-  xor edx, edx
-  call append
-  mov r14, rax
-  jmp 1b
+  jmp line_end
 last_line:
   cmp qword ptr [rbx], 2
   jb return_line
@@ -1439,7 +1457,17 @@ validate_line:
   mov rcx, [r14]
   lea rsi, [r14+8]
   lea rdi, [rsi+rcx]
+  mov r12, 0x8080808080808080
 1:
+  # Most text is ASCII, so test eight bytes at once.
+  lea rax, [rsi+8]
+  cmp rax, rdi
+  ja 2f
+  test [rsi], r12
+  jnz 2f
+  mov rsi, rax
+  jmp 1b
+2:
   cmp rsi, rdi
   je 5f
   lodsb
