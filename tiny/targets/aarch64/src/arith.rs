@@ -74,14 +74,14 @@ impl Code {
         op
     }
 
-    pub(super) fn binary(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        let out = self.output(v);
-        self.give(v, out);
+    pub(super) fn binary_word(&mut self, op: Bin, a: Loc, b: Loc, to: Loc, ty: Repr) {
+        let out = Self::source(to, X0);
+        self.copy(to, Loc::Reg(out));
         let mut code = operation(op);
         if matches!(op, Bin::Add | Bin::Sub | Bin::Mul) {
-            code = self.narrowed(code, self.homes.ty(v), out);
+            code = self.narrowed(code, ty, out);
         }
-        self.word(code, self.homes.loc(a), self.homes.loc(b), out);
+        self.word(code, a, b, out);
     }
 
     /// Compute in a register. A constant goes on the right if it can.
@@ -181,7 +181,7 @@ impl Code {
         self.leave_fast(routine, [x, y], Loc::Reg(reg), end, tests);
     }
 
-    fn divide_unsigned(&mut self, quotient: bool, reg: u8, left: u8, by: u8) {
+    pub(super) fn divide_unsigned(&mut self, quotient: bool, reg: u8, left: u8, by: u8) {
         if quotient {
             self.op(DIV_UNSIGNED, reg, left, by);
         } else {

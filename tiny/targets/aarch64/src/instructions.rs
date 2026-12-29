@@ -1,11 +1,12 @@
 //! Extra instructions for the shared word operations.
 use super::{Code, Exact, Loc, System};
 use crate::encode::{
-    ADD, AND, DIV_UNSIGNED, FRAME, HEAP, LOAD, MUL, MUL_HIGH_UNSIGNED, OR, SHL, SHR, SP, SUB, SUBS,
-    X0, X16, X17, XOR, ZERO,
+    ADD, FRAME, HEAP, LOAD, MUL_HIGH_UNSIGNED, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17,
+    ZERO,
 };
-
 use crate::runtime::Op;
+use faun_tiny::ssa::Bin;
+
 impl Code {
     pub(super) fn exit(&mut self) {
         if self.system == System::Linux {
@@ -64,49 +65,34 @@ impl Code {
     }
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let x = Self::source(a, X0);
-        match op {
-            Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor => {
-                let opcode = match op {
-                    Op::Add => ADD,
-                    Op::Sub => SUB,
-                    Op::And => AND,
-                    Op::Or => OR,
-                    _ => XOR,
-                };
-                self.apply(opcode, out, x, b);
-            }
-            Op::Clz => self.unary(0xdac0_1000, out, x),
-            Op::Ctz => {
+        match (op, b) {
+            (Op::Clz, _) => self.unary(0xdac0_1000, out, x),
+            (Op::Ctz, _) => {
                 self.unary(0xdac0_1000, out, out);
                 self.unary(0xdac0_0000, out, x);
             }
-            Op::Float => {
+            (Op::Float, _) => {
                 self.copy(Loc::Reg(out), Loc::Double(0));
-                self.unary(0x9e62_0000, 0, x);
+                self.unary(TO_DOUBLE, 0, x);
+            }
+            (Op::Binary(bin @ (Bin::Shl | Bin::Shr)), Loc::Num(n)) => {
+                self.shift_by(bin, out, x, n.cast_unsigned() & 63);
             }
             _ => {
-                self.product_or_shift(op, out, x, b);
+                let y = Self::source(b, X17);
+                match op {
+                    Op::Binary(bin @ (Bin::Div | Bin::Rem)) => {
+                        self.divide_unsigned(bin == Bin::Div, out, x, y)
+                    }
+                    Op::High => self.op(MUL_HIGH_UNSIGNED, out, x, y),
+                    Op::Binary(Bin::Shl) => self.op(SHL, out, x, y),
+                    Op::Binary(Bin::Shr) => self.op(SHR, out, x, y),
+                    Op::Sar => self.op(0x9ac0_2800, out, x, y),
+                    _ => unreachable!(),
+                }
+                self.bring(b, X17);
             }
         }
         self.bring(a, X0);
-    }
-    fn product_or_shift(&mut self, op: Op, out: u8, x: u8, b: Loc) {
-        let y = Self::source(b, X17);
-        if op == Op::Rem {
-            self.op(0x9b00_8000 | u32::from(x) << 10, out, X16, y);
-            self.op(DIV_UNSIGNED, X16, x, y);
-        } else {
-            let opcode = match op {
-                Op::High => MUL_HIGH_UNSIGNED,
-                Op::Mul => MUL,
-                Op::Div => DIV_UNSIGNED,
-                Op::Shl => SHL,
-                Op::Shr => SHR,
-                Op::Sar => 0x9ac0_2800,
-                _ => unreachable!(),
-            };
-            self.op(opcode, out, x, y);
-        }
-        self.bring(b, X17);
     }
 }

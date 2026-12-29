@@ -76,6 +76,7 @@ pub(super) struct Code {
 #[expect(clippy::unreadable_literal, reason = "generated numeric table")]
 const MACOS: &[crate::runtime::Routine] = {
     use crate::runtime::{Op, Routine, Step};
+    use faun_tiny::ssa::Bin;
     include!(concat!(env!("OUT_DIR"), "/macos.rs"))
 };
 impl Code {

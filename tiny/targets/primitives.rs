@@ -1,11 +1,11 @@
 //! Emit just the helpers reached by the program. A helper uses the ordinary
 //! instruction encoder and adds its own calls to the same list of fixups.
 use super::{
-    BELOW, BELOW_EQUAL, Code, EQUAL, Exact, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT,
+    Code, EQUAL, Exact, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT,
     RESULTS, RETURN_ADDRESS, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
-use faun_tiny::ssa::{Host, wide};
+use faun_tiny::ssa::{Bin, Host, Repr, wide};
 
 fn home(n: u8, constants: &[i64]) -> Loc {
     match n {
@@ -149,6 +149,9 @@ impl Code {
                 self.call(Callee::helper(usize::try_from(n).unwrap()));
             }
             Op::Second => self.copy(to, RESULTS[1]),
+            Op::Binary(bin @ (Bin::Add | Bin::Sub | Bin::Mul | Bin::Or | Bin::And | Bin::Xor)) => {
+                self.binary_word(bin, a, b, to, Repr::WORD);
+            }
             Op::Load(size) => {
                 self.load(to, Self::memory_at(Self::source(a, RESULT), n), size);
                 self.bring(a, RESULT);
@@ -174,14 +177,10 @@ impl Code {
 }
 
 const fn test(op: Op) -> Option<u8> {
-    Some(match op {
-        Op::Eq => EQUAL,
-        Op::Zero | Op::Ne => EQUAL ^ 1,
-        Op::Lt => BELOW,
-        Op::Ge => BELOW ^ 1,
-        Op::Le => BELOW_EQUAL,
-        Op::Gt => BELOW_EQUAL ^ 1,
-        Op::Signed => LESS,
-        _ => return None,
-    })
+    match op {
+        Op::Binary(bin) => Code::word_condition(bin, true),
+        Op::Zero => Some(EQUAL ^ 1),
+        Op::Signed => Some(LESS),
+        _ => None,
+    }
 }

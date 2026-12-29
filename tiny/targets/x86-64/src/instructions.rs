@@ -40,8 +40,11 @@ impl Code {
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let dest = Loc::Reg(out);
         match op {
-            Op::High | Op::Div | Op::Rem => {
-                self.copy(dest, Loc::Reg(if op == Op::Div { RAX } else { RDX }));
+            Op::High | Op::Binary(Bin::Div | Bin::Rem) => {
+                self.copy(
+                    dest,
+                    Loc::Reg(if op == Op::Binary(Bin::Div) { RAX } else { RDX }),
+                );
                 self.op(
                     0xf7,
                     if op == Op::High { 4 } else { 6 },
@@ -64,29 +67,10 @@ impl Code {
                 self.op(0x0f2a, 0, self.rm(a));
                 self.put([0xf2]);
             }
-            _ => self.binary_word(op, out, a, b),
-        }
-    }
-    fn binary_word(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
-        let dest = Loc::Reg(out);
-        match op {
-            Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor | Op::Mul => {
-                let binary = match op {
-                    Op::Add => Bin::Add,
-                    Op::Sub => Bin::Sub,
-                    Op::Mul => Bin::Mul,
-                    Op::And => Bin::And,
-                    Op::Or => Bin::Or,
-                    _ => Bin::Xor,
-                };
-                let r = if b == dest && a != b { RAX } else { out };
-                self.copy(dest, Loc::Reg(r));
-                self.word(binary, a, b, r);
-            }
-            Op::Shl | Op::Shr | Op::Sar => {
+            Op::Binary(Bin::Shl | Bin::Shr) | Op::Sar => {
                 let extension = match op {
-                    Op::Shl => 4,
-                    Op::Shr => 5,
+                    Op::Binary(Bin::Shl) => 4,
+                    Op::Binary(Bin::Shr) => 5,
                     _ => 7,
                 };
                 if let Loc::Num(n) = b {

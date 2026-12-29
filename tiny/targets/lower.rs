@@ -1,5 +1,8 @@
 //! Lower the shared primitive definitions to register operations once, at
 //! compiler build time. No target code is made until a program asks for it.
+#[path = "../src/binary.rs"]
+pub mod binary;
+use binary::Bin;
 #[path = "runtime/steps.rs"]
 mod steps;
 
@@ -8,6 +11,7 @@ use steps::{HEAP_SLOT, Op, Step};
 
 fn main() {
     println!("cargo:rerun-if-changed=../runtime");
+    println!("cargo:rerun-if-changed=../../src/binary.rs");
     println!("cargo:rerun-if-changed=../lower.rs");
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
     let mut source = String::new();
@@ -203,13 +207,14 @@ impl<'a> Parser<'a> {
     // small constant byte offsets into the load or store.
     fn address(&mut self, p: u8) -> (u8, i32) {
         if (64..HEAP_SLOT).contains(&p)
-            && let Some(&Step(op @ (Op::Add | Op::Sub), d, a, b, _)) = self.code.last()
+            && let Some(&Step(Op::Binary(op @ (Bin::Add | Bin::Sub)), d, a, b, _)) =
+                self.code.last()
             && d == p
             && let Some(n) = self.literal(b)
             && let Ok(n) = i32::try_from(n)
         {
             self.code.pop();
-            return (a, if op == Op::Sub { -n } else { n });
+            return (a, if op == Bin::Sub { -n } else { n });
         }
         (p, 0)
     }
@@ -271,16 +276,12 @@ impl<'a> Parser<'a> {
             });
         }
         let a = self.constant(if s == "~" { u64::MAX } else { 0 });
-        self.emit(
-            match s {
-                "!" => Op::Eq,
-                "-" => Op::Sub,
-                _ => Op::Xor,
-            },
-            a,
-            b,
-            0,
-        )
+        let op = match s {
+            "!" => Bin::Eq,
+            "-" => Bin::Sub,
+            _ => Bin::Xor,
+        };
+        self.emit(Op::Binary(op), a, b, 0)
     }
     fn atom(&mut self) -> u8 {
         let s = self.next();
@@ -315,22 +316,22 @@ impl<'a> Parser<'a> {
         let mut a = self.atom();
         loop {
             let (p, op) = match self.peek() {
-                "|" => (1, Op::Or),
-                "^" => (2, Op::Xor),
-                "&" => (3, Op::And),
-                "==" => (4, Op::Eq),
-                "!=" => (4, Op::Ne),
-                "<" => (5, Op::Lt),
-                "<=" => (5, Op::Le),
-                ">" => (5, Op::Gt),
-                ">=" => (5, Op::Ge),
-                "<<" => (6, Op::Shl),
-                ">>" => (6, Op::Shr),
-                "+" => (7, Op::Add),
-                "-" => (7, Op::Sub),
-                "*" => (8, Op::Mul),
-                "/" => (8, Op::Div),
-                "%" => (8, Op::Rem),
+                "|" => (1, Bin::Or),
+                "^" => (2, Bin::Xor),
+                "&" => (3, Bin::And),
+                "==" => (4, Bin::Eq),
+                "!=" => (4, Bin::Ne),
+                "<" => (5, Bin::Lt),
+                "<=" => (5, Bin::Le),
+                ">" => (5, Bin::Gt),
+                ">=" => (5, Bin::Ge),
+                "<<" => (6, Bin::Shl),
+                ">>" => (6, Bin::Shr),
+                "+" => (7, Bin::Add),
+                "-" => (7, Bin::Sub),
+                "*" => (8, Bin::Mul),
+                "/" => (8, Bin::Div),
+                "%" => (8, Bin::Rem),
                 _ => break,
             };
             if p <= min {
@@ -341,7 +342,7 @@ impl<'a> Parser<'a> {
             a = if let (Some(x), Some(y)) = (self.literal(a), self.literal(b)) {
                 self.constant(fold(op, x, y))
             } else {
-                self.emit(op, a, b, 0)
+                self.emit(Op::Binary(op), a, b, 0)
             };
         }
         a
@@ -483,7 +484,9 @@ impl<'a> Parser<'a> {
             .unwrap();
         }
         result.push(']');
-        result.replace("Step(", "Step(Op::")
+        result
+            .replace("Step(", "Step(Op::")
+            .replace("Binary(", "Binary(Bin::")
     }
 }
 
@@ -502,24 +505,24 @@ fn number(s: &str) -> u64 {
         |v| u64::from_str_radix(v, 16).unwrap(),
     )
 }
-fn fold(op: Op, x: u64, y: u64) -> u64 {
+fn fold(op: Bin, x: u64, y: u64) -> u64 {
     match op {
-        Op::Add => x.wrapping_add(y),
-        Op::Sub => x.wrapping_sub(y),
-        Op::Mul => x.wrapping_mul(y),
-        Op::Div => x / y,
-        Op::Rem => x % y,
-        Op::Shl => x << y,
-        Op::Shr => x >> y,
-        Op::And => x & y,
-        Op::Or => x | y,
-        Op::Xor => x ^ y,
-        Op::Eq => u64::from(x == y),
-        Op::Ne => u64::from(x != y),
-        Op::Lt => u64::from(x < y),
-        Op::Le => u64::from(x <= y),
-        Op::Gt => u64::from(x > y),
-        Op::Ge => u64::from(x >= y),
+        Bin::Add => x.wrapping_add(y),
+        Bin::Sub => x.wrapping_sub(y),
+        Bin::Mul => x.wrapping_mul(y),
+        Bin::Div => x / y,
+        Bin::Rem => x % y,
+        Bin::Shl => x << y,
+        Bin::Shr => x >> y,
+        Bin::And => x & y,
+        Bin::Or => x | y,
+        Bin::Xor => x ^ y,
+        Bin::Eq => u64::from(x == y),
+        Bin::Ne => u64::from(x != y),
+        Bin::Lt => u64::from(x < y),
+        Bin::Le => u64::from(x <= y),
+        Bin::Gt => u64::from(x > y),
+        Bin::Ge => u64::from(x >= y),
         _ => unreachable!(),
     }
 }
@@ -556,10 +559,7 @@ fn reachable(code: &mut [Step], literals: &[i64]) -> Vec<bool> {
 }
 
 const fn comparison(op: Op) -> bool {
-    matches!(
-        op,
-        Op::Eq | Op::Ne | Op::Lt | Op::Ge | Op::Le | Op::Gt | Op::Signed
-    )
+    matches!(op, Op::Signed) || matches!(op, Op::Binary(bin) if bin.compares())
 }
 
 impl Step {
@@ -632,8 +632,8 @@ fn interference(code: &[Step]) -> ([u128; 128], [u128; 128]) {
             let (vars, reserved) = match op {
                 Op::Input => (bit(d), 0x3e ^ bit(d)),
                 Op::Call => (across, if x86 { 0x3e } else { 0x13e }),
-                Op::Div | Op::Rem | Op::High if x86 => (across | bit(b), bit(2)),
-                Op::Shl | Op::Shr | Op::Sar if x86 && b <= HEAP_SLOT => (after | bit(a), bit(3)),
+                Op::Binary(Bin::Div | Bin::Rem) | Op::High if x86 => (across | bit(b), bit(2)),
+                Op::Binary(Bin::Shl | Bin::Shr) | Op::Sar if x86 && b <= HEAP_SLOT => (after | bit(a), bit(3)),
                 _ => (0, 0),
             };
             mark(&mut avoid, vars, reserved);

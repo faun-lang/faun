@@ -1,3 +1,5 @@
+use super::Bin;
+
 // The build script numbers temporaries, puts non-overlapping ones in the
 // same slot and resolves local branches. Targets supply registers and opcodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,27 +13,12 @@ pub(crate) enum Op {
     Move,
     Jump,
     Zero,
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
+    Binary(Bin),
     High,
-    And,
-    Or,
-    Xor,
-    Shl,
-    Shr,
     Sar,
     Clz,
     Ctz,
     Float,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
     Signed,
     Load(u8),
     Store(u8),

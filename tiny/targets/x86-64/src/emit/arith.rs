@@ -56,9 +56,8 @@ impl Code {
         }
     }
 
-    pub(super) fn binary(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        let out = self.output(v);
-        let (mut a, mut b) = (self.homes.loc(a), self.homes.loc(b));
+    pub(super) fn binary_word(&mut self, op: Bin, mut a: Loc, mut b: Loc, to: Loc, ty: Repr) {
+        let out = Self::source(to, RAX);
         if op != Bin::Sub && b == Loc::Reg(out) {
             (a, b) = (b, a);
         }
@@ -68,9 +67,9 @@ impl Code {
         } else {
             out
         };
-        self.give(v, r);
+        self.copy(to, Loc::Reg(r));
         if matches!(op, Bin::Add | Bin::Sub | Bin::Mul) {
-            self.truncate(self.homes.ty(v), r);
+            self.truncate(ty, r);
         }
         self.word(op, a, b, r);
     }

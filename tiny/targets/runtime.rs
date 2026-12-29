@@ -1,5 +1,5 @@
 //! Helper numbers share the call instruction with user function numbers.
-use faun_tiny::ssa::Host;
+use faun_tiny::ssa::{Bin, Host};
 #[path = "runtime/steps.rs"]
 mod steps;
 pub(crate) use steps::{HEAP_SLOT, Op, Step};

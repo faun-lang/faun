@@ -113,6 +113,16 @@ impl Code {
         }
     }
 
+    pub(super) fn binary(&mut self, op: Bin, a: Val, b: Val, v: Val) {
+        self.binary_word(
+            op,
+            self.homes.loc(a),
+            self.homes.loc(b),
+            self.homes.loc(v),
+            self.homes.ty(v),
+        );
+    }
+
     fn literal(&mut self, value: Val, inst: Inst, words: &[i64]) {
         let reg = self.output(value);
         self.give(value, reg);
@@ -366,6 +376,10 @@ impl Code {
         // Naturals are never negative as words, and an index can use the top bit.
         let unsigned =
             x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT;
+        Self::word_condition(op, unsigned)
+    }
+
+    pub(super) const fn word_condition(op: Bin, unsigned: bool) -> Option<u8> {
         Some(match op {
             Bin::Eq => EQUAL,
             Bin::Ne => EQUAL ^ 1,
