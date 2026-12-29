@@ -58,6 +58,7 @@ fn number_text(number, exact) {
     if exact {
         digits = unpack(number, stack(16));
         n = load(digits);
+        text = 0;
         # Divide in the result buffer. Allow 20 bytes per word at each
         # end so the copy of the decimal digits never overlaps.
         if n > 1 {
@@ -65,7 +66,7 @@ fn number_text(number, exact) {
             end = text + 8 + 40 * n;
         }
         at = write_number(number, digits, end);
-        if n > 1 {
+        if text {
             store(text, end - at);
             copy(text + 8, at, end - at);
             return text;
