@@ -782,12 +782,18 @@ impl<'a> Front<'a, '_> {
                 if x >= SMALL {
                     return self.large(n, source, negative);
                 }
-                if negative { (-x, INT) } else { (x, NUM) }
+                if !negative {
+                    return Some(self.numeral(x));
+                }
+                (-x, INT)
             }
             Kind::Char => {
                 let c =
                     faun_syntax::literal::scalar(numeral(NumeralKind::Character), source).ok()?;
-                (i64::from(u32::from(c)), NUM)
+                let n = u32::from(c);
+                // Character literals stand for ASCII when used as bytes.
+                let bits = (u32::BITS - n.leading_zeros()).max(if c.is_ascii() { 0 } else { 9 });
+                return Some((self.ssa.int(n.into()), self.types.literal(bits.into())));
             }
             Kind::Decimal => {
                 let n = word.parse::<f64>().ok()?;
@@ -801,9 +807,21 @@ impl<'a> Front<'a, '_> {
         Some((self.ssa.bind(Inst::Num(bits), ty), ty))
     }
 
+    fn numeral(&mut self, n: i64) -> Value {
+        if n < 0 {
+            return (self.ssa.bind(Inst::Num(n), INT), INT);
+        }
+        let bits = i64::BITS - n.leading_zeros();
+        (self.ssa.int(n), self.types.literal(bits.into()))
+    }
+
     fn large(&mut self, n: Numeral, source: &str, negative: bool) -> Option<Value> {
         let value = faun_syntax::literal::magnitude(n, source).ok()?;
-        let ty = if negative { INT } else { self.types.numeral() };
+        let ty = if negative {
+            INT
+        } else {
+            self.types.literal(value.bits())
+        };
         let v = self
             .ssa
             .numeral(value.iter_u64_digits().map(u64::cast_signed), ty);
@@ -1343,23 +1361,24 @@ impl<'a> Front<'a, '_> {
 
 impl Front<'_, '_> {
     pub(super) fn arithmetic(&mut self, op: Bin, a: Value, b: Value) -> Option<Value> {
-        let mut ty = self.types.binary(op, a.1, b.1)?;
-        if ty == NUM {
-            // Arithmetic between numerals is exact, so the value is known.
-            if let Some(n) = self.fold(op, a.0, b.0) {
-                return Some(if n < 0 {
-                    (self.ssa.bind(Inst::Num(n), INT), INT)
-                } else {
-                    (self.ssa.int(n), NUM)
-                });
-            }
-            ty = self.types.open(ty);
+        let ty = self.types.binary(op, a.1, b.1)?;
+        if (ty == NUM || self.types.undecided(ty))
+            && let Some(n) = self.fold(op, a.0, b.0)
+        {
+            // The operands and the result must all fit the chosen word.
+            let (v, result) = self.numeral(n);
+            return Some((v, self.types.operand(ty, result)?));
         }
+        let ty = self.types.open(ty);
         Some((self.ssa.binary(op, a.0, b.0, ty), ty))
     }
 
     // Leave a result that isn't small to the running program.
     fn fold(&self, op: Bin, a: Val, b: Val) -> Option<i64> {
+        let repr = &self.ssa.ssa().repr;
+        if repr[a.index()].ty() != NUM || repr[b.index()].ty() != NUM {
+            return None;
+        }
         let (a, b) = (self.ssa.number(a)?, self.ssa.number(b)?);
         let n = match op {
             Bin::Add => a.checked_add(b),

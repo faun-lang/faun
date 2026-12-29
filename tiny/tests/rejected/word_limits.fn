@@ -1,0 +1,49 @@
+# error: integer literal too large at main.fn:3:30
+byte : U8 -> U8
+byte(x) -> x
+main!(h) -> h.exit!(byte(300))
+
+# error: integer literal too large at main.fn:6:18
+byte : U8 -> U8
+byte(x) -> x
+main!(h) -> (
+  n = 256
+  _ = byte(1)
+  h.exit!(byte(n))
+)
+
+# error: integer literal too large at main.fn:2:15
+limit : U16
+limit = 256 * 256
+main!(h) -> h.exit!(U8.wrap(limit))
+
+# error: integer literal too large at main.fn:3:34
+limit : U32
+limit = 4294967296
+main!(h) -> h.exit!(U8.wrap(limit))
+
+# error: integer literal too large at main.fn:3:25
+byte : U8
+byte = 'é'
+main!(h) -> h.exit!(byte)
+
+# error: integer literal too large at main.fn:4:35
+first : List(U8) -> U8
+first([]) -> 0
+first([x, *]) -> x
+main!(h) -> h.exit!(first([1, 300]))
+
+# error: integer literal too large at main.fn:1:18
+bumped(x) -> x + 300
+main!(h) -> h.exit!(bumped(U8.wrap(3)))
+
+# error: integer literal too large at main.fn:2:10
+large : U8 -> Bool
+large('é') -> True
+large(_) -> False
+main!(h) -> h.exit!(if large(233) then 1 else 0)
+
+# error: expected U8 at main.fn:3:29
+byte : U8 -> U8
+byte(x) -> x
+main!(h) -> h.exit!(byte(-0))

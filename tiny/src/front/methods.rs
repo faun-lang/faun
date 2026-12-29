@@ -239,7 +239,7 @@ impl Front<'_, '_> {
             Op::Wrap => self.wrap((v, t), self.frame.file.scalar(tag)?)?,
             Op::Sqrt | Op::ToNat => {
                 let word = self.frame.file.scalar(tag)?;
-                self.word_input((v, t), word)?;
+                self.types.unify(t, word)?;
                 self.numeric_unary(op, v, word, next)?
             }
             Op::Decimal => self.numeric_unary(op, v, t, next)?,
@@ -279,17 +279,6 @@ impl Front<'_, '_> {
     pub(super) fn same_bits(&mut self, v: Val, t: Ty) -> Value {
         let zero = self.ssa.bind(Inst::Num(0), U64);
         (self.ssa.binary(Bin::Xor, v, zero, t), t)
-    }
-
-    fn word_input(&mut self, (v, t): Value, word: Ty) -> Option<()> {
-        self.types.unify(t, word)?;
-        if let U8 | U16 | U32 | U64 = word
-            && let Some(digits) = self.ssa.digits(v)
-            && (digits.len() > 1 || digits[0] & !word_mask(word) != 0)
-        {
-            return self.types.fail("integer literal too large");
-        }
-        Some(())
     }
 
     pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {

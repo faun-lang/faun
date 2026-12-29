@@ -1,0 +1,14 @@
+byte : U8 -> U8
+byte(n) -> n
+
+unit : U16 -> U16
+unit(n) -> n
+
+wide : U64 -> U64
+wide(n) -> n
+
+main!(host) -> (
+  host.println!("${byte(255)} ${unit(255 * 257)} ${unit('é')} ${wide(0xffffffffffffffff)}")
+  host.println!("${byte(U8.wrap(300))} ${U16.wrap(256 * 256)} ${U64.wrap(18446744073709551616)}")
+  host.exit!(0)
+)

@@ -133,8 +133,9 @@ pub(super) const fn payload(t: Ty) -> Option<Ty> {
 #[derive(Clone, Copy)]
 struct Var {
     parent: Ty,
-    /// An integer that is a `Nat` unless its uses say otherwise.
-    numeral: bool,
+    /// Smallest word that can hold this numeral. NUM needs a Nat or Int.
+    /// Zero means that no numeral has been seen.
+    minimum: Ty,
 }
 
 // A record with numerals takes the only layout that has its field names, but
@@ -187,17 +188,26 @@ impl Types {
         width.copied().filter(|&n| n != 0)
     }
     pub(super) fn fresh(&mut self) -> Ty {
-        self.var(false)
+        self.var(0)
     }
-    fn var(&mut self, numeral: bool) -> Ty {
+    fn var(&mut self, minimum: Ty) -> Ty {
         let parent = FIRST + narrow(self.vars.len());
         assert!(parent < OPEN, "too many type variables");
-        self.vars.push(Var { parent, numeral });
+        self.vars.push(Var { parent, minimum });
         parent
     }
     /// The type of an integer that isn't a numeral, but was computed from some.
     pub(super) fn numeral(&mut self) -> Ty {
-        self.var(true)
+        self.var(U8)
+    }
+    pub(super) fn literal(&mut self, bits: u64) -> Ty {
+        match bits {
+            0..=8 => NUM,
+            9..=16 => self.var(U16),
+            17..=32 => self.var(U32),
+            33..=64 => self.var(U64),
+            _ => self.var(NUM),
+        }
     }
     /// Give a value that varies its own type if it starts as a numeral.
     pub(super) fn open(&mut self, t: Ty) -> Ty {
@@ -205,7 +215,7 @@ impl Types {
     }
     /// A variable that started as a numeral. On a root its type is still open.
     pub(super) fn undecided(&self, t: Ty) -> bool {
-        variable(t) && self.vars[slot(t)].numeral
+        variable(t) && self.vars[slot(t)].minimum != 0
     }
     pub(super) fn empty_list(&mut self) -> Ty {
         let t = self.fresh();
@@ -527,12 +537,15 @@ impl Types {
         let i = slot(var);
         let v = self.vars[i];
         if t == NUM {
-            self.vars[i].numeral = true;
+            self.vars[i].minimum = v.minimum.max(U8);
             return Some(var);
         }
         if variable(t) {
-            self.vars[slot(t)].numeral |= v.numeral;
-        } else if v.numeral && !integer(t) {
+            let minimum = &mut self.vars[slot(t)].minimum;
+            *minimum = (*minimum).max(v.minimum);
+        } else if matches!(t, U8..=U64) && t < v.minimum {
+            return self.fail("integer literal too large");
+        } else if v.minimum != 0 && !integer(t) {
             return self.fail("expected an integer");
         }
         self.vars[i].parent = if numerals(t) { t - NUMS + NATS } else { t };
@@ -636,7 +649,7 @@ impl Types {
         Some(self.open(ty))
     }
 
-    fn operand(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+    pub(super) fn operand(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (a, b) = (self.root(a), self.root(b));
         match (a, b) {
             (EMPTY, t @ (TEXTS | INTS..=END_LIST)) | (t @ (TEXTS | INTS..=END_LIST), EMPTY) => {
