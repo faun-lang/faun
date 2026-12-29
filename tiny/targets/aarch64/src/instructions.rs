@@ -82,7 +82,7 @@ impl Code {
                 let y = Self::source(b, X17);
                 match op {
                     Op::Binary(bin @ (Bin::Div | Bin::Rem)) => {
-                        self.divide_unsigned(bin == Bin::Div, out, x, y)
+                        self.divide_unsigned(bin == Bin::Div, out, x, y);
                     }
                     Op::High => self.op(MUL_HIGH_UNSIGNED, out, x, y),
                     Op::Binary(Bin::Shl) => self.op(SHL, out, x, y),
