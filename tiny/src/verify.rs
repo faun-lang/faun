@@ -269,7 +269,10 @@ impl Program {
             require!(valid, "operand used before its definition in {inst:?}");
             let effect = matches!(
                 inst,
-                Inst::Retain(_) | Inst::Release(_) | Inst::Recycle(_) | Inst::Share(..)
+                Inst::Retain(_)
+                    | Inst::Release(_)
+                    | Inst::Recycle(_)
+                    | Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, _)
             );
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
             match (inst, pending) {
@@ -336,18 +339,23 @@ impl Program {
             Inst::Field(x, _) => record(f.ty(x)) || f.ty(x) == DATA,
             Inst::Record(args, mask) => {
                 record(f.ty(v))
-                    && f.literals
-                        .get(crate::ssa::wide(mask))
-                        .is_some_and(|&m| args.len() <= 14 || (m == 0 && args.len() <= 511))
+                    && f.literals.get(crate::ssa::wide(mask)).is_some_and(|&m| {
+                        args.len() <= 64 && (args.len() == 64 || m >> args.len() == 0)
+                    })
             }
             Inst::Alloc(args, mask) => {
                 let field = |(i, &x)| is(x, if mask >> i & 1 == 1 { DATA } else { INT });
                 f.args(args).iter().enumerate().all(field) && is(v, DATA)
             }
             Inst::Retain(x) | Inst::Release(x) | Inst::Recycle(x) => is(x, DATA),
-            Inst::Share(x, parent, ..) => [x, parent]
-                .into_iter()
-                .all(|v| v == Val::NONE || record(f.ty(v)) || list(f.ty(v))),
+            Inst::Host(Host::Drop | Host::Hold | Host::Manage | Host::ShareItems, a) => {
+                let [x] = f.args(a) else { return false };
+                record(f.ty(*x)) || list(f.ty(*x))
+            }
+            Inst::Host(Host::TakeItem, a) => {
+                let [x, at] = f.args(a) else { return false };
+                is(*at, INDEX) && item(f.ty(*x)).is_some_and(|t| is(v, t))
+            }
             Inst::Binary(op, a, b) => match op {
                 _ if op.compares() => {
                     // A missing line is 0. A missing list or record and a failed read are -1.
@@ -559,7 +567,7 @@ main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))";
         !size
             .code
             .iter()
-            .any(|(_, op)| matches!(op, Inst::Share(..)))
+            .any(|(_, op)| matches!(op, Inst::Host(Host::ShareItems, _)))
     );
 }
 

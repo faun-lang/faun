@@ -27,10 +27,6 @@ pub trait Emitter {
     /// is the first.
     fn function(&mut self, id: FunId, function: &Ssa);
 
-    /// The compiler has marked shared values. A list without a mark can
-    /// lose its start in place after the constants have been initialized.
-    fn allow_list_views(&mut self) {}
-
     /// Returns the whole executable, once every function has arrived.
     fn finish(&mut self) -> &[u8];
 }

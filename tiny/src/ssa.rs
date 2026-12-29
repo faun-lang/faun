@@ -8,8 +8,6 @@ use crate::check::{
 };
 use std::ops::{Add, Range};
 
-pub use crate::share::Owned;
-
 macro_rules! index {
     ($(#[$doc:meta] $name:ident)*) => {$(
         #[$doc]
@@ -163,8 +161,6 @@ pub struct Ssa {
     pub blocks: Vec<Block>,
     /// The instructions of every block, each with the value it defines.
     pub code: Vec<(Val, Inst)>,
-    /// Calls and instructions that may read a pointer from another owner.
-    pub(crate) sources: Vec<u32>,
     /// What each [`Args`] refers to.
     pub operands: Vec<Val>,
     pub literals: Vec<i64>,
@@ -287,11 +283,6 @@ pub struct Args {
 }
 
 impl Args {
-    /// Each nonzero digit in a record's mask describes a pointer.
-    pub(crate) fn pointers(self, mask: i64) -> impl Iterator<Item = usize> {
-        (0..self.len()).filter(move |i| mask != 0 && mask >> (4 * i) & 15 != 0)
-    }
-
     #[must_use]
     pub const fn new(range: Range<usize>) -> Self {
         Self {
@@ -338,9 +329,6 @@ pub enum Inst {
     /// Drop a reference to a node after reading its fields. They keep the
     /// node's references to them, or get new ones if the node has other owners.
     Recycle(Val),
-    /// Mark a value as shared, if a second value is marked or missing. The
-    /// rest says where they have the bit.
-    Share(Val, Val, Owned, Owned),
     /// A read-only list of the words in this range of `literals`: start, length.
     Literal(u32, u32),
     /// The number of items in a list.
@@ -376,12 +364,6 @@ impl Inst {
             Self::Read(a, b) | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
-            }
-            Self::Share(v, parent, ..) => {
-                mark(v);
-                if parent != Val::NONE {
-                    mark(parent);
-                }
             }
             Self::Record(args, _)
             | Self::Call(_, args)
@@ -544,7 +526,11 @@ routines! {
     Collects() -> U64,
     Mark() -> U64,
     Reclaim(U64, ITEM, ITEM, INDEX, INDEX) -> U64,
-    ShareItems(ANY, INDEX) -> U64,
+    ShareItems(ANY) -> U64,
     ShareCopied(ANY, INDEX) -> U64,
     SortNumbers(LIST, NATS) -> LIST,
+    Hold(ANY) -> U64,
+    Drop(ANY) -> U64,
+    Manage(ANY) -> U64,
+    TakeItem(LIST, INDEX) -> ANY,
 }
