@@ -133,7 +133,7 @@ fn traversal_names() {
         let files = package.index().unwrap();
         crate::modules::entry(&files).defs[0].traversal
     };
-    assert_eq!(size_of::<crate::index::Def>(), 20);
+    assert_eq!(size_of::<crate::index::Def>(), 16);
     assert_eq!(op(map), Some(Op::Map));
     assert_eq!(op(&format!("{map} go(_, _) -> []")), None);
     assert_eq!(op(&map.replace('p', "go")), None);

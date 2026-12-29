@@ -178,7 +178,7 @@ on-demand parser with the full one, including edits to unused code. The
 
 ### What stays live
 
-On x86-64 a definition occupies 20 bytes. Its token positions and signature
+On x86-64 a definition occupies 16 bytes. Its token positions and signature
 offset are 32 bits. The parameter count is limited to 65,535. Each file
 stores its signatures as one array of 8-byte types. Parameters precede the
 result. A callback refers to another run in the same array. Generic variables
