@@ -1,0 +1,59 @@
+# run: 0, 1, 2, 3, 9, 200, 3000
+# A list that nothing else needs loses its start without a copy.
+serve : (List(Nat), Nat, Nat) -> Nat
+serve(queue, 0, sum) -> sum + queue.sum()
+serve([], _, sum) -> sum
+serve([x, *rest], steps, sum) ->
+  serve(rest.append((x * 7 + 1) % 1009).append(steps), steps - 1, sum + x)
+
+nested : (List(Str), Nat) -> (Nat, List(Str))
+nested([], total) -> (total, [])
+nested(["(", *rest], total) -> (
+  (inner, after) = nested(rest, 0)
+  nested(after, total + 2 * inner)
+)
+nested([")", *rest], total) -> (total, rest)
+nested([word, *rest], total) -> nested(rest, total + word.size())
+
+# The rest of a list is in place, but the caller and a record still have it.
+Pair = {whole: List(Nat), rest: List(Nat)}
+tail : List(Nat) -> List(Nat)
+tail(xs) -> xs.drop(1)
+
+both : List(Nat) -> Nat
+both(xs) -> (
+  pair = {whole: xs, rest: tail(tail(xs))}
+  changed = pair.rest.set(0, 50)
+  whole = pair.whole.set(2, 60)
+  3 * changed.sum() + 5 * pair.rest.sum() + whole.sum() + pair.whole.sum()
+)
+
+# Drop items of lists in a list, then change what is left.
+rows : List(Nat) -> Nat
+rows(xs) -> (
+  cut = xs.keep(5).map(|i| List.range(i % 7 + 4).drop(4).append(i))
+  tails = cut.drop(1)
+  changed = tails.map(|row| row.append(1).set(0, 9))
+  changed.fold(0, |s, row| 2 * s + row.sum()) + cut.fold(0, |s, row| s + row.sum())
+)
+
+constant : List(Nat)
+constant = List.range(12).map(|i| i * i).drop(4).drop(1)
+
+table : List(List(Nat))
+table = [constant.drop(1), List.range(9).drop(3).drop(2)]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|i| i * 3 + 1)
+  text = xs.map(|i| "( ${i} )").join(" ")
+  (total, left) = nested(text.split(" "), 0)
+  # Each step frees what it allocated, except for the list that it returns.
+  kept = List.range(n).fold(xs, |ys, i| ys.append(i).drop(1).append(i).drop(1).set(0, i))
+  # The list can shrink to nothing and grow again.
+  small = List.range(n).fold([5, 6], |ys, i| ys.drop(i % 4).append(i).append(1))
+  fixed = constant.drop(1).set(0, n).sum() + constant.sum()
+  inner = table.map(|row| row.drop(1).append(n).set(0, 2).sum()).sum() + table.flatten().sum()
+  a = "${serve(xs, 3 * n, 0)} ${total} ${left.size()} ${both(xs)} ${rows(xs)}"
+  "${a} ${kept.sum()} ${kept.size()} ${small.sum()} ${fixed} ${inner} ${xs.sum()}"
+))

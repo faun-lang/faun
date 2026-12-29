@@ -10,6 +10,7 @@ pub(crate) const MACOS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/macos.
 /// come before.
 pub(crate) const ARGC: i32 = 1 << 13;
 pub(crate) const LIVE: i32 = ARGC + 8;
+pub(crate) const VIEWS: i32 = ARGC + 16;
 pub(crate) const GLOBALS: i32 = 1 << 14;
 
 /// Routines that only this target calls. The table in `runtime.c` has them

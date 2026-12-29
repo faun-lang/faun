@@ -311,8 +311,9 @@ The general clause path supports empty, singleton, head and suffix
 list patterns, wildcards, Boolean tags, zero and successor. A nonzero
 integer literal needs an irrefutable fallback. It tracks coverage for up to six
 argument positions. List patterns can project several arguments after
-testing their lengths. Constructing a nonempty list copies words, and so
-does taking a tail that the function needs as a list of its own.
+testing their lengths. Constructing a nonempty list copies words. Taking a
+tail copies them only if [something else needs the
+list](#dropping-the-start-of-a-list).
 
 In `total([x, *rest], n) -> total(rest, n + x)` the tail only goes back to
 `total` in the same argument. The [builder](src/builder/walk.rs) then moves the
@@ -323,10 +324,10 @@ builder does this on the finished SSA, so the syntax of the pattern makes no
 difference. `xs.drop(k)` works like a tail too. The recursive call doesn't have
 to come last, and several lists can have a position each. The body can also
 read the length or the items of the tail. If it needs the tail or the whole
-list in another way, as in `rest.append(x)`, it copies the items from the
-position on. A walk doesn't change its list in place. A list that a loop inside
-the function needs whole keeps the ordinary copies. So does a pattern such as
-`[a, *middle, b]`, and a tail that only comes back through another function.
+list in another way, as in `rest.append(x)`, it drops the items before the
+position. A walk doesn't change its list in place. A list that a loop inside
+the function needs whole doesn't get a position, and neither does a pattern
+such as `[a, *middle, b]`.
 
 Two tests in [catalogue.rs](build/catalogue.rs) change the library before
 reading it. One renames its functions and types and expects the same operations
@@ -550,6 +551,21 @@ reuse free slots. Short arrays round up to a power of two including the
 header. Larger arrays use separate mappings and can reuse one of the
 same size. The [collector](#collecting-garbage) frees what loops leave
 behind.
+
+### Dropping the start of a list
+
+In `f([x, *rest]) -> g(rest.append(x))` nothing else needs the list, so `rest`
+keeps its items where they are. The runtime writes a new header over the
+dropped items. It holds the length and the address of the allocation, which the
+collector, a checkpoint and `append` use. A program can then parse a text by
+passing the rest from function to function, or use a list as a queue.
+
+The header has three words, so dropping fewer items from an allocation copies
+the rest once and leaves room for a header. A shared list is copied too. The
+allocation stays in use for as long as the rest of its list. Constants drop
+items by copying, because freezing them marks only whole allocations.
+
+### Numbers and reference counts
 
 Reference-counted cells and large integers share a [word
 arena](targets/x86-64/runtime/heap.s). When it fills, the allocator maps at least

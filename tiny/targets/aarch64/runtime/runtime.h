@@ -32,9 +32,10 @@ typedef struct Heap {
   struct {
     u64 next, end;
   } cells[512];
-  // Compiled code reads the next two.
+  // Compiled code reads the next two, and sets the third.
   u64 argc;
   u64 live;  // counted nodes in use
+  u64 views;  // whether a list can lose its start in place
   char **argv;
   u64 *free;                       // counted nodes to reuse
   u64 *slots[SMALL_MAX / 32 + 1];  // free records and lists by size in words

@@ -21,7 +21,7 @@ const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 6;
 const RESULTS: [Loc; 3] = [Loc::Reg(RAX), Loc::Reg(R14), Loc::Xmm(0)];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const HEAP_WORDS: i32 = 14;
+const HEAP_WORDS: i32 = 15;
 
 // In an unresolved call the last 256 numbers refer to the table in host.s.
 const HOST: usize = 0xffff_ff00;
@@ -93,6 +93,7 @@ impl Code {
         // A nonzero live node count at exit is a compiler bug.
         self.put([0x49, 0x83, 0x7f, 0xf0, 0, 0x74, 2, 0x0f, 0x0b]);
         self.external(0xe8, 0);
+        self.put([0x41, 0xc6, 0x47, 0x88, 1]); // mov byte ptr [r15-120],1
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
             self.external(0xe8, host(Host::Freeze));
