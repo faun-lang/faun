@@ -113,6 +113,7 @@ struct Frame<'a> {
     at: usize,
     id: usize,
     base: usize,
+    known: usize, // first projection in this function
     arity: usize,
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
@@ -133,6 +134,7 @@ impl<'a> Frame<'a> {
             base,
             arity,
             outer: base,
+            known: 0,
             host: None,
             certain: false,
             inline: 0,
@@ -595,8 +597,7 @@ impl<'a, 's> Front<'a, 's> {
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
-        self.known.clear();
-        self.members.clear();
+        self.frame.known = self.known.len();
         self.lists.clear();
         Some(())
     }
@@ -668,6 +669,7 @@ impl<'a, 's> Front<'a, 's> {
     fn function(&mut self, id: usize) -> Option<()> {
         self.instances[id].state |= STARTED;
         let old = self.frame;
+        let members = self.members.len();
         let (file, d) = self.definition(self.instances[id].def);
         self.begin_function(id, file, d)?;
         let value = match Derived::of(self.instances[id].def) {
@@ -697,6 +699,8 @@ impl<'a, 's> Front<'a, 's> {
         }
         self.emit(id);
         self.locals.truncate(self.frame.base);
+        self.known.truncate(self.frame.known);
+        self.members.truncate(members);
         self.frame = old;
         Some(())
     }

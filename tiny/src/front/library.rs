@@ -147,16 +147,11 @@ impl Front<'_, '_> {
         (self.depth < 96).then_some(())?;
         let next = self.spare.pop().unwrap_or_default();
         let caller = replace(&mut self.ssa, next);
-        let saved = (
-            take(&mut self.members),
-            take(&mut self.lists),
-            take(&mut self.known),
-            take(&mut self.attempts),
-        );
+        let saved = (take(&mut self.lists), take(&mut self.attempts));
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
-        (self.members, self.lists, self.known, self.attempts) = saved;
+        (self.lists, self.attempts) = saved;
         self.spare.push(replace(&mut self.ssa, caller));
         Some(())
     }

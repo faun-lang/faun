@@ -876,7 +876,7 @@ impl<'a> Front<'a, '_> {
     /// Read a field once for all the clauses that can use it.
     pub(super) fn field_of(&mut self, base: Val, i: usize, t: Ty) -> Val {
         let key = (base, narrow(i));
-        if let Some(&(_, v)) = self.known.iter().find(|k| k.0 == key) {
+        if let Some(&(_, v)) = self.known[self.frame.known..].iter().find(|k| k.0 == key) {
             return v;
         }
         // A pattern for another tag can have a different layout.
