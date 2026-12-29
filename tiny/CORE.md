@@ -615,6 +615,11 @@ callee before emitting the caller lets the caller borrow in turn, even
 when the callee has no return annotation. The entry point has no borrowed
 parameters, so it can first constrain the types of inferred results.
 
+Outside readers, a function only borrows what it reads after its last
+allocation. It takes the other arguments, so it can free a list before it
+makes the next one. A function that calls itself still borrows them, because
+it would count references on every call.
+
 In `grow(xs, ys) -> ys.append(xs.size())`, a function can borrow
 `xs` if the two lists have different item types. A mask says which
 arguments to keep live. The callee marks each of these with the same
@@ -715,8 +720,7 @@ at the start and at the end builds a private list in linear time.
 
 ### Numbers and reference counts
 
-Small allocations and the digits of large integers share a [word
-arena](targets/runtime/heap.ops). When it fills, the allocator maps at least
+Small allocations share a [word arena](targets/runtime/heap.ops). When it fills, the allocator maps at least
 1 MiB, and at least as much as it has so far. Linux can then use huge pages, which
 save time when a program reads all over a large heap.
 
@@ -742,8 +746,18 @@ the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
 result is exact for any small number. A division instruction and the routine for
 large integers each give both the quotient and the remainder.
 
-The program reclaims large numbers only when it exits. A loop that
-computes many of them can use a lot of memory.
+Nothing counts references to a large number, because then every `Int` and
+`Nat` would need it, however small. Their digits have an arena of their own
+instead, in blocks of 32 KiB. When a program has used 8 MiB,
+[collect](targets/runtime/big.ops) looks for the blocks that are still in use. It
+reads the stack, the constants and all records and lists, and any word that
+looks like the address of digits keeps its blocks. Numbers never move, so a
+word that only looks like an address costs some memory and nothing else. The
+limit then grows with what is in use and with the size of the heap. A program
+without large numbers never does any of this.
+
+The arena reserves 64 GiB of addresses when the first large number needs
+digits, so a program with a lower limit on its address space ends there.
 
 `Int`, `Nat` and each machine word are separate types, also inside lists and
 records. For `x = 2` at run time, `x - 5` is 0 for a `Nat` and -3 for an
