@@ -1,0 +1,12 @@
+# run: 0, 1, 2, 3, 100
+write : (List(Nat), Nat) -> List(Nat)
+write(xs, i) ->
+  xs.set(i, 99).set(i + 1, xs.get(i).ok_or(10)).set(2, 11)
+
+main!(h) -> h.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = [1, 2, 3]
+  ys = write(xs, n)
+  zs = xs.set(n + 1, 12).set(n, 20).set(n, 30)
+  "${xs.sum()} ${ys.sum()} ${zs.sum()}"
+))

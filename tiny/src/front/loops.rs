@@ -364,6 +364,13 @@ impl<'a> Front<'a, '_> {
         self.stored(x)
     }
 
+    fn replacement(&mut self, t: Ty, next: u16) -> Option<Value> {
+        let x = self.item_value(t, next)?;
+        let ty = self.with(t, x)?;
+        self.end_args()?;
+        Some((x.0, ty))
+    }
+
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let at = self.index(next)?;
         self.eat(Comma)?;
@@ -371,10 +378,7 @@ impl<'a> Front<'a, '_> {
         let x = if op == Update {
             None
         } else {
-            let x = self.item_value(t, next)?;
-            let ty = self.with(t, x)?;
-            self.end_args()?;
-            Some((x.0, ty))
+            Some(self.replacement(t, next)?)
         };
         let found = match x {
             Some(x) if op == Replace => Some(self.replaced((v, t), at, x)?),
@@ -390,6 +394,9 @@ impl<'a> Front<'a, '_> {
             let new = (self.ssa.host(Host::SetWord, &[v, at, x], t), t);
             return found.map_or(Some(new), |old| self.tuple(&[old, new]));
         }
+        if op == Set && self.peek_method(ty::LIST) == Some(Set) {
+            return self.chained((v, t), at, x?, next);
+        }
         let length = self.bound(v);
         let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
         let yes = self.ssa.start();
@@ -403,6 +410,37 @@ impl<'a> Front<'a, '_> {
         let list = self.ssa.join(test, (yes, [list]), (no, [v]), [t]);
         self.ssa.taken = Some((v, self.ssa.block(), length));
         found.map_or(Some((list, t)), |old| self.tuple(&[old, (list, t)]))
+    }
+
+    /// In xs.set(i, a).set(j, b), both writes can use the same private list.
+    /// Stop at the first index in range. If all miss, keep the original.
+    fn chained(&mut self, (v, t): Value, at: Val, x: Value, next: u16) -> Option<Value> {
+        let length = self.bound(v);
+        let mut writes = vec![(at, x)];
+        while self.peek_method(ty::LIST) == Some(Set) {
+            self.expect_method(ty::LIST, Set)?;
+            let at = self.index(next)?;
+            self.eat(Comma)?;
+            writes.push((at, self.replacement(t, next)?));
+        }
+        let start = self.ssa.block().index();
+        for &(at, _) in &writes {
+            let miss = self.ssa.binary(Bin::Ge, at, length, BOOL);
+            self.ssa.check(miss);
+        }
+        let no = self.ssa.block();
+        let yes = self.ssa.otherwise((start..no.index()).map(BlockId::new));
+        let list = self.ssa.host(Host::Private, &[v], t);
+        for (at, x) in writes {
+            let valid = self.ssa.binary(Bin::Lt, at, length, BOOL);
+            let yes = self.ssa.start();
+            self.replace(list, at, x, None)?;
+            let no = self.ssa.start();
+            self.ssa.join(valid, (yes, []), (no, []), []);
+        }
+        let list = self.ssa.join(Val::NONE, (no, [v]), (yes, [list]), [t]);
+        self.ssa.taken = Some((v, self.ssa.block(), length));
+        Some((list, t))
     }
 
     /// The callback can only see the original list through its captures.
