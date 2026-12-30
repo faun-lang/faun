@@ -404,6 +404,7 @@ fn declarations(source: &mut String, files: &[File]) {
             let (name, span) = match item {
                 Item::Data(d) => (d.name, d.span),
                 Item::Alias(a) => (a.name, a.span),
+                Item::Constraints(c) => (c.name, c.span),
                 _ => continue,
             };
             let name = name.text(&file.text);
@@ -507,7 +508,7 @@ fn bounds(out: &mut String, files: &[File]) {
                 .unwrap();
             write!(
                 out,
-                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}, result:crate::index::Type::Data(0)}},",
+                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}}},",
                 member.text(&f.text),
                 ty.parameters.len()
             )

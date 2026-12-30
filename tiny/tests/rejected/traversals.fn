@@ -1,52 +1,52 @@
-# error: wrong generic callback argument at main.fn:3:48
+# error: the types don't match at main.fn:3:25
 change : (List(a), a -> b) -> List(b)
 change([], _) -> []
 change([x, *xs], g) -> [g(g(x)), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: wrong generic callback argument at main.fn:3:48
+# error: the types don't match at main.fn:3:38
 reduce : (List(a), b, (b, a) -> b) -> b
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(x, s), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: wrong generic callback result at main.fn:3:45
+# error: the types don't match at main.fn:3:24
 change : (List(a), a -> b) -> List(Bool)
 change([], _) -> []
 change([x, *xs], g) -> [g(x), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: wrong generic callback result at main.fn:3:45
+# error: the types don't match at main.fn:3:24
 change : (List(a), a -> b) -> List(a)
 change([], _) -> []
 change([x, *xs], g) -> [g(x), *change(xs, g)]
 main!(h) -> h.exit!(U8.wrap(change([1], |x| x + 1).sum()))
 
-# error: wrong generic callback result at main.fn:3:71
+# error: the types don't match at main.fn:3:34
 retain : (List(a), a -> Bool) -> List(b)
 retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
 main!(h) -> h.exit!(U8.wrap(retain([1], |x| x > 0).sum()))
 
-# error: wrong generic callback result at main.fn:3:71
+# error: the types don't match at main.fn:2:18
 retain : (List(a), a -> Nat) -> List(a)
 retain([], _) -> []
 retain([x, *xs], p) if p(x) then [x, *retain(xs, p)] else retain(xs, p)
 main!(h) -> h.exit!(U8.wrap(retain([1], |x| x > 0).sum()))
 
-# error: wrong generic callback result at main.fn:2:27
+# error: the types don't match at main.fn:2:27
 reduce : (List(a), b, (b, a) -> b) -> a
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: wrong generic callback argument at main.fn:3:48
+# error: the types don't match at main.fn:3:38
 reduce : (List(a), b, (a, b) -> b) -> b
 reduce([], initial, _) -> initial
 reduce([x, *xs], s, g) -> reduce(xs, g(s, x), g)
 main!(h) -> h.exit!(U8.wrap(reduce([1], 2, |s, x| s + x)))
 
-# error: wrong generic result at main.fn:2:15
+# error: the types don't match at main.fn:2:15
 length : List(a) -> Bool
 length([]) -> 0
 length([_, *more]) -> 1 + length(more)

@@ -1073,8 +1073,7 @@ The checker needs the type of a call before it has read the function. A signatur
 gives it. If the program has a function without one, or a signature with a hole
 such as `Result(Str, _)`, then [inference](src/infer.rs) reads all the files and
 writes the missing signatures as text. The index then reads them as if they were
-in the file. A program with every signature doesn't run this pass. In others it
-adds a fifth to the time to build a small program.
+in the file. This adds a fifth to the time to build a small program.
 
 Inference gives each expression a type with variables and unifies them. A
 function can have more than one type, so each call gets a copy of its variables.
@@ -1088,8 +1087,10 @@ different types stays a variable in the signature. The rest of a record that a
 caller decides is written as a hole.
 
 A function whose type has no way to be written gets no signature, and the checker
-reads its body to find its result. Inference reports no errors of its own, because
-the checker finds them as it generates code.
+reads its body to find its result. The checker reports the errors in a function
+as it generates code. It can't do this for a function whose signature has type
+variables or callbacks, because those depend on the caller. Inference reads these
+functions and reports their errors, even in a program with every signature.
 
 For `Result(a, e)`, each call decides whether `e` is a set of names, which fits in
 the word of the result, or a value, which needs a second word.
@@ -1105,36 +1106,23 @@ its effect parameters with `!`. Specialization supports only a subset of
 effects. A call that passes a callback on to another effect can still
 leave its arrow unchecked.
 
-When a syntax batch contains the clauses of a function with a supported
-pure signature, the [index](src/index/generic.rs) checks them before
-discarding the batch. A named type variable requires this check. A simple
-concrete signature can leave the body for specialization. Consider
-`first : (a, b) -> a`. Returning the second argument is an error even if
-every call passes two numbers, or if there are no calls. The variables of
+[Inference](#inferring-signatures) checks a function with type variables or
+callbacks in its signature before it has a caller. Specialization checks the
+others. Consider `first : (a, b) -> a`. Returning the second argument is an error
+even if every call passes two numbers, or if there are no calls. The variables of
 `first` stay distinct. A call to `same : a -> a` inside `first` gets its own
 bindings, so `same(y)` still has type `b`.
 
-Each syntax batch borrows the clauses that need checking and reuses the
-list of variable names across signatures. A nested call such as `same(y)`
-in `first(x, same(y))` appends its bindings after those of `first` and drops
-them when it returns. The resulting types live in the signature array
-until the clause ends. Specialization reuses a separate buffer for concrete
-types. A callback can start another specialization while the enclosing
-function still needs its bindings.
+Specialization reuses a buffer for the types that a call gives to the variables.
+A callback can start another specialization while the enclosing function still
+needs its bindings. A value of type `Box(Nat)` already gives the argument to match
+against `a` in `Box(a)`. The checker reads it from the box's type.
 
-When checking a call to `wrap : (a, b) -> Box((a, b))`, the checker can
-keep the declared result if the caller binds `a` to its own `a` and `b`
-to its own `b`. For `wrap(y, x)` it copies the tuple and the box as it
-finds the first changed argument in each. In specialization, a value
-of type `Box(Nat)` already gives the argument to match against `a`.
-The checker reads it from the box's type.
-
-The check follows patterns, bindings, guards, branches, list items, tuple
-members, constructors, callbacks and calls with available signatures.
-It reads member requirements from `where`, earlier local aliases and
-[the prelude](../library/bounds.fn). Once a caller chooses a type, the
-compiler checks that its required members exist and take the right number
-of arguments. It does not compare complete member signatures.
+Inference reads the requirements of a type variable from `where`, with local
+aliases and [the prelude](../library/bounds.fn). An operation that the `where`
+leaves out is an error. Once a caller chooses a type, the compiler checks that its
+required members exist and take the right number of arguments. It does not compare
+complete member signatures.
 
 For a single member in a `where`, the checker can detect a method that
 requires itself with an argument wrapped in another layer of its type.

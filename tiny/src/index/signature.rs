@@ -25,17 +25,15 @@ pub(crate) struct Bound<'a> {
     pub(crate) variable: usize,
     pub(crate) name: &'a str,
     pub(crate) arity: usize,
-    pub(crate) result: Type,
 }
 
 impl<'a> Bounds<'a> {
-    fn add(&mut self, var: &str, name: &'a str, arity: usize, result: Type) {
+    fn add(&mut self, var: &str, name: &'a str, arity: usize) {
         if let Some(variable) = self.names.iter().position(|&n| n == var) {
             let bound = Bound {
                 variable,
                 name,
                 arity,
-                result,
             };
             if !self.members.contains(&bound) {
                 self.members.push(bound);
@@ -657,11 +655,7 @@ impl<'a> Index<'a> {
                         if let Some(&id) = tree[arguments].get(b.variable)
                             && let Some((var, _)) = named(self.source, tree[id])
                         {
-                            let result = match b.result {
-                                t @ Type::Data(_) => t,
-                                _ => Type::Data(0),
-                            };
-                            found.add(var, b.name, b.arity, result);
+                            found.add(var, b.name, b.arity);
                         }
                     }
                 }
@@ -681,11 +675,10 @@ impl<'a> Index<'a> {
     ) {
         let var = variable.text(self.source);
         let fixed = found.names.len();
-        let result = self
-            .atom(tree, ty.result, &mut found.names)
-            .unwrap_or(Type::Data(0));
+        // The result can name another variable.
+        let _ = self.atom(tree, ty.result, &mut found.names);
         let name = member.text(self.source);
-        found.add(var, name, ty.parameters.len(), result);
+        found.add(var, name, ty.parameters.len());
         let Some(sig) = sig else { return };
         if found.names.len() > fixed {
             found.open = open_result(tree, self.source, ty).unwrap_or_default();
@@ -774,12 +767,19 @@ impl<'a> Index<'a> {
             }
         }
         (!terminal || vars.is_empty()).then_some(())?;
-        self.mark_signature(def, vars, terminal);
+        self.mark_open(def, !vars.is_empty(), start);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {
             self.add_bounds(start, batch, sig);
         }
         Some(start)
+    }
+
+    /// Note whether a signature leaves a type or a function to the caller.
+    fn mark_open(&self, def: &mut Def, variables: bool, start: usize) {
+        let left = |t: &Type| matches!(t, Type::Callback(..) | Type::Record);
+        let mut args = self.signatures[start..].iter().take(def.arity());
+        def.patterns |= u8::from(variables || args.any(left)) * super::NEEDS_CALLER;
     }
 
     fn add_bounds(
@@ -797,12 +797,5 @@ impl<'a> Index<'a> {
             direct,
         );
         self.bounded.push((start, bounds));
-    }
-
-    fn mark_signature(&self, def: &mut Def, vars: &[&str], terminal: bool) {
-        // A hole alone tells us nothing about the operations its caller allows.
-        def.patterns |= u8::from(!vars.is_empty()) * super::GENERIC;
-        let known = vars.is_empty() || vars.iter().any(|&n| n != "_");
-        def.patterns |= u8::from(known && !terminal && !self.in_library()) * super::CHECK;
     }
 }

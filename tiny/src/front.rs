@@ -359,17 +359,14 @@ impl<'a, 's> Front<'a, 's> {
             if file.in_library() {
                 continue;
             }
-            'body: for (i, d) in file.defs[..file.lambda_start].iter().enumerate() {
+            for (i, d) in file.defs[..file.lambda_start].iter().enumerate() {
                 if self.heads[file.base + i] != 0 || !d.concrete() {
                     continue;
                 }
                 let sig = file.signature(*d)?;
                 args.clear();
                 for &t in sig.args {
-                    args.push(match t {
-                        Type::Callback(..) | Type::Record => continue 'body,
-                        _ => Arg::Data(self.resolve(&sig, t, None, &mut vec![])?),
-                    });
+                    args.push(Arg::Data(self.resolve(&sig, t, None, &mut vec![])?));
                 }
                 self.keyed(DefId::new(file.base + i)?, &args)?;
             }

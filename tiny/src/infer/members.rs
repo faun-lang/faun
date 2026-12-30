@@ -2,6 +2,8 @@
 use super::terms::{GENERIC, Head, Kind, T, Term};
 use super::{Infer, Known, Named, Origin, Scheme};
 use crate::{
+    check::{Ty, U8, U16, U32, U64},
+    index::literal::number,
     standard::{self, ty},
     wide,
 };
@@ -58,9 +60,32 @@ impl Constraint<'_> {
 /// How many uses of definitions can need each other before inference gives up.
 const DEEPEST: u32 = 40;
 
+fn word(name: &str) -> Option<Ty> {
+    Some(match name {
+        ty::U8 => U8,
+        ty::U16 => U16,
+        ty::U32 => U32,
+        ty::U64 => U64,
+        _ => return None,
+    })
+}
+
 const INTEGERS: [&str; 6] = [ty::NAT, ty::INT, ty::U8, ty::U16, ty::U32, ty::U64];
 
 impl<'a> Infer<'a> {
+    /// Check that each number fits its type, such as `U8`.
+    pub(super) fn check_numbers(&mut self) {
+        for (id, t) in std::mem::take(&mut self.body.numbers) {
+            if let Term::Apply(Head::Named(ty), _) = self.terms.get(t)
+                && let Some(word) = word(self.types[wide(ty)].name)
+                && let Err(message) = number(self.body.source, self.body.tree, id, word)
+            {
+                self.body.at = self.body.tree[id].span;
+                self.fail(message);
+            }
+        }
+    }
+
     /// The type of a name in an expression.
     pub(super) fn name(&mut self, name: &'a str) -> T {
         let local = self.body.locals.iter().rev().find(|l| l.0 == name);
@@ -83,7 +108,10 @@ impl<'a> Infer<'a> {
                 let t = self.library_function(owner, name);
                 t.unwrap_or_else(|| self.fresh())
             }
-            None => self.fresh(),
+            None => {
+                self.fail(format!("unknown name {name}"));
+                self.fresh()
+            }
         }
     }
 
@@ -102,8 +130,8 @@ impl<'a> Infer<'a> {
         of: Option<&'a str>,
         name: &'a str,
     ) -> Option<(T, Vec<T>)> {
-        let id = if let Some(of) = of {
-            self.type_named(of)?
+        let (id, name) = if let Some(of) = of {
+            (self.type_named(of)?, name)
         } else {
             let owner = self.defs[self.body.def].owner;
             let own = |t: &u32| {
@@ -114,9 +142,11 @@ impl<'a> Infer<'a> {
             };
             let known = owner.filter(own);
             let file = &self.files[self.body.file];
-            match known.or_else(|| file.constructors.get(name).copied()) {
-                Some(id) => id,
-                None => self.global_constructor(name)?,
+            let known = known.map(|id| (id, name));
+            let made = known.or_else(|| file.constructors.get(name).copied());
+            match made {
+                Some(made) => made,
+                None => (self.global_constructor(name)?, name),
             }
         };
         let ty = &self.types[wide(id)];
@@ -215,12 +245,16 @@ impl<'a> Infer<'a> {
     }
 
     fn library_function(&mut self, owner: &'a str, name: &'a str) -> Option<T> {
+        let scheme = self.library_of(owner, name)?;
+        Some(self.instantiate(&scheme).0)
+    }
+
+    fn library_of(&mut self, owner: &'a str, name: &'a str) -> Option<Scheme<'a>> {
         if !self.library.contains_key(&(owner, name)) {
             let scheme = self.library_scheme(owner, name);
             self.library.insert((owner, name), scheme);
         }
-        let scheme = self.library[&(owner, name)].clone()?;
-        Some(self.instantiate(&scheme).0)
+        self.library[&(owner, name)].clone()
     }
 
     /// A type for one use of a definition, and what it put in place of each variable.
@@ -234,7 +268,7 @@ impl<'a> Infer<'a> {
         let parent = self.origin;
         let depth = self.origins.get(wide(parent)).map_or(0, |o| o.depth + 1);
         if depth > DEEPEST {
-            self.body.failed = true;
+            self.fail("the types grow without end");
             return (ty, new);
         }
         self.origin = crate::ssa::narrow(self.origins.len());
@@ -291,7 +325,7 @@ impl<'a> Infer<'a> {
                     let row = self.terms.add(Term::Record([field].into(), end));
                     self.equate(rest, row);
                 } else {
-                    self.body.failed = true;
+                    self.fail(format!("unknown field {name}"));
                 }
                 true
             }
@@ -402,6 +436,11 @@ impl<'a> Infer<'a> {
             }
             _ => None,
         };
+        let rigid = matches!(self.terms.get(owner), Term::Apply(Head::Rigid(_), _));
+        if rigid && found.is_none() {
+            self.fail("the operation needs a constraint on the type variable");
+            return true;
+        }
         let found = found.or_else(|| self.derived(owner, name));
         if let Some(found) = found {
             self.equate(ty, found);
@@ -414,14 +453,14 @@ impl<'a> Infer<'a> {
         let mut found = None;
         for owner in INTEGERS {
             if standard::lookup(owner, name).is_some()
-                && let Some(t) = self.library_function(owner, name)
-                && self.terms.fits(t, ty)
-                && found.replace(t).is_some()
+                && let Some(scheme) = self.library_of(owner, name)
+                && self.terms.fits(scheme.ty, ty)
+                && found.replace(scheme).is_some()
             {
                 return None;
             }
         }
-        found
+        found.map(|scheme| self.instantiate(&scheme).0)
     }
 
     /// The type of the use of a method that led to this use of it. A recursive

@@ -91,13 +91,16 @@ impl<'a> Package<'a> {
     /// Check the program and emit its functions.
     pub(super) fn check(&self, emitter: &mut dyn Emitter) -> Result<()> {
         let files = self.index(None)?;
-        if !files.iter().any(Index::lacks_signature) {
-            return check(&files, emitter);
+        if files.iter().any(Index::lacks_signature) {
+            drop(files);
+            let modules = self.parse()?;
+            let signatures = self.infer(&modules, infer::signatures)?;
+            return check(&self.index(Some((&modules, &signatures)))?, emitter);
         }
-        drop(files);
-        let modules = self.parse()?;
-        let signatures = self.infer(&modules);
-        check(&self.index(Some((&modules, &signatures)))?, emitter)
+        if files.iter().any(Index::needs_caller) {
+            self.infer(&self.parse()?, infer::check)?;
+        }
+        check(&files, emitter)
     }
 
     /// Parse whole files, which the inference of signatures needs.
@@ -109,7 +112,11 @@ impl<'a> Package<'a> {
         parsed.collect()
     }
 
-    fn infer<'s>(&'s self, modules: &'s [ast::Module]) -> Signatures<'s> {
+    fn infer<'s, T>(
+        &'s self,
+        modules: &'s [ast::Module],
+        with: fn(&[infer::File<'s>]) -> std::result::Result<T, infer::Error>,
+    ) -> Result<T> {
         let files = self.files.iter().zip(modules).enumerate();
         let files = files.map(|(id, (file, module))| {
             let imports = self.imports.iter().filter(|i| i.0 == id);
@@ -123,7 +130,10 @@ impl<'a> Package<'a> {
                     .collect(),
             }
         });
-        infer::signatures(&files.collect::<Vec<_>>())
+        with(&files.collect::<Vec<_>>()).map_err(|(file, at, message)| {
+            let source = source(&self.paths[file], &self.files[file].source);
+            Diagnostic::new(message).at(&source, at)
+        })
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
@@ -446,14 +456,6 @@ impl<'a> Package<'a> {
 
         self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;
-        for scope in &mut scopes[first..] {
-            for use_ in std::mem::take(&mut scope.unresolved) {
-                let name = use_.text(scope.source);
-                if !scope.names.contains_key(name) {
-                    return Err(scope.at(use_.0, format!("unknown name {name}")));
-                }
-            }
-        }
         Ok(scopes)
     }
 

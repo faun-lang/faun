@@ -284,7 +284,7 @@ main!(h) -> (
 Size : [Small, Large]
 main!(h) -> h.exit!(if Small < Large then 1 else 0)
 
-# error: expected a record at main.fn:3:29
+# error: expected a record at main.fn:5:60
 Counter : {count: Nat}.(
   of(count) -> Counter({count})
   count(counter) -> counter.count
