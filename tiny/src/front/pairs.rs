@@ -176,7 +176,9 @@ impl Front<'_, '_> {
     /// Store an argument in the way that the callee reads it.
     fn sent(&mut self, v: Value, def: DefId, i: usize) -> Option<Value> {
         let t = self.types.root(v.1);
-        if !spread(t) && t != FAILED && self.width(t).is_none() {
+        // `Ok(3)` doesn't say how the callee stores an error.
+        if !spread(t) && t != FAILED && self.width(t).is_none() && !self.attempts.sure.contains(&v)
+        {
             return Some(v);
         }
         let (file, d) = self.definition(def);
