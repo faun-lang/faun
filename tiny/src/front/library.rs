@@ -67,7 +67,11 @@ impl Front<'_, '_> {
         }
         let base = self.heads.len();
         let start = self.files.last()?.end().1;
-        let m = crate::standard::MODULES.iter().find(|m| m.name == module)?;
+        // These modules are the same for every target.
+        let m = crate::standard::LIBRARIES[0]
+            .modules
+            .iter()
+            .find(|m| m.name == module)?;
         let mut file = Index::module(m, None, (base, start), &Prelude::default()).ok()?;
         self.types.reserve_records(file.end().1)?;
         let mut records = std::mem::take(&mut file.records);

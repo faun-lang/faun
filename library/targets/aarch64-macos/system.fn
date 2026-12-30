@@ -80,9 +80,9 @@ Handle : [Handle(U32)].(
   peer_address! : (Handle, List(U8), Nat) => (List(U8), Nat)
   # Sends bytes to an address.
   send_to! : (Handle, List(U8), List(U8)) => Nat
-  # Receives a datagram. Returns the sender's address, 28 bytes long, then the
+  # Receives a datagram with some flags. Returns the sender's address, 28 bytes long, then the
   # datagram's bytes.
-  receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  receive_from! : (Handle, Nat, List(U8), Nat) => (List(U8), Nat)
   # Ends one or both directions of the connection, as `shutdown` numbers them.
   shut! : (Handle, Nat) => Nat
   # Waits until there may be something to read or room to write. The compiler rejects a

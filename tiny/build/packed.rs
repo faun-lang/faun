@@ -3,13 +3,17 @@
 //! import compiles the module like a file of its own.
 #[path = "parts.rs"]
 mod parts;
-use super::{File, imported, representation};
+use super::{File, Platform, imported, representation};
 use faun_syntax::{
     ast::{self, Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl, Type},
     lex::{Kind, Token},
 };
 use parts::Imports;
-use std::{collections::BTreeSet, fmt::Write, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    ops::Range,
+};
 
 /// A definition or a type, with every clause of a function apart.
 struct Part<'a> {
@@ -277,6 +281,28 @@ impl<'a> Module<'a> {
         }
     }
 
+    /// In place of a module that another platform has.
+    fn missing(file: &'a File) -> Self {
+        let (ast, tokens) = faun_syntax::parse_with_tokens("").unwrap();
+        Self {
+            file,
+            source: String::new(),
+            ast,
+            outline: tokens.clone(),
+            tokens,
+            lambdas: vec![],
+            names: vec![],
+            global: false,
+            open: false,
+            needs: BTreeSet::new(),
+            sets: vec![],
+        }
+    }
+
+    const fn is_missing(&self) -> bool {
+        self.source.is_empty()
+    }
+
     fn constructors(&self) -> impl Iterator<Item = &'a str> {
         self.file.constructors().filter(|_| self.open)
     }
@@ -386,29 +412,26 @@ fn outline(module: &ast::Module, tokens: &[Token]) -> Vec<Token> {
     outline
 }
 
-/// The library's modules. Each one follows those that it uses.
-fn sorted<'a>(
-    files: &'a [File],
-    hosts: &[&'a File],
-    prelude: &File,
-    root: &File,
-) -> Vec<Module<'a>> {
-    let mut waiting: Vec<_> = files
-        .iter()
-        .filter_map(|f| Module::new(f, prelude, root))
-        .collect();
-    let sets = plain_sets(hosts);
+/// The modules of one platform, in any order.
+fn gathered<'a>(platform: &'a Platform, floats: &'a [File]) -> Vec<Module<'a>> {
+    let files = &platform.files;
+    let [prelude, root] = ["prelude", "faun"].map(|n| platform.file(n));
+    let mut all: Vec<_> = floats.iter().map(|f| Module::packed(f, &[])).collect();
+    let library = files.iter().filter_map(|f| Module::new(f, prelude, root));
+    all.extend(library);
+    let hosts: Vec<_> = HOSTS.iter().filter_map(|n| platform.host(n)).collect();
+    let sets = plain_sets(&hosts);
     let sets: Vec<_> = sets.iter().map(String::as_str).collect();
-    waiting.extend(hosts.iter().map(|f| Module::host(f, &sets, root)));
-    let all: BTreeSet<_> = waiting.iter().map(|m| m.file.module.clone()).collect();
-    let names: Vec<(&str, &str)> = waiting
+    all.extend(hosts.iter().map(|f| Module::host(f, &sets, root)));
+    let known: BTreeSet<_> = all.iter().map(|m| m.file.module.clone()).collect();
+    let names: Vec<(&str, &str)> = all
         .iter()
         .flat_map(|m| {
             let names = m.names.iter().copied().chain(m.constructors());
             names.map(|name| (m.file.module.as_str(), name))
         })
         .collect();
-    for module in &mut waiting {
+    for module in &mut all {
         let words: BTreeSet<_> = module
             .tokens
             .iter()
@@ -416,16 +439,38 @@ fn sorted<'a>(
             .collect();
         let used = names.iter().filter(|n| words.contains(n.1));
         module.needs.extend(used.map(|n| n.0.to_owned()));
+        // `float_format` has what `f32` uses of `float.format`.
+        let format = module.file.module == "f32";
+        module
+            .needs
+            .extend(format.then(|| "float_format".to_owned()));
         module.needs.remove(&module.file.module);
-        module.needs.retain(|m| all.contains(m));
+        module.needs.retain(|m| known.contains(m));
     }
-    let mut modules: Vec<Module<'_>> = Vec::new();
-    while !waiting.is_empty() {
-        let done = |name: &String| modules.iter().any(|m| m.file.module == *name);
-        let ready = waiting.iter().position(|m| m.needs.iter().all(&done));
-        modules.push(waiting.remove(ready.expect("library modules that use each other")));
+    all
+}
+
+/// Give every platform the same modules in the same order, with an empty one where it has
+/// none of the name. Each one follows those that it uses.
+fn sorted<'a>(platforms: &'a [Platform], floats: &'a [File]) -> Vec<Vec<Module<'a>>> {
+    let mut waiting: Vec<_> = platforms.iter().map(|p| gathered(p, floats)).collect();
+    let mut order: Vec<Vec<Module<'_>>> = platforms.iter().map(|_| Vec::new()).collect();
+    let mut done = BTreeSet::new();
+    while let Some(first) = waiting.iter().find_map(|w| w.first()) {
+        let ready = |name: &str| {
+            let mut all = waiting.iter().flatten().filter(|m| m.file.module == name);
+            all.all(|m| m.needs.iter().all(|n| done.contains(n)))
+        };
+        let all = waiting.iter().flatten().map(|m| m.file);
+        let next = all.clone().find(|f| ready(&f.module));
+        let file = next.unwrap_or_else(|| panic!("{} uses itself", first.file.module));
+        for (waiting, order) in waiting.iter_mut().zip(&mut order) {
+            let at = waiting.iter().position(|m| m.file.module == file.module);
+            order.push(at.map_or_else(|| Module::missing(file), |i| waiting.remove(i)));
+        }
+        done.insert(file.module.clone());
     }
-    modules
+    order
 }
 
 /// What `import faun {…}` and `import faun.module {…}` can name, with the
@@ -495,46 +540,91 @@ const HOSTS: &[&str] = &[
     "local",
     "display",
     "sound",
+    "appkit",
 ];
 
-pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &[File]) {
-    let hosts: Vec<_> = HOSTS
-        .iter()
-        .map(|name| {
-            let mut all = own.iter().chain(files);
-            all.find(|f| f.module == *name)
-                .expect("a module for `Host`")
-        })
-        .collect();
-    let find = |name| files.iter().find(|f| f.module == name);
-    let [root, prelude] = ["faun", "prelude"].map(|n| find(n).expect("a library file"));
-    let mut modules: Vec<_> = floats.iter().map(|f| Module::packed(f, &[])).collect();
-    modules.extend(sorted(files, &hosts, prelude, root));
-    assert!(modules.len() <= 64);
-    write_exports(source, files, &modules, [root, prelude]);
-    let position = |name: &str| modules.iter().position(|m| m.file.module == name);
-    let fields = host_fields(find("host").unwrap(), position);
+impl Platform {
+    fn file(&self, name: &str) -> &File {
+        let mut files = self.files.iter();
+        files.find(|f| f.module == name).expect("a library file")
+    }
+
+    fn host(&self, name: &str) -> Option<&File> {
+        let mut all = self.own.iter().chain(&self.files);
+        all.find(|f| f.module == name)
+    }
+}
+
+/// Constants that platforms share.
+#[derive(Default)]
+struct Shared {
+    text: String,
+    names: BTreeMap<String, usize>,
+}
+
+impl Shared {
+    /// The name of a constant with this type and value.
+    fn add(&mut self, ty: &str, value: String) -> String {
+        let next = self.names.len();
+        let id = *self.names.entry(value).or_insert_with_key(|value| {
+            writeln!(self.text, "static SHARED_{next}: {ty} = {value};").unwrap();
+            next
+        });
+        format!("SHARED_{id}")
+    }
+}
+
+pub(super) fn write(source: &mut String, platforms: &[Platform], floats: &[File]) {
+    let mut shared = Shared::default();
+    let all = sorted(platforms, floats);
+    let [root, prelude] = ["faun", "prelude"].map(|n| platforms[0].file(n));
+    assert!(all[0].len() <= 64);
+    write_exports(source, &platforms[0].files, &all[0], [root, prelude]);
+    let position = |name: &str| all[0].iter().position(|m| m.file.module == name);
+    let fields = host_fields(platforms[0].file("host"), position);
     writeln!(
         source,
         "pub(crate) const HOST_FIELDS: &[(&str, usize, &str)] = &{fields:?};"
     )
     .unwrap();
-    let imports: Vec<_> = modules.iter().map(|m| imports(m, root, &modules)).collect();
-    let parts = parts::write(source, files, &modules, &imports, &fields);
-    let mut masks = Vec::new();
     source.push_str("#[allow(clippy::unreadable_literal, reason = \"a set of modules\")]\n");
-    source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
-    for (i, module) in modules.iter().enumerate() {
-        // `float_format` has what `f32` uses of `float.format`.
-        let format = module.file.module == "f32";
-        let needs = module.needs.iter().map(String::as_str);
-        let needs = needs.chain(format.then_some("float_format"));
-        let earlier = needs.filter_map(position);
-        masks.push(earlier.fold(1_u64 << i, |bits, n| bits | masks[n]));
-        write_module(source, module, (masks[i], &parts[i]), &imports[i]);
+    source.push_str("pub(crate) static LIBRARIES: &[Library] = &[\n");
+    for (platform, modules) in platforms.iter().zip(&all) {
+        let imports: Vec<_> = modules.iter().map(|m| imports(m, root, modules)).collect();
+        writeln!(source, "Library {{ name: {:?},", platform.name).unwrap();
+        let parts = parts::write(
+            source,
+            &mut shared,
+            &platform.files,
+            modules,
+            &imports,
+            &fields,
+        );
+        let masks = masks(modules, position);
+        source.push_str("modules: &[\n");
+        for (i, module) in modules.iter().enumerate() {
+            write_module(
+                source,
+                &mut shared,
+                module,
+                (masks[i], &parts[i]),
+                &imports[i],
+            );
+        }
+        source.push_str("] },\n");
     }
-    source.push_str("];\n");
-    write_names(source, &modules, &masks);
+    writeln!(source, "];\n{}", shared.text).unwrap();
+    write_names(source, &all[0], &masks(&all[0], position));
+}
+
+/// Each module with those that it uses, as a bit for each.
+fn masks(modules: &[Module<'_>], position: impl Fn(&str) -> Option<usize>) -> Vec<u64> {
+    let mut masks: Vec<u64> = Vec::new();
+    for (i, module) in modules.iter().enumerate() {
+        let earlier = module.needs.iter().filter_map(|n| position(n));
+        masks.push(earlier.fold(1_u64 << i, |bits, n| bits | masks[n]));
+    }
+    masks
 }
 
 /// The packed module of each import, its name there and here, and whether its
@@ -542,6 +632,9 @@ pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &
 fn imports<'a>(module: &'a Module<'_>, root: &File, modules: &[Module<'_>]) -> Imports<'a> {
     let file = module.file;
     let mut all = Vec::new();
+    if module.is_missing() {
+        return all;
+    }
     for (from, names) in file.imports() {
         for item in names {
             let [name, local] = [item.exported, item.local].map(|n| n.text(&file.text));
@@ -562,6 +655,7 @@ fn imports<'a>(module: &'a Module<'_>, root: &File, modules: &[Module<'_>]) -> I
 
 fn write_module(
     source: &mut String,
+    shared: &mut Shared,
     module: &Module<'_>,
     (needs, parts): (u64, &Range<usize>),
     imports: &Imports<'_>,
@@ -572,20 +666,21 @@ fn write_module(
     writeln!(
         source,
         "Module {{ name: {:?}, global: {}, types: &{:?}, host: {}, constructors: &{:?}, \
-        needs: {needs}, imports: &{imports:?}, sets: &{:?}, source: {:?}, \
-        lambdas: &{lambdas:?}, parts: {parts:?},",
+        needs: {needs}, imports: &{imports:?}, sets: &{:?}, \
+        missing: {}, source: {}, lambdas: {}, tokens: {}, outline: {}, parts: {parts:?} }},",
         module.file.module,
         module.global,
         module.names,
         HOSTS.contains(&module.file.module.as_str()),
         module.constructors().collect::<Vec<_>>(),
         module.sets,
-        module.source,
+        module.is_missing(),
+        shared.add("&str", format!("{:?}", module.source)),
+        shared.add("&[(u32, u32, u16)]", format!("&{lambdas:?}")),
+        shared.add("&[Token]", tokens(&module.tokens)),
+        shared.add("&[Token]", tokens(&module.outline)),
     )
     .unwrap();
-    write_tokens(source, "tokens", &module.tokens);
-    write_tokens(source, "outline", &module.outline);
-    source.push_str("},\n");
 }
 
 /// The fields of `Host`, with the module and the name of the type of each. One
@@ -620,13 +715,14 @@ fn host_fields(host: &File, position: impl Fn(&str) -> Option<usize>) -> Vec<(&s
     fields
 }
 
-fn write_tokens(source: &mut String, field: &str, tokens: &[Token]) {
-    write!(source, "{field}: &[").unwrap();
+fn tokens(tokens: &[Token]) -> String {
+    let mut out = String::from("&[");
     for Token { kind, start, end } in tokens {
         let token = format_args!("kind: Kind::{kind:?}, start: {start}, end: {end}");
-        writeln!(source, "Token {{ {token} }},").unwrap();
+        writeln!(out, "Token {{ {token} }},").unwrap();
     }
-    source.push_str("],");
+    out.push(']');
+    out
 }
 
 fn write_names(source: &mut String, modules: &[Module<'_>], masks: &[u64]) {

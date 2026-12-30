@@ -1,0 +1,81 @@
+# The part of `system` that only macOS has.
+
+# The size of what one call writes. macOS refuses a very long list.
+longest : List(U8) -> U64
+longest(bytes) -> U64.wrap(bytes.size().min(2147479552))
+
+wait_for! : (List(U8), U64, Nat) => Nat
+wait_for!(polled, count, milliseconds) ->
+  system_call!(sys_poll, polled, count, U64.wrap(milliseconds)).to_nat()
+
+# Opens a path. A flag that the library passes keeps it beneath the working directory.
+open! : (List(U8), Nat, Nat) => Nat
+open!(path, flags, mode) ->
+  system_call!(sys_openat, U64.zero - 2, path, U64.wrap(flags), U64.wrap(mode)).to_nat()
+
+# At most 256 bytes at once.
+random! : (List(U8), Nat) => (List(U8), Nat)
+random!(bytes, room) -> (
+  count = room.min(256)
+  filled!(system_fill!(bytes, count, sys_getentropy, here, U64.wrap(count)), count)
+)
+
+# The nanoseconds of a clock. Zero is the time of day, in whole microseconds. Any other
+# counts the ticks since the computer started, which the same call returns.
+clock! : Nat => U64
+clock!(0) -> (
+  time = system_fill!([], 16, sys_gettimeofday, here, U64.zero, U64.zero)
+  U64.wrap(number_at(time, 0, 8) * 1000000000 + number_at(time, 8, 4) * 1000)
+)
+clock!(_) -> (
+  ticks = number_at(
+    system_fill!([], 8, sys_gettimeofday, U64.zero, U64.zero, here), 0, 8
+  )
+  name = "hw.tbfrequency".to_utf8()
+  rate = number_at(system_fill!(
+    [], 8, sys_sysctlbyname, name, size_of(name), here, bytes_of(U64.wrap(8)), U64.zero,
+    U64.zero,
+  ), 0, 8)
+  U64.wrap(ticks / rate * 1000000000 + ticks % rate * 1000000000 / rate)
+)
+
+# Waits for some seconds and microseconds.
+wait! : (Nat, Nat) => Nat
+wait!(seconds, microseconds) -> system_call!(
+  sys_select, U64.zero, U64.zero, U64.zero, U64.zero,
+  bytes_of(U64.wrap(seconds)).concat(bytes_of(U64.wrap(microseconds))),
+).to_nat()
+
+# A socket whose failed writes return an error, which takes ignoring `SIGPIPE`.
+socket! : (Nat, Nat, Nat) => Nat
+socket!(family, kind, protocol) -> (
+  _ = signal_action!(13, [1, *List.repeat(0, 23)])
+  system_call!(sys_socket, U64.wrap(family), U64.wrap(kind), U64.wrap(protocol)).to_nat()
+)
+
+# Applies a list of changes, each a `struct kevent` of 32 bytes.
+watch! : (Handle, Nat, Nat, List(U8)) => Nat
+watch!(Handle(poller), _, _, changes) -> system_call!(
+  sys_kevent, poller, changes, U64.wrap(changes.size() / 32), U64.zero, U64.zero, U64.zero
+).to_nat()
+
+# At most 64 events.
+events! : (Handle, Nat, Nat) => (List(U8), Nat)
+events!(Handle(poller), nanoseconds, _) -> (
+  (bytes, count) = answered!(system_fill!(
+    [], 2048, sys_kevent, poller, U64.zero, U64.zero, here, U64.wrap(64), time_of(nanoseconds)
+  ))
+  if is_error(count) then ([], count) else (bytes.keep(count * 32), count * 32)
+)
+
+# Sets what a signal does, by a `struct __sigaction`.
+signal_action! : (Nat, List(U8)) => Nat
+signal_action!(signal, action) ->
+  system_call!(sys_sigaction, U64.wrap(signal), action, U64.zero).to_nat()
+
+# Whether a test answers in the system's place.
+is_tried! : {} => Nat
+is_tried!(_) -> system_load!(shared_words!({})).to_nat()
+
+set_tried! : Nat => {}
+set_tried!(is_tried) -> store!(shared_words!({}), U64.wrap(is_tried))

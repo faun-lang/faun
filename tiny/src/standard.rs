@@ -1,12 +1,37 @@
 //! Immutable library facts. No library source or deserialization on startup.
-use crate::hash::hash;
+use crate::{
+    hash::hash,
+    reach::{Name, Part},
+};
 use faun_syntax::lex::{Kind, Token};
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
+
+/// The packed library of one target. A module has the same place in all of them.
+pub(crate) struct Library {
+    pub(crate) name: &'static str,
+    pub(crate) modules: &'static [Module],
+    pub(crate) parts: &'static [Part],
+    pub(crate) names: &'static [Name],
+    pub(crate) named: &'static [(u16, u16)],
+    pub(crate) uses: &'static [u16],
+    pub(crate) slots: &'static [u16],
+}
+
+impl Library {
+    /// # Panics
+    /// If the build script has packed none for the target.
+    pub(crate) fn of(target: &str) -> &'static Self {
+        let found = LIBRARIES.iter().find(|l| l.name == target);
+        found.expect("a library for the target")
+    }
+}
 
 /// A library module that a program compiles if it names one of the types, or
 /// imports something from the module.
 pub(crate) struct Module {
     pub(crate) name: &'static str,
+    /// Whether only other targets have it.
+    pub(crate) missing: bool,
     /// Whether every program can use the types without an import.
     pub(crate) global: bool,
     pub(crate) types: &'static [&'static str],
@@ -28,7 +53,7 @@ pub(crate) struct Module {
     pub(crate) outline: &'static [Token],
     /// The tokens where each lambda starts and ends, and how many parameters it has.
     pub(crate) lambdas: &'static [(u32, u32, u16)],
-    /// Its definitions in `PARTS`.
+    /// Its definitions among the parts of the library.
     pub(crate) parts: std::ops::Range<usize>,
 }
 

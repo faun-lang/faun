@@ -1,6 +1,6 @@
 //! Split each packed module into definitions, so that the compiler reads only those
 //! that a program can reach by their names.
-use super::{File, Module};
+use super::{File, Module, Shared};
 use crate::hash::hash;
 use faun_syntax::{
     Span,
@@ -307,6 +307,7 @@ impl Uses {
 /// where the parts of each module are.
 pub(super) fn write(
     source: &mut String,
+    shared: &mut Shared,
     files: &[File],
     modules: &[Module<'_>],
     imports: &[Imports<'_>],
@@ -314,22 +315,23 @@ pub(super) fn write(
 ) -> Vec<Range<usize>> {
     let graph = Graph::new(files, modules, fields);
     let mut uses = Uses::default();
-    write_parts(source, &graph, imports, &mut uses);
-    write_names(source, &graph, fields, &mut uses);
+    let parts = parts_table(&graph, imports, &mut uses);
+    let (names, owners) = names_table(&graph, fields, &mut uses);
     let slots = slots(&graph.names);
-    let count = slots.len();
-    writeln!(
-        source,
-        "pub(crate) static USES: &[u16] = &{:?};\n\
-        pub(crate) static NAME_SLOTS: &[u16; {count}] = &{slots:?};",
-        uses.0
-    )
-    .unwrap();
+    for (field, ty, table) in [
+        ("parts", "&[Part]", parts),
+        ("names", "&[Name]", names),
+        ("named", "&[(u16, u16)]", format!("&{owners:?}")),
+        ("uses", "&[u16]", format!("&{:?}", uses.0)),
+        ("slots", "&[u16]", format!("&{slots:?}")),
+    ] {
+        writeln!(source, "{field}: {},", shared.add(ty, table)).unwrap();
+    }
     graph.ranges
 }
 
-fn write_parts(source: &mut String, graph: &Graph<'_>, imports: &[Imports<'_>], uses: &mut Uses) {
-    source.push_str("pub(crate) static PARTS: &[crate::reach::Part] = &[\n");
+fn parts_table(graph: &Graph<'_>, imports: &[Imports<'_>], uses: &mut Uses) -> String {
+    let mut table = String::from("&[\n");
     for (module, range) in graph.ranges.iter().enumerate() {
         for i in range.clone() {
             let part = &graph.all[i];
@@ -340,8 +342,8 @@ fn write_parts(source: &mut String, graph: &Graph<'_>, imports: &[Imports<'_>], 
             let name = part.names[0];
             let name = part.owner.map_or(name, |_| implied(name));
             writeln!(
-                source,
-                "crate::reach::Part {{ name: {}, next: {}, uses: {:?}, outline: {:?}, \
+                table,
+                "Part {{ name: {}, next: {}, uses: {:?}, outline: {:?}, \
                 lambdas: {:?} }},",
                 graph.name(name).unwrap(),
                 part.next,
@@ -352,11 +354,17 @@ fn write_parts(source: &mut String, graph: &Graph<'_>, imports: &[Imports<'_>], 
             .unwrap();
         }
     }
-    source.push_str("];\n");
+    table.push(']');
+    table
 }
 
-fn write_names(source: &mut String, graph: &Graph<'_>, fields: &[Field<'_>], uses: &mut Uses) {
-    source.push_str("pub(crate) static NAMES: &[crate::reach::Name] = &[\n");
+/// The names, and the parts with each and their owners.
+fn names_table(
+    graph: &Graph<'_>,
+    fields: &[Field<'_>],
+    uses: &mut Uses,
+) -> (String, Vec<(usize, usize)>) {
+    let mut table = String::from("&[\n");
     let mut named = Vec::new();
     for (i, name) in graph.names.iter().enumerate() {
         let start = named.len();
@@ -369,17 +377,14 @@ fn write_names(source: &mut String, graph: &Graph<'_>, fields: &[Field<'_>], use
         }
         let uses = uses.add(graph.others(i, fields));
         writeln!(
-            source,
-            "crate::reach::Name {{ text: {name:?}, parts: {start}..{}, uses: {uses:?} }},",
+            table,
+            "Name {{ text: {name:?}, parts: {start}..{}, uses: {uses:?} }},",
             named.len(),
         )
         .unwrap();
     }
-    writeln!(
-        source,
-        "];\npub(crate) static NAMED: &[(u16, u16)] = &{named:?};"
-    )
-    .unwrap();
+    table.push(']');
+    (table, named)
 }
 
 /// The number of each name at its hash, or after it if that place is taken.

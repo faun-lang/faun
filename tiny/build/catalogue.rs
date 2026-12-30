@@ -270,9 +270,10 @@ fn role<'a>(prelude: &File, file: &'a File, d: DataDecl, rules: &mut Rules<'a>) 
     }
 }
 
-fn read_library() -> Vec<File> {
+/// The library's modules, with those of one target.
+fn read_library(target: &str) -> Vec<File> {
     let mut files = Vec::new();
-    for dir in ["", "float", "targets/shared", "targets/x86_64-linux"] {
+    for dir in ["", "float", "targets/shared", target] {
         for file in fs::read_dir(format!("../library/{dir}")).unwrap() {
             let path = file.unwrap().path();
             if path.extension().is_none_or(|ext| ext != "fn") {
@@ -292,16 +293,52 @@ fn read_library() -> Vec<File> {
     files
 }
 
-/// The compiler's own versions of modules that `Host` uses.
-fn read_hosts() -> Vec<File> {
-    let files = fs::read_dir("library/host").unwrap();
-    let mut files: Vec<_> = files.map(|f| f.unwrap().path()).collect();
-    files.sort_unstable();
-    let read = |path: PathBuf| {
-        let module = path.file_stem().unwrap().to_str().unwrap().to_owned();
-        File::new(module, fs::read_to_string(&path).unwrap())
-    };
-    files.into_iter().map(read).collect()
+/// A kind of machine, and the modules that its programs can use.
+struct Platform {
+    name: &'static str,
+    files: Vec<File>,
+    /// The compiler's own versions of modules that `Host` uses.
+    own: Vec<File>,
+}
+
+impl Platform {
+    /// `column` is where `numbers.txt` has the numbers for the platform.
+    fn read(name: &'static str, target: &str, column: usize) -> Self {
+        let read = |file: &str| fs::read_to_string(format!("library/host/{file}")).unwrap();
+        let text = read("numbers.txt");
+        let rows = text
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty());
+        let rows = rows.map(|l| l.split(' ').collect::<Vec<_>>());
+        let numbers = rows.map(|row| (row[0], row[column])).collect();
+        let (_, system) = name.split_once('-').unwrap();
+        let system = ["system", system].map(|m| read(&format!("{m}.fn")));
+        let system = numbered(&system.concat(), &numbers);
+        Self {
+            name,
+            files: read_library(target),
+            own: [("appkit", read("appkit.fn")), ("system", system)]
+                .map(|(m, text)| File::new(m.to_owned(), text))
+                .into(),
+        }
+    }
+}
+
+/// Put a number in place of each name such as `sys_…`.
+fn numbered(text: &str, numbers: &BTreeMap<&str, &str>) -> String {
+    let (start, _) = text.split_once("sys_").unwrap_or((text, ""));
+    let mut out = start.to_owned();
+    for part in text.split("sys_").skip(1) {
+        let end = part.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        let (name, rest) = part.split_at(end.unwrap_or(part.len()));
+        out.push_str(if numbers[name] == "-" {
+            "0"
+        } else {
+            numbers[name]
+        });
+        out.push_str(rest);
+    }
+    out
 }
 
 /// Pack the floating point helpers with the private definitions they use.
@@ -552,11 +589,18 @@ fn float_modules(files: &[File]) -> [File; 3] {
     [text, trig, format]
 }
 
+const LINUX: &str = "targets/x86_64-linux";
+
 pub(crate) fn generate() {
     println!("cargo:rerun-if-changed=../library");
     println!("cargo:rerun-if-changed=library");
-    let files = read_library();
-    let (mut rows, mut rules) = definitions_and_rules(&files);
+    let platforms = [
+        Platform::read("x86_64-linux", LINUX, 1),
+        Platform::read("aarch64-linux", LINUX, 2),
+        Platform::read("aarch64-macos", "targets/aarch64-macos", 3),
+    ];
+    let files = &platforms[0].files;
+    let (mut rows, mut rules) = definitions_and_rules(files);
     let mut source = operations(&mut rules, &mut rows);
     let tags = tags(&rows);
     entries(&mut source, &rows, &tags);
@@ -566,9 +610,9 @@ pub(crate) fn generate() {
         "pub(crate) const TAGS: &[(&str, bool)] = &{tags:?};"
     )
     .unwrap();
-    bounds(&mut source, &files);
-    declarations(&mut source, &files);
-    packed::write(&mut source, &files, &read_hosts(), &float_modules(&files));
+    bounds(&mut source, files);
+    declarations(&mut source, files);
+    packed::write(&mut source, &platforms, &float_modules(files));
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",
@@ -585,7 +629,7 @@ pub(crate) fn generate() {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeMap, File, definitions_and_rules, read_library};
+    use super::{BTreeMap, File, LINUX, definitions_and_rules, read_library};
     use faun_syntax::lex::Kind;
     use std::collections::BTreeSet;
 
@@ -602,7 +646,7 @@ mod tests {
 
     /// The library after a change to the text of one module.
     fn change(module: &str, old: &str, new: &str) -> Operations {
-        let mut files = read_library();
+        let mut files = read_library(LINUX);
         let file = files.iter_mut().find(|f| f.module == module).unwrap();
         assert!(file.text.contains(old));
         *file = File::new(module.to_owned(), file.text.replace(old, new));
@@ -634,7 +678,7 @@ mod tests {
 
     #[test]
     fn recognize_the_library_under_other_names() {
-        let files = read_library();
+        let files = read_library(LINUX);
         let before = recognize(&files);
         // The language defines the names of the arithmetic operators, and
         // programs call the host by name.
@@ -665,7 +709,7 @@ mod tests {
     #[test]
     fn a_changed_body_is_no_longer_recognized() {
         let size = ("List".to_owned(), "size".to_owned());
-        assert_eq!(recognize(&read_library()).get(&size), Some(&"Size"));
+        assert_eq!(recognize(&read_library(LINUX)).get(&size), Some(&"Size"));
         let after = change("list", "1 + size(tail)", "2 + size(tail)");
         assert_eq!(after.get(&size), None);
         // `Nat.min` and every definition that calls it.

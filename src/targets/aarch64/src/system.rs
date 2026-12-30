@@ -530,14 +530,13 @@ fn send_to(builder: &mut Builder, args: &[VReg]) -> VReg {
 /// Receives a message. The buffer gets the sender's address, padded to
 /// `ADDRESS_BYTES`, and then the message. Returns the size of both or `-errno`.
 fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let (socket, room, size) = (args[0], args[1], args[2]);
+    let (socket, flags, room, size) = (args[0], args[1], args[2], args[3]);
     let address_bytes = builder.word(ADDRESS_BYTES);
     let bytes = builder.add(room, address_bytes);
     let count = builder.subtract(size, address_bytes);
     let length = builder.local(8);
     builder.store(Width::Word, length, 0, address_bytes);
     let length = builder.local(8);
-    let flags = builder.word(0);
     let answer = builder.checked_call(SYS_RECVFROM, &[socket, bytes, count, flags, room, length]);
     let filled = builder.add(answer, address_bytes);
     let failed = builder.shift_down(answer, 63);

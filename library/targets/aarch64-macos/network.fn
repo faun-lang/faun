@@ -781,7 +781,7 @@ send_datagram!(socket, address, bytes) ->
 datagram! : (Handle, Nat) => Result(Datagram, [TooLong, Other(Nat)])
 datagram!(socket, longest) -> (
   room = longest.min(65535)
-  (received, result) = socket.receive_from!([], room + 29)
+  (received, result) = socket.receive_from!(0, [], room + 29)
   outcome(result) is (
     Ok(filled) if filled > room + 28 then Error(TooLong)
       else Ok({from: address_in(received), bytes: received.drop(28)})
