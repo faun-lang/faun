@@ -47,3 +47,17 @@ main!(h) -> h.exit!(0)
 even(True, n) -> odd(True, n - 1)
 odd(_, n) -> if n == 0 then 0 else even(True, n)
 main!(h) -> h.exit!(0)
+
+# error: missing clause at main.fn:2:22
+apply : (Nat -> Nat, Bool) -> Nat
+apply(f, True) -> f(1)
+main!(h) -> h.exit!(0)
+
+# error: missing clause at main.fn:1:36
+apply(f, x) -> f(x) is (True then 1)
+main!(h) -> h.exit!(0)
+
+# error: missing clause at main.fn:2:52
+tell! : (Str => {}, Bool) => {}
+tell!(show!, loud) -> loud is (True then show!("a"))
+main!(h) -> h.exit!(0)

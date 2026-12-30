@@ -14,6 +14,19 @@ doubled(x) -> x * 2
 
 show!(host, text) -> host.println!(text)
 
+keep : (List(a), a -> Bool) -> List(a)
+keep([], _) -> []
+keep([x, *rest], test) -> if test(x) then [x, *keep(rest, test)] else keep(rest, test)
+
+parsed : (Str -> Result((Nat, Str), [Bad]), Str) -> Result(Nat, [Bad])
+parsed(parse, text) -> (
+  (n, _) = parse(text)?
+  Ok(n)
+)
+
+named : (Str -> Result((Str, Str), [Bad]), Str) -> Result(Str, [Bad])
+named(parse, text) -> parse(text).map(|(name, _)| name)
+
 main!(host) -> (
   host.println!("nothing else runs")
   host.exit!(0)

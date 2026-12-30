@@ -30,9 +30,11 @@ since inference checks that a body works for any type. The checker reuses its
 SSA buffer for these calls and skips ownership and machine code.
 If a function has no signature, it has the one that
 [inference](#inferring-signatures) found, with `Nat` or `Int` for a number that
-nothing decides. Only inference reads the rest, such as functions with a
-callback, an open record or a `where` clause. It doesn't notice a missing case
-there.
+nothing decides. For a parameter that is a function, it passes one from
+[placeholder.fn](library/placeholder.fn), whose result can have any type.
+Only inference reads the rest: functions with an open record, a `where` clause
+or a parameter whose methods don't decide its type. It doesn't notice a missing
+case there.
 An unused function with a supported signature can now give an error if
 its body uses a feature outside the native subset.
 
