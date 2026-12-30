@@ -725,6 +725,17 @@ A copied body can have different types from its caller. A record can stand for a
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.
 
+### Folding a tree as it grows
+
+In [weight(grow(n))](tests/programs/fusion/tree.fn), only `weight` reads
+the tree. The [inliner](src/inline/trees.rs) makes a version of `grow` that
+returns a weight. At each constructor it follows the tag tests of `weight`
+and uses the answers for the children. Two equal calls in the same block
+share one answer.
+
+The calls must be adjacent in the same block. The fold must read every
+recursive field. A fold that skips a child might save a large calculation.
+
 ### Computing unchanging values before a loop
 
 In `row.with_index().map(|(j, x)| x + b.get(k * n + j).ok_or(0.0))`, the loop

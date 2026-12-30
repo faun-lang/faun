@@ -476,6 +476,48 @@ fn projected_record_needs_no_pointer() {
     no_record_pointer(include_str!("../tests/programs/records/rotate_fields.fn"));
 }
 
+#[test]
+fn fold_new_trees_and_share_repeated_subtrees() {
+    let (trees, _) = include_str!("../tests/programs/fusion/tree.fn")
+        .split_once("main!")
+        .unwrap();
+    let text = format!("{trees}main!(h) -> h.exit!(U8.wrap(weight(grow(h.args!().size()))))");
+    let program = build("main.fn", &text).unwrap();
+    let mut recursive = 0;
+    for (&id, f) in &program.functions {
+        program.function(f).unwrap();
+        for (_, op) in &f.code {
+            assert!(!matches!(op, Inst::Record(..) | Inst::Field(..)));
+            if matches!(op, Inst::Call(to, _) if to.index() == id) {
+                recursive += 1;
+            }
+        }
+    }
+    assert_eq!(recursive, 1, "{program:#?}");
+}
+
+#[test]
+fn keep_a_tree_with_other_uses_or_a_partial_fold() {
+    let source = include_str!("../tests/programs/fusion/tree.fn");
+    let (trees, _) = source.split_once("main!").unwrap();
+    for use_of_tree in ["weight(t) + weight(t)", "if n == 0 then 0 else weight(t)"] {
+        let text = format!(
+            "{trees}main!(h) -> (
+  n = h.args!().size()
+  t = grow(n)
+  h.exit!(U8.wrap({use_of_tree}))
+)"
+        );
+        assert!(makes_records(&text));
+    }
+    let partial = source
+        .replace("left, right", "left, _")
+        .replace(" + 2 * weight(right)", "");
+    assert!(makes_records(&partial));
+    let shifts = source.replace("2 * weight(right)", "(weight(right) << n)");
+    assert!(makes_records(&shifts));
+}
+
 fn no_record_pointer(text: &str) {
     let program = build("main.fn", text).unwrap();
     for f in program.functions.values() {

@@ -9,6 +9,7 @@ use crate::{
     ssa::{Args, Block, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
+mod trees;
 mod unpack;
 use unpack::{Shapes, Source};
 
@@ -146,6 +147,7 @@ pub(crate) struct Functions {
     /// Every function by its number.
     table: Vec<Function>,
     constants: Vec<usize>,
+    trees: Vec<trees::Site>,
     out: Writer,
     spare: Ssa,
     shapes: Shapes,
@@ -161,12 +163,20 @@ impl Functions {
             self.shapes.reserve();
         }
         self.known(id);
+        let mut uses = Vec::new();
         for (block, looping) in blocks(&f.blocks) {
-            for &(_, inst) in &f.code[block.range()] {
+            for i in block.range() {
+                let (v, inst) = f.code[i];
                 if let Inst::Call(to, _) = inst {
                     self.known(to.index());
                     self.table[to.index()].sites[usize::from(looping)] += 1;
                     self.table[id].recursive |= to.index() == id;
+                    if f.repr.get(v.index()).is_some_and(|r| r.is_record())
+                        && to.index() != id
+                        && i + 1 < block.range().end
+                    {
+                        self.site(f, i, &mut uses);
+                    }
                 }
             }
         }
@@ -186,6 +196,7 @@ impl Functions {
 
     /// Pass on every function that a constant or `main!` still calls.
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
+        self.fuse();
         let mut open = vec![];
         for root in std::mem::take(&mut self.constants).into_iter().chain([0]) {
             open.push((root, 0, false));
