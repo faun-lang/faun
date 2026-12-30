@@ -15,8 +15,7 @@ mod trees;
 mod unpack;
 use unpack::{Shapes, Source};
 
-/// The most instructions in a small function, except numbers. A packed
-/// item counts as one read, since the caller may use just one field.
+/// The most work to copy to every caller.
 const SMALL: usize = 14;
 /// The limit for a single call or a call inside a loop.
 const LARGE: usize = 100;
@@ -254,7 +253,7 @@ impl Functions {
             body
         };
         let entry = &mut self.table[id];
-        let keep = entry.keep(body, f.state != State::Open);
+        let keep = entry.keep(body, id, f.state != State::Open);
         let signature = if keep && entry.state != State::Small {
             let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
             self.shapes.find(body, id, unpack)
@@ -314,19 +313,33 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
 impl Function {
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
-    fn keep(&mut self, f: Body<'_>, called: bool) -> bool {
+    fn keep(&mut self, f: Body<'_>, id: usize, called: bool) -> bool {
         if self.constant
             || self.framed
+            // Even a record that costs nothing to run takes space to copy.
             || f.code.len() > 2 * LARGE
             || blocks(f.blocks).any(|(_, looping)| looping)
         {
             return true;
         }
+        // A call can spill registers, and a write can need a private copy.
+        // Charge each as much as a branch with two arms and a join.
         let size = f
             .code
             .iter()
-            .filter(|c| !matches!(c.1, Inst::Num(_) | Inst::Read(_, _, 1..)))
-            .count()
+            .map(|&(_, inst)| match inst {
+                Inst::Num(_)
+                | Inst::Field(..)
+                | Inst::Record(..)
+                | Inst::Result(..)
+                | Inst::Read(_, _, 1..)
+                | Inst::Store(_, _, _, 1..)
+                | Inst::Replace(_, _, _, 1..) => 0,
+                Inst::Call(to, _) if to.index() == id => 1,
+                Inst::Call(..) | Inst::Host(..) | Inst::Store(..) | Inst::Replace(..) => 4,
+                _ => 1,
+            })
+            .sum::<usize>()
             + f.blocks.len();
         let [outside, looping] = self.sites;
         if size <= SMALL || size <= LARGE && !called && outside + looping == 1 {

@@ -1024,6 +1024,28 @@ main!(h) -> h.exit!(U8.wrap(twice({x: h.args!().size(), y: 2}).x))";
 }
 
 #[test]
+fn copy_a_small_function_even_when_it_reads_many_fields() {
+    let text = "Row = {a: Nat, b: Nat, c: Nat, d: Nat}
+score : Row -> Nat
+score(r) -> r.a * r.b + r.b * r.c + r.c * r.d + r.d * r.a + r.a * r.c + r.b * r.d
+main!(h) -> (
+  n = h.args!().size()
+  x = score({a: n, b: 2, c: 3, d: 4})
+  y = score({a: 1, b: x, c: 3, d: n})
+  h.exit!(U8.wrap(y))
+)";
+    let program = build("main.fn", text).unwrap();
+    assert_eq!(program.functions.len(), 1);
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(
+        !code(main)
+            .iter()
+            .any(|i| matches!(i, Inst::Call(..) | Inst::Record(..) | Inst::Field(..)))
+    );
+}
+
+#[test]
 fn copy_a_large_function_to_its_only_call_or_into_a_loop() {
     let mix = "mix : (Nat, Nat) -> Nat
 mix(a, b) -> (a * 3 + b * 5) % 7 + (a * 11 + b * 13) % 17 + (a * 19 + b * 23) % 29";
