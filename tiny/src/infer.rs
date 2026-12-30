@@ -359,6 +359,9 @@ impl<'a> Infer<'a> {
     fn callers(&self, of: std::ops::Range<usize>) -> Vec<usize> {
         let of = self.order[of].iter().copied();
         let of: FxHashSet<_> = of.filter(|&def| self.undecided(def)).collect();
+        if of.is_empty() {
+            return vec![];
+        }
         // An operator or a bound can use a method without its name.
         let any = of.iter().any(|&def| self.defs[def].owner.is_some());
         let names = self.files.iter().map(|file| {
@@ -872,14 +875,14 @@ impl<'a> Infer<'a> {
         numbers.collect()
     }
 
-    fn writer(&self, file: usize, name: &str, decided: bool) -> Writer<'_, 'a> {
+    fn writer(&self, file: usize, decided: bool) -> Writer<'_, 'a> {
         Writer {
             infer: self,
             file,
             variables: Vec::new(),
             decided,
             types: Vec::new(),
-            text: format!("{name} : "),
+            text: String::new(),
             message: false,
         }
     }
@@ -897,7 +900,8 @@ impl<'a> Infer<'a> {
     /// Write the types of empty values such as `[]`.
     fn write_empties(&self, def: &Def<'a>, all: &mut Signatures) {
         for &(at, t) in &def.empties {
-            let mut writer = self.writer(def.file, "empty", true);
+            let mut writer = self.writer(def.file, true);
+            writer.text.push_str("empty : ");
             let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
             if !function && writer.write(t).is_some() && !has_hole(&writer.text) {
                 all.empties.push((def.file, at, writer.text));
@@ -914,28 +918,28 @@ impl<'a> Infer<'a> {
             if def.failed {
                 continue;
             }
-            let mut writer = self.writer(def.file, def.name, false);
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
             let effect = def.name.ends_with('!');
             // An effect without a signature has the types of its first call.
             let skip = effect && def.signature.is_none() || number || def.whole;
-            let mut written = !skip && writer.whole(def.scheme.ty, effect).is_some();
-            if !skip
-                && !written
-                && let Some(parameters) = self.parameters(def)
-            {
-                writer = self.writer(def.file, "", false);
-                parameters.clone_into(&mut writer.text);
-                written = writer.result(def.scheme.ty).is_some();
-            }
+            let mut writer = self.writer(def.file, false);
             let at = self.indexed(id).1;
-            if written {
-                all.all
-                    .push((def.file, at, writer.text, !def.unsettled.is_empty()));
-                all.types.extend(writer.types);
-            } else {
-                writer.variables.clear();
+            if !skip {
+                writer.text = format!("{} : ", def.name);
+                let mut written = writer.whole(def.scheme.ty, effect).is_some();
+                if !written && let Some(parameters) = self.parameters(def) {
+                    writer = self.writer(def.file, false);
+                    parameters.clone_into(&mut writer.text);
+                    written = writer.result(def.scheme.ty).is_some();
+                }
+                if written {
+                    all.all
+                        .push((def.file, at, writer.text, !def.unsettled.is_empty()));
+                    all.types.extend(writer.types);
+                } else {
+                    writer.variables.clear();
+                }
             }
             if self.varied(def.scheme.ty) {
                 all.varied.push((def.file, at));

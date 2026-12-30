@@ -687,6 +687,9 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         let (before, rest) = files.split_at_mut(id);
         rest[0].adopt(&before[from], name, local);
     }
+    if signatures.all.is_empty() && signatures.empties.is_empty() {
+        return;
+    }
     // The same fields are the same type in every file, and in the library.
     let shares = files.len() > 1;
     let mut records = files[0].prelude.records.clone();

@@ -1692,6 +1692,24 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
+    /// Read the inferred signature of a definition or an empty value.
+    fn inferred(&mut self, mut d: Def, text: &'a str) -> Option<(Def, Vec<&'a str>)> {
+        let module = faun_syntax::parse(text).ok()?;
+        let &Item::Signature(sig) = module.items.first()? else {
+            return None;
+        };
+        let mut batch = Batch {
+            tree: &module.tree,
+            vars: vec![],
+            callbacks: vec![],
+            functions: vec![],
+        };
+        let source = std::mem::replace(&mut self.source, text);
+        let signed = self.sign(&mut d, &mut batch, sig);
+        self.source = source;
+        (signed.is_ok() && d.signature != u32::MAX).then_some((d, batch.vars))
+    }
+
     /// Give a definition the signature that inference found, and note whether something
     /// limits its type variables. The file's records end before `limit`.
     pub(crate) fn sign_inferred(
@@ -1700,53 +1718,22 @@ impl<'a> Index<'a> {
         (text, limited): (&'a str, bool),
         limit: Ty,
     ) {
-        let Ok(module) = faun_syntax::parse(text) else {
-            return;
-        };
-        let Some(&Item::Signature(sig)) = module.items.first() else {
-            return;
-        };
-        let mut batch = Batch {
-            tree: &module.tree,
-            vars: vec![],
-            callbacks: vec![],
-            functions: vec![],
-        };
-        let mut d = self.defs[def];
         let records = self.records.len();
-        let source = std::mem::replace(&mut self.source, text);
-        let signed = self.sign(&mut d, &mut batch, sig);
-        self.source = source;
+        let signed = self.inferred(self.defs[def], text);
         if self.record_base + narrow(self.records.len()) > limit {
             self.records.truncate(records);
-        } else if signed.is_ok() && d.signature != u32::MAX {
+        } else if let Some((mut d, vars)) = signed {
             d.patterns |= u8::from(limited) * OPEN;
             self.defs[def] = d;
             if !self.numbers.is_empty() {
-                self.name_variables(d.signature, batch.vars);
+                self.name_variables(d.signature, vars);
             }
         }
     }
 
     /// Give an empty value the type that inference found.
     pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str) {
-        let mut def = Def::new(0, 0, 0);
-        let Ok(module) = faun_syntax::parse(text) else {
-            return;
-        };
-        let Some(&Item::Signature(sig)) = module.items.first() else {
-            return;
-        };
-        let mut batch = Batch {
-            tree: &module.tree,
-            vars: vec![],
-            callbacks: vec![],
-            functions: vec![],
-        };
-        let source = std::mem::replace(&mut self.source, text);
-        let signed = self.sign(&mut def, &mut batch, sig);
-        self.source = source;
-        if signed.is_ok() && def.signature != u32::MAX {
+        if let Some((def, _)) = self.inferred(Def::new(0, 0, 0), text) {
             self.empties.insert(at, def);
         }
     }
