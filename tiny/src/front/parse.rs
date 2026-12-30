@@ -1737,6 +1737,23 @@ fn right(f: &mut Front<'_, '_>, next: u16, infix: Infix) -> Result<(Value, Check
     Ok((value, reader.failed))
 }
 
+/// The methods that operators call.
+const OPERATORS: [(Bin, &str); 8] = [
+    (Bin::Add, "add"),
+    (Bin::Sub, "sub"),
+    (Bin::Mul, "mul"),
+    (Bin::Div, "div"),
+    (Bin::Rem, "mod"),
+    (Bin::And, "and"),
+    (Bin::Or, "or"),
+    (Bin::Xor, "xor"),
+];
+
+/// The operator that calls a method.
+pub(super) fn operator(method: &str) -> Option<Bin> {
+    Some(OPERATORS.iter().find(|o| o.1 == method)?.0)
+}
+
 impl From<BinaryOp> for Bin {
     fn from(op: BinaryOp) -> Self {
         use BinaryOp as B;
@@ -1774,15 +1791,7 @@ impl Front<'_, '_> {
         }
         let template = self.types.template(left.1);
         if let Some(owner) = self.declared_type(template) {
-            let name = match op {
-                Bin::Add => "add",
-                Bin::Sub => "sub",
-                Bin::Mul => "mul",
-                Bin::Div => "div",
-                Bin::Rem => "mod",
-                Bin::Xor => "xor",
-                _ => return None,
-            };
+            let name = OPERATORS.iter().find(|o| o.0 == op)?.1;
             return self.invoke_values(*owner.names.get(name)?, &[left, b]);
         }
         self.arithmetic(op, left, b)
