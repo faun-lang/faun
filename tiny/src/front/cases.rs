@@ -1487,7 +1487,7 @@ impl<'a> Front<'a, '_> {
         (self.ssa.record(slots.chain(tail), ty), ty)
     }
 
-    pub(super) fn construct(&mut self, c: &Constructor<'a>, next: u16) -> Option<Value> {
+    pub(super) fn construct(&mut self, c: &'a Constructor<'a>, next: u16) -> Option<Value> {
         if !c.names.is_empty() {
             let fields = self.written_fields(c, next)?;
             return self.construct_from(c, &fields);
@@ -1514,10 +1514,16 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The fields in `Map({slots, size})`, in the order of their declaration.
-    fn written_fields(&mut self, c: &Constructor<'a>, next: u16) -> Option<Vec<Value>> {
+    fn written_fields(&mut self, c: &'a Constructor<'a>, next: u16) -> Option<Vec<Value>> {
         self.expect([CallParen, LBrace])?;
         let mut fields = vec![None; c.names.len()];
+        let mut spread = None;
         while self.kind() != RBrace {
+            if self.eat(Star).is_some() {
+                spread = Some(self.expr(next)?);
+                self.take(Comma);
+                break;
+            }
             let name = self.take(Ident)?;
             if self.eat(Colon).is_none() {
                 self.frame.at -= 1;
@@ -1531,6 +1537,14 @@ impl<'a> Front<'a, '_> {
         }
         self.eat(RBrace)?;
         self.end_args()?;
+        if let Some((v, t)) = spread {
+            let mut shape = Some((c, self.parameters_of(c.ty, t)?));
+            for (field, name) in fields.iter_mut().zip(&c.names) {
+                if field.is_none() {
+                    *field = Some(self.field(shape.as_mut(), (v, t), name)?.1);
+                }
+            }
+        }
         fields.into_iter().collect()
     }
 
