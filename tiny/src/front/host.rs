@@ -61,17 +61,15 @@ impl<'a> Front<'a, '_> {
         (self.ssa.host(Host::Arguments, &[], t), t)
     }
 
-    /// Pass the arguments or the input to a function. With the input, the program
-    /// can't read `args`.
+    /// Pass the arguments, and the input too if the program asks for it, to a function.
     fn run_function(&mut self, op: Op) -> Option<Value> {
         let fails = matches!(op, Op::TryRun | Op::TryRunStdin);
-        let field = if matches!(op, Op::Run | Op::TryRun) {
-            ("args", self.all_arguments())
-        } else {
-            ("stdin", (self.whole_input(), BYTES))
-        };
+        let mut fields = vec![("args", self.all_arguments())];
+        if !matches!(op, Op::Run | Op::TryRun) {
+            fields.push(("stdin", (self.whole_input(), BYTES)));
+        }
         self.frame.running = true;
-        let input = self.whole_record(&mut [field], None, None)?;
+        let input = self.whole_record(&mut fields, None, None)?;
         let value = self.apply(&[input], EXPR_DEPTH)?;
         let zero = self.ssa.int(0);
         if !fails {

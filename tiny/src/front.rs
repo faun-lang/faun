@@ -234,6 +234,7 @@ struct Front<'a, 's> {
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
     named_errors: OnceCell<Vec<(&'a str, usize)>>,
+    loose_errors: OnceCell<Vec<(&'a str, usize)>>,
     /// The result of each function that has to end the program.
     ending: Vec<Ty>,
     /// Where the last expression written for a type starts, and the type.
@@ -340,6 +341,7 @@ impl<'a, 's> Front<'a, 's> {
             spare: vec![],
             deferred: vec![],
             named_errors: OnceCell::new(),
+            loose_errors: OnceCell::new(),
             ending: vec![],
             place: (u32::MAX, NUM),
             program: Program::default(),

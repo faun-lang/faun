@@ -455,6 +455,8 @@ impl<'a> Package<'a> {
                 }
             }
             let mut scope = Index::module(module, next, &used)?;
+            let sets = module.sets.iter().filter_map(|name| scope.scalar(name));
+            scope.sets = sets.collect();
             drop(used);
             scope.share_errors(&mut prelude.tags);
             for &(from, name, local, _) in module.imports {

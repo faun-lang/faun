@@ -1,6 +1,6 @@
 //! Match a declaration to one specialization and check its callbacks.
 use super::{Arg, Def, DefId, Front, LAST, NAT, NUM, Ty, Type, Val};
-use crate::check::{END_RECORD, FAILED, RECORD, RESULT};
+use crate::check::{END_RECORD, FAILED, RECORD, RESULT, members};
 use crate::index::{Bound, Index, Signature};
 
 /// What each type variable of a signature stands for, if known.
@@ -439,17 +439,24 @@ impl<'a> Front<'a, '_> {
         );
         if open || id == 0 {
             self.loose = false;
-            if let Type::Variable(name, false) = sig.result
-                && bindings.get(usize::from(name)).is_none_or(Option::is_none)
-                && self.bounds(id).is_some()
-            {
+            // Each call decides what a function such as `unwrap : Wrapped -> a` returns.
+            let undecided = |t: &Type| {
+                let name = variable(*t);
+                name.is_some_and(|i| bindings.get(usize::from(i)).is_none_or(Option::is_none))
+            };
+            let mut own = self.bounds(id).is_some();
+            if undecided(&sig.result) {
                 self.loose = true;
-                bind(bindings, name.into(), result);
+                own = true;
+                bind(bindings, variable(sig.result)?.into(), result);
+            } else if let Type::Applied(at, n) = sig.result {
+                let (owner, items) = sig.applied(at, n);
+                own |= members(owner).is_some() && items.iter().any(undecided);
             }
             let ty = self.resolve(sig, sig.result, None, bindings)?;
             // In Result(a, _), the body decides the error for all callers.
             if self.loose && !(self.valued && self.carried(ty).is_some()) {
-                self.varied.insert(id, self.bounds(id).is_some());
+                self.varied.insert(id, own);
             }
             if matches!(sig.result, Type::Applied(..))
                 && let Some(types) = self.few_members(ty)

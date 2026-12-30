@@ -725,7 +725,7 @@ impl Types {
             Need::Number(_) => return self.fail("expected a number"),
             Need::Field(_) if matches!(t, BOOL | F64) => (),
             Need::Field(true) if pointer => (),
-            Need::Field(_) => return self.fail("expected a scalar value"),
+            Need::Field(_) => { if std::env::var_os("DBG").is_some() { eprintln!("DBGT {t} {}", std::backtrace::Backtrace::force_capture()); } return self.fail("expected a scalar value") }
         }
         Some(())
     }

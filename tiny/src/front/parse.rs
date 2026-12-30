@@ -719,7 +719,7 @@ impl<'a> Front<'a, '_> {
 
     fn arguments(&mut self, next: u16) -> Option<Value> {
         match self.peek_method(ty::LIST) {
-            Some(Op::Get) => {
+            Some(Op::Get) if self.parses_argument() => {
                 self.method(ty::LIST)?;
                 self.argument_at(next)
             }
@@ -730,6 +730,23 @@ impl<'a> Front<'a, '_> {
             }
             _ => Some(self.all_arguments()),
         }
+    }
+
+    /// Whether `.get(i).try_map(Str.from_utf8)` comes next, or the same with a word
+    /// or with `Nat` and `ok_or`. Those need no list of the arguments.
+    fn parses_argument(&self) -> bool {
+        let tokens = &self.frame.tokens[self.frame.at + 2..];
+        let source = &self.frame.file.source;
+        let Some([dot, map, _, tag, _, from, _, rest @ ..]) =
+            super::pairs::closing(tokens).and_then(|end| tokens.get(end + 1..))
+        else {
+            return false;
+        };
+        let default = || rest.get(1).is_some_and(|t| t.text(source) == "ok_or");
+        dot.kind == Dot
+            && map.text(source) == "try_map"
+            && from.text(source) == "from_utf8"
+            && (tag.text(source) != ty::NAT || default())
     }
 
     pub(super) fn effects(&self) -> bool {
@@ -899,7 +916,7 @@ impl<'a> Front<'a, '_> {
         let value = self.expr(next)?;
         let value = self.boxed(value)?;
         self.end_args()?;
-        let t = self.types.never();
+        let t = self.types.fresh();
         let v = match (frame, name) {
             (Some(frame), _) => self.ssa.host(Host::Leave, &[frame, value.0], t),
             (None, "system_wrap!") => {
@@ -1063,7 +1080,9 @@ impl<'a> Front<'a, '_> {
     }
 
     fn capture_local(&mut self, name: &'a str, mut arg: Arg, mut v: Val) -> Option<()> {
-        if let Arg::Data(t) = arg {
+        if let Arg::Data(t) = arg
+            && t != HOST
+        {
             let (whole, t) = self.boxed((v, t))?;
             v = whole;
             let t = self.settle(t, NUM)?;

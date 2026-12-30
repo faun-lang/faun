@@ -752,7 +752,6 @@ impl<'a> Front<'a, '_> {
             shared.filter_map(|&(_, ty, name)| self.constructors(ty).find(|c| c.name == name));
         let mut all = first.into_iter().chain(own).chain(shared);
         let Some(found) = all.next() else {
-            file.prelude.sets.as_ref()?;
             return self.set_constructor(name, wanted);
         };
         let Some(other) = all.find(|c| c.ty != found.ty) else {
@@ -783,6 +782,14 @@ impl<'a> Front<'a, '_> {
     #[cold]
     fn set_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
         let wanted = self.decided_type(wanted);
+        let wanted = self.types.template(wanted);
+        if let Some(home) = self.home(wanted)
+            && home.library
+            && home.sets.contains(&wanted)
+        {
+            return self.constructors(wanted).find(|c| c.name == name);
+        }
+        self.frame.file.prelude.sets.as_ref()?;
         let files = self.files[..self.sources].iter();
         let all = files.flat_map(|f| f.constructors.iter().filter(|c| f.sets.contains(&c.ty)));
         let mut all = all.filter(|c| c.name == name);

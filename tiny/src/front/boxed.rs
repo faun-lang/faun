@@ -564,6 +564,29 @@ impl<'a> Front<'a, '_> {
         })
     }
 
+    /// The errors without fields, as in `Error(Late)`, that no set has.
+    fn loose_errors(&self) -> &[(&'a str, usize)] {
+        self.loose_errors.get_or_init(|| {
+            let mut all: Vec<(&str, usize)> = Vec::new();
+            for file in &self.files[..self.sources] {
+                let written = file.tokens.windows(4).filter(|t| {
+                    t[2].kind == TypeIdent
+                        && t[1].kind == CallParen
+                        && t[3].kind == RParen
+                        && t[0].text(file.source) == ty::ERROR
+                });
+                for t in written {
+                    let tag = t[2].text(file.source);
+                    let known = self.named_errors().iter().chain(&all).any(|e| e.0 == tag);
+                    if !known && library_tag(tag).is_none() {
+                        all.push((tag, 0));
+                    }
+                }
+            }
+            all
+        })
+    }
+
     /// The number that a result holds for an error without fields. -1 is an
     /// error without a name.
     fn error_code(&self, tag: &str) -> i64 {
@@ -573,7 +596,11 @@ impl<'a> Front<'a, '_> {
     /// The number of an error, and whether reading the input can return it.
     fn error_named(&self, tag: &str) -> Option<(i64, bool)> {
         let (i, read) = library_tag(tag).or_else(|| {
-            let i = self.named_errors().iter().position(|t| t.0 == tag)?;
+            let named = self.named_errors();
+            let i = named.iter().position(|t| t.0 == tag).or_else(|| {
+                let i = self.loose_errors().iter().position(|t| t.0 == tag)?;
+                Some(named.len() + i)
+            })?;
             Some((TAGS.len() + i, false))
         })?;
         Some((-2 - i64::from(narrow(i)), read))
@@ -582,15 +609,20 @@ impl<'a> Front<'a, '_> {
     /// The number and name of each error that a result can have, if they are known
     /// and none has fields.
     pub(super) fn error_names(&self, code: Val) -> Option<Vec<(i64, &'a str)>> {
-        let mut errors = self.errors_of(code)?;
+        let tags = TAGS.iter().map(|tag| (tag.0, 0));
+        let named = self.named_errors().iter().chain(self.loose_errors());
+        let all: Vec<_> = tags.chain(named.copied()).collect();
+        let errors = self.errors_of(code);
+        // Any error without fields can come from a call that takes a function.
+        let mut errors = errors.unwrap_or_else(|| {
+            let places = (0..).zip(&all).filter(|(_, e)| e.1 == 0);
+            places.fold(0, |errors, (i, _)| errors | one_error(-2 - i).unwrap_or(0))
+        });
         let mut names = Vec::new();
         while errors != 0 {
             let i = wide(errors.trailing_zeros()).checked_sub(1)?;
             errors &= errors - 1;
-            let (name, fields) = match TAGS.get(i) {
-                Some(tag) => (tag.0, 0),
-                None => *self.named_errors().get(i - TAGS.len())?,
-            };
+            let &(name, fields) = all.get(i)?;
             (fields == 0).then_some(())?;
             names.push((-2 - i64::from(narrow(i)), name));
         }
@@ -912,8 +944,8 @@ impl<'a> Front<'a, '_> {
             }
             self.end_args()?;
         }
-        let declared =
-            library_tag(tag).is_some() || self.named_errors().iter().any(|&t| t == (tag, arity));
+        let mut named = self.named_errors().iter().chain(self.loose_errors());
+        let declared = library_tag(tag).is_some() || named.any(|&t| t == (tag, arity));
         declared.then_some(())?;
         // A comparison can use this error.
         let user = self.frame.file.origin.is_none();
