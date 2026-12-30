@@ -397,3 +397,28 @@ fn large_numbers_give_their_memory_back() {
         .unwrap();
     assert!(result.status.success(), "{result:?}");
 }
+
+#[test]
+fn check_files_in_uncalled_functions() {
+    let folder = Folder::new("unused-file");
+    let source = r#"import faun.host {Files, IoError}
+
+unused! : Files => Result(Nat, IoError)
+unused!(files) -> (
+  file = files.open!("a.txt")?
+  Ok(0)
+)
+
+main!(h) -> h.exit!(0)
+"#;
+    let args = ["check", "main.fn"];
+    folder.write("main.fn", source);
+    let (status, _, message) = folder.run(&args);
+    assert_eq!(status, 1);
+    assert!(message.contains("still needs to be closed"), "{message}");
+    folder.write(
+        "main.fn",
+        &source.replace("Ok(0)", "file.close!()?\n  Ok(0)"),
+    );
+    assert_eq!(folder.run(&args).0, 0);
+}
