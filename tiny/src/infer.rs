@@ -288,7 +288,7 @@ fn bounds<'a>(file: &File<'a>) -> FxHashMap<&'a str, ast::ConstraintAliasDecl> {
 
 fn has_hole(signature: &str) -> bool {
     let mut words = signature.split(|c: char| c != '_' && !c.is_alphanumeric());
-    words.any(|w| w == "_")
+    signature.as_bytes().contains(&b'_') && words.any(|w| w == "_")
 }
 
 impl<'a> Infer<'a> {

@@ -5,8 +5,8 @@ use super::{
     check::item,
     check::{
         BOOL, BYTES, EMPTY, END_PACKED, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LONGS,
-        NAT, NATS, NUM, NUMS, PACKED, RANGE, RECORD, RECORDS, ROWS, SMALL, STATUS, STRIDE, TEXT,
-        TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
+        NAT, NATS, NUM, NUMS, PACKED, PAIR, RANGE, RECORD, RECORDS, RESULT, ROWS, SMALL, STATUS,
+        STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
     modules,
     ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val},
@@ -87,6 +87,8 @@ fn fits(actual: Ty, expected: Ty) -> bool {
         || actual == Repr::NEVER.ty()
         // An error carries no payload, even when both arms of a join fail.
         || actual == FAILED && (payload(expected).is_some() || packed(expected))
+        // Nor does one in a result whose value has no type yet, or is a result.
+        || actual == FAILED && matches!(expected, RESULT | PAIR)
         || expected == ANY
         || a == U64 && b == NAT
         || a == NUM && matches!(b, NAT | U64 | INDEX)
@@ -195,6 +197,8 @@ impl Program {
         require!(!all.iter().any(open), "a list of numerals of any size");
         let mut starts = vec![None; f.blocks.len()];
         starts[0] = Some(HashSet::new());
+        let numbers = f.code.iter().filter(|c| matches!(c.1, Inst::Num(_)));
+        let numbers: HashSet<_> = numbers.map(|c| c.0).collect();
         for (i, b) in f.blocks.iter().enumerate() {
             let mut known = starts[i]
                 .clone()
@@ -241,7 +245,11 @@ impl Program {
                     let n = args.len();
                     require!(n == params.params.len(), "passes {n} values to {to:?}");
                     for (p, &v) in params.params().zip(f.args(args)) {
-                        defined(v)?;
+                        // A number needs no register, so a later block can define it.
+                        require!(
+                            known.contains(&v) || numbers.contains(&v),
+                            "{v:?} is used before its definition"
+                        );
                         // Sums may start at integer zero. On a miss SetWord ignores the zero passed as the item.
                         let zero = f.ty(p) == F64 && f.number(v, 0);
                         let unused = fits(f.ty(v), INDEX) && f.replaces(p);
@@ -405,7 +413,8 @@ impl Program {
                     && args
                         .iter()
                         .zip(g.blocks[0].params())
-                        .all(|(&x, p)| is(x, g.ty(p)))
+                        // The function may not use what a parameter of the type stands for.
+                        .all(|(&x, p)| is(x, g.ty(p)) || record(f.ty(x)) && record(g.ty(p)))
                     && self.returns(callee.index(), f.ty(v))
             }
             Inst::Second | Inst::Third => true, // checked with the call

@@ -1,0 +1,4 @@
+main!(host) -> (
+  _ = List.range(3).try_each!(|y| host.stdout.write!([U8.wrap(y + 65)]))
+  host.exit!(0)
+)

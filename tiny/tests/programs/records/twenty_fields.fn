@@ -1,0 +1,23 @@
+Big = {f0: U64, f1: U64, f2: U64, f3: U64, f4: U64, f5: U64, f6: U64, f7: U64, f8: U64, f9: U64, f10: U64, f11: U64, f12: U64, f13: U64, f14: U64, f15: U64, f16: U64, f17: U64, f18: U64, f19: U64}
+make : Nat -> Big
+make(n) -> {f0: U64.wrap(0+n), f1: U64.wrap(1+n), f2: U64.wrap(2+n), f3: U64.wrap(3+n), f4: U64.wrap(4+n), f5: U64.wrap(5+n), f6: U64.wrap(6+n), f7: U64.wrap(7+n), f8: U64.wrap(8+n), f9: U64.wrap(9+n), f10: U64.wrap(10+n), f11: U64.wrap(11+n), f12: U64.wrap(12+n), f13: U64.wrap(13+n), f14: U64.wrap(14+n), f15: U64.wrap(15+n), f16: U64.wrap(16+n), f17: U64.wrap(17+n), f18: U64.wrap(18+n), f19: U64.wrap(19+n)}
+
+pick : (Nat, Big, Big) -> Big
+pick(n, a, b) -> if n > 3 then a else b
+
+last : Big -> U64
+last({f19, *}) -> f19
+
+main!(host) -> (
+  n = host.args!().size()
+  x = if n > 3 then {f0: U64.wrap(0+0), f1: U64.wrap(1+0), f2: U64.wrap(2+0), f3: U64.wrap(3+0), f4: U64.wrap(4+0), f5: U64.wrap(5+0), f6: U64.wrap(6+0), f7: U64.wrap(7+0), f8: U64.wrap(8+0), f9: U64.wrap(9+0), f10: U64.wrap(10+0), f11: U64.wrap(11+0), f12: U64.wrap(12+0), f13: U64.wrap(13+0), f14: U64.wrap(14+0), f15: U64.wrap(15+0), f16: U64.wrap(16+0), f17: U64.wrap(17+0), f18: U64.wrap(18+0), f19: U64.wrap(19+0)} else {f0: U64.wrap(0+n), f1: U64.wrap(1+n), f2: U64.wrap(2+n), f3: U64.wrap(3+n), f4: U64.wrap(4+n), f5: U64.wrap(5+n), f6: U64.wrap(6+n), f7: U64.wrap(7+n), f8: U64.wrap(8+n), f9: U64.wrap(9+n), f10: U64.wrap(10+n), f11: U64.wrap(11+n), f12: U64.wrap(12+n), f13: U64.wrap(13+n), f14: U64.wrap(14+n), f15: U64.wrap(15+n), f16: U64.wrap(16+n), f17: U64.wrap(17+n), f18: U64.wrap(18+n), f19: U64.wrap(19+n)}
+  host.println!("${x.f0} ${x.f13} ${x.f19}")
+  all = List.range(5).map(make)
+  host.println!("${all.map(|b| b.f15).sum()} ${all.map(last).sum()}")
+  y = pick(n, x, make(7))
+  z = {f17: 3, *y}
+  host.println!("${y == z} ${y == make(7)} ${z.f17} ${z.f18}")
+  host.println!("${all.get(2).map(last)} ${all.append(z).size()}")
+  host.println!("${all.sort_on(|b| 100 - b.f3).map(|b| b.f19)}")
+  host.exit!(0)
+)

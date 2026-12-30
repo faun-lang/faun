@@ -1,0 +1,20 @@
+g : Nat -> Result(Nat, Str)
+g(n) -> if n > 5 then Error("big") else Ok(n + 1)
+h : Nat -> Nat
+h(n) -> n * 3
+main!(host) -> (
+  n = h(1)
+  a = if n < 4 then Ok(n) else g(n)
+  host.println!("${a}")
+  b = if n < 2 then Ok(n) else g(n)
+  host.println!("${b}")
+  c = if n < 4 then Error("e${n}") else g(n)
+  host.println!("${c}")
+  d = if n < 4 then g(n) else Ok(n)
+  host.println!("${d}")
+  e = n is (3 then Ok(n) 4 then g(n) _ then Error("x"))
+  host.println!("${e}")
+  f = if n < 4 then Ok([n]) else g(n).map(|x| [x])
+  host.println!("${f}")
+  host.exit!(0)
+)

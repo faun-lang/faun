@@ -7,6 +7,7 @@ use crate::{
         BOOL, END_RECORDS, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED, RECORDS, SMALL,
         STRIDE, Ty, Types, U64, numerals, payload,
     },
+    index::MAX_FIELDS,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 use std::iter::once;
@@ -597,7 +598,7 @@ impl Builder {
         types: impl IntoIterator<Item = Ty>,
         ty: Ty,
     ) -> Val {
-        let mut result = [Val::NONE; 14];
+        let mut result = [Val::NONE; MAX_FIELDS];
         let mut left = result;
         let mut right = result;
         let mut count = 0;

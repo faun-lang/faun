@@ -1041,7 +1041,9 @@ impl<'a> Front<'a, '_> {
         let mut count = 0;
         while self.kind() != RParen {
             let name = self.frame.tokens[self.frame.at].text(self.frame.file.source);
-            if first.len() < before {
+            if first.is_empty() && fills.is_some() {
+                first.push(self.typed(BYTES, next)?);
+            } else if first.len() < before {
                 first.push(self.expr(next)?.0);
             } else {
                 if name == "here" {
@@ -1060,17 +1062,22 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.end_args()?;
-        for (i, v, is_list) in words {
-            let i = self.ssa.int(i);
-            let store = [Host::SystemWord, Host::SystemList][usize::from(is_list)];
-            self.ssa.host(store, &[i, v], U64);
-        }
+        self.pass_words(&words);
         lists.resize(kept, self.ssa.int(0));
         let flags = self.ssa.int(number);
         let last = first.last_mut()?;
         *last = self.ssa.binary(Bin::Or, *last, flags, U64);
         first.extend(lists);
         Some((self.ssa.host(routine, &first, t), t))
+    }
+
+    /// Store the arguments of a system call, with whether each is a list.
+    fn pass_words(&mut self, words: &[(i64, Val, bool)]) {
+        for &(i, v, is_list) in words {
+            let i = self.ssa.int(i);
+            let store = [Host::SystemWord, Host::SystemList][usize::from(is_list)];
+            self.ssa.host(store, &[i, v], U64);
+        }
     }
 
     fn push_slots(&mut self, first: Val, count: usize) {

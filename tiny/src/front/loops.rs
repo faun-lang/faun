@@ -714,7 +714,15 @@ impl Front<'_, '_> {
         match op {
             Times => self.apply(&[acc], next),
             FoldRight => self.apply(&[x, acc], next),
-            TryEach => self.apply_as(&[x], next, Arrow::Effect),
+            TryEach => {
+                let result = self.apply_as(&[x], next, Arrow::Effect)?;
+                if self.types.root(result.1) != U64 {
+                    return Some(result);
+                }
+                // A program ends if it can't write to standard output.
+                let nothing = self.tuple(&[])?;
+                self.succeed(nothing, FAILED)
+            }
             SortOn | FlatMap | Attempt => self.apply(&[x], next),
             _ => self.apply(&[acc, x], next),
         }

@@ -236,7 +236,7 @@ impl<'a> Prelude<'a> {
             tags: Tags {
                 all: vec![],
                 types: builtin.signatures.clone(),
-                plain: standard::TAGS.iter().map(|t| t.0).collect(),
+                plain: FxHashSet::default(),
                 generic: vec![],
             },
             ..Self::default()
@@ -511,30 +511,36 @@ struct Batch<'a, 'm> {
 }
 
 impl Batch<'_, '_> {
-    /// The function that a type names, or the type itself.
-    fn function(&self, source: &str, id: ast::TypeId) -> ast::TypeId {
-        if let ast::Type::Named {
-            name, arguments, ..
-        } = self.tree[id]
-            && self.tree[arguments].is_empty()
-            && let Some(f) = self.functions.iter().find(|f| f.0 == name.text(source))
-        {
-            return f.1;
-        }
-        id
-    }
-
     /// The signature `f : Step` with the parameters and the result of `Step`.
     fn spelled_out(&self, source: &str, mut sig: SignatureDecl) -> SignatureDecl {
         if sig.ty.arrow.is_none()
             && let ast::Type::Function {
                 parameters, result, ..
-            } = self.tree[self.function(source, sig.ty.result)]
+            } = self.tree[named_function(self.tree, &self.functions, source, sig.ty.result)]
         {
             (sig.ty.parameters, sig.ty.result) = (parameters, result);
         }
         sig
     }
+}
+
+/// The function that a type names, or the type itself.
+fn named_function(
+    tree: &ast::Tree,
+    functions: &[(&str, ast::TypeId)],
+    source: &str,
+    id: ast::TypeId,
+) -> ast::TypeId {
+    if !functions.is_empty()
+        && let ast::Type::Named {
+            name, arguments, ..
+        } = tree[id]
+        && tree[arguments].is_empty()
+        && let Some(f) = functions.iter().find(|f| f.0 == name.text(source))
+    {
+        return f.1;
+    }
+    id
 }
 
 #[derive(Default)]
@@ -1089,6 +1095,7 @@ impl<'a> Index<'a> {
     /// Whether a set has an error without fields that is called `name`.
     fn is_plain(&self, name: &str) -> bool {
         self.prelude.tags.plain.contains(name)
+            || standard::TAGS.iter().any(|t| t.0 == name)
             || self.error_sets.iter().flatten().any(|&t| t == (name, 0))
     }
 
@@ -2030,6 +2037,7 @@ impl<'a> Index<'a> {
             for &arg in &tree[args] {
                 if let Name(name) | Member(_, name) = tree[tree.bare(arg)].kind
                     && name.is_effect(self.source)
+                    && !self.library
                 {
                     return Err(self.at(name.0, "a pure function cannot take an effect"));
                 }
