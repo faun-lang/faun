@@ -249,11 +249,15 @@ struct Infer<'a> {
 /// A file, a place in it and what is wrong there.
 pub(super) type Error = (usize, ast::Span, String);
 
-/// Check definitions, each given by its file and its place in the index.
-pub(super) fn check<'a>(files: &'a [File<'a>], unused: &[(usize, usize)]) -> Result<(), Error> {
+/// Check the definitions that the code generator didn't reach.
+pub(super) fn check<'a>(
+    files: &'a [File<'a>],
+    unused: impl Fn(&Index<'_>, usize) -> bool,
+) -> Result<(), Error> {
     let mut infer = Infer::new(files);
     for id in 0..infer.defs.len() {
-        if unused.contains(&(infer.defs[id].file, infer.indexed(id).1)) {
+        let (file, at) = infer.indexed(id);
+        if unused(file, at) {
             infer.check(id)?;
         }
     }

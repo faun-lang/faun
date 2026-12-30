@@ -202,16 +202,16 @@ impl<'a> Package<'a> {
     /// Check the definitions that have no signature and that nothing uses. `heads`
     /// tells which ones the code generator read.
     fn check_unused(&self, files: &[Index<'_>], heads: &[u32]) -> Result<()> {
-        let unused = files.iter().enumerate().flat_map(|(id, file)| {
-            let all = file.functions().iter().enumerate();
-            let unused = all.filter(|(i, d)| d.signature == 0 && heads[file.base + i] == 0);
-            unused.map(move |(i, _)| (id, i))
-        });
-        let unused: Vec<_> = unused.collect();
-        if unused.is_empty() {
-            return Ok(());
+        let unused = |file: &Index<'_>, i: usize| {
+            file.functions()[i].signature == 0 && heads[file.base + i] == 0
+        };
+        if files
+            .iter()
+            .any(|file| (0..file.functions().len()).any(|i| unused(file, i)))
+        {
+            self.infer(files, |files| infer::check(files, unused))?;
         }
-        self.infer(files, |files| infer::check(files, &unused))
+        Ok(())
     }
 
     /// Give the files to a function of the inference pass.
