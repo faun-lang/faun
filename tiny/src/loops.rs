@@ -140,7 +140,7 @@ impl Loops {
         self.places.resize(f.code.len(), GONE);
         self.written.clear();
         for &(_, inst) in &f.code {
-            if let Inst::Store(x, ..) = inst
+            if let Inst::Store(x, ..) | Inst::Replace(x, ..) = inst
                 && self.written.last() != Some(&x)
             {
                 self.written.push(x);

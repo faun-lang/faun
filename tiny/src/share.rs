@@ -138,12 +138,16 @@ fn tested(ssa: &Ssa, block: usize) -> [Val; 2] {
 }
 
 /// Each live reference needs either the whole value (all bits set) or
-/// specific fields. A list update also names the slot it will replace.
+/// specific fields. A list update also names what it will replace.
 #[derive(Default)]
 struct Live {
     values: Vec<(Val, u64)>,
-    slot: Option<(Val, Val)>,
+    slot: Option<Slot>,
 }
+
+/// An item of a list that an update replaces, and the bits of the words that it
+/// replaces. An earlier read can move these out.
+type Slot = (Val, Val, u16);
 
 impl Live {
     fn insert(&mut self, v: Val, fields: u64) -> u64 {
@@ -177,7 +181,7 @@ impl Live {
 struct Plan {
     start: usize,
     live: Args,
-    slot: Option<(Val, Val)>,
+    slot: Option<Slot>,
     /// What to do first, from `Program::sunk`.
     sunk: Args,
     dead: Args,
@@ -375,7 +379,7 @@ impl Program {
                     Inst::Field(x, _) | Inst::Read(x, ..) if owns(ssa, v) => mask &= !x.bit(),
                     Inst::Result(_) => reader &= !owns(ssa, v),
                     Inst::Host(..) if !owns(ssa, v) => (),
-                    Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
+                    Inst::Host(..) | Inst::Record(..) | Inst::Store(..) | Inst::Replace(..) => {
                         reader = false;
                         inst.inputs(&ssa.operands, |x| mask &= !x.bit());
                     }
@@ -705,7 +709,7 @@ impl Program {
             }
             return false;
         }
-        if self.live.slot.is_some_and(|(x, _)| x == v) {
+        if self.live.slot.is_some_and(|s| s.0 == v) {
             self.live.slot = None;
         }
         let last = self.live.insert(v, u64::MAX) == 0;
@@ -726,7 +730,7 @@ impl Program {
         if !counts(ssa, value) {
             return;
         }
-        if self.live.slot.is_some_and(|(x, _)| x == value) {
+        if self.live.slot.is_some_and(|s| s.0 == value) {
             self.live.slot = None;
         }
         if self.live.insert(value, fields) == 0 {
@@ -845,14 +849,25 @@ impl Program {
 
     fn instruction(&mut self, ssa: &mut Ssa, j: usize, after: usize) {
         let (v, op) = ssa.code[j];
+        // What a list replaces next, if this makes the list.
+        let replaced = self.live.slot.filter(|s| s.0 == v);
         let used = self.result(ssa, v, op, after);
         match op {
-            Inst::Read(base, at, _)
-                if used && self.live.slot == Some((base, at)) && owns(ssa, v) =>
-            {
-                ssa.code[j].1 = Inst::TakeItem(base, at);
+            Inst::Read(base, at, k) if used && self.replaces(base, at, k) && owns(ssa, v) => {
+                ssa.code[j].1 = Inst::TakeItem(base, at, k);
                 self.barrier = self.edits.len();
+                let slot = self.live.slot.map(|(_, _, words)| words & !(1 << k));
                 self.use_value(ssa, base, j, false);
+                self.live.slot = slot.filter(|&s| s != 0).map(|s| (base, at, s));
+            }
+            // Moving a counted word out doesn't change the others.
+            Inst::Read(base, ..) | Inst::Length(base) if !owns(ssa, v) => {
+                let slot = self.live.slot;
+                self.use_value(ssa, base, j, false);
+                self.live.slot = slot;
+                if used {
+                    self.effect(after, Host::Hold, v);
+                }
             }
             Inst::Field(base, i) => self.field(ssa, j, base, i, used),
             Inst::Read(base, ..) => {
@@ -861,16 +876,26 @@ impl Program {
                     self.effect(after, Host::Hold, v);
                 }
             }
-            Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) => {
+            Inst::Store(to, at, x, k) | Inst::Replace(to, at, x, k) => {
+                // A write doesn't read the item.
+                let slot = self.live.slot;
                 self.use_value(ssa, to, j, false);
+                self.live.slot = slot;
+                if matches!(op, Inst::Replace(..)) && owns(ssa, x) {
+                    let words = slot.filter(|s| (s.0, s.1) == (to, at)).map_or(0, |s| s.2);
+                    self.live.slot = Some((to, at, words | 1 << k));
+                }
                 self.use_value(ssa, x, j, true);
             }
             Inst::Record(args) => self.give_all(ssa, j, args),
             Inst::Call(f, args) => self.call(ssa, j, after, f.index(), args),
-            Inst::Host(op, args) => self.host(ssa, j, v, op, args),
-            Inst::Length(x) => {
-                self.use_value(ssa, x, j, false);
+            Inst::Host(Host::Private, args) => {
+                let list = ssa.args(args)[0];
+                if self.use_value(ssa, list, j, true) {
+                    self.live.slot = replaced.map(|(_, at, words)| (list, at, words));
+                }
             }
+            Inst::Host(op, args) => self.host(ssa, j, v, op, args),
             Inst::Binary(Bin::To, a, _) if same_number(ssa, v, a) => {
                 self.use_value(ssa, a, j, used);
             }
@@ -882,13 +907,18 @@ impl Program {
         }
     }
 
+    fn replaces(&self, list: Val, at: Val, k: u8) -> bool {
+        let slot = self.live.slot;
+        slot.is_some_and(|(x, i, words)| (x, i) == (list, at) && words & 1 << k != 0)
+    }
+
     fn host(&mut self, ssa: &Ssa, j: usize, v: Val, op: Host, args: Args) {
         match (op, ssa.args(args)) {
             (Host::SetWord, &[list, at, value]) => {
                 self.use_value(ssa, at, j, false);
                 self.use_value(ssa, value, j, true);
                 if self.use_value(ssa, list, j, true) && pointers(ssa, v) {
-                    self.live.slot = Some((list, at));
+                    self.live.slot = Some((list, at, 1));
                 }
                 return;
             }
@@ -898,7 +928,6 @@ impl Program {
                 | Host::Append
                 | Host::Suffix
                 | Host::Sublist
-                | Host::Private
                 | Host::Concat
                 | Host::SystemRead,
                 &[list, ref rest @ ..],

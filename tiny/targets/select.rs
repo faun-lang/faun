@@ -1,11 +1,11 @@
 //! Select instructions for one SSA function. Each target encodes them
 //! backwards, starting with the uses of a result.
-use super::{
+use super::{Memory, 
     ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
     RESULTS, argument,
 };
 use super::{Mask, SPARE, Start};
-use crate::runtime::{ARGC, Callee, GLOBALS};
+use crate::runtime::{ARGC, Callee, GLOBALS, MORE_RESULTS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
@@ -62,6 +62,12 @@ pub(super) fn field(index: usize) -> i32 {
     8 + 8 * i32::try_from(index).unwrap()
 }
 
+/// Where a function leaves a result that has no register. The caller reads it
+/// before anything else runs.
+fn more_results(i: usize) -> Memory {
+    Code::memory_at(HEAP, MORE_RESULTS + field(i - RESULTS.len()))
+}
+
 impl Code {
     pub(super) fn instruction(&mut self, f: &Ssa, code: Insts<'_>, index: usize) {
         let (value, inst) = code[index];
@@ -69,10 +75,12 @@ impl Code {
         let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
-            Inst::Store(list, at, item, i) => self.store((list, at, i), item),
-            Inst::Replace(list, at, item, i) => {
+            Inst::Store(list, at, item, i) => {
                 self.store((list, at, i), item);
-                self.drop_slot(list, at, i, false);
+                self.mark_pointers(list, at, i);
+            }
+            Inst::Replace(list, at, item, i) => {
+                self.replace((list, at, i), item);
             }
             Inst::Call(target, args) => {
                 self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);
@@ -86,7 +94,10 @@ impl Code {
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
-            Inst::Result(i) => self.copy(home, RESULTS[wide(i)]),
+            Inst::Result(i) => match RESULTS.get(wide(i)) {
+                Some(&from) => self.copy(home, from),
+                None => self.load(home, more_results(wide(i)), 8),
+            },
             Inst::Global(slot) => self.global(value, slot),
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
@@ -109,10 +120,10 @@ impl Code {
                 self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
             }
             Inst::TakeField(x, i) if !self.take_field(x, i, value) => {
-                self.host(Host::TakeItem, value, &[x], [Some(i.into()), None]);
+                self.host(Host::TakeItem, value, &[x], [Some(i.into()), Some(0)]);
             }
-            Inst::TakeItem(x, i) if !self.take_item(x, i, value) => {
-                self.host(Host::TakeItem, value, &[x, i], [None; 2]);
+            Inst::TakeItem(x, i, k) if !self.take_item((x, i, k), value) => {
+                self.host(Host::TakeItem, value, &[x, i], [Some(k.into()), None]);
             }
             _ => (),
         }
@@ -148,7 +159,9 @@ impl Code {
         self.operands(op, [a, b], result, plain);
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),
-            Bin::To if self.homes.ty(a).exact() && self.homes.ty(result).exact() => {
+            // The same bits can get another type this way.
+            Bin::Xor if self.homes.loc(b) == Loc::Num(0) => self.copy(home, self.homes.loc(a)),
+            Bin::To if self.homes.ty(a).number() && self.homes.ty(result).number() => {
                 self.copy(home, self.homes.loc(a));
             }
             Bin::To if !self.homes.double(result) => self.convert(a, result),
@@ -240,6 +253,25 @@ impl Code {
         let (to, size) = self.item(list, index, i);
         self.write_item(self.homes.loc(item), to, size);
         self.locate(list, index);
+    }
+
+    /// The first pointer in an item says where all of them are.
+    fn mark_pointers(&mut self, list: Val, index: Val, i: u8) {
+        let ty = self.homes.ty(list);
+        let pointers = ty.pointers();
+        if pointers.trailing_zeros() == u32::from(i) && self.homes.loc(index) != Loc::Num(-1) {
+            let words = i32::from(ty.stride() / 8);
+            let pointers = i32::try_from(pointers).unwrap();
+            self.note(self.input(list, RESULT), 3 | words << 4 | pointers << 16);
+            self.fetch(list, RESULT);
+        }
+    }
+
+    /// Write over an item, or a word of one, and give back the old one.
+    fn replace(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
+        self.store((list, index, i), item);
+        let pointer = self.homes.ty(list).pointers() >> i & 1 != 0;
+        self.drop_slot(list, index, i, pointer);
     }
 
     fn global(&mut self, value: Val, slot: u16) {
@@ -430,6 +462,10 @@ impl Code {
             self.queue(to, from);
         }
         self.shuffle();
+        for (i, &v) in results.iter().enumerate().skip(RESULTS.len()) {
+            let from = self.homes.read(v, 0);
+            self.write_item(from, more_results(i), 8);
+        }
         code
     }
 }

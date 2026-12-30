@@ -44,6 +44,7 @@ mod catalogue;
 mod check;
 mod clauses;
 pub mod cli;
+mod flat;
 mod front;
 mod hash;
 mod index;
@@ -52,6 +53,7 @@ mod inline;
 mod loans;
 mod loops;
 mod modules;
+
 #[cfg(test)]
 mod oracle;
 pub mod range;

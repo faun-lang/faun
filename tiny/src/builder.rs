@@ -4,8 +4,8 @@ mod walk;
 
 use crate::{
     check::{
-        BOOL, END_RECORDS, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED, RECORDS, SMALL,
-        STRIDE, Ty, Types, U64, numerals, payload,
+        BOOL, END_RECORDS, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, RECORDS, SMALL, STRIDE,
+        Ty, Types, U64, numerals, packed, payload,
     },
     index::MAX_FIELDS,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
@@ -179,7 +179,7 @@ impl Builder {
             if let RECORDS..=END_RECORDS = payload(ty).unwrap_or(ty)
                 && let Some(n) = types.width(payload(ty).unwrap_or(ty) - STRIDE)
             {
-                let list = Repr::of(PACKED + Ty::from(n));
+                let list = Repr::of(packed(n.into(), 0));
                 *slot = if slot.is_borrowed() {
                     list.borrowed()
                 } else {

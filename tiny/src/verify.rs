@@ -162,16 +162,6 @@ impl Ssa {
         let num = |&(x, inst): &_| x == v && matches!(inst, Inst::Num(..=0));
         self.code.iter().any(num)
     }
-
-    /// Whether a value is only the new item of a list.
-    fn replaces(&self, item: Val) -> bool {
-        self.code.iter().all(|&(_, inst)| {
-            let mut uses = 0;
-            inst.inputs(&self.operands, |x| uses += usize::from(x == item));
-            let set = matches!(inst, Inst::Host(Host::SetWord, args) if self.args(args).get(2) == Some(&item));
-            uses == usize::from(set)
-        })
-    }
 }
 
 impl Program {
@@ -185,7 +175,7 @@ impl Program {
     fn function(&self, f: &Ssa) -> Check {
         require!(!f.repr.contains(&Repr::PENDING), "an open type");
         require!(f.result(0).is_some(), "the last block must return a value");
-        require!(f.result(4).is_none(), "at most four results");
+        require!(f.result(32).is_none(), "at most 32 results");
         let mut all = HashSet::new();
         for b in &f.blocks {
             let values = f.code[b.range()].iter().map(|c| c.0);
@@ -244,12 +234,11 @@ impl Program {
                     require!(n == params.params.len(), "passes {n} values to {to:?}");
                     for (p, &v) in params.params().zip(f.args(args)) {
                         defined(v)?;
-                        // Sums may start at integer zero. On a miss SetWord ignores the zero passed as the item.
+                        // Sums may start at integer zero.
                         let zero = f.ty(p) == F64 && f.number(v, 0);
-                        let unused = fits(f.ty(v), INDEX) && f.replaces(p);
                         let (a, b) = (f.ty(v), f.ty(p));
                         require!(
-                            fits(a, b) || record(a) && record(b) || zero || unused,
+                            fits(a, b) || record(a) && record(b) || zero,
                             "passes {v:?} of type {a} as {p:?} of type {b}"
                         );
                     }
@@ -325,8 +314,8 @@ impl Program {
         match inst {
             // An error is negative in the first word. Any second word is an unused 0.
             // A value that can be an error has another type, so `inline` can read
-            // the fields of any record.
-            Inst::Num(_) if (RECORD..=END_RECORD).contains(&f.ty(v)) => false,
+            // the fields of any record. Nothing reads those of 0.
+            Inst::Num(n) if (RECORD..=END_RECORD).contains(&f.ty(v)) => n == 0,
             Inst::Num(..0)
                 if f.ty(v) == FAILED
                     || payload(f.ty(v)).is_some() && (record(f.ty(v)) || list(f.ty(v))) =>
@@ -367,9 +356,11 @@ impl Program {
             Inst::TakeField(x, i) => {
                 record(f.ty(x)) && i < 64 && (record(f.ty(v)) || list(f.ty(v)))
             }
-            Inst::TakeItem(x, at) => {
+            Inst::TakeItem(x, at, _) => {
                 is(at, INDEX)
-                    && item(payload(f.ty(x)).unwrap_or_else(|| f.ty(x))).is_some_and(|t| is(v, t))
+                    && (packed(f.ty(x))
+                        || item(payload(f.ty(x)).unwrap_or_else(|| f.ty(x)))
+                            .is_some_and(|t| is(v, t)))
                     && (record(f.ty(v)) || list(f.ty(v)))
             }
             Inst::Binary(op, a, b) => match op {
@@ -411,7 +402,10 @@ impl Program {
                         let t = f.ty(args[0]);
                         crate::check::word_equality(payload(t).unwrap_or(t)) && is(args[1], t)
                     }
-                    Host::Flatten => item(f.ty(args[0])).is_some_and(|t| is(v, t)),
+                    Host::Flatten => {
+                        let lists = f.ty(args[0]);
+                        packed(lists) || item(lists).is_some_and(|t| is(v, t))
+                    }
                     _ => true,
                 };
                 related

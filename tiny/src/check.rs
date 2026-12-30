@@ -48,12 +48,31 @@ pub(super) const NAMED: Ty = END_RECORD - narrow(UNDECLARED);
 /// How many kinds of records without a declaration a program can have.
 pub(super) const UNDECLARED: usize = 38;
 pub(super) const RESULT: Ty = END_RECORD;
-pub(super) const LAST: Ty = TRY + END_LIST;
-/// In a finished function, a list of records that have `PACKED` less than this
-/// many words, side by side.
-pub(super) const PACKED: Ty = 0x7f00;
-pub(super) const END_PACKED: Ty = PACKED + 14;
+pub(super) const LAST: Ty = TRY + ROWS;
+/// In a finished function, a list whose items take several words, as `packed` says.
+/// The list can also be an error.
+pub(super) const PACKED: Ty = 0x6000;
+pub(super) const END_PACKED: Ty = PACKED + 0xfff;
 const _: () = assert!(LAST < PACKED);
+
+/// The type of lists whose items take several words, up to 11. `pointers` has a bit
+/// for each word that is one.
+pub(super) fn packed(words: usize, pointers: Ty) -> Ty {
+    let t = PACKED + (1 << words | pointers);
+    debug_assert!(t <= END_PACKED);
+    t
+}
+
+/// How many words an item takes in a packed list, and which ones are pointers.
+pub(super) const fn unpacked(t: Ty) -> Option<(Ty, Ty)> {
+    match t {
+        PACKED..=END_PACKED => {
+            let words = (t - PACKED).ilog2();
+            Some((words, t - PACKED - (1 << words)))
+        }
+        _ => None,
+    }
+}
 
 /// The generic type of tuples with `n` members.
 pub(super) fn tuple(n: usize) -> Option<Ty> {

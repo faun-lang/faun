@@ -373,7 +373,7 @@ impl Front<'_, '_> {
         {
             return self.change_flat((v, t), at, item, op, next);
         }
-        let (x, item) = if op == Update {
+        if op == Update {
             let length = self.bound(v);
             let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
             let yes = self.ssa.start();
@@ -381,27 +381,25 @@ impl Front<'_, '_> {
             let new = self.apply(&[old], next)?;
             let new = self.like(new, old.1)?;
             let new = self.boxed(new)?;
-            let ty = self.with(t, new)?;
-            self.ssa.refine(old.0, ty);
+            let item = self.with(t, new)?;
+            self.ssa.refine(old.0, item);
+            self.end_args()?;
+            let list = self.types.list(item)?;
+            let new = self.ssa.host(Host::SetWord, &[v, at, new.0], list);
             let no = self.ssa.start();
-            // The update ignores a missing element. Keep both arms in the same register class.
-            let repr = if ty == F64 { F64 } else { NUM };
-            let missing = self.ssa.bind(Inst::Num(0), repr);
-            let x = self.ssa.join(test, (yes, [new.0]), (no, [missing]), [ty]);
-            (x, ty)
-        } else {
-            let x = self.item_value(t, next)?;
-            let item = self.with(t, x)?;
-            (x.0, item)
-        };
+            let v = self.ssa.join(test, (yes, [new]), (no, [v]), [list]);
+            return Some((v, list));
+        }
+        let x = self.item_value(t, next)?;
+        let item = self.with(t, x)?;
         self.end_args()?;
         let found = if op == Replace {
-            Some(self.replaced((v, t), at, (x, item))?)
+            Some(self.replaced((v, t), at, (x.0, item))?)
         } else {
             None
         };
         let t = self.types.list(item)?;
-        let new = (self.ssa.host(Host::SetWord, &[v, at, x], t), t);
+        let new = (self.ssa.host(Host::SetWord, &[v, at, x.0], t), t);
         found.map_or(Some(new), |old| self.tuple(&[old, new]))
     }
 

@@ -5,7 +5,7 @@
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
     BOOL, BYTES, END_PACKED, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, PACKED, RECORD, RESULT,
-    SHORTS, TEXT, Ty, U8, U16, U32, U64, payload,
+    SHORTS, TEXT, Ty, U8, U16, U32, U64, payload, unpacked,
 };
 use std::ops::{Add, Range};
 
@@ -85,6 +85,8 @@ pub fn wide(index: u32) -> usize {
     usize::try_from(index).unwrap()
 }
 
+const NEVER: Ty = 0x7ffe;
+
 /// A concrete checker type, or a marker for a forward or diverging call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Repr(u16);
@@ -106,7 +108,7 @@ impl Repr {
     pub const NUMERAL: Self = Self::of(NUM);
     pub const DOUBLE: Self = Self::of(F64);
     /// The result of a call that doesn't return.
-    pub const NEVER: Self = Self(0x7ffe);
+    pub const NEVER: Self = Self::of(NEVER);
     pub(crate) const PENDING: Self = Self(0x7fff);
     /// A wrapping machine word, including a length or an index that the
     /// compiler counts itself. A value of a narrower type is one too.
@@ -120,7 +122,7 @@ impl Repr {
         reason = "ordinary and packed types fit in 15 bits"
     )]
     pub(crate) const fn of(ty: Ty) -> Self {
-        debug_assert!(ty <= LAST || (ty >= PACKED && ty <= END_PACKED));
+        debug_assert!(ty <= LAST || (ty >= PACKED && ty <= END_PACKED) || ty == NEVER);
         Self(ty as u16)
     }
 
@@ -154,6 +156,15 @@ impl Repr {
         (RECORD..RESULT).contains(&payload(ty).unwrap_or(ty))
     }
 
+    /// The words of an item that are pointers, if a list holds records as plain fields.
+    #[must_use]
+    pub fn pointers(self) -> u32 {
+        match unpacked(self.ty()) {
+            Some((_, words)) => words,
+            None => 0,
+        }
+    }
+
     /// A number of any size.
     #[must_use]
     pub fn exact(self) -> bool {
@@ -185,8 +196,7 @@ impl Repr {
             FLAGS | BYTES | TEXT => 1,
             SHORTS => 2,
             HALVES => 4,
-            PACKED..=END_PACKED => self.0.to_le_bytes()[0] * 8,
-            _ => 8,
+            t => unpacked(t).map_or(8, |(words, _)| 8 * words.to_le_bytes()[0]),
         }
     }
 
@@ -408,7 +418,8 @@ pub enum Inst {
     ReleaseRest(Val, u16, u16),
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
-    TakeItem(Val, Val),
+    /// The same for a field of an item.
+    TakeItem(Val, Val, u8),
     /// Another result of the call before it, numbered from one. They come in
     /// order, right after the call.
     Result(u32),
@@ -422,7 +433,7 @@ impl Inst {
             Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) => {
                 [a, b, c].into_iter().for_each(mark);
             }
-            Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
+            Self::Read(a, b, _) | Self::TakeItem(a, b, _) | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
             }
@@ -453,7 +464,7 @@ impl Inst {
                     *v = to(*v);
                 }
             }
-            Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
+            Self::Read(a, b, _) | Self::TakeItem(a, b, _) | Self::Binary(_, a, b) => {
                 *a = to(*a);
                 *b = to(*b);
             }

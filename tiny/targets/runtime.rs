@@ -31,8 +31,10 @@ pub struct Helper {
     pub calls: &'static [u32],
 }
 
-/// Fields of the heap: the number of arguments, and the results of constants.
+/// Fields of the heap: the number of arguments, up to 28 results of a function
+/// that don't fit in registers, and the results of constants.
 pub(crate) const ARGC: i32 = 0;
+pub(crate) const MORE_RESULTS: i32 = 2432;
 pub(crate) const GLOBALS: i32 = 1 << 14;
 
 /// Slow paths and startup.

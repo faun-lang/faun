@@ -119,6 +119,14 @@ impl Code {
         self.memory(LOAD, X17, list, 0);
     }
 
+    /// Note that a list has pointers in some words of each item.
+    pub(super) fn note(&mut self, list: u8, kind: i32) {
+        self.memory(STORE_HALF, X17, list, -4);
+        self.op(OR, X17, X17, X16);
+        self.number(X16, kind.into());
+        self.memory(LOAD_HALF, X17, list, -4);
+    }
+
     /// Note that a list has pointers.
     pub(super) fn manage(&mut self, list: u8) {
         self.memory(STORE_HALF, X17, list, -4);

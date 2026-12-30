@@ -8,9 +8,10 @@ const CONSTANTS = 40;
 const OUTPUT_USED = 48;
 const SMALL_MAX = 1024;
 const KEEP_LOG = 25;
-# The word before the count says what a value refers to. In a list of numbers it
-# has 3 in its low bits, then the words that an item takes from bit 4 and from
-# bit 8 a mask of those that have held a large number.
+# The word before the count says what a value refers to. A list of numbers or of
+# records as plain fields has 3 in its low bits, then from bit 4 the words that an
+# item takes, from bit 8 a mask of those that have held a large number, and from
+# bit 16 a mask of those that are pointers.
 const LIST = 1;
 const RECORD = 0x200000000;
 const NUMBERS = 275;
@@ -184,20 +185,29 @@ fn share_rest(value, taken) {
 # Give back a value that nothing refers to, with its children. A parent goes
 # before its last child. While other children go, it holds a link to its own
 # parent in place of the count, and its length or field mask says which
-# children are left.
+# children are left. For a list with several words in an item, this has the item
+# from bit 7, the pointers that are left in it below, and the kind from bit 40.
 cold fn release(value) {
     kind = load32(value - 4);
     if !kind { return discard(value); }
-    if kind > 2 { return release_numbers(value); }
-    left = load(value);
     link = 0;
+    left = load(value);
+    if kind > 2 {
+        left = count_left(value, kind);
+        if !left { return discard(value); }
+    }
     while 1 {
         while left {
             if kind == 1 {
                 child = load(value + left * 8);
                 left = left - 1;
-            } else {
+            } else if kind == 2 {
                 child = load(value + ctz(left) * 8 + 8);
+                left = left & (left - 1);
+            } else {
+                if !(left & 127) { left = left - 128 + (kind >> 16); }
+                child = (left >> 7) * (kind >> 4 & 7) + ctz(left);
+                child = load(value + child * 8 + 8);
                 left = left & (left - 1);
             }
             # A large number has a tag, and an error is negative.
@@ -226,18 +236,26 @@ cold fn release(value) {
                 store(next + SLOTS, child);
                 continue;
             }
+            more = load(child);
             if next > 2 {
-                release_numbers(child);
-                continue;
+                more = count_left(child, next);
+                if !more {
+                    discard(child);
+                    continue;
+                }
             }
             if left {
+                if kind > 2 {
+                    left = left | (kind << 40);
+                    kind = 3;
+                }
                 store(value, left);
                 store(value - 8, link | (kind << 62));
                 link = value;
             } else { discard(value); }
             value = child;
             kind = next;
-            left = load(value);
+            left = more;
         }
         discard(value);
         if !link { return 0; }
@@ -246,12 +264,21 @@ cold fn release(value) {
         kind = link >> 62;
         link = (link << 2) >> 2;
         left = load(value);
+        if kind > 2 {
+            kind = left >> 40;
+            left = (left << 24) >> 24;
+        }
     }
 }
 
-fn release_numbers(list) {
-    count_numbers(list, 0, load(list), 0);
-    discard(list);
+# Give back the large numbers in a list, and return what is left for `release`.
+fn count_left(list, kind) {
+    if kind >> 8 & 255 {
+        store32(list - 4, kind & 0xffff);
+        count_numbers(list, 0, load(list), 0);
+    }
+    if kind >> 16 { return load(list) << 7; }
+    return 0;
 }
 
 # Take a reference to the items from `start` to `end`, or give one back. The list
@@ -269,7 +296,7 @@ fn count_values(list, start, end, change) {
     }
 }
 
-# With 2, they live until exit.
+# With 2, the large numbers live until exit.
 fn count_numbers(list, start, end, change) {
     kind = load32(list - 4);
     width = (kind >> 4 & 7) * 8;
@@ -278,11 +305,14 @@ fn count_numbers(list, start, end, change) {
     while at < last {
         mask = kind >> 8;
         while mask {
-            number = load(at + ctz(mask) * 8);
-            if is_large(number) {
-                if change == 0 { drop_number(number); }
-                else if change == 1 { hold_number(number); }
-                else { pin_number(number); }
+            item = load(at + (ctz(mask) & 7) * 8);
+            if is_large(item) {
+                if change == 0 { drop_number(item); }
+                else if change == 1 { hold_number(item); }
+                else { pin_number(item); }
+            } else if ctz(mask) > 7 {
+                if change == 0 { drop(item); }
+                else if change == 1 { hold(item); }
             }
             mask = mask & (mask - 1);
         }
@@ -332,6 +362,19 @@ fn pin(value) {
                 link = pin_later(load(value + left * 8), link);
                 left = left - 1;
             }
+        } else if word >> 62 == 3 {
+            kind = left >> 40;
+            left = (left << 24) >> 24;
+            store(value, left);
+            while left {
+                left = left - 1;
+                mask = kind >> 16;
+                while mask {
+                    item = load(value + (left * (kind >> 4 & 7) + ctz(mask)) * 8 + 8);
+                    link = pin_later(item, link);
+                    mask = mask & (mask - 1);
+                }
+            }
         } else {
             while left {
                 link = pin_later(load(value + ctz(left) * 8 + 8), link);
@@ -347,12 +390,17 @@ fn pin_later(value, link) {
     word = load(value - 8);
     # It has no more counts or is already linked.
     if word >> 62 { return link; }
-    if (word >> 32) - 1 > 1 {
+    kind = word >> 32;
+    if kind - 1 > 1 {
         count_numbers(value, 0, load(value), 2);
-        store(value - 8, -1);
-        return link;
+        if !(kind >> 16) {
+            store(value - 8, -1);
+            return link;
+        }
+        store(value, load(value) | (kind << 40));
+        kind = 3;
     }
-    store(value - 8, link | ((word >> 32) << 62));
+    store(value - 8, link | (kind << 62));
     return value;
 }
 

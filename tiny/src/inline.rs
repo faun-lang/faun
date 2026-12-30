@@ -3,7 +3,7 @@
 
 use crate::{
     Emitter,
-    check::{END_RECORD, RECORD},
+    check::{END_RECORD, RECORD, Types},
     loops::Loops,
     share::Program,
     ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Ssa, Val, narrow, wide},
@@ -132,11 +132,17 @@ pub(crate) struct Functions {
     next: Writer,
     shapes: Shapes,
     loops: Loops,
+    /// The functions that `flat` hasn't seen, by their numbers.
+    whole: Vec<(usize, Ssa)>,
     share: Program,
 }
 
 impl Functions {
     pub(crate) fn add(&mut self, id: usize, f: &Ssa) {
+        self.whole.push((id, f.clone()));
+    }
+
+    fn keep(&mut self, id: usize, f: &Ssa) {
         if self.table.is_empty() {
             self.all.reserve();
             self.out.ssa.reserve(256);
@@ -166,7 +172,12 @@ impl Functions {
     }
 
     /// Pass on every function that a constant or `main!` still calls.
-    pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
+    pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter, types: &mut Types) {
+        let mut whole = std::mem::take(&mut self.whole);
+        crate::flat::flatten(&mut whole, types);
+        for (id, f) in &whole {
+            self.keep(*id, f);
+        }
         for id in std::mem::take(&mut self.constants).into_iter().chain([0]) {
             self.table[id].called = true;
             self.visit(id, emitter);

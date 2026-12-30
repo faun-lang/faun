@@ -99,6 +99,12 @@ impl Code {
         self.group(0, Rm::Mem(list, 0), 1);
     }
 
+    /// Note that a list has pointers in some words of each item.
+    pub(super) fn note(&mut self, list: u8, kind: i32) {
+        self.put(kind.to_le_bytes());
+        self.encode(0x40, 0x81, 1, Rm::Mem(list, -4)); // or
+    }
+
     /// Note that a list has pointers.
     pub(super) fn manage(&mut self, list: u8) {
         self.put(1_i32.to_le_bytes());

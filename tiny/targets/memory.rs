@@ -108,13 +108,13 @@ impl Code {
     }
 
     /// The same for an item of a list.
-    pub(super) fn take_item(&mut self, list: Val, index: Val, v: Val) -> bool {
+    pub(super) fn take_item(&mut self, (list, index, word): (Val, Val, u8), v: Val) -> bool {
         let base = self.homes.read(list, 0);
         let index_home = self.homes.read(index, 0);
         let (Loc::Reg(base), Loc::Reg(_) | Loc::Num(_)) = (base, index_home) else {
             return false;
         };
-        let (from, _) = self.item(list, index, 0);
+        let (from, _) = self.item(list, index, word);
         self.take_at(base, from, v);
         self.locate(list, index);
         true
