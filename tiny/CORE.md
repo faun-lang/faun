@@ -558,38 +558,17 @@ at that point. If no address is needed, the function is ready. Otherwise
 a single backward walk inserts the marked `Record` instructions at their
 original positions, so a loop can share a record built outside it.
 
-A signature can carry a record of up to three scalar fields across a
-call. The [checker](src/front/records.rs) decides this once per
-specialization, before reading the body. All arguments and the result
-must be scalars or such records. A lookup in a list can return a pointer
-that the caller stores again. Splitting that result would allocate a
-copy on every move through a heap.
-
-Each incoming field is an entry parameter. The builder groups those
-parameters just like the fields of a literal, so a pattern such as
-`Vec3({x, y, z})` binds them without a load.
-Calls returning a record do the same with up to three results. [Rotating a triple](tests/programs/records/rotate_fields.fn)
-can therefore pass through a recursive call without an allocation.
-A function with a pattern for a list, a number or a built-in tag still
-takes a pointer, because a walk over a list passes it on at every step.
-Constants keep their single global slot.
-
-A function's clauses meet in one block, where a record needs an address.
-A single clause has nothing to meet, so it returns the fields it built.
-
-When both arms of a branch construct a record of scalars, the joining
-block takes a parameter only for fields with different value numbers.
-For `if flag then {x: p.y, *p} else p`, the result can still use `p.y`
-directly. When every field changes, the operands of each constructor
-double as jump arguments.
+The builder passes a record as one value to a function or a block. A
+return works the same way. Once the compiler can see how the function
+uses the record, it can [pass just the fields](#passing-the-fields-of-a-record).
+That decision applies to a record with or without a signature.
 
 A lambda in `fold`, `fold_right` or `times` can carry the same fields
 around the loop, one parameter for each. This works for a
 local constructor. It also works for an incoming pointer when the first
 lambda parameter unpacks the state, as in `.fold(totals, |{count, sum}, x| ...)`.
 Otherwise an existing pointer stays intact, since splitting it can force
-another allocation on every step. Records with lists or other records
-still cross branches and loop edges by pointer.
+another allocation on every step.
 
 A list stores small records [side by side](#item-sizes), and one pointer for
 each larger one. Numeric, Boolean and
@@ -840,9 +819,16 @@ Each makes the record again right after the call. Usually it only reads fields, 
 that record is left out too.
 
 A block parameter, a function parameter and a call result all use the same list
-of field numbers and types. A parameter needs no record until a jump or return
-passes it whole. So a loop that folds input lines into a record can carry just
-the fields and make the record on success, after it has checked for an input error.
+of field numbers and types. A loop that folds input lines into a record can
+carry just the fields and make the record on success, after checking for an
+input error.
+
+As it writes a block with the new parameters, the compiler checks the jumps
+to it. If they all pass the same value for a parameter, the block can use
+that value directly. For example, in `if flag then {x: p.y, *p} else p`,
+both arms pass `p.y` for `y`. Once the fields are separate, only `x` needs
+a parameter. A loop header keeps its parameters because the jump back
+to it hasn't been written yet.
 
 A parameter stays whole if an instruction needs the record, such as a call or
 a list that stores it. A function can take just the fields that it reads,
@@ -850,8 +836,11 @@ usually up to six parameters in all.
 A recursive call passing a fresh record can use stack slots for the extra fields.
 It can then reuse those slots on every step. If the base case returns the original
 record, the compiler can still pass its fields. It checks that the function reads
-every field of the layout built in the recursive call, and rebuilds the record
-where the base case returns it.
+every field of the layout built in the recursive call. It passes them in
+declaration order, so they can meet the fields of another record or go
+straight to the caller. [Rotating a triple](tests/programs/records/rotate_fields.fn)
+then needs no allocation. A result too wide for the registers still needs
+a record at the exit.
 
 The caller reads just the fields the function uses, even if a branch would have
 skipped some. That's only possible for a type with one constructor, since another
