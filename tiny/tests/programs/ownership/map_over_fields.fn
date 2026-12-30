@@ -1,0 +1,17 @@
+Cell = {x: Nat, y: Nat, a: Nat, b: Nat, c: Nat, d: Nat}
+
+shift : List(Cell) -> List(Cell)
+shift(cells) -> cells.map(|p| {x: p.y, y: p.x, d: p.d + 1, *p})
+
+total : List(Cell) -> Nat
+total(cells) -> cells.map(|p| p.x + 2 * p.y + p.d).sum()
+
+main!(h) -> (
+  large = 2305843009213693952 + h.args!().size()
+  cells = List.range(4).map(|i| {x: i, y: i + large, a: 1, b: 2, c: 3, d: i})
+  copy = shift(cells)
+  part = shift(cells.drop(1))
+  moved = copy.map(|p| {x: copy.first().ok_or(p).x + p.x, *p})
+  h.println!("${total(cells)} ${total(part)} ${total(shift(moved))}")
+  h.exit!(0)
+)

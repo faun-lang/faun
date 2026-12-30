@@ -841,12 +841,12 @@ items even if it needs a larger allocation. When the items are pointers,
 only the ones copied from `ys` need new claims. A shared `xs` needs a
 copy and new claims for its items too.
 
-A declared record of up to four numbers or `Bool`s takes a word per field, side
+A declared record of up to six numbers or `Bool`s takes a word per field, side
 by side. `Read` and `Store` then access one field, so reading an item doesn't
 allocate, and `update` writes only the fields that change. The record needs an
 allocation only where something asks for its address, such as a call that can't
 take its fields. Larger records keep a pointer, because rebuilding them for each
-call takes longer than following it. These lists have nothing to count.
+call takes longer than following it.
 
 A later use can decide what `[1, 2, 3]` holds. Until then its value has a type
 variable for the items, which `list_layout` makes and every list made from it
