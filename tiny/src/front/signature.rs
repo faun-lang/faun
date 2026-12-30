@@ -1,5 +1,5 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, Def, DefId, Front, LAST, NAT, NUM, Ty, Type, Val};
+use super::{Arg, Def, DefId, Front, LAST, NAT, NUM, Ty, Type, Val, Value};
 use crate::check::{END_RECORD, FAILED, NOTHING, RECORD, RESULT, members};
 use crate::index::{Bound, Index, Signature};
 
@@ -16,6 +16,24 @@ const fn variable(ty: Type) -> Option<u16> {
 fn bind(bindings: &mut Bindings, i: usize, t: Ty) {
     bindings.resize(bindings.len().max(i + 1), None);
     bindings[i] = Some(t);
+}
+
+/// The type variable that decides the errors of a value of a type.
+fn error_variable(sig: &Signature<'_>, t: Type) -> Option<u16> {
+    match t {
+        Type::Variable(name, false) => Some(name),
+        Type::Applied(at, 2) => match sig.applied(at, 2) {
+            (RESULT, &[_, Type::Variable(name, false)]) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether values of two types have the same errors.
+fn same_errors(sig: &Signature<'_>, a: Type, b: Type) -> bool {
+    let whole = |t| matches!(t, Type::Variable(..));
+    whole(a) == whole(b) && error_variable(sig, a) == error_variable(sig, b)
 }
 
 impl<'a> Front<'a, '_> {
@@ -141,6 +159,36 @@ impl<'a> Front<'a, '_> {
                 }
                 let t = self.types.fix(t)?;
                 self.resolve(sig, result, Some(t), bindings)?;
+            }
+        }
+        Some(())
+    }
+
+    /// Give arguments whose type isn't known yet the one that the current function's
+    /// signature gives them, when they go to one of its parameters.
+    pub(super) fn parameter_types(&mut self, def: DefId, args: &[Arg]) -> Option<()> {
+        let instance = &self.instances[self.frame.id];
+        let (file, d) = self.definition(instance.def);
+        let own = self.args[instance.args()].to_vec();
+        let i = own.iter().position(|&a| a == Arg::Callback(def));
+        let (Some(i), Some(sig)) = (i, file.signature(d)) else {
+            return Some(());
+        };
+        let Type::Callback(first, n) = sig.args[i] else {
+            return Some(());
+        };
+        let mut bindings = vec![];
+        for (&arg, &ty) in own.iter().zip(sig.args) {
+            if let Arg::Data(t) = arg {
+                self.resolve(&sig, ty, Some(t), &mut bindings);
+            }
+        }
+        for (&arg, &ty) in args.iter().zip(sig.callback(first, n).0) {
+            if let Arg::Data(t) = arg
+                && crate::check::variable(self.types.root(t))
+                && let Some(known) = self.resolve(&sig, ty, None, &mut bindings)
+            {
+                self.types.unify(t, known)?;
             }
         }
         Some(())
@@ -387,16 +435,27 @@ impl<'a> Front<'a, '_> {
         }
         // In (a -> b, a) -> b the last argument supplies the callback input.
         let mut kept = false;
+        let mut failures = self.passes_errors(sig).then_some(0);
         for (i, &ty) in range.zip(sig.args) {
             match (self.args[i], ty) {
                 (Arg::Callback(def), Type::Callback(start, count)) => {
                     let (params, result) = sig.callback(start, count);
-                    let t = self.constrain_callback(sig, def, (params, result), &mut bindings)?;
+                    let own = self.args[self.instances[id].args()].to_vec();
+                    let types = (params, result);
+                    let (callback, t) =
+                        self.constrain_callback(sig, (&own, def), types, &mut bindings)?;
+                    if same_errors(sig, result, sig.result) {
+                        let errors = self.errors_from(callback);
+                        failures = failures.and_then(|all| Some(all | errors?));
+                    }
                     kept |= self.valued && self.carried(t).is_some();
                 }
                 (Arg::Data(t), _) => kept |= self.valued && self.carried(t).is_some(),
                 _ => (),
             }
+        }
+        if let Some(errors) = failures {
+            self.failures.insert(id, errors);
         }
         self.member_results(id, sig, &mut bindings);
         // The errors of `Result(a, _)` can have fields if those of an argument have.
@@ -510,10 +569,10 @@ impl<'a> Front<'a, '_> {
     fn constrain_callback(
         &mut self,
         sig: &Signature<'_>,
-        def: DefId,
+        (own, def): (&[Arg], DefId),
         (params, result): (&[Type], Type),
         bindings: &mut Bindings,
-    ) -> Option<Ty> {
+    ) -> Option<(usize, Ty)> {
         let mut args = Vec::with_capacity(params.len());
         for &t in params {
             // No argument decides this type if the function never calls it.
@@ -534,10 +593,81 @@ impl<'a> Front<'a, '_> {
             self.force(id)?;
         }
         let actual = self.types.root(actual);
+        if let Type::Variable(name, false) = result
+            && self.valued
+            && let Some(&Some(bound)) = bindings.get(usize::from(name))
+            && let Some(either) = self.either_result(def, bound, actual)?
+        {
+            // The function that has the bound result came before.
+            if either != self.types.root(bound) {
+                let before = sig.args.iter().zip(own).filter_map(|(&ty, &arg)| match (ty, arg) {
+                    (Type::Callback(start, n), Arg::Callback(def)) => {
+                        (sig.callback(start, n).1 == result).then_some(def)
+                    }
+                    _ => None,
+                });
+                let before: Vec<_> = before.take_while(|&d| d != def).collect();
+                self.kept.extend(before.into_iter().map(|d| (d, either)));
+            }
+            bind(bindings, name.into(), either);
+            return Some((id, either));
+        }
         if result != Type::Never {
             let expected = self.resolve(sig, result, Some(actual), bindings)?;
             self.types.unify(actual, expected)?;
         }
-        Some(actual)
+        Some((id, actual))
+    }
+
+    /// Whether the errors of a function's result all come from the functions that it
+    /// takes, as in `first! : ({} => a, {} => a) => a`.
+    fn passes_errors(&self, sig: &Signature<'_>) -> bool {
+        let Some(name) = error_variable(sig, sig.result).filter(|_| self.valued) else {
+            return false;
+        };
+        let mut any = false;
+        let passes = sig.args.iter().all(|&ty| match ty {
+            Type::Callback(start, n) => {
+                let result = sig.callback(start, n).1;
+                let same = same_errors(sig, result, sig.result);
+                any |= same;
+                same || !sig.uses(result, name)
+            }
+            _ => !sig.uses(ty, name),
+        });
+        passes && any
+    }
+
+    /// The errors that a call can return, if they are known.
+    fn errors_from(&self, id: usize) -> Option<u128> {
+        let (file, d) = self.definition(self.instances[id].def);
+        let declared = self.declared_errors(file, d, d.arity());
+        declared.or_else(|| self.failures.get(&id).copied())
+    }
+
+    /// The type of two callbacks' results if the errors of only one have fields.
+    /// `parameter_result` gives the other's a place for one.
+    fn either_result(&mut self, def: DefId, a: Ty, b: Ty) -> Option<Option<Ty>> {
+        let (value, kept, named) = match (self.carried(a), self.carried(b)) {
+            (Some((value, _)), None) if self.is_result(b) => {
+                self.kept.insert(def, a);
+                (value, a, b)
+            }
+            (None, Some((value, _))) if self.is_result(a) => (value, b, a),
+            _ => return Some(None),
+        };
+        if named != FAILED {
+            self.types.unify(value, named)?;
+        }
+        Some(Some(self.types.root(kept)))
+    }
+
+    /// The result of a function that another one takes, in the way that its
+    /// signature needs.
+    pub(super) fn parameter_result(&mut self, def: DefId, value: Value) -> Option<Value> {
+        match self.kept.get(&def) {
+            Some(&t) => self.kept_as(value, t),
+            None => Some(value),
+        }
     }
 }

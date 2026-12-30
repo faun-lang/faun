@@ -820,7 +820,10 @@ impl<'a> Front<'a, '_> {
         match self.lookup(name) {
             Some((Arg::Data(HOST), _)) if self.kind() == Dot => self.host_member(next),
             Some((Arg::Data(t), v)) => Some((v, t)),
-            Some((Arg::Callback(def), _)) => self.call(def, None, next),
+            Some((Arg::Callback(def), _)) => {
+                let value = self.call(def, None, next)?;
+                self.parameter_result(def, value)
+            }
             Some((Arg::Type(t), _)) => self.type_function(t, next),
             None => self.library_call(name, next),
         }
@@ -1323,6 +1326,9 @@ impl<'a> Front<'a, '_> {
             };
         }
         self.end_args()?;
+        if args.iter().any(|&a| matches!(a, Arg::Data(t) if variable(self.types.root(t)))) {
+            self.parameter_types(def, args)?;
+        }
         let value = self.dispatch(def, args, base, eager);
         if !spill.is_empty() {
             self.spill = spill;
@@ -1435,11 +1441,17 @@ impl<'a> Front<'a, '_> {
             return Some(value);
         }
         let (file, d) = self.definition(self.instances[id].def);
-        if file.origin.is_none() && !d.fails() && !(self.valued && d.needs_caller()) {
+        let found = self.failures.get(&id).copied();
+        if file.origin.is_none()
+            && !d.fails()
+            && !(self.valued && d.needs_caller())
+            && found.is_none()
+        {
             return Some(value);
         }
         let errors = self.declared_errors(file, d, d.arity());
         let errors = errors.or_else(|| (self.valued && file.never_fails(d)).then_some(0));
+        let errors = errors.or(found);
         self.declare_errors(errors, value);
         self.declare_value(file, d, value);
         Some(value)

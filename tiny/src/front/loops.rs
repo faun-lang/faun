@@ -463,7 +463,8 @@ impl Front<'_, '_> {
         let n = self.bound(list.0);
         let test = self.ssa.binary(Bin::Ge, at, n, BOOL);
         let old = self.read_unless(test, (list, at), (x, item), usize::MAX)?;
-        Some((old, item))
+        self.share_errors(list.0, old);
+        self.loaded((old, item))
     }
 
     fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
