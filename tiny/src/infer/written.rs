@@ -502,6 +502,16 @@ impl<'a> Writer<'_, 'a> {
         (!self.text.ends_with("> _")).then_some(())
     }
 
+    /// Append the result of a function after its written parameters, whose type variables
+    /// the result can't have.
+    pub(super) fn result(&mut self, t: T) -> Option<()> {
+        let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
+            return None;
+        };
+        self.write(*self.infer.terms[types].last()?)?;
+        (self.variables.is_empty() && !self.text.ends_with("> _")).then_some(())
+    }
+
     fn function(&mut self, types: List) -> Option<()> {
         let infer = self.infer;
         let (&result, parameters) = infer.terms[types].split_last()?;

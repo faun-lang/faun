@@ -253,7 +253,16 @@ impl<'a> Infer<'a> {
 
     /// A match without a pattern for any value covers every tag there is.
     fn close(&mut self, (tested, any): (usize, usize)) {
-        let any = self.body.any.split_off(any);
+        let mut any = self.body.any.split_off(any);
+        let mut next = 0;
+        while let Some(&t) = any.get(next) {
+            // A pattern for any tuple is one for any of its members.
+            next += 1;
+            let t = self.terms.find(t);
+            if let Term::Apply(Head::Tuple, members) = self.terms.get(t) {
+                any.extend_from_slice(&self.terms[members]);
+            }
+        }
         for set in self.body.tested.split_off(tested) {
             let root = self.terms.find(set);
             if any.iter().any(|&t| self.terms.find(t) == root) {

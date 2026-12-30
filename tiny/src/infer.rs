@@ -862,6 +862,16 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// The signature of a definition up to its result, if only that has a hole.
+    fn parameters(&self, def: &Def<'a>) -> Option<&'a str> {
+        let sig = def.signature?;
+        let file = &self.files[def.file];
+        let all = sig.span.text(file.source);
+        let result = file.tree[sig.ty.result].span().text(file.source);
+        let start = result.as_ptr().addr() - all.as_ptr().addr();
+        Some(&all[..start]).filter(|parameters| !has_hole(parameters))
+    }
+
     /// Write the signatures. With `numbers`, also write the types of literals.
     fn write(&self, numbers: bool) -> Signatures {
         let mut all = Signatures::default();
@@ -876,10 +886,17 @@ impl<'a> Infer<'a> {
             let effect = def.name.ends_with('!');
             // An effect without a signature has the types of its first call.
             let skip = effect && def.signature.is_none() || number || def.whole;
-            if !skip && writer.whole(def.scheme.ty, effect).is_some() {
+            let mut written = !skip && writer.whole(def.scheme.ty, effect).is_some();
+            if !skip && !written && let Some(parameters) = self.parameters(def) {
+                writer = self.writer(def.file, "", false);
+                parameters.clone_into(&mut writer.text);
+                written = writer.result(def.scheme.ty).is_some();
+            }
+            if written {
                 all.all.push((def.file, self.indexed(id).1, writer.text));
                 all.types.extend(writer.types);
             } else {
+                if std::env::var("DBG").is_ok() && !skip { eprintln!("NOSIG {} {}", def.name, writer.text); }
                 writer.variables.clear();
             }
             if self.varied(def.scheme.ty) {
