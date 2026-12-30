@@ -362,6 +362,14 @@ impl<'a> Front<'a, '_> {
     }
 
     fn group(&mut self, next: u16) -> Option<Value> {
+        let held = self.held;
+        self.held = self.kept_type(self.frame.at);
+        let value = self.grouping(next)?;
+        self.held = held;
+        Some(value)
+    }
+
+    fn grouping(&mut self, next: u16) -> Option<Value> {
         self.frame.at += 1;
         let base = self.locals.len();
         let start = self.frame.at;

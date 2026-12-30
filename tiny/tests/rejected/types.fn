@@ -7,8 +7,8 @@ main!(h) -> h.exit!(256)
 # error: unknown name other at main.fn:1:13
 main!(h) -> other.exit!(1)
 
-# error: cannot mix Bool and integer at main.fn:1:34
-main!(h) -> h.exit!(U8.wrap(True))
+# error: expected an integer at main.fn:1:33
+main!(h) -> h.exit!(U8.wrap("a"))
 
 # error: missing main!
 f(x) -> 1
@@ -45,8 +45,8 @@ main!(h) -> ((a, b) = two(3) h.exit!(U8.wrap(a+b)))
 # error: cannot mix Bool and integer at main.fn:1:63
 twice(x) -> x * 2 main!(h) -> h.exit!(U8.wrap(twice(1) + False))
 
-# error: cannot mix Bool and integer at main.fn:1:34
-main!(h) -> h.exit!(U8.wrap(f(1))) f(x) -> True
+# error: expected an integer at main.fn:1:34
+main!(h) -> h.exit!(U8.wrap(f(1))) f(x) -> "a"
 
 # error: expected U32 at main.fn:3:32
 main!(host) -> host.run!(|{args}| (

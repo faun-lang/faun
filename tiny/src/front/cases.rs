@@ -366,7 +366,13 @@ impl<'a> Front<'a, '_> {
             exits.rows.push(pat);
             self.rests()?;
             self.frame.outer = outer;
+            // The first arm says what the others are.
+            let held = self.held;
+            if held == Some(FAILED) {
+                self.held = exits.first.map(|v| v.1).or(held);
+            }
             let total = self.outcome(KwThen, next, &mut failed, &mut exits)?;
+            self.held = held;
             self.locals.truncate(base);
             let more = self.kind() != RParen;
             self.covered(&mut exits.rows, (1, total), &failed, more)?;
@@ -410,7 +416,9 @@ impl<'a> Front<'a, '_> {
             return Some(true);
         }
         if self.eat(KwReturn).is_some() {
+            let held = self.held.take();
             let value = self.expr(next)?;
+            self.held = held;
             self.leave_early(value)?;
             return Some(true);
         }

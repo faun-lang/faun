@@ -1,0 +1,13 @@
+# `wrap` takes a number, a `Bool` or any other value with a `to_int`.
+Celsius : {degrees: Int}.(
+  to_int : Celsius -> Int
+  to_int(Celsius({degrees})) -> degrees
+)
+flag(x) -> U8.wrap(x)
+main!(host) -> (
+  n = host.args!().size() + 2
+  warm = Celsius({degrees: 300})
+  host.println!("${U8.wrap(warm)} ${U16.wrap(n == 2)} ${flag(n > 1)} ${flag(n)}")
+  host.println!("${[True, False, n > 0].map(U8.wrap).sum()} ${U64.wrap(True) + 5}")
+  host.exit!(U8.wrap(n == 9))
+)

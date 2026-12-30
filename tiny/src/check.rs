@@ -755,8 +755,9 @@ impl Types {
 
     // A forward call may produce a pointer. Check unresolved uses once
     // all bodies have supplied their result types.
-    pub(super) fn scalar(&mut self, ty: Ty) -> Option<()> {
-        self.field(ty, false)
+    pub(super) fn number(&mut self, ty: Ty) -> Option<()> {
+        let root = self.root(ty);
+        self.require(root, Need::Number(true))
     }
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {

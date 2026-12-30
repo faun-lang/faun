@@ -1,0 +1,23 @@
+# Only the result that a function returns has the type from its signature.
+f : Nat -> Result(Int, Str)
+f(n) -> (
+  k = (if n > 50 then Error("late") else Ok(List.repeat(1, n).sum() - 9))?
+  j = (if n > 40 then Error(Late) else Ok(List.repeat(1, n).sum() - 9)).ok_or(1)
+  same = Ok(List.repeat(1, n).sum() - 9) == Ok(0)
+  if same & k == 0 then Ok(Int.of_nat(j) - 1) else Error("no")
+)
+pick : Nat -> Result(Int, [Late, Early])
+pick(n) -> n is (
+  0 then Error(Early)
+  1 return Error(Late)
+  _ then Ok(Int.of_nat(n) - 5)
+)
+both : Nat -> (Result(Int, Str), Nat)
+both(n) -> (if n > 5 then Error("big") else Ok(Int.of_nat(n) - 5), n)
+main!(host) -> (
+  n = host.args!().size()
+  (r, _) = both(n)
+  (s, _) = both(n + 9)
+  host.println!("${f(n)} ${f(n + 60)} ${f(n + 45)} ${pick(0)} ${pick(n)} ${pick(n + 1)} ${r} ${s}")
+  host.exit!(0)
+)

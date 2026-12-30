@@ -1,0 +1,20 @@
+# A function without a signature can handle a part of a declared set.
+Scan = [Absent, Found(Nat), Bad(Str)]
+
+bump(Absent) -> Found(1)
+bump(Found(n)) -> Found(n + 1)
+
+double(scan) -> scan is (
+  Absent then Absent
+  Found(n) then Found(2 * n)
+)
+
+size : Scan -> Nat
+size(Absent) -> 0
+size(Found(n)) -> n
+size(Bad(text)) -> text.size()
+
+main!(host) -> (
+  host.println!("${size(bump(Absent))} ${size(bump(Found(4)))} ${size(double(Found(4)))}")
+  host.exit!(0)
+)
