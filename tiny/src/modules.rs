@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use std::{
     borrow::Cow,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -57,6 +57,15 @@ pub(super) fn diagnostic(path: &Path, text: &str, errors: Vec<SyntaxError>) -> D
     let first = errors.into_iter().next().expect("a syntax error");
     let error = first.into_inner();
     error.message.at_source(&source(path, text), error.span)
+}
+
+/// Whether two paths lead to one file, as `a/../b.fn` and `b.fn` do.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let leaves = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+    a == b
+        || a.file_name() == b.file_name()
+            && (leaves(a) || leaves(b))
+            && matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 pub(super) fn source(path: &Path, text: &str) -> Source {
@@ -327,7 +336,7 @@ impl<'a> Package<'a> {
         let package = other.is_none().then_some(package);
         let path = self.paths[id].with_file_name(file);
         let paths = &mut self.paths;
-        paths.iter().position(|p| *p == path).unwrap_or_else(|| {
+        paths.iter().position(|p| same_file(p, &path)).unwrap_or_else(|| {
             let from = paths.len();
             paths.push(path);
             self.packages.push(package.unwrap_or(from));

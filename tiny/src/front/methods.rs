@@ -64,7 +64,9 @@ impl Front<'_, '_> {
             self.frame.at += 1;
             return self.wrap_record(ty, next);
         }
-        let ty = self.frame.file.scalar(tag)?;
+        let Some(ty) = self.frame.file.scalar(tag) else {
+            return self.error_value(tag);
+        };
         matches!(ty, RECORD..=END_RECORD).then_some(())?;
         self.own_function(ty, next)
     }

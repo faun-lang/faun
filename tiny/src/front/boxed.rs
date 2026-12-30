@@ -849,6 +849,16 @@ impl<'a> Front<'a, '_> {
         self.numbered_error(self.error_code(self.plain_error(tag)))
     }
 
+    /// The value of an error without fields that isn't in `Error`, as in
+    /// `set_error(if ended then Missing else Late)`.
+    #[cold]
+    pub(super) fn error_value(&mut self, tag: &str) -> Option<Value> {
+        let (code, _) = self.error_named(self.plain_error(tag))?;
+        let (error, t) = self.numbered_error(code);
+        self.set_cases(error, one_error(code));
+        Some((error, t))
+    }
+
     fn numbered_error(&mut self, code: i64) -> Value {
         let error = self.ssa.bind(Inst::Num(code), FAILED);
         self.set_errors(error, one_error(code));
