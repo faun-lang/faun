@@ -21,6 +21,9 @@
 //!   `D`, the most any one call moves `u - w`, at each call, so it
 //!   holds with `b + K * D` where `D > 0`, and as it was otherwise.
 //! - A length built one larger is capped as building caps it.
+//!
+//! `K` and a step can each be as wide as a word or wider, so their product
+//! saturates. A saturated bound is past every word, so it bounds nothing.
 
 use crate::Bounds;
 use crate::bounds::COUNTED_STEP;
@@ -219,7 +222,7 @@ impl Loop {
         }
         let low = if step.least < 0 {
             calls.map_or(0, |calls| {
-                natural(Bound::from(found.low) + calls * step.least).unwrap_or(0)
+                natural(after(Bound::from(found.low), calls, step.least)).unwrap_or(0)
             })
         } else {
             found.low
@@ -227,7 +230,7 @@ impl Loop {
         let high = if step.most > 0 {
             let moved = calls
                 .zip(found.high)
-                .map(|(calls, high)| Bound::from(high) + calls * step.most);
+                .map(|(calls, high)| after(Bound::from(high), calls, step.most));
             let up = match (moved, step.cap) {
                 (Some(moved), Some(cap)) => Some(moved.min(cap)),
                 (moved, cap) => moved.or(cap),
@@ -253,13 +256,13 @@ impl Loop {
         let most = self
             .calls
             .iter()
-            .map(|call| call[x] - call[y])
+            .map(|call| call[x].saturating_sub(call[y]))
             .max()
             .unwrap_or(0);
         if most <= 0 {
             return bound;
         }
-        calls.map_or(INFINITE, |calls| (bound + calls * most).min(INFINITE))
+        calls.map_or(INFINITE, |calls| after(bound, calls, most).min(INFINITE))
     }
 }
 
@@ -333,6 +336,11 @@ impl Caps {
         };
         bounds?.high.map(Bound::from)
     }
+}
+
+/// Where `calls` moves by `by` take `start`.
+const fn after(start: Bound, calls: Bound, by: Bound) -> Bound {
+    start.saturating_add(calls.saturating_mul(by))
 }
 
 /// The natural `value` is, where a `u64` holds it.
@@ -759,6 +767,21 @@ mod tests {
         assert_eq!(stepping.relation(0, 1, 5, count), 5);
         assert_eq!(stepping.relation(1, 0, 5, count), 25);
         assert_eq!(stepping.relation(1, 0, 5, None), INFINITE);
+    }
+
+    /// As many calls as a word counts, times a step this wide, is more than a
+    /// `Bound` holds.
+    #[test]
+    fn a_step_too_wide_to_multiply_bounds_nothing() {
+        let first = [bounds(0, u64::MAX), bounds(2, 2)];
+        for by in [1 << 63, 5 << 100, Bound::MAX] {
+            let stepping = Loop::new(&moves(&[&[Some(-1), Some(by)]], None), 2, Caps::default())
+                .expect("something is stepped");
+            let count = stepping.calls(&first);
+            assert_eq!(stepping.value(1, first[1], count), Bounds::new(2, None));
+            assert_eq!(stepping.relation(1, 0, 2, count), INFINITE);
+            assert_eq!(stepping.relation(0, 1, 5, count), 5);
+        }
     }
 
     #[test]

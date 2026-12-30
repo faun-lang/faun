@@ -1,0 +1,52 @@
+# Lists change in place, or in a copy, while other values fill the registers.
+Pair = {name: Str, size: Nat}
+
+big = 100000000000000000000000
+
+# Each list that `keep` refers to needs a copy.
+numbers : (List(Nat), List(Nat), Nat, Nat) -> Nat
+numbers(xs, keep, i, x) -> (
+  (a, b, c, d) = (i + 1, i + 2, i + 3, i + 4)
+  (e, f, g, j) = (x + 1, x + 2, x + 3, x + 4)
+  ys = xs.set(i, x).append(x + a).set(a, big + x).set(b, x).set(j * 1000, x)
+  zs = ys.append(e).append(f).append(g).set(a, j)
+  zs.sum() + ys.sum() + keep.sum() + a * b * c * d + e * f * g * j
+)
+
+bytes : (List(U8), Nat) -> List(U8)
+bytes(xs, i) -> xs.append(U8.wrap(i)).set(i, 7).set(i + 100, 9).append(U8.wrap(i + 1))
+
+halves : (List(U32), Nat) -> List(U32)
+halves(xs, i) -> xs.append(U32.wrap(i * 1000)).set(i, 70000).set(i + 100, 9)
+
+doubles : (List(F64), F64) -> F64
+doubles(xs, x) -> xs.set(1, x).append(x * 2.0).set(0, x + 1.0).set(9, x).sum()
+
+names : (List(Str), Nat) -> List(Str)
+names(xs, i) -> xs.set(i, "set ${i}").append("new ${i}").set(i + 50, "lost ${i}")
+
+pairs : (List(Pair), Nat) -> List(Pair)
+pairs(xs, i) -> xs
+  .append({name: "pair ${i}", size: i})
+  .set(0, {name: "first ${i}", size: i + 1})
+
+# The front of a list goes, so its first item isn't where its storage starts.
+turned : (List(Nat), Nat) -> List(Nat)
+turned(xs, 0) -> xs
+turned([x, *rest], n) -> turned(rest.append(x + n).set(1, n), n - 1)
+turned([], _) -> []
+
+main!(h) -> (
+  n = h.args!().size()
+  xs = List.range(5).map(|x| x + n)
+  h.println!("${numbers(xs, xs, n, 5)} ${numbers(xs.append(big), [], 0, big)}")
+  h.println!("${xs.sum()}")
+  h.println!(bytes(List.range(3).map(U8.wrap), n).map(.to_nat()).map(|x| "${x}").join(" "))
+  h.println!(halves(List.range(3).map(U32.wrap), n).map(|x| "${x}").join(" "))
+  h.println!(doubles([1.5, 2.5, F64.round_of_nat(n)], 4.0).to_fixed(3))
+  old = ["a ${n}", "b ${n}", "c ${n}"]
+  h.println!(names(old, n).concat(names(old, 2)).concat(old).join(","))
+  h.println!(pairs(pairs([], n), 8).map(|p| "${p.name} ${p.size}").join(","))
+  h.println!(turned(List.range(4), 40 * n).map(|x| "${x}").join(" "))
+  h.exit!(0)
+)

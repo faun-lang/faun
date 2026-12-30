@@ -10,8 +10,9 @@
 use crate::arith::operation;
 use crate::emit::{Code, integer_routine};
 use crate::encode::{
-    ADDS, LOAD, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0,
-    X16, X17, XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
+    ADD, ADDS, LESS, LOAD, LOAD_HALF, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR,
+    OVERFLOW, STORE, STORE_HALF, SUBS, X0, X16, X17, XOR, ZERO, shifted_left, shifted_right,
+    shifted_right_signed,
 };
 use crate::homes::{BITS, Loc};
 use crate::runtime::Own;
@@ -66,7 +67,7 @@ impl Code {
         let ((base, offset), _) = self.item(list, index, field);
         self.memory(LOAD, X17, base, offset);
         self.locate(list, index);
-        let operands = [list, index].map(|v| self.homes.loc(v));
+        let operands = [self.homes.loc(list), self.homes.loc(index), Loc::None];
         self.leave_with(
             Own::DropSlot,
             operands,
@@ -75,6 +76,58 @@ impl Code {
             &[test],
             field.into(),
         );
+    }
+
+    /// Jump away unless nothing else refers to a list.
+    pub(super) fn check_private(&mut self, list: u8) -> usize {
+        let test = self.back(Some(NOT_EQUAL));
+        self.compare_words(Loc::Reg(X17), Loc::Num(1));
+        self.memory(LOAD_HALF, X17, list, -8);
+        test
+    }
+
+    /// Jump away unless an index is below the length of a list.
+    pub(super) fn check_bound(&mut self, list: u8, index: Loc) -> usize {
+        let test = self.back(Some(NO_BORROW));
+        self.op(SUBS, ZERO, Self::source(index, X17), X16);
+        self.memory(LOAD, X16, list, 0);
+        self.bring(index, X17);
+        test
+    }
+
+    /// Jump away unless a list with `count` items has room for `size` more bytes. A
+    /// list that doesn't start its allocation has a negative number as its size.
+    pub(super) fn check_room(&mut self, list: u8, count: Loc, stride: i32, size: i32) -> usize {
+        let test = self.back(Some(LESS));
+        self.op(SUBS, ZERO, X16, X17);
+        self.memory(LOAD, X16, list, -16);
+        self.apply(ADD, X17, X17, Loc::Num(size));
+        self.op(MUL, X17, X17, X16);
+        self.number(X16, stride.into());
+        self.copy(Loc::Reg(X17), count);
+        test
+    }
+
+    /// Count one more item.
+    pub(super) fn add_one(&mut self, list: u8) {
+        self.memory(STORE, X17, list, 0);
+        self.apply(ADD, X17, X17, Loc::Num(1));
+        self.memory(LOAD, X17, list, 0);
+    }
+
+    /// Note that a list has pointers.
+    pub(super) fn manage(&mut self, list: u8) {
+        self.memory(STORE_HALF, X17, list, -4);
+        self.number(X17, 1);
+    }
+
+    /// Jump away unless an item is zero.
+    pub(super) fn check_empty(&mut self, list: Val, index: Val) -> usize {
+        let test = self.back_zero(X17, false);
+        let ((base, offset), _) = self.item(list, index, 0);
+        self.memory(LOAD, X17, base, offset);
+        self.locate(list, index);
+        test
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {

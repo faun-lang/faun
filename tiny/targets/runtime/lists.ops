@@ -69,7 +69,7 @@ fn suffix(list, start, stride) {
     if !start { return list; }
     if load(list - 8) == 1 {
         base = load(list - 16);
-        if !(base & 1) { base = (list | 1) * (start * stride >= 8); }
+        if !slt(base, 0) { base = -list * (start * stride >= 8); }
         if base {
             rest = list + start * stride;
             count = load(list) - start;
@@ -91,7 +91,7 @@ fn drop_first(list, start, stride) {
     base = 0;
     if load32(list - 8) == 1 {
         word = load(list - 16);
-        if word & 1 { base = word - 1; } else if offset >= 8 { base = list; }
+        if slt(word, 0) { base = -word; } else if offset >= 8 { base = list; }
     }
     if base {
         count_items(list, 0, start, 0);
@@ -111,7 +111,7 @@ fn drop_first(list, start, stride) {
         }
         drop(list);
     }
-    store(rest - 16, base | 1);
+    store(rest - 16, -base);
     return rest;
 }
 
@@ -176,13 +176,11 @@ fn take_item(list, i) {
 fn grow(list, more, mode, stride) {
     if load32(list - 8) == 1 {
         size = load(list - 16);
-        if !(size & 1) {
-            n = load(list) + more;
-            if n * stride + 24 <= size {
-                store(list, n);
-                if mode == 1 { store32(list - 4, LIST); }
-                return list;
-            }
+        n = load(list) + more;
+        if !slt(size, n * stride + 24) {
+            store(list, n);
+            if mode == 1 { store32(list - 4, LIST); }
+            return list;
         }
     }
     return move_items(list, more, mode, stride);
@@ -196,8 +194,8 @@ fn move_items(list, more, mode, stride) {
     if load32(list - 8) == 1 {
         base = list;
         size = load(base - 16);
-        if size & 1 {
-            base = size - 1;
+        if slt(size, 0) {
+            base = -size;
             size = load(base - 16);
         }
         if list - base + 24 + n * stride > size {
@@ -219,39 +217,36 @@ fn move_items(list, more, mode, stride) {
     return list;
 }
 
-fn private(list, stride) {
-    if load32(list - 8) == 1 { return list; }
-    return grow(list, 0, 0, stride);
+# The emitter writes the common case of these three itself. The last argument has
+# the mode and, from bit 2, the size of an item.
+fn private(list, none, more) {
+    return move_items(list, 0, 0, more >> 2);
 }
 
-fn set_word(list, at, value, mode, stride) {
+fn append(list, none, more) {
+    return move_items(list, 1, more & 3, more >> 2);
+}
+
+fn set_word(list, at, value, more) {
+    mode = more & 3;
+    stride = more >> 2;
     if at >= load(list) {
         if mode == 1 { drop(value); }
         if mode == 2 { drop_number(value); }
         return list;
     }
-    if load32(list - 8) != 1 { return set_shared(list, at, value, mode, stride); }
+    if load32(list - 8) != 1 { list = grow(list, 0, 0, stride); }
     if mode == 1 { return set_managed(list, at, value); }
-    if mode == 2 { return set_number(list, at, value); }
+    if mode == 2 {
+        drop_slot(list, at, 0);
+        if is_large(value) { store32(list - 4, NUMBERS); }
+    }
     to = list + 8 + at * stride;
     if stride == 8 { store(to, value); }
     else if stride == 1 { store8(to, value); }
     else if stride == 2 { store16(to, value); }
     else { store32(to, value); }
     return list;
-}
-
-fn set_number(list, at, value) {
-    old = load(list + 8 + at * 8);
-    store(list + 8 + at * 8, value);
-    if is_large(value) { store32(list - 4, NUMBERS); }
-    if is_large(old) { drop_number(old); }
-    return list;
-}
-
-fn set_shared(list, at, value, mode, stride) {
-    list = grow(list, 0, mode == 1, stride);
-    return set_word(list, at, value, mode, stride);
 }
 
 fn set_managed(list, at, value) {
@@ -284,10 +279,6 @@ fn swap(list, i, j, mode, stride) {
     return list;
 }
 
-fn append(list, mode, stride) {
-    return grow(list, 1, mode, stride);
-}
-
 # A private prefix keeps its claims. Only the copied suffix needs new ones.
 fn concat(a, b, stride) {
     n = load(a);
@@ -308,9 +299,9 @@ fn concat(a, b, stride) {
 fn cons(list, mode, stride) {
     if load32(list - 8) == 1 {
         base = load(list - 16);
-        if base & 1 {
+        if slt(base, 0) {
             result = list - stride;
-            if result >= base + 7 {
+            if !slt(result + base, 8) {
                 store(result - 16, base);
                 store(result - 8, load(list - 8));
                 store(result, load(list) + 1);
@@ -330,7 +321,7 @@ fn move_back(list, mode, stride) {
     base = array(2 * bytes + stride + 8, 1);
     result = base + 8 + (count >> 1) * stride;
     copy(result + 8 + stride, list + 8, bytes);
-    store(result - 16, base | 1);
+    store(result - 16, -base);
     if load32(list - 8) == 1 {
         store(result - 8, load(list - 8));
         discard(list);

@@ -12,10 +12,10 @@ use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal,
 /// A call after the function, reached when the inline operation fails.
 pub(super) struct Slow {
     callee: Callee,
-    operands: [Loc; 2],
+    operands: [Loc; 3],
     /// With no destination, the call sets the flags.
     to: Loc,
-    /// The third argument.
+    /// The argument after the operands, and at least the third.
     more: i32,
     end: u32,
     tests: [u32; 4],
@@ -183,7 +183,7 @@ impl Code {
         self.locate(list, index);
     }
 
-    fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
+    pub(super) fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
         for input in [list, index, item] {
             self.homes.read(input, 0);
         }
@@ -193,7 +193,7 @@ impl Code {
             let test = self.check(item);
             let words = i32::from(self.homes.ty(list).stride() / 8);
             let kind = 3 | words << 4 | 256 << i;
-            let list = [self.homes.loc(list), Loc::None];
+            let list = [self.homes.loc(list), Loc::None, Loc::None];
             self.leave_with(Exact::MarkItems, list, Loc::None, end, &[test], kind);
         }
         let (to, size) = self.item(list, index, i);
@@ -234,7 +234,14 @@ impl Code {
             if !self.homes.small(x) {
                 let (end, to) = (self.position(), Loc::Reg(RESULT));
                 let test = self.check(x);
-                self.leave_with(Exact::MarkField, [to, Loc::None], to, end, &[test], i);
+                self.leave_with(
+                    Exact::MarkField,
+                    [to, Loc::None, Loc::None],
+                    to,
+                    end,
+                    &[test],
+                    i,
+                );
             }
         }
         let mut mask = 0;
@@ -277,7 +284,14 @@ impl Code {
         let target = match inst {
             Inst::Call(fun, _) => Callee(fun.index()),
             Inst::Host(
-                Host::Floor | Host::RotateRight | Host::Frame | Host::Enter | Host::Leave,
+                Host::Floor
+                | Host::RotateRight
+                | Host::Frame
+                | Host::Enter
+                | Host::Leave
+                | Host::Append
+                | Host::Private
+                | Host::SetWord,
                 _,
             ) => return false,
             Inst::Host(routine, _) => routine.into(),
@@ -365,7 +379,7 @@ impl Code {
         // The last instruction can leave its result in the result register.
         if let Some(&(v, inst)) = code.last()
             && v == results[0]
-            && !matches!(inst, Inst::Num(_))
+            && !matches!(inst, Inst::Num(_) | Inst::Host(Host::SetWord, _))
         {
             self.homes.set(v, RESULTS[0]);
         }
@@ -482,20 +496,21 @@ impl Code {
     pub(crate) fn leave_fast<const N: usize>(
         &mut self,
         routine: impl Into<Callee>,
-        operands: [Loc; 2],
+        [a, b]: [Loc; 2],
         to: Loc,
         end: usize,
         tests: [usize; N],
     ) {
+        let operands = [a, b, Loc::None];
         let takes = std::mem::take(&mut self.takes);
         self.leave_with(routine, operands, to, end, &tests, takes.into());
     }
 
-    /// `more` is the third argument of the routine.
+    /// `more` is the argument of the routine after the operands.
     pub(crate) fn leave_with(
         &mut self,
         routine: impl Into<Callee>,
-        operands: [Loc; 2],
+        operands: [Loc; 3],
         to: Loc,
         end: usize,
         tests: &[usize],
@@ -537,7 +552,8 @@ impl Code {
                 self.queue(Loc::Reg(to), from);
             }
         }
-        self.queue(Loc::Reg(REGS[2]), Loc::Num(path.more));
+        let last = if path.operands[2] == Loc::None { 2 } else { 3 };
+        self.queue(Loc::Reg(REGS[last]), Loc::Num(path.more));
         self.shuffle();
         self.save(path.saved);
     }
@@ -559,7 +575,7 @@ impl Code {
         self.homes.outside(x, SPARE / 2);
         let end = self.position();
         let test = self.check(x);
-        let operands = [self.homes.loc(x), Loc::None];
+        let operands = [self.homes.loc(x), Loc::None, Loc::None];
         self.leave_with(routine, operands, Loc::None, end, &[test], 0);
     }
 

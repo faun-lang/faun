@@ -8,7 +8,9 @@
 //! After a failed test, code outside the function calls a routine in big.ops
 //! with the original operands.
 use super::x86::{R14, RAX, Rm};
-use super::{BITS, Bin, Code, Exact, Val, homes::Loc, select::integer_routine};
+use super::{
+    BELOW, BELOW_EQUAL, BITS, Bin, Code, Exact, LESS, Val, homes::Loc, select::integer_routine,
+};
 use faun_tiny::ssa::Repr;
 
 const OVERFLOW: u8 = 0;
@@ -37,7 +39,7 @@ impl Code {
         let (at, _) = self.item(list, index, field);
         let test = self.check_at(at);
         self.locate(list, index);
-        let operands = [list, index].map(|v| self.homes.loc(v));
+        let operands = [self.homes.loc(list), self.homes.loc(index), Loc::None];
         self.leave_with(
             Exact::DropSlot,
             operands,
@@ -46,6 +48,63 @@ impl Code {
             &[test],
             field.into(),
         );
+    }
+
+    /// Jump away unless nothing else refers to a list.
+    pub(super) fn check_private(&mut self, list: u8) -> usize {
+        let test = self.back(Some(NOT_ZERO));
+        self.immediate(1);
+        self.encode(0x40, 0x83, 7, Rm::Mem(list, -8)); // cmp
+        test
+    }
+
+    /// Jump away unless an index is below the length of a list.
+    pub(super) fn check_bound(&mut self, list: u8, index: Loc) -> usize {
+        let length = Rm::Mem(list, 0);
+        if let Loc::Num(n) = index {
+            let test = self.back(Some(BELOW_EQUAL));
+            self.group(7, length, n);
+            return test;
+        }
+        let test = self.back(Some(BELOW ^ 1));
+        self.op(0x3b, Self::source(index, R14), length);
+        self.bring(index, R14);
+        test
+    }
+
+    /// Jump away unless a list with `count` items has room for `size` more bytes. A
+    /// list that doesn't start its allocation has a negative number as its size.
+    pub(super) fn check_room(&mut self, list: u8, count: Loc, stride: i32, size: i32) -> usize {
+        let test = self.back(Some(LESS));
+        if let Loc::Num(n) = count {
+            self.group(7, Rm::Mem(list, -16), n * stride + size);
+            return test;
+        }
+        self.op(0x39, R14, Rm::Mem(list, -16)); // cmp
+        self.group(0, Rm::Reg(R14), size);
+        self.immediate(stride);
+        self.op(0x6b, R14, self.rm(count)); // imul
+        test
+    }
+
+    /// Count one more item.
+    pub(super) fn add_one(&mut self, list: u8) {
+        self.group(0, Rm::Mem(list, 0), 1);
+    }
+
+    /// Note that a list has pointers.
+    pub(super) fn manage(&mut self, list: u8) {
+        self.put(1_i32.to_le_bytes());
+        self.encode(0x40, 0xc7, 0, Rm::Mem(list, -4));
+    }
+
+    /// Jump away unless an item is zero.
+    pub(super) fn check_empty(&mut self, list: Val, index: Val) -> usize {
+        let test = self.back(Some(NOT_ZERO));
+        let (at, _) = self.item(list, index, 0);
+        self.group(7, at, 0);
+        self.locate(list, index);
+        test
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {

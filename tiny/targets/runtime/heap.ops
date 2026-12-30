@@ -104,12 +104,12 @@ fn discard(value) {
     store(head + SLOTS, value - 16);
 }
 
-# A suffix stores the original base plus one where a size would go.
+# A suffix stores the original value with a minus sign where a size would go.
 cold fn discard_large(value) {
     slot = value - 16;
     size = load(slot);
-    if size & 1 {
-        slot = size - 17;
+    if slt(size, 0) {
+        slot = -size - 16;
         size = load(slot);
     }
     if STRESS { fill(slot + 16, 0xdead, (size - 16) >> 3); }
