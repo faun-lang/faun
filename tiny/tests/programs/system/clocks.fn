@@ -1,0 +1,10 @@
+main!(host) -> (
+  clock = host.monotonic_clock
+  start = clock.now!()
+  slept = clock.sleep!(Duration.of_milliseconds(20))
+  waited = clock.now!().since(start) >= Duration.of_milliseconds(20)
+  host.println!("${slept} ${waited}")
+  now = host.wall_clock.now!()
+  host.println!("${now > Timestamp.of_unix_nanoseconds(1700000000000000000)}")
+  host.exit!(0)
+)

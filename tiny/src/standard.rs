@@ -10,12 +10,18 @@ pub(crate) struct Module {
     /// Whether every program can use the types without an import.
     pub(crate) global: bool,
     pub(crate) types: &'static [&'static str],
+    /// Whether it implements the fields of `Host`.
+    pub(crate) host: bool,
     /// The constructors that programs can use.
     pub(crate) constructors: &'static [&'static str],
     /// This module and all the modules that it uses.
     pub(crate) needs: u64,
-    /// The module of each imported function, and its name.
-    pub(crate) imports: &'static [(usize, &'static str)],
+    /// The module of each import, its name there and here, and whether the
+    /// constructors of a type come with it.
+    pub(crate) imports: &'static [(usize, &'static str, &'static str, bool)],
+    /// Sets such as `Kind = [Regular, Folder]`, whose constructors always come
+    /// with the type.
+    pub(crate) sets: &'static [&'static str],
     pub(crate) source: &'static str,
     pub(crate) tokens: &'static [Token],
     /// The tokens, with one name in place of each function's body.
@@ -57,6 +63,16 @@ pub(crate) fn signature(owner: &str, name: &str) -> Option<&'static str> {
     let start = i.checked_sub(1).map_or(0, |before| ENDS[before]);
     let text = &SIGNATURES[crate::wide(start)..crate::wide(ENDS[i])];
     (!text.is_empty()).then_some(text)
+}
+
+/// The errors that a library function returns besides those of the function that it
+/// takes, if its signature has a `_` for them.
+pub(crate) fn added_errors(name: &str) -> &'static [&'static str] {
+    match name {
+        "within!" | "finish_within!" => &["TimedOut", "Stopped"],
+        "change_when!" | "read_when!" => &["Stopped", "Abandoned"],
+        _ => &[],
+    }
 }
 
 /// The text that declares a type, without its methods.

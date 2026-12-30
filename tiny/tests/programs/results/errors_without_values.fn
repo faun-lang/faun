@@ -1,0 +1,28 @@
+Move : {to: Nat, promotion: Result(Nat, [NoPromotion])}
+Most = Result(Nat, [Unbounded])
+Tree : [Leaf, Repeat(Tree, Result(Nat, [Unbounded]))]
+show : Move -> Str
+show(Move(m)) -> m.promotion is (
+  Ok(n) then "p${n}"
+  Error(NoPromotion) then "none"
+)
+size : Tree -> Nat
+size(Leaf) -> 1
+size(Repeat(t, Ok(n))) -> size(t) * n
+size(Repeat(t, Error(Unbounded))) -> size(t) * 100
+other : Nat -> Result(Nat, [Bad(Nat), Late])
+other(n) -> if n > 3 then Error(Bad(n)) else Ok(n)
+pair : Nat -> Result({least: Nat, most: Most}, [Bad(Nat), Late])
+pair(n) -> n is (
+  0 then Ok({least: 0, most: Error(Unbounded)})
+  1 then Ok({least: 0, most: Ok(1)})
+  _ then Error(Bad(n))
+)
+main!(host) -> (
+  a = Move({to: 1, promotion: Ok(3)})
+  b = Move({to: 1, promotion: Error(NoPromotion)})
+  host.println!("${show(a)} ${show(b)}")
+  host.println!("${size(Repeat(Repeat(Leaf, Ok(3)), Error(Unbounded)))}")
+  host.println!("${other(7)} ${pair(0)} ${pair(1)} ${pair(2)}")
+  host.exit!(0)
+)

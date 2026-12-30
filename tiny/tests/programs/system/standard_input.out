@@ -1,0 +1,16 @@
+> ""
+Ok(End)
+0
+> "one\n"
+Ok(Line("one"))
+0
+> "one\ntwo"
+Ok(Line("one"))
+[116, 119, 111]
+0
+> "a\n\n\nb\r\n\xff\n"
+Ok(Line("a"))
+[10, 10, 98]
+[13, 10, 255]
+[10]
+4

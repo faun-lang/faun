@@ -1,7 +1,9 @@
 //! Parameter types and the result occupy consecutive slots in the file.
-use super::{Def, Diagnostic, Index, SCHEMA};
+use super::{Def, Diagnostic, ERRORS, FieldErrors, Index, SCHEMA, is_written};
 
-use crate::check::{BOOL, F64, INT, NAT, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple};
+use crate::check::{
+    BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
+};
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
     ast,
@@ -12,6 +14,7 @@ use faun_syntax::{
 use crate::clauses::{named, open_result};
 
 pub(super) const LIMIT: usize = 10_000;
+const EFFECT: u16 = 1 << 15;
 
 pub(crate) struct Bounds<'a> {
     pub(crate) names: Vec<&'a str>,
@@ -25,15 +28,18 @@ pub(crate) struct Bound<'a> {
     pub(crate) variable: usize,
     pub(crate) name: &'a str,
     pub(crate) arity: usize,
+    /// What it returns, if a `where` clause says so.
+    pub(crate) result: Option<Type>,
 }
 
 impl<'a> Bounds<'a> {
-    fn add(&mut self, var: &str, name: &'a str, arity: usize) {
+    fn add(&mut self, var: &str, (name, arity): (&'a str, usize), result: Option<Type>) {
         if let Some(variable) = self.names.iter().position(|&n| n == var) {
             let bound = Bound {
                 variable,
                 name,
                 arity,
+                result,
             };
             if !self.members.contains(&bound) {
                 self.members.push(bound);
@@ -53,7 +59,11 @@ pub(crate) enum Type {
     Data(u16),
     Record,              // a record parameter with more fields
     Variable(u16, bool), // a or List(a)
+    /// A function with this many parameters, plus `EFFECT` if it has effects.
     Callback(u32, u16),
+    /// `[]`, which no value has, such as the result of a function that ends the
+    /// program.
+    Never,
     /// A list of another type.
     List(u32),
     /// A generic type, followed by its arguments.
@@ -88,9 +98,15 @@ impl Signature<'_> {
         self.types[wide(at)]
     }
 
+    /// Whether a parameter is a function that can have effects.
+    pub(crate) const fn takes_effect(&self, i: usize) -> bool {
+        matches!(self.args[i], Type::Callback(_, n) if n & EFFECT != 0)
+    }
+
     pub(crate) fn callback(&self, start: u32, n: u16) -> (&[Type], Type) {
         let types = &self.types[wide(start)..];
-        (&types[..usize::from(n)], types[usize::from(n)])
+        let n = usize::from(n & !EFFECT);
+        (&types[..n], types[n])
     }
 }
 
@@ -100,6 +116,22 @@ fn applied(types: &[Type], start: u32, count: u16) -> (Ty, &[Type]) {
         unreachable!("the first is the generic type");
     };
     (ty.into(), &types[1..])
+}
+
+/// Whether a type uses a type variable.
+fn has_variable(source: &str, tree: &Tree, id: TypeId) -> bool {
+    let any = |ids: &[TypeId]| ids.iter().any(|&id| has_variable(source, tree, id));
+    match tree[id] {
+        ast::Type::Named {
+            name, arguments, ..
+        } => name.text(source).starts_with(char::is_lowercase) || any(&tree[arguments]),
+        ast::Type::Tuple { members, .. } => any(&tree[members]),
+        ast::Type::Record { fields, .. } => {
+            let mut fields = tree[fields].iter();
+            fields.any(|f| has_variable(source, tree, f.ty))
+        }
+        _ => false,
+    }
 }
 
 impl<'a> Index<'a> {
@@ -139,6 +171,33 @@ impl<'a> Index<'a> {
                 alias.map(|a| a.1).or_else(|| library().map(|t| t.1))
             }
         }
+    }
+
+    /// Whether a function has a result whose error is any type, because no argument
+    /// decides it. It then always returns `Ok`.
+    pub(crate) fn never_fails(&self, d: Def) -> bool {
+        let Some(sig) = self.signature(d).filter(|_| d.needs_caller()) else {
+            return false;
+        };
+        let errors = |t: Type| {
+            self.parts(t).find_map(|part| match part {
+                Type::Applied(at, 2) => match applied(&self.signatures, at, 2) {
+                    (RESULT, &[_, Type::Variable(i, false)]) => Some(i),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+        let Some(error) = errors(sig.result) else {
+            return false;
+        };
+        let names = |t: Type| {
+            let any = matches!(t, Type::Callback(..));
+            any || self
+                .parts(t)
+                .any(|t| matches!(t, Type::Variable(i, _) if i == error))
+        };
+        !sig.args.iter().any(|&t| names(t)) && self.bounds(d).is_none_or(|b| b.members.is_empty())
     }
 
     /// How many parameters a type has.
@@ -213,29 +272,91 @@ impl<'a> Index<'a> {
         self.apply(RESULT, &[value])
     }
 
+    /// The type of a record such as `{key: k, value: v}`, whose fields use type
+    /// variables, or of any other record with the same names.
+    fn open_record(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+        let ast::Type::Record {
+            fields,
+            open: false,
+            ..
+        } = tree[id]
+        else {
+            return None;
+        };
+        let fields = &tree[fields];
+        let known = self.constructors.iter().find(|c| {
+            self.shapes.contains(&c.ty)
+                && c.names.len() == fields.len()
+                && (fields.iter()).all(|f| c.names.contains(&f.name.text(self.source)))
+        });
+        if let Some(c) = known {
+            let (ty, names, schemas) = (c.ty, c.names.clone(), c.fields.to_vec());
+            let mut args = vec![None; self.parameters(ty)];
+            for f in fields {
+                let i = names.iter().position(|&n| n == f.name.text(self.source))?;
+                let actual = self.atom(tree, f.ty, vars)?;
+                if schemas[i] >= SCHEMA {
+                    self.matched(self.schema_type(schemas[i]), actual, &mut args);
+                }
+            }
+            return self.apply(ty, &args.into_iter().collect::<Option<Vec<_>>>()?);
+        }
+        let open = |f: &ast::TypeField| has_variable(self.source, tree, f.ty);
+        fields.iter().any(open).then_some(())?;
+        let args = fields.iter().map(|f| self.atom(tree, f.ty, vars));
+        let args = args.collect::<Option<Vec<_>>>()?;
+        let ty = self.layout(vec![("", U64)], true)?;
+        self.generics.push((ty, fields.len()));
+        let schemas = (0..fields.len()).map(|i| {
+            self.signatures
+                .push(Type::Variable(i.try_into().ok()?, false));
+            Some(SCHEMA | narrow(self.signatures.len() - 1))
+        });
+        let schemas = schemas.collect::<Option<_>>()?;
+        self.add_shape(ty, fields.iter().map(|f| f.name), schemas);
+        self.apply(ty, &args)
+    }
+
+    /// Find what the variables of a schema stand for in a type.
+    fn matched(&self, schema: Type, actual: Type, args: &mut [Option<Type>]) {
+        match (schema, actual) {
+            (Type::Variable(i, false), t) => args[usize::from(i)] = Some(t),
+            (Type::Variable(i, true), Type::List(at)) => {
+                args[usize::from(i)] = Some(self.signatures[wide(at)]);
+            }
+            (Type::List(a), Type::List(b)) => {
+                self.matched(self.signatures[wide(a)], self.signatures[wide(b)], args);
+            }
+            (Type::Applied(a, n), Type::Applied(b, m)) if n == m => {
+                for i in 1..=u32::from(n) {
+                    let [a, b] = [a, b].map(|at| self.signatures[wide(at + i)]);
+                    self.matched(a, b, args);
+                }
+            }
+            _ => (),
+        }
+    }
+
     pub(super) fn atom(
         &mut self,
         tree: &Tree,
         id: TypeId,
         vars: &mut Vec<&'a str>,
     ) -> Option<Type> {
+        if let Some(t) = self.open_record(tree, id, vars) {
+            return Some(t);
+        }
+        let noted = self.fields.len();
         if let Some(fields) = self.record_fields(tree, id) {
             if fields.is_empty() {
                 return Some(Type::Data(TUPLES.try_into().ok()?));
             }
-            return Some(Type::Data(self.layout(fields, false)?.try_into().ok()?));
-        }
-        if let ast::Type::Tuple { members, .. } = tree[id] {
-            return self.application(tree, tuple(members.len())?, &tree[members], vars);
-        }
-        // Each use of a function decides the other fields of `{x: Nat, *}`.
-        if let ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } = tree[id] {
-            self.holes += usize::from(matches!(tree[id], ast::Type::Hole { .. }));
-            vars.push("_");
-            return Some(Type::Variable((vars.len() - 1).try_into().ok()?, false));
+            let ty = self.layout(fields, false)?;
+            self.own_fields(noted, ty);
+            return Some(Type::Data(ty.try_into().ok()?));
         }
         let Some((name, arguments)) = named(self.source, tree[id]) else {
-            return self.standalone(tree, id);
+            return self.unnamed(tree, id, vars);
         };
         if let [item] = tree[arguments]
             && name == ty::LIST
@@ -255,13 +376,43 @@ impl<'a> Index<'a> {
             });
             return Some(Type::Variable(i.try_into().ok()?, false));
         }
+        if let Some(t) = self.alias(name).or_else(|| self.standalone(tree, id)) {
+            return Some(t);
+        }
+        self.read_ahead(name)?;
         self.alias(name).or_else(|| self.standalone(tree, id))
+    }
+
+    /// A tuple, a hole, a set or `{x: Nat, *}`, whose other fields each use decides.
+    fn unnamed(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+        match tree[id] {
+            ast::Type::Tuple { members, .. } => {
+                self.application(tree, tuple(members.len())?, &tree[members], vars)
+            }
+            ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } => {
+                self.holes += usize::from(matches!(tree[id], ast::Type::Hole { .. }));
+                vars.push("_");
+                Some(Type::Variable((vars.len() - 1).try_into().ok()?, false))
+            }
+            ast::Type::Variants {
+                constructors,
+                open: false,
+                ..
+            } if constructors.is_empty() => Some(Type::Never),
+            _ => {
+                let set = self.declared_set(tree, id, vars);
+                set.or_else(|| self.standalone(tree, id))
+            }
+        }
     }
 
     #[inline]
     fn alias(&self, name: &str) -> Option<Type> {
         if let Some(t) = self.synonyms.iter().find(|a| a.0 == name) {
             return Some(t.1);
+        }
+        if self.prelude.host == Some(name) {
+            return Some(Type::Data(HOST.try_into().ok()?));
         }
         let ty = self.scalar(name)?;
         (self.parameters(ty) == 0).then_some(())?;
@@ -270,8 +421,11 @@ impl<'a> Index<'a> {
 
     /// The type of a set of errors that isn't in a result.
     fn standalone(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
-        self.error_set(tree, id)?;
-        self.set_type(tree, id)
+        let set = self.error_set(tree, id)?;
+        if let Some(t) = self.set_type(tree, id) {
+            return Some(t);
+        }
+        Some(Type::Data(self.plain_set(set)?.try_into().ok()?))
     }
 
     fn result(&mut self, tree: &Tree, args: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Type> {
@@ -291,7 +445,7 @@ impl<'a> Index<'a> {
             return self.apply(RESULT, &[value, error]);
         }
         let halves = [self.result_type(value)?, self.result_type(error)?];
-        self.apply(tuple(2)?, &halves)
+        self.apply(PAIR, &halves)
     }
 
     fn generic(
@@ -426,21 +580,53 @@ impl<'a> Index<'a> {
 
     /// Whether two fields have the same type, such as `Map(Str, Nat)`.
     pub(super) fn same_schema(&self, a: Ty, b: Ty) -> bool {
-        a >= SCHEMA && b >= SCHEMA && self.same_type(self.schema_type(a), self.schema_type(b))
+        a >= SCHEMA
+            && b >= SCHEMA
+            && self.same_type((&self.signatures, self.schema_type(a)), self.schema_type(b))
     }
 
-    fn same_type(&self, a: Type, b: Type) -> bool {
+    /// Whether a type, whose parts are in `types`, is like one of this file.
+    pub(super) fn same_type(&self, (types, a): (&[Type], Type), b: Type) -> bool {
+        let same =
+            |a: u32, b: u32| self.same_type((types, types[wide(a)]), self.signatures[wide(b)]);
         match (a, b) {
             (Type::Applied(a, n), Type::Applied(b, m)) => {
-                let all = |at: u32| &self.signatures[wide(at)..][..=usize::from(n)];
-                n == m
-                    && all(a)
-                        .iter()
-                        .zip(all(b))
-                        .all(|(&a, &b)| self.same_type(a, b))
+                n == m && (0..=u32::from(n)).all(|i| same(a + i, b + i))
             }
-            (Type::List(a), Type::List(b)) => {
-                self.same_type(self.signatures[wide(a)], self.signatures[wide(b)])
+            (Type::List(a), Type::List(b)) => same(a, b),
+            _ => a == b,
+        }
+    }
+
+    /// Whether type `a`, which is in `types`, is `b` for some arguments of its
+    /// variables, and what those are.
+    pub(super) fn bind(
+        &self,
+        (types, a): (&[Type], Type),
+        b: Type,
+        args: &mut [Option<Type>],
+    ) -> bool {
+        let mut inner =
+            |a: u32, b: u32| self.bind((types, types[wide(a)]), self.signatures[wide(b)], args);
+        match (a, b) {
+            (Type::Applied(a, n), Type::Applied(b, m)) => {
+                n == m && (0..=u32::from(n)).all(|i| inner(a + i, b + i))
+            }
+            (Type::List(a), Type::List(b)) => inner(a, b),
+            (Type::Variable(i, listed), _) => {
+                let item = match b {
+                    _ if !listed => b,
+                    Type::List(b) => self.signatures[wide(b)],
+                    Type::Variable(b, true) => Type::Variable(b, false),
+                    _ => return false,
+                };
+                let Some(arg) = args.get_mut(usize::from(i)) else {
+                    return false;
+                };
+                arg.is_none_or(|a| self.same_type((&self.signatures, a), item)) && {
+                    *arg = Some(item);
+                    true
+                }
             }
             _ => a == b,
         }
@@ -532,18 +718,73 @@ impl<'a> Index<'a> {
         else {
             return None;
         };
-        let tags = tree[constructors].iter();
-        let set = tags.map(|error| (error.name.text(self.source), error.fields.len()));
-        let set = set.collect();
+        let mut set = Vec::with_capacity(constructors.len());
+        for error in &tree[constructors] {
+            let fields = &tree[error.fields];
+            let name = self.error_name(tree, error.name.text(self.source), fields);
+            set.push((name, fields.len()));
+        }
         if self.error_sets.last() != Some(&set) {
             self.error_sets.push(set);
         }
         Some(narrow(self.error_sets.len() - 1))
     }
 
+    /// What an error with these fields is called, which can differ from what the source
+    /// writes if another error has the same name.
+    pub(super) fn error_name(&mut self, tree: &Tree, name: &'a str, fields: &[TypeId]) -> &'a str {
+        let own = self.constructors.iter().filter(|c| c.ty == ERRORS);
+        let own = own.map(|c| (c.name, c.fields.len()));
+        let earlier = self.prelude.tags.all.iter().map(|t| (t.0, t.1.len()));
+        let mut same = own.chain(earlier).filter(|t| is_written(t.0, name));
+        if fields.is_empty()
+            && let Some((known, _)) = same.clone().find(|t| t.1 == 0)
+        {
+            return known;
+        }
+        let (unseen, plain) = (same.next().is_none(), self.is_plain(name));
+        if if fields.is_empty() {
+            unseen || plain
+        } else {
+            unseen && !plain
+        } {
+            return name;
+        }
+        let fields: Option<_> = fields
+            .iter()
+            .map(|&t| self.schema(tree, t, ast::Run::default()))
+            .collect();
+        fields.map_or(name, |fields| self.shared_error(name, fields))
+    }
+
+    /// Note the errors of a field that is a `Result` or a set of them.
+    pub(super) fn field_errors(&mut self, tree: &Tree, id: TypeId, (name, i): (&'a str, u32)) {
+        let set = match named(self.source, tree[id]).map(|(n, a)| (n, &tree[a])) {
+            Some((ty::RESULT, &[_, errors])) => self.error_set(tree, errors),
+            Some((name, [])) if self.errors.iter().any(|e| e.0 == name) => self.error_set(tree, id),
+            None => self.error_set(tree, id),
+            _ => None,
+        };
+        self.fields.extend(set.map(|set| FieldErrors {
+            owner: 0,
+            place: (name, i),
+            set,
+        }));
+    }
+
     fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
         let set = self.errors_in(tree, id, false);
         self.outcomes.extend(set.map(|set| (narrow(at), set)));
+        if let ast::Type::Named { arguments, .. } = tree[id]
+            && let &[value, _] = &tree[arguments]
+            && match named(self.source, tree[value]) {
+                Some((name, _)) => self.errors.iter().any(|e| e.0 == name),
+                None => matches!(tree[value], ast::Type::Variants { .. }),
+            }
+        {
+            let set = self.error_set(tree, value);
+            self.values.extend(set.map(|set| (narrow(at), set)));
+        }
     }
 
     // Count a shared part once for each use. Stop before building the expanded type.
@@ -648,9 +889,6 @@ impl<'a> Index<'a> {
             grows: false,
             open: 0,
         };
-        if self.in_library() {
-            return found;
-        }
         for &bound in constraints {
             match bound {
                 Member {
@@ -664,11 +902,16 @@ impl<'a> Index<'a> {
                 Alias {
                     name, arguments, ..
                 } => {
-                    for b in self.alias_bounds(name.text(self.source)) {
-                        if let Some(&id) = tree[arguments].get(b.variable)
+                    let bounds = self.alias_bounds(name.text(self.source)).to_vec();
+                    let args = &tree[arguments];
+                    let types = args.iter().map(|&t| self.atom(tree, t, &mut found.names));
+                    let types = types.collect::<Option<Vec<_>>>().unwrap_or_default();
+                    for b in bounds {
+                        if let Some(&id) = args.get(b.variable)
                             && let Some((var, _)) = named(self.source, tree[id])
                         {
-                            found.add(var, b.name, b.arity);
+                            let result = b.result.and_then(|t| self.substitute(t, &types));
+                            found.add(var, (b.name, b.arity), result);
                         }
                     }
                 }
@@ -689,9 +932,9 @@ impl<'a> Index<'a> {
         let var = variable.text(self.source);
         let fixed = found.names.len();
         // The result can name another variable.
-        let _ = self.atom(tree, ty.result, &mut found.names);
+        let result = self.atom(tree, ty.result, &mut found.names);
         let name = member.text(self.source);
-        found.add(var, name, ty.parameters.len());
+        found.add(var, (name, ty.parameters.len()), result);
         let Some(sig) = sig else { return };
         if found.names.len() > fixed {
             found.open = open_result(tree, self.source, ty).unwrap_or_default();
@@ -716,35 +959,12 @@ impl<'a> Index<'a> {
         &mut self,
         tree: &Tree,
         params: &[TypeId],
-        result: TypeId,
+        (result, effect): (TypeId, bool),
         vars: &mut Vec<&'a str>,
     ) -> Option<Type> {
         let at = self.atoms(tree, params, Some(result), vars)?;
-        Some(Type::Callback(at, params.len().try_into().ok()?))
-    }
-
-    fn parameters_for<'b>(
-        &self,
-        tree: &'b Tree,
-        sig: ast::SignatureDecl,
-        def: &mut Def,
-    ) -> Option<&'b [TypeId]> {
-        let mut args = &tree[sig.ty.parameters];
-        // An effect takes the host by name. One that returns `[]` gives the exit code.
-        if sig.ty.arrow() == ast::Arrow::Effect {
-            let (&host, rest) = args.split_first()?;
-            let (name, params) = named(self.source, tree[host])?;
-            (params.is_empty() && self.prelude.host == Some(name)).then_some(())?;
-            sig.constraints.is_empty().then_some(())?;
-            let ends = matches!(tree[sig.ty.result], ast::Type::Variants {
-                constructors, open: false, ..
-            } if constructors.is_empty());
-            def.patterns |= super::HOST;
-            def.patterns |= u8::from(!ends) * super::RETURNS;
-            args = rest;
-            def.arity = args.len().try_into().ok()?;
-        }
-        Some(args)
+        let count = u16::try_from(params.len()).ok()?;
+        Some(Type::Callback(at, count | (u16::from(effect) * EFFECT)))
     }
 
     pub(super) fn types(
@@ -755,31 +975,38 @@ impl<'a> Index<'a> {
     ) -> Option<u32> {
         let start = self.signatures.len();
         let tree = batch.tree;
-        let args = self.parameters_for(tree, sig, def)?;
-        let terminal = sig.ty.arrow() == ast::Arrow::Effect && !def.returns();
+        let args = &tree[sig.ty.parameters];
+        // `[]` is the result of an effect that ends the program.
+        let ends = matches!(tree[sig.ty.result], ast::Type::Variants {
+            constructors, open: false, ..
+        } if constructors.is_empty());
+        def.patterns |= u8::from(ends) * super::ENDS;
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));
         let vars = &mut batch.vars;
         vars.clear();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let returns = i == args.len();
+            let id = super::named_function(tree, &batch.functions, self.source, id);
             self.fallible = !self.errors.is_empty();
             self.signatures[start + i] = match tree[id] {
                 ast::Type::Record { open: true, .. } if !returns => Type::Record,
-                _ if returns && terminal => Type::Data(U8.try_into().ok()?),
+                _ if returns && ends => Type::Never,
                 ast::Type::Function {
                     parameters,
                     result,
-                    arrow: ast::Arrow::Pure,
+                    arrow,
                     ..
-                } if !returns => self.callback_type(tree, &tree[parameters], result, vars)?,
+                } if !returns => {
+                    let effect = arrow == ast::Arrow::Effect;
+                    self.callback_type(tree, &tree[parameters], (result, effect), vars)?
+                }
                 _ => self.atom(tree, id, vars)?,
             };
             if self.fallible {
                 self.record_errors(tree, id, start + i);
             }
         }
-        (!terminal || vars.is_empty()).then_some(())?;
         self.mark_open(def, !vars.is_empty(), start);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {

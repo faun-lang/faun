@@ -169,14 +169,14 @@ An ignored lambda sends its enclosing body back through the grammar for
 syntax checks. Its argument types can remain unknown.
 
 In an inlined callback the frame holds its arrow. A step of `map` or `fold`
-has a pure arrow. Only `each!` and `try_each!` give their steps an effect
-arrow. An inner `map` therefore can't call `host.println!` even inside
+has a pure arrow. `each!`, `try_each!` and functions such as `close_after!` give
+theirs an effect arrow. An inner `map` therefore can't call `host.println!` even inside
 `each!`. The outer arrow is restored after the step.
 
-An effect such as `say! : (Host, Str) => {}` takes the host as its first
-parameter. The host exists only by name, so calls don't pass anything for it.
-A result of `[]` means that the effect ends the program, and it returns the
-exit code. Code can call other effects wherever it can print. See
+An effect is a function that can have the type `Host` among its parameters. A
+host takes no register, so calls don't pass anything for it. A result of `[]`
+means that the effect ends the program, and code after the call never runs.
+Code can call other effects wherever it can print. See
 [effects.fn](tests/programs/functions/effects.fn). If the text to print calls
 an effect, the program finishes the text before it writes any of it.
 
@@ -263,8 +263,9 @@ have no size limit, as in full Faun.
 A program can declare several [data types](#data-types), with or without type
 parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
 A package can use others by a path, as in `package {uses: {clap: "../src/clap"}}`,
-but not by a URL. Effects without a `Host`, effects as arguments and escaping
-lambdas still require the stock compiler.
+but not by a URL. Escaping lambdas, workers and `try_every_order!` still require
+the stock compiler. This compiler also doesn't check that a program closes each
+file and socket once.
 
 ### Library facts and user definitions
 
@@ -378,18 +379,27 @@ An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
 interpolations. Fixed precision takes a literal from 0 through 255.
 `host.run!` appends a newline. Direct host calls can print text and
-write a list of bytes to standard output or standard error. A helper that
-takes a `Host` first and returns `[]` can end the program. Its callers
-pass the other arguments and use its exit code. The host needs no slot.
+write a list of bytes to standard output or standard error.
 
-An entry can read a UTF-8 path from `host.args!().get(i).try_map(Str.from_utf8)`.
-It can open one input file at a time with `host.files.open!(path) is Ok(file)`
-and an early exit on failure. The next use of the file must be a read with
-`close_after!`, such as `close_after!(file, .fold_lines!(0, count))`.
-This reuses the standard input reader with a file descriptor in the buffer.
-The file closes even if a line is invalid. File names must resolve beneath
-the working directory. Opening files requires `openat2` on Linux and
-macOS 15.4 or later on Apple silicon.
+The other fields of `Host`, such as `host.files` and `host.listeners`, have
+their code in [the library for x86-64 Linux](../library/targets/x86_64-linux).
+The build script packs it like the [library types](#library-types). If a program
+fails to compile and names one of these fields, the compiler adds its modules
+and tries again, so other programs don't pay for them. A program that opens a
+file takes about 4 ms longer to build. Other targets refuse such a program,
+because the system calls are those of x86-64 Linux.
+
+[system.fn](library/host/system.fn) replaces the library's own module of system
+calls. It uses routines that only library modules can call. `system_call!` takes
+the number of a system call and up to six words or lists of bytes.
+`system_read!` lets a call write to the end of a list. The routines are in
+[calls.ops](targets/runtime/calls.ops).
+
+Each task of `both!`, `first!` or `within!` has a stack of its own.
+[tasks.ops](targets/runtime/tasks.ops) switches between them where a task waits.
+A function that reads its frame or enters another stack can't be inlined, and
+`Ssa::framed` marks it. [These programs](tests/programs/system) use files,
+clocks, tasks, sockets and other programs.
 
 `host.run!` and `host.try_run!` can take any function of the arguments, and
 `host.run_stdin!` and `host.try_run_stdin!` any function of the input. The record
@@ -454,8 +464,7 @@ it can be. When `?` meets an error that is a number, it makes the value for it.
 When `f(Error(e))` leaves out the type of the value, the call skips the clauses
 for `Ok`.
 
-The checker rejects comparisons of results if an error has fields. It rejects
-ordering and hashing if a signature lists several errors together.
+The checker rejects ordering and hashing if a signature lists several errors together.
 The checker can still accept an error with a field of the wrong type.
 
 The checker tracks which errors each result can have. They come from
@@ -485,7 +494,7 @@ has parameters for its own members. A branch that makes a tuple in each arm
 joins them member by member.
 
 The index assigns up to 2,048 record layouts across the package. Each has
-up to 14 word-sized fields. Aliases can share a layout. A nominal
+up to 32 word-sized fields. Aliases can share a layout. A nominal
 wrapper gets its own layout and method scope. The record in it has a layout
 without methods, and `Log(record)` and the pattern `Log(record)` copy the
 fields from one to the other. A record literal evaluates

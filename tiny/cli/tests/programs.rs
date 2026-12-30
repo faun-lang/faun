@@ -1,7 +1,8 @@
 //! Compiles and runs the programs in `tiny/tests`.
 //!
 //! Every file in `programs` that defines `main!` is a test, and the files
-//! beside it are modules that it can import. Comments at the top say how to run
+//! beside it are modules that it can import. Those in `system` need an x86-64
+//! Linux target. A program runs in a new directory. Comments at the top say how to run
 //! it. `# run: 1, 2` runs it with the argument 1, then with 2. `# count: 0, 3`
 //! passes that many arguments. `# input: "a\n"` runs it with that input. A
 //! program without any of these runs once. `<name>.out` has what it writes and
@@ -41,7 +42,11 @@ fn main() {
     let arguments = Arguments::from_args();
     let mut trials = Vec::new();
     let root = tests().join("programs");
+    let system = root.join("system");
     for path in files(&root, "fn") {
+        if path.starts_with(&system) && !has_system() {
+            continue;
+        }
         if fs::read_to_string(&path).unwrap().contains("main!") {
             trials.push(Trial::test(name(&path), move || program(&path)));
         }
@@ -59,6 +64,14 @@ fn main() {
 
 #[cfg(not(unix))]
 fn main() {}
+
+/// Whether the target has files, sockets, clocks, tasks and other programs.
+fn has_system() -> bool {
+    env::var("TARGET").map_or_else(
+        |_| cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        |name| name == "x86_64-linux",
+    )
+}
 
 fn tests() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests")
@@ -150,6 +163,7 @@ fn execute(image: &Path, args: &[String], input: &[u8]) -> Check<Output> {
         .args(env::var_os("RUNNER"))
         .arg(image)
         .args(args)
+        .current_dir(image.parent().unwrap())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

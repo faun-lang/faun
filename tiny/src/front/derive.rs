@@ -3,8 +3,8 @@
 use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAMED, NAT, NUMS, RECORD, RESULT,
-        TEXT, TRY, Ty, U64, integer, payload, scalar, word_equality,
+        BOOL, BYTES, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT, TRY, Ty,
+        U64, integer, payload, scalar, word_equality,
     },
     index::Constructor,
     ssa::{Bin, Host, Inst, Val},
@@ -145,16 +145,15 @@ impl<'a> Front<'a, '_> {
         Some((a, b))
     }
 
-    // A result keeps no fields of an error with a name. The numbers of errors
-    // have no useful order.
+    /// The numbers of errors have no useful order.
     fn comparable_errors(&mut self, derived: Derived) -> Option<()> {
-        let lost = self
-            .error_sets()
-            .any(|s| s.len() > 1 && derived != Derived::Equals || s.iter().any(|t| t.1 > 0));
-        if lost {
+        let mut sets = self.files[..self.sources]
+            .iter()
+            .flat_map(|f| &f.error_sets);
+        if derived != Derived::Equals && sets.any(|s| s.len() > 1) {
             return self
                 .types
-                .fail("can't compare results with distinct errors or error fields");
+                .fail("can't order or hash results with distinct errors");
         }
         Some(())
     }
@@ -324,7 +323,7 @@ impl<'a> Front<'a, '_> {
         let pairs = Pairs { a, b, u };
         if matches!(t, RECORD..=END_RECORD) {
             let template = self.types.template(t);
-            if derived == Derived::Compare && (NAMED..RESULT).contains(&template) {
+            if derived == Derived::Compare && self.named_shape(t).is_some() {
                 return self.types.fail("an anonymous record has no order");
             }
             if derived == Derived::Compare

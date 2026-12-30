@@ -1,0 +1,37 @@
+import faun {close_after!, Ip}
+import faun.host {Address, both!, Host, TcpListener}
+
+main!(host) -> (
+  address = {ip: Ip.loopback, port: 0}
+  host.listeners.open!(address) is Ok(listener) else return host.exit!(1)
+  result = talked!(host, listener)
+  _ = listener.close!()
+  host.println!("${result}")
+  host.exit!(0)
+)
+
+talked! : (Host, TcpListener) => Result((List(Str), List(Str)), _)
+talked!(host, listener) -> (
+  address = listener.address!()?
+  both!(
+    |_| (
+      stream = listener.accept!()?
+      close_after!(stream, |client| (
+        client.write_pieces!(["hello\n".to_utf8(), "you\n".to_utf8()])?
+        client.finish_writing!()?
+        client.fold_lines!([], |lines, line| lines.append(line))
+      ))
+    ),
+    |_| asked!(host, address),
+  )
+)
+
+asked! : (Host, Address) => Result(List(Str), _)
+asked!(host, address) -> (
+  stream = host.connections.open!(address, Duration.of_seconds(2))?
+  close_after!(stream, |server| (
+    server.write!("a question\n".to_utf8())?
+    server.finish_writing!()?
+    server.fold_lines!([], |lines, line| lines.append(line))
+  ))
+)

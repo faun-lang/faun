@@ -1,0 +1,18 @@
+np : Nat -> Result((Nat, Result(Nat, [NotRead])), [Missing])
+np(n) -> if n > 3 then Error(Missing) else Ok((n, Ok(n)))
+c : Nat -> Result(Nat, [Missing])
+c(n) -> if n > 3 then Error(Missing) else Ok(n)
+S = {at: Nat, starts: Result(Nat, [NotRead])}
+two : S -> Result((Nat, Result(Nat, [NotRead])), [Missing])
+two({at, starts, *}) -> starts is (
+  Ok(n) then np(n)
+  Error(NotRead) if at > 2 then c(at).map(|p| (p, Error(NotRead)))
+  Error(NotRead) then np(0)
+)
+main!(host) -> (
+  a = two({at: 1, starts: Ok(1)})
+  b = two({at: 1, starts: Error(NotRead)})
+  c = two({at: 3, starts: Error(NotRead)})
+  host.println!("${a} ${b} ${c}")
+  host.exit!(0)
+)

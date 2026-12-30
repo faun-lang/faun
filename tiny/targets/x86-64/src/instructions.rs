@@ -1,7 +1,7 @@
 //! Operations needed by generated helpers. Like the rest of the emitter,
 //! each sequence starts with the last instruction to run.
 use super::x86::{LEA, LOAD, R14, RAX, RBP, RDX, RSP, Rm};
-use super::{Bin, Code, Exact, Loc, Mask};
+use super::{Bin, Code, DOUBLES, Exact, Loc, Mask, Val, WORDS};
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::narrow;
 
@@ -38,6 +38,49 @@ impl Code {
             self.copy(Loc::Reg(dst), Loc::Reg(src));
         }
         self.save(saved);
+    }
+    /// A system call whose six arguments are in memory.
+    pub(super) fn syscall_with_words(&mut self) {
+        let saved = 1 << 7 | 1 << 10 | 1 << 11;
+        self.ret();
+        self.restore(saved);
+        self.put([0x0f, 0x05]);
+        for (dst, at) in [(RDX, 16), (9, 40), (8, 32), (10, 24), (6, 8), (7, 0)] {
+            self.op(LOAD, dst, Rm::Mem(RDX, at));
+        }
+        self.copy(Loc::Reg(RAX), Loc::Reg(6));
+        self.save(saved);
+    }
+    /// Continue on the stack that ends at `top`, with a copy of the frame and up to
+    /// six arguments above it.
+    pub(super) fn enter_stack(&mut self, v: Val, top: Val) {
+        self.homes.written |= WORDS | DOUBLES;
+        let saved = self.saved(1 << 7 | 1 << 6 | 1 << 1);
+        if v != Val::NONE {
+            self.give(v, RAX);
+        }
+        self.homes.read(top, 7);
+        self.restore(saved);
+        self.put([0xf3, 0xa4]); // rep movsb
+        self.copy(Loc::Reg(RSP), Loc::Reg(7));
+        self.op(LEA, RBP, Rm::Mem(RAX, -64));
+        self.put([0x48, 0x29, 0xcf]); // sub rdi,rcx
+        self.put([0x48, 0x29, 0xf1]); // sub rcx,rsi
+        self.op(LEA, 1, Rm::Mem(RBP, 64));
+        self.copy(Loc::Reg(6), Loc::Reg(RSP));
+        self.copy(Loc::Reg(RAX), Loc::Reg(7));
+        self.copy(Loc::Reg(7), self.homes.loc(top));
+        self.save(saved);
+    }
+    pub(super) fn leave_to(&mut self, frame: Val, value: Val) {
+        self.homes.written |= WORDS | DOUBLES;
+        self.homes.read(frame, 0);
+        self.homes.read(value, 0);
+        self.put([0x5d, 0xc3]); // pop rbp; ret
+        self.copy(Loc::Reg(RSP), Loc::Reg(RDX));
+        self.queue(Loc::Reg(RAX), self.homes.loc(value));
+        self.queue(Loc::Reg(RDX), self.homes.loc(frame));
+        self.shuffle();
     }
     pub(super) fn helper_address(&mut self, r: u8, Callee(helper): Callee) {
         let at = self.position() + 4;

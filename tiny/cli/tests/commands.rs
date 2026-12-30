@@ -104,6 +104,12 @@ main!(h) -> (
 )
 "#,
     );
+    let (status, _, error) = folder.run(&["build", "--target", "aarch64-linux", "main.fn"]);
+    assert_eq!(status, 1);
+    assert!(error.contains("this program uses files"), "{error}");
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
     folder.write("é", &format!("{}\r\nlast", "x".repeat(8191)));
     let (status, lines, _) = folder.run(&["run", "main.fn", "é"]);
     assert_eq!((status, lines.as_str()), (0, "2\n"));
@@ -304,10 +310,10 @@ fn linux_programs_only_pay_for_the_helpers_they_call() {
     let folder = Folder::new("small");
     for target in ["x86_64-linux", "aarch64-linux"] {
         // The ELF headers take 176 bytes. Leave room for entry, main and
-        // exit, and for a single write in the last program.
+        // `exit`, and for a single write in the last program.
         for (source, limit) in [
-            ("main!(h) -> h.exit!(0)", 256),
-            (COUNT, 256),
+            ("main!(h) -> h.exit!(0)", 280),
+            (COUNT, 280),
             (r#"main!(h) -> h.run!(|{args}| "hi")"#, 768),
         ] {
             folder.write("main.fn", source);

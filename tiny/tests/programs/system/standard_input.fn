@@ -1,0 +1,21 @@
+# input: ""
+# input: "one\n"
+# input: "one\ntwo"
+# input: "a\n\n\nb\r\n\xff\n"
+import faun.host {Host}
+
+main!(host) -> (
+  host.println!("${host.stdin.read_line!()}")
+  lines!(host, 0) is Ok(count) else return host.exit!(1)
+  host.println!("${count}")
+  host.exit!(0)
+)
+
+lines! : (Host, Nat) => Result(Nat, _)
+lines!(host, count) -> host.stdin.read_some!(3)? is (
+  Data(bytes) then (
+    host.println!("${bytes}")
+    lines!(host, count + bytes.count(|byte| byte == '\n'))
+  )
+  End then Ok(count)
+)

@@ -292,6 +292,18 @@ fn read_library() -> Vec<File> {
     files
 }
 
+/// The compiler's own versions of modules that `Host` uses.
+fn read_hosts() -> Vec<File> {
+    let files = fs::read_dir("library/host").unwrap();
+    let mut files: Vec<_> = files.map(|f| f.unwrap().path()).collect();
+    files.sort_unstable();
+    let read = |path: PathBuf| {
+        let module = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        File::new(module, fs::read_to_string(&path).unwrap())
+    };
+    files.into_iter().map(read).collect()
+}
+
 /// Pack the floating point helpers with the private definitions they use.
 fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
     let file = |name: &str| files.iter().find(|f| f.module == name).unwrap();
@@ -311,7 +323,8 @@ fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
             Item::Clause(c) => (c.name, c.span),
             _ => continue,
         };
-        if (module == "float_text") != (name.text(&f.text) == "fused64") {
+        if module == "float_format" || (module == "float_text") != (name.text(&f.text) == "fused64")
+        {
             continue;
         }
         text.push_str(span.text(&f.text));
@@ -508,7 +521,7 @@ fn bounds(out: &mut String, files: &[File]) {
                 .unwrap();
             write!(
                 out,
-                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}}},",
+                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}, result:None}},",
                 member.text(&f.text),
                 ty.parameters.len()
             )
@@ -519,7 +532,7 @@ fn bounds(out: &mut String, files: &[File]) {
     out.push_str("];\n");
 }
 
-fn float_modules(files: &[File]) -> [File; 2] {
+fn float_modules(files: &[File]) -> [File; 3] {
     let text = floats(files, "float_text", &["wide", "format"], "");
     let trig = floats(
         files,
@@ -527,7 +540,16 @@ fn float_modules(files: &[File]) -> [File; 2] {
         &["wide", "pair", "trig"],
         "export {sine_moderate, cosine_moderate, sine_large, cosine_large}\n",
     );
-    [text, trig]
+    let f32 = files.iter().find(|f| f.module == "f32").unwrap();
+    let mut names = f32.imports().filter(|i| i.0 == "format");
+    let (_, names) = names.next().expect("what `f32` imports");
+    let names = names.iter().map(|e| {
+        let all = if e.constructors { ".*" } else { "" };
+        format!("{}{all}, ", e.exported.text(&f32.text))
+    });
+    let exports = format!("export {{{}}}\n", names.collect::<String>());
+    let format = floats(files, "float_format", &["wide", "format"], &exports);
+    [text, trig, format]
 }
 
 pub(crate) fn generate() {
@@ -546,7 +568,7 @@ pub(crate) fn generate() {
     .unwrap();
     bounds(&mut source, &files);
     declarations(&mut source, &files);
-    packed::write(&mut source, &files, &float_modules(&files));
+    packed::write(&mut source, &files, &read_hosts(), &float_modules(&files));
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",

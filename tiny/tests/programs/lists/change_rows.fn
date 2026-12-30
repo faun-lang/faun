@@ -1,0 +1,5 @@
+main!(host) -> (
+  xs = [[1, 2], [3]].map(.keep_if(|o| o != 2))
+  host.println!("${xs}")
+  host.exit!(0)
+)

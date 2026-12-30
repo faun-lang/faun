@@ -15,7 +15,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../lower.rs");
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
     let mut source = String::new();
-    for name in ["system", "heap", "lists", "big", "text"] {
+    for name in ["system", "heap", "lists", "tasks", "big", "text", "calls"] {
         source.push_str(&fs::read_to_string(format!("../runtime/{name}.ops")).unwrap());
         source.push('\n');
     }
@@ -126,7 +126,7 @@ impl<'a> Parser<'a> {
     fn new(source: &'a str, system: System) -> Self {
         let constants = system.constants();
         let tokens = tokens(source);
-        let mut functions = vec!["call"];
+        let mut functions = vec!["call", "call_words"];
         functions.extend(tokens.windows(2).filter(|w| w[0] == "fn").map(|w| w[1]));
         assert!(functions.len() < 256);
         Self {
@@ -134,7 +134,7 @@ impl<'a> Parser<'a> {
             at: 0,
             constants,
             functions,
-            arity: BTreeMap::from([("call", 5)]),
+            arity: BTreeMap::from([("call", 5), ("call_words", 2)]),
             names: vec![],
             literals: vec![],
             code: vec![],
@@ -483,7 +483,7 @@ impl<'a> Parser<'a> {
     }
     fn program(&mut self) -> String {
         let mut result = String::from("&[");
-        let mut count = 1;
+        let mut count = 2;
         while self.at < self.tokens.len() {
             if self.eat("const") {
                 let name = self.next();
@@ -717,7 +717,7 @@ impl Parser<'_> {
         for (kind, names) in [
             (
                 "Host",
-                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part flat record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage release_rest take_item private arg_text open_read close_read report_error arguments",
+                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part flat record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage release_rest take_item private report_error exit system_word system_list system_call system_read system_result system_load system_store system_start open_task pause_task resume_task close_task arguments",
             ),
             (
                 "Own",
@@ -745,7 +745,7 @@ impl Parser<'_> {
                 writeln!(out, "{kind}::{variant} => {},", self.function(&target)).unwrap();
             }
             if kind == "Host" {
-                out.push_str("Host::RotateRight|Host::UnsignedDiv=>unreachable!(),");
+                out.push_str("Host::RotateRight|Host::UnsignedDiv|Host::Frame|Host::Enter|Host::Leave=>unreachable!(),");
             }
             out.push_str("}) } }\n");
         }

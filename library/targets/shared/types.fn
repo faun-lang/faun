@@ -207,8 +207,10 @@ ipv6_half(word) -> (
   [a, b, c, d, e, f, g, h]
 )
 
+IpVersion = [IsV4, IsV6]
+
 # Reads the address in a `sockaddr` with the layout that `sockaddr` writes.
-address_at : (List(U8), [IsV4, IsV6]) -> Address
+address_at : (List(U8), IpVersion) -> Address
 address_at(bytes, IsV4) ->
   {ip: V4(U32.wrap(big_endian(bytes, 4, 4))), port: U16.wrap(big_endian(bytes, 2, 2))}
 address_at(bytes, IsV6) -> {

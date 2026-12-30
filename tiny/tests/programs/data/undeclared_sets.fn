@@ -1,0 +1,13 @@
+main!(host) -> (
+  host.println!("${count(3)} ${bad(2)}")
+  host.exit!(0)
+)
+get : Nat -> [Data(Nat), End]
+get(n) -> if n == 0 then End else Data(n)
+bad : Nat -> Result(Nat, [Bad, Other(Nat)])
+bad(n) -> if n == 0 then Error(Bad) if n > 5 then Error(Other(n)) else Ok(n)
+count : Nat -> Nat
+count(n) -> get(n) is (
+  Data(line) then count(line - 1)
+  End then n
+)

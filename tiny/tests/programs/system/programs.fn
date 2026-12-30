@@ -1,0 +1,30 @@
+import faun {close_after!}
+import faun.host {command, Host}
+
+main!(host) -> (
+  environment = host.environment!()
+  echo = host.programs.run!(command("echo", ["hi"], environment))
+  host.println!("${echo}")
+  failed = host.programs.run!(command("sh", ["-c", "echo no >&2; exit 3"], environment))
+  host.println!("${failed}")
+  missing = host.programs.run!(command("no-such-program", [], environment))
+  host.println!("${missing}")
+  piped!(host) is Ok(_) else return host.exit!(1)
+  host.exit!(0)
+)
+
+piped! : Host => Result({}, _)
+piped!(host) -> (
+  {reader, writer} = host.programs.open_pipe!()?
+  script = command("sh", ["-c", "echo one; echo two"], host.environment!())
+  started = host.programs.start!(
+    script,
+    {stdin: Null, stdout: ToPipe(writer), stderr: Null},
+  )
+  text = close_after!(reader, .read_all!())
+  process = started?
+  status = process.wait!()
+  _ = process.close!()
+  host.println!("${text} ${status}")
+  Ok({})
+)

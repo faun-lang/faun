@@ -1,11 +1,11 @@
 //! Load each sibling once, and index it after the files that it imports.
 use crate::{
     Diagnostic, Emitter, Target,
-    check::{RECORD, TUPLES, Ty},
-    front,
+    check::{ERRORS, RECORD, Ty},
+    front::{self, Retry},
     index::{Index, Prelude, index},
     infer::{self, Signatures},
-    standard::{EXPORTS, MODULES, module},
+    standard::{EXPORTS, HOST_FIELDS, MODULES, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use std::{
     borrow::Cow,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -37,6 +37,8 @@ pub(super) struct Package<'a> {
     library: u64,
     /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
+    /// Whether errors keep their fields even if no pattern reads them.
+    whole_errors: bool,
 }
 
 struct File<'a> {
@@ -57,6 +59,15 @@ pub(super) fn diagnostic(path: &Path, text: &str, errors: Vec<SyntaxError>) -> D
     let first = errors.into_iter().next().expect("a syntax error");
     let error = first.into_inner();
     error.message.at_source(&source(path, text), error.span)
+}
+
+/// Whether two paths lead to one file, as `a/../b.fn` and `b.fn` do.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let leaves = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+    a == b
+        || a.file_name() == b.file_name()
+            && (leaves(a) || leaves(b))
+            && matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 pub(super) fn source(path: &Path, text: &str) -> Source {
@@ -80,34 +91,76 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
 }
 
 impl<'a> Package<'a> {
-    pub(super) fn compile(self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
+    pub(super) fn compile(mut self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
         // The main file is the last one.
         let size = self.files.last().map_or(0, |f| f.source.len());
-        self.check(|| target.begin(size))
+        let emitter = self.check(|| target.begin(size))?;
+        let system = MODULES.iter().position(|m| m.name == "system");
+        if !target.has_host() && system.is_some_and(|i| self.library >> i & 1 != 0) {
+            let name = target.name();
+            return Err(format!(
+                "this program uses files, sockets, clocks, tasks or other programs, \
+                which {name} doesn't have yet"
+            )
+            .into());
+        }
+        Ok(emitter)
     }
 
     /// Check the program and emit its functions.
-    pub(super) fn check<E: Emitter>(&self, begin: impl Fn() -> E) -> Result<E> {
+    pub(super) fn check<E: Emitter>(&mut self, begin: impl Fn() -> E) -> Result<E> {
+        let result = self.build(&begin);
+        // Few programs use a field such as `host.files` or show the fields of an error
+        // that they never read. Look for these after an error instead of in every
+        // program.
+        if result.is_err() && (self.load_fields() || self.sets) {
+            self.whole_errors = true;
+            return self.build(&begin);
+        }
+        result
+    }
+
+    /// Load the modules of the fields of `Host` that a file names. Return whether
+    /// there are any that weren't loaded.
+    #[cold]
+    fn load_fields(&mut self) -> bool {
+        let before = self.library;
+        for file in &self.files {
+            for pair in file.tokens.windows(2) {
+                if pair[0].kind == Kind::Dot
+                    && matches!(pair[1].kind, Kind::Ident | Kind::EffectIdent)
+                {
+                    let name = pair[1].text(&file.source);
+                    let field = HOST_FIELDS.iter().find(|f| f.0 == name);
+                    self.library |= field.map_or(0, |f| MODULES[f.1].needs);
+                }
+            }
+        }
+        self.library != before
+    }
+
+    fn build<E: Emitter>(&self, begin: &impl Fn() -> E) -> Result<E> {
         let (signatures, all);
         let mut files = self.index()?;
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
         if own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
             signatures = self.infer(own, false)?;
-            sign(own, &signatures);
+            sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
-        let (result, mixed) = check(&files, &mut emitter);
-        if !mixed {
+        let (result, retry) = check(&files, &mut emitter);
+        if !retry.mixed && !retry.errors {
             return result.map(|()| emitter);
         }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
+        own[0].error_values |= retry.errors;
         all = self.infer(own, true)?;
-        sign(own, &all);
+        sign(&mut files, first, &all);
         let mut emitter = begin();
-        let (retried, mixed) = check(&files, &mut emitter);
-        if retried.is_ok() && mixed {
+        let (retried, retry) = check(&files, &mut emitter);
+        if retried.is_ok() && retry.mixed {
             return Err("two calls of a function need numbers of different types".into());
         }
         // The first error is about the program as it was written.
@@ -280,12 +333,15 @@ impl<'a> Package<'a> {
         let package = other.is_none().then_some(package);
         let path = self.paths[id].with_file_name(file);
         let paths = &mut self.paths;
-        paths.iter().position(|p| *p == path).unwrap_or_else(|| {
-            let from = paths.len();
-            paths.push(path);
-            self.packages.push(package.unwrap_or(from));
-            from
-        })
+        paths
+            .iter()
+            .position(|p| same_file(p, &path))
+            .unwrap_or_else(|| {
+                let from = paths.len();
+                paths.push(path);
+                self.packages.push(package.unwrap_or(from));
+                from
+            })
     }
 
     fn link_library(
@@ -326,9 +382,11 @@ impl<'a> Package<'a> {
             if !name.starts_with(char::is_uppercase) {
                 continue;
             }
+            let sets = module.map_or(&[][..], |m| MODULES[m].sets);
+            let open = item.constructors || sets.contains(&name);
             prelude
                 .to_mut()
-                .import(self.packed(scopes, module), name, local, item.constructors);
+                .import(self.packed(scopes, module), name, local, open);
             if name != local && !prelude.has(local) {
                 return Err(format!("can't rename {name}").into());
             }
@@ -410,18 +468,35 @@ impl<'a> Package<'a> {
         let mut scopes = Vec::with_capacity(1 + count + self.files.len());
         scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), RECORD);
-        let mut prelude = Prelude::default();
+        let mut prelude = Prelude::after(&scopes[0]);
         let mut remaining = self.library;
         while remaining != 0 {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];
             remaining &= remaining - 1;
-            let mut scope = Index::module(module, next, &prelude)?;
-            for &(from, name) in module.imports {
+            let mut used = Cow::Borrowed(&prelude);
+            for &(from, name, local, open) in module.imports {
+                if name.starts_with(char::is_uppercase) {
+                    let open = open || MODULES[from].sets.contains(&name);
+                    let from = self.packed(&scopes, Some(from));
+                    used.to_mut().import(from, name, local, open);
+                }
+            }
+            let mut scope = Index::module(module, next, &used)?;
+            let sets = module.sets.iter().filter_map(|name| scope.scalar(name));
+            scope.sets = sets.collect();
+            drop(used);
+            scope.share_errors(&mut prelude.tags);
+            for &(from, name, local, _) in module.imports {
                 let imported = self.packed(&scopes, Some(from));
-                scope.names.insert(name, imported.names[name]);
+                if let Some(&def) = imported.names.get(name) {
+                    scope.names.insert(local, def);
+                }
             }
             if module.global {
                 scope.publish(module, &mut prelude);
+            }
+            if module.host {
+                prelude.records.extend(scope.shared_records());
             }
             next = scope.end();
             scopes.push(scope);
@@ -436,14 +511,16 @@ impl<'a> Package<'a> {
         let first = scopes.len();
         if self.sets {
             for file in &self.files {
-                prelude.note_sets(&file.source, &file.tokens);
+                prelude.note_sets(&file.source, &file.tokens, self.whole_errors);
             }
         }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
             let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
-            let scope = index(path, &file.source, tokens, parsed, next, &used)?;
+            let mut scope = index(path, &file.source, tokens, parsed, next, &used)?;
+            drop(used);
+            scope.share_errors(&mut prelude.tags);
             next = scope.end();
             if shares {
                 prelude.records.extend(scope.shared_records());
@@ -451,6 +528,10 @@ impl<'a> Package<'a> {
             scopes.push(scope);
         }
 
+        for scope in &scopes[first..] {
+            prelude.tags.add_written(scope.source, &scope.tokens);
+        }
+        scopes[0].declare_errors(prelude.tags);
         self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;
         Ok(scopes)
@@ -474,40 +555,41 @@ impl<'a> Package<'a> {
 
     fn link(&self, scopes: &mut [Index<'_>]) -> Result<()> {
         let mut public = FxHashMap::default();
-        for &(id, export) in &self.exports {
-            let scope = &scopes[id];
-            let name = export.name.text(scope.source);
-            if name.starts_with(char::is_uppercase) {
-                let mut shared = Prelude::default();
-                shared
-                    .share(scope, name, name)
-                    .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
-                continue;
-            }
-            let def = *scope
-                .names
-                .get(name)
-                .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
-            if export.constructors || public.insert((id, name), def).is_some() {
-                return Err(scope.at(export.name.0, format!("invalid export {name}")));
-            }
-        }
-        for &(id, from, origin, item) in &self.imports {
-            let scope = &mut scopes[id];
-            let local = item.local.text(scope.source);
-            let name = item.exported.text(scope.source);
-            if name.starts_with(char::is_uppercase) {
-                if scope.declares_type(local) && !scope.prelude.types.iter().all(|t| t.0 != local) {
+        // A file can export what it imports from one before it.
+        for at in 0..scopes.len() {
+            for &(id, from, origin, item) in self.imports.iter().filter(|i| i.0 == at) {
+                let scope = &mut scopes[id];
+                let local = item.local.text(scope.source);
+                let name = item.exported.text(scope.source);
+                if name.starts_with(char::is_uppercase) {
+                    if scope.declares_type(local)
+                        && !scope.prelude.types.iter().all(|t| t.0 != local)
+                    {
+                        return Err(scope.at(item.local.0, format!("invalid import {local}")));
+                    }
+                    continue;
+                }
+                let def = *public.get(&(from, name)).ok_or_else(|| {
+                    let module = origin.text(scope.source);
+                    scope.at(item.exported.0, format!("{module} does not export {name}"))
+                })?;
+                if item.constructors || scope.names.insert(local, def).is_some() {
                     return Err(scope.at(item.local.0, format!("invalid import {local}")));
                 }
-                continue;
             }
-            let def = *public.get(&(from, name)).ok_or_else(|| {
-                let module = origin.text(scope.source);
-                scope.at(item.exported.0, format!("{module} does not export {name}"))
-            })?;
-            if item.constructors || scope.names.insert(local, def).is_some() {
-                return Err(scope.at(item.local.0, format!("invalid import {local}")));
+            for &(id, export) in self.exports.iter().filter(|e| e.0 == at) {
+                let scope = &scopes[id];
+                let name = export.name.text(scope.source);
+                let unknown = || scope.at(export.name.0, format!("unknown export {name}"));
+                if name.starts_with(char::is_uppercase) {
+                    let mut shared = Prelude::default();
+                    shared.share(scope, name, name).ok_or_else(unknown)?;
+                    continue;
+                }
+                let def = scope.names.get(name).copied().ok_or_else(unknown)?;
+                if export.constructors || public.insert((id, name), def).is_some() {
+                    return Err(scope.at(export.name.0, format!("invalid export {name}")));
+                }
             }
         }
         Ok(())
@@ -515,7 +597,8 @@ impl<'a> Package<'a> {
 }
 
 /// Add the signatures that inference found.
-fn sign<'a>(files: &mut [Index<'a>], signatures: &'a Signatures) {
+fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
+    let (library, files) = files.split_at_mut(first);
     for file in &mut *files {
         file.error_bits.take();
     }
@@ -530,19 +613,32 @@ fn sign<'a>(files: &mut [Index<'a>], signatures: &'a Signatures) {
         let (before, rest) = files.split_at_mut(id);
         rest[0].adopt(&before[from], name, local);
     }
-    // The same fields are the same type in every file.
+    // The same fields are the same type in every file, and in the library.
     let shares = files.len() > 1;
-    let records = files.iter().filter(|_| shares);
-    let mut records: Vec<_> = records.flat_map(Index::shared_records).collect();
+    let mut records = files[0].prelude.records.clone();
+    if shares {
+        records.extend(files.iter().flat_map(Index::shared_records));
+    }
+    let mut tags = std::mem::take(&mut library[0].prelude.tags);
+    for file in library.iter().chain(&*files) {
+        file.share_sets(&mut tags);
+    }
     for (id, def, text) in &signatures.all {
-        let limit = files.get(id + 1).map_or(TUPLES, |f| f.record_base);
+        let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
         let file = &mut files[*id];
         std::mem::swap(&mut file.prelude.records, &mut records);
+        file.prelude.tags = tags;
         file.sign_inferred(*def, text, limit);
+        tags = std::mem::take(&mut file.prelude.tags);
+        file.share_errors(&mut tags);
         std::mem::swap(&mut file.prelude.records, &mut records);
         if shares {
             records.extend(file.shared_records());
         }
+    }
+    library[0].declare_errors(tags);
+    for (id, at, text) in &signatures.empties {
+        files[*id].sign_empty(*at, text);
     }
 }
 
@@ -552,10 +648,10 @@ pub(super) const fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
 }
 
 /// Emit every function that the program reaches, and check the syntax of the rest.
-/// Also return whether calls with numbers of different types can share a function.
-fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> (Result<()>, bool) {
-    let (result, mixed) = front::check(files, emitter);
-    (validate(files, result), mixed)
+/// Also return why to do so again.
+fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> (Result<()>, Retry) {
+    let (result, retry) = front::check(files, emitter);
+    (validate(files, result), retry)
 }
 
 // Check any syntax the checker did not reach, including after a type error.
@@ -630,7 +726,7 @@ fn keep_error_fields_when_a_pattern_reads_them() {
     for (text, fields) in [(source, false), (reading.as_str(), true)] {
         let package = load("test.fn", text).unwrap();
         let files = package.index().unwrap();
-        assert_eq!(entry(&files).union.is_some(), fields);
+        assert_eq!(entry(&files).union, fields);
         check(&files, &mut crate::verify::Program::default())
             .0
             .unwrap();

@@ -1,0 +1,2 @@
+> no arguments
+{least: 0, most: Error(Unbounded)} {least: 0, most: Ok(1)}

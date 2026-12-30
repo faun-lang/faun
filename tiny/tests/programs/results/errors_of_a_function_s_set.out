@@ -1,0 +1,6 @@
+> no arguments
+Error(TooManyOpen)
+Error(Stopped)
+Error(Other(3))
+Error(WouldWait)
+Ok({})

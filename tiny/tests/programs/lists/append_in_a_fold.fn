@@ -1,0 +1,7 @@
+main!(host) -> host.run!(|{args}| (
+  all = List.range(args.size()).fold([], |all, i| (
+    text = all.map(|x| "${x}").join("")
+    all.append("a${text}")
+  ))
+  "${all.size()}"
+))

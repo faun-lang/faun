@@ -1,0 +1,7 @@
+import streams {Streams, look, make}
+main!(host) -> (
+  w = make(3)
+  n = look({stdin: Null, stdout: ToPipe(w), stderr: Null})
+  host.println!("${n}")
+  host.exit!(0)
+)

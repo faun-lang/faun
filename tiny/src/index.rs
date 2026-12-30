@@ -5,7 +5,7 @@ mod signature;
 
 use crate::{
     Diagnostic,
-    check::{TUPLES, Ty},
+    check::{ERRORS, PAIR, TUPLES, Ty},
     clauses::needs_cases,
     modules,
     ssa::narrow,
@@ -25,6 +25,9 @@ use faun_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) use signature::{Bound, Signature, Type};
 use std::{borrow::Cow, iter::once, ops::Range, path::Path, rc::Rc};
+
+/// The most fields that a record can have.
+pub(crate) const MAX_FIELDS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(u32);
@@ -85,6 +88,61 @@ impl<'a> Constructor<'a> {
     }
 }
 
+/// The errors of all files that have the type `ERRORS`.
+#[derive(Clone, Default)]
+pub(crate) struct Tags<'a> {
+    /// The name of each and the types of its fields, as `Constructor` has them.
+    all: Vec<(&'a str, Cow<'a, [Ty]>)>,
+    types: Vec<Type>,
+    /// The names of errors without fields, which sets can have before `all` has them.
+    plain: FxHashSet<&'a str>,
+    /// The sets with parameters, such as `Fill(o) = [Full(o), Partial(o)]`.
+    generic: Vec<GenericSet<'a>>,
+}
+
+/// A set with parameters.
+#[derive(Clone)]
+struct GenericSet<'a> {
+    ty: Ty,
+    parameters: usize,
+    /// The name of each value and the types of its fields.
+    values: Vec<(&'a str, Vec<Type>)>,
+}
+
+impl<'a> Tags<'a> {
+    /// Add errors such as `Error(Late)` that no set has. A result whose errors aren't
+    /// written, as in `Result(a, _)`, can have them and others that have fields.
+    pub(crate) fn add_written(&mut self, source: &'a str, tokens: &[Token]) {
+        if self.all.is_empty() {
+            return;
+        }
+        for t in tokens.windows(4) {
+            if let [error, call, tag, end] = t
+                && (tag.kind, call.kind, end.kind) == (TypeIdent, CallParen, RParen)
+                && error.text(source) == standard::ty::ERROR
+            {
+                let tag = tag.text(source);
+                if self.all.iter().all(|t| !is_written(t.0, tag)) {
+                    self.all.push((tag, Cow::Borrowed(&[])));
+                }
+            }
+        }
+    }
+}
+
+/// The name of an error as the source writes it. One that has other fields than an
+/// earlier error with its name is called by a longer piece of the source.
+pub(crate) fn written_name(name: &str) -> &str {
+    let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
+    &name[..end.unwrap_or(name.len())]
+}
+
+/// Whether the source writes `tag` for the error called `name`.
+#[inline]
+pub(crate) fn is_written(name: &str, tag: &str) -> bool {
+    name.len() >= tag.len() && name.starts_with(tag) && written_name(name).len() == tag.len()
+}
+
 /// The types and constructors that a file can use from the library and imports.
 #[derive(Clone, Default)]
 pub(crate) struct Prelude<'a> {
@@ -101,8 +159,11 @@ pub(crate) struct Prelude<'a> {
     pub(crate) sets: Option<Rc<FxHashMap<&'a str, SetUse>>>,
     synonyms: Vec<(&'a str, Type)>,
     templates: Vec<(&'a str, usize, Type)>,
+    /// Imported sets of bounds.
+    constraints: Vec<(&'a str, Vec<Bound<'a>>, usize)>,
     errors: Vec<(&'a str, ErrorSet<'a>)>,
-    /// The types inside those of `synonyms` and `templates`.
+    pub(crate) tags: Tags<'a>,
+    /// The types inside those of `synonyms`, `templates` and `constraints`.
     signatures: Vec<Type>,
 }
 
@@ -111,16 +172,12 @@ impl<'a> Prelude<'a> {
     pub(crate) fn share(&mut self, from: &Index<'a>, name: &str, local: &'a str) -> Option<()> {
         if let Some(ty) = from.scalar(name) {
             self.types.push((local, ty, from.parameters(ty)));
-            if from.union == Some(ty) {
+            if ty == ERRORS {
                 self.share_errors(from, name, local);
                 // Its constructors need no import of their own.
-                let set = self.errors.last().map(|e| e.1.as_slice());
-                let named = |c: &&Constructor<'a>| {
-                    c.ty == ty && set.is_some_and(|s| s.iter().any(|t| t.0 == c.name))
-                };
-                let shared = from.constructors.iter().filter(named);
-                let shared = shared.map(|c| (c.name, ty, c.name));
-                self.constructors.extend(shared);
+                let set = self.errors.last().map_or(&[][..], |e| &e.1);
+                let set = set.iter().map(|t| (written_name(t.0), ty, t.0));
+                self.constructors.extend(set);
             } else if from.sets.contains(&ty) {
                 let shared = from.constructors.iter().filter(|c| c.ty == ty);
                 self.constructors
@@ -132,6 +189,12 @@ impl<'a> Prelude<'a> {
         } else if let Some(&(_, count, t)) = from.templates.iter().find(|s| s.0 == name) {
             let t = from.copy(t, &mut self.signatures);
             self.templates.push((local, count, t));
+        } else if let Some((_, bounds, count)) = from.constraints.iter().find(|c| c.0 == name) {
+            let mut bounds = bounds.clone();
+            for b in &mut bounds {
+                b.result = b.result.map(|t| from.copy(t, &mut self.signatures));
+            }
+            self.constraints.push((local, bounds, *count));
         } else {
             self.share_errors(from, name, local)?;
         }
@@ -152,21 +215,31 @@ impl<'a> Prelude<'a> {
             self.host = Some(local);
             return;
         }
-        let ty = if let Some(ty) = from.scalar(name) {
-            self.types.push((local, ty, from.parameters(ty)));
-            Some(ty)
-        } else if let Some(&(_, ty, count)) = self.types.iter().find(|t| t.0 == name) {
+        let ty = from.scalar(name);
+        if self.share(from, name, local).is_none()
+            && let Some(&(_, ty, count)) = self.types.iter().find(|t| t.0 == name)
+        {
             self.types.push((local, ty, count));
-            None
-        } else {
-            None
-        };
+        }
         for c in &from.constructors {
             if c.name == name {
                 self.constructors.push((local, c.ty, c.name));
             } else if open && Some(c.ty) == ty {
                 self.constructors.push((c.name, c.ty, c.name));
             }
+        }
+    }
+
+    /// A prelude for the files after the built-in types.
+    pub(crate) fn after(builtin: &Index<'a>) -> Self {
+        Self {
+            tags: Tags {
+                all: vec![],
+                types: builtin.signatures.clone(),
+                plain: FxHashSet::default(),
+                generic: vec![],
+            },
+            ..Self::default()
         }
     }
 
@@ -184,10 +257,43 @@ const BUILTIN_FIELDS: [Ty; 8] = {
     [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
 };
 
+/// What every error with the type `ERRORS` starts with.
+const ERROR: [(&str, Ty); 1] = [("", crate::check::U64)];
+
+/// The errors of a field that is a `Result` or a set of them.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct FieldErrors<'a> {
+    /// The type with the field, once it is known.
+    pub(crate) owner: Ty,
+    /// The name of the field and `NAMED_FIELD`, or that of its constructor and a position.
+    pub(crate) place: (&'a str, u32),
+    pub(crate) set: u32,
+}
+
+const fn is_function(ty: &ast::Type) -> bool {
+    matches!(ty, ast::Type::Function { .. })
+}
+
+/// Where the name of a type starts and how many parameters it has, if that is what
+/// comes last, as in `Tree(a)`.
+fn type_head(tokens: &[Token]) -> Option<(usize, usize)> {
+    let last = tokens.len().checked_sub(1)?;
+    let i = tokens
+        .iter()
+        .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
+    let parameters = tokens[i..].iter().filter(|t| t.kind == Ident).count();
+    let whole = i == last || tokens[last].kind == RParen && parameters > 0;
+    (tokens[i].kind == TypeIdent && whole).then_some((i, parameters))
+}
+
 /// The name of each error and how many fields it has.
 type ErrorSet<'a> = Vec<(&'a str, usize)>;
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "facts that don't exclude each other"
+)]
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
     pub(crate) prelude: Prelude<'a>,
@@ -205,6 +311,8 @@ pub(crate) struct Index<'a> {
     pub(crate) constructors: Vec<Constructor<'a>>,
     /// Types with parameters, and how many.
     pub(crate) generics: Vec<(Ty, usize)>,
+    /// The types of records whose fields use type variables.
+    pub(crate) shapes: Vec<Ty>,
     aliases: Vec<(&'a str, Ty)>,
     /// The types of sets such as `[Flag, Named(Str)]` that no `Result` names.
     pub(crate) sets: Vec<Ty>,
@@ -214,13 +322,17 @@ pub(crate) struct Index<'a> {
     templates: Vec<(&'a str, usize, Type)>,
     /// The sets of errors that signatures name, with how many fields each has.
     pub(crate) error_sets: Vec<ErrorSet<'a>>,
-    /// The type of every error from a set where one has fields.
-    pub(crate) union: Option<Ty>,
+    /// Whether some set has a type because one of its errors has fields.
+    pub(crate) union: bool,
     /// A bit for each error in those sets, once a function needs them.
     pub(crate) error_bits: std::cell::OnceCell<Vec<Option<u128>>>,
     /// The set of each argument or result in `signatures` that is a `Result`, or
     /// has one as its item or member.
     pub(crate) outcomes: Vec<(u32, u32)>,
+    /// The set of the value in each `Result([Data(Nat), End], _)` in `signatures`.
+    pub(crate) values: Vec<(u32, u32)>,
+    /// The set of each field that is a `Result` or a set.
+    pub(crate) fields: Vec<FieldErrors<'a>>,
     /// The type variables of each signature with a `where` clause.
     bounded: Vec<(u32, signature::Bounds<'a>)>,
     constraints: Vec<(&'a str, Vec<Bound<'a>>, usize)>,
@@ -233,9 +345,14 @@ pub(crate) struct Index<'a> {
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
+    /// The names of records whose types were read before their declarations.
+    early: Vec<&'a str>,
     pub(super) lambda_start: usize,
     /// The types of numbers by their place in the source, if inference found them.
     pub(crate) numbers: FxHashMap<u32, &'a str>,
+    /// The same for each `[]` and each value such as `Map.empty`, as a definition with
+    /// a signature.
+    pub(crate) empties: FxHashMap<u32, Def>,
     /// The definitions that return a number whose type each call decides.
     pub(crate) varied: FxHashSet<usize>,
     /// How many definitions, from the first, can have unchecked syntax.
@@ -259,10 +376,8 @@ const CASES: u8 = 2;
 const FAILS: u8 = 4;
 /// The signature leaves a type or a function to the caller.
 const NEEDS_CALLER: u8 = 8;
-/// An effect returns to its caller. Others end the program.
-const RETURNS: u8 = 16;
-/// The first parameter is the host, which `arity` leaves out.
-const HOST: u8 = 32;
+/// The result is `[]`, so a call never returns.
+const ENDS: u8 = 16;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -298,8 +413,8 @@ impl Def {
     pub(crate) const fn cases(self) -> bool {
         self.patterns & CASES != 0
     }
-    pub(crate) const fn returns(self) -> bool {
-        self.patterns & RETURNS != 0
+    pub(crate) const fn ends(self) -> bool {
+        self.patterns & ENDS != 0
     }
 
     const fn extend(&mut self, clause: Self) {
@@ -326,14 +441,6 @@ impl Def {
     }
     pub(crate) fn arity(self) -> usize {
         usize::from(self.arity)
-    }
-    /// Whether the first parameter is the host.
-    pub(crate) const fn effect(self) -> bool {
-        self.patterns & HOST != 0
-    }
-    /// The number of parameters with the host.
-    pub(crate) fn parameters(self) -> usize {
-        self.arity() + usize::from(self.effect())
     }
 }
 
@@ -392,10 +499,48 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
     Some(file)
 }
 
+/// In place of a position, for a field with a name of its own.
+pub(crate) const NAMED_FIELD: u32 = u32::MAX;
+
 struct Batch<'a, 'm> {
     tree: &'m ast::Tree,
     vars: Vec<&'a str>,
     callbacks: Vec<Option<bool>>,
+    /// Aliases of functions, such as `Step = Nat -> Nat`.
+    functions: Vec<(&'a str, ast::TypeId)>,
+}
+
+impl Batch<'_, '_> {
+    /// The signature `f : Step` with the parameters and the result of `Step`.
+    fn spelled_out(&self, source: &str, mut sig: SignatureDecl) -> SignatureDecl {
+        if sig.ty.arrow.is_none()
+            && let ast::Type::Function {
+                parameters, result, ..
+            } = self.tree[named_function(self.tree, &self.functions, source, sig.ty.result)]
+        {
+            (sig.ty.parameters, sig.ty.result) = (parameters, result);
+        }
+        sig
+    }
+}
+
+/// The function that a type names, or the type itself.
+fn named_function(
+    tree: &ast::Tree,
+    functions: &[(&str, ast::TypeId)],
+    source: &str,
+    id: ast::TypeId,
+) -> ast::TypeId {
+    if !functions.is_empty()
+        && let ast::Type::Named {
+            name, arguments, ..
+        } = tree[id]
+        && tree[arguments].is_empty()
+        && let Some(f) = functions.iter().find(|f| f.0 == name.text(source))
+    {
+        return f.1;
+    }
+    id
 }
 
 #[derive(Default)]
@@ -488,31 +633,59 @@ fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
 
 #[derive(Default, Clone)]
 pub(crate) struct SetUse {
+    /// Whether a `Result` has this set or this name as its error, or more than one set
+    /// has this name. Those sets share the type `ERRORS`, so that a value can go from one
+    /// to another.
     error: bool,
+    /// Whether a declared set has this name.
+    listed: bool,
     mentions: usize,
+}
+
+/// What the parentheses or brackets around a name are for.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Result,
+    Errors,
+    /// The names in `Speed = [Fast, Slow]`.
+    Set,
+    Other,
 }
 
 impl<'a> Prelude<'a> {
     /// `Result(Str, Problem)` makes `Problem` an error set. A constructor that
-    /// only makes errors has one mention outside those calls, its declaration.
+    /// only makes errors has one mention outside those calls, its declaration, and
+    /// needs no fields unless they are `whole`.
     #[cold]
-    pub(crate) fn note_sets(&mut self, source: &'a str, tokens: &[Token]) {
+    pub(crate) fn note_sets(&mut self, source: &'a str, tokens: &[Token], whole: bool) {
         let uses = Rc::make_mut(self.sets.get_or_insert_default());
         let mut depths = Vec::new();
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
-                CallParen => depths.push(tokens[i - 1].text(source) == "Result"),
-                LParen => depths.push(false),
-                RParen => {
+                CallParen if tokens[i - 1].text(source) == "Result" => depths.push(Place::Result),
+                // The errors in `Result(Nat, [Late, Early])`.
+                LBracket if depths.last() == Some(&Place::Result) => depths.push(Place::Errors),
+                LBracket
+                    if i > 1 && (tokens[i - 1].kind, tokens[i - 2].kind) == (Eq, TypeIdent) =>
+                {
+                    depths.push(Place::Set);
+                }
+                CallParen | LParen | LBracket => depths.push(Place::Other),
+                RParen | RBracket => {
                     depths.pop();
                 }
                 TypeIdent => {
                     let usage = uses.entry(t.text(source)).or_default();
-                    if tokens[i + 1].kind == RParen && depths.last() == Some(&true) {
+                    let place = depths.last().copied().unwrap_or(Place::Other);
+                    if tokens[i + 1].kind == RParen && place == Place::Result {
                         usage.error = true;
-                    } else if !makes_error(&tokens[..i], source) {
-                        usage.mentions += 1;
+                        continue;
                     }
+                    let made = makes_error(&tokens[..i], source);
+                    let listed = place == Place::Set;
+                    usage.error |= place == Place::Errors || made || listed && usage.listed;
+                    usage.listed |= listed;
+                    usage.mentions += if whole { 2 } else { usize::from(!made) };
                 }
                 _ => {}
             }
@@ -556,6 +729,7 @@ impl<'a> Index<'a> {
             defs: Vec::with_capacity(tokens.len() / 16),
             synonyms: prelude.synonyms.clone(),
             templates: prelude.templates.clone(),
+            constraints: prelude.constraints.clone(),
             errors: prelude.errors.iter().map(|e| e.0).zip(0..).collect(),
             error_sets: prelude.errors.iter().map(|e| e.1.clone()).collect(),
             signatures: prelude.signatures.clone(),
@@ -670,12 +844,14 @@ impl<'a> Index<'a> {
         else {
             return None;
         };
-        (fields.len() <= 14).then_some(())?;
+        (fields.len() <= MAX_FIELDS).then_some(())?;
         tree[fields]
             .iter()
             .map(|field| {
                 let ty = self.schema(tree, field.ty, ast::Run::default())?;
-                Some((field.name.text(self.source), ty))
+                let name = field.name.text(self.source);
+                self.field_errors(tree, field.ty, (name, NAMED_FIELD));
+                Some((name, ty))
             })
             .collect()
     }
@@ -683,30 +859,24 @@ impl<'a> Index<'a> {
     // Name every type before reading fields, because types can refer to each other.
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
         // `Tree(a) : [` or `Age : Nat`. A set such as `Speed = [Slow, Fast]`
-        // has a type of its own unless a `Result` uses it for errors.
-        let sum = |colon: usize| {
-            let head = &tokens[..colon];
-            let i = head
-                .iter()
-                .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
-            let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
-            let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
-            (head[i].kind == TypeIdent && whole).then_some((i, parameters))
-        };
+        // has a type of its own unless a `Result` uses it for errors, and so
+        // does a set or a record with parameters, such as `Edge(w) = {to: Nat, weight: w}`.
+        let sum = |colon: usize| type_head(&tokens[..colon]);
         let mut start = 0;
         for body in skip.iter().chain(once(&(tokens.len()..0))) {
             for i in start..body.start {
                 let (at, parameters) = match tokens[i].kind {
                     Colon if let Some((at, count)) = sum(i) => (at, Some(count)),
-                    Eq if i > start
-                        && tokens[i - 1].kind == TypeIdent
-                        && tokens[i + 1].kind == LBracket
-                        && tokens[i + 2].kind == TypeIdent
-                        && let Some(uses) = &self.prelude.sets
-                        && !uses[tokens[i - 1].text(self.source)].error =>
-                    {
-                        (i - 1, None)
-                    }
+                    Eq if i > start => match tokens[i - 1].kind {
+                        RParen
+                            if matches!(tokens[i + 1].kind, LBracket | LBrace)
+                                && let Some((at, count)) = sum(i) =>
+                        {
+                            (at, Some(count))
+                        }
+                        TypeIdent if self.is_plain_set(&tokens[i - 1..]) => (i - 1, None),
+                        _ => continue,
+                    },
                     _ => continue,
                 };
                 let name = tokens[at].text(self.source);
@@ -717,13 +887,42 @@ impl<'a> Index<'a> {
                 let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
                 match parameters {
                     Some(0) => (),
-                    Some(n) => self.generics.push((ty, n)),
+                    Some(n) => {
+                        self.generics.push((ty, n));
+                        if tokens[i].kind == Eq && tokens[i + 1].kind == LBracket {
+                            self.sets.push(ty);
+                        }
+                    }
                     None => self.sets.push(ty),
                 }
             }
             start = body.end;
         }
         Ok(())
+    }
+
+    /// Whether these tokens declare a set whose values aren't errors.
+    fn is_plain_set(&self, tokens: &[Token]) -> bool {
+        tokens[2].kind == LBracket
+            && tokens[3].kind == TypeIdent
+            && self.prelude.sets.as_ref().is_some_and(|uses| {
+                !uses[tokens[0].text(self.source)].error && !self.lists_errors(&tokens[3..], uses)
+            })
+    }
+
+    /// Whether one of the values of a set is an error elsewhere.
+    fn lists_errors(&self, tokens: &[Token], uses: &FxHashMap<&str, SetUse>) -> bool {
+        let mut depth = 0;
+        for t in tokens {
+            match t.kind {
+                TypeIdent if depth == 0 && uses[t.text(self.source)].error => return true,
+                CallParen | LParen | LBracket | LBrace => depth += 1,
+                RBracket if depth == 0 => break,
+                RParen | RBracket | RBrace => depth -= 1,
+                _ => {}
+            }
+        }
+        false
     }
 
     // Leave out a type with an unsupported field until something uses it.
@@ -734,22 +933,20 @@ impl<'a> Index<'a> {
             DataRepresentation::Sum(all) => narrow(tree[all].len()),
             DataRepresentation::Wrapper(_) => 1,
         };
-        let mut constructors = Vec::new();
-        let mut add = |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names| {
-            let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
-            let fields = fields.collect::<Option<Vec<_>>>()?;
-            (fields.len() <= 100).then_some(())?;
-            constructors.push(Constructor {
-                name: name.text(self.source),
-                start: name.0.start,
-                ty,
-                index: narrow(constructors.len()),
-                variants,
-                fields: fields.into(),
-                names,
-            });
-            Some(())
-        };
+        let (mut constructors, noted) = (Vec::new(), self.fields.len());
+        let mut add =
+            |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names: Vec<&'a str>| {
+                constructors.push(Constructor {
+                    name: name.text(file.source),
+                    start: name.0.start,
+                    ty,
+                    index: narrow(constructors.len()),
+                    variants,
+                    fields: file.constructor_fields(tree, (d, name), types, &names)?,
+                    names,
+                });
+                Some(())
+            };
         match d.representation {
             DataRepresentation::Sum(all) => {
                 for c in &tree[all] {
@@ -767,7 +964,29 @@ impl<'a> Index<'a> {
             },
         }
         self.constructors.extend(constructors);
+        self.own_fields(noted, ty);
         Some(ty)
+    }
+
+    /// The types of the fields of the constructor `name`. Note which errors they can hold.
+    fn constructor_fields(
+        &mut self,
+        tree: &ast::Tree,
+        (d, name): (ast::DataDecl, ast::Name),
+        types: &[ast::TypeId],
+        names: &[&'a str],
+    ) -> Option<Cow<'a, [Ty]>> {
+        let fields = types.iter().map(|&t| self.schema(tree, t, d.params));
+        let fields = fields.collect::<Option<Vec<_>>>()?;
+        (fields.len() <= 100).then_some(())?;
+        for (i, &t) in types.iter().enumerate() {
+            let place = match names.get(i) {
+                Some(&name) => (name, NAMED_FIELD),
+                None => (name.text(self.source), narrow(i)),
+            };
+            self.field_errors(tree, t, place);
+        }
+        Some(fields.into())
     }
 
     /// The type of errors such as `[Missing, Malformed(Nat)]`, if one has fields.
@@ -783,32 +1002,271 @@ impl<'a> Index<'a> {
         };
         let tags = &tree[constructors];
         tags.iter().any(|c| !c.fields.is_empty()).then_some(())?;
-        if self.union.is_none() {
-            self.union = Some(self.layout(vec![("", crate::check::U64)], true)?);
-        }
-        let ty = self.union?;
+        let mut all = Vec::with_capacity(tags.len());
         for tag in tags {
-            let name = tag.name.text(self.source);
             let fields = tree[tag.fields].iter();
             let fields = fields.map(|&t| self.schema(tree, t, ast::Run::default()));
-            let fields = fields.collect::<Option<Vec<_>>>()?;
-            let known = self.constructors.iter().filter(|c| c.ty == ty);
-            if let Some(c) = known.clone().find(|c| c.name == name) {
-                (*c.fields == *fields).then_some(())?;
-                continue;
+            let fields = fields.collect::<Option<_>>()?;
+            all.push((tag.name.text(self.source), fields));
+        }
+        let ty = self.union_of(all);
+        for tag in tags {
+            let noted = self.fields.len();
+            let name = self.error_name(tree, tag.name.text(self.source), &tree[tag.fields]);
+            for (i, &t) in tree[tag.fields].iter().enumerate() {
+                self.field_errors(tree, t, (name, narrow(i)));
             }
-            let index = narrow(known.count());
-            self.constructors.push(Constructor {
-                name,
-                start: 0,
-                ty,
-                index,
-                variants: 0,
-                fields: fields.into(),
-                names: vec![],
-            });
+            self.own_fields(noted, ty);
         }
         Some(ty)
+    }
+
+    /// Say that `ty` has the fields that were noted since there were `first` of them.
+    fn own_fields(&mut self, first: usize, ty: Ty) {
+        for mut field in self.fields.split_off(first) {
+            if field.owner == 0 {
+                field.owner = ty;
+            }
+            if !self.fields.contains(&field) {
+                self.fields.push(field);
+            }
+        }
+    }
+
+    /// The type of values such as `Fast` in `[Fast, Slow]`, which only have names. They
+    /// can be errors as well.
+    fn plain_set(&mut self, set: u32) -> Option<Ty> {
+        let set = self.error_sets[wide(set)].iter();
+        let all = set.map(|&(name, fields)| (fields == 0).then_some((written_name(name), vec![])));
+        let all = all.collect::<Option<_>>()?;
+        Some(self.union_of(all))
+    }
+
+    fn union_of(&mut self, tags: Vec<(&'a str, Vec<Ty>)>) -> Ty {
+        self.union = true;
+        self.error_values = true;
+        for (name, fields) in tags {
+            self.shared_error(name, fields);
+        }
+        ERRORS
+    }
+
+    /// The name of an error in the type `ERRORS`, which this adds unless it is there.
+    fn shared_error(&mut self, name: &'a str, fields: Vec<Ty>) -> &'a str {
+        let own = self.constructors.iter().filter(|c| c.ty == ERRORS);
+        let earlier = &self.prelude.tags;
+        let known = own.clone().find(|c| {
+            is_written(c.name, name) && self.same_fields(&self.signatures, &c.fields, &fields)
+        });
+        if let Some(c) = known {
+            return c.name;
+        }
+        let known = earlier
+            .all
+            .iter()
+            .find(|t| is_written(t.0, name) && self.same_fields(&earlier.types, &t.1, &fields));
+        if let Some(&(known, _)) = known {
+            let shared = (name, ERRORS, known);
+            if !self.prelude.constructors.contains(&shared) {
+                self.prelude.constructors.push(shared);
+            }
+            return known;
+        }
+        let has_fields = !fields.is_empty();
+        let taken = |name: &str| {
+            own.clone().any(|c| c.name == name)
+                || earlier.all.iter().any(|t| t.0 == name)
+                || has_fields && self.is_plain(name)
+        };
+        let name = self.unused_name(name, taken);
+        let index = narrow(earlier.all.len() + own.count());
+        self.constructors.push(Constructor {
+            name,
+            start: 0,
+            ty: ERRORS,
+            index,
+            variants: 0,
+            fields: fields.into(),
+            names: vec![],
+        });
+        name
+    }
+
+    /// Whether a set has an error without fields that is called `name`.
+    fn is_plain(&self, name: &str) -> bool {
+        self.prelude.tags.plain.contains(name)
+            || standard::TAGS.iter().any(|t| t.0 == name)
+            || self.error_sets.iter().flatten().any(|&t| t == (name, 0))
+    }
+
+    /// The source from `name` on, up to where nothing else has that name.
+    fn unused_name(&self, name: &'a str, taken: impl Fn(&str) -> bool) -> &'a str {
+        if !taken(name) {
+            return name;
+        }
+        let start = name
+            .as_ptr()
+            .addr()
+            .checked_sub(self.source.as_ptr().addr());
+        let Some(rest) = start.and_then(|start| self.source.get(start..)) else {
+            return name;
+        };
+        let ends = rest.char_indices().map(|(i, _)| i).skip(name.len() + 1);
+        let mut longer = ends.map(|end| &rest[..end]);
+        longer.find(|name| !taken(name)).unwrap_or(rest)
+    }
+
+    /// A set with parameters whose types are in `types`.
+    fn generic_set(&self, ty: Ty, parameters: usize, types: &mut Vec<Type>) -> GenericSet<'a> {
+        let mut field = |&t: &Ty| match u16::try_from(t) {
+            Ok(t) if Ty::from(t) < SCHEMA => Type::Data(t),
+            _ => self.copy(self.schema_type(t), types),
+        };
+        let all = self.constructors.iter().filter(|c| c.ty == ty);
+        GenericSet {
+            ty,
+            parameters,
+            values: all
+                .map(|c| (c.name, c.fields.iter().map(&mut field).collect()))
+                .collect(),
+        }
+    }
+
+    /// The type of a set such as `[Full(Nat), Partial(Nat)]` with the values of a
+    /// declared set that `tags` or this file has.
+    fn declared_set(
+        &mut self,
+        tree: &ast::Tree,
+        id: ast::TypeId,
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        let ast::Type::Variants {
+            constructors,
+            open: false,
+            ..
+        } = tree[id]
+        else {
+            return None;
+        };
+        let tags = &tree[constructors];
+        let text = self.source;
+        let named = |set: &GenericSet<'_>| {
+            let mut names = tags.iter().map(|c| c.name.text(text));
+            set.values.len() == tags.len() && names.all(|n| set.values.iter().any(|v| v.0 == n))
+        };
+        let mut types = Vec::new();
+        let own = self.generics.iter().filter(|g| self.sets.contains(&g.0));
+        let mut own = own.map(|g| self.generic_set(g.0, g.1, &mut types));
+        let set = own.find(named);
+        let set = set.or_else(|| {
+            types.clone_from(&self.prelude.tags.types);
+            self.prelude.tags.generic.iter().find(|s| named(s)).cloned()
+        })?;
+        let mut args = vec![None; set.parameters];
+        for tag in tags {
+            let name = tag.name.text(self.source);
+            let (_, fields) = set.values.iter().find(|v| v.0 == name)?;
+            (fields.len() == tag.fields.len()).then_some(())?;
+            for (&field, &id) in fields.iter().zip(&tree[tag.fields]) {
+                let written = self.atom(tree, id, vars)?;
+                self.bind((&types, field), written, &mut args)
+                    .then_some(())?;
+            }
+        }
+        self.name_values(&set);
+        let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+        if args.is_empty() {
+            return Some(Type::Data(set.ty.try_into().ok()?));
+        }
+        self.apply(set.ty, &args)
+    }
+
+    /// Let this file name the values of a set that another one declares.
+    fn name_values(&mut self, set: &GenericSet<'a>) {
+        if self.constructors.iter().any(|c| c.ty == set.ty) {
+            return;
+        }
+        for &(name, _) in &set.values {
+            let shared = (name, set.ty, name);
+            if !self.prelude.constructors.contains(&shared) {
+                self.prelude.constructors.push(shared);
+            }
+        }
+    }
+
+    /// Let the signatures that inference writes for other files have the values of the
+    /// sets that this one declares, whose names those files may not import.
+    pub(crate) fn share_sets(&self, shared: &mut Tags<'a>) {
+        for &ty in &self.sets {
+            if self.generics.iter().all(|g| g.0 != ty) {
+                let set = self.generic_set(ty, 0, &mut shared.types);
+                shared.generic.push(set);
+            }
+        }
+    }
+
+    /// Whether the fields `a`, whose types are in `types`, are like those of this file.
+    fn same_fields(&self, types: &[Type], a: &[Ty], b: &[Ty]) -> bool {
+        let same = |(&a, &b): (&Ty, &Ty)| {
+            if a.min(b) < SCHEMA {
+                return a == b;
+            }
+            let [a, b] = [a, b].map(|t| wide(t & !SCHEMA));
+            self.same_type((types, types[a]), self.signatures[b])
+        };
+        a.len() == b.len() && a.iter().zip(b).all(same)
+    }
+
+    /// Let later files use the errors that this one adds.
+    pub(crate) fn share_errors(&mut self, shared: &mut Tags<'a>) {
+        for &(ty, parameters) in &self.generics {
+            if self.sets.contains(&ty) && shared.generic.iter().all(|s| s.ty != ty) {
+                shared
+                    .generic
+                    .push(self.generic_set(ty, parameters, &mut shared.types));
+            }
+        }
+        let names = self.error_sets.iter().flatten().filter(|t| t.1 == 0);
+        shared.plain.extend(names.map(|t| t.0));
+        if self.constructors.iter().all(|c| c.ty != ERRORS) {
+            return;
+        }
+        let (tags, own): (Vec<_>, _) = std::mem::take(&mut self.constructors)
+            .into_iter()
+            .partition(|c| c.ty == ERRORS);
+        self.constructors = own;
+        for tag in tags {
+            let mut field = |&t: &Ty| {
+                if t < SCHEMA {
+                    return t;
+                }
+                let t = self.copy(self.schema_type(t), &mut shared.types);
+                shared.types.push(t);
+                SCHEMA | narrow(shared.types.len() - 1)
+            };
+            let fields = tag.fields.iter().map(&mut field).collect();
+            shared.all.push((tag.name, fields));
+            let own = (written_name(tag.name), ERRORS, tag.name);
+            self.prelude.constructors.push(own);
+        }
+    }
+
+    /// Take the errors that every file has added.
+    pub(crate) fn declare_errors(&mut self, shared: Tags<'a>) {
+        self.constructors.retain(|c| c.ty != ERRORS);
+        let tags = shared.all.iter().cloned().zip(0..);
+        self.constructors
+            .extend(tags.map(|((name, fields), index)| Constructor {
+                name,
+                start: 0,
+                ty: ERRORS,
+                index,
+                variants: 0,
+                fields,
+                names: vec![],
+            }));
+        self.signatures.clone_from(&shared.types);
+        self.prelude.tags = shared;
     }
 
     // Named wrappers have distinct layouts, even when their fields match.
@@ -850,7 +1308,7 @@ impl<'a> Index<'a> {
             return Some(ty);
         }
         drop(layouts);
-        (new < TUPLES).then_some(())?;
+        (new < ERRORS).then_some(())?;
         self.records.push(fields);
         Some(new)
     }
@@ -948,7 +1406,7 @@ impl<'a> Index<'a> {
             let known = self.layouts().any(|(_, l)| {
                 l.len() == fields.len() && l.iter().all(|a| fields.iter().any(|b| a.0 == b.0))
             });
-            if !known && self.record_base + narrow(self.records.len()) < TUPLES {
+            if !known && self.record_base + narrow(self.records.len()) < ERRORS {
                 self.records.push(fields.clone());
             }
         }
@@ -977,10 +1435,17 @@ impl<'a> Index<'a> {
 
     fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
         let tree = &module.tree;
+        let functions = module.items.iter().filter_map(|item| match item {
+            Item::Alias(a) if a.params.is_empty() && is_function(&tree[a.ty]) => {
+                Some((a.name.text(self.source), a.ty))
+            }
+            _ => None,
+        });
         let mut batch = Batch {
             tree,
             vars: vec![],
             callbacks: vec![],
+            functions: functions.collect(),
         };
         let mut continues = false;
         let mut items = module.items.iter();
@@ -991,6 +1456,7 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 Item::Signature(sig) => {
+                    let sig = &batch.spelled_out(self.source, *sig);
                     if !self.attach_signature(&mut batch, *sig)? {
                         let Some(Item::Clause(c)) = items.next() else {
                             return Err(self.at(sig.span, "signature without a definition"));
@@ -1048,7 +1514,8 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
+    /// Check that the type of an alias has each of its parameters.
+    fn uses_parameters(&self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
         for &param in &tree[a.params] {
             let body = tree[a.ty].span();
             let start = self.tokens.partition_point(|t| t.start < body.start);
@@ -1063,13 +1530,18 @@ impl<'a> Index<'a> {
                 return Err(self.at(param.0, "unused alias parameter"));
             }
         }
+        Ok(())
+    }
+
+    fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
+        self.uses_parameters(tree, a)?;
         let name = a.name.text(self.source);
         if let ast::Type::Variants {
             constructors,
             open: false,
             ..
         } = tree[a.ty]
-            && self.scalar(name).is_some_and(|ty| self.sets.contains(&ty))
+            && (!a.params.is_empty() || self.scalar(name).is_some_and(|ty| self.sets.contains(&ty)))
         {
             let representation = DataRepresentation::Sum(constructors);
             self.sum(
@@ -1084,7 +1556,62 @@ impl<'a> Index<'a> {
             );
             return Ok(());
         }
+        if let ast::Type::Record {
+            fields,
+            open: false,
+            ..
+        } = tree[a.ty]
+            && !a.params.is_empty()
+        {
+            let types: Vec<_> = tree[fields].iter().map(|f| f.ty).collect();
+            let types = types.iter().map(|&t| self.schema(tree, t, a.params));
+            let types = types.collect();
+            if let (Some(ty), Some(types)) = (self.scalar(name), types) {
+                self.add_shape(ty, tree[fields].iter().map(|f| f.name), types);
+            }
+            return Ok(());
+        }
         self.define_alias(tree, a)
+    }
+
+    /// Give the type `ty` to records with these fields, some of which use its
+    /// parameters. A literal finds the type by the names.
+    fn add_shape(&mut self, ty: Ty, names: impl Iterator<Item = ast::Name>, fields: Vec<Ty>) {
+        let names = names.map(|n| n.text(self.source)).collect();
+        self.constructors.push(Constructor {
+            fields: fields.into(),
+            names,
+            ..Constructor::record(ty, 0, vec![])
+        });
+        self.shapes.push(ty);
+    }
+
+    /// Read an alias such as `Size = {width: Nat}` that the file declares further on.
+    fn read_ahead(&mut self, name: &'a str) -> Option<()> {
+        (!self.early.contains(&name)).then_some(())?;
+        self.early.push(name);
+        let start = self.tokens.windows(3).position(|t| {
+            t[1].kind == Eq
+                && matches!(t[2].kind, LBrace | LBracket | TypeIdent | LParen)
+                && t[0].kind == TypeIdent
+                && t[0].text(self.source) == name
+        })?;
+        let mut depth = 0_usize;
+        let rest = &self.tokens[start + 2..];
+        let last = rest.windows(2).position(|t| {
+            let (t, next) = (t[0], t[1]);
+            depth += usize::from(matches!(t.kind, LBrace | LParen | CallParen | LBracket));
+            depth -= usize::from(matches!(t.kind, RBrace | RParen | RBracket));
+            depth == 0 && next.kind != CallParen
+        })?;
+        let end = start + 2 + last;
+        let mut item = self.tokens[start..=end].to_vec();
+        item.push(*self.tokens.last()?);
+        let (module, _) = faun_syntax::parse_tokens(self.source, item).ok()?;
+        match module.items.first() {
+            Some(Item::Alias(a)) => self.add_alias(&module.tree, *a).ok(),
+            _ => None,
+        }
     }
 
     fn define_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
@@ -1156,6 +1683,7 @@ impl<'a> Index<'a> {
             tree: &module.tree,
             vars: vec![],
             callbacks: vec![],
+            functions: vec![],
         };
         let mut d = self.defs[def];
         let records = self.records.len();
@@ -1169,6 +1697,29 @@ impl<'a> Index<'a> {
             if !self.numbers.is_empty() {
                 self.name_variables(d.signature, batch.vars);
             }
+        }
+    }
+
+    /// Give an empty value the type that inference found.
+    pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str) {
+        let mut def = Def::new(0, 0, 0);
+        let Ok(module) = faun_syntax::parse(text) else {
+            return;
+        };
+        let Some(&Item::Signature(sig)) = module.items.first() else {
+            return;
+        };
+        let mut batch = Batch {
+            tree: &module.tree,
+            vars: vec![],
+            callbacks: vec![],
+            functions: vec![],
+        };
+        let source = std::mem::replace(&mut self.source, text);
+        let signed = self.sign(&mut def, &mut batch, sig);
+        self.source = source;
+        if signed.is_ok() && def.signature != u32::MAX {
+            self.empties.insert(at, def);
         }
     }
 
@@ -1241,11 +1792,13 @@ impl<'a> Index<'a> {
     /// Fill in the fields of a declared record, or forget it if a field isn't supported.
     fn wrapped(&mut self, tree: &ast::Tree, name: &str, t: ast::TypeId) -> Option<Ty> {
         let at = self.aliases.iter().position(|a| a.0 == name)?;
+        let noted = self.fields.len();
         let Some(fields) = self.record_fields(tree, t) else {
             self.aliases.remove(at);
             return None;
         };
         let ty = self.aliases[at].1;
+        self.own_fields(noted, ty);
         self.records[wide(ty - self.record_base)] = fields;
         Some(ty)
     }
@@ -1396,15 +1949,17 @@ impl<'a> Index<'a> {
         let (end, ok) = (tokens.len() - 1, tokens.len() - 8);
         let defs = (0..methods).map(|i| Def::new(i, i, 2));
         let lambdas = [Def::new(methods, ok - 1, 2), Def::new(ok, end, 1)];
-        let tuples =
-            (0..=BUILTIN_FIELDS.len()).map(|n| Constructor::record(TUPLES + narrow(n), n, vec![]));
+        let tuples = (0..=BUILTIN_FIELDS.len()).map(|n| (TUPLES + narrow(n), n));
+        let tuples = tuples.chain([(PAIR, 2)]);
+        let tuples = tuples.map(|(t, n)| Constructor::record(t, n, vec![]));
         Self {
             library: true,
             source,
             tokens: tokens.into(),
             defs: defs.chain(lambdas).collect(),
             lambda_start: methods,
-            record_base: TUPLES,
+            record_base: ERRORS,
+            records: vec![ERROR.to_vec()],
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
             constructors: tuples.collect(),
             ..Self::default()
@@ -1482,6 +2037,7 @@ impl<'a> Index<'a> {
             for &arg in &tree[args] {
                 if let Name(name) | Member(_, name) = tree[tree.bare(arg)].kind
                     && name.is_effect(self.source)
+                    && !self.library
                 {
                     return Err(self.at(name.0, "a pure function cannot take an effect"));
                 }
@@ -1521,6 +2077,7 @@ impl<'a> Index<'a> {
         );
         if let Some(i) = effect
             && !clause.name.is_effect(self.source)
+            && !self.library
         {
             return Err(self.error(i, "effect in a pure function"));
         }
@@ -1593,7 +2150,7 @@ impl<'a> Index<'a> {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name
             {
                 let more = continues || scan && (prev.matched() || prev.cases());
-                if signature.is_some() || prev.parameters() != d.arity() || !more {
+                if signature.is_some() || prev.arity() != d.arity() || !more {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
                 prev.extend(d);

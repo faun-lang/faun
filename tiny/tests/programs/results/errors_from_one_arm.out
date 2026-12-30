@@ -1,0 +1,5 @@
+> no arguments
+Ok(8) Error("a") Ok(9)
+Ok(1) Ok(4) Ok(6) Error("n8")
+Error("x")
+Ok(5)

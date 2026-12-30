@@ -1,0 +1,5 @@
+> no arguments
+ok 6 3 5 v
+err TooMany v
+wait 5
+err Other(3) v

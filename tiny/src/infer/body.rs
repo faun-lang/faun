@@ -232,7 +232,7 @@ impl<'a> Infer<'a> {
     ) {
         let (tree, source) = (self.body.tree, self.body.source);
         let qualifier = qualifier.map(|q| q.text(source));
-        let name = name.text(source);
+        let (at, name) = (name.0.start, name.text(source));
         let types = if let Some((ty, types)) = self.constructor(qualifier, name) {
             self.equate(t, ty);
             types
@@ -241,6 +241,7 @@ impl<'a> Infer<'a> {
             let tags = self.tag(name, &types);
             self.equate(t, tags);
             self.body.tested.push(t);
+            self.defs[self.body.def].empties.push((at, t));
             types
         };
         if types.len() != tree[fields].len() {
@@ -253,7 +254,16 @@ impl<'a> Infer<'a> {
 
     /// A match without a pattern for any value covers every tag there is.
     fn close(&mut self, (tested, any): (usize, usize)) {
-        let any = self.body.any.split_off(any);
+        let mut any = self.body.any.split_off(any);
+        let mut next = 0;
+        while let Some(&t) = any.get(next) {
+            // A pattern for any tuple is one for any of its members.
+            next += 1;
+            let t = self.terms.find(t);
+            if let Term::Apply(Head::Tuple, members) = self.terms.get(t) {
+                any.extend_from_slice(&self.terms[members]);
+            }
+        }
         for set in self.body.tested.split_off(tested) {
             let root = self.terms.find(set);
             if any.iter().any(|&t| self.terms.find(t) == root) {
@@ -488,6 +498,17 @@ impl<'a> Infer<'a> {
             ExprKind::Number(_) | ExprKind::Binary { .. }
         ) {
             self.body.numbers.push((id, t));
+        }
+        let ast::Expr { kind, span } = self.body.tree[id];
+        let empty = match kind {
+            ExprKind::List(items, None) => items.is_empty(),
+            ExprKind::Member(..) => {
+                self.body.source[crate::wide(span.start)..].starts_with(char::is_uppercase)
+            }
+            _ => false,
+        };
+        if empty {
+            self.defs[self.body.def].empties.push((span.start, t));
         }
         self.body.at = outer;
         t
@@ -819,12 +840,30 @@ impl<'a> Infer<'a> {
         self.method_of(of, name, args)
     }
 
+    /// The errors of a declared set, to which what a function returns can add others.
+    fn more_errors(&mut self, error: T) -> T {
+        let Term::Tags(..) = self.terms.get(error) else {
+            return error;
+        };
+        let (tags, rest) = self.terms.row(error);
+        if self.body.signed || rest != Terms::CLOSED || tags.is_empty() {
+            return error;
+        }
+        let rest = self.fresh();
+        self.terms.tags(&tags, rest)
+    }
+
     /// The value in `r?`. The body returns the error.
     fn attempt(&mut self, value: ExprId) -> T {
         let t = self.expr(value);
         let (ok, error) = (self.fresh(), self.fresh());
         let result = self.library(ty::RESULT, &[ok, error]);
         self.equate(t, result);
+        if self.body.signed && self.terms.variable(error).is_some() {
+            // What the methods of the arguments return can decide the error.
+            self.solve();
+        }
+        let error = self.more_errors(error);
         let other = self.fresh();
         let returned = self.library(ty::RESULT, &[other, error]);
         self.flow(returned, self.body.result);

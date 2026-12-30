@@ -198,7 +198,12 @@ impl<'a> Terms<'a> {
     pub(super) fn row(&self, mut t: T) -> (Vec<Field<'a>>, T) {
         let mut all = Vec::new();
         while let Term::Record(row, rest) | Term::Tags(row, rest) = self.get(t) {
-            all.extend_from_slice(&self.fields[row.range()]);
+            for &field in &self.fields[row.range()] {
+                // A library function and the one it takes can return the same error.
+                if all.iter().all(|f: &Field<'_>| f.0 != field.0) {
+                    all.push(field);
+                }
+            }
             t = rest;
         }
         (all, self.find(t))

@@ -1,0 +1,5 @@
+> no arguments
+one
+two
+seen Ok(7)
+Ok(("read", 2)) 7

@@ -1,0 +1,17 @@
+P = [Bad(Nat), Late, TimedOut, Stopped]
+run : ({} -> Result(a, e)) -> Result(a, e)
+run(g) -> g({})
+one : Nat -> Result(Nat, P)
+one(n) -> (
+  m = run(|_| (
+    k = f(n)?
+    Ok(k + 1)
+  ))?
+  if m == 3 then Error(Bad(m)) else Ok(m)
+)
+f : Nat -> Result(Nat, [Stopped])
+f(n) -> if n == 7 then Error(Stopped) else Ok(n)
+main!(host) -> (
+  host.println!("${one(2)} ${one(7)}")
+  host.exit!(0)
+)

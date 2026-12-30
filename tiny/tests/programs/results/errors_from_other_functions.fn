@@ -1,0 +1,16 @@
+a : Nat -> Result(Nat, [Late, Bad])
+a(n) -> if n == 0 then Error(Late) else Ok(n)
+b : Nat -> Result(Nat, _)
+b(n) -> a(n) is (
+  Ok(m) then Ok(m + 1)
+  Error(Bad) then Ok(0)
+  Error(e) then Error(e)?
+)
+c : Nat -> Result(Nat, _)
+c(n) -> (
+  if n > 3 then Error(Late)? else Ok(n)
+)
+main!(host) -> (
+  host.println!("${b(0)} ${b(1)} ${c(1)} ${c(5)}")
+  host.exit!(0)
+)

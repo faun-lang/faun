@@ -1,0 +1,23 @@
+f : List(Nat) -> Result(Nat, [Wrong, Late])
+f(xs) -> (
+  (a, b) = xs is (
+    [a, b] then (a, b)
+    [a] then (a, 0)
+    [] return Ok(100)
+    _ return Error(Wrong)
+  )
+  if a == 0 return Error(Late)
+  Ok(a + b)
+)
+g : List(Nat) -> Nat
+g(xs) -> xs.map(|x| (
+  y = x is (
+    0 return 50
+    m then m + 1
+  )
+  y * 2
+)).sum()
+main!(host) -> (
+  host.println!("${f([1, 2])} ${f([3])} ${f([])} ${f([1, 2, 3])} ${f([0])} ${g([0, 1, 2])}")
+  host.exit!(0)
+)

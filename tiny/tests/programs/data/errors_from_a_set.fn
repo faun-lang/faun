@@ -1,0 +1,17 @@
+Speed = [Fast, Slow, Off]
+g : Nat -> Speed
+g(n) -> n is (1 then Fast  2 then Slow  _ then Off)
+h : Nat -> Result(Nat, Speed)
+h(n) -> if n > 5 then Ok(n) else Error(g(n))
+main!(host) -> (
+  [1, 2, 3, 9].each!(|n| (
+    text = h(n) is (
+      Ok(m) then "${m}"
+      Error(Fast) then "f"
+      Error(Slow) then "s"
+      Error(Off) then "o"
+    )
+    host.println!("${h(n)} ${text} ${h(n) == Error(Slow)}")
+  ))
+  host.exit!(0)
+)

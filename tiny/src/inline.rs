@@ -96,6 +96,7 @@ struct Function {
     /// Whether some call remains.
     called: bool,
     constant: bool,
+    framed: bool,
     /// The functions that it calls.
     calls: Args,
 }
@@ -130,6 +131,7 @@ impl Functions {
         self.table[id] = Function {
             body: narrow(self.all.push(f)),
             constant: f.constant,
+            framed: f.framed,
             calls: Args::new(first..self.calls.len()),
             ..Function::default()
         };
@@ -182,6 +184,7 @@ impl Functions {
             out.whole(body);
         }
         out.ssa.constant = f.constant;
+        out.ssa.framed = f.framed;
         // A function that called this one first still needs it.
         let small = small(&out.ssa);
         if small {
@@ -198,6 +201,7 @@ fn small(f: &Ssa) -> bool {
     let counted = |c: &&(Val, Inst)| !matches!(c.1, Inst::Num(_));
     let back = |(i, b): (usize, &Block)| matches!(b.end, End::Jump(to, _) if to.index() <= i);
     !f.constant
+        && !f.framed
         && f.code.len() <= 2 * SMALL
         && f.code.iter().filter(counted).count() + f.blocks.len() <= SMALL
         && !f.blocks.iter().enumerate().any(back)

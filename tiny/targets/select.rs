@@ -33,7 +33,7 @@ impl Emitter for Code {
             self.constants.push(id);
         }
         // No value can spill if every value can have its own register.
-        self.frame = f.arity() > ARGS || f.repr.len() > REGS.len();
+        self.frame = f.arity() > ARGS || f.repr.len() > REGS.len() || f.framed;
         self.body(f);
         self.functions[id] = (
             narrow(self.position()),
@@ -215,7 +215,6 @@ impl Code {
     }
 
     pub(super) fn start_program(&mut self) {
-        self.exit();
         self.call(Callee(0));
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {
@@ -245,7 +244,10 @@ impl Code {
     fn tail_call(&mut self, inst: Inst, args: &[Val], constants: Constants) -> bool {
         let target = match inst {
             Inst::Call(fun, _) => Callee(fun.index()),
-            Inst::Host(Host::Floor | Host::RotateRight, _) => return false,
+            Inst::Host(
+                Host::Floor | Host::RotateRight | Host::Frame | Host::Enter | Host::Leave,
+                _,
+            ) => return false,
             Inst::Host(routine, _) => routine.into(),
             _ => unreachable!(),
         };

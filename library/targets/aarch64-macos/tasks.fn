@@ -292,12 +292,14 @@ all!(items, run!) -> in_task!({}, |_, standing| (
   gathered!(items_started!(start, items, standing, run!)).try_map(unwrap)
 ))
 
+Failure = [Unfailed, Failed(Nat)]
+
 # What runs a task for each item. `failed` is the first that ended with an error, and
 # `is_told` whether the others were told to stop.
 Gathering = {
   children: List(Child),
   left: Nat,
-  failed: [Unfailed, Failed(Nat)],
+  failed: Failure,
   is_told: Bool,
   notes: Notes,
 }

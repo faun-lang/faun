@@ -35,7 +35,9 @@ It has three kinds of crate.
 A target can live in this repository or in another one. It implements the two
 traits in [target.rs](src/target.rs). `Target::begin` starts an executable.
 `Emitter::function` receives each function as [SSA](src/ssa.rs), and
-`Emitter::finish` returns the bytes of the file.
+`Emitter::finish` returns the bytes of the file. `Target::has_host` says whether
+the target makes the system calls of x86-64 Linux. Without them it refuses
+programs that use files, sockets, clocks, tasks or other programs.
 
 [SSA](src/ssa.rs) calls helpers for operations such as growing a list,
 sorting and reading standard input. The two native targets share the
@@ -77,7 +79,8 @@ COMPILER=target/release/faun FAUN_BLESS=1 cargo test --release -p faun-tiny-cli 
 [fuzz.py](fuzz.py) compares random programs with the full compiler.
 
 With QEMU, Linux on x86-64 can also run what the arm64 target builds. The
-programs for macOS have the same code, apart from system calls.
+programs for macOS have the same code, apart from system calls. The tests skip the
+programs in [tests/programs/system](tests/programs/system) for these targets.
 
 ```sh
 TARGET=aarch64-linux RUNNER=qemu-aarch64 cargo test --release -p faun-tiny-cli --test programs

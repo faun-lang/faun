@@ -8,7 +8,7 @@ use crate::{
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, Op, ty},
 };
-use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBrace, TypeIdent};
+use faun_syntax::lex::Kind::{CallParen, Comma, Dot, EffectIdent, Ident, LBrace, TypeIdent};
 
 const BUILTINS: [&str; 10] = {
     use ty::{BOOL, F64, INT, LIST, NAT, STR, U8, U16, U32, U64};
@@ -44,6 +44,9 @@ impl Front<'_, '_> {
         if matches!(tag, ty::OK | ty::ERROR) {
             return self.result_constructor(tag == ty::OK, next);
         }
+        if let Some(ty) = self.method_owner(tag) {
+            return self.own_function(ty, next);
+        }
         self.frame.at -= 1;
         if let Some(c) = self.constructor() {
             return self.construct(c, next);
@@ -54,14 +57,28 @@ impl Front<'_, '_> {
             self.frame.at += 1;
             return self.wrap_record(ty, next);
         }
-        let ty = self.frame.file.scalar(tag)?;
+        let Some(ty) = self.frame.file.scalar(tag) else {
+            return self.error_value(tag);
+        };
         matches!(ty, RECORD..=END_RECORD).then_some(())?;
         self.own_function(ty, next)
     }
 
+    /// The type of a method. `Log.read(x)` names the type even if it has a constructor
+    /// `Log`.
+    fn method_owner(&self, tag: &str) -> Option<Ty> {
+        if self.kind() != Dot {
+            return None;
+        }
+        let file = self.frame.file;
+        let ty = file.scalar(tag)?;
+        let name = self.frame.tokens.get(self.frame.at + 1)?;
+        self.method_named(ty, name.text(file.source)).map(|_| ty)
+    }
+
     fn own_function(&mut self, ty: Ty, next: u16) -> Option<Value> {
         self.eat(Dot)?;
-        let name = self.take(Ident)?;
+        let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
         let def = self.method_named(ty, name)?;
         match self.named(def)? {
             (Arg::Callback(_), _) => self.call(def, None, next),
@@ -197,6 +214,15 @@ impl Front<'_, '_> {
                     return self.convert(op, tag, value, next);
                 }
                 _ => {}
+            }
+        }
+        let own_name = own.is_some_and(|t| self.method_named(t, name).is_some());
+        if let ([value], "inspect", Some(t @ RECORD..=END_RECORD), false) =
+            (&args[..], name, own, own_name)
+        {
+            // Every type can be shown.
+            if self.types.template(value.1) == t {
+                return Some((self.inspect(*value)?, TEXT));
             }
         }
         self.frame.at = start;

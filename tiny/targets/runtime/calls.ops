@@ -1,0 +1,46 @@
+# System calls for the library.
+const SYSTEM_WORDS = 2048;
+const SYSTEM_RESULT = 2096;
+const FILLS = 0x80000;
+
+fn system_word(i, value) {
+    store(heap + SYSTEM_WORDS + i * 8, value);
+}
+
+fn system_list(i, list) {
+    store(heap + SYSTEM_WORDS + i * 8, list + 8);
+}
+
+# Make a system call with the words from `system_word` and the addresses of the
+# bytes from `system_list`. The caller passes the lists again to keep them.
+fn system_call(number, a, b, c) {
+    if load(heap + OUTPUT_USED) { flush(); }
+    return call_words(number, heap + SYSTEM_WORDS);
+}
+
+# Make a system call that writes up to `room` bytes after those of the list. The
+# result is how many it wrote, or with FILLS it wrote all of them if there is no
+# error. Bits 16 to 18 of the number are the place of their address.
+fn system_read(list, room, number, a, b) {
+    if load(heap + OUTPUT_USED) { flush(); }
+    size = load(list);
+    list = grow(list, room, 0, 1);
+    system_list(number >> 16 & 7, list + size);
+    n = call_words(number & 0xffff, heap + SYSTEM_WORDS);
+    store(heap + SYSTEM_RESULT, n);
+    if slt(n, 0) { n = 0; }
+    else if number & FILLS { n = room; }
+    store(list, size + n);
+    return list;
+}
+
+fn system_result() {
+    return load(heap + SYSTEM_RESULT);
+}
+
+fn system_load(address) { return load(address); }
+
+fn system_store(address, value) { store(address, value); }
+
+# The number of arguments and the address of the first are the first two words.
+fn system_start() { return heap; }

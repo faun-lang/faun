@@ -1,0 +1,19 @@
+even(0) -> True
+even(n) -> odd(n - 1)
+odd(0) -> False
+odd(n) -> even(n - 1)
+table : List(Bool)
+table = List.range(6).map(even)
+f : Nat -> Nat
+f(n) -> g(n) + 1
+g : Nat -> Nat
+g(n) -> n + base
+base : Nat
+base = [1, 2, 3].sum()
+late : List(Nat)
+late = List.range(3).map(f)
+main!(host) -> (
+  x = f(2)
+  host.println!("${x} ${table} ${late}")
+  host.exit!(0)
+)

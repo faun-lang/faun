@@ -5,6 +5,10 @@ fn map(size, flags) {
     return p;
 }
 
+fn exit(code) {
+    call(EXIT, code, 0, 0, 0);
+}
+
 fn unmap(p, size) {
     call(MUNMAP, p, size, 0, 0);
 }
@@ -13,6 +17,10 @@ const HANDLER_STACK = 65536;
 const GUARD = 65536;
 const STACK = 134217728;
 const MAPPINGS_LOG = 24;
+
+# The other tasks have stacks in a mapping of their own.
+const STACKS = 2392;
+const STACKS_MAX = 17592186044416;
 
 # A program that needs the heap gets a guarded stack with the heap state above.
 # The stack of the signal handler is below the guard.
@@ -47,7 +55,7 @@ fn overflow(info, context, mac_info) {
     if MACOS { info = mac_info; }
     fault = load(info + FAULT);
     p = stack(16);
-    if fault - p >= HANDLER_STACK + GUARD {
+    if (fault - p >= HANDLER_STACK + GUARD) & (fault - load(heap + STACKS) >= STACKS_MAX) {
         # The signal is blocked here, so another fault ends the program.
         store(fault, 0);
     }

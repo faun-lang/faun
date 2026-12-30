@@ -1,0 +1,15 @@
+AcceptError = [TooManyOpen, Stopped, Other(Nat)]
+accept_error : Nat -> AcceptError
+accept_error(n) -> n is (1 then TooManyOpen  2 then Stopped  _ then Other(n))
+raw! : Nat => Result(Nat, Nat)
+raw!(n) -> if n < 10 then Error(n) else Ok(n)
+accept! : Nat => Result({}, [WouldWait, TooManyOpen, Stopped, Other(Nat)])
+accept!(n) -> raw!(n) is (
+  Ok(_) then Ok({})
+  Error(code) if code == 5 then Error(WouldWait)
+    else Error(accept_error(code))?
+)
+main!(host) -> (
+  [1, 2, 3, 5, 11].each!(|n| host.println!("${accept!(n)}"))
+  host.exit!(0)
+)

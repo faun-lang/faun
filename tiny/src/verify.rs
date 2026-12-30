@@ -5,8 +5,8 @@ use super::{
     check::item,
     check::{
         BOOL, BYTES, EMPTY, END_PACKED, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LONGS,
-        NAT, NATS, NUM, NUMS, PACKED, RANGE, RECORD, RECORDS, RESULT, ROWS, SMALL, STATUS, STRIDE,
-        TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
+        NAT, NATS, NUM, NUMS, PACKED, PAIR, RANGE, RECORD, RECORDS, RESULT, ROWS, SMALL, STATUS,
+        STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
     modules,
     ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val},
@@ -86,8 +86,9 @@ fn fits(actual: Ty, expected: Ty) -> bool {
         || packed(b) && (RECORDS..=END_RECORDS).contains(&a)
         || actual == Repr::NEVER.ty()
         // An error carries no payload, even when both arms of a join fail.
-        || actual == FAILED
-            && (payload(expected).is_some() || packed(expected) || expected == RESULT)
+        || actual == FAILED && (payload(expected).is_some() || packed(expected))
+        // Nor does one in a result whose value has no type yet, or is a result.
+        || actual == FAILED && matches!(expected, RESULT | PAIR)
         || expected == ANY
         || a == U64 && b == NAT
         || a == NUM && matches!(b, NAT | U64 | INDEX)
@@ -406,7 +407,8 @@ impl Program {
                     && args
                         .iter()
                         .zip(g.blocks[0].params())
-                        .all(|(&x, p)| is(x, g.ty(p)))
+                        // The function may not use what a parameter of the type stands for.
+                        .all(|(&x, p)| is(x, g.ty(p)) || record(f.ty(x)) && record(g.ty(p)))
                     && self.returns(callee.index(), f.ty(v))
             }
             Inst::Second | Inst::Third => true, // checked with the call

@@ -1,0 +1,66 @@
+import faun {close_after!}
+import faun.host {EditMode.*, Files, Host, OutputMode.*}
+
+main!(host) -> (
+  files = host.files
+  missing = opened!(files, "none")
+  invalid = opened!(files, "a\0b")
+  host.println!("${missing} ${invalid}")
+  written!(host) is Ok(_) else return host.exit!(1)
+  read!(host) is Ok(_) else return host.exit!(2)
+  changed!(host) is Ok(_) else return host.exit!(3)
+  host.exit!(0)
+)
+
+opened! : (Files, Str) => Str
+opened!(files, name) -> files.open!(name) is (
+  Ok(file) then (
+    _ = file.close!()
+    "opened"
+  )
+  Error(error) then "${error}"
+)
+
+written! : Host => Result({}, _)
+written!(host) -> (
+  text = "one\ntwo\r\nthree".to_utf8()
+  first = host.files.open_output!("text", Overwrite)?
+  close_after!(first, |file| file.write!(text))?
+  last = host.files.open_output!("text", Append)?
+  close_after!(last, |file| file.write_pieces!([['!'], [], ['?', '\n']]))
+)
+
+read! : Host => Result({}, _)
+read!(host) -> (
+  whole = host.files.open!("text")?
+  close_after!(whole, |file| (
+    size = file.size!()?
+    middle = file.read_at!(4, 3)?
+    start = file.read_some!(5)?
+    rest = file.read_text!()?
+    host.println!("${size} ${middle} ${start} ${rest}")
+    Ok({})
+  ))?
+  lines = close_after!(host.files.open!("text")?, .read_lines!())?
+  host.println!("${lines}")
+  counted = host.files.open!("text")?
+  count = close_after!(counted, .fold_lines!(0, |count, _| count + 1))?
+  host.println!("${count}")
+  Ok({})
+)
+
+changed! : Host => Result({}, _)
+changed!(host) -> (
+  edited = host.files.open_edit!("text", Existing)?
+  close_after!(edited, |file| (
+    file.write_at!(1, ['A', 'B'])?
+    bytes = file.read_at!(0, 100)?
+    host.println!("${bytes}")
+    Ok({})
+  ))?
+  host.files.rename!("text", "moved")?
+  host.files.remove!("moved")?
+  removed = host.files.remove!("moved")
+  host.println!("${removed}")
+  Ok({})
+)

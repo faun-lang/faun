@@ -1,0 +1,37 @@
+f : Nat -> Nat
+f(n) -> n * 1
+
+main!(host) -> (
+  m = f(2)
+  r = if m > 2 then Error(m) else Ok({})
+  host.println!("${r}")
+  s = if m > 1 then Error(m) else Ok(m)
+  host.println!("${s}")
+  t = if m < 1 then Ok(m) else Error("big")
+  host.println!("${t}")
+  u = m is (
+    1 then Ok(m)
+    2 then Error(m)
+    _ then Ok(3)
+  )
+  host.println!("${u}")
+  h = [1, 2, 3].try_fold(0, |a, n| if n > 2 then Error(n) else Ok(n + a))
+  host.println!("${h}")
+  b = [1, 2, 3].try_fold(0, |a, n| if n < 2 then Ok(n + a) else Error("no"))
+  host.println!("${b}")
+  c = [1, 2, 3].try_fold([], |a, n| if n > 4 then Error("no") else Ok(a.append(n)))
+  host.println!("${c}")
+  d = [1, 2, 3].try_each!(|n| (
+    host.println!("${n}")
+    if n > 1 then Error(n) else Ok({})
+  ))
+  host.println!("${d}")
+  e = [1, 2, 3].try_each!(|n| if n < 7 then Ok({}) else Error(n))
+  host.println!("${e}")
+  g = [1, 2, 3].try_each!(|n| (
+    host.println!("${n}")
+    if n > 1 then Error(Bad) else Ok({})
+  ))
+  host.println!("${g}")
+  host.exit!(0)
+)

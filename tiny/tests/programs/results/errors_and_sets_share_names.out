@@ -1,0 +1,5 @@
+> no arguments
+r Error(WouldWait) Error(WouldWait)
+w Error(Other(7)) Error(Other(7))
+f2 Ok(2) Ok("got 2")
+f9 Ok(9) Error(Late)

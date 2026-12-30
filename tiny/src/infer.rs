@@ -63,7 +63,7 @@ impl<'a> File<'a> {
             let (start, end) = (defs[i].start(), defs[i].end());
             outline.extend_from_slice(&index.tokens[next..=start + 1]);
             // `f(_) -> body` or `x = body`.
-            let head = if defs[i].parameters() > 0 {
+            let head = if defs[i].arity() > 0 {
                 &[Wild, RParen, Arrow][..]
             } else {
                 &[]
@@ -115,6 +115,9 @@ pub(super) struct Signatures {
     /// The file and the place of each literal that is an argument or an item, and its
     /// type.
     pub(super) numbers: Vec<(usize, u32, String)>,
+    /// The same for each `[]`, each value such as `Map.empty` and each pattern for a value
+    /// of a set, as a signature.
+    pub(super) empties: Vec<(usize, u32, String)>,
     /// The file and the place in its index of each definition that returns a number
     /// whose type each call decides.
     pub(super) varied: Vec<(usize, usize)>,
@@ -144,6 +147,8 @@ struct Scoped<'a> {
     names: FxHashMap<&'a str, Known<'a>>,
     /// The aliases for sets of tags.
     sets: Vec<(&'a str, T)>,
+    /// The aliases for records.
+    records: Vec<(&'a str, T)>,
 }
 
 impl<'a> Scoped<'a> {
@@ -157,6 +162,7 @@ impl<'a> Scoped<'a> {
             bounds: bounds(file),
             names: FxHashMap::default(),
             sets: Vec::new(),
+            records: Vec::new(),
         }
     }
 }
@@ -196,6 +202,8 @@ struct Def<'a> {
     failed: bool,
     /// The place and the type of each literal that is an argument or an item in it.
     literals: Vec<(u32, T)>,
+    /// The same for each `[]` and each value such as `Map.empty`.
+    empties: Vec<(u32, T)>,
     error: Option<(ast::Span, String)>,
     /// The caller of each use, and the types in place of this one's variables.
     uses: Vec<(usize, FxHashMap<T, T>)>,
@@ -280,7 +288,7 @@ fn bounds<'a>(file: &File<'a>) -> FxHashMap<&'a str, ast::ConstraintAliasDecl> {
 
 fn has_hole(signature: &str) -> bool {
     let mut words = signature.split(|c: char| c != '_' && !c.is_alphanumeric());
-    words.any(|w| w == "_")
+    signature.as_bytes().contains(&b'_') && words.any(|w| w == "_")
 }
 
 impl<'a> Infer<'a> {
@@ -482,6 +490,7 @@ impl<'a> Infer<'a> {
                 unsettled: Vec::new(),
                 failed: false,
                 literals: Vec::new(),
+                empties: Vec::new(),
                 error: None,
                 uses: Vec::new(),
             });
@@ -492,13 +501,14 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// Note the names of sets such as `Problem = [Late(Nat), Early]`.
+    /// Note the names of sets such as `Problem = [Late(Nat), Early]` and of records.
     fn name_sets(&mut self, file: usize) {
         let mut sets = Vec::new();
         for (&name, &ty) in &self.files[file].types {
             if let Named::Alias(from, alias) = ty
                 && alias.params.is_empty()
-                && matches!(self.files[from].tree[alias.ty], ast::Type::Variants { .. })
+                && let ast::Type::Variants { .. } | ast::Type::Record { .. } =
+                    self.files[from].tree[alias.ty]
             {
                 sets.push((name, from, alias));
             }
@@ -507,7 +517,14 @@ impl<'a> Infer<'a> {
         for (name, from, alias) in sets {
             let mut scope = self.scope_of(from, GENERIC);
             if let Some(t) = self.written(&mut scope, alias.ty) {
-                self.files[file].sets.push((name, t));
+                let record = matches!(self.terms.get(t), Term::Record(..));
+                let of = &mut self.files[file];
+                let named = if record {
+                    &mut of.records
+                } else {
+                    &mut of.sets
+                };
+                named.push((name, t));
             }
         }
     }
@@ -527,6 +544,8 @@ impl<'a> Infer<'a> {
             names: Vec::new(),
             level,
             rigid: false,
+            added: &[],
+            taken: None,
             open: false,
         }
     }
@@ -544,6 +563,8 @@ impl<'a> Infer<'a> {
             names: Vec::new(),
             level: GENERIC,
             rigid: false,
+            added: standard::added_errors(name),
+            taken: None,
             open: true,
         };
         self.signature(&mut scope, sig)
@@ -819,6 +840,40 @@ impl<'a> Infer<'a> {
         numbers.collect()
     }
 
+    fn writer(&self, file: usize, name: &str, decided: bool) -> Writer<'_, 'a> {
+        Writer {
+            infer: self,
+            file,
+            variables: Vec::new(),
+            decided,
+            types: Vec::new(),
+            text: format!("{name} : "),
+            message: false,
+        }
+    }
+
+    /// The signature of a definition up to its result, if only that has a hole.
+    fn parameters(&self, def: &Def<'a>) -> Option<&'a str> {
+        let sig = def.signature?;
+        let file = &self.files[def.file];
+        let all = sig.span.text(file.source);
+        let result = file.tree[sig.ty.result].span().text(file.source);
+        let start = result.as_ptr().addr() - all.as_ptr().addr();
+        Some(&all[..start]).filter(|parameters| !has_hole(parameters))
+    }
+
+    /// Write the types of empty values such as `[]`.
+    fn write_empties(&self, def: &Def<'a>, all: &mut Signatures) {
+        for &(at, t) in &def.empties {
+            let mut writer = self.writer(def.file, "empty", true);
+            let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
+            if !function && writer.write(t).is_some() && !has_hole(&writer.text) {
+                all.empties.push((def.file, at, writer.text));
+                all.types.extend(writer.types);
+            }
+        }
+    }
+
     /// Write the signatures. With `numbers`, also write the types of literals.
     fn write(&self, numbers: bool) -> Signatures {
         let mut all = Signatures::default();
@@ -827,29 +882,34 @@ impl<'a> Infer<'a> {
             if def.failed {
                 continue;
             }
-            let mut writer = Writer {
-                infer: self,
-                file: def.file,
-                variables: Vec::new(),
-                decided: false,
-                types: Vec::new(),
-                text: format!("{} : ", def.name),
-                message: false,
-            };
+            let mut writer = self.writer(def.file, def.name, false);
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
-            let skip = def.name.ends_with('!') || number || self.whole_signature(id).is_some();
-            if !skip && writer.whole(def.scheme.ty).is_some() {
-                all.all.push((def.file, self.indexed(id).1, writer.text));
+            let effect = def.name.ends_with('!');
+            // An effect without a signature has the types of its first call.
+            let skip = effect && def.signature.is_none() || number || def.whole;
+            let mut written = !skip && writer.whole(def.scheme.ty, effect).is_some();
+            if !skip
+                && !written
+                && let Some(parameters) = self.parameters(def)
+            {
+                writer = self.writer(def.file, "", false);
+                parameters.clone_into(&mut writer.text);
+                written = writer.result(def.scheme.ty).is_some();
+            }
+            let at = self.indexed(id).1;
+            if written {
+                all.all.push((def.file, at, writer.text));
                 all.types.extend(writer.types);
             } else {
                 writer.variables.clear();
             }
             if self.varied(def.scheme.ty) {
-                all.varied.push((def.file, self.indexed(id).1));
+                all.varied.push((def.file, at));
             }
             if numbers {
                 all.numbers.extend(self.numbers(def, &writer.variables));
+                self.write_empties(def, &mut all);
             }
         }
         all.types.sort_unstable();

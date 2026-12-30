@@ -4,12 +4,14 @@
 //! If it fails, the next clause runs, so all of a clause's failed checks lead
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
+use super::records::Shape;
 use super::{
     Arg, EXPR_DEPTH, Errors, Front, Value, boxed::untyped, pairs::closing, signature::Bindings,
 };
 use crate::{
     check::{
-        BOOL, BYTES, F64, FAILED, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64, integer, variable,
+        BOOL, BYTES, ERRORS, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64,
+        integer, variable,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -76,6 +78,22 @@ impl Pat {
             Self::Some | Self::Equal => false,
             Self::Case(_, _, fields) | Self::Or(fields) => fields.iter().all(Self::counts),
         }
+    }
+
+    /// The part of it that coverage counts, if any.
+    fn counted(self) -> Option<Self> {
+        Some(match self {
+            Self::Any => self,
+            Self::Some | Self::Equal => return None,
+            Self::Case(tag, n, fields) => {
+                let fields = fields.into_iter().map(Self::counted);
+                Self::Case(tag, n, fields.collect::<Option<_>>()?)
+            }
+            Self::Or(all) => {
+                let all: Vec<_> = all.into_iter().filter_map(Self::counted).collect();
+                (!all.is_empty()).then_some(Self::Or(all))?
+            }
+        })
     }
 
     /// The alternatives at the head of a column.
@@ -207,7 +225,7 @@ pub(super) struct Exits {
     /// The function that returns the value.
     function: Option<usize>,
     blocks: Vec<BlockId>,
-    first: Option<Value>,
+    pub(super) first: Option<Value>,
     /// The type of each word that the exits have in common, and the errors that it
     /// can be if they are known.
     words: Vec<(Ty, Option<Errors>)>,
@@ -262,8 +280,8 @@ impl<'a> Front<'a, '_> {
             let mut failed = Failed::default();
             for (i, &(arg, slot)) in exits.inputs.iter().enumerate() {
                 let value = match arg {
-                    Arg::Data(t) => (slot, t),
-                    Arg::Callback(_) | Arg::Type(_) => {
+                    Arg::Data(t) if t != HOST => (slot, t),
+                    _ => {
                         self.local(i, arg, slot)?;
                         exits.rows.push(Pat::Any);
                         continue;
@@ -317,8 +335,7 @@ impl<'a> Front<'a, '_> {
                 _ => Pat::Any,
             }));
             // Only the patterns of a clause come before `->` or `if`.
-            let host = 2 * usize::from(self.frame.host.is_some());
-            at -= 1 + host;
+            at -= 1;
             loop {
                 at = after(at);
                 let open = tokens.get(at + 1).is_some_and(|t| t.kind == CallParen);
@@ -328,7 +345,7 @@ impl<'a> Front<'a, '_> {
                     break;
                 }
             }
-            at = end.min(at + 2 + host);
+            at = end.min(at + 2);
         }
         at
     }
@@ -392,11 +409,16 @@ impl<'a> Front<'a, '_> {
             self.leave(value, exits)?;
             return Some(true);
         }
+        if self.eat(KwReturn).is_some() {
+            let value = self.expr(next)?;
+            self.leave_early(value)?;
+            return Some(true);
+        }
         loop {
             self.eat(KwIf)?;
             let base = self.locals.len();
             let mut guard = Failed::default();
-            self.condition(next, &mut guard)?;
+            self.guard(next, &mut guard)?;
             self.eat(KwThen)?;
             let value = self.branch(next)?;
             self.leave(value, exits)?;
@@ -427,7 +449,8 @@ impl<'a> Front<'a, '_> {
         let counts = total && rows[at..].iter().all(Pat::counts);
         if at != 0 || !more {
             let (reachable, complete) = reach(rows, width, !more && counts);
-            if !reachable {
+            // The function that a library function takes doesn't have to fail in every way.
+            if !reachable && !self.frame.file.in_library() {
                 return self.types.fail("unreachable clause");
             }
             if !(more || counts && complete) {
@@ -443,7 +466,10 @@ impl<'a> Front<'a, '_> {
                 return self.types.fail("unreachable clause");
             }
             if !counts {
-                rows.truncate(at);
+                let last = rows.split_off(at).into_iter().map(Pat::counted);
+                if total && let Some(last) = last.collect::<Option<Vec<_>>>() {
+                    rows.extend(last);
+                }
             }
             self.otherwise(failed)?;
         } else {
@@ -465,13 +491,15 @@ impl<'a> Front<'a, '_> {
         } else {
             value
         };
+        self.make_room(value, exits)?;
         let first = *exits.first.get_or_insert(value);
+        let value = self.halved_like(value, first)?;
         let mut leaves = take(&mut exits.leaves);
         self.leaves(first, value, &mut leaves)?;
         exits.blocks.push(self.ssa.exit(leaves.iter().map(|l| l.0)));
         let start = exits.words.is_empty();
         for (i, &(v, ty)) in leaves.iter().enumerate() {
-            let errors = self.errors_of(v);
+            let errors = self.own_errors((v, ty));
             if start {
                 exits.words.push((self.types.root(ty), errors));
                 continue;
@@ -485,8 +513,35 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
+    /// Give each earlier `Ok` a place for an error, if `value` is the first with one.
+    fn make_room(&mut self, value: Value, exits: &mut Exits) -> Option<()> {
+        if !self.carries(value) {
+            return Some(());
+        }
+        let Some(first) = exits.first else {
+            return Some(());
+        };
+        let made = self.halved_like(first, value)?;
+        if made == first {
+            return Some(());
+        }
+        let &[_, error] = &self.members_of(made)?[..] else {
+            return None;
+        };
+        if exits.words[0].1 != Some(0) {
+            return self.types.fail("incompatible result");
+        }
+        for &block in &exits.blocks {
+            self.ssa.exit_with(block, error.0);
+        }
+        exits.first = Some(made);
+        exits.words.push((self.types.root(error.1), Some(0)));
+        Some(())
+    }
+
     fn finish(&mut self, mut exits: Exits) -> Option<Value> {
-        let value = if exits.blocks.len() == 1 {
+        // The block of a single arm goes on, unless one after it returned.
+        let value = if exits.blocks[..] == [self.ssa.block()] {
             exits.first?
         } else {
             self.met(&exits)?
@@ -508,8 +563,8 @@ impl<'a> Front<'a, '_> {
         let shape = exits.first?;
         let mut words = Vec::new();
         for (i, &(t, errors)) in exits.words.iter().enumerate() {
-            self.set_errors(first + i, errors);
             let word = (first + i, t);
+            self.set_own_errors(word, errors);
             if !untyped(shape.1) {
                 return Some(word);
             }
@@ -523,6 +578,7 @@ impl<'a> Front<'a, '_> {
         let base = self.locals.len();
         let start = self.frame.at;
         let mut mine = Failed::default();
+        let pending = self.rests.len();
         let first = self.single(value, &mut mine)?;
         if self.kind() != Bar {
             failed.append(mine);
@@ -532,7 +588,7 @@ impl<'a> Front<'a, '_> {
         let (mut blocks, mut names) = (vec![], vec![]);
         let mut known = usize::MAX;
         loop {
-            self.rests()?;
+            self.rests_from(pending)?;
             let values = self.same_names(base, blocks.is_empty(), &mut names)?;
             blocks.push(self.ssa.exit(values));
             if !mine.is_empty() {
@@ -707,7 +763,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn grouped(&mut self, value: Value, n: usize, failed: &mut Failed) -> Option<Pat> {
-        if !untyped(value.1) {
+        if !untyped(value.1) || value.1 == crate::check::PAIR {
             self.types.expect(value.1, crate::check::tuple(n)?)?;
         }
         let members = self.members_of(value)?;
@@ -732,6 +788,15 @@ impl<'a> Front<'a, '_> {
     /// has it, the methods of each type use their own.
     fn bare_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
         let file = self.frame.file;
+        let template = wanted.map(|t| self.types.template(t));
+        if file.library
+            && let Some(wanted) = template
+        {
+            // The library doesn't import every set whose constructors it matches.
+            if let Some(c) = self.constructors(wanted).find(|c| c.name == name) {
+                return Some(c);
+            }
+        }
         let mut own = file.constructors.iter().filter(|c| c.name == name);
         let first = own.next();
         let shared = file.prelude.constructors.iter().filter(|c| c.0 == name);
@@ -743,29 +808,123 @@ impl<'a> Front<'a, '_> {
             shared.filter_map(|&(_, ty, name)| self.constructors(ty).find(|c| c.name == name));
         let mut all = first.into_iter().chain(own).chain(shared);
         let Some(found) = all.next() else {
-            file.prelude.sets.as_ref()?;
             return self.set_constructor(name, wanted);
         };
+        if let Some(wanted) = template
+            && let Some(c) = self.constructor_in_set(name, found.ty, wanted)
+        {
+            return Some(c);
+        }
         let Some(other) = all.find(|c| c.ty != found.ty) else {
+            if found.ty == ERRORS {
+                return self.shared_error(name, self.place_errors());
+            }
             return Some(found);
         };
-        let all: Vec<_> = [found, other].into_iter().chain(all).collect();
+        let all = [found, other].into_iter().chain(all).collect();
+        self.one_constructor(name, all, wanted)
+    }
+
+    /// The constructor that a name means, if `all` of these types have one.
+    fn one_constructor(
+        &mut self,
+        name: &str,
+        mut all: Vec<&'a Constructor<'a>>,
+        wanted: Option<Ty>,
+    ) -> Option<&'a Constructor<'a>> {
+        let file = self.frame.file;
+        let declared = |c: &&Constructor<'_>| {
+            c.ty != ERRORS && self.home(c.ty).is_some_and(|h| !h.sets.contains(&c.ty))
+        };
+        if !file.in_library() && all.iter().any(declared) {
+            // The name of a type's constructor is never one of a set as well.
+            all.retain(|c| c.ty != ERRORS);
+        }
+        for c in all.iter_mut().filter(|c| c.ty == ERRORS) {
+            *c = self.shared_error(name, self.place_errors())?;
+        }
         let wanted = self.decided_type(wanted);
         let at = self.frame.at;
         let owner = file.methods.iter().find(|m| m.body.contains(&at));
-        for t in [Some(wanted), owner.map(|m| m.ty)] {
+        let written = self.written_place();
+        let wanted_type = self.types.template(wanted);
+        for t in [written, Some(wanted_type), owner.map(|m| m.ty)] {
             if let Some(c) = all.iter().find(|c| Some(c.ty) == t) {
                 return Some(c);
             }
         }
+        // `(rest, Ok(End))` has the type inside that of the result.
+        let mut inside = all.iter().filter(|c| self.types.mentions(wanted, c.ty));
+        if let Some(c) = inside.next()
+            && inside.next().is_none()
+        {
+            return Some(c);
+        }
+        // An error is only a value of its own if nothing else has the name.
+        let mut values = all.iter().filter(|c| c.ty != ERRORS);
+        if let Some(c) = values.next()
+            && values.all(|other| other.ty == c.ty)
+        {
+            return Some(c);
+        }
         self.types.fail(format!("{name} is in more than one type"))
+    }
+
+    /// The type of the place where the name before the parser is written, if it is known.
+    fn written_place(&mut self) -> Option<Ty> {
+        self.is_written_at(self.place.0)
+            .then(|| self.types.template(self.place.1))
+    }
+
+    /// The errors that the signature or the declaration has for this place.
+    fn place_errors(&self) -> Option<Errors> {
+        let (start, errors) = self.place_errors?;
+        self.is_written_at(start).then_some(errors)
+    }
+
+    fn is_written_at(&self, start: u32) -> bool {
+        let name = self.frame.file.tokens.get(self.frame.at - 1);
+        name.is_some_and(|name| name.start == start)
+    }
+
+    /// The constructor of the set `wanted` in another file, if the name also means one
+    /// of `found` here.
+    fn constructor_in_set(&self, name: &str, found: Ty, wanted: Ty) -> Option<&'a Constructor<'a>> {
+        if wanted == found {
+            return None;
+        }
+        let home = self.home(wanted).filter(|h| h.sets.contains(&wanted))?;
+        home.constructors
+            .iter()
+            .find(|c| c.ty == wanted && c.name == name)
     }
 
     /// The constructor of a set in another file, which needs no import.
     #[cold]
     fn set_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
-        let wanted = self.decided_type(wanted);
-        let files = self.files[..self.sources].iter();
+        let compared = self.compared.filter(|c| self.is_written_at(c.0));
+        let compared = compared.map(|c| self.types.template(c.1));
+        let place = self.written_place().or(compared);
+        if place == Some(ERRORS) {
+            return self.shared_error(name, self.place_errors());
+        }
+        let wanted = if let Some(place) = place {
+            place
+        } else {
+            let wanted = self.decided_type(wanted);
+            self.types.template(wanted)
+        };
+        if let Some(home) = self.home(wanted)
+            && (home.library || place.is_some())
+            && home.sets.contains(&wanted)
+        {
+            return self.constructors(wanted).find(|c| c.name == name);
+        }
+        let library = self.frame.file.library;
+        (library || self.frame.file.prelude.sets.is_some()).then_some(())?;
+        let files = self.files[..self.sources]
+            .iter()
+            .filter(|f| f.library == library);
         let all = files.flat_map(|f| f.constructors.iter().filter(|c| f.sets.contains(&c.ty)));
         let mut all = all.filter(|c| c.name == name);
         let found = all
@@ -841,23 +1000,22 @@ impl<'a> Front<'a, '_> {
             }
             _ => {}
         }
-        let file = self.frame.file;
-        if file.in_library()
-            && matches!(
-                name,
-                ty::STR | ty::U8 | ty::U16 | ty::U32 | ty::U64 | ty::F64
-            )
-        {
-            let scalar = file.scalar(name)?;
+        let words = [ty::STR, ty::U8, ty::U16, ty::U32, ty::U64, ty::F64];
+        if self.frame.file.in_library() && words.contains(&name) {
+            let scalar = self.frame.file.scalar(name)?;
             self.types.unify(t, scalar)?;
             return self.representation((v, scalar), failed);
         }
         // A result can bring its errors from a file the caller never imported.
         if self.is_union(t) && self.kind() != Dot {
-            let c = self.constructors(t).find(|c| c.name == name)?;
+            self.inferred_errors(self.frame.tokens[start].start, v);
+            let c = self.shared_error(name, self.union_errors((v, t)))?;
             return self.with_fields(c, (v, t), failed);
         }
         self.frame.at = start;
+        if t == FAILED {
+            return self.error_tag(v, failed);
+        }
         if let Some(c) = self.constructor_of(Some(t)) {
             return self.with_fields(c, (v, t), failed);
         }
@@ -865,6 +1023,16 @@ impl<'a> Front<'a, '_> {
         let owner = self.wrapped_record(name)?;
         self.types.unify(owner, t)?;
         self.wrapped((v, owner), failed)
+    }
+
+    /// Take the errors that inference found for a value which the pattern at `start` tests.
+    fn inferred_errors(&mut self, start: u32, v: Val) {
+        let file = self.frame.file;
+        if self.errors_of(v).is_none()
+            && let Some(&def) = file.empties.get(&start)
+        {
+            self.set_errors(v, self.declared_errors(file, def, 0));
+        }
     }
 
     /// The bytes of a string, the bits of a float or the value of a fixed-width
@@ -923,9 +1091,10 @@ impl<'a> Front<'a, '_> {
             let value = self.success(value)?;
             self.alternatives(value, failed)?
         } else if let Some(error) = error {
-            let error = self.success(error)?;
+            self.decide_error(error.1)?;
+            let error = self.held(error)?;
             self.alternatives(error, failed)?
-        } else if self.kind() == Ident {
+        } else if self.kind() == Ident || self.frame.tokens[self.frame.at + 1].kind == Bar {
             let error = self.failure(code);
             self.alternatives(error, failed)?
         } else {
@@ -944,7 +1113,7 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Pat> {
         let mut args = self.parameters_of(c.ty, t)?;
         let count = match c.variants {
-            0 if self.valued => self.errors_with((v, c.ty), c.name)?,
+            0 if self.is_union(c.ty) => self.errors_with((v, c.ty), c.name)?,
             0 => self.constructors(c.ty).count(),
             n => crate::wide(n),
         };
@@ -953,9 +1122,7 @@ impl<'a> Front<'a, '_> {
             self.check(test, failed);
         }
         if !c.names.is_empty() {
-            self.eat(CallParen)?;
-            let fields = self.named_fields(Some((c, args)), (v, t), failed)?;
-            self.end_args()?;
+            let fields = self.record_in((c, args), (v, t), failed)?;
             return Some(Pat::Case(c.index.into(), count, fields));
         }
         let mut fields = Vec::new();
@@ -970,6 +1137,7 @@ impl<'a> Front<'a, '_> {
                 let t = self.schema(c.ty, field, None, &mut args)?;
                 let field = self.field_of(v, c.slot(i), t);
                 self.member_errors(v, (field, t));
+                self.field_errors(c.ty, (c.name, narrow(i)), (field, t));
                 let pat = self.alternatives((field, t), failed)?;
                 if !matches!(pat, Pat::Any) {
                     fields.resize(i, Pat::Any);
@@ -979,6 +1147,30 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         }
         Some(Pat::Case(c.index.into(), count, fields))
+    }
+
+    /// The pattern for the record in a constructor.
+    fn record_in(
+        &mut self,
+        (c, args): Shape<'a>,
+        value: Value,
+        failed: &mut Failed,
+    ) -> Option<Vec<Pat>> {
+        self.eat(CallParen)?;
+        let fields = if self.kind() == LBrace {
+            self.named_fields(Some((c, args)), value, failed)?
+        } else {
+            // `R(record)` holds the same fields without the name.
+            let mut values = Vec::with_capacity(c.names.len());
+            let mut shape = Some((c, args));
+            for name in &c.names {
+                values.push((*name, self.field(shape.as_mut(), value, name)?.1));
+            }
+            let record = self.whole_record(&mut values, None, None)?;
+            vec![self.alternatives(record, failed)?]
+        };
+        self.end_args()?;
+        Some(fields)
     }
 
     /// The pattern `(log)` or `({events, *})` after the type `Log`.
@@ -1008,7 +1200,7 @@ impl<'a> Front<'a, '_> {
     /// The fields in `{waiting: True, input: [first, *], *}`.
     fn named_fields(
         &mut self,
-        mut shape: Option<super::records::Shape<'a>>,
+        mut shape: Option<Shape<'a>>,
         value: Value,
         failed: &mut Failed,
     ) -> Option<Vec<Pat>> {
@@ -1176,8 +1368,14 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Bind the ends of lists, now that every check has passed.
+    #[inline]
     fn rests(&mut self) -> Option<()> {
-        for rest in take(&mut self.rests) {
+        self.rests_from(0)
+    }
+
+    /// The same without the first ones, which belong to the pattern around this one.
+    fn rests_from(&mut self, first: usize) -> Option<()> {
+        for rest in self.rests.split_off(first) {
             let (v, t) = rest.list;
             let start = self.ssa.int(rest.before.try_into().ok()?);
             let xs = if rest.before > 0 && rest.after == 0 {
@@ -1371,7 +1569,7 @@ impl<'a> Front<'a, '_> {
         (self.ssa.record(slots.chain(tail), ty), ty)
     }
 
-    pub(super) fn construct(&mut self, c: &Constructor<'a>, next: u16) -> Option<Value> {
+    pub(super) fn construct(&mut self, c: &'a Constructor<'a>, next: u16) -> Option<Value> {
         if !c.names.is_empty() {
             let fields = self.written_fields(c, next)?;
             return self.construct_from(c, &fields);
@@ -1382,11 +1580,11 @@ impl<'a> Front<'a, '_> {
             self.eat(CallParen)?;
             for (i, &t) in c.fields.iter().enumerate() {
                 self.separator(i)?;
-                fields.push(if generic {
-                    self.expr(next)?
-                } else {
-                    let t = self.schema(c.ty, t, None, &mut vec![])?;
-                    (self.typed(t, next)?, t)
+                // A field without the type's parameters has a known type.
+                fields.push(match self.schema(c.ty, t, None, &mut vec![]) {
+                    Some(t) => (self.part_of(t, next)?, t),
+                    None if generic => self.expr(next)?,
+                    None => return None,
                 });
             }
             self.end_args()?;
@@ -1398,16 +1596,22 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The fields in `Map({slots, size})`, in the order of their declaration.
-    fn written_fields(&mut self, c: &Constructor<'a>, next: u16) -> Option<Vec<Value>> {
+    fn written_fields(&mut self, c: &'a Constructor<'a>, next: u16) -> Option<Vec<Value>> {
         self.expect([CallParen, LBrace])?;
         let mut fields = vec![None; c.names.len()];
+        let mut spread = None;
         while self.kind() != RBrace {
+            if self.eat(Star).is_some() {
+                spread = Some(self.expr(next)?);
+                self.take(Comma);
+                break;
+            }
             let name = self.take(Ident)?;
             if self.eat(Colon).is_none() {
                 self.frame.at -= 1;
             }
             let i = c.names.iter().position(|&n| n == name)?;
-            let value = self.expr(next)?;
+            let value = self.part(None, next)?;
             fields[i].replace(value).is_none().then_some(())?;
             if self.eat(Comma).is_none() {
                 break;
@@ -1415,13 +1619,27 @@ impl<'a> Front<'a, '_> {
         }
         self.eat(RBrace)?;
         self.end_args()?;
+        if let Some((v, t)) = spread {
+            let mut shape = Some((c, self.parameters_of(c.ty, t)?));
+            for (field, name) in fields.iter_mut().zip(&c.names) {
+                if field.is_none() {
+                    *field = Some(self.field(shape.as_mut(), (v, t), name)?.1);
+                }
+            }
+        }
         fields.into_iter().collect()
     }
 
     /// Call a constructor as a function.
     pub(super) fn construct_from(&mut self, c: &Constructor<'a>, args: &[Value]) -> Option<Value> {
         (args.len() == c.fields.len()).then_some(())?;
-        let args: Vec<_> = args.iter().map(|&v| self.materialize(v)).collect();
+        let mut args: Vec<_> = args.iter().map(|&v| self.materialize(v)).collect();
+        if self.valued && !self.types.is_generic(c.ty) {
+            for (arg, &t) in args.iter_mut().zip(&*c.fields) {
+                let t = self.schema(c.ty, t, None, &mut vec![])?;
+                *arg = self.kept_as(*arg, t)?;
+            }
+        }
         let ty = if self.types.is_generic(c.ty) {
             self.types.fresh()
         } else {

@@ -20,7 +20,7 @@ g : Nat -> Result(Nat, [Late(Nat)])
 g(n) -> Ok(f(n)? + 1)
 main!(h) -> h.exit!(if g(h.args!().size()) is Error(Late(_)) then 1 else 0)
 
-# error: the signature has no such error at main.fn:4:54
+# error: the signature has no such error at main.fn:8:52
 f : Nat -> Result(Nat, [Late(Nat), Early])
 f(n) -> if n > 1 then Error(Late(n)) else Error(Early)
 g : List(Result(Nat, [Late(Nat)])) -> Nat
@@ -38,11 +38,6 @@ main!(h) -> h.exit!(U8.wrap(f("1")))
 f : List(Str) -> U8
 f(["a", *_]) -> 1
 main!(h) -> h.exit!(f([]))
-
-# error: can't compare results with distinct errors or error fields
-f : Nat -> Result(Nat, [Late(Nat)])
-f(n) -> Error(Late(n))
-main!(h) -> h.exit!(if [f(h.args!().size())] == [f(2)] then 1 else 0)
 
 # error: incompatible result at main.fn:3:53
 f : Nat -> Result(Nat, Str)
@@ -68,11 +63,6 @@ main!(h) -> (
 f : Nat -> Result(Nat, [Late])
 f(n) -> if n > 5 then Error(Malformed) else Ok(n)
 main!(h) -> h.exit!(if f(h.args!().size()) is Ok(_) then 1 else 0)
-
-# error: can't show the errors of this result
-f : Nat -> Result(Nat, [Late])
-f(n) -> if n > 3 then Error(Late) else Ok(n)
-main!(host) -> host.run!(|{args}| "${[f(args.size())]}")
 
 # error: the signature has no such error at main.fn:4:18
 f : Nat -> Result(Nat, [Late, Early])

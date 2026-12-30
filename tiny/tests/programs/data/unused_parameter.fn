@@ -1,0 +1,14 @@
+Id(s) : {slot: Nat, generation: Nat}.(
+  new : (Nat, Nat) -> Id(s)
+  new(slot, generation) -> Id({slot, generation})
+  slot : Id(s) -> Nat
+  slot(id) -> id.slot
+  equals : (Id(s), Id(s)) -> Bool
+)
+only : Id(Str) -> Nat
+only(id) -> id.slot()
+main!(host) -> (
+  id = Id.new(3, 4)
+  host.println!("${id.slot()} ${only(id)} ${id == id}")
+  host.exit!(0)
+)

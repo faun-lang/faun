@@ -1,13 +1,14 @@
 // A closed record has one word per field in declaration order.
 use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
-    check::{END_RECORD, NAMED, RECORD, RESULT, Ty, scalar},
-    index::{Constructor, SCHEMA},
+    check::{END_RECORD, ERRORS, NAMED, RECORD, RESULT, Ty, scalar},
+    index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
     ssa::{Val, narrow, wide},
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
-    CallParen, Colon, Comma, Dot, Ident, LBrace, LBracket, LParen, RBrace, RBracket, RParen, Star,
+    CallParen, Colon, Comma, Dot, EffectIdent, Ident, LBrace, LBracket, LParen, RBrace, RBracket,
+    RParen, Star,
 };
 use faun_syntax::lex::Token;
 
@@ -16,11 +17,10 @@ pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
 
 impl<'a> Front<'a, '_> {
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
+        let hint = (self.frame.tokens[self.frame.at].start == self.place.0).then_some(self.place.1);
         self.eat(LBrace)?;
-        let mut values = [("", (Val::new(0), 0)); 14];
-        let mut count = 0;
-        let mut spread = None;
-        let mut paths = Vec::new();
+        let mut values = [("", (Val::new(0), 0)); MAX_FIELDS];
+        let (mut count, mut paths, mut spread) = (0, Vec::new(), None);
         while self.kind() != RBrace {
             if self.eat(Star).is_some() {
                 if let Some((_, end)) = spread {
@@ -37,7 +37,8 @@ impl<'a> Front<'a, '_> {
                 self.eat(Ident)?;
             }
             let path = &self.frame.tokens[start..self.frame.at];
-            let value = self.initializer(path, &mut spread, next)?;
+            let place = hint.and_then(|t| self.field_place(t, name));
+            let value = self.initializer(path, place, &mut spread, next)?;
             if path.len() == 1 {
                 *values.get_mut(count)? = (name, value);
                 count += 1;
@@ -53,7 +54,31 @@ impl<'a> Front<'a, '_> {
         if !paths.is_empty() {
             count += self.with_paths(spread?, &mut paths, &mut values[count..])?;
         }
-        self.whole_record(&mut values[..count], owner, spread)
+        let hint = hint.filter(|&t| spread.is_none() && self.has_names(t, &values[..count]));
+        self.whole_record(&mut values[..count], owner.or(hint), spread)
+    }
+
+    /// The type of the field of a record type before the parser. Note which errors its
+    /// value can be.
+    fn field_place(&mut self, t: Ty, name: &str) -> Option<Ty> {
+        let (_, fields) = self.home(t)?.layouts().find(|l| l.0 == t)?;
+        let place = fields.iter().find(|f| f.0 == name)?.1;
+        if place == ERRORS {
+            let errors = self.set_in_field(t, (name, NAMED_FIELD));
+            let value = self.frame.tokens.get(self.frame.at + 1)?.start;
+            self.place_errors = errors.map(|errors| (value, errors));
+        }
+        self.schema(t, place, None, &mut vec![])
+    }
+
+    /// Whether a type is a record that has the names of these fields.
+    fn has_names(&self, t: Ty, values: &[(&'a str, Value)]) -> bool {
+        let fields = self
+            .home(t)
+            .and_then(|file| file.layouts().find(|l| l.0 == t));
+        fields.is_some_and(|(_, fields)| {
+            fields.len() == values.len() && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
+        })
     }
 
     pub(super) fn whole_record(
@@ -84,12 +109,23 @@ impl<'a> Front<'a, '_> {
                     }
                 } else if let Some(&(ty, _)) = shared.next() {
                     shared.next().is_none().then_some(ty)?
+                } else if let Some(ty) = self.imported_record(values) {
+                    ty
                 } else {
                     return self.named_record(values);
                 }
             }
         };
         self.fill_record(ty, values, spread)
+    }
+
+    /// The only imported type that is a record with the names of these fields.
+    #[cold]
+    fn imported_record(&self, values: &[(&'a str, Value)]) -> Option<Ty> {
+        let types = self.frame.file.prelude.types.iter().map(|t| t.1);
+        let mut all = types.filter(|&t| self.has_names(t, values));
+        let first = all.next()?;
+        all.all(|t| t == first).then_some(first)
     }
 
     /// The only record of the file whose fields have the names and types of `values`.
@@ -173,6 +209,7 @@ impl<'a> Front<'a, '_> {
     fn initializer(
         &mut self,
         path: &[Token],
+        place: Option<Ty>,
         spread: &mut Option<(Value, usize)>,
         next: u16,
     ) -> Option<Value> {
@@ -193,7 +230,7 @@ impl<'a> Front<'a, '_> {
             }
             return self.methods(old, next);
         }
-        self.expr(next)
+        self.part(place.filter(|_| path.len() == 1), next)
     }
 
     /// The token after the `*` of the record around the parser.
@@ -213,7 +250,8 @@ impl<'a> Front<'a, '_> {
 
     fn old_field(&mut self, (v, t): Value, name: &str) -> Option<Value> {
         let t = self.types.root(t);
-        Some(self.field(None, (v, t), name)?.1)
+        let mut shape = self.named_shape(t);
+        Some(self.field(shape.as_mut(), (v, t), name)?.1)
     }
 
     /// Put paths with the same first field together. In `{a.b: x, a.c: y, *r}`
@@ -244,7 +282,7 @@ impl<'a> Front<'a, '_> {
                 }
                 let (v, t) = self.old_field(base, name)?;
                 let old = (v, self.types.root(t));
-                let mut fields = [("", (Val::NONE, 0)); 14];
+                let mut fields = [("", (Val::NONE, 0)); MAX_FIELDS];
                 let n = self.with_paths(old, group, &mut fields)?;
                 self.fill_record(old.1, &mut fields[..n], Some(old))?
             };
@@ -257,6 +295,9 @@ impl<'a> Front<'a, '_> {
 
     /// Field order gives each set of names a single constructor.
     pub(super) fn named_record(&mut self, values: &mut [(&'a str, Value)]) -> Option<Value> {
+        if let Some(c) = self.shape_with(values) {
+            return self.shaped(c, values, None);
+        }
         values.sort_unstable_by_key(|v| v.0);
         if !matches!(values.len(), 1..=8) || values.windows(2).any(|v| v[0].0 == v[1].0) {
             return None;
@@ -279,11 +320,50 @@ impl<'a> Front<'a, '_> {
         self.types.fail("too many records without a declaration")
     }
 
+    /// The record with type variables whose fields have the names of `values`.
+    fn shape_with(&self, values: &[(&str, Value)]) -> Option<&'a Constructor<'a>> {
+        let others = self.files[..self.sources].iter().copied();
+        let mut files = std::iter::once(self.frame.file).chain(others);
+        files.find_map(|f| {
+            let mut all = f.constructors.iter().filter(|c| f.shapes.contains(&c.ty));
+            all.find(|c| {
+                c.names.len() == values.len()
+                    && c.names.iter().all(|n| values.iter().any(|v| v.0 == *n))
+            })
+        })
+    }
+
+    /// A record made by `c` with these fields, and the others of `spread`.
+    fn shaped(
+        &mut self,
+        c: &'a Constructor<'a>,
+        values: &[(&'a str, Value)],
+        spread: Option<Value>,
+    ) -> Option<Value> {
+        (values.iter().all(|v| c.names.contains(&v.0))).then_some(())?;
+        let mut args = Vec::with_capacity(c.names.len());
+        for name in &c.names {
+            let mut given = values.iter().filter(|v| v.0 == *name);
+            args.push(match given.next() {
+                Some(v) => v.1,
+                None => self.old_field(spread?, name)?,
+            });
+            given.next().is_none().then_some(())?;
+        }
+        self.construct_from(c, &args)
+    }
+
     pub(super) fn named_shape(&mut self, t: Ty) -> Option<Shape<'a>> {
         let template = self.types.template(t);
-        let named = (NAMED..RESULT).contains(&template);
-        let c = named.then(|| self.constructors(template))?.next()?;
+        let c = self.shape_of(template).filter(|c| c.name.is_empty())?;
         Some((c, self.parameters_of(c.ty, t)?))
+    }
+
+    /// The only constructor of a type, if its fields have names.
+    fn shape_of(&self, template: Ty) -> Option<&'a Constructor<'a>> {
+        (RECORD..RESULT).contains(&template).then_some(())?;
+        let mut all = self.constructors(template);
+        all.next().filter(|c| !c.names.is_empty())
     }
 
     fn fill_record(
@@ -292,17 +372,21 @@ impl<'a> Front<'a, '_> {
         values: &mut [(&'a str, Value)],
         spread: Option<Value>,
     ) -> Option<Value> {
+        if let Some((c, _)) = self.named_shape(ty) {
+            return self.shaped(c, values, spread);
+        }
         let mut count = values.len();
         let layout = self.types.layout(ty);
         let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
-        let mut slots = [Val::NONE; 14];
+        let mut slots = [Val::NONE; MAX_FIELDS];
         for (i, &(name, t)) in fields.iter().enumerate() {
             // Consume one initializer per declared field. Duplicates are left over.
             slots[i] = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {
                 count -= 1;
                 values.swap(j, count);
                 let value = self.materialize(values[count].1);
+                let value = self.kept_as(value, t)?;
                 let (v, u) = self.like(value, t)?;
                 self.types.unify(u, t)?;
                 v
@@ -435,14 +519,22 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         self.eat(Dot)?;
-        let name = self.take(Ident)?;
+        if self.kind() == EffectIdent {
+            self.allow_effect()?;
+        }
+        let name = self.take_name()?;
         if self.take(CallParen).is_some() {
             let owner = self.types.template(t);
             let def = self.method_named(owner, name)?;
             return self.call(def, Some((v, t)), next);
         }
         self.check_receiver(v, t, name)?;
-        let mut shape = self.named_shape(t);
+        // `Id(s) : {slot: Nat}` also has a field `slot`.
+        let template = self.types.template(t);
+        let mut shape = match self.shape_of(template) {
+            Some(c) => Some((c, self.parameters_of(c.ty, t)?)),
+            None => None,
+        };
         Some(self.field(shape.as_mut(), (v, t), name)?.1)
     }
 
@@ -499,12 +591,16 @@ impl<'a> Front<'a, '_> {
             let (c, args) = shape;
             let i = c.names.iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
-            return Some((i, (self.field_of(v, c.slot(i), t), t)));
+            let value = (self.field_of(v, c.slot(i), t), t);
+            self.field_errors(c.ty, (name, NAMED_FIELD), value);
+            return Some((i, value));
         }
         let layout = self.types.layout(t);
         let fields = self.fields(layout)?;
         let i = fields.iter().position(|f| f.0 == name)?;
         let ty = fields[i].1;
-        Some((i, (self.ssa.field(v, i, ty), ty)))
+        let value = (self.ssa.field(v, i, ty), ty);
+        self.field_errors(layout, (name, NAMED_FIELD), value);
+        Some((i, value))
     }
 }

@@ -11,10 +11,20 @@ use std::iter::repeat;
 impl<'a> Front<'a, '_> {
     /// The text that `inspect` gives for a value.
     pub(super) fn inspect(&mut self, v: Value) -> Option<Val> {
+        if self.is_error(v) {
+            return self.error_text(v.0, None);
+        }
+        if v.1 == FAILED {
+            return self.types.fail("can't show an error that was stored");
+        }
         if self.is_result(v.1) || self.carries(v) {
             return self.inspect_result(v);
         }
+        if self.types.is_never(v.1) {
+            return Some(self.ssa.literal([], TEXT));
+        }
         let v = self.boxed(v)?;
+        self.decide_errors(v.1)?;
         let t = self.types.fix(v.1)?;
         let layout = self.types.layout(t);
         if layout == FAILED || payload(layout).is_some() {
@@ -63,7 +73,12 @@ impl<'a> Front<'a, '_> {
     /// The text of the error in a result, which is its name or a value.
     pub(super) fn error_text(&mut self, code: Val, error: Option<Value>) -> Option<Val> {
         if let Some(error) = error {
-            let error = self.success(error)?;
+            self.decide_error(error.1)?;
+            let error = self.held(error)?;
+            if self.unknown_error(error.1) {
+                // No function returns an error.
+                return Some(self.ssa.literal([], TEXT));
+            }
             return self.inspect(error);
         }
         let Some(names) = self.error_names(code) else {
@@ -142,7 +157,7 @@ impl<'a> Front<'a, '_> {
         if c.name.is_empty() {
             return self.inspect_fields(v, fields, out);
         }
-        let out = self.add_text(out, c.name);
+        let out = self.add_text(out, crate::index::written_name(c.name));
         if fields.is_empty() {
             return Some(out);
         }

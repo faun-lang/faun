@@ -1,0 +1,3 @@
+> no arguments
+False True
+Found(False) Absent Found(True) Found("x")

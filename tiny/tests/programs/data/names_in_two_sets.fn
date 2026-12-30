@@ -1,0 +1,8 @@
+Flags = [Absent, Found(Bool)]
+Values = [Absent, Found(Str)]
+size : Values -> Nat
+size(Absent) -> 0
+size(Found(text)) -> text.size()
+flag : Flags -> Bool
+flag(found) -> found == Absent
+main!(h) -> h.exit!(U8.wrap(size(Found("a"))))

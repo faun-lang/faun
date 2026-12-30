@@ -18,7 +18,7 @@ mod signature;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, END_RECORD, INT, LAST, NAT, NUM, RECORD, TUPLES, Types, U8, integer, numerals,
+    BOOL, END_RECORD, ERRORS, HOST, INT, LAST, NAT, NUM, RECORD, Types, integer, numerals, variable,
 };
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
@@ -30,7 +30,7 @@ use crate::{
 };
 use boxed::untyped;
 pub(crate) use derive::Derived;
-use faun_syntax::lex::Token;
+use faun_syntax::lex::{Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 
@@ -104,6 +104,10 @@ struct ListFacts {
     length: Option<Length>,
     /// The errors that a result can have, if they are known.
     errors: KnownErrors,
+    /// The errors of a result that has another result with the same number inside.
+    outer: KnownErrors,
+    /// What the value in a result can be, if its type is a set that errors use too.
+    cases: KnownErrors,
     /// The same for the results in a list or a tuple.
     inner: KnownErrors,
     /// The members of a tuple that this function made. Each can have a more
@@ -130,7 +134,13 @@ impl Instance {
     }
 }
 
+const ENDS: &str = "this function has to end the program";
+
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "facts that don't exclude each other"
+)]
 struct Frame<'a> {
     file: &'a Index<'a>,
     tokens: &'a [Token],
@@ -145,7 +155,10 @@ struct Frame<'a> {
     fields: bool, // small records and tuples arrive one field at a time
     inline: Option<faun_syntax::ast::Arrow>, // the innermost callback
     pending: bool, // a callee still has unresolved dependencies
-    host: Option<&'a str>,
+    /// Whether the function can have effects.
+    effect: bool,
+    /// Whether this reads what `host.run!` calls, where `args` has a value.
+    running: bool,
 }
 
 impl<'a> Frame<'a> {
@@ -159,7 +172,8 @@ impl<'a> Frame<'a> {
             arity,
             outer: base,
             known: 0,
-            host: None,
+            effect: false,
+            running: false,
             certain: false,
             inline: None,
             pending: false,
@@ -194,6 +208,12 @@ struct Front<'a, 's> {
     attempts: boxed::Attempts,
     /// Whether some errors have values.
     valued: bool,
+    /// The type of a callback's result, if another callback's has errors with fields.
+    kept: FxHashMap<DefId, Ty>,
+    /// What each function that another one takes can take, unless that differs.
+    takes: FxHashMap<DefId, Option<Vec<Ty>>>,
+    /// What the results of functions without a signature can fail with.
+    failures: FxHashMap<usize, u128>,
     /// Whether a pattern names an error of a result whose errors aren't known.
     unsure: bool,
     /// Whether the program needs the name of an error that reading the input can
@@ -216,6 +236,14 @@ struct Front<'a, 's> {
     instances: Vec<Instance>,
     depth: usize,
     constants: u16,
+    /// The type of the value that the parser reads, if it is a part of another one.
+    held: Option<Ty>,
+    /// The functions being read, outermost first, and how many of them were before the
+    /// innermost constant.
+    active: Vec<usize>,
+    outside: usize,
+    /// Each call of a function that wasn't ready.
+    waits: Vec<(usize, usize)>,
     resolution: Resolution,
     closures: FxHashMap<DefId, Closure>,
     environment: Vec<(&'a str, Arg)>,
@@ -227,6 +255,16 @@ struct Front<'a, 's> {
     /// Builders to use again, so that they keep their buffers.
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
+    named_errors: OnceCell<Vec<(&'a str, usize)>>,
+    loose_errors: OnceCell<Vec<(&'a str, usize)>>,
+    /// The result of each function that has to end the program.
+    ending: Vec<Ty>,
+    /// Where the last expression written for a type starts, and the type.
+    place: (u32, Ty),
+    /// The errors that a value at a place can be, where the types don't say.
+    place_errors: Option<(u32, Errors)>,
+    /// The start of the right side of `==`, and the type of the left one.
+    compared: Option<(u32, Ty)>,
     functions: Functions,
     emitter: Option<&'s mut dyn Emitter>,
 }
@@ -238,28 +276,44 @@ struct Layouts<'a> {
     shapes: [OnceCell<Constructor<'a>>; crate::check::UNDECLARED],
 }
 
+/// Why to check a program again, with the types of all its functions.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Retry {
+    /// Whether calls with numbers of different types share a function, or the program
+    /// has an error.
+    pub(super) mixed: bool,
+    /// Whether an error has a value although no signature says so. What came before it
+    /// has no place for the value.
+    pub(super) errors: bool,
+}
+
 pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
-) -> (Result<Vec<u32>, Diagnostic>, bool) {
+) -> (Result<Vec<u32>, Diagnostic>, Retry) {
     let file = super::modules::entry(files);
     let entry = file.names.get("main!");
     let Some(&entry) = entry.filter(|id| id.index().wrapping_sub(file.base) < file.defs.len())
     else {
-        return (Err("missing main!".into()), false);
+        return (Err("missing main!".into()), Retry::default());
     };
-    let library = [const { OnceCell::new() }; _];
+    let library = library::Library::new();
     let layouts = Layouts {
         declared: OnceCell::new(),
         shapes: [const { OnceCell::new() }; crate::check::UNDECLARED],
     };
     let mut p = Front::new(files, emitter, &library, &layouts);
+    let valued = p.valued;
     if p.resolve_fields()
         .map(|()| p.pack_records())
         .and_then(|()| p.run(entry))
         .is_none()
     {
-        return (Err(p.error()), true);
+        let retry = Retry {
+            mixed: true,
+            errors: p.valued != valued,
+        };
+        return (Err(p.error()), retry);
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
     for &id in p.closures.keys() {
@@ -273,8 +327,11 @@ pub(super) fn check(
     // A number that nothing decides is a natural.
     let shared = std::mem::take(&mut p.shared);
     let mut types = shared.into_iter().map(|t| p.types.root(t));
-    let mixed = types.any(|t| t <= LAST && t != NAT);
-    (Ok(p.heads), mixed)
+    let retry = Retry {
+        mixed: types.any(|t| t <= LAST && t != NAT),
+        errors: p.valued != valued,
+    };
+    (Ok(p.heads), retry)
 }
 
 fn types(files: &[Index<'_>]) -> Types {
@@ -285,6 +342,7 @@ fn types(files: &[Index<'_>]) -> Types {
 }
 
 impl<'a, 's> Front<'a, 's> {
+    #[expect(clippy::too_many_lines, reason = "one line for each field")]
     fn new(
         files: &'a [Index<'a>],
         emitter: &'s mut dyn Emitter,
@@ -304,6 +362,9 @@ impl<'a, 's> Front<'a, 's> {
             joins: vec![],
             attempts: boxed::Attempts::default(),
             valued: files.iter().any(|f| f.error_values),
+            kept: FxHashMap::default(),
+            takes: FxHashMap::default(),
+            failures: FxHashMap::default(),
             unnamed: (false, false),
             unsure: false,
             boxes: FxHashSet::default(),
@@ -319,6 +380,10 @@ impl<'a, 's> Front<'a, 's> {
             instances: Vec::with_capacity(n),
             depth: 0,
             constants: 0,
+            held: None,
+            active: vec![],
+            outside: 0,
+            waits: vec![],
             resolution: Resolution::Defer,
             closures: FxHashMap::default(),
             environment: vec![],
@@ -328,6 +393,12 @@ impl<'a, 's> Front<'a, 's> {
             ssa: Builder::default(),
             spare: vec![],
             deferred: vec![],
+            named_errors: OnceCell::new(),
+            loose_errors: OnceCell::new(),
+            ending: vec![],
+            place: (u32::MAX, NUM),
+            place_errors: None,
+            compared: None,
             functions: Functions::default(),
             emitter: Some(emitter),
         }
@@ -379,6 +450,10 @@ impl<'a, 's> Front<'a, 's> {
         while next < self.instances.len() {
             if self.instances[next].state & STARTED == 0 {
                 self.function(next)?;
+                if self.instances[next].args().is_empty() {
+                    // Another unused constant can read this one. Nothing emits either.
+                    self.instances[next].state |= 1;
+                }
             }
             next += 1;
         }
@@ -386,7 +461,7 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn run(&mut self, entry: DefId) -> Option<()> {
-        self.instance(entry, &mut [])?;
+        self.instance(entry, &mut [Arg::Data(HOST)])?;
         let mut next = 0;
         let mut id = 0;
         while next < self.instances.len() {
@@ -411,6 +486,12 @@ impl<'a, 's> Front<'a, 's> {
             id = next;
         }
         self.types.finish()?;
+        if !std::mem::take(&mut self.ending)
+            .into_iter()
+            .all(|t| self.types.is_never(t))
+        {
+            return self.types.fail(ENDS);
+        }
         for (id, mut body) in self.deferred.drain(..) {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
                 self.functions.add(id, ssa);
@@ -433,8 +514,8 @@ impl<'a, 's> Front<'a, 's> {
     /// The file that declares a type. The first file has the built-in ones.
     fn home(&self, t: Ty) -> Option<&'a Index<'a>> {
         match t {
-            TUPLES..=END_RECORD => Some(self.files[0]),
-            RECORD..TUPLES => {
+            ERRORS..=END_RECORD => Some(self.files[0]),
+            RECORD..ERRORS => {
                 let files = &self.files[1..];
                 let i = files.partition_point(|f| f.record_base <= t);
                 Some(files[i.checked_sub(1)?])
@@ -566,6 +647,9 @@ impl<'a, 's> Front<'a, 's> {
 
     /// The type of one call's result, if each call decides some of it.
     fn vary(&mut self, id: usize, t: Ty) -> Ty {
+        if self.types.is_never(t) {
+            return self.types.never();
+        }
         if self.varied.get(&id) == Some(&false) {
             self.types.varied(t)
         } else {
@@ -586,7 +670,13 @@ impl<'a, 's> Front<'a, 's> {
         let widens = |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
         // Comparing a tuple can compare a tuple inside it.
         let current_args = &self.args[current.args()];
-        let recursive = current.def == def && (Derived::of(def).is_none() || current_args == args);
+        // A function can call itself with another type, as in `[[1]].inspect()`.
+        let known =
+            |&arg: &Arg| matches!(arg, Arg::Data(t) if t <= LAST && t != NUM && !numerals(t));
+        let other = |(a, b): (&Arg, &Arg)| a != b && known(a) && known(b);
+        let recursive = current.def == def
+            && (current_args == args
+                || Derived::of(def).is_none() && !current_args.iter().zip(args).any(other));
         if recursive && !current_args.iter().zip(args).any(widens) {
             return self.reuse(self.frame.id, args, true);
         }
@@ -664,7 +754,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         let (file, d) = self.definition(def);
-        if d.arity() != args.len() + usize::from(id == 0 && d.signature == 0) {
+        if d.arity() != args.len() {
             return self.types.fail(format!(
                 "invalid call to {}",
                 file.tokens[d.start()].text(file.source)
@@ -675,7 +765,8 @@ impl<'a, 's> Front<'a, 's> {
             return self.types.fail("unsupported or mismatched signature");
         }
         let result = match sig.as_ref().map(|s| s.result) {
-            _ if id == 0 => U8,
+            _ if id == 0 => self.types.never(),
+            Some(Type::Never) => self.types.never(),
             Some(Type::Data(t)) => t.into(),
             _ => self.types.fresh(),
         };
@@ -697,7 +788,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn slots(&self, arg: Arg) -> usize {
         match arg {
-            Arg::Data(_) => 1,
+            Arg::Data(t) => usize::from(t != HOST),
             Arg::Type(_) => 0,
             Arg::Callback(def) => self.closures.get(&def).map_or(0, |c| wide(c.slots)),
         }
@@ -705,7 +796,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn parameter(&mut self, arg: Arg) {
         match arg {
-            Arg::Type(_) => {}
+            Arg::Type(_) | Arg::Data(HOST) => {}
             Arg::Data(t) => {
                 self.ssa.value(t);
             }
@@ -725,8 +816,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
-        let constant =
-            d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
+        let constant = d.arity() == 0 && file.tokens[d.start() + 1].kind == Kind::Eq;
         self.ssa.begin(constant);
         let def = inst.def;
         let split = self.aggregates.get(&id).is_some_and(|a| a.fields);
@@ -752,6 +842,10 @@ impl<'a, 's> Front<'a, 's> {
             }
         }
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
+        self.frame.effect = matches!(
+            file.tokens[d.start()].kind,
+            Kind::EffectIdent | Kind::Bar | Kind::Dot
+        );
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
         self.frame.known = self.known.len();
@@ -759,6 +853,12 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn finish_result(&mut self, id: usize, value: Value) -> Option<()> {
+        if self.valued
+            && self.instances[id].result > LAST
+            && let Some(errors) = self.result_errors(value)
+        {
+            self.failures.insert(id, errors);
+        }
         let (body, ty) = self.returned(id, value)?;
         if untyped(ty) {
             let members = self.made_from((body, ty))?;
@@ -818,17 +918,26 @@ impl<'a, 's> Front<'a, 's> {
         let old = self.frame;
         let members = self.members.len();
         let (file, d) = self.definition(self.instances[id].def);
+        self.active.push(id);
         self.begin_function(id, file, d)?;
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
         self.returns_declared((file, d), value)?;
+        let last = value.0;
         let value = self.attempted(value, boxed::Attempts::default())?;
+        if id == 0 || d.ends() {
+            if value.0 != last || !variable(self.types.root(value.1)) {
+                return self.types.fail(ENDS);
+            }
+            self.ending.push(value.1);
+        }
         if self.valued {
             self.within(self.declared_errors(file, d, d.arity()), value)?;
         }
         self.finish_result(id, value)?;
+        self.active.pop();
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }

@@ -1,0 +1,7 @@
+> no arguments
+Ok(3)
+Ok(4)
+Error("e3")
+Ok(4)
+Ok(3)
+Ok([3])

@@ -1,0 +1,65 @@
+Rest = {bytes: List(U8), ended: Bool}
+Chunk : [Data(List(U8)), End]
+Piece : [Piece(List(U8)), Final]
+Fail = [Slow, Other(Nat)]
+
+Source : [Source(Nat)].(
+  read! : (Source, Nat) => Result(Chunk, Fail)
+  read!(Source(9), _) -> Error(Other(5))
+  read!(Source(0), _) -> Ok(End)
+  read!(Source(n), _) -> Ok(Data([U8.wrap(n), 10, 3]))
+)
+
+line_of! : (r, Rest) => (Rest, Result(Piece, e))
+  where r.read! : (r, Nat) => Result(Chunk, e)
+line_of!(input, unread) -> line_after!(input, unread, 0)
+
+line_after! : (r, Rest, Nat) => (Rest, Result(Piece, e))
+  where r.read! : (r, Nat) => Result(Chunk, e)
+line_after!(input, {bytes, ended}, searched) -> part(bytes, searched) is (
+  Ok((line, rest)) then ({bytes: rest, ended}, Ok(Piece(line)))
+  Error(_) then refilled!(input, {bytes, ended})
+)
+
+part : (List(U8), Nat) -> Result((List(U8), List(U8)), [Missing])
+part(bytes, searched) -> (
+  end = searched + bytes.drop(searched).find_index(|byte| byte == '\n')?
+  Ok((bytes.keep(end), bytes.drop(end + 1)))
+)
+
+refilled! : (r, Rest) => (Rest, Result(Piece, e))
+  where r.read! : (r, Nat) => Result(Chunk, e)
+refilled!(_, {bytes, ended: True}) -> last(bytes)
+refilled!(input, {bytes, ended: False}) -> (
+  searched = bytes.size()
+  input.read!(65536) is (
+    Ok(Data(read)) then
+      line_after!(input, {bytes: bytes.concat(read), ended: False}, searched)
+    Ok(End) then last(bytes)
+    Error(error) then ({bytes, ended: False}, Error(error))
+  )
+)
+
+last : List(U8) -> (Rest, Result(Piece, e))
+last([]) -> ({bytes: [], ended: True}, Ok(Final))
+last(bytes) -> ({bytes: [], ended: True}, Ok(Piece(bytes)))
+
+lines! : r => Result(List(Str), [Slow, Other(Nat), NotUtf8])
+  where r.read! : (r, Nat) => Result(Chunk, Fail)
+lines!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
+
+lines_after! :
+  (r, Rest, List(Str)) => Result(List(Str), [Slow, Other(Nat), NotUtf8])
+    where r.read! : (r, Nat) => Result(Chunk, Fail)
+lines_after!(input, unread, texts) -> (
+  (rest, read) = line_of!(input, unread)
+  read is Ok(Piece(line)) else return Ok(texts)
+  text = Str.from_utf8(line)?
+  lines_after!(input, rest, texts.append(text))
+)
+
+main!(host) -> (
+  got = lines!(Source(0))
+  host.println!("${got.is_ok()}")
+  host.exit!(0)
+)

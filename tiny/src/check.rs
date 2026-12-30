@@ -13,7 +13,8 @@ macro_rules! tags {
         tags!($name + 1; $($rest),*);
     };
 }
-tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, FAILED);
+// No value has the type NOTHING, which is `[]`. Any other type fits it.
+tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, NOTHING, HOST, FAILED);
 
 // Each layer, starting at the element itself, has one slot per
 // scalar type and record layout. Wrapping a type adds one stride.
@@ -35,9 +36,14 @@ pub(super) const ROWS: Ty = END_LIST + 1;
 /// A result has the tag of its value plus this. -1 stands for an error.
 pub(super) const TRY: Ty = ROWS + 1;
 pub(super) const TRY_NAT: Ty = TRY + NAT;
-/// The last record types are for tuples with 0 to 8 members, records with
-/// no declaration and a result whose value isn't known yet.
-pub(super) const TUPLES: Ty = NAMED - 9;
+/// The last record types are for tuples with 0 to 8 members, a pair of results,
+/// records with no declaration and a result whose value isn't known yet.
+pub(super) const TUPLES: Ty = PAIR - 9;
+/// A result whose error is a value: a result with the value of `Ok`, and one with the
+/// error. The one that isn't there is -1.
+pub(super) const PAIR: Ty = NAMED - 1;
+/// Every error of a program that has fields, or is in a set with one that has.
+pub(super) const ERRORS: Ty = TUPLES - 1;
 pub(super) const NAMED: Ty = END_RECORD - narrow(UNDECLARED);
 /// How many kinds of records without a declaration a program can have.
 pub(super) const UNDECLARED: usize = 38;
@@ -56,7 +62,11 @@ pub(super) fn tuple(n: usize) -> Option<Ty> {
 
 /// How many members a tuple type has.
 pub(super) fn members(t: Ty) -> Option<usize> {
-    (TUPLES..NAMED).contains(&t).then(|| wide(t - TUPLES))
+    match t {
+        PAIR => Some(2),
+        TUPLES..PAIR => Some(wide(t - TUPLES)),
+        _ => None,
+    }
 }
 
 /// The first type that has arguments which can still get a type.
@@ -166,6 +176,8 @@ struct Var {
     /// Only arithmetic on literal operands can be evaluated before we know
     /// whether subtraction saturates, wraps or returns a negative number.
     exact: bool,
+    /// Only expressions that end the program have this type so far.
+    never: bool,
 }
 
 /// A type whose arguments can still get a type.
@@ -223,8 +235,23 @@ impl Types {
             parent,
             minimum: minimum.try_into().unwrap(),
             exact: minimum > U8,
+            never: false,
         });
         parent
+    }
+    /// The type of an expression that ends the program. Any other type fits it.
+    pub(super) fn never(&mut self) -> Ty {
+        let t = self.fresh();
+        self.vars[slot(t)].never = true;
+        t
+    }
+    #[inline]
+    pub(super) fn is_never(&mut self, t: Ty) -> bool {
+        t == NOTHING
+            || t >= FIRST && {
+                let t = self.root(t);
+                t == NOTHING || variable(t) && self.vars[slot(t)].never
+            }
     }
     /// The type of an integer that isn't a numeral, but was computed from some.
     pub(super) fn numeral(&mut self) -> Ty {
@@ -409,7 +436,8 @@ impl Types {
     pub(super) fn parameters(&self, layout: Ty) -> usize {
         match layout {
             RESULT | LIST => 1,
-            TUPLES..NAMED => wide(layout - TUPLES),
+            PAIR => 2,
+            TUPLES..PAIR => wide(layout - TUPLES),
             _ => {
                 let mut declared = self.generics.declared.iter();
                 declared.find(|g| g.0 == layout).map_or(0, |g| g.1)
@@ -417,7 +445,7 @@ impl Types {
         }
     }
     pub(super) fn has_arguments(&self, t: Ty) -> bool {
-        (self.generics.first..TUPLES).contains(&t) || Self::is_open(t)
+        (self.generics.first..ERRORS).contains(&t) || Self::is_open(t)
     }
     /// The declared type that has the constructors and methods of `t`.
     pub(super) fn template(&mut self, t: Ty) -> Ty {
@@ -428,7 +456,7 @@ impl Types {
         if payload(t).is_some() {
             return RESULT;
         }
-        let i = wide((TUPLES - 1).wrapping_sub(t));
+        let i = wide((ERRORS - 1).wrapping_sub(t));
         self.generics.applied.get(i).map_or(t, |a| a.0)
     }
     // The type for a generic one whose arguments are known.
@@ -459,11 +487,11 @@ impl Types {
             all.push(key);
             all.len() - 1
         });
-        let t = (TUPLES - 1).checked_sub(narrow(at))?;
+        let t = (ERRORS - 1).checked_sub(narrow(at))?;
         (t >= self.generics.first).then_some(t)
     }
     pub(super) fn reserve_records(&mut self, end: Ty) -> Option<()> {
-        (end + narrow(self.generics.applied.len()) <= TUPLES).then_some(())?;
+        (end + narrow(self.generics.applied.len()) <= ERRORS).then_some(())?;
         self.generics.first = end;
         Some(())
     }
@@ -526,7 +554,7 @@ impl Types {
             return self.opened[entry(root)].args.get(at).copied();
         }
         let value = payload(root);
-        let i = wide((TUPLES - 1).wrapping_sub(value.unwrap_or(root)));
+        let i = wide((ERRORS - 1).wrapping_sub(value.unwrap_or(root)));
         match self.generics.applied.get(i) {
             Some((template, args)) if value.is_none() || *template == TUPLES + 1 => {
                 args.get(at).copied()
@@ -534,6 +562,22 @@ impl Types {
             _ => value.filter(|_| at == 0),
         }
     }
+    /// Whether `t` has `part` as the value of a result, a member or an item.
+    pub(super) fn mentions(&mut self, t: Ty, part: Ty) -> bool {
+        let t = self.root(t);
+        if t == part {
+            return true;
+        }
+        if let Some(inner) = payload(t).or_else(|| self.item(t)) {
+            return self.mentions(inner, part);
+        }
+        let template = self.template(t);
+        (0..self.parameters(template)).any(|i| {
+            let given = self.given(t, i);
+            given.is_some_and(|given| given != t && self.mentions(given, part))
+        })
+    }
+
     /// Numerals that decide an argument of a generic type are naturals.
     pub(super) fn fix(&mut self, t: Ty) -> Option<Ty> {
         let root = self.root(t);
@@ -609,6 +653,7 @@ impl Types {
             let root = &mut self.vars[slot(t)];
             root.minimum = root.minimum.max(v.minimum);
             root.exact &= v.exact;
+            root.never &= v.never;
         } else if matches!(t, U8..=U64) && t < Ty::from(v.minimum) {
             return self.fail("integer literal too large");
         } else if v.minimum != 0 && !integer(t) {
@@ -616,6 +661,13 @@ impl Types {
         }
         self.vars[i].parent = t;
         Some(self.vars[i].parent)
+    }
+
+    fn bind_open(&mut self, t: Ty, var: Ty) -> Option<Ty> {
+        if self.mentions(t, var) {
+            return self.fail("a type can't contain itself");
+        }
+        self.bind(t, var)
     }
 
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
@@ -632,10 +684,13 @@ impl Types {
         self.fail(match high {
             _ if low == high => return Some(low),
             FIRST..OPEN => return self.bind(low, high),
-            OPEN.. if variable(low) => return self.bind(high, low),
+            OPEN.. if variable(low) => return self.bind_open(high, low),
+            _ if low == NOTHING => return Some(high),
             OPEN.. => return self.unify_open(low, high),
             NUM if integer(low) => return Some(low),
             TRY..=LAST | FAILED => "incompatible result",
+            _ if high == NOTHING => return Some(low),
+            HOST => "cannot mix a Host and another type",
             TEXT..=STATUS => "incompatible text or stream type",
             F64 => "expected F64",
             RECORD..=END_RECORD => "expected a record",
@@ -656,7 +711,13 @@ impl Types {
     pub(super) fn result(&mut self, var: Ty, ty: Ty) -> Option<()> {
         let root = self.root(var);
         let ty = self.root(ty);
-        self.unify(ty, root)
+        let never = self.is_never(ty);
+        self.unify(ty, root)?;
+        if never && variable(self.root(root)) {
+            let i = slot(self.root(root));
+            self.vars[i].never = true;
+        }
+        Some(())
     }
 
     // A forward call may produce a pointer. Check unresolved uses once
@@ -681,6 +742,7 @@ impl Types {
             Need::Unsigned => return self.fail("expected an unsigned number"),
             _ if integer(t) || self.undecided(t) => (),
             _ if variable(t) => self.pending.push((t, need)),
+            _ if t == NOTHING => (),
             Need::Number(true) if t == F64 => (),
             Need::Number(_) => return self.fail("expected a number"),
             Need::Field(_) if matches!(t, BOOL | F64) => (),

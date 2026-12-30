@@ -1,0 +1,17 @@
+How = [Join, Leave]
+add : (List((Str, Str)), List(U8), How) -> Result(List((Str, Str)), [Bad])
+add([*before, (name, value)], line is [' ' | '\t', *_], Join) -> (
+  line.size() > 2 else return Error(Bad)
+  Ok(before.append((name, "${value}+")))
+)
+add(headers, line, _) -> Ok(headers.append(("n", "${line.size()}")))
+main!(host) -> (
+  a = [("a", "b")]
+  [" x", " xyz", "ab", "\tabc"].each!(|s| (
+    x = add(a, s.to_utf8(), Join)
+    y = add(a, s.to_utf8(), Leave)
+    z = add([], s.to_utf8(), Join)
+    host.println!("${x} ${y} ${z}")
+  ))
+  host.exit!(0)
+)

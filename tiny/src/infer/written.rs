@@ -36,6 +36,10 @@ pub(super) struct Scope<'a, 't> {
     pub(super) level: u32,
     /// Whether type variables stand for types that the body doesn't know.
     pub(super) rigid: bool,
+    /// The errors of a library function besides those of the function it takes.
+    pub(super) added: &'static [&'static str],
+    /// The errors of the function that it takes.
+    pub(super) taken: Option<T>,
     /// Whether the tags can join others, as in the result of a call.
     pub(super) open: bool,
 }
@@ -81,7 +85,7 @@ impl<'a> Infer<'a> {
                 let members = list(self, scope, &tree[members])?;
                 self.terms.apply(Head::Tuple, &members)
             }
-            ast::Type::Hole { .. } => self.terms.add(Term::Variable(scope.level, Kind::Any)),
+            ast::Type::Hole { .. } => self.hole(scope),
             ast::Type::Record { fields, open, .. } => {
                 let fields = tree[fields].iter().map(|f| {
                     let t = self.written(scope, f.ty)?;
@@ -95,6 +99,24 @@ impl<'a> Infer<'a> {
                 constructors, open, ..
             } => return self.written_tags(scope, constructors, open),
         })
+    }
+
+    /// The errors that a signature leaves out. A library function that takes another
+    /// returns its errors, and some of its own.
+    fn hole(&mut self, scope: &mut Scope<'a, '_>) -> T {
+        if scope.added.is_empty() {
+            return self.terms.add(Term::Variable(scope.level, Kind::Any));
+        }
+        let level = scope.level;
+        let terms = &mut self.terms;
+        let taken =
+            *(scope.taken).get_or_insert_with(|| terms.add(Term::Variable(level, Kind::Any)));
+        if !scope.open {
+            return taken;
+        }
+        let none = self.terms.list(&[]);
+        let added: Vec<_> = scope.added.iter().map(|&name| (name, none)).collect();
+        self.terms.tags(&added, taken)
     }
 
     fn written_tags(
@@ -230,6 +252,8 @@ impl<'a> Infer<'a> {
             names: Vec::new(),
             level: GENERIC,
             rigid: false,
+            added: &[],
+            taken: None,
             open: false,
         };
         let names = tree[data.params].iter().map(|p| p.text(source));
@@ -430,6 +454,12 @@ impl<'a> Writer<'_, 'a> {
             self.text.push('_');
             return Some(());
         }
+        if !self.message
+            && let Some(name) = self.alias(t, |file| &file.records)
+        {
+            self.text.push_str(&name);
+            return Some(());
+        }
         self.text.push('{');
         for (i, (name, types)) in fields.iter().enumerate() {
             let comma = if i > 0 { ", " } else { "" };
@@ -454,7 +484,7 @@ impl<'a> Writer<'_, 'a> {
     }
 
     /// Append the type of a definition.
-    pub(super) fn whole(&mut self, t: T) -> Option<()> {
+    pub(super) fn whole(&mut self, t: T, effect: bool) -> Option<()> {
         let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
             self.decided = true;
             return self.write(t);
@@ -462,9 +492,25 @@ impl<'a> Writer<'_, 'a> {
         let infer = self.infer;
         let (&result, parameters) = infer.terms[types].split_last()?;
         self.parameters(parameters)?;
+        if effect {
+            // Inference doesn't tell which parameters are effects.
+            let arrow = self.text.len() - " -> ".len();
+            (!self.text[..arrow].contains(" -> ")).then_some(())?;
+            self.text.replace_range(arrow.., " => ");
+        }
         self.decided = true;
         self.write(result)?;
         (!self.text.ends_with("> _")).then_some(())
+    }
+
+    /// Append the result of a function after its written parameters, whose type variables
+    /// the result can't have.
+    pub(super) fn result(&mut self, t: T) -> Option<()> {
+        let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
+            return None;
+        };
+        self.write(*self.infer.terms[types].last()?)?;
+        (self.variables.is_empty() && !self.text.ends_with("> _")).then_some(())
     }
 
     fn function(&mut self, types: List) -> Option<()> {
@@ -526,18 +572,31 @@ impl<'a> Writer<'_, 'a> {
         Some(())
     }
 
+    /// The name of a record or a set of tags that this file or one before it has a
+    /// name for.
+    fn alias(
+        &mut self,
+        t: T,
+        named: impl for<'s> Fn(&'s super::Scoped<'a>) -> &'s [(&'a str, T)],
+    ) -> Option<Cow<'a, str>> {
+        let infer = self.infer;
+        let same = |file: usize| {
+            let mut all = named(&infer.files[file]).iter();
+            all.find(|s| infer.terms.same_fields(s.1, t)).map(|s| s.0)
+        };
+        if let Some(name) = same(self.file) {
+            return Some(name.into());
+        }
+        let (from, name) = (0..self.file).find_map(|i| Some((i, same(i)?)))?;
+        Some(self.foreign(from, name))
+    }
+
     /// The name of a set of tags. Sets of errors can share their tags, but other
     /// values have the type of the declared set.
     fn set(&mut self, t: T, errors: bool) -> Option<Cow<'a, str>> {
         let infer = self.infer;
-        let mut local = infer.files[self.file].sets.iter();
-        if let Some(set) = local.find(|s| infer.terms.same_fields(s.1, t)) {
-            return Some(set.0.into());
-        }
-        let others = infer.files.iter().enumerate();
-        let mut others = others.flat_map(|(i, f)| f.sets.iter().map(move |s| (i, s)));
-        if let Some((from, set)) = others.find(|(_, s)| infer.terms.same_fields(s.1, t)) {
-            return Some(self.foreign(from, set.0));
+        if let Some(name) = self.alias(t, |file| &file.sets) {
+            return Some(name);
         }
         if errors {
             return None;

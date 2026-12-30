@@ -1,0 +1,3 @@
+> no arguments
+{a: 0, r: Error(Late)} {a: 1, r: Error(Bad(3))} {a: 2, r: Ok(1)}
+Ok({a: 0, r: Error(Late)}) Ok({a: 1, r: Error(Bad(3))}) Ok({a: 2, r: Ok(1)}) Error(Late)

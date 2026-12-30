@@ -1,0 +1,8 @@
+play : Nat -> Result(Nat, [Illegal(Nat)])
+play(n) -> if n > 3 then Error(Illegal(n)) else Ok(n)
+same(n) -> play(n) == Error(Illegal(n))
+other(n) -> (n > 2) & play(n) == Error(Illegal(n))
+main!(host) -> (
+  host.println!("${same(5)} ${same(1)} ${other(7)} ${other(1)}")
+  host.exit!(0)
+)

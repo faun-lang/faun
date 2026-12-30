@@ -16,7 +16,7 @@ use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
-    LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, Rm, STORE, STORE_BYTE,
+    LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, RBP, Rm, STORE, STORE_BYTE,
     STORE_DOUBLE,
 };
 
@@ -240,17 +240,21 @@ impl Code {
     }
 
     fn host(&mut self, op: Host, v: Val, args: &[Val], constants: Constants) {
-        if let (Host::RotateRight, &[x, n]) = (op, args) {
-            self.homes.read(x, 0);
-            self.homes.read(n, 0);
-            self.give(v, RAX);
-            self.put([0xd3, 0xc8, 0x59]); // ror eax,cl; pop rcx
-            self.copy(Loc::Reg(1), self.homes.loc(n));
-            self.copy(Loc::Reg(RAX), self.homes.loc(x));
-            self.put([0x51]); // push rcx
-            return;
+        match (op, args) {
+            (Host::RotateRight, &[x, n]) => {
+                self.homes.read(x, 0);
+                self.homes.read(n, 0);
+                self.give(v, RAX);
+                self.put([0xd3, 0xc8, 0x59]); // ror eax,cl; pop rcx
+                self.copy(Loc::Reg(1), self.homes.loc(n));
+                self.copy(Loc::Reg(RAX), self.homes.loc(x));
+                self.put([0x51]); // push rcx
+            }
+            (Host::Frame, _) => self.give(v, RBP),
+            (Host::Enter, &[top]) => self.enter_stack(v, top),
+            (Host::Leave, &[frame, value]) => self.leave_to(frame, value),
+            _ => self.call_with(v, op.into(), args, constants),
         }
-        self.call_with(v, op.into(), args, constants);
     }
 
     const fn memory_at(base: u8, offset: i32) -> Rm {

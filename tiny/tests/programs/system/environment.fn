@@ -1,0 +1,7 @@
+main!(host) -> (
+  environment = host.environment!()
+  path = environment.get("PATH").ok_or([])
+  missing = environment.get("NOTHING_SUCH")
+  host.println!("${path.is_empty()} ${missing}")
+  host.exit!(0)
+)

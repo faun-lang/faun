@@ -1,0 +1,16 @@
+fin! : Nat => [Ready(Str), WouldWait(Str), Failed(Nat)]
+fin!(n) -> n is (0 then Ready("r")  1 then WouldWait("w")  _ then Failed(n))
+get : Nat -> Result(Nat, [WouldWait, Other(Nat)])
+get(n) -> n is (0 then Error(WouldWait)  1 then Error(Other(7))  _ then Ok(n))
+pass : Nat -> Result(Str, [WouldWait, Late, Other(Nat)])
+pass(n) -> (
+  m = get(n)?
+  if m > 5 then Error(Late) else Ok("got ${m}")
+)
+main!(host) -> (
+  [0, 1, 2, 9].each!(|n| (
+    t = fin!(n) is (Ready(s) | WouldWait(s) then s  Failed(k) then "f${k}")
+    host.println!("${t} ${get(n)} ${pass(n)}")
+  ))
+  host.exit!(0)
+)

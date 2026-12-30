@@ -1,0 +1,18 @@
+import faun.host {Host}
+C : [C(Nat)].(
+  respond : (C, Nat) -> Result((C, Nat), [NotR, InvH(Str), InvS])
+  respond(C(n), k) -> k is (1 then Error(NotR)  2 then Error(InvH("x"))  3 then Error(InvS)  _ then Ok((C(n + 1), k)))
+)
+rep! : (Host, C, Nat) => Result((C, Nat), [NotR])
+rep!(host, c, k) -> c.respond(k) is (
+    Ok(responded) then Ok(responded)
+    Error(NotR) then Error(NotR)
+    Error(error) then (
+      host.println!("not sent: ${error}")
+      c.respond(k + 1).set_error(NotR)
+    )
+  )
+main!(host) -> (
+  List.range(5).each!(|k| rep!(host, C(0), k) is (Ok((C(n), m)) then host.println!("${n} ${m}")  Error(NotR) then host.println!("no")))
+  host.exit!(0)
+)

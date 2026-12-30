@@ -1,8 +1,10 @@
 //! Arguments of calls, and names bound to values and to the members of tuples.
 use super::{Arg, DefId, Front, Type, Value, boxed::untyped};
-use crate::check::{FAILED, LISTS, NUM, RANGE, Ty, integer, numerals, tuple};
+use crate::check::{FAILED, HOST, LISTS, NUM, PAIR, RANGE, Ty, integer, numerals};
 use crate::ssa::{Inst, Val, wide};
-use faun_syntax::lex::Kind::{CallParen, Comma, Eq, Ident, LBrace, LParen, TypeIdent, Wild};
+use faun_syntax::lex::Kind::{
+    CallParen, Comma, EffectIdent, Eq, Ident, LBrace, LParen, TypeIdent, Wild,
+};
 use faun_syntax::lex::Token;
 
 /// The members of one tuple, which has at most eight.
@@ -39,6 +41,18 @@ pub(super) fn closing(tokens: &[Token]) -> Option<usize> {
     })
 }
 
+/// The number of tokens in what can be the pattern of a binding, or 0.
+fn bound(tokens: &[Token]) -> Option<usize> {
+    let kind = |i: usize| Some(tokens.get(i)?.kind);
+    Some(match tokens[0].kind {
+        Ident | Wild => 1,
+        TypeIdent if kind(1)? == CallParen => closing(&tokens[1..])? + 2,
+        LBrace => closing(tokens)? + 1,
+        LParen if kind(2)? == Comma || matches!(kind(1)?, LBrace | LParen) => closing(tokens)? + 1,
+        _ => 0,
+    })
+}
+
 impl Front<'_, '_> {
     /// The members of a tuple, and of the tuples in it, that keep words of their own
     /// where `shape` does.
@@ -53,7 +67,16 @@ impl Front<'_, '_> {
             all.push(self.typed_as(value, shape.1)?);
             return Some(());
         }
-        let (shapes, members) = (self.made_from(shape)?, self.members_of(value)?);
+        let shapes = self.made_from(shape)?;
+        if self.types.is_never(value.1) {
+            for &shape in &*shapes {
+                let t = self.types.never();
+                let v = self.ssa.bind(Inst::Num(0), t);
+                self.leaves(shape, (v, t), all)?;
+            }
+            return Some(());
+        }
+        let members = self.members_of(value)?;
         if shapes.len() != members.len() {
             return self.types.fail("expected a tuple of another size");
         }
@@ -75,12 +98,15 @@ impl Front<'_, '_> {
         let shapes = self.made_from(shape)?;
         let members = shapes.iter().map(|&shape| self.regrouped(shape, leaves));
         let members: Few<_> = members.collect::<Option<_>>()?;
-        self.tuple(&members)
+        self.regroup(shape.1, &members)
     }
 
     /// Pass a value as argument `i` of a definition. One that names its types
     /// needs a list in place of a range.
     pub(super) fn pass(&mut self, v: Value, def: DefId, i: usize, concrete: bool) -> Option<Arg> {
+        if v.1 == HOST {
+            return Some(Arg::Data(HOST));
+        }
         let v = if concrete { self.materialize(v) } else { v };
         if integer(v.1) && v.1 != NUM {
             self.inputs.push(v.0);
@@ -125,7 +151,7 @@ impl Front<'_, '_> {
         self.inputs.push(v.0);
         let error = self.settle(error.1, NUM)?;
         let error = self.types.layout(error);
-        let t = self.types.apply(tuple(2)?, vec![FAILED, error])?;
+        let t = self.types.apply(PAIR, vec![FAILED, error])?;
         Some(Some(Arg::Data(t)))
     }
 
@@ -190,9 +216,6 @@ impl Front<'_, '_> {
             return self.certainly(value);
         }
         let name = self.take(Ident)?;
-        if Some(name) == self.frame.host {
-            return self.types.fail("unsupported local binding");
-        }
         self.available(name, self.frame.outer)?;
         let ty = self.types.root(value.1);
         if !matches!(ty, RANGE | FAILED) {
@@ -216,25 +239,23 @@ impl Front<'_, '_> {
         loop {
             let start = self.frame.at;
             let tokens = &self.frame.tokens[start..];
-            let width = match self.kind() {
-                Ident | Wild => 1,
-                TypeIdent if tokens.get(1)?.kind == CallParen => closing(&tokens[1..])? + 2,
-                LBrace => closing(tokens)? + 1,
-                LParen
-                    if tokens.get(2)?.kind == Comma
-                        || matches!(tokens[1].kind, LBrace | LParen) =>
-                {
-                    closing(tokens)? + 1
-                }
-                _ => break,
-            };
-            if tokens.get(width)?.kind != Eq {
+            let width = bound(tokens)?;
+            if width == 0 || tokens.get(width)?.kind != Eq {
                 break;
             }
             self.frame.at += width + 1;
             let first = self.ssa.ssa().code.len();
             let mut value = self.expr(next)?;
-            if tokens[0].kind == Wild && self.scalar(value.1) {
+            if self.types.is_never(value.1) {
+                return self
+                    .types
+                    .fail("nothing runs after this, so it has no value");
+            }
+            let read = &tokens[width + 1..self.frame.at - start];
+            if tokens[0].kind == Wild
+                && self.scalar(value.1)
+                && read.iter().all(|t| t.kind != EffectIdent)
+            {
                 self.discard_call(first, value.0);
             }
             if width > 1 {
@@ -254,9 +275,8 @@ impl Front<'_, '_> {
     fn discard_call(&mut self, first: usize, result: Val) {
         let code = &self.ssa.ssa().code;
         if code.len() > first
-            && let Some(&(v, Inst::Call(f, _))) = code.last()
+            && let Some(&(v, Inst::Call(..))) = code.last()
             && v == result
-            && !self.definition(self.instances[f.index()].def).1.returns()
         {
             self.ssa.edit().code.pop();
         }

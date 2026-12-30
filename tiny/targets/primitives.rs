@@ -26,20 +26,17 @@ fn home(n: u8, constants: &[i64]) -> Loc {
     }
 }
 
-/// The table of `Helper`s in Rust. A system call has the number zero.
+/// The table of `Helper`s in Rust. The first two make system calls.
 pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
     let mut table = String::from("&[");
     let changes = changes(routines);
-    for routine in std::iter::once(None)
-        .chain(routines.iter().map(Some))
-        .enumerate()
-    {
-        let (id, routine) = routine;
+    for id in 0..2 + routines.len() {
         let mut code = new();
-        if let Some(f) = routine {
-            code.routine(f, &changes);
-        } else {
-            code.syscall();
+        let routine = id.checked_sub(2).map(|i| &routines[i]);
+        match (routine, id) {
+            (Some(f), _) => code.routine(f, &changes),
+            (None, 0) => code.syscall(),
+            (None, _) => code.syscall_with_words(),
         }
         assert!(code.data.is_empty(), "a helper has no constants in memory");
         let heap = routine.is_some_and(|f| f.heap);
@@ -59,12 +56,12 @@ pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
 /// The registers that each helper changes, by itself or in its calls, apart from
 /// moving its arguments into place. A cold one saves them.
 fn changes(routines: &[Routine]) -> Vec<Mask> {
-    let mut all = vec![RETURN_ADDRESS; routines.len() + 1];
-    all[0] = PRIMITIVE | RETURN_ADDRESS;
+    let mut all = vec![RETURN_ADDRESS; routines.len() + 2];
+    all[..2].fill(PRIMITIVE | RETURN_ADDRESS);
     loop {
         let before = all.clone();
         for (i, f) in routines.iter().enumerate().filter(|(_, f)| !f.cold) {
-            all[i + 1] |= writes(f, &before) & PRIMITIVE;
+            all[i + 2] |= writes(f, &before) & PRIMITIVE;
         }
         if all == before {
             return all;
