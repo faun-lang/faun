@@ -9,7 +9,9 @@ use crate::{
     ssa::{Args, Block, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
+mod skip;
 mod unpack;
+use skip::Skips;
 use unpack::{Shapes, Source};
 
 /// The most instructions, except numbers, in a function to copy to every call.
@@ -143,6 +145,7 @@ pub(crate) struct Functions {
     constants: Vec<usize>,
     out: Writer,
     next: Writer,
+    skips: Skips,
     shapes: Shapes,
     loops: Loops,
     share: Program,
@@ -257,6 +260,12 @@ impl Functions {
         }
         out.ssa.constant = f.constant;
         out.ssa.framed = f.framed;
+        if std::env::var("FT_NOSKIP").is_err() && self.skips.find(&self.out.ssa) {
+            self.next.skip(&self.out.ssa, &self.skips);
+            std::mem::swap(&mut self.out, &mut self.next);
+            self.out.ssa.constant = f.constant;
+            self.out.ssa.framed = f.framed;
+        }
         if self.keep(id, recursive) {
             self.loops.run(&mut self.out.ssa);
             self.share.add(id, &mut self.out.ssa, emitter);
