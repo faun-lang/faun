@@ -271,8 +271,16 @@ A program can declare several [data types](#data-types), with or without type
 parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
 A package can use others by a path, as in `package {uses: {clap: "../src/clap"}}`,
 but not by a URL. Escaping lambdas, workers and `try_every_order!` still require
-the stock compiler. This compiler also doesn't check that a program closes each
-file and socket once.
+the stock compiler.
+
+For a program that uses `Files`, inference also checks how each body uses
+open files, including bodies that nothing calls. A function can lend a file
+to another function, move it, return it or close it. Each returning path
+must agree about which arguments it takes. A lambda can only borrow its
+captures and the file that `close_after!` lends it. The checker follows
+the contents of `Ok`, tuples, lists and record fields. Some patterns that
+take a custom variant apart and some higher-order uses are unsupported.
+It does not check socket or process lifetimes.
 
 ### Library facts and user definitions
 

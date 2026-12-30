@@ -38,6 +38,7 @@ pub(super) struct Package<'a> {
     library: u64,
     /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
+    resources: bool,
     /// Whether errors keep their fields even if no pattern reads them.
     whole_errors: bool,
 }
@@ -92,6 +93,7 @@ pub(super) fn load<'a>(
         library_imports: vec![],
         library: 0,
         sets: false,
+        resources: false,
         whole_errors: false,
     };
     package.paths.push(root.into());
@@ -170,8 +172,17 @@ impl<'a> Package<'a> {
         let mut files = std::mem::ManuallyDrop::new(self.index()?);
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
-        if own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
-            signatures = self.infer(own, |files| infer::signatures(files, false))?;
+        if self.resources || own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
+            signatures = self.infer(own, |files| {
+                infer::signatures(
+                    files,
+                    if self.resources {
+                        infer::Mode::Files
+                    } else {
+                        infer::Mode::Needed
+                    },
+                )
+            })?;
             sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
@@ -184,7 +195,7 @@ impl<'a> Package<'a> {
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
         own[0].error_values |= retry.errors;
-        all = self.infer(own, |files| infer::signatures(files, true))?;
+        all = self.infer(own, |files| infer::signatures(files, infer::Mode::All))?;
         sign(&mut files, first, &all);
         let mut emitter = begin();
         let (retried, retry) = check(&files, &mut emitter);
@@ -319,6 +330,7 @@ impl<'a> Package<'a> {
             match t.kind {
                 Kind::KwImport | Kind::KwExport => last = Some(i),
                 Kind::TypeIdent => {
+                    self.resources |= t.text(source) == "Files" || infer::resource(t.text(source));
                     self.library |= module(t.text(source));
                     self.sets |=
                         tokens[i + 1].kind == Kind::Eq && tokens[i + 2].kind == Kind::LBracket;
@@ -341,6 +353,7 @@ impl<'a> Package<'a> {
     /// Note the library's module for a field of `Host`, such as `files`. Few programs
     /// need more for `stdin`, `stdout` and `stderr` than the checker knows.
     fn add_field(&mut self, name: &str) {
+        self.resources |= name == "files";
         let field = HOST_FIELDS.iter().find(|f| f.0 == name);
         let field = field.filter(|f| !["stdin", "stdout", "stderr"].contains(&f.0));
         let module = field.map(|f| &self.target.modules[f.1]);

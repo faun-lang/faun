@@ -15,7 +15,9 @@
 //! depends on its callers. It parses no other bodies.
 mod body;
 mod members;
+mod resources;
 mod terms;
+pub(super) use resources::resource;
 mod written;
 
 use crate::{index::Index, standard, wide};
@@ -272,10 +274,21 @@ pub(super) fn check<'a>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Needed,
+    Files,
+    All,
+}
+
 /// Infer the missing signatures, and check the functions that the code generator
-/// can't check without a caller. With `all`, read every definition.
-pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatures, Error> {
+/// can't check without a caller. With `Mode::All`, read every definition.
+pub(super) fn signatures<'a>(files: &'a [File<'a>], mode: Mode) -> Result<Signatures, Error> {
     let mut infer = Infer::new(files);
+    let all = matches!(mode, Mode::All);
+    if matches!(mode, Mode::Files) {
+        infer.resources()?;
+    }
     for def in 0..infer.defs.len() {
         if infer.needs_caller(def) {
             infer.check(def)?;
