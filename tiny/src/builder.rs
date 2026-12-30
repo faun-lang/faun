@@ -68,6 +68,9 @@ impl Resolution {
         if ty <= LAST {
             return Some(Repr::of(ty));
         }
+        if types.is_never(ty) {
+            return Some(Repr::NEVER);
+        }
         if !types.undecided(ty) {
             // After type checking, only calls that never return lack a type.
             return (self == Self::Final).then_some(Repr::NEVER);

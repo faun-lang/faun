@@ -194,7 +194,7 @@ impl<'a> Front<'a, '_> {
                 self.known_list(item)
             }
             Type::Applied(start, n) => self.resolve_applied(sig, (start, n), actual, bindings),
-            Type::Callback(..) => None,
+            Type::Callback(..) | Type::Never => None,
         }
     }
 
@@ -381,7 +381,7 @@ impl<'a> Front<'a, '_> {
                     self.args[at] = Arg::Data(expected);
                 }
                 (Arg::Callback(_), Type::Callback(..)) => {}
-                _ => return self.types.fail("expected a pure callback signature"),
+                _ => return self.types.fail("expected a function here"),
             }
         }
         // In (a -> b, a) -> b the last argument supplies the callback input.
@@ -435,7 +435,7 @@ impl<'a> Front<'a, '_> {
         if self.separates(id, sig) {
             self.aggregates.entry(id).or_default().fields = true;
         }
-        (open || matches!(sig.result, Type::Data(_))).then_some(())
+        (open || matches!(sig.result, Type::Data(_) | Type::Never)).then_some(())
     }
 
     fn constrain_callback(
@@ -458,6 +458,9 @@ impl<'a> Front<'a, '_> {
             self.force(id)?;
         }
         let actual = self.types.root(actual);
+        if result == Type::Never {
+            return Some(());
+        }
         let expected = self.resolve(sig, result, Some(actual), bindings)?;
         self.types.unify(actual, expected)
     }

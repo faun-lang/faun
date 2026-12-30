@@ -1,10 +1,10 @@
-# error: invalid or unsupported expression at main.fn:4:29
+# error: effect in a pure callback at main.fn:4:29
 import faun.host {Host}
 finish! : Host => []
 finish!(h) -> h.exit!(10)
 main!(h) -> h.run!(|{args}| finish!(h))
 
-# error: invalid or unsupported expression at main.fn:4:26
+# error: invalid or unsupported expression at main.fn:4:21
 import faun.host {Host}
 finish! : Host => []
 finish!(h) -> h.exit!(10)
@@ -21,7 +21,7 @@ main!(h) -> (
   h.exit!(0)
 )
 
-# error: invalid or unsupported expression at main.fn:7:8
+# error: cannot mix a Host and another type at main.fn:7:16
 import faun.host {Host}
 
 say! : (Host, Str) => {}
@@ -32,7 +32,7 @@ main!(h) -> (
   h.exit!(0)
 )
 
-# error: invalid or unsupported expression at main.fn:6:13
+# error: this function has to end the program at main.fn:6:24
 import faun.host {Host}
 
 say! : (Host, Str) => {}
@@ -40,7 +40,7 @@ say!(h, s) -> h.println!(s)
 
 main!(h) -> say!(h, "a")
 
-# error: invalid or unsupported expression at main.fn:7:18
+# error: this function has to end the program at main.fn:9:1
 import faun.host {Host}
 
 code! : (Host, U8) => U8

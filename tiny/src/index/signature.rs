@@ -1,7 +1,7 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Diagnostic, Index, SCHEMA};
 
-use crate::check::{BOOL, F64, INT, NAT, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple};
+use crate::check::{BOOL, F64, HOST, INT, NAT, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple};
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
     ast,
@@ -12,6 +12,7 @@ use faun_syntax::{
 use crate::clauses::{named, open_result};
 
 pub(super) const LIMIT: usize = 10_000;
+const EFFECT: u16 = 1 << 15;
 
 pub(crate) struct Bounds<'a> {
     pub(crate) names: Vec<&'a str>,
@@ -53,7 +54,10 @@ pub(crate) enum Type {
     Data(u16),
     Record,              // a record parameter with more fields
     Variable(u16, bool), // a or List(a)
+    /// A function with this many parameters, plus `EFFECT` if it has effects.
     Callback(u32, u16),
+    /// The result of a function that ends the program.
+    Never,
     /// A list of another type.
     List(u32),
     /// A generic type, followed by its arguments.
@@ -88,9 +92,15 @@ impl Signature<'_> {
         self.types[wide(at)]
     }
 
+    /// Whether a parameter is a function that can have effects.
+    pub(crate) fn takes_effect(&self, i: usize) -> bool {
+        matches!(self.args[i], Type::Callback(_, n) if n & EFFECT != 0)
+    }
+
     pub(crate) fn callback(&self, start: u32, n: u16) -> (&[Type], Type) {
         let types = &self.types[wide(start)..];
-        (&types[..usize::from(n)], types[usize::from(n)])
+        let n = usize::from(n & !EFFECT);
+        (&types[..n], types[n])
     }
 }
 
@@ -262,6 +272,9 @@ impl<'a> Index<'a> {
     fn alias(&self, name: &str) -> Option<Type> {
         if let Some(t) = self.synonyms.iter().find(|a| a.0 == name) {
             return Some(t.1);
+        }
+        if self.prelude.host == Some(name) {
+            return Some(Type::Data(HOST.try_into().ok()?));
         }
         let ty = self.scalar(name)?;
         (self.parameters(ty) == 0).then_some(())?;
@@ -716,35 +729,12 @@ impl<'a> Index<'a> {
         &mut self,
         tree: &Tree,
         params: &[TypeId],
-        result: TypeId,
+        (result, effect): (TypeId, bool),
         vars: &mut Vec<&'a str>,
     ) -> Option<Type> {
         let at = self.atoms(tree, params, Some(result), vars)?;
-        Some(Type::Callback(at, params.len().try_into().ok()?))
-    }
-
-    fn parameters_for<'b>(
-        &self,
-        tree: &'b Tree,
-        sig: ast::SignatureDecl,
-        def: &mut Def,
-    ) -> Option<&'b [TypeId]> {
-        let mut args = &tree[sig.ty.parameters];
-        // An effect takes the host by name. One that returns `[]` gives the exit code.
-        if sig.ty.arrow() == ast::Arrow::Effect {
-            let (&host, rest) = args.split_first()?;
-            let (name, params) = named(self.source, tree[host])?;
-            (params.is_empty() && self.prelude.host == Some(name)).then_some(())?;
-            sig.constraints.is_empty().then_some(())?;
-            let ends = matches!(tree[sig.ty.result], ast::Type::Variants {
-                constructors, open: false, ..
-            } if constructors.is_empty());
-            def.patterns |= super::HOST;
-            def.patterns |= u8::from(!ends) * super::RETURNS;
-            args = rest;
-            def.arity = args.len().try_into().ok()?;
-        }
-        Some(args)
+        let count = u16::try_from(params.len()).ok()?;
+        Some(Type::Callback(at, count | u16::from(effect) * EFFECT))
     }
 
     pub(super) fn types(
@@ -755,8 +745,12 @@ impl<'a> Index<'a> {
     ) -> Option<u32> {
         let start = self.signatures.len();
         let tree = batch.tree;
-        let args = self.parameters_for(tree, sig, def)?;
-        let terminal = sig.ty.arrow() == ast::Arrow::Effect && !def.returns();
+        let args = &tree[sig.ty.parameters];
+        // `[]` is the result of an effect that ends the program.
+        let ends = matches!(tree[sig.ty.result], ast::Type::Variants {
+            constructors, open: false, ..
+        } if constructors.is_empty());
+        def.patterns |= u8::from(ends) * super::ENDS;
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));
         let vars = &mut batch.vars;
@@ -766,20 +760,22 @@ impl<'a> Index<'a> {
             self.fallible = !self.errors.is_empty();
             self.signatures[start + i] = match tree[id] {
                 ast::Type::Record { open: true, .. } if !returns => Type::Record,
-                _ if returns && terminal => Type::Data(U8.try_into().ok()?),
+                _ if returns && ends => Type::Never,
                 ast::Type::Function {
                     parameters,
                     result,
-                    arrow: ast::Arrow::Pure,
+                    arrow,
                     ..
-                } if !returns => self.callback_type(tree, &tree[parameters], result, vars)?,
+                } if !returns => {
+                    let effect = arrow == ast::Arrow::Effect;
+                    self.callback_type(tree, &tree[parameters], (result, effect), vars)?
+                }
                 _ => self.atom(tree, id, vars)?,
             };
             if self.fallible {
                 self.record_errors(tree, id, start + i);
             }
         }
-        (!terminal || vars.is_empty()).then_some(())?;
         self.mark_open(def, !vars.is_empty(), start);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {

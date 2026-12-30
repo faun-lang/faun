@@ -9,7 +9,8 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, BYTES, F64, FAILED, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64, integer, variable,
+        BOOL, BYTES, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64, integer,
+        variable,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -262,8 +263,8 @@ impl<'a> Front<'a, '_> {
             let mut failed = Failed::default();
             for (i, &(arg, slot)) in exits.inputs.iter().enumerate() {
                 let value = match arg {
-                    Arg::Data(t) => (slot, t),
-                    Arg::Callback(_) | Arg::Type(_) => {
+                    Arg::Data(t) if t != HOST => (slot, t),
+                    _ => {
                         self.local(i, arg, slot)?;
                         exits.rows.push(Pat::Any);
                         continue;
@@ -317,8 +318,7 @@ impl<'a> Front<'a, '_> {
                 _ => Pat::Any,
             }));
             // Only the patterns of a clause come before `->` or `if`.
-            let host = 2 * usize::from(self.frame.host.is_some());
-            at -= 1 + host;
+            at -= 1;
             loop {
                 at = after(at);
                 let open = tokens.get(at + 1).is_some_and(|t| t.kind == CallParen);
@@ -328,7 +328,7 @@ impl<'a> Front<'a, '_> {
                     break;
                 }
             }
-            at = end.min(at + 2 + host);
+            at = end.min(at + 2);
         }
         at
     }
@@ -396,7 +396,7 @@ impl<'a> Front<'a, '_> {
             self.eat(KwIf)?;
             let base = self.locals.len();
             let mut guard = Failed::default();
-            self.condition(next, &mut guard)?;
+            self.guard(next, &mut guard)?;
             self.eat(KwThen)?;
             let value = self.branch(next)?;
             self.leave(value, exits)?;

@@ -304,10 +304,10 @@ fn linux_programs_only_pay_for_the_helpers_they_call() {
     let folder = Folder::new("small");
     for target in ["x86_64-linux", "aarch64-linux"] {
         // The ELF headers take 176 bytes. Leave room for entry, main and
-        // exit, and for a single write in the last program.
+        // `exit`, and for a single write in the last program.
         for (source, limit) in [
-            ("main!(h) -> h.exit!(0)", 256),
-            (COUNT, 256),
+            ("main!(h) -> h.exit!(0)", 280),
+            (COUNT, 280),
             (r#"main!(h) -> h.run!(|{args}| "hi")"#, 768),
         ] {
             folder.write("main.fn", source);

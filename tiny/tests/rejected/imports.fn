@@ -304,7 +304,7 @@ main!(h) -> h.exit!(U8.wrap(size(Go(1))))
 export {Light.*}
 Light : [Stop, Go(Nat)]
 
-# error: invalid or unsupported expression at main.fn:3:30
+# error: this function has to end the program at main.fn:3:49
 import options {Spec}
 name(Spec({long})) -> long
 main!(host) -> host.println!(name(Spec.new("a")))
@@ -316,7 +316,7 @@ Spec : {long: Str}.(
   new(long) -> Spec({long})
 )
 
-# error: invalid or unsupported expression at main.fn:2:30
+# error: invalid or unsupported expression at main.fn:2:34
 import options {Spec}
 main!(host) -> host.println!(Spec({long: "a"}).long)
 # file: options.fn

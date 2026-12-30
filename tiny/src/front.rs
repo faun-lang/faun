@@ -18,7 +18,7 @@ mod signature;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, END_RECORD, INT, LAST, NAT, NUM, RECORD, TUPLES, Types, U8, integer, numerals,
+    BOOL, END_RECORD, HOST, INT, LAST, NAT, NUM, RECORD, TUPLES, Types, integer, numerals, variable,
 };
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
@@ -30,7 +30,7 @@ use crate::{
 };
 use boxed::untyped;
 pub(crate) use derive::Derived;
-use faun_syntax::lex::Token;
+use faun_syntax::lex::{Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 
@@ -130,6 +130,8 @@ impl Instance {
     }
 }
 
+const ENDS: &str = "this function has to end the program";
+
 #[derive(Clone, Copy)]
 struct Frame<'a> {
     file: &'a Index<'a>,
@@ -145,7 +147,10 @@ struct Frame<'a> {
     fields: bool, // small records and tuples arrive one field at a time
     inline: Option<faun_syntax::ast::Arrow>, // the innermost callback
     pending: bool, // a callee still has unresolved dependencies
-    host: Option<&'a str>,
+    /// Whether the function can have effects.
+    effect: bool,
+    /// Whether this reads what `host.run!` calls, where `args` has a value.
+    running: bool,
 }
 
 impl<'a> Frame<'a> {
@@ -159,7 +164,8 @@ impl<'a> Frame<'a> {
             arity,
             outer: base,
             known: 0,
-            host: None,
+            effect: false,
+            running: false,
             certain: false,
             inline: None,
             pending: false,
@@ -227,6 +233,8 @@ struct Front<'a, 's> {
     /// Builders to use again, so that they keep their buffers.
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
+    /// The result of each function that has to end the program.
+    ending: Vec<Ty>,
     program: Program,
     emitter: Option<&'s mut dyn Emitter>,
 }
@@ -328,6 +336,7 @@ impl<'a, 's> Front<'a, 's> {
             ssa: Builder::default(),
             spare: vec![],
             deferred: vec![],
+            ending: vec![],
             program: Program::default(),
             emitter: Some(emitter),
         }
@@ -387,7 +396,7 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn run(&mut self, entry: DefId) -> Option<()> {
-        self.instance(entry, &mut [])?;
+        self.instance(entry, &mut [Arg::Data(HOST)])?;
         let mut next = 0;
         let mut id = 0;
         while next < self.instances.len() {
@@ -413,6 +422,12 @@ impl<'a, 's> Front<'a, 's> {
             id = next;
         }
         self.types.finish()?;
+        if !std::mem::take(&mut self.ending)
+            .into_iter()
+            .all(|t| self.types.is_never(t))
+        {
+            return self.types.fail(ENDS);
+        }
         for (id, mut body) in self.deferred.drain(..) {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
                 self.program.add(id, ssa, self.emitter.as_deref_mut()?);
@@ -567,6 +582,9 @@ impl<'a, 's> Front<'a, 's> {
 
     /// The type of one call's result, if each call decides some of it.
     fn vary(&mut self, id: usize, t: Ty) -> Ty {
+        if self.types.is_never(t) {
+            return self.types.never();
+        }
         if self.varied.get(&id) == Some(&false) {
             self.types.varied(t)
         } else {
@@ -665,7 +683,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         let (file, d) = self.definition(def);
-        if d.arity() != args.len() + usize::from(id == 0 && d.signature == 0) {
+        if d.arity() != args.len() {
             return self.types.fail(format!(
                 "invalid call to {}",
                 file.tokens[d.start()].text(file.source)
@@ -676,7 +694,8 @@ impl<'a, 's> Front<'a, 's> {
             return self.types.fail("unsupported or mismatched signature");
         }
         let result = match sig.as_ref().map(|s| s.result) {
-            _ if id == 0 => U8,
+            _ if id == 0 => self.types.never(),
+            Some(Type::Never) => self.types.never(),
             Some(Type::Data(t)) => t.into(),
             _ => self.types.fresh(),
         };
@@ -698,7 +717,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn slots(&self, arg: Arg) -> usize {
         match arg {
-            Arg::Data(_) => 1,
+            Arg::Data(t) => usize::from(t != HOST),
             Arg::Type(_) => 0,
             Arg::Callback(def) => self.closures.get(&def).map_or(0, |c| wide(c.slots)),
         }
@@ -706,7 +725,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn parameter(&mut self, arg: Arg) {
         match arg {
-            Arg::Type(_) => {}
+            Arg::Type(_) | Arg::Data(HOST) => {}
             Arg::Data(t) => {
                 self.ssa.value(t);
             }
@@ -726,8 +745,7 @@ impl<'a, 's> Front<'a, 's> {
 
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
-        let constant =
-            d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
+        let constant = d.arity() == 0 && file.tokens[d.start() + 1].kind == Kind::Eq;
         self.ssa.begin(constant);
         let def = inst.def;
         let split = self.aggregates.get(&id).is_some_and(|a| a.fields);
@@ -753,6 +771,10 @@ impl<'a, 's> Front<'a, 's> {
             }
         }
         self.frame = Frame::new(file, d.start() + 2, id, base, self.ssa.entry());
+        self.frame.effect = matches!(
+            file.tokens[d.start()].kind,
+            Kind::EffectIdent | Kind::Bar | Kind::Dot
+        );
         self.frame.outer = self.locals.len();
         self.frame.fields = split;
         self.frame.known = self.known.len();
@@ -825,7 +847,14 @@ impl<'a, 's> Front<'a, 's> {
             None => self.clauses(d)?,
         };
         self.returns_declared((file, d), value)?;
+        let last = value.0;
         let value = self.attempted(value, boxed::Attempts::default())?;
+        if id == 0 || d.ends() {
+            if value.0 != last || !variable(self.types.root(value.1)) {
+                return self.types.fail(ENDS);
+            }
+            self.ending.push(value.1);
+        }
         if self.valued {
             self.within(self.declared_errors(file, d, d.arity()), value)?;
         }

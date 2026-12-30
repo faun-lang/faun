@@ -13,7 +13,7 @@ macro_rules! tags {
         tags!($name + 1; $($rest),*);
     };
 }
-tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, FAILED);
+tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, HOST, FAILED);
 
 // Each layer, starting at the element itself, has one slot per
 // scalar type and record layout. Wrapping a type adds one stride.
@@ -166,6 +166,8 @@ struct Var {
     /// Only arithmetic on literal operands can be evaluated before we know
     /// whether subtraction saturates, wraps or returns a negative number.
     exact: bool,
+    /// Only expressions that end the program have this type so far.
+    never: bool,
 }
 
 /// A type whose arguments can still get a type.
@@ -223,8 +225,22 @@ impl Types {
             parent,
             minimum: minimum.try_into().unwrap(),
             exact: minimum > U8,
+            never: false,
         });
         parent
+    }
+    /// The type of an expression that ends the program. Any other type fits it.
+    pub(super) fn never(&mut self) -> Ty {
+        let t = self.fresh();
+        self.vars[slot(t)].never = true;
+        t
+    }
+    #[inline]
+    pub(super) fn is_never(&mut self, t: Ty) -> bool {
+        t >= FIRST && {
+            let t = self.root(t);
+            variable(t) && self.vars[slot(t)].never
+        }
     }
     /// The type of an integer that isn't a numeral, but was computed from some.
     pub(super) fn numeral(&mut self) -> Ty {
@@ -608,6 +624,7 @@ impl Types {
             let root = &mut self.vars[slot(t)];
             root.minimum = root.minimum.max(v.minimum);
             root.exact &= v.exact;
+            root.never &= v.never;
         } else if matches!(t, U8..=U64) && t < Ty::from(v.minimum) {
             return self.fail("integer literal too large");
         } else if v.minimum != 0 && !integer(t) {
@@ -635,6 +652,7 @@ impl Types {
             OPEN.. => return self.unify_open(low, high),
             NUM if integer(low) => return Some(low),
             TRY..=LAST | FAILED => "incompatible result",
+            HOST => "cannot mix a Host and another type",
             TEXT..=STATUS => "incompatible text or stream type",
             F64 => "expected F64",
             RECORD..=END_RECORD => "expected a record",
@@ -655,7 +673,13 @@ impl Types {
     pub(super) fn result(&mut self, var: Ty, ty: Ty) -> Option<()> {
         let root = self.root(var);
         let ty = self.root(ty);
-        self.unify(ty, root)
+        let never = self.is_never(ty);
+        self.unify(ty, root)?;
+        if never && variable(self.root(root)) {
+            let i = slot(self.root(root));
+            self.vars[i].never = true;
+        }
+        Some(())
     }
 
     // A forward call may produce a pointer. Check unresolved uses once

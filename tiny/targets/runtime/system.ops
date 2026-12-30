@@ -5,6 +5,10 @@ fn map(size, flags) {
     return p;
 }
 
+fn exit(code) {
+    call(EXIT, code, 0, 0, 0);
+}
+
 fn unmap(p, size) {
     call(MUNMAP, p, size, 0, 0);
 }

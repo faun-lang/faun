@@ -210,7 +210,6 @@ impl Code {
     }
 
     pub(super) fn start_program(&mut self) {
-        self.exit();
         self.call(Callee(0));
         // A constant is emitted after the constants it reads.
         for id in std::mem::take(&mut self.constants).into_iter().rev() {

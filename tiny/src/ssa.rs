@@ -490,5 +490,6 @@ routines! {
     OpenRead(TEXT, LONGS) -> BOOL,
     CloseRead(LONGS) -> BOOL,
     ReportError(BYTES) -> U64,
+    Exit(INDEX) -> ANY,
     Arguments() -> LIST,
 }

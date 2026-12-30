@@ -4,7 +4,7 @@ f() -> 7 main!(h) -> h.exit!(U8.wrap(f()))
 # error: invalid or unsupported expression at main.fn:1:24
 main!(h) -> h.exit!(256)
 
-# error: invalid or unsupported expression at main.fn:1:18
+# error: unknown name other at main.fn:1:13
 main!(h) -> other.exit!(1)
 
 # error: cannot mix Bool and integer at main.fn:1:34

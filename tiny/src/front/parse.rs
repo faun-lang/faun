@@ -7,8 +7,8 @@ use super::{
 use crate::standard::{Op, ty};
 use crate::{
     check::{
-        BYTES, END_RECORD, F64, FAILED, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty, Types, U8, U16,
-        U32, U64, integer, variable,
+        BYTES, END_RECORD, F64, FAILED, HOST, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty, Types,
+        U8, U16, U32, U64, integer, variable,
     },
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
@@ -41,6 +41,15 @@ impl<'a> Front<'a, '_> {
         Some(f.tokens[f.at - 1].text(f.file.source))
     }
 
+    /// The name of a function or a value.
+    #[inline]
+    pub(super) fn take_name(&mut self) -> Option<&'a str> {
+        matches!(self.kind(), Ident | EffectIdent).then_some(())?;
+        self.frame.at += 1;
+        let f = &self.frame;
+        Some(f.tokens[f.at - 1].text(f.file.source))
+    }
+
     pub(super) fn expect<const N: usize>(&mut self, kinds: [Kind; N]) -> Option<()> {
         for kind in kinds {
             self.eat(kind)?;
@@ -56,13 +65,6 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn clauses(&mut self, d: Def) -> Option<Value> {
-        if self.frame.tokens[d.start()].kind == EffectIdent {
-            let host = self.host_name()?;
-            if !d.returns() {
-                let v = self.entry(host)?;
-                return (self.frame.at == d.end()).then_some(v);
-            }
-        }
         if self.frame.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
             self.params()?;
@@ -85,7 +87,7 @@ impl<'a> Front<'a, '_> {
         if self.frame.tokens[d.start()].kind == TypeIdent {
             return self.made(self.frame.tokens[d.start()].text(self.frame.file.source));
         }
-        if d.arity() == 0 && !d.effect() {
+        if d.arity() == 0 {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
@@ -156,7 +158,7 @@ impl<'a> Front<'a, '_> {
         let name = if self.eat(Wild).is_some() {
             ""
         } else {
-            let name = self.take(Ident)?;
+            let name = self.take_name()?;
             self.available(name, self.locals.len())?;
             name
         };
@@ -222,180 +224,10 @@ impl<'a> Front<'a, '_> {
         (self.method(owner)? == op).then_some(())
     }
 
-    fn host_calls(
-        &mut self,
-        host: &'a str,
-        grouped: bool,
-        exits: &mut Vec<(Val, BlockId, Value, BlockId)>,
-    ) -> Option<Value> {
-        let mut input = None;
-        loop {
-            if grouped {
-                self.bindings(EXPR_DEPTH)?;
-                if input.is_some() {
-                    self.statement(host, exits, &mut input)?;
-                    continue;
-                }
-            }
-            if self.kind() == EffectIdent && !self.effect()?.1.returns() {
-                return self.perform(EXPR_DEPTH);
-            }
-            if grouped {
-                if self.eat(KwIf).is_some() {
-                    self.choice(host, exits)?;
-                    continue;
-                }
-                let ends = matches!(
-                    self.host_method(host),
-                    Some(Op::Exit | Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin)
-                );
-                if !ends {
-                    self.statement(host, exits, &mut input)?;
-                    continue;
-                }
-            }
-            let receiver = self.take(Ident)?;
-            (receiver == host).then_some(())?;
-            let method = self.method(ty::HOST)?;
-            let code = match method {
-                Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin => self.run_host(method)?,
-                Op::Exit => self.exit_code()?,
-                _ => return None,
-            };
-            self.end_args()?;
-            return Some(code);
-        }
-    }
-
-    /// The rest of `if test return stop!(host)`, or of a choice of effects.
-    fn choice(
-        &mut self,
-        host: &str,
-        exits: &mut Vec<(Val, BlockId, Value, BlockId)>,
-    ) -> Option<()> {
-        let (base, known) = (self.locals.len(), self.known.len());
-        let mut failed = Failed::default();
-        self.condition(EXPR_DEPTH, &mut failed)?;
-        if self.eat(Kind::KwReturn).is_none() {
-            self.guarded(EXPR_DEPTH, 0, (base, known), &failed)?;
-            return Some(());
-        }
-        let yes = self.ssa.block();
-        let code = self.exit(host)?;
-        self.locals.truncate(base);
-        exits.push((Val::NONE, yes, code, self.otherwise(&failed)?));
-        Some(())
-    }
-
-    /// The first parameter of an effect.
-    fn host_name(&mut self) -> Option<&'a str> {
-        let host = if self.eat(Wild).is_some() {
-            ""
-        } else {
-            self.take(Ident)?
-        };
-        self.frame.host = Some(host);
-        if !self.instances[self.frame.id].args().is_empty() {
-            self.eat(Comma)?;
-        }
-        Some(host)
-    }
-
     /// The name of the next clause, up to its first pattern.
     pub(super) fn next_clause(&mut self) -> Option<()> {
-        if self.frame.host.is_some() {
-            self.expect([EffectIdent, CallParen])?;
-            self.host_name()?;
-            return Some(());
-        }
-        self.expect([Ident, CallParen])
-    }
-
-    fn entry(&mut self, host: &'a str) -> Option<Value> {
-        self.params()?;
-        self.end_args()?;
-        self.eat(Arrow)?;
-        let grouped = self.eat(LParen).is_some();
-        let mut exits = Vec::new();
-        let mut result = self.host_calls(host, grouped, &mut exits)?;
-        for (test, yes, code, no) in exits.into_iter().rev() {
-            result = self.join(test, (yes, code), (no, result))?;
-        }
-        if grouped {
-            self.eat(RParen)?;
-        }
-        Some(result)
-    }
-
-    /// The method of the host that is called next, if any.
-    fn host_method(&self, host: &str) -> Option<Op> {
-        let tokens = &self.frame.tokens[self.frame.at..];
-        let source = self.frame.file.source;
-        (tokens.get(1)?.kind == Dot && tokens[0].text(source) == host).then_some(())?;
-        crate::standard::lookup(ty::HOST, tokens.get(2)?.text(source))?.op
-    }
-
-    /// An expression for its effects, or `test else return host.exit!(code)`.
-    fn statement(
-        &mut self,
-        host: &str,
-        exits: &mut Vec<(Val, BlockId, Value, BlockId)>,
-        input: &mut Option<(&'a str, Val)>,
-    ) -> Option<()> {
-        let base = self.locals.len();
-        let mut failed = Failed::default();
-        let value = if let Some((name, stream)) = input.take() {
-            let value = self.close_after(name, stream)?;
-            self.eat(Kind::KwIs)?;
-            self.matches(value, &mut failed)?
-        } else if self
-            .frame
-            .tokens
-            .get(self.frame.at + 2)
-            .is_some_and(|t| t.text(self.frame.file.source) == "files")
-            && self.frame.tokens[self.frame.at].text(self.frame.file.source) == host
-        {
-            let (ok, name, stream) = self.open_input()?;
-            *input = Some((name, stream));
-            (ok, BOOL)
-        } else {
-            self.line(EXPR_DEPTH, &mut failed)?
-        };
-        if input.is_some() || self.kind() == KwElse {
-            self.expect([KwElse, Kind::KwReturn])?;
-            let (yes, code, no) = self.required(value, failed, base, |f| f.exit(host))?;
-            exits.push((Val::NONE, yes, code, no));
-        } else {
-            self.decided(value, &failed, base)?;
-        }
-        Some(())
-    }
-
-    /// The effect that is called next.
-    fn effect(&self) -> Option<(DefId, Def)> {
-        let f = &self.frame;
-        let def = *f.file.names.get(f.tokens[f.at].text(f.file.source))?;
-        let (file, d) = self.definition(def);
-        file.signature(d)?;
-        Some((def, d))
-    }
-
-    fn perform(&mut self, next: u16) -> Option<Value> {
-        let (def, _) = self.effect()?;
-        self.eat(EffectIdent)?;
-        self.call(def, None, next)
-    }
-
-    fn exit(&mut self, host: &str) -> Option<Value> {
-        if self.kind() == EffectIdent {
-            (!self.effect()?.1.returns()).then_some(())?;
-            return self.perform(EXPR_DEPTH);
-        }
-        (self.take(Ident)? == host).then_some(())?;
-        self.expect_method(ty::HOST, Op::Exit)?;
-        let code = self.exit_code()?;
-        self.end_args()?;
-        Some(code)
+        self.take_name()?;
+        self.eat(CallParen)
     }
 
     fn exit_code(&mut self) -> Option<Value> {
@@ -424,9 +256,9 @@ impl<'a> Front<'a, '_> {
                 (self.ssa.binary(Bin::Xor, v, mask, t), t)
             }
             Ident => self.name(next)?,
-            EffectIdent if self.effect()?.1.returns() => {
+            EffectIdent => {
                 self.allow_effect()?;
-                self.perform(next)?
+                self.name(next)?
             }
             TypeIdent => self.tag(next)?,
             Kind::StrStart => (self.string(next, false)?, TEXT),
@@ -678,12 +510,24 @@ impl<'a> Front<'a, '_> {
         self.expression(limit, false)
     }
 
+    /// The condition of a clause, which can't have effects.
+    pub(super) fn guard(&mut self, next: u16, failed: &mut Failed) -> Option<()> {
+        let effect = std::mem::take(&mut self.frame.effect);
+        self.condition(next, failed)?;
+        self.frame.effect = effect;
+        Some(())
+    }
+
     pub(super) fn guards(&mut self, limit: u16, end: usize) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.eat(KwIf)?;
         let (base, known) = (self.locals.len(), self.known.len());
         let mut failed = Failed::default();
-        self.condition(next, &mut failed)?;
+        if end == 0 {
+            self.condition(next, &mut failed)?;
+        } else {
+            self.guard(next, &mut failed)?;
+        }
         self.guarded(limit, end, (base, known), &failed)
     }
 
@@ -726,7 +570,6 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, Val)> {
-        (self.frame.host != Some(name)).then_some(())?;
         if let Some(local) = self.binding(name) {
             return Some(local);
         }
@@ -871,7 +714,7 @@ impl<'a> Front<'a, '_> {
 
     /// Whether `args` means the arguments of the program here.
     fn reads_arguments(&self) -> bool {
-        self.frame.id == 0 && self.frame.host.is_none() && self.binding("args").is_none()
+        self.frame.running && self.binding("args").is_none()
     }
 
     fn arguments(&mut self, next: u16) -> Option<Value> {
@@ -890,55 +733,73 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn effects(&self) -> bool {
-        self.frame.inline != Some(faun_syntax::ast::Arrow::Pure) && self.frame.host.is_some()
+        self.frame.inline != Some(faun_syntax::ast::Arrow::Pure)
+            && self.frame.effect
+            && !self.frame.running
     }
 
     pub(super) fn allow_effect(&mut self) -> Option<()> {
         if !self.effects() {
-            return self.types.fail("effect in a pure callback");
+            return self.types.fail(if self.frame.effect || self.frame.running {
+                "effect in a pure callback"
+            } else {
+                "effect in a guard or a pure function"
+            });
         }
         Some(())
     }
 
     fn name(&mut self, next: u16) -> Option<Value> {
-        let name = self.take(Ident)?;
+        let name = self.take_name()?;
         if name == "args" && self.reads_arguments() {
             return self.arguments(next);
         }
-        if self.frame.host == Some(name) {
-            self.allow_effect()?;
-            let file = self.frame.file;
-            let field = file.tokens.get(self.frame.at + 1)?.text(file.source);
-            if field == "stdin" {
-                return self.stdin(name, next);
-            }
-            if matches!(field, "stdout" | "stderr") {
-                self.expect([Dot, Ident])?;
-                self.expect_method(ty::STDOUT, Op::Write)?;
-                let bytes = self.typed(BYTES, next)?;
-                self.end_args()?;
-                if field == "stderr" {
-                    let status = self.ssa.host(Host::ReportError, &[bytes], U64);
-                    let success = self.ssa.int(1);
-                    return Some((self.ssa.binary(Bin::Eq, status, success, STATUS), STATUS));
-                }
-                self.ssa.host(Host::WriteBytes, &[bytes], U64);
-                return Some((self.flush(), U64));
-            }
-            let op = self.method(ty::HOST)?;
-            if op != Op::Args {
-                self.print_call(op)?;
-                return self.tuple(&[]);
-            }
-            self.eat(RParen)?;
-            return self.arguments(next);
-        }
         match self.lookup(name) {
+            Some((Arg::Data(HOST), _)) if self.kind() == Dot => self.host_member(next),
             Some((Arg::Data(t), v)) => Some((v, t)),
             Some((Arg::Callback(def), _)) => self.call(def, None, next),
             Some((Arg::Type(t), _)) => self.type_function(t, next),
             None => self.library_call(name, next),
         }
+    }
+
+    /// A field or a method of the host, from the dot.
+    fn host_member(&mut self, next: u16) -> Option<Value> {
+        self.allow_effect()?;
+        let file = self.frame.file;
+        let field = file.tokens.get(self.frame.at + 1)?.text(file.source);
+        if field == "stdin" {
+            return self.stdin(next);
+        }
+        if matches!(field, "stdout" | "stderr") {
+            self.expect([Dot, Ident])?;
+            self.expect_method(ty::STDOUT, Op::Write)?;
+            let bytes = self.typed(BYTES, next)?;
+            self.end_args()?;
+            if field == "stderr" {
+                let status = self.ssa.host(Host::ReportError, &[bytes], U64);
+                let success = self.ssa.int(1);
+                return Some((self.ssa.binary(Bin::Eq, status, success, STATUS), STATUS));
+            }
+            self.ssa.host(Host::WriteBytes, &[bytes], U64);
+            return Some((self.flush(), U64));
+        }
+        let op = self.method(ty::HOST)?;
+        let code = match op {
+            Op::Args => {
+                self.eat(RParen)?;
+                return self.arguments(next);
+            }
+            Op::Exit => self.exit_code()?,
+            Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin => self.run_host(op)?,
+            _ => {
+                self.print_call(op)?;
+                return self.tuple(&[]);
+            }
+        };
+        self.end_args()?;
+        let t = self.types.never();
+        Some((self.ssa.host(Host::Exit, &[code.0], t), t))
     }
 
     /// Another definition of the library type or module that the current one is in.
@@ -988,7 +849,7 @@ impl<'a> Front<'a, '_> {
 
     // A specialized callback is known statically. Only its free variables travel
     // at run time, as consecutive arguments in the callback's position.
-    fn lambda(&mut self) -> Option<Arg> {
+    fn lambda(&mut self, effect: bool) -> Option<Arg> {
         let file = self.frame.file;
         let id = file.callback(self.frame.at)?;
         let d = file.defs[id];
@@ -1006,13 +867,19 @@ impl<'a> Front<'a, '_> {
         }
         let start = self.environment.len();
         let base = self.inputs.len();
-        self.free_names(tokens, body, start)?;
+        self.free_names(tokens, body, start, effect)?;
         self.frame.at = d.end();
         self.capture(def, start, self.inputs.len() - base)
             .map(Arg::Callback)
     }
 
-    fn free_names(&mut self, tokens: &'a [Token], body: usize, start: usize) -> Option<()> {
+    fn free_names(
+        &mut self,
+        tokens: &'a [Token],
+        body: usize,
+        start: usize,
+        effect: bool,
+    ) -> Option<()> {
         let file = self.frame.file;
         // A pattern can bind more names in the body. A call's head is a use
         // even when the surrounding expression introduces a name.
@@ -1024,14 +891,14 @@ impl<'a> Front<'a, '_> {
         });
         let mentions = |part: &[Token], name| {
             part.iter()
-                .any(|t| t.kind == Ident && t.text(file.source) == name)
+                .any(|t| matches!(t.kind, Ident | EffectIdent) && t.text(file.source) == name)
         };
         for i in body..tokens.len() {
-            if tokens[i].kind == EffectIdent {
+            if tokens[i].kind == EffectIdent && !effect {
                 self.frame.at += i + 1;
                 return self.types.fail("effect in a pure callback");
             }
-            if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
+            if !matches!(tokens[i].kind, Ident | EffectIdent) || tokens[i - 1].kind == Dot {
                 continue;
             }
             let name = tokens[i].text(file.source);
@@ -1040,7 +907,6 @@ impl<'a> Front<'a, '_> {
                     self.capture_local(name, arg, v)?;
                 }
             } else if !file.in_library()
-                && self.frame.host != Some(name)
                 && !mentions(&tokens[..body], name)
                 && file.find(self.frame.at, name).is_none()
                 && (!*patterns
@@ -1099,7 +965,8 @@ impl<'a> Front<'a, '_> {
     #[inline]
     fn argument(&mut self, def: DefId, i: usize, next: u16, concrete: bool) -> Option<Arg> {
         if matches!(self.kind(), Bar | Dot) {
-            return self.lambda();
+            let effect = self.takes_effect(def, i);
+            return self.lambda(effect);
         }
         let f = &self.frame;
         if self.kind() == TypeIdent
@@ -1122,7 +989,9 @@ impl<'a> Front<'a, '_> {
             return Some(Arg::Callback(def));
         }
         let f = &self.frame;
-        let value = if self.kind() == Ident && matches!(f.tokens[f.at + 1].kind, Comma | RParen) {
+        let value = if matches!(self.kind(), Ident | EffectIdent)
+            && matches!(f.tokens[f.at + 1].kind, Comma | RParen)
+        {
             let (arg, slot) = self.argument_named(f.tokens[f.at].text(f.file.source))?;
             self.frame.at += 1;
             let Arg::Data(t) = arg else {
@@ -1137,6 +1006,26 @@ impl<'a> Front<'a, '_> {
         };
         let value = self.resolve_argument(value)?;
         self.pass(value, def, i, concrete)
+    }
+
+    /// Whether a function that is argument `i` of a definition can have effects.
+    fn takes_effect(&self, def: DefId, i: usize) -> bool {
+        let (file, d) = self.definition(def);
+        if self.frame.file.in_library() {
+            return true;
+        }
+        if let Some(sig) = file.signature(d) {
+            return sig.takes_effect(i);
+        }
+        let mut depth = 0;
+        let mut at = 0;
+        let head = file.tokens[d.start() + 1..d.end()].iter();
+        let named = head.take_while(|t| {
+            depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
+            at += usize::from(depth == 1 && t.kind == Comma);
+            depth > 0 && at <= i
+        });
+        named.last().is_some_and(|t| t.kind == EffectIdent)
     }
 
     /// An argument that can start from the type in a signature.
@@ -1191,7 +1080,7 @@ impl<'a> Front<'a, '_> {
         }
         let (file, d) = self.definition(def);
         let arity = d.arity();
-        self.head_argument(d)?;
+        (arity > 0).then_some(())?;
         let mut local = [Arg::Data(INT); 4];
         let mut spill = Vec::new();
         let args = if let Some(args) = local.get_mut(..arity) {
@@ -1217,16 +1106,6 @@ impl<'a> Front<'a, '_> {
             self.spill = spill;
         }
         value
-    }
-
-    /// Read the host, which an effect takes before its other arguments.
-    fn head_argument(&mut self, d: Def) -> Option<()> {
-        if !d.effect() {
-            return (d.arity() > 0).then_some(());
-        }
-        let host = self.take(Ident)?;
-        (self.frame.host == Some(host)).then_some(())?;
-        self.separator(d.arity())
     }
 
     pub(super) fn dispatch(

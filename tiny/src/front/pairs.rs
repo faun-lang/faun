@@ -1,8 +1,10 @@
 //! Arguments of calls, and names bound to values and to the members of tuples.
 use super::{Arg, DefId, Front, Type, Value, boxed::untyped};
-use crate::check::{FAILED, LISTS, NUM, RANGE, Ty, integer, numerals, tuple};
+use crate::check::{FAILED, HOST, LISTS, NUM, RANGE, Ty, integer, numerals, tuple};
 use crate::ssa::{Inst, Val, wide};
-use faun_syntax::lex::Kind::{CallParen, Comma, Eq, Ident, LBrace, LParen, TypeIdent, Wild};
+use faun_syntax::lex::Kind::{
+    CallParen, Comma, EffectIdent, Eq, Ident, LBrace, LParen, TypeIdent, Wild,
+};
 use faun_syntax::lex::Token;
 
 /// The members of one tuple, which has at most eight.
@@ -81,6 +83,9 @@ impl Front<'_, '_> {
     /// Pass a value as argument `i` of a definition. One that names its types
     /// needs a list in place of a range.
     pub(super) fn pass(&mut self, v: Value, def: DefId, i: usize, concrete: bool) -> Option<Arg> {
+        if v.1 == HOST {
+            return Some(Arg::Data(HOST));
+        }
         let v = if concrete { self.materialize(v) } else { v };
         if integer(v.1) && v.1 != NUM {
             self.inputs.push(v.0);
@@ -190,9 +195,6 @@ impl Front<'_, '_> {
             return self.certainly(value);
         }
         let name = self.take(Ident)?;
-        if Some(name) == self.frame.host {
-            return self.types.fail("unsupported local binding");
-        }
         self.available(name, self.frame.outer)?;
         let ty = self.types.root(value.1);
         if !matches!(ty, RANGE | FAILED) {
@@ -234,7 +236,16 @@ impl Front<'_, '_> {
             self.frame.at += width + 1;
             let first = self.ssa.ssa().code.len();
             let mut value = self.expr(next)?;
-            if tokens[0].kind == Wild && self.scalar(value.1) {
+            if self.types.is_never(value.1) {
+                return self
+                    .types
+                    .fail("nothing runs after this, so it has no value");
+            }
+            let read = &tokens[width + 1..self.frame.at - start];
+            if tokens[0].kind == Wild
+                && self.scalar(value.1)
+                && read.iter().all(|t| t.kind != EffectIdent)
+            {
                 self.discard_call(first, value.0);
             }
             if width > 1 {
@@ -254,9 +265,8 @@ impl Front<'_, '_> {
     fn discard_call(&mut self, first: usize, result: Val) {
         let code = &self.ssa.ssa().code;
         if code.len() > first
-            && let Some(&(v, Inst::Call(f, _))) = code.last()
+            && let Some(&(v, Inst::Call(..))) = code.last()
             && v == result
-            && !self.definition(self.instances[f.index()].def).1.returns()
         {
             self.ssa.edit().code.pop();
         }

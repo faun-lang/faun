@@ -63,7 +63,7 @@ impl<'a> File<'a> {
             let (start, end) = (defs[i].start(), defs[i].end());
             outline.extend_from_slice(&index.tokens[next..=start + 1]);
             // `f(_) -> body` or `x = body`.
-            let head = if defs[i].parameters() > 0 {
+            let head = if defs[i].arity() > 0 {
                 &[Wild, RParen, Arrow][..]
             } else {
                 &[]
