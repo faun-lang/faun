@@ -51,6 +51,13 @@ pub(super) struct Attempts {
     pub(super) skipped: bool,
 }
 
+impl Attempts {
+    /// A failed `?` returns an error to the caller.
+    pub(super) fn propagates(&self) -> bool {
+        !self.codes.is_empty() || self.exits.is_some()
+    }
+}
+
 /// Whether a value is a tuple whose members decide its type.
 pub(super) const fn untyped(t: Ty) -> bool {
     TUPLES < t && t < NAMED
