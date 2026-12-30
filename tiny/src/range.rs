@@ -129,9 +129,7 @@ pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
             } else if let Inst::Host(Host::Array, args) = inst {
                 size(f, &mut all, i, &code[..j], f.args(args)[0]);
             }
-            if v != Val::NONE
-                && let Some(range) = computed(f, &all, v, inst, results)
-            {
+            if let Some(range) = computed(f, &all, v, inst, results) {
                 all[v.index()] = range;
             }
         }
@@ -199,7 +197,7 @@ fn operand(f: &Ssa, all: &[Range], v: Val) -> Range {
 
 /// The bounds of a result, unless only its type gives them.
 fn computed(f: &Ssa, all: &[Range], v: Val, inst: Inst, results: &[Range]) -> Option<Range> {
-    let ty = f.repr[v.index()];
+    let ty = *f.repr.get(v.index())?;
     let natural = ty == Repr::NAT;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
