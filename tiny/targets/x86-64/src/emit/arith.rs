@@ -250,10 +250,8 @@ impl Code {
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         let amount = Loc::Reg(RCX);
         let out = self.output(v);
-        let mut r = out;
-        if !matches!(b, Loc::Num(_)) && [amount, b].contains(&Loc::Reg(out)) {
-            r = RAX;
-        }
+        let scratch = !matches!(b, Loc::Num(_)) && [amount, b].contains(&Loc::Reg(out));
+        let r = if scratch { RAX } else { out };
         self.give(v, r);
         if extension == 4 && !half {
             self.truncate(ty, r);
