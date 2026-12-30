@@ -53,7 +53,7 @@ pub(super) struct Attempts {
 
 impl Attempts {
     /// A failed `?` returns an error to the caller.
-    pub(super) fn propagates(&self) -> bool {
+    pub(super) const fn propagates(&self) -> bool {
         !self.codes.is_empty() || self.exits.is_some()
     }
 }
