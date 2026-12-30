@@ -231,28 +231,18 @@ impl Functions {
             body
         };
         let entry = &mut self.table[id];
-        let ordinary = !f.constant && !f.framed;
-        let [outside, looping] = f.sites;
-        let size = size(body);
-        let called = f.state != State::Open;
-        let small =
-            ordinary && (size <= SMALL || size <= LARGE && !called && outside + looping == 1);
-        let large = ordinary && size <= LARGE && looping != 0 && !f.recursive;
-        let keep = called || !small && (!large || outside != 0);
-        let signature = if keep && !small {
-            self.shapes
-                .find(body, id, ordinary && id != 0 && f.state != State::Fixed)
+        let keep = entry.keep(body, f.state != State::Open);
+        let signature = if keep && entry.state != State::Small {
+            let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
+            self.shapes.find(body, id, unpack)
         } else {
             None
         };
-        if small || large {
-            entry.state = if small { State::Small } else { State::Large };
-            if inlines {
-                entry.body = narrow(self.all.push(&out.ssa));
-            }
-            if !keep {
-                return;
-            }
+        if inlines && entry.state != State::Done {
+            entry.body = narrow(self.all.push(&out.ssa));
+        }
+        if !keep {
+            return;
         }
         if let Some(signature) = signature {
             self.unpack(id, signature, inlines);
@@ -293,16 +283,34 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
         .count()
 }
 
-/// Blocks and instructions except numbers. Never copy a loop.
-fn size(f: Body<'_>) -> usize {
-    if f.code.len() > 2 * LARGE || blocks(f.blocks).any(|(_, looping)| looping) {
-        return usize::MAX;
+impl Function {
+    /// Choose where to copy this body and whether any call still needs it.
+    /// A root or a function already called in a cycle must stay.
+    fn keep(&mut self, f: Body<'_>, called: bool) -> bool {
+        if self.constant
+            || self.framed
+            || f.code.len() > 2 * LARGE
+            || blocks(f.blocks).any(|(_, looping)| looping)
+        {
+            return true;
+        }
+        let size = f
+            .code
+            .iter()
+            .filter(|c| !matches!(c.1, Inst::Num(_)))
+            .count()
+            + f.blocks.len();
+        let [outside, looping] = self.sites;
+        if size <= SMALL || size <= LARGE && !called && outside + looping == 1 {
+            self.state = State::Small;
+            return called;
+        }
+        if size <= LARGE && looping != 0 && !self.recursive {
+            self.state = State::Large;
+            return called || outside != 0;
+        }
+        true
     }
-    f.code
-        .iter()
-        .filter(|c| !matches!(c.1, Inst::Num(_)))
-        .count()
-        + f.blocks.len()
 }
 
 /// Whether a value can take the place of one with another type, without a
