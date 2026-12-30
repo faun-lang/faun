@@ -91,6 +91,8 @@ pub(crate) struct Tags<'a> {
     /// The name of each and the types of its fields, as `Constructor` has them.
     all: Vec<(&'a str, Cow<'a, [Ty]>)>,
     types: Vec<Type>,
+    /// The names of errors without fields, which sets can have before `all` has them.
+    plain: FxHashSet<&'a str>,
     /// The sets with parameters, such as `Fill(o) = [Full(o), Partial(o)]`.
     generic: Vec<GenericSet<'a>>,
 }
@@ -231,6 +233,7 @@ impl<'a> Prelude<'a> {
             tags: Tags {
                 all: vec![],
                 types: builtin.signatures.clone(),
+                plain: standard::TAGS.iter().map(|t| t.0).collect(),
                 generic: vec![],
             },
             ..Self::default()
@@ -987,8 +990,11 @@ impl<'a> Index<'a> {
             }
             return known;
         }
+        let has_fields = !fields.is_empty();
         let taken = |name: &str| {
-            own.clone().any(|c| c.name == name) || earlier.all.iter().any(|t| t.0 == name)
+            own.clone().any(|c| c.name == name)
+                || earlier.all.iter().any(|t| t.0 == name)
+                || has_fields && self.is_plain(name)
         };
         let name = self.unused_name(name, taken);
         let index = narrow(earlier.all.len() + own.count());
@@ -1002,6 +1008,12 @@ impl<'a> Index<'a> {
             names: vec![],
         });
         name
+    }
+
+    /// Whether a set has an error without fields that is called `name`.
+    fn is_plain(&self, name: &str) -> bool {
+        self.prelude.tags.plain.contains(name)
+            || self.error_sets.iter().flatten().any(|&t| t == (name, 0))
     }
 
     /// The source from `name` on, up to where nothing else has that name.
@@ -1107,6 +1119,8 @@ impl<'a> Index<'a> {
                     .push(self.generic_set(ty, parameters, &mut shared.types));
             }
         }
+        let names = self.error_sets.iter().flatten().filter(|t| t.1 == 0);
+        shared.plain.extend(names.map(|t| t.0));
         if self.constructors.iter().all(|c| c.ty != ERRORS) {
             return;
         }

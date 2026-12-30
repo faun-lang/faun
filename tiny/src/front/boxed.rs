@@ -592,11 +592,14 @@ impl<'a> Front<'a, '_> {
             self.set_own_errors(value, Some(0));
             return Some(value);
         }
-        // The value can also be what `?` read from another result.
-        let errors = &mut self.lists.entry(value.0).or_default().errors;
-        if errors.get().is_none() {
-            *errors = KnownErrors::new(0);
+        let errors = self.errors_of(value.0);
+        if errors.is_some_and(|errors| errors != 0) {
+            // The value is what `?` or a match read from another result.
+            let v = self.apart(value.0, value.1);
+            self.set_errors(v, Some(0));
+            return Some((v, value.1));
         }
+        self.set_errors(value.0, Some(0));
         Some(value)
     }
 
@@ -1076,6 +1079,10 @@ impl<'a> Front<'a, '_> {
             self.union_errors((v, t))
         };
         if errors.is_some_and(|errors| errors & !declared != 0) {
+            if std::env::var("DBG").is_ok() {
+                let bits = |e: Errors| self.constructors(ERRORS).map(|c| c.name).filter(|n| self.one_of(n).is_some_and(|b| b & e != 0)).collect::<Vec<_>>();
+                eprintln!("WITHIN {:?} NOT IN {:?}", bits(errors.unwrap()), bits(declared));
+            }
             return self.types.fail("the signature has no such error");
         }
         Some(())
@@ -1095,6 +1102,9 @@ impl<'a> Front<'a, '_> {
         if let (Some(declared), Some(errors)) = (declared, errors)
             && errors & !declared != 0
         {
+            if std::env::var("DBG").is_ok() {
+                eprintln!("ONLY {:x?} {:x?} {:?}", declared, errors, self.named_errors());
+            }
             return self.types.fail("the signature has no such error");
         }
         Some(())

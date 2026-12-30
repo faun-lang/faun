@@ -506,7 +506,7 @@ impl<'a> Package<'a> {
             }
         }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
-            let mut used = self.prelude(id, &scopes, &prelude)?;
+            let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
             let mut scope = index(path, &file.source, tokens, parsed, next, &used)?;

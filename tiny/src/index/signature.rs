@@ -734,11 +734,13 @@ impl<'a> Index<'a> {
         let own = own.map(|c| (c.name, c.fields.len()));
         let earlier = self.prelude.tags.all.iter().map(|t| (t.0, t.1.len()));
         let mut same = own.chain(earlier).filter(|t| is_written(t.0, name));
-        let same = match same.next() {
-            None => return name,
-            Some(first) => fields.is_empty() && first.1 == 0,
-        };
-        if same {
+        if fields.is_empty()
+            && let Some((known, _)) = same.clone().find(|t| t.1 == 0)
+        {
+            return known;
+        }
+        let (unseen, plain) = (same.next().is_none(), self.is_plain(name));
+        if if fields.is_empty() { unseen || plain } else { unseen && !plain } {
             return name;
         }
         let fields: Option<_> = fields.iter().map(|&t| self.schema(tree, t, ast::Run::default())).collect();
