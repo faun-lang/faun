@@ -173,10 +173,10 @@ fn write_fixed(at, bits, places) {
             }
             exponent = exponent - 1;
         }
-        if (first != 0) & (first <= n) { n = round_digits(digits, n, first); }
+        if first != 0 && first <= n { n = round_digits(digits, n, first); }
         i = 0;
         while slt(first + i, n) | (i <= places) {
-            if (i == places) & (i != 0) {
+            if i == places && i != 0 {
                 at = at - 1;
                 store8(at, 46);
             }
@@ -308,34 +308,44 @@ fn find(at, end, text) {
     }
 }
 
-# Look at eight bytes at a time. Subtracting one borrows from the high bit of
-# the first byte that is zero.
+# Look at eight bytes at a time, at the end with some of those before. Subtracting
+# one borrows from the high bit of the first byte that is zero.
 fn find_byte(at, end, byte) {
+    if end - at < 8 {
+        while at < end {
+            if load8(at) == byte { break; }
+            at = at + 1;
+        }
+        return at;
+    }
+    last = end - 8;
     bytes = byte * 0x0101010101010101;
-    while end - at >= 8 {
+    while 1 {
         word = load(at) ^ bytes;
         found = (word - 0x0101010101010101) & ~word & 0x8080808080808080;
         if found { return at + (ctz(found) >> 3); }
+        if at == last { return end; }
         at = at + 8;
+        if at > last { at = last; }
     }
-    while at < end {
-        if load8(at) == byte { break; }
-        at = at + 1;
-    }
-    return at;
 }
 
 fn skip_ascii(at, end) {
-    while end - at >= 8 {
+    if end - at < 8 {
+        while at < end {
+            if load8(at) >= 128 { break; }
+            at = at + 1;
+        }
+        return at;
+    }
+    last = end - 8;
+    while 1 {
         found = load(at) & 0x8080808080808080;
         if found { return at + (ctz(found) >> 3); }
+        if at == last { return end; }
         at = at + 8;
+        if at > last { at = last; }
     }
-    while at < end {
-        if load8(at) >= 128 { break; }
-        at = at + 1;
-    }
-    return at;
 }
 
 # The leading byte sets the length. The second rules out overlong
@@ -350,10 +360,10 @@ fn valid_utf8(at, end) {
         limit = at + 1 + (first >= 0xe0) + (first >= 0xf0);
         if limit > end { return 0; }
         second = load8(at);
-        if (first == 0xe0) & (second < 0xa0) { return 0; }
-        if (first == 0xed) & (second >= 0xa0) { return 0; }
-        if (first == 0xf0) & (second < 0x90) { return 0; }
-        if (first == 0xf4) & (second >= 0x90) { return 0; }
+        if first == 0xe0 && second < 0xa0 { return 0; }
+        if first == 0xed && second >= 0xa0 { return 0; }
+        if first == 0xf0 && second < 0x90 { return 0; }
+        if first == 0xf4 && second >= 0x90 { return 0; }
         while at < limit {
             if load8(at) >> 6 != 2 { return 0; }
             at = at + 1;
@@ -410,7 +420,7 @@ fn read_line(input) {
             }
             if !n {
                 if mode < 2 { return line; }
-                if (mode > 2) & !load(line) {
+                if mode > 2 && !load(line) {
                     discard(line);
                     return 0;
                 }
@@ -425,7 +435,7 @@ fn read_line(input) {
             end = find_byte(bytes + start, bytes + limit, 10) - bytes;
         }
         size = load(line);
-        line = grow(line, end - start, 0, 1);
+        line = move_items(line, end - start, 1);
         copy(line + 8 + size, bytes + start, end - start);
         store(input + 8, end + (end < limit));
         if end < limit {
