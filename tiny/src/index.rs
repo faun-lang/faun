@@ -23,7 +23,7 @@ use faun_syntax::{
     ast::{self, Clause, DataRepresentation, Item, MethodItem, Pattern, SignatureDecl},
     lex::Token,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) use signature::{Bound, Signature, Type};
 use std::{borrow::Cow, iter::once, ops::Range, path::Path, rc::Rc};
 
@@ -1162,10 +1162,15 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    /// Whether some function can't be checked without a caller.
-    pub(crate) fn needs_caller(&self) -> bool {
-        let mut defs = self.defs[..self.lambda_start].iter();
-        !self.library && defs.any(|d| d.patterns & NEEDS_CALLER != 0)
+    /// The start of each function that can't be checked without a caller.
+    pub(crate) fn need_callers(&self) -> FxHashSet<u32> {
+        let defs = if self.library {
+            &[]
+        } else {
+            &self.defs[..self.lambda_start]
+        };
+        let open = defs.iter().filter(|d| d.patterns & NEEDS_CALLER != 0);
+        open.map(|d| self.tokens[d.start()].start).collect()
     }
 
     /// Whether some function or constant needs an inferred signature. A number has

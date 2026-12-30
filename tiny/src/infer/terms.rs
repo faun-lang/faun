@@ -42,6 +42,8 @@ pub(super) enum Term<'a> {
 #[derive(Debug)]
 pub(super) struct Terms<'a> {
     all: Vec<Term<'a>>,
+    /// Whether each type had no variables when it was made.
+    fixed: Vec<bool>,
     /// The types that a number can't have.
     pub(super) others: Vec<u32>,
     /// The parts of two types that the last unification couldn't make the same.
@@ -56,14 +58,29 @@ impl<'a> Terms<'a> {
     pub(super) fn new() -> Self {
         Self {
             all: vec![Term::Apply(Head::Closed, Rc::new([]))],
+            fixed: vec![true],
             others: Vec::new(),
             mismatch: None,
         }
     }
 
     pub(super) fn add(&mut self, term: Term<'a>) -> T {
+        let all = |types: &[T]| types.iter().all(|&t| self.fixed(t));
+        let fixed = match &term {
+            Term::Link(_) | Term::Variable(..) => false,
+            Term::Apply(_, args) => all(args),
+            Term::Record(fields, rest) | Term::Tags(fields, rest) => {
+                self.fixed(*rest) && fields.iter().all(|f| all(&f.1))
+            }
+        };
+        self.fixed.push(fixed);
         self.all.push(term);
         crate::ssa::narrow(self.all.len() - 1)
+    }
+
+    /// Whether a type has no variables, as far as is known.
+    pub(super) fn fixed(&self, t: T) -> bool {
+        self.fixed[crate::wide(t)]
     }
 
     pub(super) fn find(&self, mut t: T) -> T {
@@ -122,6 +139,9 @@ impl<'a> Terms<'a> {
 
     /// Visit each variable once for each place it has in the type.
     pub(super) fn variables(&self, t: T, visit: &mut impl FnMut(T, u32, Kind)) {
+        if self.fixed(t) {
+            return;
+        }
         let mut pending = Vec::new();
         let mut next = Some(t);
         while let Some(t) = next {
@@ -251,6 +271,9 @@ impl<'a> Terms<'a> {
     /// A type for one use, with new variables for those that each use replaces.
     pub(super) fn copy(&mut self, t: T, level: u32, new: &mut FxHashMap<T, T>) -> T {
         let t = self.find(t);
+        if self.fixed(t) {
+            return t;
+        }
         if let Some(&copy) = new.get(&t) {
             return copy;
         }

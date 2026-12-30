@@ -11,7 +11,7 @@ use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
 use faun_syntax::ast::{self, Export, Exposure, Imported, Item, Name};
 use faun_syntax::lex::{self, Kind, Token};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     borrow::Cow,
     fs,
@@ -91,14 +91,16 @@ impl<'a> Package<'a> {
     /// Check the program and emit its functions.
     pub(super) fn check(&self, emitter: &mut dyn Emitter) -> Result<()> {
         let files = self.index(None)?;
+        let own = &files[files.len() - self.files.len()..];
+        let open: Vec<_> = own.iter().map(Index::need_callers).collect();
         if files.iter().any(Index::lacks_signature) {
             drop(files);
             let modules = self.parse()?;
-            let signatures = self.infer(&modules, infer::signatures)?;
+            let signatures = self.infer(&modules, &open, infer::signatures)?;
             return check(&self.index(Some((&modules, &signatures)))?, emitter);
         }
-        if files.iter().any(Index::needs_caller) {
-            self.infer(&self.parse()?, infer::check)?;
+        if open.iter().any(|o| !o.is_empty()) {
+            self.infer(&self.parse()?, &open, infer::check)?;
         }
         check(&files, emitter)
     }
@@ -115,6 +117,7 @@ impl<'a> Package<'a> {
     fn infer<'s, T>(
         &'s self,
         modules: &'s [ast::Module],
+        open: &'s [FxHashSet<u32>],
         with: fn(&[infer::File<'s>]) -> std::result::Result<T, infer::Error>,
     ) -> Result<T> {
         let files = self.files.iter().zip(modules).enumerate();
@@ -124,6 +127,7 @@ impl<'a> Package<'a> {
             infer::File {
                 source: &file.source,
                 module,
+                open: &open[id],
                 imports: imports.map(|i| (i.1, i.3)).collect(),
                 library: library
                     .map(|i| (i.1.map_or("", |m| MODULES[m].name), i.2))

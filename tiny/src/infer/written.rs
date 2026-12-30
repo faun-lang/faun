@@ -151,6 +151,11 @@ impl<'a> Infer<'a> {
         alias: ast::AliasDecl,
         args: &[T],
     ) -> Option<T> {
+        let place = (file, alias.span.start);
+        let shared = file.is_some() && args.is_empty() && !scope.open;
+        if shared && let Some(&known) = self.aliases.get(&place) {
+            return Some(known);
+        }
         // The index reports an alias that names itself.
         (self.nested < 50).then_some(())?;
         self.nested += 1;
@@ -164,6 +169,8 @@ impl<'a> Infer<'a> {
         };
         let t = self.written(&mut inner, alias.ty);
         self.nested -= 1;
+        let fixed = t.filter(|&t| shared && self.terms.fixed(t));
+        self.aliases.extend(fixed.map(|t| (place, t)));
         t
     }
 
