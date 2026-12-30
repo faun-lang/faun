@@ -1,6 +1,6 @@
 //! Arguments of calls, and names bound to values and to the members of tuples.
 use super::{Arg, DefId, Front, Type, Value, boxed::untyped};
-use crate::check::{FAILED, HOST, LISTS, NUM, PAIR, RANGE, Ty, integer, numerals};
+use crate::check::{FAILED, HOST, LISTS, NOTHING, NUM, PAIR, RANGE, Ty, integer, numerals};
 use crate::ssa::{Inst, Val, wide};
 use faun_syntax::lex::Kind::{
     CallParen, Comma, EffectIdent, Eq, Ident, LBrace, LParen, TypeIdent, Wild,
@@ -70,9 +70,8 @@ impl Front<'_, '_> {
         let shapes = self.made_from(shape)?;
         if self.types.is_never(value.1) {
             for &shape in &*shapes {
-                let t = self.types.never();
-                let v = self.ssa.bind(Inst::Num(0), t);
-                self.leaves(shape, (v, t), all)?;
+                let v = self.ssa.bind(Inst::Num(0), NOTHING);
+                self.leaves(shape, (v, NOTHING), all)?;
             }
             return Some(());
         }
