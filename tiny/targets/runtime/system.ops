@@ -1,12 +1,12 @@
 # Raw calls are target instructions. Keep mapping policy shared.
 fn map(size, flags) {
     p = call(MMAP, 0, size, 3, ANONYMOUS | flags);
-    if slt(p, 0) { fail; }
+    if slt(p, 0) { exit 1; }
     return p;
 }
 
 fn exit(code) {
-    call(EXIT, code, 0, 0, 0);
+    exit code;
 }
 
 fn unmap(p, size) {
@@ -62,5 +62,5 @@ fn overflow(info, context, mac_info) {
     store(p, 8534075464491299955);
     store(p + 8, 2946070210835045);
     call(WRITE, 2, p, 15, 0);
-    call(EXIT, 3, 0, 0, 0);
+    exit 3;
 }

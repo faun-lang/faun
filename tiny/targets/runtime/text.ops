@@ -12,7 +12,7 @@ fn output(text, newline) {
         store(pieces + 8, size);
         n = call(WRITEV, 1, pieces, 2, 0);
         if n == INTERRUPTED { continue; }
-        if slt(n, 1) { fail; }
+        if slt(n, 1) { exit 1; }
         if n > size { break; }
         bytes = bytes + n;
         size = size - n;
@@ -33,7 +33,7 @@ fn write_to(file, bytes, size) {
 fn flush() {
     size = load(heap + OUTPUT_USED);
     store(heap + OUTPUT_USED, 0);
-    if write_to(1, heap + OUTPUT, size) { fail; }
+    if write_to(1, heap + OUTPUT, size) { exit 1; }
 }
 
 fn write_all(bytes, size) {
@@ -41,7 +41,7 @@ fn write_all(bytes, size) {
     if size > OUTPUT_MAX - used {
         flush();
         if size > OUTPUT_MAX {
-            if write_to(1, bytes, size) { fail; }
+            if write_to(1, bytes, size) { exit 1; }
             return 0;
         }
         used = 0;
@@ -404,7 +404,7 @@ fn read_line(input) {
             n = call(READ, 0, bytes, 8192, 0);
             if n == INTERRUPTED { continue; }
             if slt(n, 0) {
-                if !mode { fail; }
+                if !mode { exit 1; }
                 discard(line);
                 return -1;
             }

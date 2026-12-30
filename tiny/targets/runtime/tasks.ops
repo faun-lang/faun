@@ -19,7 +19,7 @@ fn open_task(frame) {
             store(heap + STACKS, stacks);
         }
         used = load(heap + STACKS_USED) + 1;
-        if used * TASK_STACK > STACKS_MAX { fail; }
+        if used * TASK_STACK > STACKS_MAX { exit 1; }
         store(heap + STACKS_USED, used);
         task = stacks + used * TASK_STACK - TASK_STATE;
         call(MPROTECT, task + TASK_STATE - TASK_STACK, GUARD, 0, 0);

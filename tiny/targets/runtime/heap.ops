@@ -14,7 +14,7 @@ const RECORD = 0x200000000;
 fn reserve(count) {
     cursor = load(heap + CURSOR);
     if count < ((load(heap + LIMIT_ADDRESS) - cursor) >> 3) { return cursor; }
-    if count >> 40 { fail; }
+    if count >> 40 { exit 1; }
     size = (count * 8 + PAGE) & -PAGE;
     mapped = load(heap + MAPPED);
     if size < 1048576 { size = 1048576; }
@@ -32,7 +32,7 @@ fn map_slot(size) {
     slot = map(size, 0);
     store(slot, size);
     n = load(heap + MAPPINGS);
-    if n >> MAPPINGS_LOG { fail; }
+    if n >> MAPPINGS_LOG { exit 1; }
     store(heap + OUTPUT + OUTPUT_MAX + n * 8, slot);
     store(heap + MAPPINGS, n + 1);
     return slot;
@@ -81,7 +81,7 @@ cold fn fresh(size, first, count) {
 }
 
 fn array(count, stride) {
-    if count >> 40 { fail; }
+    if count >> 40 { exit 1; }
     size = count * stride + 24;
     if size > SMALL_MAX { return large_array(count, size); }
     size = 2 << log(size - 1);
@@ -151,10 +151,10 @@ fn hold(value) {
     if slt(value, 1) { return value; }
     count = load32(value - 8) + 1;
     if count >= 0xffffffff {
-        if count == 0xffffffff { fail; }
+        if count == 0xffffffff { exit 1; }
         return value;
     }
-    if STRESS { if count == 1 { fail; } }
+    if STRESS { if count == 1 { exit 1; } }
     store32(value - 8, count);
     return value;
 }
@@ -166,7 +166,7 @@ fn drop(value) {
         if load32(value - 4) { return release(value); }
         return discard(value);
     }
-    if STRESS { if !count { fail; } }
+    if STRESS { if !count { exit 1; } }
     if count != 0xffffffff { store32(value - 8, count - 1); }
 }
 
@@ -182,7 +182,7 @@ fn release_rest(value, taken) {
 
 fn share_rest(value, taken) {
     count = load32(value - 8);
-    if STRESS { if !count { fail; } }
+    if STRESS { if !count { exit 1; } }
     if count != 0xffffffff { store32(value - 8, count - 1); }
     while taken {
         hold(load(value + ctz(taken) * 8 + 8));
@@ -210,7 +210,7 @@ cold fn release(value) {
             if slt(child, 1) { continue; }
             count = load32(child - 8);
             if count != 1 {
-                if STRESS { if !count { fail; } }
+                if STRESS { if !count { exit 1; } }
                 if count != 0xffffffff { store32(child - 8, count - 1); }
                 continue;
             }
