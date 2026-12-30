@@ -166,9 +166,10 @@ impl Code {
                 let routine = self.division(op, ready);
                 self.divide(op, a, b, result, routine);
             }
-            // An index can be a product too.
+            // An unchecked index still needs a test for overflow.
             Bin::Mul
-                if (self.homes.ty(a).exact() || self.homes.ty(b).exact())
+                if self.homes.ty(result) != Repr::NUMERAL
+                    && (self.homes.ty(a).exact() || self.homes.ty(b).exact())
                     && self.homes.bits(a) + self.homes.bits(b) > BITS =>
             {
                 self.exact(op, a, b, result);

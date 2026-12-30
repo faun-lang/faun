@@ -325,16 +325,10 @@ impl Builder {
         {
             return self.int(i * n);
         }
-        let index = at;
-        let at = if self.ssa.repr[at.index()] == Repr::WORD {
-            at
-        } else {
-            let zero = self.int(0);
-            self.bind(Inst::Binary(Bin::Xor, at, zero), U64)
-        };
+        // The item is in bounds, so the word index is small too.
         let n = self.int(n);
-        let first = self.bind(Inst::Binary(Bin::Mul, at, n), U64);
-        self.word = Some((index, words, self.block(), first));
+        let first = self.bind(Inst::Binary(Bin::Mul, at, n), NUM);
+        self.word = Some((at, words, self.block(), first));
         first
     }
 

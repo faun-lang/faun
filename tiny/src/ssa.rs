@@ -102,7 +102,7 @@ impl Repr {
     pub const U32: Self = Self::of(U32);
     pub const INT: Self = Self::of(INT);
     pub const NAT: Self = Self::of(NAT);
-    /// A numeral below 2^61, used as any type of integer.
+    /// An integer known to fit below 2^61, usable as any type of integer.
     pub const NUMERAL: Self = Self::of(NUM);
     pub const DOUBLE: Self = Self::of(F64);
     /// The result of a call that doesn't return.
