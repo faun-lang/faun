@@ -1,0 +1,251 @@
+# Scripts that complete a program's arguments in a shell.
+
+import declared {
+  Command, Named, Expected, options_of, positionals_of, commands_of
+}
+
+export {Shell.*, script}
+
+Shell : [Bash, Fish, Zsh].(
+  # Each shell with its name, for `one_of`.
+  names : List((Str, Shell))
+  names = [("bash", Bash), ("fish", Fish), ("zsh", Zsh)]
+
+  equals : (Shell, Shell) -> Bool
+
+  inspect : Shell -> Str
+)
+
+script : (Shell, Command) -> Str
+script(Bash, program) -> bash(program)
+script(Fish, program) -> fish(program)
+script(Zsh, program) -> zsh(program)
+
+# A command with its name after those around it, as in `git remote add`.
+Place = {path: Str, command: Command}
+
+places : (Str, Command) -> List(Place)
+places(path, command) -> commands_of(command)
+  .flat_map(|inner| places("${path} ${inner.name}", inner))
+  .prepend({path, command})
+
+function_name(name) ->
+  "_complete_".concat(name.split(".").join("_").split("-").join("_"))
+
+is_valued : Named -> Bool
+is_valued(option) -> option.shape is Valued(_)
+
+spellings : Named -> List(Str)
+spellings({name, short: Letter(letter), *}) -> ["--${name}", "-${letter}"]
+spellings({name, short: LongOnly, *}) -> ["--${name}"]
+
+# Bash and zsh walk the words before the cursor. `at` is the command reached, and
+# `wants` is the option that the next word is the value of. Their loops differ,
+# and the cases inside are the same.
+
+bash(program) -> (
+  function = function_name(program.name)
+  name = program.name
+  [
+    "${function}() {",
+    "  local current=\${COMP_WORDS[COMP_CWORD]} at=${quoted(name)} wants='' i word",
+    "  local files='' candidates=()",
+    "  for ((i = 1; i < COMP_CWORD; i++)); do",
+    "    word=\${COMP_WORDS[i]}",
+    "    if [[ -n $wants ]]; then",
+    # Bash gives `--name=value` as three words.
+    "      [[ $word == = ]] || wants=''",
+    "      continue",
+    "    fi",
+    walk(program),
+    "  done",
+    "  [[ -n $wants && $current == = ]] && current=''",
+    candidates(program),
+    "  COMPREPLY=()",
+    # The bash of macOS has no `mapfile`.
+    "  [[ -n $files ]] && while IFS= read -r word; do COMPREPLY+=(\"$word\"); done \\",
+    "    < <(compgen -f -- \"$current\")",
+    "  for word in \"\${candidates[@]}\"; do",
+    "    [[ $word == \"$current\"* ]] && COMPREPLY+=(\"$word\")",
+    "  done",
+    "}",
+    "complete -o filenames -F ${function} ${name}",
+  ].join("\n")
+)
+
+zsh(program) -> (
+  function = function_name(program.name)
+  name = program.name
+  [
+    "${function}() {",
+    "  local current=\${words[CURRENT]} at=${quoted(name)} wants='' i word files=''",
+    "  local -a candidates",
+    "  for ((i = 2; i < CURRENT; i++)); do",
+    "    word=\${words[i]}",
+    "    if [[ -n $wants ]]; then",
+    "      wants=''",
+    "      continue",
+    "    fi",
+    walk(program),
+    "  done",
+    "  if [[ -z $wants && $current == --*=* ]]; then",
+    "    wants=\"$at \${current%%=*}\"",
+    "    compset -P '*='",
+    "  fi",
+    candidates(program),
+    "  compadd -- \"\${candidates[@]}\"",
+    "  [[ -n $files ]] && _files",
+    "}",
+    "compdef ${function} ${name}",
+  ].join("\n")
+)
+
+walk(program) -> [
+  "    case \"$at $word\" in",
+  "      *' --') at=\"$at --\" ;;",
+]
+  .concat(places(program.name, program).flat_map(walk_cases))
+  .append("    esac")
+  .join("\n")
+
+walk_cases : Place -> List(Str)
+walk_cases({path, command}) -> commands_of(command)
+  .map(|inner| "${path} ${inner.name}")
+  .map(|inside| "      ${quoted(inside)}) at=${quoted(inside)} ;;")
+  .concat(options_of(command).keep_if(is_valued).map(|option| (
+    patterns = value_keys(path, option).map(quoted).join("|")
+    value = quoted("${path} --${option.name}")
+    "      ${patterns}) wants=${value} ;;"
+  )))
+
+value_keys(path, option) -> spellings(option).map(|spelling| "${path} ${spelling}")
+
+candidates(program) -> [
+  "  if [[ -n $wants ]]; then at=$wants",
+  "  elif [[ $current == -* && $at != *' --' ]]; then at=\"$at -\"; fi",
+  "  case \"$at\" in",
+]
+  .concat(places(program.name, program).flat_map(candidate_cases))
+  .append("    *) files=1 ;;")
+  .append("  esac")
+  .join("\n")
+
+candidate_cases : Place -> List(Str)
+candidate_cases({path, command}) -> (
+  options = options_of(command)
+  option_words = options.flat_map(all_spellings).concat(["--help", "-h"])
+  entries = positionals_of(command)
+  words = commands_of(command)
+    .map(.name)
+    .concat(entries.flat_map(|entry| choices(entry.expected)))
+  files = entries.any(|entry| entry.expected is Any(_))
+  options
+    .flat_map(|option| option.shape is (
+      Valued(OneOf(names)) then
+        [candidate_case("${path} --${option.name}", names, False)]
+      _ then []
+    ))
+    .append(candidate_case("${path} -", option_words, False))
+    .append(candidate_case(path, words, files))
+)
+
+all_spellings : Named -> List(Str)
+all_spellings(option)
+  if is_valued(option) then spellings(option)
+  else spellings(option).append("--no-${option.name}")
+
+choices : Expected -> List(Str)
+choices(OneOf(names)) -> names
+choices(Any(_)) -> []
+
+candidate_case(key, words, files) -> (
+  listed = words.map(quoted).join(" ")
+  also = if files then " files=1" else ""
+  "    ${quoted(key)}) candidates=(${listed})${also} ;;"
+)
+
+# Fish finds the values of options itself, so its walk only has to skip them.
+fish(program) -> (
+  function = function_name(program.name)
+  name = program.name
+  found = places(name, program)
+  [
+    "function ${function}",
+    "  set -l at ${fish_quoted(name)}",
+    "  set -l wants ''",
+    "  for word in (commandline -opc)[2..]",
+    "    if test -n \"$wants\"",
+    "      set wants ''",
+    "      continue",
+    "    end",
+    "    switch \"$at $word\"",
+    "      case '* --'",
+    "        set at \"$at --\"",
+  ]
+    .concat(found.flat_map(fish_walk_cases))
+    .concat([
+      "    end",
+      "  end",
+      "  test \"$at\" = \"$argv[1]\"",
+      "end",
+      "complete -c ${name} -f",
+    ])
+    .concat(found.flat_map(|place| fish_completions(name, function, place)))
+    .join("\n")
+)
+
+fish_walk_cases : Place -> List(Str)
+fish_walk_cases({path, command}) -> commands_of(command)
+  .map(|inner| fish_quoted("${path} ${inner.name}"))
+  .flat_map(|inside| ["      case ${inside}", "        set at ${inside}"])
+  .concat(options_of(command).keep_if(is_valued).flat_map(|option| (
+    patterns = value_keys(path, option).map(fish_quoted).join(" ")
+    ["      case ${patterns}", "        set wants 1"]
+  )))
+
+fish_completions : (Str, Str, Place) -> List(Str)
+fish_completions(name, function, {path, command}) -> (
+  lead = fish_lead(name, function, path)
+  after_dashes = fish_lead(name, function, "${path} --")
+  positional = positionals_of(command).flat_map(|entry| entry.expected is (
+    Any(_) then ["${lead} -F", "${after_dashes} -F"]
+    OneOf(names) then ["${lead} -a ${fish_words(names)}"]
+  ))
+  commands_of(command)
+    .map(|inner| "${lead} -a ${fish_words([inner.name])}${fish_about(inner.about)}")
+    .concat(positional)
+    .concat(options_of(command).flat_map(|option| fish_option(lead, option)))
+    .append("${lead} -s h -l help -d 'Print help'")
+)
+
+fish_lead(name, function, path) -> (
+  test = fish_quoted("${function} ${fish_quoted(path)}")
+  "complete -c ${name} -n ${test}"
+)
+
+fish_option : (Str, Named) -> List(Str)
+fish_option(lead, {name, short, about, shape, *}) -> (
+  letter = if short is Letter(letter) then " -s ${letter}" else ""
+  named = "${lead}${letter} -l ${name}"
+  shape is (
+    Flag then ["${named}${fish_about(about)}", "${lead} -l no-${name}"]
+    Valued(Any(_)) then ["${named} -r -F${fish_about(about)}"]
+    Valued(OneOf(names)) then
+      ["${named} -x -a ${fish_words(names)}${fish_about(about)}"]
+  )
+)
+
+fish_about("") -> ""
+fish_about(about) -> " -d ${fish_quoted(about)}"
+
+# Fish expands the list again when it completes, so each word has its own quotes.
+fish_words(words) -> fish_quoted(words.map(fish_quoted).join(" "))
+
+quoted : Str -> Str
+quoted(text) -> "'".concat(text.split("'").join("'\\''")).concat("'")
+expect quoted("it's") == "'it'\\''s'"
+
+fish_quoted : Str -> Str
+fish_quoted(text) ->
+  "'".concat(text.split("\\").join("\\\\").split("'").join("\\'")).concat("'")
+expect fish_quoted("it's") == "'it\\'s'"

@@ -890,6 +890,41 @@ fn stdin_runner_passes_input() {
     );
 }
 
+/// Bash passes `--priority=h` to the script as three words.
+#[cfg(unix)]
+#[test]
+fn bash_completes_the_arguments_of_a_program() {
+    let built = support::BuiltExamples::new("clap", &["commands"]);
+    let script = std::process::Command::new(built.0.join("commands"))
+        .args(["completions", "bash"])
+        .output()
+        .unwrap();
+    assert!(script.status.success());
+    let mut script = String::from_utf8(script.stdout).unwrap();
+    script.push_str(
+        r#"
+complete_words() {
+  COMP_WORDS=("$@") COMP_CWORD=$(($# - 1))
+  _complete_tasks
+  echo "${COMPREPLY[*]}"
+}
+complete_words tasks ''
+complete_words tasks add --p
+complete_words tasks --file list add -p ''
+complete_words tasks add --priority = h
+complete_words tasks completions z
+"#,
+    );
+    let ran = std::process::Command::new("bash")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        "add done list completions\n--priority\nlow high\nhigh\nzsh\n"
+    );
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn probes_match_the_interpreter() {

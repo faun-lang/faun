@@ -1,10 +1,11 @@
-# Parses options in any order and positional arguments in order. Each option
-# returns a value and the positions of the arguments it read, and
-# `Match.sequence` combines the values into a record.
+# Parses options in any order and positional arguments in order, into a record.
 
 package {uses: {clap_lib: "../src/clap"}}
 
-import clap_lib {Args, Match, ArgError}
+import clap_lib {ArgError, Match, Program.*}
+
+basic : Program
+basic = Program({name: "basic", about: ""})
 
 # Any type can be the value of an option. `.parse` takes a function that
 # converts the text, so clap needs no support for the type.
@@ -24,44 +25,38 @@ Mode : [Fast, Slow].(
 parse_args : List(Str) -> Result(
   {verbose: Bool, count: Nat, output: Str, mode: Mode, rest: List(Str)}, ArgError
 )
-parse_args(argv) -> (
-  args = Args.of(argv)
-  args.finish(Match.sequence.{
-    verbose: args
-      .opt("verbose")
-      .short("v")
-      .help("Enable verbose output")
-      .flag()
-      .default(False),
-    count: args.opt("count").short("n").help("Number of times to run").nat().default(1),
-    output: args
-      .opt("output")
-      .short("o")
-      .help("Output destination")
-      .str()
-      .default("<stdout>"),
-    mode: args
-      .opt("mode")
-      .short("m")
-      .help("Execution mode: fast or slow")
-      .parse(Mode.from_str)
-      .default(Fast),
-    rest: args.rest().min(1),
-  })
-)
+parse_args(argv) -> basic.parse(argv, |args| Match.sequence.{
+  verbose: args
+    .opt("verbose")
+    .short("v")
+    .help("Enable verbose output")
+    .flag()
+    .default(False),
+  count: args.opt("count").short("n").help("Number of times to run").nat().default(1),
+  output: args
+    .opt("output")
+    .short("o")
+    .help("Output destination")
+    .str()
+    .default("<stdout>"),
+  mode: args
+    .opt("mode")
+    .short("m")
+    .help("Execution mode: fast or slow")
+    .parse(Mode.from_str)
+    .default(Fast),
+  rest: args.positional("input").str().many().min(1),
+})
 
 # `arg` makes parsing fail when the option is absent.
 required_args :
   List(Str) -> Result({count: Nat, output: Str, mode: Mode, rest: List(Str)}, ArgError)
-required_args(argv) -> (
-  args = Args.of(argv)
-  args.finish(Match.sequence.{
-    count: args.opt("count").nat().arg(),
-    output: args.opt("output").str().arg(),
-    mode: args.opt("mode").parse(Mode.from_str).arg(),
-    rest: args.rest(),
-  })
-)
+required_args(argv) -> basic.parse(argv, |args| Match.sequence.{
+  count: args.opt("count").nat().arg(),
+  output: args.opt("output").str().arg(),
+  mode: args.opt("mode").parse(Mode.from_str).arg(),
+  rest: args.positional("input").str().many(),
+})
 
 # `opt` returns `Error(Missing)` for an absent option. `auto` uses the first
 # letter of the long name as the short one.
@@ -75,16 +70,13 @@ optional_args : List(Str) -> Result(
   },
   ArgError,
 )
-optional_args(argv) -> (
-  args = Args.of(argv)
-  args.finish(Match.sequence.{
-    verbose: args.opt("verbose").auto().flag().opt(),
-    count: args.opt("count").auto().nat().opt(),
-    output: args.opt("output").auto().str().opt(),
-    mode: args.opt("mode").auto().parse(Mode.from_str).opt(),
-    rest: args.rest(),
-  })
-)
+optional_args(argv) -> basic.parse(argv, |args| Match.sequence.{
+  verbose: args.opt("verbose").auto().flag().opt(),
+  count: args.opt("count").auto().nat().opt(),
+  output: args.opt("output").auto().str().opt(),
+  mode: args.opt("mode").auto().parse(Mode.from_str).opt(),
+  rest: args.positional("input").str().many(),
+})
 
 app : {args: List(Str)} -> Result(Str, Str)
 app(input) -> report(parse_args(input.args))
@@ -104,16 +96,20 @@ expect parse_args(["input.ori", "--count", "3", "--verbose", "--output", "out.c"
 expect parse_args(["-o", "out.c", "input.ori", "-v", "-n", "3"])
   == Ok({verbose: True, count: 3, output: "out.c", mode: Fast, rest: ["input.ori"]})
 
-# The generated help, line by line, for the expectations below.
 help_text : Str
-help_text = "Options:\n"
-  .concat("  -v, --[no-]verbose  [default: False]  Enable verbose output\n")
-  .concat("  -n, --count <NAT>  [default: 1]  Number of times to run\n")
-  .concat("  -o, --output <STR>  [default: <stdout>]  Output destination\n")
-  .concat("  -m, --mode <MODE>  [default: Fast]")
-  .concat("  Execution mode: fast or slow\n")
-  .concat("  -h, --help  Print help\n\nArguments:\n")
-  .concat("  <REST>...  At least 1 required\n")
+help_text = [
+  "Usage: basic [OPTIONS] <INPUT>...",
+  "",
+  "Arguments:",
+  "  <INPUT>  (at least 1)",
+  "",
+  "Options:",
+  "  -v, --[no-]verbose  Enable verbose output [default: False]",
+  "  -n, --count <NAT>   Number of times to run [default: 1]",
+  "  -o, --output <STR>  Output destination [default: <stdout>]",
+  "  -m, --mode <MODE>   Execution mode: fast or slow [default: Fast]",
+  "  -h, --help          Print help",
+].join("\n")
 
 # The help comes from the same declarations. Asking for it skips the checks of
 # required options and positional arguments.
@@ -154,7 +150,7 @@ expect optional_args(["--no-verbose", "-c", "2", "-o", "out.c", "-m", "slow"]) =
   verbose: Ok(False), count: Ok(2), output: Ok("out.c"), mode: Ok(Slow), rest: []
 })
 
-main!(host) -> host.run!(cli)
+main!(host) -> host.try_run!(cli)
 
 cli : {args: List(List(U8))} -> Result(Str, Str)
 cli(input) -> (

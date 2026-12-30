@@ -1,0 +1,130 @@
+# What a program accepts, as data that the reader, the help and the completions
+# share.
+
+export {
+  Item.*,
+  Named,
+  Entry,
+  Command,
+  Short,
+  Shape,
+  Expected,
+  Amount,
+  options_of,
+  positionals_of,
+  commands_of,
+  declaration_error,
+}
+
+# A command has the options, positional arguments and commands declared inside
+# it. The program itself is the outermost command.
+Command = {name: Str, about: Str, items: List(Item)}
+
+# An option, whose name is the long one.
+Named = {name: Str, short: Short, about: Str, shape: Shape, amount: Amount}
+
+# A positional argument.
+Entry = {name: Str, about: Str, expected: Expected, amount: Amount}
+
+Short = [LongOnly, Letter(Str)]
+
+Shape = [Flag, Valued(Expected)]
+
+# The values that are accepted: any that converts, with the word that stands for
+# it in the help, or one of a few.
+Expected = [Any(Str), OneOf(List(Str))]
+
+Amount = [Required, Optional, Defaulted(Str), Many(Nat)]
+
+Item : [Option(Named), Placed(Entry), Nested(Command)].(
+  # Returns the item with how many of it are accepted.
+  with_amount : (Item, Amount) -> Item
+  with_amount(Option(option), amount) -> Option({amount, *option})
+  with_amount(Placed(entry), amount) -> Placed({amount, *entry})
+  with_amount(Nested(command), _) -> Nested(command)
+
+  # Returns the item as one of several of which any is enough.
+  as_alternative : Item -> Item
+  as_alternative(item) -> item is (
+    Option({amount: Required, *}) then item.with_amount(Optional)
+    Placed({amount: Required, *}) then item.with_amount(Optional)
+    _ then item
+  )
+
+  # Returns the item as the command line spells it.
+  spelling : Item -> Str
+  spelling(Option({name, *})) -> "--${name}"
+  spelling(Placed({name, *})) -> "<${name}>"
+  spelling(Nested({name, *})) -> name
+)
+
+options_of : Command -> List(Named)
+options_of({items, *}) -> items.flat_map(|item| if item is Option(o) then [o] else [])
+
+positionals_of : Command -> List(Entry)
+positionals_of({items, *}) ->
+  items.flat_map(|item| if item is Placed(entry) then [entry] else [])
+
+commands_of : Command -> List(Command)
+commands_of({items, *}) ->
+  items.flat_map(|item| if item is Nested(command) then [command] else [])
+
+# Returns the first mistake in the declarations, which no command line can
+# correct.
+declaration_error : Command -> Result(Str, [Missing])
+declaration_error(command) -> bad_name(command)
+  | bad_short(command)
+  | repeated(spellings(command))
+  | unreachable(command)
+  | first_error(commands_of(command))
+
+first_error([]) -> Error(Missing)
+first_error([command, *rest]) -> declaration_error(command) | first_error(rest)
+
+bad_name({name, items, *}) -> [name]
+  .concat(items.map(item_name))
+  .find(|found| !is_name(found))
+  .map(|found| "`${found}` is not a name of ASCII letters, digits, `-`, `_` and `.`")
+
+item_name(Option({name, *})) -> name
+item_name(Placed({name, *})) -> name
+item_name(Nested({name, *})) -> name
+
+# These names mean the same in every shell without quotes.
+is_name(name) -> name.to_utf8() is (
+  [first, *rest] then
+    is_ascii_letter_or_digit(first)
+      & rest.all(|byte| is_ascii_letter_or_digit(byte) | ['-', '_', '.'].contains(byte))
+  [] then False
+)
+
+is_ascii_letter_or_digit(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit()
+
+bad_short(command) -> shorts(command)
+  .find(|short| !(short.to_utf8() is [letter] & letter.is_ascii_letter()))
+  .map(|short| "short option `-${short}` is not one ASCII letter")
+
+shorts(command) -> options_of(command).flat_map(
+  |option| if option.short is Letter(short) then [short] else []
+)
+
+# Returns everything that an argument is compared with.
+spellings(command) -> ["--help", "-h"]
+  .concat(command.items.map(.spelling()))
+  .concat(shorts(command).map(|short| "-${short}"))
+  .concat(options_of(command).flat_map(negative))
+
+negative({shape: Flag, name, *}) -> ["--no-${name}"]
+negative(_) -> []
+
+repeated([]) -> Error(Missing)
+repeated([spelling, *rest])
+  if rest.contains(spelling) then Ok("`${spelling}` is declared twice")
+  else repeated(rest)
+
+unreachable(command) -> (
+  after = positionals_of(command).drop_while(|entry| !(entry.amount is Many(_)))
+  after is [{name, *}, *later] else return Error(Missing)
+  if later.is_empty() & commands_of(command).is_empty() return Error(Missing)
+  Ok("nothing can follow `<${name}>`, which reads every argument left")
+)

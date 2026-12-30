@@ -1,0 +1,129 @@
+# A program with commands, one of which prints a script for completing its
+# arguments. In bash, load it with `source <(tasks completions bash)`.
+
+package {uses: {clap_lib: "../src/clap"}}
+
+import clap_lib {Args, ArgError, Match, Program.*, Shell}
+
+Priority : [Low, High].(
+  inspect : Priority -> Str
+  inspect(Low) -> "low"
+  inspect(High) -> "high"
+
+  equals : (Priority, Priority) -> Bool
+)
+
+Command : [
+  Add({title: Str, priority: Priority, tags: List(Str)}),
+  Done(List(Nat)),
+  ListTasks,
+  Completions(Shell),
+].(
+  equals : (Command, Command) -> Bool
+
+  inspect : Command -> Str
+)
+
+tasks : Program
+tasks = Program({name: "tasks", about: "Keep a list of tasks."})
+
+options : Args -> Match({file: Str, command: Command})
+options(args) -> Match.sequence.{
+  file: args
+    .opt("file")
+    .short("f")
+    .help("Where the tasks are kept")
+    .str()
+    .default("tasks.txt"),
+  command: args.command("add", "Add a task", add)
+    | args.command("done", "Finish tasks by number", done)
+    | args.command("list", "Print the tasks", |_| Match.of(ListTasks))
+    | args.command("completions", "Print a completion script", completions),
+}
+
+add : Args -> Match(Command)
+add(args) -> Match.sequence.{
+  title: args.positional("title").help("What to do").str().arg(),
+  priority: args
+    .opt("priority")
+    .short("p")
+    .help("How soon to do it")
+    .one_of([("low", Low), ("high", High)])
+    .default(Low),
+  tags: args.opt("tag").short("t").help("A word to find it by").str().many(),
+}
+  .map(Add)
+
+done : Args -> Match(Command)
+done(args) -> args.positional("number").nat().many().min(1).map(Done)
+
+completions : Args -> Match(Command)
+completions(args) -> args.positional("shell").one_of(Shell.names).arg().map(Completions)
+
+parse : List(Str) -> Result({file: Str, command: Command}, ArgError)
+parse(arguments) -> tasks.parse(arguments, options)
+
+expect parse(["add", "Buy milk", "-phigh", "--tag=shop", "-t", "food"]) == Ok({
+  file: "tasks.txt",
+  command: Add({title: "Buy milk", priority: High, tags: ["shop", "food"]}),
+})
+expect parse(["-f", "work.txt", "done", "3", "5"])
+  == Ok({file: "work.txt", command: Done([3, 5])})
+expect parse(["list"]) == Ok({file: "tasks.txt", command: ListTasks})
+
+expect parse([])
+  == Error(Invalid("missing `add`, `done`, `list` or `completions`"))
+expect parse(["remove"]) == Error(Invalid("unknown command `remove` for `tasks`"))
+expect parse(["add"]) == Error(Invalid("missing `<title>`"))
+expect parse(["done"]) == Error(Invalid("expected at least 1 of `<number>`, got 0"))
+expect parse(["add", "Sleep", "--priority", "now"])
+  == Error(Invalid("option `--priority` must be `low` or `high`, and was `now`"))
+
+# The options outside a command come before its name.
+expect parse(["list", "--file", "work.txt"])
+  == Error(Invalid("unknown option `--file` for `tasks list`"))
+
+expect parse(["--help"]) == Error(Help([
+  "Keep a list of tasks.",
+  "",
+  "Usage: tasks [OPTIONS] <COMMAND>",
+  "",
+  "Commands:",
+  "  add          Add a task",
+  "  done         Finish tasks by number",
+  "  list         Print the tasks",
+  "  completions  Print a completion script",
+  "",
+  "Options:",
+  "  -f, --file <STR>  Where the tasks are kept [default: tasks.txt]",
+  "  -h, --help        Print help",
+].join("\n")))
+expect parse(["add", "--help"]) == Error(Help([
+  "Add a task",
+  "",
+  "Usage: tasks add [OPTIONS] <TITLE>",
+  "",
+  "Arguments:",
+  "  <TITLE>  What to do",
+  "",
+  "Options:",
+  "  -p, --priority <low|high>  How soon to do it [default: low]",
+  "  -t, --tag <STR>            A word to find it by (any number)",
+  "  -h, --help                 Print help",
+].join("\n")))
+
+main!(host) -> host.try_run!(cli)
+
+cli : {args: List(List(U8))} -> Result(Str, Str)
+cli(input) -> (
+  arguments = input.args.drop(1).try_map(Str.from_utf8).set_error(
+    "arguments must be UTF-8"
+  )?
+  parse(arguments) is (
+    Ok({command: Completions(shell), *}) then
+      Ok(tasks.completions(shell, options))
+    Ok({file, command}) then Ok("${command} in ${file}")
+    Error(Help(text)) then Ok(text)
+    Error(Invalid(message)) then Error(message)
+  )
+)

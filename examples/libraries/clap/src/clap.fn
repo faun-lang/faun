@@ -1,209 +1,403 @@
 # Parses command-line arguments without effects.
 #
-# Declare an option with `opt` and its long name, and add a short name or help.
-# End it with `flag`, `nat`, `str` or `parse`, which search the arguments for
-# it. Then `arg`, `opt` or `default` decides the result when the option is
-# absent. `Match.sequence` combines the options into the caller's record. They
-# can appear on the command line in any order.
+# A function from `Args` to a `Match` declares what a program accepts.
+# `Program.parse` calls it twice: first to learn the declarations, and then to
+# convert what was given. The help and the completions come from the same
+# declarations.
 #
-# `Args.finish` rejects unknown options, and replaces the record's `rest` field
-# with the remaining values in order. With `--help` or `-h` it returns `Help`,
-# with text generated from the declarations. After `--`, everything is
-# positional.
+# Declare an option with `opt`, a positional argument with `positional` and a
+# command with `command`. `Match.sequence` combines several into a record, and
+# `|` chooses the command that was given.
 
 package {}
 
-import parse {ArgSpec, spec_long, scan_flag_spec, scan_value_spec, collect_rest}
-import help {
-  HelpValue, HelpItem, spec_metavar, help_option, help_min, help_requested, render_help
-}
+import declared {Item.*, Named, Entry, Expected, Command, declaration_error}
+import read {ArgError, Reading.*, read}
+import help {value_name}
+import completions {Shell, script}
 
-export {Args, Match, Opt, ParsedArg, ArgError}
+export {Program.*, Args, Match, Opt, Positional, ParsedArg, ArgError, Shell.*}
 
-ArgError = [Help(Str), Invalid(Str)]
+# A program's name, and the description that its help begins with.
+Program : {name: Str, about: Str}.(
+  # Parses the arguments, which do not include the program's name.
+  #
+  # Returns `Error(Help(text))` when `--help` or `-h` is given, for the command
+  # that it follows. Returns `Error(Invalid(message))` when the arguments, or the
+  # declarations themselves, are not valid.
+  parse : (Program, List(Str), Args -> Match(a)) -> Result(a, ArgError)
+  parse(program, arguments, declare) -> (
+    command = declared(program, declare)
+    if declaration_error(command) is Ok(message) return Error(Invalid(message))
+    reading = read(command.name, command, arguments)?
+    declare(Given(reading)).value.map_error(|reason| Invalid(reason_message(reason)))
+  )
+  expect Program({name: "greet", about: ""}).parse(
+    ["--name", "Ada"], |args| args.opt("name").str().arg()
+  ) == Ok("Ada")
+  expect Program({name: "greet", about: ""}).parse(
+    [], |args| args.opt("name").str().arg()
+  ) == Error(Invalid("missing `--name`"))
 
-# The facts about a scanned option besides its value: its declaration, the kind
-# of value to show in the help, and the positions of the arguments it read.
-OptionDoc = {spec: ArgSpec, shape: HelpValue, claims: List(Nat)}
-
-Match(a) : [Matched(a, List(Nat)), Failed(Str), Documented(Match(a), HelpItem)].(
-  # Combines two matches with a function. The builder
-  # `Match.sequence.{verbose: …, count: …}` calls it for its fields in the order
-  # written, which is also their order in the help. The help lists every option
-  # even when parsing has failed.
-  sequence : (Match(a), Match(b), (a, b) -> c) -> Match(c)
-  sequence(Documented(inner, item), right, combine) ->
-    Documented(sequence(inner, right, combine), item)
-  sequence(left, Documented(inner, item), combine) ->
-    Documented(sequence(left, inner, combine), item)
-  sequence(Failed(message), _, _) -> Failed(message)
-  sequence(_, Failed(message), _) -> Failed(message)
-  sequence(Matched(x, used_x), Matched(y, used_y), combine)
-    if used_x.any(|index| used_y.contains(index)) then
-      Failed("two option declarations claimed the same argument")
-    else Matched(combine(x, y), used_x.concat(used_y))
-
-  # Requires at least this many positional values. Apply it to `args.rest()`.
-  # The help states the number, and `finish` checks it.
-  min : (Match(List(Str)), Nat) -> Match(List(Str))
-  min(Documented(inner, item), n) -> Documented(min(inner, n), help_min(item, n))
-  min(matched, _) -> matched
+  # Returns the script that completes the program's arguments in a shell.
+  #
+  # It completes commands, options and the values of `one_of`, and file names
+  # for any other value.
+  completions : (Program, Shell, Args -> Match(a)) -> Str
+  completions(program, shell, declare) -> script(shell, declared(program, declare))
 )
 
-Args : List(Str).(
-  # Returns the arguments to declare options from. Pass the sequenced match to
-  # `finish` to check them and get the record.
-  of : List(Str) -> Args
-  of(argv) -> Args(argv)
+declared : (Program, Args -> Match(a)) -> Command
+declared(Program({name, about}), declare) ->
+  {name, about, items: declare(Describing).items}
 
-  # Returns the record, `Error(Help(text))` when `--help` or `-h` is given, or
-  # `Error(Invalid(message))` when the arguments are not valid.
-  finish(Args(argv), matched)
-    if help_requested(argv) then Error(Help(render_help(help_items(matched))))
-    else finish_match(argv, matched, rest_min(matched))
-
-  # Declares a long option by name, without the leading `--`.
+# Where the declarations read their values from.
+Args : [Describing, Given(Reading)].(
+  # Declares an option by its long name, without the leading `--`.
+  #
+  # Its value can be written `--count 3`, `--count=3`, `-n 3` or `-n3`, and may
+  # begin with a dash.
   opt : (Args, Str) -> Opt
-  opt(Args(argv), long) -> Opt(ArgSpec.new(argv, long))
+  opt(args, name) -> Opt({
+    args, option: {name, short: LongOnly, about: "", shape: Flag, amount: Required}
+  })
 
-  # Returns the match for the record's `rest` field. `finish` replaces it with
-  # the positional arguments once every option has been read.
-  rest : Args -> Match(List(Str))
-  rest(Args(_)) -> Documented(Matched([], []), Rest(0))
+  # Declares a positional argument. They are read in the order declared.
+  #
+  # After `--`, every argument is positional.
+  positional : (Args, Str) -> Positional
+  positional(args, name) -> Positional({
+    args, entry: {name, about: "", expected: Any("STR"), amount: Required}
+  })
+
+  # Declares a command by its name and description, with a function that declares
+  # what the command accepts.
+  #
+  # The command reads every argument after its name, so options declared outside
+  # it come before the name. Any positional arguments declared beside it are read
+  # first.
+  command : (Args, Str, Str, Args -> Match(a)) -> Match(a)
+  command(args, name, about, declare) -> (
+    chosen = if args is Given(Reading({command: Chosen(==name, inner), *})) then
+      Given(inner)
+    else Describing
+    Match({value, items}) = declare(chosen)
+    Match({
+      value: if chosen is Describing then Error(Missing([name]))
+      else value.map_error(|reason| Wrong(reason_message(reason))),
+      items: [Nested({name, about, items})],
+    })
+  )
+)
+
+# Why there is no value. `Missing` has the spellings of which one is needed.
+Reason = [Missing(List(Str)), Wrong(Str)]
+
+reason_message : Reason -> Str
+reason_message(Wrong(message)) -> message
+reason_message(Missing(names)) -> "missing ".concat(alternatives(names))
+
+alternatives : List(Str) -> Str
+alternatives([*names, name, last]) ->
+  names.append(name).map(|other| "`${other}`").join(", ").concat(" or `${last}`")
+alternatives(names) -> names.map(|name| "`${name}`").join("")
+
+# A value read from the arguments, and the declarations that it came from.
+Match(a) : {value: Result(a, Reason), items: List(Item)}.(
+  # Matches without reading an argument, as for a command that accepts none.
+  of : a -> Match(a)
+  of(value) -> Match({value: Ok(value), items: []})
+
+  # Combines two matches with a function. The builder
+  # `Match.sequence.{verbose: …, count: …}` calls it for its fields in the order
+  # written, which is also their order in the help.
+  sequence : (Match(a), Match(b), (a, b) -> c) -> Match(c)
+  sequence(left, right, combine) -> Match({
+    value: left.value.map2(right.value, combine),
+    items: left.items.concat(right.items),
+  })
+
+  # Transforms the value, as with the constructor of a command.
+  map : (Match(a), a -> b) -> Match(b)
+  map(Match({value, items}), change) -> Match({value: value.map(change), items})
+
+  # Returns the first match that was given, as in `build | run`.
+  or : (Match(a), Match(a)) -> Match(a)
+  or(left, right) -> Match({
+    value: first_given(left.value, right.value),
+    items: left.items.concat(right.items).map(.as_alternative()),
+  })
+
+  # Requires at least this many values. The help states the number.
+  min : (Match(List(a)), Nat) -> Match(List(a))
+  min(Match({value, items}), least) -> Match({
+    value: value.try_map(|values| at_least(values, least, items)),
+    items: items.map(.with_amount(Many(least))),
+  })
+)
+
+first_given : (Result(a, Reason), Result(a, Reason)) -> Result(a, Reason)
+first_given(Error(Missing(left)), Error(Missing(right))) ->
+  Error(Missing(left.concat(right)))
+first_given(Error(Missing(_)), right) -> right
+first_given(left, _) -> left
+
+at_least : (List(a), Nat, List(Item)) -> Result(List(a), Reason)
+at_least(values, least, _) if least <= values.size() then Ok(values)
+at_least(values, least, items) -> (
+  names = items.map(|item| "`${item.spelling()}`").join(", ")
+  Error(Wrong("expected at least ${least} of ${names}, got ${values.size()}"))
 )
 
 # An option being declared. Set its short name and help first, and then choose
 # the type of its value.
-Opt : ArgSpec.(
+Opt : {args: Args, option: Named}.(
   # Adds a short spelling such as `"v"` for `-v`.
   short : (Opt, Str) -> Opt
-  short(Opt(spec), name) -> Opt(spec.short(name))
+  short(Opt(opt), letter) -> Opt({option.short: Letter(letter), *opt})
 
   # Uses the first letter of the long name as the short spelling.
   auto : Opt -> Opt
-  auto(Opt(spec)) -> Opt(spec.auto())
+  auto(opt) -> opt.short(
+    Str.from_scalars(opt.option.name.to_scalars().keep(1)).ok_or("")
+  )
 
-  # Sets the description shown in generated help.
+  # Sets the description shown in the help.
   help : (Opt, Str) -> Opt
-  help(Opt(spec), about) -> Opt(spec.help(about))
+  help(Opt(opt), about) -> Opt({option.about: about, *opt})
 
-  # Reads a flag without consuming a following value.
+  # Reads `--name` as `True` and `--no-name` as `False`.
   # Use `default(False)` if its absence should mean false.
   flag : Opt -> ParsedArg(Bool)
-  flag(Opt(spec)) -> read_flag(spec)
+  flag(Opt({args, option})) -> ParsedArg({
+    values: Ok(if args is Given(Reading({flags, *})) then named(flags, option.name)
+    else []),
+    item: Option(option),
+  })
 
-  # Reads the option value as a natural number. Non-numeric values fail.
+  # Reads the value as a natural number.
   nat : Opt -> ParsedArg(Nat)
-  nat(Opt(spec)) -> parse_custom(read_str(spec), Nat.from_str, "NAT")
+  nat(opt) -> option_value(opt, Any("NAT"), Nat.from_str)
 
-  # Reads the option value as text.
+  # Reads the value as text.
   str : Opt -> ParsedArg(Str)
-  str(Opt(spec)) -> read_str(spec)
+  str(opt) -> option_value(opt, Any("STR"), Ok)
 
-  # Reads the option value and converts it with a function. The option fails
+  # Reads the value and converts it with a function. The arguments are invalid
   # when the function returns an error. The help shows the long name in capitals
   # as the value's name.
   parse : (Opt, Str -> Result(a, e)) -> ParsedArg(a)
-  parse(Opt(spec), convert) -> parse_custom(read_str(spec), convert, spec_metavar(spec))
-)
+  parse(opt, convert) -> option_value(opt, Any(value_name(opt.option.name)), convert)
 
-# The result of reading an option of any type. `arg`, `opt` and `default` turn
-# it into a `Match` that is required, optional or has a default.
-ParsedArg(a) : [Omitted(OptionDoc), Value(a, OptionDoc), Failed(Str, OptionDoc)].(
-  # Requires an option to be present and valid.
-  arg : ParsedArg(a) -> Match(a)
-  arg(Omitted(doc)) -> lost(doc, Required, missing(doc))
-  arg(Value(found, doc)) -> won(doc, Required, found)
-  arg(Failed(message, doc)) -> lost(doc, Required, message)
-
-  # Returns `Ok(value)` for a valid option or `Error(Missing)` for absence.
-  # An invalid supplied value still fails the outer parse.
-  opt : ParsedArg(a) -> Match(Result(a, [Missing]))
-  opt(Omitted(doc)) -> won(doc, Optional, Error(Missing))
-  opt(Value(found, doc)) -> won(doc, Optional, Ok(found))
-  opt(Failed(message, doc)) -> lost(doc, Optional, message)
-
-  # Uses `fallback` only when the option is absent.
-  # An invalid supplied value still fails. Generated help prints the fallback.
-  default : (ParsedArg(a), a) -> Match(a) where Printable(a)
-  default(Omitted(doc), fallback) -> won(doc, Defaulted("${fallback}"), fallback)
-  default(Value(found, doc), fallback) -> won(doc, Defaulted("${fallback}"), found)
-  default(Failed(message, doc), fallback) ->
-    lost(doc, Defaulted("${fallback}"), message)
-)
-
-# `won` is for a value and `lost` for a failure. Both add the option's help
-# entry, with its mode: required, optional or defaulted.
-won(doc, mode, value) -> document(doc, mode, Matched(value, doc.claims))
-
-lost(doc, mode, message) -> document(doc, mode, Match.Failed(message))
-
-document({spec, shape, *}, mode, matched) ->
-  Documented(matched, help_option(spec, shape, mode))
-
-read_flag(spec) -> flag_parsed(scan_flag_spec(spec), {spec, shape: Flag, claims: []})
-
-flag_parsed(Absent, doc) -> Omitted(doc)
-flag_parsed(Found(value, claims), doc) -> Value(value, {claims, *doc})
-flag_parsed(Repeated(name), doc) -> ParsedArg.Failed(repeated(name), doc)
-flag_parsed(Conflict, doc) -> ParsedArg.Failed(conflicting(doc.spec), doc)
-flag_parsed(BadSpec(message), doc) -> ParsedArg.Failed(message, doc)
-
-read_str(spec) ->
-  str_parsed(scan_value_spec(spec), {spec, shape: Named("STR"), claims: []})
-
-str_parsed(Absent, doc) -> Omitted(doc)
-str_parsed(Found(value, claims), doc) -> Value(value, {claims, *doc})
-str_parsed(Repeated(name), doc) -> ParsedArg.Failed(repeated(name), doc)
-str_parsed(NeedsValue(name), doc) ->
-  ParsedArg.Failed("option `${name}` needs a value", doc)
-str_parsed(BadSpec(message), doc) -> ParsedArg.Failed(message, doc)
-
-parse_custom(Omitted(doc), _, metavar) -> Omitted(shaped(doc, metavar))
-parse_custom(ParsedArg.Failed(message, doc), _, metavar) ->
-  ParsedArg.Failed(message, shaped(doc, metavar))
-parse_custom(Value(value, doc), convert, metavar) -> (
-  typed = shaped(doc, metavar)
-  if convert(value) is Ok(found) then Value(found, typed) else (
-    long = spec_long(doc.spec)
-    refusal = "option `--${long}` could not parse `${value}` as ${metavar}"
-    ParsedArg.Failed(refusal, typed)
+  # Reads one of the names, and returns the value beside it. The help lists them.
+  one_of : (Opt, List((Str, a))) -> ParsedArg(a)
+  one_of(opt, choices) -> option_value(
+    opt, OneOf(choices.map(|(name, _)| name)), |text| choice(choices, text)
   )
 )
 
-shaped(doc, metavar) -> {shape: Named(metavar), *doc}
+# A positional argument being declared. Set its help first, and then choose the
+# type of its value.
+Positional : {args: Args, entry: Entry}.(
+  # Sets the description shown in the help.
+  help : (Positional, Str) -> Positional
+  help(Positional(positional), about) -> Positional({entry.about: about, *positional})
 
-repeated(name) -> "option `${name}` was supplied more than once"
+  # Reads the argument as a natural number.
+  nat : Positional -> ParsedArg(Nat)
+  nat(positional) -> positional_value(positional, Any("NAT"), Nat.from_str)
 
-conflicting(spec) -> (
-  long = spec_long(spec)
-  "options `--${long}` and `--no-${long}` cannot be used together"
+  # Reads the argument as text.
+  str : Positional -> ParsedArg(Str)
+  str(positional) -> positional_value(positional, Any("STR"), Ok)
+
+  # Reads the argument and converts it with a function. The arguments are invalid
+  # when the function returns an error.
+  parse : (Positional, Str -> Result(a, e)) -> ParsedArg(a)
+  parse(positional, convert) ->
+    positional_value(positional, Any(value_name(positional.entry.name)), convert)
+
+  # Reads one of the names, and returns the value beside it. The help lists them.
+  one_of : (Positional, List((Str, a))) -> ParsedArg(a)
+  one_of(positional, choices) -> positional_value(
+    positional, OneOf(choices.map(|(name, _)| name)), |text| choice(choices, text)
+  )
 )
 
-missing({spec, shape: Flag, *}) -> (
-  long = spec_long(spec)
-  "missing required flag `--${long}` or `--no-${long}`"
+# The values read for an option or a positional argument. `arg`, `opt`,
+# `default` and `many` say how many there can be, and turn them into a `Match`.
+ParsedArg(a) : {values: Result(List(a), Str), item: Item}.(
+  # Requires the argument.
+  arg : ParsedArg(a) -> Match(a)
+  arg(parsed) -> Match({
+    value: at_most_one(parsed).try_map(
+      |found| found.set_error(Missing([parsed.item.spelling()]))
+    ),
+    items: [parsed.item.with_amount(Required)],
+  })
+
+  # Returns `Ok(value)`, or `Error(Missing)` for an absent argument.
+  # A value that is not valid still fails the parse.
+  opt : ParsedArg(a) -> Match(Result(a, [Missing]))
+  opt(parsed) -> Match({
+    value: at_most_one(parsed), items: [parsed.item.with_amount(Optional)]
+  })
+
+  # Uses `fallback` only when the argument is absent, and shows it in the help.
+  # A value that is not valid still fails the parse.
+  default : (ParsedArg(a), a) -> Match(a) where Printable(a)
+  default(parsed, fallback) -> Match({
+    value: at_most_one(parsed).map(.ok_or(fallback)),
+    items: [parsed.item.with_amount(Defaulted("${fallback}"))],
+  })
+
+  # Returns every value in the order given. An option can then be repeated, and a
+  # positional argument reads all that are left.
+  many : ParsedArg(a) -> Match(List(a))
+  many(ParsedArg({values, item})) -> Match({
+    value: values.map_error(Wrong), items: [item.with_amount(Many(0))]
+  })
 )
-missing({spec, shape: Named(_), *}) -> "missing required option `--${spec_long(spec)}`"
 
-finish_match(argv, Documented(inner, _), n) -> finish_match(argv, inner, n)
-finish_match(_, Match.Failed(message), _) -> Error(Invalid(message))
-finish_match(argv, Matched(value, claims), n) -> (
-  rest = collect_rest(argv, claims).map_error(Invalid)?
-  with_rest(value, rest, n)
+at_most_one : ParsedArg(a) -> Result(Result(a, [Missing]), Reason)
+at_most_one(ParsedArg({values, item})) -> values is (
+  Ok([]) then Ok(Error(Missing))
+  Ok([value]) then Ok(Ok(value))
+  Ok(_) then Error(Wrong("${described(item)} was given more than once"))
+  Error(message) then Error(Wrong(message))
 )
 
-with_rest(value, rest, n) if n <= rest.size() then Ok({rest, *value})
-with_rest(_, rest, n) -> (
-  got = rest.size()
-  Error(Invalid("expected at least ${n} positional values, got ${got}"))
+option_value : (Opt, Expected, Str -> Result(a, e)) -> ParsedArg(a)
+option_value(Opt({args, option}), expected, convert) -> converted(
+  if args is Given(Reading({options, *})) then named(options, option.name) else [],
+  Option({shape: Valued(expected), *option}),
+  expected,
+  convert,
 )
 
-# Returns the number of positional values required. The largest is used when
-# `min` was applied more than once.
-rest_min(Documented(inner, Rest(n))) -> n.max(rest_min(inner))
-rest_min(Documented(inner, _)) -> rest_min(inner)
-rest_min(_) -> 0
+positional_value : (Positional, Expected, Str -> Result(a, e)) -> ParsedArg(a)
+positional_value(Positional({args, entry}), expected, convert) -> converted(
+  if args is Given(Reading({positionals, *})) then named(positionals, entry.name)
+  else [],
+  Placed({expected, *entry}),
+  expected,
+  convert,
+)
 
-help_items(Documented(inner, item)) -> help_items(inner).prepend(item)
-help_items(_) -> []
+converted(texts, item, expected, convert) -> ParsedArg({
+  item,
+  values: texts.try_map(
+    |text| convert(text).set_error(mismatch(described(item), expected, text))
+  ),
+})
+
+mismatch : (Str, Expected, Str) -> Str
+mismatch(argument, Any(word), text) ->
+  "${argument} could not parse `${text}` as ${word}"
+mismatch(argument, OneOf(names), text) ->
+  "${argument} must be ${alternatives(names)}, and was `${text}`"
+
+choice : (List((Str, a)), Str) -> Result(a, [Missing])
+choice(choices, text) -> choices.find(|(name, _)| name == text).map(|(_, value)| value)
+
+named : (List((Str, a)), Str) -> List(a)
+named(given, name) -> given.keep_if(|(key, _)| key == name).map(|(_, value)| value)
+
+described(item) -> (
+  kind = if item is Option(_) then "option" else "argument"
+  "${kind} `${item.spelling()}`"
+)
+
+# The declarations below are for the tests.
+
+plain : Program
+plain = Program({name: "plain", about: ""})
+
+flags_and_values : Args -> _
+flags_and_values(args) -> Match.sequence.{
+  verbose: args.opt("verbose").short("v").flag().default(False),
+  count: args.opt("count").short("n").nat().default(1),
+  words: args.positional("word").str().many(),
+}
+
+read_plain : List(Str) -> _
+read_plain(arguments) -> plain.parse(arguments, flags_and_values)
+
+rejects : (List(Str), Str) -> Bool
+rejects(arguments, message) -> read_plain(arguments) == Error(Invalid(message))
+
+# Every way to write a value.
+expect read_plain(["-n", "3"]) == Ok({verbose: False, count: 3, words: []})
+expect read_plain(["--count", "3"]) == read_plain(["-n", "3"])
+expect read_plain(["--count=3"]) == read_plain(["-n", "3"])
+expect read_plain(["-n3"]) == read_plain(["-n", "3"])
+expect read_plain(["-vn3"]) == Ok({verbose: True, count: 3, words: []})
+expect read_plain(["a", "-v", "-", "b"])
+  == Ok({verbose: True, count: 1, words: ["a", "-", "b"]})
+expect read_plain(["a", "--", "-v", "--", "--help"])
+  == Ok({verbose: False, count: 1, words: ["a", "-v", "--", "--help"]})
+
+expect rejects(["-n"], "option `-n` needs a value")
+expect rejects(["-n", "-v"], "option `--count` could not parse `-v` as NAT")
+expect rejects(["-n1", "--count", "2"], "option `--count` was given more than once")
+expect rejects(["-v", "--no-verbose"], "option `--verbose` was given more than once")
+expect rejects(["--verbose=yes"], "option `--verbose` does not take a value")
+expect rejects(["--no-count"], "unknown option `--no-count` for `plain`")
+expect rejects(["-vx"], "unknown option `-vx` for `plain`")
+expect rejects(["-é"], "unknown option `-é` for `plain`")
+expect read_plain(["-vh"]) == read_plain(["--help"])
+
+# A value may begin with a dash and contain `=`.
+expect plain.parse(["-o", "-v"], |args| args.opt("out").auto().str().arg()) == Ok("-v")
+expect plain.parse(["--out=a=b"], |args| args.opt("out").str().arg()) == Ok("a=b")
+expect plain.parse(["--out="], |args| args.opt("out").str().arg()) == Ok("")
+
+source_and_target : Args -> Match({source: Str, target: Result(Str, [Missing])})
+source_and_target(args) -> Match.sequence.{
+  source: args.positional("source").str().arg(),
+  target: args.positional("target").str().opt(),
+}
+
+expect plain.parse(["a"], source_and_target)
+  == Ok({source: "a", target: Error(Missing)})
+expect plain.parse(["a", "b"], source_and_target) == Ok({source: "a", target: Ok("b")})
+expect plain.parse(["a", "b", "c"], source_and_target)
+  == Error(Invalid("unexpected argument `c` for `plain`"))
+
+# Commands inside commands, as in `git remote add`.
+remote : Args -> Match(Str)
+remote(args) -> args.command("remote", "", |inner|
+  inner.command("add", "", |add| add.positional("name").str().arg())
+    | inner.command("prune", "", |_| Match.of("prune"))
+)
+
+expect plain.parse(["remote", "add", "origin"], remote) == Ok("origin")
+expect plain.parse(["remote", "prune"], remote) == Ok("prune")
+expect plain.parse(["remote"], remote) == Error(Invalid("missing `add` or `prune`"))
+expect plain.parse(["remote", "add"], remote) == Error(Invalid("missing `<name>`"))
+expect plain.parse(["remote", "add", "--all"], remote)
+  == Error(Invalid("unknown option `--all` for `plain remote add`"))
+expect plain.parse(["remote", "add", "-h"], remote)
+  == Error(Help([
+    "Usage: plain remote add [OPTIONS] <NAME>",
+    "Arguments:\n  <NAME>",
+    "Options:\n  -h, --help  Print help",
+  ].join("\n\n")))
+
+# Either of two options.
+either : Args -> Match(Str)
+either(args) -> args.opt("json").str().arg() | args.opt("toml").str().arg()
+
+expect plain.parse(["--toml", "b"], either) == Ok("b")
+expect plain.parse([], either) == Error(Invalid("missing `--json` or `--toml`"))
+
+# Mistakes in the declarations, which any parse reports.
+expect plain.parse([], |args| args.opt("a b").flag().opt()).is_error()
+expect plain.parse([], |args| args.opt("size").short("sz").flag().opt())
+  == Error(Invalid("short option `-sz` is not one ASCII letter"))
+expect plain.parse([], |args| args.opt("host").auto().flag().opt())
+  == Error(Invalid("`-h` is declared twice"))
+expect plain.parse([], |args| Match.sequence.{
+  every: args.positional("every").str().many(),
+  after: args.positional("after").str().opt(),
+}) == Error(Invalid("nothing can follow `<every>`, which reads every argument left"))

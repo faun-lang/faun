@@ -1,0 +1,120 @@
+# Reads the arguments once every declaration is known.
+
+import declared {Command, Named, options_of, positionals_of, commands_of}
+import help {render_help}
+
+export {ArgError, Reading.*, read}
+
+ArgError = [Help(Str), Invalid(Str)]
+
+# What was given, by name and in order. Its command has a reading of its own.
+Reading : {
+  flags: List((Str, Bool)),
+  options: List((Str, Str)),
+  positionals: List((Str, Str)),
+  command: [NoCommand, Chosen(Str, Reading)],
+}
+
+# `path` is the command's name after those around it, as in `git remote add`.
+read : (Str, Command, List(Str)) -> Result(Reading, ArgError)
+read(path, command, arguments) -> read_from(
+  {
+    path,
+    command,
+    entries: positionals_of(command),
+    given: {flags: [], options: [], positionals: [], command: NoCommand},
+  },
+  arguments,
+)
+
+read_from(state, []) -> Ok(Reading(state.given))
+read_from(state, ["--", *rest]) -> read_positionals(state, rest)
+read_from(state, ["--help", *]) -> Error(Help(render_help(state.path, state.command)))
+read_from(state, [argument, *rest])
+  if argument.starts_with("--") then read_long(state, argument, rest)
+  if argument.starts_with("-") & argument != "-" then
+    read_letters(state, argument, argument.drop_prefix("-"), rest)
+  else read_plain(state, argument, rest)
+
+read_long(state, argument, rest) -> (
+  {before, after} = argument.split_once("=").ok_or({before: argument, after: ""})
+  has_value = before != argument
+  name = before.drop_prefix("--")
+  options = options_of(state.command)
+  options.find(|option| option.name == name) is (
+    Ok({shape: Flag, *}) if has_value then
+      Error(Invalid("option `${before}` does not take a value"))
+    Ok({shape: Flag, *}) then read_from(with_flag(state, name, True), rest)
+    Ok({shape: Valued(_), *}) if has_value then
+      read_from(with_option(state, name, after), rest)
+    Ok({shape: Valued(_), *}) then read_value(state, name, before, rest)
+    Error(Missing) then (
+      negated = options.find(|o| o.shape is Flag & "no-${o.name}" == name)
+      if negated is Ok(option) & !has_value then
+        read_from(with_flag(state, option.name, False), rest)
+      else Error(Invalid("unknown option `${before}` for `${state.path}`"))
+    )
+  )
+)
+
+# Reads `-vn3` as `-v -n 3`.
+read_letters(state, _, "", rest) -> read_from(state, rest)
+read_letters(state, argument, letters, rest)
+  if letters.starts_with("h") then
+    Error(Help(render_help(state.path, state.command)))
+  if short_option(state.command, letters) is Ok((letter, option)) then (
+    after = letters.drop_prefix(letter)
+    option.shape is (
+      Flag then
+        read_letters(with_flag(state, option.name, True), argument, after, rest)
+      Valued(_) if after == "" then
+        read_value(state, option.name, "-${letter}", rest)
+      Valued(_) then read_from(with_option(state, option.name, after), rest)
+    )
+  )
+  else Error(Invalid("unknown option `${argument}` for `${state.path}`"))
+
+short_option : (Command, Str) -> Result((Str, Named), [Missing])
+short_option(command, letters) -> options_of(command)
+  .flat_map(|o| if o.short is Letter(letter) then [(letter, o)] else [])
+  .find(|(letter, _)| letters.starts_with(letter))
+
+read_value(_, _, spelling, []) -> Error(Invalid("option `${spelling}` needs a value"))
+read_value(state, name, _, [value, *rest]) ->
+  read_from(with_option(state, name, value), rest)
+
+read_plain(state, argument, rest)
+  if with_positional(state, argument) is Ok(next) then read_from(next, rest)
+  if commands_of(state.command) is [] then unexpected(state, argument)
+read_plain(state, argument, rest) -> (
+  command = commands_of(state.command)
+    .find(|command| command.name == argument)
+    .set_error(Invalid("unknown command `${argument}` for `${state.path}`"))?
+  inner = read("${state.path} ${argument}", command, rest)?
+  Ok(Reading({command: Chosen(argument, inner), *state.given}))
+)
+
+read_positionals(state, []) -> Ok(Reading(state.given))
+read_positionals(state, [argument, *rest]) -> with_positional(state, argument) is (
+  Ok(next) then read_positionals(next, rest)
+  Error(Missing) then unexpected(state, argument)
+)
+
+unexpected(state, argument) ->
+  Error(Invalid("unexpected argument `${argument}` for `${state.path}`"))
+
+with_flag(state, name, value) ->
+  {given.flags: state.given.flags.append((name, value)), *state}
+
+with_option(state, name, value) ->
+  {given.options: state.given.options.append((name, value)), *state}
+
+# Gives the argument to the first positional argument that still takes one.
+with_positional(state, argument) -> (
+  state.entries is [{name, amount, *}, *later] else return Error(Missing)
+  Ok({
+    entries: if amount is Many(_) then state.entries else later,
+    given.positionals: state.given.positionals.append((name, argument)),
+    *state,
+  })
+)
