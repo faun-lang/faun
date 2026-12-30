@@ -169,7 +169,8 @@ impl<'a> Package<'a> {
     fn build<E: Emitter>(&self, begin: &impl Fn() -> E) -> Result<E> {
         let (signatures, all);
         self.supported()?;
-        let mut files = self.index()?;
+        // As in the front end, leave the memory to the end of the process.
+        let mut files = std::mem::ManuallyDrop::new(self.index()?);
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
         if own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
