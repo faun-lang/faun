@@ -98,8 +98,7 @@ impl<'a> File<'a> {
                 start: t.end,
                 ..*t
             }));
-            let parsed = faun_syntax::parse_tokens(self.index.source, tokens);
-            parsed.map_or_else(|_| Module::default(), |p| p.0)
+            faun_syntax::parse_part(self.index.source, &tokens).unwrap_or_default()
         })
     }
 }
@@ -355,19 +354,19 @@ impl<'a> Infer<'a> {
     /// The unread definitions that can decide the types of those in a part of `order`.
     fn callers(&self, of: std::ops::Range<usize>) -> Vec<usize> {
         let of = self.order[of].iter().copied();
-        let of: Vec<_> = of.filter(|&def| self.undecided(def)).collect();
+        let of: FxHashSet<_> = of.filter(|&def| self.undecided(def)).collect();
         // An operator or a bound can use a method without its name.
         let any = of.iter().any(|&def| self.defs[def].owner.is_some());
         let names = self.files.iter().map(|file| {
             let names = file.names.iter();
             let used = names.filter(|n| matches!(n.1, Known::Def(def) if of.contains(def)));
-            used.map(|n| *n.0).collect::<Vec<_>>()
+            used.map(|n| *n.0).collect::<FxHashSet<_>>()
         });
         let names: Vec<_> = names.collect();
         let uses = |&def: &usize| {
             let Def { file, at, .. } = self.defs[def];
             let (names, file) = (&names[file], &self.files[file]);
-            let name = |t: &Token| names.contains(&t.text(file.source));
+            let name = |t: &Token| names.contains(t.text(file.source));
             !self.seen[def] && (any || !names.is_empty() && file.file.tokens(at).iter().any(name))
         };
         (0..self.defs.len()).filter(uses).collect()

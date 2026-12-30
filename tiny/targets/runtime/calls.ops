@@ -24,7 +24,7 @@ fn system_call(number, a, b, c) {
 fn system_read(list, room, number, a, b) {
     if load(heap + OUTPUT_USED) { flush(); }
     size = load(list);
-    list = grow(list, room, 0, 1);
+    list = move_items(list, room, 1);
     system_list(number >> 16 & 7, list + size);
     n = call_words(number & 0xffff, heap + SYSTEM_WORDS);
     store(heap + SYSTEM_RESULT, n);

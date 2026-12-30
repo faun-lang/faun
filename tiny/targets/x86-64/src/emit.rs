@@ -15,7 +15,7 @@ use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
-    LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, RBP, Rm, STORE, STORE_BYTE,
+    LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, RBP, RCX, Rm, STORE, STORE_BYTE,
     STORE_DOUBLE,
 };
 
@@ -28,6 +28,9 @@ pub(super) type Mask = u32;
 pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
+/// Where a shift reads how far to go.
+const AMOUNT: u8 = RCX;
+const FRAMED: bool = false;
 const EQUAL: u8 = 4;
 const BELOW: u8 = 2;
 const BELOW_EQUAL: u8 = 6;
@@ -40,7 +43,7 @@ const RESULTS: [Loc; 4] = [
     Loc::Double(1),
 ];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
+pub(super) const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const RETURN_ADDRESS: Mask = 0;
 #[path = "../../flow.rs"]
 mod flow;
@@ -69,6 +72,8 @@ pub(crate) struct Code {
     functions: Vec<(u32, Mask)>,
     calls: Vec<u32>,
     labels: Vec<usize>,
+    /// The registers that each block reads before it writes them.
+    needs: Vec<Mask>,
     homes: Homes,
     moves: Vec<(Loc, Loc)>,
     /// Where jumps back to an open loop put each parameter.
@@ -126,7 +131,7 @@ impl Code {
 
     const fn saved(&mut self, changed: u32) -> u32 {
         self.homes.written |= changed;
-        self.homes.held() & changed
+        self.homes.live & changed
     }
 
     fn call(&mut self, callee: impl Into<Callee>) {

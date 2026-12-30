@@ -242,14 +242,10 @@ fn release_numbers(list) {
     discard(list);
 }
 
-# Take a reference to the items from `start` to `end`, or give one back. With 2,
-# they live until exit.
+# Take a reference to the items from `start` to `end`, or give one back. The list
+# has references and does not live until exit.
 fn count_items(list, start, end, change) {
-    kind = load32(list - 4);
-    # A list without references, or one that lives until exit.
-    if !kind { return 0; }
-    if kind == 0xffffffff { return 0; }
-    if kind == LIST { return count_values(list, start, end, change); }
+    if load32(list - 4) == LIST { return count_values(list, start, end, change); }
     return count_numbers(list, start, end, change);
 }
 
@@ -261,6 +257,7 @@ fn count_values(list, start, end, change) {
     }
 }
 
+# With 2, they live until exit.
 fn count_numbers(list, start, end, change) {
     kind = load32(list - 4);
     width = (kind >> 4 & 7) * 8;
@@ -295,9 +292,17 @@ fn mark_items(list, none, kind) {
     store32(list - 4, load32(list - 4) | kind);
 }
 
-# Give back a number in a list before another one takes its place.
+# Give back a pointer or a large number, which has a tag, before another item takes
+# its place in a list.
 fn drop_slot(list, at, field) {
-    drop_number(load(list + 8 + (at + field) * 8));
+    item = load(list + 8 + (at + field) * 8);
+    if item >> 60 { return drop_number(item); }
+    return drop(item);
+}
+
+fn drop_item(item, mode) {
+    if mode == 1 { return drop(item); }
+    if mode == 2 { return drop_number(item); }
 }
 
 # Make a constant and everything in it live until exit, like a literal. Values
@@ -331,7 +336,7 @@ fn pin_later(value, link) {
     # It has no more counts or is already linked.
     if word >> 62 { return link; }
     if (word >> 32) - 1 > 1 {
-        count_items(value, 0, load(value), 2);
+        count_numbers(value, 0, load(value), 2);
         store(value - 8, -1);
         return link;
     }
@@ -347,20 +352,17 @@ fn freeze(result) {
 
 fn copy(to, from, bytes) {
     if bytes < 8 {
-        if bytes & 4 {
+        # The last item may overlap the one before.
+        if bytes >= 4 {
             store32(to, load32(from));
-            to = to + 4;
-            from = from + 4;
+            store32(to + bytes - 4, load32(from + bytes - 4));
+        } else if bytes {
+            store8(to, load8(from));
+            if bytes > 1 { store16(to + bytes - 2, load16(from + bytes - 2)); }
         }
-        if bytes & 2 {
-            store16(to, load16(from));
-            to = to + 2;
-            from = from + 2;
-        }
-        if bytes & 1 { store8(to, load8(from)); }
         return 0;
     }
-    while bytes >= 32 {
+    while bytes > 32 {
         store(to, load(from));
         store(to + 8, load(from + 8));
         store(to + 16, load(from + 16));
@@ -369,14 +371,14 @@ fn copy(to, from, bytes) {
         from = from + 32;
         bytes = bytes - 32;
     }
-    while bytes >= 8 {
+    if bytes > 8 {
         store(to, load(from));
-        to = to + 8;
-        from = from + 8;
-        bytes = bytes - 8;
+        if bytes > 16 {
+            store(to + 8, load(from + 8));
+            store(to + bytes - 16, load(from + bytes - 16));
+        }
     }
-    # The last word overlaps the one before.
-    if bytes { store(to + bytes - 8, load(from + bytes - 8)); }
+    store(to + bytes - 8, load(from + bytes - 8));
 }
 
 fn fill(to, value, count) {

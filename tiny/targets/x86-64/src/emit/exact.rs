@@ -7,11 +7,11 @@
 //! too. One test of the result then covers an addition and its operands.
 //! After a failed test, code outside the function calls a routine in big.ops
 //! with the original operands.
-use super::x86::{R14, RAX, Rm};
+use super::x86::{QUAD, R14, RAX, Rm};
 use super::{
     BELOW, BELOW_EQUAL, BITS, Bin, Code, Exact, LESS, Val, homes::Loc, select::integer_routine,
 };
-use faun_tiny::ssa::Repr;
+use faun_tiny::{range::Range, ssa::Repr};
 
 const OVERFLOW: u8 = 0;
 const NOT_ZERO: u8 = 5;
@@ -33,11 +33,18 @@ impl Code {
         test
     }
 
-    /// Give back a large number in a list, before another one takes its place.
-    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8) {
+    /// Give back a pointer or a large number in a list, before another item takes its
+    /// place.
+    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8, pointer: bool) {
         let end = self.out.position();
         let (at, _) = self.item(list, index, field);
-        let test = self.check_at(at);
+        let test = if pointer {
+            let test = self.back(Some(NOT_ZERO));
+            self.group(7, at, 0);
+            test
+        } else {
+            self.check_at(at)
+        };
         self.locate(list, index);
         let operands = [self.homes.loc(list), self.homes.loc(index), Loc::None];
         self.leave_with(
@@ -98,15 +105,6 @@ impl Code {
         self.encode(0x40, 0xc7, 0, Rm::Mem(list, -4));
     }
 
-    /// Jump away unless an item is zero.
-    pub(super) fn check_empty(&mut self, list: Val, index: Val) -> usize {
-        let test = self.back(Some(NOT_ZERO));
-        let (at, _) = self.item(list, index, 0);
-        self.group(7, at, 0);
-        self.locate(list, index);
-        test
-    }
-
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
         let operands = [a, b].map(|v| self.homes.loc(v));
         let end = self.out.position();
@@ -121,15 +119,30 @@ impl Code {
         let (from, to) = (self.homes.ty(a), self.homes.ty(v));
         let small = self.homes.small(a);
         let from_value = a;
+        let fits = self.homes.within(
+            a,
+            if to.exact() {
+                (1 << BITS) - 1
+            } else {
+                Range::of(to).max
+            },
+        );
         let a = self.homes.loc(a);
         let out = self.output(v);
         self.give(v, out);
+        if small && !to.exact() {
+            return if fits {
+                self.copy(Loc::Reg(out), a);
+            } else {
+                self.copy_low(to, out, a);
+            };
+        }
         self.truncate(to, out);
         let end = self.out.position();
         self.copy(Loc::Reg(out), a);
         let (routine, test) = if !small {
             (Exact::Word, self.check(from_value))
-        } else if to.exact() && from.wraps() {
+        } else if from.wraps() && !fits {
             (Exact::Nat, self.high_bits(a, BITS))
         } else {
             return;
@@ -167,7 +180,7 @@ impl Code {
         let tests = match op {
             Bin::Shl | Bin::Shr => [self.small_shift(op, left, amount, reg), 0],
             Bin::And | Bin::Or | Bin::Xor => {
-                self.word(op, a, b, reg);
+                self.word(QUAD, op, a, b, reg);
                 [self.check_inputs(left, right), 0]
             }
             _ => self.small_arithmetic(op, left, right, result, reg),
@@ -243,7 +256,12 @@ impl Code {
                 }
             }
         }
-        self.word(op, a, b, reg);
+        let (op, b) = if self.homes.ty(result) == Repr::NAT {
+            (op, b)
+        } else {
+            Self::add_instead(op, b)
+        };
+        self.word(QUAD, op, a, b, reg);
         tests
     }
 }

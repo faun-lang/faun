@@ -1,8 +1,11 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
-use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, RESULTS, SPARE, WORDS, argument};
-use crate::runtime::Callee;
-use faun_tiny::ssa::{Bin, BlockId, End, Inst, Ssa, Val};
+use super::{
+    ARGS, Code, DOUBLES, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, SPARE, WORDS,
+    argument,
+};
+use crate::runtime::{Callee, Op};
+use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Ssa, Val};
 
 /// A loop, from its last block until its header is written.
 pub(super) struct Loop {
@@ -25,15 +28,58 @@ impl Code {
             .map_or(WORDS | DOUBLES, |&(_, changed)| changed)
     }
 
-    pub(super) fn body(&mut self, f: &Ssa) {
-        self.homes.begin(f);
+    /// The registers that an instruction changes if it's a call, including those
+    /// of its arguments.
+    fn across(&self, f: &Ssa, homes: &Homes, inst: Inst) -> Mask {
+        let (callee, args) = match inst {
+            Inst::Call(to, args) => (Callee(to.index()), f.args(args).len()),
+            // The last three only call after the function.
+            Inst::Host(
+                Host::Floor
+                | Host::RotateRight
+                | Host::Frame
+                | Host::Enter
+                | Host::Leave
+                | Host::Append
+                | Host::SetWord
+                | Host::Private,
+                _,
+            ) => return 0,
+            Inst::Effect(_, x) if homes.ty(x).number() => return 0,
+            Inst::Host(routine, args) => (routine.into(), f.args(args).len()),
+            Inst::Effect(routine, _) => (routine.into(), 1),
+            Inst::ReleaseRest(..) => (Host::ReleaseRest.into(), 2),
+            Inst::TakeField(..) | Inst::TakeItem(..) => (Host::TakeItem.into(), 2),
+            Inst::Record(_) => (Host::Record.into(), 2),
+            Inst::Binary(op, _, b) => {
+                return Self::fixed(Op::Binary(op), matches!(homes.loc(b), Loc::Num(_)));
+            }
+            _ => return 0,
+        };
+        let arguments = REGS[..args.min(ARGS)].iter().fold(0, |all, r| all | 1 << r);
+        self.changes(callee) | arguments
+    }
+
+    /// Write a function. Give up and return false if it turns out to need a frame.
+    pub(super) fn body(&mut self, f: &Ssa) -> bool {
+        let mut homes = std::mem::take(&mut self.homes);
+        homes.begin(f, |homes, inst| self.across(f, homes, inst));
+        self.homes = homes;
+        self.frame |= FRAMED && f.repr.len() > REGS.len() && self.homes.calls();
         self.labels.resize(f.blocks.len(), 0);
+        self.needs.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
             if index > 0 && self.skips(f, index) {
                 self.labels[index] = self.position();
+                if let End::Jump(to, _) = block.end {
+                    self.needs[index] = self.needs[destination(f, to).index()];
+                }
                 continue;
             }
             self.block(f, index);
+            if self.homes.frame != 0 && !self.frame {
+                return false;
+            }
             if self.loops.last().is_some_and(|l| l.body == index) {
                 self.enter(f);
             }
@@ -47,8 +93,8 @@ impl Code {
                 self.arrivals.truncate(l.arrivals);
             }
             self.labels[index] = self.position();
+            self.needs[index] = self.homes.live;
         }
-        debug_assert!(self.frame || self.homes.frame == 0);
         for (i, p) in f.blocks[0].params().enumerate() {
             self.queue(self.homes.loc(p), argument(i, self.homes.double(p)));
         }
@@ -56,6 +102,29 @@ impl Code {
         if self.frame {
             self.prologue();
         }
+        true
+    }
+
+    /// The length of everything that writing a function adds to.
+    pub(super) const fn mark(&self) -> [usize; 4] {
+        [
+            self.position(),
+            self.calls.len(),
+            self.data.len(),
+            self.literals.len(),
+        ]
+    }
+
+    pub(super) fn rewind(&mut self, [position, calls, data, literals]: [usize; 4]) {
+        self.out.truncate(position);
+        self.calls.truncate(calls);
+        self.data.truncate(data);
+        self.literals.truncate(literals);
+        self.slow.clear();
+        self.loops.clear();
+        self.arrivals.clear();
+        self.takes = 0;
+        self.paired = false;
     }
 
     /// Whether jumps skip a block, because it only forwards its values.
@@ -78,14 +147,25 @@ impl Code {
     fn block(&mut self, f: &Ssa, index: usize) {
         let block = &f.blocks[index];
         let code = &f.code[block.range()];
+        self.homes.live = match block.end {
+            End::Return(_) => 0,
+            End::Branch(_, yes, no) => {
+                self.needs[yes.index()] | self.needs[destination(f, no).index()]
+            }
+            End::Jump(to, _) if to.index() < index => match f.blocks[to.index()].end {
+                End::Branch(_, _, exit) => self.needs[destination(f, exit).index()],
+                _ => unreachable!("expected a counted loop"),
+            },
+            End::Jump(to, _) => self.needs[destination(f, to).index()],
+        };
         let code = match block.end {
-            End::Return(args) => self.leave(f, code, f.args(args)),
+            End::Return(args) => self.leave(f, block.range().start, code, f.args(args)),
             End::Branch(test, yes, no) => self.branch(index, code, test, yes, destination(f, no)),
             End::Jump(to, args) => {
                 let to = destination(f, to);
                 let target = &f.blocks[to.index()];
                 if matches!(target.end, End::Return(_)) && f.forwards(target) {
-                    self.leave(f, code, f.args(args))
+                    self.leave(f, block.range().start, code, f.args(args))
                 } else {
                     self.edge(f, index, to, f.args(args));
                     code
@@ -93,6 +173,7 @@ impl Code {
             }
         };
         for i in (0..code.len()).rev() {
+            self.homes.reach(block.range().start + i);
             self.instruction(f, code, i);
         }
     }
@@ -105,6 +186,10 @@ impl Code {
         yes: BlockId,
         no: BlockId,
     ) -> Insts<'a> {
+        let here = self.position();
+        if [yes, no].iter().all(|to| self.labels[to.index()] == here) {
+            return code; // Both ways lead to the code that follows.
+        }
         if yes.index() != index + 1 {
             self.jump(None, self.labels[yes.index()]);
         }
@@ -115,6 +200,9 @@ impl Code {
             && let Some(cc) = self.condition(op, a, b)
         {
             self.jump(Some(cc ^ 1), self.labels[no.index()]);
+            if let Some(before) = self.compare_in_place(before, a, b) {
+                return before;
+            }
             self.homes.read(a, 0);
             self.homes.read(b, 0);
             self.compare(a, b);

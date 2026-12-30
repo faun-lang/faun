@@ -46,7 +46,6 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
         target,
         source,
         output,
-        release,
         time,
         args,
     } = invocation;
@@ -54,7 +53,6 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
     let (source, text) = read(source)?;
     let read = start.elapsed();
     let mut package = modules::load(target.name(), &source, &text)?;
-    package.release = release;
     let loaded = start.elapsed();
     if command == Command::Check {
         package.check(|| Unwritten)?;

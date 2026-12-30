@@ -54,7 +54,7 @@ fn overflow(info, context, mac_info) {
     if MACOS { info = mac_info; }
     fault = load(info + FAULT);
     p = stack(16);
-    if (fault - p >= HANDLER_STACK + GUARD) & (fault - load(heap + STACKS) >= STACKS_MAX) {
+    if (fault - p >= HANDLER_STACK + GUARD) && (fault - load(heap + STACKS) >= STACKS_MAX) {
         # The signal is blocked here, so another fault ends the program.
         store(fault, 0);
     }
