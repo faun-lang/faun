@@ -92,3 +92,17 @@ main!(host) -> (
   host.println!(show(next(9)))
   host.exit!(0)
 )
+
+# error: the signature has no such error at main.fn:8:1
+f : Nat -> Result(Nat, [One])
+f(n) -> (
+  b = (
+    if n == 0 return Error(Two)
+    n + 1
+  )
+  Ok(b)
+)
+main!(h) -> (
+  h.println!("${f(0)}")
+  h.exit!(0)
+)

@@ -110,3 +110,14 @@ main!(h) -> (h.println!("${U8.to_nat(300)}") h.exit!(0))
 
 # error: integer literal too large at main.fn:1:60
 main!(h) -> (h.println!("${U64.to_nat(18446744073709551616)}") h.exit!(0))
+
+# error: expected an integer at main.fn:8:1
+f : Nat -> Nat
+f(n) -> (
+  b = (
+    if n == 0 return False
+    n == 2
+  )
+  if b then 1 else 2
+)
+main!(h) -> h.exit!(0)
