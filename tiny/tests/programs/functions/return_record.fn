@@ -1,0 +1,17 @@
+# Returning the fields of a match must still allow a tail call.
+Total = {a: U64, b: U64, c: U64}
+
+walk : (Nat, Total) -> Total
+walk(n, {a, b, c}) -> (
+  next = {a: a + 1, b: b + a, c: c + 2}
+  n is (
+    0 then next
+    _ then walk(n - 1, next)
+  )
+)
+
+main!(h) -> (
+  {a, b, c} = walk(18000000, {a: 0, b: 0, c: 0})
+  h.println!("${a} ${b} ${c}")
+  h.exit!(0)
+)

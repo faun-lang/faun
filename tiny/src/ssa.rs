@@ -296,9 +296,13 @@ impl Ssa {
     /// Whether a block does nothing but pass its parameters on.
     #[must_use]
     pub fn forwards(&self, block: &Block) -> bool {
-        let empty = block.code.is_empty();
-        let (true, End::Jump(_, args) | End::Return(args)) = (empty, block.end) else {
-            return false;
+        // Splitting a record can leave unused numbers. At a return no later
+        // block can read them. A jump still has to preserve such definitions.
+        let code = &self.code[block.range()];
+        let args = match block.end {
+            End::Jump(_, args) if code.is_empty() => args,
+            End::Return(args) if code.iter().all(|i| matches!(i.1, Inst::Num(_))) => args,
+            _ => return false,
         };
         args.len() == block.params.len()
             && block.params().zip(self.args(args)).all(|(p, &v)| p == v)
