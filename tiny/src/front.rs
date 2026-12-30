@@ -290,6 +290,7 @@ pub(super) struct Retry {
 pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
+    release: bool,
 ) -> (Result<Vec<u32>, Diagnostic>, Retry) {
     let file = super::modules::entry(files);
     let entry = file.names.get("main!");
@@ -303,6 +304,7 @@ pub(super) fn check(
         shapes: [const { OnceCell::new() }; crate::check::UNDECLARED],
     };
     let mut p = Front::new(files, emitter, &library, &layouts);
+    p.functions.release = release;
     let valued = p.valued;
     if p.resolve_fields()
         .map(|()| p.pack_records())

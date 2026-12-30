@@ -55,6 +55,7 @@ mod modules;
 mod oracle;
 pub mod range;
 mod reach;
+mod release;
 mod share;
 pub mod ssa;
 mod standard;
@@ -68,6 +69,7 @@ pub use ssa::{FunId, Ssa};
 pub use target::{Emitter, Target};
 
 /// Compiles the program in `text`. Imports are read from the directory of `path`.
+/// With `release`, the program runs faster but takes longer to compile.
 ///
 /// # Errors
 /// If a file can't be read, or the program is invalid or unsupported.
@@ -75,8 +77,11 @@ pub fn compile(
     target: &dyn Target,
     path: &str,
     text: &str,
+    release: bool,
 ) -> Result<Box<dyn Emitter>, Diagnostic> {
-    modules::load(target.name(), path, text)?.compile(target)
+    let mut package = modules::load(target.name(), path, text)?;
+    package.release = release;
+    package.compile(target)
 }
 
 #[cfg(test)]
