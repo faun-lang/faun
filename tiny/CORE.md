@@ -799,8 +799,10 @@ that record is left out too.
 
 The same goes for a parameter of a block or a loop, unless something reads the whole
 record, such as a call or a list that stores it. A parameter of a function arrives as
-fields if the function only reads fields of it, up to six parameters in all. The
-caller then reads just those fields, even if a branch in the function would have
+fields if the function only reads fields of it, usually up to six parameters in all.
+A recursive call passing a fresh record can use stack slots for the extra fields.
+It can then reuse those slots on every step. The caller reads just the fields the
+function uses, even if a branch in the function would have
 skipped some. That's only possible for a type with one constructor, since another
 variant may not have the field.
 

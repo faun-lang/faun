@@ -800,6 +800,21 @@ main!(h) -> (
 }
 
 #[test]
+fn pass_a_rebuilt_record_past_the_register_limit() {
+    let text = "Pair = {x: F64, y: F64}
+walk : (Nat, Nat, Nat, Nat, Pair, Pair) -> Nat
+walk(0, a, b, _, p, _) -> if p.x > p.y then a else b
+walk(n, a, b, c, p, step) ->
+  walk(n - 1, c, a, b, {x: p.y + step.x, y: p.x + step.y}, step)
+main!(h) -> (
+  n = h.args!().size()
+  result = walk(n, 1, 2, 3, {x: 0.0, y: 1.0}, {x: 3.0, y: 5.0})
+  h.exit!(U8.wrap(result))
+)";
+    assert!(!makes_records(text));
+}
+
+#[test]
 fn bound_an_argument_passed_on_unchanged() {
     let text = "walk : (Nat, Nat, Nat) -> Nat
 walk(0, left, right) -> left + right

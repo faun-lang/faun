@@ -9,7 +9,7 @@ use crate::ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Val, narrow, wide
 
 /// The most results a function can have.
 const RESULTS: usize = 4;
-/// The most parameters it can have after this adds some.
+/// The usual number of parameters in registers.
 const PARAMS: usize = 6;
 
 fn record(f: Body<'_>, v: Val) -> bool {
@@ -89,8 +89,8 @@ impl Shapes {
             self.take(f);
         }
         let types = self.types.len();
-        let made = self.code(f, id, returns.then_some(first));
-        let changed = takes && self.arguments(f.arity());
+        let (made, rebuilt) = self.code(f, id, returns.then_some(first));
+        let changed = takes && self.arguments(f.arity(), rebuilt);
         if made {
             while self.pass(first) {}
         }
@@ -163,11 +163,12 @@ impl Shapes {
     }
 
     /// Find the records that the instructions make, and the parameters that they
-    /// need whole. Return whether they make any. If the function returns records,
-    /// `first` is its first result.
-    fn code(&mut self, f: Body<'_>, id: usize, first: Option<Val>) -> bool {
+    /// need whole. Return whether they make any and whether a recursive call
+    /// passes one of them. `first` is the first result of a function returning records.
+    fn code(&mut self, f: Body<'_>, id: usize, first: Option<Val>) -> (bool, bool) {
         let repr = |v: Val| f.repr[v.index()].owned();
         let mut made = false;
+        let mut rebuilt = false;
         for (at, &(v, inst)) in f.code.iter().enumerate() {
             match inst {
                 Inst::Num(_) => {}
@@ -177,11 +178,7 @@ impl Shapes {
                     }
                 }
                 Inst::Call(to, args) if to.index() == id => {
-                    // It can pass a parameter on to itself in its own place.
-                    let args = f.args(args).iter().enumerate();
-                    for (_, &x) in args.filter(|(i, x)| x.index() != *i) {
-                        self.need(x);
-                    }
+                    rebuilt |= self.recursive(f.args(args));
                     if let Some(first) = first {
                         let more = results_after(&f.code[at + 1..]);
                         for i in (0..=more).filter(|&i| record(f, v + i)) {
@@ -208,7 +205,19 @@ impl Shapes {
                 }
             }
         }
-        made
+        (made, rebuilt)
+    }
+
+    /// A recursive step can pass a parameter on unchanged in its own place.
+    /// Does it build a new record for any other parameter we could split?
+    fn recursive(&mut self, args: &[Val]) -> bool {
+        let mut rebuilt = false;
+        for (i, &x) in args.iter().enumerate().filter(|(i, x)| x.index() != *i) {
+            rebuilt |=
+                self.values[i] == Shape::Open && matches!(self.values[x.index()], Shape::Fields(_));
+            self.need(x);
+        }
+        rebuilt
     }
 
     /// Something reads all of `v`.
@@ -231,21 +240,22 @@ impl Shapes {
     }
 
     /// Decide which of the parameters to take apart.
-    fn arguments(&mut self, arity: usize) -> bool {
-        let mut count = 0;
-        for p in 0..arity {
-            count += 1;
-            if self.values[p] == Shape::Open {
+    fn arguments(&mut self, arity: usize, rebuilt: bool) -> bool {
+        let mut count = arity;
+        for (p, shape) in self.values[..arity].iter_mut().enumerate() {
+            if *shape == Shape::Open {
                 let from = self.fields.len();
                 let reads = self.reads.iter().filter(|r| r.0.index() == p);
                 self.fields.extend(reads.map(|r| (r.1, r.2)));
                 let fields = Args::new(from..self.fields.len());
-                self.values[p] = Shape::Fields(fields);
+                *shape = Shape::Fields(fields);
                 count = count + fields.len() - 1;
             }
         }
         let values = &mut self.values[..arity];
-        if count > PARAMS {
+        // A recursive step can reuse its caller's argument slots. Passing
+        // rebuilt fields there avoids allocating their record on each step.
+        if count > PARAMS && !rebuilt {
             values.fill(Shape::Whole);
         }
         values.iter().any(|&shape| shape != Shape::Whole)
