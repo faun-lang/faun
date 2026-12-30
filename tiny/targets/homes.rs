@@ -48,6 +48,16 @@ struct Home {
 /// The highest bit of a number in range, plus one.
 pub(crate) const BITS: u32 = 61;
 
+/// A call above the point that the walk has reached.
+struct Call {
+    /// Its place in the code of the function.
+    at: usize,
+    /// The first value defined by it or after it.
+    next: Val,
+    /// The registers that it changes.
+    changes: Mask,
+}
+
 #[derive(Default)]
 pub(super) struct Homes {
     values: Vec<Home>,
@@ -56,13 +66,19 @@ pub(super) struct Homes {
     pub(super) returned: Option<Range>,
     pub(super) wide: Vec<i64>,
     free: Mask,
+    /// The registers whose values this path still reads. Others can be taken
+    /// only because of another path.
+    pub(super) live: Mask,
     /// The registers that the function has written.
     pub(super) written: Mask,
     pub(super) frame: i32,
     arity: usize,
+    calls: Vec<Call>,
 }
 
 pub(super) const DOUBLES: Mask = !3 << BANK; // The first two are scratch.
+/// Registers for values that no call may change.
+const LOCAL: Mask = crate::emit::PRIMITIVE | 0xfc << BANK;
 pub(super) const WORDS: Mask = {
     let (mut mask, mut i) = (0, 0);
     while i < REGS.len() {
@@ -136,14 +152,15 @@ impl Homes {
         self.values[v.index()].loc = loc;
     }
 
-    /// The registers that hold values below this point.
-    pub(super) const fn held(&self) -> Mask {
-        !self.free & (WORDS | DOUBLES)
-    }
-
     /// Start at the end of a function. Constants need no register. `results`
-    /// gives the bounds of what another function returns.
-    pub(super) fn begin(&mut self, f: &Ssa, results: impl Fn(usize) -> Range) {
+    /// gives the bounds of what another function returns, and `changes` the
+    /// registers that an instruction changes if it's a call.
+    pub(super) fn begin(
+        &mut self,
+        f: &Ssa,
+        results: impl Fn(usize) -> Range,
+        changes: impl Fn(Inst) -> Mask,
+    ) {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
             ty,
@@ -165,12 +182,29 @@ impl Homes {
                 self.values[i].loc = loc;
             }
         }
-        self.bound(f, results);
+        self.calls.clear();
+        self.bound(f, results, changes);
+    }
+
+    /// The walk has reached this place in the code.
+    #[inline]
+    pub(super) fn reach(&mut self, at: usize) {
+        while self.calls.pop_if(|call| call.at >= at).is_some() {}
     }
 
     #[inline]
-    fn bound(&mut self, f: &Ssa, results: impl Fn(usize) -> Range) {
-        for &(v, inst) in &f.code {
+    fn bound(
+        &mut self,
+        f: &Ssa,
+        results: impl Fn(usize) -> Range,
+        changes: impl Fn(Inst) -> Mask,
+    ) {
+        for (at, &(v, inst)) in f.code.iter().enumerate() {
+            let mask = changes(inst);
+            if mask != 0 {
+                let next = f.code[at..].iter().find(|c| c.0 != Val::NONE);
+                self.calls.push(Call { at, next: next.map_or(Val::NONE, |c| c.0), changes: mask });
+            }
             let range = match inst {
                 Inst::Num(n) => {
                     self.constant(v, n);
@@ -217,12 +251,14 @@ impl Homes {
     pub(super) const fn release(&mut self, loc: Loc) {
         if let Some(r) = loc.register() {
             self.free |= 1 << r;
+            self.live &= !(1 << r);
         }
     }
 
     pub(super) const fn occupy(&mut self, loc: Loc) {
         if let Some(r) = loc.register() {
             self.free &= !(1 << r);
+            self.live |= 1 << r;
             self.written |= 1 << r;
         }
     }
@@ -232,7 +268,10 @@ impl Homes {
     pub(super) fn read(&mut self, v: Val, near: u8) -> Loc {
         match self.values[v.index()].loc {
             Loc::None => self.take(v, near),
-            loc => loc,
+            loc => {
+                self.live |= loc.register().map_or(0, |r| 1 << r);
+                loc
+            }
         }
     }
 
@@ -247,7 +286,9 @@ impl Homes {
     /// Leave registers for the values that the loop computes.
     pub(super) fn outside(&mut self, v: Val) {
         let Home { loc, ty, .. } = self.values[v.index()];
-        if loc == Loc::None {
+        if loc != Loc::None {
+            self.read(v, 0);
+        } else {
             let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
             if self.values.len() <= REGS.len() || open.count_ones() > SPARE {
                 self.take(v, 0);
@@ -259,13 +300,23 @@ impl Homes {
 
     fn take(&mut self, v: Val, near: u8) -> Loc {
         let Home { hint, ty, .. } = self.values[v.index()];
-        let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
+        let mut open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
+        let mut near_only = LOCAL;
+        // Avoid what the calls between the definition and this use change.
+        for call in self.calls.iter().rev().take_while(|call| call.next > v) {
+            near_only = 0;
+            if open & !call.changes != 0 {
+                open &= !call.changes;
+            }
+        }
         let r = if open >> near & 1 != 0 {
             near
         } else if open >> hint & 1 != 0 {
             hint
         } else if open != 0 {
-            u8::try_from(open.ilog2()).unwrap()
+            // Callers prefer a function that changes few registers.
+            let best = [open & self.written, open & near_only].into_iter().find(|&m| m != 0);
+            u8::try_from(best.unwrap_or(open).ilog2()).unwrap()
         } else {
             return self.spill(v);
         };

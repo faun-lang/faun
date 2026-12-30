@@ -68,6 +68,8 @@ pub(super) struct Code {
     /// The calls and jumps to a function that hadn't arrived.
     pub(super) calls: Vec<u32>,
     labels: Vec<usize>,
+    /// The registers that each block reads before it writes them.
+    needs: Vec<Mask>,
     pub(super) homes: Homes,
     pub(super) moves: Vec<(Loc, Loc)>,
     /// Where jumps back to an open loop put each parameter.
@@ -139,7 +141,7 @@ impl Code {
     pub(super) const fn saved(&mut self, changed: u64) -> u64 {
         self.homes.written |= changed;
         let link = if self.frame { 0 } else { 1 << LINK };
-        self.homes.held() & changed | link
+        self.homes.live & changed | link
     }
 
     // Read memory into a value's home.

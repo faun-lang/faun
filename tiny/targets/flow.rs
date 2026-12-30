@@ -1,9 +1,9 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
-use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, RESULTS, WORDS, argument};
+use super::{ARGS, Code, REGS, DOUBLES, Homes, Insts, LESS, Loc, Mask, RESULTS, WORDS, argument};
 use crate::runtime::Callee;
 use faun_tiny::range::Range;
-use faun_tiny::ssa::{Bin, BlockId, End, Inst, Ssa, Val};
+use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Ssa, Val};
 
 /// A loop, from its last block until its header is written.
 pub(super) struct Loop {
@@ -26,14 +26,39 @@ impl Code {
             .map_or(WORDS | DOUBLES, |&(_, changed, _)| changed)
     }
 
+    /// The registers that an instruction changes if it's a call, including those
+    /// of its arguments.
+    fn across(&self, f: &Ssa, inst: Inst) -> Mask {
+        let (callee, args) = match inst {
+            Inst::Call(to, args) => (Callee(to.index()), f.args(args).len()),
+            Inst::Host(Host::Floor | Host::RotateRight | Host::Frame | Host::Enter | Host::Leave, _) => return 0,
+            Inst::Host(routine, args) => (routine.into(), f.args(args).len()),
+            Inst::Effect(routine, _) => (routine.into(), 1),
+            Inst::ReleaseRest(..) => (Host::ReleaseRest.into(), 2),
+            Inst::TakeField(..) | Inst::TakeItem(..) => (Host::TakeItem.into(), 2),
+            Inst::Record(_) => (Host::Record.into(), 2),
+            _ => return 0,
+        };
+        let arguments = REGS[..args.min(ARGS)].iter().fold(0, |all, r| all | 1 << r);
+        self.changes(callee) | arguments
+    }
+
     pub(super) fn body(&mut self, f: &Ssa) {
-        let functions = &self.functions;
-        self.homes
-            .begin(f, |id| functions.get(id).map_or(Range::ANY, |f| f.2));
+        let mut homes = std::mem::take(&mut self.homes);
+        homes.begin(
+            f,
+            |id| self.functions.get(id).map_or(Range::ANY, |f| f.2),
+            |inst| self.across(f, inst),
+        );
+        self.homes = homes;
         self.labels.resize(f.blocks.len(), 0);
+        self.needs.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
             if index > 0 && self.skips(f, index) {
                 self.labels[index] = self.position();
+                if let End::Jump(to, _) = block.end {
+                    self.needs[index] = self.needs[destination(f, to).index()];
+                }
                 continue;
             }
             self.block(f, index);
@@ -50,6 +75,7 @@ impl Code {
                 self.arrivals.truncate(l.arrivals);
             }
             self.labels[index] = self.position();
+            self.needs[index] = self.homes.live;
         }
         debug_assert!(self.frame || self.homes.frame == 0);
         for (i, p) in f.blocks[0].params().enumerate() {
@@ -81,14 +107,25 @@ impl Code {
     fn block(&mut self, f: &Ssa, index: usize) {
         let block = &f.blocks[index];
         let code = &f.code[block.range()];
+        self.homes.live = match block.end {
+            End::Return(_) => 0,
+            End::Branch(_, yes, no) => {
+                self.needs[yes.index()] | self.needs[destination(f, no).index()]
+            }
+            End::Jump(to, _) if to.index() < index => match f.blocks[to.index()].end {
+                End::Branch(_, _, exit) => self.needs[destination(f, exit).index()],
+                _ => unreachable!("expected a counted loop"),
+            },
+            End::Jump(to, _) => self.needs[destination(f, to).index()],
+        };
         let code = match block.end {
-            End::Return(args) => self.leave(f, code, f.args(args)),
+            End::Return(args) => self.leave(f, block.range().start, code, f.args(args)),
             End::Branch(test, yes, no) => self.branch(index, code, test, yes, destination(f, no)),
             End::Jump(to, args) => {
                 let to = destination(f, to);
                 let target = &f.blocks[to.index()];
                 if matches!(target.end, End::Return(_)) && f.forwards(target) {
-                    self.leave(f, code, f.args(args))
+                    self.leave(f, block.range().start, code, f.args(args))
                 } else {
                     self.edge(f, index, to, f.args(args));
                     code
@@ -96,6 +133,7 @@ impl Code {
             }
         };
         for i in (0..code.len()).rev() {
+            self.homes.reach(block.range().start + i);
             self.instruction(f, code, i);
         }
     }
@@ -108,6 +146,10 @@ impl Code {
         yes: BlockId,
         no: BlockId,
     ) -> Insts<'a> {
+        let here = self.position();
+        if [yes, no].iter().all(|to| self.labels[to.index()] == here) {
+            return code; // Both ways lead to the code that follows.
+        }
         if yes.index() != index + 1 {
             self.jump(None, self.labels[yes.index()]);
         }

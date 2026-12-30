@@ -282,7 +282,8 @@ impl Code {
     /// The registers to save around a call. Moving an argument into place changes
     /// a register too, unless the argument already lives there.
     fn around(&mut self, callee: Callee, args: &[Val], constants: Constants) -> Mask {
-        let mut changed = self.changes(callee);
+        let own = callee.0 == self.caller;
+        let mut changed = if own { 0 } else { self.changes(callee) };
         let native = callee.routine().is_none();
         for (i, &x) in args.iter().enumerate().take(ARGS) {
             let to = argument(i, native && self.homes.double(x));
@@ -293,7 +294,9 @@ impl Code {
         for i in 0..constants.iter().flatten().count() {
             changed |= 1 << REGS[args.len() + i];
         }
-        self.saved(changed)
+        let saved = self.saved(changed);
+        // What it changes itself is only known at its start.
+        if own { self.homes.live | saved } else { saved }
     }
 
     fn arguments(&mut self, args: &[Val], callee: Callee, constants: Constants) {
@@ -314,16 +317,23 @@ impl Code {
     }
 
     // Return, or replace a call by a jump. Give back the code that comes before.
-    pub(super) fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
+    pub(super) fn leave<'a>(
+        &mut self,
+        f: &'a Ssa,
+        start: usize,
+        code: Insts<'a>,
+        results: &[Val],
+    ) -> Insts<'a> {
         let call = tail(f, code, results);
         // Calling itself again can't add to what a function returns.
         if !matches!(call, Some((_, (_, Inst::Call(to, _)), _)) if to.index() == self.caller) {
             self.homes.returns(results[0]);
         }
-        if let Some((before, call, args)) = call
-            && self.tail_call(call.1, args, f.constants(call))
-        {
-            return before;
+        if let Some((before, call, args)) = call {
+            self.homes.reach(start + before.len());
+            if self.tail_call(call.1, args, f.constants(call)) {
+                return before;
+            }
         }
         self.ret();
         self.drop_frame();

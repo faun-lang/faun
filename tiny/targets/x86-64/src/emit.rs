@@ -41,7 +41,7 @@ const RESULTS: [Loc; 4] = [
     Loc::Double(1),
 ];
 const LESS: u8 = 12; // the condition code of a signed comparison
-const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
+pub(super) const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const RETURN_ADDRESS: Mask = 0;
 #[path = "../../flow.rs"]
 mod flow;
@@ -68,6 +68,8 @@ pub(crate) struct Code {
     functions: Vec<(u32, Mask, Range)>,
     calls: Vec<u32>,
     labels: Vec<usize>,
+    /// The registers that each block reads before it writes them.
+    needs: Vec<Mask>,
     homes: Homes,
     moves: Vec<(Loc, Loc)>,
     /// Where jumps back to an open loop put each parameter.
@@ -121,7 +123,7 @@ impl Code {
 
     const fn saved(&mut self, changed: u32) -> u32 {
         self.homes.written |= changed;
-        self.homes.held() & changed
+        self.homes.live & changed
     }
 
     fn call(&mut self, callee: impl Into<Callee>) {
