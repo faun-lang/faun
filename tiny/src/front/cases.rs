@@ -787,9 +787,15 @@ impl<'a> Front<'a, '_> {
             return Some(c);
         }
         let Some(other) = all.find(|c| c.ty != found.ty) else {
+            if found.ty == ERRORS {
+                return self.shared_error(name, None);
+            }
             return Some(found);
         };
-        let all: Vec<_> = [found, other].into_iter().chain(all).collect();
+        let mut all: Vec<_> = [found, other].into_iter().chain(all).collect();
+        for c in all.iter_mut().filter(|c| c.ty == ERRORS) {
+            *c = self.shared_error(name, None)?;
+        }
         let wanted = self.decided_type(wanted);
         let at = self.frame.at;
         let owner = file.methods.iter().find(|m| m.body.contains(&at));
@@ -942,7 +948,7 @@ impl<'a> Front<'a, '_> {
         }
         // A result can bring its errors from a file the caller never imported.
         if self.is_union(t) && self.kind() != Dot {
-            let c = self.constructors(t).find(|c| c.name == name)?;
+            let c = self.shared_error(name, self.union_errors((v, t)))?;
             return self.with_fields(c, (v, t), failed);
         }
         self.frame.at = start;

@@ -429,7 +429,7 @@ impl<'a> Front<'a, '_> {
             &[]
         };
         if !added.is_empty() {
-            failures = added.iter().try_fold(0, |all, tag| Some(all | self.one_of(tag)?));
+            failures = added.iter().try_fold(0, |all, tag| Some(all | self.one_written(tag)?));
         }
         for (i, &ty) in range.zip(sig.args) {
             match (self.args[i], ty) {

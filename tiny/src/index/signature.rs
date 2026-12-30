@@ -1,5 +1,5 @@
 //! Parameter types and the result occupy consecutive slots in the file.
-use super::{Def, Diagnostic, Index, SCHEMA};
+use super::{Def, Diagnostic, ERRORS, Index, SCHEMA, is_written};
 
 use crate::check::{
     BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
@@ -419,7 +419,7 @@ impl<'a> Index<'a> {
     /// The type of a set of errors that isn't in a result.
     fn standalone(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
         let set = self.error_set(tree, id)?;
-        if let Some(t) = self.set_type(tree, id, false) {
+        if let Some(t) = self.set_type(tree, id) {
             return Some(t);
         }
         Some(Type::Data(self.plain_set(set)?.try_into().ok()?))
@@ -431,10 +431,7 @@ impl<'a> Index<'a> {
         let Some(id) = error else {
             return self.result_type(value);
         };
-        let error = match tree[id] {
-            ast::Type::Variants { .. } => self.set_type(tree, id, true)?,
-            _ => self.atom(tree, id, vars)?,
-        };
+        let error = self.atom(tree, id, vars)?;
         self.outcome_type(value, error)
     }
 
@@ -653,16 +650,16 @@ impl<'a> Index<'a> {
             return None;
         };
         let set = self.error_set(tree, errors);
-        let names = set.is_some() && self.set_type(tree, errors, true).is_none();
+        let names = set.is_some() && self.set_type(tree, errors).is_none();
         self.error_values |= !names;
         Some((value, (!names).then_some(errors)))
     }
 
     /// The type of a set of errors, or of an alias of one, if some have fields.
-    fn set_type(&mut self, tree: &Tree, id: TypeId, error: bool) -> Option<Type> {
+    fn set_type(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
         match named(self.source, tree[id]) {
             Some((name, _)) => self.alias(name),
-            None => Some(Type::Data(self.union(tree, id, error)?.try_into().ok()?)),
+            None => Some(Type::Data(self.union(tree, id)?.try_into().ok()?)),
         }
     }
 
@@ -718,13 +715,34 @@ impl<'a> Index<'a> {
         else {
             return None;
         };
-        let tags = tree[constructors].iter();
-        let set = tags.map(|error| (error.name.text(self.source), error.fields.len()));
-        let set = set.collect();
+        let mut set = Vec::with_capacity(constructors.len());
+        for error in &tree[constructors] {
+            let fields = &tree[error.fields];
+            let name = self.error_name(tree, error.name.text(self.source), fields);
+            set.push((name, fields.len()));
+        }
         if self.error_sets.last() != Some(&set) {
             self.error_sets.push(set);
         }
         Some(narrow(self.error_sets.len() - 1))
+    }
+
+    /// What an error with these fields is called, which can differ from what the source
+    /// writes if another error has the same name.
+    fn error_name(&mut self, tree: &Tree, name: &'a str, fields: &[TypeId]) -> &'a str {
+        let own = self.constructors.iter().filter(|c| c.ty == ERRORS);
+        let own = own.map(|c| (c.name, c.fields.len()));
+        let earlier = self.prelude.tags.all.iter().map(|t| (t.0, t.1.len()));
+        let mut same = own.chain(earlier).filter(|t| is_written(t.0, name));
+        let same = match same.next() {
+            None => return name,
+            Some(first) => fields.is_empty() && first.1 == 0,
+        };
+        if same {
+            return name;
+        }
+        let fields: Option<_> = fields.iter().map(|&t| self.schema(tree, t, ast::Run::default())).collect();
+        fields.map_or(name, |fields| self.shared_error(name, fields))
     }
 
     /// Note the errors of a field that is a `Result` or a set of them.

@@ -3,7 +3,7 @@ use crate::{
     Diagnostic, Emitter, Target,
     check::{ERRORS, RECORD, Ty},
     front,
-    index::{Separate, Index, Prelude, index},
+    index::{Index, Prelude, index},
     infer::{self, Signatures},
     standard::{EXPORTS, HOST_FIELDS, MODULES, module},
 };
@@ -510,13 +510,6 @@ impl<'a> Package<'a> {
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
             let mut scope = index(path, &file.source, tokens, parsed, next, &used)?;
-            for separate in [Separate::Values, Separate::All] {
-                if !scope.clashes {
-                    break;
-                }
-                used.to_mut().separate = separate;
-                scope = index(path, &file.source, tokens, parsed, next, &used)?;
-            }
             drop(used);
             scope.share_errors(&mut prelude.tags);
             next = scope.end();
@@ -735,7 +728,7 @@ fn keep_error_fields_when_a_pattern_reads_them() {
     for (text, fields) in [(source, false), (reading.as_str(), true)] {
         let package = load("test.fn", text).unwrap();
         let files = package.index().unwrap();
-        assert_eq!(entry(&files).union.is_some(), fields);
+        assert_eq!(entry(&files).union, fields);
         check(&files, &mut crate::verify::Program::default())
             .0
             .unwrap();

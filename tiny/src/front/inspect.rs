@@ -156,7 +156,7 @@ impl<'a> Front<'a, '_> {
         if c.name.is_empty() {
             return self.inspect_fields(v, fields, out);
         }
-        let out = self.add_text(out, c.name);
+        let out = self.add_text(out, crate::index::written_name(c.name));
         if fields.is_empty() {
             return Some(out);
         }

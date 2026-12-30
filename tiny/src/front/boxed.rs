@@ -10,7 +10,7 @@ use crate::{
         BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, PAIR, RESULT, TUPLES, Ty, Types, integer,
         members, payload, result, scalar, tuple, variable,
     },
-    index::{Def, Index, Signature, Type},
+    index::{Constructor, Def, Index, Signature, Type, is_written, written_name},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::{TAGS, ty},
 };
@@ -781,7 +781,8 @@ impl<'a> Front<'a, '_> {
                 });
                 for t in written {
                     let tag = t[2].text(file.source);
-                    let known = self.named_errors().iter().chain(&all).any(|e| e.0 == tag);
+                    let mut known = self.named_errors().iter().chain(&all);
+                    let known = known.any(|e| is_written(e.0, tag));
                     if !known && library_tag(tag).is_none() {
                         all.push((tag, 0));
                     }
@@ -795,6 +796,13 @@ impl<'a> Front<'a, '_> {
     /// error without a name.
     fn error_code(&self, tag: &str) -> i64 {
         self.error_named(tag).map_or(-1, |e| e.0)
+    }
+
+    /// The name of the error without fields that the source writes as `tag`.
+    fn plain_error<'t>(&'t self, tag: &'t str) -> &'t str {
+        let named = self.named_errors().iter();
+        let mut same = named.filter(|t| t.1 == 0 && is_written(t.0, tag));
+        same.next().map_or(tag, |t| t.0)
     }
 
     /// The number of an error, and whether reading the input can return it.
@@ -828,14 +836,14 @@ impl<'a> Front<'a, '_> {
             errors &= errors - 1;
             let &(name, fields) = all.get(i)?;
             (fields == 0).then_some(())?;
-            names.push((-2 - i64::from(narrow(i)), name));
+            names.push((-2 - i64::from(narrow(i)), written_name(name)));
         }
         Some(names)
     }
 
     /// The error that the library calls `tag`.
     pub(super) fn known_error(&mut self, tag: &str) -> Value {
-        self.numbered_error(self.error_code(tag))
+        self.numbered_error(self.error_code(self.plain_error(tag)))
     }
 
     fn numbered_error(&mut self, code: i64) -> Value {
@@ -922,15 +930,20 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a type holds the errors of sets such as `[Missing, Malformed(Nat)]`.
     pub(super) fn is_union(&self, t: Ty) -> bool {
-        self.valued && (t == ERRORS || self.home(t).is_some_and(|file| file.has_union(t)))
+        self.valued && t == ERRORS
     }
 
     pub(super) fn one_of(&self, tag: &str) -> Option<Errors> {
         one_error(self.error_code(tag))
     }
 
+    /// The same for an error without fields, by the name that the source writes.
+    pub(super) fn one_written(&self, tag: &str) -> Option<Errors> {
+        self.one_of(self.plain_error(tag))
+    }
+
     /// The errors that a value whose type is a union can be.
-    fn union_errors(&self, (v, t): Value) -> Option<Errors> {
+    pub(super) fn union_errors(&self, (v, t): Value) -> Option<Errors> {
         if let Some(errors) = self.errors_of(v) {
             return Some(errors);
         }
@@ -962,15 +975,14 @@ impl<'a> Front<'a, '_> {
         let all = errors;
         let mut union = self.types.root(union);
         if variable(union) {
-            let known = self.frame.file.union.unwrap_or(ERRORS);
-            self.types.unify(union, known)?;
-            union = known;
+            self.types.unify(union, ERRORS)?;
+            union = ERRORS;
         }
         let mut value = None;
         while errors != 0 {
             let number = -1 - i64::from(errors.trailing_zeros());
             errors &= errors - 1;
-            let named = |c: &&crate::index::Constructor<'_>| self.error_code(c.name) == number;
+            let named = |c: &&Constructor<'_>| self.error_code(c.name) == number;
             let Some(c) = self.constructors(union).find(named) else {
                 return self.types.fail("the signature has no such error");
             };
@@ -1023,7 +1035,7 @@ impl<'a> Front<'a, '_> {
         let error = self.types.root(error);
         if variable(error) {
             // The caller can have errors with fields when this file has none.
-            return self.frame.file.union.or(Some(ERRORS));
+            return Some(ERRORS);
         }
         self.is_union(error).then_some(error)
     }
@@ -1194,13 +1206,15 @@ impl<'a> Front<'a, '_> {
     /// The error that a pattern names in the result `v`.
     pub(super) fn error_tag(&mut self, v: Val, failed: &mut Failed) -> Option<Pat> {
         let tag = self.take(TypeIdent)?;
-        let mut all = self.named_errors().iter();
-        if all.any(|t| t.0 == tag && t.1 > 0) {
+        let all = self.named_errors().iter();
+        let mut all = all.filter(|t| is_written(t.0, tag)).peekable();
+        if all.peek().is_some() && all.all(|t| t.1 > 0) {
             return self
                 .types
                 .fail(format!("can't tell {tag} from other errors"));
         }
-        let (code, read) = self.error_named(tag).unwrap_or((-1, false));
+        let code = self.error_named(self.plain_error(tag));
+        let (code, read) = code.unwrap_or((-1, false));
         self.unnamed((read, false))?;
         let number = self.ssa.int(code);
         let test = self.ssa.binary(Bin::Eq, v, number, BOOL);
@@ -1231,7 +1245,7 @@ impl<'a> Front<'a, '_> {
 
     /// The constructor that comes next, if it is one of the type inside `result`. A
     /// set with parameters has a type of its own, not that of other errors.
-    fn own_error(&mut self, result: Ty) -> Option<&'a crate::index::Constructor<'a>> {
+    fn own_error(&mut self, result: Ty) -> Option<&'a Constructor<'a>> {
         let t = self.payload(result)?;
         if self.kind() != TypeIdent || self.is_union(t) {
             return None;
@@ -1248,9 +1262,9 @@ impl<'a> Front<'a, '_> {
         }
         let at = self.frame.at;
         let tag = self.frame.tokens[at].text(self.frame.file.source);
-        let error = self.error_named(tag)?;
+        let error = self.error_named(self.plain_error(tag))?;
         // A constructor can have the name of an error that no set has.
-        if !self.named_errors().iter().any(|t| t.0 == tag) {
+        if !self.named_errors().iter().any(|t| is_written(t.0, tag)) {
             let declared = self.constructor().is_some();
             self.frame.at = at;
             return (!declared).then_some(error);
@@ -1261,14 +1275,42 @@ impl<'a> Front<'a, '_> {
     /// Whether these tokens start with an error of the file whose fields are kept.
     fn error_has_fields(&self, file: &Index<'_>, tokens: &[faun_syntax::lex::Token]) -> bool {
         let tag = tokens[0].text(file.source);
-        let kept = |c: &crate::index::Constructor<'_>| c.name == tag && file.union == Some(c.ty);
-        tokens[1].kind == CallParen
-            && (file.constructors.iter().any(kept)
-                || file
-                    .prelude
-                    .constructors
-                    .iter()
-                    .any(|&(n, t, _)| n == tag && self.is_union(t)))
+        let mut shared = file.prelude.constructors.iter();
+        tokens[1].kind == CallParen && shared.any(|&(n, t, _)| n == tag && self.is_union(t))
+    }
+
+    /// The error of the type `ERRORS` that the source calls `tag`. If more than one has
+    /// this name, those that the value can be decide, or else those that this function
+    /// can return, and then the ones of this file.
+    pub(super) fn shared_error(
+        &self,
+        tag: &str,
+        errors: Option<Errors>,
+    ) -> Option<&'a Constructor<'a>> {
+        let mut all = self.constructors(ERRORS);
+        let first = all.find(|c| is_written(c.name, tag))?;
+        let Some(other) = all.find(|c| is_written(c.name, tag)) else {
+            return Some(first);
+        };
+        let has_fields = self.kind() == CallParen;
+        let all = [first, other].into_iter().chain(all);
+        let mut all: Vec<_> = all.filter(|c| is_written(c.name, tag)).collect();
+        all.retain(|c| c.fields.is_empty() != has_fields);
+        let errors = errors.or_else(|| {
+            let (file, d) = self.definition(self.instances[self.frame.id].def);
+            self.declared_errors(file, d, d.arity())
+        });
+        let possible = |c: &&&Constructor<'_>| {
+            errors.is_some_and(|errors| self.one_of(c.name).is_some_and(|e| errors & e != 0))
+        };
+        let mut found = all.iter().filter(possible);
+        if let (Some(&c), None) = (found.next(), found.next()) {
+            return Some(c);
+        }
+        let file = self.frame.file.prelude.constructors.iter().rev();
+        let mut own = file.filter(|c| c.0 == tag && c.1 == ERRORS);
+        own.find_map(|own| all.iter().find(|c| c.name == own.2).copied())
+            .or_else(|| all.first().copied())
     }
 
     /// What `Error` holds. An error with a name has type `FAILED`, and no value
@@ -1282,7 +1324,7 @@ impl<'a> Front<'a, '_> {
         };
         let tag = self.take(TypeIdent)?;
         if self.kind() == CallParen
-            && let Some(c) = self.constructors(ERRORS).find(|c| c.name == tag)
+            && let Some(c) = self.shared_error(tag, None)
         {
             // Another file's signature has this error.
             return self.construct(c, next);
@@ -1297,7 +1339,7 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         }
         let mut named = self.named_errors().iter().chain(self.loose_errors());
-        let declared = library_tag(tag).is_some() || named.any(|&t| t == (tag, arity));
+        let declared = library_tag(tag).is_some() || named.any(|t| t.1 == arity && is_written(t.0, tag));
         declared.then_some(())?;
         // A comparison can use this error.
         let user = self.frame.file.origin.is_none();
