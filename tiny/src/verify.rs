@@ -973,6 +973,34 @@ fn counted(text: &str, arity: usize) -> usize {
 }
 
 #[test]
+fn read_only_the_fields_the_caller_uses() {
+    let text = "Row = {a: Nat, b: Nat, c: Nat, d: Nat}
+
+empty : Row
+empty = {a: 0, b: 0, c: 0, d: 0}
+
+row : (List(Row), Nat) -> Row
+row(rows, i) -> rows.get(i).ok_or(empty)
+
+main!(h) -> (
+  n = h.args!().size()
+  rows = List.range(n).map(|i| {a: i, b: i + 1, c: i + 2, d: i + 3})
+  h.exit!(U8.wrap(row(rows, n).b + row(rows, 0).d))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let fields: Vec<_> = code(main)
+        .iter()
+        .filter_map(|i| match i {
+            Inst::Read(_, _, field) => Some(*field),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fields, [1, 3]);
+}
+
+#[test]
 fn bounds_of_fields_in_a_constant_list() {
     for (last, small) in [(4, true), (1_u64 << 61, false)] {
         let text = format!(

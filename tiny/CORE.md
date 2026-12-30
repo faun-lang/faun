@@ -718,7 +718,12 @@ The compiler keeps the checked SSA of every function until it has all of them.
 It then goes through the calls from `main!` and from each constant, and
 [finishes a function](src/inline.rs) after the functions it calls. A small one
 gets copied to each place that calls it. "Small" means at most 14 instructions
-and blocks, without counting numbers. One with up to 100 also gets copied to its
+and blocks, without counting numbers. Reading a packed item counts once. A caller
+that asks for just its third field can leave out the others, even if the function
+returns a default record when the index is too large. A join passes the fields
+from the first one the caller reads to the last. A loop keeps all its parameters.
+
+A function with up to 100 instructions and blocks also gets copied to its
 only call, and to calls inside a loop unless it calls itself. Calls outside of
 loops run less often, so they don't pay for a large copy. A function with a loop
 is never copied, because the loop needs the registers that its caller's values

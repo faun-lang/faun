@@ -14,7 +14,8 @@ mod trees;
 mod unpack;
 use unpack::{Shapes, Source};
 
-/// The most instructions in a small function, except numbers.
+/// The most instructions in a small function, except numbers. A packed
+/// item counts as one read, since the caller may use just one field.
 const SMALL: usize = 14;
 /// The limit for a single call or a call inside a loop.
 const LARGE: usize = 100;
@@ -322,7 +323,7 @@ impl Function {
         let size = f
             .code
             .iter()
-            .filter(|c| !matches!(c.1, Inst::Num(_)))
+            .filter(|c| !matches!(c.1, Inst::Num(_) | Inst::Read(_, _, 1..)))
             .count()
             + f.blocks.len();
         let [outside, looping] = self.sites;
@@ -401,27 +402,75 @@ impl Writer {
         }
     }
 
-    /// Leave out the records that nothing reads. Reading a field can find what
-    /// was put there instead.
+    /// Leave out the records that nothing reads, and the fields that only
+    /// those records read. A field can come from either arm of a branch.
     fn prune(&mut self) {
         let ssa = &mut self.ssa;
         self.read.clear();
         self.read.resize(ssa.repr.len(), false);
-        for block in &ssa.blocks {
-            let (End::Jump(_, args) | End::Return(args)) = block.end else {
-                continue;
-            };
-            for v in &ssa.operands[args.range()] {
-                self.read[v.index()] = true;
+        let mut trim = false;
+        for i in (0..ssa.blocks.len()).rev() {
+            trim |= Self::mark_end(ssa, i, &mut self.read);
+            let code = ssa.blocks[i].range();
+            for (v, inst) in ssa.code[code].iter_mut().rev() {
+                if matches!(inst, Inst::Record(_) | Inst::Read(..) | Inst::Field(..))
+                    && !self.read[v.index()]
+                {
+                    *inst = Inst::Num(0);
+                    ssa.repr[v.index()] = Repr::NUMERAL;
+                }
+                inst.inputs(&ssa.operands, |x| self.read[x.index()] = true);
             }
         }
-        for (v, inst) in ssa.code.iter_mut().rev() {
-            if matches!(inst, Inst::Record(_)) && !self.read[v.index()] {
-                *inst = Inst::Num(0);
-                ssa.repr[v.index()] = Repr::NUMERAL;
+        if trim {
+            for b in &mut ssa.blocks[1..] {
+                b.params = Self::kept(&b.params, &self.read);
             }
-            inst.inputs(&ssa.operands, |x| self.read[x.index()] = true);
         }
+    }
+
+    /// A forward jump knows which parameters the later code needs.
+    /// Return whether it can leave any out.
+    fn mark_end(ssa: &mut Ssa, i: usize, read: &mut [bool]) -> bool {
+        let mut trim = false;
+        let block = &ssa.blocks[i];
+        let args = match block.end {
+            End::Branch(v, ..) => {
+                read[v.index()] = true;
+                Args::default()
+            }
+            End::Return(args) => args,
+            End::Jump(to, args) => {
+                let params = &ssa.blocks[to.index()].params;
+                // A loop can use its parameters before we see their uses.
+                if to.index() <= i {
+                    read[wide(params.start)..wide(params.end)].fill(true);
+                }
+                let keep = Self::kept(params, read);
+                trim = keep.len() < args.len();
+                let from = args.range().start + wide(keep.start - params.start);
+                let args = Args::new(from..from + keep.len());
+                ssa.blocks[i].end = End::Jump(to, args);
+                args
+            }
+        };
+        for v in ssa.args(args) {
+            read[v.index()] = true;
+        }
+        trim
+    }
+
+    /// A block takes consecutive values. Keep the part from its first
+    /// field that the caller reads through the last.
+    fn kept(params: &std::ops::Range<u32>, read: &[bool]) -> std::ops::Range<u32> {
+        let mut range = params.clone();
+        while !range.is_empty() && !read[wide(range.start)] {
+            range.start += 1;
+        }
+        while !range.is_empty() && !read[wide(range.end - 1)] {
+            range.end -= 1;
+        }
+        range
     }
 
     /// End the instructions of the current block.
