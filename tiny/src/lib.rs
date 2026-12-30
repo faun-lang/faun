@@ -89,7 +89,7 @@ mod tests {
         for (name, count) in [
             ("basics/fib", 2),
             ("basics/imports/main", 1),
-            ("functions/callbacks_across_modules/main", 5),
+            ("functions/callbacks_across_modules/main", 4),
         ] {
             let path = format!("{}/tests/programs/{name}.fn", env!("CARGO_MANIFEST_DIR"));
             let text = std::fs::read_to_string(&path).unwrap();

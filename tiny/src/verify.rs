@@ -656,7 +656,10 @@ first(xs, n) -> second(xs, n - 1)
 second : (List(Nat), Nat) -> Nat
 second(xs, 0) -> xs.size()
 second(xs, n) -> first([xs.size(), n, n + 1, n + 2, n + 3, n + 4, n + 5], n - 1)
-main!(h) -> h.exit!(U8.wrap(first([h.args!().size()], 10)))";
+main!(h) -> (
+  xs = [h.args!().size()]
+  h.exit!(U8.wrap(first(xs, 10) + second(xs, 20)))
+)";
     let program = build("main.fn", text).unwrap();
     for id in [1, 2] {
         let f = &program.functions[&id];
@@ -754,6 +757,32 @@ main!(h) -> h.exit!(U8.wrap(twice({x: h.args!().size(), y: 2}).x))";
     let main = &program.functions[&0];
     program.function(main).unwrap();
     assert!(!code(main).iter().any(|i| matches!(i, Inst::Call(..))));
+}
+
+#[test]
+fn copy_a_large_function_to_its_only_call_or_into_a_loop() {
+    let mix = "mix : (Nat, Nat) -> Nat
+mix(a, b) -> (a * 3 + b * 5) % 7 + (a * 11 + b * 13) % 17 + (a * 19 + b * 23) % 29";
+    let one = "mix(n, 1)";
+    let sum = "List.range(n).fold(0, mix)";
+    for (body, count) in [
+        (one.into(), 1),
+        (sum.into(), 1),
+        (format!("{sum} + {one}"), 2),
+        (format!("{one} + mix(n, 2)"), 2),
+    ] {
+        let text = format!(
+            "{mix}
+main!(h) -> (
+  n = h.args!().size()
+  h.exit!(U8.wrap({body}))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        assert_eq!(program.functions.len(), count, "{body}");
+        let calls = |f| code(f).iter().any(|i| matches!(i, Inst::Call(..)));
+        assert_eq!(calls(&program.functions[&0]), count == 2, "{body}");
+    }
 }
 
 #[test]
