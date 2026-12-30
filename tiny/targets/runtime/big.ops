@@ -1,6 +1,7 @@
 # A small integer is its own word, with its three highest bits the same.
 # Larger magnitudes have a count and that many words, least significant first.
-# The tag holds the sign.
+# The tag holds the sign. `is_small` and `is_large` tell the two apart, and
+# `digits_of` gives the address without the tag.
 const POSITIVE = 0x4000000000000000;
 const NEGATIVE = 0x9000000000000000;
 
@@ -103,7 +104,7 @@ fn scan(from, to) {
     base = load(heap + DIGITS);
     size = load(heap + BLOCKS) << BLOCK_LOG;
     while from < to {
-        at = (load(from) << 16 >> 16) - base;
+        at = digits_of(load(from)) - base;
         if at < size {
             n = load(base + (at & -8));
             last = at;
@@ -119,7 +120,7 @@ fn scan(from, to) {
 }
 
 fn unpack(number, small) {
-    if sar(number, 61) + 1 >= 2 { return number << 16 >> 16; }
+    if is_large(number) { return digits_of(number); }
     if slt(number, 0) { number = -number; }
     store(small, number != 0);
     store(small + 8, number);
@@ -150,7 +151,7 @@ fn seal(digits, negative) {
 fn finish(digits, negative) {
     result = seal(digits, negative);
     end = digits;
-    if sar(result, 61) + 1 >= 2 { end = end + 8 + load(digits) * 8; }
+    if is_large(result) { end = end + 8 + load(digits) * 8; }
     store(heap + DIGITS_CURSOR, end);
     return result;
 }
@@ -170,10 +171,10 @@ fn compare_digits(a, b) {
 
 fn exact_compare(left, right) {
     if left == right { return 1; }
-    if ((left ^ right) >> 63) | (sar(left, 61) + 1 < 2) | (sar(right, 61) + 1 < 2) {
+    if ((left ^ right) >> 63) | is_small(left) | is_small(right) {
         return slt(right, left) * 2;
     }
-    order = compare_digits(left << 16 >> 16, right << 16 >> 16);
+    order = compare_digits(digits_of(left), digits_of(right));
     if slt(left, 0) { return 2 - order; }
     return order;
 }
@@ -291,9 +292,9 @@ fn shift_down(to, from, n, bits) {
 fn exact_shl(left, amount) {
     if !left { return 0; }
     if amount >> 45 { fail; }
-    if (sar(left, 61) + 1 < 2) & (amount < 61) {
+    if is_small(left) & (amount < 61) {
         result = left << amount;
-        if (sar(result, 61) + 1 < 2) & (sar(result, amount) == left) { return result; }
+        if is_small(result) & (sar(result, amount) == left) { return result; }
     }
     a = unpack(left, stack(16));
     skip = amount >> 6;
@@ -309,7 +310,7 @@ fn exact_shr(left, amount) {
         if amount >= 64 { return 0; }
         return left >> amount;
     }
-    a = left << 16 >> 16;
+    a = digits_of(left);
     skip = amount >> 6;
     if skip >= load(a) { return 0; }
     n = load(a) - skip;
@@ -405,7 +406,7 @@ fn exact_div(left, right) {
     }
     q = seal(quotient, (left ^ right) >> 63);
     r = finish(rest, 0);
-    if (sar(q, 61) + 1 < 2) & !(r >> 61) { store(heap + DIGITS_CURSOR, quotient); }
+    if is_small(q) & !(r >> 61) { store(heap + DIGITS_CURSOR, quotient); }
     return q, r;
 }
 
@@ -443,8 +444,8 @@ fn exact_or(left, right) { return bitwise(left, right, 1); }
 fn exact_xor(left, right) { return bitwise(left, right, 2); }
 
 fn low_word(number) {
-    if sar(number, 61) + 1 < 2 { return number; }
-    word = load((number << 16 >> 16) + 8);
+    if is_small(number) { return number; }
+    word = load(digits_of(number) + 8);
     if slt(number, 0) { return -word; }
     return word;
 }
@@ -478,8 +479,8 @@ fn floor(bits) {
 }
 
 fn exact_double(number) {
-    if sar(number, 61) + 1 < 2 { return tofloat(number); }
-    digits = number << 16 >> 16;
+    if is_small(number) { return tofloat(number); }
+    digits = digits_of(number);
     sign = number & 0x8000000000000000;
     n = load(digits);
     top = load(digits + n * 8);
