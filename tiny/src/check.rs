@@ -565,7 +565,8 @@ impl Types {
         let i = entry(high);
         let layout = self.opened[i].layout;
         if layout == LIST {
-            let Some(item) = self.item(low) else {
+            // A range has no items in memory.
+            let Some(item) = self.item(low).filter(|_| low != RANGE) else {
                 return self.fail(match low {
                     TRY..=LAST | FAILED => "incompatible result",
                     _ => "incompatible list types",

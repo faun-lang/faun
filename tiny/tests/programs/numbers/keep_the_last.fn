@@ -1,0 +1,9 @@
+# One large number stays in use after the thousands around it.
+waste(n, x) -> List.range(n).fold(x, |y, _| y * 3 % 1000000000000000000000000000007)
+
+main!(host) -> (
+  x = host.args!().size() * 10000000000000000000000000
+  last = List.range(5000).map(|i| x + i).last().ok_or(x)
+  host.println!("${waste(20000, x)} ${last}")
+  host.exit!(0)
+)
