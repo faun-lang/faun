@@ -104,6 +104,12 @@ main!(h) -> (
 )
 "#,
     );
+    let (status, _, error) = folder.run(&["build", "--target", "aarch64-linux", "main.fn"]);
+    assert_eq!(status, 1);
+    assert!(error.contains("this program uses files"), "{error}");
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
     folder.write("é", &format!("{}\r\nlast", "x".repeat(8191)));
     let (status, lines, _) = folder.run(&["run", "main.fn", "é"]);
     assert_eq!((status, lines.as_str()), (0, "2\n"));
