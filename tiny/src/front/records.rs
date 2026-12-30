@@ -1,7 +1,10 @@
 // A closed record has one word per field in declaration order.
 use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
-    check::{END_RECORD, ERRORS, NAMED, RECORD, RESULT, Ty, scalar},
+    check::{
+        BOOL, END_LIST, END_RECORD, ERRORS, INT, INTS, NAMED, NUM, RECORD, RESULT, TEXT, Ty,
+        numerals, scalar,
+    },
     index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
     ssa::{Val, narrow, wide},
     standard::ty,
@@ -103,9 +106,12 @@ impl<'a> Front<'a, '_> {
                 let mut own = file.layouts().filter(|l| fits(l.1));
                 let mut shared = file.prelude.records.iter().filter(|l| fits(&l.1));
                 if let Some((ty, _)) = own.next() {
-                    match own.next() {
-                        None => ty,
-                        Some(_) => self.record_with(values)?,
+                    if own.next().is_none() && self.holds(ty, values) {
+                        ty
+                    } else if let Some(ty) = self.record_with(values) {
+                        ty
+                    } else {
+                        return self.named_record(values);
                     }
                 } else if let Some(&(ty, _)) = shared.next() {
                     shared.next().is_none().then_some(ty)?
@@ -128,19 +134,31 @@ impl<'a> Front<'a, '_> {
         all.all(|t| t == first).then_some(first)
     }
 
-    /// The only record of the file whose fields have the names and types of `values`.
+    /// The record of the file whose fields have the names and types of `values`.
     #[cold]
     fn record_with(&mut self, values: &[(&'a str, Value)]) -> Option<Ty> {
+        let mut all: Vec<_> = self.frame.file.layouts().map(|l| l.0).collect();
+        all.retain(|&t| self.has_names(t, values) && self.holds(t, values));
+        let result = self.expected_result();
+        let expected = self.types.layout(result);
+        let result = all.iter().find(|&&t| t == expected);
+        result.or_else(|| all.first()).copied()
+    }
+
+    /// Whether the fields of a record can have these values, as far as their types are
+    /// known.
+    fn holds(&mut self, t: Ty, values: &[(&'a str, Value)]) -> bool {
         let file = self.frame.file;
-        let types: Vec<_> = values
-            .iter()
-            .map(|v| (v.0, self.types.root(v.1.1)))
-            .collect();
-        let mut all = file
-            .layouts()
-            .filter(|(_, f)| f.len() == types.len() && f.iter().all(|f| types.contains(f)));
-        let (ty, _) = all.next()?;
-        all.next().is_none().then_some(ty)
+        let plain = |t: Ty| matches!(t, TEXT | INT..=BOOL | INTS..=END_LIST);
+        let known = |t: Ty| plain(t) && t != NUM && !numerals(t);
+        let fields = file.layouts().find(|l| l.0 == t);
+        fields.is_some_and(|(_, fields)| {
+            fields.iter().all(|&(name, t)| {
+                let value = values.iter().find(|v| v.0 == name);
+                let value = value.map(|v| self.types.root(v.1.1));
+                value.is_some_and(|v| v == t || !known(t) || !known(v))
+            })
+        })
     }
 
     /// The function `Log` in `logs.map(Log)`, if `Log` wraps a record or is a

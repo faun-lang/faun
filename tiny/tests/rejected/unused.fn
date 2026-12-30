@@ -30,3 +30,20 @@ main!(h) -> h.exit!(0)
 # file: ops.fn
 export {size}
 size(text) -> text + missing
+
+# error: missing clause at main.fn:1:16
+ready(True) -> 1
+main!(h) -> h.exit!(0)
+
+# error: duplicate binding x at main.fn:1:10
+same(x, x) -> 1
+main!(h) -> h.exit!(0)
+
+# error: an integer has no method `split` at main.fn:1:13
+words(x) -> (x + 1).split(" ")
+main!(h) -> h.exit!(0)
+
+# error: missing clause at main.fn:1:33
+even(True, n) -> odd(True, n - 1)
+odd(_, n) -> if n == 0 then 0 else even(True, n)
+main!(h) -> h.exit!(0)

@@ -28,10 +28,11 @@ unused functions whose signatures give it arguments it can build. For
 `count : List(a) -> Nat` it can supply the list itself, with `Nat` for `a`,
 since inference checks that a body works for any type. The checker reuses its
 SSA buffer for these calls and skips ownership and machine code.
-[Inference](#inferring-signatures) checks the rest: functions with a callback,
-an open record or a `where` clause, and definitions without a signature.
-It doesn't notice a missing case, a name used for two parameters, or a method
-that a number lacks.
+If a function has no signature, it has the one that
+[inference](#inferring-signatures) found, with `Nat` or `Int` for a number that
+nothing decides. Only inference reads the rest, such as functions with a
+callback, an open record or a `where` clause. It doesn't notice a missing case
+there.
 An unused function with a supported signature can now give an error if
 its body uses a feature outside the native subset.
 

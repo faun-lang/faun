@@ -28,7 +28,7 @@ use faun_syntax::{
     },
 };
 use members::Constraint;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::OnceCell, rc::Rc};
 use terms::{GENERIC, Head, T, Term, Terms};
 use written::{Declared, Scope, Writer};
@@ -107,8 +107,9 @@ impl<'a> File<'a> {
 /// The signatures that inference found.
 #[derive(Default)]
 pub(super) struct Signatures {
-    /// The file and the place in its index of each definition, and the signature.
-    pub(super) all: Vec<(usize, usize, String)>,
+    /// The file and the place in its index of each definition, the signature, and
+    /// whether something else limits what its type variables can be.
+    pub(super) all: Vec<(usize, usize, String, bool)>,
     /// The types that a file has no name for: the file, the file that declares the
     /// type, its name there and the name in the signatures.
     pub(super) types: Vec<(usize, usize, String, String)>,
@@ -199,6 +200,8 @@ struct Def<'a> {
     scheme: Scheme<'a>,
     /// What its types didn't settle by the end of the body.
     unsettled: Vec<(Constraint<'a>, u32)>,
+    /// The first definition of the recursion that it is in.
+    group: usize,
     failed: bool,
     /// The place and the type of each literal that is an argument or an item in it.
     literals: Vec<(u32, T)>,
@@ -231,6 +234,8 @@ struct Infer<'a> {
     order: Vec<usize>,
     /// Whether the pass has read each body.
     seen: Vec<bool>,
+    /// The groups of [`Def::group`] that something else uses.
+    used: FxHashSet<usize>,
     waiting: Vec<usize>,
     /// The lowest level of an unfinished definition that the last body used.
     lowest: u32,
@@ -278,6 +283,8 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatu
             infer.read(def, 1);
         }
     }
+    let used = infer.defs.iter().filter(|d| !d.uses.is_empty());
+    infer.used = used.map(|d| d.group).collect();
     for i in (0..infer.order.len()).rev() {
         infer.finish(infer.order[i]);
     }
@@ -311,6 +318,7 @@ impl<'a> Infer<'a> {
             defs: Vec::new(),
             order: Vec::new(),
             seen: Vec::new(),
+            used: FxHashSet::default(),
             waiting: Vec::new(),
             lowest: u32::MAX,
             nested: 0,
@@ -475,9 +483,8 @@ impl<'a> Infer<'a> {
             let MethodItem::Clause(clause) = item else {
                 continue;
             };
-            let functions = from.index.functions();
-            let place =
-                |&i: &usize| from.index.tokens[functions[i].start()].start < clause.span.start;
+            let start = |i: usize| from.index.tokens[from.index.functions()[i].start()].start;
+            let place = |&i: &usize| start(i) < clause.span.start;
             let name = clause.name.text(source);
             let signature = signed.take();
             let def = self.defs.len();
@@ -495,6 +502,7 @@ impl<'a> Infer<'a> {
                     constraints: [].into(),
                 },
                 unsettled: Vec::new(),
+                group: def,
                 failed: false,
                 literals: Vec::new(),
                 empties: Vec::new(),
@@ -697,7 +705,8 @@ impl<'a> Infer<'a> {
         let all: Vec<_> = all.map(|c| c.0).collect();
         let all: Rc<[_]> = self.distinct(all).into();
         let failed = group.iter().any(|&d| self.defs[d].failed);
-        for d in group {
+        for &d in &group {
+            self.defs[d].group = group[0];
             let ty = self.defs[d].scheme.ty;
             let value = self.defs[d].value;
             for t in all.iter().flat_map(|c| c.types()).chain([ty]) {
@@ -773,11 +782,15 @@ impl<'a> Infer<'a> {
             self.default(t);
         }
         self.defs[def].failed |= self.body.error.is_some();
+        self.defs[def].unsettled = std::mem::take(&mut self.body.constraints);
     }
 
     fn agree(&mut self, def: usize) {
         let uses = std::mem::take(&mut self.defs[def].uses);
-        if uses.is_empty() && self.defs[def].name != "main!" {
+        let main = self.defs[def].name == "main!";
+        let unused = !main && !self.used.contains(&self.defs[def].group);
+        // The uses of the others in a recursion decide.
+        if uses.is_empty() && !unused && !main {
             return;
         }
         // No type for a variable that nothing decides, and more than one for a
@@ -796,8 +809,8 @@ impl<'a> Infer<'a> {
         let scheme = &self.defs[def].scheme;
         let constraints = scheme.constraints.iter().flat_map(|c| c.types());
         for t in constraints.chain([scheme.ty]) {
-            self.terms.variables(t, &mut |v, level, _| {
-                if level == GENERIC {
+            self.terms.variables(t, &mut |v, level, kind| {
+                if level == GENERIC && !(unused && kind == terms::Kind::Any) {
                     found.entry(v).or_default();
                 }
             });
@@ -915,7 +928,8 @@ impl<'a> Infer<'a> {
             }
             let at = self.indexed(id).1;
             if written {
-                all.all.push((def.file, at, writer.text));
+                all.all
+                    .push((def.file, at, writer.text, !def.unsettled.is_empty()));
                 all.types.extend(writer.types);
             } else {
                 writer.variables.clear();

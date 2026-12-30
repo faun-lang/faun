@@ -1,7 +1,7 @@
 //! Names, fields and methods, and what must wait until a type is known.
 use super::terms::{GENERIC, Head, Kind, T, Term};
 use super::written::ORDER;
-use super::{Infer, Known, Named, Origin, Scheme};
+use super::{Declared, Infer, Known, Named, Origin, Scheme};
 use crate::{
     check::{Ty, U8, U16, U32, U64},
     index::literal::number,
@@ -411,19 +411,17 @@ impl<'a> Infer<'a> {
         }
     }
 
-    fn settle_member(&mut self, owner: T, name: &'a str, ty: T) -> bool {
+    fn settle_member(&mut self, owner: T, name: &'a str, of: T) -> bool {
         let found = match self.terms.get(owner) {
             Term::Variable(_, Kind::Any) => return false,
             // Every number's operators keep its type.
             Term::Variable(..) if ["add", "sub", "mul", "div", "mod"].contains(&name) => {
                 Some(self.terms.apply(Head::Function, &[owner; 3]))
             }
-            Term::Variable(..) => {
-                let Some(found) = self.numeral_member(name, ty) else {
-                    return false;
-                };
-                Some(found)
-            }
+            Term::Variable(..) => match self.numeral_member(owner, name, of) {
+                None => return false,
+                found => found,
+            },
             Term::Apply(Head::Named(id), _) => {
                 let same = self.recursive(id, name, owner);
                 same.or_else(|| self.type_member(id, name))
@@ -432,10 +430,10 @@ impl<'a> Infer<'a> {
                 let bounds = Rc::clone(&self.body.bounds);
                 bounds.iter().find_map(|b| match *b {
                     Constraint::Member {
-                        owner: of,
+                        owner: other,
                         name: n,
                         ty,
-                    } if n == name => self.terms.same(of, owner).then_some(ty),
+                    } if n == name => self.terms.same(other, owner).then_some(ty),
                     _ => None,
                 })
             }
@@ -448,22 +446,31 @@ impl<'a> Infer<'a> {
         }
         let found = found.or_else(|| self.derived(owner, name));
         if let Some(found) = found {
-            self.equate(ty, found);
+            self.equate(of, found);
         }
         true
     }
 
     /// A method of a numeral, if only one integer type has a method that fits.
-    fn numeral_member(&mut self, name: &'a str, ty: T) -> Option<T> {
+    fn numeral_member(&mut self, owner: T, name: &'a str, of: T) -> Option<T> {
         let mut found = None;
-        for owner in INTEGERS {
-            if standard::lookup(owner, name).is_some()
-                && let Some(scheme) = self.library_of(owner, name)
-                && self.terms.fits(scheme.ty, ty)
+        let mut known = false;
+        for number in INTEGERS {
+            if standard::lookup(number, name).is_none() {
+                continue;
+            }
+            known = true;
+            if let Some(scheme) = self.library_of(number, name)
+                && self.terms.fits(scheme.ty, of)
                 && found.replace(scheme).is_some()
             {
                 return None;
             }
+        }
+        // A type of the program can have the operators of a number.
+        let own = |t: &Declared<'_>| t.methods.contains_key(name);
+        if !known && !self.types.iter().any(own) && self.derived(owner, name).is_none() {
+            self.fail(format!("an integer has no method `{name}`"));
         }
         found.map(|scheme| self.instantiate(&scheme).0)
     }

@@ -1683,9 +1683,14 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    /// Give a definition the signature that inference found. The file's records end
-    /// before `limit`.
-    pub(crate) fn sign_inferred(&mut self, def: usize, text: &'a str, limit: Ty) {
+    /// Give a definition the signature that inference found, and note whether something
+    /// limits its type variables. The file's records end before `limit`.
+    pub(crate) fn sign_inferred(
+        &mut self,
+        def: usize,
+        (text, limited): (&'a str, bool),
+        limit: Ty,
+    ) {
         let Ok(module) = faun_syntax::parse(text) else {
             return;
         };
@@ -1706,8 +1711,7 @@ impl<'a> Index<'a> {
         if self.record_base + narrow(self.records.len()) > limit {
             self.records.truncate(records);
         } else if signed.is_ok() && d.signature != u32::MAX {
-            // Its type variables can have constraints that the text leaves out.
-            d.patterns |= u8::from(!batch.vars.is_empty()) * OPEN;
+            d.patterns |= u8::from(limited) * OPEN;
             self.defs[def] = d;
             if !self.numbers.is_empty() {
                 self.name_variables(d.signature, batch.vars);
