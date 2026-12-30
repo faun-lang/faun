@@ -17,7 +17,7 @@ pub(crate) enum Op {
     Binary(Bin),
     High,
     Sar,
-    Clz,
+    Log,
     Ctz,
     Float,
     Signed,

@@ -30,7 +30,12 @@ const BELOW: u8 = NO_BORROW ^ 1;
 const BELOW_EQUAL: u8 = 9;
 const LESS_EQUAL: u8 = 13;
 const RESULT: u8 = X0;
-const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(X17), Loc::Double(0)];
+const RESULTS: [Loc; 4] = [
+    Loc::Reg(RESULT),
+    Loc::Reg(X17),
+    Loc::Double(0),
+    Loc::Double(1),
+];
 
 pub(super) const PRIMITIVE: u64 = 0x13e; // x1 through x5 and the syscall number x8
 const RETURN_ADDRESS: Mask = 1 << LINK;

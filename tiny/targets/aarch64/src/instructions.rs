@@ -121,7 +121,10 @@ impl Code {
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let x = Self::source(a, X0);
         match (op, b) {
-            (Op::Clz, _) => self.unary(0xdac0_1000, out, x),
+            (Op::Log, _) => {
+                self.unary(0xd240_1400, out, out); // eor out, out, 63
+                self.unary(0xdac0_1000, out, x);
+            }
             (Op::Ctz, _) => {
                 self.unary(0xdac0_1000, out, out);
                 self.unary(0xdac0_0000, out, x);

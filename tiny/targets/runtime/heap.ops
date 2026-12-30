@@ -51,48 +51,55 @@ fn unmap_slot(slot, size) {
 # Free slots of one size link through their second word. The emitter knows
 # that the size is at most SMALL_MAX.
 fn flat(size) {
-    head = heap + SLOTS + size;
-    slot = load(head);
-    if !slot { return fresh(size) + 16; }
-    store(head, load(slot + 8));
+    head = heap + size;
+    slot = load(head + SLOTS);
+    if !slot { return fresh(size, 0, 1); }
+    store(head + SLOTS, load(slot + 8));
     store(slot + 8, 1);
     return slot + 16;
 }
 
 # A record with counted fields has a bit for each.
 fn record(size, mask) {
-    head = heap + SLOTS + size;
-    slot = load(head);
-    if slot { store(head, load(slot + 8)); }
-    else { slot = fresh(size); }
-    store(slot + 16, mask);
+    head = heap + size;
+    slot = load(head + SLOTS);
+    if !slot { return fresh(size, mask, RECORD | 1); }
+    store(head + SLOTS, load(slot + 8));
     store(slot + 8, RECORD | 1);
+    store(slot + 16, mask);
     return slot + 16;
 }
 
-cold fn fresh(size) {
-    slot = reserve((size >> 3) - 1);
+cold fn fresh(size, first, count) {
+    slot = load(heap + CURSOR);
+    if size > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(size >> 3); }
     store(heap + CURSOR, slot + size);
     store(slot, size);
-    store(slot + 8, 1);
-    return slot;
+    store(slot + 8, count);
+    store(slot + 16, first);
+    return slot + 16;
 }
 
 fn array(count, stride) {
-    if mulhi(count, stride) { fail; }
-    bytes = count * stride;
-    if bytes >> 48 { fail; }
-    size = bytes + 24;
-    if size <= SMALL_MAX {
-        list = flat(2 << (63 - clz(size - 1)));
-        store(list, count);
-        return list;
-    }
-    log = 64 - clz((size - 1) | (PAGE / 2));
-    size = 1 << log;
+    if count >> 40 { fail; }
+    size = count * stride + 24;
+    if size > SMALL_MAX { return large_array(count, size); }
+    size = 2 << log(size - 1);
+    head = heap + size;
+    slot = load(head + SLOTS);
+    if !slot { return fresh(size, count, 1); }
+    store(head + SLOTS, load(slot + 8));
+    store(slot + 8, 1);
+    store(slot + 16, count);
+    return slot + 16;
+}
+
+fn large_array(count, size) {
+    bits = log((size - 1) | (PAGE / 2)) + 1;
+    size = 1 << bits;
     slot = 0;
-    if log <= KEEP_LOG {
-        head = heap + LARGE + log * 8;
+    if bits <= KEEP_LOG {
+        head = heap + LARGE + bits * 8;
         slot = load(head);
         if slot { store(head, load(slot + 8)); }
     }
@@ -108,9 +115,9 @@ fn discard(value) {
     if STRESS { return discard_large(value); }
     size = load(value - 16);
     if size > SMALL_MAX { return discard_large(value); }
-    head = heap + SLOTS + size;
-    store(value - 8, load(head));
-    store(head, value - 16);
+    head = heap + size;
+    store(value - 8, load(head + SLOTS));
+    store(head + SLOTS, value - 16);
 }
 
 # A suffix stores the original base plus one where a size would go.
@@ -165,15 +172,16 @@ fn drop(value) {
 
 # Give back a record without the fields that have a bit in `taken`.
 fn release_rest(value, taken) {
+    if load32(value - 8) != 1 { return share_rest(value, taken); }
+    if !load32(value - 4) { return discard(value); }
+    left = load(value) & ~taken;
+    if !left { return discard(value); }
+    store(value, left);
+    return release(value);
+}
+
+fn share_rest(value, taken) {
     count = load32(value - 8);
-    if count == 1 {
-        if !load32(value - 4) { return discard(value); }
-        left = load(value);
-        left = left & (left ^ taken);
-        if !left { return discard(value); }
-        store(value, left);
-        return release(value);
-    }
     if STRESS { if !count { fail; } }
     if count != 0xffffffff { store32(value - 8, count - 1); }
     while taken {
@@ -182,48 +190,89 @@ fn release_rest(value, taken) {
     }
 }
 
-# Give back a value that nothing refers to. While its children go, a parent
-# holds a link to its own parent in place of the count, and its length or field
-# mask says which children are left.
+# Give back a value that nothing refers to, with its children. A parent goes
+# before its last child. While other children go, it holds a link to its own
+# parent in place of the count, and its length or field mask says which
+# children are left.
 cold fn release(value) {
     kind = load32(value - 4);
+    left = load(value);
     link = 0;
     while 1 {
-        store(value - 8, link | (kind << 62));
-        parent = value;
-        left = load(parent);
-        while 1 {
-            if !left {
-                link = load(parent - 8);
-                discard(parent);
-                parent = (link << 2) >> 2;
-                if !parent { return 0; }
-                kind = load(parent - 8) >> 62;
-                left = load(parent);
-                continue;
-            }
+        while left {
             if kind == 1 {
-                value = load(parent + left * 8);
+                child = load(value + left * 8);
                 left = left - 1;
             } else {
-                value = load(parent + ctz(left) * 8 + 8);
+                child = load(value + ctz(left) * 8 + 8);
                 left = left & (left - 1);
             }
-            if slt(value, 1) { continue; }
-            count = load32(value - 8);
+            if slt(child, 1) { continue; }
+            count = load32(child - 8);
             if count != 1 {
                 if STRESS { if !count { fail; } }
-                if count != 0xffffffff { store32(value - 8, count - 1); }
+                if count != 0xffffffff { store32(child - 8, count - 1); }
                 continue;
             }
-            next = load32(value - 4);
-            if next { break; }
-            discard(value);
+            next = load32(child - 4);
+            if !next {
+                discard(child);
+                continue;
+            }
+            if left {
+                store(value, left);
+                store(value - 8, link | (kind << 62));
+                link = value;
+            } else { discard(value); }
+            value = child;
+            kind = next;
+            left = load(value);
         }
-        store(parent, left);
-        kind = next;
-        link = parent;
+        discard(value);
+        if !link { return 0; }
+        value = link;
+        link = load(value - 8);
+        kind = link >> 62;
+        link = (link << 2) >> 2;
+        left = load(value);
     }
+}
+
+# Make a constant and everything in it live until exit, like a literal. Values
+# still to look into are linked in place of their counts, below the kind.
+fn pin(value) {
+    link = pin_later(value, 0);
+    while link {
+        value = link;
+        word = load(value - 8);
+        store(value - 8, -1);
+        link = (word << 2) >> 2;
+        left = load(value);
+        if word >> 62 == 1 {
+            while left {
+                link = pin_later(load(value + left * 8), link);
+                left = left - 1;
+            }
+        } else {
+            while left {
+                link = pin_later(load(value + ctz(left) * 8 + 8), link);
+                left = left & (left - 1);
+            }
+        }
+    }
+}
+
+fn pin_later(value, link) {
+    if slt(value, 1) { return link; }
+    word = load(value - 8);
+    # It has no more counts or is already linked.
+    if word >> 62 { return link; }
+    if !(word >> 32) {
+        store(value - 8, -1);
+        return link;
+    }
+    store(value - 8, link | ((word >> 32) << 62));
+    return value;
 }
 
 fn freeze(result) {
@@ -233,6 +282,20 @@ fn freeze(result) {
 }
 
 fn copy(to, from, bytes) {
+    if bytes < 8 {
+        if bytes & 4 {
+            store32(to, load32(from));
+            to = to + 4;
+            from = from + 4;
+        }
+        if bytes & 2 {
+            store16(to, load16(from));
+            to = to + 2;
+            from = from + 2;
+        }
+        if bytes & 1 { store8(to, load8(from)); }
+        return 0;
+    }
     while bytes >= 32 {
         store(to, load(from));
         store(to + 8, load(from + 8));
@@ -248,13 +311,19 @@ fn copy(to, from, bytes) {
         from = from + 8;
         bytes = bytes - 8;
     }
-    while bytes {
-        bytes = bytes - 1;
-        store8(to + bytes, load8(from + bytes));
-    }
+    # The last word overlaps the one before.
+    if bytes { store(to + bytes - 8, load(from + bytes - 8)); }
 }
 
 fn fill(to, value, count) {
+    while count >= 4 {
+        store(to, value);
+        store(to + 8, value);
+        store(to + 16, value);
+        store(to + 24, value);
+        to = to + 32;
+        count = count - 4;
+    }
     while count {
         count = count - 1;
         store(to + count * 8, value);

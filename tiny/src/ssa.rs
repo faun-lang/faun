@@ -289,7 +289,7 @@ pub fn literal(data: &mut Vec<u8>, items: &[i64], stride: u8) -> usize {
 }
 
 /// A run of the function's operands.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Args {
     start: u32,
     len: u32,
@@ -361,10 +361,9 @@ pub enum Inst {
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
     TakeItem(Val, Val),
-    /// Second result of the preceding call.
-    Second,
-    /// Third result, immediately after the second.
-    Third,
+    /// Another result of the call before it, numbered from one. They come in
+    /// order, right after the call.
+    Result(u32),
 }
 const _: () = assert!(size_of::<Inst>() == 16 && size_of::<Block>() == 32);
 
@@ -392,8 +391,7 @@ impl Inst {
             | Self::Num(_)
             | Self::Argc
             | Self::Global(_)
-            | Self::Second
-            | Self::Third => {}
+            | Self::Result(_) => {}
         }
     }
 
@@ -489,6 +487,7 @@ routines! {
     RotateRight(U32, INDEX) -> U32,
     Sublist(LIST, INDEX, INDEX) -> LIST,
     Freeze,
+    Pin(ANY) -> U64,
     CompareF64,
     Floor(F64) -> F64,
     Sort(LIST, LONGS) -> LIST,

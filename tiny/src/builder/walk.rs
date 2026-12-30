@@ -175,7 +175,7 @@ impl Builder {
         };
         let results = self.ssa.args(results).iter().map(|&v| self.ty(v));
         let args = caller.arguments(args);
-        let reads = [Inst::Call(walker, args), Inst::Second, Inst::Third];
+        let reads = [Inst::Call(walker, args), Inst::Result(1), Inst::Result(2)];
         let results: Vec<_> = reads
             .into_iter()
             .zip(results)

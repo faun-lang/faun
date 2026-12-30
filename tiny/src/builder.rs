@@ -8,6 +8,7 @@ use crate::{
         STRIDE, Ty, Types, U64, numerals, payload,
     },
     index::MAX_FIELDS,
+    share::managed,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 use std::iter::once;
@@ -234,7 +235,12 @@ impl Builder {
             self.require(v);
         }
         let value = self.value(ty);
-        if matches!(inst, Inst::Literal(..)) && (ty <= LAST || ty >= LISTS) {
+        let lasts = match inst {
+            Inst::Literal(..) => ty <= LAST || ty >= LISTS,
+            Inst::Global(_) => ty >= LISTS || ty <= LAST && managed(ty),
+            _ => false,
+        };
+        if lasts {
             self.ssa.repr[value.index()] = self.ssa.repr[value.index()].borrowed();
         }
         self.emit(value, inst);

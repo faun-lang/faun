@@ -9,7 +9,7 @@ use super::{
         STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
     modules,
-    ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val},
+    ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, wide},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -185,7 +185,7 @@ impl Program {
     fn function(&self, f: &Ssa) -> Check {
         require!(!f.repr.contains(&Repr::PENDING), "an open type");
         require!(f.result(0).is_some(), "the last block must return a value");
-        require!(f.result(3).is_none(), "at most three results");
+        require!(f.result(4).is_none(), "at most four results");
         let mut all = HashSet::new();
         for b in &f.blocks {
             let values = f.code[b.range()].iter().map(|c| c.0);
@@ -261,24 +261,19 @@ impl Program {
     }
 
     fn instructions(&self, f: &Ssa, code: &[(Val, Inst)], known: &mut HashSet<Val>) -> Check {
-        let mut pending = [None; 2];
+        let mut pending: Vec<(u32, Ty)> = vec![];
         for &(v, inst) in code {
             let mut valid = true;
             inst.inputs(&f.operands, |x| valid &= known.contains(&x));
             require!(valid, "operand used before its definition in {inst:?}");
             let effect = matches!(inst, Inst::Effect(..) | Inst::ReleaseRest(..));
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
-            match (inst, pending) {
-                (Inst::Second, [Some(t), _]) => {
-                    require!(fits(t, f.ty(v)), "wrong second result {v:?}");
-                    pending[0] = None;
+            match (inst, pending.pop()) {
+                (Inst::Result(i), Some((k, t))) if i == k => {
+                    require!(fits(t, f.ty(v)), "wrong result {i} in {v:?}");
                 }
-                (Inst::Third, [None, Some(t)]) => {
-                    require!(fits(t, f.ty(v)), "wrong third result {v:?}");
-                    pending[1] = None;
-                }
-                (Inst::Second | Inst::Third, _) => return Err(format!("misplaced {inst:?}")),
-                (_, [None, None]) => (),
+                (Inst::Result(_), _) => return Err(format!("misplaced {inst:?}")),
+                (_, None) => (),
                 _ => return Err(format!("missing call result at {inst:?}")),
             }
             if !self.fits(f, v, inst) {
@@ -288,13 +283,16 @@ impl Program {
             }
             if let Inst::Call(id, _) = inst {
                 let callee = &self.functions[&id.index()];
-                pending = [callee.result(1), callee.result(2)];
+                pending = (1..)
+                    .map_while(|i| Some((i, callee.result(wide(i))?)))
+                    .collect();
+                pending.reverse();
             }
             if !effect {
                 known.insert(v);
             }
         }
-        require!(pending == [None, None], "missing call result");
+        require!(pending.is_empty(), "missing call result");
         Ok(())
     }
 
@@ -304,6 +302,9 @@ impl Program {
         let is = |x: Val, t: Ty| fits(f.ty(x), t);
         match inst {
             // An error is negative in the first word. Any second word is an unused 0.
+            // A value that can be an error has another type, so `inline` can read
+            // the fields of any record.
+            Inst::Num(_) if (RECORD..=END_RECORD).contains(&f.ty(v)) => false,
             Inst::Num(..0) if f.ty(v) == FAILED || record(f.ty(v)) || list(f.ty(v)) => true,
             Inst::Num(n) if f.repr[v.index()].exact() => (-SMALL..SMALL).contains(&n),
             Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
@@ -335,7 +336,7 @@ impl Program {
             Inst::Effect(op, x) => {
                 matches!(
                     op,
-                    Host::Drop | Host::Hold | Host::Manage | Host::ShareItems
+                    Host::Drop | Host::Hold | Host::Manage | Host::Pin | Host::ShareItems
                 ) && (record(f.ty(x)) || list(f.ty(x)))
             }
             Inst::TakeField(x, i) => {
@@ -411,7 +412,7 @@ impl Program {
                         .all(|(&x, p)| is(x, g.ty(p)) || record(f.ty(x)) && record(g.ty(p)))
                     && self.returns(callee.index(), f.ty(v))
             }
-            Inst::Second | Inst::Third => true, // checked with the call
+            Inst::Result(_) => true, // checked with the call
         }
     }
 
@@ -658,24 +659,61 @@ fn a_literal_needs_no_release() {
     );
 }
 
-#[test]
-fn lookup_returns_the_existing_record() {
-    let text = "Point = {x: Nat, y: Nat}
-at : (List(Point), Nat) -> Point
-at(xs, i) -> if i > 9 then at(xs, i - 1) else xs.get(i).ok_or({x: 0, y: 0})
-main!(h) -> h.exit!(U8.wrap(at([{x: 1, y: 2}], 0).x))";
-    let program = build("main.fn", text).unwrap();
-    let lookup = &program.functions[&1];
-    program.function(lookup).unwrap();
-    assert!(lookup.result(0).is_some_and(record));
-    assert!(lookup.result(1).is_none());
-}
-
 /// The instructions of a function in block order.
 #[cfg(test)]
 fn code(f: &Ssa) -> Vec<Inst> {
     let code = f.blocks.iter().flat_map(|b| &f.code[b.range()]);
     code.map(|c| c.1).collect()
+}
+
+/// Whether some function makes a record.
+#[cfg(test)]
+fn makes_records(text: &str) -> bool {
+    let program = build("main.fn", text).unwrap();
+    program.functions.values().any(|f| {
+        program.function(f).unwrap();
+        code(f).iter().any(|i| matches!(i, Inst::Record(_)))
+    })
+}
+
+#[test]
+fn return_the_fields_of_a_record() {
+    let text = "Point = {x: Nat, y: Nat}
+at : (List(Point), Nat) -> Point
+at(xs, i) -> if i > 9 then at(xs, i - 1) else xs.get(i).ok_or({x: 0, y: 0})
+main!(h) -> h.exit!(U8.wrap(at([{x: 1, y: 2}], 0).x))";
+    assert!(!makes_records(text));
+}
+
+#[test]
+fn return_variants_with_different_fields() {
+    let text = "Place : [Found(Nat), Free(Nat, Str), Full]
+place : (List(Nat), Nat, Nat) -> Place
+place(xs, x, i) -> xs.get(i) is (
+  Ok(y) then if x == y then Found(i) else place(xs, x, i + 1)
+  Error(_) then if i > 9 then Full else Free(i, \"end\")
+)
+main!(h) -> h.exit!(U8.wrap(place([1, 2, h.args!().size()], 7, 0) is (
+  Found(i) then i
+  Free(i, name) then i + name.size()
+  Full then 0
+)))";
+    assert!(!makes_records(text));
+}
+
+#[test]
+fn pass_the_fields_of_a_record() {
+    let text = "State = {items: List(Nat), sum: Nat, last: Nat, steps: Nat}
+step : (State, Nat) -> State
+step({items, sum, last, steps}, i) -> if i % 3 == 0 then {
+  items, sum: sum + i * last % 7 + items.size(), last: i, steps: steps + 1,
+} else {items, sum: sum * 3 % 1000 + i, last: last + 1, steps: steps + 2}
+main!(h) -> (
+  start = {items: h.args!().map(|a| a.size()), sum: 0, last: 1, steps: 0}
+  end = List.range(20).fold(start, step)
+  h.exit!(U8.wrap(end.sum + end.last + end.steps + end.items.size()))
+)";
+    assert!(!makes_records(text));
 }
 
 #[test]
@@ -738,7 +776,7 @@ fn release_a_record_and_take_its_fields_at_once() {
 fn take_a_field_only_in_the_branch_that_uses_it() {
     let text = "Tree : [Leaf, Node(Tree, Nat, Tree)]
 find : (Tree, Nat) -> Tree
-find(Leaf, _) -> Leaf
+find(Leaf, n) -> if n > 9 then Node(Leaf, n, Leaf) else Leaf
 find(Node(a, m, _), n) -> if n < m then find(a, n) else Leaf
 main!(h) -> h.exit!(U8.wrap(size(find(Node(Leaf, 2, Leaf), h.args!().size()))))
 size : Tree -> Nat
@@ -754,6 +792,63 @@ size(Node(a, _, b)) -> size(a) + 1 + size(b)";
         _ => None,
     });
     assert_eq!(released.collect::<Vec<_>>(), [0, 1, 0]);
+}
+
+/// How often the first function with this many parameters holds or drops something.
+#[cfg(test)]
+fn counted(text: &str, arity: usize) -> usize {
+    let program = build("main.fn", text).unwrap();
+    let mut functions = program.functions.values();
+    let f = functions.find(|f| f.arity() == arity).unwrap();
+    program.function(f).unwrap();
+    let counts = |i: &Inst| matches!(i, Inst::Effect(Host::Hold | Host::Drop, _));
+    code(f).iter().filter(|i| counts(i)).count()
+}
+
+#[test]
+fn constants_need_no_counts() {
+    let text = "names = List.range(3).map(|i| List.range(i))
+last : Nat -> Nat
+last(i) -> if i > 9 then last(i - 1) else names.get(i).ok_or([]).size()
+main!(h) -> h.exit!(U8.wrap(last(h.args!().size())))";
+    assert_eq!(counted(text, 1), 0);
+}
+
+#[test]
+fn borrow_an_item_through_a_join() {
+    let text = "Row = {cells: List(Nat), next: Nat}
+blank = {cells: [], next: 0}
+walk : (List(Row), Nat, List(Nat)) -> List(Nat)
+walk(rows, i, out) -> (
+  r = rows.get(i).ok_or(blank)
+  n = if r.next > 2 then r.cells.size() else r.cells.get(0).ok_or(1)
+  if n > 5 then out.append(n) else walk(rows, r.next, out.append(n))
+)
+main!(h) -> (
+  rows = List.range(h.args!().size()).map(|i| {cells: [i], next: i + 1})
+  h.exit!(U8.wrap(walk(rows, 0, []).size()))
+)";
+    assert_eq!(counted(text, 3), 0);
+}
+
+#[test]
+fn an_update_ends_a_borrow() {
+    // `path` moves out of the record while the loop still reads `delta`.
+    let text = "Closure = {path: List(Nat), delta: List(Nat)}
+grow : (Closure, Nat) -> Closure
+grow(c, n) -> if n == 0 then c else (
+  grown = c.delta.fold(c.path, |path, x| path.append(x))
+  grow({path: grown, delta: [n]}, n - 1)
+)
+main!(h) -> h.exit!(U8.wrap(grow({path: [1], delta: [2]}, h.args!().size()).path.size()))";
+    let program = build("main.fn", text).unwrap();
+    let grow = &program.functions[&1];
+    program.function(grow).unwrap();
+    assert!(
+        code(grow)
+            .iter()
+            .any(|i| matches!(i, Inst::TakeField(_, 0)))
+    );
 }
 
 #[test]

@@ -1,0 +1,4 @@
+> no arguments
+[True, True, True, True, True, True, True]
+["", "é,xxxxxxx", "é,xxxxxxxxxxxxxx", "é,xx", "é"]
+True

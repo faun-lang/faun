@@ -1524,7 +1524,7 @@ impl<'a> Front<'a, '_> {
             return Some((v, t));
         }
         let types = self.separate(Arg::Data(t))?;
-        for (&t, read) in types[1..].iter().zip([Inst::Second, Inst::Third]) {
+        for (&t, read) in types[1..].iter().zip([Inst::Result(1), Inst::Result(2)]) {
             self.ssa.bind(read, t);
         }
         Some((self.assembled(v, &types, t)?, t))

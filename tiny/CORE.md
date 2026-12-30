@@ -622,7 +622,26 @@ A borrowed argument stays in its slot in a self call. A tail call
 to an unfinished function could recurse through this one, so the
 function takes all its arguments in that case.
 
-Inside other functions, the walk can borrow a field or list item up to
+Other functions can borrow what they read out of a record or list too. In
+
+```faun
+weight(rows, i) -> (
+  r = rows.get(i).ok_or(blank)
+  if r.seen then r.cells.size() else r.tag
+)
+```
+
+nothing takes `r`, so it needs no count as long as `rows` stays alive. A
+[pass before the walk](src/loans.rs) finds these values, also through joins. The
+walk then treats each use of `r` as a use of `rows`, its owner. For a field, the
+use only keeps that field of the owner, so the others can still move out.
+
+Keeping the owner longer can cost more than a count. The value gets its own
+reference if something updates the owner before the last use of the value, or if
+the owner could otherwise be freed before a call. It also does if something takes
+a list out of the value, because that list could then no longer grow in place.
+
+For the remaining values, the walk can borrow a field or list item up to
 its last read in the same block. When the next counting operation would
 release that item, the walk cancels the release if the parent stays live.
 Otherwise it releases the parent there instead. A transfer of ownership
@@ -669,7 +688,7 @@ and blocks, without counting numbers. A function with a loop is never copied.
 In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
 and reads the result right away. After the copy, a read of a field from a record
 that the caller made becomes the value itself. If nothing else reads the record,
-the emitter skips its allocation.
+the compiler leaves it out.
 
 A small function still gets emitted if it calls itself, or if a function in the
 same cycle called it first. Because callees come first, the caller knows which
@@ -679,22 +698,53 @@ A copied body can have different types from its caller. A record can stand for a
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.
 
+### Passing the fields of a record
+
+A function that isn't copied often makes a record only for its caller to read a
+field or two. In
+
+```faun
+place : (List(Nat), Nat, Nat) -> Place
+place(xs, x, i) -> xs.get(i) is (
+  Ok(y) then if x == y then Found(i) else place(xs, x, i + 1)
+  Error(_) then Free(i, "end")
+)
+```
+
+every path returns a record that `place` has just made. So it
+[returns the fields](src/inline/unpack.rs) instead, in up to four registers. The
+tag counts as a field, and a variant with fewer fields than another fills the rest
+with zeros and empty lists. Its callers know about this, because they come later.
+Each makes the record again right after the call. Usually it only reads fields, so
+that record is left out too.
+
+The same goes for a parameter of a block or a loop, unless something reads the whole
+record, such as a call or a list that stores it. A parameter of a function arrives as
+fields if the function only reads fields of it, up to six parameters in all. The
+caller then reads just those fields, even if a branch in the function would have
+skipped some. That's only possible for a type with one constructor, since another
+variant may not have the field.
+
+A function keeps its signature if another in the same cycle calls it and came first.
+The node of a tree stays a record, because another node usually stores it.
+
 ### Releasing storage
 
 A list points at its length and a record at its pointer bitmap. The word
 before it holds a count and a kind. The kind distinguishes flat storage,
 lists of pointers and records. The preceding word gives the allocation
-size. Literals have an all-ones count word and never change. A global
-keeps its initial reference until exit.
+size. Literals have an all-ones count word and never change. When a constant
+is ready, `pin` gives it and everything in it the same count word. Code that
+uses a constant or a literal then does no counting.
 
 Most calls to [drop](targets/runtime/heap.ops) only lower a count or give back
 storage without children. Those paths are short and save no registers. The rest
 is a `cold` helper, which saves every register it uses itself.
-When a value with children dies, `release` replaces
-the count with a link to the dead parent. It takes one child at a time,
-clearing a bit or shortening the list. Once no children remain it returns
-the storage and follows the link back. Even a long chain takes constant
-stack space. Values are immutable and a new aggregate can refer only to
+When a value with children dies, `release` takes one child at a time,
+clearing a bit or shortening the list. If the child dies too, a link to its
+parent replaces the parent's count, and `release` follows the link back
+later. A parent goes before its last child, so it needs no link. Even a long
+chain takes constant stack space. Values are immutable and a new aggregate can refer only to
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
@@ -841,7 +891,7 @@ every step.
 Faun calls pass the first six words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
-Results use `rax`, `r14` and `xmm0` in order. The caller saves the live
+Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the live
 registers that the callee can change. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.
 An argument that already is in its register doesn't count, unless the callee uses
@@ -865,6 +915,7 @@ and assigns slots to locals and expression results. Two values can use the
 same slot if they never need it at the same time. Helpers can use
 the argument registers for values that die before the next call.
 A fatal error ends the path, so no value needs saving across it.
+A loop repeats a short test at its end, which saves a jump each time around.
 Then the [emitter encodes](targets/primitives.rs) these
 [operations](targets/runtime/steps.rs) for each target. Helpers and Faun functions
 use the [same operators](src/binary.rs), argument moves, result registers
@@ -893,7 +944,7 @@ ends the program with a signal.
 ### The arm64 target
 
 The [emitter for arm64](targets/aarch64/src/emit.rs) works the same way, with 24
-registers for values. Results use `x0`, `x17` and `d0`, and none of these holds a
+registers for values. Results use `x0`, `x17`, `d0` and `d1`, and none of these holds a
 value between instructions. A call changes the link register, so the caller
 saves it with its live registers, unless the function has a frame.
 

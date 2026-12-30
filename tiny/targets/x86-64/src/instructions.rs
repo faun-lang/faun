@@ -105,10 +105,7 @@ impl Code {
                 self.bring(b, R14);
                 self.copy(Loc::Reg(RAX), a);
             }
-            Op::Ctz | Op::Clz => {
-                if op == Op::Clz {
-                    self.group(6, Rm::Reg(out), 63);
-                }
+            Op::Ctz | Op::Log => {
                 self.op(if op == Op::Ctz { 0x0fbc } else { 0x0fbd }, out, self.rm(a));
             }
             Op::Float => {
