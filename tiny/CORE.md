@@ -1015,6 +1015,12 @@ every step.
 Faun calls pass the first six words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
+When all parameters get registers, the emitter records those registers
+with the function. Callers put each argument directly where the function
+reads it, saving a shuffle at entry. If the emitter has already written
+a call to this function, even a recursive one, both sides keep the usual
+argument registers.
+
 Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the
 registers that the callee can change if the path after the call reads them. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.
@@ -1022,7 +1028,7 @@ An argument that already is in its register doesn't count, unless the callee use
 the register again. Each helper has its own list of registers too. The build
 finds it, along with the helpers that it calls.
 A tail jump, including a jump to the same function, shuffles arguments
-into their ordinary incoming locations and discards the current frame.
+into the registers and slots that the callee expects and discards the current frame.
 
 ### Copying helpers on demand
 

@@ -32,9 +32,9 @@ const BANK: u8 = if Mask::BITS == 32 { 16 } else { 32 };
 impl Loc {
     pub(super) const fn from_register(r: u8) -> Self {
         if r < BANK {
-            Loc::Reg(r)
+            Self::Reg(r)
         } else {
-            Loc::Double(r - BANK)
+            Self::Double(r - BANK)
         }
     }
 
