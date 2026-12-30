@@ -73,8 +73,7 @@ enum Length {
     Local(Val),
 }
 
-// A specialization can split its arguments or return several values.
-// Scalar functions need no entry.
+// A signature can split tuple arguments and results into separate registers.
 #[derive(Default)]
 struct Aggregate {
     fields: bool,
@@ -152,9 +151,9 @@ struct Frame<'a> {
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
-    fields: bool, // small records and tuples arrive one field at a time
+    fields: bool,                            // tuples arrive one field at a time
     inline: Option<faun_syntax::ast::Arrow>, // the innermost callback
-    pending: bool, // a callee still has unresolved dependencies
+    pending: bool,                           // a callee still has unresolved dependencies
     /// Whether the function can have effects.
     effect: bool,
     /// Whether this reads what `host.run!` calls, where `args` has a value.
@@ -905,18 +904,7 @@ impl<'a, 's> Front<'a, 's> {
         let expected = self.types.root(result);
         let ty = self.settle(ty, expected)?;
         self.types.result(result, ty)?;
-        if matches!(expected, RECORD..=END_RECORD)
-            && self.aggregates.get(&id).is_some_and(|a| a.output.is_some())
-        {
-            let fields = self.fields(expected)?;
-            let mut values = [Val::NONE; 3];
-            for (i, &(_, t)) in fields.iter().enumerate() {
-                values[i] = self.ssa.field(body, i, t);
-            }
-            self.ssa.finish(values.into_iter().take(fields.len()));
-        } else {
-            self.ssa.finish([body]);
-        }
+        self.ssa.finish([body]);
         Some(())
     }
 

@@ -178,16 +178,11 @@ impl<'a> Front<'a, '_> {
             .any(|i| matches!({ self.args[i] }, Arg::Data(t) if self.unknown(t)))
     }
 
-    /// The types of a tuple's members or a record's fields, if an argument can have a
-    /// register for each.
     pub(super) fn separate(&mut self, arg: Arg) -> Option<Few<Ty>> {
         let Arg::Data(t) = arg else {
             return None;
         };
-        let fields = self
-            .small_record(t)
-            .map(|f| f.iter().map(|f| f.1).collect());
-        fields.or_else(|| self.few_members(t))
+        self.few_members(t)
     }
 
     /// The types of a tuple's members, if registers can hold them all.
@@ -1486,9 +1481,7 @@ impl Front<'_, '_> {
         let expected = self.types.root(instance.result);
         let value = self.with_fields_kept(value, expected)?;
         let value = self.like(value, expected)?;
-        if self.aggregates.get(&id).is_some_and(|a| a.output.is_some())
-            && self.few_members(expected).is_some()
-        {
+        if self.aggregates.get(&id).is_some_and(|a| a.output.is_some()) {
             let value = self.typed_as(value, expected)?;
             self.types.unify(value.1, expected)?;
             let members = self.members_of(value)?;

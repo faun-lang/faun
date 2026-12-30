@@ -1,5 +1,5 @@
 // A closed record has one word per field in declaration order.
-use super::{Aggregate, Arg, DefId, Front, Value, boxed::untyped};
+use super::{DefId, Front, Value, boxed::untyped};
 use crate::{
     check::{
         BOOL, END_LIST, END_RECORD, ERRORS, INT, INTS, NAMED, NUM, RECORD, RESULT, TEXT, Ty,
@@ -464,32 +464,6 @@ impl<'a> Front<'a, '_> {
             ty,
         ))
     }
-    // Keep both sides of a call flat. A function taking a list or a nested
-    // record can return an existing pointer that its caller stores again.
-    pub(super) fn field_call(&self, id: usize, result: Ty) -> Option<Aggregate> {
-        let f = &self.instances[id];
-        if f.count == 0 {
-            return None; // A constant occupies one global slot.
-        }
-        let output = if scalar(result) {
-            None
-        } else {
-            Some(self.small_record(result)?[0].1)
-        };
-        let mut split = false;
-        for &arg in &self.args[f.args()] {
-            let Arg::Data(t) = arg else { return None };
-            if !scalar(t) {
-                self.small_record(t)?;
-                split = true;
-            }
-        }
-        // A walk over a list passes a record on at every step. A pointer takes
-        // one register.
-        let fields = split && !self.definition(f.def).1.matched();
-        (fields || output.is_some()).then_some(Aggregate { fields, output })
-    }
-
     pub(super) fn pass_fields(&mut self, id: usize, base: usize) -> Option<()> {
         let packed = self.inputs.split_off(base);
         let mut rest = packed.into_iter();
@@ -509,10 +483,6 @@ impl<'a> Front<'a, '_> {
         // What the function itself captures follows its arguments.
         self.inputs.extend(rest);
         Some(())
-    }
-
-    pub(super) fn small_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
-        self.flat_record(t).filter(|fs| fs.len() <= 3)
     }
 
     pub(super) fn flat_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {

@@ -569,8 +569,6 @@ impl<'a> Front<'a, '_> {
                 self.aggregates.entry(id).or_default().output = Some(types[0]);
             }
             self.types.unify(result, ty)?;
-        } else if let Some(call) = self.field_call(id, result) {
-            self.aggregates.insert(id, call);
         }
         if self.separates(id, sig) {
             self.aggregates.entry(id).or_default().fields = true;

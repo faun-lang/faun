@@ -121,7 +121,7 @@ impl<'a> Front<'a, '_> {
             return Some(v);
         };
         if let Some(types) = types {
-            v = self.assembled(v, &types, t)?;
+            v = self.assembled(v, &types)?;
         }
         let (file, d) = self.definition(self.instances[self.frame.id].def);
         if d.fails() {
@@ -130,13 +130,10 @@ impl<'a> Front<'a, '_> {
         Some(v)
     }
 
-    /// A tuple or a record of type `t` whose parts are the values from `first` on.
-    fn assembled(&mut self, first: Val, types: &[Ty], t: Ty) -> Option<Val> {
+    /// A tuple whose members are the values from `first` on.
+    fn assembled(&mut self, first: Val, types: &[Ty]) -> Option<Val> {
         let parts = types.iter().enumerate().map(|(i, &t)| (first + i, t));
-        if self.width(t).is_some() {
-            return Some(self.tuple(&parts.collect::<Few<_>>())?.0);
-        }
-        Some(self.ssa.record(parts.map(|p| p.0), t))
+        Some(self.tuple(&parts.collect::<Few<_>>())?.0)
     }
 
     pub(super) fn local(&mut self, i: usize, arg: Arg, slot: Val) -> Option<()> {
@@ -1541,11 +1538,11 @@ impl<'a> Front<'a, '_> {
         if output.is_none() {
             return Some((v, t));
         }
-        let types = self.separate(Arg::Data(t))?;
+        let types = self.few_members(t)?;
         for (&t, read) in types[1..].iter().zip([Inst::Result(1), Inst::Result(2)]) {
             self.ssa.bind(read, t);
         }
-        Some((self.assembled(v, &types, t)?, t))
+        Some((self.assembled(v, &types)?, t))
     }
 
     /// Whether a call hasn't returned enough to tell how to use its result.
