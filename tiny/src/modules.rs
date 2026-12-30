@@ -687,9 +687,19 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         let (before, rest) = files.split_at_mut(id);
         rest[0].adopt(&before[from], name, local);
     }
-    if signatures.all.is_empty() && signatures.empties.is_empty() {
-        return;
+    if !signatures.all.is_empty() || !signatures.empties.is_empty() {
+        sign_definitions(library, files, signatures);
     }
+    for (id, at, text) in &signatures.empties {
+        files[*id].sign_empty(*at, text);
+    }
+}
+
+fn sign_definitions<'a>(
+    library: &mut [Index<'a>],
+    files: &mut [Index<'a>],
+    signatures: &'a Signatures,
+) {
     // The same fields are the same type in every file, and in the library.
     let shares = files.len() > 1;
     let mut records = files[0].prelude.records.clone();
@@ -714,9 +724,6 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
     }
     tags.add_written(library.iter().chain(&*files));
     library[0].declare_errors(tags);
-    for (id, at, text) in &signatures.empties {
-        files[*id].sign_empty(*at, text);
-    }
 }
 
 /// The file that declares `main!`. It follows all the others.
