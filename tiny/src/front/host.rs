@@ -115,7 +115,7 @@ impl<'a> Front<'a, '_> {
         self.apply_as(&[x], next, faun_syntax::ast::Arrow::Effect)?;
         self.end_args()?;
         self.ssa.loop_end(header, i, []);
-        self.construct_tuple(&[])
+        self.tuple(&[])
     }
 
     pub(super) fn print_call(&mut self, op: Op) -> Option<()> {

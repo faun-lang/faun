@@ -1,5 +1,5 @@
 // A closed record has one word per field in declaration order.
-use super::{Aggregate, Arg, DefId, Front, Output, Value};
+use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
     check::{
         EMPTY, END_RECORD, NAMED, NAT, NUM, NUMS, RECORD, RESULT, ROWS, STRIDE, TEXTS, Ty, Types,
@@ -213,7 +213,7 @@ impl<'a> Front<'a, '_> {
         let mut slot = Val::new(0);
         for i in self.instances[self.frame.id].args() {
             let arg = self.args[i];
-            values.push(self.parameter_value(arg, slot)?);
+            values.push(arg.value(slot)?);
             slot = slot + self.slots(arg);
         }
         match file.constructors.iter().find(|c| c.name == name) {
@@ -427,7 +427,7 @@ impl<'a> Front<'a, '_> {
         let output = if scalar(result) {
             None
         } else {
-            Some(Output::Record(self.small_record(result)?[0].1))
+            Some(self.small_record(result)?[0].1)
         };
         let mut split = false;
         for &arg in &self.args[f.args()] {
@@ -444,25 +444,27 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn pass_fields(&mut self, id: usize, base: usize) -> Option<()> {
-        let end = self.inputs.len();
-        for (i, p) in self.instances[id].args().enumerate() {
-            let Arg::Data(t) = self.args[p] else {
-                return None;
+        let packed = self.inputs.split_off(base);
+        let mut rest = packed.into_iter();
+        for i in self.instances[id].args() {
+            let arg = self.args[i];
+            let Some(types) = self.separate(arg) else {
+                let slots = self.slots(arg);
+                self.inputs.extend(rest.by_ref().take(slots));
+                continue;
             };
-            let v = self.inputs[base + i];
-            if scalar(t) {
-                self.inputs.push(v);
-            } else {
-                for (j, &(_, ty)) in self.fields(t)?.iter().enumerate() {
-                    self.inputs.push(self.ssa.field(v, j, ty));
-                }
+            let v = rest.next()?;
+            for (j, &ty) in types.iter().enumerate() {
+                let field = self.ssa.field(v, j, ty);
+                self.inputs.push(field);
             }
         }
-        self.inputs.drain(base..end);
+        // What the function itself captures follows its arguments.
+        self.inputs.extend(rest);
         Some(())
     }
 
-    fn small_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+    pub(super) fn small_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         self.flat_record(t).filter(|fs| fs.len() <= 3)
     }
 
@@ -597,7 +599,7 @@ impl<'a> Front<'a, '_> {
             let (c, args) = shape;
             let i = c.names.iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
-            return Some((i, (self.field_of(v, i + 1, t), t)));
+            return Some((i, (self.field_of(v, c.slot(i), t), t)));
         }
         let layout = self.types.layout(t);
         let fields = self.fields(layout)?;

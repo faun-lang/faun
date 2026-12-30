@@ -1,5 +1,5 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops};
+use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Ty, Type, Val, loops};
 use crate::check::{END_RECORD, FAILED, RECORD, RESULT};
 use crate::index::{Bound, Index, Signature};
 
@@ -34,6 +34,9 @@ impl<'a> Front<'a, '_> {
                 let Arg::Data(t) = *args.get(i)? else {
                     continue;
                 };
+                if self.always_fails(t) {
+                    continue;
+                }
                 if let Some(name) = variable(ty) {
                     self.grown(&sig, args, (name, t), &mut bindings)?;
                     let bound = bindings.get(usize::from(name)).is_some_and(Option::is_some);
@@ -191,7 +194,7 @@ impl<'a> Front<'a, '_> {
                 self.known_list(item)
             }
             Type::Applied(start, n) => self.resolve_applied(sig, (start, n), actual, bindings),
-            _ => None,
+            Type::Callback(..) => None,
         }
     }
 
@@ -366,12 +369,8 @@ impl<'a> Front<'a, '_> {
                 continue;
             }
             match (self.args[at], ty) {
-                (Arg::Pair(a, b), Type::Pair(first, second)) => {
-                    self.types.argument(a, first.into())?;
-                    self.types.argument(b, second.into())?;
-                    self.args[at] = Arg::Pair(first.into(), second.into());
-                }
-                (Arg::Pair(FAILED, error), Type::Applied(at, 2)) => {
+                (Arg::Data(t), Type::Applied(at, 2)) if self.always_fails(t) => {
+                    let error = self.types.given(t, 1)?;
                     let ty = sig.applied(at, 2).1[1];
                     let expected = self.resolve(sig, ty, Some(error), &mut bindings)?;
                     self.types.argument(error, expected)?;
@@ -424,25 +423,20 @@ impl<'a> Front<'a, '_> {
             if self.loose && !(self.valued && self.carried(ty).is_some()) {
                 self.varied.insert(id, self.bounds(id).is_some());
             }
-            return self.types.unify(result, ty);
-        }
-        if let Some(call) = self.field_call(id, result) {
+            if matches!(sig.result, Type::Applied(..))
+                && let Some(types) = self.few_members(ty)
+                && self.instances[id].count > 0
+            {
+                self.aggregates.entry(id).or_default().output = Some(types[0]);
+            }
+            self.types.unify(result, ty)?;
+        } else if let Some(call) = self.field_call(id, result) {
             self.aggregates.insert(id, call);
-        } else if !crate::check::scalar(result) {
-            self.aggregate(id, sig.result)?;
         }
-        Some(())
-    }
-
-    #[inline(never)]
-    fn aggregate(&mut self, id: usize, result: Type) -> Option<()> {
-        let output = match result {
-            Type::Pair(a, b) | Type::TryPair(a, b) => Output::Pair(a.into(), b.into()),
-            Type::Data(_) => return Some(()),
-            _ => return None,
-        };
-        self.aggregates.entry(id).or_default().output = Some(output);
-        Some(())
+        if self.separates(id, sig) {
+            self.aggregates.entry(id).or_default().fields = true;
+        }
+        (open || matches!(sig.result, Type::Data(_))).then_some(())
     }
 
     fn constrain_callback(

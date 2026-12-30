@@ -108,7 +108,7 @@ impl<'a> Front<'a, '_> {
     /// Whether a type has fields.
     pub(super) fn composite(&mut self, t: Ty) -> bool {
         let t = self.types.layout(t);
-        super::boxed::spread(t) || matches!(t, FAILED | RECORD..=END_RECORD | TRY..=LAST)
+        matches!(t, FAILED | RECORD..=END_RECORD | TRY..=LAST)
     }
 
     /// The type of the values `Lt`, `Eq` and `Gt`.
@@ -492,7 +492,7 @@ impl<'a> Front<'a, '_> {
         let mut args = self.parameters_of(c.ty, t)?;
         let fields = c.fields.iter().enumerate();
         let mut fields: Vec<_> = fields
-            .map(|(i, &t)| Some((i + 1, self.schema(c.ty, t, None, &mut args)?)))
+            .map(|(i, &t)| Some((c.slot(i), self.schema(c.ty, t, None, &mut args)?)))
             .collect::<Option<_>>()?;
         if derived == Derived::Equals {
             // A number is quick to compare.

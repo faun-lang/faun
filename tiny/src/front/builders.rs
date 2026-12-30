@@ -62,8 +62,8 @@ impl<'a> Front<'a, '_> {
         let [a, b] = self.args[self.instances[self.frame.id].args()] else {
             return None;
         };
-        let mut rest = self.parameter_value(a, Val::new(0))?;
-        let last = self.parameter_value(b, Val::new(self.slots(a)))?;
+        let mut rest = a.value(Val::new(0))?;
+        let last = b.value(Val::new(self.slots(a)))?;
         let names = self.built_names(d);
         let mut fields = vec![last];
         for _ in 2..names.len() {
@@ -77,14 +77,6 @@ impl<'a> Front<'a, '_> {
         let fields = names.into_iter().zip(fields.into_iter().rev());
         let mut fields: Vec<_> = fields.filter(|f| f.0 != "_").collect();
         self.whole_record(&mut fields, None, None)
-    }
-
-    pub(super) fn parameter_value(&mut self, arg: Arg, slot: Val) -> Option<Value> {
-        match arg {
-            Arg::Data(t) => Some((slot, t)),
-            Arg::Pair(a, b) => self.pair((slot, a), (slot + 1, b)),
-            Arg::Callback(_) | Arg::Type(_) => None,
-        }
     }
 
     fn built_names(&self, d: Def) -> Vec<&'a str> {

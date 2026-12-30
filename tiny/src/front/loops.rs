@@ -1,10 +1,9 @@
 //! A range travels as its length. A materialized list starts with its length.
-use super::{Arg, Front, Length::Local, Value, pairs::Member};
+use super::{Arg, Front, Length::Local, Value, boxed::untyped};
 use crate::check::{
     BOOL, EMPTY, END_LIST, END_RECORD, END_RECORDS, F64, FAILED, FLAGS, INT, INTS, LAST, LONGS,
-    NAT, NATS, NUM, NUMS, PAIR, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT,
-    TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64, inner, integer, leaf, numerals, payload,
-    variable,
+    NAT, NATS, NUM, NUMS, RANGE, RECORD, RECORDS, ROWS, STRIDE, TEXT, TEXTS, TRY_NAT, Ty, Types,
+    U8, U16, U32, U64, inner, integer, leaf, numerals, payload, variable,
 };
 use crate::ssa::{Bin, BlockId, Host, Inst, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
@@ -12,7 +11,8 @@ use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
 use faun_syntax::ast::Arrow;
 use faun_syntax::lex::Kind::{
-    Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, KwIs, Le, Lt, Ne, RParen, TypeIdent,
+    Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, KwIs, LBrace, LParen, Le, Lt, Ne, RParen,
+    TypeIdent,
 };
 
 pub(crate) const fn item(t: Ty) -> Option<Ty> {
@@ -465,7 +465,7 @@ impl Front<'_, '_> {
         let front = self.ssa.host(Host::Sublist, &[v, from, count], t);
         if op == SplitAt {
             let rest = self.without((v, t), n);
-            return self.pair((front, t), rest);
+            return self.tuple(&[(front, t), rest]);
         }
         Some(self.with_items(front, t, self.link(v)))
     }
@@ -553,7 +553,7 @@ impl Front<'_, '_> {
         let t = self.list_type(item)?;
         let new = self.ssa.host(Host::SetWord, &[v, at, x], t);
         let new = self.with_items(new, t, link);
-        found.map_or(Some(new), |old| self.pair(old, new))
+        found.map_or(Some(new), |old| self.tuple(&[old, new]))
     }
 
     fn change_flat(
@@ -598,7 +598,7 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         let list = self.ssa.join(test, (yes, [list]), (no, [v]), [t]);
         self.ssa.taken = Some((v, self.ssa.block(), length));
-        found.map_or(Some((list, t)), |old| self.pair(old, (list, t)))
+        found.map_or(Some((list, t)), |old| self.tuple(&[old, (list, t)]))
     }
 
     fn repeat_record(&mut self, (v, t): Value, count: Val) -> Option<Val> {
@@ -818,8 +818,10 @@ struct Loop {
     i: Val,
     bound: Val,
     zero: Val,
-    acc: Value,
-    record: Option<Ty>,
+    /// The words of the state, which can be the fields of a record or a tuple.
+    slots: Vec<Value>,
+    /// The first of those records or tuples.
+    whole: Option<Value>,
     output: Option<Val>,
     /// The buffer of standard input and the line that this step reads.
     input: Option<(Val, Val)>,
@@ -840,8 +842,8 @@ impl Front<'_, '_> {
             dst
         });
 
-        let body = self.begin_loop(init, op, input.bound, zero, output, None)?;
-        let acc = self.loop_value(&body);
+        let mut body = self.begin_loop(init, op, input.bound, zero, output, None)?;
+        let acc = self.loop_value(&body)?;
         let x = self.loop_item(input, op, body.i)?;
         if input.collect {
             let x = self.stored(x)?;
@@ -869,7 +871,7 @@ impl Front<'_, '_> {
             (Attempt, Some(dst)) => self.try_map(&body, dst, result),
             (Sort | SortOn, Some(dst)) => self.sort(&body, input.list, dst, result),
             (_, Some(dst)) => self.collect_loop(&body, op, dst, result),
-            _ => self.finish_fold(&body, result),
+            _ => self.finish_fold(&mut body, result),
         }
     }
 
@@ -933,10 +935,6 @@ impl Front<'_, '_> {
                 match t {
                     // Give the loop a result whose payload the step can determine.
                     FAILED => self.boxed(x)?,
-                    // Only a fold keeps a state in several words.
-                    PAIR | TUPLE if matches!(op, TryFold | RunningFold | MapWithState) => {
-                        self.boxed(x)?
-                    }
                     _ => (v, t),
                 }
             }
@@ -949,17 +947,6 @@ impl Front<'_, '_> {
         Some((op, init, wanted))
     }
 
-    /// Whether a loop needs a place for the error that stops it. Add the place.
-    fn keeps_error(&mut self, op: Op) -> Option<bool> {
-        let keeps = self.valued && op == TryFold || op == Attempt;
-        if keeps {
-            let value = self.missing();
-            let value = self.boxed(value)?;
-            self.members.push(Member { value, width: 1 });
-        }
-        Some(keeps)
-    }
-
     fn begin_loop(
         &mut self,
         init: Value,
@@ -969,42 +956,30 @@ impl Front<'_, '_> {
         output: Option<Val>,
         stream: Option<Val>,
     ) -> Option<Loop> {
-        let folding = matches!(op, Fold | FoldRight | Times);
-        let base = self.members.len();
-        let record = self.record_seed(init, op);
-        match init.1 {
-            _ if record.is_some() => {
-                self.record_members(init.0, init.1)?;
-            }
-            PAIR | TUPLE | TRY_PAIR if !folding || init.1 == TRY_PAIR => return None,
-            TUPLE if self.kind() != Bar => return None,
-            PAIR | TUPLE => self.members.extend_from_within(self.components(init.0)),
-            _ => self.members.push(Member {
-                value: init,
-                width: 1,
-            }),
-        }
-        let error = self.keeps_error(op)?;
-        for m in &mut self.members[base..] {
-            m.value.1 = self.types.open(m.value.1);
-        }
-        let (header, i) = self.loop_header(base, (bound, zero, stream), init);
-        let line = i + 1 + (self.members.len() - base);
-        let error = error.then(|| self.members.pop()).flatten().map(|m| m.value);
-        let acc = if record.is_some() {
-            (Val::new(base), TUPLE)
-        } else if self.members.len() == base + 1 {
-            self.members.pop()?.value
-        } else {
-            (Val::new(base), init.1)
+        let whole = self.split_seed(init, op)?;
+        let mut slots = match whole {
+            Some(whole) => self.state_fields(whole, whole)?,
+            None => vec![self.boxed(init)?],
         };
+        // A loop that can fail needs a place for the error that stops it.
+        let keeps = self.valued && op == TryFold || op == Attempt;
+        if keeps {
+            let error = self.missing();
+            slots.push(self.boxed(error)?);
+        }
+        for slot in &mut slots {
+            slot.1 = self.types.open(slot.1);
+        }
+        let (header, i) = self.loop_header(&mut slots, (bound, zero, stream));
+        let line = i + 1 + slots.len();
+        let error = if keeps { slots.pop() } else { None };
         Some(Loop {
             header,
             i,
             bound,
             zero,
-            acc,
-            record,
+            slots,
+            whole,
             output,
             input: stream.map(|s| (s, line)),
             error,
@@ -1013,64 +988,67 @@ impl Front<'_, '_> {
 
     // Splitting an existing pointer can force us to rebuild it on every call.
     // Keep the fields if the seed is local or the lambda unpacks its state.
-    fn record_seed(&self, (v, t): Value, op: Op) -> Option<Ty> {
-        matches!(op, Fold | FoldRight | Times).then_some(())?;
-        self.flat_record(t)?;
-        (self.kind() == Bar).then_some(())?;
-        let first = self.frame.tokens.get(self.frame.at + 1)?;
-        let unpacked = op != FoldRight && first.kind == faun_syntax::lex::Kind::LBrace;
-        (unpacked || self.ssa.fields(v).is_some()).then_some(t)
-    }
-
-    // A lambda sees a record. The loop carries its scalar fields like a tuple.
-    fn record_members(&mut self, v: Val, t: Ty) -> Option<Value> {
-        let start = self.members.len();
-        let fields = self.fields(t)?;
-        for (i, &(_, ty)) in fields.iter().enumerate() {
-            let value = (self.ssa.field(v, i, ty), ty);
-            self.members.push(Member { value, width: 0 });
+    #[expect(clippy::option_option, reason = "reading a field can fail")]
+    fn split_seed(&mut self, (v, t): Value, op: Op) -> Option<Option<Value>> {
+        let tuple = self.width(t).is_some();
+        if !matches!(op, Fold | FoldRight | Times)
+            || self.kind() != Bar && !untyped(t)
+            || !tuple && self.flat_record(t).is_none()
+        {
+            return Some(None);
         }
-        self.members[start].width = crate::ssa::narrow(fields.len());
-        Some((Val::new(start), TUPLE))
+        let first = self.frame.tokens.get(self.frame.at + 1)?.kind;
+        let unpacked = op != FoldRight && matches!(first, LBrace | LParen);
+        if !unpacked && self.ssa.fields(v).is_none() {
+            return Some(None);
+        }
+        if tuple && !untyped(t) {
+            let members = self.members_of((v, t))?;
+            return self.tuple(&members).map(Some);
+        }
+        Some(Some((v, t)))
     }
 
-    fn loop_value(&mut self, body: &Loop) -> Value {
-        let Some(t) = body.record else {
-            return body.acc;
+    /// The fields of a state that a loop keeps in several words, like `whole`.
+    fn state_fields(&mut self, whole: Value, (v, t): Value) -> Option<Vec<Value>> {
+        if untyped(whole.1) {
+            let mut fields = Vec::new();
+            self.leaves(whole, (v, t), &mut fields)?;
+            return Some(fields);
+        }
+        self.types.unify(whole.1, t)?;
+        let fields = self.flat_record(whole.1)?.iter().enumerate();
+        let fields = fields.map(|(i, &(_, ty))| (self.ssa.field(v, i, ty), ty));
+        Some(fields.collect())
+    }
+
+    fn loop_value(&mut self, body: &Loop) -> Option<Value> {
+        let Some((v, t)) = body.whole else {
+            return Some(body.slots[0]);
         };
-        let slots = &self.members[self.components(body.acc.0)];
-        (self.ssa.record(slots.iter().map(|m| m.value.0), t), t)
+        if untyped(t) {
+            return self.regrouped((v, t), &mut body.slots.iter().copied());
+        }
+        Some((self.ssa.record(body.slots.iter().map(|s| s.0), t), t))
     }
 
     fn loop_header(
         &mut self,
-        base: usize,
+        slots: &mut [Value],
         (bound, zero, stream): (Val, Val, Option<Val>),
-        init: Value,
     ) -> (BlockId, Val) {
-        let slots = base..self.members.len();
         let line = stream.map(|s| self.next_line(s));
         let start = line.map_or(zero, |l| l.1);
-        let carried = self.members[base..].iter().map(|m| m.value);
+        let carried = slots.iter().copied();
         let carried = carried.chain(line.map(|l| (l.0, TEXT)));
         let (header, i) = self.ssa.loop_start(bound, start, carried);
-        for (n, k) in slots.enumerate() {
-            let slot = i + 1 + n;
-            let t = self.types.root(self.members[k].value.1);
-            let source = if init.1 == PAIR {
-                self.members[init.0.index() + n].value.0
-            } else {
-                init.0
-            };
-            if self.is_result(t) {
-                self.members[k].value.0 = slot;
-                continue;
-            }
-            if init.1 != TUPLE && self.open(source, t) {
+        for (n, (v, t)) in slots.iter_mut().enumerate() {
+            let source = std::mem::replace(v, i + 1 + n);
+            let t = self.types.root(*t);
+            if !self.is_result(t) && self.open(source, t) {
                 self.item(source, t);
-                self.with_items(slot, t, self.link(source));
+                self.with_items(*v, t, self.link(source));
             }
-            self.members[k].value.0 = slot;
         }
         (header, i)
     }
@@ -1091,10 +1069,10 @@ impl Front<'_, '_> {
         };
         if let Some(list) = input.zipped {
             let second = self.read(list, i)?;
-            x = self.pair(x, second)?;
+            x = self.tuple(&[x, second])?;
         }
         if input.indexed {
-            x = self.pair((i, NAT), x)?;
+            x = self.tuple(&[(i, NAT), x])?;
         }
         Some(x)
     }
@@ -1149,29 +1127,31 @@ impl Front<'_, '_> {
                 // Drop the tentative array allocation just before the loop.
                 self.ssa.remove_last(body.header, dst);
             }
-            self.ssa.refine(body.acc.0, ty);
-            self.ssa.binary(Bin::Add, body.acc.0, x, ty)
+            self.ssa.refine(body.slots[0].0, ty);
+            self.ssa.binary(Bin::Add, body.slots[0].0, x, ty)
         } else if filtered {
-            self.store(body.output?, body.acc.0, (x, ty))?;
+            self.store(body.output?, body.slots[0].0, (x, ty))?;
             let one = self.ssa.int(1);
-            self.ssa.binary(Bin::Add, body.acc.0, one, U64)
+            self.ssa.binary(Bin::Add, body.slots[0].0, one, U64)
         } else {
             self.set_length(body.output?, Local(body.bound));
             self.store(body.output?, body.i, (x, ty))?;
-            body.acc.0
+            body.slots[0].0
         };
         for (test, yes) in filters.into_iter().rev() {
             let no = self.ssa.start();
             let ty = if op == Sum { ty } else { U64 };
-            step = self.ssa.join(test, (yes, [step]), (no, [body.acc.0]), [ty]);
+            step = self
+                .ssa
+                .join(test, (yes, [step]), (no, [body.slots[0].0]), [ty]);
         }
         self.ssa.loop_end(body.header, body.i, [step]);
         if op == Sum {
-            return Some((body.acc.0, ty));
+            return Some((body.slots[0].0, ty));
         }
         if filtered {
             let length = self.ssa.int(-1);
-            self.ssa.store(body.output?, length, body.acc.0);
+            self.ssa.store(body.output?, length, body.slots[0].0);
         }
         self.list_with(body.output?, (x, ty))
     }
@@ -1194,9 +1174,9 @@ impl Front<'_, '_> {
         };
         self.end_args()?;
         if op == Count {
-            let n = self.ssa.binary(Bin::Add, body.acc.0, test, U64);
+            let n = self.ssa.binary(Bin::Add, body.slots[0].0, test, U64);
             self.ssa.loop_end(body.header, body.i, [n]);
-            return Some((body.acc.0, NAT));
+            return Some((body.slots[0].0, NAT));
         }
         // A short-circuit stops the loop by setting the index to its bound.
         let one = self.ssa.int(1);
@@ -1211,20 +1191,20 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         let step = self.ssa.join(test, (yes, a), (no, b), [U64, init.1]);
         self.ssa.loop_jump(body.header, step, [step + 1]);
-        self.set_errors(body.acc.0, self.errors_of(init.0));
-        Some(body.acc)
+        self.set_errors(body.slots[0].0, self.errors_of(init.0));
+        Some(body.slots[0])
     }
 
     fn try_fold(&mut self, body: &Loop, result: Value) -> Option<Value> {
         let (result, error) = self.halves(result)?;
         let ty = self.types.root(result.1);
-        let state = self.state(body.acc, (result.0, payload(ty)?))?;
+        let state = self.state(body.slots[0], (result.0, payload(ty)?))?;
         (crate::check::result(self.types.root(state))? == ty).then_some(())?;
         let failed = self.succeeds(result.0, false);
         let one = self.ssa.int(1);
         let advanced = self.ssa.binary(Bin::Add, body.i, one, U64);
         let step = self.ssa.select(failed, body.bound, advanced, U64);
-        let done = (body.acc.0, ty);
+        let done = (body.slots[0].0, ty);
         self.set_errors(done.0, self.errors_of(result.0));
         let Some(slot) = body.error else {
             self.ssa.loop_jump(body.header, step, [result.0]);
@@ -1277,7 +1257,7 @@ impl Front<'_, '_> {
         next: Value,
         valued: bool,
     ) -> Option<Value> {
-        let test = self.ssa.binary(Bin::Eq, body.acc.0, body.zero, BOOL);
+        let test = self.ssa.binary(Bin::Eq, body.slots[0].0, body.zero, BOOL);
         let yes = self.ssa.start();
         let list = self.list_with(dst, value)?;
         let mut list = self.succeed(list, FAILED)?;
@@ -1327,14 +1307,18 @@ impl Front<'_, '_> {
 
     fn collect_loop(&mut self, body: &Loop, op: Op, dst: Val, result: Value) -> Option<Value> {
         if op == MapWithState {
-            (result.1 == PAIR).then_some(())?;
-            let (state, value) = self.parts(result.0);
+            if !untyped(result.1) {
+                self.types.expect(result.1, crate::check::tuple(2)?)?;
+            }
+            let &[state, value] = &self.members_of(result)?[..] else {
+                return None;
+            };
             let value = self.stored(value)?;
-            let ty = self.state(body.acc, state)?;
+            let ty = self.state(body.slots[0], state)?;
             self.store(dst, body.i, value)?;
             let (_, list) = self.list_with(dst, value)?;
             self.ssa.loop_end(body.header, body.i, [state.0]);
-            return self.pair((body.i + 1, ty), (dst, list));
+            return self.tuple(&[(body.i + 1, ty), (dst, list)]);
         }
         let result = if op == RunningFold {
             self.boxed(result)? // It's also the next state.
@@ -1344,7 +1328,7 @@ impl Front<'_, '_> {
         let mut ty = self.types.root(result.1);
         self.store(dst, body.i, (result.0, ty))?;
         if op == RunningFold {
-            ty = self.state(body.acc, result)?;
+            ty = self.state(body.slots[0], result)?;
             self.ssa.loop_end(body.header, body.i, [result.0]);
         } else {
             self.ssa.loop_end(body.header, body.i, [body.i + 1]);
@@ -1358,30 +1342,19 @@ impl Front<'_, '_> {
         self.list_with(dst, (result.0, ty))
     }
 
-    fn finish_fold(&mut self, body: &Loop, mut result: Value) -> Option<Value> {
-        if let Some(t) = body.record {
-            self.types.unify(t, result.1)?;
-            result = self.record_members(result.0, t)?;
+    fn finish_fold(&mut self, body: &mut Loop, result: Value) -> Option<Value> {
+        let next = if let Some(whole) = body.whole {
+            self.state_fields(whole, result)?
+        } else {
+            let next = self.agree(body.slots[0], result)?;
+            vec![self.typed_as(next, body.slots[0].1)?]
+        };
+        (body.slots.len() == next.len()).then_some(())?;
+        for (slot, &next) in body.slots.iter_mut().zip(&next) {
+            slot.1 = self.state(*slot, next)?;
         }
-        let result = self.agree(body.acc, result)?;
-        if matches!(body.acc.1, PAIR | TUPLE) {
-            (result.1 == body.acc.1).then_some(())?;
-            let next = self.components(result.0);
-            let current = self.components(body.acc.0);
-            (current.len() == next.len()).then_some(())?;
-            for (x, y) in current.zip(next.clone()) {
-                let (start, end) = (self.members[x], self.members[y]);
-                (start.width == end.width).then_some(())?;
-                self.members[x].value.1 = self.state(start.value, end.value)?;
-            }
-            let args = self.members[next].iter().map(|m| m.value.0).collect();
-            self.step(body, args);
-            return Some(self.loop_value(body));
-        }
-        (!matches!(result.1, PAIR | TRY_PAIR | TUPLE)).then_some(())?;
-        let ty = self.state(body.acc, result)?;
-        self.step(body, vec![result.0]);
-        Some((body.acc.0, ty))
+        self.step(body, next.into_iter().map(|n| n.0).collect());
+        self.loop_value(body)
     }
 
     /// End a step of a fold with the next state.
@@ -1405,20 +1378,21 @@ impl Front<'_, '_> {
             self.loop_seed(Fold, NAT, zero, next)?.1
         };
         // The index is whether there are no more lines.
-        let body = self.begin_loop(init, Fold, one, zero, None, Some(stream))?;
+        let mut body = self.begin_loop(init, Fold, one, zero, None, Some(stream))?;
         let line = (body.input?.1, TEXT);
-        let state = self.loop_value(&body);
+        let state = self.loop_value(&body)?;
         let result = if op == ReadLines {
             self.append(state, line)?
         } else {
             self.apply(&[state, line], next)?
         };
         self.eat(Comma);
-        Some((self.finish_fold(&body, result)?, line.0))
+        Some((self.finish_fold(&mut body, result)?, line.0))
     }
 
     // The type of a loop's state after a step.
     fn state(&mut self, (slot, start): Value, next: Value) -> Option<Ty> {
+        let next = self.typed_as(next, start)?;
         let (t, link) = self.either((slot, start), next)?;
         self.ssa.refine(slot, t);
         self.with_items(slot, t, link);

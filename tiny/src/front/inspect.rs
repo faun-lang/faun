@@ -137,7 +137,7 @@ impl<'a> Front<'a, '_> {
         let names = c.names.iter().copied().chain(repeat(""));
         let fields = names.zip(&*c.fields).enumerate();
         let fields: Vec<_> = fields
-            .map(|(i, (name, &f))| Some((name, i + 1, self.schema(c.ty, f, None, &mut args)?)))
+            .map(|(i, (name, &f))| Some((name, c.slot(i), self.schema(c.ty, f, None, &mut args)?)))
             .collect::<Option<_>>()?;
         if c.name.is_empty() {
             return self.inspect_fields(v, fields, out);

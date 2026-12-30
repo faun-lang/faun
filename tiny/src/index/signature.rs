@@ -1,9 +1,7 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Diagnostic, Index, SCHEMA};
 
-use crate::check::{
-    BOOL, END_LIST, F64, INT, NAT, RECORD, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
-};
+use crate::check::{BOOL, F64, INT, NAT, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple};
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
     ast,
@@ -53,9 +51,7 @@ pub(crate) struct Signature<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Type {
     Data(u16),
-    Record, // a record parameter with more fields
-    Pair(u16, u16),
-    TryPair(u16, u16),
+    Record,              // a record parameter with more fields
     Variable(u16, bool), // a or List(a)
     Callback(u32, u16),
     /// A list of another type.
@@ -168,13 +164,6 @@ impl<'a> Index<'a> {
             self.signatures.push(Type::Data(ty.try_into().ok()?));
         }
         Some(index)
-    }
-
-    pub(super) fn concrete(&mut self, tree: &Tree, id: TypeId) -> Option<u16> {
-        match self.atom(tree, id, &mut Vec::new())? {
-            Type::Data(t) => Some(t),
-            _ => None,
-        }
     }
 
     pub(super) fn list_type(&mut self, mut item: Type) -> Option<Type> {
@@ -539,39 +528,6 @@ impl<'a> Index<'a> {
         Some(narrow(self.error_sets.len() - 1))
     }
 
-    // A result with an error value needs no cell. Neither does the result of a
-    // function if its value is a pair that starts with a pointer.
-    fn try_pair(&mut self, tree: &Tree, id: TypeId, returns: bool) -> Option<Type> {
-        let (name, args) = named(self.source, tree[id])?;
-        (name == ty::RESULT).then_some(())?;
-        let (value, error) = self.outcome(tree, &tree[args])?;
-        if error.is_some() {
-            let Type::Applied(at, 2) = self.atom(tree, id, &mut vec![])? else {
-                return None;
-            };
-            let (_, types) = applied(&self.signatures, at, 2);
-            let &[Type::Data(a), Type::Data(b)] = types else {
-                return None;
-            };
-            return Some(Type::Pair(a, b));
-        }
-        returns.then_some(())?;
-        let ast::Type::Tuple { members, .. } = tree[value] else {
-            return None;
-        };
-        let Type::Pair(a, b) = self.pair(tree, &tree[members])? else {
-            return None;
-        };
-        matches!(Ty::from(a), RECORD..=END_LIST).then_some(Type::TryPair(a, b))
-    }
-
-    fn pair(&mut self, tree: &Tree, fields: &[TypeId]) -> Option<Type> {
-        let &[a, b] = fields else {
-            return None;
-        };
-        Some(Type::Pair(self.concrete(tree, a)?, self.concrete(tree, b)?))
-    }
-
     fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
         let set = self.errors_in(tree, id, false);
         self.outcomes.extend(set.map(|set| (narrow(at), set)));
@@ -798,12 +754,6 @@ impl<'a> Index<'a> {
             self.signatures[start + i] = match tree[id] {
                 ast::Type::Record { open: true, .. } if !returns => Type::Record,
                 _ if returns && terminal => Type::Data(U8.try_into().ok()?),
-                ast::Type::Named { .. } if let Some(t) = self.try_pair(tree, id, returns) => t,
-                ast::Type::Tuple { members, .. }
-                    if let Some(t) = self.pair(tree, &tree[members]) =>
-                {
-                    t
-                }
                 ast::Type::Function {
                     parameters,
                     result,
@@ -827,7 +777,7 @@ impl<'a> Index<'a> {
 
     /// Note whether a signature leaves a type or a function to the caller.
     fn mark_open(&self, def: &mut Def, variables: bool, start: usize) {
-        let left = |t: &Type| matches!(t, Type::Callback(..) | Type::Record | Type::TryPair(..));
+        let left = |t: &Type| matches!(t, Type::Callback(..) | Type::Record);
         let mut args = self.signatures[start..].iter().take(def.arity());
         def.patterns |= u8::from(variables || args.any(left)) * super::NEEDS_CALLER;
     }
