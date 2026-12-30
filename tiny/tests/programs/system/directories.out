@@ -1,0 +1,4 @@
+> no arguments
+Ok({kind: Regular, size: 4}) Error(Missing)
+Ok([{kind: Regular, name: "one"}])
+NotADirectory Escapes

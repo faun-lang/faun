@@ -388,17 +388,21 @@ interpolations. Fixed precision takes a literal from 0 through 255.
 write a list of bytes to standard output or standard error.
 
 The other fields of `Host`, such as `host.files` and `host.listeners`, have
-their code in [the library for x86-64 Linux](../library/targets/x86_64-linux).
-The build script packs it like the [library types](#library-types). If a program
-fails to compile and names one of these fields, the compiler adds its modules
-and tries again, so other programs don't pay for them. Other targets refuse such
-a program, because the system calls are those of x86-64 Linux.
+their code in the library for [Linux](../library/targets/x86_64-linux) and
+[macOS](../library/targets/aarch64-macos). The build script packs each target's
+library like the [library types](#library-types), and stores what they share once.
+If a program fails to compile and names one of these fields, the compiler adds its
+modules and tries again, so other programs don't pay for them. A target refuses a
+program that needs a module it lacks. On macOS those are directories, windows, sound
+and other programs.
 
-[system.fn](library/host/system.fn) replaces the library's own module of system
-calls. It uses routines that only library modules can call. `system_call!` takes
-the number of a system call and up to six words or lists of bytes.
-`system_read!` lets a call write to the end of a list. The routines are in
-[calls.ops](targets/runtime/calls.ops).
+[system.fn](library/host/system.fn), with [linux.fn](library/host/linux.fn) or
+[macos.fn](library/host/macos.fn), replaces the library's own module of system
+calls. The build script fills in the numbers of the calls from
+[numbers.txt](library/host/numbers.txt). The code uses routines that only library
+modules can call. `system_call!` takes the number of a system call and up to six
+words or lists of bytes. `system_read!` lets a call write to the end of a list. The
+routines are in [calls.ops](targets/runtime/calls.ops).
 
 Each task of `both!`, `first!` or `within!` has a stack of its own.
 [tasks.ops](targets/runtime/tasks.ops) switches between them where a task waits.

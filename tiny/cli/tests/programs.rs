@@ -44,7 +44,7 @@ fn main() {
     let root = tests().join("programs");
     let system = root.join("system");
     for path in files(&root, "fn") {
-        if path.starts_with(&system) && !has_system() {
+        if path.starts_with(&system) && !has_system(&path) {
             continue;
         }
         if fs::read_to_string(&path).unwrap().contains("main!") {
@@ -65,12 +65,17 @@ fn main() {
 #[cfg(not(unix))]
 fn main() {}
 
-/// Whether the target has files, sockets, clocks, tasks and other programs.
-fn has_system() -> bool {
-    env::var("TARGET").map_or_else(
-        |_| cfg!(all(target_os = "linux", target_arch = "x86_64")),
-        |name| name == "x86_64-linux",
-    )
+/// Whether the target has the part of the library that a program uses.
+fn has_system(path: &Path) -> bool {
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let is_macos = env::var("TARGET").map_or(cfg!(target_os = "macos"), |t| t.ends_with("macos"));
+    match name {
+        // QEMU 8 lacks the call that opens files.
+        "files" => env::var_os("RUNNER").is_none(),
+        "directories" => env::var_os("RUNNER").is_none() && !is_macos,
+        "programs" => !is_macos,
+        _ => true,
+    }
 }
 
 fn tests() -> PathBuf {

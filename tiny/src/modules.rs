@@ -6,7 +6,7 @@ use crate::{
     index::{Index, Prelude, index},
     infer::{self, Signatures},
     reach::Reach,
-    standard::{EXPORTS, HOST_FIELDS, MODULES, module},
+    standard::{EXPORTS, HOST_FIELDS, Library, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
@@ -21,8 +21,8 @@ use std::{
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 
-#[derive(Default)]
 pub(super) struct Package<'a> {
+    target: &'static Library,
     paths: Vec<PathBuf>,
     files: Vec<File<'a>>,
     imports: Vec<(usize, usize, Name, Exposure)>,
@@ -75,8 +75,25 @@ pub(super) fn source(path: &Path, text: &str) -> Source {
     Source::detached(path, text.to_owned())
 }
 
-pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> {
-    let mut package = Package::default();
+/// Load a program and the files that it imports, to check it for a target.
+pub(super) fn load<'a>(
+    target: &str,
+    root: impl Into<PathBuf>,
+    text: &'a str,
+) -> Result<Package<'a>> {
+    let mut package = Package {
+        target: Library::of(target),
+        paths: vec![],
+        files: vec![],
+        imports: vec![],
+        packages: vec![],
+        uses: vec![],
+        exports: vec![],
+        library_imports: vec![],
+        library: 0,
+        sets: false,
+        whole_errors: false,
+    };
     package.paths.push(root.into());
     package.packages.push(0);
     package.add(Cow::Borrowed(text))?;
@@ -95,17 +112,20 @@ impl<'a> Package<'a> {
     pub(super) fn compile(mut self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
         // The main file is the last one.
         let size = self.files.last().map_or(0, |f| f.source.len());
-        let emitter = self.check(|| target.begin(size))?;
-        let system = MODULES.iter().position(|m| m.name == "system");
-        if !target.has_host() && system.is_some_and(|i| self.library >> i & 1 != 0) {
-            let name = target.name();
-            return Err(format!(
-                "this program uses files, sockets, clocks, tasks or other programs, \
-                which {name} doesn't have yet"
+        self.check(|| target.begin(size))
+    }
+
+    /// Refuse a program that needs a part of the library for another target.
+    fn supported(&self) -> Result<()> {
+        let modules = self.target.modules.iter().enumerate();
+        let mut used = modules.filter(|&(i, _)| self.library >> i & 1 != 0);
+        used.find(|(_, m)| m.missing).map_or(Ok(()), |(_, m)| {
+            let (part, target) = (m.name, self.target.name);
+            Err(format!(
+                "this program needs the library's `{part}`, which {target} doesn't have yet"
             )
-            .into());
-        }
-        Ok(emitter)
+            .into())
+        })
     }
 
     /// Check the program and emit its functions.
@@ -136,7 +156,7 @@ impl<'a> Package<'a> {
                 {
                     let name = pair[1].text(&file.source);
                     let field = HOST_FIELDS.iter().find(|f| f.0 == name);
-                    library |= field.map_or(0, |f| MODULES[f.1].needs);
+                    library |= field.map_or(0, |f| self.target.modules[f.1].needs);
                 }
             }
         }
@@ -145,6 +165,7 @@ impl<'a> Package<'a> {
 
     fn build<E: Emitter>(&self, begin: &impl Fn() -> E) -> Result<E> {
         let (signatures, all);
+        self.supported()?;
         let mut files = self.index()?;
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
@@ -182,7 +203,7 @@ impl<'a> Package<'a> {
         let sources = files.iter().enumerate().map(|(id, index)| {
             let imports = self.imports.iter().filter(|i| i.0 == id);
             let library = self.library_imports.iter().filter(|i| i.0 == id);
-            let library = library.map(|i| (i.1.map_or("", |m| MODULES[m].name), i.2));
+            let library = library.map(|i| (i.1.map_or("", |m| self.target.modules[m].name), i.2));
             infer::File::new(
                 index,
                 imports.map(|i| (i.1, i.3)).collect(),
@@ -366,7 +387,7 @@ impl<'a> Package<'a> {
                 return Err(Diagnostic::new(message).at(&file, item.exported.0));
             };
             if let Some(module) = module {
-                self.library |= MODULES[module].needs;
+                self.library |= self.target.modules[module].needs;
             }
             self.library_imports.push((id, module, item));
         }
@@ -387,7 +408,7 @@ impl<'a> Package<'a> {
             if !name.starts_with(char::is_uppercase) {
                 continue;
             }
-            let sets = module.map_or(&[][..], |m| MODULES[m].sets);
+            let sets = module.map_or(&[][..], |m| self.target.modules[m].sets);
             let open = item.constructors || sets.contains(&name);
             prelude
                 .to_mut()
@@ -468,7 +489,7 @@ impl<'a> Package<'a> {
 
     /// The library definitions that the files can reach.
     fn reach(&self) -> Reach {
-        let mut reach = Reach::new(self.library);
+        let mut reach = Reach::new(self.target, self.library);
         for file in &self.files {
             reach.names(&file.source, &file.tokens);
         }
@@ -489,12 +510,12 @@ impl<'a> Package<'a> {
         let reach = (self.library != 0).then(|| self.reach());
         let mut remaining = self.library;
         while remaining != 0 {
-            let module = &MODULES[crate::wide(remaining.trailing_zeros())];
+            let module = &self.target.modules[crate::wide(remaining.trailing_zeros())];
             remaining &= remaining - 1;
             let mut used = Cow::Borrowed(&prelude);
             for &(from, name, local, open) in module.imports {
                 if name.starts_with(char::is_uppercase) {
-                    let open = open || MODULES[from].sets.contains(&name);
+                    let open = open || self.target.modules[from].sets.contains(&name);
                     let from = self.packed(&scopes, Some(from));
                     used.to_mut().import(from, name, local, open);
                 }
@@ -721,7 +742,7 @@ fn add_record_shapes_and_library_types_in_one_run() {
     )";
     let trig = include_str!("../tests/programs/numbers/trigonometry.fn");
     for text in [source, trig] {
-        let package = load("test.fn", text).unwrap();
+        let package = load("x86_64-linux", "test.fn", text).unwrap();
         let files = package.index().unwrap();
         check(&files, &mut crate::verify::Program::default())
             .0
@@ -740,7 +761,7 @@ fn keep_error_fields_when_a_pattern_reads_them() {
         "if read(1) is Error(Late(n)) then n else 0",
     );
     for (text, fields) in [(source, false), (reading.as_str(), true)] {
-        let package = load("test.fn", text).unwrap();
+        let package = load("x86_64-linux", "test.fn", text).unwrap();
         let files = package.index().unwrap();
         assert_eq!(entry(&files).union, fields);
         check(&files, &mut crate::verify::Program::default())
@@ -760,7 +781,7 @@ fn validate_unused_syntax_before_emitting() {
 #[test]
 fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let source = "first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
-    let package = load("test.fn", source).unwrap();
+    let package = load("x86_64-linux", "test.fn", source).unwrap();
     assert!(package.files[0].parsed.is_none());
     let original = package.files[0].tokens.as_ptr();
     let files = package.index().unwrap();
@@ -820,7 +841,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   keep([x, *xs], f) if f(x) then [x, *keep(xs, f)] else keep(xs, f)
                   unused(x) -> missing(x)
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
-    let package = load("test.fn", source).unwrap();
+    let package = load("x86_64-linux", "test.fn", source).unwrap();
     let files = package.index().unwrap();
     let file = &entry(&files);
     let deferred = file.unchecked;
@@ -865,7 +886,7 @@ fn reject_bad_literals_in_deferred_bodies() {
 #[test]
 fn interleaved_directives_still_use_the_full_grammar() {
     let source = "f(x) -> x export {f} main!(h) -> h.exit!(1)";
-    let package = load("test.fn", source).unwrap();
+    let package = load("x86_64-linux", "test.fn", source).unwrap();
     assert!(package.files[0].parsed.is_some());
     build(source).unwrap();
     assert!(build("export {f f(x) -> x main!(h) -> h.exit!(1)").is_err());
@@ -877,7 +898,7 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   ignore(_, x) -> x
                   run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| run(z), run(3))))";
-    let package = load("test.fn", source).unwrap();
+    let package = load("x86_64-linux", "test.fn", source).unwrap();
     let files = package.index().unwrap();
     assert_eq!(entry(&files).unchecked, 4);
     assert_eq!(entry(&files).defs.len(), 7);

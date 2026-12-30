@@ -79,8 +79,8 @@ COMPILER=target/release/faun FAUN_BLESS=1 cargo test --release -p faun-tiny-cli 
 [fuzz.py](fuzz.py) compares random programs with the full compiler.
 
 With QEMU, Linux on x86-64 can also run what the arm64 target builds. The
-programs for macOS have the same code, apart from system calls. The tests skip the
-programs in [tests/programs/system](tests/programs/system) for these targets.
+programs for macOS have the same code, apart from system calls. QEMU 8
+lacks the system call that opens files, so the tests skip the programs that use it.
 
 ```sh
 TARGET=aarch64-linux RUNNER=qemu-aarch64 cargo test --release -p faun-tiny-cli --test programs

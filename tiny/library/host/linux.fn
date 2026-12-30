@@ -1,0 +1,245 @@
+# The part of `system` that only Linux has.
+
+# The size of what one call writes. Linux itself writes only a part of a very long list.
+longest : List(U8) -> U64
+longest(bytes) -> size_of(bytes)
+
+# Waits until one of the descriptors in the list is ready, which the call notes there.
+wait_for! : (List(U8), U64, Nat) => Nat
+wait_for!(polled, count, milliseconds) -> (
+  answer =
+    if milliseconds == forever then
+      system_call!(sys_poll, polled, count, U64.zero, U64.zero)
+    else system_call!(
+      sys_poll, polled, count, time_of(milliseconds * 1000000), U64.zero
+    )
+  answer.to_nat()
+)
+
+# Opens a path beneath the working directory.
+open! : (List(U8), Nat, Nat) => Nat
+open!(path, flags, mode) ->
+  open_from!(working_directory, path, flags, mode)
+
+# What a call takes for the working directory instead of a descriptor.
+working_directory : U64
+working_directory = 18446744073709551516
+
+# `openat2` with `RESOLVE_BENEATH`, which rejects a path that leaves the directory
+# by `..`, from the root or through a link.
+open_from! : (U64, List(U8), Nat, Nat) => Nat
+open_from!(folder, path, flags, mode) -> (
+  how = [own_flags(flags), mode, 8].flat_map(|word| bytes_of(U64.wrap(word)))
+  system_call!(sys_openat2, folder, path, how, U64.wrap(24)).to_nat()
+)
+
+# The library has the flags and structures of x86-64. On arm64 `O_DIRECTORY` and
+# `O_NOFOLLOW` are two bits lower.
+own_flags : Nat -> Nat
+own_flags(flags) -> (
+  moved = flags & 196608
+  flags - moved + (moved >> sys_flag_shift)
+)
+
+# Puts the mode of a `struct stat` at byte 24.
+with_mode : List(U8) -> List(U8)
+with_mode(status) ->
+  if sys_mode_at == 24 then status
+  else status.keep(24).concat(status.slice(sys_mode_at, 4)).concat(status.drop(28))
+
+random! : (List(U8), Nat) => (List(U8), Nat)
+random!(bytes, room) ->
+  answered!(system_read!(bytes, room, sys_getrandom, here, U64.wrap(room), U64.zero))
+
+# The nanoseconds of a clock.
+clock! : Nat => U64
+clock!(clock) -> (
+  time = system_fill!([], 16, sys_clock_gettime, U64.wrap(clock), here)
+  U64.wrap(number_at(time, 0, 8) * 1000000000 + number_at(time, 8, 8))
+)
+
+# Sleeps until the clock reads the time.
+sleep! : (Nat, U64) => Nat
+sleep!(clock, until) -> system_call!(
+  sys_clock_nanosleep, U64.wrap(clock), U64.wrap(1), time_of(until.to_nat()), U64.zero
+).to_nat()
+
+socket! : (Nat, Nat, Nat) => Nat
+socket!(family, kind, protocol) ->
+  system_call!(sys_socket, U64.wrap(family), U64.wrap(kind), U64.wrap(protocol)).to_nat()
+
+watch! : (Handle, Nat, Nat, List(U8)) => Nat
+watch!(Handle(poller), change, file, event) ->
+  system_call!(sys_epoll_ctl, poller, U64.wrap(change), U64.wrap(file), own_event(event)).to_nat()
+
+# A `struct epoll_event` has twelve bytes on x86-64. Other machines have four unused ones
+# before its key.
+own_event : List(U8) -> List(U8)
+own_event(event) ->
+  if sys_event_size == 12 then event
+  else event.keep(4).concat([0, 0, 0, 0]).concat(event.drop(4))
+
+# At most 64 events, each twelve bytes long.
+events! : (Handle, Nat, Nat) => (List(U8), Nat)
+events!(Handle(poller), nanoseconds, _) -> events_in!(system_fill!(
+  [], 64 * sys_event_size, sys_epoll_pwait2, poller, here, U64.wrap(64), time_of(nanoseconds),
+  U64.zero, U64.zero,
+))
+
+events_by_milliseconds! : (Handle, Nat, Nat) => (List(U8), Nat)
+events_by_milliseconds!(Handle(poller), milliseconds, _) -> events_in!(system_fill!(
+  [], 64 * sys_event_size, sys_epoll_pwait, poller, here, U64.wrap(64),
+  U64.wrap(milliseconds), U64.zero, U64.zero,
+))
+
+events_in! : List(U8) => (List(U8), Nat)
+events_in!(bytes) -> (
+  (bytes, count) = answered!(bytes)
+  if is_error(count) then ([], count)
+  else (library_events(bytes, count), count * 12)
+)
+
+library_events : (List(U8), Nat) -> List(U8)
+library_events(bytes, count) ->
+  if sys_event_size == 12 then bytes.keep(count * 12)
+  else List.range(count).flat_map(|at|
+    bytes.slice(at * sys_event_size, 4).concat(bytes.slice(at * sys_event_size + 8, 8))
+  )
+
+signal_mask! : (Nat, List(U8)) => Nat
+signal_mask!(change, signals) -> system_call!(
+  sys_rt_sigprocmask, U64.wrap(change), signals, U64.zero, size_of(signals)
+).to_nat()
+
+signal_fd! : (Nat, List(U8), Nat) => Nat
+signal_fd!(file, signals, flags) -> system_call!(
+  sys_signalfd, U64.wrap(file), signals, size_of(signals), U64.wrap(flags)
+).to_nat()
+
+open_pipe! : (Nat, Nat) => (List(U8), Nat)
+open_pipe!(flags, room) ->
+  filled!(system_fill!([], room, sys_pipe2, here, U64.wrap(flags)), room)
+
+# Creates a file in memory, which closes in any program that this one starts.
+memory_file! : List(U8) => Nat
+memory_file!(name) -> system_call!(sys_memfd_create, name, U64.wrap(1)).to_nat()
+
+open_null! : {} => Nat
+open_null!(_) -> system_call!(
+  sys_openat, working_directory, "/dev/null".to_utf8().append(0), U64.wrap(524290)
+).to_nat()
+
+# Checks a path by the rights that the program has, and not by those of who ran it.
+probe! : List(U8) => Nat
+probe!(path) ->
+  system_call!(sys_faccessat2, working_directory, path, U64.wrap(1), U64.wrap(512)).to_nat()
+
+# Waits until the first of four descriptors can be written or another one read. Those
+# past any descriptor are passed over.
+poll_any! : (Nat, Nat, Nat, Nat, Nat) => Nat
+poll_any!(written, first, second, third, milliseconds) -> (
+  polled = [(written, 4), (first, 1), (second, 1), (third, 1)]
+    .flat_map(|(file, ways)| bytes_of((U64.wrap(file) & 4294967295) | (ways << 32)))
+  answer = wait_for!(polled, 4, milliseconds)
+  if is_error(answer) then answer
+  else [30, 22, 14, 6].fold(0, |ready, at| ready * 65536 + number_at(polled, at, 2))
+)
+
+# Starts a program in a copy of this one, which shares nothing with it. A pipe that
+# closes once the program starts tells of any error before that.
+start_program! : (List(U8), List(U64), Nat, Nat, Nat, Nat, Nat) => (List(U8), Nat)
+start_program!(strings, places, arguments, input, output, errors, _) -> (
+  (pipe, opened) = open_pipe!(524288, 8)
+  if is_error(opened) return ([], opened)
+  (from, to) = (U32.wrap(number_at(pipe, 0, 4)), U32.wrap(number_at(pipe, 4, 4)))
+  # `CLONE_PIDFD | SIGCHLD`, with a handle of the copy as its answer here.
+  (handle, copy) = answered!(
+    system_fill!([], 4, sys_clone, U64.wrap(4113), U64.zero, here, U64.zero, U64.zero)
+  )
+  if copy == 0 then become!(strings, places, arguments, [input, output, errors], to)
+  else {}
+  _ = system_call!(sys_close, to)
+  if is_error(copy) then (
+    _ = system_call!(sys_close, from)
+    ([], copy)
+  )
+  else (
+    (error, _) = read_file!(from, [], 8)
+    _ = system_call!(sys_close, from)
+    process = number_at(handle, 0, 4)
+    if error.is_empty() then ([], process) else (
+      _ = system_call!(sys_wait4, U64.wrap(copy), U64.zero, U64.zero, U64.zero)
+      _ = system_call!(sys_close, U64.wrap(process))
+      ([], number_at(error, 0, 8))
+    )
+  )
+)
+
+# Becomes the program, or writes why not to the pipe and ends.
+become! : (List(U8), List(U64), Nat, List(Nat), U32) => {}
+become!(strings, places, arguments, streams, pipe) -> (
+  # The pipe has to be above the standard streams.
+  pipe = U32.wrap(system_call!(sys_fcntl, pipe, U64.wrap(1030), U64.wrap(3)).to_nat())
+  _ = write_file!(pipe, bytes_of(U64.wrap(failure!(strings, places, arguments, streams))))
+  exit!(127)
+)
+
+# Returns why the program did not start.
+failure! : (List(U8), List(U64), Nat, List(Nat)) => Nat
+failure!(strings, places, arguments, streams) -> (
+  # The program must not ignore `SIGPIPE` or hold back signals because this one does.
+  zeros = List.repeat(0, 32)
+  _ = system_call!(sys_sigaction, U64.wrap(13), zeros, U64.zero, U64.wrap(8))
+  _ = system_call!(sys_rt_sigprocmask, U64.wrap(2), zeros, U64.zero, U64.wrap(8))
+  moved = List.range(3).try_each!(|number| (
+    from = streams.get(number).ok_or(number)
+    copy =
+      if from == number then 0
+      else system_call!(sys_dup3, U64.wrap(from), U64.wrap(number), U64.zero).to_nat()
+    if is_error(copy) then Error(copy) else Ok({})
+  ))
+  if moved is Error(error) return error
+  size = (strings.size() + 7) / 8 * 8
+  start = allocate!(size + 8 * places.size())
+  if is_error(start) return start
+  store_bytes!(U64.wrap(start), strings)
+  addresses = places.map(|place|
+    if place.to_nat() == 18446744073709551615 then U64.zero else U64.wrap(start) + place
+  )
+  List.range(places.size()).each!(|at|
+    store!(U64.wrap(start + size + at * 8), addresses.get(at).ok_or(U64.zero))
+  )
+  directory = addresses.get(1).ok_or(U64.zero)
+  entered = if directory == U64.zero then 0 else system_call!(sys_chdir, directory).to_nat()
+  if is_error(entered) return entered
+  # What this program opened closes itself. Have what it was started with do so too.
+  _ = system_call!(sys_close_range, U64.wrap(3), U64.wrap(4294967295), U64.wrap(4))
+  first = start + size + 16
+  system_call!(
+    sys_execve,
+    addresses.get(0).ok_or(U64.zero),
+    U64.wrap(first),
+    U64.wrap(first + 8 * (arguments + 1)),
+  ).to_nat()
+)
+
+# Passes the address of some memory, which is freed when the function returns.
+with_memory! : (Nat, Nat => Nat) => Nat
+with_memory!(size, use!) -> (
+  start = allocate!(size)
+  if is_error(start) return start
+  result = use!(start)
+  _ = system_call!(sys_munmap, U64.wrap(start), U64.wrap(size))
+  result
+)
+
+allocate! : Nat => Nat
+allocate!(size) -> system_call!(
+  sys_mmap, U64.zero, U64.wrap(size), U64.wrap(3), U64.wrap(34), U64.zero - 1, U64.zero
+).to_nat()
+
+# Stores bytes from an address on, and zeros up to the end of the last word.
+store_bytes! : (U64, List(U8)) => {}
+store_bytes!(start, bytes) -> List.range((bytes.size() + 7) / 8).each!(|at|
+  store!(start + U64.wrap(at * 8), U64.wrap(number_at(bytes, at * 8, 8)))
+)

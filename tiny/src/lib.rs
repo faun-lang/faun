@@ -76,7 +76,7 @@ pub fn compile(
     path: &str,
     text: &str,
 ) -> Result<Box<dyn Emitter>, Diagnostic> {
-    modules::load(path, text)?.compile(target)
+    modules::load(target.name(), path, text)?.compile(target)
 }
 
 #[cfg(test)]

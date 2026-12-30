@@ -26,7 +26,7 @@ pub(super) struct Program {
 }
 
 pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
-    modules::load(name, text)?.check(Program::default)
+    modules::load("x86_64-linux", name, text)?.check(Program::default)
 }
 
 impl Emitter for Program {

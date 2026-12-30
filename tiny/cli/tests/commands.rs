@@ -104,12 +104,6 @@ main!(h) -> (
 )
 "#,
     );
-    let (status, _, error) = folder.run(&["build", "--target", "aarch64-linux", "main.fn"]);
-    assert_eq!(status, 1);
-    assert!(error.contains("this program uses files"), "{error}");
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return;
-    }
     folder.write("é", &format!("{}\r\nlast", "x".repeat(8191)));
     let (status, lines, _) = folder.run(&["run", "main.fn", "é"]);
     assert_eq!((status, lines.as_str()), (0, "2\n"));
@@ -121,6 +115,24 @@ main!(h) -> (
     assert_eq!(folder.run(&["run", "main.fn", "../files/é"]).0, 3);
     fs::write(folder.0.join("bad"), [0xff]).unwrap();
     assert_eq!(folder.run(&["run", "main.fn", "bad"]).0, 4);
+}
+
+#[test]
+fn a_target_refuses_what_its_library_lacks() {
+    let folder = Folder::new("lacking");
+    folder.write(
+        "main.fn",
+        r#"main!(h) -> (
+  h.directories.open!("a") is Ok(_) else return h.exit!(1)
+  h.exit!(0)
+)
+"#,
+    );
+    let build = |target| folder.run(&["build", "--target", target, "main.fn"]);
+    assert_eq!(build("aarch64-linux").0, 0);
+    let (status, _, error) = build("aarch64-macos");
+    assert_eq!(status, 1);
+    assert!(error.contains("the library's `directories`"), "{error}");
 }
 
 #[test]

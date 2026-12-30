@@ -1,0 +1,16 @@
+# In place of the library's module for windows, which these programs don't have yet.
+
+import system {Handle}
+
+export {Waker}
+
+Waker : [Waker(Handle)].(
+  open! : Handle => Waker
+  open!(watcher) -> Waker(watcher)
+
+  wait! : (Waker, Nat) => Bool
+  wait!(_, _) -> False
+
+  close! : Waker => {}
+  close!(_) -> {}
+)

@@ -1,0 +1,37 @@
+import faun {close_after!}
+import faun.host {Directory, Files, Host, OutputMode.*}
+
+main!(host) -> (
+  written!(host.files) is Ok(_) else return host.exit!(1)
+  host.directories.open!(".") is Ok(directory) else return host.exit!(2)
+  shown!(host, directory)
+  directory.close!() is Ok(_) else return host.exit!(3)
+  file = opened!(host, "one")
+  above = opened!(host, "..")
+  host.println!("${file} ${above}")
+  host.exit!(0)
+)
+
+opened! : (Host, Str) => Str
+opened!(host, name) -> host.directories.open!(name) is (
+  Ok(directory) then (
+    _ = directory.close!()
+    "opened"
+  )
+  Error(error) then "${error}"
+)
+
+written! : Files => Result({}, _)
+written!(files) -> (
+  file = files.open_output!("one", Overwrite)?
+  close_after!(file, |output| output.write!("four".to_utf8()))
+)
+
+shown! : (Host, Directory) => {}
+shown!(host, directory) -> (
+  one = directory.inspect!("one")
+  missing = directory.inspect!("missing").map(|_| {})
+  host.println!("${one} ${missing}")
+  names = directory.entries!().map(|all| all.keep_if(|e| e.name == "one"))
+  host.println!("${names}")
+)
