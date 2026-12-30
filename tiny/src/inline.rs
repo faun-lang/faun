@@ -254,7 +254,7 @@ impl Functions {
         };
         let entry = &mut self.table[id];
         let keep = entry.keep(body, id, f.state != State::Open);
-        let signature = if keep && entry.state != State::Small {
+        let signature = if keep {
             let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
             self.shapes.find(body, id, unpack)
         } else {
@@ -287,6 +287,10 @@ impl Functions {
         // A new signature may have moved the parameters around.
         if !signature.is_empty() {
             entry.large = u64::MAX;
+            // A copy would still call itself with the old arguments and results.
+            if entry.recursive {
+                entry.state = State::Done;
+            }
         }
         let f = if inlines {
             std::mem::swap(&mut out.ssa, &mut self.spare);
