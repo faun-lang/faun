@@ -418,8 +418,11 @@ impl<'a> Index<'a> {
 
     /// The type of a set of errors that isn't in a result.
     fn standalone(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
-        self.error_set(tree, id)?;
-        self.set_type(tree, id)
+        let set = self.error_set(tree, id)?;
+        if let Some(t) = self.set_type(tree, id) {
+            return Some(t);
+        }
+        Some(Type::Data(self.plain_set(set)?.try_into().ok()?))
     }
 
     fn result(&mut self, tree: &Tree, args: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Type> {

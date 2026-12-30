@@ -223,6 +223,10 @@ impl<'a> Front<'a, '_> {
     /// Store a value in the same way as another of type `expected`.
     pub(super) fn like(&mut self, value: Value, expected: Ty) -> Option<Value> {
         if value.1 == FAILED {
+            let union = self.types.root(expected);
+            if self.is_union(union) && self.is_error(value) {
+                return self.widened(value.0, union);
+            }
             let t = if self.is_result(expected) {
                 self.types.root(expected)
             } else {
@@ -528,6 +532,10 @@ impl<'a> Front<'a, '_> {
                 None => self.written_error(next)?,
             };
             self.end_args()?;
+            let union = self.types.root(error.1);
+            if wanted.is_none() && self.types.template(expected) == RESULT && self.is_union(union) {
+                return self.narrowed(error.0, union);
+            }
             if error.1 == FAILED {
                 return self.with_fields_kept(error, expected);
             }
@@ -973,6 +981,33 @@ impl<'a> Front<'a, '_> {
         }
         self.set_errors(value?, Some(all));
         Some((value?, union))
+    }
+
+    /// A result that holds the number of an error, which has the type of a set whose
+    /// errors can have fields.
+    fn narrowed(&mut self, error: Val, union: Ty) -> Option<Value> {
+        let Some(errors) = self.union_errors((error, union)) else {
+            return self
+                .types
+                .fail("the errors of this result need a signature");
+        };
+        let mut value = None;
+        for c in self.constructors(union) {
+            if self.one_of(c.name).is_none_or(|e| errors & e == 0) {
+                continue;
+            }
+            c.fields.is_empty().then_some(())?;
+            let code = self.ssa.int(self.error_code(c.name));
+            value = Some(match value {
+                None => code,
+                Some(other) => {
+                    let test = self.has_tag(error, c);
+                    self.ssa.select(test, code, other, FAILED)
+                }
+            });
+        }
+        self.set_errors(value?, Some(errors));
+        Some((value?, FAILED))
     }
 
     /// The type of errors that the current function returns, if some have fields.

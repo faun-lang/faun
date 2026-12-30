@@ -910,6 +910,27 @@ impl<'a> Index<'a> {
         };
         let tags = &tree[constructors];
         tags.iter().any(|c| !c.fields.is_empty()).then_some(())?;
+        let mut all = Vec::with_capacity(tags.len());
+        for tag in tags {
+            let fields = tree[tag.fields].iter();
+            let fields = fields.map(|&t| self.schema(tree, t, ast::Run::default()));
+            let fields = fields.collect::<Option<_>>()?;
+            all.push((tag.name.text(self.source), fields));
+        }
+        self.union_of(all)
+    }
+
+    /// The type of values such as `Fast` in `[Fast, Slow]`, which only have names. They
+    /// can be errors as well.
+    fn plain_set(&mut self, set: u32) -> Option<Ty> {
+        let set = self.error_sets[wide(set)].iter();
+        let all = set.map(|&(name, fields)| (fields == 0).then_some((name, vec![])));
+        let all = all.collect::<Option<_>>()?;
+        self.error_values = true;
+        self.union_of(all)
+    }
+
+    fn union_of(&mut self, tags: Vec<(&'a str, Vec<Ty>)>) -> Option<Ty> {
         if self.union.is_none() {
             self.union = Some(if self.prelude.separate {
                 self.layout(ERROR.to_vec(), true)?
@@ -923,11 +944,7 @@ impl<'a> Index<'a> {
         } else {
             0
         };
-        for tag in tags {
-            let name = tag.name.text(self.source);
-            let fields = tree[tag.fields].iter();
-            let fields = fields.map(|&t| self.schema(tree, t, ast::Run::default()));
-            let fields = fields.collect::<Option<Vec<_>>>()?;
+        for (name, fields) in tags {
             let known = self.constructors.iter().filter(|c| c.ty == ty);
             if let Some(c) = known.clone().find(|c| c.name == name) {
                 self.same_fields(&self.signatures, &c.fields, &fields)
