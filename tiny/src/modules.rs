@@ -1,9 +1,9 @@
 //! Load each sibling once, and index it after the files that it imports.
 use crate::{
     Diagnostic, Emitter, Target,
-    check::{RECORD, Ty},
+    check::{RECORD, TUPLES, Ty},
     front,
-    index::{Index, Prelude, SCHEMA, index},
+    index::{Index, Prelude, index},
     infer::{self, Signatures},
     standard::{EXPORTS, MODULES, module},
 };
@@ -11,7 +11,7 @@ use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
 use faun_syntax::ast::{self, Export, Exposure, Imported, Item, Name};
 use faun_syntax::lex::{self, Kind, Token};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::{
     borrow::Cow,
     fs,
@@ -83,58 +83,65 @@ impl<'a> Package<'a> {
     pub(super) fn compile(self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
         // The main file is the last one.
         let size = self.files.last().map_or(0, |f| f.source.len());
-        let mut emitter = target.begin(size);
-        self.check(&mut *emitter)?;
-        Ok(emitter)
+        self.check(|| target.begin(size))
     }
 
     /// Check the program and emit its functions.
-    pub(super) fn check(&self, emitter: &mut dyn Emitter) -> Result<()> {
-        let files = self.index(None)?;
-        let own = &files[files.len() - self.files.len()..];
-        let open: Vec<_> = own.iter().map(Index::need_callers).collect();
-        if files.iter().any(Index::lacks_signature) {
-            drop(files);
-            let modules = self.parse()?;
-            let signatures = self.infer(&modules, &open, infer::signatures)?;
-            return check(&self.index(Some((&modules, &signatures)))?, emitter);
+    pub(super) fn check<E: Emitter>(&self, begin: impl Fn() -> E) -> Result<E> {
+        let (signatures, all);
+        let mut files = self.index()?;
+        let first = files.len() - self.files.len();
+        let own = &mut files[first..];
+        if own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
+            signatures = self.infer(own, false)?;
+            sign(own, &signatures);
         }
-        if open.iter().any(|o| !o.is_empty()) {
-            self.infer(&self.parse()?, &open, infer::check)?;
+        let mut emitter = begin();
+        let (result, mixed) = check(&files, &mut emitter);
+        if !mixed {
+            return result.map(|()| emitter);
         }
-        check(&files, emitter)
+        // Two calls share a number whose type only one of them decides.
+        let own = &mut files[first..];
+        all = self.infer(own, true)?;
+        sign(own, &all);
+        let mut emitter = begin();
+        let (retried, mixed) = check(&files, &mut emitter);
+        if retried.is_ok() && mixed {
+            return Err("two calls of a function need numbers of different types".into());
+        }
+        // The first error is about the program as it was written.
+        if retried.is_err() {
+            result?;
+        }
+        retried.map(|()| emitter)
     }
 
-    /// Parse whole files, which the inference of signatures needs.
-    fn parse(&self) -> Result<Vec<ast::Module>> {
-        let files = self.files.iter().zip(&self.paths);
-        let parsed = files.map(|(file, path)| {
-            faun_syntax::parse(&file.source).map_err(|e| diagnostic(path, &file.source, e))
-        });
-        parsed.collect()
-    }
-
-    fn infer<'s, T>(
-        &'s self,
-        modules: &'s [ast::Module],
-        open: &'s [FxHashSet<u32>],
-        with: fn(&[infer::File<'s>]) -> std::result::Result<T, infer::Error>,
-    ) -> Result<T> {
-        let files = self.files.iter().zip(modules).enumerate();
-        let files = files.map(|(id, (file, module))| {
+    /// Infer the signatures that are missing, and check the functions that the code
+    /// generator can't check without a caller. With `all`, also infer the type of
+    /// each number.
+    fn infer(&self, files: &[Index<'_>], all: bool) -> Result<Signatures> {
+        let sources = files.iter().enumerate().map(|(id, index)| {
             let imports = self.imports.iter().filter(|i| i.0 == id);
             let library = self.library_imports.iter().filter(|i| i.0 == id);
-            infer::File {
-                source: &file.source,
-                module,
-                open: &open[id],
-                imports: imports.map(|i| (i.1, i.3)).collect(),
-                library: library
-                    .map(|i| (i.1.map_or("", |m| MODULES[m].name), i.2))
-                    .collect(),
-            }
+            let library = library.map(|i| (i.1.map_or("", |m| MODULES[m].name), i.2));
+            infer::File::new(
+                index,
+                imports.map(|i| (i.1, i.3)).collect(),
+                library.collect(),
+            )
         });
-        with(&files.collect::<Vec<_>>()).map_err(|(file, at, message)| {
+        let sources: Option<Vec<_>> = sources.collect();
+        let sources = sources.as_deref();
+        let found =
+            sources.map_or_else(|| Ok(Signatures::default()), |s| infer::signatures(s, all));
+        found.map_err(|(file, at, message)| {
+            // A syntax error can cause others.
+            for (file, path) in self.files.iter().zip(&self.paths) {
+                if let Err(errors) = faun_syntax::parse(&file.source) {
+                    return diagnostic(path, &file.source, errors);
+                }
+            }
             let source = source(&self.paths[file], &self.files[file].source);
             Diagnostic::new(message).at(&source, at)
         })
@@ -422,12 +429,8 @@ impl<'a> Package<'a> {
         Ok((scopes, prelude, next))
     }
 
-    /// Index the files, with the signatures that inference found for some
-    /// functions.
-    pub(super) fn index<'s>(
-        &'s self,
-        inferred: Option<(&'s [ast::Module], &'s Signatures<'s>)>,
-    ) -> Result<Vec<Index<'s>>> {
+    /// Index the library and the files.
+    pub(super) fn index(&self) -> Result<Vec<Index<'_>>> {
         let shares = self.files.len() > 1;
         let (mut scopes, mut prelude, mut next) = self.library()?;
         let first = scopes.len();
@@ -437,23 +440,13 @@ impl<'a> Package<'a> {
             }
         }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
-            let mut used = self.prelude(id, &scopes, &prelude)?;
-            for t in inferred.iter().flat_map(|i| &i.1.types) {
-                if t.0 == id {
-                    used.to_mut().share(&scopes[first + t.1], t.2, &t.3);
-                }
-            }
+            let used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
-            let parsed = inferred.map_or(file.parsed.as_deref(), |i| Some(&i.0[id]));
-            let signatures = inferred.map(|i| (id, i.1));
-            let scope = index(path, &file.source, tokens, parsed, next, &used, signatures)?;
+            let parsed = file.parsed.as_deref();
+            let scope = index(path, &file.source, tokens, parsed, next, &used)?;
             next = scope.end();
             if shares {
-                let plain =
-                    |fields: &[(&str, Ty)]| fields.iter().all(|f| !f.0.is_empty() && f.1 < SCHEMA);
-                let records = scope.layouts().filter(|l| plain(l.1));
-                let records = records.map(|(t, fields)| (t, fields.to_vec()));
-                prelude.records.extend(records);
+                prelude.records.extend(scope.shared_records());
             }
             scopes.push(scope);
         }
@@ -521,14 +514,48 @@ impl<'a> Package<'a> {
     }
 }
 
+/// Add the signatures that inference found.
+fn sign<'a>(files: &mut [Index<'a>], signatures: &'a Signatures) {
+    for file in &mut *files {
+        file.error_bits.take();
+    }
+    for (id, at, ty) in &signatures.numbers {
+        files[*id].numbers.insert(*at, ty);
+    }
+    for &(id, def) in &signatures.varied {
+        files[id].varied.insert(def);
+    }
+    for &(id, from, ref name, ref local) in &signatures.types {
+        // A file follows those that it can have types from.
+        let (before, rest) = files.split_at_mut(id);
+        rest[0].adopt(&before[from], name, local);
+    }
+    // The same fields are the same type in every file.
+    let shares = files.len() > 1;
+    let records = files.iter().filter(|_| shares);
+    let mut records: Vec<_> = records.flat_map(Index::shared_records).collect();
+    for (id, def, text) in &signatures.all {
+        let limit = files.get(id + 1).map_or(TUPLES, |f| f.record_base);
+        let file = &mut files[*id];
+        std::mem::swap(&mut file.prelude.records, &mut records);
+        file.sign_inferred(*def, text, limit);
+        std::mem::swap(&mut file.prelude.records, &mut records);
+        if shares {
+            records.extend(file.shared_records());
+        }
+    }
+}
+
 /// The file that declares `main!`. It follows all the others.
 pub(super) const fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
     files.last().expect("a main file")
 }
 
 /// Emit every function that the program reaches, and check the syntax of the rest.
-pub(super) fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> Result<()> {
-    validate(files, front::check(files, emitter))
+/// Also return whether calls with numbers of different types can share a function.
+fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> (Result<()>, bool) {
+    let (result, mixed) = front::check(files, emitter);
+    (validate(files, result), mixed)
 }
 
 // Check any syntax the checker did not reach, including after a type error.
@@ -583,8 +610,10 @@ fn add_record_shapes_and_library_types_in_one_run() {
     let trig = include_str!("../tests/programs/numbers/trigonometry.fn");
     for text in [source, trig] {
         let package = load("test.fn", text).unwrap();
-        let files = package.index(None).unwrap();
-        check(&files, &mut crate::verify::Program::default()).unwrap();
+        let files = package.index().unwrap();
+        check(&files, &mut crate::verify::Program::default())
+            .0
+            .unwrap();
     }
 }
 
@@ -600,9 +629,11 @@ fn keep_error_fields_when_a_pattern_reads_them() {
     );
     for (text, fields) in [(source, false), (reading.as_str(), true)] {
         let package = load("test.fn", text).unwrap();
-        let files = package.index(None).unwrap();
+        let files = package.index().unwrap();
         assert_eq!(entry(&files).union.is_some(), fields);
-        check(&files, &mut crate::verify::Program::default()).unwrap();
+        check(&files, &mut crate::verify::Program::default())
+            .0
+            .unwrap();
     }
 }
 
@@ -620,7 +651,7 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let package = load("test.fn", source).unwrap();
     assert!(package.files[0].parsed.is_none());
     let original = package.files[0].tokens.as_ptr();
-    let files = package.index(None).unwrap();
+    let files = package.index().unwrap();
     assert_eq!(entry(&files).tokens.as_ptr(), original);
     assert_eq!(entry(&files).defs.len(), 2);
 }
@@ -678,7 +709,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   unused(x) -> missing(x)
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
     let package = load("test.fn", source).unwrap();
-    let files = package.index(None).unwrap();
+    let files = package.index().unwrap();
     let file = &entry(&files);
     let deferred = file.unchecked;
     assert_eq!(deferred, 7);
@@ -735,7 +766,7 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| run(z), run(3))))";
     let package = load("test.fn", source).unwrap();
-    let files = package.index(None).unwrap();
+    let files = package.index().unwrap();
     assert_eq!(entry(&files).unchecked, 4);
     assert_eq!(entry(&files).defs.len(), 7);
     build(source).unwrap();

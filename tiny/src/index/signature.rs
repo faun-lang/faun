@@ -67,6 +67,19 @@ impl Signature<'_> {
         all.any(|t| matches!(t, Type::Applied(..) | Type::List(_)))
     }
 
+    /// Whether a type has the variable `name` in it.
+    pub(crate) fn uses(&self, t: Type, name: u16) -> bool {
+        match t {
+            Type::Variable(v, _) => v == name,
+            Type::List(at) => self.uses(self.inner(at), name),
+            Type::Applied(at, n) => {
+                let (_, args) = self.applied(at, n);
+                args.iter().any(|&t| self.uses(t, name))
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn applied(&self, start: u32, count: u16) -> (Ty, &[Type]) {
         applied(self.types, start, count)
     }
@@ -780,6 +793,19 @@ impl<'a> Index<'a> {
         let left = |t: &Type| matches!(t, Type::Callback(..) | Type::Record);
         let mut args = self.signatures[start..].iter().take(def.arity());
         def.patterns |= u8::from(variables || args.any(left)) * super::NEEDS_CALLER;
+    }
+
+    /// Let a body use the type variables of a signature that has no `where`.
+    pub(super) fn name_variables(&mut self, start: u32, names: Vec<&'a str>) {
+        if !names.is_empty() {
+            let bounds = Bounds {
+                names,
+                members: vec![],
+                grows: false,
+                open: 0,
+            };
+            self.bounded.push((start, bounds));
+        }
     }
 
     fn add_bounds(

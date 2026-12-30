@@ -55,7 +55,7 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
     let package = modules::load(&source, &text)?;
     let loaded = start.elapsed();
     if command == Command::Check {
-        package.check(&mut Unwritten)?;
+        package.check(|| Unwritten)?;
         return print(format_args!("checked {}\n", source.display()));
     }
     let mut emitter = package.compile(target)?;

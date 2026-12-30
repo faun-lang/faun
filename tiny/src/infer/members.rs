@@ -1,5 +1,6 @@
 //! Names, fields and methods, and what must wait until a type is known.
 use super::terms::{GENERIC, Head, Kind, T, Term};
+use super::written::ORDER;
 use super::{Infer, Known, Named, Origin, Scheme};
 use crate::{
     check::{Ty, U8, U16, U32, U64},
@@ -70,7 +71,7 @@ fn word(name: &str) -> Option<Ty> {
     })
 }
 
-const INTEGERS: [&str; 6] = [ty::NAT, ty::INT, ty::U8, ty::U16, ty::U32, ty::U64];
+pub(super) const INTEGERS: [&str; 6] = [ty::NAT, ty::INT, ty::U8, ty::U16, ty::U32, ty::U64];
 
 impl<'a> Infer<'a> {
     /// Check that each number fits its type, such as `U8`.
@@ -121,7 +122,7 @@ impl<'a> Infer<'a> {
             return ty;
         }
         fields.push(ty);
-        self.terms.apply(Head::Function, fields)
+        self.terms.apply(Head::Function, &fields)
     }
 
     /// The type that a constructor makes, and its fields.
@@ -149,7 +150,7 @@ impl<'a> Infer<'a> {
                 None => (self.global_constructor(name)?, name),
             }
         };
-        let ty = &self.types[wide(id)];
+        let ty = self.declared(id);
         let fields = ty.constructors.iter().find(|c| c.0 == name)?.1.clone();
         let parameters = ty.parameters.clone();
         let mut new = FxHashMap::default();
@@ -157,15 +158,16 @@ impl<'a> Infer<'a> {
         let mut copy = |t: &T| self.terms.copy(*t, level, &mut new);
         let args: Vec<_> = parameters.iter().map(&mut copy).collect();
         let fields = fields.iter().map(copy).collect();
-        Some((self.terms.apply(Head::Named(id), args), fields))
+        Some((self.terms.apply(Head::Named(id), &args), fields))
     }
 
     /// `Ok`, `True`, `Lt` and the others that every file can use.
     fn global_constructor(&mut self, name: &str) -> Option<u32> {
-        [ty::RESULT, ty::BOOL, "Order"].into_iter().find_map(|ty| {
-            let id = self.library_type(ty)?;
-            let mut all = self.types[wide(id)].constructors.iter();
-            all.any(|c| c.0 == name).then_some(id)
+        self.library_type(match name {
+            ty::OK | ty::ERROR => ty::RESULT,
+            ty::TRUE | ty::FALSE => ty::BOOL,
+            "Lt" | "Eq" | "Gt" => ORDER,
+            _ => return None,
         })
     }
 
@@ -181,7 +183,7 @@ impl<'a> Infer<'a> {
     pub(super) fn method_of(&mut self, owner: T, name: &'a str, args: &[T]) -> T {
         let result = self.fresh();
         let all: Vec<_> = args.iter().copied().chain([result]).collect();
-        let ty = self.terms.apply(Head::Function, all);
+        let ty = self.terms.apply(Head::Function, &all);
         self.require(Constraint::Member { owner, name, ty });
         result
     }
@@ -318,11 +320,10 @@ impl<'a> Infer<'a> {
                 };
                 let (fields, rest) = self.terms.row(record);
                 if let Some(field) = fields.iter().find(|f| f.0 == name) {
-                    self.equate(ty, field.1[0]);
+                    self.equate(ty, self.terms.one(field.1));
                 } else if self.terms.variable(rest).is_some() {
                     let end = self.fresh();
-                    let field = (name, [ty].into());
-                    let row = self.terms.add(Term::Record([field].into(), end));
+                    let row = self.terms.record(&[(name, ty)], end);
                     self.equate(rest, row);
                 } else {
                     self.fail(format!("unknown field {name}"));
@@ -344,7 +345,7 @@ impl<'a> Infer<'a> {
     fn settle_tag(&mut self, name: &'a str, ty: T, last: bool) -> bool {
         let made = match self.terms.get(ty) {
             Term::Apply(Head::Function, types) => {
-                let mut types = types.to_vec();
+                let mut types = self.terms[types].to_vec();
                 types.pop();
                 let tag = self.tag(name, &types);
                 self.made(tag, types)
@@ -385,12 +386,12 @@ impl<'a> Infer<'a> {
             let count = ty.parameters.len();
             has.then(|| {
                 let args: Vec<_> = (0..count).map(|_| self.fresh()).collect();
-                self.terms.apply(Head::Named(id), args)
+                self.terms.apply(Head::Named(id), &args)
             })
         });
         let record = record.unwrap_or_else(|| {
             let rest = self.fresh();
-            self.terms.add(Term::Record([].into(), rest))
+            self.terms.record(&[], rest)
         });
         self.equate(of, record);
     }
@@ -400,10 +401,10 @@ impl<'a> Infer<'a> {
         match self.terms.get(t) {
             Term::Record(..) => Some(t),
             Term::Apply(Head::Named(id), args) => {
-                let ty = &self.types[wide(id)];
-                let record = ty.record?;
-                let new = ty.parameters.iter().copied().zip(args.iter().copied());
-                let mut new = new.collect();
+                let ty = self.declared(id);
+                let (record, parameters) = (ty.record?, ty.parameters.clone());
+                let args = self.terms[args].iter().copied();
+                let mut new = parameters.into_iter().zip(args).collect();
                 Some(self.terms.copy(record, self.body.level, &mut new))
             }
             _ => None,
@@ -413,6 +414,10 @@ impl<'a> Infer<'a> {
     fn settle_member(&mut self, owner: T, name: &'a str, ty: T) -> bool {
         let found = match self.terms.get(owner) {
             Term::Variable(_, Kind::Any) => return false,
+            // Every number's operators keep its type.
+            Term::Variable(..) if ["add", "sub", "mul", "div", "mod"].contains(&name) => {
+                Some(self.terms.apply(Head::Function, &[owner; 3]))
+            }
             Term::Variable(..) => {
                 let Some(found) = self.numeral_member(name, ty) else {
                     return false;
@@ -470,7 +475,7 @@ impl<'a> Infer<'a> {
         let of = self.defs[def].scheme.ty;
         let mut origin = self.origins.get(wide(self.origin));
         while let Some(o) = origin {
-            let receiver = self.terms.parts(o.ty).first().copied();
+            let receiver = self.terms.args(o.ty).first().copied();
             if o.of == of && receiver.is_some_and(|t| self.terms.same(t, owner)) {
                 return Some(o.ty);
             }
@@ -483,7 +488,7 @@ impl<'a> Infer<'a> {
     fn derived(&mut self, t: T, name: &str) -> Option<T> {
         let (args, result) = match name {
             "equals" => (vec![t, t], self.library(ty::BOOL, &[])),
-            "compare" => (vec![t, t], self.library("Order", &[])),
+            "compare" => (vec![t, t], self.library(ORDER, &[])),
             "inspect" => (vec![t], self.library(ty::STR, &[])),
             "hash_into" => {
                 let hasher = self.fresh();
@@ -492,7 +497,7 @@ impl<'a> Infer<'a> {
             _ => return None,
         };
         let all: Vec<_> = args.into_iter().chain([result]).collect();
-        Some(self.terms.apply(Head::Function, all))
+        Some(self.terms.apply(Head::Function, &all))
     }
 
     /// Give what is left of a finished body the types that nothing else decides.

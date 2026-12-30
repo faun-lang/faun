@@ -1,0 +1,9 @@
+low : U8 -> U8
+low(x) -> x
+g(x) -> x + x
+main!(h) -> (
+  a = low(g(100))
+  b = g(100)
+  h.println!("${a} ${b * 5}")
+  h.exit!(0)
+)

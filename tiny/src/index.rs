@@ -7,7 +7,6 @@ use crate::{
     Diagnostic,
     check::{TUPLES, Ty},
     clauses::needs_cases,
-    infer::Signatures,
     modules,
     ssa::narrow,
     standard, wide,
@@ -234,9 +233,11 @@ pub(crate) struct Index<'a> {
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
-    /// The number of the file, and the signatures of functions that have none.
-    inferred: Option<(usize, &'a Signatures<'a>)>,
     pub(super) lambda_start: usize,
+    /// The types of numbers by their place in the source, if inference found them.
+    pub(crate) numbers: FxHashMap<u32, &'a str>,
+    /// The definitions that return a number whose type each call decides.
+    pub(crate) varied: FxHashSet<usize>,
     /// How many definitions, from the first, can have unchecked syntax.
     pub(super) unchecked: usize,
 }
@@ -282,7 +283,11 @@ impl Def {
     }
 
     pub(crate) const fn concrete(self) -> bool {
-        !matches!(self.signature, 0 | u32::MAX) && self.patterns & NEEDS_CALLER == 0
+        !matches!(self.signature, 0 | u32::MAX) && !self.needs_caller()
+    }
+    /// Whether the signature leaves a type or a function to the caller.
+    pub(crate) const fn needs_caller(self) -> bool {
+        self.patterns & NEEDS_CALLER != 0
     }
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
@@ -327,7 +332,7 @@ impl Def {
         self.patterns & HOST != 0
     }
     /// The number of parameters with the host.
-    fn parameters(self) -> usize {
+    pub(crate) fn parameters(self) -> usize {
         self.arity() + usize::from(self.effect())
     }
 }
@@ -339,12 +344,8 @@ pub(crate) fn index<'a>(
     parsed: Option<&Module>,
     next: (usize, Ty),
     prelude: &Prelude<'a>,
-    inferred: Option<(usize, &'a Signatures<'a>)>,
 ) -> Result<Index<'a>, Diagnostic> {
-    let new = || Index {
-        inferred,
-        ..Index::new(path, source, tokens, next, prelude)
-    };
+    let new = || Index::new(path, source, tokens, next, prelude);
     if parsed.is_none()
         && let Some(file) = defer(new(), tokens)
     {
@@ -1142,46 +1143,75 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    /// Read a signature that isn't in the file.
-    fn sign_inferred(&mut self, d: &mut Def, text: &'a str) -> Result<(), Diagnostic> {
-        let module = faun_syntax::parse(text).map_err(|errors| self.syntax(errors))?;
-        if let Some(&Item::Signature(sig)) = module.items.first() {
-            let mut batch = Batch {
-                tree: &module.tree,
-                vars: vec![],
-                callbacks: vec![],
-            };
-            let source = std::mem::replace(&mut self.source, text);
-            let result = self.sign(d, &mut batch, sig);
-            self.source = source;
-            result?;
-            if d.signature == u32::MAX {
-                d.signature = 0;
+    /// Give a definition the signature that inference found. The file's records end
+    /// before `limit`.
+    pub(crate) fn sign_inferred(&mut self, def: usize, text: &'a str, limit: Ty) {
+        let Ok(module) = faun_syntax::parse(text) else {
+            return;
+        };
+        let Some(&Item::Signature(sig)) = module.items.first() else {
+            return;
+        };
+        let mut batch = Batch {
+            tree: &module.tree,
+            vars: vec![],
+            callbacks: vec![],
+        };
+        let mut d = self.defs[def];
+        let records = self.records.len();
+        let source = std::mem::replace(&mut self.source, text);
+        let signed = self.sign(&mut d, &mut batch, sig);
+        self.source = source;
+        if self.record_base + narrow(self.records.len()) > limit {
+            self.records.truncate(records);
+        } else if signed.is_ok() && d.signature != u32::MAX {
+            self.defs[def] = d;
+            if !self.numbers.is_empty() {
+                self.name_variables(d.signature, batch.vars);
             }
         }
-        Ok(())
     }
 
-    /// The start of each function that can't be checked without a caller.
-    pub(crate) fn need_callers(&self) -> FxHashSet<u32> {
-        let defs = if self.library {
-            &[]
-        } else {
-            &self.defs[..self.lambda_start]
-        };
-        let open = defs.iter().filter(|d| d.patterns & NEEDS_CALLER != 0);
-        open.map(|d| self.tokens[d.start()].start).collect()
+    /// Name a type of another file, for the signatures that inference found.
+    pub(crate) fn adopt(&mut self, from: &Self, name: &str, local: &'a str) {
+        let mut shared = Prelude::default();
+        shared.share(from, name, local);
+        self.prelude.types.append(&mut shared.types);
+        self.prelude.constructors.append(&mut shared.constructors);
+        for (name, set) in shared.errors {
+            self.errors.push((name, narrow(self.error_sets.len())));
+            self.error_sets.push(set);
+        }
     }
 
-    /// Whether some function or constant needs an inferred signature. A number has
-    /// a type for each use.
+    /// The functions and constants, without the lambdas.
+    pub(crate) fn functions(&self) -> &[Def] {
+        &self.defs[..self.lambda_start]
+    }
+
+    /// Whether some function can't be checked without a caller.
+    pub(crate) fn needs_caller(&self) -> bool {
+        self.functions().iter().any(|d| d.needs_caller())
+    }
+
+    /// Whether some function or constant needs an inferred signature.
     pub(crate) fn lacks_signature(&self) -> bool {
-        let lacks = |d: &Def| {
-            let value = |i: usize| matches!(self.tokens[d.start() + i].kind, LBrace | LBracket);
-            let known = d.signature != 0 || self.tokens[d.start()].kind != Ident;
-            !known && (d.arity > 0 || value(2))
-        };
-        !self.library && (self.holes > 0 || self.defs[..self.lambda_start].iter().any(lacks))
+        self.holes > 0 || self.functions().iter().any(|d| self.lacks(d))
+    }
+
+    /// Whether a definition without a signature needs one. A number has a type for
+    /// each use.
+    pub(crate) fn lacks(&self, d: &Def) -> bool {
+        let value = |i: usize| matches!(self.tokens[d.start() + i].kind, LBrace | LBracket);
+        let known = d.signature != 0 || self.tokens[d.start()].kind != Ident;
+        !known && (d.arity > 0 || value(2))
+    }
+
+    /// The records that are the same type in another file with the same fields.
+    pub(crate) fn shared_records(&self) -> Vec<(Ty, Vec<(&'a str, Ty)>)> {
+        let plain = |fields: &[(&str, Ty)]| fields.iter().all(|f| !f.0.is_empty() && f.1 < SCHEMA);
+        let records = self.layouts().filter(|l| plain(l.1));
+        records.map(|(t, fields)| (t, fields.to_vec())).collect()
     }
 
     // A signature can need the grammar even when its body doesn't.
@@ -1322,9 +1352,15 @@ impl<'a> Index<'a> {
         Def::new(start, end, arity)
     }
 
-    /// The definition and the type that come after this file's.
-    pub(crate) const fn end(&self) -> (usize, Ty) {
-        let types = self.record_base + narrow(self.records.len());
+    /// The definition and the type that come after this file's. Inferred signatures
+    /// can have records that the file doesn't name.
+    pub(crate) fn end(&self) -> (usize, Ty) {
+        let room = if !self.library && self.lacks_signature() {
+            32
+        } else {
+            0
+        };
+        let types = self.record_base + narrow(self.records.len()) + room;
         (self.base + self.defs.len(), types)
     }
 
@@ -1525,11 +1561,7 @@ impl<'a> Index<'a> {
         let matched = patterns.iter().any(|&p| tests(batch.tree[p], source));
         let cases = needs_cases(batch.tree, clause);
         d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
-        if let Some((file, all)) = self.inferred
-            && let Some(text) = all.all.get(&(file, clause.span.start))
-        {
-            self.sign_inferred(&mut d, text)?;
-        } else if let Some(sig) = sig {
+        if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
             self.sign(&mut d, batch, sig)?;
         }

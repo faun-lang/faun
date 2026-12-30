@@ -1,6 +1,7 @@
 //! Types while they are inferred, and unification.
+use crate::{ssa::narrow, wide};
 use rustc_hash::FxHashMap;
-use std::rc::Rc;
+use std::ops::{Index, Range};
 
 pub(super) type T = u32;
 
@@ -27,21 +28,48 @@ pub(super) enum Kind {
     Negative,
 }
 
-/// The fields of a record have one type each. Those of a tag can have several.
-pub(super) type Row<'a> = Rc<[(&'a str, Rc<[T]>)]>;
+/// The types from one place in [`Terms::parts`] to another.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct List(u32, u32);
 
-#[derive(Clone, Debug)]
-pub(super) enum Term<'a> {
+impl List {
+    pub(super) fn range(self) -> Range<usize> {
+        wide(self.0)..wide(self.1)
+    }
+
+    pub(super) const fn len(self) -> u32 {
+        self.1 - self.0
+    }
+}
+
+/// The name of a field or tag and its types. A field of a record has one.
+pub(super) type Field<'a> = (&'a str, List);
+
+/// The fields from one place in [`Terms::fields`] to another.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Row(u32, u32);
+
+impl Row {
+    fn range(self) -> Range<usize> {
+        wide(self.0)..wide(self.1)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Term {
     Link(T),
     Variable(u32, Kind),
-    Apply(Head, Rc<[T]>),
-    Record(Row<'a>, T),
-    Tags(Row<'a>, T),
+    Apply(Head, List),
+    Record(Row, T),
+    Tags(Row, T),
 }
 
 #[derive(Debug)]
 pub(super) struct Terms<'a> {
-    all: Vec<Term<'a>>,
+    all: Vec<Term>,
+    /// The types inside others.
+    parts: Vec<T>,
+    fields: Vec<Field<'a>>,
     /// Whether each type had no variables when it was made.
     fixed: Vec<bool>,
     /// The types that a number can't have.
@@ -50,57 +78,107 @@ pub(super) struct Terms<'a> {
     pub(super) mismatch: Option<(T, T)>,
 }
 
-type Fields<'a> = Vec<(&'a str, Rc<[T]>)>;
+impl Index<List> for Terms<'_> {
+    type Output = [T];
+
+    fn index(&self, list: List) -> &[T] {
+        &self.parts[list.range()]
+    }
+}
 
 impl<'a> Terms<'a> {
     pub(super) const CLOSED: T = 0;
 
     pub(super) fn new() -> Self {
         Self {
-            all: vec![Term::Apply(Head::Closed, Rc::new([]))],
+            all: vec![Term::Apply(Head::Closed, List(0, 0))],
+            parts: Vec::new(),
+            fields: Vec::new(),
             fixed: vec![true],
             others: Vec::new(),
             mismatch: None,
         }
     }
 
-    pub(super) fn add(&mut self, term: Term<'a>) -> T {
-        let all = |types: &[T]| types.iter().all(|&t| self.fixed(t));
-        let fixed = match &term {
+    pub(super) fn add(&mut self, term: Term) -> T {
+        let all = |types: List| self[types].iter().all(|&t| self.fixed(t));
+        let fixed = match term {
             Term::Link(_) | Term::Variable(..) => false,
             Term::Apply(_, args) => all(args),
-            Term::Record(fields, rest) | Term::Tags(fields, rest) => {
-                self.fixed(*rest) && fields.iter().all(|f| all(&f.1))
+            Term::Record(row, rest) | Term::Tags(row, rest) => {
+                self.fixed(rest) && self.fields[row.range()].iter().all(|f| all(f.1))
             }
         };
         self.fixed.push(fixed);
         self.all.push(term);
-        crate::ssa::narrow(self.all.len() - 1)
+        narrow(self.all.len() - 1)
+    }
+
+    pub(super) fn list(&mut self, types: &[T]) -> List {
+        let start = narrow(self.parts.len());
+        self.parts.extend_from_slice(types);
+        List(start, narrow(self.parts.len()))
+    }
+
+    /// One of the types in a list, by its place in the list's range.
+    pub(super) fn part(&self, at: usize) -> T {
+        self.parts[at]
+    }
+
+    /// The type of a field of a record.
+    pub(super) fn one(&self, list: List) -> T {
+        self.parts[list.range().start]
+    }
+
+    fn row_of(&mut self, fields: &[Field<'a>]) -> Row {
+        let start = narrow(self.fields.len());
+        self.fields.extend_from_slice(fields);
+        Row(start, narrow(self.fields.len()))
+    }
+
+    pub(super) fn record(&mut self, fields: &[(&'a str, T)], rest: T) -> T {
+        let start = narrow(self.fields.len());
+        for &(name, t) in fields {
+            let types = self.list(&[t]);
+            self.fields.push((name, types));
+        }
+        self.add(Term::Record(Row(start, narrow(self.fields.len())), rest))
+    }
+
+    pub(super) fn tags(&mut self, tags: &[Field<'a>], rest: T) -> T {
+        let row = self.row_of(tags);
+        self.add(Term::Tags(row, rest))
+    }
+
+    /// The type of what never has a value.
+    pub(super) fn nothing(&mut self) -> T {
+        self.tags(&[], Self::CLOSED)
     }
 
     /// Whether a type has no variables, as far as is known.
     pub(super) fn fixed(&self, t: T) -> bool {
-        self.fixed[crate::wide(t)]
+        self.fixed[wide(t)]
     }
 
     pub(super) fn find(&self, mut t: T) -> T {
-        while let Term::Link(next) = self.all[crate::wide(t)] {
+        while let Term::Link(next) = self.all[wide(t)] {
             t = next;
         }
         t
     }
 
-    pub(super) fn get(&self, t: T) -> Term<'a> {
-        self.all[crate::wide(self.find(t))].clone()
+    pub(super) fn get(&self, t: T) -> Term {
+        self.all[wide(self.find(t))]
     }
 
-    pub(super) fn set(&mut self, t: T, term: Term<'a>) {
+    pub(super) fn set(&mut self, t: T, term: Term) {
         let t = self.find(t);
-        self.all[crate::wide(t)] = term;
+        self.all[wide(t)] = term;
     }
 
-    pub(super) fn apply(&mut self, head: Head, args: impl Into<Rc<[T]>>) -> T {
-        self.add(Term::Apply(head, args.into()))
+    pub(super) fn apply(&mut self, head: Head, args: &[T]) -> T {
+        let args = self.list(args);
+        self.add(Term::Apply(head, args))
     }
 
     pub(super) fn variable(&self, t: T) -> Option<(u32, Kind)> {
@@ -117,23 +195,20 @@ impl<'a> Terms<'a> {
     }
 
     /// The fields or tags of a row, and what follows them.
-    pub(super) fn row(&self, mut t: T) -> (Fields<'a>, T) {
+    pub(super) fn row(&self, mut t: T) -> (Vec<Field<'a>>, T) {
         let mut all = Vec::new();
-        while let Term::Record(fields, rest) | Term::Tags(fields, rest) = self.get(t) {
-            all.extend(fields.iter().cloned());
+        while let Term::Record(row, rest) | Term::Tags(row, rest) = self.get(t) {
+            all.extend_from_slice(&self.fields[row.range()]);
             t = rest;
         }
         (all, self.find(t))
     }
 
-    pub(super) fn parts(&self, t: T) -> Vec<T> {
+    /// The parameters and result of a function, or the arguments of a type.
+    pub(super) fn args(&self, t: T) -> &[T] {
         match self.get(t) {
-            Term::Apply(_, args) => args.to_vec(),
-            Term::Record(fields, rest) | Term::Tags(fields, rest) => {
-                let parts = fields.iter().flat_map(|f| f.1.iter().copied());
-                parts.chain([rest]).collect()
-            }
-            Term::Link(_) | Term::Variable(..) => Vec::new(),
+            Term::Apply(_, args) => &self[args],
+            _ => &[],
         }
     }
 
@@ -146,12 +221,13 @@ impl<'a> Terms<'a> {
         let mut next = Some(t);
         while let Some(t) = next {
             let t = self.find(t);
-            match &self.all[crate::wide(t)] {
-                &Term::Variable(level, kind) => visit(t, level, kind),
-                Term::Apply(_, args) => pending.extend_from_slice(args),
-                Term::Record(fields, rest) | Term::Tags(fields, rest) => {
-                    pending.extend(fields.iter().flat_map(|f| f.1.iter().copied()));
-                    pending.push(*rest);
+            match self.all[wide(t)] {
+                Term::Variable(level, kind) => visit(t, level, kind),
+                Term::Apply(_, args) => pending.extend_from_slice(&self[args]),
+                Term::Record(row, rest) | Term::Tags(row, rest) => {
+                    let fields = &self.fields[row.range()];
+                    pending.extend(fields.iter().flat_map(|f| &self[f.1]));
+                    pending.push(rest);
                 }
                 Term::Link(_) => {}
             }
@@ -210,10 +286,8 @@ impl<'a> Terms<'a> {
             (Term::Variable(..), _) => self.bind(a, b),
             (_, Term::Variable(..)) => self.bind(b, a),
             (Term::Apply(f, xs), Term::Apply(g, ys)) => {
-                (f == g && xs.len() == ys.len()).then_some(())?;
-                xs.iter()
-                    .zip(&*ys)
-                    .try_for_each(|(&x, &y)| self.unify(x, y))
+                (f == g).then_some(())?;
+                self.unify_all(xs, ys)
             }
             (Term::Record(..), Term::Record(..)) => self.rows(a, b, Term::Record),
             (Term::Tags(..), Term::Tags(..)) => self.rows(a, b, Term::Tags),
@@ -221,18 +295,21 @@ impl<'a> Terms<'a> {
         }
     }
 
-    fn rows(&mut self, a: T, b: T, make: fn(Row<'a>, T) -> Term<'a>) -> Option<()> {
+    fn unify_all(&mut self, xs: List, ys: List) -> Option<()> {
+        (xs.len() == ys.len()).then_some(())?;
+        let mut pairs = xs.range().zip(ys.range());
+        pairs.try_for_each(|(x, y)| self.unify(self.parts[x], self.parts[y]))
+    }
+
+    fn rows(&mut self, a: T, b: T, make: fn(Row, T) -> Term) -> Option<()> {
         let ((ours, end), (theirs, last)) = (self.row(a), self.row(b));
-        let missing = |from: &Fields<'a>, to: &Fields<'a>| -> Fields<'a> {
+        let missing = |from: &[Field<'a>], to: &[Field<'a>]| -> Vec<Field<'a>> {
             let new = from.iter().filter(|f| to.iter().all(|t| t.0 != f.0));
-            new.cloned().collect()
+            new.copied().collect()
         };
         for (name, types) in &ours {
             if let Some((_, others)) = theirs.iter().find(|f| f.0 == *name) {
-                (types.len() == others.len()).then_some(())?;
-                for (&x, &y) in types.iter().zip(&**others) {
-                    self.unify(x, y)?;
-                }
+                self.unify_all(*types, *others)?;
             }
         }
         let (left, right) = (missing(&ours, &theirs), missing(&theirs, &ours));
@@ -249,7 +326,8 @@ impl<'a> Terms<'a> {
         };
         for (at, fields) in [(end, right), (last, left)] {
             if !fields.is_empty() {
-                let row = self.add(make(fields.into(), rest));
+                let row = self.row_of(&fields);
+                let row = self.add(make(row, rest));
                 self.variable(at)?;
                 self.bind(at, row)?;
             }
@@ -277,31 +355,51 @@ impl<'a> Terms<'a> {
         if let Some(&copy) = new.get(&t) {
             return copy;
         }
-        let list = |terms: &mut Self, all: &Rc<[T]>, new: &mut FxHashMap<T, T>| -> Rc<[T]> {
-            all.iter().map(|&t| terms.copy(t, level, new)).collect()
-        };
-        let row = |terms: &mut Self, fields: &Row<'a>, new: &mut FxHashMap<T, T>| -> Row<'a> {
-            let fields = fields.iter();
-            fields.map(|f| (f.0, list(terms, &f.1, new))).collect()
-        };
         let term = match self.get(t) {
             Term::Variable(GENERIC, kind) => {
                 let copy = self.add(Term::Variable(level, kind));
                 new.insert(t, copy);
                 return copy;
             }
-            Term::Apply(head, args) if !args.is_empty() => {
-                Term::Apply(head, list(self, &args, new))
+            Term::Apply(head, args) if args.len() > 0 => {
+                Term::Apply(head, self.copy_list(args, level, new))
             }
-            Term::Record(fields, rest) => {
-                Term::Record(row(self, &fields, new), self.copy(rest, level, new))
+            Term::Record(row, rest) => {
+                let row = self.copy_row(row, level, new);
+                Term::Record(row, self.copy(rest, level, new))
             }
-            Term::Tags(fields, rest) => {
-                Term::Tags(row(self, &fields, new), self.copy(rest, level, new))
+            Term::Tags(row, rest) => {
+                let row = self.copy_row(row, level, new);
+                Term::Tags(row, self.copy(rest, level, new))
             }
             _ => return t,
         };
         self.add(term)
+    }
+
+    fn copy_list(&mut self, list: List, level: u32, new: &mut FxHashMap<T, T>) -> List {
+        let start = self.parts.len();
+        self.parts.extend_from_within(list.range());
+        let end = self.parts.len();
+        for i in start..end {
+            self.parts[i] = self.copy(self.parts[i], level, new);
+        }
+        List(narrow(start), narrow(end))
+    }
+
+    fn copy_row(&mut self, row: Row, level: u32, new: &mut FxHashMap<T, T>) -> Row {
+        let start = self.fields.len();
+        self.fields.extend_from_within(row.range());
+        let end = self.fields.len();
+        for i in start..end {
+            self.fields[i].1 = self.copy_list(self.fields[i].1, level, new);
+        }
+        Row(narrow(start), narrow(end))
+    }
+
+    fn all_pairs(&self, xs: List, ys: List, test: fn(&Self, T, T) -> bool) -> bool {
+        let mut pairs = self[xs].iter().zip(&self[ys]);
+        xs.len() == ys.len() && pairs.all(|(&x, &y)| test(self, x, y))
     }
 
     /// Whether two types are the same, apart from variables that nothing decides.
@@ -312,9 +410,7 @@ impl<'a> Terms<'a> {
         }
         match (self.get(a), self.get(b)) {
             (Term::Apply(one, xs), Term::Apply(two, ys)) => {
-                one == two
-                    && xs.len() == ys.len()
-                    && xs.iter().zip(&*ys).all(|(&x, &y)| self.same(x, y))
+                one == two && self.all_pairs(xs, ys, Self::same)
             }
             (Term::Record(..), Term::Record(..)) | (Term::Tags(..), Term::Tags(..)) => {
                 self.same(self.row(a).1, self.row(b).1) && self.same_fields(a, b)
@@ -331,10 +427,10 @@ impl<'a> Terms<'a> {
     /// Whether a row has all the fields of another so far.
     pub(super) fn contains(&self, all: T, some: T) -> bool {
         let ((all, _), (some, _)) = (self.row(all), self.row(some));
-        let equal = |xs: &[T], ys: &[T]| {
-            xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| self.same(x, y))
+        let has = |f: &Field<'_>| {
+            let mut named = all.iter().filter(|a| a.0 == f.0);
+            named.any(|a| self.all_pairs(a.1, f.1, Self::same))
         };
-        let has = |f: &(&str, Rc<[T]>)| all.iter().any(|a| a.0 == f.0 && equal(&a.1, &f.1));
         some.iter().all(has)
     }
 
@@ -346,9 +442,7 @@ impl<'a> Terms<'a> {
                 matches!(other, Term::Variable(..) | Term::Apply(Head::Named(_), _))
             }
             (Term::Apply(one, xs), Term::Apply(two, ys)) => {
-                one == two
-                    && xs.len() == ys.len()
-                    && xs.iter().zip(&*ys).all(|(&x, &y)| self.fits(x, y))
+                one == two && self.all_pairs(xs, ys, Self::fits)
             }
             (x, y) => matches!(
                 (x, y),

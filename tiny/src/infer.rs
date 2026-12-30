@@ -2,50 +2,122 @@
 //!
 //! The front end reads a function once for each set of argument types, and needs
 //! to know early what a call returns. A signature says so. This pass writes the
-//! missing ones, and the index reads them as if they were in the file. It runs
-//! only if a file has such a function.
+//! missing ones, and the index reads them as if they were in the file.
 //!
 //! The code generator also can't check a function before it has a caller, if its
-//! signature has type variables or callbacks. [`check`] infers the types in those.
+//! signature has type variables or callbacks. This pass checks those.
 //!
 //! A function's type can depend on its caller, as in `f(x) -> x + 1`. Where every
 //! caller agrees, the signature has the caller's types. A function whose type has
 //! no way to be written gets no signature.
+//!
+//! The pass reads the functions that need it, and those that use one whose type
+//! depends on its callers. It parses no other bodies.
 mod body;
 mod members;
 mod terms;
 mod written;
 
-use crate::{standard, wide};
+use crate::{index::Index, standard, wide};
 use body::Body;
-use faun_syntax::ast::{self, Clause, Exposure, Item, MethodItem, Module, SignatureDecl, Tree};
+use faun_syntax::{
+    ast::{self, Exposure, Item, MethodItem, Module, SignatureDecl, Tree},
+    lex::{
+        Kind::{self, Arrow, Eof, Ident, RParen, Wild},
+        Token,
+    },
+};
 use members::Constraint;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::rc::Rc;
+use rustc_hash::FxHashMap;
+use std::{cell::OnceCell, rc::Rc};
 use terms::{GENERIC, Head, T, Term, Terms};
 use written::{Declared, Scope, Writer};
 
 /// A file and what it imports.
 pub(super) struct File<'a> {
-    pub(super) source: &'a str,
-    pub(super) module: &'a Module,
-    /// The start of each function that can't be checked without a caller, because its
-    /// signature has type variables or callbacks.
-    pub(super) open: &'a FxHashSet<u32>,
+    index: &'a Index<'a>,
+    /// The file with a name in place of each body.
+    outline: Module,
+    /// The places of its definitions in the index, in the order of the source.
+    order: Vec<usize>,
+    /// The clauses of each definition that the pass reads.
+    bodies: Vec<OnceCell<Module>>,
     /// The names from other files, by their place in the list of files.
-    pub(super) imports: Vec<(usize, Exposure)>,
+    imports: Vec<(usize, Exposure)>,
     /// The names from the library, and the module of each.
-    pub(super) library: Vec<(&'a str, Exposure)>,
+    library: Vec<(&'a str, Exposure)>,
+}
+
+impl<'a> File<'a> {
+    pub(super) fn new(
+        index: &'a Index<'a>,
+        imports: Vec<(usize, Exposure)>,
+        library: Vec<(&'a str, Exposure)>,
+    ) -> Option<Self> {
+        let defs = index.functions();
+        let mut order: Vec<_> = (0..defs.len()).collect();
+        order.sort_unstable_by_key(|&i| defs[i].start());
+        let mut outline = Vec::new();
+        let mut next = 0;
+        for &i in &order {
+            let (start, end) = (defs[i].start(), defs[i].end());
+            outline.extend_from_slice(&index.tokens[next..=start + 1]);
+            // `f(_) -> body` or `x = body`.
+            let head = if defs[i].parameters() > 0 {
+                &[Wild, RParen, Arrow][..]
+            } else {
+                &[]
+            };
+            let last = index.tokens[end - 1];
+            let part = |&kind: &Kind| Token { kind, ..last };
+            outline.extend(head.iter().chain(&[Ident]).map(part));
+            next = end;
+        }
+        outline.extend_from_slice(&index.tokens[next..]);
+        Some(Self {
+            index,
+            outline: faun_syntax::parse_tokens(index.source, outline).ok()?.0,
+            bodies: order.iter().map(|_| OnceCell::new()).collect(),
+            order,
+            imports,
+            library,
+        })
+    }
+
+    /// The tokens of the definition at a place in `order`.
+    fn tokens(&self, at: usize) -> &'a [Token] {
+        let def = self.index.functions()[self.order[at]];
+        &self.index.tokens[def.start()..def.end()]
+    }
+
+    fn body(&self, at: usize) -> &Module {
+        self.bodies[at].get_or_init(|| {
+            let mut tokens = self.tokens(at).to_vec();
+            tokens.extend(tokens.last().map(|t| Token {
+                kind: Eof,
+                start: t.end,
+                ..*t
+            }));
+            let parsed = faun_syntax::parse_tokens(self.index.source, tokens);
+            parsed.map_or_else(|_| Module::default(), |p| p.0)
+        })
+    }
 }
 
 /// The signatures that inference found.
 #[derive(Default)]
-pub(super) struct Signatures<'a> {
-    /// The text of each one, by the file and the start of its first clause.
-    pub(super) all: FxHashMap<(usize, u32), String>,
+pub(super) struct Signatures {
+    /// The file and the place in its index of each definition, and the signature.
+    pub(super) all: Vec<(usize, usize, String)>,
     /// The types that a file has no name for: the file, the file that declares the
     /// type, its name there and the name in the signatures.
-    pub(super) types: Vec<(usize, usize, &'a str, String)>,
+    pub(super) types: Vec<(usize, usize, String, String)>,
+    /// The file and the place of each literal that is an argument or an item, and its
+    /// type.
+    pub(super) numbers: Vec<(usize, u32, String)>,
+    /// The file and the place in its index of each definition that returns a number
+    /// whose type each call decides.
+    pub(super) varied: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -61,9 +133,10 @@ enum Known<'a> {
 }
 
 struct Scoped<'a> {
+    file: &'a File<'a>,
     source: &'a str,
+    /// The types and signatures in the file.
     tree: &'a Tree,
-    open: &'a FxHashSet<u32>,
     types: FxHashMap<&'a str, Named>,
     /// The type that each constructor makes, and its name there.
     constructors: FxHashMap<&'a str, (u32, &'a str)>,
@@ -74,11 +147,11 @@ struct Scoped<'a> {
 }
 
 impl<'a> Scoped<'a> {
-    fn new(file: &File<'a>) -> Self {
+    fn new(file: &'a File<'a>) -> Self {
         Self {
-            source: file.source,
-            tree: &file.module.tree,
-            open: file.open,
+            file,
+            source: file.index.source,
+            tree: &file.outline.tree,
             types: FxHashMap::default(),
             constructors: FxHashMap::default(),
             bounds: bounds(file),
@@ -106,18 +179,23 @@ enum State {
 
 struct Def<'a> {
     file: usize,
+    /// Its place in the file's `order`.
+    at: usize,
     name: &'a str,
     /// The type whose block it is in.
     owner: Option<u32>,
     signature: Option<SignatureDecl>,
     /// Whether its signature has no hole. `parse : Str -> _` has one.
     whole: bool,
-    clauses: Vec<Clause>,
+    /// Whether it is a value, without parameters.
+    value: bool,
     state: State,
     scheme: Scheme<'a>,
     /// What its types didn't settle by the end of the body.
     unsettled: Vec<(Constraint<'a>, u32)>,
     failed: bool,
+    /// The place and the type of each literal that is an argument or an item in it.
+    literals: Vec<(u32, T)>,
     error: Option<(ast::Span, String)>,
     /// The caller of each use, and the types in place of this one's variables.
     uses: Vec<(usize, FxHashMap<T, T>)>,
@@ -143,6 +221,8 @@ struct Infer<'a> {
     defs: Vec<Def<'a>>,
     /// The definitions in the order in which their bodies ended.
     order: Vec<usize>,
+    /// Whether the pass has read each body.
+    seen: Vec<bool>,
     waiting: Vec<usize>,
     /// The lowest level of an unfinished definition that the last body used.
     lowest: u32,
@@ -157,46 +237,42 @@ struct Infer<'a> {
 /// A file, a place in it and what is wrong there.
 pub(super) type Error = (usize, ast::Span, String);
 
-/// Check each function that the code generator can't check without a caller.
-pub(super) fn check(files: &[File<'_>]) -> Result<(), Error> {
+/// Infer the missing signatures, and check the functions that the code generator
+/// can't check without a caller. With `all`, read every definition.
+pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatures, Error> {
     let mut infer = Infer::new(files);
-    (0..infer.defs.len()).try_for_each(|def| {
+    for def in 0..infer.defs.len() {
         if infer.needs_caller(def) {
             infer.read(def, 1);
-        }
-        infer.error(def)
-    })
-}
-
-/// Infer the missing signatures, and check the functions that have one.
-pub(super) fn signatures<'a>(files: &[File<'a>]) -> Result<Signatures<'a>, Error> {
-    let mut infer = Infer::new(files);
-    for def in 0..infer.defs.len() {
-        if infer.whole_signature(def).is_some() {
-            infer.read(def, 1);
-            if infer.needs_caller(def) {
-                infer.error(def)?;
+            let def = &mut infer.defs[def];
+            if let Some((at, message)) = def.error.take() {
+                return Err((def.file, at, message));
             }
-        } else if infer.defs[def].name == "main!" {
-            infer.definition(def);
         }
     }
-    // A bound such as `a.read` can also reach the others.
     for def in 0..infer.defs.len() {
-        if infer.defs[def].state == State::New && infer.whole_signature(def).is_none() {
+        if infer.lacks_signature(def) || all && !infer.seen[def] {
+            infer.read(def, 1);
+        }
+    }
+    let mut first = 0;
+    while first < infer.order.len() {
+        let new = first..infer.order.len();
+        first = new.end;
+        for def in infer.callers(new) {
             infer.read(def, 1);
         }
     }
     for i in (0..infer.order.len()).rev() {
         infer.finish(infer.order[i]);
     }
-    Ok(infer.write())
+    Ok(infer.write(all))
 }
 
 /// The names for constraints, such as `Readable(a) = where a.read : Nat -> a`.
 fn bounds<'a>(file: &File<'a>) -> FxHashMap<&'a str, ast::ConstraintAliasDecl> {
-    let all = file.module.items.iter().filter_map(|item| match *item {
-        Item::Constraints(c) => Some((c.name.text(file.source), c)),
+    let all = file.outline.items.iter().filter_map(|item| match *item {
+        Item::Constraints(c) => Some((c.name.text(file.index.source), c)),
         _ => None,
     });
     all.collect()
@@ -208,7 +284,7 @@ fn has_hole(signature: &str) -> bool {
 }
 
 impl<'a> Infer<'a> {
-    fn new(files: &[File<'a>]) -> Self {
+    fn new(files: &'a [File<'a>]) -> Self {
         let first = &files[0];
         let mut infer = Self {
             terms: Terms::new(),
@@ -219,40 +295,79 @@ impl<'a> Infer<'a> {
             aliases: FxHashMap::default(),
             defs: Vec::new(),
             order: Vec::new(),
+            seen: Vec::new(),
             waiting: Vec::new(),
             lowest: u32::MAX,
             nested: 0,
             rigid: 0,
             origins: Vec::new(),
             origin: u32::MAX,
-            body: Body::new(0, 0, first.source, &first.module.tree),
+            body: Body::new(0, 0, first.index.source, &first.outline.tree),
         };
         for file in files {
             infer.scope(file);
         }
+        infer.seen = vec![false; infer.defs.len()];
         infer
     }
 
-    fn needs_caller(&self, def: usize) -> bool {
-        let def = &self.defs[def];
-        let first = def.clauses.first();
-        first.is_some_and(|c| self.files[def.file].open.contains(&c.span.start))
+    /// The index of a definition's file, and what that has for it.
+    fn indexed(&self, def: usize) -> (&'a Index<'a>, usize) {
+        let Def { file, at, .. } = self.defs[def];
+        let file = self.files[file].file;
+        (file.index, file.order[at])
     }
 
-    fn error(&self, def: usize) -> Result<(), Error> {
-        let def = &self.defs[def];
-        let error = def.error.clone();
-        error.map_or(Ok(()), |(at, message)| Err((def.file, at, message)))
+    fn needs_caller(&self, def: usize) -> bool {
+        let (index, at) = self.indexed(def);
+        index.functions()[at].needs_caller()
+    }
+
+    fn lacks_signature(&self, def: usize) -> bool {
+        let (index, at) = self.indexed(def);
+        let hole = self.defs[def].signature.is_some() && !self.defs[def].whole;
+        !self.seen[def] && (hole || index.lacks(&index.functions()[at]))
+    }
+
+    /// The unread definitions that can decide the types of those in a part of `order`.
+    fn callers(&self, of: std::ops::Range<usize>) -> Vec<usize> {
+        let of = self.order[of].iter().copied();
+        let of: Vec<_> = of.filter(|&def| self.undecided(def)).collect();
+        // An operator or a bound can use a method without its name.
+        let any = of.iter().any(|&def| self.defs[def].owner.is_some());
+        let names = self.files.iter().map(|file| {
+            let names = file.names.iter();
+            let used = names.filter(|n| matches!(n.1, Known::Def(def) if of.contains(def)));
+            used.map(|n| *n.0).collect::<Vec<_>>()
+        });
+        let names: Vec<_> = names.collect();
+        let uses = |&def: &usize| {
+            let Def { file, at, .. } = self.defs[def];
+            let (names, file) = (&names[file], &self.files[file]);
+            let name = |t: &Token| names.contains(&t.text(file.source));
+            !self.seen[def] && (any || !names.is_empty() && file.file.tokens(at).iter().any(name))
+        };
+        (0..self.defs.len()).filter(uses).collect()
+    }
+
+    /// Whether the callers of a definition can decide a part of its type.
+    fn undecided(&self, def: usize) -> bool {
+        let Def {
+            scheme, unsettled, ..
+        } = &self.defs[def];
+        let mut found = !unsettled.is_empty();
+        self.terms.variables(scheme.ty, &mut |_, _, _| found = true);
+        found && self.whole_signature(def).is_none()
     }
 
     /// Add what a file declares and imports. The files that it imports come first.
-    fn scope(&mut self, file: &File<'a>) {
+    fn scope(&mut self, file: &'a File<'a>) {
         let id = self.files.len();
-        let (source, tree) = (file.source, &file.module.tree);
+        let (source, tree) = (file.index.source, &file.outline.tree);
         self.files.push(Scoped::new(file));
         self.import(id, file);
         let mut declared = Vec::new();
-        for item in &file.module.items {
+        for item in &file.outline.items {
             let (name, ty) = match *item {
                 Item::Data(data) => {
                     let name = data.name.text(source);
@@ -272,7 +387,7 @@ impl<'a> Infer<'a> {
             }
             self.define_all(id, Some(ty), tree[data.methods].iter().copied());
         }
-        let items = file.module.items.iter().filter_map(|item| match *item {
+        let items = file.outline.items.iter().filter_map(|item| match *item {
             Item::Signature(s) => Some(MethodItem::Signature(s)),
             Item::Clause(c) => Some(MethodItem::Clause(c)),
             _ => None,
@@ -282,7 +397,7 @@ impl<'a> Infer<'a> {
     }
 
     fn import(&mut self, id: usize, file: &File<'a>) {
-        let source = file.source;
+        let source = file.index.source;
         for &(from, item) in &file.imports {
             let [name, local] = [item.exported, item.local].map(|n| n.text(source));
             let theirs = &self.files[from];
@@ -293,7 +408,7 @@ impl<'a> Infer<'a> {
             if item.constructors
                 && let Some(Named::Type(ty)) = ty
             {
-                let all = self.types[wide(ty)].constructors.iter();
+                let all = self.declared(ty).constructors.iter();
                 makers.extend(all.map(|c| (c.0, (ty, c.0))));
             }
             let ours = &mut self.files[id];
@@ -313,11 +428,10 @@ impl<'a> Infer<'a> {
             let Some(owner) = owner else { continue };
             let ours = &mut self.files[id];
             ours.types.extend(ty.map(|t| (local, Named::Type(t))));
-            for c in &self.types[wide(owner)].constructors {
-                if c.0 == name || item.constructors {
-                    ours.constructors.insert(c.0, (owner, c.0));
-                }
-            }
+            let all = self.declared(owner).constructors.iter();
+            let all = all.filter(|c| c.0 == name || item.constructors);
+            let all: Vec<_> = all.map(|c| (c.0, (owner, c.0))).collect();
+            self.files[id].constructors.extend(all);
         }
     }
 
@@ -326,7 +440,7 @@ impl<'a> Infer<'a> {
         let types = standard::DECLARATIONS.iter().filter(|d| d.0 == module);
         types.into_iter().find_map(|d| {
             let id = self.library_type(d.1)?;
-            let mut all = self.types[wide(id)].constructors.iter();
+            let mut all = self.declared(id).constructors.iter();
             all.any(|c| c.0 == name).then_some(id)
         })
     }
@@ -337,29 +451,29 @@ impl<'a> Infer<'a> {
         owner: Option<u32>,
         items: impl Iterator<Item = MethodItem>,
     ) {
-        let source = self.files[file].source;
+        let (source, from) = (self.files[file].source, self.files[file].file);
+        let mut signed = None;
         for item in items {
-            let (name, signature, clause) = match item {
-                MethodItem::Signature(s) => (s.name, Some(s), None),
-                MethodItem::Clause(c) => (c.name, None, Some(c)),
-                _ => continue,
-            };
-            let name = name.text(source);
-            let last = self.defs.last_mut();
-            if let Some(last) =
-                last.filter(|d| d.name == name && d.file == file && d.owner == owner)
-            {
-                last.clauses.extend(clause);
-                continue;
+            if let MethodItem::Signature(s) = item {
+                signed = Some(s);
             }
+            let MethodItem::Clause(clause) = item else {
+                continue;
+            };
+            let functions = from.index.functions();
+            let place =
+                |&i: &usize| from.index.tokens[functions[i].start()].start < clause.span.start;
+            let name = clause.name.text(source);
+            let signature = signed.take();
             let def = self.defs.len();
             self.defs.push(Def {
                 file,
+                at: from.order.partition_point(place),
                 name,
                 owner,
                 signature,
                 whole: signature.is_some_and(|s| !has_hole(s.span.text(source))),
-                clauses: clause.into_iter().collect(),
+                value: clause.patterns.is_empty(),
                 state: State::New,
                 scheme: Scheme {
                     ty: Terms::CLOSED,
@@ -367,6 +481,7 @@ impl<'a> Infer<'a> {
                 },
                 unsettled: Vec::new(),
                 failed: false,
+                literals: Vec::new(),
                 error: None,
                 uses: Vec::new(),
             });
@@ -467,15 +582,21 @@ impl<'a> Infer<'a> {
 
     /// Infer the types in a body.
     fn read(&mut self, def: usize, level: u32) {
-        let file = &self.files[self.defs[def].file];
-        let mut body = Body::new(def, self.defs[def].file, file.source, file.tree);
+        self.seen[def] = true;
+        let Def { file, at, .. } = self.defs[def];
+        let module = self.files[file].file.body(at);
+        let mut body = Body::new(def, file, self.files[file].source, &module.tree);
         body.level = level;
         let outer = std::mem::replace(&mut self.body, body);
         let lowest = std::mem::replace(&mut self.lowest, u32::MAX);
-        let clauses = self.defs[def].clauses.clone();
+        let clauses = module.items.iter().filter_map(|item| match *item {
+            Item::Clause(c) => Some(c),
+            _ => None,
+        });
+        let clauses: Vec<_> = clauses.collect();
         let count = clauses.first().map_or(0, |c| c.patterns.len());
         if let Some(ty) = self.head(def, count) {
-            let parts = self.terms.parts(ty);
+            let parts = self.terms.args(ty).to_vec();
             let split = count > 0 && parts.len() == count + 1;
             self.body.result = if split { parts[count] } else { ty };
             self.clauses(&clauses, if split { &parts[..count] } else { &[] });
@@ -510,12 +631,12 @@ impl<'a> Infer<'a> {
         } else if self.defs[def].name == "main!" && count == 1 {
             let host = self.library(standard::ty::HOST, &[]);
             let result = self.fresh();
-            self.terms.apply(Head::Function, [host, result])
+            self.terms.apply(Head::Function, &[host, result])
         } else if count == 0 {
             self.fresh()
         } else {
             let all: Vec<_> = (0..=count).map(|_| self.fresh()).collect();
-            self.terms.apply(Head::Function, all)
+            self.terms.apply(Head::Function, &all)
         };
         self.defs[def].scheme.ty = ty;
         self.defs[def].state = State::Active(self.body.level);
@@ -536,11 +657,12 @@ impl<'a> Infer<'a> {
         });
         let group = self.waiting.split_off(first.unwrap_or(0));
         let all = group.iter().flat_map(|&d| self.defs[d].unsettled.iter());
-        let all: Rc<[_]> = all.map(|c| c.0).collect();
+        let all: Vec<_> = all.map(|c| c.0).collect();
+        let all: Rc<[_]> = self.distinct(all).into();
         let failed = group.iter().any(|&d| self.defs[d].failed);
         for d in group {
             let ty = self.defs[d].scheme.ty;
-            let value = self.defs[d].clauses.iter().all(|c| c.patterns.is_empty());
+            let value = self.defs[d].value;
             for t in all.iter().flat_map(|c| c.types()).chain([ty]) {
                 if value {
                     self.terms.share(t);
@@ -557,6 +679,46 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// Drop each method call that has the types of one before it. Otherwise a chain
+    /// of functions that each call the last one twice has twice as many at each step.
+    fn distinct(&mut self, all: Vec<Constraint<'a>>) -> Vec<Constraint<'a>> {
+        let mut new: Vec<Constraint<'a>> = Vec::new();
+        for c in all {
+            let repeats = new.iter().any(|&other| self.repeats(c, other));
+            if !repeats {
+                new.push(c);
+            }
+        }
+        new
+    }
+
+    fn repeats(&mut self, a: Constraint<'a>, b: Constraint<'a>) -> bool {
+        let (
+            Constraint::Member { owner, name, ty },
+            Constraint::Member {
+                owner: of,
+                name: other,
+                ty: with,
+            },
+        ) = (a, b)
+        else {
+            return false;
+        };
+        if name != other || !self.terms.same(owner, of) {
+            return false;
+        }
+        let (xs, ys) = (self.terms.args(ty).to_vec(), self.terms.args(with).to_vec());
+        let (Some((&x, xs)), Some((&y, ys))) = (xs.split_last(), ys.split_last()) else {
+            return false;
+        };
+        let open = [x, y].iter().all(|&t| self.terms.variable(t).is_some());
+        let mut pairs = xs.iter().zip(ys);
+        xs.len() == ys.len()
+            && pairs.all(|(&a, &b)| self.terms.same(a, b))
+            && (open || self.terms.same(x, y))
+            && self.terms.unify(x, y).is_some()
+    }
+
     /// Give a definition the types that all its callers agree on. They are finished.
     fn finish(&mut self, def: usize) {
         let file = self.defs[def].file;
@@ -570,6 +732,9 @@ impl<'a> Infer<'a> {
         }
         self.solve();
         self.default(self.defs[def].scheme.ty);
+        for (_, t) in self.defs[def].literals.clone() {
+            self.default(t);
+        }
         self.defs[def].failed |= self.body.error.is_some();
     }
 
@@ -615,15 +780,51 @@ impl<'a> Infer<'a> {
         }
     }
 
-    fn write(&self) -> Signatures<'a> {
+    /// The name of an integer type.
+    fn integer(&self, t: T) -> Option<&'a str> {
+        let Term::Apply(Head::Named(id), _) = self.terms.get(t) else {
+            return None;
+        };
+        let name = self.types[wide(id)].name;
+        members::INTEGERS.contains(&name).then_some(name)
+    }
+
+    /// Whether a function returns a number whose type its arguments don't decide.
+    fn varied(&self, t: T) -> bool {
+        let Term::Apply(Head::Function, types) = self.terms.get(t) else {
+            return false;
+        };
+        let Some((&result, args)) = self.terms[types].split_last() else {
+            return false;
+        };
+        let open = self.terms.variable(result);
+        let mut found = open.is_some_and(|v| v.0 == GENERIC && v.1 != terms::Kind::Any);
+        let result = self.terms.find(result);
+        for &t in args {
+            self.terms.variables(t, &mut |v, _, _| found &= v != result);
+        }
+        found
+    }
+
+    /// The literals in a definition, each with an integer type or one of the variables
+    /// in its signature.
+    fn numbers(&self, def: &Def<'a>, variables: &[T]) -> Vec<(usize, u32, String)> {
+        let name = |t| {
+            let variable = || variables.iter().position(|&v| self.terms.same(v, t));
+            let integer = self.integer(t).map(str::to_owned);
+            integer.or_else(|| Some(format!("t{}", variable()?)))
+        };
+        let literals = def.literals.iter();
+        let numbers = literals.filter_map(|&(at, t)| Some((def.file, at, name(t)?)));
+        numbers.collect()
+    }
+
+    /// Write the signatures. With `numbers`, also write the types of literals.
+    fn write(&self, numbers: bool) -> Signatures {
         let mut all = Signatures::default();
         for &id in &self.order {
             let def = &self.defs[id];
-            let Some(first) = def.clauses.first() else {
-                continue;
-            };
-            let function = !def.name.ends_with('!');
-            if def.failed || !function || self.whole_signature(id).is_some() {
+            if def.failed {
                 continue;
             }
             let mut writer = Writer {
@@ -635,15 +836,24 @@ impl<'a> Infer<'a> {
                 text: format!("{} : ", def.name),
                 message: false,
             };
-            if writer.whole(def.scheme.ty).is_some() {
-                all.all.insert((def.file, first.span.start), writer.text);
-                for ty in writer.types {
-                    if !all.types.contains(&ty) {
-                        all.types.push(ty);
-                    }
-                }
+            // The code generator gives a number a type for each use.
+            let number = def.value && self.integer(def.scheme.ty).is_some();
+            let skip = def.name.ends_with('!') || number || self.whole_signature(id).is_some();
+            if !skip && writer.whole(def.scheme.ty).is_some() {
+                all.all.push((def.file, self.indexed(id).1, writer.text));
+                all.types.extend(writer.types);
+            } else {
+                writer.variables.clear();
+            }
+            if self.varied(def.scheme.ty) {
+                all.varied.push((def.file, self.indexed(id).1));
+            }
+            if numbers {
+                all.numbers.extend(self.numbers(def, &writer.variables));
             }
         }
+        all.types.sort_unstable();
+        all.types.dedup();
         all
     }
 }

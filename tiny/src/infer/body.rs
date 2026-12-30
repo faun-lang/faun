@@ -76,7 +76,7 @@ impl<'a> Infer<'a> {
     }
 
     fn unit(&mut self) -> T {
-        self.terms.add(Term::Record([].into(), Terms::CLOSED))
+        self.terms.record(&[], Terms::CLOSED)
     }
 
     fn list(&mut self, item: T) -> T {
@@ -165,7 +165,7 @@ impl<'a> Infer<'a> {
             Pattern::Record { fields, open, .. } => self.record_pattern(fields, open, t),
             Pattern::Tuple { members, .. } => {
                 let types: Vec<_> = tree[members].iter().map(|_| self.fresh()).collect();
-                let tuple = self.terms.apply(Head::Tuple, types.as_slice());
+                let tuple = self.terms.apply(Head::Tuple, &types);
                 self.equate(t, tuple);
                 for (&member, t) in tree[members].iter().zip(types) {
                     self.pattern(member, t);
@@ -214,10 +214,9 @@ impl<'a> Infer<'a> {
         let (tree, source) = (self.body.tree, self.body.source);
         let types: Vec<_> = tree[fields].iter().map(|_| self.fresh()).collect();
         let row = tree[fields].iter().zip(&types);
-        let row = row.map(|(f, &t)| (f.name.text(source), [t].into()));
-        let row = row.collect();
+        let row: Vec<_> = row.map(|(f, &t)| (f.name.text(source), t)).collect();
         let rest = if open { self.fresh() } else { Terms::CLOSED };
-        let record = self.terms.add(Term::Record(row, rest));
+        let record = self.terms.record(&row, rest);
         self.equate(t, record);
         for (field, t) in tree[fields].iter().zip(types) {
             self.pattern(field.pattern, t);
@@ -371,8 +370,9 @@ impl<'a> Infer<'a> {
             (Term::Apply(Head::Named(a), xs), Term::Apply(Head::Named(b), ys))
                 if a == b && xs.len() == 2 && self.is_result(a) =>
             {
-                self.flow(xs[0], ys[0]);
-                self.flow(xs[1], ys[1]);
+                for (x, y) in xs.range().zip(ys.range()) {
+                    self.flow(self.terms.part(x), self.terms.part(y));
+                }
             }
             (Term::Tags(..), Term::Tags(..)) => {
                 let ((ours, end), (theirs, rest)) = (self.terms.row(from), self.terms.row(to));
@@ -383,8 +383,9 @@ impl<'a> Infer<'a> {
                 // The code generator reports a tag that the signature leaves out.
                 for (name, types) in ours {
                     if let Some((_, others)) = theirs.iter().find(|t| t.0 == name) {
-                        let pairs = types.iter().zip(&**others);
-                        pairs.for_each(|(&a, &b)| self.equate(a, b));
+                        for (x, y) in types.range().zip(others.range()) {
+                            self.equate(self.terms.part(x), self.terms.part(y));
+                        }
                     }
                 }
             }
@@ -455,9 +456,20 @@ impl<'a> Infer<'a> {
                 self.require(Constraint::Tag { name, ty });
                 ty
             }
-            None => self.expr(id),
+            None => self.value(id),
         });
         types.collect()
+    }
+
+    /// The type of an argument or an item. The code generator can need it for a
+    /// literal, because it can't tell the types of two calls apart.
+    fn value(&mut self, id: ExprId) -> T {
+        let t = self.expr(id);
+        let ast::Expr { kind, span } = self.body.tree[id];
+        if matches!(kind, ExprKind::Number(n) if n.kind != NumeralKind::Decimal) {
+            self.defs[self.body.def].literals.push((span.start, t));
+        }
+        t
     }
 
     fn number(&mut self, kind: NumeralKind, negative: bool) -> T {
@@ -505,7 +517,7 @@ impl<'a> Infer<'a> {
             ExprKind::Update(fields, base) => self.update(fields, base),
             ExprKind::Tuple(members) => {
                 let members = self.exprs(members);
-                self.terms.apply(Head::Tuple, members)
+                self.terms.apply(Head::Tuple, &members)
             }
             ExprKind::Lambda(parameters, body) => {
                 let types: Vec<_> = tree[parameters].iter().map(|_| self.fresh()).collect();
@@ -536,7 +548,7 @@ impl<'a> Infer<'a> {
             ExprKind::Try(value) => self.attempt(value),
             ExprKind::Return(value) => {
                 self.returned(value);
-                self.terms.add(Term::Tags([].into(), Terms::CLOSED))
+                self.terms.nothing()
             }
             ExprKind::Is(value, pattern) => {
                 let t = self.expr(value);
@@ -567,7 +579,7 @@ impl<'a> Infer<'a> {
             ExprKind::Match(value, arms) => {
                 let t = self.expr(value);
                 let marks = self.marks();
-                let mut all = self.terms.add(Term::Tags([].into(), Terms::CLOSED));
+                let mut all = self.terms.nothing();
                 for arm in &tree[arms] {
                     let locals = self.body.locals.len();
                     let any = self.body.any.len();
@@ -599,7 +611,7 @@ impl<'a> Infer<'a> {
         self.body.locals.truncate(locals);
         (self.body.result, self.body.signed) = (outer, signed);
         let all: Vec<_> = parameters.iter().copied().chain([result]).collect();
-        self.terms.apply(Head::Function, all)
+        self.terms.apply(Head::Function, &all)
     }
 
     /// `[a, b, *rest]`, or a part of `[*front, a, *rest]`.
@@ -611,7 +623,7 @@ impl<'a> Infer<'a> {
             if let ExprKind::Spread(inner) = tree[id].kind {
                 lists.push(inner);
             } else {
-                let t = self.expr(id);
+                let t = self.value(id);
                 item = self.join(t, item);
             }
         }
@@ -627,10 +639,10 @@ impl<'a> Infer<'a> {
         let (tree, source) = (self.body.tree, self.body.source);
         let fields = tree[fields].iter().filter_map(|f| {
             let t = self.expr(f.value);
-            Some((tree[f.path].first()?.text(source), [t].into()))
+            Some((tree[f.path].first()?.text(source), t))
         });
-        let fields = fields.collect();
-        self.terms.add(Term::Record(fields, Terms::CLOSED))
+        let fields: Vec<_> = fields.collect();
+        self.terms.record(&fields, Terms::CLOSED)
     }
 
     fn update(&mut self, fields: Run<Field>, base: ExprId) -> T {
@@ -664,7 +676,7 @@ impl<'a> Infer<'a> {
     pub(super) fn applied(&mut self, function: T, args: &[T]) -> T {
         let result = self.fresh();
         let all: Vec<_> = args.iter().copied().chain([result]).collect();
-        let call = self.terms.apply(Head::Function, all);
+        let call = self.terms.apply(Head::Function, &all);
         self.equate(function, call);
         result
     }
@@ -688,8 +700,8 @@ impl<'a> Infer<'a> {
 
     pub(super) fn tag(&mut self, name: &'a str, fields: &[T]) -> T {
         let rest = self.fresh();
-        let tag = (name, fields.into());
-        self.terms.add(Term::Tags([tag].into(), rest))
+        let tag = (name, self.terms.list(fields));
+        self.terms.tags(&[tag], rest)
     }
 
     /// The name of `Malformed` in `Malformed(3)`, if no type declares it.
@@ -722,13 +734,12 @@ impl<'a> Infer<'a> {
             let (a, b) = (if i == 1 { row[0].1 } else { self.fresh() }, self.fresh());
             row.push((name, b));
             let c = if i == last {
-                let fields = row.iter().filter(|f| f.0 != "_");
-                let fields = fields.map(|f| (f.0, [f.1].into())).collect();
-                self.terms.add(Term::Record(fields, Terms::CLOSED))
+                row.retain(|f| f.0 != "_");
+                self.terms.record(&row, Terms::CLOSED)
             } else {
                 self.fresh()
             };
-            let with = self.terms.apply(Head::Function, [a, b, c]);
+            let with = self.terms.apply(Head::Function, &[a, b, c]);
             let function = self.expr(function);
             so_far = Some(self.applied(function, &[before, value, with]));
         }
