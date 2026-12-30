@@ -1,131 +1,131 @@
-# error: wrong generic result at main.fn:2:15
+# error: the types don't match at main.fn:2:15
 pick : (a, b) -> a
 pick(x, y) -> y
 main!(h) -> h.exit!(pick(3, 4))
 
-# error: wrong generic result at main.fn:2:12
+# error: the types don't match at main.fn:2:12
 f : (a, b) -> a
 f(x, y) -> y
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:2:18
+# error: the types don't match at main.fn:2:12
 f : (a, b) -> a
 f(x, y) -> same(y)
 same : a -> a
 same(x) -> x
 main!(h) -> h.exit!(f(1, 2))
 
-# error: wrong generic result at main.fn:3:18
+# error: the types don't match at main.fn:3:12
 same(x) -> x
 f : (a, b) -> a
 f(x, y) -> same(y)
 main!(h) -> h.exit!(f(1, 2))
 
-# error: wrong generic result at main.fn:4:33
+# error: the types don't match at main.fn:4:12
 second(_, x) -> ((x))
 first(x, _) -> x
 f : (a, b) -> a
 f(x, y) -> first(second(x, y), x)
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:4:21
+# error: the types don't match at main.fn:4:12
 same : (a, a) -> a
 same(x, y) -> x
 f : (a, b) -> a
 f(x, y) -> same(x, y)
 main!(h) -> h.exit!(f(1, 2))
 
-# error: wrong generic result at main.fn:2:37
+# error: the types don't match at main.fn:2:34
 f : (a, b, Bool) -> a
 f(x, y, flag) -> (if flag return y x)
 main!(h) -> h.exit!(f(1, 2, True))
 
-# error: wrong generic result at main.fn:3:19
+# error: the types don't match at main.fn:3:19
 f : (a, b, Bool) -> a
 f(x, y, True) -> x
 f(x, y, False) -> y
 main!(h) -> h.exit!(f(1, 2, True))
 
-# error: wrong generic result at main.fn:4:15
+# error: the types don't match at main.fn:4:9
 same : U8 -> U8
 same(x) -> x
 f : a -> a
 f(x) -> same(x)
 main!(h) -> h.exit!(f(2))
 
-# error: wrong generic result at main.fn:3:28
+# error: the types don't match at main.fn:3:15
 f : (a, b, Nat) -> a
 f(x, y, 0) -> x
 f(x, y, n) -> f(y, x, n - 1)
 main!(h) -> h.exit!(f(1, 2, 2))
 
-# error: wrong generic result at main.fn:2:17
+# error: the types don't match at main.fn:2:12
 f : (a, b) -> (a, b)
 f(x, y) -> (y, x)
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:3:17
+# error: the types don't match at main.fn:3:17
 f : (List(a), b) -> b
 f([], y) -> y
 f([x, *], _) -> x
 main!(h) -> h.exit!(f([3], 2))
 
-# error: wrong generic result at main.fn:3:17
+# error: the types don't match at main.fn:3:12
 Box(a) : [Box(a)]
 f : (a, b) -> Box(a)
 f(x, y) -> Box(y)
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:3:17
+# error: the types don't match at main.fn:3:17
 Box(a) : [Box(a)]
 f : (Box(a), b) -> b
 f(Box(x), y) -> x
 main!(h) -> h.exit!(0)
 
-# error: wrong generic callback argument at main.fn:2:18
+# error: the types don't match at main.fn:2:12
 f : (a, a -> b) -> b
 f(x, g) -> g(x, x)
 main!(h) -> h.exit!(0)
 
-# error: the operation needs a constraint on the type variable at main.fn:2:13
+# error: the operation needs a constraint on the type variable at main.fn:2:9
 f : a -> a where a.add : (a, a) -> a
 f(x) -> x * x
 main!(h) -> h.exit!(f(3))
 
-# error: the operation needs a constraint on the type variable at main.fn:4:12
+# error: the operation needs a constraint on the type variable at main.fn:4:9
 f : a -> a where a.add : (a, a) -> a
 f(x) -> x + x
 g : a -> a
 g(x) -> f(x)
 main!(h) -> h.exit!(g(3))
 
-# error: wrong generic result at main.fn:2:9
+# error: the types don't match at main.fn:2:9
 f : a -> Bool
 f(x) -> 1
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:2:28
+# error: the types don't match at main.fn:2:11
 f : (a,b) -> a
 f(x,y) -> if 1 then x else x
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:2:18
+# error: the types don't match at main.fn:2:14
 f : (List(a), List(b)) -> List(a)
 f(xs, ys) -> [*ys]
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:2:15
+# error: the types don't match at main.fn:2:9
 f : a -> a where a.moo : a -> Bool
 f(x) -> x.moo()
 main!(h) -> h.exit!(0)
 
-# error: cannot match a type variable against a concrete pattern at main.fn:2:10
+# error: the types don't match at main.fn:2:3
 f : a -> Nat
 f([]) -> 0
 f(_) -> 1
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:6:40
+# error: the types don't match at main.fn:6:17
 equal_inputs : (a, a) -> a
 equal_inputs(x, _) -> x
 same : a -> a
@@ -134,10 +134,26 @@ choose : (a, b) -> a
 choose(x, y) -> equal_inputs(x, same(y))
 main!(h) -> h.exit!(0)
 
-# error: wrong generic result at main.fn:5:27
+# error: the types don't match at main.fn:5:18
 Box(a) : [Box(a)]
 both : (a, b) -> Box((a, b))
 both(x, y) -> Box((x, y))
 reverse : (a, b) -> Box((a, b))
 reverse(x, y) -> both(y, x)
+main!(h) -> h.exit!(0)
+
+# error: the operation needs a constraint on the type variable at main.fn:2:20
+lowest : (a, a) -> a where Equatable(a)
+lowest(x, y) -> if x < y then x else y
+main!(h) -> h.exit!(0)
+
+# error: the operation needs a constraint on the type variable at main.fn:3:9
+Readable(a) = where a.read : Nat -> a
+f : Nat -> a where Readable(a)
+f(n) -> a.write(n)
+main!(h) -> h.exit!(0)
+
+# error: the types don't match at main.fn:2:12
+f : (a, {x: Nat, *}) -> Bool
+f(_, r) -> r.x == "1"
 main!(h) -> h.exit!(0)

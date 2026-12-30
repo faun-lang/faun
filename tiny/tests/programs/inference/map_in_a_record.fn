@@ -1,0 +1,7 @@
+# run: 0, 3
+send(ledger) -> {unpaid: ledger.unpaid.insert(ledger.sent, 7), sent: ledger.sent + 1}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  ledger = n.times({unpaid: Map.empty, sent: 0}, send)
+  "${ledger.unpaid.size()}"
+))

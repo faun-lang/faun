@@ -11,7 +11,7 @@ identity(x) -> x
 
 private(x) -> x
 
-# error: cannot mix Bool and integer at main.fn:3:46
+# error: cannot mix Bool and integer at main.fn:3:45
 import ops {apply, identity}
 add(x) -> x + 1
 main!(h) -> h.exit!(U8.wrap(apply(add, True)))
@@ -37,7 +37,7 @@ identity(x) -> x
 
 private(x) -> x
 
-# error: invalid or unsupported expression at ops.fn:3:17
+# error: invalid or unsupported expression at main.fn:3:40
 import ops {apply, identity}
 add(x) -> x + 1
 main!(h) -> h.exit!(U8.wrap(apply(1, 2)))
@@ -166,7 +166,7 @@ export {repeat}
 repeat : (Nat -> Nat, Nat, Nat) -> Nat
 repeat(f, n, x) -> if n == 0 then x else repeat(f, n - 1, f(x))
 
-# error: cannot mix Bool and integer at main.fn:3:17
+# error: cannot mix Bool and integer at main.fn:6:56
 import loop {repeat: apply}
 import lib {base}
 step(x) -> x == 2

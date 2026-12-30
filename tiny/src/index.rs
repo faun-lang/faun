@@ -1,6 +1,6 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
 
-mod generic;
+pub(crate) mod literal;
 mod signature;
 
 use crate::{
@@ -192,8 +192,6 @@ pub(crate) struct Index<'a> {
     pub(crate) base: usize,
     pub(crate) tokens: Cow<'a, [Token]>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
-    /// Free names that may refer to an import or a later batch.
-    pub(super) unresolved: Vec<ast::Name>,
     pub(crate) defs: Vec<Def>,
     pub(crate) record_base: Ty,
     pub(crate) records: Vec<Vec<(&'a str, Ty)>>,
@@ -251,14 +249,12 @@ const MATCHED: u8 = 1;
 const CASES: u8 = 2;
 /// Whether the signature names an error.
 const FAILS: u8 = 4;
-/// Check the signature while we have the syntax for the body.
-const CHECK: u8 = 8;
-/// A type variable in the signature needs a caller.
-const GENERIC: u8 = 16;
+/// The signature leaves a type or a function to the caller.
+const NEEDS_CALLER: u8 = 8;
 /// An effect returns to its caller. Others end the program.
-const RETURNS: u8 = 32;
+const RETURNS: u8 = 16;
 /// The first parameter is the host, which `arity` leaves out.
-const HOST: u8 = 64;
+const HOST: u8 = 32;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -279,7 +275,7 @@ impl Def {
     }
 
     pub(crate) const fn concrete(self) -> bool {
-        !matches!(self.signature, 0 | u32::MAX) && self.patterns & GENERIC == 0
+        !matches!(self.signature, 0 | u32::MAX) && self.patterns & NEEDS_CALLER == 0
     }
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
@@ -391,7 +387,6 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
 struct Batch<'a, 'm> {
     tree: &'m ast::Tree,
     vars: Vec<&'a str>,
-    signed: Vec<(Def, &'m Clause)>,
     callbacks: Vec<Option<bool>>,
 }
 
@@ -977,7 +972,6 @@ impl<'a> Index<'a> {
         let mut batch = Batch {
             tree,
             vars: vec![],
-            signed: vec![],
             callbacks: vec![],
         };
         let mut continues = false;
@@ -1005,7 +999,7 @@ impl<'a> Index<'a> {
             }
             continues = false;
         }
-        self.check_signatures(batch)
+        Ok(())
     }
 
     /// A dependency has a local name. Its URL can name one version.
@@ -1148,19 +1142,23 @@ impl<'a> Index<'a> {
             let mut batch = Batch {
                 tree: &module.tree,
                 vars: vec![],
-                signed: vec![],
                 callbacks: vec![],
             };
             let source = std::mem::replace(&mut self.source, text);
             let result = self.sign(d, &mut batch, sig);
             self.source = source;
             result?;
-            d.patterns &= !CHECK;
             if d.signature == u32::MAX {
                 d.signature = 0;
             }
         }
         Ok(())
+    }
+
+    /// Whether some function can't be checked without a caller.
+    pub(crate) fn needs_caller(&self) -> bool {
+        let mut defs = self.defs[..self.lambda_start].iter();
+        !self.library && defs.any(|d| d.patterns & NEEDS_CALLER != 0)
     }
 
     /// Whether some function or constant needs an inferred signature. A number has
@@ -1525,16 +1523,11 @@ impl<'a> Index<'a> {
         }
         self.declare(d, signature, continues)
             .map_err(|message| self.error(d.start(), message))?;
-        if let Some(&def) = self.defs.last()
-            && def.patterns & CHECK != 0
-        {
-            batch.signed.push((def, clause));
-        }
         Ok(more)
     }
 
-    // A second arrow means a callback. Like a type variable, it needs
-    // the body in the same syntax batch as its signature.
+    // A type variable, or a second arrow for a callback, leaves a part to the
+    // caller. The syntax of the signature says which part.
     fn needs_body(&self, head: &[Token]) -> bool {
         let mut arrows = 0;
         head.iter().any(|t| {

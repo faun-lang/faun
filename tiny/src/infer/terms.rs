@@ -42,6 +42,8 @@ pub(super) enum Term<'a> {
 #[derive(Debug)]
 pub(super) struct Terms<'a> {
     all: Vec<Term<'a>>,
+    /// The types that a number can't have.
+    pub(super) others: Vec<u32>,
 }
 
 type Fields<'a> = Vec<(&'a str, Rc<[T]>)>;
@@ -52,6 +54,7 @@ impl<'a> Terms<'a> {
     pub(super) fn new() -> Self {
         Self {
             all: vec![Term::Apply(Head::Closed, Rc::new([]))],
+            others: Vec::new(),
         }
     }
 
@@ -159,7 +162,7 @@ impl<'a> Terms<'a> {
             let level = if generic { GENERIC } else { level.min(other) };
             self.set(t, Term::Variable(level, kind.max(theirs)));
         } else {
-            let number = matches!(self.get(t), Term::Apply(Head::Named(_) | Head::Rigid(_), _));
+            let number = matches!(self.get(t), Term::Apply(Head::Named(id), _) if !self.others.contains(&id));
             (number || kind == Kind::Any).then_some(())?;
             self.lower(t, level, Some(v))?;
         }
