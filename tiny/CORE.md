@@ -740,6 +740,16 @@ stays too, because the machine can compare with it in memory.
 The pass keeps the instructions of a function in order otherwise, and numbers
 the values again. A function without a loop is left alone.
 
+### Counting the rows and columns of a grid
+
+`List.range(n * n).map(|i| at(i % n, i / n))` divides its counter in every step.
+When a loop counts from 0 and divides its counter by a value from outside,
+[the same pass](src/loops/cells.rs) gives the loop two more parameters for the
+quotient and the remainder. Each step adds 1 to the remainder. If that gives the
+divisor, the remainder returns to 0 and the quotient goes up by 1. This works for
+any natural divisor. A divisor of 0 or a large one is never reached, so the
+quotient stays 0 and the remainder equals the counter, as the division would give.
+
 ### Passing the fields of a record
 
 A function that isn't copied often makes a record only for its caller to read a
@@ -952,11 +962,19 @@ instruction whose result nobody has used yet is skipped. When no register is
 free the value gets a stack slot. The emitter writes most functions without a
 frame, and starts again with one if a value gets a slot. A function with stack
 arguments or more than 64 values has a frame from the start.
+
+In `xs.get(i).ok_or(0)`, the constant for a missing item goes after the function,
+with the slow paths of arithmetic. A read inside the list then takes no jump.
+Jumps cost more than their number suggests, because the processor fetches less code
+at a time around each one that is taken.
+
 At the end of a loop one backward scan of its blocks finds homes for
 the values it reads from outside. Eight registers of each class stay
 free for values that the loop computes. Once only those are left the
 values from outside get slots. A number that is only released after the loop
-gets one once four are left. An instruction can often read a slot
+gets one once four are left. A value that is live across an innermost loop
+without being read there gets a slot once six are left, so that the loop has
+those registers for itself. An instruction can often read a slot
 directly, but a result that lives in a slot takes extra copies on
 every step.
 

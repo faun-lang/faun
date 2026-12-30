@@ -5,7 +5,7 @@ use super::{
     argument,
 };
 use crate::runtime::{Callee, Op};
-use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Ssa, Val};
+use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 
 /// A loop, from its last block until its header is written.
 pub(super) struct Loop {
@@ -16,6 +16,18 @@ pub(super) struct Loop {
     /// Where its parameters start in `Code::arrivals`.
     arrivals: usize,
 }
+
+/// Code for an index past the end of a list, after the function.
+pub(super) struct Miss {
+    /// The jump to it.
+    pub(super) test: usize,
+    pub(super) end: usize,
+    pub(super) to: Loc,
+    pub(super) from: Loc,
+}
+
+/// The label of a block that is a `Miss`.
+const AWAY: usize = usize::MAX;
 
 impl Code {
     /// An unfinished function can change any register.
@@ -63,11 +75,7 @@ impl Code {
         self.labels.resize(f.blocks.len(), 0);
         self.needs.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
-            if index > 0 && self.skips(f, index) {
-                self.labels[index] = self.position();
-                if let End::Jump(to, _) = block.end {
-                    self.needs[index] = self.needs[destination(f, to).index()];
-                }
+            if index > 0 && (self.passes(f, index) || self.misses(f, index)) {
                 continue;
             }
             self.block(f, index);
@@ -115,6 +123,7 @@ impl Code {
         self.data.truncate(data);
         self.literals.truncate(literals);
         self.slow.clear();
+        self.misses.clear();
         self.dead.clear();
         self.loops.clear();
         self.arrivals.clear();
@@ -135,6 +144,52 @@ impl Code {
                 }
                 _ => true,
             }
+    }
+
+    /// Whether a block needs no code.
+    fn passes(&mut self, f: &Ssa, index: usize) -> bool {
+        let passes = self.skips(f, index);
+        if passes {
+            self.labels[index] = self.position();
+            if let End::Jump(to, _) = f.blocks[index].end {
+                self.needs[index] = self.needs[destination(f, to).index()];
+            }
+        }
+        passes
+    }
+
+    /// Leave a block for later if it only gives a constant in place of an item
+    /// that is past the end of a list. Reading an item then takes no jump.
+    fn misses(&mut self, f: &Ssa, index: usize) -> bool {
+        let block = &f.blocks[index];
+        let before = &f.blocks[index - 1];
+        // A number compared with a word is an index, and the word a length.
+        if let End::Jump(to, args) = block.end
+            && let to = destination(f, to)
+            && to.index() > index
+            && let Some(p) = f.blocks[to.index()].params().next()
+            && self.homes.loc(p) != Loc::None
+            && let &[item] = f.args(args)
+            && let from @ (Loc::Num(_) | Loc::Wide(_)) = self.homes.loc(item)
+            && let [(_, Inst::Num(_))] | [] = f.code[block.range()]
+            && let End::Branch(test, yes, _) = before.end
+            && yes.index() == index
+            && let Some(&(v, Inst::Binary(Bin::Ge, _, length))) = f.code[before.range()].last()
+            && v == test
+            && self.homes.loc(v) == Loc::None
+            && self.homes.ty(length) == Repr::WORD
+        {
+            self.labels[index] = AWAY;
+            self.needs[index] = self.needs[to.index()];
+            self.misses.push(Miss {
+                test: 0,
+                end: self.labels[to.index()],
+                to: self.homes.loc(p),
+                from,
+            });
+            return true;
+        }
+        false
     }
 
     // Emit the terminator first. A branch can consume a comparison, and
@@ -185,7 +240,12 @@ impl Code {
         if [yes, no].iter().all(|to| self.labels[to.index()] == here) {
             return code; // Both ways lead to the code that follows.
         }
-        if yes.index() != index + 1 {
+        let away = self.labels[yes.index()] == AWAY;
+        if away {
+            if !self.falls_through(no) {
+                self.jump(None, self.labels[no.index()]);
+            }
+        } else if yes.index() != index + 1 {
             self.jump(None, self.labels[yes.index()]);
         }
         // Use the flags directly when nothing else needs the result.
@@ -194,7 +254,12 @@ impl Code {
             && self.homes.loc(v) == Loc::None
             && let Some(cc) = self.condition(op, a, b)
         {
-            self.jump(Some(cc ^ 1), self.labels[no.index()]);
+            if away {
+                let test = self.back(Some(cc));
+                self.misses.last_mut().unwrap().test = test;
+            } else {
+                self.jump(Some(cc ^ 1), self.labels[no.index()]);
+            }
             if let Some(before) = self.compare_in_place(before, a, b) {
                 return before;
             }

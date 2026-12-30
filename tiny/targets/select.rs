@@ -1,8 +1,8 @@
 //! Select instructions for one SSA function. Each target encodes them
 //! backwards, starting with the uses of a result.
 use super::{
-    ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
-    RESULTS, argument,
+    ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, Miss, REGS,
+    RESULT, RESULTS, argument,
 };
 use super::{Mask, SPARE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
@@ -696,6 +696,19 @@ impl Code {
         }
         slow.clear();
         self.slow = slow;
+        for i in 0..self.misses.len() {
+            let Miss {
+                test,
+                end,
+                to,
+                from,
+            } = self.misses[i];
+            self.jump(None, end);
+            self.queue(to, from);
+            self.shuffle();
+            self.patch(test, self.position());
+        }
+        self.misses.clear();
     }
 }
 
