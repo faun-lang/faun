@@ -272,14 +272,19 @@ impl Builder {
         self.records.binary_search_by_key(&v, |r| r.value).ok()
     }
 
+    /// The last few instructions of this block, newest first.
+    fn recent(&self) -> impl Iterator<Item = &(Val, Inst)> {
+        let start = self.ssa.blocks.last().unwrap().range().start;
+        self.ssa.code[start..].iter().rev().take(16)
+    }
+
     #[inline]
     pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
         if let Some(args) = self.fields(base) {
             return self.ssa.args(args)[index];
         }
         // Reuse nearby projections in the same block. A record doesn't change.
-        let start = self.ssa.blocks.last().unwrap().range().start;
-        for &(v, op) in self.ssa.code[start..].iter().rev().take(16) {
+        for &(v, op) in self.recent() {
             if matches!(op, Inst::Field(x, i) if x == base && wide(i) == index) {
                 return v;
             }
@@ -365,7 +370,19 @@ impl Builder {
         args
     }
 
-    pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty) -> Val {
+    /// Reuse nearby calls like at(xs, i) in pure code, including the bounds check.
+    pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty, pure: bool) -> Val {
+        if pure {
+            for &(v, inst) in self.recent() {
+                if let Inst::Call(to, args) = inst
+                    && to.index() == fun
+                    && self.ssa.args(args) == values
+                    && self.ssa.repr[v.index()] == Repr::of(ty)
+                {
+                    return v;
+                }
+            }
+        }
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Call(FunId::new(fun), args), ty)
     }

@@ -724,6 +724,11 @@ loops run less often, so they don't pay for a large copy. A function with a loop
 is never copied, because the loop needs the registers that its caller's values
 would take.
 
+In pure code, two nearby calls to `at(xs, i)` can share one bounds check and
+one load. When building a block, the compiler reuses a scalar result if the
+function and its arguments are the same. It looks back up to 16 instructions,
+as it does for fields.
+
 In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
 and reads the result right away. After the copy, a read of a field from a record
 that the caller made becomes the value itself. If nothing else reads the record,

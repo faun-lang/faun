@@ -1511,7 +1511,10 @@ impl<'a> Front<'a, '_> {
             self.pass_fields(id, base)?;
         }
         let t = self.types.root(t);
-        let v = self.ssa.call(id, &self.inputs[base..], output.unwrap_or(t));
+        let pure = crate::check::scalar(t) && !self.effects();
+        let v = self
+            .ssa
+            .call(id, &self.inputs[base..], output.unwrap_or(t), pure);
         self.inputs.truncate(base);
         let value = self.call_result(v, t, output)?;
         if crate::check::scalar(t) {

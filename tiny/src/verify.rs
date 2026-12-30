@@ -832,6 +832,27 @@ main!(h) -> (
 }
 
 #[test]
+fn share_the_bounds_check_in_a_repeated_lookup() {
+    let text = "at : (List(U32), Nat) -> U32
+at(xs, i) -> xs.get(i).ok_or(0)
+twice : (List(U32), Nat) -> U32
+twice(xs, i) -> at(xs, i) + at(xs, i)
+main!(h) -> h.exit!(U8.wrap(twice([4, 5, 6], h.args!().size())))";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let ops = code(main);
+    assert_eq!(
+        ops.iter().filter(|i| matches!(i, Inst::Length(_))).count(),
+        1
+    );
+    assert_eq!(
+        ops.iter().filter(|i| matches!(i, Inst::Read(..))).count(),
+        1
+    );
+}
+
+#[test]
 fn copy_small_functions_through_each_other() {
     let text = "Point = {x: Nat, y: Nat}
 swap : Point -> Point
