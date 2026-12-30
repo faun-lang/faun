@@ -148,9 +148,12 @@ impl<'a> Front<'a, '_> {
     // A result keeps no fields of an error with a name. The numbers of errors
     // have no useful order.
     fn comparable_errors(&mut self, derived: Derived) -> Option<()> {
-        let lost = self
-            .error_sets()
-            .any(|s| s.len() > 1 && derived != Derived::Equals || s.iter().any(|t| t.1 > 0));
+        let mut sets = self.files[..self.sources]
+            .iter()
+            .flat_map(|f| f.error_sets.iter().map(|s| (f.library, s)));
+        let lost = sets.any(|(library, s)| {
+            s.len() > 1 && derived != Derived::Equals || !library && s.iter().any(|t| t.1 > 0)
+        });
         if lost {
             return self
                 .types

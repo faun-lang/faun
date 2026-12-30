@@ -38,6 +38,22 @@ impl Code {
             Loc::Reg(1),
         );
     }
+    /// A system call whose six arguments are in memory.
+    pub(super) fn syscall_with_words(&mut self) {
+        self.ret();
+        let number = if self.system == System::Linux {
+            self.put(0xd400_0001);
+            8
+        } else {
+            self.put(0xda80_3400); // csneg x0,x0,x0,cc
+            self.put(0xd400_1001);
+            X16
+        };
+        for r in [2, 5, 4, 3, 1, 0] {
+            self.memory(LOAD, r, 2, 8 * i32::from(r));
+        }
+        self.copy(Loc::Reg(number), Loc::Reg(1));
+    }
     pub(super) fn point_to_argc(&mut self) {
         self.copy_stack(HEAP, SP);
         if self.system == System::Macos {

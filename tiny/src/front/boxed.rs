@@ -7,13 +7,14 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, Types, integer, members, payload,
+        BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, Types, integer, members, payload,
         result, scalar, tuple, variable,
     },
     index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::{TAGS, ty},
 };
+use rustc_hash::FxHashSet;
 use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBracket, RBracket, RParen, TypeIdent};
 
 /// The place of an error that the library names, and whether reading the input can
@@ -88,6 +89,9 @@ impl<'a> Front<'a, '_> {
             let made = self.construct_from(c, &[value])?;
             self.set_inner(made.0, self.errors_of(value.0));
             return Some(made);
+        }
+        if self.carries(value) {
+            self.set_inner(value.0, self.errors_of(value.0));
         }
         Some(value)
     }
@@ -183,7 +187,9 @@ impl<'a> Front<'a, '_> {
         let members: Few<_> = members.collect::<Option<_>>()?;
         if self.carries((v, t)) {
             self.set_errors(members[0].0, Some(0));
-            self.set_errors(members[1].0, self.errors_of(v));
+            let inner = || self.lists.get(&v)?.inner.get();
+            let errors = self.errors_of(v).or_else(inner);
+            self.set_errors(members[1].0, errors);
         }
         Some(members)
     }
@@ -208,10 +214,42 @@ impl<'a> Front<'a, '_> {
         } else {
             value
         };
+        let value = if self.valued && value.1 != expected {
+            self.members_kept(value, expected)?
+        } else {
+            value
+        };
         if untyped(value.1) {
             return self.typed_as(value, expected);
         }
         Some(value)
+    }
+
+    /// A tuple whose members have a place for an error that is a value where those
+    /// of `expected` do.
+    pub(super) fn members_kept(&mut self, value: Value, expected: Ty) -> Option<Value> {
+        let expected = self.types.root(expected);
+        let n = self.width(expected).filter(|&n| n > 1);
+        if n.is_none() || n != self.width(value.1) || self.carried(expected).is_some() {
+            return Some(value);
+        }
+        let types = (0..n?).map(|i| self.types.given(expected, i));
+        let Some(types) = types.collect::<Option<Few<_>>>() else {
+            return Some(value);
+        };
+        if !types.iter().any(|&t| self.carried(t).is_some()) {
+            return Some(value);
+        }
+        let mut members = self.members_of(value)?.to_vec();
+        let mut changed = false;
+        for (member, &t) in members.iter_mut().zip(&*types) {
+            if self.carried(t).is_some() && self.is_result(member.1) {
+                let kept = self.halved(*member)?;
+                *member = self.with_fields_kept(kept, t)?;
+                changed = true;
+            }
+        }
+        if changed { self.tuple(&members) } else { Some(value) }
     }
 
     /// A result with a place for an error that is a value.
@@ -314,6 +352,16 @@ impl<'a> Front<'a, '_> {
         self.valued.then(|| self.carried(expected))?
     }
 
+    /// A tuple that the current function can return.
+    pub(super) fn written_tuple(&mut self, members: &[Value]) -> Option<Value> {
+        let made = self.tuple(members)?;
+        if !self.valued {
+            return Some(made);
+        }
+        let expected = self.return_type();
+        self.members_kept(made, expected)
+    }
+
     fn return_type(&mut self) -> Ty {
         if self.frame.inline.is_some() {
             FAILED
@@ -346,6 +394,7 @@ impl<'a> Front<'a, '_> {
             && super::pairs::closing(inner)
                 .is_some_and(|end| matches!(inner[end + 1].kind, Comma | RParen | RBracket));
         if !whole {
+            self.place = (tokens[0].start, expected);
             return self.expr(next);
         }
         self.frame.at += 1;
@@ -505,10 +554,14 @@ impl<'a> Front<'a, '_> {
         self.tuple(&if ok { [half, none] } else { [none, half] })
     }
 
-    pub(super) fn error_sets(&self) -> impl Iterator<Item = &'a Vec<(&'a str, usize)>> {
-        self.files[..self.sources]
-            .iter()
-            .flat_map(|f| &f.error_sets)
+    /// The name of every error in a set, and how many fields it has.
+    pub(super) fn named_errors(&self) -> &[(&'a str, usize)] {
+        self.named_errors.get_or_init(|| {
+            let sets = self.files[..self.sources].iter();
+            let mut seen = FxHashSet::default();
+            let all = sets.flat_map(|f| f.error_sets.iter().flatten());
+            all.filter(|&&tag| seen.insert(tag)).copied().collect()
+        })
     }
 
     /// The number that a result holds for an error without fields. -1 is an
@@ -520,7 +573,7 @@ impl<'a> Front<'a, '_> {
     /// The number of an error, and whether reading the input can return it.
     fn error_named(&self, tag: &str) -> Option<(i64, bool)> {
         let (i, read) = library_tag(tag).or_else(|| {
-            let i = self.error_sets().flatten().position(|t| t.0 == tag)?;
+            let i = self.named_errors().iter().position(|t| t.0 == tag)?;
             Some((TAGS.len() + i, false))
         })?;
         Some((-2 - i64::from(narrow(i)), read))
@@ -536,7 +589,7 @@ impl<'a> Front<'a, '_> {
             errors &= errors - 1;
             let (name, fields) = match TAGS.get(i) {
                 Some(tag) => (tag.0, 0),
-                None => *self.error_sets().flatten().nth(i - TAGS.len())?,
+                None => *self.named_errors().get(i - TAGS.len())?,
             };
             (fields == 0).then_some(())?;
             names.push((-2 - i64::from(narrow(i)), name));
@@ -587,7 +640,8 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a type holds the errors of sets such as `[Missing, Malformed(Nat)]`.
     pub(super) fn is_union(&self, t: Ty) -> bool {
-        self.valued && self.home(t).is_some_and(|file| file.union == Some(t))
+        self.valued
+            && (t == ERRORS || self.home(t).is_some_and(|file| file.union == Some(t)))
     }
 
     pub(super) fn one_of(&self, tag: &str) -> Option<Errors> {
@@ -683,7 +737,14 @@ impl<'a> Front<'a, '_> {
         if !self.is_union(t) || self.ssa.number(v) == Some(-1) {
             return Some(());
         }
-        if self.union_errors((v, t))? & !declared != 0 {
+        let errors = if t == ERRORS {
+            // The result of a generic function such as `close_after!` says nothing
+            // about its errors.
+            self.errors_of(v)
+        } else {
+            self.union_errors((v, t))
+        };
+        if errors.is_some_and(|errors| errors & !declared != 0) {
             return self.types.fail("the signature has no such error");
         }
         Some(())
@@ -766,8 +827,8 @@ impl<'a> Front<'a, '_> {
     /// The error that a pattern names in the result `v`.
     pub(super) fn error_tag(&mut self, v: Val, failed: &mut Failed) -> Option<Pat> {
         let tag = self.take(TypeIdent)?;
-        let fields = |s: &Vec<(_, usize)>| s.iter().any(|t| t.0 == tag && t.1 > 0);
-        if self.error_sets().any(fields) {
+        let mut all = self.named_errors().iter();
+        if all.any(|t| t.0 == tag && t.1 > 0) {
             return self
                 .types
                 .fail(format!("can't tell {tag} from other errors"));
@@ -811,7 +872,7 @@ impl<'a> Front<'a, '_> {
         let error = self.error_named(tag)?;
         // A constructor can have the name of an error of the library.
         let library = -1 - error.0 <= i64::try_from(TAGS.len()).ok()?;
-        if library && !self.error_sets().flatten().any(|t| t.0 == tag) {
+        if library && !self.named_errors().iter().any(|t| t.0 == tag) {
             let declared = self.constructor().is_some();
             self.frame.at = at;
             return (!declared).then_some(error);
@@ -852,7 +913,7 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         }
         let declared =
-            library_tag(tag).is_some() || self.error_sets().flatten().any(|&t| t == (tag, arity));
+            library_tag(tag).is_some() || self.named_errors().iter().any(|&t| t == (tag, arity));
         declared.then_some(())?;
         // A comparison can use this error.
         let user = self.frame.file.origin.is_none();
@@ -928,6 +989,9 @@ impl Front<'_, '_> {
         let Some(union) = self.wanted_union(expected) else {
             return Some(value);
         };
+        if value.1 != FAILED && self.errors_of(value.0) == Some(0) {
+            return self.half(value, true);
+        }
         let fail = |f: &mut Self| {
             let error = f.widened(value.0, union)?;
             let error = f.succeed(error, FAILED)?;

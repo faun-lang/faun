@@ -825,6 +825,10 @@ impl<'a> Infer<'a> {
         let (ok, error) = (self.fresh(), self.fresh());
         let result = self.library(ty::RESULT, &[ok, error]);
         self.equate(t, result);
+        if self.body.signed && self.terms.variable(error).is_some() {
+            // What the methods of the arguments return can decide the error.
+            self.solve();
+        }
         let other = self.fresh();
         let returned = self.library(ty::RESULT, &[other, error]);
         self.flow(returned, self.body.result);

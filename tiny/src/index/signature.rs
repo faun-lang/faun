@@ -26,15 +26,18 @@ pub(crate) struct Bound<'a> {
     pub(crate) variable: usize,
     pub(crate) name: &'a str,
     pub(crate) arity: usize,
+    /// What it returns, if a `where` clause says so.
+    pub(crate) result: Option<Type>,
 }
 
 impl<'a> Bounds<'a> {
-    fn add(&mut self, var: &str, name: &'a str, arity: usize) {
+    fn add(&mut self, var: &str, (name, arity): (&'a str, usize), result: Option<Type>) {
         if let Some(variable) = self.names.iter().position(|&n| n == var) {
             let bound = Bound {
                 variable,
                 name,
                 arity,
+                result,
             };
             if !self.members.contains(&bound) {
                 self.members.push(bound);
@@ -149,6 +152,31 @@ impl<'a> Index<'a> {
                 alias.map(|a| a.1).or_else(|| library().map(|t| t.1))
             }
         }
+    }
+
+    /// Whether a function has a result whose error is any type, because no argument
+    /// decides it. It then always returns `Ok`.
+    pub(crate) fn never_fails(&self, d: Def) -> bool {
+        let Some(sig) = self.signature(d).filter(|_| d.needs_caller()) else {
+            return false;
+        };
+        let errors = |t: Type| {
+            self.parts(t).find_map(|part| match part {
+                Type::Applied(at, 2) => match applied(&self.signatures, at, 2) {
+                    (RESULT, &[_, Type::Variable(i, false)]) => Some(i),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+        let Some(error) = errors(sig.result) else {
+            return false;
+        };
+        let names = |t: Type| {
+            let any = matches!(t, Type::Callback(..));
+            any || self.parts(t).any(|t| matches!(t, Type::Variable(i, _) if i == error))
+        };
+        !sig.args.iter().any(|&t| names(t)) && self.bounds(d).is_none_or(|b| b.members.is_empty())
     }
 
     /// How many parameters a type has.
@@ -439,22 +467,17 @@ impl<'a> Index<'a> {
 
     /// Whether two fields have the same type, such as `Map(Str, Nat)`.
     pub(super) fn same_schema(&self, a: Ty, b: Ty) -> bool {
-        a >= SCHEMA && b >= SCHEMA && self.same_type(self.schema_type(a), self.schema_type(b))
+        a >= SCHEMA && b >= SCHEMA && self.same_type((&self.signatures, self.schema_type(a)), self.schema_type(b))
     }
 
-    fn same_type(&self, a: Type, b: Type) -> bool {
+    /// Whether a type, whose parts are in `types`, is like one of this file.
+    pub(super) fn same_type(&self, (types, a): (&[Type], Type), b: Type) -> bool {
+        let same = |a: u32, b: u32| self.same_type((types, types[wide(a)]), self.signatures[wide(b)]);
         match (a, b) {
             (Type::Applied(a, n), Type::Applied(b, m)) => {
-                let all = |at: u32| &self.signatures[wide(at)..][..=usize::from(n)];
-                n == m
-                    && all(a)
-                        .iter()
-                        .zip(all(b))
-                        .all(|(&a, &b)| self.same_type(a, b))
+                n == m && (0..=u32::from(n)).all(|i| same(a + i, b + i))
             }
-            (Type::List(a), Type::List(b)) => {
-                self.same_type(self.signatures[wide(a)], self.signatures[wide(b)])
-            }
+            (Type::List(a), Type::List(b)) => same(a, b),
             _ => a == b,
         }
     }
@@ -661,9 +684,6 @@ impl<'a> Index<'a> {
             grows: false,
             open: 0,
         };
-        if self.in_library() {
-            return found;
-        }
         for &bound in constraints {
             match bound {
                 Member {
@@ -681,7 +701,7 @@ impl<'a> Index<'a> {
                         if let Some(&id) = tree[arguments].get(b.variable)
                             && let Some((var, _)) = named(self.source, tree[id])
                         {
-                            found.add(var, b.name, b.arity);
+                            found.add(var, (b.name, b.arity), None);
                         }
                     }
                 }
@@ -702,9 +722,9 @@ impl<'a> Index<'a> {
         let var = variable.text(self.source);
         let fixed = found.names.len();
         // The result can name another variable.
-        let _ = self.atom(tree, ty.result, &mut found.names);
+        let result = self.atom(tree, ty.result, &mut found.names);
         let name = member.text(self.source);
-        found.add(var, name, ty.parameters.len());
+        found.add(var, (name, ty.parameters.len()), result);
         let Some(sig) = sig else { return };
         if found.names.len() > fixed {
             found.open = open_result(tree, self.source, ty).unwrap_or_default();

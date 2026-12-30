@@ -491,5 +491,10 @@ routines! {
     CloseRead(LONGS) -> BOOL,
     ReportError(BYTES) -> U64,
     Exit(INDEX) -> ANY,
+    SystemWord(INDEX, ANY) -> ANY,
+    SystemList(INDEX, LIST) -> ANY,
+    SystemCall(INDEX, ANY, ANY, ANY) -> U64,
+    SystemRead(LIST, INDEX, INDEX, ANY, ANY) -> LIST,
+    SystemResult() -> U64,
     Arguments() -> LIST,
 }

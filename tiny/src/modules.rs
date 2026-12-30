@@ -1,11 +1,11 @@
 //! Load each sibling once, and index it after the files that it imports.
 use crate::{
     Diagnostic, Emitter, Target,
-    check::{RECORD, TUPLES, Ty},
+    check::{ERRORS, RECORD, Ty},
     front,
     index::{Index, Prelude, index},
     infer::{self, Signatures},
-    standard::{EXPORTS, MODULES, module},
+    standard::{EXPORTS, HOST_FIELDS, MODULES, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
@@ -87,24 +87,52 @@ impl<'a> Package<'a> {
     }
 
     /// Check the program and emit its functions.
-    pub(super) fn check<E: Emitter>(&self, begin: impl Fn() -> E) -> Result<E> {
+    pub(super) fn check<E: Emitter>(mut self, begin: impl Fn() -> E) -> Result<E> {
+        let result = self.build(&begin);
+        // Few programs use a field such as `host.files`, so look for them after an
+        // error instead of in every program.
+        if result.is_err() && self.load_fields() {
+            return self.build(&begin);
+        }
+        result
+    }
+
+    /// Load the modules of the fields of `Host` that a file names. Return whether
+    /// there are any that weren't loaded.
+    #[cold]
+    fn load_fields(&mut self) -> bool {
+        let before = self.library;
+        for file in &self.files {
+            for pair in file.tokens.windows(2) {
+                if pair[0].kind == Kind::Dot && pair[1].kind == Kind::Ident {
+                    let name = pair[1].text(&file.source);
+                    let field = HOST_FIELDS.iter().find(|f| f.0 == name);
+                    self.library |= field.map_or(0, |f| MODULES[f.1].needs);
+                }
+            }
+        }
+        self.library != before
+    }
+
+    fn build<E: Emitter>(&self, begin: &impl Fn() -> E) -> Result<E> {
         let (signatures, all);
         let mut files = self.index()?;
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
         if own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
             signatures = self.infer(own, false)?;
-            sign(own, &signatures);
+            sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
         let (result, mixed) = check(&files, &mut emitter);
         if !mixed {
             return result.map(|()| emitter);
         }
+        if std::env::var_os("DBG").is_some() { if let Err(e) = &result { eprintln!("FIRST {e:?}"); } }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
         all = self.infer(own, true)?;
-        sign(own, &all);
+        sign(&mut files, first, &all);
         let mut emitter = begin();
         let (retried, mixed) = check(&files, &mut emitter);
         if retried.is_ok() && mixed {
@@ -326,9 +354,11 @@ impl<'a> Package<'a> {
             if !name.starts_with(char::is_uppercase) {
                 continue;
             }
+            let sets = module.map_or(&[][..], |m| MODULES[m].sets);
+            let open = item.constructors || sets.contains(&name);
             prelude
                 .to_mut()
-                .import(self.packed(scopes, module), name, local, item.constructors);
+                .import(self.packed(scopes, module), name, local, open);
             if name != local && !prelude.has(local) {
                 return Err(format!("can't rename {name}").into());
             }
@@ -410,18 +440,33 @@ impl<'a> Package<'a> {
         let mut scopes = Vec::with_capacity(1 + count + self.files.len());
         scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), RECORD);
-        let mut prelude = Prelude::default();
+        let mut prelude = Prelude::after(&scopes[0]);
         let mut remaining = self.library;
         while remaining != 0 {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];
             remaining &= remaining - 1;
-            let mut scope = Index::module(module, next, &prelude)?;
-            for &(from, name) in module.imports {
+            let mut used = Cow::Borrowed(&prelude);
+            for &(from, name, local, open) in module.imports {
+                if name.starts_with(char::is_uppercase) {
+                    let open = open || MODULES[from].sets.contains(&name);
+                    let from = self.packed(&scopes, Some(from));
+                    used.to_mut().import(from, name, local, open);
+                }
+            }
+            let mut scope = Index::module(module, next, &used)?;
+            drop(used);
+            scope.share_errors(&mut prelude.tags);
+            for &(from, name, local, _) in module.imports {
                 let imported = self.packed(&scopes, Some(from));
-                scope.names.insert(name, imported.names[name]);
+                if let Some(&def) = imported.names.get(name) {
+                    scope.names.insert(local, def);
+                }
             }
             if module.global {
                 scope.publish(module, &mut prelude);
+            }
+            if module.host {
+                prelude.records.extend(scope.shared_records());
             }
             next = scope.end();
             scopes.push(scope);
@@ -440,10 +485,16 @@ impl<'a> Package<'a> {
             }
         }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
-            let used = self.prelude(id, &scopes, &prelude)?;
+            let mut used = self.prelude(id, &scopes, &prelude)?;
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
-            let scope = index(path, &file.source, tokens, parsed, next, &used)?;
+            let mut scope = index(path, &file.source, tokens, parsed, next, &used)?;
+            if scope.clashes {
+                used.to_mut().separate = true;
+                scope = index(path, &file.source, tokens, parsed, next, &used)?;
+            }
+            drop(used);
+            scope.share_errors(&mut prelude.tags);
             next = scope.end();
             if shares {
                 prelude.records.extend(scope.shared_records());
@@ -451,6 +502,7 @@ impl<'a> Package<'a> {
             scopes.push(scope);
         }
 
+        scopes[0].declare_errors(prelude.tags);
         self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;
         Ok(scopes)
@@ -515,7 +567,8 @@ impl<'a> Package<'a> {
 }
 
 /// Add the signatures that inference found.
-fn sign<'a>(files: &mut [Index<'a>], signatures: &'a Signatures) {
+fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
+    let (library, files) = files.split_at_mut(first);
     for file in &mut *files {
         file.error_bits.take();
     }
@@ -534,16 +587,21 @@ fn sign<'a>(files: &mut [Index<'a>], signatures: &'a Signatures) {
     let shares = files.len() > 1;
     let records = files.iter().filter(|_| shares);
     let mut records: Vec<_> = records.flat_map(Index::shared_records).collect();
+    let mut tags = std::mem::take(&mut library[0].prelude.tags);
     for (id, def, text) in &signatures.all {
-        let limit = files.get(id + 1).map_or(TUPLES, |f| f.record_base);
+        let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
         let file = &mut files[*id];
         std::mem::swap(&mut file.prelude.records, &mut records);
+        file.prelude.tags = tags;
         file.sign_inferred(*def, text, limit);
+        tags = std::mem::take(&mut file.prelude.tags);
+        file.share_errors(&mut tags);
         std::mem::swap(&mut file.prelude.records, &mut records);
         if shares {
             records.extend(file.shared_records());
         }
     }
+    library[0].declare_errors(tags);
 }
 
 /// The file that declares `main!`. It follows all the others.

@@ -246,7 +246,7 @@ size(Found(n)) -> n
 size(Bad(text)) -> text.size()
 main!(h) -> h.exit!(U8.wrap(size(bump(Absent))))
 
-# error: Found is in more than one type at main.fn:8:39
+# error: Absent is in more than one type at main.fn:7:25
 Flags = [Absent, Found(Bool)]
 Values = [Absent, Found(Str)]
 size : Values -> Nat

@@ -4,7 +4,7 @@ use super::{
     cases::{Checks, Failed},
     pairs::Few,
 };
-use crate::standard::{Op, ty};
+use crate::standard::{HOST_FIELDS, Op, lookup, ty};
 use crate::{
     check::{
         BYTES, END_RECORD, F64, FAILED, HOST, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty, Types,
@@ -198,7 +198,7 @@ impl<'a> Front<'a, '_> {
         if self.kind() != Dot || !matches!(name.kind, Ident | EffectIdent) {
             return None;
         }
-        crate::standard::lookup(owner, name.text(f.file.source))?.op
+        lookup(owner, name.text(f.file.source))?.op
     }
 
     /// Whether the token after the next one is `name`, as in `.prepend(x)`.
@@ -332,9 +332,9 @@ impl<'a> Front<'a, '_> {
                 while self.eat(Comma).is_some() && self.kind() != RParen {
                     fields.push(self.expr(next)?);
                 }
-                v = self.tuple(&fields)?;
+                v = self.written_tuple(&fields)?;
             } else {
-                v = self.tuple(&[v, b])?;
+                v = self.written_tuple(&[v, b])?;
             }
         }
         self.locals.truncate(base);
@@ -734,7 +734,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn effects(&self) -> bool {
         self.frame.inline != Some(faun_syntax::ast::Arrow::Pure)
-            && self.frame.effect
+            && (self.frame.effect || self.frame.file.library)
             && !self.frame.running
     }
 
@@ -768,8 +768,25 @@ impl<'a> Front<'a, '_> {
         self.allow_effect()?;
         let file = self.frame.file;
         let field = file.tokens.get(self.frame.at + 1)?.text(file.source);
-        if field == "stdin" {
+        let method = file.tokens.get(self.frame.at + 3);
+        let op = method.map(|t| t.text(file.source));
+        let op = |owner| op.and_then(|name| lookup(owner, name)).and_then(|e| e.op);
+        if field == "stdin"
+            && let Some(op) = op(ty::STDIN)
+            && matches!(
+                op,
+                Op::ReadAll | Op::ReadText | Op::ReadLines | Op::FoldLines | Op::MapLines
+            )
+        {
             return self.stdin(next);
+        }
+        if let Some(&(_, _, name)) = HOST_FIELDS.iter().find(|f| f.0 == field)
+            && op(ty::STDOUT) != Some(Op::Write)
+        {
+            let mut library = self.files.iter().take_while(|f| f.library);
+            let c = library.find_map(|f| f.constructors.iter().find(|c| c.name == name))?;
+            self.expect([Dot, Ident])?;
+            return self.construct(c, next);
         }
         if matches!(field, "stdout" | "stderr") {
             self.expect([Dot, Ident])?;
@@ -806,8 +823,8 @@ impl<'a> Front<'a, '_> {
     fn neighbor(&self, name: &str) -> Option<&'static crate::standard::Entry> {
         let entry = self.frame.file.origin?;
         let (owner, _) = entry.key().rsplit_once('.')?;
-        crate::standard::lookup(owner, name)
-            .or_else(|| crate::standard::lookup(entry.code().0, name))
+        lookup(owner, name)
+            .or_else(|| lookup(entry.code().0, name))
     }
 
     /// A value or function that an argument names.
@@ -840,7 +857,77 @@ impl<'a> Front<'a, '_> {
             let def = self.library_def(e)?;
             return self.call(def, None, next);
         }
+        if self.frame.file.library
+            && let Some(value) = self.system(name, next)
+        {
+            return Some(value);
+        }
         self.types.fail(format!("unknown name {name}"))
+    }
+
+    /// The routines that `system.fn` in the library uses. The arguments of
+    /// `system_call!` are the number and up to six words or lists of bytes, which
+    /// pass their address. `system_read!` first has a list, how many bytes to add
+    /// and `here` as the argument with their address. `system_fill!` always adds them all.
+    #[cold]
+    fn system(&mut self, name: &str, next: u16) -> Option<Value> {
+        let fills = match name {
+            "system_call!" => None,
+            "system_read!" => Some(0),
+            "system_fill!" => Some(0x80000),
+            "system_result!" => {
+                self.expect([CallParen, RParen])?;
+                return Some((self.ssa.host(Host::SystemResult, &[], U64), U64));
+            }
+            _ => return None,
+        };
+        self.eat(CallParen)?;
+        let (mut first, mut words, mut lists) = (Vec::new(), Vec::new(), Vec::new());
+        let before = if fills.is_some() { 3 } else { 1 };
+        let mut number = fills.unwrap_or(0);
+        while !matches!(self.kind(), RParen) {
+            if first.len() + words.len() > 0 {
+                self.eat(Comma)?;
+            }
+            if first.len() == before
+                && self.frame.tokens[self.frame.at].text(self.frame.file.source) == "here"
+            {
+                self.eat(Ident)?;
+                number |= i64::from(crate::ssa::narrow(words.len())) << 16;
+                words.push(None);
+                continue;
+            }
+            let (v, t) = self.expr(next)?;
+            let t = self.types.root(t);
+            if first.len() < before {
+                first.push(v);
+            } else {
+                if t == BYTES {
+                    lists.push(v);
+                }
+                words.push(Some((v, t == BYTES)));
+            }
+        }
+        self.end_args()?;
+        for (i, word) in (0..).zip(words) {
+            if let Some((v, is_list)) = word {
+                let i = self.ssa.int(i);
+                let store = if is_list { Host::SystemList } else { Host::SystemWord };
+                self.ssa.host(store, &[i, v], U64);
+            }
+        }
+        let zero = self.ssa.int(0);
+        lists.resize(if fills.is_some() { 2 } else { 3 }, zero);
+        let flags = self.ssa.int(number);
+        let last = first.last_mut()?;
+        *last = self.ssa.binary(Bin::Or, *last, flags, U64);
+        first.extend(lists);
+        let (routine, t) = if fills.is_some() {
+            (Host::SystemRead, BYTES)
+        } else {
+            (Host::SystemCall, U64)
+        };
+        Some((self.ssa.host(routine, &first, t), t))
     }
 
     fn push_slots(&mut self, first: Val, count: usize) {
@@ -1183,10 +1270,11 @@ impl<'a> Front<'a, '_> {
             return Some(value);
         }
         let (file, d) = self.definition(self.instances[id].def);
-        if file.origin.is_none() && !d.fails() {
+        if file.origin.is_none() && !d.fails() && !(self.valued && d.needs_caller()) {
             return Some(value);
         }
         let errors = self.declared_errors(file, d, d.arity());
+        let errors = errors.or_else(|| (self.valued && file.never_fails(d)).then_some(0));
         self.declare_errors(errors, value);
         Some(value)
     }

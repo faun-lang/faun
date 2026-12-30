@@ -292,6 +292,18 @@ fn read_library() -> Vec<File> {
     files
 }
 
+/// The compiler's own versions of modules that `Host` uses.
+fn read_hosts() -> Vec<File> {
+    let files = fs::read_dir("library/host").unwrap();
+    let mut files: Vec<_> = files.map(|f| f.unwrap().path()).collect();
+    files.sort_unstable();
+    let read = |path: PathBuf| {
+        let module = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        File::new(module, fs::read_to_string(&path).unwrap())
+    };
+    files.into_iter().map(read).collect()
+}
+
 /// Pack the floating point helpers with the private definitions they use.
 fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
     let file = |name: &str| files.iter().find(|f| f.module == name).unwrap();
@@ -508,7 +520,7 @@ fn bounds(out: &mut String, files: &[File]) {
                 .unwrap();
             write!(
                 out,
-                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}}},",
+                "crate::index::Bound {{variable:{i}, name:{:?}, arity:{}, result:None}},",
                 member.text(&f.text),
                 ty.parameters.len()
             )
@@ -546,7 +558,7 @@ pub(crate) fn generate() {
     .unwrap();
     bounds(&mut source, &files);
     declarations(&mut source, &files);
-    packed::write(&mut source, &files, &float_modules(&files));
+    packed::write(&mut source, &files, &read_hosts(), &float_modules(&files));
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U16", "U32", "U64", "F64", "Bool", "True", "False",

@@ -1,0 +1,347 @@
+# The routines that the library's `system` leaves to each target, for Linux on
+# x86-64. The compiler gives these files `system_call!`, whose arguments are
+# the number of a system call and up to six words or lists of bytes.
+# `system_read!` adds up to some number of bytes to a list, where the call
+# writes them at the address `here`. `system_fill!` adds exactly that many.
+
+export {
+  Handle.*,
+  Stream.*,
+  open!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  events_by_milliseconds!,
+  signal_mask!,
+  signal_fd!,
+  open_pipe!,
+  load!,
+  store!,
+  shared_words!,
+  Task.*,
+  Step.*,
+  Wrapped,
+  start_task!,
+  pause_task!,
+  resume_task!,
+}
+
+Handle : [Handle(U32)].(
+  read! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  read!(Handle(file), bytes, room) -> read_file!(file, bytes, room)
+
+  write! : (Handle, List(U8)) => Nat
+  write!(Handle(file), bytes) -> write_file!(file, bytes)
+
+  read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
+  read_at!(Handle(file), place, bytes, room) ->
+    answered!(system_read!(bytes, room, 17, file, here, U64.wrap(room), place))
+
+  write_at! : (Handle, List(U8), U64) => Nat
+  write_at!(Handle(file), bytes, place) ->
+    system_call!(18, file, bytes, size_of(bytes), place).to_nat()
+
+  write_pieces! : (Handle, List(List(U8))) => Nat
+  write_pieces!(Handle(file), pieces) -> write_file!(file, pieces.flatten())
+
+  size! : Handle => Nat
+  size!(Handle(file)) -> size_of_file!(file)
+
+  sync! : Handle => Nat
+  sync!(Handle(file)) -> system_call!(74, file).to_nat()
+
+  close! : Handle => Nat
+  close!(Handle(file)) -> system_call!(3, file).to_nat()
+
+  rename_in! : (Handle, List(U8), Handle, List(U8)) => Nat
+  rename_in!(Handle(from), name, Handle(to), new_name) ->
+    system_call!(264, from, name, to, new_name).to_nat()
+
+  remove_in! : (Handle, List(U8)) => Nat
+  remove_in!(Handle(folder), name) -> system_call!(263, folder, name, U64.zero).to_nat()
+
+  bind! : (Handle, List(U8)) => Nat
+  bind!(Handle(socket), address) ->
+    system_call!(49, socket, address, size_of(address)).to_nat()
+
+  listen! : (Handle, Nat) => Nat
+  listen!(Handle(socket), waiting) ->
+    system_call!(50, socket, U64.wrap(waiting)).to_nat()
+
+  read_directory! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  read_directory!(Handle(folder), bytes, room) ->
+    answered!(system_read!(bytes, room, 217, folder, here, U64.wrap(room)))
+
+  seek! : (Handle, Nat, Nat) => Nat
+  seek!(Handle(file), offset, from) ->
+    system_call!(8, file, U64.wrap(offset), U64.wrap(from)).to_nat()
+
+  status! : (Handle, List(U8), Nat, Nat) => (List(U8), Nat)
+  status!(Handle(folder), name, flags, room) ->
+    answered!(system_fill!([], room, 262, folder, name, here, U64.wrap(flags)))
+
+  open_in! : (Handle, List(U8), Nat) => Nat
+  open_in!(Handle(folder), name, flags) -> open_from!(U64.of_u32(folder), name, flags, 0)
+
+  resize! : (Handle, Nat) => Nat
+  resize!(Handle(file), size) -> system_call!(77, file, U64.wrap(size)).to_nat()
+
+  connect! : (Handle, List(U8)) => Nat
+  connect!(Handle(socket), address) ->
+    system_call!(42, socket, address, size_of(address)).to_nat()
+
+  connection_error! : Handle => Nat
+  connection_error!(Handle(socket)) -> (
+    (error, answer) = answered!(
+      system_fill!([], 4, 55, socket, U64.wrap(1), U64.wrap(4), here, bytes_of(U64.wrap(4)))
+    )
+    if answer == 0 then number_at(error, 0, 4) else answer
+  )
+
+  address! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  address!(Handle(socket), bytes, room) -> filled!(
+    system_fill!(bytes, room, 51, socket, here, bytes_of(U64.wrap(room))), room
+  )
+
+  peer_address! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  peer_address!(Handle(socket), bytes, room) -> filled!(
+    system_fill!(bytes, room, 52, socket, here, bytes_of(U64.wrap(room))), room
+  )
+
+  # `MSG_NOSIGNAL` has a failure return an error instead of ending the program.
+  send_to! : (Handle, List(U8), List(U8)) => Nat
+  send_to!(Handle(socket), bytes, address) ->
+    system_call!(
+      44, socket, bytes, size_of(bytes), U64.wrap(16384), address, size_of(address)
+    ).to_nat()
+
+  receive_from! : (Handle, Nat, List(U8), Nat) => (List(U8), Nat)
+  receive_from!(Handle(socket), flags, address, room) -> (
+    (size, from) = (U64.wrap(room - 28), address.concat(List.repeat(0, 28)))
+    (bytes, answer) = answered!(system_read!(
+      [], room - 28, 45, socket, here, size, U64.wrap(flags), from, bytes_of(U64.wrap(28))
+    ))
+    (from.concat(bytes), if is_error(answer) then answer else answer + 28)
+  )
+
+  shut! : (Handle, Nat) => Nat
+  shut!(Handle(socket), ways) -> system_call!(48, socket, U64.wrap(ways)).to_nat()
+
+  receive_now! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  receive_now!(Handle(socket), bytes, room) -> answered!(system_read!(
+    bytes, room, 45, socket, here, U64.wrap(room), U64.wrap(64), U64.zero, U64.zero
+  ))
+
+  send_now! : (Handle, List(U8)) => Nat
+  send_now!(Handle(socket), bytes) -> system_call!(
+    44, socket, bytes, size_of(bytes), U64.wrap(16448), U64.zero, U64.zero
+  ).to_nat()
+
+  send_pieces_now! : (Handle, List(List(U8))) => Nat
+  send_pieces_now!(socket, pieces) -> socket.send_now!(pieces.flatten())
+
+  wait_readable! : Handle => Nat
+  wait_readable!(handle) -> handle.poll!(1, forever)
+
+  wait_writable! : Handle => Nat
+  wait_writable!(handle) -> handle.poll!(4, forever)
+
+  poll! : (Handle, Nat, Nat) => Nat
+  poll!(Handle(file), ways, milliseconds) -> poll_file!(file, ways, milliseconds)
+)
+
+Stream : [Stream(U32)].(
+  read! : (Stream, List(U8), Nat) => (List(U8), Nat)
+  read!(Stream(file), bytes, room) -> read_file!(file, bytes, room)
+
+  write! : (Stream, List(U8)) => Nat
+  write!(Stream(file), bytes) -> write_file!(file, bytes)
+
+  write_pieces! : (Stream, List(List(U8))) => Nat
+  write_pieces!(Stream(file), pieces) -> write_file!(file, pieces.flatten())
+
+  size! : Stream => Nat
+  size!(Stream(file)) -> size_of_file!(file)
+
+  wait_readable! : Stream => Nat
+  wait_readable!(stream) -> stream.poll!(1, forever)
+
+  poll! : (Stream, Nat, Nat) => Nat
+  poll!(Stream(file), ways, milliseconds) -> poll_file!(file, ways, milliseconds)
+)
+
+forever : Nat
+forever = 18446744073709551615
+
+# The list that `system_read!` returned, with what the call answered.
+answered! : List(U8) => (List(U8), Nat)
+answered!(bytes) -> (
+  answer = system_result!().to_nat()
+  (bytes, answer)
+)
+
+# The same for a call that answers zero once it has filled the room.
+filled! : (List(U8), Nat) => (List(U8), Nat)
+filled!(bytes, room) -> (
+  (bytes, answer) = answered!(bytes)
+  (bytes, if answer == 0 then room else answer)
+)
+
+is_error : Nat -> Bool
+is_error(answer) -> answer >= 18446744073709547521
+
+size_of : List(U8) -> U64
+size_of(bytes) -> U64.wrap(bytes.size())
+
+# The eight bytes of a word, the least significant first.
+bytes_of : U64 -> List(U8)
+bytes_of(word) -> [0, 8, 16, 24, 32, 40, 48, 56].map(|at| U8.wrap(word >> at))
+
+number_at : (List(U8), Nat, Nat) -> Nat
+number_at(bytes, at, size) ->
+  bytes.slice(at, size).fold_right(0, |byte, number| number * 256 + byte.to_nat())
+
+read_file! : (U32, List(U8), Nat) => (List(U8), Nat)
+read_file!(file, bytes, room) ->
+  answered!(system_read!(bytes, room, 0, file, here, U64.wrap(room)))
+
+write_file! : (U32, List(U8)) => Nat
+write_file!(file, bytes) -> system_call!(1, file, bytes, size_of(bytes)).to_nat()
+
+# The size is at byte 48 of the 144 in a `struct stat`.
+size_of_file! : U32 => Nat
+size_of_file!(file) -> (
+  (status, answer) = answered!(system_fill!([], 144, 5, file, here))
+  if answer == 0 then number_at(status, 48, 8) else answer
+)
+
+poll_file! : (U32, Nat, Nat) => Nat
+poll_file!(file, ways, milliseconds) -> (
+  polled = bytes_of(U64.of_u32(file) | (U64.wrap(ways) << 32))
+  system_call!(7, polled, U64.wrap(1), U64.wrap(milliseconds)).to_nat()
+)
+
+# Opens a path beneath the working directory, whose number is -100.
+open! : (List(U8), Nat, Nat) => Nat
+open!(path, flags, mode) -> open_from!(U64.wrap(18446744073709551516), path, flags, mode)
+
+# `openat2` with `RESOLVE_BENEATH`, which rejects a path that leaves the directory
+# by `..`, from the root or through a link.
+open_from! : (U64, List(U8), Nat, Nat) => Nat
+open_from!(folder, path, flags, mode) -> (
+  how = [flags, mode, 8].flat_map(|word| bytes_of(U64.wrap(word)))
+  system_call!(437, folder, path, how, U64.wrap(24)).to_nat()
+)
+
+random! : (List(U8), Nat) => (List(U8), Nat)
+random!(bytes, room) ->
+  answered!(system_read!(bytes, room, 318, here, U64.wrap(room), U64.zero))
+
+# The nanoseconds of a clock.
+clock! : Nat => U64
+clock!(clock) -> (
+  time = system_fill!([], 16, 228, U64.wrap(clock), here)
+  U64.wrap(number_at(time, 0, 8) * 1000000000 + number_at(time, 8, 8))
+)
+
+# A `struct timespec` of some nanoseconds.
+time_of : Nat -> List(U8)
+time_of(nanoseconds) -> [nanoseconds / 1000000000, nanoseconds % 1000000000]
+  .flat_map(|word| bytes_of(U64.wrap(word)))
+
+# Sleeps until the clock reads the time.
+sleep! : (Nat, U64) => Nat
+sleep!(clock, until) -> system_call!(
+  230, U64.wrap(clock), U64.wrap(1), time_of(until.to_nat()), U64.zero
+).to_nat()
+
+exit! : U8 => []
+exit!(status) -> system_exit!(status)
+
+socket! : (Nat, Nat, Nat) => Nat
+socket!(family, kind, protocol) ->
+  system_call!(41, U64.wrap(family), U64.wrap(kind), U64.wrap(protocol)).to_nat()
+
+option! : (Handle, Nat, Nat, List(U8)) => Nat
+option!(Handle(socket), level, name, value) -> system_call!(
+  54, socket, U64.wrap(level), U64.wrap(name), value, size_of(value)
+).to_nat()
+
+accept_from! : (Handle, Nat, Nat, Nat) => Nat
+accept_from!(Handle(socket), address, size, flags) -> system_call!(
+  288, socket, U64.wrap(address), U64.wrap(size), U64.wrap(flags)
+).to_nat()
+
+control! : (Handle, Nat, Nat) => Nat
+control!(Handle(file), command, argument) ->
+  system_call!(72, file, U64.wrap(command), U64.wrap(argument)).to_nat()
+
+poller! : Nat => Nat
+poller!(flags) -> system_call!(291, U64.wrap(flags)).to_nat()
+
+watch! : (Handle, Nat, Nat, List(U8)) => Nat
+watch!(Handle(poller), change, file, event) ->
+  system_call!(233, poller, U64.wrap(change), U64.wrap(file), event).to_nat()
+
+# At most 64 events, each twelve bytes long.
+events! : (Handle, Nat, Nat) => (List(U8), Nat)
+events!(Handle(poller), nanoseconds, room) -> events_in!(system_fill!(
+  [], room, 441, poller, here, U64.wrap(64), time_of(nanoseconds), U64.zero, U64.zero
+))
+
+events_by_milliseconds! : (Handle, Nat, Nat) => (List(U8), Nat)
+events_by_milliseconds!(Handle(poller), milliseconds, room) -> events_in!(
+  system_fill!([], room, 232, poller, here, U64.wrap(64), U64.wrap(milliseconds))
+)
+
+events_in! : List(U8) => (List(U8), Nat)
+events_in!(bytes) -> (
+  (bytes, count) = answered!(bytes)
+  if is_error(count) then ([], count) else (bytes.keep(count * 12), count * 12)
+)
+
+signal_mask! : (Nat, List(U8)) => Nat
+signal_mask!(change, signals) -> system_call!(
+  14, U64.wrap(change), signals, U64.zero, size_of(signals)
+).to_nat()
+
+signal_fd! : (Nat, List(U8), Nat) => Nat
+signal_fd!(file, signals, flags) -> system_call!(
+  289, U64.wrap(file), signals, size_of(signals), U64.wrap(flags)
+).to_nat()
+
+open_pipe! : (Nat, Nat) => (List(U8), Nat)
+open_pipe!(flags, room) ->
+  filled!(system_fill!([], room, 293, here, U64.wrap(flags)), room)
+
+# The words that threads share. Only one is in use: whether a test answers in
+# the system's place, which none does here.
+load! : U64 => U64
+load!(_) -> U64.zero
+
+store! : (U64, U64) => {}
+store!(_, _) -> {}
+
+shared_words! : {} => U64
+shared_words!(_) -> U64.zero
+
+Task(answer) : [Task(answer)]
+Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
+Wrapped : [Wrapped]
+
+start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
+start_task!(given, run!) -> run!(given)
+
+pause_task! : (ask, answer) => answer
+pause_task!(_, answer) -> answer
+
+resume_task! : (Task(answer), answer) => Step(ask, answer)
+resume_task!(task, answer) -> resume_task!(task, answer)

@@ -3,7 +3,7 @@
 //! import compiles the module like a file of its own.
 use super::{File, imported, representation};
 use faun_syntax::{
-    ast::{self, Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl},
+    ast::{self, Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl, Type},
     lex::{Kind, Token},
 };
 use std::{collections::BTreeSet, fmt::Write, ops::Range};
@@ -15,12 +15,18 @@ struct Part<'a> {
 }
 
 impl File {
-    fn imports(&self) -> impl Iterator<Item = (&str, &[Exposure])> {
+    /// The names of modules have `shared.` before them for the files that targets
+    /// share, which import each other without it.
+    fn imports(&self) -> impl Iterator<Item = (String, &[Exposure])> {
         self.ast.items.iter().filter_map(|item| match item {
             Item::Import(import) => match import.imported {
                 Imported::Names(names) => {
-                    let path = self.ast.tree[import.path].last()?;
-                    Some((path.text(&self.text), &self.ast.tree[names]))
+                    let path = &self.ast.tree[import.path];
+                    let shared = [&self.module, path[0].text(&self.text)];
+                    let shared = shared.iter().any(|m| m.split('.').next() == Some("shared"));
+                    let last = path.last()?.text(&self.text);
+                    let prefix = if shared && last != "faun" { "shared." } else { "" };
+                    Some((format!("{prefix}{last}"), &self.ast.tree[names]))
                 }
                 Imported::Module => None,
             },
@@ -58,11 +64,26 @@ impl File {
         data.flatten().map(|c| c.name.text(&self.text))
     }
 
+    /// The sets of constructors, such as `Kind = [Regular, Folder]`.
+    fn sets(&self) -> impl Iterator<Item = &str> {
+        self.ast.items.iter().filter_map(|item| match item {
+            Item::Alias(a) if matches!(self.ast.tree[a.ty], Type::Variants { .. }) => {
+                Some(a.name.text(&self.text))
+            }
+            _ => None,
+        })
+    }
+
     /// The parts to leave out: tests, constraints and the module's header.
     fn omitted(&self) -> Vec<Range<u32>> {
         let mut spans = Vec::new();
         let tree = &self.ast.tree;
+        // Only what the methods of a `where` clause return can decide a type.
         let constraint = |s: &SignatureDecl| {
+            let member = |c: &ast::Constraint| matches!(c, ast::Constraint::Member { .. });
+            if tree[s.constraints].iter().any(member) {
+                return None;
+            }
             let mut tokens = self.tokens.iter();
             let token = tokens.find(|t| t.kind == Kind::KwWhere && t.start >= s.span.start)?;
             (token.start < s.span.end).then_some(token.start..s.span.end)
@@ -117,7 +138,7 @@ impl File {
             for part in parts {
                 if used.contains(part.name) {
                     let names =
-                        inside(part).filter(|t| matches!(t.kind, Kind::Ident | Kind::TypeIdent));
+                        inside(part).filter(|t| matches!(t.kind, Kind::Ident | Kind::EffectIdent | Kind::TypeIdent));
                     used.extend(names.map(|t| t.text(&self.text)));
                 }
             }
@@ -127,8 +148,9 @@ impl File {
         }
     }
 
-    /// The source without comments, tests and what only the tests use.
-    fn packed(&self) -> String {
+    /// The source without comments, tests and what only the tests use. A set of
+    /// constructors that isn't for errors becomes a type of its own.
+    fn packed(&self, sets: &[&str]) -> String {
         let omitted = self.omitted();
         let kept = |at: u32| !omitted.iter().any(|s| s.contains(&at));
         let inside = |p: &Part<'_>| {
@@ -148,7 +170,8 @@ impl File {
                     text.push(if lines { '\n' } else { ' ' });
                 }
                 let word = token.text(&self.text);
-                text.push_str(word);
+                let is_set = token.kind == Kind::Eq && sets.contains(&part.name);
+                text.push_str(if is_set { ":" } else { word });
                 end = start + word.len();
             }
         }
@@ -171,7 +194,9 @@ struct Module<'a> {
     /// Whether they include the constructors.
     open: bool,
     /// The modules whose names it uses.
-    needs: BTreeSet<&'a str>,
+    needs: BTreeSet<String>,
+    /// The sets of constructors that are types.
+    sets: Vec<&'a str>,
 }
 
 impl<'a> Module<'a> {
@@ -193,12 +218,27 @@ impl<'a> Module<'a> {
             open,
             global: global.is_some(),
             needs: file.imports().map(|i| i.0).collect(),
-            ..Self::packed(file)
+            ..Self::packed(file, &[])
         })
     }
 
-    fn packed(file: &'a File) -> Self {
-        let source = file.packed();
+    /// A module that a program's `Host` uses.
+    fn host(file: &'a File, sets: &[&str], root: &File) -> Self {
+        let mut needs = BTreeSet::new();
+        for (from, names) in file.imports() {
+            for name in names {
+                let name = name.exported.text(&file.text);
+                needs.insert(declaring(root, &from, name));
+            }
+        }
+        Self {
+            needs,
+            ..Self::packed(file, sets)
+        }
+    }
+
+    fn packed(file: &'a File, sets: &[&str]) -> Self {
+        let source = file.packed(sets);
         let (module, tokens) = faun_syntax::parse_with_tokens(&source).unwrap();
         let lambdas = module.tree.lambdas();
         Self {
@@ -211,12 +251,48 @@ impl<'a> Module<'a> {
             open: false,
             global: false,
             needs: BTreeSet::new(),
+            sets: file.sets().filter(|s| sets.contains(s)).collect(),
         }
     }
 
     fn constructors(&self) -> impl Iterator<Item = &'a str> {
         self.file.constructors().filter(|_| self.open)
     }
+}
+
+/// The module that declares a name, which `faun` exports from others.
+fn declaring(root: &File, from: &str, name: &str) -> String {
+    let mut imports = root.imports().filter(|_| from == "faun");
+    let exposes = |names: &[Exposure]| names.iter().any(|e| e.exported.text(&root.text) == name);
+    let found = imports.find(|i| exposes(i.1));
+    found.map_or_else(|| from.to_owned(), |i| i.0)
+}
+
+/// The sets of constructors that no `Result` has as its errors, nor a type like
+/// `LinesError(e, f)`.
+fn plain_sets(files: &[&File]) -> Vec<String> {
+    let mut sets: BTreeSet<&str> = files.iter().flat_map(|f| f.sets()).collect();
+    for file in files {
+        let word = |t: &Token| t.text(&file.text);
+        let mut calls = Vec::new();
+        for (i, t) in file.tokens.iter().enumerate() {
+            match t.kind {
+                Kind::CallParen => calls.push(word(&file.tokens[i - 1])),
+                Kind::LParen => calls.push(""),
+                Kind::RParen => _ = calls.pop(),
+                Kind::TypeIdent => {
+                    let last = file.tokens.get(i + 1).is_some_and(|t| t.kind == Kind::RParen);
+                    let call = calls.last().copied().unwrap_or_default();
+                    if call == "Result" && last || call == "LinesError" {
+                        sets.remove(word(t));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // `IoError` is only for programs.
+    sets.into_iter().filter(|s| !s.ends_with("Error")).map(str::to_owned).collect()
 }
 
 fn clauses(module: &ast::Module) -> impl Iterator<Item = &Clause> {
@@ -283,11 +359,20 @@ fn outline(module: &ast::Module, tokens: &[Token]) -> Vec<Token> {
 }
 
 /// The library's modules. Each one follows those that it uses.
-fn sorted<'a>(files: &'a [File], prelude: &File, root: &File) -> Vec<Module<'a>> {
+fn sorted<'a>(
+    files: &'a [File],
+    hosts: &[&'a File],
+    prelude: &File,
+    root: &File,
+) -> Vec<Module<'a>> {
     let mut waiting: Vec<_> = files
         .iter()
         .filter_map(|f| Module::new(f, prelude, root))
         .collect();
+    let sets = plain_sets(hosts);
+    let sets: Vec<_> = sets.iter().map(String::as_str).collect();
+    waiting.extend(hosts.iter().map(|f| Module::host(f, &sets, root)));
+    let all: BTreeSet<_> = waiting.iter().map(|m| m.file.module.clone()).collect();
     let names: Vec<(&str, &str)> = waiting
         .iter()
         .flat_map(|m| {
@@ -301,14 +386,14 @@ fn sorted<'a>(files: &'a [File], prelude: &File, root: &File) -> Vec<Module<'a>>
             .iter()
             .map(|t| t.text(&module.source))
             .collect();
-        let used = names.iter().filter(|n| words.contains(n.1)).map(|n| n.0);
-        module.needs.extend(used);
-        module.needs.remove(module.file.module.as_str());
-        module.needs.retain(|m| names.iter().any(|n| n.0 == *m));
+        let used = names.iter().filter(|n| words.contains(n.1));
+        module.needs.extend(used.map(|n| n.0.to_owned()));
+        module.needs.remove(&module.file.module);
+        module.needs.retain(|m| all.contains(m));
     }
     let mut modules: Vec<Module<'_>> = Vec::new();
     while !waiting.is_empty() {
-        let done = |name: &&str| modules.iter().any(|m| m.file.module == **name);
+        let done = |name: &String| modules.iter().any(|m| m.file.module == *name);
         let ready = waiting.iter().position(|m| m.needs.iter().all(&done));
         modules.push(waiting.remove(ready.expect("library modules that use each other")));
     }
@@ -318,6 +403,7 @@ fn sorted<'a>(files: &'a [File], prelude: &File, root: &File) -> Vec<Module<'a>>
 /// What `import faun {…}` and `import faun.module {…}` can name, with the
 /// packed module of each name that isn't in the prelude.
 fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], roots: [&File; 2]) {
+    let host = files.iter().find(|f| f.module == "host").unwrap();
     let find = |name: &str| files.iter().find(|f| f.module == name);
     let position = |name: &str| {
         let packed = |m: &Module<'_>| m.file.module == name && !m.global;
@@ -328,6 +414,15 @@ fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], ro
         writeln!(source, "({path:?}, {name:?}, {:?}),", position(module)).unwrap();
     };
     row("host", "Host", "host");
+    for (name, _) in host.exports() {
+        let exposes = |names: &[Exposure]| names.iter().any(|e| e.exported.text(&host.text) == name);
+        let Some((module, _)) = host.imports().find(|i| exposes(i.1)) else {
+            continue;
+        };
+        if modules.iter().any(|m| m.file.module == module) {
+            row("host", name, &module);
+        }
+    }
     for (name, open) in roots[0].exports() {
         let from = roots.iter().flat_map(|f| f.imports());
         let mut from = from.filter(|(_, names)| !names.is_empty());
@@ -337,19 +432,42 @@ fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], ro
             file.exports().for_each(|(item, _)| row(name, item, name));
             continue;
         };
-        row("", name, module);
-        if let Some(file) = find(module).filter(|_| open) {
-            file.constructors().for_each(|c| row("", c, module));
+        row("", name, &module);
+        if let Some(file) = find(&module).filter(|_| open) {
+            file.constructors().for_each(|c| row("", c, &module));
         }
     }
     source.push_str("];\n");
 }
 
-pub(super) fn write(source: &mut String, files: &[File], floats: &[File]) {
+/// The modules that a program's `Host` uses. A file in `library/host` is instead of
+/// the library's own.
+const HOSTS: &[&str] = &[
+    "shared.types",
+    "shared.reader",
+    "shared.streams",
+    "shared.lines",
+    "system",
+    "calls",
+    "tasks",
+    "paths",
+    "network",
+    "streams",
+    "files",
+];
+
+pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &[File]) {
+    let hosts: Vec<_> = HOSTS
+        .iter()
+        .map(|name| {
+            let mut all = own.iter().chain(files);
+            all.find(|f| f.module == *name).expect("a module for `Host`")
+        })
+        .collect();
     let find = |name| files.iter().find(|f| f.module == name);
     let [root, prelude] = ["faun", "prelude"].map(|n| find(n).expect("a library file"));
-    let mut modules = sorted(files, prelude, root);
-    modules.extend(floats.iter().map(Module::packed));
+    let mut modules = sorted(files, &hosts, prelude, root);
+    modules.extend(floats.iter().map(|f| Module::packed(f, &[])));
     write_exports(source, files, &modules, [root, prelude]);
     source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
     let position = |name: &str| modules.iter().position(|m| m.file.module == name);
@@ -361,20 +479,26 @@ pub(super) fn write(source: &mut String, files: &[File], floats: &[File]) {
         masks.push(needs);
         let mut imports = Vec::new();
         for (from, names) in module.file.imports() {
-            if let Some(from) = position(from) {
-                let names = names.iter().map(|n| n.exported.text(&module.file.text));
-                let functions = names.filter(|n| !n.starts_with(char::is_uppercase));
-                imports.extend(functions.map(|n| (from, n)));
+            for item in names {
+                let [name, local] = [item.exported, item.local].map(|n| n.text(&module.file.text));
+                let Some(from) = position(&declaring(root, &from, name)) else {
+                    continue;
+                };
+                if !modules[from].global || !name.starts_with(char::is_uppercase) {
+                    imports.push((from, name, local, item.constructors));
+                }
             }
         }
         writeln!(
             source,
-            "Module {{ name: {:?}, global: {}, types: &{:?}, constructors: &{:?}, \
-            needs: {needs}, imports: &{imports:?}, source: {:?}, lambdas: &{:?},",
+            "Module {{ name: {:?}, global: {}, types: &{:?}, host: {}, constructors: &{:?}, \
+            needs: {needs}, imports: &{imports:?}, sets: &{:?}, source: {:?}, lambdas: &{:?},",
             module.file.module,
             module.global,
             module.names,
+            HOSTS.contains(&module.file.module.as_str()),
             module.constructors().collect::<Vec<_>>(),
+            module.sets,
             module.source,
             module.lambdas,
         )
@@ -385,6 +509,39 @@ pub(super) fn write(source: &mut String, files: &[File], floats: &[File]) {
     }
     source.push_str("];\n");
     write_names(source, &modules, &masks);
+    write_fields(source, find("host").unwrap(), position);
+}
+
+/// The fields of `Host`, with the module and the name of the type of each.
+fn write_fields(source: &mut String, host: &File, position: impl Fn(&str) -> Option<usize>) {
+    let tree = &host.ast.tree;
+    let mut fields = Vec::new();
+    for item in &host.ast.items {
+        let Item::Data(d) = item else { continue };
+        let ast::DataRepresentation::Wrapper(id) = d.representation else {
+            continue;
+        };
+        let Type::Record { fields: all, .. } = tree[id] else {
+            continue;
+        };
+        for field in &tree[all] {
+            let Type::Named { name, .. } = tree[field.ty] else {
+                continue;
+            };
+            let name = name.text(&host.text);
+            let exposes =
+                |names: &[Exposure]| names.iter().any(|e| e.exported.text(&host.text) == name);
+            let module = host.imports().find(|i| exposes(i.1));
+            if let Some(module) = module.and_then(|m| position(&m.0)) {
+                fields.push((field.name.text(&host.text), module, name));
+            }
+        }
+    }
+    writeln!(
+        source,
+        "pub(crate) const HOST_FIELDS: &[(&str, usize, &str)] = &{fields:?};"
+    )
+    .unwrap();
 }
 
 fn write_tokens(source: &mut String, field: &str, tokens: &[Token]) {

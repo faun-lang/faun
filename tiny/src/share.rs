@@ -485,8 +485,10 @@ impl Program {
                 | Host::Private,
                 _,
             ) => return self.give_all(ssa, j, args),
-            (Host::Concat, &[a, b]) => {
-                self.use_value(ssa, b, j, false);
+            (Host::Concat | Host::SystemRead, &[a, ref rest @ ..]) => {
+                for &b in rest {
+                    self.use_value(ssa, b, j, false);
+                }
                 self.use_value(ssa, a, j, true);
                 return;
             }

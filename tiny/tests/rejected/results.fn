@@ -20,7 +20,7 @@ g : Nat -> Result(Nat, [Late(Nat)])
 g(n) -> Ok(f(n)? + 1)
 main!(h) -> h.exit!(if g(h.args!().size()) is Error(Late(_)) then 1 else 0)
 
-# error: the signature has no such error at main.fn:4:54
+# error: the signature has no such error at main.fn:8:52
 f : Nat -> Result(Nat, [Late(Nat), Early])
 f(n) -> if n > 1 then Error(Late(n)) else Error(Early)
 g : List(Result(Nat, [Late(Nat)])) -> Nat

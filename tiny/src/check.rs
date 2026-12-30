@@ -38,6 +38,8 @@ pub(super) const TRY_NAT: Ty = TRY + NAT;
 /// The last record types are for tuples with 0 to 8 members, records with
 /// no declaration and a result whose value isn't known yet.
 pub(super) const TUPLES: Ty = NAMED - 9;
+/// Every error of a program that has fields, or is in a set with one that has.
+pub(super) const ERRORS: Ty = TUPLES - 1;
 pub(super) const NAMED: Ty = END_RECORD - narrow(UNDECLARED);
 /// How many kinds of records without a declaration a program can have.
 pub(super) const UNDECLARED: usize = 38;
@@ -433,7 +435,7 @@ impl Types {
         }
     }
     pub(super) fn has_arguments(&self, t: Ty) -> bool {
-        (self.generics.first..TUPLES).contains(&t) || Self::is_open(t)
+        (self.generics.first..ERRORS).contains(&t) || Self::is_open(t)
     }
     /// The declared type that has the constructors and methods of `t`.
     pub(super) fn template(&mut self, t: Ty) -> Ty {
@@ -444,7 +446,7 @@ impl Types {
         if payload(t).is_some() {
             return RESULT;
         }
-        let i = wide((TUPLES - 1).wrapping_sub(t));
+        let i = wide((ERRORS - 1).wrapping_sub(t));
         self.generics.applied.get(i).map_or(t, |a| a.0)
     }
     // The type for a generic one whose arguments are known.
@@ -475,11 +477,11 @@ impl Types {
             all.push(key);
             all.len() - 1
         });
-        let t = (TUPLES - 1).checked_sub(narrow(at))?;
+        let t = (ERRORS - 1).checked_sub(narrow(at))?;
         (t >= self.generics.first).then_some(t)
     }
     pub(super) fn reserve_records(&mut self, end: Ty) -> Option<()> {
-        (end + narrow(self.generics.applied.len()) <= TUPLES).then_some(())?;
+        (end + narrow(self.generics.applied.len()) <= ERRORS).then_some(())?;
         self.generics.first = end;
         Some(())
     }
@@ -542,13 +544,28 @@ impl Types {
             return self.opened[entry(root)].args.get(at).copied();
         }
         let value = payload(root);
-        let i = wide((TUPLES - 1).wrapping_sub(value.unwrap_or(root)));
+        let i = wide((ERRORS - 1).wrapping_sub(value.unwrap_or(root)));
         match self.generics.applied.get(i) {
             Some((template, args)) if value.is_none() || *template == TUPLES + 1 => {
                 args.get(at).copied()
             }
             _ => value.filter(|_| at == 0),
         }
+    }
+    /// Whether `t` has `part` as the value of a result, a member or an item.
+    pub(super) fn mentions(&mut self, t: Ty, part: Ty) -> bool {
+        let t = self.root(t);
+        if t == part {
+            return true;
+        }
+        if let Some(inner) = payload(t).or_else(|| self.item(t)) {
+            return self.mentions(inner, part);
+        }
+        let template = self.template(t);
+        (0..self.parameters(template)).any(|i| {
+            let given = self.given(t, i);
+            given.is_some_and(|given| given != t && self.mentions(given, part))
+        })
     }
     /// Numerals that decide an argument of a generic type are naturals.
     pub(super) fn fix(&mut self, t: Ty) -> Option<Ty> {

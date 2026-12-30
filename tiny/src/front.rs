@@ -18,7 +18,7 @@ mod signature;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, END_RECORD, HOST, INT, LAST, NAT, NUM, RECORD, TUPLES, Types, integer, numerals, variable,
+    BOOL, END_RECORD, ERRORS, HOST, INT, LAST, NAT, NUM, RECORD, Types, integer, numerals, variable,
 };
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
@@ -233,8 +233,11 @@ struct Front<'a, 's> {
     /// Builders to use again, so that they keep their buffers.
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
+    named_errors: OnceCell<Vec<(&'a str, usize)>>,
     /// The result of each function that has to end the program.
     ending: Vec<Ty>,
+    /// Where the last expression written for a type starts, and the type.
+    place: (u32, Ty),
     program: Program,
     emitter: Option<&'s mut dyn Emitter>,
 }
@@ -336,7 +339,9 @@ impl<'a, 's> Front<'a, 's> {
             ssa: Builder::default(),
             spare: vec![],
             deferred: vec![],
+            named_errors: OnceCell::new(),
             ending: vec![],
+            place: (u32::MAX, NUM),
             program: Program::default(),
             emitter: Some(emitter),
         }
@@ -449,8 +454,8 @@ impl<'a, 's> Front<'a, 's> {
     /// The file that declares a type. The first file has the built-in ones.
     fn home(&self, t: Ty) -> Option<&'a Index<'a>> {
         match t {
-            TUPLES..=END_RECORD => Some(self.files[0]),
-            RECORD..TUPLES => {
+            ERRORS..=END_RECORD => Some(self.files[0]),
+            RECORD..ERRORS => {
                 let files = &self.files[1..];
                 let i = files.partition_point(|f| f.record_base <= t);
                 Some(files[i.checked_sub(1)?])

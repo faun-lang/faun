@@ -732,6 +732,15 @@ impl<'a> Front<'a, '_> {
     /// has it, the methods of each type use their own.
     fn bare_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
         let file = self.frame.file;
+        if file.library
+            && let Some(wanted) = wanted
+        {
+            // The library doesn't import every set whose constructors it matches.
+            let wanted = self.types.template(wanted);
+            if let Some(c) = self.constructors(wanted).find(|c| c.name == name) {
+                return Some(c);
+            }
+        }
         let mut own = file.constructors.iter().filter(|c| c.name == name);
         let first = own.next();
         let shared = file.prelude.constructors.iter().filter(|c| c.0 == name);
@@ -753,10 +762,19 @@ impl<'a> Front<'a, '_> {
         let wanted = self.decided_type(wanted);
         let at = self.frame.at;
         let owner = file.methods.iter().find(|m| m.body.contains(&at));
-        for t in [Some(wanted), owner.map(|m| m.ty)] {
+        let written = file.tokens.get(at - 1).is_some_and(|t| t.start == self.place.0);
+        let written = written.then(|| self.types.root(self.place.1));
+        for t in [written, Some(wanted), owner.map(|m| m.ty)] {
             if let Some(c) = all.iter().find(|c| Some(c.ty) == t) {
                 return Some(c);
             }
+        }
+        // `(rest, Ok(End))` has the type inside that of the result.
+        let mut inside = all.iter().filter(|c| self.types.mentions(wanted, c.ty));
+        if let Some(c) = inside.next()
+            && inside.next().is_none()
+        {
+            return Some(c);
         }
         self.types.fail(format!("{name} is in more than one type"))
     }

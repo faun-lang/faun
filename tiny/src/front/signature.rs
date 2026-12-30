@@ -391,10 +391,39 @@ impl<'a> Front<'a, '_> {
                 self.constrain_callback(sig, def, (params, result), &mut bindings)?;
             }
         }
+        self.member_results(id, sig, &mut bindings);
         self.constrain_result(id, sig, &mut bindings)?;
         bindings.clear();
         self.types.substitutions = bindings;
         Some(())
+    }
+
+    /// Bind the type variables in what the methods of a `where` clause return.
+    fn member_results(&mut self, id: usize, sig: &Signature<'_>, bindings: &mut Bindings) {
+        let (file, d) = self.definition(self.instances[id].def);
+        let Some(bounds) = file.bounds(d) else { return };
+        for bound in &bounds.members {
+            if let Some(result @ Type::Applied(..)) = bound.result
+                && let Some(&Some(t)) = bindings.get(bound.variable)
+                && let Some(actual) = self.member_result(t, bound.name)
+            {
+                self.resolve(sig, result, Some(actual), bindings);
+            }
+        }
+    }
+
+    /// The type that the signature of a method gives its result.
+    fn member_result(&mut self, owner: Ty, name: &str) -> Option<Ty> {
+        let template = self.types.template(owner);
+        let id = self.method_named(template, name)?;
+        let (file, d) = self.definition(id);
+        let sig = file.signature(d)?;
+        let mut bindings = vec![];
+        self.resolve(&sig, *sig.args.first()?, Some(owner), &mut bindings)?;
+        let loose = self.loose;
+        let result = self.resolve(&sig, sig.result, None, &mut bindings);
+        self.loose = loose;
+        result
     }
 
     fn constrain_result(

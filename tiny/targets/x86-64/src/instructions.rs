@@ -31,6 +31,18 @@ impl Code {
         }
         self.save(saved);
     }
+    /// A system call whose six arguments are in memory.
+    pub(super) fn syscall_with_words(&mut self) {
+        let saved = 1 << 7 | 1 << 10 | 1 << 11;
+        self.ret();
+        self.restore(saved);
+        self.put([0x0f, 0x05]);
+        for (dst, at) in [(RDX, 16), (9, 40), (8, 32), (10, 24), (6, 8), (7, 0)] {
+            self.op(LOAD, dst, Rm::Mem(RDX, at));
+        }
+        self.copy(Loc::Reg(RAX), Loc::Reg(6));
+        self.save(saved);
+    }
     pub(super) fn helper_address(&mut self, r: u8, Callee(helper): Callee) {
         let at = self.position() + 4;
         self.put(narrow(helper).to_le_bytes());

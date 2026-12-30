@@ -25,15 +25,16 @@ fn home(n: u8, constants: &[i64]) -> Loc {
     }
 }
 
-/// The table of `Helper`s in Rust. A system call has the number zero.
+/// The table of `Helper`s in Rust. The first two make system calls.
 pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
     let mut table = String::from("&[");
-    for routine in std::iter::once(None).chain(routines.iter().map(Some)) {
+    for id in 0..2 + routines.len() {
         let mut code = new();
-        if let Some(f) = routine {
-            code.routine(f);
-        } else {
-            code.syscall();
+        let routine = id.checked_sub(2).map(|i| &routines[i]);
+        match (routine, id) {
+            (Some(f), _) => code.routine(f),
+            (None, 0) => code.syscall(),
+            (None, _) => code.syscall_with_words(),
         }
         assert!(code.data.is_empty(), "a helper has no constants in memory");
         let heap = routine.is_some_and(|f| f.heap);

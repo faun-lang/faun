@@ -5,7 +5,7 @@ mod signature;
 
 use crate::{
     Diagnostic,
-    check::{TUPLES, Ty},
+    check::{ERRORS, TUPLES, Ty},
     clauses::needs_cases,
     modules,
     ssa::narrow,
@@ -85,6 +85,14 @@ impl<'a> Constructor<'a> {
     }
 }
 
+/// The errors of all files that have the type `ERRORS`.
+#[derive(Clone, Default)]
+pub(crate) struct Tags<'a> {
+    /// The name of each and the types of its fields, as `Constructor` has them.
+    all: Vec<(&'a str, Cow<'a, [Ty]>)>,
+    types: Vec<Type>,
+}
+
 /// The types and constructors that a file can use from the library and imports.
 #[derive(Clone, Default)]
 pub(crate) struct Prelude<'a> {
@@ -102,6 +110,10 @@ pub(crate) struct Prelude<'a> {
     synonyms: Vec<(&'a str, Type)>,
     templates: Vec<(&'a str, usize, Type)>,
     errors: Vec<(&'a str, ErrorSet<'a>)>,
+    pub(crate) tags: Tags<'a>,
+    /// Whether the file has an error of its own with the name of one in `tags`. The
+    /// errors of the file then have another type.
+    pub(crate) separate: bool,
     /// The types inside those of `synonyms` and `templates`.
     signatures: Vec<Type>,
 }
@@ -111,7 +123,13 @@ impl<'a> Prelude<'a> {
     pub(crate) fn share(&mut self, from: &Index<'a>, name: &str, local: &'a str) -> Option<()> {
         if let Some(ty) = from.scalar(name) {
             self.types.push((local, ty, from.parameters(ty)));
-            if from.union == Some(ty) {
+            if ty == ERRORS {
+                self.share_errors(from, name, local);
+                // Its constructors need no import of their own.
+                let set = self.errors.last().map_or(&[][..], |e| &e.1);
+                self.constructors
+                    .extend(set.iter().map(|t| (t.0, ty, t.0)));
+            } else if from.union == Some(ty) {
                 self.share_errors(from, name, local);
                 // Its constructors need no import of their own.
                 let set = self.errors.last().map(|e| e.1.as_slice());
@@ -152,21 +170,29 @@ impl<'a> Prelude<'a> {
             self.host = Some(local);
             return;
         }
-        let ty = if let Some(ty) = from.scalar(name) {
-            self.types.push((local, ty, from.parameters(ty)));
-            Some(ty)
-        } else if let Some(&(_, ty, count)) = self.types.iter().find(|t| t.0 == name) {
+        let ty = from.scalar(name);
+        if self.share(from, name, local).is_none()
+            && let Some(&(_, ty, count)) = self.types.iter().find(|t| t.0 == name)
+        {
             self.types.push((local, ty, count));
-            None
-        } else {
-            None
-        };
+        }
         for c in &from.constructors {
             if c.name == name {
                 self.constructors.push((local, c.ty, c.name));
             } else if open && Some(c.ty) == ty {
                 self.constructors.push((c.name, c.ty, c.name));
             }
+        }
+    }
+
+    /// A prelude for the files after the built-in types.
+    pub(crate) fn after(builtin: &Index<'a>) -> Self {
+        Self {
+            tags: Tags {
+                all: vec![],
+                types: builtin.signatures.clone(),
+            },
+            ..Self::default()
         }
     }
 
@@ -183,6 +209,9 @@ const BUILTIN_FIELDS: [Ty; 8] = {
     let t = SCHEMA;
     [t, t | 1, t | 2, t | 3, t | 4, t | 5, t | 6, t | 7]
 };
+
+/// What every error with the type `ERRORS` starts with.
+const ERROR: [(&str, Ty); 1] = [("", crate::check::U64)];
 
 /// The name of each error and how many fields it has.
 type ErrorSet<'a> = Vec<(&'a str, usize)>;
@@ -216,6 +245,8 @@ pub(crate) struct Index<'a> {
     pub(crate) error_sets: Vec<ErrorSet<'a>>,
     /// The type of every error from a set where one has fields.
     pub(crate) union: Option<Ty>,
+    /// Whether an error has other fields than one with its name in an earlier file.
+    pub(crate) clashes: bool,
     /// A bit for each error in those sets, once a function needs them.
     pub(crate) error_bits: std::cell::OnceCell<Vec<Option<u128>>>,
     /// The set of each argument or result in `signatures` that is a `Result`, or
@@ -774,9 +805,18 @@ impl<'a> Index<'a> {
         let tags = &tree[constructors];
         tags.iter().any(|c| !c.fields.is_empty()).then_some(())?;
         if self.union.is_none() {
-            self.union = Some(self.layout(vec![("", crate::check::U64)], true)?);
+            self.union = Some(if self.prelude.separate {
+                self.layout(ERROR.to_vec(), true)?
+            } else {
+                ERRORS
+            });
         }
         let ty = self.union?;
+        let before = if ty == ERRORS {
+            self.prelude.tags.all.len()
+        } else {
+            0
+        };
         for tag in tags {
             let name = tag.name.text(self.source);
             let fields = tree[tag.fields].iter();
@@ -784,10 +824,22 @@ impl<'a> Index<'a> {
             let fields = fields.collect::<Option<Vec<_>>>()?;
             let known = self.constructors.iter().filter(|c| c.ty == ty);
             if let Some(c) = known.clone().find(|c| c.name == name) {
-                (*c.fields == *fields).then_some(())?;
+                self.same_fields(&self.signatures, &c.fields, &fields).then_some(())?;
                 continue;
             }
-            let index = narrow(known.count());
+            let earlier = self.prelude.tags.all[..before].iter().find(|t| t.0 == name);
+            if let Some(tag) = earlier {
+                if !self.same_fields(&self.prelude.tags.types, &tag.1, &fields) {
+                    self.clashes = true;
+                    return None;
+                }
+                let shared = (name, ty, name);
+                if !self.prelude.constructors.contains(&shared) {
+                    self.prelude.constructors.push(shared);
+                }
+                continue;
+            }
+            let index = narrow(before + known.count());
             self.constructors.push(Constructor {
                 name,
                 start: 0,
@@ -799,6 +851,61 @@ impl<'a> Index<'a> {
             });
         }
         Some(ty)
+    }
+
+    /// Whether the fields `a`, whose types are in `types`, are like those of this file.
+    fn same_fields(&self, types: &[Type], a: &[Ty], b: &[Ty]) -> bool {
+        let same = |(&a, &b): (&Ty, &Ty)| {
+            if a.min(b) < SCHEMA {
+                return a == b;
+            }
+            let [a, b] = [a, b].map(|t| wide(t & !SCHEMA));
+            self.same_type((types, types[a]), self.signatures[b])
+        };
+        a.len() == b.len() && a.iter().zip(b).all(same)
+    }
+
+    /// Let later files use the errors that this one adds.
+    pub(crate) fn share_errors(&mut self, shared: &mut Tags<'a>) {
+        if self.union != Some(ERRORS) {
+            return;
+        }
+        let (tags, own): (Vec<_>, _) = std::mem::take(&mut self.constructors)
+            .into_iter()
+            .partition(|c| c.ty == ERRORS);
+        self.constructors = own;
+        for tag in tags {
+            let mut field = |&t: &Ty| {
+                if t < SCHEMA {
+                    return t;
+                }
+                let t = self.copy(self.schema_type(t), &mut shared.types);
+                shared.types.push(t);
+                SCHEMA | narrow(shared.types.len() - 1)
+            };
+            let fields = tag.fields.iter().map(&mut field).collect();
+            shared.all.push((tag.name, fields));
+            let own = (tag.name, ERRORS, tag.name);
+            self.prelude.constructors.push(own);
+        }
+    }
+
+    /// Take the errors that every file has added.
+    pub(crate) fn declare_errors(&mut self, shared: Tags<'a>) {
+        self.constructors.retain(|c| c.ty != ERRORS);
+        let tags = shared.all.iter().cloned().zip(0..);
+        self.constructors
+            .extend(tags.map(|((name, fields), index)| Constructor {
+                name,
+                start: 0,
+                ty: ERRORS,
+                index,
+                variants: 0,
+                fields,
+                names: vec![],
+            }));
+        self.signatures.clone_from(&shared.types);
+        self.prelude.tags = shared;
     }
 
     // Named wrappers have distinct layouts, even when their fields match.
@@ -840,7 +947,7 @@ impl<'a> Index<'a> {
             return Some(ty);
         }
         drop(layouts);
-        (new < TUPLES).then_some(())?;
+        (new < ERRORS).then_some(())?;
         self.records.push(fields);
         Some(new)
     }
@@ -938,7 +1045,7 @@ impl<'a> Index<'a> {
             let known = self.layouts().any(|(_, l)| {
                 l.len() == fields.len() && l.iter().all(|a| fields.iter().any(|b| a.0 == b.0))
             });
-            if !known && self.record_base + narrow(self.records.len()) < TUPLES {
+            if !known && self.record_base + narrow(self.records.len()) < ERRORS {
                 self.records.push(fields.clone());
             }
         }
@@ -1394,7 +1501,8 @@ impl<'a> Index<'a> {
             tokens: tokens.into(),
             defs: defs.chain(lambdas).collect(),
             lambda_start: methods,
-            record_base: TUPLES,
+            record_base: ERRORS,
+            records: vec![ERROR.to_vec()],
             signatures: (0..8).map(|i| Type::Variable(i, false)).collect(),
             constructors: tuples.collect(),
             ..Self::default()
@@ -1511,6 +1619,7 @@ impl<'a> Index<'a> {
         );
         if let Some(i) = effect
             && !clause.name.is_effect(self.source)
+            && !self.library
         {
             return Err(self.error(i, "effect in a pure function"));
         }

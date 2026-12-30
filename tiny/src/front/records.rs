@@ -7,7 +7,7 @@ use crate::{
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
-    CallParen, Colon, Comma, Dot, Ident, LBrace, LBracket, LParen, RBrace, RBracket, RParen, Star,
+    CallParen, Colon, Comma, Dot, EffectIdent, Ident, LBrace, LBracket, LParen, RBrace, RBracket, RParen, Star,
 };
 use faun_syntax::lex::Token;
 
@@ -435,7 +435,10 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         self.eat(Dot)?;
-        let name = self.take(Ident)?;
+        if self.kind() == EffectIdent {
+            self.allow_effect()?;
+        }
+        let name = self.take_name()?;
         if self.take(CallParen).is_some() {
             let owner = self.types.template(t);
             let def = self.method_named(owner, name)?;
