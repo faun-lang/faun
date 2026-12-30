@@ -224,7 +224,7 @@ pub(super) struct Exits {
     /// The function that returns the value.
     function: Option<usize>,
     blocks: Vec<BlockId>,
-    first: Option<Value>,
+    pub(super) first: Option<Value>,
     /// The type of each word that the exits have in common, and the errors that it
     /// can be if they are known.
     words: Vec<(Ty, Option<Errors>)>,
@@ -975,7 +975,7 @@ impl<'a> Front<'a, '_> {
             self.alternatives(value, failed)?
         } else if let Some(error) = error {
             self.decide_error(error.1)?;
-            let error = self.success(error)?;
+            let error = self.held(error)?;
             self.alternatives(error, failed)?
         } else if self.kind() == Ident {
             let error = self.failure(code);
@@ -996,7 +996,7 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Pat> {
         let mut args = self.parameters_of(c.ty, t)?;
         let count = match c.variants {
-            0 if self.valued => self.errors_with((v, c.ty), c.name)?,
+            0 if self.is_union(c.ty) => self.errors_with((v, c.ty), c.name)?,
             0 => self.constructors(c.ty).count(),
             n => crate::wide(n),
         };

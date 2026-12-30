@@ -685,6 +685,13 @@ impl<'a> Index<'a> {
     fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
         let set = self.errors_in(tree, id, false);
         self.outcomes.extend(set.map(|set| (narrow(at), set)));
+        if let ast::Type::Named { arguments, .. } = tree[id]
+            && let &[value, _] = &tree[arguments]
+            && matches!(tree[value], ast::Type::Variants { .. })
+        {
+            let set = self.add_errors(tree, value);
+            self.values.extend(set.map(|set| (narrow(at), set)));
+        }
     }
 
     // Count a shared part once for each use. Stop before building the expanded type.

@@ -454,7 +454,7 @@ impl<'a> Writer<'_, 'a> {
     }
 
     /// Append the type of a definition.
-    pub(super) fn whole(&mut self, t: T) -> Option<()> {
+    pub(super) fn whole(&mut self, t: T, effect: bool) -> Option<()> {
         let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
             self.decided = true;
             return self.write(t);
@@ -462,6 +462,12 @@ impl<'a> Writer<'_, 'a> {
         let infer = self.infer;
         let (&result, parameters) = infer.terms[types].split_last()?;
         self.parameters(parameters)?;
+        if effect {
+            // Inference doesn't tell which parameters are effects.
+            let arrow = self.text.len() - " -> ".len();
+            (!self.text[..arrow].contains(" -> ")).then_some(())?;
+            self.text.replace_range(arrow.., " => ");
+        }
         self.decided = true;
         self.write(result)?;
         (!self.text.ends_with("> _")).then_some(())

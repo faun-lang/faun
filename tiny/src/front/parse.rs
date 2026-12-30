@@ -287,7 +287,7 @@ impl<'a> Front<'a, '_> {
                 return Some((self.ssa.binary(Bin::Xor, v, sign, F64), F64));
             }
             let template = self.types.template(t);
-            if let Some(def) = self.method_named(template, "negate") {
+            if let Some(def) = self.method_named(template, "neg") {
                 return self.invoke_values(def, &[(v, t)]);
             }
             self.types.unify(t, INT)?;
@@ -1373,6 +1373,7 @@ impl<'a> Front<'a, '_> {
         let errors = self.declared_errors(file, d, d.arity());
         let errors = errors.or_else(|| (self.valued && file.never_fails(d)).then_some(0));
         self.declare_errors(errors, value);
+        self.declare_value(file, d, value);
         Some(value)
     }
 

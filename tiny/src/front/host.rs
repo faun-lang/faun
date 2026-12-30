@@ -89,7 +89,7 @@ impl<'a> Front<'a, '_> {
         let no = self.ssa.start();
         let error = match error {
             Some(error) => {
-                let error = self.success(error)?;
+                let error = self.held(error)?;
                 self.shown(error, false)?
             }
             None => self.error_text(value.0, None)?,

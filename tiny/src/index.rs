@@ -282,6 +282,8 @@ pub(crate) struct Index<'a> {
     /// The set of each argument or result in `signatures` that is a `Result`, or
     /// has one as its item or member.
     pub(crate) outcomes: Vec<(u32, u32)>,
+    /// The set of the value in each `Result([Data(Nat), End], _)` in `signatures`.
+    pub(crate) values: Vec<(u32, u32)>,
     /// The type variables of each signature with a `where` clause.
     bounded: Vec<(u32, signature::Bounds<'a>)>,
     constraints: Vec<(&'a str, Vec<Bound<'a>>, usize)>,

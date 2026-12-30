@@ -838,8 +838,10 @@ impl<'a> Infer<'a> {
             };
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
-            let skip = def.name.ends_with('!') || number || self.whole_signature(id).is_some();
-            if !skip && writer.whole(def.scheme.ty).is_some() {
+            let effect = def.name.ends_with('!');
+            // An effect without a signature has the types of its first call.
+            let skip = effect && def.signature.is_none() || number || def.whole;
+            if !skip && writer.whole(def.scheme.ty, effect).is_some() {
                 all.all.push((def.file, self.indexed(id).1, writer.text));
                 all.types.extend(writer.types);
             } else {

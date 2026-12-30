@@ -34,6 +34,8 @@ fn one_error(code: i64) -> Option<Errors> {
 pub(super) struct Attempts {
     /// Blocks that end with the number of an error.
     codes: Vec<BlockId>,
+    /// What those numbers can be, if it is known.
+    errors: Option<Errors>,
     /// Blocks that end with an error that is a value.
     exits: Option<Box<Exits>>,
     /// Values made by `Ok` before anything said if their errors have values.
@@ -187,6 +189,8 @@ impl<'a> Front<'a, '_> {
         let members: Few<_> = members.collect::<Option<_>>()?;
         if self.carries((v, t)) {
             self.set_errors(members[0].0, Some(0));
+            let cases = self.lists.get(&v).and_then(|f| f.cases.get());
+            self.set_cases(members[0].0, cases);
             let inner = || self.lists.get(&v)?.inner.get();
             let errors = self.errors_of(v).or_else(inner);
             self.set_errors(members[1].0, errors);
@@ -354,12 +358,33 @@ impl<'a> Front<'a, '_> {
     /// The error in a result that isn't `Ok`, for a result of any type.
     pub(super) fn failure(&mut self, code: Val) -> Value {
         let error = self.ssa.binary(Bin::To, code, code, FAILED);
-        self.set_errors(error, self.outcomes_of(code));
+        let errors = self.outcomes_of(code);
+        self.set_errors(error, errors);
+        self.set_cases(error, errors);
         (error, FAILED)
     }
 
+    /// Whether a value is the error that a result held, and not a result.
+    pub(super) fn is_error(&self, (v, t): Value) -> bool {
+        t == FAILED && self.lists.get(&v).is_some_and(|f| f.cases.get().is_some())
+    }
+
     /// The value in a result that is `Ok`.
-    pub(super) fn success(&mut self, (v, t): Value) -> Option<Value> {
+    pub(super) fn success(&mut self, half: Value) -> Option<Value> {
+        let (v, t) = self.held(half)?;
+        let root = self.types.root(t);
+        if !self.is_union(root) {
+            return Some((v, t));
+        }
+        // The errors of the result aren't the ones that this value can be.
+        let value = self.apart(v, root);
+        let cases = self.lists.get(&half.0).and_then(|f| f.cases.get());
+        self.set_errors(value, cases);
+        Some((value, t))
+    }
+
+    /// The value or the error in half of a result.
+    pub(super) fn held(&mut self, (v, t): Value) -> Option<Value> {
         let t = self.decide(t)?;
         let Some(inner) = payload(self.types.layout(t)) else {
             // Its use can still decide what it holds.
@@ -475,7 +500,7 @@ impl<'a> Front<'a, '_> {
         self.end_args()?;
         if let Some((a, b)) = wanted {
             let value = self.boxed(value)?;
-            let value = self.succeed(value, a)?;
+            let value = self.passed(value, a)?;
             let none = self.missing();
             self.set_errors(none.0, Some(0));
             return self.tuple(&[value, (none.0, b)]);
@@ -483,9 +508,27 @@ impl<'a> Front<'a, '_> {
         let value = self.materialize(value);
         let wanted = self.payload(expected).unwrap_or(NUM);
         let value = self.typed_as(value, wanted)?;
-        let value = self.succeed(value, expected)?;
+        let value = self.passed(value, expected)?;
         self.attempts.sure.push(value);
         Some(value)
+    }
+
+    /// `Ok(value)`, whose type is `expected` if that is a result.
+    fn passed(&mut self, value: Value, expected: Ty) -> Option<Value> {
+        let root = self.types.root(value.1);
+        if !self.is_union(root) {
+            return self.succeed(value, expected);
+        }
+        let own = self.apart(value.0, root);
+        let result = self.succeed((own, root), expected)?;
+        self.set_cases(result.0, self.errors_of(value.0));
+        Some(result)
+    }
+
+    /// The same value with a number of its own, so that what is known about each differs.
+    fn apart(&mut self, v: Val, t: Ty) -> Val {
+        let left = self.ssa.exit([v]);
+        self.ssa.meet(&[left], [self.types.layout(t)])
     }
 
     /// A result with this value. Another result can have type `expected`.
@@ -544,7 +587,7 @@ impl<'a> Front<'a, '_> {
         let expected = self.return_type();
         if let Some(error) = error {
             self.leave(error, attempts.exits.get_or_insert_default())?;
-        } else if let Some(union) = self.wanted_union(expected) {
+        } else if let Some(union) = self.left_union(expected, &attempts) {
             let error = self.widened(code, union)?;
             let error = self.succeed(error, FAILED)?;
             self.leave(error, attempts.exits.get_or_insert_default())?;
@@ -552,27 +595,74 @@ impl<'a> Front<'a, '_> {
             if self.frame.inline.is_none() {
                 let (file, d) = self.definition(self.instances[self.frame.id].def);
                 let declared = self.declared_errors(file, d, d.arity());
-                self.only_declared(declared, self.errors_of(code))?;
+                self.only_declared(declared, self.outcomes_of(code))?;
             }
             let code = self.failure(code).0;
+            let errors = self.errors_of(code);
+            let known = if attempts.codes.is_empty() {
+                Some(0)
+            } else {
+                attempts.errors
+            };
+            attempts.errors = known.zip(errors).map(|(a, b)| a | b);
             attempts.codes.push(self.ssa.exit([code]));
         }
         self.ssa.meet(&[passed], []);
         self.attempts = attempts;
+        if value.1 == FAILED || self.ssa.number(value.0) == Some(-1) {
+            // `Error(error)?` always leaves.
+            return Some((value.0, self.types.never()));
+        }
         self.success(value)
+    }
+
+    /// The type of the errors with fields that a result can hold.
+    fn carried_union(&mut self, value: Value) -> Option<Ty> {
+        let (_, error) = self.halves(value)?;
+        let union = self.payload(error?.1)?;
+        let union = self.types.root(union);
+        self.is_union(union).then_some(union)
+    }
+
+    /// The type of errors that the function returns, or that an earlier `?` left with.
+    fn left_union(&mut self, expected: Ty, attempts: &Attempts) -> Option<Ty> {
+        self.wanted_union(expected).or_else(|| {
+            let error = attempts.exits.as_ref()?.first?.1;
+            let union = self.payload(error)?;
+            Some(self.types.root(union))
+        })
     }
 
     /// The result of a function or lambda, whose body can leave at each `?`.
     /// `outer` has the attempts of the function around it.
     pub(super) fn attempted(&mut self, mut value: Value, outer: Attempts) -> Option<Value> {
-        if self.attempts.exits.is_some() {
+        if let Some(exits) = &self.attempts.exits {
+            let error = exits.first?.1;
             value = self.halved(value)?;
+            if self.is_result(value.1) {
+                let union = self.payload(error)?;
+                let union = self.types.root(union);
+                value = self.beside(value, union)?;
+            }
         }
-        let left = std::mem::replace(&mut self.attempts, outer);
+        let mut left = std::mem::replace(&mut self.attempts, outer);
         if left.sure.contains(&value) {
             self.attempts.sure.push(value);
         }
         let yes = self.ssa.block();
+        if !left.codes.is_empty()
+            && let Some(union) = self
+                .left_union(FAILED, &left)
+                .or_else(|| self.carried_union(value))
+        {
+            // An error without fields left before one that has them.
+            let code = self.ssa.meet(&left.codes, [FAILED]);
+            self.set_errors(code, left.errors);
+            let error = self.widened(code, union)?;
+            let error = self.succeed(error, FAILED)?;
+            self.leave(error, left.exits.get_or_insert_default())?;
+            left.codes.clear();
+        }
         let error = if !left.codes.is_empty() {
             (self.ssa.meet(&left.codes, [FAILED]), FAILED)
         } else if let Some(exits) = &left.exits {
@@ -699,13 +789,37 @@ impl<'a> Front<'a, '_> {
         if !d.fails() {
             return None;
         }
+        self.set_of(file, &file.outcomes, d, i)
+    }
+
+    /// Take the constructors that the value in the result of a call can have.
+    pub(super) fn declare_value(&mut self, file: &Index, d: Def, (v, t): Value) {
+        if file.values.is_empty() {
+            return;
+        }
+        let cases = self.set_of(file, &file.values, d, d.arity());
+        let v = match self.made_from((v, t)).as_deref() {
+            Some(&[value, _]) if self.carries((v, t)) => value.0,
+            _ => v,
+        };
+        self.set_cases(v, cases);
+    }
+
+    fn set_cases(&mut self, v: Val, cases: Option<Errors>) {
+        if let Some(cases) = cases {
+            self.lists.entry(v).or_default().cases = KnownErrors::new(cases);
+        }
+    }
+
+    /// The set of `all` for an argument or the result of a signature.
+    fn set_of(&self, file: &Index, all: &[(u32, u32)], d: Def, i: usize) -> Option<Errors> {
         let at = d.signature.checked_sub(1)? + narrow(i);
-        let i = file.outcomes.binary_search_by_key(&at, |o| o.0).ok()?;
+        let i = all.binary_search_by_key(&at, |o| o.0).ok()?;
         let sets = file.error_sets.iter().map(|set| {
             let mut codes = set.iter().map(|t| self.error_code(t.0));
             codes.try_fold(0, |all, code| Some(all | one_error(code)?))
         });
-        file.error_bits.get_or_init(|| sets.collect())[wide(file.outcomes[i].1)]
+        file.error_bits.get_or_init(|| sets.collect())[wide(all[i].1)]
     }
 
     /// Whether a type holds the errors of sets such as `[Missing, Malformed(Nat)]`.
@@ -738,7 +852,7 @@ impl<'a> Front<'a, '_> {
     /// The error with the number `code`, which has no fields, as one of a set
     /// whose errors can have fields.
     fn widened(&mut self, code: Val, union: Ty) -> Option<Value> {
-        let Some(mut errors) = self.errors_of(code).filter(|&e| e > 0) else {
+        let Some(mut errors) = self.outcomes_of(code).filter(|&e| e > 0) else {
             return self
                 .types
                 .fail("the errors of this result need a signature");
@@ -1103,10 +1217,15 @@ impl Front<'_, '_> {
         if !self.valued || !self.is_result(value.1) || self.attempts.sure.contains(&value) {
             return Some(value);
         }
-        let Some(union) = self.wanted_union(expected) else {
-            return Some(value);
-        };
-        if value.1 != FAILED && self.errors_of(value.0) == Some(0) {
+        match self.wanted_union(expected) {
+            Some(union) => self.beside(value, union),
+            None => Some(value),
+        }
+    }
+
+    /// A result whose errors have no fields, with a place for an error of `union`.
+    fn beside(&mut self, value: Value, union: Ty) -> Option<Value> {
+        if value.1 != FAILED && self.outcomes_of(value.0) == Some(0) {
             return self.half(value, true);
         }
         let fail = |f: &mut Self| {
@@ -1177,7 +1296,7 @@ impl Front<'_, '_> {
         let no = self.ssa.start();
         let known = self.known.len();
         let old = match old {
-            Some(old) => self.success(old)?,
+            Some(old) => self.held(old)?,
             None => self.failure(value.0),
         };
         let error = error(self, old)?;

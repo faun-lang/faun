@@ -609,6 +609,7 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         let file = &mut files[*id];
         std::mem::swap(&mut file.prelude.records, &mut records);
         file.prelude.tags = tags;
+        if std::env::var("DBG").is_ok() { eprintln!("SIG {text}"); }
         file.sign_inferred(*def, text, limit);
         tags = std::mem::take(&mut file.prelude.tags);
         file.share_errors(&mut tags);

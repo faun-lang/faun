@@ -145,19 +145,15 @@ impl<'a> Front<'a, '_> {
         Some((a, b))
     }
 
-    // A result keeps no fields of an error with a name. The numbers of errors
-    // have no useful order.
+    /// The numbers of errors have no useful order.
     fn comparable_errors(&mut self, derived: Derived) -> Option<()> {
         let mut sets = self.files[..self.sources]
             .iter()
-            .flat_map(|f| f.error_sets.iter().map(|s| (f.library, s)));
-        let lost = sets.any(|(library, s)| {
-            s.len() > 1 && derived != Derived::Equals || !library && s.iter().any(|t| t.1 > 0)
-        });
-        if lost {
+            .flat_map(|f| &f.error_sets);
+        if derived != Derived::Equals && sets.any(|s| s.len() > 1) {
             return self
                 .types
-                .fail("can't compare results with distinct errors or error fields");
+                .fail("can't order or hash results with distinct errors");
         }
         Some(())
     }

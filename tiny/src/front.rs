@@ -106,6 +106,8 @@ struct ListFacts {
     errors: KnownErrors,
     /// The errors of a result that has another result with the same number inside.
     outer: KnownErrors,
+    /// What the value in a result can be, if its type is a set that errors use too.
+    cases: KnownErrors,
     /// The same for the results in a list or a tuple.
     inner: KnownErrors,
     /// The members of a tuple that this function made. Each can have a more
@@ -872,6 +874,7 @@ impl<'a, 's> Front<'a, 's> {
         if self.valued {
             self.within(self.declared_errors(file, d, d.arity()), value)?;
         }
+        if std::env::var("DBG").is_ok() { let r=self.instances[id].result; let a=self.types.root(value.1); let b=self.types.root(r); eprintln!("FIN {id} {a:x} {} / {b:x} {}", self.types.show(a), self.types.show(b)); }
         self.finish_result(id, value)?;
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;

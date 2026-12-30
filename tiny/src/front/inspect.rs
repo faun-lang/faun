@@ -11,6 +11,12 @@ use std::iter::repeat;
 impl<'a> Front<'a, '_> {
     /// The text that `inspect` gives for a value.
     pub(super) fn inspect(&mut self, v: Value) -> Option<Val> {
+        if self.is_error(v) {
+            return self.error_text(v.0, None);
+        }
+        if v.1 == FAILED {
+            return self.types.fail("can't show an error that was stored");
+        }
         if self.is_result(v.1) || self.carries(v) {
             return self.inspect_result(v);
         }
@@ -67,7 +73,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn error_text(&mut self, code: Val, error: Option<Value>) -> Option<Val> {
         if let Some(error) = error {
             self.decide_error(error.1)?;
-            let error = self.success(error)?;
+            let error = self.held(error)?;
             if self.unknown_error(error.1) {
                 // No function returns an error.
                 return Some(self.ssa.literal([], TEXT));
