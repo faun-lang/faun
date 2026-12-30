@@ -964,7 +964,7 @@ impl<'a> Index<'a> {
     ) -> Option<Type> {
         let at = self.atoms(tree, params, Some(result), vars)?;
         let count = u16::try_from(params.len()).ok()?;
-        Some(Type::Callback(at, count | u16::from(effect) * EFFECT))
+        Some(Type::Callback(at, count | (u16::from(effect) * EFFECT)))
     }
 
     pub(super) fn types(

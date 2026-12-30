@@ -81,7 +81,7 @@ impl<'a> Front<'a, '_> {
             let value = self.methods((Val::new(0), t), EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
         }
-        if self.frame.tokens[d.start()].kind == Kind::LBrace {
+        if self.frame.tokens[d.start()].kind == LBrace {
             return self.built(d);
         }
         if self.frame.tokens[d.start()].kind == TypeIdent {
@@ -141,7 +141,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn local(&mut self, i: usize, arg: Arg, slot: Val) -> Option<()> {
         self.separator(i)?;
         if let Arg::Data(t) = arg {
-            if self.kind() == Kind::LBrace {
+            if self.kind() == LBrace {
                 return self.certainly((slot, t));
             }
             if self.kind() == LParen {
@@ -278,11 +278,11 @@ impl<'a> Front<'a, '_> {
                 self.empty_value(start, value)?
             }
             Kind::StrStart => (self.string(next, false)?, TEXT),
-            Kind::LBrace if self.frame.tokens[self.frame.at + 1].kind == Kind::RBrace => {
-                self.expect([Kind::LBrace, Kind::RBrace])?;
+            LBrace if self.frame.tokens[self.frame.at + 1].kind == RBrace => {
+                self.expect([LBrace, RBrace])?;
                 self.tuple(&[])?
             }
-            Kind::LBrace => self.record(next, None)?,
+            LBrace => self.record(next, None)?,
             LBracket => {
                 let start = self.frame.tokens[self.frame.at].start;
                 let value = self.literal_list(next)?;
@@ -1113,7 +1113,7 @@ impl<'a> Front<'a, '_> {
         let patterns = std::cell::LazyCell::new(|| {
             inner
                 .iter()
-                .any(|t| matches!(t.kind, Kind::Eq | Kind::KwIs | Kind::LBrace | Bar))
+                .any(|t| matches!(t.kind, Kind::Eq | Kind::KwIs | LBrace | Bar))
         });
         let mentions = |part: &[Token], name| {
             part.iter()
