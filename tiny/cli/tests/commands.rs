@@ -168,6 +168,19 @@ fn build_names_and_replaces_the_executable() {
     }
 }
 
+/// It has the headers, `main!` and one system call, and no part of the runtime.
+#[test]
+fn a_program_that_only_exits_stays_small() {
+    let folder = Folder::new("small");
+    folder.write("main.fn", "main!(h) -> h.exit!(0)\n");
+    for target in ["x86_64-linux", "aarch64-linux"] {
+        let built = folder.run(&["build", "--target", target, "main.fn", "-o", "small"]);
+        assert_eq!(built.0, 0, "{}", built.2);
+        let size = fs::metadata(folder.0.join("small")).unwrap().len();
+        assert!(size <= 200, "{target}: {size} bytes");
+    }
+}
+
 /// The program collects its output, but not while it waits for more input.
 #[test]
 fn map_lines_answers_each_line() {

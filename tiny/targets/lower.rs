@@ -68,7 +68,6 @@ impl System {
             ("WRITEV", sys(20, 66, 121)),
             ("CLOSE", sys(3, 57, 6)),
             ("AGAIN", sys(11u64, 11, 35).wrapping_neg()),
-            ("EXIT", sys(60, 94, 1)),
             ("SIGACTION", sys(13, 134, 46)),
             ("SIGALTSTACK", sys(131, 132, 53)),
             // SA_SIGINFO and SA_ONSTACK. Linux on x86-64 needs SA_RESTORER.
@@ -439,11 +438,11 @@ impl<'a> Parser<'a> {
             return;
         }
         match name {
-            "fail" => self.code.push(Step(Op::Fail, 0, 0, 0, 0)),
-            "return" => {
+            "exit" | "return" => {
+                let op = if name == "exit" { Op::Exit } else { Op::Return };
                 let a = self.expr(0);
                 let b = if self.eat(",") { self.expr(0) } else { 0 };
-                self.code.push(Step(Op::Return, 0, a, b, 0));
+                self.code.push(Step(op, 0, a, b, 0));
             }
             "break" | "continue" => {
                 if name == "break" {
@@ -623,7 +622,7 @@ fn reachable(code: &mut [Step], literals: &[i64]) -> Vec<bool> {
         while !live[i] {
             live[i] = true;
             let Step(op, _, a, _, to) = code[i];
-            if matches!(op, Op::Return | Op::Fail) {
+            if matches!(op, Op::Return | Op::Exit) {
                 break;
             }
             if op == Op::Zero && a > HEAP_SLOT {
@@ -716,7 +715,7 @@ fn interference(code: &[Step]) -> ([u128; 128], [u128; 128]) {
             let after = match op {
                 Op::Jump => live[usize::try_from(n).unwrap()],
                 _ if code[i].branch() => live[i + 1] | live[usize::try_from(n).unwrap()],
-                Op::Return | Op::Fail => 0,
+                Op::Return | Op::Exit => 0,
                 _ => live[i + 1],
             };
             let across = after & !bit(d);

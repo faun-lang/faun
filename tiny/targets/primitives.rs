@@ -116,9 +116,9 @@ impl Code {
         let mut steps = f.code.iter().enumerate().rev();
         while let Some((i, &Step(op, d, x, y, n))) = steps.next() {
             let [to, a, b] = [d, x, y].map(|v| home(v, f.constants));
-            if op == Op::Fail {
+            if op == Op::Exit {
                 self.exit();
-                self.number(RESULT, 1);
+                self.copy(Loc::Reg(RESULT), a);
             } else if op == Op::Return && saved & PRIMITIVE == 0 && ends_in_call(f, i) {
                 // Leave first and let the other helper return.
                 self.labels[i] = self.position();

@@ -27,7 +27,7 @@ fn words(count) {
 
 # Find enough free blocks in a row after the last ones.
 fn blocks(count) {
-    if count >> 40 { fail; }
+    if count >> 40 { exit 1; }
     size = (count + (1 << (BLOCK_LOG - 3))) >> (BLOCK_LOG - 3);
     base = load(heap + DIGITS);
     if !base {
@@ -52,7 +52,7 @@ fn blocks(count) {
                 i = 0;
                 run = 0;
             }
-            if limit >= (1 << (ARENA_LOG - BLOCK_LOG)) - 64 { fail; }
+            if limit >= (1 << (ARENA_LOG - BLOCK_LOG)) - 64 { exit 1; }
             store(heap + BLOCKS, limit);
         }
         run = run + 1;
@@ -312,7 +312,7 @@ fn shift_down(to, from, n, bits) {
 
 fn exact_shl(left, amount) {
     if !left { return 0; }
-    if amount >> 45 { fail; }
+    if amount >> 45 { exit 1; }
     if is_small(left) & (amount < 61) {
         result = left << amount;
         if is_small(result) & (sar(result, amount) == left) { return result; }
