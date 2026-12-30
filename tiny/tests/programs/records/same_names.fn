@@ -1,0 +1,19 @@
+# Records with the field names of a declared one, and other types.
+Total = {count: Nat, sum: U64}
+
+none = {count: 0, sum: 0}
+
+shown(n) -> {count: 1, sum: "${n}"}
+
+zero : Nat -> {count: Nat, sum: Nat}
+zero(_) -> {count: 0, sum: 0}
+
+add : (Total, U64) -> Total
+add({count, sum}, value) -> {count: count + 1, sum: sum + value}
+
+main!(host) -> (
+  size = "abc".to_utf8().size()
+  total = add({count: 1, sum: 2}, 5)
+  host.println!("${none.sum + size} ${shown(size).sum} ${zero(1).sum + size} ${total.sum}")
+  host.exit!(0)
+)

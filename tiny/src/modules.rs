@@ -698,12 +698,12 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
     let all = library.iter().chain(&*files);
     all.for_each(|file| file.share_sets(&mut tags));
-    for (id, def, text) in &signatures.all {
+    for (id, def, text, limited) in &signatures.all {
         let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
         let file = &mut files[*id];
         std::mem::swap(&mut file.prelude.records, &mut records);
         file.prelude.tags = tags;
-        file.sign_inferred(*def, text, limit);
+        file.sign_inferred(*def, (text, *limited), limit);
         tags = std::mem::take(&mut file.prelude.tags);
         file.share_errors(&mut tags);
         std::mem::swap(&mut file.prelude.records, &mut records);
