@@ -578,7 +578,7 @@ impl<'a> Front<'a, '_> {
             let i = c.names.iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
             let value = (self.field_of(v, c.slot(i), t), t);
-            self.field_errors(name, NAMED_FIELD, value);
+            self.field_errors(c.ty, (name, NAMED_FIELD), value);
             return Some((i, value));
         }
         let layout = self.types.layout(t);
@@ -586,7 +586,7 @@ impl<'a> Front<'a, '_> {
         let i = fields.iter().position(|f| f.0 == name)?;
         let ty = fields[i].1;
         let value = (self.ssa.field(v, i, ty), ty);
-        self.field_errors(name, NAMED_FIELD, value);
+        self.field_errors(layout, (name, NAMED_FIELD), value);
         Some((i, value))
     }
 }

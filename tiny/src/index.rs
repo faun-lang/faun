@@ -257,6 +257,16 @@ const BUILTIN_FIELDS: [Ty; 8] = {
 /// What every error with the type `ERRORS` starts with.
 const ERROR: [(&str, Ty); 1] = [("", crate::check::U64)];
 
+/// The errors of a field that is a `Result` or a set of them.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct FieldErrors<'a> {
+    /// The type with the field, once it is known.
+    pub(crate) owner: Ty,
+    /// The name of the field and `NAMED_FIELD`, or that of its constructor and a position.
+    pub(crate) place: (&'a str, u32),
+    pub(crate) set: u32,
+}
+
 /// The name of each error and how many fields it has.
 type ErrorSet<'a> = Vec<(&'a str, usize)>;
 
@@ -298,9 +308,8 @@ pub(crate) struct Index<'a> {
     pub(crate) outcomes: Vec<(u32, u32)>,
     /// The set of the value in each `Result([Data(Nat), End], _)` in `signatures`.
     pub(crate) values: Vec<(u32, u32)>,
-    /// The set of each `Result` in a field, by the name of the field, or by that of the
-    /// constructor and a position.
-    pub(crate) fields: Vec<(&'a str, u32, u32)>,
+    /// The set of each field that is a `Result` or a set.
+    pub(crate) fields: Vec<FieldErrors<'a>>,
     /// The type variables of each signature with a `where` clause.
     bounded: Vec<(u32, signature::Bounds<'a>)>,
     constraints: Vec<(&'a str, Vec<Bound<'a>>, usize)>,
@@ -595,8 +604,12 @@ fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
 
 #[derive(Default, Clone)]
 pub(crate) struct SetUse {
-    /// Whether a `Result` has this set or this name as its error.
+    /// Whether a `Result` has this set or this name as its error, or more than one set
+    /// has this name. Those sets share the type `ERRORS`, so that a value can go from one
+    /// to another.
     error: bool,
+    /// Whether a declared set has this name.
+    listed: bool,
     mentions: usize,
 }
 
@@ -605,6 +618,8 @@ pub(crate) struct SetUse {
 enum Place {
     Result,
     Errors,
+    /// The names in `Speed = [Fast, Slow]`.
+    Set,
     Other,
 }
 
@@ -620,6 +635,11 @@ impl<'a> Prelude<'a> {
                 CallParen if tokens[i - 1].text(source) == "Result" => depths.push(Place::Result),
                 // The errors in `Result(Nat, [Late, Early])`.
                 LBracket if depths.last() == Some(&Place::Result) => depths.push(Place::Errors),
+                LBracket
+                    if i > 1 && (tokens[i - 1].kind, tokens[i - 2].kind) == (Eq, TypeIdent) =>
+                {
+                    depths.push(Place::Set);
+                }
                 CallParen | LParen | LBracket => depths.push(Place::Other),
                 RParen | RBracket => {
                     depths.pop();
@@ -632,7 +652,9 @@ impl<'a> Prelude<'a> {
                         continue;
                     }
                     let made = makes_error(&tokens[..i], source);
-                    usage.error |= place == Place::Errors || made;
+                    let listed = place == Place::Set;
+                    usage.error |= place == Place::Errors || made || listed && usage.listed;
+                    usage.listed |= listed;
                     usage.mentions += usize::from(!made);
                 }
                 _ => {}
@@ -888,6 +910,7 @@ impl<'a> Index<'a> {
             DataRepresentation::Wrapper(_) => 1,
         };
         let mut constructors = Vec::new();
+        let noted = self.fields.len();
         let mut add =
             |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names: Vec<&'a str>| {
                 let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
@@ -926,6 +949,7 @@ impl<'a> Index<'a> {
             },
         }
         self.constructors.extend(constructors);
+        self.own_fields(noted, ty);
         Some(ty)
     }
 
@@ -949,7 +973,28 @@ impl<'a> Index<'a> {
             let fields = fields.collect::<Option<_>>()?;
             all.push((tag.name.text(self.source), fields));
         }
-        Some(self.union_of(all))
+        let ty = self.union_of(all);
+        for tag in tags {
+            let noted = self.fields.len();
+            let name = self.error_name(tree, tag.name.text(self.source), &tree[tag.fields]);
+            for (i, &t) in tree[tag.fields].iter().enumerate() {
+                self.field_errors(tree, t, (name, narrow(i)));
+            }
+            self.own_fields(noted, ty);
+        }
+        Some(ty)
+    }
+
+    /// Say that `ty` has the fields that were noted since there were `first` of them.
+    fn own_fields(&mut self, first: usize, ty: Ty) {
+        for mut field in self.fields.split_off(first) {
+            if field.owner == 0 {
+                field.owner = ty;
+            }
+            if !self.fields.contains(&field) {
+                self.fields.push(field);
+            }
+        }
     }
 
     /// The type of values such as `Fast` in `[Fast, Slow]`, which only have names. They
@@ -958,12 +1003,12 @@ impl<'a> Index<'a> {
         let set = self.error_sets[wide(set)].iter();
         let all = set.map(|&(name, fields)| (fields == 0).then_some((written_name(name), vec![])));
         let all = all.collect::<Option<_>>()?;
-        self.error_values = true;
         Some(self.union_of(all))
     }
 
     fn union_of(&mut self, tags: Vec<(&'a str, Vec<Ty>)>) -> Ty {
         self.union = true;
+        self.error_values = true;
         for (name, fields) in tags {
             self.shared_error(name, fields);
         }
@@ -1695,11 +1740,13 @@ impl<'a> Index<'a> {
     /// Fill in the fields of a declared record, or forget it if a field isn't supported.
     fn wrapped(&mut self, tree: &ast::Tree, name: &str, t: ast::TypeId) -> Option<Ty> {
         let at = self.aliases.iter().position(|a| a.0 == name)?;
+        let noted = self.fields.len();
         let Some(fields) = self.record_fields(tree, t) else {
             self.aliases.remove(at);
             return None;
         };
         let ty = self.aliases[at].1;
+        self.own_fields(noted, ty);
         self.records[wide(ty - self.record_base)] = fields;
         Some(ty)
     }

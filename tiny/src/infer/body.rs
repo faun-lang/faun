@@ -232,7 +232,7 @@ impl<'a> Infer<'a> {
     ) {
         let (tree, source) = (self.body.tree, self.body.source);
         let qualifier = qualifier.map(|q| q.text(source));
-        let name = name.text(source);
+        let (at, name) = (name.0.start, name.text(source));
         let types = if let Some((ty, types)) = self.constructor(qualifier, name) {
             self.equate(t, ty);
             types
@@ -241,6 +241,7 @@ impl<'a> Infer<'a> {
             let tags = self.tag(name, &types);
             self.equate(t, tags);
             self.body.tested.push(t);
+            self.defs[self.body.def].empties.push((at, t));
             types
         };
         if types.len() != tree[fields].len() {

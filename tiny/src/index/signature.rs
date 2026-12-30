@@ -1,5 +1,5 @@
 //! Parameter types and the result occupy consecutive slots in the file.
-use super::{Def, Diagnostic, ERRORS, Index, SCHEMA, is_written};
+use super::{Def, Diagnostic, ERRORS, FieldErrors, Index, SCHEMA, is_written};
 
 use crate::check::{
     BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
@@ -348,11 +348,14 @@ impl<'a> Index<'a> {
         {
             return Some(t);
         }
+        let noted = self.fields.len();
         if let Some(fields) = self.record_fields(tree, id) {
             if fields.is_empty() {
                 return Some(Type::Data(TUPLES.try_into().ok()?));
             }
-            return Some(Type::Data(self.layout(fields, false)?.try_into().ok()?));
+            let ty = self.layout(fields, false)?;
+            self.own_fields(noted, ty);
+            return Some(Type::Data(ty.try_into().ok()?));
         }
         if let ast::Type::Tuple { members, .. } = tree[id] {
             return self.application(tree, tuple(members.len())?, &tree[members], vars);
@@ -729,7 +732,7 @@ impl<'a> Index<'a> {
 
     /// What an error with these fields is called, which can differ from what the source
     /// writes if another error has the same name.
-    fn error_name(&mut self, tree: &Tree, name: &'a str, fields: &[TypeId]) -> &'a str {
+    pub(super) fn error_name(&mut self, tree: &Tree, name: &'a str, fields: &[TypeId]) -> &'a str {
         let own = self.constructors.iter().filter(|c| c.ty == ERRORS);
         let own = own.map(|c| (c.name, c.fields.len()));
         let earlier = self.prelude.tags.all.iter().map(|t| (t.0, t.1.len()));
@@ -757,11 +760,11 @@ impl<'a> Index<'a> {
             None => self.error_set(tree, id),
             _ => None,
         };
-        if let Some(set) = set
-            && !self.fields.contains(&(name, i, set))
-        {
-            self.fields.push((name, i, set));
-        }
+        self.fields.extend(set.map(|set| FieldErrors {
+            owner: 0,
+            place: (name, i),
+            set,
+        }));
     }
 
     fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
@@ -769,9 +772,12 @@ impl<'a> Index<'a> {
         self.outcomes.extend(set.map(|set| (narrow(at), set)));
         if let ast::Type::Named { arguments, .. } = tree[id]
             && let &[value, _] = &tree[arguments]
-            && matches!(tree[value], ast::Type::Variants { .. })
+            && match named(self.source, tree[value]) {
+                Some((name, _)) => self.errors.iter().any(|e| e.0 == name),
+                None => matches!(tree[value], ast::Type::Variants { .. }),
+            }
         {
-            let set = self.add_errors(tree, value);
+            let set = self.error_set(tree, value);
             self.values.extend(set.map(|set| (narrow(at), set)));
         }
     }

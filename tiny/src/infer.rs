@@ -115,7 +115,8 @@ pub(super) struct Signatures {
     /// The file and the place of each literal that is an argument or an item, and its
     /// type.
     pub(super) numbers: Vec<(usize, u32, String)>,
-    /// The same for each `[]` and each value such as `Map.empty`, as a signature.
+    /// The same for each `[]`, each value such as `Map.empty` and each pattern for a value
+    /// of a set, as a signature.
     pub(super) empties: Vec<(usize, u32, String)>,
     /// The file and the place in its index of each definition that returns a number
     /// whose type each call decides.

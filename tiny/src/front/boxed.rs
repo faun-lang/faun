@@ -915,17 +915,21 @@ impl<'a> Front<'a, '_> {
         self.set_bits(file, all[i].1)
     }
 
-    /// Take the errors of a result in a field from the declarations. Two that disagree
-    /// say nothing.
-    pub(super) fn field_errors(&mut self, name: &str, i: u32, value: Value) {
+    /// Take the errors of a result in a field from the declaration of its type. If that
+    /// has none, all fields with this name have to agree.
+    pub(super) fn field_errors(&mut self, owner: Ty, place: (&str, u32), value: Value) {
         let holds = self.is_result(value.1) || self.is_union(value.1);
         if scalar(value.1) || !holds || self.own_errors(value).is_some() {
             return;
         }
+        let owner = self.types.template(owner);
         let files = self.files[..self.sources].iter();
-        let all = files.flat_map(|f| f.fields.iter().map(move |&field| (f, field)));
-        let same = all.filter(|(_, field)| (field.0, field.1) == (name, i));
-        let mut sets = same.map(|(f, field)| self.set_bits(f, field.2));
+        let all = files.flat_map(|f| f.fields.iter().map(move |field| (f, field)));
+        let same = all.filter(|(_, field)| field.place == place);
+        let same: Vec<_> = same.collect();
+        let known = same.iter().any(|(_, field)| field.owner == owner);
+        let same = same.iter().filter(|(_, f)| !known || f.owner == owner);
+        let mut sets = same.map(|(f, field)| self.set_bits(f, field.set));
         let first = sets.next().flatten();
         if sets.all(|set| set == first) {
             self.set_own_errors(value, first);
@@ -967,6 +971,7 @@ impl<'a> Front<'a, '_> {
     /// How many errors a value can be, if it can be `tag`.
     pub(super) fn errors_with(&mut self, value: Value, tag: &str) -> Option<usize> {
         let mut errors = self.union_errors(value)?;
+        if std::env::var("DBG").is_ok() { eprintln!("WITH {tag} {errors:x} set {:x?}", self.errors_of(value.0)); }
         if self.frame.file.in_library() {
             // The function that a library function takes doesn't have to fail this way.
             errors |= self.one_of(tag).unwrap_or(0);

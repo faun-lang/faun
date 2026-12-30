@@ -948,6 +948,7 @@ impl<'a> Front<'a, '_> {
         }
         // A result can bring its errors from a file the caller never imported.
         if self.is_union(t) && self.kind() != Dot {
+            self.inferred_errors(self.frame.tokens[start].start, v);
             let c = self.shared_error(name, self.union_errors((v, t)))?;
             return self.with_fields(c, (v, t), failed);
         }
@@ -962,6 +963,16 @@ impl<'a> Front<'a, '_> {
         let owner = self.wrapped_record(name)?;
         self.types.unify(owner, t)?;
         self.wrapped((v, owner), failed)
+    }
+
+    /// Take the errors that inference found for a value which the pattern at `start` tests.
+    fn inferred_errors(&mut self, start: u32, v: Val) {
+        let file = self.frame.file;
+        if self.errors_of(v).is_none()
+            && let Some(&def) = file.empties.get(&start)
+        {
+            self.set_errors(v, self.declared_errors(file, def, 0));
+        }
     }
 
     /// The bytes of a string, the bits of a float or the value of a fixed-width
@@ -1079,7 +1090,7 @@ impl<'a> Front<'a, '_> {
                 let t = self.schema(c.ty, field, None, &mut args)?;
                 let field = self.field_of(v, c.slot(i), t);
                 self.member_errors(v, (field, t));
-                self.field_errors(c.name, narrow(i), (field, t));
+                self.field_errors(c.ty, (c.name, narrow(i)), (field, t));
                 let pat = self.alternatives((field, t), failed)?;
                 if !matches!(pat, Pat::Any) {
                     fields.resize(i, Pat::Any);
