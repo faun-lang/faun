@@ -924,6 +924,9 @@ impl<'a> Front<'a, '_> {
             return self.with_fields(c, (v, t), failed);
         }
         self.frame.at = start;
+        if t == FAILED {
+            return self.error_tag(v, failed);
+        }
         if let Some(c) = self.constructor_of(Some(t)) {
             return self.with_fields(c, (v, t), failed);
         }
@@ -992,7 +995,7 @@ impl<'a> Front<'a, '_> {
             self.decide_error(error.1)?;
             let error = self.held(error)?;
             self.alternatives(error, failed)?
-        } else if self.kind() == Ident {
+        } else if self.kind() == Ident || self.frame.tokens[self.frame.at + 1].kind == Bar {
             let error = self.failure(code);
             self.alternatives(error, failed)?
         } else {
