@@ -1,7 +1,11 @@
 //! Read the types in signatures and declarations, and write inferred ones.
 use super::terms::{GENERIC, Head, Kind, T, Term, Terms};
 use super::{Constraint, Infer, Named, Scheme};
-use crate::{ssa::narrow, standard, wide};
+use crate::{
+    ssa::narrow,
+    standard::{self, ty},
+    wide,
+};
 use faun_syntax::ast::{self, DataRepresentation, Item, SignatureDecl, Tree, TypeId};
 use rustc_hash::FxHashMap;
 use std::{borrow::Cow, fmt::Write};
@@ -176,6 +180,9 @@ impl<'a> Infer<'a> {
         };
         let id = self.declare(name, None);
         self.library_types.insert(name, Some(id));
+        if [ty::BOOL, ty::STR, ty::LIST, ty::RESULT, "Order"].contains(&name) {
+            self.terms.others.push(id);
+        }
         self.define(id, &module.tree, source, data);
         Some(id)
     }
@@ -237,24 +244,78 @@ impl<'a> Infer<'a> {
         let tree = scope.tree;
         let ty = self.signature_type(scope, sig.ty)?;
         let mut constraints = Vec::new();
-        for &c in &tree[sig.constraints] {
-            if let ast::Constraint::Member {
-                variable,
-                member,
-                ty,
-                ..
-            } = c
-            {
-                let owner = self.type_variable(scope, variable.text(scope.source));
-                let ty = self.signature_type(scope, ty)?;
-                let name = member.text(scope.source);
-                constraints.push(Constraint::Member { owner, name, ty });
-            }
-        }
+        self.constraints(scope, &tree[sig.constraints], &mut constraints)?;
         Some(Scheme {
             ty,
             constraints: constraints.into(),
         })
+    }
+
+    /// Add what a `where` asks, with each alias such as `Ordered(a)` expanded.
+    fn constraints(
+        &mut self,
+        scope: &mut Scope<'a, '_>,
+        from: &[ast::Constraint],
+        all: &mut Vec<Constraint<'a>>,
+    ) -> Option<()> {
+        for &c in from {
+            match c {
+                ast::Constraint::Member {
+                    variable,
+                    member,
+                    ty,
+                    ..
+                } => {
+                    let owner = self.type_variable(scope, variable.text(scope.source));
+                    let ty = self.signature_type(scope, ty)?;
+                    let name = member.text(scope.source);
+                    all.push(Constraint::Member { owner, name, ty });
+                }
+                ast::Constraint::Alias {
+                    name, arguments, ..
+                } => {
+                    let types = scope.tree[arguments].iter();
+                    let types = types.map(|&t| self.written(scope, t));
+                    let types: Vec<_> = types.collect::<Option<_>>()?;
+                    self.expand(scope, name.text(scope.source), &types, all)?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn expand(
+        &mut self,
+        scope: &Scope<'a, '_>,
+        name: &str,
+        types: &[T],
+        all: &mut Vec<Constraint<'a>>,
+    ) -> Option<()> {
+        (self.nested < 50).then_some(())?;
+        let file = scope.file.map(|f| &self.files[f]);
+        let known = file.and_then(|f| Some((f.source, f.tree, *f.bounds.get(name)?)));
+        let module;
+        let (source, tree, alias) = if let Some(known) = known {
+            known
+        } else {
+            let source = standard::declaration(name)?;
+            module = faun_syntax::parse(source).ok()?;
+            let Some(&Item::Constraints(alias)) = module.items.first() else {
+                return None;
+            };
+            (source, &module.tree, alias)
+        };
+        let names = tree[alias.parameters].iter().map(|p| p.text(source));
+        let mut inner = Scope {
+            tree,
+            source,
+            names: names.zip(types.iter().copied()).collect(),
+            ..*scope
+        };
+        self.nested += 1;
+        let found = self.constraints(&mut inner, &tree[alias.constraints], all);
+        self.nested -= 1;
+        found
     }
 
     fn signature_type(&mut self, scope: &mut Scope<'a, '_>, ty: ast::SignatureType) -> Option<T> {
@@ -293,7 +354,7 @@ impl<'a> Writer<'_, 'a> {
                 let name = self.name(id)?;
                 self.text.push_str(&name);
                 if !args.is_empty() {
-                    let errors = infer.types[wide(id)].name == standard::ty::RESULT;
+                    let errors = infer.types[wide(id)].name == ty::RESULT;
                     self.arguments(&args, errors)?;
                 }
             }

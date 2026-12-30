@@ -1,0 +1,15 @@
+# run: 0, 3
+Cache(k) : {recent: List(k), room: Nat}.(
+  empty : Nat -> Cache(k)
+  empty(room) -> Cache({recent: [], room})
+
+  add : (Cache(k), k) -> Cache(k)
+  add(Cache({recent, room}), key) -> Cache({recent: [key, *recent], room})
+
+  size : Cache(k) -> Nat
+  size(Cache({recent, room})) -> recent.size().min(room)
+)
+main!(host) -> host.run!(|{args}| (
+  cache = Cache.empty(args.size()).add("a").add("b")
+  "${cache.size()}"
+))

@@ -29,7 +29,11 @@ pub(super) struct Body<'a> {
     /// value.
     tested: Vec<T>,
     any: Vec<T>,
-    pub(super) failed: bool,
+    /// The expression being read, and the first error.
+    pub(super) at: ast::Span,
+    pub(super) error: Option<(ast::Span, String)>,
+    /// The numbers, and the arithmetic that can be on them.
+    pub(super) numbers: Vec<(ExprId, T)>,
 }
 
 impl<'a> Body<'a> {
@@ -48,7 +52,9 @@ impl<'a> Body<'a> {
             constraints: Vec::new(),
             tested: Vec::new(),
             any: Vec::new(),
-            failed: false,
+            at: ast::Span::default(),
+            error: None,
+            numbers: Vec::new(),
         }
     }
 }
@@ -77,11 +83,16 @@ impl<'a> Infer<'a> {
         self.library(ty::LIST, &[item])
     }
 
-    /// Two types of one value. The code generator reports a real mismatch.
+    /// Two types of one value.
     pub(super) fn equate(&mut self, a: T, b: T) {
         if self.terms.unify(a, b).is_none() {
-            self.body.failed = true;
+            self.fail("the types don't match");
         }
+    }
+
+    pub(super) fn fail(&mut self, message: impl Into<String>) {
+        let at = self.body.at;
+        self.body.error.get_or_insert_with(|| (at, message.into()));
     }
 
     /// The type of two paths that meet. One that never ends has the other's type.
@@ -97,11 +108,17 @@ impl<'a> Infer<'a> {
 
     // Patterns.
 
+    pub(super) fn pattern(&mut self, id: PatternId, t: T) {
+        let outer = std::mem::replace(&mut self.body.at, self.body.tree[id].span());
+        self.match_pattern(id, t);
+        self.body.at = outer;
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "each kind of pattern has a short arm"
     )]
-    pub(super) fn pattern(&mut self, id: PatternId, t: T) {
+    fn match_pattern(&mut self, id: PatternId, t: T) {
         let (tree, source) = (self.body.tree, self.body.source);
         match tree[id] {
             Pattern::Wild(_) => self.body.any.push(t),
@@ -225,7 +242,9 @@ impl<'a> Infer<'a> {
             self.body.tested.push(t);
             types
         };
-        self.body.failed |= types.len() != tree[fields].len();
+        if types.len() != tree[fields].len() {
+            self.fail("wrong number of fields");
+        }
         for (&field, t) in tree[fields].iter().zip(types) {
             self.pattern(field, t);
         }
@@ -300,6 +319,7 @@ impl<'a> Infer<'a> {
     /// A value that the body returns. Each path is checked on its own.
     fn returned(&mut self, id: ExprId) {
         let tree = self.body.tree;
+        self.body.at = tree[id].span;
         let start = self.body.locals.len();
         match tree[id].kind {
             ExprKind::Paren(inner) | ExprKind::Return(inner) => return self.returned(inner),
@@ -446,11 +466,24 @@ impl<'a> Infer<'a> {
         }
     }
 
+    pub(super) fn expr(&mut self, id: ExprId) -> T {
+        let outer = std::mem::replace(&mut self.body.at, self.body.tree[id].span);
+        let t = self.expression(id);
+        if matches!(
+            self.body.tree[id].kind,
+            ExprKind::Number(_) | ExprKind::Binary { .. }
+        ) {
+            self.body.numbers.push((id, t));
+        }
+        self.body.at = outer;
+        t
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "each kind of expression has a short arm"
     )]
-    pub(super) fn expr(&mut self, id: ExprId) -> T {
+    fn expression(&mut self, id: ExprId) -> T {
         let (tree, source) = (self.body.tree, self.body.source);
         match tree[id].kind {
             ExprKind::Name(name) => self.name(name.text(source)),
@@ -697,6 +730,9 @@ impl<'a> Infer<'a> {
             let function = self.expr(function);
             so_far = Some(self.applied(function, &[before, value, with]));
         }
+        if fields.len() < 2 {
+            self.fail("a record builder needs two fields or more");
+        }
         so_far.unwrap_or_else(|| self.fresh())
     }
 
@@ -715,15 +751,36 @@ impl<'a> Infer<'a> {
         self.operator(t, name, &[t])
     }
 
+    fn operands(&mut self, op: BinaryOp, left: ExprId, right: ExprId) -> (T, T) {
+        let start = self.body.locals.len();
+        let a = self.expr(left);
+        if op != BinaryOp::Or {
+            return (a, self.expr(right));
+        }
+        // A name has a value only if both sides bind it.
+        let names = self.body.locals.split_off(start);
+        let b = self.expr(right);
+        let right = self.body.locals.split_off(start);
+        let both = right
+            .into_iter()
+            .filter(|r| names.iter().any(|n| n.0 == r.0));
+        self.body.locals.extend(both);
+        (a, b)
+    }
+
     fn binary(&mut self, op: BinaryOp, left: ExprId, right: ExprId) -> T {
         use BinaryOp::{
             Add, And, Divide, Equal, Greater, GreaterEqual, Less, LessEqual, Multiply, NotEqual,
             Or, Remainder, ShiftLeft, ShiftRight, Subtract, Xor,
         };
-        let (a, b) = (self.expr(left), self.expr(right));
+        let (a, b) = self.operands(op, left, right);
         let name = match op {
             Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
                 self.equate(a, b);
+                if let Term::Apply(Head::Rigid(_), _) = self.terms.get(a) {
+                    let equal = matches!(op, Equal | NotEqual);
+                    self.method_of(a, if equal { "equals" } else { "compare" }, &[a, b]);
+                }
                 return self.library(ty::BOOL, &[]);
             }
             And | Or | Xor => {

@@ -5,6 +5,9 @@
 //! missing ones, and the index reads them as if they were in the file. It runs
 //! only if a file has such a function.
 //!
+//! The code generator also can't check a function before it has a caller, if its
+//! signature has type variables or callbacks. [`check`] infers the types in those.
+//!
 //! A function's type can depend on its caller, as in `f(x) -> x + 1`. Where every
 //! caller agrees, the signature has the caller's types. A function whose type has
 //! no way to be written gets no signature.
@@ -58,7 +61,9 @@ struct Scoped<'a> {
     source: &'a str,
     tree: &'a Tree,
     types: FxHashMap<&'a str, Named>,
-    constructors: FxHashMap<&'a str, u32>,
+    /// The type that each constructor makes, and its name there.
+    constructors: FxHashMap<&'a str, (u32, &'a str)>,
+    bounds: FxHashMap<&'a str, ast::ConstraintAliasDecl>,
     names: FxHashMap<&'a str, Known<'a>>,
     /// The aliases for sets of tags.
     sets: Vec<(&'a str, T)>,
@@ -94,6 +99,9 @@ struct Def<'a> {
     /// What its types didn't settle by the end of the body.
     unsettled: Vec<(Constraint<'a>, u32)>,
     failed: bool,
+    error: Option<(ast::Span, String)>,
+    /// Whether its signature leaves a type or a function to the caller.
+    needs_caller: bool,
     /// The caller of each use, and the types in place of this one's variables.
     uses: Vec<(usize, FxHashMap<T, T>)>,
 }
@@ -127,32 +135,30 @@ struct Infer<'a> {
     body: Body<'a>,
 }
 
-pub(super) fn signatures<'a>(files: &[File<'a>]) -> Signatures<'a> {
-    let Some(first) = files.first() else {
-        return Signatures::default();
-    };
-    let mut infer = Infer {
-        terms: Terms::new(),
-        files: Vec::new(),
-        types: Vec::new(),
-        library_types: FxHashMap::default(),
-        library: FxHashMap::default(),
-        defs: Vec::new(),
-        order: Vec::new(),
-        waiting: Vec::new(),
-        lowest: u32::MAX,
-        nested: 0,
-        rigid: 0,
-        origins: Vec::new(),
-        origin: u32::MAX,
-        body: Body::new(0, 0, first.source, &first.module.tree),
-    };
-    for file in files {
-        infer.scope(file);
-    }
+/// A file, a place in it and what is wrong there.
+pub(super) type Error = (usize, ast::Span, String);
+
+/// Check each function that the code generator can't check without a caller, because
+/// its signature has type variables or callbacks.
+pub(super) fn check(files: &[File<'_>]) -> Result<(), Error> {
+    let mut infer = Infer::new(files);
+    (0..infer.defs.len()).try_for_each(|def| {
+        if infer.needs_caller(def) {
+            infer.read(def, 1);
+        }
+        infer.error(def)
+    })
+}
+
+/// Infer the missing signatures, and check the functions that have one.
+pub(super) fn signatures<'a>(files: &[File<'a>]) -> Result<Signatures<'a>, Error> {
+    let mut infer = Infer::new(files);
     for def in 0..infer.defs.len() {
         if infer.whole_signature(def).is_some() {
             infer.read(def, 1);
+            if infer.needs_caller(def) {
+                infer.error(def)?;
+            }
         } else if infer.defs[def].name == "main!" {
             infer.definition(def);
         }
@@ -166,7 +172,16 @@ pub(super) fn signatures<'a>(files: &[File<'a>]) -> Signatures<'a> {
     for i in (0..infer.order.len()).rev() {
         infer.finish(infer.order[i]);
     }
-    infer.write()
+    Ok(infer.write())
+}
+
+/// The names for constraints, such as `Readable(a) = where a.read : Nat -> a`.
+fn bounds<'a>(file: &File<'a>) -> FxHashMap<&'a str, ast::ConstraintAliasDecl> {
+    let all = file.module.items.iter().filter_map(|item| match *item {
+        Item::Constraints(c) => Some((c.name.text(file.source), c)),
+        _ => None,
+    });
+    all.collect()
 }
 
 fn has_hole(signature: &str) -> bool {
@@ -175,6 +190,43 @@ fn has_hole(signature: &str) -> bool {
 }
 
 impl<'a> Infer<'a> {
+    fn new(files: &[File<'a>]) -> Self {
+        let first = &files[0];
+        let mut infer = Self {
+            terms: Terms::new(),
+            files: Vec::new(),
+            types: Vec::new(),
+            library_types: FxHashMap::default(),
+            library: FxHashMap::default(),
+            defs: Vec::new(),
+            order: Vec::new(),
+            waiting: Vec::new(),
+            lowest: u32::MAX,
+            nested: 0,
+            rigid: 0,
+            origins: Vec::new(),
+            origin: u32::MAX,
+            body: Body::new(0, 0, first.source, &first.module.tree),
+        };
+        for file in files {
+            infer.scope(file);
+        }
+        infer
+    }
+
+    fn needs_caller(&mut self, def: usize) -> bool {
+        if self.whole_signature(def).is_some() {
+            self.definition(def);
+        }
+        self.defs[def].needs_caller
+    }
+
+    fn error(&self, def: usize) -> Result<(), Error> {
+        let def = &self.defs[def];
+        let error = def.error.clone();
+        error.map_or(Ok(()), |(at, message)| Err((def.file, at, message)))
+    }
+
     /// Add what a file declares and imports. The files that it imports come first.
     fn scope(&mut self, file: &File<'a>) {
         let id = self.files.len();
@@ -184,6 +236,7 @@ impl<'a> Infer<'a> {
             tree,
             types: FxHashMap::default(),
             constructors: FxHashMap::default(),
+            bounds: bounds(file),
             names: FxHashMap::default(),
             sets: Vec::new(),
         });
@@ -205,7 +258,7 @@ impl<'a> Infer<'a> {
         for (ty, data) in declared {
             self.define(ty, tree, source, data);
             for c in &self.types[wide(ty)].constructors {
-                self.files[id].constructors.insert(c.0, ty);
+                self.files[id].constructors.insert(c.0, (ty, c.0));
             }
             self.define_all(id, Some(ty), tree[data.methods].iter().copied());
         }
@@ -225,15 +278,13 @@ impl<'a> Infer<'a> {
             let theirs = &self.files[from];
             let ty = theirs.types.get(name).copied();
             let def = theirs.names.get(name).copied();
-            let mut makers = Vec::new();
-            if let Some(&owner) = theirs.constructors.get(name) {
-                makers.push((local, owner));
-            }
+            let maker = theirs.constructors.get(name).map(|&m| (local, m));
+            let mut makers: Vec<_> = maker.into_iter().collect();
             if item.constructors
                 && let Some(Named::Type(ty)) = ty
             {
                 let all = self.types[wide(ty)].constructors.iter();
-                makers.extend(all.map(|c| (c.0, ty)));
+                makers.extend(all.map(|c| (c.0, (ty, c.0))));
             }
             let ours = &mut self.files[id];
             ours.types.extend(ty.map(|t| (local, t)));
@@ -254,7 +305,7 @@ impl<'a> Infer<'a> {
             ours.types.extend(ty.map(|t| (local, Named::Type(t))));
             for c in &self.types[wide(owner)].constructors {
                 if c.0 == name || item.constructors {
-                    ours.constructors.insert(c.0, owner);
+                    ours.constructors.insert(c.0, (owner, c.0));
                 }
             }
         }
@@ -306,6 +357,8 @@ impl<'a> Infer<'a> {
                 },
                 unsettled: Vec::new(),
                 failed: false,
+                error: None,
+                needs_caller: false,
                 uses: Vec::new(),
             });
             match owner {
@@ -378,10 +431,13 @@ impl<'a> Infer<'a> {
             if let Some(sig) = self.whole_signature(def) {
                 let mut scope = self.scope_of(self.defs[def].file, GENERIC);
                 scope.open = true;
-                match self.signature(&mut scope, &sig) {
-                    Some(scheme) => self.defs[def].scheme = scheme,
-                    None => return self.fresh(),
-                }
+                let Some(scheme) = self.signature(&mut scope, &sig) else {
+                    return self.fresh();
+                };
+                let callback = |&t| matches!(self.terms.get(t), Term::Apply(Head::Function, _));
+                let callbacks = self.terms.parts(scheme.ty).iter().any(callback);
+                self.defs[def].needs_caller = callbacks || !scope.names.is_empty();
+                self.defs[def].scheme = scheme;
                 self.defs[def].state = State::Done;
             } else {
                 self.read(def, self.body.level + 1);
@@ -418,8 +474,10 @@ impl<'a> Infer<'a> {
             self.body.result = if split { parts[count] } else { ty };
             self.clauses(&clauses, if split { &parts[..count] } else { &[] });
             self.solve_rest();
+            self.check_numbers();
         }
-        self.defs[def].failed = self.body.failed;
+        self.defs[def].failed = self.body.error.is_some();
+        self.defs[def].error = self.body.error.take();
         self.defs[def].unsettled = std::mem::take(&mut self.body.constraints);
         self.order.push(def);
         if self.whole_signature(def).is_none() {
@@ -506,16 +564,12 @@ impl<'a> Infer<'a> {
         }
         self.solve();
         self.default(self.defs[def].scheme.ty);
-        self.defs[def].failed |= self.body.failed;
+        self.defs[def].failed |= self.body.error.is_some();
     }
 
     fn agree(&mut self, def: usize) {
         let uses = std::mem::take(&mut self.defs[def].uses);
         if uses.is_empty() && self.defs[def].name != "main!" {
-            return;
-        }
-        if uses.iter().any(|u| self.defs[u.0].failed) {
-            self.defs[def].failed = true;
             return;
         }
         // No type for a variable that nothing decides, and more than one for a
