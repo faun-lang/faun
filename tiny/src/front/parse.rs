@@ -972,7 +972,9 @@ impl<'a> Front<'a, '_> {
     fn library_call(&mut self, name: &str, next: u16) -> Option<Value> {
         (self.types.error.is_none()).then_some(())?;
         if self.frame.file.origin.is_some() {
-            let e = self.neighbor(name)?;
+            let Some(e) = self.neighbor(name) else {
+                return self.system(name, next);
+            };
             let owner = e.key().rsplit_once('.')?.0;
             if e.op == Some(Op::Wrap) {
                 self.eat(CallParen)?;
@@ -1012,7 +1014,7 @@ impl<'a> Front<'a, '_> {
 
     /// `system_leave!` returns a value from the function with the given frame.
     /// `system_wrap!` puts one in a record, whose type then says nothing about it, and
-    /// `system_unwrap!` takes it out.
+    /// `system_unwrap!` takes it out. `system_any` is the same in a function that never runs.
     #[cold]
     fn system_value(&mut self, name: &str, next: u16) -> Option<Value> {
         self.eat(CallParen)?;
@@ -1045,7 +1047,7 @@ impl<'a> Front<'a, '_> {
             "system_call!" => return self.system_call(None, next),
             "system_read!" => return self.system_call(Some(0), next),
             "system_fill!" => return self.system_call(Some(0x80000), next),
-            "system_leave!" | "system_wrap!" | "system_unwrap!" => {
+            "system_leave!" | "system_wrap!" | "system_unwrap!" | "system_any" => {
                 return self.system_value(name, next);
             }
             "system_result!" => (Host::SystemResult, 0),

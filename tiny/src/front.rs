@@ -426,6 +426,23 @@ impl<'a, 's> Front<'a, 's> {
         file.error(at - usize::from(ended), reason)
     }
 
+    /// A function with `n` parameters whose result can have any type.
+    fn placeholder(&mut self, n: usize) -> Option<DefId> {
+        let entry = crate::standard::lookup("placeholder", &format!("given{n}"))?;
+        let source = self.library_def(entry)?;
+        // Each parameter has its own, since a function has one result type.
+        let id = DefId::new(self.heads.len())?;
+        self.heads.push(0);
+        let closure = Closure {
+            source,
+            next: None,
+            env: 0..0,
+            slots: 0,
+        };
+        self.closures.insert(id, closure);
+        Some(id)
+    }
+
     // When a function has no caller its signature can still supply the arguments.
     fn unused(&mut self) -> Option<()> {
         let start = self.instances.len();
@@ -444,9 +461,16 @@ impl<'a, 's> Front<'a, 's> {
                 // Inference checks that a body works for any type, so one is enough here.
                 let mut bindings = vec![Some(NAT); 64];
                 for &t in sig.args {
-                    args.push(Arg::Data(self.resolve(&sig, t, None, &mut bindings)?));
+                    args.extend(if let Type::Callback(start, n) = t {
+                        self.placeholder(sig.callback(start, n).0.len())
+                            .map(Arg::Callback)
+                    } else {
+                        Some(Arg::Data(self.resolve(&sig, t, None, &mut bindings)?))
+                    });
                 }
-                self.keyed(DefId::new(file.base + i)?, &args)?;
+                if args.len() == sig.args.len() {
+                    self.keyed(DefId::new(file.base + i)?, &args)?;
+                }
             }
         }
         self.spill = args;

@@ -1,0 +1,12 @@
+# Functions that only the new compiler uses, to check a function that nothing calls.
+# One stands in for each parameter that is a function. Its result has the type that
+# each parameter needs, and nothing runs it.
+
+given1 : a -> b
+given1(a) -> system_any(a)
+
+given2 : (a, b) -> c
+given2(a, _) -> system_any(a)
+
+given3 : (a, b, c) -> d
+given3(a, _, _) -> system_any(a)

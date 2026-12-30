@@ -288,8 +288,10 @@ fn read_library(target: &str) -> Vec<File> {
             files.push(File::new(module, fs::read_to_string(&path).unwrap()));
         }
     }
-    let sort = fs::read_to_string("library/sort.fn").unwrap();
-    files.push(File::new("list".to_owned(), sort));
+    for (module, name) in [("list", "sort"), ("placeholder", "placeholder")] {
+        let text = fs::read_to_string(format!("library/{name}.fn")).unwrap();
+        files.push(File::new(module.to_owned(), text));
+    }
     files
 }
 

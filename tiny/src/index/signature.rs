@@ -126,9 +126,10 @@ const fn ends(ty: &ast::Type) -> bool {
 /// Note what a signature leaves to the caller, and whether a call returns. The
 /// parameters have the first `given` type variables.
 fn mark(def: &mut Def, vars: &[&str], given: usize, types: &[Type]) {
-    let left = |t: &Type| matches!(t, Type::Callback(..) | Type::Record);
-    let left = types.iter().any(left);
-    let open = left || vars.len() > given || vars.contains(&"_");
+    let has = |of: fn(&Type) -> bool| types.iter().any(of);
+    let record = has(|t| matches!(t, Type::Record));
+    let left = record || has(|t| matches!(t, Type::Callback(..)));
+    let open = record || vars.len() > given || vars.contains(&"_");
     let ends = types.ends_with(&[Type::Never]);
     def.patterns |= u8::from(left || !vars.is_empty()) * super::NEEDS_CALLER;
     def.patterns |= u8::from(open) * super::OPEN + u8::from(ends) * super::ENDS;
