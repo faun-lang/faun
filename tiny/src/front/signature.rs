@@ -197,30 +197,7 @@ impl<'a> Front<'a, '_> {
                     .then_some(actual?)
             }
             Type::Variable(name, list) => {
-                let i = usize::from(name);
-                if i >= bindings.len() {
-                    bindings.resize(i + 1, None);
-                }
-                if bindings[i].is_none() {
-                    let t = actual?;
-                    let t = if list { self.types.item(t)? } else { t };
-                    // The arguments of a type can't be numerals.
-                    let decided = t == NUM && sig.names_types();
-                    bindings[i] = Some(if decided { NAT } else { t });
-                }
-                let value = self.types.root(bindings[i]?);
-                if list
-                    && value > LAST
-                    && let Some(items) = actual.and_then(|t| self.types.item(t))
-                {
-                    self.types.unify(value, items)?;
-                }
-                let value = self.types.root(value);
-                if list {
-                    self.types.list(value)
-                } else {
-                    Some(value)
-                }
+                self.resolve_variable(sig, (name.into(), list), actual, bindings)
             }
             Type::List(at) => {
                 let item = actual.and_then(|t| self.types.item(t));
@@ -391,8 +368,65 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    /// The type of the variable with number `i`, or of a list of them.
+    fn resolve_variable(
+        &mut self,
+        sig: &Signature<'_>,
+        (i, list): (usize, bool),
+        actual: Option<Ty>,
+        bindings: &mut Bindings,
+    ) -> Option<Ty> {
+        if i >= bindings.len() {
+            bindings.resize(i + 1, None);
+        }
+        if bindings[i].is_none() {
+            let t = actual?;
+            let t = if list { self.types.item(t)? } else { t };
+            // The arguments of a type can't be numerals.
+            let decided = t == NUM && sig.names_types();
+            bindings[i] = Some(if decided { NAT } else { t });
+        }
+        let value = self.types.root(bindings[i]?);
+        if list
+            && value > LAST
+            && let Some(items) = actual.and_then(|t| self.types.item(t))
+        {
+            self.types.unify(value, items)?;
+        }
+        let value = self.types.root(value);
+        if list {
+            self.types.list(value)
+        } else {
+            Some(value)
+        }
+    }
+
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
         let mut bindings = std::mem::take(&mut self.types.substitutions);
+        self.constrain_arguments(id, sig, &mut bindings)?;
+        let kept = self.constrain_callbacks(id, sig, &mut bindings)?;
+        self.member_results(id, sig, &mut bindings);
+        // The errors of `Result(a, _)` can have fields if those of an argument have.
+        if kept
+            && let Type::Applied(at, 2) = sig.result
+            && let (RESULT, &[_, Type::Variable(error, _)]) = sig.applied(at, 2)
+            && bindings.get(usize::from(error)).is_none_or(Option::is_none)
+        {
+            bind(&mut bindings, error.into(), self.types.fresh());
+        }
+        self.constrain_result(id, sig, &mut bindings)?;
+        bindings.clear();
+        self.types.substitutions = bindings;
+        Some(())
+    }
+
+    /// Bind the type variables in the arguments that are values.
+    fn constrain_arguments(
+        &mut self,
+        id: usize,
+        sig: &Signature<'_>,
+        bindings: &mut Bindings,
+    ) -> Option<()> {
         let range = self.instances[id].args();
         let n = sig.args.len();
         for i in 0..2 * n {
@@ -406,12 +440,12 @@ impl<'a> Front<'a, '_> {
                 (Arg::Data(t), Type::Applied(at, 2)) if self.always_fails(t) => {
                     let error = self.types.given(t, 1)?;
                     let ty = sig.applied(at, 2).1[1];
-                    let expected = self.resolve(sig, ty, Some(error), &mut bindings)?;
+                    let expected = self.resolve(sig, ty, Some(error), bindings)?;
                     self.types.unify(error, expected)?;
                 }
                 (Arg::Data(t), _) => {
                     let actual = self.types.root(t);
-                    let expected = self.resolve(sig, ty, Some(actual), &mut bindings)?;
+                    let expected = self.resolve(sig, ty, Some(actual), bindings)?;
                     self.types.unify(t, expected)?;
                     self.args[at] = Arg::Data(expected);
                 }
@@ -419,6 +453,17 @@ impl<'a> Front<'a, '_> {
                 _ => return self.types.fail("expected a function here"),
             }
         }
+        Some(())
+    }
+
+    /// Check the arguments that are functions, and find the errors that they pass on.
+    /// Return whether an argument has errors with fields.
+    fn constrain_callbacks(
+        &mut self,
+        id: usize,
+        sig: &Signature<'_>,
+        bindings: &mut Bindings,
+    ) -> Option<bool> {
         // In (a -> b, a) -> b the last argument supplies the callback input.
         let mut kept = false;
         let mut failures = self.passes_errors(sig).then_some(0);
@@ -433,14 +478,14 @@ impl<'a> Front<'a, '_> {
                 .iter()
                 .try_fold(0, |all, tag| Some(all | self.one_written(tag)?));
         }
-        for (i, &ty) in range.zip(sig.args) {
+        for (i, &ty) in self.instances[id].args().zip(sig.args) {
             match (self.args[i], ty) {
                 (Arg::Callback(def), Type::Callback(start, count)) => {
                     let (params, result) = sig.callback(start, count);
                     let own = self.args[self.instances[id].args()].to_vec();
                     let types = (params, result);
                     let (callback, t) =
-                        self.constrain_callback(sig, (&own, def), types, &mut bindings)?;
+                        self.constrain_callback(sig, (&own, def), types, bindings)?;
                     if !added.is_empty() || same_errors(sig, result, sig.result) {
                         let errors = self.errors_from(callback);
                         failures = failures.and_then(|all| Some(all | errors?));
@@ -454,19 +499,7 @@ impl<'a> Front<'a, '_> {
         if let Some(errors) = failures {
             self.failures.insert(id, errors);
         }
-        self.member_results(id, sig, &mut bindings);
-        // The errors of `Result(a, _)` can have fields if those of an argument have.
-        if kept
-            && let Type::Applied(at, 2) = sig.result
-            && let (RESULT, &[_, Type::Variable(error, _)]) = sig.applied(at, 2)
-            && bindings.get(usize::from(error)).is_none_or(Option::is_none)
-        {
-            bind(&mut bindings, error.into(), self.types.fresh());
-        }
-        self.constrain_result(id, sig, &mut bindings)?;
-        bindings.clear();
-        self.types.substitutions = bindings;
-        Some(())
+        Some(kept)
     }
 
     /// Bind the type variables in what the methods of a `where` clause return.
@@ -546,7 +579,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Whether a type is a result whose errors have fields.
-    fn keeps_errors(&mut self, sig: &Signature<'_>, t: Type, bindings: &Bindings) -> bool {
+    fn keeps_errors(&self, sig: &Signature<'_>, t: Type, bindings: &Bindings) -> bool {
         let Type::Applied(at, 2) = t else {
             return false;
         };
@@ -595,22 +628,11 @@ impl<'a> Front<'a, '_> {
         if let Type::Variable(name, false) = result
             && self.valued
             && let Some(&Some(bound)) = bindings.get(usize::from(name))
-            && let Some(either) = self.either_result(def, bound, actual)?
+            && let either = self.either_result(def, bound, actual)?
+            && either != FAILED
         {
-            // The function that has the bound result came before.
             if either != self.types.root(bound) {
-                let before = sig
-                    .args
-                    .iter()
-                    .zip(own)
-                    .filter_map(|(&ty, &arg)| match (ty, arg) {
-                        (Type::Callback(start, n), Arg::Callback(def)) => {
-                            (sig.callback(start, n).1 == result).then_some(def)
-                        }
-                        _ => None,
-                    });
-                let before: Vec<_> = before.take_while(|&d| d != def).collect();
-                self.kept.extend(before.into_iter().map(|d| (d, either)));
+                self.keep_before(sig, (own, def), result, either);
             }
             bind(bindings, name.into(), either);
             return Some((id, either));
@@ -620,6 +642,25 @@ impl<'a> Front<'a, '_> {
             self.types.unify(actual, expected)?;
         }
         Some((id, actual))
+    }
+
+    /// Give the functions with the type `result` before `def` the result `either`.
+    fn keep_before(
+        &mut self,
+        sig: &Signature<'_>,
+        (own, def): (&[Arg], DefId),
+        result: Type,
+        either: Ty,
+    ) {
+        let all = sig.args.iter().zip(own);
+        let all = all.filter_map(|(&ty, &arg)| match (ty, arg) {
+            (Type::Callback(start, n), Arg::Callback(def)) => {
+                (sig.callback(start, n).1 == result).then_some(def)
+            }
+            _ => None,
+        });
+        let before = all.take_while(|&d| d != def);
+        self.kept.extend(before.map(|d| (d, either)));
     }
 
     /// Note what a function takes. Functions that take it as well can know less.
@@ -663,20 +704,20 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The type of two callbacks' results if the errors of only one have fields.
-    /// `parameter_result` gives the other's a place for one.
-    fn either_result(&mut self, def: DefId, a: Ty, b: Ty) -> Option<Option<Ty>> {
+    /// `parameter_result` gives the other's a place for one. Otherwise [`FAILED`].
+    fn either_result(&mut self, def: DefId, a: Ty, b: Ty) -> Option<Ty> {
         let (value, kept, named) = match (self.carried(a), self.carried(b)) {
             (Some((value, _)), None) if self.is_result(b) => {
                 self.kept.insert(def, a);
                 (value, a, b)
             }
             (None, Some((value, _))) if self.is_result(a) => (value, b, a),
-            _ => return Some(None),
+            _ => return Some(FAILED),
         };
         if named != FAILED {
             self.types.unify(value, named)?;
         }
-        Some(Some(self.types.root(kept)))
+        Some(self.types.root(kept))
     }
 
     /// The result of a function that another one takes, in the way that its

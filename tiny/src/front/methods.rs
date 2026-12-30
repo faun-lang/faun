@@ -44,14 +44,7 @@ impl Front<'_, '_> {
         if matches!(tag, ty::OK | ty::ERROR) {
             return self.result_constructor(tag == ty::OK, next);
         }
-        // `Log.read(x)` names the type even if it has a constructor `Log`.
-        if self.kind() == Dot
-            && let Some(ty) = self.frame.file.scalar(tag)
-            && let Some(name) = self.frame.tokens.get(self.frame.at + 1)
-            && self
-                .method_named(ty, name.text(self.frame.file.source))
-                .is_some()
-        {
+        if let Some(ty) = self.method_owner(tag) {
             return self.own_function(ty, next);
         }
         self.frame.at -= 1;
@@ -69,6 +62,18 @@ impl Front<'_, '_> {
         };
         matches!(ty, RECORD..=END_RECORD).then_some(())?;
         self.own_function(ty, next)
+    }
+
+    /// The type of a method. `Log.read(x)` names the type even if it has a constructor
+    /// `Log`.
+    fn method_owner(&self, tag: &str) -> Option<Ty> {
+        if self.kind() != Dot {
+            return None;
+        }
+        let file = self.frame.file;
+        let ty = file.scalar(tag)?;
+        let name = self.frame.tokens.get(self.frame.at + 1)?;
+        self.method_named(ty, name.text(file.source)).map(|_| ty)
     }
 
     fn own_function(&mut self, ty: Ty, next: u16) -> Option<Value> {

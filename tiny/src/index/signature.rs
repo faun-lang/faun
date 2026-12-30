@@ -99,7 +99,7 @@ impl Signature<'_> {
     }
 
     /// Whether a parameter is a function that can have effects.
-    pub(crate) fn takes_effect(&self, i: usize) -> bool {
+    pub(crate) const fn takes_effect(&self, i: usize) -> bool {
         matches!(self.args[i], Type::Callback(_, n) if n & EFFECT != 0)
     }
 
@@ -274,12 +274,16 @@ impl<'a> Index<'a> {
 
     /// The type of a record such as `{key: k, value: v}`, whose fields use type
     /// variables, or of any other record with the same names.
-    fn open_record(
-        &mut self,
-        tree: &Tree,
-        fields: &[ast::TypeField],
-        vars: &mut Vec<&'a str>,
-    ) -> Option<Type> {
+    fn open_record(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+        let ast::Type::Record {
+            fields,
+            open: false,
+            ..
+        } = tree[id]
+        else {
+            return None;
+        };
+        let fields = &tree[fields];
         let known = self.constructors.iter().find(|c| {
             self.shapes.contains(&c.ty)
                 && c.names.len() == fields.len()
@@ -339,13 +343,7 @@ impl<'a> Index<'a> {
         id: TypeId,
         vars: &mut Vec<&'a str>,
     ) -> Option<Type> {
-        if let ast::Type::Record {
-            fields,
-            open: false,
-            ..
-        } = tree[id]
-            && let Some(t) = self.open_record(tree, &tree[fields], vars)
-        {
+        if let Some(t) = self.open_record(tree, id, vars) {
             return Some(t);
         }
         let noted = self.fields.len();
@@ -357,29 +355,8 @@ impl<'a> Index<'a> {
             self.own_fields(noted, ty);
             return Some(Type::Data(ty.try_into().ok()?));
         }
-        if let ast::Type::Tuple { members, .. } = tree[id] {
-            return self.application(tree, tuple(members.len())?, &tree[members], vars);
-        }
-        // Each use of a function decides the other fields of `{x: Nat, *}`.
-        if let ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } = tree[id] {
-            self.holes += usize::from(matches!(tree[id], ast::Type::Hole { .. }));
-            vars.push("_");
-            return Some(Type::Variable((vars.len() - 1).try_into().ok()?, false));
-        }
-        if let ast::Type::Variants {
-            constructors,
-            open: false,
-            ..
-        } = tree[id]
-            && constructors.is_empty()
-        {
-            return Some(Type::Never);
-        }
         let Some((name, arguments)) = named(self.source, tree[id]) else {
-            if let Some(t) = self.declared_set(tree, id, vars) {
-                return Some(t);
-            }
-            return self.standalone(tree, id);
+            return self.unnamed(tree, id, vars);
         };
         if let [item] = tree[arguments]
             && name == ty::LIST
@@ -404,6 +381,29 @@ impl<'a> Index<'a> {
         }
         self.read_ahead(name)?;
         self.alias(name).or_else(|| self.standalone(tree, id))
+    }
+
+    /// A tuple, a hole, a set or `{x: Nat, *}`, whose other fields each use decides.
+    fn unnamed(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+        match tree[id] {
+            ast::Type::Tuple { members, .. } => {
+                self.application(tree, tuple(members.len())?, &tree[members], vars)
+            }
+            ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } => {
+                self.holes += usize::from(matches!(tree[id], ast::Type::Hole { .. }));
+                vars.push("_");
+                Some(Type::Variable((vars.len() - 1).try_into().ok()?, false))
+            }
+            ast::Type::Variants {
+                constructors,
+                open: false,
+                ..
+            } if constructors.is_empty() => Some(Type::Never),
+            _ => {
+                let set = self.declared_set(tree, id, vars);
+                set.or_else(|| self.standalone(tree, id))
+            }
+        }
     }
 
     #[inline]

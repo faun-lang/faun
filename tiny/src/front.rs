@@ -137,6 +137,10 @@ impl Instance {
 const ENDS: &str = "this function has to end the program";
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "facts that don't exclude each other"
+)]
 struct Frame<'a> {
     file: &'a Index<'a>,
     tokens: &'a [Token],
@@ -338,6 +342,7 @@ fn types(files: &[Index<'_>]) -> Types {
 }
 
 impl<'a, 's> Front<'a, 's> {
+    #[expect(clippy::too_many_lines, reason = "one line for each field")]
     fn new(
         files: &'a [Index<'a>],
         emitter: &'s mut dyn Emitter,

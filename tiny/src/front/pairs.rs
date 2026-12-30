@@ -41,6 +41,18 @@ pub(super) fn closing(tokens: &[Token]) -> Option<usize> {
     })
 }
 
+/// The number of tokens in what can be the pattern of a binding, or 0.
+fn bound(tokens: &[Token]) -> Option<usize> {
+    let kind = |i: usize| Some(tokens.get(i)?.kind);
+    Some(match tokens[0].kind {
+        Ident | Wild => 1,
+        TypeIdent if kind(1)? == CallParen => closing(&tokens[1..])? + 2,
+        LBrace => closing(tokens)? + 1,
+        LParen if kind(2)? == Comma || matches!(kind(1)?, LBrace | LParen) => closing(tokens)? + 1,
+        _ => 0,
+    })
+}
+
 impl Front<'_, '_> {
     /// The members of a tuple, and of the tuples in it, that keep words of their own
     /// where `shape` does.
@@ -227,19 +239,8 @@ impl Front<'_, '_> {
         loop {
             let start = self.frame.at;
             let tokens = &self.frame.tokens[start..];
-            let width = match self.kind() {
-                Ident | Wild => 1,
-                TypeIdent if tokens.get(1)?.kind == CallParen => closing(&tokens[1..])? + 2,
-                LBrace => closing(tokens)? + 1,
-                LParen
-                    if tokens.get(2)?.kind == Comma
-                        || matches!(tokens[1].kind, LBrace | LParen) =>
-                {
-                    closing(tokens)? + 1
-                }
-                _ => break,
-            };
-            if tokens.get(width)?.kind != Eq {
+            let width = bound(tokens)?;
+            if width == 0 || tokens.get(width)?.kind != Eq {
                 break;
             }
             self.frame.at += width + 1;

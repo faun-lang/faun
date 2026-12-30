@@ -4,6 +4,7 @@
 //! If it fails, the next clause runs, so all of a clause's failed checks lead
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
+use super::records::Shape;
 use super::{
     Arg, EXPR_DEPTH, Errors, Front, Value, boxed::untyped, pairs::closing, signature::Bindings,
 };
@@ -820,11 +821,22 @@ impl<'a> Front<'a, '_> {
             }
             return Some(found);
         };
-        let mut all: Vec<_> = [found, other].into_iter().chain(all).collect();
+        let all = [found, other].into_iter().chain(all).collect();
+        self.one_constructor(name, all, wanted)
+    }
+
+    /// The constructor that a name means, if `all` of these types have one.
+    fn one_constructor(
+        &mut self,
+        name: &str,
+        mut all: Vec<&'a Constructor<'a>>,
+        wanted: Option<Ty>,
+    ) -> Option<&'a Constructor<'a>> {
+        let file = self.frame.file;
         let declared = |c: &&Constructor<'_>| {
             c.ty != ERRORS && self.home(c.ty).is_some_and(|h| !h.sets.contains(&c.ty))
         };
-        if !file.in_library() && all.iter().any(|c| declared(c)) {
+        if !file.in_library() && all.iter().any(declared) {
             // The name of a type's constructor is never one of a set as well.
             all.retain(|c| c.ty != ERRORS);
         }
@@ -896,12 +908,11 @@ impl<'a> Front<'a, '_> {
         if place == Some(ERRORS) {
             return self.shared_error(name, self.place_errors());
         }
-        let wanted = match place {
-            Some(place) => place,
-            None => {
-                let wanted = self.decided_type(wanted);
-                self.types.template(wanted)
-            }
+        let wanted = if let Some(place) = place {
+            place
+        } else {
+            let wanted = self.decided_type(wanted);
+            self.types.template(wanted)
         };
         if let Some(home) = self.home(wanted)
             && (home.library || place.is_some())
@@ -989,14 +1000,9 @@ impl<'a> Front<'a, '_> {
             }
             _ => {}
         }
-        let file = self.frame.file;
-        if file.in_library()
-            && matches!(
-                name,
-                ty::STR | ty::U8 | ty::U16 | ty::U32 | ty::U64 | ty::F64
-            )
-        {
-            let scalar = file.scalar(name)?;
+        let words = [ty::STR, ty::U8, ty::U16, ty::U32, ty::U64, ty::F64];
+        if self.frame.file.in_library() && words.contains(&name) {
+            let scalar = self.frame.file.scalar(name)?;
             self.types.unify(t, scalar)?;
             return self.representation((v, scalar), failed);
         }
@@ -1116,20 +1122,7 @@ impl<'a> Front<'a, '_> {
             self.check(test, failed);
         }
         if !c.names.is_empty() {
-            self.eat(CallParen)?;
-            let fields = if self.kind() == LBrace {
-                self.named_fields(Some((c, args)), (v, t), failed)?
-            } else {
-                // `R(record)` holds the same fields without the name.
-                let mut values = Vec::with_capacity(c.names.len());
-                let mut shape = Some((c, args));
-                for name in &c.names {
-                    values.push((*name, self.field(shape.as_mut(), (v, t), name)?.1));
-                }
-                let record = self.whole_record(&mut values, None, None)?;
-                vec![self.alternatives(record, failed)?]
-            };
-            self.end_args()?;
+            let fields = self.record_in((c, args), (v, t), failed)?;
             return Some(Pat::Case(c.index.into(), count, fields));
         }
         let mut fields = Vec::new();
@@ -1154,6 +1147,30 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         }
         Some(Pat::Case(c.index.into(), count, fields))
+    }
+
+    /// The pattern for the record in a constructor.
+    fn record_in(
+        &mut self,
+        (c, args): Shape<'a>,
+        value: Value,
+        failed: &mut Failed,
+    ) -> Option<Vec<Pat>> {
+        self.eat(CallParen)?;
+        let fields = if self.kind() == LBrace {
+            self.named_fields(Some((c, args)), value, failed)?
+        } else {
+            // `R(record)` holds the same fields without the name.
+            let mut values = Vec::with_capacity(c.names.len());
+            let mut shape = Some((c, args));
+            for name in &c.names {
+                values.push((*name, self.field(shape.as_mut(), value, name)?.1));
+            }
+            let record = self.whole_record(&mut values, None, None)?;
+            vec![self.alternatives(record, failed)?]
+        };
+        self.end_args()?;
+        Some(fields)
     }
 
     /// The pattern `(log)` or `({events, *})` after the type `Log`.
@@ -1183,7 +1200,7 @@ impl<'a> Front<'a, '_> {
     /// The fields in `{waiting: True, input: [first, *], *}`.
     fn named_fields(
         &mut self,
-        mut shape: Option<super::records::Shape<'a>>,
+        mut shape: Option<Shape<'a>>,
         value: Value,
         failed: &mut Failed,
     ) -> Option<Vec<Pat>> {

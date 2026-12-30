@@ -862,6 +862,18 @@ impl<'a> Infer<'a> {
         Some(&all[..start]).filter(|parameters| !has_hole(parameters))
     }
 
+    /// Write the types of empty values such as `[]`.
+    fn write_empties(&self, def: &Def<'a>, all: &mut Signatures) {
+        for &(at, t) in &def.empties {
+            let mut writer = self.writer(def.file, "empty", true);
+            let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
+            if !function && writer.write(t).is_some() && !has_hole(&writer.text) {
+                all.empties.push((def.file, at, writer.text));
+                all.types.extend(writer.types);
+            }
+        }
+    }
+
     /// Write the signatures. With `numbers`, also write the types of literals.
     fn write(&self, numbers: bool) -> Signatures {
         let mut all = Signatures::default();
@@ -870,7 +882,7 @@ impl<'a> Infer<'a> {
             if def.failed {
                 continue;
             }
-            let mut writer = self.writer(def.file, &def.name, false);
+            let mut writer = self.writer(def.file, def.name, false);
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
             let effect = def.name.ends_with('!');
@@ -885,25 +897,19 @@ impl<'a> Infer<'a> {
                 parameters.clone_into(&mut writer.text);
                 written = writer.result(def.scheme.ty).is_some();
             }
+            let at = self.indexed(id).1;
             if written {
-                all.all.push((def.file, self.indexed(id).1, writer.text));
+                all.all.push((def.file, at, writer.text));
                 all.types.extend(writer.types);
             } else {
                 writer.variables.clear();
             }
             if self.varied(def.scheme.ty) {
-                all.varied.push((def.file, self.indexed(id).1));
+                all.varied.push((def.file, at));
             }
             if numbers {
                 all.numbers.extend(self.numbers(def, &writer.variables));
-                for &(at, t) in &def.empties {
-                    let mut writer = self.writer(def.file, "empty", true);
-                    let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
-                    if !function && writer.write(t).is_some() && !has_hole(&writer.text) {
-                        all.empties.push((def.file, at, writer.text));
-                        all.types.extend(writer.types);
-                    }
-                }
+                self.write_empties(def, &mut all);
             }
         }
         all.types.sort_unstable();

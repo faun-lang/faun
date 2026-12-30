@@ -20,9 +20,7 @@ impl<'a> Front<'a, '_> {
         let hint = (self.frame.tokens[self.frame.at].start == self.place.0).then_some(self.place.1);
         self.eat(LBrace)?;
         let mut values = [("", (Val::new(0), 0)); MAX_FIELDS];
-        let mut count = 0;
-        let mut spread = None;
-        let mut paths = Vec::new();
+        let (mut count, mut paths, mut spread) = (0, Vec::new(), None);
         while self.kind() != RBrace {
             if self.eat(Star).is_some() {
                 if let Some((_, end)) = spread {
@@ -40,11 +38,6 @@ impl<'a> Front<'a, '_> {
             }
             let path = &self.frame.tokens[start..self.frame.at];
             let place = hint.and_then(|t| self.field_place(t, name));
-            if place == Some(ERRORS) {
-                let errors = self.set_in_field(hint?, (name, NAMED_FIELD));
-                let value = self.frame.tokens.get(self.frame.at + 1)?.start;
-                self.place_errors = errors.map(|errors| (value, errors));
-            }
             let value = self.initializer(path, place, &mut spread, next)?;
             if path.len() == 1 {
                 *values.get_mut(count)? = (name, value);
@@ -65,10 +58,17 @@ impl<'a> Front<'a, '_> {
         self.whole_record(&mut values[..count], owner.or(hint), spread)
     }
 
-    /// The type of a field of a record type.
-    fn field_place(&self, t: Ty, name: &str) -> Option<Ty> {
+    /// The type of the field of a record type before the parser. Note which errors its
+    /// value can be.
+    fn field_place(&mut self, t: Ty, name: &str) -> Option<Ty> {
         let (_, fields) = self.home(t)?.layouts().find(|l| l.0 == t)?;
-        fields.iter().find(|f| f.0 == name).map(|f| f.1)
+        let place = fields.iter().find(|f| f.0 == name)?.1;
+        if place == ERRORS {
+            let errors = self.set_in_field(t, (name, NAMED_FIELD));
+            let value = self.frame.tokens.get(self.frame.at + 1)?.start;
+            self.place_errors = errors.map(|errors| (value, errors));
+        }
+        Some(place)
     }
 
     /// Whether a type is a record that has the names of these fields.

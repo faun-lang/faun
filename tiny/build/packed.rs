@@ -503,56 +503,76 @@ pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &
     let [root, prelude] = ["faun", "prelude"].map(|n| find(n).expect("a library file"));
     let mut modules: Vec<_> = floats.iter().map(|f| Module::packed(f, &[])).collect();
     modules.extend(sorted(files, &hosts, prelude, root));
-    write_exports(source, files, &modules, [root, prelude]);
-    source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
-    let position = |name: &str| modules.iter().position(|m| m.file.module == name);
     assert!(modules.len() <= 64);
+    write_exports(source, files, &modules, [root, prelude]);
+    let position = |name: &str| modules.iter().position(|m| m.file.module == name);
     let mut masks = Vec::new();
+    source.push_str("#[allow(clippy::unreadable_literal, reason = \"a set of modules\")]\n");
+    source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
     for (i, module) in modules.iter().enumerate() {
         // `float_format` has what `f32` uses of `float.format`.
         let format = module.file.module == "f32";
         let needs = module.needs.iter().map(String::as_str);
         let needs = needs.chain(format.then_some("float_format"));
         let earlier = needs.filter_map(position);
-        let needs = earlier.fold(1_u64 << i, |bits, n| bits | masks[n]);
-        masks.push(needs);
-        let mut imports = Vec::new();
-        for (from, names) in module.file.imports() {
-            for item in names {
-                let [name, local] = [item.exported, item.local].map(|n| n.text(&module.file.text));
-                let from = match declaring(root, &from, name) {
-                    from if from == "format" => String::from("float_format"),
-                    from => from,
-                };
-                let Some(from) = position(&from) else {
-                    continue;
-                };
-                if !modules[from].global || !name.starts_with(char::is_uppercase) {
-                    imports.push((from, name, local, item.constructors));
-                }
-            }
-        }
-        writeln!(
-            source,
-            "Module {{ name: {:?}, global: {}, types: &{:?}, host: {}, constructors: &{:?}, \
-            needs: {needs}, imports: &{imports:?}, sets: &{:?}, source: {:?}, lambdas: &{:?},",
-            module.file.module,
-            module.global,
-            module.names,
-            HOSTS.contains(&module.file.module.as_str()),
-            module.constructors().collect::<Vec<_>>(),
-            module.sets,
-            module.source,
-            module.lambdas,
-        )
-        .unwrap();
-        write_tokens(source, "tokens", &module.tokens);
-        write_tokens(source, "outline", &module.outline);
-        source.push_str("},\n");
+        masks.push(earlier.fold(1_u64 << i, |bits, n| bits | masks[n]));
+        write_module(source, module, masks[i], &imports(module, root, &modules));
     }
     source.push_str("];\n");
     write_names(source, &modules, &masks);
     write_fields(source, find("host").unwrap(), position);
+}
+
+/// The packed module of each import, its name there and here, and whether its
+/// constructors come with it.
+fn imports<'a>(
+    module: &'a Module<'_>,
+    root: &File,
+    modules: &[Module<'_>],
+) -> Vec<(usize, &'a str, &'a str, bool)> {
+    let file = module.file;
+    let mut all = Vec::new();
+    for (from, names) in file.imports() {
+        for item in names {
+            let [name, local] = [item.exported, item.local].map(|n| n.text(&file.text));
+            let from = match declaring(root, &from, name) {
+                from if from == "format" => String::from("float_format"),
+                from => from,
+            };
+            let Some(from) = modules.iter().position(|m| m.file.module == from) else {
+                continue;
+            };
+            if !modules[from].global || !name.starts_with(char::is_uppercase) {
+                all.push((from, name, local, item.constructors));
+            }
+        }
+    }
+    all
+}
+
+fn write_module(
+    source: &mut String,
+    module: &Module<'_>,
+    needs: u64,
+    imports: &[(usize, &str, &str, bool)],
+) {
+    writeln!(
+        source,
+        "Module {{ name: {:?}, global: {}, types: &{:?}, host: {}, constructors: &{:?}, \
+        needs: {needs}, imports: &{imports:?}, sets: &{:?}, source: {:?}, lambdas: &{:?},",
+        module.file.module,
+        module.global,
+        module.names,
+        HOSTS.contains(&module.file.module.as_str()),
+        module.constructors().collect::<Vec<_>>(),
+        module.sets,
+        module.source,
+        module.lambdas,
+    )
+    .unwrap();
+    write_tokens(source, "tokens", &module.tokens);
+    write_tokens(source, "outline", &module.outline);
+    source.push_str("},\n");
 }
 
 /// The fields of `Host`, with the module and the name of the type of each. One
@@ -602,6 +622,7 @@ fn write_tokens(source: &mut String, field: &str, tokens: &[Token]) {
 
 fn write_names(source: &mut String, modules: &[Module<'_>], masks: &[u64]) {
     // Matching bytes needs no comparison with every name.
+    source.push_str("#[allow(clippy::unreadable_literal, reason = \"a set of modules\")]\n");
     source.push_str("pub(crate) const fn module(name: &str) -> u64 { match name.as_bytes() {\n");
     for (i, module) in modules.iter().enumerate().filter(|m| m.1.global) {
         let names = module.names.iter().copied().chain(module.constructors());

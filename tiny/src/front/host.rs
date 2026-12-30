@@ -12,7 +12,7 @@ use faun_syntax::lex::Kind::{
     KwIf, KwThen, LBrace, LParen, RBrace, RParen, Star, StrEnd, StrStart, StrText, TypeIdent,
 };
 
-impl<'a> Front<'a, '_> {
+impl Front<'_, '_> {
     /// The status after running the program's function and printing its result.
     pub(super) fn run_host(&mut self, op: Op) -> Option<Value> {
         let rest = self.frame.tokens[self.frame.at..].iter().map(|t| t.kind);

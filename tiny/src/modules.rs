@@ -576,17 +576,13 @@ impl<'a> Package<'a> {
             for &(id, export) in self.exports.iter().filter(|e| e.0 == at) {
                 let scope = &scopes[id];
                 let name = export.name.text(scope.source);
+                let unknown = || scope.at(export.name.0, format!("unknown export {name}"));
                 if name.starts_with(char::is_uppercase) {
                     let mut shared = Prelude::default();
-                    shared
-                        .share(scope, name, name)
-                        .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
+                    shared.share(scope, name, name).ok_or_else(unknown)?;
                     continue;
                 }
-                let def = *scope
-                    .names
-                    .get(name)
-                    .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
+                let def = scope.names.get(name).copied().ok_or_else(unknown)?;
                 if export.constructors || public.insert((id, name), def).is_some() {
                     return Err(scope.at(export.name.0, format!("invalid export {name}")));
                 }

@@ -472,10 +472,7 @@ impl<'a> Front<'a, '_> {
         if !self.valued {
             return Some(made);
         }
-        let expected = match self.held {
-            Some(t) => t,
-            None => self.return_type(),
-        };
+        let expected = self.held.unwrap_or_else(|| self.return_type());
         self.members_kept(made, expected)
     }
 
@@ -535,10 +532,7 @@ impl<'a> Front<'a, '_> {
 
     /// `Ok(value)` or `Error(error)`, after its name.
     pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
-        let expected = match self.held {
-            Some(t) => t,
-            None => self.return_type(),
-        };
+        let expected = self.held.unwrap_or_else(|| self.return_type());
         self.result_as(ok, expected, next)
     }
 
@@ -554,31 +548,7 @@ impl<'a> Front<'a, '_> {
         self.eat(CallParen)?;
         let wanted = self.wanted(expected);
         if !ok {
-            let own = wanted.and_then(|w| self.own_error(w.1));
-            let error = match own {
-                Some(c) => {
-                    self.frame.at += 1;
-                    self.construct(c, next)?
-                }
-                None => self.written_error(next)?,
-            };
-            self.end_args()?;
-            let union = self.types.root(error.1);
-            if wanted.is_none() && self.types.template(expected) == RESULT && self.is_union(union) {
-                return self.narrowed(error.0, union);
-            }
-            if error.1 == FAILED {
-                return self.with_fields_kept(error, expected);
-            }
-            self.valued = true;
-            let error = self.boxed(error)?;
-            let error = if variable(self.types.root(error.1)) {
-                // The caller decides the type, as in `f : Result(a, e) -> Result(b, e)`.
-                (error.0, self.types.apply(RESULT, vec![error.1])?)
-            } else {
-                self.succeed(error, wanted.map_or(FAILED, |w| w.1))?
-            };
-            return self.half(error, false);
+            return self.error_as(expected, wanted, next);
         }
         let payload = self.payload(wanted.map_or(expected, |w| w.0));
         let value = self.part(payload, next)?;
@@ -596,6 +566,34 @@ impl<'a> Front<'a, '_> {
         let value = self.passed(value, expected)?;
         self.attempts.sure.push(value);
         Some(value)
+    }
+
+    /// `Error(error)`, after the parenthesis. `wanted` has both halves of `expected`.
+    fn error_as(&mut self, expected: Ty, wanted: Option<(Ty, Ty)>, next: u16) -> Option<Value> {
+        let own = wanted.and_then(|w| self.own_error(w.1));
+        let error = if let Some(c) = own {
+            self.frame.at += 1;
+            self.construct(c, next)?
+        } else {
+            self.written_error(next)?
+        };
+        self.end_args()?;
+        let union = self.types.root(error.1);
+        if wanted.is_none() && self.types.template(expected) == RESULT && self.is_union(union) {
+            return self.narrowed(error.0, union);
+        }
+        if error.1 == FAILED {
+            return self.with_fields_kept(error, expected);
+        }
+        self.valued = true;
+        let error = self.boxed(error)?;
+        let error = if variable(self.types.root(error.1)) {
+            // The caller decides the type, as in `f : Result(a, e) -> Result(b, e)`.
+            (error.0, self.types.apply(RESULT, vec![error.1])?)
+        } else {
+            self.succeed(error, wanted.map_or(FAILED, |w| w.1))?
+        };
+        self.half(error, false)
     }
 
     /// `Ok(value)`, whose type is `expected` if that is a result.
@@ -738,19 +736,7 @@ impl<'a> Front<'a, '_> {
             self.attempts.sure.push(value);
         }
         let yes = self.ssa.block();
-        if !left.codes.is_empty()
-            && let Some(union) = self
-                .left_union(FAILED, &left)
-                .or_else(|| self.carried_union(value))
-        {
-            // An error without fields left before one that has them.
-            let code = self.ssa.meet(&left.codes, [FAILED]);
-            self.set_errors(code, left.errors);
-            let error = self.widened(code, union)?;
-            let error = self.succeed(error, FAILED)?;
-            self.leave(error, left.exits.get_or_insert_default())?;
-            left.codes.clear();
-        }
+        self.widen_codes(value, &mut left)?;
         let error = if !left.codes.is_empty() {
             Some((self.ssa.meet(&left.codes, [FAILED]), FAILED))
         } else if let Some(exits) = &left.exits {
@@ -768,6 +754,23 @@ impl<'a> Front<'a, '_> {
         let yes = self.ssa.block();
         let early = self.met(returns)?;
         self.join(Val::NONE, (yes, value), (self.ssa.block(), early))
+    }
+
+    /// Give the errors without fields that left before one that has them its type.
+    fn widen_codes(&mut self, value: Value, left: &mut Attempts) -> Option<()> {
+        if !left.codes.is_empty()
+            && let Some(union) = self
+                .left_union(FAILED, left)
+                .or_else(|| self.carried_union(value))
+        {
+            let code = self.ssa.meet(&left.codes, [FAILED]);
+            self.set_errors(code, left.errors);
+            let error = self.widened(code, union)?;
+            let error = self.succeed(error, FAILED)?;
+            self.leave(error, left.exits.get_or_insert_default())?;
+            left.codes.clear();
+        }
+        Some(())
     }
 
     /// Leave the function or lambda with a value, at a `return` in an arm.
@@ -857,15 +860,15 @@ impl<'a> Front<'a, '_> {
             let places = (0..).zip(&all).filter(|(_, e)| e.1 == 0);
             places.fold(0, |errors, (i, _)| errors | one_error(-2 - i).unwrap_or(0))
         });
-        let mut names = Vec::new();
+        let mut found = Vec::new();
         while errors != 0 {
             let i = wide(errors.trailing_zeros()).checked_sub(1)?;
             errors &= errors - 1;
             let &(name, fields) = all.get(i)?;
             (fields == 0).then_some(())?;
-            names.push((-2 - i64::from(narrow(i)), written_name(name)));
+            found.push((-2 - i64::from(narrow(i)), written_name(name)));
         }
-        Some(names)
+        Some(found)
     }
 
     /// The error that the library calls `tag`.
@@ -976,7 +979,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Whether a type holds the errors of sets such as `[Missing, Malformed(Nat)]`.
-    pub(super) fn is_union(&self, t: Ty) -> bool {
+    pub(super) const fn is_union(&self, t: Ty) -> bool {
         self.valued && t == ERRORS
     }
 
@@ -1482,10 +1485,10 @@ impl Front<'_, '_> {
         if !self.valued || !self.is_result(value.1) || self.attempts.sure.contains(&value) {
             return Some(value);
         }
-        match self.wanted_union(expected) {
-            Some(union) => self.beside(value, union),
-            None => Some(value),
-        }
+        let Some(union) = self.wanted_union(expected) else {
+            return Some(value);
+        };
+        self.beside(value, union)
     }
 
     /// A result whose errors have no fields, with a place for an error of `union`.

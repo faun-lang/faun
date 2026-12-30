@@ -270,10 +270,30 @@ pub(crate) struct FieldErrors<'a> {
     pub(crate) set: u32,
 }
 
+const fn is_function(ty: &ast::Type) -> bool {
+    matches!(ty, ast::Type::Function { .. })
+}
+
+/// Where the name of a type starts and how many parameters it has, if that is what
+/// comes last, as in `Tree(a)`.
+fn type_head(tokens: &[Token]) -> Option<(usize, usize)> {
+    let last = tokens.len() - 1;
+    let i = tokens
+        .iter()
+        .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
+    let parameters = tokens[i..].iter().filter(|t| t.kind == Ident).count();
+    let whole = i == last || tokens[last].kind == RParen && parameters > 0;
+    (tokens[i].kind == TypeIdent && whole).then_some((i, parameters))
+}
+
 /// The name of each error and how many fields it has.
 type ErrorSet<'a> = Vec<(&'a str, usize)>;
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "facts that don't exclude each other"
+)]
 pub(crate) struct Index<'a> {
     pub(crate) library: bool,
     pub(crate) prelude: Prelude<'a>,
@@ -834,37 +854,22 @@ impl<'a> Index<'a> {
         // `Tree(a) : [` or `Age : Nat`. A set such as `Speed = [Slow, Fast]`
         // has a type of its own unless a `Result` uses it for errors, and so
         // does a set or a record with parameters, such as `Edge(w) = {to: Nat, weight: w}`.
-        let sum = |colon: usize| {
-            let head = &tokens[..colon];
-            let i = head
-                .iter()
-                .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
-            let parameters = head[i..].iter().filter(|t| t.kind == Ident).count();
-            let whole = i + 1 == colon || head[colon - 1].kind == RParen && parameters > 0;
-            (head[i].kind == TypeIdent && whole).then_some((i, parameters))
-        };
+        let sum = |colon: usize| type_head(&tokens[..colon]);
         let mut start = 0;
         for body in skip.iter().chain(once(&(tokens.len()..0))) {
             for i in start..body.start {
                 let (at, parameters) = match tokens[i].kind {
                     Colon if let Some((at, count)) = sum(i) => (at, Some(count)),
-                    Eq if matches!(tokens[i + 1].kind, LBracket | LBrace)
-                        && i > start
-                        && tokens[i - 1].kind == RParen
-                        && let Some((at, count)) = sum(i) =>
-                    {
-                        (at, Some(count))
-                    }
-                    Eq if i > start
-                        && tokens[i - 1].kind == TypeIdent
-                        && tokens[i + 1].kind == LBracket
-                        && tokens[i + 2].kind == TypeIdent
-                        && let Some(uses) = &self.prelude.sets
-                        && !uses[tokens[i - 1].text(self.source)].error
-                        && !self.lists_errors(&tokens[i + 2..], uses) =>
-                    {
-                        (i - 1, None)
-                    }
+                    Eq if i > start => match tokens[i - 1].kind {
+                        RParen
+                            if matches!(tokens[i + 1].kind, LBracket | LBrace)
+                                && let Some((at, count)) = sum(i) =>
+                        {
+                            (at, Some(count))
+                        }
+                        TypeIdent if self.is_plain_set(&tokens[i - 1..]) => (i - 1, None),
+                        _ => continue,
+                    },
                     _ => continue,
                 };
                 let name = tokens[at].text(self.source);
@@ -887,6 +892,15 @@ impl<'a> Index<'a> {
             start = body.end;
         }
         Ok(())
+    }
+
+    /// Whether these tokens declare a set whose values aren't errors.
+    fn is_plain_set(&self, tokens: &[Token]) -> bool {
+        tokens[2].kind == LBracket
+            && tokens[3].kind == TypeIdent
+            && self.prelude.sets.as_ref().is_some_and(|uses| {
+                !uses[tokens[0].text(self.source)].error && !self.lists_errors(&tokens[3..], uses)
+            })
     }
 
     /// Whether one of the values of a set is an error elsewhere.
@@ -912,25 +926,16 @@ impl<'a> Index<'a> {
             DataRepresentation::Sum(all) => narrow(tree[all].len()),
             DataRepresentation::Wrapper(_) => 1,
         };
-        let mut constructors = Vec::new();
-        let noted = self.fields.len();
+        let (mut constructors, noted) = (Vec::new(), self.fields.len());
         let mut add =
             |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names: Vec<&'a str>| {
-                let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
-                let fields = fields.collect::<Option<Vec<_>>>()?;
-                (fields.len() <= 100).then_some(())?;
-                for (i, &t) in types.iter().enumerate() {
-                    let place = names.get(i).map(|&n| (n, NAMED_FIELD));
-                    let name = name.text(file.source);
-                    file.field_errors(tree, t, place.unwrap_or((name, narrow(i))));
-                }
                 constructors.push(Constructor {
-                    name: name.text(self.source),
+                    name: name.text(file.source),
                     start: name.0.start,
                     ty,
                     index: narrow(constructors.len()),
                     variants,
-                    fields: fields.into(),
+                    fields: file.constructor_fields(tree, (d, name), types, &names)?,
                     names,
                 });
                 Some(())
@@ -954,6 +959,27 @@ impl<'a> Index<'a> {
         self.constructors.extend(constructors);
         self.own_fields(noted, ty);
         Some(ty)
+    }
+
+    /// The types of the fields of the constructor `name`. Note which errors they can hold.
+    fn constructor_fields(
+        &mut self,
+        tree: &ast::Tree,
+        (d, name): (ast::DataDecl, ast::Name),
+        types: &[ast::TypeId],
+        names: &[&'a str],
+    ) -> Option<Cow<'a, [Ty]>> {
+        let fields = types.iter().map(|&t| self.schema(tree, t, d.params));
+        let fields = fields.collect::<Option<Vec<_>>>()?;
+        (fields.len() <= 100).then_some(())?;
+        for (i, &t) in types.iter().enumerate() {
+            let place = match names.get(i) {
+                Some(&name) => (name, NAMED_FIELD),
+                None => (name.text(self.source), narrow(i)),
+            };
+            self.field_errors(tree, t, place);
+        }
+        Some(fields.into())
     }
 
     /// The type of errors such as `[Missing, Malformed(Nat)]`, if one has fields.
@@ -1139,18 +1165,25 @@ impl<'a> Index<'a> {
                     .then_some(())?;
             }
         }
-        for &(name, _) in &set.values {
-            let shared = (name, set.ty, name);
-            let own = self.constructors.iter().any(|c| c.ty == set.ty);
-            if !own && !self.prelude.constructors.contains(&shared) {
-                self.prelude.constructors.push(shared);
-            }
-        }
+        self.name_values(&set);
         let args = args.into_iter().collect::<Option<Vec<_>>>()?;
         if args.is_empty() {
             return Some(Type::Data(set.ty.try_into().ok()?));
         }
         self.apply(set.ty, &args)
+    }
+
+    /// Let this file name the values of a set that another one declares.
+    fn name_values(&mut self, set: &GenericSet<'a>) {
+        if self.constructors.iter().any(|c| c.ty == set.ty) {
+            return;
+        }
+        for &(name, _) in &set.values {
+            let shared = (name, set.ty, name);
+            if !self.prelude.constructors.contains(&shared) {
+                self.prelude.constructors.push(shared);
+            }
+        }
     }
 
     /// Let the signatures that inference writes for other files have the values of the
@@ -1394,20 +1427,18 @@ impl<'a> Index<'a> {
 
     fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
         let tree = &module.tree;
+        let functions = module.items.iter().filter_map(|item| match item {
+            Item::Alias(a) if a.params.is_empty() && is_function(&tree[a.ty]) => {
+                Some((a.name.text(self.source), a.ty))
+            }
+            _ => None,
+        });
         let mut batch = Batch {
             tree,
             vars: vec![],
             callbacks: vec![],
-            functions: vec![],
+            functions: functions.collect(),
         };
-        for item in &module.items {
-            if let Item::Alias(a) = item
-                && matches!(tree[a.ty], ast::Type::Function { .. })
-                && a.params.is_empty()
-            {
-                batch.functions.push((a.name.text(self.source), a.ty));
-            }
-        }
         let mut continues = false;
         let mut items = module.items.iter();
         while let Some(item) = items.next() {
@@ -1475,7 +1506,8 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
+    /// Check that the type of an alias has each of its parameters.
+    fn uses_parameters(&self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
         for &param in &tree[a.params] {
             let body = tree[a.ty].span();
             let start = self.tokens.partition_point(|t| t.start < body.start);
@@ -1490,6 +1522,11 @@ impl<'a> Index<'a> {
                 return Err(self.at(param.0, "unused alias parameter"));
             }
         }
+        Ok(())
+    }
+
+    fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
+        self.uses_parameters(tree, a)?;
         let name = a.name.text(self.source);
         if let ast::Type::Variants {
             constructors,

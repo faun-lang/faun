@@ -241,32 +241,7 @@ impl<'a> Front<'a, '_> {
     fn atom(&mut self, next: u16) -> Option<Value> {
         Some(match self.kind() {
             Number | Minus | Kind::Decimal | Kind::Char => return self.signed_literal(next),
-            Kind::Bang => {
-                self.frame.at += 1;
-                let (v, t) = self.operand(next.checked_sub(1)?)?;
-                let template = self.types.template(t);
-                if let Some(def) = self.method_named(template, "not") {
-                    return self.invoke_values(def, &[(v, t)]);
-                }
-                let root = self.types.root(t);
-                if root == NUM || self.types.undecided(root) {
-                    // A later use decides the width, and so the word with every bit.
-                    let t = self.types.numeral();
-                    let [zero, one] = [0, 1].map(|n| self.ssa.int(n));
-                    let all = self.ssa.binary(Bin::Sub, zero, one, t);
-                    return Some((self.ssa.binary(Bin::Sub, all, v, t), t));
-                }
-                let (mask, ty) = match root {
-                    BOOL => (1, BOOL),
-                    U8 => (255, U8),
-                    U16 => (0xffff, U16),
-                    U32 => (i64::from(u32::MAX), U32),
-                    U64 => (-1, U64),
-                    _ => return None,
-                };
-                let mask = self.ssa.bind(Inst::Num(mask), ty);
-                (self.ssa.binary(Bin::Xor, v, mask, t), t)
-            }
+            Kind::Bang => return self.complement(next),
             Ident => self.name(next)?,
             EffectIdent => {
                 self.allow_effect()?;
@@ -278,8 +253,8 @@ impl<'a> Front<'a, '_> {
                 self.empty_value(start, value)?
             }
             Kind::StrStart => (self.string(next, false)?, TEXT),
-            LBrace if self.frame.tokens[self.frame.at + 1].kind == RBrace => {
-                self.expect([LBrace, RBrace])?;
+            LBrace if self.frame.tokens[self.frame.at + 1].kind == Kind::RBrace => {
+                self.expect([LBrace, Kind::RBrace])?;
                 self.tuple(&[])?
             }
             LBrace => self.record(next, None)?,
@@ -291,6 +266,34 @@ impl<'a> Front<'a, '_> {
             LParen => return self.group(next),
             _ => return None,
         })
+    }
+
+    /// `!x`, which flips one bit or all of them.
+    fn complement(&mut self, next: u16) -> Option<Value> {
+        self.eat(Kind::Bang)?;
+        let (v, t) = self.operand(next.checked_sub(1)?)?;
+        let template = self.types.template(t);
+        if let Some(def) = self.method_named(template, "not") {
+            return self.invoke_values(def, &[(v, t)]);
+        }
+        let root = self.types.root(t);
+        if root == NUM || self.types.undecided(root) {
+            // A later use decides the width, and so the word with every bit.
+            let t = self.types.numeral();
+            let [zero, one] = [0, 1].map(|n| self.ssa.int(n));
+            let all = self.ssa.binary(Bin::Sub, zero, one, t);
+            return Some((self.ssa.binary(Bin::Sub, all, v, t), t));
+        }
+        let (mask, ty) = match root {
+            BOOL => (1, BOOL),
+            U8 => (255, U8),
+            U16 => (0xffff, U16),
+            U32 => (i64::from(u32::MAX), U32),
+            U64 => (-1, U64),
+            _ => return None,
+        };
+        let mask = self.ssa.bind(Inst::Num(mask), ty);
+        Some((self.ssa.binary(Bin::Xor, v, mask, t), t))
     }
 
     /// `[]` or a value such as `Map.empty`, whose type inference can have found.
@@ -838,44 +841,19 @@ impl<'a> Front<'a, '_> {
         let method = file.tokens.get(self.frame.at + 3);
         let op = method.map(|t| t.text(file.source));
         let op = |owner| op.and_then(|name| lookup(owner, name)).and_then(|e| e.op);
-        if field == "stdin"
-            && let Some(op) = op(ty::STDIN)
-            && matches!(
-                op,
-                Op::ReadAll | Op::ReadText | Op::ReadLines | Op::FoldLines | Op::MapLines
-            )
-        {
-            return self.stdin(next);
+        if field == "stdin" {
+            use Op::{FoldLines, MapLines, ReadAll, ReadLines, ReadText};
+            if let Some(ReadAll | ReadText | ReadLines | FoldLines | MapLines) = op(ty::STDIN) {
+                return self.stdin(next);
+            }
         }
         if let Some(&(_, _, name)) = HOST_FIELDS.iter().find(|f| f.0 == field)
             && op(ty::STDOUT) != Some(Op::Write)
         {
-            let mut library = self.files.iter().take_while(|f| f.library);
-            if name.ends_with('!') {
-                let def = library.find_map(|f| f.names.get(name))?;
-                self.expect([Dot, EffectIdent, CallParen])?;
-                let nothing = self.tuple(&[])?;
-                return self.call(*def, Some(nothing), next);
-            }
-            let c = library.find_map(|f| {
-                let mut all = f.constructors.iter();
-                all.find(|c| c.name == name && f.scalar(name) == Some(c.ty))
-            })?;
-            self.expect([Dot, Ident])?;
-            return self.construct(c, next);
+            return self.host_field(name, next);
         }
         if matches!(field, "stdout" | "stderr") {
-            self.expect([Dot, Ident])?;
-            self.expect_method(ty::STDOUT, Op::Write)?;
-            let bytes = self.typed(BYTES, next)?;
-            self.end_args()?;
-            if field == "stderr" {
-                let status = self.ssa.host(Host::ReportError, &[bytes], U64);
-                let success = self.ssa.int(1);
-                return Some((self.ssa.binary(Bin::Eq, status, success, STATUS), STATUS));
-            }
-            self.ssa.host(Host::WriteBytes, &[bytes], U64);
-            return Some((self.flush(), U64));
+            return self.write_stream(field == "stderr", next);
         }
         let op = self.method(ty::HOST)?;
         let code = match op {
@@ -883,14 +861,7 @@ impl<'a> Front<'a, '_> {
                 self.eat(RParen)?;
                 return self.arguments(next);
             }
-            Op::Eprintln => {
-                let text = self.typed(TEXT, next)?;
-                self.end_args()?;
-                let end = self.ssa.literal([i64::from(b'\n')], TEXT);
-                let line = self.ssa.host(Host::Concat, &[text, end], TEXT);
-                self.ssa.host(Host::ReportError, &[line], U64);
-                return self.tuple(&[]);
-            }
+            Op::Eprintln => return self.report_line(next),
             Op::Exit => self.exit_code()?,
             Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin => self.run_host(op)?,
             _ => {
@@ -901,6 +872,48 @@ impl<'a> Front<'a, '_> {
         self.end_args()?;
         let t = self.types.never();
         Some((self.ssa.host(Host::Exit, &[code.0], t), t))
+    }
+
+    /// A field that a library module implements, or its one method, from the dot.
+    fn host_field(&mut self, name: &str, next: u16) -> Option<Value> {
+        let mut library = self.files.iter().take_while(|f| f.library);
+        if name.ends_with('!') {
+            let def = library.find_map(|f| f.names.get(name))?;
+            self.expect([Dot, EffectIdent, CallParen])?;
+            let nothing = self.tuple(&[])?;
+            return self.call(*def, Some(nothing), next);
+        }
+        let c = library.find_map(|f| {
+            let mut all = f.constructors.iter();
+            all.find(|c| c.name == name && f.scalar(name) == Some(c.ty))
+        })?;
+        self.expect([Dot, Ident])?;
+        self.construct(c, next)
+    }
+
+    /// The text of `eprintln!`.
+    fn report_line(&mut self, next: u16) -> Option<Value> {
+        let text = self.typed(TEXT, next)?;
+        self.end_args()?;
+        let end = self.ssa.literal([i64::from(b'\n')], TEXT);
+        let line = self.ssa.host(Host::Concat, &[text, end], TEXT);
+        self.ssa.host(Host::ReportError, &[line], U64);
+        self.tuple(&[])
+    }
+
+    /// `stdout.write!(bytes)` or `stderr.write!(bytes)`, from the first dot.
+    fn write_stream(&mut self, errors: bool, next: u16) -> Option<Value> {
+        self.expect([Dot, Ident])?;
+        self.expect_method(ty::STDOUT, Op::Write)?;
+        let bytes = self.typed(BYTES, next)?;
+        self.end_args()?;
+        if errors {
+            let status = self.ssa.host(Host::ReportError, &[bytes], U64);
+            let success = self.ssa.int(1);
+            return Some((self.ssa.binary(Bin::Eq, status, success, STATUS), STATUS));
+        }
+        self.ssa.host(Host::WriteBytes, &[bytes], U64);
+        Some((self.flush(), U64))
     }
 
     /// Another definition of the library type or module that the current one is in.
@@ -988,84 +1001,75 @@ impl<'a> Front<'a, '_> {
         Some((v, t))
     }
 
-    /// The routines that `system.fn` uses in `library/host`. The arguments of
-    /// `system_call!` are the number and up to six words or lists of bytes, which
-    /// pass their address. `system_read!` first has a list, how many bytes to add
-    /// and `here` as the argument with their address. `system_fill!` always adds them all.
+    /// The routines that `system.fn` uses in `library/host`.
     #[cold]
     fn system(&mut self, name: &str, next: u16) -> Option<Value> {
-        let fills = match name {
-            "system_call!" => None,
-            "system_read!" => Some(0),
-            "system_fill!" => Some(0x80000),
-            "system_result!" => return self.system_word(Host::SystemResult, 0, next),
-            "system_load!" => return self.system_word(Host::SystemLoad, 1, next),
-            "system_store!" => return self.system_word(Host::SystemStore, 2, next),
-            "system_start!" => return self.system_word(Host::SystemStart, 0, next),
-            "system_open_task!" => return self.system_word(Host::OpenTask, 1, next),
-            "system_pause_task!" => return self.system_word(Host::PauseTask, 1, next),
-            "system_resume_task!" => return self.system_word(Host::ResumeTask, 2, next),
-            "system_close_task!" => return self.system_word(Host::CloseTask, 0, next),
-            "system_frame!" => return self.system_word(Host::Frame, 0, next),
-            "system_enter!" => return self.system_word(Host::Enter, 1, next),
+        let (routine, count) = match name {
+            "system_call!" => return self.system_call(None, next),
+            "system_read!" => return self.system_call(Some(0), next),
+            "system_fill!" => return self.system_call(Some(0x80000), next),
             "system_leave!" | "system_wrap!" | "system_unwrap!" => {
                 return self.system_value(name, next);
             }
+            "system_result!" => (Host::SystemResult, 0),
+            "system_load!" => (Host::SystemLoad, 1),
+            "system_store!" => (Host::SystemStore, 2),
+            "system_start!" => (Host::SystemStart, 0),
+            "system_open_task!" => (Host::OpenTask, 1),
+            "system_pause_task!" => (Host::PauseTask, 1),
+            "system_resume_task!" => (Host::ResumeTask, 2),
+            "system_close_task!" => (Host::CloseTask, 0),
+            "system_frame!" => (Host::Frame, 0),
+            "system_enter!" => (Host::Enter, 1),
             _ => return None,
         };
+        self.system_word(routine, count, next)
+    }
+
+    /// The arguments of `system_call!` are the number and up to six words or lists of
+    /// bytes, which pass their address. `system_read!` first has a list, how many bytes
+    /// to add and `here` as the argument with their address. `system_fill!` always adds
+    /// them all.
+    fn system_call(&mut self, fills: Option<i64>, next: u16) -> Option<Value> {
         self.eat(CallParen)?;
-        let (mut first, mut words, mut lists) = (Vec::new(), Vec::new(), Vec::new());
-        let before = if fills.is_some() { 3 } else { 1 };
+        let (routine, t, before, kept) = match fills {
+            Some(_) => (Host::SystemRead, BYTES, 3, 2),
+            None => (Host::SystemCall, U64, 1, 3),
+        };
         let mut number = fills.unwrap_or(0);
-        while !matches!(self.kind(), RParen) {
-            if first.len() + words.len() > 0 {
-                self.eat(Comma)?;
-                if self.kind() == RParen {
-                    break;
-                }
-            }
-            if first.len() == before
-                && self.frame.tokens[self.frame.at].text(self.frame.file.source) == "here"
-            {
-                self.eat(Ident)?;
-                number |= i64::from(crate::ssa::narrow(words.len())) << 16;
-                words.push(None);
-                continue;
-            }
-            let (v, t) = self.expr(next)?;
-            let t = self.types.root(t);
+        let (mut first, mut lists, mut words) = (Vec::new(), Vec::new(), Vec::new());
+        let mut count = 0;
+        while self.kind() != RParen {
+            let name = self.frame.tokens[self.frame.at].text(self.frame.file.source);
             if first.len() < before {
-                first.push(v);
+                first.push(self.expr(next)?.0);
             } else {
-                if t == BYTES {
-                    lists.push(v);
+                if name == "here" {
+                    self.eat(Ident)?;
+                    number |= count << 16;
+                } else {
+                    let (v, t) = self.expr(next)?;
+                    let is_list = self.types.root(t) == BYTES;
+                    lists.extend(is_list.then_some(v));
+                    words.push((count, v, is_list));
                 }
-                words.push(Some((v, t == BYTES)));
+                count += 1;
+            }
+            if self.kind() != RParen {
+                self.eat(Comma)?;
             }
         }
         self.end_args()?;
-        for (i, word) in (0..).zip(words) {
-            if let Some((v, is_list)) = word {
-                let i = self.ssa.int(i);
-                let store = if is_list {
-                    Host::SystemList
-                } else {
-                    Host::SystemWord
-                };
-                self.ssa.host(store, &[i, v], U64);
-            }
+        for (i, v, is_list) in words {
+            let i = self.ssa.int(i);
+            let store = [Host::SystemWord, Host::SystemList][usize::from(is_list)];
+            self.ssa.host(store, &[i, v], U64);
         }
-        let zero = self.ssa.int(0);
-        lists.resize(if fills.is_some() { 2 } else { 3 }, zero);
+        lists.resize(kept, self.ssa.int(0));
         let flags = self.ssa.int(number);
         let last = first.last_mut()?;
         *last = self.ssa.binary(Bin::Or, *last, flags, U64);
         first.extend(lists);
-        let (routine, t) = if fills.is_some() {
-            (Host::SystemRead, BYTES)
-        } else {
-            (Host::SystemCall, U64)
-        };
         Some((self.ssa.host(routine, &first, t), t))
     }
 
@@ -1196,23 +1200,8 @@ impl<'a> Front<'a, '_> {
             let effect = self.takes_effect(def, i);
             return self.lambda(effect);
         }
-        let f = &self.frame;
         if self.kind() == TypeIdent
-            && f.tokens[f.at + 1].kind == Dot
-            && f.tokens[f.at + 2].kind == Ident
-            && matches!(f.tokens[f.at + 3].kind, Comma | RParen)
-        {
-            let own = f.file.scalar(f.tokens[f.at].text(f.file.source));
-            let start = f.at;
-            if let Some(def) = self.function_named(own)
-                && self.definition(def).1.arity() > 0
-            {
-                return Some(Arg::Callback(def));
-            }
-            self.frame.at = start;
-        }
-        if self.kind() == TypeIdent
-            && let Some(def) = self.maker()
+            && let Some(def) = self.method_argument().or_else(|| self.maker())
         {
             return Some(Arg::Callback(def));
         }
@@ -1234,6 +1223,23 @@ impl<'a> Front<'a, '_> {
         };
         let value = self.resolve_argument(value)?;
         self.pass(value, def, i, concrete)
+    }
+
+    /// A method such as `Nat.max` that an argument names.
+    fn method_argument(&mut self) -> Option<DefId> {
+        let f = &self.frame;
+        let start = f.at;
+        let kinds = [1, 2, 3].map(|i| f.tokens[start + i].kind);
+        if !matches!(kinds, [Dot, Ident, Comma | RParen]) {
+            return None;
+        }
+        let own = f.file.scalar(f.tokens[start].text(f.file.source));
+        let def = self.function_named(own);
+        let def = def.filter(|&def| self.definition(def).1.arity() > 0);
+        if def.is_none() {
+            self.frame.at = start;
+        }
+        def
     }
 
     /// Whether a function that is argument `i` of a definition can have effects.
@@ -1619,21 +1625,11 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             !integer(t) && !f.types.undecided(t)
         };
         if logical {
-            let name = if op == Bin::Or { "or" } else { "and" };
-            let template = f.types.template(left.1);
-            if let Some(def) = f.method_named(template, name) {
-                let b = operand(f, self.next, infix)?;
-                return f.invoke_values(def, &[left, b]).ok_or(());
-            }
             return either_side(f, (op, left), self.next, infix);
         }
-        let b = if matches!(op, Bin::Eq | Bin::Ne) && f.kind() == TypeIdent {
-            // The left side says which type a constructor belongs to.
-            f.compared = Some((f.frame.tokens[f.frame.at].start, left.1));
-            let held = f.held.replace(left.1);
-            let b = operand(f, self.next, infix);
-            f.held = held;
-            b?
+        let compares = matches!(op, Bin::Eq | Bin::Ne) && f.kind() == TypeIdent;
+        let b = if compares {
+            compared(f, left.1, self.next, infix)?
         } else {
             operand(f, self.next, infix)?
         };
@@ -1641,13 +1637,29 @@ impl ExpressionParser for Reader<'_, '_, '_> {
     }
 }
 
-/// `a & b` or `a | b`, which reads `b` only if `a` doesn't decide it.
+/// The constructor on the right of `==`. The left side says which type it belongs to.
+fn compared(f: &mut Front<'_, '_>, left: Ty, next: u16, infix: Infix) -> Result<Value, ()> {
+    f.compared = Some((f.frame.tokens[f.frame.at].start, left));
+    let held = f.held.replace(left);
+    let value = operand(f, next, infix);
+    f.held = held;
+    value
+}
+
+/// `a & b` or `a | b`, which reads `b` only if `a` doesn't decide it, or a call of the
+/// type's method.
 fn either_side(
     f: &mut Front<'_, '_>,
     (op, left): (Bin, Value),
     next: u16,
     infix: Infix,
 ) -> Result<Value, ()> {
+    let name = if op == Bin::Or { "or" } else { "and" };
+    let template = f.types.template(left.1);
+    if let Some(def) = f.method_named(template, name) {
+        let b = operand(f, next, infix)?;
+        return f.invoke_values(def, &[left, b]).ok_or(());
+    }
     f.types.unify(left.1, BOOL).ok_or(())?;
     let yes = f.ssa.start();
     let (a, no, b) = if op == Bin::Or {
