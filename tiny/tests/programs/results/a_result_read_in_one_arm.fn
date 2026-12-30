@@ -1,0 +1,14 @@
+f(n, m, s, r, b, xs) -> (
+  x2 = r
+  q = if n > 6 then (r, Error("e${n}")) else (r, x2)
+  "${x2} "
+)
+main!(host) -> (
+  bad = Error("bad")
+  b = {r: Error("box"), k: 1}
+  xs = [Ok(1), Error("x"), Ok(3)]
+  List.range(12).each!(|i| (
+    host.println!(f(i, (i * 7) % 11, "s", if i > 5 then bad else Ok(i), b, xs))
+  ))
+  host.exit!(0)
+)

@@ -487,24 +487,41 @@ impl<'a> Front<'a, '_> {
         Some(v)
     }
 
+    /// Join two arms. The code after them can't use the fields that this reads in one.
     pub(super) fn join(
+        &mut self,
+        test: Val,
+        yes: (BlockId, Value),
+        no: (BlockId, Value),
+    ) -> Option<Value> {
+        let known = self.known.len();
+        let result = self.joined(test, yes, no)?;
+        self.known.truncate(known);
+        Some(result)
+    }
+
+    fn joined(
         &mut self,
         test: Val,
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
-        let mark = self.ssa.arm_mark();
-        let a = self.halved_like(a, b)?;
-        self.ssa.move_to_arm(mark, no);
+        let a = if self.carries(b) && !self.carries(a) {
+            self.in_arm(no, |front| front.halved_like(a, b))?
+        } else {
+            a
+        };
         if let Some(members) = self.made_from(a)
             && self.made_from(b).is_some()
         {
-            let a = self.regroup(a.1, &members)?;
+            let a = self.in_arm(no, |front| front.regroup(a.1, &members))?;
             return self.join_tuple(test, (yes, a), (no, b));
         }
-        let mark = self.ssa.arm_mark();
-        let a = if untyped(a.1) { self.boxed(a)? } else { a };
-        self.ssa.move_to_arm(mark, no);
+        let a = if untyped(a.1) {
+            self.in_arm(no, |front| front.boxed(a))?
+        } else {
+            a
+        };
         let b = self.agree(a, b)?;
         let errors = self.either_errors(a, b);
         let a = if a.1 == FAILED { (a.0, b.1) } else { a };
@@ -526,6 +543,17 @@ impl<'a> Front<'a, '_> {
         Some((id, ty))
     }
 
+    /// Add to the end of an arm that is already over, where the arm after it starts at
+    /// `no` and is still open. That arm can't use the fields that this reads.
+    fn in_arm<T>(&mut self, no: BlockId, add: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let known = self.known.len();
+        let mark = self.ssa.arm_mark();
+        let result = add(self)?;
+        self.ssa.move_to_arm(mark, no);
+        self.known.truncate(known);
+        Some(result)
+    }
+
     /// Join two tuples that this function made without storing either.
     fn join_tuple(
         &mut self,
@@ -534,7 +562,7 @@ impl<'a> Front<'a, '_> {
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
         let (mut left, mut right) = (vec![], vec![]);
-        self.leaves(a, a, &mut left)?;
+        self.in_arm(no, |front| front.leaves(a, a, &mut left))?;
         self.leaves(a, b, &mut right)?;
         let types = left
             .iter()
