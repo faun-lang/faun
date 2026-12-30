@@ -19,11 +19,18 @@ impl Code {
         self.homes.release(home);
         operands[0] = self.homes.read(args[0], home.register().unwrap_or(0));
         let end = self.position();
-        let mut tests = [0; 3];
+        let mut tests = [0; 2];
         match op {
             Host::SetWord => {
-                tests[1] = self.set_item((v, args[1]), args[2], more & 3);
-                tests[2] = self.check_bound(to, operands[1]);
+                self.store((v, args[1], 0), args[2]);
+                let items = more & 3;
+                if items == 1 {
+                    self.manage(self.input(v, RESULT));
+                }
+                if items != 0 {
+                    self.drop_slot(v, args[1], 0, items == 1);
+                }
+                tests[1] = self.check_bound(to, operands[1]);
             }
             Host::Append => {
                 if more & 3 == 1 {
@@ -40,21 +47,5 @@ impl Code {
         self.copy(home, Loc::Reg(to));
         self.copy(Loc::Reg(to), operands[0]);
         self.leave_with(op, operands, home, end, &tests, more);
-    }
-
-    /// Write over an item. Return the test for one that has to be released.
-    fn set_item(&mut self, (list, at): (Val, Val), item: Val, mode: i32) -> usize {
-        self.store((list, at, 0), item);
-        match mode {
-            1 => {
-                self.manage(self.input(list, RESULT));
-                self.check_empty(list, at)
-            }
-            2 => {
-                self.drop_slot(list, at, 0);
-                0
-            }
-            _ => 0,
-        }
     }
 }

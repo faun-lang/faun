@@ -220,30 +220,18 @@ fn set_word(list, at, value, more) {
     mode = more & 3;
     stride = more >> 2;
     if at >= load(list) {
-        if mode == 1 { drop(value); }
-        if mode == 2 { drop_number(value); }
+        drop_item(value, mode);
         return list;
     }
     if load32(list - 8) != 1 { list = move_items(list, 0, stride); }
-    if mode == 1 { return set_managed(list, at, value); }
-    if mode == 2 {
-        drop_slot(list, at, 0);
-        if is_large(value) { store32(list - 4, NUMBERS); }
-    }
+    if mode { drop_item(load(list + 8 + at * 8), mode); }
+    if mode == 1 { store32(list - 4, LIST); }
+    if mode == 2 { if is_large(value) { store32(list - 4, NUMBERS); } }
     to = list + 8 + at * stride;
     if stride == 8 { store(to, value); }
     else if stride == 1 { store8(to, value); }
     else if stride == 2 { store16(to, value); }
     else { store32(to, value); }
-    return list;
-}
-
-fn set_managed(list, at, value) {
-    store32(list - 4, LIST);
-    to = list + 8 + at * 8;
-    old = load(to);
-    store(to, value);
-    drop(old);
     return list;
 }
 
