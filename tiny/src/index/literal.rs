@@ -34,20 +34,15 @@ pub(crate) fn number(
 ) -> Result<Option<BigInt>, &'static str> {
     const LARGE: &str = "integer literal too large";
     let n = match tree[tree.bare(id)].kind {
-        E::Number(n) => match n.kind {
-            NumeralKind::Number => faun_syntax::literal::magnitude(n, source)
-                .map_err(|_| LARGE)?
-                .into(),
-            NumeralKind::Character => {
-                let c = faun_syntax::literal::scalar(n, source).map_err(|_| LARGE)?;
-                if ty == U8 && !c.is_ascii() {
-                    return Err(LARGE);
-                }
-                BigInt::from(u32::from(c))
+        E::Number(n) if n.kind != NumeralKind::Decimal => {
+            let value = faun_syntax::literal::magnitude(n, source).map_err(|_| LARGE)?;
+            // Only ASCII characters fit a byte.
+            if ty == U8 && n.kind == NumeralKind::Character && value.bits() > 7 {
+                return Err(LARGE);
             }
-            NumeralKind::Decimal => return Ok(None),
-        },
-        E::Binary { left, op, right } => {
+            BigInt::from(value)
+        }
+        E::Binary { left, op, right } if !Bin::from(op).compares() => {
             let shift = matches!(op, Op::ShiftLeft | Op::ShiftRight);
             let a = number(source, tree, left, ty)?;
             let amount = if shift && ty != NAT { NUM } else { ty };
@@ -55,14 +50,10 @@ pub(crate) fn number(
             let Some((a, b)) = a.zip(b) else {
                 return Ok(None);
             };
-            let op = Bin::from(op);
-            if op.compares() {
-                return Ok(None);
-            }
             if ty == NAT && (a.sign() == Sign::Minus || b.sign() == Sign::Minus) {
                 return Ok(Some(a.min(b)));
             }
-            let Some(n) = op.exact(a, b) else {
+            let Some(n) = Bin::from(op).exact(a, b) else {
                 return Ok(None);
             };
             n
