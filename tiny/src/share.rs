@@ -4,10 +4,7 @@
 use crate::{
     Emitter,
     check::item,
-    check::{
-        BYTES, EMPTY, END_PACKED, FAILED, INT, NAT, PACKED, RECORD, ROWS, TEXT, TEXTS, TRY, Ty,
-        payload,
-    },
+    check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     loans::{Loans, Owner, takes},
     range::{Range, bound},
     ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
@@ -90,27 +87,6 @@ fn pin(ssa: &mut Ssa) {
         }
     }
     block.code.end = narrow(ssa.code.len());
-}
-
-/// A join can get an error for a pointer that nothing reads in that case. Give its
-/// parameter the type of a result, so that a count tests for that.
-fn admit_errors(ssa: &mut Ssa) {
-    let mut again = true;
-    while std::mem::take(&mut again) {
-        for i in 0..ssa.blocks.len() {
-            let End::Jump(to, args) = ssa.blocks[i].end else {
-                continue;
-            };
-            for (p, x) in ssa.blocks[to.index()].params().zip(args.range()) {
-                let x = ssa.repr[ssa.operands[x].index()];
-                let repr = ssa.repr[p.index()];
-                if (x.can_fail() || x.ty() == FAILED) && repr.pointer() && !repr.can_fail() {
-                    ssa.repr[p.index()] = Repr::of(TRY + repr.ty());
-                    again |= to.index() <= i;
-                }
-            }
-        }
-    }
 }
 
 /// The number that can't be large in each arm of the branch after a block,
@@ -225,7 +201,6 @@ impl Program {
         if ssa.constant {
             pin(ssa);
         }
-        admit_errors(ssa);
         self.bound(id, ssa);
         let borrowed = &self.borrowed;
         self.loans.find(ssa, |inst, i| match inst {
@@ -262,11 +237,6 @@ impl Program {
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
             if range.small() && repr.number() {
                 *repr = repr.borrowed();
-            }
-        }
-        for &(v, inst) in &ssa.code {
-            if let Inst::Numeral(..) = inst {
-                ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
             }
         }
     }
