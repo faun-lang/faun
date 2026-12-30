@@ -230,6 +230,7 @@ impl<'a> Index<'a> {
         }
         // Each use of a function decides the other fields of `{x: Nat, *}`.
         if let ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } = tree[id] {
+            self.holes += usize::from(matches!(tree[id], ast::Type::Hole { .. }));
             vars.push("_");
             return Some(Type::Variable((vars.len() - 1).try_into().ok()?, false));
         }
@@ -276,13 +277,21 @@ impl<'a> Index<'a> {
     fn result(&mut self, tree: &Tree, args: &[TypeId], vars: &mut Vec<&'a str>) -> Option<Type> {
         let (value, error) = self.outcome(tree, args)?;
         let value = self.atom(tree, value, vars)?;
-        let value = self.result_type(value)?;
-        let Some(error) = error else {
-            return Some(value);
+        let Some(id) = error else {
+            return self.result_type(value);
         };
-        let error = self.atom(tree, error, vars)?;
-        let error = self.result_type(error)?;
-        self.apply(tuple(2)?, &[value, error])
+        let error = self.atom(tree, id, vars)?;
+        self.outcome_type(value, error)
+    }
+
+    /// The type of a result. Each use decides whether an error whose type is a
+    /// variable only has a name.
+    fn outcome_type(&mut self, value: Type, error: Type) -> Option<Type> {
+        if matches!(error, Type::Variable(_, false)) {
+            return self.apply(RESULT, &[value, error]);
+        }
+        let halves = [self.result_type(value)?, self.result_type(error)?];
+        self.apply(tuple(2)?, &halves)
     }
 
     fn generic(
@@ -332,29 +341,36 @@ impl<'a> Index<'a> {
                     self.list_type(inner)
                 }
             }
-            Type::Applied(start, n) => {
-                let mut at = start;
-                for i in 1..=usize::from(n) {
-                    let param = self.signatures[wide(start) + i];
-                    let value = self.substitute(param, args)?;
-                    if param == value {
-                        continue;
-                    }
-                    // Only the first changed argument needs a new application.
-                    if at == start {
-                        if self.signatures[wide(start)] == Type::Data(RESULT.try_into().ok()?) {
-                            return self.result_type(value);
-                        }
-                        at = narrow(self.signatures.len());
-                        self.signatures
-                            .extend_from_within(wide(start)..=wide(start) + usize::from(n));
-                    }
-                    self.signatures[wide(at) + i] = value;
-                }
-                Some(Type::Applied(at, n))
-            }
+            Type::Applied(start, n) => self.substitute_applied(start, n, args),
             _ => Some(t),
         }
+    }
+
+    fn substitute_applied(&mut self, start: u32, n: u16, args: &[Type]) -> Option<Type> {
+        let mut at = start;
+        for i in 1..=usize::from(n) {
+            let param = self.signatures[wide(start) + i];
+            let value = self.substitute(param, args)?;
+            if param == value {
+                continue;
+            }
+            // Only the first changed argument needs a new application.
+            if at == start {
+                at = narrow(self.signatures.len());
+                self.signatures
+                    .extend_from_within(wide(start)..=wide(start) + usize::from(n));
+            }
+            self.signatures[wide(at) + i] = value;
+        }
+        let first = wide(at);
+        if at != start && self.signatures[first] == Type::Data(RESULT.try_into().ok()?) {
+            let value = self.signatures[first + 1];
+            return match n {
+                1 => self.result_type(value),
+                _ => self.outcome_type(value, self.signatures[first + 2]),
+            };
+        }
+        Some(Type::Applied(at, n))
     }
 
     fn atoms(
@@ -408,6 +424,28 @@ impl<'a> Index<'a> {
         Some(SCHEMA | narrow(self.signatures.len() - 1))
     }
 
+    /// Whether two fields have the same type, such as `Map(Str, Nat)`.
+    pub(super) fn same_schema(&self, a: Ty, b: Ty) -> bool {
+        a >= SCHEMA && b >= SCHEMA && self.same_type(self.schema_type(a), self.schema_type(b))
+    }
+
+    fn same_type(&self, a: Type, b: Type) -> bool {
+        match (a, b) {
+            (Type::Applied(a, n), Type::Applied(b, m)) => {
+                let all = |at: u32| &self.signatures[wide(at)..][..=usize::from(n)];
+                n == m
+                    && all(a)
+                        .iter()
+                        .zip(all(b))
+                        .all(|(&a, &b)| self.same_type(a, b))
+            }
+            (Type::List(a), Type::List(b)) => {
+                self.same_type(self.signatures[wide(a)], self.signatures[wide(b)])
+            }
+            _ => a == b,
+        }
+    }
+
     pub(crate) fn schema_type(&self, t: Ty) -> Type {
         self.signatures[wide(t & !SCHEMA)]
     }
@@ -428,11 +466,8 @@ impl<'a> Index<'a> {
         let &[value, errors] = args else {
             return None;
         };
-        let name = named(self.source, tree[errors]).map(|n| n.0);
-        // A function with a type variable only takes errors that are names.
         let set = self.error_set(tree, errors);
-        let names = name.is_some_and(|n| n.starts_with(char::is_lowercase))
-            || set.is_some() && self.set_type(tree, errors).is_none();
+        let names = set.is_some() && self.set_type(tree, errors).is_none();
         self.error_values |= !names;
         Some((value, (!names).then_some(errors)))
     }

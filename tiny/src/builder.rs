@@ -14,10 +14,6 @@ use std::iter::once;
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
     ssa: Ssa,
-    /// Values with the same source type share a root. NONE means concrete.
-    pub(crate) roots: Vec<Val>,
-    /// Receiver, member and state of a traversal in an inferred signature.
-    pub(crate) bounds: Vec<(Val, crate::standard::Op, Ty)>,
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
     /// Local constructors in value order. Fields live in the SSA operand array.
@@ -92,8 +88,6 @@ impl Builder {
         ssa.literals.clear();
         ssa.constant = constant;
         self.open.clear();
-        self.bounds.clear();
-        self.roots.clear();
         self.records.clear();
         self.word = None;
         self.taken = None;
@@ -104,33 +98,6 @@ impl Builder {
         self.suffixes = false;
         self.printing = false;
         self.start();
-    }
-
-    pub(crate) fn source(&self, mut v: Val) -> Val {
-        while v != Val::NONE && self.roots[v.index()] != v {
-            v = self.roots[v.index()];
-        }
-        v
-    }
-
-    pub(crate) fn fixed(&mut self, v: Val) {
-        self.same(v, Val::NONE);
-    }
-
-    pub(crate) fn same(&mut self, x: Val, y: Val) {
-        if self.roots.is_empty() {
-            return;
-        }
-        let a = self.source(x);
-        let b = self.source(y);
-        if a != b {
-            // Prefer a concrete type, then the earlier parameter.
-            if b == Val::NONE || a != Val::NONE && a > b {
-                self.roots[a.index()] = b;
-            } else {
-                self.roots[b.index()] = a;
-            }
-        }
     }
 
     /// Take the values so far as the entry block's parameters.
@@ -233,13 +200,6 @@ impl Builder {
         let value = Val::new(self.ssa.repr.len());
         let repr = self.layout(value, ty);
         self.ssa.repr.push(repr);
-        if !self.roots.is_empty() {
-            self.roots.push(if ty == NUM || ty > LAST {
-                value
-            } else {
-                Val::NONE
-            });
-        }
         value
     }
 
@@ -374,9 +334,7 @@ impl Builder {
 
     pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty) -> Val {
         let args = self.arguments(values.iter().copied());
-        let result = self.bind(Inst::Call(FunId::new(fun), args), ty);
-        self.fixed(result);
-        result
+        self.bind(Inst::Call(FunId::new(fun), args), ty)
     }
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
         let args = self.arguments(values.iter().copied());
@@ -524,7 +482,6 @@ impl Builder {
         }));
         ssa.code.truncate(mark);
         ssa.repr.truncate(ssa.repr.len() - values.len());
-        self.roots.truncate(ssa.repr.len());
         let end = narrow(ssa.literals.len());
         Some(self.bind(Inst::Literal(start, end), ty))
     }
@@ -655,25 +612,10 @@ impl Builder {
         self.record(result[..width].iter().copied(), ty)
     }
 
-    fn incoming(&mut self, join: BlockId, args: Args, first: bool) {
-        if !self.roots.is_empty() {
-            for (p, i) in self.ssa.blocks[join.index()].params().zip(args.range()) {
-                let v = self.ssa.operands[i];
-                if first {
-                    self.roots[p.index()] = self.source(v);
-                } else {
-                    self.same(p, v);
-                }
-            }
-        }
-    }
-
     fn join_args(&mut self, test: Val, (yes, a): (BlockId, Args), (no, b): (BlockId, Args)) {
         let right = self.ssa.blocks.len() - 1;
         debug_assert_eq!(a.len(), b.len());
         let join = self.open_block(narrow(a.len()));
-        self.incoming(join, a, true);
-        self.incoming(join, b, false);
         if test != Val::NONE {
             self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
         }
@@ -749,13 +691,12 @@ impl Builder {
             self.value(ty);
         }
         let join = self.open_block(narrow(self.ssa.repr.len() - result.index()));
-        for (i, exit) in exits.iter().enumerate() {
+        for exit in exits {
             let End::Jump(to, args) = &mut self.ssa.blocks[exit.index()].end else {
                 unreachable!("an exit ends its block")
             };
             *to = join;
             let args = *args;
-            self.incoming(join, args, i == 0);
             self.require_args(args);
         }
         result
@@ -803,11 +744,8 @@ impl Builder {
         let args = self.arguments(once(zero).chain(carried.clone().into_iter().map(|c| c.0)));
         self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
         let index = self.value(U64);
-        for (value, ty) in carried {
-            let slot = self.value(ty);
-            if !self.roots.is_empty() {
-                self.roots[slot.index()] = self.source(value);
-            }
+        for (_, ty) in carried {
+            self.value(ty);
         }
         let header = self.open_block(narrow(args.len()));
         let test = self.binary(Bin::Lt, index, bound, BOOL);

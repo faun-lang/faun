@@ -48,13 +48,49 @@ impl Op {
 }
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
+    Some(&STANDARD[position(owner, name)?])
+}
+
+/// The text of a signature.
+pub(crate) fn signature(owner: &str, name: &str) -> Option<&'static str> {
+    let i = position(owner, name)?;
+    let start = i.checked_sub(1).map_or(0, |before| ENDS[before]);
+    let text = &SIGNATURES[crate::wide(start)..crate::wide(ENDS[i])];
+    (!text.is_empty()).then_some(text)
+}
+
+/// The text that declares a type, without its methods.
+pub(crate) fn declaration(name: &str) -> Option<&'static str> {
+    let found = DECLARATIONS.iter().find(|d| d.1 == name)?;
+    Some(found.2)
+}
+
+/// Whether every program can use a type without an import.
+pub(crate) fn prelude(name: &str) -> bool {
+    let builtin = [
+        ty::NAT,
+        ty::LIST,
+        ty::INT,
+        ty::U8,
+        ty::U16,
+        ty::U32,
+        ty::U64,
+        ty::F64,
+        ty::BOOL,
+        ty::RESULT,
+        ty::STR,
+    ];
+    builtin.contains(&name) || module(name) != 0
+}
+
+fn position(owner: &str, name: &str) -> Option<usize> {
     let last = SLOTS.len() - 1;
     let mut slot = crate::wide(hash(owner, name) >> 16) & last;
     loop {
-        let entry = &STANDARD[usize::from(SLOTS[slot]).checked_sub(1)?];
-        let key = entry.key().strip_prefix(owner);
+        let i = usize::from(SLOTS[slot]).checked_sub(1)?;
+        let key = STANDARD[i].key().strip_prefix(owner);
         if key.and_then(|k| k.strip_prefix('.')) == Some(name) {
-            return Some(entry);
+            return Some(i);
         }
         slot = (slot + 1) & last;
     }

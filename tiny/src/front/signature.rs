@@ -1,6 +1,6 @@
 //! Match a declaration to one specialization and check its callbacks.
 use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Output, Ty, Type, Val, loops};
-use crate::check::{END_RECORD, RECORD};
+use crate::check::{END_RECORD, FAILED, RECORD, RESULT};
 use crate::index::{Bound, Index, Signature};
 
 /// What each type variable of a signature stands for, if known.
@@ -203,6 +203,46 @@ impl<'a> Front<'a, '_> {
         bindings: &mut Bindings,
     ) -> Option<Ty> {
         let (template, params) = sig.applied(start, n);
+        if let (RESULT, &[value, error]) = (template, params) {
+            return self.resolve_result(sig, (value, error), actual, bindings);
+        }
+        self.resolve_parts(sig, (template, params), actual, bindings)
+    }
+
+    /// The type of a result whose error is a type variable. Two results hold the
+    /// value and the error, unless the errors are names.
+    fn resolve_result(
+        &mut self,
+        sig: &Signature<'_>,
+        (value, error): (Type, Type),
+        actual: Option<Ty>,
+        bindings: &mut Bindings,
+    ) -> Option<Ty> {
+        let halves = actual.map(|t| self.carried(t));
+        let named = match (halves, error) {
+            (Some(halves), _) => halves.is_none(),
+            (None, Type::Variable(name, _)) => {
+                let bound = bindings.get(usize::from(name)).copied().flatten();
+                bound.is_none_or(|t| self.types.root(t) == FAILED)
+            }
+            _ => false,
+        };
+        if named {
+            return self.resolve_parts(sig, (RESULT, &[value]), actual, bindings);
+        }
+        let (a, b) = halves.flatten().unzip();
+        let a = self.resolve_parts(sig, (RESULT, &[value]), a, bindings)?;
+        let b = self.resolve_parts(sig, (RESULT, &[error]), b, bindings)?;
+        actual.or_else(|| self.types.apply(crate::check::tuple(2)?, vec![a, b]))
+    }
+
+    fn resolve_parts(
+        &mut self,
+        sig: &Signature<'_>,
+        (template, params): (Ty, &[Type]),
+        actual: Option<Ty>,
+        bindings: &mut Bindings,
+    ) -> Option<Ty> {
         if let Some(t) = actual {
             let root = self.types.expect(t, template)?;
             for (i, &param) in params.iter().enumerate() {
@@ -282,7 +322,7 @@ impl<'a> Front<'a, '_> {
         grows: Option<DefId>,
         open: u16,
     ) -> Option<()> {
-        use crate::check::{END_LIST, INTS, RESULT, TEXT, TEXTS};
+        use crate::check::{END_LIST, INTS, TEXT, TEXTS};
         use crate::standard::{lookup, ty};
         let t = self.types.template(t);
         let name = bound.name;
@@ -317,17 +357,21 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn constrain(&mut self, id: usize, sig: &Signature<'_>) -> Option<()> {
         let mut bindings = std::mem::take(&mut self.types.substitutions);
-        let mut callbacks = false;
         let range = self.instances[id].args();
-        for (p, &ty) in sig.args.iter().enumerate() {
-            let at = range.start + p;
+        let n = sig.args.len();
+        for i in 0..2 * n {
+            let (at, ty) = (range.start + i % n, sig.args[i % n]);
+            // The other arguments decide what an empty list holds.
+            if (self.args[at] == Arg::Data(EMPTY)) != (i >= n) {
+                continue;
+            }
             match (self.args[at], ty) {
-                (Arg::Pair(a, b), Type::Pair(x, y)) => {
-                    self.types.argument(a, x.into())?;
-                    self.types.argument(b, y.into())?;
-                    self.args[at] = Arg::Pair(x.into(), y.into());
+                (Arg::Pair(a, b), Type::Pair(first, second)) => {
+                    self.types.argument(a, first.into())?;
+                    self.types.argument(b, second.into())?;
+                    self.args[at] = Arg::Pair(first.into(), second.into());
                 }
-                (Arg::Pair(crate::check::FAILED, error), Type::Applied(at, 2)) => {
+                (Arg::Pair(FAILED, error), Type::Applied(at, 2)) => {
                     let ty = sig.applied(at, 2).1[1];
                     let expected = self.resolve(sig, ty, Some(error), &mut bindings)?;
                     self.types.argument(error, expected)?;
@@ -338,17 +382,15 @@ impl<'a> Front<'a, '_> {
                     self.types.argument(t, expected)?;
                     self.args[at] = Arg::Data(expected);
                 }
-                (Arg::Callback(_), Type::Callback(..)) => callbacks = true,
+                (Arg::Callback(_), Type::Callback(..)) => {}
                 _ => return self.types.fail("expected a pure callback signature"),
             }
         }
         // In (a -> b, a) -> b the last argument supplies the callback input.
-        if callbacks {
-            for (i, &ty) in range.zip(sig.args) {
-                if let (Arg::Callback(def), Type::Callback(start, n)) = (self.args[i], ty) {
-                    let (params, result) = sig.callback(start, n);
-                    self.constrain_callback(sig, def, (params, result), &mut bindings)?;
-                }
+        for (i, &ty) in range.zip(sig.args) {
+            if let (Arg::Callback(def), Type::Callback(start, count)) = (self.args[i], ty) {
+                let (params, result) = sig.callback(start, count);
+                self.constrain_callback(sig, def, (params, result), &mut bindings)?;
             }
         }
         self.constrain_result(id, sig, &mut bindings)?;
@@ -410,10 +452,12 @@ impl<'a> Front<'a, '_> {
         (params, result): (&[Type], Type),
         bindings: &mut Bindings,
     ) -> Option<()> {
-        let mut args = params
-            .iter()
-            .map(|&t| self.resolve(sig, t, None, bindings).map(Arg::Data))
-            .collect::<Option<Vec<_>>>()?;
+        let mut args = Vec::with_capacity(params.len());
+        for &t in params {
+            // No argument decides this type if the function never calls it.
+            let any = variable(t).map(|_| self.types.fresh());
+            args.push(Arg::Data(self.resolve(sig, t, any, bindings)?));
+        }
         let fresh = self.instances.len();
         self.boxes.insert(def);
         let (id, actual) = self.instance(def, &mut args)?;

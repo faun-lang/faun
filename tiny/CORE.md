@@ -35,6 +35,8 @@ its body uses a feature outside the native subset.
    reads leading imports and exports, leaving bodies for the index.
    Interleaved directives require a full module tree. The index records
    definitions, signatures and type layouts and links the imports.
+   If a function has no signature, [inference](#inferring-signatures) writes
+   one and the index reads the files again.
 2. Starting at `main!`, each new combination of definition, argument types
    and callback targets gets a result type and a place in the work queue.
    Recursive calls can use the result before its type is known.
@@ -455,13 +457,11 @@ signatures, library functions and the errors that a function makes, and follow
 the result through `?`, joins, tuples and lists. The clauses of a match must
 cover each of them. If they aren't known, the match needs a clause for any
 error, such as `Error(_)`. A result with an error that a signature leaves out
-can't be returned from the function, passed to it or go through its `?`. The
-checker doesn't know the errors of every function without a signature, so it can
-still miss one that comes from there.
+can't be returned from the function, passed to it or go through its `?`.
 
 ### Arrays and fold state
 
-A range travels as its exclusive bound through inferred calls. A concrete
+A range travels as its exclusive bound until a parameter names a list. A concrete
 list parameter can require materializing the elements. Other numeric
 lists use a length and one [item](#item-sizes) per element. The checker builds
 loops for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
@@ -764,12 +764,9 @@ For `n = 300`, a later call can use `n` as a `U16`. Passing it as a `U8`
 is an error. Only ASCII characters fit a `U8`. An explicit `U8.wrap(300)`
 still gives 44.
 
-Some programs that stock Faun accepts don't compile. A function without a
-signature can't take the same numerals as both `Nat` and `Int`. A record
-of numerals can need a declared type when it is passed to such a function.
-A list of numerals that goes to or from such a function becomes a `List(Nat)`,
-unless something has already decided its items. The program doesn't compile if
-only the function's body, or only what uses its result, needs a `List(U8)`.
+Some programs that stock Faun accepts don't compile. A record of numerals can
+need a declared type if two records in the program have the same field names. A
+function that takes both a `U32` and a `Nat` can refuse one of them.
 
 The [emitter](targets/x86-64/src/emit.rs) walks each function once, from its last
 instruction to its first, and writes machine code from the end of the
@@ -1075,6 +1072,33 @@ Sorting by numbers calls a routine of the runtime. Any other key goes through
 An insert changes the lists of a `Map` in place unless [another value
 shares them](#who-can-update-a-list).
 
+## Inferring signatures
+
+The checker needs the type of a call before it has read the function. A signature
+gives it. If the program has a function without one, or a signature with a hole
+such as `Result(Str, _)`, then [inference](src/infer.rs) reads all the files and
+writes the missing signatures as text. The index then reads them as if they were
+in the file. A program with every signature doesn't run this pass. In others it
+adds a fifth to the time to build a small program.
+
+Inference gives each expression a type with variables and unifies them. A
+function can have more than one type, so each call gets a copy of its variables.
+What a method, a field or a copy of a record needs is kept as a constraint until
+the type is known. The levels of the variables say which a body can generalize.
+
+The types of the callers then go back to the function. In `add(x) -> x + 1`, `x`
+can be any number. If every call passes a `U8`, the signature is `U8 -> U8`. If
+nothing decides the number, it is a `Nat`. A variable for which callers have
+different types stays a variable in the signature. The rest of a record that a
+caller decides is written as a hole.
+
+A function whose type has no way to be written gets no signature, and the checker
+reads its body to find its result. Inference reports no errors of its own, because
+the checker finds them as it generates code.
+
+For `Result(a, e)`, each call decides whether `e` is a set of names, which fits in
+the word of the result, or a value, which needs a second word.
+
 ## Checking signatures and scheduling work
 
 A signature immediately before a definition can specify concrete inputs,
@@ -1126,20 +1150,8 @@ alone leaves `c` unknown. The catalogue records these places for short
 signatures. Longer ones and bounds that depend on each other can still
 leave an unknown type unchecked.
 
-In a function without a signature, two calls to `n.times` share one
-state type while the body leaves the type of `n` open. For example,
-`n.times(True, |x| x)` and `(n % 8).times(1, |x| x)` disagree even
-if the caller passes a `Nat`. If the body itself fixes `n` to `Nat`,
-each call can choose its own state type.
-
-As it reads `n % 8`, the [builder](src/builder.rs) links both operands
-and the result to the same type. In `n << 1`, only the left operand
-shares the type of the result. A branch links each result to its block
-parameter. The [loop checker](src/front/loops.rs) compares the state
-types at the end of the body, once even a later call has had a chance
-to fix the type of `n`. This check needs a specialization. In an unused
-body the index can still rule out a negative literal expression as the
-receiver of a method that requires a natural number.
+In an unused body the index can still rule out a negative literal expression
+as the receiver of a method that requires a natural number.
 
 A pattern in `if xs is [x, *] then x else fallback` binds `x` in the
 first branch. For `p & q`, names from a successful `p` are available in
@@ -1147,11 +1159,9 @@ first branch. For `p & q`, names from a successful `p` are available in
 An unresolved name can still come from a later batch or an import. The
 index checks these names when it links the files.
 
-This is a partial check. For `second(_, y) -> y`, the caller supplies the
-result type even without a signature. Other unsigned helpers, method calls
-and definitions in imports or later batches can have unknown results.
-Packed library bodies omit constraints. These cases still rely on checking
-concrete uses.
+This is a partial check. Method calls and definitions in imports or later
+batches can have unknown results. Packed library bodies omit constraints. These
+cases still rely on checking concrete uses.
 
 The checker assigns a function number and uses a concrete declared
 result directly. Other results start with a fresh type variable. The

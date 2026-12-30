@@ -1,0 +1,12 @@
+# run: 0, 1, 4
+none(_) -> []
+make(n) -> List.repeat(True, n)
+last([], default) -> default
+last([x], _) -> x
+last([_, *rest], default) -> last(rest, default)
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  same = if make(n) == make(1) then "same" else "different"
+  word = last(["a", "b"], "c")
+  "${none(n).concat([n]).sum()} ${word} ${last([], n)} ${same}"
+))

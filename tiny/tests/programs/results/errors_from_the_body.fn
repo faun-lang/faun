@@ -1,0 +1,19 @@
+# The body of `price` decides which errors it has.
+# run: 0, 1
+number : Str -> Result(Nat, [NotANumber(Str)])
+number(text) -> Nat.from_str(text).set_error(NotANumber(text))
+price : (Str, Nat) -> Result(Nat, _)
+price(text, stock) -> (
+  text.split(" ") is [item, count] else return Error(Malformed)
+  n = number(count)?
+  if n > stock then Error(OutOfStock(item)) else Ok(n * 2)
+)
+show : Result(Nat, [Malformed, NotANumber(Str), OutOfStock(Str)]) -> Str
+show(Ok(n)) -> "${n}"
+show(Error(Malformed)) -> "malformed"
+show(Error(NotANumber(text))) -> "not a number: ${text}"
+show(Error(OutOfStock(item))) -> "no ${item}"
+main!(host) -> host.run!(|{args}| (
+  shown = ["pear 2", "pear", "pear x", "pear 9"].map(|text| show(price(text, args.size() + 4)))
+  shown.join(", ")
+))

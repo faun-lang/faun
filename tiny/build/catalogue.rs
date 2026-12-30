@@ -376,8 +376,45 @@ fn entries(source: &mut String, rows: &[Row], tags: &BTreeMap<&str, bool>) {
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
+    signatures(source, rows);
     writeln!(source, "static SLOTS: [u16; {}] = {slots:?};", slots.len()).unwrap();
     writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
+}
+
+/// The signatures as text, for the pass that infers those of a program.
+fn signatures(source: &mut String, rows: &[Row]) {
+    let mut text = String::new();
+    let mut ends = Vec::new();
+    for row in rows {
+        if let Some(sig) = row.signature {
+            text.push_str(sig.span.text(&row.file.text));
+        }
+        ends.push(text.len());
+    }
+    writeln!(source, "const SIGNATURES: &str = {text:?};").unwrap();
+    writeln!(source, "static ENDS: &[u32] = &{ends:?};").unwrap();
+}
+
+/// The module, name and text of each type, without its methods.
+fn declarations(source: &mut String, files: &[File]) {
+    source.push_str("pub(crate) static DECLARATIONS: &[(&str, &str, &str)] = &[\n");
+    let mut names = std::collections::BTreeSet::new();
+    for file in files {
+        for item in &file.ast.items {
+            let (name, span) = match item {
+                Item::Data(d) => (d.name, d.span),
+                Item::Alias(a) => (a.name, a.span),
+                _ => continue,
+            };
+            let name = name.text(&file.text);
+            let text = span.text(&file.text);
+            let text = text.split_once(".(").map_or(text, |t| t.0);
+            if names.insert(name) {
+                writeln!(source, "({:?}, {name:?}, {text:?}),", file.module).unwrap();
+            }
+        }
+    }
+    source.push_str("];\n");
 }
 
 /// The errors in a result, as a bit for each, if it names them.
@@ -507,6 +544,7 @@ pub(crate) fn generate() {
     )
     .unwrap();
     bounds(&mut source, &files);
+    declarations(&mut source, &files);
     packed::write(&mut source, &files, &float_modules(&files));
     source.push_str("pub(crate) mod ty {\n");
     for role in [

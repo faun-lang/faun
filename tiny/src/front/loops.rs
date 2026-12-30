@@ -34,23 +34,6 @@ pub(crate) const fn list_of(t: Ty) -> Option<Ty> {
 }
 
 impl Front<'_, '_> {
-    // Each member of an unknown parameter has one signature.
-    pub(super) fn check_bounds(&mut self) -> Option<()> {
-        let bounds = &self.ssa.bounds;
-        for (i, &(a, op, state)) in bounds.iter().enumerate() {
-            let key = self.ssa.source(a);
-            if key.index() < self.frame.arity {
-                for &(b, method, other) in &bounds[..i] {
-                    if op == method && self.ssa.source(b) == key {
-                        self.types.operand(state, other)?;
-                        break;
-                    }
-                }
-            }
-        }
-        Some(())
-    }
-
     pub(super) fn numeral_item(&mut self, v: Val) -> Ty {
         let leaf = &mut self.lists.entry(v).or_default().item;
         *leaf.get_or_insert_with(|| self.types.numeral())
@@ -173,13 +156,9 @@ impl Front<'_, '_> {
         Some(self.ssa.join_record(missing, yes, no, types, ty))
     }
 
-    fn index(&mut self, list: Val, next: u16) -> Option<Val> {
+    fn index(&mut self, next: u16) -> Option<Val> {
         let mark = self.ssa.mark();
         let at = self.expect_value(NAT, next)?;
-        // Only specialization knows the index type of an inferred member.
-        if list.index() >= self.frame.arity {
-            self.ssa.fixed(at);
-        }
         self.ssa.index(mark, at);
         Some(at)
     }
@@ -535,7 +514,7 @@ impl Front<'_, '_> {
     }
 
     fn change_item(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
-        let at = self.index(v, next)?;
+        let at = self.index(next)?;
         self.eat(Comma)?;
         if matches!(t, INTS..=END_RECORDS)
             && t != NUMS
@@ -750,7 +729,7 @@ impl Front<'_, '_> {
             }
             // An index in a range is also the element there.
             _ if t == RANGE => self.typed(NAT, next)?,
-            _ => self.index(v, next)?,
+            _ => self.index(next)?,
         };
         self.end_args()?;
         let tag = &self.frame.tokens[self.frame.at + 1];
@@ -852,7 +831,7 @@ impl Front<'_, '_> {
     fn pipeline(&mut self, mut input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
         let zero = self.ssa.int(0);
         let op = self.inputs_for_loop(&mut input, op, next)?;
-        let (op, init, wanted) = self.loop_seed(op, (input.list.0, ty), zero, next)?;
+        let (op, init, wanted) = self.loop_seed(op, ty, zero, next)?;
         let output = op.length().map(|length| {
             let dst = self.ssa.host(Host::Array, &[input.bound], LONGS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
@@ -935,7 +914,7 @@ impl Front<'_, '_> {
     fn loop_seed(
         &mut self,
         mut op: Op,
-        (receiver, ty): Value,
+        ty: Ty,
         zero: Val,
         next: u16,
     ) -> Option<(Op, Value, Option<Val>)> {
@@ -948,11 +927,7 @@ impl Front<'_, '_> {
                 (zero, BOOL)
             }
             TryFold | Fold | FoldRight | Times | RunningFold | MapWithState => {
-                let method = self.frame.tokens[self.frame.at - 1].kind == CallParen;
                 let x = self.expr(next)?;
-                if method && !self.ssa.roots.is_empty() {
-                    self.ssa.bounds.push((receiver, op, x.1));
-                }
                 self.eat(Comma)?;
                 let (v, t) = self.materialize(x);
                 match t {
@@ -1174,7 +1149,6 @@ impl Front<'_, '_> {
                 // Drop the tentative array allocation just before the loop.
                 self.ssa.remove_last(body.header, dst);
             }
-            self.ssa.same(body.acc.0, x);
             self.ssa.refine(body.acc.0, ty);
             self.ssa.binary(Bin::Add, body.acc.0, x, ty)
         } else if filtered {
@@ -1428,7 +1402,7 @@ impl Front<'_, '_> {
         let init = if op == ReadLines {
             (self.ssa.literal([], TEXTS), TEXTS)
         } else {
-            self.loop_seed(Fold, (stream, NAT), zero, next)?.1
+            self.loop_seed(Fold, NAT, zero, next)?.1
         };
         // The index is whether there are no more lines.
         let body = self.begin_loop(init, Fold, one, zero, None, Some(stream))?;
@@ -1446,7 +1420,6 @@ impl Front<'_, '_> {
     // The type of a loop's state after a step.
     fn state(&mut self, (slot, start): Value, next: Value) -> Option<Ty> {
         let (t, link) = self.either((slot, start), next)?;
-        self.ssa.same(slot, next.0);
         self.ssa.refine(slot, t);
         self.with_items(slot, t, link);
         Some(t)

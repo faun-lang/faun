@@ -531,22 +531,6 @@ impl<'a, 's> Front<'a, 's> {
         }
     }
 
-    /// Mark a finished function. Without a signature, its arguments can leave some
-    /// of its result's type open, as in `lost(text) -> Failed(text)`.
-    fn ready(&mut self, id: usize) {
-        self.instances[id].state |= READY;
-        let instance = &self.instances[id];
-        let open = self.generic(id, instance.result)
-            && self.types.unsettled(instance.result)
-            && !self.args[instance.args()].iter().any(|&arg| match arg {
-                Arg::Data(t) => crate::check::variable(t) || self.types.unsettled(t),
-                _ => true,
-            });
-        if open {
-            self.varied.insert(id, false);
-        }
-    }
-
     fn keyed(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         // The first call can share its argument types directly.
         let Some(first) = self.heads[def.index()].checked_sub(1) else {
@@ -793,16 +777,10 @@ impl<'a, 's> Front<'a, 's> {
         let members = self.members.len();
         let (file, d) = self.definition(self.instances[id].def);
         self.begin_function(id, file, d)?;
-        if id != 0 && d.signature == 0 && !file.in_library() {
-            self.ssa.roots.extend((0..self.frame.arity).map(Val::new));
-        }
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
-        if self.ssa.bounds.len() > 1 {
-            self.check_bounds()?;
-        }
         self.returns_declared((file, d), value)?;
         let value = self.attempted(value, boxed::Attempts::default())?;
         if self.valued {
@@ -810,7 +788,7 @@ impl<'a, 's> Front<'a, 's> {
         }
         self.finish_result(id, value)?;
         if !self.frame.pending && !self.ssa.ssa().constant {
-            self.ready(id);
+            self.instances[id].state |= READY;
         }
         for (&v, facts) in &self.lists {
             if let Some(item) = facts.item {
@@ -864,11 +842,6 @@ fn limit_specializations_with_unresolved_arguments() {
          g((a, b)) -> (_ = f((g((a, b)), b)) g((a, b)))
          main!(h) -> h.exit!(U8.wrap(f((1, 2))))",
     ] {
-        let error = build(cycle).unwrap_err();
-        assert!(
-            error
-                .message
-                .starts_with("too many unresolved specializations")
-        );
+        assert!(build(cycle).unwrap().functions.len() < 16);
     }
 }

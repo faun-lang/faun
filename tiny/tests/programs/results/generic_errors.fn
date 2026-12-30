@@ -1,0 +1,16 @@
+# Each call decides whether the error holds a value.
+again : Result(a, e) -> Result(a, e)
+again(r) -> r is (
+  Ok(x) then Ok(x)
+  Error(error) then Error(error)
+)
+fail : (Nat, e) -> Result(Nat, e)
+fail(n, error) -> if n > 2 then Ok(n) else Error(error)
+named : Nat -> Result(Nat, [Odd])
+named(n) -> if n % 2 == 0 then Ok(n) else Error(Odd)
+main!(host) -> host.run!(|{args}| (
+  a = if again(fail(1, "bad")) is Error(m) then m else "ok"
+  b = if again(named(3)) is Error(Odd) then "odd" else "even"
+  c = if fail(args.size() + 4, 7) is Ok(n) then n else 0
+  "${a} ${b} ${c}"
+))

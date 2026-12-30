@@ -1,0 +1,16 @@
+# run: 0, 1
+parse(n) -> if n > 4 then Error("${n} is too many") else Ok(n)
+limit(n) -> if n > 3 then Error(Malformed) else Ok(n)
+twice(n) -> (
+  m = parse(n)?
+  Ok(m + m)
+)
+show(n) -> (
+  shown = twice(n) is (
+    Ok(m) then "${m}"
+    Error(message) then message
+  )
+  size = limit(n) is (Ok(m) then m  Error(Malformed) then 9)
+  "${shown} ${size}"
+)
+main!(host) -> host.run!(|{args}| "${show(args.size())}, ${show(args.size() + 4)}")

@@ -1,0 +1,3 @@
+# Nothing decides the type that the callback takes.
+ignore(_, x) -> x
+main!(host) -> host.run!(|{args}| "${ignore(|z| (y = z y), args.size())}")

@@ -13,7 +13,7 @@ use super::{
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_LIST, F64, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
-        TEXT, TEXTS, TUPLE, Ty, U32, U64, integer, numerals,
+        TEXT, TEXTS, TUPLE, Ty, U32, U64, integer,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -482,7 +482,7 @@ impl<'a> Front<'a, '_> {
         };
         let t = self.types.root(t);
         if let Some(id) = exits.function {
-            self.hint_result(id, (v, t))?;
+            self.hint(id, (v, t))?;
         }
         let base = self.members.len();
         let words = self.words((v, t));
@@ -510,15 +510,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.members.truncate(base);
-        Some(())
-    }
-
-    /// Let a recursive call in the next clause use the type of this one's value.
-    fn hint_result(&mut self, id: usize, (v, t): Value) -> Option<()> {
-        self.hint(id, (v, t))?;
-        if matches!(t, RECORD..=END_LIST) && !numerals(t) {
-            self.types.unify(self.instances[id].result, t)?;
-        }
         Some(())
     }
 
