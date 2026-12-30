@@ -157,7 +157,11 @@ impl Loops {
             for at in block.range() {
                 rename(&mut f.operands, &mut f.code[at].1, &self.values);
                 let (v, inst) = f.code[at];
-                let to = self.choose(f, v, inst, here);
+                let to = if compared(v, &f.code[at..wide(block.code.end)]) {
+                    here
+                } else {
+                    self.choose(f, v, inst, here)
+                };
                 self.places[at] = to;
                 if to != GONE && v != Val::NONE {
                     self.values[v.index()] = (v, if to == NUMBERS { 0 } else { to });
@@ -297,6 +301,18 @@ impl Loops {
         };
         Some((kind, f.repr[v.index()], operands))
     }
+}
+
+/// Whether the first instruction of `code` gives a length that only the next one
+/// uses, in a comparison. That can read the length from memory, so keeping it in
+/// a register saves nothing.
+fn compared(v: Val, code: &[(Val, Inst)]) -> bool {
+    let mut rest = code[1..].iter().map(|c| c.1);
+    matches!(code[0].1, Inst::Length(_))
+        && matches!(
+            rest.find(|inst| !matches!(inst, Inst::Num(_))),
+            Some(Inst::Binary(op, a, b)) if op.compares() && (a == v || b == v)
+        )
 }
 
 /// Where to look for an instruction among those seen.

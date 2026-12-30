@@ -730,7 +730,8 @@ doesn't change them. Inside a loop, it computes a value that repeats once. The
 pass moves arithmetic and lengths, which can't fail even if the program would
 have skipped them. An exact shift to the left stays where it is, since it could
 make a number too large for the memory. So does a read of a list, because its
-index may not have been checked yet.
+index may not have been checked yet. A length that only the next comparison uses
+stays too, because the machine can compare with it in memory.
 
 The pass keeps the instructions of a function in order otherwise, and numbers
 the values again. A function without a loop is left alone.
