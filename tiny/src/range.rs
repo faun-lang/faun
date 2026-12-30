@@ -1,5 +1,5 @@
 //! The least and the greatest value that a number can have.
-use crate::ssa::{Bin, End, Inst, Repr, Ssa, Val};
+use crate::ssa::{Bin, End, Host, Inst, Repr, Ssa, Val};
 
 /// Bounds of an integer, which lie within `LIMIT`, or [`Range::ANY`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +121,11 @@ pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
     let mut returned = Range::NONE;
     join_forward(f, &mut all);
     for (i, block) in f.blocks.iter().enumerate() {
-        for &(v, inst) in &f.code[block.range()] {
+        let code = &f.code[block.range()];
+        for (j, &(v, inst)) in code.iter().enumerate() {
+            if let Inst::Host(Host::Array, args) = inst {
+                size(f, &mut all, i, &code[..j], f.args(args)[0]);
+            }
             if v != Val::NONE
                 && let Some(range) = computed(f, &all, v, inst, results)
             {
@@ -151,6 +155,34 @@ pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
         Range::ANY
     } else {
         returned
+    }
+}
+
+/// The program ends if it asks for a list that memory can't hold. So a natural
+/// `v` that is the size of a list is small if `code`, from the start of the block
+/// to the list, computes it and does nothing else that others can see. The same
+/// goes for `n` if the size is `n * n`.
+fn size(f: &Ssa, all: &mut [Range], block: usize, code: &[(Val, Inst)], mut v: Val) {
+    let large = |all: &[Range], v: Val| {
+        f.repr[v.index()].unborrowed() == Repr::NAT && !all[v.index()].small()
+    };
+    for &(x, inst) in code.iter().rev() {
+        if !large(all, v) {
+            return;
+        }
+        match inst {
+            Inst::Call(..) => return,
+            Inst::Host(op, _) if op != Host::Array => return,
+            _ if x == v => all[v.index()] = Range::INDEX,
+            _ => continue,
+        }
+        match inst {
+            Inst::Binary(Bin::Mul, a, b) if a == b => v = a,
+            _ => return,
+        }
+    }
+    if block == 0 && v.index() < f.arity() && large(all, v) {
+        all[v.index()] = Range::INDEX;
     }
 }
 
