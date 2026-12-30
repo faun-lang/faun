@@ -191,6 +191,24 @@ pub fn parse_tokens(
     checked(Ok(parsed(source, tokens)))
 }
 
+/// Parses the tokens of a few definitions, followed by [`lex::Kind::Eof`]. This
+/// takes no longer in a larger file, because it leaves out the check of the
+/// comments that [`validate_tokens`] does.
+///
+/// # Panics
+///
+/// Can panic if the tokens do not belong to this source.
+#[must_use]
+pub fn parse_part(source: &str, tokens: &[lex::Token]) -> Option<Module> {
+    let file = grammar::parse(tokens, source);
+    let module = file.module;
+    let valid = file.errors.is_empty()
+        && file.first_item_error.is_none()
+        && placement::validate(&module.items, &module.tree, source, &mut Vec::new()).is_ok()
+        && literal::validate(tokens, source).is_ok();
+    valid.then_some(module)
+}
+
 /// Visits top-level definitions in source order, reusing the tree between batches.
 /// The tokens must be the unmodified result of [`lex::lex`] for this source.
 /// Discard any results of `visit` on error.
