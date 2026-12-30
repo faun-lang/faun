@@ -224,8 +224,7 @@ The entry block's parameters are the function's, and a jump passes a value
 for each parameter of its target. A [builder](src/builder.rs) emits
 the instructions and closes the blocks. It also holds the types that are
 still undecided. Once the types settle, the [ownership walk](src/share.rs)
-can finish the function and hand it to the back end without looking up
-any of its callees.
+can finish the function and hand it to the back end.
 
 Each SSA instruction occupies 16 bytes, or 24 with its result number.
 Calls, constructors, jumps and returns refer to a run of the function's
@@ -626,6 +625,9 @@ a mask of the fields that later instructions read. Passing the whole
 record sets every bit. If only other fields remain live, `TakeField`
 moves the field out of a private record and clears its slot. If the
 record has other owners, the read takes another reference instead.
+When the program reads the last fields it needs, `ReleaseRest` takes them all
+and releases the record with one call. This is how `Node(a, n, b)` in a `match`
+gives its children away.
 `TakeItem` lets `rows.update(i, .append(x))` take a private row out of
 a private list when the next use replaces that slot. Both moves end
 borrows. A borrowed parent can have a count of one even when its
@@ -636,6 +638,38 @@ branch straight to the failure path. The successful path reads the
 item directly, so a subsequent `rows.set(i, ...)` can take the row
 without first joining it with an error.
 
+A pattern reads all its fields before the code tests anything. In
+
+```faun
+find(Node(a, m, _), n) -> if n < m then find(a, n) else Leaf
+```
+
+only one arm needs `a`. Its record keeps `a` until the branch, and the
+arm that needs it takes it there. The other arm releases the record without
+counting `a` at all. If both arms need fields and neither needs the record,
+taking all the fields before the branch costs less.
+
+### Copying small functions into their callers
+
+The compiler keeps the checked SSA of every function until it has all of them.
+It then goes through the calls from `main!` and from each constant, and
+[finishes a function](src/inline.rs) after the functions it calls. A small one
+gets copied to each place that calls it. "Small" means at most 14 instructions
+and blocks, without counting numbers. A function with a loop is never copied.
+
+In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
+and reads the result right away. After the copy, a read of a field from a record
+that the caller made becomes the value itself. If nothing else reads the record,
+the emitter skips its allocation.
+
+A small function still gets emitted if it calls itself, or if a function in the
+same cycle called it first. Because callees come first, the caller knows which
+arguments they borrow and which registers they change.
+
+A copied body can have different types from its caller. A record can stand for any
+other record and a numeral for any integer type. Another value passes through the
+parameter of a new block, which has the type that the code after it expects.
+
 ### Releasing storage
 
 A list points at its length and a record at its pointer bitmap. The word
@@ -644,7 +678,10 @@ lists of pointers and records. The preceding word gives the allocation
 size. Literals have an all-ones count word and never change. A global
 keeps its initial reference until exit.
 
-When a count reaches zero, [drop](targets/runtime/heap.ops) replaces
+Most calls to [drop](targets/runtime/heap.ops) only lower a count or give back
+storage without children. Those paths are short and save no registers. The rest
+is a `cold` helper, which saves every register it uses itself.
+When a value with children dies, `release` replaces
 the count with a link to the dead parent. It takes one child at a time,
 clearing a bit or shortening the list. Once no children remain it returns
 the storage and follows the link back. Even a long chain takes constant
@@ -798,6 +835,9 @@ pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
 Results use `rax`, `r14` and `xmm0` in order. The caller saves the live
 registers that the callee can change. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.
+An argument that already is in its register doesn't count, unless the callee uses
+the register again. Each helper has its own list of registers too. The build
+finds it, along with the helpers that it calls.
 A tail jump, including a jump to the same function, shuffles arguments
 into their ordinary incoming locations and discards the current frame.
 
@@ -959,7 +999,8 @@ how to return the result.
 An ordinary scalar function needs no entry. The caller reads the length of a list at runtime. A known
 empty input still evaluates its producer and skips the loop.
 
-After emission the next function can reuse the SSA buffers.
+Each finished function goes into shared arrays, and the next one reuses the SSA
+buffers.
 The emitter patches local branches immediately. Calls and references to
 literal data wait until the emitter finishes the image. The output file
 is created only after the whole check succeeds.

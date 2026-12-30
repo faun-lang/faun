@@ -48,6 +48,7 @@ mod front;
 mod hash;
 mod index;
 mod infer;
+mod inline;
 mod modules;
 #[cfg(test)]
 mod oracle;
@@ -84,8 +85,8 @@ mod tests {
     fn compile_only_the_functions_that_main_reaches() {
         for (name, count) in [
             ("basics/fib", 2),
-            ("basics/imports/main", 8),
-            ("functions/callbacks_across_modules/main", 8),
+            ("basics/imports/main", 1),
+            ("functions/callbacks_across_modules/main", 5),
         ] {
             let path = format!("{}/tests/programs/{name}.fn", env!("CARGO_MANIFEST_DIR"));
             let text = std::fs::read_to_string(&path).unwrap();

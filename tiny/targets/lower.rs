@@ -493,6 +493,9 @@ impl<'a> Parser<'a> {
                 self.need(";");
                 continue;
             }
+            // It saves every register that it changes, so that the short
+            // helpers which call it leave more alone.
+            let cold = self.eat("cold");
             self.need("fn");
             let name = self.next();
             assert_eq!(self.function(name), index(count), "duplicate {name}");
@@ -511,7 +514,7 @@ impl<'a> Parser<'a> {
             let calls = self.code.iter().any(|s| s.0 == Op::Call);
             writeln!(
                 result,
-                "Routine {{ heap: {heap}, calls:{calls}, slots: {slots}, stack: {}, constants: &{:?}, code: &{:?} }},",
+                "Routine {{ cold: {cold}, heap: {heap}, calls: {calls}, slots: {slots}, stack: {}, constants: &{:?}, code: &{:?} }},",
                 self.stack, self.literals, self.code
             )
             .unwrap();
@@ -714,7 +717,7 @@ impl Parser<'_> {
         for (kind, names) in [
             (
                 "Host",
-                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage take_item private arg_text open_read close_read report_error arguments",
+                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part flat record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage release_rest take_item private arg_text open_read close_read report_error arguments",
             ),
             (
                 "Own",

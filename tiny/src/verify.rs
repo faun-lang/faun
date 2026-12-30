@@ -5,8 +5,8 @@ use super::{
     check::item,
     check::{
         BOOL, BYTES, EMPTY, END_PACKED, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LONGS,
-        NAT, NATS, NUM, NUMS, PACKED, RANGE, RECORD, RECORDS, ROWS, SMALL, STATUS, STRIDE, TEXT,
-        TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
+        NAT, NATS, NUM, NUMS, PACKED, RANGE, RECORD, RECORDS, RESULT, ROWS, SMALL, STATUS, STRIDE,
+        TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
     modules,
     ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val},
@@ -86,7 +86,8 @@ fn fits(actual: Ty, expected: Ty) -> bool {
         || packed(b) && (RECORDS..=END_RECORDS).contains(&a)
         || actual == Repr::NEVER.ty()
         // An error carries no payload, even when both arms of a join fail.
-        || actual == FAILED && (payload(expected).is_some() || packed(expected))
+        || actual == FAILED
+            && (payload(expected).is_some() || packed(expected) || expected == RESULT)
         || expected == ANY
         || a == U64 && b == NAT
         || a == NUM && matches!(b, NAT | U64 | INDEX)
@@ -247,7 +248,7 @@ impl Program {
                         let unused = fits(f.ty(v), INDEX) && f.replaces(p);
                         let (a, b) = (f.ty(v), f.ty(p));
                         require!(
-                            fits(a, b) || zero || unused,
+                            fits(a, b) || record(a) && record(b) || zero || unused,
                             "passes {v:?} of type {a} as {p:?} of type {b}"
                         );
                     }
@@ -264,7 +265,7 @@ impl Program {
             let mut valid = true;
             inst.inputs(&f.operands, |x| valid &= known.contains(&x));
             require!(valid, "operand used before its definition in {inst:?}");
-            let effect = matches!(inst, Inst::Effect(..));
+            let effect = matches!(inst, Inst::Effect(..) | Inst::ReleaseRest(..));
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
             match (inst, pending) {
                 (Inst::Second, [Some(t), _]) => {
@@ -328,7 +329,7 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
-            Inst::Field(x, _) => record(f.ty(x)),
+            Inst::Field(x, _) | Inst::ReleaseRest(x, _) => record(f.ty(x)),
             Inst::Record(args) => record(f.ty(v)) && args.len() <= 64,
             Inst::Effect(op, x) => {
                 matches!(
@@ -462,7 +463,7 @@ fn errors_join_before_the_result_type_is_known() {
 #[test]
 fn discard_only_the_call_in_the_wildcard_binding() {
     let text = "f : Nat -> Nat
-f(n) -> n + 1
+f(n) -> if n > 9 then f(n - 1) else n + 1
 main!(h) -> (
   x = f(2)
   _ = x
@@ -530,7 +531,7 @@ fn move_a_checked_item_that_gets_replaced() {
     let text = "add : (List(List(Nat)), Nat) -> List(List(Nat))
 add(xs, i) -> (
   xs.get(i) is Ok(x) else return xs
-  xs.set(i, x.append(3))
+  add(xs.set(i, x.append(3)), i + 1)
 )
 main!(h) -> h.exit!(U8.wrap(add([[1]], 0).size()))";
     let program = build("main.fn", text).unwrap();
@@ -550,10 +551,10 @@ move(p, flag) -> (
 )
 main!(h) -> h.exit!(U8.wrap(move({x: 2, y: 3, z: 4}, h.args!().size() == 1).y))";
     let program = build("main.fn", text).unwrap();
-    let f = &program.functions[&1];
+    let f = &program.functions[&0];
     program.function(f).unwrap();
     let widths: Vec<_> = f.blocks.iter().map(|b| b.params.len()).collect();
-    assert_eq!(widths, [4, 0, 0, 2, 0, 0, 0]);
+    assert_eq!(widths, [0, 0, 0, 2, 0, 0, 0]);
 }
 
 #[test]
@@ -583,7 +584,7 @@ size(Empty) -> 0
 size(Node(a, b)) -> 1 + size(a) + size(b)
 main!(h) -> h.exit!(U8.wrap(size(Node(Empty, Empty))))",
         "size : (List(List(Nat)), Nat) -> Nat
-size(xs, i) -> xs.get(i).ok_or([]).size()
+size(xs, i) -> if i > 9 then size(xs, i - 1) else xs.get(i).ok_or([]).size()
 main!(h) -> h.exit!(U8.wrap(size([[1], [2]], h.args!().size())))",
         "Row = {items: List(Nat)}
 size : List(Row) -> Nat
@@ -626,7 +627,7 @@ first(xs, 0) -> xs.size()
 first(xs, n) -> second(xs, n - 1)
 second : (List(Nat), Nat) -> Nat
 second(xs, 0) -> xs.size()
-second(xs, n) -> first([xs.size()], n - 1)
+second(xs, n) -> first([xs.size(), n, n + 1, n + 2, n + 3, n + 4, n + 5], n - 1)
 main!(h) -> h.exit!(U8.wrap(first([h.args!().size()], 10)))";
     let program = build("main.fn", text).unwrap();
     for id in [1, 2] {
@@ -659,13 +660,98 @@ fn a_literal_needs_no_release() {
 fn lookup_returns_the_existing_record() {
     let text = "Point = {x: Nat, y: Nat}
 at : (List(Point), Nat) -> Point
-at(xs, i) -> xs.get(i).ok_or({x: 0, y: 0})
+at(xs, i) -> if i > 9 then at(xs, i - 1) else xs.get(i).ok_or({x: 0, y: 0})
 main!(h) -> h.exit!(U8.wrap(at([{x: 1, y: 2}], 0).x))";
     let program = build("main.fn", text).unwrap();
     let lookup = &program.functions[&1];
     program.function(lookup).unwrap();
     assert!(lookup.result(0).is_some_and(record));
     assert!(lookup.result(1).is_none());
+}
+
+/// The instructions of a function in block order.
+#[cfg(test)]
+fn code(f: &Ssa) -> Vec<Inst> {
+    let code = f.blocks.iter().flat_map(|b| &f.code[b.range()]);
+    code.map(|c| c.1).collect()
+}
+
+#[test]
+fn copy_small_functions_through_each_other() {
+    let text = "Point = {x: Nat, y: Nat}
+swap : Point -> Point
+swap({x, y}) -> {x: y, y: x}
+twice : Point -> Point
+twice(p) -> swap(swap(p))
+main!(h) -> h.exit!(U8.wrap(twice({x: h.args!().size(), y: 2}).x))";
+    let program = build("main.fn", text).unwrap();
+    assert_eq!(program.functions.len(), 1);
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(!code(main).iter().any(|i| matches!(i, Inst::Call(..))));
+}
+
+#[test]
+fn keep_a_small_function_that_calls_itself() {
+    let text = "down : Nat -> Nat
+down(n) -> if n == 0 then 7 else down(n - 1)
+main!(h) -> h.exit!(U8.wrap(down(h.args!().size())))";
+    let program = build("main.fn", text).unwrap();
+    assert_eq!(program.functions.len(), 2);
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+    }
+}
+
+const TREE: &str = "Tree : [Leaf, Node(Tree, Nat, Tree)]
+insert : (Tree, Nat) -> Tree
+insert(Leaf, n) -> Node(Leaf, n, Leaf)
+insert(Node(a, m, b), n) -> (
+  if n < m then Node(insert(a, n), m, b) else Node(a, m, insert(b, n))
+)
+last : Tree -> Nat
+last(Leaf) -> 0
+last(Node(_, n, Leaf)) -> n
+last(Node(_, _, b)) -> last(b)
+main!(h) -> h.exit!(U8.wrap(last(insert(insert(Leaf, h.args!().size()), 2))))";
+
+#[test]
+fn release_a_record_and_take_its_fields_at_once() {
+    let program = build("main.fn", TREE).unwrap();
+    let insert = &program.functions[&1];
+    program.function(insert).unwrap();
+    let code = code(insert);
+    assert!(
+        code.iter()
+            .any(|i| matches!(i, Inst::ReleaseRest(_, bits) if bits.count_ones() == 2))
+    );
+    assert!(
+        !code
+            .iter()
+            .any(|i| matches!(i, Inst::Effect(Host::Hold, _)))
+    );
+}
+
+#[test]
+fn take_a_field_only_in_the_branch_that_uses_it() {
+    let text = "Tree : [Leaf, Node(Tree, Nat, Tree)]
+find : (Tree, Nat) -> Tree
+find(Leaf, _) -> Leaf
+find(Node(a, m, _), n) -> if n < m then find(a, n) else Leaf
+main!(h) -> h.exit!(U8.wrap(size(find(Node(Leaf, 2, Leaf), h.args!().size()))))
+size : Tree -> Nat
+size(Leaf) -> 0
+size(Node(a, _, b)) -> size(a) + 1 + size(b)";
+    let program = build("main.fn", text).unwrap();
+    let find = &program.functions[&1];
+    program.function(find).unwrap();
+    // `Leaf`, the arm that needs `a`, and the arm that needs no field.
+    let released = code(find).into_iter().filter_map(|i| match i {
+        Inst::ReleaseRest(_, bits) => Some(bits.count_ones()),
+        Inst::Effect(Host::Hold | Host::Drop, _) => Some(0),
+        _ => None,
+    });
+    assert_eq!(released.collect::<Vec<_>>(), [0, 1, 0]);
 }
 
 #[test]
@@ -698,7 +784,7 @@ fn undecided_types_fit_a_byte() {
 )]
 fn reject_broken_functions() {
     let text = "f : (Nat, F64) -> Nat
-f(n, x) -> if n == 0 then n + 1 else (if x > 0.5 then n * 2 else n)
+f(n, x) -> if n == 0 then n + 1 else (if x > 0.5 then f(n - 1, x) else n)
 main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
     let change = |edit: &dyn Fn(&mut Ssa)| {
         let mut program = build("main.fn", text).unwrap();

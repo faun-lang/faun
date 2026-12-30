@@ -165,7 +165,7 @@ impl Repr {
 }
 
 /// Immediate arguments following the SSA operands of a runtime call.
-pub type Constants = [Option<u8>; 2];
+pub type Constants = [Option<u16>; 2];
 
 /// A function. The first block is the entry.
 #[derive(Debug, Default, Clone)]
@@ -210,7 +210,7 @@ impl Ssa {
         let (list, pointers) = match routine {
             Host::EqualWords => (self.args(args)[0], None),
             Host::Cons | Host::Swap | Host::Append | Host::SetWord => {
-                (result, Some(u8::from(crate::share::pointers(self, result))))
+                (result, Some(crate::share::pointers(self, result).into()))
             }
             Host::RepeatWord
             | Host::Flatten
@@ -223,7 +223,7 @@ impl Ssa {
             | Host::SortNumbers => (result, None),
             _ => return [None; 2],
         };
-        [pointers, Some(self.repr[list.index()].stride())]
+        [pointers, Some(self.repr[list.index()].stride().into())]
     }
 
     /// Read the inputs of a function or loop, last block first.
@@ -353,6 +353,9 @@ pub enum Inst {
     Host(Host, Args),
     /// A reference count operation with no result.
     Effect(Host, Val),
+    /// Release a record whose fields with these bits have been read. This
+    /// function now owns those.
+    ReleaseRest(Val, u16),
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
     TakeItem(Val, Val),
@@ -375,7 +378,11 @@ impl Inst {
             Self::Record(args) | Self::Call(_, args) | Self::Host(_, args) => {
                 operands[args.range()].iter().copied().for_each(mark);
             }
-            Self::Length(v) | Self::Field(v, _) | Self::TakeField(v, _) | Self::Effect(_, v) => {
+            Self::Length(v)
+            | Self::Field(v, _)
+            | Self::TakeField(v, _)
+            | Self::Effect(_, v)
+            | Self::ReleaseRest(v, _) => {
                 mark(v);
             }
             Self::Literal(..)
@@ -396,7 +403,11 @@ impl Inst {
                 *a = to(*a);
                 *b = to(*b);
             }
-            Self::Length(v) | Self::Field(v, _) | Self::TakeField(v, _) | Self::Effect(_, v) => {
+            Self::Length(v)
+            | Self::Field(v, _)
+            | Self::TakeField(v, _)
+            | Self::Effect(_, v)
+            | Self::ReleaseRest(v, _) => {
                 *v = to(*v);
             }
             _ => {}
@@ -463,6 +474,7 @@ routines! {
     Append(LIST) -> LIST,
     RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
+    Flat,
     Record,
     SetWord(LIST, INDEX, ITEM) -> LIST,
     FromAscii(BYTES, TEXT) -> TEXT,
@@ -484,6 +496,7 @@ routines! {
     Hold(ANY) -> U64,
     Drop(ANY) -> U64,
     Manage(ANY) -> U64,
+    ReleaseRest,
     TakeItem(ANY, INDEX) -> ANY,
     Private(LIST) -> LIST,
     ArgText(INDEX) -> TEXT,
