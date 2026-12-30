@@ -96,12 +96,23 @@ impl<'a> Front<'a, '_> {
                     }
                 } else if let Some(&(ty, _)) = shared.next() {
                     shared.next().is_none().then_some(ty)?
+                } else if let Some(ty) = self.imported_record(values) {
+                    ty
                 } else {
                     return self.named_record(values);
                 }
             }
         };
         self.fill_record(ty, values, spread)
+    }
+
+    /// The only imported type that is a record with the names of these fields.
+    #[cold]
+    fn imported_record(&self, values: &[(&'a str, Value)]) -> Option<Ty> {
+        let types = self.frame.file.prelude.types.iter().map(|t| t.1);
+        let mut all = types.filter(|&t| self.has_names(t, values));
+        let first = all.next()?;
+        all.all(|t| t == first).then_some(first)
     }
 
     /// The only record of the file whose fields have the names and types of `values`.
