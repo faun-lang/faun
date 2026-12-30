@@ -815,6 +815,37 @@ main!(h) -> (
 }
 
 #[test]
+fn rebuild_a_recursive_record_only_at_the_exit() {
+    let text = "State = {items: List(Nat), sum: Nat, step: Nat, left: Nat, right: Nat}
+
+walk : State -> State
+walk(s) if s.step >= s.items.size() then s
+walk(s) -> walk({sum: s.sum + s.items.get(s.step).ok_or(0), step: s.step + 1, *s})
+
+main!(h) -> (
+  s = walk({items: [1, 2, 3], sum: 4, step: 0, left: 6, right: 7})
+  h.exit!(U8.wrap(s.sum + s.step + s.left + s.right))
+)";
+    let program = build("main.fn", text).unwrap();
+    let walk = &program.functions[&1];
+    program.function(walk).unwrap();
+    assert_eq!(walk.arity(), 5);
+    for b in &walk.blocks {
+        let block = &walk.code[b.range()];
+        if block.iter().any(|c| matches!(c.1, Inst::Call(..))) {
+            assert!(!block.iter().any(|c| matches!(c.1, Inst::Record(..))));
+        }
+    }
+
+    // The base case can still return the original right field.
+    let partial = text.replace("*s}", "right: 0, *s}");
+    let program = build("main.fn", &partial).unwrap();
+    let walk = &program.functions[&1];
+    program.function(walk).unwrap();
+    assert_eq!(walk.arity(), 1);
+}
+
+#[test]
 fn bound_an_argument_passed_on_unchanged() {
     let text = "walk : (Nat, Nat, Nat) -> Nat
 walk(0, left, right) -> left + right

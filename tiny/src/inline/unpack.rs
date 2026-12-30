@@ -90,9 +90,9 @@ impl Shapes {
         }
         let types = self.types.len();
         let (made, rebuilt) = self.code(f, id, returns.then_some(first));
-        let changed = takes && self.arguments(f.arity(), rebuilt);
+        let changed = takes && self.arguments(f, rebuilt);
         if made {
-            while self.pass(first) {}
+            while self.pass(first, f.arity()) {}
         }
         for shape in self.values.iter_mut().filter(|s| **s == Shape::Open) {
             *shape = Shape::Whole;
@@ -146,19 +146,12 @@ impl Shapes {
         }
     }
 
-    /// Expect the same of the function's own parameters, except those passed on.
+    /// Expect the same of the function's own parameters.
     fn take(&mut self, f: Body<'_>) {
         self.reads.clear();
         for p in f.blocks[0].params().filter(|&p| record(f, p)) {
             self.values[p.index()] = Shape::Open;
             self.params[p.index()] = true;
-        }
-        for block in f.blocks {
-            if let End::Jump(_, args) | End::Return(args) = block.end {
-                for x in f.args(args).iter().filter(|x| x.index() < f.arity()) {
-                    self.values[x.index()] = Shape::Whole;
-                }
-            }
         }
     }
 
@@ -173,12 +166,12 @@ impl Shapes {
             match inst {
                 Inst::Num(_) => {}
                 Inst::Field(p, i) => {
-                    if p.index() < f.arity() && self.values[p.index()] == Shape::Open {
+                    if p.index() < f.arity() && self.values[p.index()] != Shape::Whole {
                         self.read(p, i, repr(v), repr(p).ty());
                     }
                 }
                 Inst::Call(to, args) if to.index() == id => {
-                    rebuilt |= self.recursive(f.args(args));
+                    rebuilt |= self.recursive(f, f.args(args));
                     if let Some(first) = first {
                         let more = results_after(&f.code[at + 1..]);
                         for i in (0..=more).filter(|&i| record(f, v + i)) {
@@ -210,11 +203,17 @@ impl Shapes {
 
     /// A recursive step can pass a parameter on unchanged in its own place.
     /// Does it build a new record for any other parameter we could split?
-    fn recursive(&mut self, args: &[Val]) -> bool {
+    fn recursive(&mut self, f: Body<'_>, args: &[Val]) -> bool {
         let mut rebuilt = false;
         for (i, &x) in args.iter().enumerate().filter(|(i, x)| x.index() != *i) {
-            rebuilt |=
-                self.values[i] == Shape::Open && matches!(self.values[x.index()], Shape::Fields(_));
+            if self.values[i] == Shape::Open
+                && x.index() >= args.len()
+                && f.repr[i] == f.repr[x.index()]
+                && matches!(self.values[x.index()], Shape::Fields(_))
+            {
+                self.values[i] = self.values[x.index()];
+                rebuilt = true;
+            }
             self.need(x);
         }
         rebuilt
@@ -239,11 +238,34 @@ impl Shapes {
         }
     }
 
+    /// A branch that returns a parameter needs the whole record there.
+    /// A recursive step that builds one gives its width. Require all fields
+    /// since we may have read only some of them.
+    fn complete(&self, x: Val) -> bool {
+        let Shape::Fields(layout) = self.values[x.index()] else {
+            return false;
+        };
+        let mut reads = self.reads.iter().filter(|r| r.0 == x);
+        let fields = &self.types[layout.range()];
+        reads.clone().count() == fields.len()
+            && reads.all(|r| fields.get(wide(r.1)).is_some_and(|&t| replaces(t, r.2)))
+    }
+
     /// Decide which of the parameters to take apart.
-    fn arguments(&mut self, arity: usize, rebuilt: bool) -> bool {
+    fn arguments(&mut self, f: Body<'_>, rebuilt: bool) -> bool {
+        let arity = f.arity();
+        for block in f.blocks {
+            if let End::Jump(_, args) | End::Return(args) = block.end {
+                for &x in f.args(args) {
+                    if x.index() < arity && !self.complete(x) {
+                        self.values[x.index()] = Shape::Whole;
+                    }
+                }
+            }
+        }
         let mut count = arity;
         for (p, shape) in self.values[..arity].iter_mut().enumerate() {
-            if *shape == Shape::Open {
+            if *shape != Shape::Whole {
                 let from = self.fields.len();
                 let reads = self.reads.iter().filter(|r| r.0.index() == p);
                 self.fields.extend(reads.map(|r| (r.1, r.2)));
@@ -263,12 +285,16 @@ impl Shapes {
 
     /// Give every value the shape of those passed to it. Return whether some
     /// shape changed.
-    fn pass(&mut self, first: Val) -> bool {
+    fn pass(&mut self, first: Val, arity: usize) -> bool {
         self.changed = false;
         for i in 0..self.moves.len() {
             let (to, from) = self.moves[i];
             let (old, new) = (self.values[to.index()], self.values[from.index()]);
-            if old == Shape::Whole {
+            if from.index() < arity {
+                // A jump or return passes a function parameter whole.
+                self.changed |= old != Shape::Whole;
+                self.values[to.index()] = Shape::Whole;
+            } else if old == Shape::Whole {
                 self.need(from);
                 self.changed |= self.values[from.index()] != new;
             } else {
@@ -439,14 +465,19 @@ impl Writer {
     /// something harmless in place of the rest.
     fn apart(&mut self, from: Source<'_>, args: Args, to: impl Iterator<Item = Shape>) -> Args {
         self.passed.clear();
-        for (v, shape) in from.f.args(args).iter().zip(to) {
-            let v = self.names[v.index()];
-            let Shape::Fields(fields) = shape else {
+        for (&x, shape) in from.f.args(args).iter().zip(to) {
+            let v = self.names[x.index()];
+            if shape == Shape::Whole && (x.index() >= from.f.arity() || from.fields(x).is_none()) {
                 self.passed.push(v);
                 continue;
-            };
+            }
             let at = self.records.binary_search_by_key(&v, |r| r.0).unwrap();
             let made = self.records[at].1;
+            let Shape::Fields(fields) = shape else {
+                let record = self.push(Inst::Record(made), from.f.repr[x.index()]);
+                self.passed.push(record);
+                continue;
+            };
             self.passed.extend_from_slice(self.ssa.args(made));
             for &repr in &from.shapes.types[fields.range()][made.len()..] {
                 let v = self.harmless(repr);
