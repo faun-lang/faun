@@ -1,0 +1,16 @@
+# A loop uses the position in the list more than once.
+around : (List(Nat), Nat) -> Nat
+around([], n) -> n
+around([x, *rest], n) ->
+  List.range(3).fold(n, |m, i| (
+    a = if m > 100000 then m else around(rest, m + i) + x
+    b = a * 3 + i
+    c = b % 7 + a
+    d = c % 5 + b
+    e = d % 11 + c
+    (a + b * c + d * e + b % (e + 1) + c * d % (a + 1) + m) % 1000
+  ))
+
+main!(host) -> host.run!(|{args}| (
+  "${around([4,5,1,4], 0)}"
+))
