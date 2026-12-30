@@ -317,9 +317,8 @@ impl Code {
             Loc::Num(n) if natural => reciprocal(n, bits).map(|r| (n, r)),
             _ => None,
         };
-        // The slow path leaves the remainder in r14 too.
-        let slow = if by.is_some() { !small } else { !word };
-        let moves = pair || slow || saved != 0 || by.is_some();
+        // Let a slow remainder return to rdx too when it is free.
+        let moves = pair || saved != 0 || by.is_some();
         let remainder = if moves { R14 } else { RDX };
         self.give(v, if quotient { RAX } else { remainder });
         let end = self.position();
@@ -340,7 +339,7 @@ impl Code {
             }
             self.copy(Loc::Reg(RAX), a);
         }
-        let to = if routine == Exact::Rem { R14 } else { RAX };
+        let to = if pair || quotient { RAX } else { remainder };
         self.leave_fast(routine, [a, b], Loc::Reg(to), end, tests);
     }
 
