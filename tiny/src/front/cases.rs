@@ -1510,6 +1510,8 @@ impl<'a> Front<'a, '_> {
         let read = self.known.split_off(failed.known.min(self.known.len()));
         self.otherwise(&failed)?;
         let a = exit(self)?;
+        // Fields read by the early return are absent on the path that goes on.
+        self.known.truncate(failed.known);
         self.locals.extend(bound);
         self.known.extend(read);
         self.ssa.meet(&[passed], []);
