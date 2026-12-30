@@ -478,22 +478,19 @@ fn projected_record_needs_no_pointer() {
 
 #[test]
 fn fold_new_trees_and_share_repeated_subtrees() {
-    let (trees, _) = include_str!("../tests/programs/fusion/tree.fn")
-        .split_once("main!")
-        .unwrap();
-    let text = format!("{trees}main!(h) -> h.exit!(U8.wrap(weight(grow(h.args!().size()))))");
-    let program = build("main.fn", &text).unwrap();
+    let text = include_str!("../tests/programs/fusion/tree.fn");
+    let program = build("main.fn", text).unwrap();
     let mut recursive = 0;
     for (&id, f) in &program.functions {
         program.function(f).unwrap();
-        for (_, op) in &f.code {
+        for op in code(f) {
             assert!(!matches!(op, Inst::Record(..) | Inst::Field(..)));
             if matches!(op, Inst::Call(to, _) if to.index() == id) {
                 recursive += 1;
             }
         }
     }
-    assert_eq!(recursive, 1, "{program:#?}");
+    assert_eq!(recursive, 1);
 }
 
 #[test]
