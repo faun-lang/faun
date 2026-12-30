@@ -1,0 +1,22 @@
+# A range and a list in memory can come from two branches or two steps.
+pick(True) -> List.range(3)
+pick(False) -> [8]
+
+early(n) -> (
+  if n == 0 return [8]
+  List.range(n)
+)
+
+main!(host) -> (
+  n = host.args!().size()
+  xs = if n == 9 then List.range(8) else [8]
+  ys = if n == 9 then [n] else List.range(4)
+  empty = if n == 9 then List.range(3) else []
+  host.println!("${xs.size()} ${ys.size()} ${empty.size()}")
+  host.println!("${pick(n == 9).size()} ${pick(n != 9).size()} ${early(n - n).size()} ${early(5).size()}")
+  first = List.range(n - n).fold([8], |_, i| List.range(i + 3))
+  second = List.range(n).fold(List.range(4), |_, _| [8])
+  third = List.range(n - n).fold(List.range(4), |_, i| List.range(i))
+  host.println!("${first.size()} ${second.size()} ${third.size()}")
+  host.exit!(0)
+)

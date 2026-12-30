@@ -877,6 +877,7 @@ impl Front<'_, '_> {
     }
 
     fn agree_with(&mut self, (_, first): Value, value: Value) -> Option<Value> {
+        let value = self.materialize(value);
         let first = self.types.root(first);
         if first == FAILED {
             // Nothing says yet where the first one keeps a value.
