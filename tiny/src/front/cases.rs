@@ -759,11 +759,11 @@ impl<'a> Front<'a, '_> {
     /// has it, the methods of each type use their own.
     fn bare_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
         let file = self.frame.file;
+        let template = wanted.map(|t| self.types.template(t));
         if file.library
-            && let Some(wanted) = wanted
+            && let Some(wanted) = template
         {
             // The library doesn't import every set whose constructors it matches.
-            let wanted = self.types.template(wanted);
             if let Some(c) = self.constructors(wanted).find(|c| c.name == name) {
                 return Some(c);
             }
@@ -781,6 +781,11 @@ impl<'a> Front<'a, '_> {
         let Some(found) = all.next() else {
             return self.set_constructor(name, wanted);
         };
+        if let Some(wanted) = template
+            && let Some(c) = self.constructor_in_set(name, found.ty, wanted)
+        {
+            return Some(c);
+        }
         let Some(other) = all.find(|c| c.ty != found.ty) else {
             return Some(found);
         };
@@ -814,6 +819,23 @@ impl<'a> Front<'a, '_> {
             return Some(c);
         }
         self.types.fail(format!("{name} is in more than one type"))
+    }
+
+    /// The constructor of the set `wanted` in another file, if the name also means one
+    /// of `found` here.
+    fn constructor_in_set(
+        &self,
+        name: &str,
+        found: Ty,
+        wanted: Ty,
+    ) -> Option<&'a Constructor<'a>> {
+        if wanted == found {
+            return None;
+        }
+        let home = self.home(wanted).filter(|h| h.sets.contains(&wanted))?;
+        home.constructors
+            .iter()
+            .find(|c| c.ty == wanted && c.name == name)
     }
 
     /// The constructor of a set in another file, which needs no import.

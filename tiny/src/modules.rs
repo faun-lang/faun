@@ -526,6 +526,13 @@ impl<'a> Package<'a> {
             scopes.push(scope);
         }
 
+        if std::env::var("DBGC").is_ok() {
+            for (i, s) in scopes.iter().enumerate().skip(first) {
+                for c in &s.constructors {
+                    eprintln!("CON {:?} {} {:x} {:x?} {:?}", self.paths[i - first], c.name, c.ty, c.fields, s.sets.contains(&c.ty));
+                }
+            }
+        }
         for scope in &scopes[first..] {
             prelude.tags.add_written(scope.source, &scope.tokens);
         }
