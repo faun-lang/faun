@@ -700,13 +700,17 @@ arm that needs it takes it there. The other arm releases the record without
 counting `a` at all. If both arms need fields and neither needs the record,
 taking all the fields before the branch costs less.
 
-### Copying small functions into their callers
+### Copying functions into their callers
 
 The compiler keeps the checked SSA of every function until it has all of them.
 It then goes through the calls from `main!` and from each constant, and
 [finishes a function](src/inline.rs) after the functions it calls. A small one
 gets copied to each place that calls it. "Small" means at most 14 instructions
-and blocks, without counting numbers. A function with a loop is never copied.
+and blocks, without counting numbers. One with up to 100 also gets copied to its
+only call, and to calls inside a loop unless it calls itself. Calls outside of
+loops run less often, so they don't pay for a large copy. A function with a loop
+is never copied, because the loop needs the registers that its caller's values
+would take.
 
 In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
 and reads the result right away. After the copy, a read of a field from a record
@@ -714,7 +718,7 @@ that the caller made becomes the value itself. If nothing else reads the record,
 the compiler leaves it out.
 
 A small function still gets emitted if it calls itself, or if a function in the
-same cycle called it first. Because callees come first, the caller knows which
+same cycle called it first. A large one does if some call outside of a loop remains. Because callees come first, the caller knows which
 arguments they borrow and which registers they change.
 
 A copied body can have different types from its caller. A record can stand for any

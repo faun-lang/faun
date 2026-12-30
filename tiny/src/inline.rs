@@ -1,19 +1,21 @@
-//! Keep the checked functions until all of them are known. Then copy each small
-//! one to where it's called and pass the rest on, callees first.
+//! Keep the checked functions until all of them are known. Then copy some of them
+//! to where they're called and pass the rest on, callees first.
 
 use crate::{
     Emitter,
     check::{END_RECORD, RECORD, Types},
     loops::Loops,
     share::Program,
-    ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, Block, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
 mod unpack;
 use unpack::{Shapes, Source};
 
-/// The most instructions in a small function, except numbers.
+/// The most instructions, except numbers, in a function to copy to every call.
 const SMALL: usize = 14;
+/// The most in one to copy to its only call, or to calls in a loop.
+const LARGE: usize = 100;
 
 /// Functions in shared arrays, so that keeping one allocates nothing.
 #[derive(Default)]
@@ -94,8 +96,17 @@ enum State {
     /// Its callees come first. One of them can call it again.
     Open,
     Done,
-    /// Its place in `Functions::small`.
+    /// Copied to every call. This is its place in `Functions::copied`.
     Small(u32),
+    /// Copied only to calls in a loop.
+    Large(u32),
+}
+
+/// A call to a function.
+#[derive(Clone, Copy)]
+struct Site {
+    to: u32,
+    looping: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -107,7 +118,9 @@ struct Function {
     /// Its place in `Functions::all`.
     body: u32,
     state: State,
-    /// Whether some call remains.
+    /// How many calls to it are outside of loops and how many are in one.
+    sites: [u32; 2],
+    /// Whether some call remains that it was expected to be copied to.
     called: bool,
     /// Whether a function in the same cycle calls it and came first.
     fixed: bool,
@@ -116,17 +129,17 @@ struct Function {
     signature: Args,
     constant: bool,
     framed: bool,
-    /// The functions that it calls.
+    /// The calls that it makes, in order.
     calls: Args,
 }
 
 #[derive(Default)]
 pub(crate) struct Functions {
     all: Bodies,
-    small: Bodies,
+    copied: Bodies,
     /// Every function by its number.
     table: Vec<Function>,
-    calls: Vec<usize>,
+    calls: Vec<Site>,
     constants: Vec<usize>,
     out: Writer,
     next: Writer,
@@ -148,27 +161,52 @@ impl Functions {
             self.out.ssa.reserve(256);
             self.next.ssa.reserve(256);
             self.shapes.reserve();
-            self.small.reserve();
+            self.copied.reserve();
         }
         let first = self.calls.len();
-        for &(_, inst) in &f.code {
-            if let Inst::Call(to, _) = inst {
-                self.calls.push(to.index());
+        // The first block of the outermost loop around the current block.
+        let mut outer = usize::MAX;
+        self.known(id);
+        for (i, block) in f.blocks.iter().enumerate().rev() {
+            if let End::Jump(to, _) = block.end
+                && to.index() <= i
+            {
+                outer = outer.min(to.index());
+            }
+            for &(_, inst) in f.code[block.range()].iter().rev() {
+                if let Inst::Call(to, _) = inst {
+                    self.site(to.index(), outer <= i);
+                }
             }
         }
-        if self.table.len() <= id {
-            self.table.resize(id + 1, Function::default());
-        }
+        self.calls[first..].reverse();
         self.table[id] = Function {
             body: narrow(self.all.push(f)),
             constant: f.constant,
             framed: f.framed,
             calls: Args::new(first..self.calls.len()),
+            sites: self.table[id].sites,
             ..Function::default()
         };
         if f.constant {
             self.constants.push(id);
         }
+    }
+
+    /// Make room for a function in the table.
+    fn known(&mut self, id: usize) {
+        if self.table.len() <= id {
+            self.table.resize(id + 1, Function::default());
+        }
+    }
+
+    fn site(&mut self, to: usize, looping: bool) {
+        self.known(to);
+        self.table[to].sites[usize::from(looping)] += 1;
+        self.calls.push(Site {
+            to: narrow(to),
+            looping,
+        });
     }
 
     /// Pass on every function that a constant or `main!` still calls.
@@ -188,7 +226,7 @@ impl Functions {
         let mut open = vec![(root, self.table[root].calls.range())];
         while let Some((id, calls)) = open.last_mut() {
             if let Some(i) = calls.next() {
-                let to = self.calls[i];
+                let to = wide(self.calls[i].to);
                 let f = &mut self.table[to];
                 if f.state == State::Unseen {
                     f.state = State::Open;
@@ -207,17 +245,20 @@ impl Functions {
         self.table[id].state = State::Done;
         let body = self.all.get(wide(f.body));
         let mut inlines = false;
-        for &to in &self.calls[f.calls.range()] {
-            let to = &mut self.table[to];
-            let small = matches!(to.state, State::Small(_));
-            to.called |= !small;
+        let sites = &self.calls[f.calls.range()];
+        for site in sites {
+            let to = &mut self.table[wide(site.to)];
+            let copied = matches!(to.state, State::Small(_) | State::Large(_));
+            to.called |= !copied;
             to.fixed |= to.state == State::Open;
-            inlines |= small || !to.signature.is_empty();
+            inlines |= copied || !to.signature.is_empty();
         }
+        let recursive = sites.iter().any(|s| wide(s.to) == id);
         let out = &mut self.out;
         if inlines {
             let calls = Calls {
-                small: &self.small,
+                sites,
+                copied: &self.copied,
                 functions: &self.table,
                 shapes: &self.shapes,
             };
@@ -227,18 +268,32 @@ impl Functions {
         }
         out.ssa.constant = f.constant;
         out.ssa.framed = f.framed;
-        // A function that called this one first still needs it.
-        let small = small(&out.ssa);
-        if small {
-            self.table[id].state = State::Small(narrow(self.small.push(&out.ssa)));
-        }
-        if !small {
-            self.unpack(id);
-        }
-        if !small || self.table[id].called {
+        if self.keep(id, recursive) {
             self.loops.run(&mut self.out.ssa);
             self.share.add(id, &mut self.out.ssa, emitter);
         }
+    }
+
+    /// Decide where to copy the function just written, and return whether some call
+    /// to it can remain.
+    fn keep(&mut self, id: usize, recursive: bool) -> bool {
+        let size = size(&self.out.ssa);
+        // Another function in a cycle can have called this one first.
+        let Function { called, sites, .. } = self.table[id];
+        let [outside, looping] = sites;
+        let small = size <= SMALL || size <= LARGE && !called && outside + looping == 1;
+        // Taking its records apart would change how the copies have to call it.
+        let large = !small && size <= LARGE && looping != 0 && !recursive;
+        if small || large {
+            let copy = narrow(self.copied.push(&self.out.ssa));
+            let state = if small { State::Small } else { State::Large };
+            self.table[id].state = state(copy);
+        }
+        let kept = called || !small && (!large || outside != 0);
+        if kept && !small {
+            self.unpack(id);
+        }
+        kept
     }
 
     /// Take apart the records that the function just written makes, takes or returns.
@@ -269,15 +324,15 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
         .count()
 }
 
-/// Whether to copy a function to where it's called.
-fn small(f: &Ssa) -> bool {
-    let counted = |c: &&(Val, Inst)| !matches!(c.1, Inst::Num(_));
+/// How many blocks and instructions, except numbers, a copy of a function would
+/// add. One that can't be copied has no limit.
+fn size(f: &Ssa) -> usize {
     let back = |(i, b): (usize, &Block)| matches!(b.end, End::Jump(to, _) if to.index() <= i);
-    !f.constant
-        && !f.framed
-        && f.code.len() <= 2 * SMALL
-        && f.code.iter().filter(counted).count() + f.blocks.len() <= SMALL
-        && !f.blocks.iter().enumerate().any(back)
+    if f.constant || f.framed || f.code.len() > 2 * LARGE || f.blocks.iter().enumerate().any(back) {
+        return usize::MAX;
+    }
+    let counted = |c: &&(Val, Inst)| !matches!(c.1, Inst::Num(_));
+    f.code.iter().filter(counted).count() + f.blocks.len()
 }
 
 /// Whether a value can take the place of one with another type, without a
@@ -304,6 +359,8 @@ struct Writer {
     read: Vec<bool>,
     /// What a jump or a call passes.
     passed: Vec<Val>,
+    /// How many calls of the function being written came before.
+    calls: usize,
 }
 
 impl Writer {
@@ -337,6 +394,7 @@ impl Writer {
         for p in entry.params() {
             self.names[p.index()] = p;
         }
+        self.calls = 0;
         let results = self.copy(f, 0, Some(calls));
         self.finish(results);
     }
@@ -479,8 +537,12 @@ impl Writer {
                 self.instruction(f, base, literals, (v, inst));
                 continue;
             };
-            let signature = calls.functions[to.index()].signature;
-            if let Some(body) = calls.body(to) {
+            let Function {
+                state, signature, ..
+            } = calls.functions[to.index()];
+            let looping = calls.sites[self.calls].looping;
+            self.calls += 1;
+            if let Some(body) = calls.body(state, looping) {
                 let more = results_after(code.as_slice());
                 self.inline(f, body, args, v, more);
                 code = code.as_slice()[more..].iter();
@@ -581,16 +643,19 @@ impl Writer {
 
 /// The functions that the one being written can call.
 struct Calls<'a> {
-    small: &'a Bodies,
+    /// The calls of the function being written, in order.
+    sites: &'a [Site],
+    copied: &'a Bodies,
     functions: &'a [Function],
     shapes: &'a Shapes,
 }
 
 impl<'a> Calls<'a> {
-    /// The body to copy in place of a call, if it's small.
-    fn body(&self, to: FunId) -> Option<Body<'a>> {
-        match self.functions[to.index()].state {
-            State::Small(i) => Some(self.small.get(wide(i))),
+    /// The body to copy in place of a call.
+    fn body(&self, state: State, looping: bool) -> Option<Body<'a>> {
+        match state {
+            State::Small(i) => Some(self.copied.get(wide(i))),
+            State::Large(i) if looping => Some(self.copied.get(wide(i))),
             _ => None,
         }
     }
