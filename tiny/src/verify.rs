@@ -672,7 +672,10 @@ move(p, flag) -> (
   q = if flag then {x: p.z, z: p.x, *p} else p
   if flag then q else {x: q.x, *q}
 )
-main!(h) -> h.exit!(U8.wrap(move({x: 2, y: 3, z: 4}, h.args!().size() == 1).y))";
+main!(h) -> (
+  p = move({x: 2, y: 3, z: 4}, h.args!().size() == 1)
+  h.exit!(U8.wrap(p.x + p.y + p.z))
+)";
     let program = build("main.fn", text).unwrap();
     let f = &program.functions[&0];
     program.function(f).unwrap();

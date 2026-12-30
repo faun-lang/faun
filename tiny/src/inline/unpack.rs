@@ -37,6 +37,8 @@ pub(super) struct Shapes {
     fields: Vec<(u32, Repr)>,
     /// What passes one value on as another, and where to.
     moves: Vec<(Val, Val)>,
+    /// For each block, the last jump to it and the jump before its own.
+    incoming: Vec<(usize, usize)>,
     /// Whether some shape changed since the last look at `moves`.
     changed: bool,
     /// Whether each value is a parameter of a block, which needs its shape only
@@ -123,8 +125,14 @@ impl Shapes {
     /// Find where records become parameters of a block.
     fn moves(&mut self, f: Body<'_>) {
         self.moves.clear();
-        for block in f.blocks {
+        self.incoming.clear();
+        for (i, block) in f.blocks.iter().enumerate() {
             if let End::Jump(to, args) = block.end {
+                if !args.is_empty() {
+                    self.incoming
+                        .resize(f.blocks.len(), (usize::MAX, usize::MAX));
+                    self.incoming[i].1 = std::mem::replace(&mut self.incoming[to.index()].0, i);
+                }
                 let params = f.blocks[to.index()].params();
                 let passed = params.zip(f.args(args).iter().copied());
                 self.moves.extend(passed.filter(|m| record(f, m.0)));
@@ -382,17 +390,73 @@ impl Writer {
         self.names.clear();
         self.names.resize(f.repr.len(), Val::NONE);
         self.ssa.literals.extend_from_slice(f.literals);
-        for block in f.blocks {
+        for (i, block) in f.blocks.iter().enumerate() {
             let types = block
                 .params()
                 .flat_map(|p| shapes.values[p.index()].types(shapes, f.repr[p.index()]));
-            let mut new = self.start(types);
+            let first = self.start(types);
+            let mut names = std::mem::take(&mut self.passed);
+            names.clear();
+            names.extend(self.ssa.blocks[i].params());
+            if i > 0 && !names.is_empty() {
+                self.join(i, first, &mut names, shapes);
+            }
+            let mut new = names.iter().copied();
             for p in block.params() {
                 let fields = shapes.values[p.index()].fields(shapes);
                 self.names[p.index()] = self.bind(&mut new, fields, None);
             }
+            self.passed = names;
             self.rewrite(from, &f.code[block.range()]);
             self.leave(from, block);
+        }
+    }
+
+    /// Give a parameter the incoming name if every jump agrees. Loop
+    /// headers still need all their parameters when we write the back edge.
+    fn join(&mut self, i: usize, first: Val, names: &mut [Val], shapes: &Shapes) {
+        let last = shapes.incoming[i].0;
+        if last >= i || shapes.incoming[last].1 >= i {
+            return;
+        }
+        let jumps = std::iter::successors(Some(last), |&j| {
+            let prev = shapes.incoming[j].1;
+            (prev < i).then_some(prev)
+        });
+        let f = &mut self.ssa;
+        let args = |j: usize| {
+            let End::Jump(_, args) = f.blocks[j].end else {
+                unreachable!()
+            };
+            args.range().start
+        };
+        let mut kept = first.index();
+        for (n, name) in names.iter_mut().enumerate() {
+            let v = f.operands[args(last) + n];
+            if replaces(f.repr[v.index()], f.repr[name.index()])
+                && jumps.clone().skip(1).all(|j| f.operands[args(j) + n] == v)
+            {
+                *name = v;
+            } else {
+                f.repr[kept] = f.repr[name.index()];
+                *name = Val::new(kept);
+                kept += 1;
+            }
+        }
+        if kept == f.repr.len() {
+            return;
+        }
+        f.repr.truncate(kept);
+        f.blocks[i].params.end = narrow(kept);
+        for j in jumps {
+            let End::Jump(_, args) = &mut f.blocks[j].end else {
+                unreachable!()
+            };
+            let start = args.range().start;
+            for (n, &v) in names.iter().enumerate().filter(|(_, v)| **v >= first) {
+                f.operands[start + (v.index() - first.index())] = f.operands[start + n];
+            }
+            *args = Args::new(start..start + (kept - first.index()));
         }
     }
 
@@ -496,21 +560,18 @@ impl Writer {
     /// parameter a name and leave its record for an exit that needs it.
     fn bind(
         &mut self,
-        next: &mut Val,
+        next: &mut impl Iterator<Item = Val>,
         fields: Option<&[(u32, Repr)]>,
         result: Option<Repr>,
     ) -> Val {
-        let first = *next;
         let Some(fields) = fields else {
-            *next = first + 1;
-            return first;
+            return next.next().unwrap();
         };
-        *next = first + fields.len();
         let start = self.ssa.operands.len();
         let count = fields.iter().map(|r| wide(r.0) + 1).max().unwrap_or(0);
         self.ssa.operands.resize(start + count, Val::NONE);
-        for (i, &(field, _)) in fields.iter().enumerate() {
-            self.ssa.operands[start + wide(field)] = first + i;
+        for (&(field, _), v) in fields.iter().zip(next) {
+            self.ssa.operands[start + wide(field)] = v;
         }
         let args = Args::new(start..start + count);
         let record = if let Some(repr) = result {
@@ -552,7 +613,7 @@ impl Writer {
         let (params, results) = shapes.signatures[signature.range()].split_at(args.len());
         self.pass(f.args(args), base, params, shapes);
         let args = self.ssa.arguments(self.passed.iter().copied());
-        let mut new = Val::new(self.ssa.repr.len());
+        let new = Val::new(self.ssa.repr.len());
         let mut next = Some(Inst::Call(to, args));
         for (i, &shape) in results.iter().enumerate() {
             for repr in shape.types(shapes, f.repr[(v + i).index()]) {
@@ -561,6 +622,7 @@ impl Writer {
                 self.push(inst, repr);
             }
         }
+        let mut new = (new.index()..self.ssa.repr.len()).map(Val::new);
         for (i, &shape) in results.iter().enumerate() {
             let v = v + i;
             let fields = shape.fields(shapes);
