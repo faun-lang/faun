@@ -896,6 +896,19 @@ main!(h) -> (
 }
 
 #[test]
+fn return_fields_read_out_of_order() {
+    let text = "State = {sum: Nat, items: List(Nat), step: Nat}
+walk : State -> State
+walk(s) if s.step >= s.items.size() then s
+walk(s) -> walk({sum: s.sum + s.items.get(s.step).ok_or(0), step: s.step + 1, *s})
+main!(h) -> (
+  s = walk({items: [1, 2, 3], sum: 4, step: 0})
+  h.exit!(U8.wrap(s.sum + s.step + s.items.size()))
+)";
+    no_record_pointer(text);
+}
+
+#[test]
 fn rebuild_a_recursive_record_only_at_the_exit() {
     let text = "State = {items: List(Nat), sum: Nat, step: Nat, left: Nat, right: Nat}
 

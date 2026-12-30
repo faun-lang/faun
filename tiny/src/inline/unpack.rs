@@ -269,6 +269,11 @@ impl Shapes {
                 let from = self.fields.len();
                 let reads = self.reads.iter().filter(|r| r.0.index() == p);
                 self.fields.extend(reads.map(|r| (r.1, r.2)));
+                // A rebuilt parameter can reach a join. Match the field order
+                // of a record made in another branch.
+                if matches!(shape, Shape::Fields(_)) {
+                    self.fields[from..].sort_unstable_by_key(|r| r.0);
+                }
                 let fields = Args::new(from..self.fields.len());
                 *shape = Shape::Fields(fields);
                 count = count + fields.len() - 1;
@@ -290,13 +295,11 @@ impl Shapes {
         for i in 0..self.moves.len() {
             let (to, from) = self.moves[i];
             let (old, new) = (self.values[to.index()], self.values[from.index()]);
-            if from.index() < arity {
-                // A jump or return passes a function parameter whole.
-                self.changed |= old != Shape::Whole;
-                self.values[to.index()] = Shape::Whole;
-            } else if old == Shape::Whole {
-                self.need(from);
-                self.changed |= self.values[from.index()] != new;
+            if old == Shape::Whole {
+                if from.index() >= arity {
+                    self.need(from);
+                    self.changed |= self.values[from.index()] != new;
+                }
             } else {
                 let joined = self.join(old, new);
                 self.changed |= joined != old;
