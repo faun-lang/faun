@@ -1229,10 +1229,14 @@ impl<'a> Front<'a, '_> {
         let number = self.ssa.int(code);
         let test = self.ssa.binary(Bin::Eq, v, number, BOOL);
         self.check(test, failed);
-        let Some(errors) = self.outcomes_of(v) else {
+        let Some(mut errors) = self.outcomes_of(v) else {
             self.unsure = true;
             return Some(Pat::Some);
         };
+        if self.frame.file.in_library() {
+            // The function that a library function takes doesn't have to fail this way.
+            errors |= one_error(code).unwrap_or(0);
+        }
         if one_error(code).is_none_or(|e| errors & e == 0) {
             return self.types.fail(format!("this result has no error {tag}"));
         }

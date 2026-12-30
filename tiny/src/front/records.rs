@@ -17,6 +17,7 @@ pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
 
 impl<'a> Front<'a, '_> {
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
+        let hint = (self.frame.tokens[self.frame.at].start == self.place.0).then_some(self.place.1);
         self.eat(LBrace)?;
         let mut values = [("", (Val::new(0), 0)); 16];
         let mut count = 0;
@@ -54,7 +55,17 @@ impl<'a> Front<'a, '_> {
         if !paths.is_empty() {
             count += self.with_paths(spread?, &mut paths, &mut values[count..])?;
         }
-        self.whole_record(&mut values[..count], owner, spread)
+        let hint = hint.filter(|&t| spread.is_none() && self.has_names(t, &values[..count]));
+        self.whole_record(&mut values[..count], owner.or(hint), spread)
+    }
+
+    /// Whether a type is a record that has the names of these fields.
+    fn has_names(&self, t: Ty, values: &[(&'a str, Value)]) -> bool {
+        let fields = self.home(t).and_then(|file| file.layouts().find(|l| l.0 == t));
+        fields.is_some_and(|(_, fields)| {
+            fields.len() == values.len()
+                && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
+        })
     }
 
     pub(super) fn whole_record(
