@@ -527,7 +527,7 @@ impl<'a> Front<'a, '_> {
         let n = wide(self.files[self.sources - 1].end().1 - RECORD);
         let width = |i| {
             let fields = self.flat_record(RECORD + narrow(i))?;
-            u8::try_from(fields.len()).ok().filter(|&n| n <= 4)
+            u8::try_from(fields.len()).ok().filter(|&n| n <= 6)
         };
         let widths = (0..n).map(|i| width(i).unwrap_or(0));
         if widths.clone().any(|n| n != 0) {
