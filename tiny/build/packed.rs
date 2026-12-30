@@ -1,11 +1,14 @@
 //! Pack the library modules that declare types such as `Map`, and those that a
 //! program imports from `faun`. A program that names one of the types or has the
 //! import compiles the module like a file of its own.
+#[path = "parts.rs"]
+mod parts;
 use super::{File, imported, representation};
 use faun_syntax::{
     ast::{self, Clause, Exposure, Imported, Item, MethodItem, Name, SignatureDecl, Type},
     lex::{Kind, Token},
 };
+use parts::Imports;
 use std::{collections::BTreeSet, fmt::Write, ops::Range};
 
 /// A definition or a type, with every clause of a function apart.
@@ -197,6 +200,7 @@ impl File {
 struct Module<'a> {
     file: &'a File,
     source: String,
+    ast: ast::Module,
     tokens: Vec<Token>,
     /// The tokens without the bodies of functions.
     outline: Vec<Token>,
@@ -256,10 +260,13 @@ impl<'a> Module<'a> {
         let source = file.packed(sets);
         let (module, tokens) = faun_syntax::parse_with_tokens(&source).unwrap();
         let lambdas = module.tree.lambdas();
+        let mut lambdas: Vec<_> = lambdas.map(|(s, n)| (s.start, s.end, n)).collect();
+        lambdas.sort_unstable();
         Self {
             file,
             outline: outline(&module, &tokens),
-            lambdas: lambdas.map(|(s, n)| (s.start, s.end, n)).collect(),
+            lambdas,
+            ast: module,
             tokens,
             source,
             names: vec![],
@@ -506,6 +513,14 @@ pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &
     assert!(modules.len() <= 64);
     write_exports(source, files, &modules, [root, prelude]);
     let position = |name: &str| modules.iter().position(|m| m.file.module == name);
+    let fields = host_fields(find("host").unwrap(), position);
+    writeln!(
+        source,
+        "pub(crate) const HOST_FIELDS: &[(&str, usize, &str)] = &{fields:?};"
+    )
+    .unwrap();
+    let imports: Vec<_> = modules.iter().map(|m| imports(m, root, &modules)).collect();
+    let parts = parts::write(source, files, &modules, &imports, &fields);
     let mut masks = Vec::new();
     source.push_str("#[allow(clippy::unreadable_literal, reason = \"a set of modules\")]\n");
     source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
@@ -516,20 +531,15 @@ pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &
         let needs = needs.chain(format.then_some("float_format"));
         let earlier = needs.filter_map(position);
         masks.push(earlier.fold(1_u64 << i, |bits, n| bits | masks[n]));
-        write_module(source, module, masks[i], &imports(module, root, &modules));
+        write_module(source, module, (masks[i], &parts[i]), &imports[i]);
     }
     source.push_str("];\n");
     write_names(source, &modules, &masks);
-    write_fields(source, find("host").unwrap(), position);
 }
 
 /// The packed module of each import, its name there and here, and whether its
 /// constructors come with it.
-fn imports<'a>(
-    module: &'a Module<'_>,
-    root: &File,
-    modules: &[Module<'_>],
-) -> Vec<(usize, &'a str, &'a str, bool)> {
+fn imports<'a>(module: &'a Module<'_>, root: &File, modules: &[Module<'_>]) -> Imports<'a> {
     let file = module.file;
     let mut all = Vec::new();
     for (from, names) in file.imports() {
@@ -553,13 +563,17 @@ fn imports<'a>(
 fn write_module(
     source: &mut String,
     module: &Module<'_>,
-    needs: u64,
-    imports: &[(usize, &str, &str, bool)],
+    (needs, parts): (u64, &Range<usize>),
+    imports: &Imports<'_>,
 ) {
+    let at = |byte| module.tokens.partition_point(|t| t.start < byte);
+    let lambdas = module.lambdas.iter().map(|&(s, e, n)| (at(s), at(e), n));
+    let lambdas: Vec<_> = lambdas.collect();
     writeln!(
         source,
         "Module {{ name: {:?}, global: {}, types: &{:?}, host: {}, constructors: &{:?}, \
-        needs: {needs}, imports: &{imports:?}, sets: &{:?}, source: {:?}, lambdas: &{:?},",
+        needs: {needs}, imports: &{imports:?}, sets: &{:?}, source: {:?}, \
+        lambdas: &{lambdas:?}, parts: {parts:?},",
         module.file.module,
         module.global,
         module.names,
@@ -567,7 +581,6 @@ fn write_module(
         module.constructors().collect::<Vec<_>>(),
         module.sets,
         module.source,
-        module.lambdas,
     )
     .unwrap();
     write_tokens(source, "tokens", &module.tokens);
@@ -577,7 +590,7 @@ fn write_module(
 
 /// The fields of `Host`, with the module and the name of the type of each. One
 /// method is in a module too.
-fn write_fields(source: &mut String, host: &File, position: impl Fn(&str) -> Option<usize>) {
+fn host_fields(host: &File, position: impl Fn(&str) -> Option<usize>) -> Vec<(&str, usize, &str)> {
     let tree = &host.ast.tree;
     let mut fields = Vec::new();
     for item in &host.ast.items {
@@ -604,11 +617,7 @@ fn write_fields(source: &mut String, host: &File, position: impl Fn(&str) -> Opt
     if let Some(module) = position("environment") {
         fields.push(("environment!", module, "read_environment!"));
     }
-    writeln!(
-        source,
-        "pub(crate) const HOST_FIELDS: &[(&str, usize, &str)] = &{fields:?};"
-    )
-    .unwrap();
+    fields
 }
 
 fn write_tokens(source: &mut String, field: &str, tokens: &[Token]) {

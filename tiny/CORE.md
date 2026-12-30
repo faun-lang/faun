@@ -284,10 +284,11 @@ file list used for program sources. Slots are allocated in groups of 64,
 so a single call needs only one group. The compiler reads no library
 files and writes no cache.
 
-A program that names `Map` indexes the whole module. The build script has
-already checked it, so it adds a second list of tokens in which one name stands
-for each function's body. The index then reads the signatures, patterns and type
-declarations. The checker reads the body of a function when something calls it.
+A program that names `Map` indexes the definitions in its module that the
+program [can reach](#library-types). The build script has already checked them,
+so it adds a second list of tokens in which one name stands for each function's
+body. The index then reads the signatures, patterns and type declarations. The
+checker reads the body of a function when something calls it.
 
 For a supported pure method, the checker can call the Faun definition
 directly. It lexes just the requested clauses and uses their precomputed
@@ -390,9 +391,8 @@ The other fields of `Host`, such as `host.files` and `host.listeners`, have
 their code in [the library for x86-64 Linux](../library/targets/x86_64-linux).
 The build script packs it like the [library types](#library-types). If a program
 fails to compile and names one of these fields, the compiler adds its modules
-and tries again, so other programs don't pay for them. A program that opens a
-file takes about 4 ms longer to build. Other targets refuse such a program,
-because the system calls are those of x86-64 Linux.
+and tries again, so other programs don't pay for them. Other targets refuse such
+a program, because the system calls are those of x86-64 Linux.
 
 [system.fn](library/host/system.fn) replaces the library's own module of system
 calls. It uses routines that only library modules can call. `system_call!` takes
@@ -1165,6 +1165,13 @@ The build script gives each packed module one bit in a 64-bit word.
 For example, the entry for `Set` has bits for `Set`, `Map` and `Mixer`.
 Reading that name selects all three modules in dependency order.
 The compiler checks them like the program's own files.
+
+It reads only the definitions that the program [can reach](src/reach.rs). The build
+script [notes](build/parts.rs) what each function and type names. A type name in the
+program reaches the type, and a name after a dot reaches the methods with that
+name, but only those of types that something reaches. An import reaches a
+function. The methods that operators, interpolation and `Map` keys call always
+come with their type, because no name in the program leads to them.
 
 A module that the prelude doesn't have, such as the one with `Reverse`, is
 packed too. Only the files that import its names can use them.

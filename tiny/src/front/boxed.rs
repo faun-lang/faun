@@ -26,17 +26,6 @@ fn library_tag(tag: &str) -> Option<(usize, bool)> {
     Some((i, TAGS[i].1))
 }
 
-/// The names in every `Error(Name)` of a file.
-fn bare_errors<'a>(file: &'a Index<'_>) -> impl Iterator<Item = &'a str> {
-    let written = file.tokens.windows(4).filter(|t| {
-        t[2].kind == TypeIdent
-            && t[1].kind == CallParen
-            && t[3].kind == RParen
-            && t[0].text(file.source) == ty::ERROR
-    });
-    written.map(|t| t[2].text(file.source))
-}
-
 /// The set of one error, if there is a bit for it.
 fn one_error(code: i64) -> Option<Errors> {
     1_u128.checked_shl(u32::try_from(-1 - code).ok()?)
@@ -813,7 +802,7 @@ impl<'a> Front<'a, '_> {
         self.loose_errors.get_or_init(|| {
             let mut all: Vec<(&str, usize)> = Vec::new();
             for file in &self.files[..self.sources] {
-                for tag in bare_errors(file) {
+                for tag in file.bare_errors() {
                     let mut known = self.named_errors().iter().chain(&all);
                     let known = known.any(|e| is_written(e.0, tag));
                     if !known && library_tag(tag).is_none() {
@@ -1061,7 +1050,9 @@ impl<'a> Front<'a, '_> {
     fn any_error(&self) -> Option<Errors> {
         self.frame.file.in_library().then_some(())?;
         let own = self.files[..self.sources].iter();
-        let mut own = own.filter(|f| !f.in_library()).flat_map(|f| bare_errors(f));
+        let mut own = own
+            .filter(|f| !f.in_library())
+            .flat_map(|f| f.bare_errors());
         let loose = self.loose_errors();
         own.all(|tag| loose.iter().all(|e| e.0 != tag))
             .then_some(())?;
