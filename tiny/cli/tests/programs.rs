@@ -16,7 +16,7 @@
 //! `FAUN_BLESS=1` writes the expected results. `COMPILER=target/release/faun`
 //! runs `programs` with the full compiler instead, to check or write them.
 //! `TARGET=aarch64-linux RUNNER=qemu-aarch64` compiles for another machine and
-//! runs the programs in an emulator. `RELEASE=1` passes `--release`.
+//! runs the programs in an emulator.
 #![cfg_attr(
     not(unix),
     allow(dead_code, unused_imports, reason = "the programs only run on Unix")
@@ -139,7 +139,6 @@ impl Folder {
             .current_dir(&self.0)
             .env("FAUN_CACHE", self.0.join("cache"))
             .args(["build", source, "-o", "program"])
-            .args(env::var_os("RELEASE").map(|_| "--release"))
             .args(env::var("TARGET").map(|name| format!("--target={name}")))
             .output()?;
         match (result.status.code(), image.exists()) {

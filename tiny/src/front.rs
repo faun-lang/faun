@@ -32,7 +32,7 @@ use boxed::untyped;
 pub(crate) use derive::Derived;
 use faun_syntax::lex::{Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::OnceCell;
+use std::{cell::OnceCell, mem::ManuallyDrop};
 
 type Value = (Val, Ty);
 
@@ -290,7 +290,6 @@ pub(super) struct Retry {
 pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
-    release: bool,
 ) -> (Result<Vec<u32>, Diagnostic>, Retry) {
     let file = super::modules::entry(files);
     let entry = file.names.get("main!");
@@ -298,19 +297,15 @@ pub(super) fn check(
     else {
         return (Err("missing main!".into()), Retry::default());
     };
-    let library = library::Library::new();
+    // The process ends soon and frees all of this at once.
     let layouts = Layouts {
         declared: OnceCell::new(),
         shapes: [const { OnceCell::new() }; crate::check::UNDECLARED],
     };
-    let mut p = Front::new(files, emitter, &library, &layouts);
-    p.functions.release = release;
+    let shared = ManuallyDrop::new((library::Library::new(), layouts));
+    let mut p = ManuallyDrop::new(Front::new(files, emitter, &shared.0, &shared.1));
     let valued = p.valued;
-    if p.resolve_fields()
-        .map(|()| p.pack_records())
-        .and_then(|()| p.run(entry))
-        .is_none()
-    {
+    if p.resolve_fields().and_then(|()| p.run(entry)).is_none() {
         let retry = Retry {
             mixed: true,
             errors: p.valued != valued,
@@ -318,11 +313,12 @@ pub(super) fn check(
         return (Err(p.error()), retry);
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
+    let mut heads = std::mem::take(&mut p.heads);
     for &id in p.closures.keys() {
-        if p.heads[id.index()] == 0 {
+        if heads[id.index()] == 0 {
             let (file, d) = p.definition(id);
             if let Some(outer) = file.enclosing(d) {
-                p.heads[outer] = 0;
+                heads[outer] = 0;
             }
         }
     }
@@ -333,7 +329,7 @@ pub(super) fn check(
         mixed: types.any(|t| t <= LAST && t != NAT),
         errors: p.valued != valued,
     };
-    (Ok(p.heads), retry)
+    (Ok(heads), retry)
 }
 
 fn types(files: &[Index<'_>]) -> Types {
@@ -489,6 +485,7 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn run(&mut self, entry: DefId) -> Option<()> {
+        self.pack_records();
         self.instance(entry, &mut [Arg::Data(HOST)])?;
         let mut next = 0;
         let mut id = 0;
