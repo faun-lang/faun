@@ -405,10 +405,10 @@ fold_slots([Removed, *rest], initial, combine) -> fold_slots(rest, initial, comb
 # Returns the slots with the key at `position` replaced by `key` and its value
 # by `change(value)`.
 edited : (List(Slot(k, v)), Nat, k, v -> v) -> List(Slot(k, v))
-edited(slots, position, key, change) -> slots.get(position) is (
-  Ok(Filled(_, value)) then slots.set(position, Filled(key, change(value)))
-  _ then slots
-)
+edited(slots, position, key, change) -> slots.update(position, |slot| slot is (
+  Filled(_, value) then Filled(key, change(value))
+  Removed then Removed
+))
 
 # Applies `change` to the value of a filled slot.
 value_changed : (Slot(k, v), v -> w) -> Slot(k, w)
