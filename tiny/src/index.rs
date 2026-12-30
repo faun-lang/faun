@@ -5,7 +5,7 @@ mod signature;
 
 use crate::{
     Diagnostic,
-    check::{ERRORS, TUPLES, Ty},
+    check::{ERRORS, PAIR, TUPLES, Ty},
     clauses::needs_cases,
     modules,
     ssa::narrow,
@@ -1671,8 +1671,9 @@ impl<'a> Index<'a> {
         let (end, ok) = (tokens.len() - 1, tokens.len() - 8);
         let defs = (0..methods).map(|i| Def::new(i, i, 2));
         let lambdas = [Def::new(methods, ok - 1, 2), Def::new(ok, end, 1)];
-        let tuples =
-            (0..=BUILTIN_FIELDS.len()).map(|n| Constructor::record(TUPLES + narrow(n), n, vec![]));
+        let tuples = (0..=BUILTIN_FIELDS.len()).map(|n| (TUPLES + narrow(n), n));
+        let tuples = tuples.chain([(PAIR, 2)]);
+        let tuples = tuples.map(|(t, n)| Constructor::record(t, n, vec![]));
         Self {
             library: true,
             source,

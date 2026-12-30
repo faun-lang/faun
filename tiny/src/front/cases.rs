@@ -732,7 +732,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn grouped(&mut self, value: Value, n: usize, failed: &mut Failed) -> Option<Pat> {
-        if !untyped(value.1) {
+        if !untyped(value.1) || value.1 == crate::check::PAIR {
             self.types.expect(value.1, crate::check::tuple(n)?)?;
         }
         let members = self.members_of(value)?;

@@ -1,7 +1,7 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Diagnostic, Index, SCHEMA};
 
-use crate::check::{BOOL, F64, HOST, INT, NAT, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple};
+use crate::check::{BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple};
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
     ast,
@@ -434,7 +434,7 @@ impl<'a> Index<'a> {
             return self.apply(RESULT, &[value, error]);
         }
         let halves = [self.result_type(value)?, self.result_type(error)?];
-        self.apply(tuple(2)?, &halves)
+        self.apply(PAIR, &halves)
     }
 
     fn generic(

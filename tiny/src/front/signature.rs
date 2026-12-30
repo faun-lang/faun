@@ -237,7 +237,7 @@ impl<'a> Front<'a, '_> {
         let (a, b) = halves.flatten().unzip();
         let a = self.resolve_parts(sig, (RESULT, &[value]), a, bindings)?;
         let b = self.resolve_parts(sig, (RESULT, &[error]), b, bindings)?;
-        actual.or_else(|| self.types.apply(crate::check::tuple(2)?, vec![a, b]))
+        actual.or_else(|| self.types.apply(crate::check::PAIR, vec![a, b]))
     }
 
     fn resolve_parts(

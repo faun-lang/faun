@@ -36,9 +36,12 @@ pub(super) const ROWS: Ty = END_LIST + 1;
 /// A result has the tag of its value plus this. -1 stands for an error.
 pub(super) const TRY: Ty = ROWS + 1;
 pub(super) const TRY_NAT: Ty = TRY + NAT;
-/// The last record types are for tuples with 0 to 8 members, records with
-/// no declaration and a result whose value isn't known yet.
-pub(super) const TUPLES: Ty = NAMED - 9;
+/// The last record types are for tuples with 0 to 8 members, a pair of results,
+/// records with no declaration and a result whose value isn't known yet.
+pub(super) const TUPLES: Ty = PAIR - 9;
+/// A result whose error is a value: a result with the value of `Ok`, and one with the
+/// error. The one that isn't there is -1.
+pub(super) const PAIR: Ty = NAMED - 1;
 /// Every error of a program that has fields, or is in a set with one that has.
 pub(super) const ERRORS: Ty = TUPLES - 1;
 pub(super) const NAMED: Ty = END_RECORD - narrow(UNDECLARED);
@@ -59,7 +62,11 @@ pub(super) fn tuple(n: usize) -> Option<Ty> {
 
 /// How many members a tuple type has.
 pub(super) fn members(t: Ty) -> Option<usize> {
-    (TUPLES..NAMED).contains(&t).then(|| wide(t - TUPLES))
+    match t {
+        PAIR => Some(2),
+        TUPLES..PAIR => Some(wide(t - TUPLES)),
+        _ => None,
+    }
 }
 
 /// The first type that has arguments which can still get a type.
@@ -429,7 +436,8 @@ impl Types {
     pub(super) fn parameters(&self, layout: Ty) -> usize {
         match layout {
             RESULT | LIST => 1,
-            TUPLES..NAMED => wide(layout - TUPLES),
+            PAIR => 2,
+            TUPLES..PAIR => wide(layout - TUPLES),
             _ => {
                 let mut declared = self.generics.declared.iter();
                 declared.find(|g| g.0 == layout).map_or(0, |g| g.1)

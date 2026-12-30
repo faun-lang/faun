@@ -1,6 +1,6 @@
 //! Arguments of calls, and names bound to values and to the members of tuples.
 use super::{Arg, DefId, Front, Type, Value, boxed::untyped};
-use crate::check::{FAILED, HOST, LISTS, NUM, RANGE, Ty, integer, numerals, tuple};
+use crate::check::{FAILED, HOST, LISTS, NUM, PAIR, RANGE, Ty, integer, numerals};
 use crate::ssa::{Inst, Val, wide};
 use faun_syntax::lex::Kind::{
     CallParen, Comma, EffectIdent, Eq, Ident, LBrace, LParen, TypeIdent, Wild,
@@ -86,7 +86,7 @@ impl Front<'_, '_> {
         let shapes = self.made_from(shape)?;
         let members = shapes.iter().map(|&shape| self.regrouped(shape, leaves));
         let members: Few<_> = members.collect::<Option<_>>()?;
-        self.tuple(&members)
+        self.regroup(shape.1, &members)
     }
 
     /// Pass a value as argument `i` of a definition. One that names its types
@@ -139,7 +139,7 @@ impl Front<'_, '_> {
         self.inputs.push(v.0);
         let error = self.settle(error.1, NUM)?;
         let error = self.types.layout(error);
-        let t = self.types.apply(tuple(2)?, vec![FAILED, error])?;
+        let t = self.types.apply(PAIR, vec![FAILED, error])?;
         Some(Some(Arg::Data(t)))
     }
 

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, Types, integer, members,
+        BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, PAIR, RESULT, TUPLES, Ty, Types, integer, members,
         payload, result, scalar, tuple, variable,
     },
     index::{Def, Index, Signature, Type},
@@ -110,12 +110,26 @@ impl<'a> Front<'a, '_> {
 
     /// Most tuples are soon taken apart. `boxed` finds the type of one that isn't.
     pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
-        let t = tuple(fields.len())?;
+        self.group_of(tuple(fields.len())?, fields)
+    }
+
+    /// A result with a place for an error that is a value.
+    fn pair(&mut self, value: Value, error: Value) -> Option<Value> {
+        self.group_of(PAIR, &[value, error])
+    }
+
+    /// The members of a tuple or a pair of results of type `t`, as another one.
+    pub(super) fn regroup(&mut self, t: Ty, members: &[Value]) -> Option<Value> {
+        let template = self.types.template(t);
+        self.group_of(template, members)
+    }
+
+    fn group_of(&mut self, t: Ty, fields: &[Value]) -> Option<Value> {
         let c = self.constructors(t).next()?;
         let fields: Few<_> = fields.iter().map(|&v| self.materialize(v)).collect();
         let made = self.build(c, &fields, t);
         if let &[_, (error, _)] = &*fields
-            && self.valued
+            && t == PAIR
         {
             self.set_errors(made.0, self.errors_of(error));
         }
@@ -178,8 +192,9 @@ impl<'a> Front<'a, '_> {
         if let Some(members) = self.made_from((v, t)) {
             return Some(members);
         }
-        let n = self.width(t)?;
-        let c = self.constructors(tuple(n)?).next()?;
+        self.width(t)?;
+        let template = self.types.template(t);
+        let c = self.constructors(template).next()?;
         let mut args = self.parameters_of(c.ty, t)?;
         let read = |(i, &field)| {
             let t = self.schema(c.ty, field, None, &mut args)?;
@@ -338,23 +353,18 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Whether a value is a result whose error is a value.
-    pub(super) fn carries(&mut self, (v, t): Value) -> bool {
-        self.valued
-            && match self.made_from((v, t)).as_deref() {
-                Some(&[a, b]) => self.is_result(a.1) && self.is_result(b.1),
-                Some(_) => false,
-                None => self.carried(t).is_some(),
-            }
+    pub(super) fn carries(&mut self, (_, t): Value) -> bool {
+        self.valued && self.types.template(t) == PAIR
     }
 
     /// The types of both halves, in one place.
     pub(super) fn carried(&mut self, t: Ty) -> Option<(Ty, Ty)> {
-        if self.width(t) != Some(2) {
+        if self.types.template(t) != PAIR {
             return None;
         }
         let root = self.types.root(t);
         let (a, b) = (self.types.given(root, 0)?, self.types.given(root, 1)?);
-        (self.is_result(a) && self.is_result(b)).then_some((a, b))
+        Some((a, b))
     }
 
     /// The word that says whether a result is `Ok`.
@@ -529,7 +539,7 @@ impl<'a> Front<'a, '_> {
             let value = self.passed(value, a)?;
             let none = self.missing();
             self.set_errors(none.0, Some(0));
-            return self.tuple(&[value, (none.0, b)]);
+            return self.pair(value, (none.0, b));
         }
         let value = self.materialize(value);
         let wanted = self.payload(expected).unwrap_or(NUM);
@@ -723,7 +733,11 @@ impl<'a> Front<'a, '_> {
         let none = self.missing();
         self.set_errors(none.0, Some(0));
         let none = self.boxed(none)?;
-        self.tuple(&if ok { [half, none] } else { [none, half] })
+        if ok {
+            self.pair(half, none)
+        } else {
+            self.pair(none, half)
+        }
     }
 
     /// The name of every error in a set, and how many fields it has.
@@ -1275,7 +1289,7 @@ impl Front<'_, '_> {
             let value = self.typed_as(value, expected)?;
             self.types.unify(value.1, expected)?;
             let members = self.members_of(value)?;
-            return self.tuple(&members);
+            return self.regroup(expected, &members);
         }
         if self.boxes.contains(&self.instances[id].def) || self.ssa.ssa().constant {
             return self.boxed(value);
@@ -1434,13 +1448,13 @@ impl Front<'_, '_> {
             Some(error) if !map => {
                 let none = self.failure(v);
                 let none = self.boxed(none)?;
-                self.tuple(&[none, error])?
+                self.pair(none, error)?
             }
             _ => self.failure(v),
         };
         let result = self.join(test, (yes, mapped), (no, failed))?;
         match error {
-            Some(error) if map => self.tuple(&[result, error]),
+            Some(error) if map => self.pair(result, error),
             _ => Some(result),
         }
     }

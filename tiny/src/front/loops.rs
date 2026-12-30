@@ -840,7 +840,7 @@ impl Front<'_, '_> {
         }
         if tuple && !untyped(t) {
             let members = self.members_of((v, t))?;
-            return self.tuple(&members).map(Some);
+            return self.regroup(t, &members).map(Some);
         }
         Some(Some((v, t)))
     }
@@ -1095,7 +1095,7 @@ impl Front<'_, '_> {
         let result = match halves {
             Some((_, error)) => self
                 .types
-                .apply(crate::check::tuple(2)?, vec![item, error])?,
+                .apply(crate::check::PAIR, vec![item, error])?,
             None => item,
         };
         self.types.unify(t, result)

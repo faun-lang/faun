@@ -493,7 +493,7 @@ impl<'a> Front<'a, '_> {
         if let Some(members) = self.made_from(a)
             && self.made_from(b).is_some()
         {
-            let a = self.tuple(&members)?;
+            let a = self.regroup(a.1, &members)?;
             return self.join_tuple(test, (yes, a), (no, b));
         }
         let a = if untyped(a.1) { self.boxed(a)? } else { a };
