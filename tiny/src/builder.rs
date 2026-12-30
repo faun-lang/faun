@@ -447,18 +447,18 @@ impl Builder {
         }
     }
 
-    /// Only the sign matters when a difference is too large to fold.
-    pub(crate) fn smaller(&self, a: Val, b: Val) -> Option<bool> {
-        let words = |v| self.words(&self.ssa.code.iter().rev().find(|c| c.0 == v)?.1);
-        let (left, right) = (words(a)?, words(b)?);
-        let order = left.len().cmp(&right.len()).then_with(|| {
-            let digits = |n: &i64| n.cast_unsigned();
-            left.iter()
-                .rev()
-                .map(digits)
-                .cmp(right.iter().rev().map(digits))
-        });
-        Some(order.is_lt())
+    /// Recover an exact operand after the result outgrew an immediate.
+    pub(crate) fn integer(&self, v: Val) -> Option<num_bigint::BigInt> {
+        use num_bigint::{BigInt, Sign};
+        let inst = &self.ssa.code.iter().rev().find(|c| c.0 == v)?.1;
+        if let Inst::Num(n) = inst {
+            return Some(BigInt::from(*n));
+        }
+        let digits = self.words(inst)?.iter().flat_map(|n| n.to_le_bytes());
+        Some(BigInt::from_bytes_le(
+            Sign::Plus,
+            &digits.collect::<Vec<_>>(),
+        ))
     }
     pub(crate) fn numeral(&mut self, digits: impl IntoIterator<Item = i64>, ty: Ty) -> Val {
         let start = narrow(self.ssa.literals.len());

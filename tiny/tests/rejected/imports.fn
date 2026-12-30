@@ -334,3 +334,11 @@ main!(h) -> h.exit!(0)
 # error: a dependency URL has two versions at main.fn:1:17
 package {uses: {pcg: "https://example.com/1.0.0/2.0.0/11111111111111111111111111111111.tar.zst"}}
 main!(h) -> h.exit!(0)
+
+# error: invalid bundle URL at main.fn:1:17
+package {uses: {lib: "https://example.com/111111111111111111111111111111111.tar.zst"}}
+main!(host) -> host.exit!(0)
+
+# error: invalid bundle URL at main.fn:1:17
+package {uses: {lib: "https://example.com/11111111111111111111111111111111.tar.zst?raw"}}
+main!(host) -> host.exit!(0)

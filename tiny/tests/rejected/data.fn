@@ -295,3 +295,12 @@ make(n) -> {count: n, delta: List.repeat(5, n).sum() - 64}
 delta_of : Shape -> Int
 delta_of(shape) -> shape.delta
 main!(h) -> h.exit!(U8.wrap(delta_of(make(3))) + U8.wrap(make(3).delta))
+
+# error: type Loop has no values at main.fn:1:1
+Loop : [Next(Loop)]
+main!(h) -> h.exit!(0)
+
+# error: type A has no values at main.fn:1:1
+A : {b: B}
+B : [Left(A), Right((Nat, A))]
+main!(h) -> h.exit!(0)

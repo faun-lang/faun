@@ -248,7 +248,7 @@ impl<'a> Infer<'a> {
 
     fn library_function(&mut self, owner: &'a str, name: &'a str) -> Option<T> {
         let scheme = self.library_of(owner, name)?;
-        Some(self.instantiate(&scheme).0)
+        Some(self.instantiate(&scheme, None))
     }
 
     fn library_of(&mut self, owner: &'a str, name: &'a str) -> Option<Scheme<'a>> {
@@ -259,19 +259,32 @@ impl<'a> Infer<'a> {
         self.library[&(owner, name)].clone()
     }
 
-    /// A type for one use of a definition, and what it put in place of each variable.
-    pub(super) fn instantiate(&mut self, scheme: &Scheme<'a>) -> (T, FxHashMap<T, T>) {
-        let mut new = FxHashMap::default();
-        let level = self.body.level;
-        let ty = self.terms.copy(scheme.ty, level, &mut new);
-        if scheme.constraints.is_empty() {
-            return (ty, new);
+    /// A type for one use of a definition. Only an inferred signature needs the
+    /// types that its callers put in place of each variable.
+    pub(super) fn instantiate(&mut self, scheme: &Scheme<'a>, inferred: Option<usize>) -> T {
+        let mut new = std::mem::take(&mut self.bindings);
+        let ty = self.terms.copy(scheme.ty, self.body.level, &mut new);
+        if !scheme.constraints.is_empty() {
+            self.constrain(scheme, ty, &mut new);
         }
+        if let Some(def) = inferred {
+            self.defs[def]
+                .uses
+                .get_or_insert_default()
+                .extend(new.drain());
+        }
+        new.clear();
+        self.bindings = new;
+        ty
+    }
+
+    fn constrain(&mut self, scheme: &Scheme<'a>, ty: T, new: &mut FxHashMap<T, T>) {
+        let level = self.body.level;
         let parent = self.origin;
         let depth = self.origins.get(wide(parent)).map_or(0, |o| o.depth + 1);
         if depth > DEEPEST {
             self.fail("the types grow without end");
-            return (ty, new);
+            return;
         }
         self.origin = crate::ssa::narrow(self.origins.len());
         self.origins.push(Origin {
@@ -281,11 +294,10 @@ impl<'a> Infer<'a> {
             depth,
         });
         for c in &*scheme.constraints {
-            let c = c.map(|t| self.terms.copy(t, level, &mut new));
+            let c = c.map(|t| self.terms.copy(t, level, new));
             self.require(c);
         }
         self.origin = parent;
-        (ty, new)
     }
 
     pub(super) fn require(&mut self, constraint: Constraint<'a>) {
@@ -472,7 +484,7 @@ impl<'a> Infer<'a> {
         if !known && !self.types.iter().any(own) && self.derived(owner, name).is_none() {
             self.fail(format!("an integer has no method `{name}`"));
         }
-        found.map(|scheme| self.instantiate(&scheme).0)
+        found.map(|scheme| self.instantiate(&scheme, None))
     }
 
     /// The type of the use of a method that led to this use of it. A recursive

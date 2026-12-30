@@ -439,6 +439,7 @@ dependencies = [
  "faun-diagnostics",
  "faun-syntax",
  "lexopt",
+ "num-bigint",
  "rustc-hash",
 ]
 
