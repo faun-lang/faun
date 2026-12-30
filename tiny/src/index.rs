@@ -716,6 +716,56 @@ fn makes_error(before: &[Token], source: &str) -> bool {
         }
 }
 
+fn dependency(path: &str) -> Result<(), &'static str> {
+    let Some((scheme, rest)) = path.split_once("://") else {
+        return Ok(());
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host
+        .rsplit_once(':')
+        .filter(|(_, p)| p.parse::<u16>().is_ok())
+        .map_or(host, |x| x.0);
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    if !(scheme == "https" || scheme == "http" && local) {
+        return Err("a dependency URL needs HTTPS");
+    }
+    let (prefix, file) = rest.rsplit_once('/').unwrap_or(("", ""));
+    if rest.contains(['?', '#']) || !bundle(file) {
+        return Err("invalid bundle URL");
+    }
+    let parts = prefix.split(|c: char| !c.is_ascii_digit() && c != '.');
+    let version = |s: &&str| {
+        let mut fields = s.split('.');
+        (0..3).all(|_| fields.next().is_some_and(|n| n.parse::<u64>().is_ok()))
+            && fields.next().is_none()
+    };
+    if parts.filter(version).nth(1).is_some() {
+        return Err("a dependency URL has two versions");
+    }
+    Ok(())
+}
+
+/// A bundle has a 32-byte name in base58. Each leading `1` denotes a zero byte.
+fn bundle(file: &str) -> bool {
+    const DIGITS: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let Some(hash) = file.strip_suffix(".tar.zst") else {
+        return false;
+    };
+    if !(32..=44).contains(&hash.len()) {
+        return false;
+    }
+    let zeroes = hash.bytes().take_while(|&c| c == b'1').count();
+    let mut number = num_bigint::BigUint::default();
+    for c in hash.bytes().skip(zeroes) {
+        let Some(digit) = DIGITS.iter().position(|&d| d == c) else {
+            return false;
+        };
+        number *= 58u8;
+        number += digit;
+    }
+    number.bits().div_ceil(8) + u64::from(narrow(zeroes)) == 32
+}
+
 impl<'a> Index<'a> {
     fn new(
         path: &'a Path,
@@ -1514,21 +1564,7 @@ impl<'a> Index<'a> {
                     .map(|p| faun_syntax::literal::decode_text(p.text(self.source)))
                     .collect::<Result<String, _>>()
                     .map_err(|_| self.at(dep.span, "invalid dependency path"))?;
-                let Some((_, rest)) = path.split_once("://") else {
-                    continue;
-                };
-                let Some((prefix, _)) = rest.rsplit_once('/') else {
-                    continue;
-                };
-                let parts = prefix.split(|c: char| !c.is_ascii_digit() && c != '.');
-                let version = |s: &&str| {
-                    let mut fields = s.split('.');
-                    (0..3).all(|_| fields.next().is_some_and(|n| n.parse::<u64>().is_ok()))
-                        && fields.next().is_none()
-                };
-                if parts.filter(version).nth(1).is_some() {
-                    return Err(self.at(dep.span, "a dependency URL has two versions"));
-                }
+                dependency(&path).map_err(|message| self.at(dep.span, message))?;
             }
         }
         Ok(())

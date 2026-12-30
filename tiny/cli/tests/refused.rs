@@ -10,9 +10,6 @@ use std::{
 
 const THREADS: usize = 4;
 
-/// The compiler doesn't check the hash of a dependency yet.
-const ACCEPTED: [&str; 1] = ["a_url_dependency_names_its_bundle_by_hash"];
-
 /// The name and the file of each program that has a `main!`.
 fn cases(folder: &Path) -> Vec<(String, PathBuf)> {
     let mut cases = Vec::new();
@@ -69,6 +66,5 @@ fn refuses_what_the_full_compiler_refuses() {
     });
     // This compiler doesn't check yet that a program closes each file once.
     accepted.retain(|name| !name.contains("file"));
-    accepted.sort_unstable();
-    assert_eq!(accepted, ACCEPTED);
+    assert!(accepted.is_empty(), "{accepted:?}");
 }
