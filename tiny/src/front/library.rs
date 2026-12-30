@@ -34,8 +34,8 @@ impl Library {
 impl Front<'_, '_> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
         let i = usize::from(entry.slot.checked_sub(1)?);
-        let group =
-            self.library.single[i / GROUP].get_or_init(|| Box::new([const { OnceCell::new() }; GROUP]));
+        let group = self.library.single[i / GROUP]
+            .get_or_init(|| Box::new([const { OnceCell::new() }; GROUP]));
         let slot = &group[i % GROUP];
         let packed = match entry.key() {
             "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),

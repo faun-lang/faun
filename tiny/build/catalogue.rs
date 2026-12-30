@@ -323,7 +323,8 @@ fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
             Item::Clause(c) => (c.name, c.span),
             _ => continue,
         };
-        if module == "float_format" || (module == "float_text") != (name.text(&f.text) == "fused64") {
+        if module == "float_format" || (module == "float_text") != (name.text(&f.text) == "fused64")
+        {
             continue;
         }
         text.push_str(span.text(&f.text));

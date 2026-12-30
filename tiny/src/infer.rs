@@ -274,18 +274,7 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatu
     for i in (0..infer.order.len()).rev() {
         infer.finish(infer.order[i]);
     }
-    let out = infer.write(all);
-    if std::env::var("DBG").is_ok() {
-        for d in &infer.defs {
-            if d.failed {
-                eprintln!("INF {} err={:?}", d.name, d.error.as_ref().map(|e| &e.1));
-            }
-        }
-        for e in &out.empties {
-            eprintln!("EMPTY {e:?}");
-        }
-    }
-    Ok(out)
+    Ok(infer.write(all))
 }
 
 /// The names for constraints, such as `Readable(a) = where a.read : Nat -> a`.
@@ -888,7 +877,10 @@ impl<'a> Infer<'a> {
             // An effect without a signature has the types of its first call.
             let skip = effect && def.signature.is_none() || number || def.whole;
             let mut written = !skip && writer.whole(def.scheme.ty, effect).is_some();
-            if !skip && !written && let Some(parameters) = self.parameters(def) {
+            if !skip
+                && !written
+                && let Some(parameters) = self.parameters(def)
+            {
                 writer = self.writer(def.file, "", false);
                 parameters.clone_into(&mut writer.text);
                 written = writer.result(def.scheme.ty).is_some();
@@ -897,7 +889,6 @@ impl<'a> Infer<'a> {
                 all.all.push((def.file, self.indexed(id).1, writer.text));
                 all.types.extend(writer.types);
             } else {
-                if std::env::var("DBG").is_ok() && !skip { eprintln!("NOSIG {} {}", def.name, writer.text); }
                 writer.variables.clear();
             }
             if self.varied(def.scheme.ty) {

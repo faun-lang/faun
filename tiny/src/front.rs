@@ -916,10 +916,6 @@ impl<'a, 's> Front<'a, 's> {
         let (file, d) = self.definition(self.instances[id].def);
         self.active.push(id);
         self.begin_function(id, file, d)?;
-        if std::env::var("DBG").is_ok() {
-            let args: Vec<_> = self.instances[id].args().map(|i| match self.args[i] { Arg::Data(t) => self.types.show(t), _ => "fn".into() }).collect();
-            eprintln!("FN {id} {} {:?} {args:?}", file.tokens.get(d.start()).map_or("", |t| t.text(file.source)), Derived::of(self.instances[id].def).is_some());
-        }
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
@@ -935,16 +931,6 @@ impl<'a, 's> Front<'a, 's> {
         }
         if self.valued {
             self.within(self.declared_errors(file, d, d.arity()), value)?;
-        }
-        if std::env::var("DBG").is_ok() {
-            let r = self.instances[id].result;
-            let a = self.types.root(value.1);
-            let b = self.types.root(r);
-            eprintln!(
-                "FIN {id} {a:x} {} / {b:x} {}",
-                self.types.show(a),
-                self.types.show(b)
-            );
         }
         self.finish_result(id, value)?;
         self.active.pop();

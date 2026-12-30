@@ -2,8 +2,8 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, NAT, NUM, Value};
 use crate::check::{
-    BOOL, BYTES, F64, FAILED, HOST, LONGS, RECORD, STATUS, STRIDE, TEXT, TEXTS, Ty, U8, U16, U32, U64,
-    integer, variable,
+    BOOL, BYTES, F64, FAILED, HOST, LONGS, RECORD, STATUS, STRIDE, TEXT, TEXTS, Ty, U8, U16, U32,
+    U64, integer, variable,
 };
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
@@ -495,9 +495,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn expected(&mut self, v: Value, ty: Ty) -> Option<Val> {
-        if std::env::var("DBG2").is_ok() { let (a,b)=(self.types.show(v.1), self.types.show(ty)); eprintln!("EXP {a} {b}"); }
         let (v, t) = self.like(v, ty)?;
-        if std::env::var("DBG2").is_ok() { eprintln!("LIKE {}", self.types.show(t)); }
         let t = self.settle(t, ty)?;
         self.types.unify(t, ty)?;
         Some(v)

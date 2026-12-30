@@ -11,8 +11,8 @@ use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
 use faun_syntax::ast::Arrow;
 use faun_syntax::lex::Kind::{
-    EffectIdent, Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, KwIs, LBrace, LParen, Le, Lt, Ne, RParen,
-    TypeIdent,
+    Bar, CallParen, Comma, Dot, EffectIdent, EqEq, Ge, Gt, Ident, KwIs, LBrace, LParen, Le, Lt, Ne,
+    RParen, TypeIdent,
 };
 
 impl Front<'_, '_> {
@@ -177,9 +177,7 @@ impl Front<'_, '_> {
 
     pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
         self.eat(Dot)?;
-        let name = self
-            .take(Ident)
-            .or_else(|| self.take(EffectIdent))?;
+        let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
         self.eat(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if entry.op == Some(Each) {

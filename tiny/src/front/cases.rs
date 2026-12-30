@@ -9,8 +9,8 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, BYTES, ERRORS, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64, integer,
-        variable,
+        BOOL, BYTES, ERRORS, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64,
+        integer, variable,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -877,12 +877,7 @@ impl<'a> Front<'a, '_> {
 
     /// The constructor of the set `wanted` in another file, if the name also means one
     /// of `found` here.
-    fn constructor_in_set(
-        &self,
-        name: &str,
-        found: Ty,
-        wanted: Ty,
-    ) -> Option<&'a Constructor<'a>> {
+    fn constructor_in_set(&self, name: &str, found: Ty, wanted: Ty) -> Option<&'a Constructor<'a>> {
         if wanted == found {
             return None;
         }

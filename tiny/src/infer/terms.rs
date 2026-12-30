@@ -281,11 +281,6 @@ impl<'a> Terms<'a> {
         }
         let found = self.join(a, b);
         if found.is_none() {
-            if std::env::var("DBG").is_ok() {
-                let sh = |s: &mut Self, t: T| if let Term::Record(..) | Term::Tags(..) = s.get(t) { let (r, e) = s.row(t); let n: Vec<_> = r.iter().map(|f| f.0).collect(); format!("{n:?} end {}", matches!(s.get(e), Term::Variable(..))) } else { format!("{:?}", s.get(t)) };
-                let (x, y) = (sh(self, a), sh(self, b));
-                eprintln!("MIS {x} / {y}");
-            }
             self.mismatch.get_or_insert((a, b));
         }
         found

@@ -73,10 +73,11 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a type is a record that has the names of these fields.
     fn has_names(&self, t: Ty, values: &[(&'a str, Value)]) -> bool {
-        let fields = self.home(t).and_then(|file| file.layouts().find(|l| l.0 == t));
+        let fields = self
+            .home(t)
+            .and_then(|file| file.layouts().find(|l| l.0 == t));
         fields.is_some_and(|(_, fields)| {
-            fields.len() == values.len()
-                && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
+            fields.len() == values.len() && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
         })
     }
 

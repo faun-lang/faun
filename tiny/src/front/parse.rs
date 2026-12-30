@@ -7,14 +7,14 @@ use super::{
 use crate::standard::{HOST_FIELDS, Op, lookup, ty};
 use crate::{
     check::{
-        BYTES, END_RECORD, ERRORS, F64, FAILED, HOST, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty, Types,
-        U8, U16, U32, U64, integer, variable,
+        BYTES, END_RECORD, ERRORS, F64, FAILED, HOST, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty,
+        Types, U8, U16, U32, U64, integer, variable,
     },
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
 use faun_syntax::lex::Kind::{
-    self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBrace, LBracket,
-    LParen, Minus, Number, Question, RParen, TypeIdent, Wild,
+    self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBrace,
+    LBracket, LParen, Minus, Number, Question, RParen, TypeIdent, Wild,
 };
 use faun_syntax::{
     ExpressionParser, Infix,
@@ -1261,7 +1261,8 @@ impl<'a> Front<'a, '_> {
     fn written_argument(&mut self, def: DefId, i: usize, next: u16) -> Option<Value> {
         let (file, d) = self.definition(def);
         let sig = file.signature(d);
-        let sig = sig.filter(|s| d.concrete() || matches!(s.args.get(i), Some(super::Type::Data(_))));
+        let sig =
+            sig.filter(|s| d.concrete() || matches!(s.args.get(i), Some(super::Type::Data(_))));
         let expected = sig.and_then(|s| self.resolve(&s, s.args[i], None, &mut vec![]));
         if self.kind() == TypeIdent && expected == Some(ERRORS) {
             let errors = self.declared_errors(file, d, i);
@@ -1335,7 +1336,10 @@ impl<'a> Front<'a, '_> {
             };
         }
         self.end_args()?;
-        if args.iter().any(|&a| matches!(a, Arg::Data(t) if variable(self.types.root(t)))) {
+        if args
+            .iter()
+            .any(|&a| matches!(a, Arg::Data(t) if variable(self.types.root(t))))
+        {
             self.parameter_types(def, args)?;
         }
         let value = self.dispatch(def, args, base, eager);

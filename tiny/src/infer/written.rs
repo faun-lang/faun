@@ -109,7 +109,8 @@ impl<'a> Infer<'a> {
         }
         let level = scope.level;
         let terms = &mut self.terms;
-        let taken = *(scope.taken).get_or_insert_with(|| terms.add(Term::Variable(level, Kind::Any)));
+        let taken =
+            *(scope.taken).get_or_insert_with(|| terms.add(Term::Variable(level, Kind::Any)));
         if !scope.open {
             return taken;
         }

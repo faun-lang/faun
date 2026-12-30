@@ -1028,9 +1028,10 @@ impl<'a> Index<'a> {
         if let Some(c) = known {
             return c.name;
         }
-        let known = earlier.all.iter().find(|t| {
-            is_written(t.0, name) && self.same_fields(&earlier.types, &t.1, &fields)
-        });
+        let known = earlier
+            .all
+            .iter()
+            .find(|t| is_written(t.0, name) && self.same_fields(&earlier.types, &t.1, &fields));
         if let Some(&(known, _)) = known {
             let shared = (name, ERRORS, known);
             if !self.prelude.constructors.contains(&shared) {
@@ -1069,7 +1070,10 @@ impl<'a> Index<'a> {
         if !taken(name) {
             return name;
         }
-        let start = name.as_ptr().addr().checked_sub(self.source.as_ptr().addr());
+        let start = name
+            .as_ptr()
+            .addr()
+            .checked_sub(self.source.as_ptr().addr());
         let Some(rest) = start.and_then(|start| self.source.get(start..)) else {
             return name;
         };
@@ -1641,20 +1645,6 @@ impl<'a> Index<'a> {
         let source = std::mem::replace(&mut self.source, text);
         let signed = self.sign(&mut d, &mut batch, sig);
         self.source = source;
-        if std::env::var("DBG").is_ok() {
-            for (t, f) in self.layouts() {
-                eprintln!("LAY {t:x} {f:x?}");
-            }
-        }
-        if std::env::var("DBG").is_ok() {
-            eprintln!(
-                "SIGNED {} {} {} {} {limit}",
-                signed.is_ok(),
-                d.signature,
-                self.record_base,
-                self.records.len()
-            );
-        }
         if self.record_base + narrow(self.records.len()) > limit {
             self.records.truncate(records);
         } else if signed.is_ok() && d.signature != u32::MAX {

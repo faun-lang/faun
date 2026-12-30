@@ -743,10 +743,17 @@ impl<'a> Index<'a> {
             return known;
         }
         let (unseen, plain) = (same.next().is_none(), self.is_plain(name));
-        if if fields.is_empty() { unseen || plain } else { unseen && !plain } {
+        if if fields.is_empty() {
+            unseen || plain
+        } else {
+            unseen && !plain
+        } {
             return name;
         }
-        let fields: Option<_> = fields.iter().map(|&t| self.schema(tree, t, ast::Run::default())).collect();
+        let fields: Option<_> = fields
+            .iter()
+            .map(|&t| self.schema(tree, t, ast::Run::default()))
+            .collect();
         fields.map_or(name, |fields| self.shared_error(name, fields))
     }
 
@@ -754,9 +761,7 @@ impl<'a> Index<'a> {
     pub(super) fn field_errors(&mut self, tree: &Tree, id: TypeId, (name, i): (&'a str, u32)) {
         let set = match named(self.source, tree[id]).map(|(n, a)| (n, &tree[a])) {
             Some((ty::RESULT, &[_, errors])) => self.error_set(tree, errors),
-            Some((name, [])) if self.errors.iter().any(|e| e.0 == name) => {
-                self.error_set(tree, id)
-            }
+            Some((name, [])) if self.errors.iter().any(|e| e.0 == name) => self.error_set(tree, id),
             None => self.error_set(tree, id),
             _ => None,
         };

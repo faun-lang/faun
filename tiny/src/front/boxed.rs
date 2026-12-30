@@ -14,7 +14,9 @@ use crate::{
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::{TAGS, ty},
 };
-use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBrace, LBracket, RBracket, RParen, TypeIdent};
+use faun_syntax::lex::Kind::{
+    CallParen, Comma, Dot, Ident, LBrace, LBracket, RBracket, RParen, TypeIdent,
+};
 use rustc_hash::FxHashSet;
 
 /// The place of an error that the library names, and whether reading the input can
@@ -293,7 +295,6 @@ impl<'a> Front<'a, '_> {
     /// A value for a place with the type `t`. A result can need a place for an error
     /// that is a value.
     pub(super) fn kept_as(&mut self, value: Value, t: Ty) -> Option<Value> {
-        if std::env::var("DBG2").is_ok() { let c = self.carried(t); let a = self.types.show(value.1); let b = self.types.show(t); eprintln!("KEPT {} {a} {b} {c:?}", self.valued); }
         if !self.valued || !self.is_result(value.1) || self.carried(t).is_none() {
             return Some(value);
         }
@@ -446,13 +447,7 @@ impl<'a> Front<'a, '_> {
 
     /// The value or the error in half of a result.
     pub(super) fn held(&mut self, (v, t): Value) -> Option<Value> {
-        if std::env::var("DBG").is_ok() {
-            eprintln!("HELD {}", self.types.show(t));
-        }
         let t = self.decide(t)?;
-        if std::env::var("DBG").is_ok() {
-            eprintln!("HELD2 {}", self.types.show(t));
-        }
         let Some(inner) = payload(self.types.layout(t)) else {
             // Its use can still decide what it holds.
             let inner = self.payload(t)?;
@@ -1006,7 +1001,6 @@ impl<'a> Front<'a, '_> {
     /// How many errors a value can be, if it can be `tag`.
     pub(super) fn errors_with(&mut self, value: Value, tag: &str) -> Option<usize> {
         let mut errors = self.union_errors(value)?;
-        if std::env::var("DBG").is_ok() { eprintln!("WITH {tag} {errors:x} set {:x?}", self.errors_of(value.0)); }
         if self.frame.file.in_library() {
             // The function that a library function takes doesn't have to fail this way.
             errors |= self.one_of(tag).unwrap_or(0);
@@ -1144,10 +1138,6 @@ impl<'a> Front<'a, '_> {
             self.union_errors((v, t))
         };
         if errors.is_some_and(|errors| errors & !declared != 0) {
-            if std::env::var("DBG").is_ok() {
-                let bits = |e: Errors| self.constructors(ERRORS).map(|c| c.name).filter(|n| self.one_of(n).is_some_and(|b| b & e != 0)).collect::<Vec<_>>();
-                eprintln!("WITHIN {:?} NOT IN {:?}", bits(errors.unwrap()), bits(declared));
-            }
             return self.types.fail("the signature has no such error");
         }
         Some(())
@@ -1167,9 +1157,6 @@ impl<'a> Front<'a, '_> {
         if let (Some(declared), Some(errors)) = (declared, errors)
             && errors & !declared != 0
         {
-            if std::env::var("DBG").is_ok() {
-                eprintln!("ONLY {:x?} {:x?} {:?}", declared, errors, self.named_errors());
-            }
             return self.types.fail("the signature has no such error");
         }
         Some(())
@@ -1418,7 +1405,8 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         }
         let mut named = self.named_errors().iter().chain(self.loose_errors());
-        let declared = library_tag(tag).is_some() || named.any(|t| t.1 == arity && is_written(t.0, tag));
+        let declared =
+            library_tag(tag).is_some() || named.any(|t| t.1 == arity && is_written(t.0, tag));
         declared.then_some(())?;
         // A comparison can use this error.
         let user = self.frame.file.origin.is_none();

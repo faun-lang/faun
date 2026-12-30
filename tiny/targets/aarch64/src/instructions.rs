@@ -2,8 +2,7 @@
 use super::{Code, DOUBLES, Exact, Loc, PRIMITIVE, System, WORDS};
 use crate::encode::{
     ADD, FRAME, HEAP, LINK, LOAD, LOAD_PAIR_BEFORE, MUL_HIGH_UNSIGNED, NOT_EQUAL, POP_PAIR,
-    PUSH_PAIR, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17,
-    ZERO,
+    PUSH_PAIR, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17, ZERO,
 };
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, Val};

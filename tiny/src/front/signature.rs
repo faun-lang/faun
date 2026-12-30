@@ -429,7 +429,9 @@ impl<'a> Front<'a, '_> {
             &[]
         };
         if !added.is_empty() {
-            failures = added.iter().try_fold(0, |all, tag| Some(all | self.one_written(tag)?));
+            failures = added
+                .iter()
+                .try_fold(0, |all, tag| Some(all | self.one_written(tag)?));
         }
         for (i, &ty) in range.zip(sig.args) {
             match (self.args[i], ty) {
@@ -597,12 +599,16 @@ impl<'a> Front<'a, '_> {
         {
             // The function that has the bound result came before.
             if either != self.types.root(bound) {
-                let before = sig.args.iter().zip(own).filter_map(|(&ty, &arg)| match (ty, arg) {
-                    (Type::Callback(start, n), Arg::Callback(def)) => {
-                        (sig.callback(start, n).1 == result).then_some(def)
-                    }
-                    _ => None,
-                });
+                let before = sig
+                    .args
+                    .iter()
+                    .zip(own)
+                    .filter_map(|(&ty, &arg)| match (ty, arg) {
+                        (Type::Callback(start, n), Arg::Callback(def)) => {
+                            (sig.callback(start, n).1 == result).then_some(def)
+                        }
+                        _ => None,
+                    });
                 let before: Vec<_> = before.take_while(|&d| d != def).collect();
                 self.kept.extend(before.into_iter().map(|d| (d, either)));
             }

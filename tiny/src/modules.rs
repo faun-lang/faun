@@ -149,11 +149,6 @@ impl<'a> Package<'a> {
         if !retry.mixed && !retry.errors {
             return result.map(|()| emitter);
         }
-        if std::env::var_os("DBG").is_some() {
-            if let Err(e) = &result {
-                eprintln!("FIRST {e:?}");
-            }
-        }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
         own[0].error_values |= retry.errors;
@@ -166,19 +161,6 @@ impl<'a> Package<'a> {
         }
         // The first error is about the program as it was written.
         if retried.is_err() {
-            if std::env::var("DBG").is_ok() {
-                if let Err(e) = &retried {
-                    eprintln!(
-                        "SECOND {:?} {:?}",
-                        e.message,
-                        e.labels.first().map(|l| (
-                            &l.location.path,
-                            l.location.line,
-                            l.location.column
-                        ))
-                    );
-                }
-            }
             result?;
         }
         retried.map(|()| emitter)
@@ -347,12 +329,15 @@ impl<'a> Package<'a> {
         let package = other.is_none().then_some(package);
         let path = self.paths[id].with_file_name(file);
         let paths = &mut self.paths;
-        paths.iter().position(|p| same_file(p, &path)).unwrap_or_else(|| {
-            let from = paths.len();
-            paths.push(path);
-            self.packages.push(package.unwrap_or(from));
-            from
-        })
+        paths
+            .iter()
+            .position(|p| same_file(p, &path))
+            .unwrap_or_else(|| {
+                let from = paths.len();
+                paths.push(path);
+                self.packages.push(package.unwrap_or(from));
+                from
+            })
     }
 
     fn link_library(
@@ -539,14 +524,6 @@ impl<'a> Package<'a> {
             scopes.push(scope);
         }
 
-        if std::env::var("DBGC").is_ok() {
-            for (i, s) in scopes.iter().enumerate().skip(first) {
-                eprintln!("RECS {:?} {:x} {:x?} shapes {:x?} gen {:x?}", self.paths[i - first], s.record_base, s.records, s.shapes, s.generics);
-                for c in &s.constructors {
-                    eprintln!("CON {:?} {} {:x} {:x?} {:?}", self.paths[i - first], c.name, c.ty, c.fields, s.sets.contains(&c.ty));
-                }
-            }
-        }
         for scope in &scopes[first..] {
             prelude.tags.add_written(scope.source, &scope.tokens);
         }
@@ -651,9 +628,6 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         let file = &mut files[*id];
         std::mem::swap(&mut file.prelude.records, &mut records);
         file.prelude.tags = tags;
-        if std::env::var("DBG").is_ok() {
-            eprintln!("SIG {text}");
-        }
         file.sign_inferred(*def, text, limit);
         tags = std::mem::take(&mut file.prelude.tags);
         file.share_errors(&mut tags);
