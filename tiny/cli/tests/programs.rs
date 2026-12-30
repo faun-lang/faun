@@ -110,7 +110,7 @@ impl Folder {
         Self(path)
     }
 
-    /// Compile a file in this directory, and give the path of the program.
+    /// Compile a file, and give the path of the program in this directory.
     fn compile(&self, source: &str) -> Check<Result<PathBuf, String>> {
         let compiler = env::var_os("COMPILER").map_or_else(
             || PathBuf::from(env!("CARGO_BIN_EXE_tiny-core")),
@@ -232,13 +232,7 @@ fn unescape(quoted: &str) -> Vec<u8> {
 fn program(path: &Path) -> Check {
     let text = fs::read_to_string(path)?;
     let folder = Folder::new();
-    for entry in fs::read_dir(path.parent().unwrap())? {
-        let file = entry?.path();
-        if file.extension().is_some_and(|e| e == "fn") {
-            fs::copy(&file, folder.0.join(file.file_name().unwrap()))?;
-        }
-    }
-    let image = folder.compile(path.file_name().unwrap().to_str().unwrap())??;
+    let image = folder.compile(fs::canonicalize(path)?.to_str().unwrap())??;
     let mut actual = String::new();
     for run in runs(&text) {
         let result = execute(&image, &run.args, &run.input)?;

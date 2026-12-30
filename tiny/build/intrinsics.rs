@@ -280,6 +280,7 @@ const RULES: &[(&str, &str, Option<&str>, &str)] = &[
     ("Host", "", Some("Println"), "f!(h,s) -> h.r_print!(\"${s}\\n\")"),
     ("Host", "", Some("RunStdin"), "f!(h,g) -> (a=h.r_args!() b=h.stdin.read_all!() h.r_exit!(serve_stdin!(h.stdout,h.stderr,b,a,g)))"),
     ("Host", "", Some("TryRunStdin"), "f!(h,g) -> (a=h.r_args!() b=h.stdin.read_all!() h.r_exit!(try_serve_stdin!(h.stdout,h.stderr,b,a,g)))"),
+    ("Host", "", Some("TryRun"), "f!(h,g) -> (args=h.r_args!() h.r_exit!(try_finish!(h.stdout,h.stderr,g({args}))))"),
     ("Host", "", Some("Run"), "f!(h,g) -> (args=h.r_args!() h.r_exit!(finish!(h.stdout,g({args}))))"),
     ("Str", "", Some("Size"), "f(Str(x)) -> x.r_size()"),
     ("Str", "", Some("Split"), "f(x,Str([])) -> [x]; f(Str(x),Str([y])) -> split_at_byte(x,y,[],[]); f(Str(x),Str([a,b,*t])) -> split_at_pair(x,a,b,t,[],[])"),

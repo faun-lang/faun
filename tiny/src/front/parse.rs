@@ -236,7 +236,7 @@ impl<'a> Front<'a, '_> {
                 }
                 let ends = matches!(
                     self.host_method(host),
-                    Some(Op::Exit | Op::Run | Op::RunStdin | Op::TryRunStdin)
+                    Some(Op::Exit | Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin)
                 );
                 if !ends {
                     self.statement(host, exits, &mut input)?;
@@ -247,7 +247,7 @@ impl<'a> Front<'a, '_> {
             (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
             let code = match method {
-                Op::Run | Op::RunStdin | Op::TryRunStdin => self.run_host(method)?,
+                Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin => self.run_host(method)?,
                 Op::Exit => self.exit_code()?,
                 _ => return None,
             };
@@ -847,14 +847,23 @@ impl<'a> Front<'a, '_> {
         Some((self.ssa.binary(Bin::Sub, zero, v, INT), INT))
     }
 
+    /// Whether `args` means the arguments of the program here.
+    fn reads_arguments(&self) -> bool {
+        self.frame.id == 0 && self.frame.host.is_none() && self.binding("args").is_none()
+    }
+
     fn arguments(&mut self, next: u16) -> Option<Value> {
-        match self.method(ty::LIST)? {
-            Op::Get => self.argument_at(next),
-            Op::Size => {
+        match self.peek_method(ty::LIST) {
+            Some(Op::Get) => {
+                self.method(ty::LIST)?;
+                self.argument_at(next)
+            }
+            Some(Op::Size) => {
+                self.method(ty::LIST)?;
                 self.eat(RParen)?;
                 Some((self.ssa.bind(Inst::Argc, U64), NAT))
             }
-            _ => None,
+            _ => Some(self.all_arguments()),
         }
     }
 
@@ -871,7 +880,7 @@ impl<'a> Front<'a, '_> {
 
     fn name(&mut self, next: u16) -> Option<Value> {
         let name = self.take(Ident)?;
-        if self.frame.id == 0 && name == "args" && self.frame.host.is_none() {
+        if name == "args" && self.reads_arguments() {
             return self.arguments(next);
         }
         if self.frame.host == Some(name) {

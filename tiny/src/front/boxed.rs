@@ -539,6 +539,24 @@ impl<'a> Front<'a, '_> {
         Some((-2 - i64::from(narrow(i)), read))
     }
 
+    /// The number and name of each error that a result can have, if they are known
+    /// and none has fields.
+    pub(super) fn error_names(&self, code: Val) -> Option<Vec<(i64, &'a str)>> {
+        let mut errors = self.errors_of(code)?;
+        let mut names = Vec::new();
+        while errors != 0 {
+            let i = wide(errors.trailing_zeros()).checked_sub(1)?;
+            errors &= errors - 1;
+            let (name, fields) = match TAGS.get(i) {
+                Some(tag) => (tag.0, 0),
+                None => *self.error_sets().flatten().nth(i - TAGS.len())?,
+            };
+            (fields == 0).then_some(())?;
+            names.push((-2 - i64::from(narrow(i)), name));
+        }
+        Some(names)
+    }
+
     /// The error that the library calls `tag`.
     pub(super) fn known_error(&mut self, tag: &str) -> Value {
         self.numbered_error(self.error_code(tag))
