@@ -1,5 +1,5 @@
 //! Read the types in signatures and declarations, and write inferred ones.
-use super::terms::{GENERIC, Head, Kind, List, T, Term, Terms};
+use super::terms::{GENERIC, Head, Kind, List, T, Term, Terms, UNKNOWN};
 use super::{Constraint, Infer, Named, Scheme};
 use crate::{
     ssa::narrow,
@@ -65,7 +65,17 @@ impl<'a> Infer<'a> {
             ast::Type::Named {
                 name, arguments, ..
             } => {
-                let args = list(self, scope, &tree[arguments])?;
+                let mut args = list(self, scope, &tree[arguments])?;
+                let name_text = name.text(scope.source);
+                if scope.open
+                    && scope.file.is_none()
+                    && name_text == ty::RESULT
+                    && let Some(&error) = tree[arguments].get(1)
+                    && matches!(tree[error], ast::Type::Hole { .. })
+                {
+                    let none = self.terms.list(&[]);
+                    args[1] = self.terms.tags(&[(UNKNOWN, none)], args[1]);
+                }
                 return self.named_type(scope, name.text(scope.source), &args);
             }
             ast::Type::Function {
@@ -522,6 +532,10 @@ impl<'a> Writer<'_, 'a> {
         let infer = self.infer;
         let (tags, rest) = infer.terms.row(t);
         (rest == Terms::CLOSED || infer.terms.variable(rest)?.0 != GENERIC).then_some(())?;
+        if tags.iter().any(|t| t.0 == UNKNOWN) {
+            self.text.push('_');
+            return Some(());
+        }
         if let Some(name) = self.set(t, errors) {
             self.text.push_str(&name);
             return Some(());

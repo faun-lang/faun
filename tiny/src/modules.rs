@@ -612,10 +612,12 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         let (before, rest) = files.split_at_mut(id);
         rest[0].adopt(&before[from], name, local);
     }
-    // The same fields are the same type in every file.
+    // The same fields are the same type in every file, and in the library.
     let shares = files.len() > 1;
-    let records = files.iter().filter(|_| shares);
-    let mut records: Vec<_> = records.flat_map(Index::shared_records).collect();
+    let mut records = files[0].prelude.records.clone();
+    if shares {
+        records.extend(files.iter().flat_map(Index::shared_records));
+    }
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
     for (id, def, text) in &signatures.all {
         let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);

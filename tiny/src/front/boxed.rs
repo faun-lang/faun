@@ -926,7 +926,11 @@ impl<'a> Front<'a, '_> {
 
     /// How many errors a value can be, if it can be `tag`.
     pub(super) fn errors_with(&mut self, value: Value, tag: &str) -> Option<usize> {
-        let errors = self.union_errors(value)?;
+        let mut errors = self.union_errors(value)?;
+        if self.frame.file.in_library() {
+            // The function that a library function takes doesn't have to fail this way.
+            errors |= self.one_of(tag).unwrap_or(0);
+        }
         if self.one_of(tag).is_none_or(|e| errors & e == 0) {
             return self.types.fail(format!("this result has no error {tag}"));
         }
@@ -942,6 +946,12 @@ impl<'a> Front<'a, '_> {
                 .fail("the errors of this result need a signature");
         };
         let all = errors;
+        let mut union = self.types.root(union);
+        if variable(union) {
+            let known = self.frame.file.union.unwrap_or(ERRORS);
+            self.types.unify(union, known)?;
+            union = known;
+        }
         let mut value = None;
         while errors != 0 {
             let number = -1 - i64::from(errors.trailing_zeros());
