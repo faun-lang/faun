@@ -181,7 +181,7 @@ impl Loops {
         // List construction can change the length. Keep comparisons next to
         // their branches so that those can use the flags.
         match inst {
-            Inst::Num(_) => {}
+            Inst::Num(_) | Inst::Global(_) => {}
             Inst::Length(x) if !self.written.contains(&x) => {}
             Inst::Binary(op, ..) if !op.compares() => {}
             _ => return here,
