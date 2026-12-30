@@ -839,6 +839,19 @@ impl<'a> Infer<'a> {
         self.method_of(of, name, args)
     }
 
+    /// The errors of a declared set, to which what a function returns can add others.
+    fn more_errors(&mut self, error: T) -> T {
+        let Term::Tags(..) = self.terms.get(error) else {
+            return error;
+        };
+        let (tags, rest) = self.terms.row(error);
+        if self.body.signed || rest != Terms::CLOSED || tags.is_empty() {
+            return error;
+        }
+        let rest = self.fresh();
+        self.terms.tags(&tags, rest)
+    }
+
     /// The value in `r?`. The body returns the error.
     fn attempt(&mut self, value: ExprId) -> T {
         let t = self.expr(value);
@@ -849,6 +862,7 @@ impl<'a> Infer<'a> {
             // What the methods of the arguments return can decide the error.
             self.solve();
         }
+        let error = self.more_errors(error);
         let other = self.fresh();
         let returned = self.library(ty::RESULT, &[other, error]);
         self.flow(returned, self.body.result);
