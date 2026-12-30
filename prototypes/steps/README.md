@@ -61,6 +61,11 @@ The existing hosts use `Consumes` and `Waits` in place of the names `close!`, `r
 
 ## Open
 
+- `start!` always runs `main!` in the loop, so a program that only prints has the whole
+  loop in it and opens an `epoll`. It should compile to plain blocking calls. The functions
+  as written are kept beside their copies, so that needs a blocking form of each request,
+  and a way for `start!` to give both versions. The compiler would keep the loop only where
+  `main!` can reach a request without a blocking form, such as `run_both!`.
 - A driver can drop the rest of a task, or resume it twice. `Consumes(Rest(answer))` on
   `resume_task!` should rule that out, but the checker then rejects this loop, which keeps
   tasks in maps and lists.
