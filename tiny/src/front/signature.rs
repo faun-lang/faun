@@ -566,12 +566,12 @@ impl<'a> Front<'a, '_> {
                 && let Some(types) = self.few_members(ty)
                 && self.instances[id].count > 0
             {
-                self.aggregates.entry(id).or_default().output = Some(types[0]);
+                self.tuple_calls.entry(id).or_default().output = Some(types[0]);
             }
             self.types.unify(result, ty)?;
         }
-        if self.separates(id, sig) {
-            self.aggregates.entry(id).or_default().fields = true;
+        if self.takes_tuples(id, sig) {
+            self.tuple_calls.entry(id).or_default().inputs = true;
         }
         (open || matches!(sig.result, Type::Data(_) | Type::Never)).then_some(())
     }

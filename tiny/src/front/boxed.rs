@@ -166,19 +166,18 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a function takes the members of a tuple apart, because its signature
     /// has one and nothing can still change the types of its arguments.
-    pub(super) fn separates(&mut self, id: usize, sig: &Signature<'_>) -> bool {
+    pub(super) fn takes_tuples(&mut self, id: usize, sig: &Signature<'_>) -> bool {
         let args = self.instances[id].args();
         let mut written = args.clone().zip(sig.args);
         let any = written.any(|(i, t)| {
-            matches!(t, Type::Applied(..))
-                && matches!({ self.args[i] }, Arg::Data(t) if self.few_members(t).is_some())
+            matches!(t, Type::Applied(..)) && self.tuple_argument(self.args[i]).is_some()
         });
         any && !args
             .into_iter()
             .any(|i| matches!({ self.args[i] }, Arg::Data(t) if self.unknown(t)))
     }
 
-    pub(super) fn separate(&mut self, arg: Arg) -> Option<Few<Ty>> {
+    pub(super) fn tuple_argument(&mut self, arg: Arg) -> Option<Few<Ty>> {
         let Arg::Data(t) = arg else {
             return None;
         };
@@ -190,6 +189,28 @@ impl<'a> Front<'a, '_> {
         let t = self.types.root(t);
         let n = self.width(t).filter(|n| t <= LAST && matches!(n, 2..=3))?;
         (0..n).map(|i| self.types.given(t, i)).collect()
+    }
+
+    /// Replace tuple arguments with their members, leaving captures alone.
+    pub(super) fn pass_members(&mut self, id: usize, base: usize) -> Option<()> {
+        let packed = self.inputs.split_off(base);
+        let mut rest = packed.into_iter();
+        for i in self.instances[id].args() {
+            let arg = self.args[i];
+            let Some(types) = self.tuple_argument(arg) else {
+                let slots = self.slots(arg);
+                self.inputs.extend(rest.by_ref().take(slots));
+                continue;
+            };
+            let v = rest.next()?;
+            for (j, &ty) in types.iter().enumerate() {
+                let field = self.ssa.field(v, j, ty);
+                self.inputs.push(field);
+            }
+        }
+        // What the function itself captures follows its arguments.
+        self.inputs.extend(rest);
+        Some(())
     }
 
     /// Read every member of a tuple.
@@ -1481,7 +1502,11 @@ impl Front<'_, '_> {
         let expected = self.types.root(instance.result);
         let value = self.with_fields_kept(value, expected)?;
         let value = self.like(value, expected)?;
-        if self.aggregates.get(&id).is_some_and(|a| a.output.is_some()) {
+        if self
+            .tuple_calls
+            .get(&id)
+            .is_some_and(|a| a.output.is_some())
+        {
             let value = self.typed_as(value, expected)?;
             self.types.unify(value.1, expected)?;
             let members = self.members_of(value)?;

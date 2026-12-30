@@ -113,7 +113,11 @@ impl<'a> Front<'a, '_> {
     /// One that arrives in several registers takes a slot for each.
     pub(super) fn incoming(&mut self, i: usize, arg: Arg, slot: &mut Val) -> Option<Val> {
         let mut v = *slot;
-        let types = self.frame.fields.then(|| self.separate(arg)).flatten();
+        let types = self
+            .frame
+            .split_tuples
+            .then(|| self.tuple_argument(arg))
+            .flatten();
         *slot = v + types
             .as_ref()
             .map_or_else(|| self.slots(arg), |types| types.len());
@@ -532,15 +536,6 @@ impl<'a> Front<'a, '_> {
         let errors = self.either_errors(a, b);
         let a = if a.1 == FAILED { (a.0, b.1) } else { a };
         let ty = self.types.common(b.1, a.1)?;
-        if matches!(ty, RECORD..=END_RECORD)
-            && let (Some(x), Some(y)) = (self.ssa.fields(a.0), self.ssa.fields(b.0))
-            && let Some(fields) = self.flat_record(ty)
-        {
-            let result =
-                self.ssa
-                    .join_record(test, (yes, x), (no, y), fields.iter().map(|f| f.1), ty);
-            return Some((result, ty));
-        }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         self.set_own_errors((id, ty), errors);
         if self.types.item(ty).is_some() {
@@ -1363,7 +1358,7 @@ impl<'a> Front<'a, '_> {
             && self.early(id)
         {
             self.force(id)?;
-            let output = self.aggregates.get(&id).and_then(|a| a.output);
+            let output = self.tuple_calls.get(&id).and_then(|a| a.output);
             let t = self.types.root(value.1);
             return self.call_result(value.0, t, output);
         }
@@ -1502,10 +1497,10 @@ impl<'a> Front<'a, '_> {
 
     fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
         self.resolve_callee(id, t)?;
-        let call = self.aggregates.get(&id);
+        let call = self.tuple_calls.get(&id);
         let output = call.and_then(|a| a.output);
-        if call.is_some_and(|a| a.fields) {
-            self.pass_fields(id, base)?;
+        if call.is_some_and(|a| a.inputs) {
+            self.pass_members(id, base)?;
         }
         let t = self.types.root(t);
         let pure = crate::check::scalar(t) && !self.effects();

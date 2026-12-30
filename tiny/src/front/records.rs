@@ -464,26 +464,6 @@ impl<'a> Front<'a, '_> {
             ty,
         ))
     }
-    pub(super) fn pass_fields(&mut self, id: usize, base: usize) -> Option<()> {
-        let packed = self.inputs.split_off(base);
-        let mut rest = packed.into_iter();
-        for i in self.instances[id].args() {
-            let arg = self.args[i];
-            let Some(types) = self.separate(arg) else {
-                let slots = self.slots(arg);
-                self.inputs.extend(rest.by_ref().take(slots));
-                continue;
-            };
-            let v = rest.next()?;
-            for (j, &ty) in types.iter().enumerate() {
-                let field = self.ssa.field(v, j, ty);
-                self.inputs.push(field);
-            }
-        }
-        // What the function itself captures follows its arguments.
-        self.inputs.extend(rest);
-        Some(())
-    }
 
     pub(super) fn flat_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
         matches!(t, RECORD..=END_RECORD).then_some(())?;

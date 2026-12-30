@@ -140,6 +140,14 @@ impl Shapes {
         }
     }
 
+    /// Jumps to a block, from the last one back to the first.
+    fn jumps(&self, i: usize) -> impl Iterator<Item = usize> + Clone {
+        std::iter::successors(Some(self.incoming[i].0), |&j| {
+            let prev = self.incoming[j].1;
+            (prev != usize::MAX).then_some(prev)
+        })
+    }
+
     /// Expect to take apart the parameters in `moves`, and no other value.
     fn reset(&mut self, f: Body<'_>, results: usize) {
         let count = f.repr.len() + results;
@@ -246,9 +254,8 @@ impl Shapes {
         }
     }
 
-    /// A branch that returns a parameter needs the whole record there.
-    /// A recursive step that builds one gives its width. Require all fields
-    /// since we may have read only some of them.
+    /// A parameter passed to a join or return needs every field, in order.
+    /// A recursive step that builds a record gives its full layout.
     fn complete(&self, x: Val) -> bool {
         let Shape::Fields(layout) = self.values[x.index()] else {
             return false;
@@ -419,10 +426,7 @@ impl Writer {
         if last >= i || shapes.incoming[last].1 >= i {
             return;
         }
-        let jumps = std::iter::successors(Some(last), |&j| {
-            let prev = shapes.incoming[j].1;
-            (prev < i).then_some(prev)
-        });
+        let jumps = shapes.jumps(i);
         let f = &mut self.ssa;
         let args = |j: usize| {
             let End::Jump(_, args) = f.blocks[j].end else {

@@ -131,14 +131,11 @@ impl<'a> Front<'a, '_> {
                 }
             }));
         }
-        let types = self.field_types(ty)?;
         let yes = self.ssa.start();
         let other = self.fields_of((fallback, ty))?;
-        let yes = (yes, self.ssa.fields(other)?);
         let no = self.ssa.start();
         let x = self.read_item(list, at, ty)?;
-        let no = (no, self.ssa.fields(x)?);
-        Some(self.ssa.join_record(missing, yes, no, types, ty))
+        Some(self.ssa.join(missing, (yes, [other]), (no, [x]), [ty]))
     }
 
     fn index(&mut self, next: u16) -> Option<Val> {

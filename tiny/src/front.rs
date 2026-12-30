@@ -75,8 +75,8 @@ enum Length {
 
 // A signature can split tuple arguments and results into separate registers.
 #[derive(Default)]
-struct Aggregate {
-    fields: bool,
+struct TupleCall {
+    inputs: bool,
     /// The type of the first field, if each field of the result has a register.
     output: Option<Ty>,
 }
@@ -151,7 +151,7 @@ struct Frame<'a> {
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
-    fields: bool,                            // tuples arrive one field at a time
+    split_tuples: bool,
     inline: Option<faun_syntax::ast::Arrow>, // the innermost callback
     pending: bool,                           // a callee still has unresolved dependencies
     /// Whether the function can have effects.
@@ -176,7 +176,7 @@ impl<'a> Frame<'a> {
             certain: false,
             inline: None,
             pending: false,
-            fields: false,
+            split_tuples: false,
         }
     }
 }
@@ -251,7 +251,7 @@ struct Front<'a, 's> {
     environment: Vec<(&'a str, Arg)>,
     /// The members of the tuples that the functions being checked make.
     members: Vec<Value>,
-    aggregates: FxHashMap<usize, Aggregate>,
+    tuple_calls: FxHashMap<usize, TupleCall>,
     lists: FxHashMap<Val, ListFacts>,
     ssa: Builder,
     /// Builders to use again, so that they keep their buffers.
@@ -395,7 +395,7 @@ impl<'a, 's> Front<'a, 's> {
             closures: FxHashMap::default(),
             environment: vec![],
             members: vec![],
-            aggregates: FxHashMap::default(),
+            tuple_calls: FxHashMap::default(),
             lists: FxHashMap::default(),
             ssa: Builder::default(),
             spare: vec![],
@@ -854,11 +854,11 @@ impl<'a, 's> Front<'a, 's> {
         let constant = d.arity() == 0 && file.tokens[d.start() + 1].kind == Kind::Eq;
         self.ssa.begin(constant);
         let def = inst.def;
-        let split = self.aggregates.get(&id).is_some_and(|a| a.fields);
+        let split = self.tuple_calls.get(&id).is_some_and(|a| a.inputs);
         self.lists.clear();
         for i in inst.args() {
             let arg = self.args[i];
-            if split && let Some(types) = self.separate(arg) {
+            if split && let Some(types) = self.tuple_argument(arg) {
                 for &ty in &*types {
                     self.ssa.value(ty);
                 }
@@ -882,7 +882,7 @@ impl<'a, 's> Front<'a, 's> {
             Kind::EffectIdent | Kind::Bar | Kind::Dot
         );
         self.frame.outer = self.locals.len();
-        self.frame.fields = split;
+        self.frame.split_tuples = split;
         self.frame.known = self.known.len();
         Some(())
     }

@@ -7,7 +7,6 @@ use crate::{
         BOOL, END_RECORDS, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED, RECORDS, SMALL,
         STRIDE, Ty, Types, U64, numerals, payload,
     },
-    index::MAX_FIELDS,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 use std::iter::once;
@@ -731,44 +730,6 @@ impl Builder {
             self.value(ty);
         }
         debug_assert_eq!(a.len(), self.ssa.repr.len() - result.index());
-        self.join_args(test, (yes, a), (no, b));
-        result
-    }
-
-    pub(crate) fn join_record(
-        &mut self,
-        test: Val,
-        (yes, a): (BlockId, Args),
-        (no, b): (BlockId, Args),
-        types: impl IntoIterator<Item = Ty>,
-        ty: Ty,
-    ) -> Val {
-        let mut result = [Val::NONE; MAX_FIELDS];
-        let mut left = result;
-        let mut right = result;
-        let mut count = 0;
-        for (i, t) in types.into_iter().enumerate() {
-            let x = self.ssa.args(a)[i];
-            let y = self.ssa.args(b)[i];
-            result[i] = if x == y {
-                x
-            } else {
-                left[count] = x;
-                right[count] = y;
-                count += 1;
-                self.value(t)
-            };
-        }
-        let width = a.len();
-        // A record can supply several jumps. Each needs its own operands
-        // because moving instructions out of loops renumbers them in place.
-        let a = self.ssa.arguments(left[..count].iter().copied());
-        let b = self.ssa.arguments(right[..count].iter().copied());
-        self.join_args(test, (yes, a), (no, b));
-        self.record(result[..width].iter().copied(), ty)
-    }
-
-    fn join_args(&mut self, test: Val, (yes, a): (BlockId, Args), (no, b): (BlockId, Args)) {
         let right = self.ssa.blocks.len() - 1;
         debug_assert_eq!(a.len(), b.len());
         let join = self.open_block(narrow(a.len()));
@@ -778,6 +739,7 @@ impl Builder {
         let left = no.index() - 1;
         self.ssa.blocks[left].end = End::Jump(join, a);
         self.ssa.blocks[right].end = End::Jump(join, b);
+        result
     }
 
     /// The block that the next instruction goes to.
