@@ -1155,14 +1155,14 @@ main!(h) -> (
 
 #[test]
 fn an_update_ends_a_borrow() {
-    // `path` moves out of the record while the loop still reads `delta`.
-    let text = "Closure = {path: List(Nat), delta: List(Nat)}
+    // The unread flag keeps the record whole. The loop takes `path` but still reads `delta`.
+    let text = "Closure = {path: List(Nat), delta: List(Nat), initial: Bool}
 grow : (Closure, Nat) -> Closure
 grow(c, n) -> if n == 0 then c else (
   grown = c.delta.fold(c.path, |path, x| path.append(x))
-  grow({path: grown, delta: [n]}, n - 1)
+  grow({path: grown, delta: [n], initial: False}, n - 1)
 )
-main!(h) -> h.exit!(U8.wrap(grow({path: [1], delta: [2]}, h.args!().size()).path.size()))";
+main!(h) -> h.exit!(U8.wrap(grow({path: [1], delta: [2], initial: True}, h.args!().size()).path.size()))";
     let program = build("main.fn", text).unwrap();
     let grow = &program.functions[&1];
     program.function(grow).unwrap();
