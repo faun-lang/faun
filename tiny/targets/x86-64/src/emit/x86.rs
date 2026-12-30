@@ -4,11 +4,15 @@
 use super::{Code, homes::Loc, narrow, wide};
 
 pub(super) const RAX: u8 = 0;
+pub(super) const RCX: u8 = 1;
 pub(super) const RDX: u8 = 2;
 pub(super) const RSP: u8 = 4;
 pub(super) const RBP: u8 = 5;
 pub(super) const R14: u8 = 14;
 pub(super) const R15: u8 = 15;
+/// The prefixes for operations on 64 and 32 bits.
+pub(super) const QUAD: u8 = 0x48;
+pub(super) const HALF: u8 = 0x40;
 pub(super) const LOAD: u16 = 0x8b;
 pub(super) const STORE: u16 = 0x89;
 pub(super) const LEA: u16 = 0x8d;
@@ -45,6 +49,11 @@ impl Image {
             bytes: vec![0; size],
             start: size,
         }
+    }
+
+    /// Remove everything before a position.
+    pub(super) const fn truncate(&mut self, position: usize) {
+        self.start = self.bytes.len() - position;
     }
 
     pub(super) const fn position(&self) -> usize {
@@ -116,14 +125,21 @@ impl Code {
 
     #[inline]
     pub(super) fn op(&mut self, opcode: u16, reg: u8, rm: Rm) {
+        self.sized(QUAD, opcode, reg, rm);
+    }
+
+    /// An operation on 64 bits if `rex` is `QUAD`, or on 32 bits with `HALF`,
+    /// which clears the other half of the register.
+    #[inline]
+    pub(super) fn sized(&mut self, rex: u8, opcode: u16, reg: u8, rm: Rm) {
         if let Rm::Reg(r) = rm
             && let Ok(opcode) = u8::try_from(opcode)
         {
-            let (rex, modrm) = (0x48 | reg >> 3 << 2 | r >> 3, 0xc0 | (reg & 7) << 3 | r & 7);
+            let (rex, modrm) = (rex | reg >> 3 << 2 | r >> 3, 0xc0 | (reg & 7) << 3 | r & 7);
             let word = u32::from_le_bytes([rex, opcode, modrm, 0]);
             return self.out.word(word.into(), 3);
         }
-        self.encode(0x48, opcode, reg, rm);
+        self.encode(rex, opcode, reg, rm);
     }
 
     /// `prefix` is 0x66 for ucomisd and movq and 0xf2 for arithmetic.
@@ -194,14 +210,18 @@ impl Code {
 
     /// The immediate forms of add 0, or 1, and 4, sub 5, xor 6 and cmp 7.
     pub(super) fn group(&mut self, extension: u8, rm: Rm, n: i32) {
+        self.sized_group(QUAD, extension, rm, n);
+    }
+
+    pub(super) fn sized_group(&mut self, rex: u8, extension: u8, rm: Rm, n: i32) {
         let short = i8::try_from(n).is_ok();
         if let (true, Rm::Reg(r)) = (short, rm) {
             let [n, ..] = n.to_le_bytes();
-            let bytes = [0x48 | r >> 3, 0x83, 0xc0 | extension << 3 | r & 7, n];
+            let bytes = [rex | r >> 3, 0x83, 0xc0 | extension << 3 | r & 7, n];
             return self.out.word(u32::from_le_bytes(bytes).into(), 4);
         }
         self.immediate(n);
-        self.op(if short { 0x83 } else { 0x81 }, extension, rm);
+        self.sized(rex, if short { 0x83 } else { 0x81 }, extension, rm);
     }
 
     /// One byte if the number fits, or four.

@@ -292,7 +292,8 @@ impl Code {
     // The page of a constant. The next instruction has the offset in it.
     fn data_address(&mut self, r: u8, offset: usize) {
         self.put(0x9000_0000 | bits(r));
-        self.pages.push((narrow(self.position()), narrow(offset)));
+        self.literals
+            .push((narrow(self.position()), narrow(offset)));
     }
 
     /// Jump to code that is already written, if the condition holds.

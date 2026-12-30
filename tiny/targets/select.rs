@@ -9,6 +9,9 @@ use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
+/// A function with more values than this often keeps some in a frame.
+const LARGE: usize = 64;
+
 /// A call after the function, reached when the inline operation fails.
 pub(super) struct Slow {
     callee: Callee,
@@ -33,9 +36,14 @@ impl Emitter for Code {
         if f.constant {
             self.constants.push(id);
         }
-        // No value can spill if every value can have its own register.
-        self.frame = f.arity() > ARGS || f.repr.len() > REGS.len() || f.framed;
-        self.body(f);
+        // Assume that every value gets a register until one doesn't.
+        self.frame = f.arity() > ARGS || f.framed || f.repr.len() > LARGE;
+        let start = self.mark();
+        if !self.body(f) {
+            self.rewind(start);
+            self.frame = true;
+            self.body(f);
+        }
         self.functions[id] = (narrow(self.position()), self.homes.written);
         self.slow_paths();
     }
@@ -46,9 +54,9 @@ impl Emitter for Code {
 }
 
 /// Instructions and the values they define.
-pub(super) type Insts<'a> = &'a [(Val, Inst)];
+pub(crate) type Insts<'a> = &'a [(Val, Inst)];
 
-fn field(index: usize) -> i32 {
+pub(super) fn field(index: usize) -> i32 {
     8 + 8 * i32::try_from(index).unwrap()
 }
 
@@ -96,15 +104,34 @@ impl Code {
         }
     }
 
+    /// Find homes for the operands of arithmetic. `plain` arithmetic can't fail.
+    fn operands(&mut self, op: Bin, [a, b]: [Val; 2], result: Val, plain: bool) {
+        self.homes.after = self.homes.live;
+        let home = self.homes.loc(result);
+        let mut near = home.register().unwrap_or(0);
+        // The slow path of exact arithmetic reads both operands after the
+        // result is there.
+        let apart = !plain && self.homes.ty(result).exact() && op != Bin::To && !op.compares();
+        if apart {
+            self.homes.occupy(home);
+            near = 0;
+        }
+        self.homes.read(a, near);
+        let shift = matches!(op, Bin::Shl | Bin::Shr);
+        self.homes.read(b, if shift { super::AMOUNT } else { 0 });
+        if apart {
+            self.homes.release(home);
+        }
+    }
+
     fn arithmetic(&mut self, op: Bin, a: Val, b: Val, result: Val, before: Insts<'_>) {
         let home = self.homes.loc(result);
-        self.homes.read(a, home.register().unwrap_or(0));
-        self.homes.read(b, 0);
         // Numbers that can't be large are like machine words, except that
         // subtracting naturals stops at zero.
         let plain = [a, b, result].iter().all(|&v| self.homes.small(v))
             && !matches!(op, Bin::Shl | Bin::Shr)
             && (op, self.homes.ty(result)) != (Bin::Sub, Repr::NAT);
+        self.operands(op, [a, b], result, plain);
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),
             Bin::To if self.homes.ty(a).exact() && self.homes.ty(result).exact() => {
@@ -216,13 +243,17 @@ impl Code {
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
         self.homes.read(base, 0);
         let from = Self::memory_at(self.input(base, RESULT), offset);
-        let size = if self.homes.ty(value) == Repr::HALF {
+        self.load(self.homes.loc(value), from, self.width(value));
+        self.fetch(base, RESULT);
+    }
+
+    /// How many bytes a field takes.
+    pub(super) fn width(&self, field: Val) -> u8 {
+        if self.homes.ty(field) == Repr::HALF {
             4
         } else {
             8
-        };
-        self.load(self.homes.loc(value), from, size);
-        self.fetch(base, RESULT);
+        }
     }
 
     fn record(&mut self, fields: &[Val], v: Val) {
@@ -335,7 +366,8 @@ impl Code {
     /// The registers to save around a call. Moving an argument into place changes
     /// a register too, unless the argument already lives there.
     fn around(&mut self, callee: Callee, args: &[Val], constants: Constants) -> Mask {
-        let mut changed = self.changes(callee);
+        let own = callee.0 == self.caller;
+        let mut changed = if own { 0 } else { self.changes(callee) };
         let native = callee.routine().is_none();
         for (i, &x) in args.iter().enumerate().take(ARGS) {
             let to = argument(i, native && self.homes.double(x));
@@ -346,7 +378,9 @@ impl Code {
         for i in 0..constants.iter().flatten().count() {
             changed |= 1 << REGS[args.len() + i];
         }
-        self.saved(changed)
+        let saved = self.saved(changed);
+        // What it changes itself is only known at its start.
+        if own { self.homes.live | saved } else { saved }
     }
 
     fn arguments(&mut self, args: &[Val], callee: Callee, constants: Constants) {
@@ -367,12 +401,19 @@ impl Code {
     }
 
     // Return, or replace a call by a jump. Give back the code that comes before.
-    pub(super) fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
+    pub(super) fn leave<'a>(
+        &mut self,
+        f: &'a Ssa,
+        start: usize,
+        code: Insts<'a>,
+        results: &[Val],
+    ) -> Insts<'a> {
         let call = tail(f, code, results);
-        if let Some((before, call, args)) = call
-            && self.tail_call(call.1, args, f.constants(call))
-        {
-            return before;
+        if let Some((before, call, args)) = call {
+            self.homes.reach(start + before.len());
+            if self.tail_call(call.1, args, f.constants(call)) {
+                return before;
+            }
         }
         self.ret();
         self.drop_frame();

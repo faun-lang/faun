@@ -915,11 +915,13 @@ patching.
 Both targets share the [block walk](targets/flow.rs),
 [instruction selector](targets/select.rs) and
 [register allocator](targets/homes.rs). The first use it meets is the last to run, so it takes a free register there and
-frees it at the definition. A pure instruction whose result nobody has
-used yet is skipped. When no register is free the value gets a stack slot.
-The emitter decides once before writing the function whether it needs
-a frame. It reserves one for loops, stack arguments and bodies with
-more values than available general registers.
+frees it at the definition. It prefers a register that no call changes
+between the definition and the use. After that it takes one that the function
+already changes, or one that callers expect every call to change. A pure
+instruction whose result nobody has used yet is skipped. When no register is
+free the value gets a stack slot. The emitter writes most functions without a
+frame, and starts again with one if a value gets a slot. A function with stack
+arguments or more than 64 values has a frame from the start.
 At the end of a loop one backward scan of its blocks finds homes for
 the values it reads from outside. Eight registers of each class stay
 free for values that the loop computes. Once only those are left the
@@ -931,8 +933,8 @@ every step.
 Faun calls pass the first six words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
-Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the live
-registers that the callee can change. The emitter notes which registers
+Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the
+registers that the callee can change if the path after the call reads them. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.
 An argument that already is in its register doesn't count, unless the callee uses
 the register again. Each helper has its own list of registers too. The build

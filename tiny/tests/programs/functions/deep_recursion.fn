@@ -4,6 +4,6 @@ ones(n) -> if n == 0 then 0 else ones(n - 1) * 2 + 1
 
 main!(host) -> (
   host.println!("${ones(10)}")
-  host.println!("${ones(10000000) % 7}")
+  host.println!("${ones(100000000) % 7}")
   host.exit!(0)
 )

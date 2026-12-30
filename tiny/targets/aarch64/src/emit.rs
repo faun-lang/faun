@@ -25,6 +25,10 @@ pub(super) type Mask = u64;
 pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
+/// A shift reads how far to go from any register.
+const AMOUNT: u8 = 0;
+/// Without a frame, each call has to save the link register.
+const FRAMED: bool = true;
 const BELOW: u8 = NO_BORROW ^ 1;
 const BELOW_EQUAL: u8 = 9;
 const LESS_EQUAL: u8 = 13;
@@ -53,8 +57,8 @@ mod update;
 use flow::Loop;
 use link::Start;
 pub(super) use primitives::table;
-pub(super) use select::integer_routine;
-use select::{Insts, Slow};
+use select::Slow;
+pub(super) use select::{Insts, integer_routine};
 
 /// Positions in the output are distances from its end, in instructions.
 #[derive(Default)]
@@ -69,6 +73,8 @@ pub(super) struct Code {
     /// The calls and jumps to a function that hadn't arrived.
     pub(super) calls: Vec<u32>,
     labels: Vec<usize>,
+    /// The registers that each block reads before it writes them.
+    needs: Vec<Mask>,
     pub(super) homes: Homes,
     pub(super) moves: Vec<(Loc, Loc)>,
     /// Where jumps back to an open loop put each parameter.
@@ -76,7 +82,7 @@ pub(super) struct Code {
     loops: Vec<Loop>,
     pub(super) data: Vec<u8>,
     /// The instructions with an address in `data`, and the offset.
-    pub(super) pages: Vec<(u32, u32)>,
+    pub(super) literals: Vec<(u32, u32)>,
     pub(super) frame: bool,
     slow: Vec<Slow>,
     /// The operands that the next instruction to write has to give back.
@@ -114,7 +120,7 @@ impl Code {
         let headers = self.system.headers();
         let end = headers + 4 * self.out.len();
         let data = end.next_multiple_of(8);
-        for (at, offset) in std::mem::take(&mut self.pages) {
+        for (at, offset) in std::mem::take(&mut self.literals) {
             let at = wide(at);
             let (from, to) = (end - 4 * at, data + wide(offset));
             fits(to);
@@ -144,7 +150,7 @@ impl Code {
     pub(super) const fn saved(&mut self, changed: u64) -> u64 {
         self.homes.written |= changed;
         let link = if self.frame { 0 } else { 1 << LINK };
-        self.homes.held() & changed | link
+        self.homes.live & changed | link
     }
 
     // Read memory into a value's home.
