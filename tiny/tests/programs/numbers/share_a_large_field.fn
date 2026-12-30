@@ -1,0 +1,26 @@
+# run: 0, 5, 200
+# `size` uses up a number in a record that `copies` also holds.
+Account = {id: Nat, balance: Int, name: Str}
+
+size : Account -> Nat
+size(x) -> distance(x.balance) + x.name.size()
+
+distance : Int -> Nat
+distance(x) -> x.abs() * 2 + x.is_negative().to_nat()
+
+open : Nat -> (List(Account), Nat)
+open(n) -> (
+  account =
+    if n < 100 then
+      {id: 1, balance: -((1 << 62) + n).to_int(), name: "Ada"}
+    else
+      {id: 2, balance: n.to_int(), name: "Grace"}
+  ([n].map(|_| account), size(account))
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  (copies, total) = open(n)
+  other = (1 << 62) + n + 7
+  "${copies.map(.balance)} ${total} ${other}"
+))

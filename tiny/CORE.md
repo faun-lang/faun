@@ -654,9 +654,9 @@ walk then treats each use of `r` as a use of `rows`, its owner. For a field, the
 use only keeps that field of the owner, so the others can still move out.
 
 Keeping the owner longer can cost more than a count. The value gets its own
-reference if something updates the owner before the last use of the value, or if
-the owner could otherwise be freed before a call. It also does if something takes
-a list out of the value, because that list could then no longer grow in place.
+reference if something updates the owner before the last use of the value. It also
+does if something takes a list out of the value, because that list could then no
+longer grow in place.
 
 For the remaining values, the walk can borrow a field or list item up to
 its last read in the same block. When the next counting operation would

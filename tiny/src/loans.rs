@@ -61,10 +61,8 @@ pub(crate) struct Loans {
     joins: Vec<Join>,
     /// The block that defines each value.
     blocks: Vec<usize>,
-    /// The closest block that every path to a block goes through.
-    dominators: Vec<usize>,
-    /// Where the function calls something, last one first.
-    calls: Vec<usize>,
+    /// The first block that leads to each block after the first.
+    sources: Vec<usize>,
 }
 
 impl Loans {
@@ -95,11 +93,11 @@ impl Loans {
             opened: false,
         };
         self.uses.resize(ssa.repr.len(), unused);
-        self.calls.clear();
+        self.sources.clear();
+        self.sources.resize(ssa.blocks.len(), 0);
         for i in (0..ssa.blocks.len()).rev() {
             self.uses(ssa, i, &borrows);
         }
-        self.dominators(ssa);
         self.joins.clear();
         self.joins.resize(ssa.repr.len(), Join::Unseen);
         self.blocks.clear();
@@ -127,7 +125,10 @@ impl Loans {
         match block.end {
             End::Return(args) => ssa.args(args).iter().for_each(|&x| self.take(x, end)),
             End::Jump(to, args) => self.jump(ssa, i, to.index(), ssa.args(args), end),
-            End::Branch(..) => {}
+            End::Branch(_, yes, no) => {
+                self.sources[yes.index() - 1] = i;
+                self.sources[no.index() - 1] = i;
+            }
         }
         for j in block.range().rev() {
             let (v, inst) = ssa.code[j];
@@ -139,7 +140,6 @@ impl Loans {
                     self.take(x, at);
                 }
                 Inst::Call(_, args) | Inst::Host(_, args) => {
-                    self.calls.push(at);
                     for (i, &x) in ssa.args(args).iter().enumerate() {
                         if borrows(inst, i) {
                             self.read(x, at);
@@ -158,6 +158,9 @@ impl Loans {
 
     /// A block parameter that can borrow reads the value that a jump gives it.
     fn jump(&mut self, ssa: &Ssa, from: usize, to: usize, args: &[Val], at: usize) {
+        if to > from {
+            self.sources[to - 1] = from;
+        }
         for (p, &x) in ssa.blocks[to].params().zip(args) {
             let uses = self.uses[p.index()];
             if to > from && uses.taken == usize::MAX {
@@ -174,15 +177,10 @@ impl Loans {
     fn projection(&mut self, ssa: &Ssa, v: Val, base: Val, at: usize, field: bool) {
         let uses = self.uses[v.index()];
         let whole = self.uses[base.index()];
-        // A later update can only change `base` in place if nothing else needs
-        // it any more, and a call should not find it alive for `v` alone.
-        let from = whole.last.max(at);
-        let next = self.calls.partition_point(|&call| call > from);
-        let waits = next != 0 && self.calls[next - 1] < uses.last;
         // If `base` can give `v` away, `v` can give its own parts away in turn.
         let gives = uses.opened && (field || whole.taken != usize::MAX);
-        let free = whole.taken > uses.last && !waits && !gives;
-        if uses.taken == usize::MAX && (free || !counts(ssa, base)) {
+        // A later update can only change `base` in place if nothing else needs it.
+        if uses.taken == usize::MAX && whole.taken > uses.last && !gives {
             self.read(base, uses.last);
         } else {
             self.uses[v.index()].taken = at;
@@ -259,39 +257,9 @@ impl Loans {
         self.owners[v.index()] = from;
     }
 
-    fn dominates(&self, a: usize, mut b: usize) -> bool {
-        while b > a {
-            b = self.dominators[b];
-        }
-        a == b
-    }
-
-    fn dominators(&mut self, ssa: &Ssa) {
-        self.dominators.clear();
-        self.dominators.resize(ssa.blocks.len(), usize::MAX);
-        self.dominators[0] = 0;
-        for (i, block) in ssa.blocks.iter().enumerate() {
-            match block.end {
-                End::Jump(to, _) if to.index() > i => {
-                    let (mut a, mut b) = (i, self.dominators[to.index()]);
-                    if b == usize::MAX {
-                        b = i;
-                    }
-                    while a != b {
-                        if a > b {
-                            a = self.dominators[a];
-                        } else {
-                            b = self.dominators[b];
-                        }
-                    }
-                    self.dominators[to.index()] = a;
-                }
-                End::Branch(_, yes, no) => {
-                    self.dominators[yes.index()] = i;
-                    self.dominators[no.index()] = i;
-                }
-                _ => {}
-            }
-        }
+    /// Whether every path to block `b` goes through block `a`, as when no jump
+    /// from before `a` leads past it.
+    fn dominates(&self, a: usize, b: usize) -> bool {
+        a <= b && self.sources[a..b].iter().all(|&from| from >= a)
     }
 }
