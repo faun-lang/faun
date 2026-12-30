@@ -1,0 +1,30 @@
+# The clap library reads the arguments and writes the help.
+package {uses: {clap: "../../../../examples/libraries/clap/src/clap"}}
+
+import clap {Args, Match, ArgError}
+
+parse : List(Str) -> Result({loud: Bool, count: Nat, rest: List(Str)}, ArgError)
+parse(argv) -> (
+  args = Args.of(argv)
+  args.finish(Match.sequence.{
+    loud: args.opt("loud").auto().help("Shout").flag().default(False),
+    count: args.opt("count").short("n").help("How often").nat().default(1),
+    rest: args.rest().min(1),
+  })
+)
+
+show(Error(Help(text))) -> text
+show(Error(Invalid(message))) -> message
+show(Ok({loud, count, rest})) -> (
+  words = rest.join("+")
+  "${loud} ${count} ${words}"
+)
+
+main!(host) -> host.run!(|{args}| (
+  some = show(parse(["-l", "a", "--count", "3", "b"]))
+  none = show(parse([]))
+  twice = show(parse(["-l", "--no-loud", "a"]))
+  bad = show(parse(["-n", "x", "a"]))
+  help = show(parse(["-h"]))
+  "${some}\n${none}\n${twice}\n${bad}\n${help}"
+))

@@ -1,0 +1,8 @@
+> 0 arguments
+stderr: error: Missing
+exit 1
+> 1 arguments
+size 1
+> 2 arguments
+stderr: error: TooMany
+exit 1

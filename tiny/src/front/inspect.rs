@@ -3,7 +3,7 @@ use super::{Front, Value, derive::Derived};
 use crate::{
     check::{BOOL, F64, FAILED, TEXT, Ty, payload},
     index::Constructor,
-    ssa::{Host, Val},
+    ssa::{Bin, Host, Val},
     standard::{lookup, ty},
 };
 use std::iter::repeat;
@@ -11,6 +11,9 @@ use std::iter::repeat;
 impl<'a> Front<'a, '_> {
     /// The text that `inspect` gives for a value.
     pub(super) fn inspect(&mut self, v: Value) -> Option<Val> {
+        if self.is_result(v.1) || self.carries(v) {
+            return self.inspect_result(v);
+        }
         let v = self.boxed(v)?;
         let t = self.types.fix(v.1)?;
         let layout = self.types.layout(t);
@@ -38,6 +41,50 @@ impl<'a> Front<'a, '_> {
         let (text, t) = self.invoke_values(own, &[v])?;
         self.types.unify(t, TEXT)?;
         Some(text)
+    }
+
+    /// `Ok(value)` or `Error(error)`.
+    fn inspect_result(&mut self, v: Value) -> Option<Val> {
+        let (value, error) = self.halves(v)?;
+        let value = self.boxed(value)?;
+        let test = self.succeeds(value.0, true);
+        let yes = self.ssa.start();
+        let known = self.known.len();
+        let ok = self.success(value)?;
+        let ok = self.inspect(ok)?;
+        let ok = self.tagged(ty::OK, ok);
+        self.known.truncate(known);
+        let no = self.ssa.start();
+        let error = self.error_text(value.0, error)?;
+        let error = self.tagged(ty::ERROR, error);
+        Some(self.join(test, (yes, (ok, TEXT)), (no, (error, TEXT)))?.0)
+    }
+
+    /// The text of the error in a result, which is its name or a value.
+    pub(super) fn error_text(&mut self, code: Val, error: Option<Value>) -> Option<Val> {
+        if let Some(error) = error {
+            let error = self.success(error)?;
+            return self.inspect(error);
+        }
+        let Some(names) = self.error_names(code) else {
+            return self.types.fail("can't show the errors of this result");
+        };
+        let mut text = self.ssa.literal([], TEXT);
+        for (number, name) in names {
+            let number = self.ssa.int(number);
+            let same = self.ssa.binary(Bin::Eq, code, number, BOOL);
+            let name = self.ssa.literal(name.bytes().map(i64::from), TEXT);
+            text = self.ssa.select(same, name, text, TEXT);
+        }
+        Some(text)
+    }
+
+    fn tagged(&mut self, tag: &str, text: Val) -> Val {
+        let start = self
+            .ssa
+            .literal(tag.bytes().chain(*b"(").map(i64::from), TEXT);
+        let start = self.ssa.host(Host::Concat, &[start, text], TEXT);
+        self.add_text(start, ")")
     }
 
     fn add_text(&mut self, out: Val, text: &str) -> Val {

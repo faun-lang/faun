@@ -24,6 +24,10 @@ pub(super) struct Package<'a> {
     paths: Vec<PathBuf>,
     files: Vec<File<'a>>,
     imports: Vec<(usize, usize, Name, Exposure)>,
+    /// The first file of the package that each file is in.
+    packages: Vec<usize>,
+    /// The first file of a package, and the name and path of each package it uses.
+    uses: Vec<(usize, String, String)>,
     exports: Vec<(usize, Export)>,
     /// What each file imports from the library, and the module if the prelude
     /// doesn't have it.
@@ -61,6 +65,7 @@ pub(super) fn source(path: &Path, text: &str) -> Source {
 pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> {
     let mut package = Package::default();
     package.paths.push(root.into());
+    package.packages.push(0);
     package.add(Cow::Borrowed(text))?;
     while package.files.len() < package.paths.len() {
         let path = &package.paths[package.files.len()];
@@ -168,6 +173,16 @@ impl<'a> Package<'a> {
     fn link_names(&mut self, id: usize, source: &str, ast: &ast::Module) -> Result<()> {
         for item in &ast.items {
             match item {
+                Item::Header(header) => {
+                    for field in &ast.tree[header.fields] {
+                        if let ast::HeaderValue::Packages(uses) = field.value {
+                            self.uses.extend(ast.tree[uses].iter().map(|u| {
+                                let path = ast.tree[u.path].iter().map(|p| p.text(source));
+                                (id, u.name.text(source).to_owned(), path.collect())
+                            }));
+                        }
+                    }
+                }
                 Item::Exports(list) => self
                     .exports
                     .extend(ast.tree[list.exports].iter().map(|&e| (id, e))),
@@ -184,12 +199,7 @@ impl<'a> Package<'a> {
                     let &[name] = path else {
                         return Err("expected a sibling import".into());
                     };
-                    let path = self.paths[0].with_file_name(format!("{}.fn", name.text(source)));
-                    let paths = &mut self.paths;
-                    let from = paths.iter().position(|p| *p == path).unwrap_or_else(|| {
-                        paths.push(path);
-                        paths.len() - 1
-                    });
+                    let from = self.sibling(id, name.text(source));
                     self.imports
                         .extend(names.iter().map(|&e| (id, from, name, e)));
                 }
@@ -197,6 +207,24 @@ impl<'a> Package<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The file that `name` means in the file `id`: a file beside it, or the first
+    /// file of a package that its own package uses.
+    fn sibling(&mut self, id: usize, name: &str) -> usize {
+        let package = self.packages[id];
+        let mut uses = self.uses.iter();
+        let other = uses.find(|u| u.0 == package && u.1 == name);
+        let file = format!("{}.fn", other.map_or(name, |u| &u.2));
+        let package = other.is_none().then_some(package);
+        let path = self.paths[id].with_file_name(file);
+        let paths = &mut self.paths;
+        paths.iter().position(|p| *p == path).unwrap_or_else(|| {
+            let from = paths.len();
+            paths.push(path);
+            self.packages.push(package.unwrap_or(from));
+            from
+        })
     }
 
     fn link_library(

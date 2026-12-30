@@ -497,7 +497,7 @@ impl Program {
         }
         if pointers(ssa, v) {
             let mark = match op {
-                Host::Array | Host::SplitText => Host::Manage,
+                Host::Array | Host::SplitText | Host::Arguments => Host::Manage,
                 _ => Host::ShareItems,
             };
             self.effect(j + 1, mark, v);

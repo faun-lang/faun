@@ -259,7 +259,8 @@ have no size limit, as in full Faun.
 
 A program can declare several [data types](#data-types), with or without type
 parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
-General packages, effects without a `Host`, effects as arguments and escaping
+A package can use others by a path, as in `package {uses: {clap: "../src/clap"}}`,
+but not by a URL. Effects without a `Host`, effects as arguments and escaping
 lambdas still require the stock compiler.
 
 ### Library facts and user definitions
@@ -387,9 +388,10 @@ The file closes even if a line is invalid. File names must resolve beneath
 the working directory. Opening files requires `openat2` on Linux and
 macOS 15.4 or later on Apple silicon.
 
-`host.run_stdin!` and `host.try_run_stdin!` can take any function of the input.
-The record they pass has no `args`. `try_run_stdin!` writes an error to
-standard error and exits with status 1. The checker takes a parameter of type
+`host.run!` and `host.try_run!` can take any function of the arguments, and
+`host.run_stdin!` and `host.try_run_stdin!` any function of the input. The record
+that the last two pass has no `args`. `try_run!` and `try_run_stdin!` write an
+error to standard error and exit with status 1. The checker takes a parameter of type
 `{x: Nat, *}` as a type variable. Each call decides all its fields, and the
 types in the signature aren't checked.
 

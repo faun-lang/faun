@@ -1,0 +1,17 @@
+# `host.run!` can take the name of a function, and shows a result with its tag.
+# count: 0, 1, 2
+Problem = [Missing, TooMany]
+
+cli : {args: List(List(U8))} -> Result(Str, Problem)
+cli(input) -> (
+  args = input.args.drop(1).try_map(Str.from_utf8).set_error(Missing)?
+  app({args})
+)
+
+# Another record in the file has a field with the same name.
+app : {args: List(Str)} -> Result(Str, Problem)
+app({args: []}) -> Error(Missing)
+app({args: [name]}) -> Ok("size ${name.size()}")
+app(_) -> Error(TooMany)
+
+main!(host) -> host.run!(cli)

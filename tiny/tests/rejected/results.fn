@@ -73,10 +73,10 @@ f : Nat -> Result(Nat, [Late])
 f(n) -> if n > 5 then Error(Malformed) else Ok(n)
 main!(h) -> h.exit!(if f(h.args!().size()) is Ok(_) then 1 else 0)
 
-# error: can't show a result or its error at main.fn:3:53
+# error: can't show the errors of this result
 f : Nat -> Result(Nat, [Late])
 f(n) -> if n > 3 then Error(Late) else Ok(n)
-main!(host) -> host.run!(|{args}| "${f(args.size())}")
+main!(host) -> host.run!(|{args}| "${[f(args.size())]}")
 
 # error: the signature has no such error at main.fn:4:18
 f : Nat -> Result(Nat, [Late, Early])
