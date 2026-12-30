@@ -1,0 +1,59 @@
+# Constants that are large or contain large numbers, and large literals. A
+# program uses each many times, also in lists and records that it changes.
+# run: 0, 1, 2, 60
+Limits = {low: Int, high: Nat, scale: F64}
+
+limit = 1 << 100
+least : Int
+least = -170141183460469231731687303715884105728
+edge = 2305843009213693952
+table : List(Nat)
+table = [limit, 7, 1180591620717411303424, edge, edge - 1]
+limits : Limits
+limits = {low: least, high: limit * limit, scale: 2.0}
+squares : List(Nat)
+squares = List.range(4).map(|i| (limit + i) * (limit + i))
+rows : List(Limits)
+rows = [limits, {low: 5, high: 9, scale: 0.5}, {high: 3, *limits}]
+missing : Result(Nat, [Known(Nat)])
+missing = Error(Known(limit + 1))
+
+pick : Nat -> Nat
+pick(0) -> limit
+pick(1) -> 36893488147419103232
+pick(2) -> table.get(2).ok_or(limit)
+pick(_) -> 2
+
+name : Nat -> Str
+name(1267650600228229401496703205376) -> "limit"
+name(36893488147419103232) -> "two words"
+name(2305843009213693952) -> "edge"
+name(_) -> "other"
+
+bounded : Int -> Int
+bounded(x) -> x.max(limits.low).min(1180591620717411303424)
+
+use : (Nat, Nat) -> Nat
+use(i, sum) -> (
+  changed = table.set(i % 5, i).update(0, |x| x + limit)
+  (sum + changed.sum() + pick(i % 4) + rows.get(i % 3).ok_or(limits).high) % (limit - 1)
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  sum = List.range(200 + n).fold(limit, |sum, i| use(i, sum))
+  again = squares.swap(0, 3).set(n, limit).append(limit)
+  {low, high, *} = {high: n, *limits}
+  known = missing is (
+    Ok(k) then k
+    Error(Known(k)) then k + n
+  )
+  [
+    "${sum} ${table} ${limits.low} ${limits.high}",
+    "${again} ${squares}",
+    "${[0, 1, 2, 3].map(pick).map(name)} ${name(edge)} ${name(edge + n)}",
+    "${low} ${high} ${known} ${rows.map(|r| r.low).sum()} ${rows.map(|r| r.high).sum()}",
+    "${bounded(least * 3)} ${bounded(least + 5)} ${bounded(-least)} ${bounded(Int.of_nat(n))}",
+    "${table == table.set(1, 7)} ${limit == pick(n)} ${-least} ${least.abs()} ${limit - table.sum()}",
+  ].join("\n")
+))

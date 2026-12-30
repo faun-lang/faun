@@ -330,7 +330,7 @@ impl Program {
                 is(at, INDEX)
                     && (list == EMPTY || packed(list) || item(list).is_some_and(|t| is(v, t)))
             }
-            Inst::Store(to, at, x, _) => {
+            Inst::Store(to, at, x, _) | Inst::Replace(to, at, x, _) => {
                 // Slot -1 is the length. A record's fields have their own types.
                 let fits = match item(f.ty(to)) {
                     _ if f.number(at, -1) => is(x, INDEX),
@@ -342,10 +342,8 @@ impl Program {
             Inst::Field(x, _) | Inst::ReleaseRest(x, _) => record(f.ty(x)),
             Inst::Record(args) => record(f.ty(v)) && args.len() <= 64,
             Inst::Effect(op, x) => {
-                matches!(
-                    op,
-                    Host::Drop | Host::Hold | Host::Manage | Host::Pin | Host::ShareItems
-                ) && (record(f.ty(x)) || list(f.ty(x)))
+                matches!(op, Host::Drop | Host::Hold | Host::Manage | Host::Pin)
+                    && (record(f.ty(x)) || list(f.ty(x)) || f.repr[x.index()].number())
             }
             Inst::TakeField(x, i) => {
                 record(f.ty(x)) && i < 64 && (record(f.ty(v)) || list(f.ty(v)))
@@ -528,7 +526,7 @@ main!(h) -> h.exit!(U8.wrap(fill([1, 0, 3], [0]).get(0).ok_or(0)))";
                 op,
                 Inst::Host(Host::Suffix | Host::Sublist | Host::SetWord, _)
             ));
-            stored |= matches!(op, Inst::Store(..));
+            stored |= matches!(op, Inst::Store(..) | Inst::Replace(..));
             if let Inst::Call(_, args) = op {
                 assert_eq!(f.args(args)[0], Val::new(0));
             }
@@ -610,7 +608,7 @@ main!(h) -> h.exit!(U8.wrap(size([{items: [1, 2]}])))",
             code.clone()
                 .any(|c| matches!(c.1, Inst::Read(..) | Inst::Field(..)))
         );
-        assert!(!code.any(|c| matches!(c.1, Inst::Effect(Host::Hold | Host::Drop, _))));
+        assert!(!code.any(|c| counts_pointer(size, &c.1)));
     }
 }
 
@@ -663,7 +661,7 @@ fn a_literal_needs_no_release() {
             .blocks
             .iter()
             .flat_map(|b| &main.code[b.range()])
-            .any(|c| matches!(c.1, Inst::Effect(Host::Hold | Host::Drop, _)))
+            .any(|c| counts_pointer(main, &c.1))
     );
 }
 
@@ -771,7 +769,7 @@ fn release_a_record_and_take_its_fields_at_once() {
     let code = code(insert);
     assert!(
         code.iter()
-            .any(|i| matches!(i, Inst::ReleaseRest(_, bits) if bits.count_ones() == 2))
+            .any(|i| matches!(i, Inst::ReleaseRest(_, bits) if bits.count_ones() == 3))
     );
     assert!(
         !code
@@ -796,21 +794,26 @@ size(Node(a, _, b)) -> size(a) + 1 + size(b)";
     // `Leaf`, the arm that needs `a`, and the arm that needs no field.
     let released = code(find).into_iter().filter_map(|i| match i {
         Inst::ReleaseRest(_, bits) => Some(bits.count_ones()),
-        Inst::Effect(Host::Hold | Host::Drop, _) => Some(0),
+        i if counts_pointer(find, &i) => Some(0),
         _ => None,
     });
     assert_eq!(released.collect::<Vec<_>>(), [0, 1, 0]);
 }
 
-/// How often the first function with this many parameters holds or drops something.
+/// Whether this holds or drops a list or a record.
+#[cfg(test)]
+fn counts_pointer(f: &Ssa, inst: &Inst) -> bool {
+    matches!(inst, Inst::Effect(Host::Hold | Host::Drop, x) if f.repr[x.index()].pointer())
+}
+
+/// How often the first function with this many parameters holds or drops one.
 #[cfg(test)]
 fn counted(text: &str, arity: usize) -> usize {
     let program = build("main.fn", text).unwrap();
     let mut functions = program.functions.values();
     let f = functions.find(|f| f.arity() == arity).unwrap();
     program.function(f).unwrap();
-    let counts = |i: &Inst| matches!(i, Inst::Effect(Host::Hold | Host::Drop, _));
-    code(f).iter().filter(|i| counts(i)).count()
+    code(f).iter().filter(|i| counts_pointer(f, i)).count()
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use crate::emit::{ARGS, Mask, REGS, SPARE};
 use faun_tiny::{
     range::Range,
-    ssa::{Bin, Inst, Repr, Ssa, Val, wide},
+    ssa::{Inst, Repr, Ssa, Val},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,8 +41,6 @@ struct Home {
     loc: Loc,
     hint: u8,
     ty: Repr,
-    /// Where its bounds are, or 0 if its type or constant gives them.
-    range: u16,
 }
 
 /// The highest bit of a number in range, plus one.
@@ -52,8 +50,6 @@ pub(crate) const BITS: u32 = 61;
 pub(super) struct Homes {
     values: Vec<Home>,
     ranges: Vec<Range>,
-    /// The bounds of every result returned so far.
-    pub(super) returned: Option<Range>,
     pub(super) wide: Vec<i64>,
     free: Mask,
     /// The registers that the function has written.
@@ -99,29 +95,12 @@ impl Homes {
 
     /// Whether a value can't be a pointer to a large number.
     pub(super) fn small(&self, v: Val) -> bool {
-        let home = self.values[v.index()];
-        home.range != 0 || !home.ty.exact() || matches!(home.loc, Loc::Num(_) | Loc::Wide(_))
-    }
-
-    fn known(&self, v: Val) -> Range {
-        let home = self.values[v.index()];
-        let n = match home.loc {
-            _ if home.range != 0 => return self.ranges[usize::from(home.range)],
-            Loc::Num(n) => n.into(),
-            Loc::Wide(i) => self.wide[wide(i)],
-            _ => return Range::of(home.ty),
-        };
-        // A word has no sign, and the bits of a double aren't a number.
-        if home.ty == Repr::DOUBLE || n < 0 && !home.ty.exact() {
-            Range::ANY
-        } else {
-            Range::new(n, n)
-        }
+        !self.ty(v).number() || self.ranges[v.index()].small()
     }
 
     /// The bounds of an operand of exact arithmetic.
     pub(super) fn range(&self, v: Val) -> Range {
-        match self.known(v) {
+        match self.ranges[v.index()] {
             Range::ANY if self.ty(v) == Repr::WORD => Range::INDEX,
             r => r,
         }
@@ -141,17 +120,14 @@ impl Homes {
         !self.free & (WORDS | DOUBLES)
     }
 
-    /// Start at the end of a function. Constants need no register. `results`
-    /// gives the bounds of what another function returns.
-    pub(super) fn begin(&mut self, f: &Ssa, results: impl Fn(usize) -> Range) {
+    /// Start at the end of a function. Constants need no register.
+    pub(super) fn begin(&mut self, f: &Ssa) {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
-            ty,
+            ty: ty.unborrowed(),
             ..Home::default()
         }));
-        self.ranges.clear();
-        self.ranges.push(Range::ANY);
-        self.returned = None;
+        self.ranges.clone_from(&f.ranges);
         self.free = WORDS | DOUBLES;
         self.written = 0;
         self.frame = 0;
@@ -165,33 +141,9 @@ impl Homes {
                 self.values[i].loc = loc;
             }
         }
-        self.bound(f, results);
-    }
-
-    #[inline]
-    fn bound(&mut self, f: &Ssa, results: impl Fn(usize) -> Range) {
         for &(v, inst) in &f.code {
-            let range = match inst {
-                Inst::Num(n) => {
-                    self.constant(v, n);
-                    continue;
-                }
-                // Most operands have no bounds.
-                Inst::Binary(Bin::Add | Bin::Sub | Bin::Mul, a, _) if !self.small(a) => continue,
-                Inst::Binary(op, a, b) if self.ty(v).exact() => {
-                    let a = if op == Bin::To {
-                        self.known(a)
-                    } else {
-                        self.range(a)
-                    };
-                    a.result(op, self.range(b), self.ty(v) == Repr::NAT)
-                }
-                Inst::Call(to, _) if self.ty(v).exact() => results(to.index()),
-                _ => continue,
-            };
-            if range != Range::ANY {
-                self.values[v.index()].range = u16::try_from(self.ranges.len()).unwrap_or(0);
-                self.ranges.push(range);
+            if let Inst::Num(n) = inst {
+                self.constant(v, n);
             }
         }
     }
@@ -205,12 +157,6 @@ impl Homes {
             Loc::Num,
         );
         self.set(v, loc);
-    }
-
-    /// The function returns this value, among others.
-    pub(super) fn returns(&mut self, v: Val) {
-        let r = self.range(v);
-        self.returned = Some(self.returned.map_or(r, |all| all.join(r)));
     }
 
     #[inline]

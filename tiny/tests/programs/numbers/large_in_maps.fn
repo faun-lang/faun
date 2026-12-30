@@ -1,0 +1,39 @@
+# Large numbers as the keys and the values of maps and sets.
+# run: 0, 1, 7, 100
+Key = {id: Nat, side: Int}
+
+big : Nat -> Nat
+big(i) -> (1 << 70) + i * i
+
+key : Nat -> Nat
+key(i) -> if i % 3 == 0 then i else big(i % 40)
+
+sum : Map(Nat, Nat) -> Nat
+sum(map) -> map.fold(0, |sum, k, v| sum + k * v)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  range = List.range(60 + n)
+  map = range.fold(Map.empty, |made, i| made.update_or(key(i), big(i), |old| old + key(i)))
+  fewer = range.fold(map, |made, i| if i % 4 == 0 then made.remove(key(i)) else made)
+  more = map.insert(key(1), 5).insert(big(1000), big(n)).update(key(2), |old| old % 1000)
+  sorted = range.fold(SortedMap.empty, |made, i| made.insert(big(i), key(i)))
+  cut = range.keep(30).fold(sorted, |made, i| made.remove(big(i * 2)))
+  (least, value) = cut.first().ok_or((big(1), big(2)))
+  set = Set.of_list(range.map(key))
+  other = Set.of_list(range.map(|i| big(i * 2)))
+  counts = Map.counted(range.map(|i| big(i % 5)))
+  groups = Map.grouped(range.map(key), |k| k % (1 << 69))
+  records = range.fold(Map.empty, |made, i| made.insert({id: big(i % 9), side: -Int.of_nat(key(i))}, big(i)))
+  pairs = range.fold(Map.empty, |made, i| made.insert((key(i), big(i)), i))
+  found = records.get({id: big(1), side: -Int.of_nat(key(1))}).ok_or(big(8))
+  [
+    "${map.size()} ${sum(map)} ${fewer.size()} ${sum(fewer)} ${sum(more)} ${sum(map)}",
+    "${map.get(key(n)).ok_or(big(3))} ${map.get(big(41)).ok_or(big(3))} ${map.contains(big(5))} ${map == more}",
+    "${sorted.size()} ${cut.size()} ${least} ${value} ${sorted.keys().sum()} ${cut.values().sum()}",
+    "${sorted.range(big(2), big(5))} ${sorted.map_values(|v| v + big(1)).values().sum()}",
+    "${set.size()} ${set.union(other).to_list().sum()} ${set.intersection(other).size()} ${set.difference(other).to_list().sum()}",
+    "${counts.get(big(2)).ok_or(0)} ${counts.get(big(9)).ok_or(0)} ${groups.size()} ${groups.values().flatten().sum()}",
+    "${found} ${records.values().sum()} ${pairs.get((key(4), big(4))).ok_or(0)}",
+  ].join("\n")
+))

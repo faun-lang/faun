@@ -24,7 +24,7 @@ fn equal_numbers(a, b) {
         x = load(a + i * 8);
         y = load(b + i * 8);
         if x != y {
-            if exact_compare(x, y) != 1 { return 0; }
+            if compare_numbers(x, y) != 1 { return 0; }
         }
         i = i - 1;
     }
@@ -37,38 +37,30 @@ fn copy_range(items, count, stride) {
     return list;
 }
 
+# Take references to the items of a list for a copy. Return what goes before the
+# count of the copy. The items of a constant need no counts.
 fn share_items(list) {
-    manage(list);
-    hold_items(list, 0);
-}
-
-fn hold_items(list, start) {
-    i = load(list);
-    while i > start {
-        hold(load(list + i * 8));
-        i = i - 1;
-    }
-}
-
-fn drop_items(list, end, start) {
-    while end > start {
-        drop(load(list + end * 8));
-        end = end - 1;
-    }
+    kind = load32(list - 4);
+    if kind == 0xffffffff { return 0; }
+    count_items(list, 0, load(list), 1);
+    return kind;
 }
 
 fn sublist(list, start, count, stride) {
     n = load(list);
     if start > n { start = n; }
     if count > n - start { count = n - start; }
-    managed = load32(list - 4) == 1;
     if (start == 0) & (load32(list - 8) == 1) {
-        if managed { drop_items(list, n, count); }
+        count_items(list, count, n, 0);
         store(list, count);
         return list;
     }
     result = copy_range(list + 8 + start * stride, count, stride);
-    if managed { share_items(result); }
+    kind = load32(list - 4);
+    if kind != 0xffffffff {
+        store32(result - 4, kind);
+        count_items(result, 0, count, 1);
+    }
     drop(list);
     return result;
 }
@@ -102,7 +94,7 @@ fn drop_first(list, start, stride) {
         if word & 1 { base = word - 1; } else if offset >= 8 { base = list; }
     }
     if base {
-        if load32(list - 4) == 1 { drop_items(list, start, 0); }
+        count_items(list, 0, start, 0);
         store(rest - 8, load(list - 8));
         store(rest, count);
     } else {
@@ -112,14 +104,18 @@ fn drop_first(list, start, stride) {
         rest = base + 8;
         store(rest - 8, 1);
         store(rest, count);
-        if load32(list - 4) == 1 { share_items(rest); }
+        kind = load32(list - 4);
+        if kind != 0xffffffff {
+            store32(rest - 4, kind);
+            count_items(rest, 0, count, 1);
+        }
         drop(list);
     }
     store(rest - 16, base | 1);
     return rest;
 }
 
-fn repeat_word(word, count, stride) {
+fn repeat_word(word, count, mode, stride) {
     list = array(count, stride);
     bits = stride * 8;
     while bits < 64 {
@@ -127,7 +123,24 @@ fn repeat_word(word, count, stride) {
         bits = bits * 2;
     }
     fill(list + 8, word, (count * stride + 7) >> 3);
+    if (mode == 1) & !slt(word, 1) {
+        manage(list);
+        hold_often(word, count);
+    }
+    if mode == 2 {
+        if is_large(word) {
+            store32(list - 4, NUMBERS);
+            hold_often(digits_of(word), count);
+        }
+    }
     return list;
+}
+
+fn hold_often(value, more) {
+    count = load32(value - 8);
+    if count == 0xffffffff { return 0; }
+    if count + more >= 0xffffffff { exit 1; }
+    store32(value - 8, count + more);
 }
 
 fn flatten(lists, stride) {
@@ -147,6 +160,7 @@ fn flatten(lists, stride) {
         bytes = load(from) * stride;
         copy(to, from + 8, bytes);
         to = to + bytes;
+        store32(list - 4, load32(list - 4) | share_items(from));
     }
     return list;
 }
@@ -166,7 +180,7 @@ fn grow(list, more, mode, stride) {
             n = load(list) + more;
             if n * stride + 24 <= size {
                 store(list, n);
-                if mode { manage(list); }
+                if mode == 1 { manage(list); }
                 return list;
             }
         }
@@ -189,20 +203,18 @@ fn move_items(list, more, mode, stride) {
         if list - base + 24 + n * stride > size {
             result = array(2 * n, stride);
             copy(result + 8, list + 8, count * stride);
+            store32(result - 4, load32(list - 4));
             discard(list);
             list = result;
         }
-        if mode { manage(list); }
     } else {
         result = array(n, stride);
         copy(result + 8, list + 8, count * stride);
-        if mode {
-            store(result, count);
-            share_items(result);
-        }
+        store32(result - 4, share_items(list));
         drop(list);
         list = result;
     }
+    if mode == 1 { manage(list); }
     store(list, n);
     return list;
 }
@@ -214,11 +226,16 @@ fn private(list, stride) {
 
 fn set_word(list, at, value, mode, stride) {
     if at >= load(list) {
-        if mode { drop(value); }
+        if mode == 1 { drop(value); }
+        if mode == 2 { drop_number(value); }
         return list;
     }
     if load32(list - 8) != 1 { return set_shared(list, at, value, mode, stride); }
-    if mode { return set_managed(list, at, value); }
+    if mode == 1 { return set_managed(list, at, value); }
+    if mode == 2 {
+        drop_slot(list, at, 0);
+        if is_large(value) { store32(list - 4, NUMBERS); }
+    }
     to = list + 8 + at * stride;
     if stride == 8 { store(to, value); }
     else if stride == 1 { store8(to, value); }
@@ -228,7 +245,7 @@ fn set_word(list, at, value, mode, stride) {
 }
 
 fn set_shared(list, at, value, mode, stride) {
-    list = grow(list, 0, mode, stride);
+    list = grow(list, 0, mode == 1, stride);
     return set_word(list, at, value, mode, stride);
 }
 
@@ -271,11 +288,14 @@ fn concat(a, b, stride) {
     n = load(a);
     m = load(b);
     if !m { return a; }
-    managed = load32(b - 4) == 1;
-    list = grow(a, m, managed, stride);
+    list = grow(a, m, 0, stride);
     if a == b { b = list; }
     copy(list + 8 + n * stride, b + 8, m * stride);
-    if managed { hold_items(list, n); }
+    kind = load32(b - 4);
+    if kind != 0xffffffff {
+        store32(list - 4, load32(list - 4) | kind);
+        count_items(list, n, n + m, 1);
+    }
     return list;
 }
 
@@ -287,9 +307,9 @@ fn cons(list, mode, stride) {
             result = list - stride;
             if result >= base + 7 {
                 store(result - 16, base);
-                store(result - 8, 1);
+                store(result - 8, load(list - 8));
                 store(result, load(list) + 1);
-                if mode { manage(result); }
+                if mode == 1 { manage(result); }
                 return result;
             }
         }
@@ -305,14 +325,15 @@ fn move_back(list, mode, stride) {
     base = array(2 * bytes + stride + 8, 1);
     result = base + 8 + (count >> 1) * stride;
     copy(result + 8 + stride, list + 8, bytes);
-    if load32(list - 8) == 1 { discard(list); }
-    else {
-        if mode { hold_items(list, 0); }
+    store(result - 16, base | 1);
+    if load32(list - 8) == 1 {
+        store(result - 8, load(list - 8));
+        discard(list);
+    } else {
+        store(result - 8, 1 | (share_items(list) << 32));
         drop(list);
     }
-    store(result - 16, base | 1);
-    store(result - 8, 1);
-    if mode { manage(result); }
+    if mode == 1 { manage(result); }
     store(result, count + 1);
     return result;
 }
@@ -340,13 +361,14 @@ fn gather(list, order, other, stride) {
         i = i + 1;
     }
     discard(order);
+    store32(result - 4, share_items(list));
     return result;
 }
 
 # Radix sort skips each byte that is the same in every key.
 fn sort(list, keys, stride) {
     n = load(list);
-    if n <= 1 { return copy_range(list + 8, n, stride); }
+    if n <= 1 { return hold(list); }
     from = indices(n);
     to = array(n, 8);
     all = -1;
@@ -413,7 +435,7 @@ fn merge_sort(list, keys, stride) {
                 if left & (j < end) {
                     a = load(keys + 8 + load(from + i * 8) * 8);
                     b = load(keys + 8 + load(from + j * 8) * 8);
-                    left = exact_compare(a, b) < 2;
+                    left = compare_numbers(a, b) < 2;
                 }
                 if left {
                     index = load(from + i * 8);
@@ -437,7 +459,7 @@ fn merge_sort(list, keys, stride) {
 # Small numbers become sortable words when their sign bit flips.
 fn sort_numbers(list, keys, stride) {
     n = load(list);
-    if n <= 1 { return copy_range(list + 8, n, stride); }
+    if n <= 1 { return hold(list); }
     i = n;
     while i {
         if load(keys + i * 8) + (1 << 61) >= (1 << 62) {
@@ -445,6 +467,8 @@ fn sort_numbers(list, keys, stride) {
         }
         i = i - 1;
     }
+    # The keys no longer look like numbers.
+    store32(keys - 4, 0);
     while i < n {
         i = i + 1;
         at = keys + i * 8;

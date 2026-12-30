@@ -10,8 +10,8 @@
 use crate::arith::operation;
 use crate::emit::{Code, integer_routine};
 use crate::encode::{
-    ADDS, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0, X16, X17,
-    XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
+    ADDS, LOAD, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0,
+    X16, X17, XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
 };
 use crate::homes::{BITS, Loc};
 use crate::runtime::Own;
@@ -25,15 +25,19 @@ impl Code {
     pub(super) fn check(&mut self, v: Val) -> usize {
         let loc = self.homes.loc(v);
         let r = Self::source(loc, X17);
-        let test = if self.homes.ty(v) == Repr::INT {
-            // A pointer is the only one whose two highest bits differ.
-            let test = self.back(Some(OVERFLOW));
-            self.op(ADDS, ZERO, r, r);
-            test
-        } else {
+        let test = if self.homes.ty(v) == Repr::NAT {
             self.check_natural(r)
+        } else {
+            self.check_integer(r)
         };
         self.bring(loc, X17);
+        test
+    }
+
+    fn check_integer(&mut self, r: u8) -> usize {
+        // A pointer is the only one whose two highest bits differ.
+        let test = self.back(Some(OVERFLOW));
+        self.op(ADDS, ZERO, r, r);
         test
     }
 
@@ -55,13 +59,32 @@ impl Code {
         test
     }
 
+    /// Give back a large number in a list, before another one takes its place.
+    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8) {
+        let end = self.position();
+        let test = self.check_integer(X17);
+        let ((base, offset), _) = self.item(list, index, field);
+        self.memory(LOAD, X17, base, offset);
+        self.locate(list, index);
+        let operands = [list, index].map(|v| self.homes.loc(v));
+        self.leave_with(
+            Own::DropSlot,
+            operands,
+            Loc::None,
+            end,
+            &[test],
+            field.into(),
+        );
+    }
+
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
         let end = self.position();
         let operands = [a, b].map(|v| self.homes.loc(v));
         self.compare_words(operands[0], operands[1]);
         // A pointer is above or below every small number, as its sign says.
-        let test = self.check(a);
-        self.leave_fast(Own::Compare, operands, Loc::None, end, [test, 0]);
+        let test = self.check_large(a);
+        let [_, other] = self.check_taken(Bin::Eq, a, b, a);
+        self.leave_fast(Own::Compare, operands, Loc::None, end, [test, other]);
     }
 
     /// An integer as another type of integer.
@@ -80,7 +103,7 @@ impl Code {
         } else {
             return;
         };
-        self.leave_fast(routine, [loc, Loc::None], Loc::Reg(out), end, [test, 0]);
+        self.leave_fast(routine, [loc, Loc::None], Loc::Reg(out), end, [test]);
     }
 
     /// Jump away if a word has any bits from `bit` on. This can change x17.
@@ -99,7 +122,7 @@ impl Code {
         let amount = match (op, b) {
             (Bin::Shl | Bin::Shr, Loc::Num(n)) if n.cast_unsigned() < BITS => n.cast_unsigned(),
             (Bin::Shl | Bin::Shr, _) => {
-                return self.call_with(result, routine.into(), &[left, right], [None; 2]);
+                return self.call_exact(result, routine, left, right);
             }
             _ => 0,
         };
@@ -107,22 +130,18 @@ impl Code {
         let reg = self.apart(result, a, b);
         self.give(result, reg);
         let end = self.position();
-        let tests = match op {
+        let [first, second] = match op {
             Bin::Shl | Bin::Shr => [self.small_shift(op, left, amount, reg), 0],
             Bin::And | Bin::Or | Bin::Xor => {
                 self.word(operation(op), a, b, reg);
                 // The operation can hide a pointer tag. Test the inputs first.
-                [left, right].map(|v| {
-                    if self.homes.small(v) {
-                        0
-                    } else {
-                        self.check(v)
-                    }
-                })
+                [left, right].map(|v| self.check_large(v))
             }
             Bin::Mul => self.small_product(left, right, ty, reg),
             _ => self.small_sum(op, left, right, ty, reg),
         };
+        let [third, last] = self.check_taken(op, left, right, result);
+        let tests = [first, second, third, last];
         self.leave_fast(routine, [a, b], Loc::Reg(reg), end, tests);
     }
 

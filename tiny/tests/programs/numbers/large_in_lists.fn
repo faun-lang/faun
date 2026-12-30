@@ -1,0 +1,83 @@
+# Large numbers in lists that are changed, shared, cut, joined and sorted.
+# run: 0, 1, 2, 7
+big : Nat -> Nat
+big(i) -> (1 << 70) + i
+
+below : Nat -> Int
+below(i) -> -Int.of_nat(big(i))
+
+# Every second number is small.
+some : Nat -> List(Nat)
+some(n) -> List.range(12).map(|i| if i % 2 == 0 then big(i * n) else i * n)
+
+rotate : (List(Nat), Nat) -> List(Nat)
+rotate(xs, 0) -> xs
+rotate([], _) -> []
+rotate([x, *rest], k) -> rotate(rest.append(x), k - 1)
+
+back : (List(Nat), Nat) -> List(Nat)
+back(xs, 0) -> xs
+back([], _) -> []
+back([x, y, *rest], k) -> back([y, *rest].append(x + 1), k - 1)
+back([x], k) -> back([x * x, k], k - 1)
+
+show : List(Nat) -> Str
+show(xs) -> "${xs.size()}:${xs.fold(0, |sum, x| (sum * 7 + x) % (1 << 80))}"
+
+changed : (List(Nat), Nat) -> Str
+changed(xs, n) -> (
+  # Each of these leaves `xs` as it was.
+  a = xs.set(n, big(99)).set(n + 100, big(98))
+  b = xs.update(n, |x| x * 5).update(n + 1, |x| x + big(1))
+  (old, c) = xs.replace(n, 1)
+  (missed, d) = xs.replace(n + 100, big(3))
+  e = xs.swap(0, n).swap(1, 1).swap(2, 50)
+  f = xs.append(big(5)).prepend(big(6)).append(4)
+  [show(a), show(b), "${old} ${missed}", show(c), show(d), show(e), show(f), show(xs)].join(" ")
+)
+
+parts : (List(Nat), Nat) -> Str
+parts(xs, n) -> (
+  (start, end) = xs.split_at(n)
+  [
+    show(xs.keep(n)), show(xs.drop(n)), show(xs.slice(n, 4)), show(start), show(end),
+    show(xs.concat(xs)), show([xs, xs.reverse(), [], [big(n)]].flatten()),
+    show(xs.keep_if(|x| x > 1000)), show(xs.drop_while(|x| x > 1000)),
+    show(xs.rotate_left(n)), show(rotate(xs, n + 3)), show(back(xs, 30)), show(back([big(n)], 6)),
+  ].join(" ")
+)
+
+ordered : (List(Nat), Nat) -> Str
+ordered(xs, n) -> (
+  signed = xs.map(|x| if x % 3 == 0 then -Int.of_nat(x) else Int.of_nat(x))
+  key = signed.sort_on(|x| x * x - below(n) * x)
+  pairs = xs.zip(signed)
+  (left, right) = pairs.unzip()
+  [
+    show(xs.sort()), show(xs.sort_on(|x| big(50) - x)), "${signed.sort()}", "${key.first()} ${key.last()}",
+    "${xs.max().ok_or(0)} ${signed.min().ok_or(0)}", show(left), "${right.sum()}",
+    "${pairs.map(|(x, y)| Int.of_nat(x) - y).sum()}",
+    "${xs.contains(big(n * 2))} ${xs == left} ${xs == xs.set(0, big(1))}",
+    show(xs.running_fold(big(1), |a, x| a + x)), show(xs.map2(left, |x, y| x * y)),
+    "${xs.fold_right(big(n), |x, sum| x * 2 + sum / 3)}",
+  ].join(" ")
+)
+
+# The numbers in one list become large and small again.
+wave : (List(Nat), Nat) -> List(Nat)
+wave(xs, k) -> List.range(k).fold(xs, |ys, i| (
+  j = i % 12
+  ys.update(j, |y| if y > 1 << 64 then y % 97 else (y + 1) << 66)
+))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = some(n)
+  same = List.repeat(big(n), 5)
+  fresh = List.repeat(big(n), 5).set(2, 1).update(3, |x| x + 1)
+  [
+    changed(xs, n), parts(xs, n), ordered(xs, n),
+    "${show(same)} ${show(same.set(1, 2))} ${show(fresh)} ${show(List.repeat(big(1), n))}",
+    "${show(wave(xs, 30 + n))} ${show(wave(some(3), 600))}", "${xs}",
+  ].join("\n")
+))

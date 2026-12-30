@@ -1,0 +1,72 @@
+# Large numbers in Ok, in errors, in variants and in values used on a miss.
+# run: 0, 1, 2, 3, 4, 9
+Failure = [TooFar(Nat), Below({by: Int, at: Nat}), Stopped]
+Shape : [Dot, Line(Nat), Box(Int, Nat), Named(Str, Nat)]
+
+big : Nat -> Nat
+big(i) -> (1 << 70) + i
+
+read : (List(Nat), Nat) -> Result(Nat, Failure)
+read(xs, i) -> (
+  if i == 3 return Error(Stopped)
+  if i == 4 return Error(Below({by: -Int.of_nat(big(i)), at: big(i + 1)}))
+  xs.get(i).set_error(TooFar(big(i)))
+)
+
+both : (List(Nat), Nat) -> Result((Nat, Nat), Failure)
+both(xs, i) -> (
+  a = read(xs, i)?
+  b = read(xs, i + 1)?
+  Ok((a + 1, b))
+)
+
+why : Failure -> Str
+why(TooFar(n)) -> "too far ${n}"
+why(Below({by, at})) -> "below ${by} ${at}"
+why(Stopped) -> "stopped"
+
+show : Result((Nat, Nat), Failure) -> Str
+show(Ok((a, b))) -> "${a} ${b}"
+show(Error(failure)) -> why(failure)
+
+size : Shape -> Int
+size(Dot) -> 1
+size(Line(n)) -> Int.of_nat(n)
+size(Box(a, b)) -> a * 2 + Int.of_nat(b)
+size(Named(_, n)) -> -Int.of_nat(n)
+
+grow : (Shape, Nat) -> Shape
+grow(shape, i) -> shape is (
+  Dot then Line(big(i))
+  Line(n) then Box(-Int.of_nat(n), n)
+  Box(a, b) then Named("box", b + a.abs())
+  Named(_, n) if i % 2 == 0 then Dot else Line(n)
+)
+
+checked : (Nat, Nat) -> Result(Nat, [Limit(Nat)])
+checked(total, x) -> if total > 1 << 74 then Error(Limit(total)) else Ok(total * 2 + x)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(3).map(big)
+  other = big(n + 50)
+  shapes = List.range(12).running_fold(Dot, grow)
+  steps = xs.concat(xs).try_fold(n, checked) is (
+    Ok(total) then "${total}"
+    Error(Limit(total)) then "limit ${total}"
+  )
+  tens = xs.try_map(|x| if x == big(n) then Error(x) else Ok(x + 10))
+  parsed = Nat.from_str("${other}")
+  taken = both(xs, n) is (
+    Ok((a, _)) then a
+    Error(TooFar(a)) then a - 1
+    Error(_) then 0
+  )
+  [
+    show(both(xs, n)), show(both(xs, n + 1)), "${read(xs, n).ok_or(other)} ${other}",
+    "${xs.get(n).ok_or(other)} ${xs.last().ok_or(big(7))} ${xs.find(|x| x > other).ok_or(other)}",
+    "${shapes.map(size)} ${shapes.map(size).sum()}", steps, "${tens} ${taken}",
+    "${xs.get(n).map(|x| x * x)} ${xs.get(n) == Ok(big(1))} ${other.checked_sub(big(52))}",
+    "${xs.get(n).or(Ok(other))} ${parsed} ${Nat.from_int(5 - Int.of_nat(other))}",
+  ].join("\n")
+))

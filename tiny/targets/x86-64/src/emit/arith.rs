@@ -22,7 +22,7 @@ impl Code {
         self.sse(0x66, 0x2e, Self::double(x, 0), Rm::Reg(Self::double(y, 1)));
         self.copy(Loc::Double(Self::double(y, 1)), y);
         self.copy(Loc::Double(Self::double(x, 0)), x);
-        self.leave_fast(Host::CompareF64, operands, Loc::None, end, [equal, 0]);
+        self.leave_fast(Host::CompareF64, operands, Loc::None, end, [equal]);
     }
 
     pub(super) fn set(&mut self, cc: u8, out: u8) {
@@ -149,35 +149,33 @@ impl Code {
         self.op(0xc1, extension, Rm::Reg(r));
     }
 
-    /// `ready` says that the instruction before divides the same operands.
-    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, ready: bool) {
-        let quotient = op == Bin::Div;
+    /// Without a routine, the instruction before gives this result too.
+    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, routine: Option<Exact>) {
         let small = self.homes.small(a);
         let bits = if small { self.homes.bits(a) } else { BITS };
         // With both operands small, a natural is a machine word.
         let natural = self.homes.ty(v) != Repr::INT;
         let word = natural && small && self.homes.small(b);
+        let from = a;
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         if let Loc::Num(n) = b
             && u32::try_from(n).is_ok_and(u32::is_power_of_two)
         {
-            return self.divide_by_power(op, a, n, v, small);
+            return self.divide_by_power(op, from, n, v);
         }
-        self.give(v, if quotient { RAX } else { R14 });
-        if ready {
+        self.give(v, if op == Bin::Div { RAX } else { R14 });
+        let Some(routine) = routine else {
             return;
-        }
+        };
+        let to = if routine == Exact::Rem { R14 } else { RAX };
         if let Loc::Num(n) = b
             && natural
             && let Some(reciprocal) = reciprocal(n, bits)
         {
             let end = self.out.position();
             self.multiply_back(a, n, reciprocal);
-            if !small {
-                let test = self.check(a);
-                self.leave_fast(Exact::Div, [a, b], Loc::Reg(RAX), end, [test, 0]);
-            }
-            return;
+            let test = self.check_large(from);
+            return self.leave_fast(routine, [a, b], Loc::Reg(to), end, [test]);
         }
         let end = self.position();
         // A zero divisor leaves the dividend as the remainder.
@@ -193,10 +191,11 @@ impl Code {
             self.copy(Loc::Reg(R14), b);
         }
         self.copy(Loc::Reg(RAX), a);
-        self.leave_fast(Exact::Div, [a, b], Loc::Reg(RAX), end, tests);
+        self.leave_fast(routine, [a, b], Loc::Reg(to), end, tests);
     }
 
-    fn divide_by_power(&mut self, op: Bin, a: Loc, n: i32, v: Val, small: bool) {
+    fn divide_by_power(&mut self, op: Bin, from: Val, n: i32, v: Val) {
+        let a = self.homes.loc(from);
         let quotient = op == Bin::Div;
         let ty = self.homes.ty(v);
         let natural = ty != Repr::INT;
@@ -209,10 +208,10 @@ impl Code {
             self.group(4, Rm::Reg(out), n - 1);
         }
         self.copy(Loc::Reg(out), a);
-        if ty.exact() && !small {
-            let test = self.check(a);
+        if ty.exact() {
+            let test = self.check_large(from);
             let routine = if quotient { Exact::Div } else { Exact::Rem };
-            self.leave_fast(routine, [a, Loc::Num(n)], Loc::Reg(out), end, [test, 0]);
+            self.leave_fast(routine, [a, Loc::Num(n)], Loc::Reg(out), end, [test]);
         }
     }
 
@@ -255,10 +254,10 @@ impl Code {
         let (from, mut a, mut b) = (a, self.homes.loc(a), self.homes.loc(b));
         let opcode = match op {
             Bin::To => {
-                self.copy(home, Loc::Double(out));
+                let to = Loc::Double(out);
+                self.copy(home, to);
                 let end = self.out.position();
-                let slot = matches!(a, Loc::Slot(_));
-                let rm = if slot {
+                let rm = if let Loc::Slot(_) = a {
                     a
                 } else {
                     Loc::Reg(self.input(from, RAX))
@@ -269,9 +268,8 @@ impl Code {
                 self.encode(0x40, 0x0f57, out, Rm::Reg(out));
                 self.copy(rm, a);
                 if !self.homes.small(from) {
-                    let test = self.check(a);
-                    let inputs = [a, Loc::None];
-                    self.leave_fast(Exact::Double, inputs, Loc::Double(out), end, [test, 0]);
+                    let test = self.check(from);
+                    self.leave_fast(Exact::Double, [a, Loc::None], to, end, [test]);
                 }
                 return;
             }

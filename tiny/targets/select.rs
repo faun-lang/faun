@@ -7,7 +7,6 @@ use super::{
 use super::{Mask, PRIMITIVE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
-use faun_tiny::range::Range;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
 /// A call after the function, reached when the inline operation fails.
@@ -16,8 +15,10 @@ pub(super) struct Slow {
     operands: [Loc; 2],
     /// With no destination, the call sets the flags.
     to: Loc,
+    /// The third argument.
+    more: i32,
     end: u32,
-    tests: [u32; 2],
+    tests: [u32; 4],
     saved: Mask,
 }
 
@@ -27,7 +28,7 @@ impl Emitter for Code {
         self.caller = id;
         if self.functions.len() <= id {
             self.functions
-                .resize(id + 1, (0, super::WORDS | super::DOUBLES, Range::ANY));
+                .resize(id + 1, (0, super::WORDS | super::DOUBLES));
         }
         if f.constant {
             self.constants.push(id);
@@ -35,11 +36,7 @@ impl Emitter for Code {
         // No value can spill if every value can have its own register.
         self.frame = f.arity() > ARGS || f.repr.len() > REGS.len() || f.framed;
         self.body(f);
-        self.functions[id] = (
-            narrow(self.position()),
-            self.homes.written,
-            self.homes.returned.unwrap_or(Range::ANY),
-        );
+        self.functions[id] = (narrow(self.position()), self.homes.written);
         self.slow_paths();
     }
 
@@ -63,6 +60,11 @@ impl Code {
         self.homes.release(home);
         match inst {
             Inst::Store(list, at, item, i) => self.store((list, at, i), item),
+            Inst::Replace(list, at, item, i) => {
+                self.store((list, at, i), item);
+                self.drop_slot(list, at, i);
+            }
+            Inst::Effect(op, x) if self.homes.ty(x).number() => self.count(&code[..index], op, x),
             Inst::Call(target, args) => {
                 self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);
             }
@@ -116,7 +118,8 @@ impl Code {
                 let ready = super::PAIRED_DIVIDE
                     && matches!(before.last(), Some(&(value, Inst::Binary(prev, x, y)))
                         if (prev, x, y) == (other, a, b) && self.homes.loc(value) != Loc::None);
-                self.divide(op, a, b, result, ready);
+                let routine = self.division(op, ready);
+                self.divide(op, a, b, result, routine);
             }
             // An index can be a product too.
             Bin::Mul
@@ -134,6 +137,18 @@ impl Code {
         }
     }
 
+    /// The routine for the slow path of a division, unless the instruction before
+    /// is `ready` to give this result too.
+    const fn division(&mut self, op: Bin, ready: bool) -> Option<Exact> {
+        let paired = std::mem::replace(&mut self.paired, ready);
+        match op {
+            _ if ready => None,
+            _ if paired => Some(Exact::DivRem),
+            Bin::Div => Some(Exact::Div),
+            _ => Some(Exact::Rem),
+        }
+    }
+
     fn literal(&mut self, value: Val, inst: Inst, words: &[i64]) {
         let reg = self.output(value);
         self.give(value, reg);
@@ -147,6 +162,7 @@ impl Code {
         } else {
             return self.number(reg, words[0]);
         }
+        self.data.extend((-1i64).to_le_bytes());
         self.address(reg, self.data.len());
         self.data.extend(words.len().to_le_bytes());
         for word in words {
@@ -170,6 +186,15 @@ impl Code {
     fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
         for input in [list, index, item] {
             self.homes.read(input, 0);
+        }
+        // The list has to know that it has a large number.
+        if self.homes.loc(index) != Loc::Num(-1) && !self.homes.small(item) {
+            let end = self.position();
+            let test = self.check(item);
+            let words = i32::from(self.homes.ty(list).stride() / 8);
+            let kind = 3 | words << 4 | 256 << i;
+            let list = [self.homes.loc(list), Loc::None];
+            self.leave_with(Exact::MarkItems, list, Loc::None, end, &[test], kind);
         }
         let (to, size) = self.item(list, index, i);
         self.write_item(self.homes.loc(item), to, size);
@@ -205,9 +230,17 @@ impl Code {
             self.homes.read(x, 0);
         }
         self.give(v, RESULT);
+        for (i, &x) in (0..).zip(fields) {
+            if !self.homes.small(x) {
+                let (end, to) = (self.position(), Loc::Reg(RESULT));
+                let test = self.check(x);
+                self.leave_with(Exact::MarkField, [to, Loc::None], to, end, &[test], i);
+            }
+        }
         let mut mask = 0;
         for (i, &x) in fields.iter().enumerate().rev() {
-            mask = (mask << 1) | i64::from(self.homes.ty(x).counted());
+            mask =
+                (mask << 1) | i64::from(self.homes.ty(x).pointer() && self.homes.ty(x).counted());
             self.write_item(self.homes.loc(x), Self::memory_at(RESULT, field(i)), 8);
         }
         self.allocate(mask, 24 + 8 * i64::try_from(fields.len()).unwrap());
@@ -279,6 +312,12 @@ impl Code {
         self.save(saved);
     }
 
+    /// Call a routine for integers, which also gives back the operands to take.
+    pub(crate) fn call_exact(&mut self, v: Val, routine: Exact, a: Val, b: Val) {
+        let takes = std::mem::take(&mut self.takes);
+        self.call_with(v, routine.into(), &[a, b], [Some(takes.into()), None]);
+    }
+
     /// The registers to save around a call. Moving an argument into place changes
     /// a register too, unless the argument already lives there.
     fn around(&mut self, callee: Callee, args: &[Val], constants: Constants) -> Mask {
@@ -316,10 +355,6 @@ impl Code {
     // Return, or replace a call by a jump. Give back the code that comes before.
     pub(super) fn leave<'a>(&mut self, f: &'a Ssa, code: Insts<'a>, results: &[Val]) -> Insts<'a> {
         let call = tail(f, code, results);
-        // Calling itself again can't add to what a function returns.
-        if !matches!(call, Some((_, (_, Inst::Call(to, _)), _)) if to.index() == self.caller) {
-            self.homes.returns(results[0]);
-        }
         if let Some((before, call, args)) = call
             && self.tail_call(call.1, args, f.constants(call))
         {
@@ -429,7 +464,7 @@ impl Code {
     pub(super) fn compare(&mut self, a: Val, b: Val) {
         if self.homes.double(a) {
             self.compare_doubles(a, b);
-        } else if self.homes.small(a) || self.homes.small(b) {
+        } else if self.takes == 0 && (self.homes.small(a) || self.homes.small(b)) {
             self.compare_words(self.homes.loc(a), self.homes.loc(b));
         } else {
             self.compare_exact(a, b);
@@ -444,16 +479,35 @@ impl Code {
         self.compare(a, b);
     }
 
-    pub(crate) fn leave_fast(
+    pub(crate) fn leave_fast<const N: usize>(
         &mut self,
         routine: impl Into<Callee>,
         operands: [Loc; 2],
         to: Loc,
         end: usize,
-        tests: [usize; 2],
+        tests: [usize; N],
     ) {
-        if tests == [0; 2] {
+        let takes = std::mem::take(&mut self.takes);
+        self.leave_with(routine, operands, to, end, &tests, takes.into());
+    }
+
+    /// `more` is the third argument of the routine.
+    pub(crate) fn leave_with(
+        &mut self,
+        routine: impl Into<Callee>,
+        operands: [Loc; 2],
+        to: Loc,
+        end: usize,
+        tests: &[usize],
+        more: i32,
+    ) {
+        if tests.iter().all(|&test| test == 0) {
+            debug_assert_eq!(more, 0, "nothing gives back an operand");
             return;
+        }
+        let mut all = [0; 4];
+        for (to, &test) in all.iter_mut().zip(tests) {
+            *to = narrow(test);
         }
         // The result has its register from here on.
         let result = to.register().map_or(0, |r| 1 << r);
@@ -463,14 +517,16 @@ impl Code {
             callee: routine.into(),
             operands,
             to,
+            more,
             end: narrow(end),
-            tests: tests.map(narrow),
+            tests: all,
             saved,
         });
     }
 
     fn slow_call(&mut self, path: &Slow) {
-        if path.to == Loc::None {
+        let compares = [Exact::Compare.into(), Host::CompareF64.into()];
+        if compares.contains(&path.callee) {
             self.compare_words(Loc::Reg(RESULT), Loc::Num(1));
         }
         self.copy(path.to, Loc::Reg(RESULT));
@@ -481,8 +537,105 @@ impl Code {
                 self.queue(Loc::Reg(to), from);
             }
         }
+        self.queue(Loc::Reg(REGS[2]), Loc::Num(path.more));
         self.shuffle();
         self.save(path.saved);
+    }
+
+    /// Count a reference to a number, if it's large.
+    fn count(&mut self, before: Insts<'_>, routine: Host, x: Val) {
+        if self.homes.small(x) {
+            return;
+        }
+        if routine == Host::Drop && self.gives_back(before, x, None) {
+            return;
+        }
+        let routine = match routine {
+            Host::Hold => Exact::HoldNumber,
+            Host::Drop => Exact::DropNumber,
+            _ => Exact::PinNumber,
+        };
+        self.homes.read(x, 0);
+        let end = self.position();
+        let test = self.check(x);
+        let operands = [self.homes.loc(x), Loc::None];
+        self.leave_with(routine, operands, Loc::None, end, &[test], 0);
+    }
+
+    /// Let the arithmetic before a release of `x` do it. The small case then has
+    /// nothing to do. `test` is a comparison that a branch will consume.
+    fn gives_back(&mut self, before: Insts<'_>, x: Val, test: Option<Val>) -> bool {
+        let free = |c: &&(Val, Inst)| !matches!(c.1, Inst::Effect(Host::Drop, _) | Inst::Num(_));
+        let Some(&(v, Inst::Binary(op, a, b))) = before.iter().rev().find(free) else {
+            return false;
+        };
+        if self.homes.loc(v) == Loc::None && test != Some(v) {
+            return false;
+        }
+        let exact = if op.compares() {
+            true
+        } else if op == Bin::To {
+            !self.homes.ty(v).number()
+        } else {
+            self.homes.ty(v).exact()
+        };
+        let takes = u8::from(x == a) | u8::from(x == b && x != a) << 1;
+        // The bits of a number that can be an error need no arithmetic.
+        if !exact || takes == 0 || !self.homes.ty(x).exact() {
+            return false;
+        }
+        self.takes |= takes;
+        true
+    }
+
+    /// The code before the releases of numbers that the comparison in a branch
+    /// can carry out.
+    pub(super) fn dropped_after<'a>(&mut self, code: Insts<'a>, test: Val) -> Insts<'a> {
+        let mut rest = code;
+        while let Some((&(_, Inst::Effect(Host::Drop, x)), before)) = rest.split_last()
+            && self.homes.ty(x).number()
+            && (self.homes.small(x) || self.gives_back(before, x, Some(test)))
+        {
+            rest = before;
+        }
+        let compared = matches!(rest.last(), Some((v, Inst::Binary(..))) if *v == test);
+        if compared && self.homes.loc(test) == Loc::None {
+            return rest;
+        }
+        self.takes = 0;
+        code
+    }
+
+    /// Jump away if a number is large, unless its bounds rule that out.
+    pub(crate) fn check_large(&mut self, v: Val) -> usize {
+        if self.homes.small(v) {
+            0
+        } else {
+            self.check(v)
+        }
+    }
+
+    /// Test the operands to give back that the arithmetic itself doesn't.
+    pub(crate) fn check_taken(&mut self, op: Bin, a: Val, b: Val, result: Val) -> [usize; 2] {
+        // Zero hides the size of the other factor.
+        let zero = |v: Val| {
+            let r = self.homes.range(v);
+            r.min <= 0 && r.max >= 0
+        };
+        let hidden = match op {
+            Bin::Mul => [zero(b), zero(a)],
+            // A small number less a large one is zero.
+            Bin::Sub if self.homes.ty(result) == Repr::NAT => [false, self.homes.small(a)],
+            _ if op.compares() => [false, true],
+            _ => [false; 2],
+        };
+        let mut tests = [0; 2];
+        for (i, v) in [a, b].into_iter().enumerate() {
+            if self.takes >> i & 1 != 0 && hidden[i] {
+                tests[i] = self.check(v);
+            }
+        }
+        tests
     }
 
     pub(super) fn slow_paths(&mut self) {
@@ -507,6 +660,7 @@ pub(crate) fn integer_routine(op: Bin, ty: Repr) -> Exact {
         Bin::Add => Exact::Add,
         Bin::Sub if ty == Repr::NAT => Exact::NatSub,
         Bin::Sub => Exact::Sub,
+        Bin::Mul if !ty.exact() => Exact::MulIndex,
         Bin::Mul => Exact::Mul,
         Bin::And => Exact::And,
         Bin::Or => Exact::Or,

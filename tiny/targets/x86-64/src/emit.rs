@@ -11,7 +11,6 @@ mod x86;
 
 use crate::elf::{HEADERS, headers};
 use crate::runtime::{Callee, Helper, Own as Exact};
-use faun_tiny::range::Range;
 use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
@@ -64,8 +63,8 @@ pub(crate) struct Code {
     helpers: &'static [Helper],
     out: Image,
     constants: Vec<usize>,
-    /// Entry position, registers changed and bounds of the result of each function.
-    functions: Vec<(u32, Mask, Range)>,
+    /// Entry position and registers changed of each function.
+    functions: Vec<(u32, Mask)>,
     calls: Vec<u32>,
     labels: Vec<usize>,
     homes: Homes,
@@ -77,6 +76,10 @@ pub(crate) struct Code {
     literals: Vec<u32>,
     frame: bool,
     slow: Vec<Slow>,
+    /// The operands that the next instruction to write has to give back.
+    takes: u8,
+    /// Whether the instruction after a division gives its other result.
+    paired: bool,
     /// The function that the code comes from.
     caller: usize,
     start: Start,

@@ -2,7 +2,7 @@
 //! one comes from stays alive, nothing has to count a reference to it.
 
 use crate::{
-    share::counts,
+    share::owns as counts,
     ssa::{End, Host, Inst, Ssa, Val, wide},
 };
 
@@ -10,10 +10,14 @@ use crate::{
 pub(crate) const fn takes(op: Host, argument: usize) -> bool {
     match op {
         Host::SetWord => argument != 1,
-        Host::Cons | Host::Swap | Host::Append | Host::Suffix | Host::Sublist | Host::Private => {
-            true
-        }
-        Host::Concat | Host::SystemRead => argument == 0,
+        Host::Cons
+        | Host::Swap
+        | Host::Append
+        | Host::Suffix
+        | Host::Sublist
+        | Host::Private
+        | Host::Concat
+        | Host::SystemRead => argument == 0,
         Host::Leave => argument == 1,
         _ => false,
     }
@@ -67,6 +71,10 @@ impl Loans {
     pub(crate) fn owner(&self, v: Val) -> Option<Owner> {
         let owner = self.owners.get(v.index()).copied()?;
         (owner != NOBODY).then_some(owner)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.owners.clear();
     }
 
     /// Mark the values that `ssa` can borrow. `borrows` says whether a call
@@ -126,7 +134,7 @@ impl Loans {
             let at = 2 * j + 2;
             match inst {
                 Inst::Record(args) => ssa.args(args).iter().for_each(|&x| self.take(x, at)),
-                Inst::Store(to, _, x, _) => {
+                Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) => {
                     self.read(to, at);
                     self.take(x, at);
                 }

@@ -1,0 +1,64 @@
+# Lists of records of up to four numbers, which are stored side by side. Large
+# numbers lie beside doubles, words and booleans.
+# run: 0, 1, 3, 8
+Point = {x: Int, y: Int}
+Item = {count: Nat, scale: F64, bits: U64, used: Bool}
+Four = {a: Nat, b: F64, c: Int, d: Nat}
+
+big : Nat -> Nat
+big(i) -> (1 << 70) + i
+
+point : Nat -> Point
+point(i) -> {x: Int.of_nat(big(i)), y: -Int.of_nat(big(i * i))}
+
+item : Nat -> Item
+item(i) -> {count: if i % 2 == 0 then big(i) else i, scale: 2.0, bits: U64.wrap((1 << 61) + 8 * i), used: i % 3 == 0}
+
+four : Nat -> Four
+four(i) -> {a: big(i), b: -2.0, c: -Int.of_nat(big(i)), d: i}
+
+weigh : List(Item) -> Str
+weigh(items) -> (
+  count = items.map(|i| i.count).sum()
+  scale = items.map(|i| i.scale).sum()
+  bits = items.fold(U64.zero, |sum, i| sum ^ i.bits)
+  "${items.size()}:${count}/${scale.to_fixed(1)}/${bits}/${items.count(|i| i.used)}"
+)
+
+total : List(Four) -> Str
+total(all) -> all.fold((0, 0.0, 0), |(a, b, c), f| (a * 3 + f.a + f.d, b + f.b, c * 3 + f.c)) is (
+  (a, b, c) then "${all.size()}:${a}/${b.to_fixed(1)}/${c}"
+)
+
+walk : (List(Point), Point) -> Point
+walk([], p) -> p
+walk([q, *rest], {x, y}) -> walk(rest, if q.x > q.y then {x: x + q.x, y} else {x, y: y - q.y})
+
+queue : (List(Four), Nat) -> List(Four)
+queue(all, 0) -> all
+queue([], _) -> []
+queue([f, *rest], k) -> queue(rest.append({a: f.a + k, *f}), k - 1)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  points = List.range(9).map(|i| point(i * n))
+  items = List.range(10).map(|i| item(i + n))
+  all = List.range(7).map(|i| four(i * n))
+  moved = points.update(n, |p| {x: p.x * 2, *p}).set(1, {x: 0, y: Int.of_nat(big(5))})
+  (old, replaced) = items.replace(n, {count: 1, *item(4)})
+  end = walk(moved, point(3))
+  far = points.sort_on(|p| p.y).first().ok_or(point(1))
+  rows = [all, all.reverse(), all.keep(n)]
+  changed = all.update(n, |f| {a: 1, c: f.c * f.c, *f})
+  copied = all.map(|f| {d: f.a, *f})
+  [
+    "${end.x} ${end.y} ${far.x} ${far.y} ${points.map(|p| p.x + p.y).sum()}",
+    "${weigh(items)} ${weigh(replaced)} ${old.count} ${old.bits}",
+    "${weigh(items.set(0, item(n + 2)).append(item(6)))} ${weigh(items.swap(0, 1).drop(n))}",
+    "${weigh(items.concat(items))} ${weigh(items.keep_if(|i| i.used))} ${weigh(List.repeat(item(2), n))}",
+    "${weigh(items.prepend(item(n)).slice(n, 3))} ${weigh(items.sort_on(|i| i.count))}",
+    "${total(all)} ${total(queue(all, 20 + n))} ${total(rows.flatten())} ${total(all)}",
+    "${total(changed)} ${total(copied)}",
+    "${all.get(n).ok_or(four(9)).a} ${all.get(100).ok_or(four(9)).c} ${all == all.set(2, four(n))}",
+  ].join("\n")
+))

@@ -12,7 +12,6 @@ use crate::encode::{
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{Callee, Helper, Own as Exact};
-use faun_tiny::range::Range;
 use faun_tiny::ssa::{Constants, Host, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. Helpers keep the last ones, which
@@ -63,8 +62,8 @@ pub(super) struct Code {
     /// Instructions, from the last to the first.
     pub(super) out: Vec<u32>,
     constants: Vec<usize>,
-    /// Entry position, registers changed and bounds of the result of each function.
-    pub(super) functions: Vec<(u32, Mask, Range)>,
+    /// Entry position and registers changed of each function.
+    pub(super) functions: Vec<(u32, Mask)>,
     /// The calls and jumps to a function that hadn't arrived.
     pub(super) calls: Vec<u32>,
     labels: Vec<usize>,
@@ -78,6 +77,10 @@ pub(super) struct Code {
     pub(super) pages: Vec<(u32, u32)>,
     pub(super) frame: bool,
     slow: Vec<Slow>,
+    /// The operands that the next instruction to write has to give back.
+    takes: u8,
+    /// Whether the instruction after a division gives its other result.
+    paired: bool,
     /// The function that the code comes from.
     caller: usize,
     start: Start,
@@ -179,7 +182,7 @@ impl Code {
 
     /// The base and offset of an item, once `locate` has run, and its size.
     /// Items follow the length word, which has index -1.
-    fn item(&self, list: Val, index: Val, field: u8) -> ((u8, i32), u8) {
+    pub(super) fn item(&self, list: Val, index: Val, field: u8) -> ((u8, i32), u8) {
         let size = self.stride(list);
         let first = 8 + 8 * i32::from(field);
         match self.homes.loc(index) {
@@ -189,7 +192,7 @@ impl Code {
         }
     }
 
-    fn locate(&mut self, list: Val, index: Val) {
+    pub(super) fn locate(&mut self, list: Val, index: Val) {
         if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
             let (base, index_register) = (self.input(list, X0), self.input(index, X17));
             let scale = self.stride(list).trailing_zeros();

@@ -1,5 +1,5 @@
 //! The least and the greatest value that a number can have.
-use crate::ssa::{Bin, Repr};
+use crate::ssa::{Bin, End, Inst, Repr, Ssa, Val};
 
 /// Bounds of an integer, which lie within `LIMIT`, or [`Range::ANY`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,9 @@ impl Range {
     pub const fn bits(self) -> u32 {
         64 - (self.min ^ self.min >> 63 | self.max ^ self.max >> 63).leading_zeros()
     }
+
+    /// No number, which `join` ignores.
+    const NONE: Self = Self::new(i64::MAX, i64::MIN);
 
     #[must_use]
     pub fn join(self, b: Self) -> Self {
@@ -94,6 +97,114 @@ impl Range {
         };
         let r = Self::new(r.min.max(least), r.max.max(least));
         if r.small() { r } else { Self::ANY }
+    }
+}
+
+/// The bounds of a constant. A word has no sign, and the bits of a double
+/// aren't a number.
+fn constant(n: i64, ty: Repr) -> Range {
+    if ty == Repr::DOUBLE || n < 0 && ty == Repr::WORD {
+        Range::ANY
+    } else if n < 0 && !ty.exact() {
+        Range::of(Repr::NUMERAL)
+    } else {
+        Range::new(n, n)
+    }
+}
+
+/// Find the bounds of each value from the values before it. `results` has what
+/// other functions return. Return the same for this function.
+pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
+    let mut all = std::mem::take(&mut f.ranges);
+    all.clear();
+    all.extend(f.repr.iter().map(|&ty| Range::of(ty)));
+    let mut returned = Range::NONE;
+    join_forward(f, &mut all);
+    for (i, block) in f.blocks.iter().enumerate() {
+        for &(v, inst) in &f.code[block.range()] {
+            if v != Val::NONE
+                && let Some(range) = computed(f, &all, v, inst, results)
+            {
+                all[v.index()] = range;
+            }
+        }
+        match block.end {
+            End::Jump(to, args) if to.index() > i => {
+                let target = &f.blocks[to.index()];
+                // Calling itself again can't add to what a function returns.
+                let last = f.code[block.range()].last();
+                let again = matches!(last, Some((_, Inst::Call(to, _))) if to.index() == id)
+                    && f.forwards(target)
+                    && matches!(target.end, End::Return(_));
+                for (p, &v) in target.params().zip(f.args(args)) {
+                    if !(again && last.is_some_and(|c| c.0 == v)) {
+                        all[p.index()] = all[p.index()].join(all[v.index()]);
+                    }
+                }
+            }
+            End::Return(args) => returned = operand(f, &all, f.args(args)[0]),
+            _ => {}
+        }
+    }
+    f.ranges = all;
+    if returned == Range::NONE {
+        Range::ANY
+    } else {
+        returned
+    }
+}
+
+/// A word without other bounds in exact arithmetic is a length or an index.
+fn operand(f: &Ssa, all: &[Range], v: Val) -> Range {
+    match all[v.index()] {
+        Range::ANY if f.repr[v.index()] == Repr::WORD => Range::INDEX,
+        range => range,
+    }
+}
+
+/// The bounds of a result, unless only its type gives them.
+fn computed(f: &Ssa, all: &[Range], v: Val, inst: Inst, results: &[Range]) -> Option<Range> {
+    let ty = f.repr[v.index()];
+    let natural = ty == Repr::NAT;
+    Some(match inst {
+        Inst::Num(n) => constant(n, ty),
+        Inst::Binary(Bin::To, a, _) if ty.number() => {
+            all[a.index()].result(Bin::To, Range::ANY, natural)
+        }
+        Inst::Binary(op, a, b) if ty.exact() => {
+            operand(f, all, a).result(op, operand(f, all, b), natural)
+        }
+        // These give small results for any word.
+        Inst::Binary(Bin::Shr, _, b) if ty == Repr::WORD => match all[b.index()] {
+            Range {
+                min: min @ 3..64, ..
+            } => Range::new(0, i64::MAX >> (min - 1)),
+            _ => return None,
+        },
+        Inst::Binary(op @ (Bin::And | Bin::Rem), a, b) if ty == Repr::WORD => {
+            all[a.index()].result(op, all[b.index()], true)
+        }
+        Inst::Call(to, _) if ty.number() => results.get(to.index()).copied()?,
+        _ => return None,
+    })
+}
+
+/// Let the jumps to a block decide the bounds of its parameters, unless one
+/// jumps back.
+fn join_forward(f: &Ssa, all: &mut [Range]) {
+    for block in f.blocks.iter().skip(1) {
+        for p in block.params() {
+            all[p.index()] = Range::NONE;
+        }
+    }
+    for (i, block) in f.blocks.iter().enumerate() {
+        if let End::Jump(to, _) = block.end
+            && to.index() <= i
+        {
+            for p in f.blocks[to.index()].params() {
+                all[p.index()] = Range::ANY;
+            }
+        }
     }
 }
 

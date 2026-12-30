@@ -137,14 +137,16 @@ impl Code {
     /// The machine divides by zero as Faun does: the quotient is zero and the
     /// remainder is the dividend.
     #[expect(clippy::many_single_char_names, reason = "these are operands")]
-    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, _: bool) {
+    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, routine: Option<Own>) {
         let quotient = op == Bin::Div;
-        let routine = if quotient { Own::Div } else { Own::Rem };
+        let Some(routine) = routine else {
+            return;
+        };
         let signed = self.homes.ty(v) == Repr::INT;
         let (x, y) = (self.homes.loc(a), self.homes.loc(b));
         // The quotient of the smallest number by -1 isn't small.
         if signed && quotient && !matches!(y, Loc::Num(1..)) {
-            return self.call_with(v, routine.into(), &[a, b], [None; 2]);
+            return self.call_exact(v, routine, a, b);
         }
         let reg = self.apart(v, x, y);
         self.give(v, reg);
@@ -170,15 +172,9 @@ impl Code {
             }
             self.bring(y, X17);
         }
-        let tests = [a, b].map(|v| {
-            if self.homes.small(v) {
-                0
-            } else {
-                self.check(v)
-            }
-        });
+        let [left, right] = [a, b].map(|v| self.check_large(v));
         self.bring(x, X0);
-        self.leave_fast(routine, [x, y], Loc::Reg(reg), end, tests);
+        self.leave_fast(routine, [x, y], Loc::Reg(reg), end, [left, right]);
     }
 
     pub(super) fn divide_unsigned(&mut self, quotient: bool, reg: u8, left: u8, by: u8) {
@@ -229,7 +225,7 @@ impl Code {
                 self.unary(TO_DOUBLE, out, Self::source(from, X0));
                 if !self.homes.small(a) {
                     let test = self.check(a);
-                    self.leave_fast(Own::Double, [from; 2], Loc::Double(out), end, [test, 0]);
+                    self.leave_fast(Own::Double, [from; 2], Loc::Double(out), end, [test]);
                 }
                 return self.bring(from, X0);
             }

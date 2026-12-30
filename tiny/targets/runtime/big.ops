@@ -5,139 +5,42 @@
 const POSITIVE = 0x4000000000000000;
 const NEGATIVE = 0x9000000000000000;
 
-# Digits go one after another into blocks of 32 KiB. When there are as many
-# blocks as allowed, a collection finds the ones that are still in use. Nothing
-# counts references to a number, so programs without large ones pay nothing.
-const BLOCK_LOG = 15;
-const ARENA_LOG = 36;
-# One byte for each block, below the first one.
-const MARKS = 2097152;
-const DIGITS = 64;
-const DIGITS_CURSOR = 72;
-const DIGITS_LIMIT = 80;
-const BLOCKS = 88;
-
+# Digits have a count and a size before them, like a list. `takes` says which
+# operands a routine gives back: 1 for the left one and 2 for the right one.
 fn words(count) {
-    at = load(heap + DIGITS_CURSOR);
-    if count * 8 + 8 > load(heap + DIGITS_LIMIT) - at { at = blocks(count); }
-    store(heap + DIGITS_CURSOR, at + 8 + count * 8);
-    store(at, count);
-    return at;
-}
-
-# Find enough free blocks in a row after the last ones.
-fn blocks(count) {
     if count >> 40 { exit 1; }
-    size = (count + (1 << (BLOCK_LOG - 3))) >> (BLOCK_LOG - 3);
-    base = load(heap + DIGITS);
-    if !base {
-        base = map(1 << ARENA_LOG, NORESERVE) + MARKS;
-        store(heap + DIGITS, base);
-        store(heap + DIGITS_LIMIT, base);
-        if STRESS { store(heap + BLOCKS, 1); } else { store(heap + BLOCKS, 256); }
-    }
-    i = (load(heap + DIGITS_LIMIT) - base) >> BLOCK_LOG;
-    # Collect at every new block instead.
-    if STRESS { i = load(heap + BLOCKS); }
-    run = 0;
-    collected = 0;
-    while run < size {
-        limit = load(heap + BLOCKS);
-        if i + size - run > limit {
-            if collected {
-                limit = limit + size;
-            } else {
-                limit = collect(limit);
-                collected = 1;
-                i = 0;
-                run = 0;
-            }
-            if limit >= (1 << (ARENA_LOG - BLOCK_LOG)) - 64 { exit 1; }
-            store(heap + BLOCKS, limit);
-        }
-        run = run + 1;
-        if load8(base - MARKS + i) { run = 0; }
-        i = i + 1;
-    }
-    end = base + (i << BLOCK_LOG);
-    store(heap + DIGITS_LIMIT, end);
-    return end - (size << BLOCK_LOG);
+    size = count * 8 + 24;
+    if size > SMALL_MAX { return large_array(count, size); }
+    digits = flat(size);
+    store(digits, count);
+    return digits;
 }
 
-# Mark the blocks that something can refer to. Any word that looks like the
-# address of a number counts as one, so no code has to say where numbers are.
-# This saves every register that can have a value, and `scan` reads them from
-# the stack. Return how many blocks to allow before the next collection.
-fn collect(limit) {
-    base = load(heap + DIGITS);
-    marks = base - MARKS;
-    fill(marks, 0, (limit + 7) >> 3);
-    scan_stacks(heap + GLOBALS + load(heap + CONSTANTS) * 8);
-    scanned = 0;
-    at = heap + OUTPUT + OUTPUT_MAX;
-    last = at + load(heap + MAPPINGS) * 8;
-    while at < last {
-        slot = load(at);
-        end = slot + load(slot);
-        if end == load(heap + LIMIT_ADDRESS) { end = load(heap + CURSOR); }
-        scan(slot, end);
-        scanned = scanned + end - slot;
-        at = at + 8;
-    }
-    used = 0;
-    i = 0;
-    while i < limit {
-        if load8(marks + i) {
-            used = used + 1;
-        } else if STRESS {
-            fill(base + (i << BLOCK_LOG), 0xdead, 1 << (BLOCK_LOG - 3));
-        }
-        i = i + 1;
-    }
-    # Reading a large heap has to pay off.
-    next = used * 2 + (scanned >> (BLOCK_LOG + 2));
-    if next < limit { return limit; }
-    return next;
+fn hold_number(number) {
+    if is_large(number) { hold(digits_of(number)); }
+    return number;
 }
 
-# Read the running stack, the ones that wait for it, and those of paused tasks.
-# The main stack goes up to `end`.
-fn scan_stacks(end) {
-    task = load(heap + TASK);
-    from = 0;
-    while task {
-        scan(from, task);
-        from = load(task);
-        task = load(task + 16);
-    }
-    scan(from, end);
-    last = load(heap + STACKS_USED);
-    task = load(heap + STACKS) + TASK_STACK - TASK_STATE;
-    while last {
-        if load(task + 8) { scan(load(task + 8), task); }
-        task = task + TASK_STACK;
-        last = last - 1;
-    }
+fn drop_number(number) {
+    if is_small(number) { return 0; }
+    digits = digits_of(number);
+    count = load32(digits - 8);
+    if count == 1 { return discard(digits); }
+    if STRESS { if !count { exit 1; } }
+    if count != 0xffffffff { store32(digits - 8, count - 1); }
 }
 
-fn scan(from, to) {
-    if !from { from = stack(8); }
-    base = load(heap + DIGITS);
-    size = load(heap + BLOCKS) << BLOCK_LOG;
-    while from < to {
-        at = digits_of(load(from)) - base;
-        if at < size {
-            n = load(base + (at & -8));
-            last = at;
-            if n < (size - at) >> 3 { last = at + n * 8; }
-            at = at >> BLOCK_LOG;
-            while at <= last >> BLOCK_LOG {
-                store8(base - MARKS + at, 1);
-                at = at + 1;
-            }
-        }
-        from = from + 8;
-    }
+fn pin_number(number) {
+    if !is_large(number) { return 0; }
+    digits = digits_of(number);
+    # A literal can't be changed.
+    if load32(digits - 8) != 0xffffffff { store(digits - 8, -1); }
+}
+
+fn taken(left, right, takes, result) {
+    if takes & 1 { drop_number(left); }
+    if takes & 2 { drop_number(right); }
+    return result;
 }
 
 fn unpack(number, small) {
@@ -168,12 +71,10 @@ fn seal(digits, negative) {
     return POSITIVE + digits;
 }
 
-# Return the unused end of the last allocation to its block.
+# Give back the digits of a number that turns out to be small.
 fn finish(digits, negative) {
     result = seal(digits, negative);
-    end = digits;
-    if is_large(result) { end = end + 8 + load(digits) * 8; }
-    store(heap + DIGITS_CURSOR, end);
+    if is_small(result) { discard(digits); }
     return result;
 }
 
@@ -190,7 +91,11 @@ fn compare_digits(a, b) {
     return 1;
 }
 
-fn exact_compare(left, right) {
+fn exact_compare(left, right, takes) {
+    return taken(left, right, takes, compare_numbers(left, right));
+}
+
+fn compare_numbers(left, right) {
     if left == right { return 1; }
     if ((left ^ right) >> 63) | is_small(left) | is_small(right) {
         return slt(right, left) * 2;
@@ -243,21 +148,36 @@ fn add(left, right, subtract) {
     return finish(result, sign);
 }
 
-fn exact_add(left, right) {
-    return add(left, right, 0);
+fn exact_add(left, right, takes) {
+    return taken(left, right, takes, add(left, right, 0));
 }
 
-fn exact_sub(left, right) {
-    return add(left, right, 1);
+fn exact_sub(left, right, takes) {
+    return taken(left, right, takes, add(left, right, 1));
 }
 
-fn natural_sub(left, right) {
-    result = add(left, right, 1);
-    if slt(result, 0) { return 0; }
+fn natural_sub(left, right, takes) {
+    result = exact_sub(left, right, takes);
+    if slt(result, 0) {
+        drop_number(result);
+        return 0;
+    }
     return result;
 }
 
-fn exact_mul(left, right) {
+fn exact_mul(left, right, takes) {
+    return taken(left, right, takes, multiply(left, right));
+}
+
+# A large product only has to be past the end of every list.
+fn mul_index(left, right, takes) {
+    product = exact_mul(left, right, takes);
+    if is_small(product) { return product; }
+    drop_number(product);
+    return POSITIVE;
+}
+
+fn multiply(left, right) {
     if !left | !right { return 0; }
     a = unpack(left, stack(16));
     b = unpack(right, stack(16));
@@ -310,7 +230,11 @@ fn shift_down(to, from, n, bits) {
     }
 }
 
-fn exact_shl(left, amount) {
+fn exact_shl(left, amount, takes) {
+    return taken(left, amount, takes, shift_left(left, amount));
+}
+
+fn shift_left(left, amount) {
     if !left { return 0; }
     if amount >> 45 { exit 1; }
     if is_small(left) & (amount < 61) {
@@ -326,7 +250,11 @@ fn exact_shl(left, amount) {
     return finish(digits, left >> 63);
 }
 
-fn exact_shr(left, amount) {
+fn exact_shr(left, amount, takes) {
+    return taken(left, amount, takes, shift_right(left, amount));
+}
+
+fn shift_right(left, amount) {
     if !(left >> 61) {
         if amount >= 64 { return 0; }
         return left >> amount;
@@ -378,29 +306,37 @@ fn divide_digits(quotient, rest, n, by, size) {
 }
 
 # The remainder is nonnegative except when zero divides a negative number.
-fn exact_div(left, right) {
-    if !right { return 0, left; }
+fn div_rem(left, right, takes) {
+    q = divide(left, right);
+    r = second();
+    taken(left, right, takes, 0);
+    return q, r;
+}
+
+fn exact_div(left, right, takes) {
+    q = div_rem(left, right, takes);
+    drop_number(second());
+    return q;
+}
+
+fn divide(left, right) {
+    if !right { return 0, hold_number(left); }
     a = unpack(left, stack(16));
     b = unpack(right, stack(16));
     n = load(a);
     m = load(b);
-    # Keep both results and the temporary divisor in one allocation.
-    if n < m {
-        width = 1;
-        quotient = words(m + 2);
-    } else {
-        width = n - m + 2;
-        quotient = words(width + n + m + 4);
-    }
-    store(quotient, width);
+    width = 1;
+    if n >= m { width = n - m + 2; }
+    quotient = words(width);
     fill(quotient + 8, 0, width);
-    rest = quotient + 8 + width * 8;
-    store(rest, m);
     if n < m {
+        rest = words(m);
         copy(rest + 8, a + 8, n * 8);
         fill(rest + 8 + n * 8, 0, m - n);
     } else {
-        by = rest + 16 + n * 8;
+        # The rest of the dividend needs one word more, and so does the divisor.
+        rest = words(n + 1);
+        by = words(m + 1);
         leading = 63 - log(load(b + m * 8));
         bits = leading & 31;
         size = m * 8 - (leading >> 5) * 4;
@@ -408,6 +344,8 @@ fn exact_div(left, right) {
         shift_up(rest, a, n, bits);
         divide_digits(quotient + 8, rest + 8, n, by + 8, size);
         shift_down(rest, rest, m, bits);
+        discard(by);
+        store(rest, m);
     }
     if slt(left, 0) {
         i = m;
@@ -425,15 +363,15 @@ fn exact_div(left, right) {
             i = i - 1;
         }
     }
-    q = seal(quotient, (left ^ right) >> 63);
-    r = finish(rest, 0);
-    if is_small(q) & !(r >> 61) { store(heap + DIGITS_CURSOR, quotient); }
-    return q, r;
+    q = finish(quotient, (left ^ right) >> 63);
+    return q, finish(rest, 0);
 }
 
-fn exact_rem(left, right) {
-    exact_div(left, right);
-    return second();
+fn exact_rem(left, right, takes) {
+    q = div_rem(left, right, takes);
+    r = second();
+    drop_number(q);
+    return r;
 }
 
 fn bitwise(left, right, operation) {
@@ -460,13 +398,20 @@ fn bitwise(left, right, operation) {
     return finish(result, 0);
 }
 
-fn exact_and(left, right) { return bitwise(left, right, 0); }
-fn exact_or(left, right) { return bitwise(left, right, 1); }
-fn exact_xor(left, right) { return bitwise(left, right, 2); }
+fn exact_and(left, right, takes) {
+    return taken(left, right, takes, bitwise(left, right, 0));
+}
+fn exact_or(left, right, takes) {
+    return taken(left, right, takes, bitwise(left, right, 1));
+}
+fn exact_xor(left, right, takes) {
+    return taken(left, right, takes, bitwise(left, right, 2));
+}
 
-fn low_word(number) {
+fn low_word(number, none, takes) {
     if is_small(number) { return number; }
     word = load(digits_of(number) + 8);
+    taken(number, 0, takes, 0);
     if slt(number, 0) { return -word; }
     return word;
 }
@@ -499,7 +444,11 @@ fn floor(bits) {
     return bits & -unit;
 }
 
-fn exact_double(number) {
+fn exact_double(number, none, takes) {
+    return taken(number, 0, takes, nearest_double(number));
+}
+
+fn nearest_double(number) {
     if is_small(number) { return tofloat(number); }
     digits = digits_of(number);
     sign = number & 0x8000000000000000;
