@@ -388,6 +388,33 @@ impl Builder {
         self.suffixes = true;
         self.host(Host::Suffix, &[list, count], ty)
     }
+    /// Take back the copy of a part of a list, if `v` is one that was just made.
+    /// Return the list, where the part starts, and the length of the part.
+    pub(crate) fn part(&mut self, v: Val) -> Option<(Val, Val, Val)> {
+        let &(copy, Inst::Host(op @ (Host::Suffix | Host::Sublist), args)) =
+            self.ssa.code.last()?
+        else {
+            return None;
+        };
+        (copy == v).then_some(())?;
+        self.ssa.code.pop();
+        let args = args.range();
+        let [list, from] = [0, 1].map(|i| self.ssa.operands[args.start + i]);
+        let size = self.length(list);
+        if op == Host::Suffix {
+            return Some((list, from, self.binary(Bin::Sub, size, from, U64)));
+        }
+        let count = self.ssa.operands[args.start + 2];
+        let start = self.least(from, size);
+        let left = self.binary(Bin::Sub, size, start, U64);
+        Some((list, start, self.least(count, left)))
+    }
+
+    fn least(&mut self, a: Val, b: Val) -> Val {
+        let test = self.binary(Bin::Lt, a, b, BOOL);
+        self.select(test, a, b, NAT)
+    }
+
     /// The value of a number that the program states.
     pub(crate) fn number(&self, v: Val) -> Option<i64> {
         match self.ssa.code.iter().rev().find(|c| c.0 == v)?.1 {

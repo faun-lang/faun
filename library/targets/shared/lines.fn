@@ -1,7 +1,7 @@
 # Folding over the lines of a stream, and writing transformed lines to another.
 
 import types {Chunk, LinesError}
-import reader {Unread, part_line}
+import reader {Unread, nothing_read, part_line}
 
 export {
   fold_every_line!,
@@ -16,7 +16,7 @@ fold_every_line! : (r, s, (s, Str) -> s) => Result(s, LinesError(e, []))
 fold_every_line!(input, state, step) -> (
   walk!(
     input,
-    {bytes: [], ended: False},
+    nothing_read,
     0,
     state,
     |so_far, line| Ok(step(so_far, line)),
@@ -27,7 +27,7 @@ fold_every_line!(input, state, step) -> (
 run_every_line! : (r, Str => {}) => Result({}, LinesError(e, []))
   where r.read_some! : (r, Nat) => Result(Chunk, e)
 run_every_line!(input, step!) -> (
-  walk!(input, {bytes: [], ended: False}, 0, {}, |_, line| (
+  walk!(input, nothing_read, 0, {}, |_, line| (
     step!(line)
     Ok({})
   ), |_| Ok({}))
@@ -51,7 +51,7 @@ write_lines! : (r, w, (List(U8), Str) -> List(U8)) => Result({}, LinesError(e, f
   where r.read_some! :
   (r, Nat) => Result(Chunk, e) & w.write! : (w, List(U8)) => Result({}, f)
 write_lines!(input, output, add) -> (
-  walk!(input, {bytes: [], ended: False}, 0, [], |pending, line| (
+  walk!(input, nothing_read, 0, [], |pending, line| (
     pending = add(pending, line)
     if pending.size() < 65536 then Ok(pending) else flush!(output, pending)
   ), |pending| flush!(output, pending)).map(|_| {})
@@ -87,12 +87,14 @@ walk! : (
   (s, Str) => Result(s, LinesError(e, f)),
   s => Result(s, LinesError(e, f)),
 ) => Result(s, LinesError(e, f)) where r.read_some! : (r, Nat) => Result(Chunk, e)
-walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(
-  bytes, ended, searched
+walk!(input, {bytes, start, ended}, searched, state, step!, settle!) -> next_line(
+  {bytes, start, ended}, searched
 ) is (
-  Ok((line, rest)) then Str.from_utf8(line) is (
+  Ok((line, next)) then Str.from_utf8(line) is (
     Ok(text) then
-      walk!(input, {bytes: rest, ended}, 0, step!(state, text)?, step!, settle!)
+      walk!(
+        input, {bytes, start: next, ended}, 0, step!(state, text)?, step!, settle!
+      )
     Error(NotUtf8) then (
       _ = settle!(state)?
       Error(NotUtf8)
@@ -100,22 +102,30 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(
   )
   Error(_) then (
     settled = settle!(state)?
+    left = bytes.drop(start)
     if ended then Ok(settled) else input.read_some!(65536) is (
       Ok(Data(read)) then walk!(
-        input, {bytes: bytes.concat(read), ended}, bytes.size(), settled, step!, settle!
+        input,
+        {bytes: left.concat(read), start: 0, ended},
+        left.size(),
+        settled,
+        step!,
+        settle!,
       )
       Ok(End) then
-        walk!(input, {bytes, ended: True}, bytes.size(), settled, step!, settle!)
+        walk!(
+          input, {bytes: left, start: 0, ended: True}, left.size(), settled, step!, settle!
+        )
       Error(error) then Error(Reading(error))
     )
   )
 )
 
-# Returns the first line of `bytes` and the bytes after it. Once the stream has
-# ended, the last line needs no line ending.
-next_line : (List(U8), Bool, Nat) -> Result((List(U8), List(U8)), [Missing])
-next_line(bytes, ended, searched) -> part_line(bytes, searched) is (
+# Returns the first unread line and the index after it. Once the stream has ended,
+# the last line needs no line ending.
+next_line : (Unread, Nat) -> Result((List(U8), Nat), [Missing])
+next_line({bytes, start, ended}, searched) -> part_line(bytes, start, searched) is (
   Ok(parted) then Ok(parted)
-  Error(_) if ended & bytes != [] then Ok((bytes, []))
+  Error(_) if ended & start < bytes.size() then Ok((bytes.drop(start), bytes.size()))
   Error(_) then Error(Missing)
 )

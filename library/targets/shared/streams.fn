@@ -2,7 +2,7 @@
 # read or write a part.
 
 import types {Chunk, ReadError, WriteError}
-import reader {Unread, line_of!, part_line}
+import reader {Unread, nothing_read, line_of!, part_line}
 
 export {
   filled,
@@ -64,7 +64,7 @@ read_one_line! : (List(U8) => (List(U8), Nat), Nat -> Result(Nat, ReadError)) =>
 read_one_line!(read!, meant) -> (
   bytes = read_to_line_end!([], read!, meant)?
   if bytes.is_empty() return Ok(End)
-  (line, _) = part_line(bytes, 0).ok_or((bytes, []))
+  (line, _) = part_line(bytes, 0, 0).ok_or((bytes, 0))
   text = Str.from_utf8(line)?
   Ok(Line(text))
 )
@@ -84,7 +84,7 @@ read_to_line_end!(bytes, read!, meant) -> (
 # was read in.
 read_every_line! : r => Result(List(Str), [IsADirectory, Stopped, Other(Nat), NotUtf8])
   where r.read_some! : (r, Nat) => Result(Chunk, ReadError)
-read_every_line!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
+read_every_line!(input) -> lines_after!(input, nothing_read, [])
 
 lines_after! :
   (r, Unread, List(Str)) =>

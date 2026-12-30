@@ -168,11 +168,15 @@ impl Front<'_, '_> {
         self.valued && file.signature(d).is_some_and(applied)
     }
 
+    /// Whether a name of the current function refers to a value.
+    pub(super) fn has_name(&self, v: Val) -> bool {
+        self.locals[self.frame.base..].iter().any(|l| l.2 == v)
+    }
+
     /// Make a named literal again for a function that takes any list, so that a
     /// later use can still decide the numerals in the first one.
     fn another(&mut self, v: Val, t: Ty) -> Value {
-        let named = self.locals[self.frame.base..].iter().any(|l| l.2 == v);
-        if !named || !numerals(self.types.layout(t)) {
+        if !self.has_name(v) || !numerals(self.types.layout(t)) {
             return (v, t);
         }
         let other = self.types.again(t);

@@ -466,10 +466,7 @@ impl Front<'_, '_> {
     }
 
     fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
-        let bound = match t {
-            RANGE | NAT => v,
-            _ => self.bound(v),
-        };
+        let (list, start, bound) = self.walked((v, t), op);
         let indexed = op == WithIndex;
         let mut collect = false;
         if indexed {
@@ -487,12 +484,13 @@ impl Front<'_, '_> {
             return Some((self.ssa.binary(Bin::Eq, bound, zero, BOOL), BOOL));
         }
         match op {
-            StepBy => self.stride((v, t), bound, next),
-            Min | Max => self.extreme((v, t), ty, bound, op, next),
-            Get | First | Last => self.get_item((v, t), ty, bound, op, next),
+            StepBy => self.stride(list, bound, next),
+            Min | Max => self.extreme(list, ty, bound, op, next),
+            Get | First | Last => self.get_item(list, ty, bound, op, next),
             _ => {
                 let input = Input {
-                    list: (v, t),
+                    list,
+                    start,
                     bound,
                     indexed,
                     collect,
@@ -501,6 +499,25 @@ impl Front<'_, '_> {
                 self.pipeline(input, ty, op, next)
             }
         }
+    }
+
+    /// The list that a traversal reads, where it starts there, and how many items it
+    /// has. A part of a list that has no name doesn't need a copy.
+    fn walked(&mut self, (v, t): Value, op: Op) -> (Value, Option<Val>, Val) {
+        if matches!(t, RANGE | NAT) {
+            return ((v, t), None, v);
+        }
+        let whole = matches!(
+            op,
+            Sort | SortOn | StepBy | Min | Max | Get | First | Last | KeepWhile
+        );
+        if !whole
+            && !self.has_name(v)
+            && let Some((list, start, bound)) = self.ssa.part(v)
+        {
+            return ((list, t), Some(start), bound);
+        }
+        ((v, t), None, self.bound(v))
     }
 
     /// The operation after `with_index()`, and whether there is none that can
@@ -639,6 +656,8 @@ impl Front<'_, '_> {
 #[derive(Clone, Copy, Default)]
 struct Input {
     list: Value,
+    /// Where the traversal starts in the list, unless it's the first item.
+    start: Option<Val>,
     bound: Val,
     indexed: bool,
     zipped: Option<Value>,
@@ -904,6 +923,10 @@ impl Front<'_, '_> {
         let mut x = if t == NAT {
             (at, NAT)
         } else {
+            let at = match input.start {
+                Some(start) => self.ssa.binary(Bin::Add, start, at, U64),
+                None => at,
+            };
             self.read((v, t), at)?
         };
         if let Some(list) = input.zipped {
