@@ -1,0 +1,29 @@
+split : (Nat, Nat) -> (Nat, (Str, List(Nat)))
+split(a, b) -> (a / b, ("${a % b}", [a, b]))
+
+swap : ((Nat, (Str, List(Nat))), Nat) -> ((Str, List(Nat)), Nat)
+swap((n, rest), k) -> (rest, n + k)
+
+four : Nat -> (Nat, Nat, Nat, Nat)
+four(n) -> (n, n + 1, n + 2, n + 3)
+
+parsed : Str -> Result((Nat, Str), Nat)
+parsed(s) if s.size() > 3 then Error(s.size())
+parsed(s) -> Ok((s.size(), s))
+
+both : Str -> (Result(Nat, Nat), Result(Str, Nat))
+both(s) -> (parsed(s).map(|(n, _)| n), parsed(s).map(|(_, t)| t))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() + 6
+  ((text, items), q) = swap(split(n, 4), 1)
+  (a, b, c, d) = four(n)
+  ((lo, hi), names) = List.range(n).fold(((n, 0), []), |((lo, hi), names), i|
+    ((lo.min(i), hi.max(i)), names.append("${i}")))
+  saved = List.range(3).map(|i| (i, (i * 2, "x${i}")))
+  picked = if n > 3 then (q, ([], text)) else (0, ([1], "none"))
+  (p, (list, word)) = picked
+  (good, _) = both("abc")
+  (bad, worse) = both("abcdef")
+  "${text} ${items} ${q} ${a + b + c + d} ${lo} ${hi} ${names} ${saved} ${p} ${list} ${word} ${good} ${bad} ${worse} ${four(2) == four(2)}"
+))

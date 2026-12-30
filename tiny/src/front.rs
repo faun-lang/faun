@@ -18,8 +18,8 @@ mod signature;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLES,
-    Types, U8, holds_numerals, integer, numerals,
+    BOOL, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, RECORD, TUPLES, Types, U8,
+    holds_numerals, integer, numerals,
 };
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
@@ -29,17 +29,17 @@ use crate::{
     share::Program,
     ssa::{FunId, Val, narrow, wide},
 };
+use boxed::untyped;
 pub(crate) use derive::Derived;
 use faun_syntax::lex::Token;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 
-type Value = (Val, Ty); // the number of a pair or tuple indexes `members`
+type Value = (Val, Ty);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Arg {
     Data(Ty),
-    Pair(Ty, Ty),
     Callback(DefId),
     /// What `a` is in `a.zero`, for a type variable of the current function.
     Type(Ty),
@@ -49,7 +49,6 @@ impl Arg {
     fn map(self, mut f: impl FnMut(Ty) -> Ty) -> Self {
         match self {
             Self::Data(t) => Self::Data(f(t)),
-            Self::Pair(a, b) => Self::Pair(f(a), f(b)),
             Self::Type(t) => Self::Type(f(t)),
             Self::Callback(_) => self,
         }
@@ -58,6 +57,14 @@ impl Arg {
     // An undecided integer and a literal can share the same specialization.
     fn key(self, types: &Types) -> Self {
         self.map(|t| if types.undecided(t) { NUM } else { t })
+    }
+
+    /// The value that arrives in `slot`, unless the argument is a function or a type.
+    const fn value(self, slot: Val) -> Option<Value> {
+        match self {
+            Self::Data(t) => Some((slot, t)),
+            Self::Callback(_) | Self::Type(_) => None,
+        }
     }
 }
 
@@ -72,13 +79,8 @@ enum Length {
 #[derive(Default)]
 struct Aggregate {
     fields: bool,
-    output: Option<Output>,
-}
-
-#[derive(Clone, Copy)]
-enum Output {
-    Pair(Ty, Ty),
-    Record(Ty),
+    /// The type of the first field, if each field of the result has a register.
+    output: Option<Ty>,
 }
 
 /// A bit for each error, from the lowest for -1, the highest number.
@@ -107,6 +109,9 @@ struct ListFacts {
     errors: KnownErrors,
     /// The same for the results in a list or a tuple.
     inner: KnownErrors,
+    /// The members of a tuple that this function made. Each can have a more
+    /// exact type than the tuple gives it.
+    members: std::ops::Range<u32>,
 }
 
 const EXPR_DEPTH: u16 = 512;
@@ -140,7 +145,7 @@ struct Frame<'a> {
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
-    fields: bool, // small record parameters arrive one field at a time
+    fields: bool, // small records and tuples arrive one field at a time
     inline: Option<faun_syntax::ast::Arrow>, // the innermost callback
     pending: bool, // a callee still has unresolved dependencies
     host: Option<&'a str>,
@@ -215,7 +220,8 @@ struct Front<'a, 's> {
     resolution: Resolution,
     closures: FxHashMap<DefId, Closure>,
     environment: Vec<(&'a str, Arg)>,
-    members: Vec<pairs::Member>,
+    /// The members of the tuples that the functions being checked make.
+    members: Vec<Value>,
     aggregates: FxHashMap<usize, Aggregate>,
     lists: FxHashMap<Val, ListFacts>,
     ssa: Builder,
@@ -360,10 +366,7 @@ impl<'a, 's> Front<'a, 's> {
                 let sig = file.signature(*d)?;
                 args.clear();
                 for &t in sig.args {
-                    args.push(match t {
-                        Type::Pair(a, b) => Arg::Pair(a.into(), b.into()),
-                        _ => Arg::Data(self.resolve(&sig, t, None, &mut vec![])?),
-                    });
+                    args.push(Arg::Data(self.resolve(&sig, t, None, &mut vec![])?));
                 }
                 self.keyed(DefId::new(file.base + i)?, &args)?;
             }
@@ -477,10 +480,6 @@ impl<'a, 's> Front<'a, 's> {
             }
             match (a, b) {
                 (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
-                (Arg::Pair(x, y), Arg::Pair(z, w)) => {
-                    self.types.unify(x, z)?;
-                    self.types.unify(y, w)?;
-                }
                 _ => return None,
             }
         }
@@ -562,7 +561,6 @@ impl<'a, 's> Front<'a, 's> {
             initial.state += 1;
         } else if args.iter().any(|&arg| match arg {
             Arg::Data(t) | Arg::Type(t) => t > LAST,
-            Arg::Pair(x, y) => x.max(y) > LAST,
             Arg::Callback(_) => false,
         }) {
             return self.types.fail("too many unresolved specializations");
@@ -614,8 +612,6 @@ impl<'a, 's> Front<'a, 's> {
         let result = match sig.as_ref().map(|s| s.result) {
             _ if id == 0 => U8,
             Some(Type::Data(t)) => t.into(),
-            Some(Type::Pair(..)) => PAIR,
-            Some(Type::TryPair(..)) => TRY_PAIR,
             _ => self.types.fresh(),
         };
         let start = self.args.len();
@@ -638,7 +634,6 @@ impl<'a, 's> Front<'a, 's> {
         match arg {
             Arg::Data(_) => 1,
             Arg::Type(_) => 0,
-            Arg::Pair(..) => 2,
             Arg::Callback(def) => self.closures.get(&def).map_or(0, |c| wide(c.slots)),
         }
     }
@@ -648,10 +643,6 @@ impl<'a, 's> Front<'a, 's> {
             Arg::Type(_) => {}
             Arg::Data(t) => {
                 self.ssa.value(t);
-            }
-            Arg::Pair(a, b) => {
-                self.ssa.value(a);
-                self.ssa.value(b);
             }
             Arg::Callback(def) => {
                 if let Some(c) = self.closures.get(&def) {
@@ -667,14 +658,6 @@ impl<'a, 's> Front<'a, 's> {
         crate::check::scalar(t) || self.types.undecided(t)
     }
 
-    fn declare_argument(&mut self, errors: Option<Errors>, v: Val, arg: Arg) -> Option<()> {
-        match arg {
-            Arg::Data(t) => self.declare_errors(errors, &[(v, t)]),
-            Arg::Pair(a, b) => self.declare_errors(errors, &[(v, a), (v + 1, b)]),
-            Arg::Callback(_) | Arg::Type(_) => Some(()),
-        }
-    }
-
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
         let constant =
@@ -683,14 +666,10 @@ impl<'a, 's> Front<'a, 's> {
         let def = inst.def;
         let split = self.aggregates.get(&id).is_some_and(|a| a.fields);
         self.lists.clear();
-        for (n, i) in inst.args().enumerate() {
+        for i in inst.args() {
             let arg = self.args[i];
-            let v = Val::new(self.ssa.ssa().repr.len());
-            if d.fails() {
-                self.declare_argument(self.declared_errors(file, d, n), v, arg)?;
-            }
-            if split && let Arg::Data(t @ RECORD..=END_RECORD) = arg {
-                for &(_, ty) in self.fields(t)? {
+            if split && let Some(types) = self.separate(arg) {
+                for &ty in &*types {
                     self.ssa.value(ty);
                 }
             } else {
@@ -716,16 +695,17 @@ impl<'a, 's> Front<'a, 's> {
 
     fn finish_result(&mut self, id: usize, value: Value) -> Option<()> {
         let (body, ty) = self.returned(id, value)?;
+        if untyped(ty) {
+            let members = self.made_from((body, ty))?;
+            self.ssa.finish(members.iter().map(|m| m.0));
+            return Some(());
+        }
         let result = self.instances[id].result;
         let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
         self.types.result(result, ty)?;
-        if matches!(ty, PAIR | TRY_PAIR) {
-            let ((a, _), (b, _)) = self.parts(body);
-            self.hint(id, (body, ty))?;
-            self.ssa.finish([a, b]);
-        } else if matches!(expected, RECORD..=END_RECORD)
-            && let Some(Output::Record(_)) = self.aggregates.get(&id).and_then(|a| a.output)
+        if matches!(expected, RECORD..=END_RECORD)
+            && self.aggregates.get(&id).is_some_and(|a| a.output.is_some())
         {
             let fields = self.fields(expected)?;
             let mut values = [Val::NONE; 3];

@@ -1,14 +1,14 @@
 use super::{
-    Arg, BOOL, Def, DefId, EXPR_DEPTH, Errors, Front, INT, NUM, Output, READY, Resolution, STARTED,
-    Value,
+    Arg, BOOL, Def, DefId, EXPR_DEPTH, Front, INT, NUM, READY, Resolution, STARTED, Value,
+    boxed::untyped,
     cases::{Checks, Failed},
+    pairs::Few,
 };
 use crate::standard::{Op, ty};
 use crate::{
     check::{
-        BYTES, EMPTY, END_LIST, END_RECORD, F64, FAILED, INTS, LAST, NAT, NUMS, PAIR, RANGE,
-        RECORD, ROWS, SMALL, STATUS, TEXT, TEXTS, TRY_PAIR, TUPLE, Ty, Types, U8, U16, U32, U64,
-        integer,
+        BYTES, EMPTY, END_LIST, END_RECORD, F64, FAILED, INTS, LAST, NAT, NUMS, RANGE, RECORD,
+        ROWS, SMALL, STATUS, TEXT, TEXTS, Ty, Types, U8, U16, U32, U64, integer,
     },
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
@@ -100,33 +100,44 @@ impl<'a> Front<'a, '_> {
         let mut slot = Val::new(0);
         for (i, p) in self.instances[self.frame.id].args().enumerate() {
             let arg = self.args[p];
-            let v = self.incoming(arg, &mut slot)?;
+            let v = self.incoming(i, arg, &mut slot)?;
             self.local(i, arg, v)?;
         }
         Some(())
     }
 
     /// The value of the parameter at `slot`, which moves to the next one.
-    /// A record that arrives one field at a time takes a slot for each field.
-    pub(super) fn incoming(&mut self, arg: Arg, slot: &mut Val) -> Option<Val> {
-        let first = *slot;
-        if self.frame.fields
-            && let Arg::Data(t @ RECORD..=END_RECORD) = arg
-        {
-            let n = self.fields(t)?.len();
-            *slot = first + n;
-            return Some(self.ssa.record((0..n).map(|i| first + i), t));
+    /// One that arrives in several registers takes a slot for each.
+    pub(super) fn incoming(&mut self, i: usize, arg: Arg, slot: &mut Val) -> Option<Val> {
+        let mut v = *slot;
+        let types = self.frame.fields.then(|| self.separate(arg)).flatten();
+        *slot = v + types
+            .as_ref()
+            .map_or_else(|| self.slots(arg), |types| types.len());
+        let Arg::Data(t) = arg else {
+            return Some(v);
+        };
+        if let Some(types) = types {
+            v = self.assembled(v, &types, t)?;
         }
-        *slot = first + self.slots(arg);
-        Some(first)
+        let (file, d) = self.definition(self.instances[self.frame.id].def);
+        if d.fails() {
+            self.declare_errors(self.declared_errors(file, d, i), (v, t));
+        }
+        Some(v)
+    }
+
+    /// A tuple or a record of type `t` whose parts are the values from `first` on.
+    fn assembled(&mut self, first: Val, types: &[Ty], t: Ty) -> Option<Val> {
+        let parts = types.iter().enumerate().map(|(i, &t)| (first + i, t));
+        if self.width(t).is_some() {
+            return Some(self.tuple(&parts.collect::<Few<_>>())?.0);
+        }
+        Some(self.ssa.record(parts.map(|p| p.0), t))
     }
 
     pub(super) fn local(&mut self, i: usize, arg: Arg, slot: Val) -> Option<()> {
         self.separator(i)?;
-        if let Arg::Pair(a, b) = arg {
-            let v = self.pair((slot, a), (slot + 1, b))?;
-            return self.pattern(v);
-        }
         if let Arg::Data(t) = arg {
             if self.kind() == Kind::LBrace {
                 return self.certainly((slot, t));
@@ -421,7 +432,7 @@ impl<'a> Front<'a, '_> {
             Kind::StrStart => (self.string(next, false)?, TEXT),
             Kind::LBrace if self.frame.tokens[self.frame.at + 1].kind == Kind::RBrace => {
                 self.expect([Kind::LBrace, Kind::RBrace])?;
-                self.construct_tuple(&[])?
+                self.tuple(&[])?
             }
             Kind::LBrace => self.record(next, None)?,
             LBracket => self.literal_list(next)?,
@@ -468,7 +479,7 @@ impl<'a> Front<'a, '_> {
                 }
                 v = self.tuple(&fields)?;
             } else {
-                v = self.pair(v, b)?;
+                v = self.tuple(&[v, b])?;
             }
         }
         self.locals.truncate(base);
@@ -587,18 +598,17 @@ impl<'a> Front<'a, '_> {
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
+        if let Some(members) = self.made_from(a)
+            && self.made_from(b).is_some()
+        {
+            let a = self.tuple(&members)?;
+            return self.join_tuple(test, (yes, a), (no, b));
+        }
+        let a = if untyped(a.1) { self.boxed(a)? } else { a };
         let b = self.agree(a, b)?;
         let errors = self.either_errors(a, b);
-        let a = if a.1 == FAILED && !super::boxed::spread(b.1) {
-            (a.0, b.1)
-        } else {
-            a
-        };
+        let a = if a.1 == FAILED { (a.0, b.1) } else { a };
         let (ty, item) = self.either(a, b)?;
-        if matches!(ty, PAIR | TRY_PAIR | TUPLE) {
-            (a.1 == ty && b.1 == ty).then_some(())?;
-            return self.join_tuple(test, (yes, a), (no, b), (ty, errors));
-        }
         if matches!(ty, RECORD..=END_RECORD)
             && let (Some(x), Some(y)) = (self.ssa.fields(a.0), self.ssa.fields(b.0))
             && let Some(fields) = self.flat_record(ty)
@@ -616,40 +626,28 @@ impl<'a> Front<'a, '_> {
         Some(self.with_items(id, ty, item))
     }
 
+    /// Join two tuples that this function made without storing either.
     fn join_tuple(
         &mut self,
         test: Val,
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
-        (ty, errors): (Ty, Option<Errors>),
     ) -> Option<Value> {
-        let (left, right) = (self.components(a.0), self.components(b.0));
-        (left.len() == right.len()).then_some(())?;
-        let start = self.members.len();
-        let mut slot = Val::new(self.ssa.ssa().repr.len());
-        for (x, y) in left.clone().zip(right.clone()) {
-            let (x, y) = (self.members[x], self.members[y]);
-            (x.width == y.width).then_some(())?;
-            let (field_ty, link) = self.either(x.value, y.value)?;
-            let value = self.with_items(slot, field_ty, link);
-            if self.valued {
-                self.set_errors(slot, self.either_errors(x.value, y.value));
-            }
-            self.members.push(super::pairs::Member {
-                value,
-                width: x.width,
-            });
-            slot = slot + 1;
+        let (mut left, mut right) = (vec![], vec![]);
+        self.leaves(a, a, &mut left)?;
+        self.leaves(a, b, &mut right)?;
+        let types = left.iter().zip(&right).map(|(&x, &y)| self.either(x, y));
+        let types: Vec<_> = types.collect::<Option<_>>()?;
+        let values = |all: &[Value]| all.iter().map(|x| x.0).collect::<Vec<_>>();
+        let (yes, no) = ((yes, values(&left)), (no, values(&right)));
+        let first = self.ssa.join(test, yes, no, types.iter().map(|t| t.0));
+        let mut joined = Vec::with_capacity(types.len());
+        for (i, (t, link)) in types.into_iter().enumerate() {
+            let value = self.with_items(first + i, t, link);
+            self.set_errors(value.0, self.either_errors(left[i], right[i]));
+            joined.push(value);
         }
-        let values = |i: usize| self.members[i].value.0;
-        self.ssa.join(
-            test,
-            (yes, left.map(values)),
-            (no, right.map(values)),
-            self.members[start..].iter().map(|m| m.value.1),
-        );
-        self.set_errors(self.members[start].value.0, errors);
-        Some((Val::new(start), ty))
+        self.regrouped(a, &mut joined.into_iter())
     }
 
     pub(super) fn branch(&mut self, limit: u16) -> Option<Value> {
@@ -906,7 +904,7 @@ impl<'a> Front<'a, '_> {
             let op = self.method(ty::HOST)?;
             if op != Op::Args {
                 self.print_call(op)?;
-                return self.construct_tuple(&[]);
+                return self.tuple(&[]);
             }
             self.eat(RParen)?;
             return self.arguments(next);
@@ -915,7 +913,6 @@ impl<'a> Front<'a, '_> {
             Some((Arg::Data(t), v)) => Some((v, t)),
             Some((Arg::Callback(def), _)) => self.call(def, None, next),
             Some((Arg::Type(t), _)) => self.type_function(t, next),
-            Some((Arg::Pair(..), _)) => unreachable!("pair parameters are bound as locals"),
             None => self.library_call(name, next),
         }
     }
@@ -1147,12 +1144,6 @@ impl<'a> Front<'a, '_> {
         {
             self.force(id)?;
             let output = self.aggregates.get(&id).and_then(|a| a.output);
-            if let Some(Output::Pair(first, _)) = output {
-                // The other results have to come right after the call.
-                let last = self.ssa.ssa().repr.len() - 1;
-                (value.0.index() == last).then_some(())?;
-                self.ssa.refine(value.0, first);
-            }
             let t = self.types.root(value.1);
             return self.call_result(value.0, t, output);
         }
@@ -1274,12 +1265,7 @@ impl<'a> Front<'a, '_> {
             self.pass_fields(id, base)?;
         }
         let t = self.types.root(t);
-        let first = match output {
-            Some(Output::Pair(x, _) | Output::Record(x)) => x,
-            _ if matches!(t, PAIR | TRY_PAIR | TUPLE) => return None,
-            _ => t,
-        };
-        let v = self.ssa.call(id, &self.inputs[base..], first);
+        let v = self.ssa.call(id, &self.inputs[base..], output.unwrap_or(t));
         self.inputs.truncate(base);
         let value = self.call_result(v, t, output)?;
         if crate::check::scalar(t) {
@@ -1290,30 +1276,19 @@ impl<'a> Front<'a, '_> {
             return Some(value);
         }
         let errors = self.declared_errors(file, d, d.arity());
-        if errors.is_some() && matches!(value.1, PAIR | TUPLE) {
-            let members = self.members_of(value)?;
-            self.declare_errors(errors, &members)?;
-        } else {
-            self.declare_errors(errors, &[value])?;
-        }
+        self.declare_errors(errors, value);
         Some(value)
     }
 
-    fn call_result(&mut self, v: Val, t: Ty, output: Option<Output>) -> Option<Value> {
-        match output {
-            Some(Output::Record(_)) => {
-                let fields = self.fields(t)?;
-                for (&(_, ty), read) in fields[1..].iter().zip([Inst::Second, Inst::Third]) {
-                    self.ssa.bind(read, ty);
-                }
-                Some((self.ssa.record((0..fields.len()).map(|i| v + i), t), t))
-            }
-            Some(Output::Pair(x, y)) => {
-                let second = self.ssa.bind(Inst::Second, y);
-                Some((self.pair((v, x), (second, y))?.0, t))
-            }
-            None => Some((v, t)),
+    fn call_result(&mut self, v: Val, t: Ty, output: Option<Ty>) -> Option<Value> {
+        if output.is_none() {
+            return Some((v, t));
         }
+        let types = self.separate(Arg::Data(t))?;
+        for (&t, read) in types[1..].iter().zip([Inst::Second, Inst::Third]) {
+            self.ssa.bind(read, t);
+        }
+        Some((self.assembled(v, &types, t)?, t))
     }
 
     /// Whether a call hasn't returned enough to tell how to use its result.
