@@ -1,5 +1,5 @@
 // A closed record has one word per field in declaration order.
-use super::{Aggregate, Arg, DefId, Front, Value};
+use super::{Aggregate, Arg, DefId, Front, Value, boxed::untyped};
 use crate::{
     check::{
         BOOL, END_LIST, END_RECORD, ERRORS, INT, INTS, NAMED, NUM, RECORD, RESULT, TEXT, Ty,
@@ -20,7 +20,8 @@ pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
 
 impl<'a> Front<'a, '_> {
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
-        let hint = (self.frame.tokens[self.frame.at].start == self.place.0).then_some(self.place.1);
+        let at = self.frame.tokens[self.frame.at].start;
+        let hint = (at == self.place.0).then_some(self.place.1);
         self.eat(LBrace)?;
         let mut values = [("", (Val::new(0), 0)); MAX_FIELDS];
         let (mut count, mut paths, mut spread) = (0, Vec::new(), None);
@@ -58,7 +59,44 @@ impl<'a> Front<'a, '_> {
             count += self.with_paths(spread?, &mut paths, &mut values[count..])?;
         }
         let hint = hint.filter(|&t| spread.is_none() && self.has_names(t, &values[..count]));
-        self.whole_record(&mut values[..count], owner.or(hint), spread)
+        self.new_record(at, &mut values[..count], owner.or(hint), spread)
+    }
+
+    /// The record literal at `at` in the source.
+    fn new_record(
+        &mut self,
+        at: u32,
+        values: &mut [(&'a str, Value)],
+        owner: Option<Ty>,
+        spread: Option<Value>,
+    ) -> Option<Value> {
+        let file = self.frame.file;
+        if owner.is_some() || spread.is_some() || file.in_library() {
+            return self.whole_record(values, owner, spread);
+        }
+        if let Some(&def) = file.empties.get(&at) {
+            let sig = file.signature(def)?;
+            let t = self.resolve(&sig, sig.result, None, &mut vec![])?;
+            return self.whole_record(values, Some(t), None);
+        }
+        let mut open = values.iter();
+        let open = open.any(|v| untyped(v.1.1) || self.types.open_number(v.1.1));
+        let record = self.whole_record(values, None, None)?;
+        if open && self.types.has_guess(record.1) {
+            self.guesses.push(((file.base, at), record.1));
+        }
+        Some(record)
+    }
+
+    /// Whether a declared record has an integer that numerals don't become by themselves.
+    fn holds_integer(&mut self, t: Ty) -> bool {
+        let fields = self.home(t).and_then(|f| f.layouts().find(|l| l.0 == t));
+        fields.is_some_and(|(_, fields)| {
+            fields.iter().any(|f| {
+                let field = self.schema(t, f.1, None, &mut vec![]);
+                field.is_none_or(|t| self.types.has_integer(t))
+            })
+        })
     }
 
     /// The type of the field of a record type before the parser. Note which errors its
@@ -103,9 +141,10 @@ impl<'a> Front<'a, '_> {
                     fields.len() == values.len()
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
                 };
+                let library = file.in_library();
                 let mut own = file.layouts().filter(|l| fits(l.1));
                 let mut shared = file.prelude.records.iter().filter(|l| fits(&l.1));
-                if let Some((ty, _)) = own.next() {
+                let ty = if let Some((ty, _)) = own.next() {
                     if own.next().is_none() && self.holds(ty, values) {
                         ty
                     } else if let Some(ty) = self.record_with(values) {
@@ -119,6 +158,13 @@ impl<'a> Front<'a, '_> {
                     ty
                 } else {
                     return self.named_record(values);
+                };
+                // This can say what the guesses in its fields are.
+                self.types.unsure |= values.iter().any(|v| self.types.has_guess(v.1.1));
+                if !library && self.holds_integer(ty) {
+                    self.types.guess(ty)
+                } else {
+                    ty
                 }
             }
         };

@@ -942,18 +942,23 @@ can be decided by a later callee. In [late_integer.fn](tests/programs/basics/lat
 `signed` makes an earlier subtraction signed. For arithmetic in ordinary
 functions the checker waits for the queue to empty before defaulting to
 `Nat`. Constant initializers settle their dependencies immediately.
-With `Shape = {count: Nat, delta: Int}` declared, the record
-`{count: 0, delta: 0}` is a `Shape` from the start, so its `delta` is an `Int`.
-Stock Faun waits until something uses the record as a `Shape`.
+
+A record without an annotation is a plain record until something needs a
+declared type. With `Shape = {count: Nat, delta: Int}` declared, the `delta` of
+`{count: 0, delta: 0}` is a `Nat`, or an `Int` if the program passes the record to a
+function that takes a `Shape`. The front end guesses that the record is a `Shape`
+and gives it an open type, which a real `Shape` closes. If nothing closes it,
+[inference](src/infer.rs) works out the types of its fields. After a wrong guess
+the front end reads the program again with the inferred types.
+
+A function without a signature has one type for the numbers in a record or list
+that it returns. If one call needs a `Shape` and another a plain record, stock Faun
+compiles the function twice, but this compiler refuses it.
 
 The type variable of a numeral keeps the smallest word that can hold it.
 For `n = 300`, a later call can use `n` as a `U16`. Passing it as a `U8`
 is an error. Only ASCII characters fit a `U8`. An explicit `U8.wrap(300)`
 still gives 44.
-
-Some programs that stock Faun accepts don't compile. A record of numerals can
-need a declared type if two records in the program have the same field names. A
-function that takes both a `U32` and a `Nat` can refuse one of them.
 
 The [emitter](targets/x86-64/src/emit.rs) walks each function once, from its last
 instruction to its first, and writes machine code from the end of the

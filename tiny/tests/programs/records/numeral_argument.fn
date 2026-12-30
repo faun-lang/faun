@@ -2,7 +2,7 @@ Row = {count: Nat, delta: Int}
 
 read(row) -> row.delta
 
-# Numerals in a record take the types that its declaration gives its fields.
+# Subtracting an `Int` makes the record of `signed` a `Row`. The one in `main!` stays plain.
 signed : Nat -> Int
 signed(n) -> read({count: n, delta: 3}) - Int.of_nat(n)
 

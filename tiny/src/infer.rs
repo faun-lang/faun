@@ -213,7 +213,7 @@ struct Def<'a> {
     failed: bool,
     /// The place and the type of each literal that is an argument or an item in it.
     literals: Vec<(u32, T)>,
-    /// The same for each `[]` and each value such as `Map.empty`.
+    /// The same for each record, each `[]` and each value such as `Map.empty`.
     empties: Vec<(u32, T)>,
     error: Option<(ast::Span, String)>,
     /// Each variable and its type at a call. `None` if nothing calls this definition.
@@ -299,20 +299,32 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], mode: Mode) -> Result<Signat
             infer.read(def, 1);
         }
     }
-    let mut first = 0;
-    while first < infer.order.len() {
-        let new = first..infer.order.len();
-        first = new.end;
-        for def in infer.callers(new) {
+    infer.finish_all();
+    Ok(infer.write(all))
+}
+
+/// Whether a record has another type than the declared one that the code generator took
+/// from the names of its fields.
+pub(super) fn differs<'a>(files: &'a [File<'a>], guesses: &[(usize, u32)]) -> bool {
+    let mut infer = Infer::new(files);
+    let of = |infer: &Infer<'_>, def: usize, &(base, at): &(usize, u32)| {
+        let (index, i) = infer.indexed(def);
+        let def = index.functions()[i];
+        let span = index.tokens[def.start()].start..index.tokens[def.end() - 1].end;
+        index.base == base && span.contains(&at)
+    };
+    for def in 0..infer.defs.len() {
+        if !infer.seen[def] && guesses.iter().any(|g| of(&infer, def, g)) {
             infer.read(def, 1);
         }
     }
-    let used = infer.defs.iter().filter(|d| d.uses.is_some());
-    infer.used = used.map(|d| d.group).collect();
-    for i in (0..infer.order.len()).rev() {
-        infer.finish(infer.order[i]);
-    }
-    Ok(infer.write(all))
+    infer.finish_all();
+    guesses.iter().any(|guess| {
+        let mut all = infer.defs.iter().enumerate();
+        let def = all.find(|d| of(&infer, d.0, guess)).map(|d| d.1);
+        let record = def.and_then(|d| Some((d.file, d.empties.iter().find(|e| e.0 == guess.1)?.1)));
+        record.is_some_and(|(file, t)| infer.differs(file, t))
+    })
 }
 
 /// The names for constraints, such as `Readable(a) = where a.read : Nat -> a`.
@@ -790,6 +802,35 @@ impl<'a> Infer<'a> {
             && self.terms.unify(x, y).is_some()
     }
 
+    /// Read the callers that decide the types of what is read, and finish them all.
+    fn finish_all(&mut self) {
+        let mut first = 0;
+        while first < self.order.len() {
+            let new = first..self.order.len();
+            first = new.end;
+            for def in self.callers(new) {
+                self.read(def, 1);
+            }
+        }
+        let used = self.defs.iter().filter(|d| d.uses.is_some());
+        self.used = used.map(|d| d.group).collect();
+        for i in (0..self.order.len()).rev() {
+            self.finish(self.order[i]);
+        }
+    }
+
+    /// Whether a record isn't one that its file declares with the same names.
+    fn differs(&self, file: usize, record: T) -> bool {
+        let declared = self.files[file].records.iter().map(|r| r.1);
+        let mut named = declared.filter(|&t| self.terms.has_row(t, record, |_, _, _| true));
+        // Nothing needs a declared record here, so an open number would be a `Nat`.
+        let mut open = false;
+        self.terms
+            .variables(record, &mut |_, _, kind| open |= kind != terms::Kind::Any);
+        let fits = |t| !open && self.terms.has_row(t, record, Terms::fits);
+        !named.next().is_some_and(fits) || !named.all(fits)
+    }
+
     /// Give a definition the types that all its callers agree on. They are finished.
     fn finish(&mut self, def: usize) {
         let file = self.defs[def].file;
@@ -803,7 +844,10 @@ impl<'a> Infer<'a> {
         }
         self.solve();
         self.default(self.defs[def].scheme.ty);
-        for (_, t) in self.defs[def].literals.clone() {
+        let Def {
+            literals, empties, ..
+        } = &self.defs[def];
+        for (_, t) in [&literals[..], empties].concat() {
             self.default(t);
         }
         self.defs[def].failed |= self.body.error.is_some();
@@ -863,7 +907,8 @@ impl<'a> Infer<'a> {
         members::INTEGERS.contains(&name).then_some(name)
     }
 
-    /// Whether a function returns a number whose type its arguments don't decide.
+    /// Whether a function returns a number whose type its arguments don't decide, by
+    /// itself or in a record or a list.
     fn varied(&self, t: T) -> bool {
         let Term::Apply(Head::Function, types) = self.terms.get(t) else {
             return false;
@@ -871,13 +916,17 @@ impl<'a> Infer<'a> {
         let Some((&result, args)) = self.terms[types].split_last() else {
             return false;
         };
-        let open = self.terms.variable(result);
-        let mut found = open.is_some_and(|v| v.0 == GENERIC && v.1 != terms::Kind::Any);
-        let result = self.terms.find(result);
+        let mut numbers = Vec::new();
+        self.terms.variables(result, &mut |v, level, kind| {
+            if level == GENERIC && kind != terms::Kind::Any {
+                numbers.push(v);
+            }
+        });
         for &t in args {
-            self.terms.variables(t, &mut |v, _, _| found &= v != result);
+            self.terms
+                .variables(t, &mut |v, _, _| numbers.retain(|&n| n != v));
         }
-        found
+        !numbers.is_empty()
     }
 
     /// The literals in a definition, each with an integer type or one of the variables

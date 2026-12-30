@@ -1,0 +1,24 @@
+# Records with the same names and other types, in one function and two declarations.
+Pair = {left: Nat, right: Nat}
+Point = {left: Int, right: Int}
+
+flip(p) -> {left: p.right, right: p.left}
+
+read(p) -> p.left
+
+area : Point -> Int
+area(p) -> p.left * p.right - 10
+
+sum : Pair -> Nat
+sum(p) -> p.left + p.right - 10
+
+main!(host) -> (
+  wide = {left: 1, right: 2}
+  a = flip({left: 1, right: 2})
+  b = flip({left: 1, right: 2})
+  c = flip({left: "a", right: 1.5})
+  e = [{left: 1, right: 2}, {left: 3, right: 4}]
+  host.println!("${read(b)} ${read(wide) - 5}")
+  host.println!("${area(a)} ${sum(b)} ${c.left} ${e.map(area).sum()}")
+  host.exit!(0)
+)

@@ -1,0 +1,12 @@
+# Each file has plain records with the field names of a declared one.
+import other {bare, needed}
+import shapes {plain, shape, shown, start}
+
+Pair = {left: Int, right: Nat}
+
+main!(host) -> (
+  pair = {left: List.repeat(5, 3).sum() - 64, right: 2}
+  host.println!("${bare(3)} ${needed(3)} ${plain(3).delta} ${start.delta - 4} ${pair.left}")
+  host.println!("${shown(shape(3))}")
+  host.exit!(0)
+)
