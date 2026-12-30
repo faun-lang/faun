@@ -236,45 +236,45 @@ impl Code {
         self.copy(right, b);
     }
 
-    // x86 shifts use the low six bits. Larger amounts give zero.
     pub(super) fn shift(&mut self, op: Bin, a: Val, b: Val, v: Val) {
-        let extension = if op == Bin::Shl { 4 } else { 5 };
-        let below = self.homes.within(b, 63);
+        self.shift_or_rotate(if op == Bin::Shl { 4 } else { 5 }, a, b, v);
+    }
+
+    // Rotates want x86's masked count. Shifts past the width give zero.
+    pub(super) fn shift_or_rotate(&mut self, extension: u8, a: Val, b: Val, v: Val) {
+        let rotate = extension == 1;
+        let ty = self.homes.ty(v);
+        let half = rotate || ty == Repr::U32 && self.homes.within(b, 31);
+        let width = if half { HALF } else { QUAD };
+        let below = rotate || self.homes.within(b, 63);
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
-        if let Loc::Num(n) = b {
-            let out = self.output(v);
-            self.give(v, out);
-            if (0..64).contains(&n) {
-                if op == Bin::Shl {
-                    self.truncate(self.homes.ty(v), out);
-                }
-                self.shift_by(extension, out, n.cast_unsigned());
-                self.copy(Loc::Reg(out), a);
-            } else {
-                self.number(out, 0);
-            }
-            return;
-        }
         let amount = Loc::Reg(RCX);
         let out = self.output(v);
-        let r = if [amount, b].contains(&Loc::Reg(out)) {
-            RAX
-        } else {
-            out
-        };
+        let mut r = out;
+        if !matches!(b, Loc::Num(_)) && [amount, b].contains(&Loc::Reg(out)) {
+            r = RAX;
+        }
         self.give(v, r);
-        if op == Bin::Shl {
-            self.truncate(self.homes.ty(v), r);
+        if extension == 4 && !half {
+            self.truncate(ty, r);
         }
-        let saved = if b == amount { 0 } else { self.borrow(RCX) };
-        self.restore(saved);
-        if !below {
-            self.op(0x33, r, Rm::Reg(r));
-            self.put([0x48, 0x83, 0xf9, 64, 0x72, 3]); // cmp rcx,64; jb +3
+        if let Loc::Num(n) = b {
+            if !rotate && !(0..64).contains(&n) {
+                return self.number(out, 0);
+            }
+            self.put([n.to_le_bytes()[0]]);
+            self.sized(width, 0xc1, extension, Rm::Reg(r));
+        } else {
+            let saved = if b == amount { 0 } else { self.borrow(RCX) };
+            self.restore(saved);
+            if !below {
+                self.op(0x33, r, Rm::Reg(r));
+                self.put([0x48, 0x83, 0xf9, 64, 0x72, 3]); // cmp rcx,64; jb +3
+            }
+            self.sized(width, 0xd3, extension, Rm::Reg(r));
+            self.copy(amount, b);
+            self.save(saved);
         }
-        self.op(0xd3, extension, Rm::Reg(r));
-        self.copy(amount, b);
-        self.save(saved);
         self.copy(Loc::Reg(r), a);
     }
 

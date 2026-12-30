@@ -264,13 +264,10 @@ impl Code {
     fn host(&mut self, op: Host, v: Val, args: &[Val], constants: Constants) {
         match (op, args) {
             (Host::RotateRight, &[x, n]) => {
-                self.homes.read(x, 0);
-                self.homes.read(n, 0);
-                self.give(v, RAX);
-                self.put([0xd3, 0xc8, 0x59]); // ror eax,cl; pop rcx
-                self.copy(Loc::Reg(1), self.homes.loc(n));
-                self.copy(Loc::Reg(RAX), self.homes.loc(x));
-                self.put([0x51]); // push rcx
+                self.homes.after = self.homes.live;
+                self.homes.read(x, self.output(v));
+                self.homes.read(n, RCX);
+                self.shift_or_rotate(1, x, n, v);
             }
             (Host::Frame, _) => self.give(v, RBP),
             (Host::Enter, &[top]) => self.enter_stack(v, top),
