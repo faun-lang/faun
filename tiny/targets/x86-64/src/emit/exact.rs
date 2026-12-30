@@ -53,9 +53,8 @@ impl Code {
         let end = self.out.position();
         self.compare_words(operands[0], operands[1]);
         // A pointer is above or below every small number, as its sign says.
-        let test = self.check_large(a);
-        let [_, other] = self.check_taken(Bin::Eq, a, b, a);
-        self.leave_fast(Exact::Compare, operands, Loc::None, end, [test, other]);
+        let test = self.check(a);
+        self.leave_fast(Exact::Compare, operands, Loc::None, end, [test]);
     }
 
     /// An integer as another type of integer.

@@ -4,7 +4,7 @@ use super::{
     ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
     RESULTS, argument,
 };
-use super::{Mask, PRIMITIVE, Start};
+use super::{Mask, PRIMITIVE, SPARE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
@@ -464,7 +464,7 @@ impl Code {
     pub(super) fn compare(&mut self, a: Val, b: Val) {
         if self.homes.double(a) {
             self.compare_doubles(a, b);
-        } else if self.takes == 0 && (self.homes.small(a) || self.homes.small(b)) {
+        } else if self.homes.small(a) || self.homes.small(b) {
             self.compare_words(self.homes.loc(a), self.homes.loc(b));
         } else {
             self.compare_exact(a, b);
@@ -547,7 +547,7 @@ impl Code {
         if self.homes.small(x) {
             return;
         }
-        if routine == Host::Drop && self.gives_back(before, x, None) {
+        if routine == Host::Drop && self.gives_back(before, x) {
             return;
         }
         let routine = match routine {
@@ -555,7 +555,8 @@ impl Code {
             Host::Drop => Exact::DropNumber,
             _ => Exact::PinNumber,
         };
-        self.homes.read(x, 0);
+        // A loop above can need the registers more.
+        self.homes.outside(x, SPARE / 2);
         let end = self.position();
         let test = self.check(x);
         let operands = [self.homes.loc(x), Loc::None];
@@ -563,18 +564,16 @@ impl Code {
     }
 
     /// Let the arithmetic before a release of `x` do it. The small case then has
-    /// nothing to do. `test` is a comparison that a branch will consume.
-    fn gives_back(&mut self, before: Insts<'_>, x: Val, test: Option<Val>) -> bool {
+    /// nothing to do.
+    fn gives_back(&mut self, before: Insts<'_>, x: Val) -> bool {
         let free = |c: &&(Val, Inst)| !matches!(c.1, Inst::Effect(Host::Drop, _) | Inst::Num(_));
         let Some(&(v, Inst::Binary(op, a, b))) = before.iter().rev().find(free) else {
             return false;
         };
-        if self.homes.loc(v) == Loc::None && test != Some(v) {
+        if self.homes.loc(v) == Loc::None {
             return false;
         }
-        let exact = if op.compares() {
-            true
-        } else if op == Bin::To {
+        let exact = if op == Bin::To {
             !self.homes.ty(v).number()
         } else {
             self.homes.ty(v).exact()
@@ -586,24 +585,6 @@ impl Code {
         }
         self.takes |= takes;
         true
-    }
-
-    /// The code before the releases of numbers that the comparison in a branch
-    /// can carry out.
-    pub(super) fn dropped_after<'a>(&mut self, code: Insts<'a>, test: Val) -> Insts<'a> {
-        let mut rest = code;
-        while let Some((&(_, Inst::Effect(Host::Drop, x)), before)) = rest.split_last()
-            && self.homes.ty(x).number()
-            && (self.homes.small(x) || self.gives_back(before, x, Some(test)))
-        {
-            rest = before;
-        }
-        let compared = matches!(rest.last(), Some((v, Inst::Binary(..))) if *v == test);
-        if compared && self.homes.loc(test) == Loc::None {
-            return rest;
-        }
-        self.takes = 0;
-        code
     }
 
     /// Jump away if a number is large, unless its bounds rule that out.
@@ -626,7 +607,6 @@ impl Code {
             Bin::Mul => [zero(b), zero(a)],
             // A small number less a large one is zero.
             Bin::Sub if self.homes.ty(result) == Repr::NAT => [false, self.homes.small(a)],
-            _ if op.compares() => [false, true],
             _ => [false; 2],
         };
         let mut tests = [0; 2];

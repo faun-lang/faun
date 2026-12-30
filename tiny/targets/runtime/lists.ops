@@ -24,7 +24,7 @@ fn equal_numbers(a, b) {
         x = load(a + i * 8);
         y = load(b + i * 8);
         if x != y {
-            if compare_numbers(x, y) != 1 { return 0; }
+            if exact_compare(x, y) != 1 { return 0; }
         }
         i = i - 1;
     }
@@ -42,7 +42,7 @@ fn copy_range(items, count, stride) {
 fn share_items(list) {
     kind = load32(list - 4);
     if kind == 0xffffffff { return 0; }
-    count_items(list, 0, load(list), 1);
+    if kind { count_items(list, 0, load(list), 1); }
     return kind;
 }
 
@@ -57,7 +57,7 @@ fn sublist(list, start, count, stride) {
     }
     result = copy_range(list + 8 + start * stride, count, stride);
     kind = load32(list - 4);
-    if kind != 0xffffffff {
+    if kind - 1 < 0xfffffffe {
         store32(result - 4, kind);
         count_items(result, 0, count, 1);
     }
@@ -105,7 +105,7 @@ fn drop_first(list, start, stride) {
         store(rest - 8, 1);
         store(rest, count);
         kind = load32(list - 4);
-        if kind != 0xffffffff {
+        if kind - 1 < 0xfffffffe {
             store32(rest - 4, kind);
             count_items(rest, 0, count, 1);
         }
@@ -124,7 +124,7 @@ fn repeat_word(word, count, mode, stride) {
     }
     fill(list + 8, word, (count * stride + 7) >> 3);
     if (mode == 1) & !slt(word, 1) {
-        manage(list);
+        store32(list - 4, LIST);
         hold_often(word, count);
     }
     if mode == 2 {
@@ -180,7 +180,7 @@ fn grow(list, more, mode, stride) {
             n = load(list) + more;
             if n * stride + 24 <= size {
                 store(list, n);
-                if mode == 1 { manage(list); }
+                if mode == 1 { store32(list - 4, LIST); }
                 return list;
             }
         }
@@ -214,7 +214,7 @@ fn move_items(list, more, mode, stride) {
         drop(list);
         list = result;
     }
-    if mode == 1 { manage(list); }
+    if mode == 1 { store32(list - 4, LIST); }
     store(list, n);
     return list;
 }
@@ -232,15 +232,20 @@ fn set_word(list, at, value, mode, stride) {
     }
     if load32(list - 8) != 1 { return set_shared(list, at, value, mode, stride); }
     if mode == 1 { return set_managed(list, at, value); }
-    if mode == 2 {
-        drop_slot(list, at, 0);
-        if is_large(value) { store32(list - 4, NUMBERS); }
-    }
+    if mode == 2 { return set_number(list, at, value); }
     to = list + 8 + at * stride;
     if stride == 8 { store(to, value); }
     else if stride == 1 { store8(to, value); }
     else if stride == 2 { store16(to, value); }
     else { store32(to, value); }
+    return list;
+}
+
+fn set_number(list, at, value) {
+    old = load(list + 8 + at * 8);
+    store(list + 8 + at * 8, value);
+    if is_large(value) { store32(list - 4, NUMBERS); }
+    if is_large(old) { drop_number(old); }
     return list;
 }
 
@@ -250,7 +255,7 @@ fn set_shared(list, at, value, mode, stride) {
 }
 
 fn set_managed(list, at, value) {
-    manage(list);
+    store32(list - 4, LIST);
     to = list + 8 + at * 8;
     old = load(to);
     store(to, value);
@@ -292,7 +297,7 @@ fn concat(a, b, stride) {
     if a == b { b = list; }
     copy(list + 8 + n * stride, b + 8, m * stride);
     kind = load32(b - 4);
-    if kind != 0xffffffff {
+    if kind - 1 < 0xfffffffe {
         store32(list - 4, load32(list - 4) | kind);
         count_items(list, n, n + m, 1);
     }
@@ -309,7 +314,7 @@ fn cons(list, mode, stride) {
                 store(result - 16, base);
                 store(result - 8, load(list - 8));
                 store(result, load(list) + 1);
-                if mode == 1 { manage(result); }
+                if mode == 1 { store32(result - 4, LIST); }
                 return result;
             }
         }
@@ -333,7 +338,7 @@ fn move_back(list, mode, stride) {
         store(result - 8, 1 | (share_items(list) << 32));
         drop(list);
     }
-    if mode == 1 { manage(result); }
+    if mode == 1 { store32(result - 4, LIST); }
     store(result, count + 1);
     return result;
 }
@@ -435,7 +440,7 @@ fn merge_sort(list, keys, stride) {
                 if left & (j < end) {
                     a = load(keys + 8 + load(from + i * 8) * 8);
                     b = load(keys + 8 + load(from + j * 8) * 8);
-                    left = compare_numbers(a, b) < 2;
+                    left = exact_compare(a, b) < 2;
                 }
                 if left {
                     index = load(from + i * 8);
