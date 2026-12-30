@@ -52,7 +52,7 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
     let start = Instant::now();
     let (source, text) = read(source)?;
     let read = start.elapsed();
-    let package = modules::load(&source, &text)?;
+    let mut package = modules::load(&source, &text)?;
     let loaded = start.elapsed();
     if command == Command::Check {
         package.check(|| Unwritten)?;

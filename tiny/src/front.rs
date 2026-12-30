@@ -257,6 +257,10 @@ struct Front<'a, 's> {
     ending: Vec<Ty>,
     /// Where the last expression written for a type starts, and the type.
     place: (u32, Ty),
+    /// The errors that a value at a place can be, where the types don't say.
+    place_errors: Option<(u32, Errors)>,
+    /// The start of the right side of `==`, and the type of the left one.
+    compared: Option<(u32, Ty)>,
     program: Program,
     emitter: Option<&'s mut dyn Emitter>,
 }
@@ -388,6 +392,8 @@ impl<'a, 's> Front<'a, 's> {
             loose_errors: OnceCell::new(),
             ending: vec![],
             place: (u32::MAX, NUM),
+            place_errors: None,
+            compared: None,
             program: Program::default(),
             emitter: Some(emitter),
         }

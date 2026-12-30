@@ -89,14 +89,24 @@ pub(super) fn load(root: impl Into<PathBuf>, text: &str) -> Result<Package<'_>> 
 }
 
 impl<'a> Package<'a> {
-    pub(super) fn compile(self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
+    pub(super) fn compile(mut self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
         // The main file is the last one.
         let size = self.files.last().map_or(0, |f| f.source.len());
-        self.check(|| target.begin(size))
+        let emitter = self.check(|| target.begin(size))?;
+        let system = MODULES.iter().position(|m| m.name == "system");
+        if !target.has_host() && system.is_some_and(|i| self.library >> i & 1 != 0) {
+            let name = target.name();
+            return Err(format!(
+                "this program uses files, sockets, clocks, tasks or other programs, \
+                which {name} doesn't have yet"
+            )
+            .into());
+        }
+        Ok(emitter)
     }
 
     /// Check the program and emit its functions.
-    pub(super) fn check<E: Emitter>(mut self, begin: impl Fn() -> E) -> Result<E> {
+    pub(super) fn check<E: Emitter>(&mut self, begin: impl Fn() -> E) -> Result<E> {
         let result = self.build(&begin);
         // Few programs use a field such as `host.files`, so look for them after an
         // error instead of in every program.

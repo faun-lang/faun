@@ -8,8 +8,13 @@ pub trait Target: Sync {
 
     /// Starts an executable. `source` is the size of the main file in bytes,
     /// to estimate how much room the code needs.
-    ///
     fn begin(&self, source: usize) -> Box<dyn Emitter>;
+
+    /// Whether the system calls in `library/host` are those of this target. Without
+    /// them a program can use its arguments, standard streams and memory.
+    fn has_host(&self) -> bool {
+        false
+    }
 }
 
 /// Writes one executable.

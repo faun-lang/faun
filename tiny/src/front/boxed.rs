@@ -951,6 +951,14 @@ impl<'a> Front<'a, '_> {
         if scalar(value.1) || !holds || self.own_errors(value).is_some() {
             return;
         }
+        let errors = self.set_in_field(owner, place);
+        if errors.is_some() {
+            self.set_own_errors(value, errors);
+        }
+    }
+
+    /// The errors that a declaration gives for a field.
+    pub(super) fn set_in_field(&mut self, owner: Ty, place: (&str, u32)) -> Option<Errors> {
         let owner = self.types.template(owner);
         let files = self.files[..self.sources].iter();
         let all = files.flat_map(|f| f.fields.iter().map(move |field| (f, field)));
@@ -959,10 +967,8 @@ impl<'a> Front<'a, '_> {
         let known = same.iter().any(|(_, field)| field.owner == owner);
         let same = same.iter().filter(|(_, f)| !known || f.owner == owner);
         let mut sets = same.map(|(f, field)| self.set_bits(f, field.set));
-        let first = sets.next().flatten();
-        if sets.all(|set| set == first) {
-            self.set_own_errors(value, first);
-        }
+        let first = sets.next().flatten()?;
+        sets.all(|set| set == Some(first)).then_some(first)
     }
 
     /// A bit for each error in a set of a file.

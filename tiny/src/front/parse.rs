@@ -7,7 +7,7 @@ use super::{
 use crate::standard::{HOST_FIELDS, Op, lookup, ty};
 use crate::{
     check::{
-        BYTES, END_RECORD, F64, FAILED, HOST, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty, Types,
+        BYTES, END_RECORD, ERRORS, F64, FAILED, HOST, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty, Types,
         U8, U16, U32, U64, integer, variable,
     },
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
@@ -1263,6 +1263,11 @@ impl<'a> Front<'a, '_> {
         let sig = file.signature(d);
         let sig = sig.filter(|s| d.concrete() || matches!(s.args.get(i), Some(super::Type::Data(_))));
         let expected = sig.and_then(|s| self.resolve(&s, s.args[i], None, &mut vec![]));
+        if self.kind() == TypeIdent && expected == Some(ERRORS) {
+            let errors = self.declared_errors(file, d, i);
+            let start = self.frame.tokens[self.frame.at].start;
+            self.place_errors = errors.map(|errors| (start, errors));
+        }
         self.written(expected, next)
     }
 
@@ -1620,7 +1625,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         }
         let b = if matches!(op, Bin::Eq | Bin::Ne) && f.kind() == TypeIdent {
             // The left side says which type a constructor belongs to.
-            f.place = (f.frame.tokens[f.frame.at].start, left.1);
+            f.compared = Some((f.frame.tokens[f.frame.at].start, left.1));
             let held = f.held.replace(left.1);
             let b = operand(f, self.next, infix);
             f.held = held;

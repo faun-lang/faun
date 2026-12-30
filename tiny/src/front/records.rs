@@ -1,7 +1,7 @@
 // A closed record has one word per field in declaration order.
 use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
-    check::{END_RECORD, NAMED, RECORD, RESULT, Ty, scalar},
+    check::{END_RECORD, ERRORS, NAMED, RECORD, RESULT, Ty, scalar},
     index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
     ssa::{Val, narrow, wide},
     standard::ty,
@@ -40,6 +40,11 @@ impl<'a> Front<'a, '_> {
             }
             let path = &self.frame.tokens[start..self.frame.at];
             let place = hint.and_then(|t| self.field_place(t, name));
+            if place == Some(ERRORS) {
+                let errors = self.set_in_field(hint?, (name, NAMED_FIELD));
+                let value = self.frame.tokens.get(self.frame.at + 1)?.start;
+                self.place_errors = errors.map(|errors| (value, errors));
+            }
             let value = self.initializer(path, place, &mut spread, next)?;
             if path.len() == 1 {
                 *values.get_mut(count)? = (name, value);

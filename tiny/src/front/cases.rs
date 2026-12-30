@@ -816,13 +816,20 @@ impl<'a> Front<'a, '_> {
         }
         let Some(other) = all.find(|c| c.ty != found.ty) else {
             if found.ty == ERRORS {
-                return self.shared_error(name, None);
+                return self.shared_error(name, self.place_errors());
             }
             return Some(found);
         };
         let mut all: Vec<_> = [found, other].into_iter().chain(all).collect();
+        let declared = |c: &&Constructor<'_>| {
+            c.ty != ERRORS && self.home(c.ty).is_some_and(|h| !h.sets.contains(&c.ty))
+        };
+        if !file.in_library() && all.iter().any(|c| declared(c)) {
+            // The name of a type's constructor is never one of a set as well.
+            all.retain(|c| c.ty != ERRORS);
+        }
         for c in all.iter_mut().filter(|c| c.ty == ERRORS) {
-            *c = self.shared_error(name, None)?;
+            *c = self.shared_error(name, self.place_errors())?;
         }
         let wanted = self.decided_type(wanted);
         let at = self.frame.at;
@@ -853,8 +860,19 @@ impl<'a> Front<'a, '_> {
 
     /// The type of the place where the name before the parser is written, if it is known.
     fn written_place(&mut self) -> Option<Ty> {
-        let name = self.frame.file.tokens.get(self.frame.at - 1)?;
-        (name.start == self.place.0).then(|| self.types.template(self.place.1))
+        self.is_written_at(self.place.0)
+            .then(|| self.types.template(self.place.1))
+    }
+
+    /// The errors that the signature or the declaration has for this place.
+    fn place_errors(&self) -> Option<Errors> {
+        let (start, errors) = self.place_errors?;
+        self.is_written_at(start).then_some(errors)
+    }
+
+    fn is_written_at(&self, start: u32) -> bool {
+        let name = self.frame.file.tokens.get(self.frame.at - 1);
+        name.is_some_and(|name| name.start == start)
     }
 
     /// The constructor of the set `wanted` in another file, if the name also means one
@@ -877,9 +895,11 @@ impl<'a> Front<'a, '_> {
     /// The constructor of a set in another file, which needs no import.
     #[cold]
     fn set_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
-        let place = self.written_place();
+        let compared = self.compared.filter(|c| self.is_written_at(c.0));
+        let compared = compared.map(|c| self.types.template(c.1));
+        let place = self.written_place().or(compared);
         if place == Some(ERRORS) {
-            return self.shared_error(name, None);
+            return self.shared_error(name, self.place_errors());
         }
         let wanted = match place {
             Some(place) => place,

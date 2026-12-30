@@ -26,4 +26,8 @@ impl Target for X86_64Linux {
     fn begin(&self, source: usize) -> Box<dyn Emitter> {
         Box::new(emit::Code::new(self.0, source))
     }
+
+    fn has_host(&self) -> bool {
+        true
+    }
 }
