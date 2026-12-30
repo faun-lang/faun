@@ -319,12 +319,15 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn named_shape(&mut self, t: Ty) -> Option<Shape<'a>> {
         let template = self.types.template(t);
+        let c = self.shape_of(template).filter(|c| c.name.is_empty())?;
+        Some((c, self.parameters_of(c.ty, t)?))
+    }
+
+    /// The only constructor of a type, if its fields have names.
+    fn shape_of(&self, template: Ty) -> Option<&'a Constructor<'a>> {
         (RECORD..RESULT).contains(&template).then_some(())?;
         let mut all = self.constructors(template);
-        let c = all
-            .next()
-            .filter(|c| c.name.is_empty() && !c.names.is_empty())?;
-        Some((c, self.parameters_of(c.ty, t)?))
+        all.next().filter(|c| !c.names.is_empty())
     }
 
     fn fill_record(
@@ -489,7 +492,12 @@ impl<'a> Front<'a, '_> {
             return self.call(def, Some((v, t)), next);
         }
         self.check_receiver(v, t, name)?;
-        let mut shape = self.named_shape(t);
+        // `Id(s) : {slot: Nat}` also has a field `slot`.
+        let template = self.types.template(t);
+        let mut shape = match self.shape_of(template) {
+            Some(c) => Some((c, self.parameters_of(c.ty, t)?)),
+            None => None,
+        };
         Some(self.field(shape.as_mut(), (v, t), name)?.1)
     }
 

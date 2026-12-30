@@ -875,7 +875,8 @@ impl<'a> Index<'a> {
     ) -> Option<u32> {
         let start = self.signatures.len();
         let tree = batch.tree;
-        let args = &tree[sig.ty.parameters];
+        let args = tree[sig.ty.parameters].iter();
+        let args: Vec<_> = args.map(|&id| batch.function(self.source, id)).collect();
         // `[]` is the result of an effect that ends the program.
         let ends = matches!(tree[sig.ty.result], ast::Type::Variants {
             constructors, open: false, ..

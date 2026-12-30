@@ -614,7 +614,12 @@ impl<'a, 's> Front<'a, 's> {
         let widens = |(&a, &b): (&Arg, &Arg)| matches!(a, Arg::Data(t) if numerals(t)) && a != b;
         // Comparing a tuple can compare a tuple inside it.
         let current_args = &self.args[current.args()];
-        let recursive = current.def == def && (Derived::of(def).is_none() || current_args == args);
+        // A function can call itself with another type, as in `[[1]].inspect()`.
+        let known = |&arg: &Arg| matches!(arg, Arg::Data(t) if t <= LAST && t != NUM && !numerals(t));
+        let other = |(a, b): (&Arg, &Arg)| a != b && known(a) && known(b);
+        let recursive = current.def == def
+            && (current_args == args
+                || Derived::of(def).is_none() && !current_args.iter().zip(args).any(other));
         if recursive && !current_args.iter().zip(args).any(widens) {
             return self.reuse(self.frame.id, args, true);
         }

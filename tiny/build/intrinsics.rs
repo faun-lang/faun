@@ -272,6 +272,7 @@ const RULES: &[(&str, &str, Option<&str>, &str)] = &[
     ("Host", "", Some("PrintLines"), "f!(h,l) -> write_every_line!(h.stdout, [], l) is ( Ok(_) then {} Error(_) then h.r_exit!(1) )"),
     ("Host", "print!", Some("Print"), "f!(_,s) -> print_from!(s,U64.r_zero)"),
     ("Host", "", Some("Println"), "f!(h,s) -> h.r_print!(\"${s}\\n\")"),
+    ("Host", "", Some("Eprintln"), "f!(h,s) -> (_=h.stderr.write!(\"${s}\\n\".to_utf8()) {})"),
     ("Host", "", Some("RunStdin"), "f!(h,g) -> (a=h.r_args!() b=h.stdin.read_all!() h.r_exit!(serve_stdin!(h.stdout,h.stderr,b,a,g)))"),
     ("Host", "", Some("TryRunStdin"), "f!(h,g) -> (a=h.r_args!() b=h.stdin.read_all!() h.r_exit!(try_serve_stdin!(h.stdout,h.stderr,b,a,g)))"),
     ("Host", "", Some("TryRun"), "f!(h,g) -> (args=h.r_args!() h.r_exit!(try_finish!(h.stdout,h.stderr,g({args}))))"),

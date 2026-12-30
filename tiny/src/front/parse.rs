@@ -286,6 +286,10 @@ impl<'a> Front<'a, '_> {
                 let sign = self.ssa.bind(Inst::Num(i64::MIN), U64);
                 return Some((self.ssa.binary(Bin::Xor, v, sign, F64), F64));
             }
+            let template = self.types.template(t);
+            if let Some(def) = self.method_named(template, "negate") {
+                return self.invoke_values(def, &[(v, t)]);
+            }
             self.types.unify(t, INT)?;
             let zero = self.ssa.int(0);
             return Some((self.ssa.binary(Bin::Sub, zero, v, INT), INT));
@@ -837,6 +841,14 @@ impl<'a> Front<'a, '_> {
             Op::Args => {
                 self.eat(RParen)?;
                 return self.arguments(next);
+            }
+            Op::Eprintln => {
+                let text = self.typed(TEXT, next)?;
+                self.end_args()?;
+                let end = self.ssa.literal([i64::from(b'\n')], TEXT);
+                let line = self.ssa.host(Host::Concat, &[text, end], TEXT);
+                self.ssa.host(Host::ReportError, &[line], U64);
+                return self.tuple(&[]);
             }
             Op::Exit => self.exit_code()?,
             Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin => self.run_host(op)?,
@@ -1513,6 +1525,12 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             !integer(t) && !f.types.undecided(t)
         };
         if logical {
+            let name = if op == Bin::Or { "or" } else { "and" };
+            let template = f.types.template(left.1);
+            if let Some(def) = f.method_named(template, name) {
+                let b = operand(f, self.next, infix)?;
+                return f.invoke_values(def, &[left, b]).ok_or(());
+            }
             return either_side(f, (op, left), self.next, infix);
         }
         let b = operand(f, self.next, infix)?;

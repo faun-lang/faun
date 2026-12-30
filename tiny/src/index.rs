@@ -449,6 +449,35 @@ struct Batch<'a, 'm> {
     tree: &'m ast::Tree,
     vars: Vec<&'a str>,
     callbacks: Vec<Option<bool>>,
+    /// Aliases of functions, such as `Step = Nat -> Nat`.
+    functions: Vec<(&'a str, ast::TypeId)>,
+}
+
+impl Batch<'_, '_> {
+    /// The function that a type names, or the type itself.
+    fn function(&self, source: &str, id: ast::TypeId) -> ast::TypeId {
+        if let ast::Type::Named {
+            name, arguments, ..
+        } = self.tree[id]
+            && self.tree[arguments].is_empty()
+            && let Some(f) = self.functions.iter().find(|f| f.0 == name.text(source))
+        {
+            return f.1;
+        }
+        id
+    }
+
+    /// The signature `f : Step` with the parameters and the result of `Step`.
+    fn spelled_out(&self, source: &str, mut sig: SignatureDecl) -> SignatureDecl {
+        if sig.ty.arrow.is_none()
+            && let ast::Type::Function {
+                parameters, result, ..
+            } = self.tree[self.function(source, sig.ty.result)]
+        {
+            (sig.ty.parameters, sig.ty.result) = (parameters, result);
+        }
+        sig
+    }
 }
 
 #[derive(Default)]
@@ -1120,7 +1149,16 @@ impl<'a> Index<'a> {
             tree,
             vars: vec![],
             callbacks: vec![],
+            functions: vec![],
         };
+        for item in &module.items {
+            if let Item::Alias(a) = item
+                && matches!(tree[a.ty], ast::Type::Function { .. })
+                && a.params.is_empty()
+            {
+                batch.functions.push((a.name.text(self.source), a.ty));
+            }
+        }
         let mut continues = false;
         let mut items = module.items.iter();
         while let Some(item) = items.next() {
@@ -1130,6 +1168,7 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 Item::Signature(sig) => {
+                    let sig = &batch.spelled_out(self.source, *sig);
                     if !self.attach_signature(&mut batch, *sig)? {
                         let Some(Item::Clause(c)) = items.next() else {
                             return Err(self.at(sig.span, "signature without a definition"));
@@ -1350,6 +1389,7 @@ impl<'a> Index<'a> {
             tree: &module.tree,
             vars: vec![],
             callbacks: vec![],
+            functions: vec![],
         };
         let mut d = self.defs[def];
         let records = self.records.len();
