@@ -237,9 +237,9 @@ fn exact_shl(left, amount, takes) {
 fn shift_left(left, amount) {
     if !left { return 0; }
     if amount >> 45 { exit 1; }
-    if is_small(left) & (amount < 61) {
+    if is_small(left) && amount < 61 {
         result = left << amount;
-        if is_small(result) & (sar(result, amount) == left) { return result; }
+        if is_small(result) && (sar(result, amount) == left) { return result; }
     }
     a = unpack(left, stack(16));
     skip = amount >> 6;

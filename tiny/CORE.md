@@ -589,7 +589,8 @@ only while its types are open.
 
 Sorting by integers uses stable bytewise passes over indices. If a key is
 outside `-2^61..2^61`, it merges sorted runs of indices instead. Merging works
-for every key but takes much longer when they are all words.
+for every key but takes much longer when they are all words. Each
+pass has a table to set up, so up to 40 words are sorted by insertion.
 
 ### Who can update a list
 

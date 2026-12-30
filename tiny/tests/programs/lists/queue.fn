@@ -1,0 +1,19 @@
+# run: 0, 1, 5, 40
+# A list that loses its first items while it grows can slide back in its buffer.
+walk : (List(a), Nat, Nat -> a) -> List(a)
+walk(queue, 0, _) -> queue
+walk(queue, n, make) -> walk(queue.drop(2).append(make(n)).append(make(n + 1)), n - 1, make)
+
+refill : (List(a), Nat, List(a)) -> List(a)
+refill(queue, 0, _) -> queue
+refill(queue, n, more) -> refill(queue.drop(more.size()).concat(more), n - 1, more)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  numbers = walk(List.range(5), n, |i| i * 3)
+  huge = walk([1, 2, 3], n, |i| i + 100000000000000000000)
+  words = walk(["a", "b", "c", "d"], n, |i| "w${i}")
+  bytes = walk("hello".to_utf8(), n, |i| U8.wrap(97 + i % 26))
+  joined = refill(words, n, ["x${n}", "y", "z"])
+  "${numbers} ${huge} ${words} ${bytes} ${joined}"
+))

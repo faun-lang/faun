@@ -104,7 +104,10 @@ fn tokens(mut s: &str) -> Vec<&str> {
             s = s.split_once('\n').unwrap().1;
             continue;
         }
-        let len = if matches!(s.get(..2), Some("<<" | ">>" | "==" | "!=" | "<=" | ">=")) {
+        let len = if matches!(
+            s.get(..2),
+            Some("<<" | ">>" | "==" | "!=" | "<=" | ">=" | "&&")
+        ) {
             2
         } else {
             s.find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -387,35 +390,44 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Push a jump for each part of a condition with `&&`, taken when it is false.
+    fn condition(&mut self) -> Vec<usize> {
+        let mut jumps = vec![];
+        loop {
+            let cond = self.expr(0);
+            if (64..HEAP_SLOT).contains(&cond)
+                && let Some(step) = self.code.last_mut()
+                && step.1 == cond
+                && comparison(step.0)
+            {
+                step.1 = 0;
+            } else {
+                self.code.push(Step(Op::Zero, 0, cond, 0, 0));
+            }
+            jumps.push(self.code.len() - 1);
+            if !self.eat("&&") {
+                return jumps;
+            }
+        }
+    }
+
     fn branch(&mut self, name: &str) {
         let top = self.code.len();
-        let cond = self.expr(0);
-        if (64..HEAP_SLOT).contains(&cond)
-            && let Some(step) = self.code.last_mut()
-            && step.1 == cond
-            && comparison(step.0)
-        {
-            step.1 = 0;
-        } else {
-            self.code.push(Step(Op::Zero, 0, cond, 0, 0));
-        }
-        let branch = self.code.len() - 1;
+        let tests = self.condition();
         if name == "while" {
             let old = std::mem::replace(&mut self.header, top);
             let start = self.breaks.len();
             self.block();
             self.code.push(Step(Op::Jump, 0, 0, 0, index(top)));
-            let end = index(self.code.len());
-            for i in self.breaks.drain(start..) {
-                self.code[i].4 = end;
-            }
+            let breaks = self.breaks.split_off(start);
+            self.land(&breaks);
             self.header = old;
         } else {
             self.block();
             if self.eat("else") {
                 let skip = self.code.len();
                 self.code.push(Step(Op::Jump, 0, 0, 0, 0));
-                self.code[branch].4 = index(self.code.len());
+                self.land(&tests);
                 if self.peek() == "if" {
                     self.statement();
                 } else {
@@ -425,7 +437,15 @@ impl<'a> Parser<'a> {
                 return;
             }
         }
-        self.code[branch].4 = index(self.code.len());
+        self.land(&tests);
+    }
+
+    /// Let jumps go to the next step.
+    fn land(&mut self, jumps: &[usize]) {
+        let end = index(self.code.len());
+        for &i in jumps {
+            self.code[i].4 = end;
+        }
     }
     fn statement(&mut self) {
         // Values with the same number share a slot, so reuse few numbers.
