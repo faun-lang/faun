@@ -1375,9 +1375,8 @@ impl<'a> Index<'a> {
             .map(|group| group[0].begin()..group.last().unwrap().end())
             .collect();
         self.declare_types(tokens, &skip)?;
-        let mut cursor = 0;
+        let (mut cursor, mut types) = (0, construct::Types::default());
         let mut result = Ok(());
-        let mut types = construct::Types::default();
         let callbacks = source.contains('|') || source.contains('.');
         let mut visit = |m: &Module| {
             if result.is_err() {
@@ -1468,8 +1467,7 @@ impl<'a> Index<'a> {
             callbacks: vec![],
             functions: functions.collect(),
         };
-        let mut continues = false;
-        let mut items = module.items.iter();
+        let (mut items, mut continues) = (module.items.iter(), false);
         while let Some(item) = items.next() {
             match item {
                 Item::Clause(c) => {

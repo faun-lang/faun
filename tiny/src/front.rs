@@ -442,8 +442,7 @@ impl<'a, 's> Front<'a, 's> {
     // When a function has no caller its signature can still supply the arguments.
     fn unused(&mut self) -> Option<()> {
         let start = self.instances.len();
-        let mut args = std::mem::take(&mut self.spill);
-        let mut bindings = Vec::new();
+        let (mut args, mut bindings) = (std::mem::take(&mut self.spill), Vec::new());
         for n in 0..self.sources {
             let file = self.files[n];
             if file.in_library() {
