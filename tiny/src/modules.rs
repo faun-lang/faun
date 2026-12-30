@@ -22,6 +22,8 @@ use std::{
 type Result<T> = std::result::Result<T, Diagnostic>;
 
 pub(super) struct Package<'a> {
+    /// Whether to spend time on making the program faster.
+    pub(super) release: bool,
     target: &'static Library,
     paths: Vec<PathBuf>,
     files: Vec<File<'a>>,
@@ -82,6 +84,7 @@ pub(super) fn load<'a>(
     text: &'a str,
 ) -> Result<Package<'a>> {
     let mut package = Package {
+        release: false,
         target: Library::of(target),
         paths: vec![],
         files: vec![],
@@ -174,7 +177,7 @@ impl<'a> Package<'a> {
             sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
-        let (result, retry) = check(&files, &mut emitter);
+        let (result, retry) = check(&files, &mut emitter, self.release);
         let missing = result.is_err() && self.fields() != self.library;
         if missing || !retry.mixed && !retry.errors {
             return result.map(|()| emitter);
@@ -185,7 +188,7 @@ impl<'a> Package<'a> {
         all = self.infer(own, true)?;
         sign(&mut files, first, &all);
         let mut emitter = begin();
-        let (retried, retry) = check(&files, &mut emitter);
+        let (retried, retry) = check(&files, &mut emitter, self.release);
         if retried.is_ok() && retry.mixed {
             return Err("two calls of a function need numbers of different types".into());
         }
@@ -704,8 +707,8 @@ pub(super) const fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
 
 /// Emit every function that the program reaches, and check the syntax of the rest.
 /// Also return why to do so again.
-fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> (Result<()>, Retry) {
-    let (result, retry) = front::check(files, emitter);
+fn check(files: &[Index<'_>], emitter: &mut dyn Emitter, release: bool) -> (Result<()>, Retry) {
+    let (result, retry) = front::check(files, emitter, release);
     (validate(files, result), retry)
 }
 
@@ -762,7 +765,7 @@ fn add_record_shapes_and_library_types_in_one_run() {
     for text in [source, trig] {
         let package = load("x86_64-linux", "test.fn", text).unwrap();
         let files = package.index().unwrap();
-        check(&files, &mut crate::verify::Program::default())
+        check(&files, &mut crate::verify::Program::default(), false)
             .0
             .unwrap();
     }
@@ -782,7 +785,7 @@ fn keep_error_fields_when_a_pattern_reads_them() {
         let package = load("x86_64-linux", "test.fn", text).unwrap();
         let files = package.index().unwrap();
         assert_eq!(entry(&files).union, fields);
-        check(&files, &mut crate::verify::Program::default())
+        check(&files, &mut crate::verify::Program::default(), false)
             .0
             .unwrap();
     }
