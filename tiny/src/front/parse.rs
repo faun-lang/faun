@@ -1253,7 +1253,8 @@ impl<'a> Front<'a, '_> {
     #[inline(never)]
     fn written_argument(&mut self, def: DefId, i: usize, next: u16) -> Option<Value> {
         let (file, d) = self.definition(def);
-        let sig = file.signature(d).filter(|_| d.concrete());
+        let sig = file.signature(d);
+        let sig = sig.filter(|s| d.concrete() || matches!(s.args.get(i), Some(super::Type::Data(_))));
         let expected = sig.and_then(|s| self.resolve(&s, s.args[i], None, &mut vec![]));
         self.written(expected, next)
     }

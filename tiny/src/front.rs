@@ -633,7 +633,8 @@ impl<'a, 's> Front<'a, 's> {
         // Comparing a tuple can compare a tuple inside it.
         let current_args = &self.args[current.args()];
         // A function can call itself with another type, as in `[[1]].inspect()`.
-        let known = |&arg: &Arg| matches!(arg, Arg::Data(t) if t <= LAST && t != NUM && !numerals(t));
+        let known =
+            |&arg: &Arg| matches!(arg, Arg::Data(t) if t <= LAST && t != NUM && !numerals(t));
         let other = |(a, b): (&Arg, &Arg)| a != b && known(a) && known(b);
         let recursive = current.def == def
             && (current_args == args
@@ -891,7 +892,16 @@ impl<'a, 's> Front<'a, 's> {
         if self.valued {
             self.within(self.declared_errors(file, d, d.arity()), value)?;
         }
-        if std::env::var("DBG").is_ok() { let r=self.instances[id].result; let a=self.types.root(value.1); let b=self.types.root(r); eprintln!("FIN {id} {a:x} {} / {b:x} {}", self.types.show(a), self.types.show(b)); }
+        if std::env::var("DBG").is_ok() {
+            let r = self.instances[id].result;
+            let a = self.types.root(value.1);
+            let b = self.types.root(r);
+            eprintln!(
+                "FIN {id} {a:x} {} / {b:x} {}",
+                self.types.show(a),
+                self.types.show(b)
+            );
+        }
         self.finish_result(id, value)?;
         self.active.pop();
         if !self.frame.pending && !self.ssa.ssa().constant {

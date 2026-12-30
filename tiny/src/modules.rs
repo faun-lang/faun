@@ -146,7 +146,19 @@ impl<'a> Package<'a> {
         }
         // The first error is about the program as it was written.
         if retried.is_err() {
-            if std::env::var("DBG").is_ok() { if let Err(e) = &retried { eprintln!("SECOND {:?} {:?}", e.message, e.labels.first().map(|l| (&l.location.path, l.location.line, l.location.column))); } }
+            if std::env::var("DBG").is_ok() {
+                if let Err(e) = &retried {
+                    eprintln!(
+                        "SECOND {:?} {:?}",
+                        e.message,
+                        e.labels.first().map(|l| (
+                            &l.location.path,
+                            l.location.line,
+                            l.location.column
+                        ))
+                    );
+                }
+            }
             result?;
         }
         retried.map(|()| emitter)
@@ -610,7 +622,9 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         let file = &mut files[*id];
         std::mem::swap(&mut file.prelude.records, &mut records);
         file.prelude.tags = tags;
-        if std::env::var("DBG").is_ok() { eprintln!("SIG {text}"); }
+        if std::env::var("DBG").is_ok() {
+            eprintln!("SIG {text}");
+        }
         file.sign_inferred(*def, text, limit);
         tags = std::mem::take(&mut file.prelude.tags);
         file.share_errors(&mut tags);

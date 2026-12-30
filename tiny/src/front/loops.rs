@@ -1048,7 +1048,7 @@ impl Front<'_, '_> {
             return Some(done);
         }
         let ty = self.state(slot, carried)?;
-        self.tuple(&[done, (slot.0, ty)])
+        self.pair(done, (slot.0, ty))
     }
 
     /// Collect the values until a result is an error.
@@ -1093,9 +1093,7 @@ impl Front<'_, '_> {
         let item = self.item_of(list)?;
         let item = self.types.apply(RESULT, vec![item])?;
         let result = match halves {
-            Some((_, error)) => self
-                .types
-                .apply(crate::check::PAIR, vec![item, error])?,
+            Some((_, error)) => self.types.apply(crate::check::PAIR, vec![item, error])?,
             None => item,
         };
         self.types.unify(t, result)

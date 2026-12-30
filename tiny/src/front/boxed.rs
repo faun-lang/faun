@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, PAIR, RESULT, TUPLES, Ty, Types, integer, members,
-        payload, result, scalar, tuple, variable,
+        BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, PAIR, RESULT, TUPLES, Ty, Types, integer,
+        members, payload, result, scalar, tuple, variable,
     },
     index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
@@ -114,7 +114,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// A result with a place for an error that is a value.
-    fn pair(&mut self, value: Value, error: Value) -> Option<Value> {
+    pub(super) fn pair(&mut self, value: Value, error: Value) -> Option<Value> {
         self.group_of(PAIR, &[value, error])
     }
 
@@ -278,6 +278,7 @@ impl<'a> Front<'a, '_> {
     /// A value for a place with the type `t`. A result can need a place for an error
     /// that is a value.
     pub(super) fn kept_as(&mut self, value: Value, t: Ty) -> Option<Value> {
+        if std::env::var("DBG2").is_ok() { let c = self.carried(t); let a = self.types.show(value.1); let b = self.types.show(t); eprintln!("KEPT {} {a} {b} {c:?}", self.valued); }
         if !self.valued || !self.is_result(value.1) || self.carried(t).is_none() {
             return Some(value);
         }
@@ -405,9 +406,13 @@ impl<'a> Front<'a, '_> {
 
     /// The value or the error in half of a result.
     pub(super) fn held(&mut self, (v, t): Value) -> Option<Value> {
-        if std::env::var("DBG").is_ok() { eprintln!("HELD {}", self.types.show(t)); }
+        if std::env::var("DBG").is_ok() {
+            eprintln!("HELD {}", self.types.show(t));
+        }
         let t = self.decide(t)?;
-        if std::env::var("DBG").is_ok() { eprintln!("HELD2 {}", self.types.show(t)); }
+        if std::env::var("DBG").is_ok() {
+            eprintln!("HELD2 {}", self.types.show(t));
+        }
         let Some(inner) = payload(self.types.layout(t)) else {
             // Its use can still decide what it holds.
             let inner = self.payload(t)?;

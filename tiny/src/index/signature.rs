@@ -1,7 +1,9 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Diagnostic, Index, SCHEMA};
 
-use crate::check::{BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple};
+use crate::check::{
+    BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
+};
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
     ast,
@@ -371,6 +373,9 @@ impl<'a> Index<'a> {
             return Some(Type::Never);
         }
         let Some((name, arguments)) = named(self.source, tree[id]) else {
+            if let Some(t) = self.declared_set(tree, id, vars) {
+                return Some(t);
+            }
             return self.standalone(tree, id);
         };
         if let [item] = tree[arguments]
@@ -587,6 +592,40 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// Whether type `a`, which is in `types`, is `b` for some arguments of its
+    /// variables, and what those are.
+    pub(super) fn bind(
+        &self,
+        (types, a): (&[Type], Type),
+        b: Type,
+        args: &mut [Option<Type>],
+    ) -> bool {
+        let mut inner =
+            |a: u32, b: u32| self.bind((types, types[wide(a)]), self.signatures[wide(b)], args);
+        match (a, b) {
+            (Type::Applied(a, n), Type::Applied(b, m)) => {
+                n == m && (0..=u32::from(n)).all(|i| inner(a + i, b + i))
+            }
+            (Type::List(a), Type::List(b)) => inner(a, b),
+            (Type::Variable(i, listed), _) => {
+                let item = match b {
+                    _ if !listed => b,
+                    Type::List(b) => self.signatures[wide(b)],
+                    Type::Variable(b, true) => Type::Variable(b, false),
+                    _ => return false,
+                };
+                let Some(arg) = args.get_mut(usize::from(i)) else {
+                    return false;
+                };
+                arg.is_none_or(|a| self.same_type((&self.signatures, a), item)) && {
+                    *arg = Some(item);
+                    true
+                }
+            }
+            _ => a == b,
+        }
+    }
+
     pub(crate) fn schema_type(&self, t: Ty) -> Type {
         self.signatures[wide(t & !SCHEMA)]
     }
@@ -684,7 +723,8 @@ impl<'a> Index<'a> {
 
     /// Note the errors of a field that is a `Result`.
     pub(super) fn field_errors(&mut self, tree: &Tree, id: TypeId, (name, i): (&'a str, u32)) {
-        if let Some((ty::RESULT, &[_, errors])) = named(self.source, tree[id]).map(|(n, a)| (n, &tree[a]))
+        if let Some((ty::RESULT, &[_, errors])) =
+            named(self.source, tree[id]).map(|(n, a)| (n, &tree[a]))
             && let Some(set) = self.error_set(tree, errors)
             && !self.fields.contains(&(name, i, set))
         {

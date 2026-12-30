@@ -430,6 +430,12 @@ impl<'a> Writer<'_, 'a> {
             self.text.push('_');
             return Some(());
         }
+        if !self.message
+            && let Some(name) = self.alias(t, |file| &file.records)
+        {
+            self.text.push_str(&name);
+            return Some(());
+        }
         self.text.push('{');
         for (i, (name, types)) in fields.iter().enumerate() {
             let comma = if i > 0 { ", " } else { "" };
@@ -532,18 +538,31 @@ impl<'a> Writer<'_, 'a> {
         Some(())
     }
 
+    /// The name of a record or a set of tags that this file or one before it has a
+    /// name for.
+    fn alias(
+        &mut self,
+        t: T,
+        named: impl for<'s> Fn(&'s super::Scoped<'a>) -> &'s [(&'a str, T)],
+    ) -> Option<Cow<'a, str>> {
+        let infer = self.infer;
+        let same = |file: usize| {
+            let mut all = named(&infer.files[file]).iter();
+            all.find(|s| infer.terms.same_fields(s.1, t)).map(|s| s.0)
+        };
+        if let Some(name) = same(self.file) {
+            return Some(name.into());
+        }
+        let (from, name) = (0..self.file).find_map(|i| Some((i, same(i)?)))?;
+        Some(self.foreign(from, name))
+    }
+
     /// The name of a set of tags. Sets of errors can share their tags, but other
     /// values have the type of the declared set.
     fn set(&mut self, t: T, errors: bool) -> Option<Cow<'a, str>> {
         let infer = self.infer;
-        let mut local = infer.files[self.file].sets.iter();
-        if let Some(set) = local.find(|s| infer.terms.same_fields(s.1, t)) {
-            return Some(set.0.into());
-        }
-        let others = infer.files.iter().enumerate();
-        let mut others = others.flat_map(|(i, f)| f.sets.iter().map(move |s| (i, s)));
-        if let Some((from, set)) = others.find(|(_, s)| infer.terms.same_fields(s.1, t)) {
-            return Some(self.foreign(from, set.0));
+        if let Some(name) = self.alias(t, |file| &file.sets) {
+            return Some(name);
         }
         if errors {
             return None;

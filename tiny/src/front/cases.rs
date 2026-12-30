@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, BYTES, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64, integer,
+        BOOL, BYTES, ERRORS, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64, integer,
         variable,
     },
     index::{Constructor, SCHEMA},
@@ -804,6 +804,13 @@ impl<'a> Front<'a, '_> {
         {
             return Some(c);
         }
+        // An error is only a value of its own if nothing else has the name.
+        let mut values = all.iter().filter(|c| c.ty != ERRORS);
+        if let Some(c) = values.next()
+            && values.all(|other| other.ty == c.ty)
+        {
+            return Some(c);
+        }
         self.types.fail(format!("{name} is in more than one type"))
     }
 
@@ -1452,11 +1459,11 @@ impl<'a> Front<'a, '_> {
             self.eat(CallParen)?;
             for (i, &t) in c.fields.iter().enumerate() {
                 self.separator(i)?;
-                fields.push(if generic {
-                    self.expr(next)?
-                } else {
-                    let t = self.schema(c.ty, t, None, &mut vec![])?;
-                    (self.typed(t, next)?, t)
+                // A field without the type's parameters has a known type.
+                fields.push(match self.schema(c.ty, t, None, &mut vec![]) {
+                    Some(t) => (self.part_of(t, next)?, t),
+                    None if generic => self.expr(next)?,
+                    None => return None,
                 });
             }
             self.end_args()?;

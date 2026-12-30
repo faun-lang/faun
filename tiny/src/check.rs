@@ -672,6 +672,13 @@ impl Types {
     /// Unify two roots and return their common type.
     fn merge(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (low, high) = (a.min(b), a.max(b));
+        if std::env::var("DBG").is_ok() {
+            let x = self.show(low);
+            let y = self.show(high);
+            if (RECORD..=END_RECORD).contains(&high) && low != high {
+                eprintln!("REC {x} {y}"); if std::env::var("BT").is_ok() { eprintln!("{}", std::backtrace::Backtrace::force_capture()); }
+            }
+        }
         self.fail(match high {
             _ if low == high => return Some(low),
             FIRST..OPEN => return self.bind(low, high),
@@ -701,7 +708,14 @@ impl Types {
     /// Give a function its result type once every clause is known.
     pub(super) fn show(&mut self, t: Ty) -> String {
         let r = self.root(t);
-        if r >= OPEN && !variable(r) { let e=self.opened[entry(r)].args.clone(); let l=self.opened[entry(r)].layout; let a: Vec<_>=e.iter().map(|&a| self.show(a)).collect(); format!("{l:x}({})", a.join(",")) } else { format!("{r:x}{}", if variable(r) {"v"} else {""}) }
+        if r >= OPEN && !variable(r) {
+            let e = self.opened[entry(r)].args.clone();
+            let l = self.opened[entry(r)].layout;
+            let a: Vec<_> = e.iter().map(|&a| self.show(a)).collect();
+            format!("{l:x}({})", a.join(","))
+        } else {
+            format!("{r:x}{}", if variable(r) { "v" } else { "" })
+        }
     }
     pub(super) fn result(&mut self, var: Ty, ty: Ty) -> Option<()> {
         let root = self.root(var);

@@ -2,7 +2,7 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, NAT, NUM, Value};
 use crate::check::{
-    BOOL, BYTES, F64, FAILED, HOST, LONGS, STATUS, STRIDE, TEXT, TEXTS, Ty, U8, U16, U32, U64,
+    BOOL, BYTES, F64, FAILED, HOST, LONGS, RECORD, STATUS, STRIDE, TEXT, TEXTS, Ty, U8, U16, U32, U64,
     integer, variable,
 };
 use crate::ssa::{Bin, Host, Inst, Val};
@@ -481,7 +481,23 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn expect_value(&mut self, ty: Ty, next: u16) -> Option<Val> {
         let v = self.expr(next)?;
+        self.expected(v, ty)
+    }
+
+    /// The field of a constructor.
+    pub(super) fn part_of(&mut self, ty: Ty, next: u16) -> Option<Val> {
+        if ty < RECORD {
+            return self.typed(ty, next);
+        }
+        let v = self.part(Some(ty), next)?;
+        let v = self.kept_as(v, ty)?;
+        self.expected(v, ty)
+    }
+
+    fn expected(&mut self, v: Value, ty: Ty) -> Option<Val> {
+        if std::env::var("DBG2").is_ok() { let (a,b)=(self.types.show(v.1), self.types.show(ty)); eprintln!("EXP {a} {b}"); }
         let (v, t) = self.like(v, ty)?;
+        if std::env::var("DBG2").is_ok() { eprintln!("LIKE {}", self.types.show(t)); }
         let t = self.settle(t, ty)?;
         self.types.unify(t, ty)?;
         Some(v)

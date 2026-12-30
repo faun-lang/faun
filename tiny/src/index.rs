@@ -91,6 +91,17 @@ pub(crate) struct Tags<'a> {
     /// The name of each and the types of its fields, as `Constructor` has them.
     all: Vec<(&'a str, Cow<'a, [Ty]>)>,
     types: Vec<Type>,
+    /// The sets with parameters, such as `Fill(o) = [Full(o), Partial(o)]`.
+    generic: Vec<GenericSet<'a>>,
+}
+
+/// A set with parameters.
+#[derive(Clone)]
+struct GenericSet<'a> {
+    ty: Ty,
+    parameters: usize,
+    /// The name of each value and the types of its fields.
+    values: Vec<(&'a str, Vec<Type>)>,
 }
 
 impl<'a> Tags<'a> {
@@ -219,6 +230,7 @@ impl<'a> Prelude<'a> {
             tags: Tags {
                 all: vec![],
                 types: builtin.signatures.clone(),
+                generic: vec![],
             },
             ..Self::default()
         }
@@ -821,7 +833,12 @@ impl<'a> Index<'a> {
                 let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
                 match parameters {
                     Some(0) => (),
-                    Some(n) => self.generics.push((ty, n)),
+                    Some(n) => {
+                        self.generics.push((ty, n));
+                        if tokens[i].kind == Eq && tokens[i + 1].kind == LBracket {
+                            self.sets.push(ty);
+                        }
+                    }
                     None => self.sets.push(ty),
                 }
             }
@@ -839,26 +856,27 @@ impl<'a> Index<'a> {
             DataRepresentation::Wrapper(_) => 1,
         };
         let mut constructors = Vec::new();
-        let mut add = |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names: Vec<&'a str>| {
-            let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
-            let fields = fields.collect::<Option<Vec<_>>>()?;
-            (fields.len() <= 100).then_some(())?;
-            for (i, &t) in types.iter().enumerate() {
-                let place = names.get(i).map(|&n| (n, NAMED_FIELD));
-                let name = name.text(file.source);
-                file.field_errors(tree, t, place.unwrap_or((name, narrow(i))));
-            }
-            constructors.push(Constructor {
-                name: name.text(self.source),
-                start: name.0.start,
-                ty,
-                index: narrow(constructors.len()),
-                variants,
-                fields: fields.into(),
-                names,
-            });
-            Some(())
-        };
+        let mut add =
+            |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names: Vec<&'a str>| {
+                let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
+                let fields = fields.collect::<Option<Vec<_>>>()?;
+                (fields.len() <= 100).then_some(())?;
+                for (i, &t) in types.iter().enumerate() {
+                    let place = names.get(i).map(|&n| (n, NAMED_FIELD));
+                    let name = name.text(file.source);
+                    file.field_errors(tree, t, place.unwrap_or((name, narrow(i))));
+                }
+                constructors.push(Constructor {
+                    name: name.text(self.source),
+                    start: name.0.start,
+                    ty,
+                    index: narrow(constructors.len()),
+                    variants,
+                    fields: fields.into(),
+                    names,
+                });
+                Some(())
+            };
         match d.representation {
             DataRepresentation::Sum(all) => {
                 for c in &tree[all] {
@@ -942,6 +960,74 @@ impl<'a> Index<'a> {
         Some(ty)
     }
 
+    /// A set with parameters whose types are in `types`.
+    fn generic_set(&self, ty: Ty, parameters: usize, types: &mut Vec<Type>) -> GenericSet<'a> {
+        let mut field = |&t: &Ty| match u16::try_from(t) {
+            Ok(t) if Ty::from(t) < SCHEMA => Type::Data(t),
+            _ => self.copy(self.schema_type(t), types),
+        };
+        let all = self.constructors.iter().filter(|c| c.ty == ty);
+        GenericSet {
+            ty,
+            parameters,
+            values: all
+                .map(|c| (c.name, c.fields.iter().map(&mut field).collect()))
+                .collect(),
+        }
+    }
+
+    /// The type of a set such as `[Full(Nat), Partial(Nat)]` with the values of a
+    /// declared set that has parameters.
+    fn declared_set(
+        &mut self,
+        tree: &ast::Tree,
+        id: ast::TypeId,
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        let ast::Type::Variants {
+            constructors,
+            open: false,
+            ..
+        } = tree[id]
+        else {
+            return None;
+        };
+        let tags = &tree[constructors];
+        let text = self.source;
+        let named = |set: &GenericSet<'_>| {
+            let mut names = tags.iter().map(|c| c.name.text(text));
+            set.values.len() == tags.len() && names.all(|n| set.values.iter().any(|v| v.0 == n))
+        };
+        let mut types = Vec::new();
+        let own = self.generics.iter().filter(|g| self.sets.contains(&g.0));
+        let mut own = own.map(|g| self.generic_set(g.0, g.1, &mut types));
+        let set = own.find(named);
+        let set = set.or_else(|| {
+            types.clone_from(&self.prelude.tags.types);
+            self.prelude.tags.generic.iter().find(|s| named(s)).cloned()
+        })?;
+        let mut args = vec![None; set.parameters];
+        for tag in tags {
+            let name = tag.name.text(self.source);
+            let (_, fields) = set.values.iter().find(|v| v.0 == name)?;
+            (fields.len() == tag.fields.len()).then_some(())?;
+            for (&field, &id) in fields.iter().zip(&tree[tag.fields]) {
+                let written = self.atom(tree, id, vars)?;
+                self.bind((&types, field), written, &mut args)
+                    .then_some(())?;
+            }
+        }
+        for &(name, _) in &set.values {
+            let shared = (name, set.ty, name);
+            let own = self.constructors.iter().any(|c| c.ty == set.ty);
+            if !own && !self.prelude.constructors.contains(&shared) {
+                self.prelude.constructors.push(shared);
+            }
+        }
+        let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+        self.apply(set.ty, &args)
+    }
+
     /// Whether the fields `a`, whose types are in `types`, are like those of this file.
     fn same_fields(&self, types: &[Type], a: &[Ty], b: &[Ty]) -> bool {
         let same = |(&a, &b): (&Ty, &Ty)| {
@@ -956,6 +1042,13 @@ impl<'a> Index<'a> {
 
     /// Let later files use the errors that this one adds.
     pub(crate) fn share_errors(&mut self, shared: &mut Tags<'a>) {
+        for &(ty, parameters) in &self.generics {
+            if self.sets.contains(&ty) && shared.generic.iter().all(|s| s.ty != ty) {
+                shared
+                    .generic
+                    .push(self.generic_set(ty, parameters, &mut shared.types));
+            }
+        }
         if self.union != Some(ERRORS) {
             return;
         }
@@ -1414,6 +1507,20 @@ impl<'a> Index<'a> {
         let source = std::mem::replace(&mut self.source, text);
         let signed = self.sign(&mut d, &mut batch, sig);
         self.source = source;
+        if std::env::var("DBG").is_ok() {
+            for (t, f) in self.layouts() {
+                eprintln!("LAY {t:x} {f:x?}");
+            }
+        }
+        if std::env::var("DBG").is_ok() {
+            eprintln!(
+                "SIGNED {} {} {} {} {limit}",
+                signed.is_ok(),
+                d.signature,
+                self.record_base,
+                self.records.len()
+            );
+        }
         if self.record_base + narrow(self.records.len()) > limit {
             self.records.truncate(records);
         } else if signed.is_ok() && d.signature != u32::MAX {

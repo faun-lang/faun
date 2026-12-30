@@ -146,6 +146,8 @@ struct Scoped<'a> {
     names: FxHashMap<&'a str, Known<'a>>,
     /// The aliases for sets of tags.
     sets: Vec<(&'a str, T)>,
+    /// The aliases for records.
+    records: Vec<(&'a str, T)>,
 }
 
 impl<'a> Scoped<'a> {
@@ -159,6 +161,7 @@ impl<'a> Scoped<'a> {
             bounds: bounds(file),
             names: FxHashMap::default(),
             sets: Vec::new(),
+            records: Vec::new(),
         }
     }
 }
@@ -271,7 +274,16 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatu
         infer.finish(infer.order[i]);
     }
     let out = infer.write(all);
-    if std::env::var("DBG").is_ok() { for d in &infer.defs { if d.failed { eprintln!("INF {} err={:?}", d.name, d.error.as_ref().map(|e| &e.1)); } } for e in &out.empties { eprintln!("EMPTY {e:?}"); } }
+    if std::env::var("DBG").is_ok() {
+        for d in &infer.defs {
+            if d.failed {
+                eprintln!("INF {} err={:?}", d.name, d.error.as_ref().map(|e| &e.1));
+            }
+        }
+        for e in &out.empties {
+            eprintln!("EMPTY {e:?}");
+        }
+    }
     Ok(out)
 }
 
@@ -499,13 +511,14 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// Note the names of sets such as `Problem = [Late(Nat), Early]`.
+    /// Note the names of sets such as `Problem = [Late(Nat), Early]` and of records.
     fn name_sets(&mut self, file: usize) {
         let mut sets = Vec::new();
         for (&name, &ty) in &self.files[file].types {
             if let Named::Alias(from, alias) = ty
                 && alias.params.is_empty()
-                && matches!(self.files[from].tree[alias.ty], ast::Type::Variants { .. })
+                && let ast::Type::Variants { .. } | ast::Type::Record { .. } =
+                    self.files[from].tree[alias.ty]
             {
                 sets.push((name, from, alias));
             }
@@ -514,7 +527,14 @@ impl<'a> Infer<'a> {
         for (name, from, alias) in sets {
             let mut scope = self.scope_of(from, GENERIC);
             if let Some(t) = self.written(&mut scope, alias.ty) {
-                self.files[file].sets.push((name, t));
+                let record = matches!(self.terms.get(t), Term::Record(..));
+                let of = &mut self.files[file];
+                let named = if record {
+                    &mut of.records
+                } else {
+                    &mut of.sets
+                };
+                named.push((name, t));
             }
         }
     }
