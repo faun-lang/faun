@@ -721,6 +721,21 @@ A copied body can have different types from its caller. A record can stand for a
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.
 
+### Computing unchanging values before a loop
+
+In `row.with_index().map(|(j, x)| x + b.get(k * n + j).ok_or(0.0))`, the loop
+over `j` changes neither `k * n` nor the length of `b`. [One pass](src/loops.rs)
+moves both to the block before the loop, or before the outermost loop that
+doesn't change them. Inside a loop, it computes a value that repeats once. The
+pass moves arithmetic and lengths, which can't fail even if the program would
+have skipped them. An exact shift to the left stays where it is, since it could
+make a number too large for the memory. So does a read of a list, because its
+index may not have been checked yet. A length that only the next comparison uses
+stays too, because the machine can compare with it in memory.
+
+The pass keeps the instructions of a function in order otherwise, and numbers
+the values again. A function without a loop is left alone.
+
 ### Passing the fields of a record
 
 A function that isn't copied often makes a record only for its caller to read a

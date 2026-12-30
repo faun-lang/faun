@@ -50,6 +50,7 @@ mod index;
 mod infer;
 mod inline;
 mod loans;
+mod loops;
 mod modules;
 #[cfg(test)]
 mod oracle;
