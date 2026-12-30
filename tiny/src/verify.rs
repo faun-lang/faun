@@ -162,16 +162,6 @@ impl Ssa {
         let num = |&(x, inst): &_| x == v && matches!(inst, Inst::Num(..=0));
         self.code.iter().any(num)
     }
-
-    /// Whether a value is only the new item of a list.
-    fn replaces(&self, item: Val) -> bool {
-        self.code.iter().all(|&(_, inst)| {
-            let mut uses = 0;
-            inst.inputs(&self.operands, |x| uses += usize::from(x == item));
-            let set = matches!(inst, Inst::Host(Host::SetWord, args) if self.args(args).get(2) == Some(&item));
-            uses == usize::from(set)
-        })
-    }
 }
 
 impl Program {
@@ -244,12 +234,17 @@ impl Program {
                     require!(n == params.params.len(), "passes {n} values to {to:?}");
                     for (p, &v) in params.params().zip(f.args(args)) {
                         defined(v)?;
-                        // Sums may start at integer zero. On a miss SetWord ignores the zero passed as the item.
+                        // Sums may start at integer zero.
                         let zero = f.ty(p) == F64 && f.number(v, 0);
-                        let unused = fits(f.ty(v), INDEX) && f.replaces(p);
                         let (a, b) = (f.ty(v), f.ty(p));
+                        let error = b == FAILED && f.stops(v);
+                        // A short circuit passes the loop bound as the next index.
+                        let stop = a == NAT
+                            && b == U64
+                            && matches!(params.end, End::Jump(header, args)
+                                if header < to && f.args(args).first() == Some(&p));
                         require!(
-                            fits(a, b) || record(a) && record(b) || zero || unused,
+                            fits(a, b) || record(a) && record(b) || zero || error || stop,
                             "passes {v:?} of type {a} as {p:?} of type {b}"
                         );
                     }
@@ -345,7 +340,7 @@ impl Program {
             // A constructor without fields is a literal too.
             Inst::Literal(..) => list(f.ty(v)) || record(f.ty(v)),
             Inst::Length(x) => list(f.ty(x)) && is(v, U64),
-            Inst::Read(list, at, _) => {
+            Inst::Read(list, at, _) | Inst::MoveItem(list, at) => {
                 // Strings are compared as lists of bytes.
                 let t = f.ty(list);
                 let t = payload(t).unwrap_or(t);

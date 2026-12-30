@@ -414,6 +414,8 @@ pub enum Inst {
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
     TakeItem(Val, Val),
+    /// Move an item out of a private list before filling the same slot.
+    MoveItem(Val, Val),
     /// Another result of the call before it, numbered from one. They come in
     /// order, right after the call.
     Result(u32),
@@ -427,7 +429,10 @@ impl Inst {
             Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) => {
                 [a, b, c].into_iter().for_each(mark);
             }
-            Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
+            Self::Read(a, b, _)
+            | Self::TakeItem(a, b)
+            | Self::MoveItem(a, b)
+            | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
             }
@@ -458,7 +463,10 @@ impl Inst {
                     *v = to(*v);
                 }
             }
-            Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
+            Self::Read(a, b, _)
+            | Self::TakeItem(a, b)
+            | Self::MoveItem(a, b)
+            | Self::Binary(_, a, b) => {
                 *a = to(*a);
                 *b = to(*b);
             }

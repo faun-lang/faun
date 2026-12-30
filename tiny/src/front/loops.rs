@@ -1,9 +1,9 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value, boxed::untyped};
 use crate::check::{
-    BOOL, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS,
-    RANGE, RECORD, RECORDS, RESULT, ROWS, TEXT, TEXTS, TRY, TRY_NAT, Ty, Types, U8, U16, U32, U64,
-    integer, payload, scalar, variable,
+    BOOL, END_RECORD, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS, RANGE, RECORD,
+    RECORDS, RESULT, ROWS, TEXT, TEXTS, TRY, TRY_NAT, Ty, Types, U8, U16, U32, U64, integer,
+    payload, scalar, variable,
 };
 use crate::ssa::{Bin, BlockId, Host, Inst, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
@@ -80,12 +80,15 @@ impl<'a> Front<'a, '_> {
 
     /// Write over an item, or only over the fields that differ from those of
     /// `old`, which was there.
-    fn replace(&mut self, list: Val, at: Val, (x, t): Value, old: Option<Val>) -> Option<()> {
+    fn replace(&mut self, list: Val, at: Val, (mut x, t): Value, old: Option<Val>) -> Option<()> {
         let Some(n) = self.packed(t) else {
             let ty = self.types.layout(t);
             self.ssa.replace_field((list, at, 0), x, ty);
             return Some(());
         };
+        if old.is_none() {
+            x = self.fields_of((x, t))?;
+        }
         let first = self.ssa.first_word(at, n);
         for (i, ty) in (0_u8..).zip(self.field_types(t)?) {
             let field = self.ssa.field(x, i.into(), ty);
@@ -365,88 +368,71 @@ impl<'a> Front<'a, '_> {
         let at = self.index(next)?;
         self.eat(Comma)?;
         let stored = self.types.layout(t);
-        if matches!(stored, INTS..=END_RECORDS)
-            && stored != NUMS
-            && let Some(item) = self.item(t)
-            && (stored < RECORDS || self.packed(item).is_some())
-        {
-            return self.change_flat((v, t), at, item, op, next);
-        }
-        let (x, item) = if op == Update {
-            let length = self.bound(v);
-            let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
-            let yes = self.ssa.start();
-            let old = self.read((v, t), at)?;
-            let new = self.apply(&[old], next)?;
-            let new = self.like(new, old.1)?;
-            let new = self.boxed(new)?;
-            let ty = self.with(t, new)?;
-            self.ssa.refine(old.0, ty);
-            let no = self.ssa.start();
-            // The update ignores a missing element. Keep both arms in the same register class.
-            let repr = if ty == F64 { F64 } else { NUM };
-            let missing = self.ssa.bind(Inst::Num(0), repr);
-            let x = self.ssa.join(test, (yes, [new.0]), (no, [missing]), [ty]);
-            (x, ty)
-        } else {
-            let x = self.item_value(t, next)?;
-            let item = self.with(t, x)?;
-            (x.0, item)
-        };
-        self.end_args()?;
-        let found = if op == Replace {
-            Some(self.replaced((v, t), at, (x, item))?)
-        } else {
-            None
-        };
-        let t = self.types.list(item)?;
-        let new = (self.ssa.host(Host::SetWord, &[v, at, x], t), t);
-        found.map_or(Some(new), |old| self.tuple(&[old, new]))
-    }
-
-    fn change_flat(
-        &mut self,
-        (v, t): Value,
-        at: Val,
-        item: Ty,
-        op: Op,
-        next: u16,
-    ) -> Option<Value> {
         let x = if op == Update {
             None
         } else {
             let x = self.item_value(t, next)?;
-            self.with(t, x)?;
+            let ty = self.with(t, x)?;
             self.end_args()?;
-            Some(if scalar(item) || self.types.undecided(item) {
-                x.0
-            } else {
-                self.fields_of((x.0, item))?
-            })
+            Some((x.0, ty))
         };
         let found = match x {
-            Some(x) if op == Replace => Some(self.replaced((v, t), at, (x, item))?),
+            Some(x) if op == Replace => Some(self.replaced((v, t), at, x)?),
             _ => None,
         };
+        let item = self.item(t)?;
+        let packed = self.packed(item).is_some();
+        if let Some((x, ty)) = x
+            && !packed
+            && (!matches!(stored, INTS..RECORDS) || stored == NUMS)
+        {
+            let t = self.types.list(ty)?;
+            let new = (self.ssa.host(Host::SetWord, &[v, at, x], t), t);
+            return found.map_or(Some(new), |old| self.tuple(&[old, new]));
+        }
         let length = self.bound(v);
         let test = self.ssa.binary(Bin::Lt, at, length, BOOL);
         let yes = self.ssa.start();
-        let (new, old) = if let Some(x) = x {
-            (x, None)
-        } else {
-            let old = self.read((v, t), at)?;
-            let new = self.apply(&[old], next)?;
-            let new = self.like(new, old.1)?;
-            self.with(t, new)?;
-            self.end_args()?;
-            (new.0, Some(old.0))
-        };
         let list = self.ssa.host(Host::Private, &[v], t);
-        self.replace(list, at, (new, item), old)?;
+        if let Some((x, _)) = x {
+            self.replace(list, at, (x, item), None)?;
+        } else {
+            self.update_slot((v, t), (list, item), at, next)?;
+        }
         let no = self.ssa.start();
         let list = self.ssa.join(test, (yes, [list]), (no, [v]), [t]);
         self.ssa.taken = Some((v, self.ssa.block(), length));
         found.map_or(Some((list, t)), |old| self.tuple(&[old, (list, t)]))
+    }
+
+    /// The callback can only see the original list through its captures.
+    /// Move the slot's reference out and refill it before the list escapes.
+    fn update_slot(
+        &mut self,
+        (v, t): Value,
+        (list, item): Value,
+        at: Val,
+        next: u16,
+    ) -> Option<()> {
+        let packed = self.packed(item).is_some();
+        let old = if packed {
+            self.read((list, t), at)?
+        } else {
+            let x = self.ssa.bind(Inst::MoveItem(list, at), item);
+            self.share_errors(v, x);
+            self.loaded((x, item))?
+        };
+        let new = self.apply(&[old], next)?;
+        let new = self.like(new, old.1)?;
+        if packed {
+            self.with(t, new)?;
+            self.replace(list, at, (new.0, item), Some(old.0))?;
+        } else {
+            let new = self.stored(new)?;
+            self.with(t, new)?;
+            self.ssa.store(list, at, new.0);
+        }
+        self.end_args()
     }
 
     fn repeat_record(&mut self, (v, t): Value, count: Val) -> Option<Val> {
@@ -974,12 +960,21 @@ impl Front<'_, '_> {
             }
         }
         let x = self.fused_item(x, op)?;
-        let whole = input.start.is_none() && input.zipped.is_none() && !input.indexed;
-        let same = whole && old.1 == x.1 && self.types.width(old.1).is_some();
-        let reuse = (same && op == Map && filters.is_empty()).then(|| {
-            self.ssa.map_over(body.header, input.list.0, end);
-            old.0
-        });
+        let (source, t) = input.list;
+        let whole = input.start.is_none() && input.zipped.is_none() && t != RANGE;
+        let mut reuse = None;
+        if whole && op == Map && filters.is_empty() && self.types.item(t) == Some(x.1) {
+            let packed = self.packed(x.1).is_some();
+            self.ssa.map_over(body.header, source, end, packed);
+            if packed {
+                let old = if input.indexed {
+                    self.members_of(old)?[1]
+                } else {
+                    old
+                };
+                reuse = Some(old.0);
+            }
+        }
         self.finish_fusion(body, x, op, filters, reuse)
     }
 

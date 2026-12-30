@@ -95,6 +95,7 @@ impl Code {
                 self.literal(value, inst, words);
             }
             Inst::Read(list, at, i) => self.read((list, at, i), value),
+            Inst::MoveItem(list, at) => self.read((list, at, 0), value),
         }
     }
 

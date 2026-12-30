@@ -838,7 +838,7 @@ impl Program {
             Inst::Record(args) => self.give_all(ssa, j, args),
             Inst::Call(f, args) => self.call(ssa, j, after, f.index(), args),
             Inst::Host(op, args) => self.host(ssa, j, v, op, args),
-            Inst::Length(x) => {
+            Inst::Length(x) | Inst::MoveItem(x, _) => {
                 self.use_value(ssa, x, j, false);
             }
             Inst::Binary(Bin::To, a, _) if same_number(ssa, v, a) => {
@@ -860,7 +860,6 @@ impl Program {
                 if self.use_value(ssa, list, j, true) && pointers(ssa, v) {
                     self.live.slot = Some((list, at));
                 }
-                return;
             }
             (
                 Host::Cons
@@ -876,20 +875,23 @@ impl Program {
                 for &x in rest {
                     self.use_value(ssa, x, j, false);
                 }
+                if op == Host::Private && pointers(ssa, v) {
+                    self.effect(j + 1, Host::Manage, v);
+                }
                 self.use_value(ssa, list, j, true);
-                return;
             }
             (Host::Leave, &[_, value]) => {
                 self.use_value(ssa, value, j, true);
-                return;
             }
-            _ => {}
-        }
-        for &x in ssa.args(args) {
-            self.use_value(ssa, x, j, false);
-        }
-        if matches!(op, Host::Array | Host::SplitText | Host::Arguments) && pointers(ssa, v) {
-            self.effect(j + 1, Host::Manage, v);
+            (_, args) => {
+                for &x in args {
+                    self.use_value(ssa, x, j, false);
+                }
+                if matches!(op, Host::Array | Host::SplitText | Host::Arguments) && pointers(ssa, v)
+                {
+                    self.effect(j + 1, Host::Manage, v);
+                }
+            }
         }
     }
 

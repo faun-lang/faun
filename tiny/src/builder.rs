@@ -641,7 +641,7 @@ impl Builder {
 
     /// Read each item from the private list that will receive its replacement.
     /// Other uses still name the original, so a captured list gets copied.
-    pub(crate) fn map_over(&mut self, header: BlockId, source: Val, end: usize) {
+    pub(crate) fn map_over(&mut self, header: BlockId, source: Val, end: usize, packed: bool) {
         let before = &self.ssa.blocks[header.index() - 1];
         let (dst, inst) = &mut self.ssa.code[before.range().end - 1];
         let Inst::Host(Host::Array, args) = *inst else {
@@ -652,9 +652,13 @@ impl Builder {
         let dst = *dst;
         let start = self.ssa.blocks[header.index()].range().end;
         for (_, inst) in &mut self.ssa.code[start..end] {
-            if let Inst::Read(base, ..) = inst {
+            if let Inst::Read(base, at, _) = inst {
                 debug_assert_eq!(*base, source);
-                *base = dst;
+                if packed {
+                    *base = dst;
+                } else {
+                    *inst = Inst::MoveItem(dst, *at);
+                }
             }
         }
     }

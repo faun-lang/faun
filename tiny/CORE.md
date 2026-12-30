@@ -692,9 +692,8 @@ record has other owners, the read takes another reference instead.
 When the program reads the last fields it needs, `ReleaseRest` takes them all
 and releases the record with one call. This is how `Node(a, n, b)` in a `match`
 gives its children away.
-`TakeItem` lets `rows.update(i, .append(x))` take a private row out of
-a private list when the next use replaces that slot. Both moves end
-borrows. A borrowed parent can have a count of one even when its
+`TakeItem` does the same for a list read when the next use replaces
+that slot. Both moves end borrows. A borrowed parent can have a count of one even when its
 owner still needs every child.
 
 In `rows.get(i) is Ok(row) else return rows`, the bounds check can
@@ -863,10 +862,13 @@ allocation only where something asks for its address, such as a call that can't
 take its fields. Larger records keep a pointer, because rebuilding them for each
 call takes longer than following it.
 
-When a map preserves the type of a flat record and visits a whole list,
-each step reads the item from the private list it writes back to. Fields
-that stay the same need no store. A callback that captures the list still
-reads the original, so the usual ownership rules make a copy in that case.
+An `update` or a whole-list `map` that preserves the item type can make
+the list private once. Each step takes its item with `MoveItem` and fills
+the same slot before anyone can read it again. This lets
+`rows.update(i, .append(x))` grow a private row in place. For flat records,
+the loop reads the fields and stores only the ones that change. A callback
+that captures the list still reads the original, so the usual ownership
+rules make a copy in that case.
 
 A later use can decide what `[1, 2, 3]` holds. Until then its value has a type
 variable for the items, which `list_layout` makes and every list made from it

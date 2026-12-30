@@ -1,0 +1,12 @@
+grow : (List(List(Nat)), Nat) -> List(List(Nat))
+grow(rows, n) -> List.range(n).fold(rows, |prior, i|
+  prior.with_index().map(|(j, row)| row.append(i + j))
+)
+
+main!(h) -> (
+  rows = grow(List.repeat([], 5), 10000)
+  changed = rows.update(0, |row| row.append(rows.last().ok_or([]).sum()))
+  moved = changed.map(|row| row.append(changed.first().ok_or([]).sum()))
+  h.println!("${rows.map(.sum()).sum()} ${moved.map(.sum()).sum()}")
+  h.exit!(0)
+)
