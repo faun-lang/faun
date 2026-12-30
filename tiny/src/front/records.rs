@@ -151,7 +151,10 @@ impl<'a> Front<'a, '_> {
                 let mut own = file.layouts().filter(|l| fits(l.1));
                 let mut shared = file.prelude.records.iter().filter(|l| fits(&l.1));
                 if let Some((ty, _)) = own.next() {
-                    own.next().is_none().then_some(ty)?
+                    match own.next() {
+                        None => ty,
+                        Some(_) => self.record_with(values)?,
+                    }
                 } else if let Some(&(ty, _)) = shared.next() {
                     shared.next().is_none().then_some(ty)?
                 } else {
@@ -160,6 +163,21 @@ impl<'a> Front<'a, '_> {
             }
         };
         self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())
+    }
+
+    /// The only record of the file whose fields have the names and types of `values`.
+    #[cold]
+    fn record_with(&mut self, values: &[(&'a str, Value)]) -> Option<Ty> {
+        let file = self.frame.file;
+        let types: Vec<_> = values
+            .iter()
+            .map(|v| (v.0, self.types.root(v.1.1)))
+            .collect();
+        let mut all = file
+            .layouts()
+            .filter(|(_, f)| f.len() == types.len() && f.iter().all(|f| types.contains(f)));
+        let (ty, _) = all.next()?;
+        all.next().is_none().then_some(ty)
     }
 
     /// The function `Log` in `logs.map(Log)`, if `Log` wraps a record or is a

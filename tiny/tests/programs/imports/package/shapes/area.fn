@@ -1,0 +1,10 @@
+package {uses: {arithmetic: "../arithmetic"}}
+
+import shape {Shape.*}
+import arithmetic {times}
+
+export {Shape.*, area}
+
+area : Shape -> Nat
+area(Square(side)) -> times(side, side)
+area(Rectangle(width, height)) -> times(width, height)

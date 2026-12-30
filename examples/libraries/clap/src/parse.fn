@@ -106,6 +106,7 @@ merge_flag(value, arg, Found(==value, _), _) -> Repeated(arg)
 merge_flag(_, _, Found(_, _), _) -> Conflict
 merge_flag(_, _, Repeated(name), _) -> Repeated(name)
 merge_flag(_, _, Conflict, _) -> Conflict
+merge_flag(_, _, BadSpec(message), _) -> BadSpec(message)
 
 scan_value([], _, _, _) -> Absent
 scan_value(["--", *], _, _, _) -> Absent
@@ -119,6 +120,7 @@ merge_value(value, _, Absent, index) -> Found(value, [index, index + 1])
 merge_value(_, arg, Found(_, _), _) -> Repeated(arg)
 merge_value(_, _, Repeated(name), _) -> Repeated(name)
 merge_value(_, _, NeedsValue(name), _) -> NeedsValue(name)
+merge_value(_, _, BadSpec(message), _) -> BadSpec(message)
 
 option_like(arg) -> option_shaped(arg.to_utf8())
 

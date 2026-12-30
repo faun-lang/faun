@@ -1,0 +1,6 @@
+> 0 arguments
+Error(Missing)
+> 1 arguments
+Ok("size 1")
+> 2 arguments
+Error(TooMany)

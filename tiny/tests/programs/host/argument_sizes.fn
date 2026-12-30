@@ -1,0 +1,9 @@
+# The arguments are a list of bytes, which starts with the name of the program.
+# count: 0, 2
+size : List(List(U8)) -> Nat
+size(words) -> words.map(.size()).sum()
+
+main!(host) -> host.run!(|{args}| (
+  rest = args.drop(1)
+  "${args.size()} ${size(rest)} ${rest == []}"
+))

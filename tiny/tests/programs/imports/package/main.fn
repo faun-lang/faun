@@ -1,0 +1,6 @@
+# A package can use one in another folder, which imports the files beside it.
+package {uses: {geometry: "shapes/area"}}
+
+import geometry {Shape.*, area}
+
+main!(host) -> host.run!(|{args}| "${args.size()} ${area(Square(3))} ${area(Rectangle(2, 5))}")

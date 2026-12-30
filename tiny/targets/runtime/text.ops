@@ -427,12 +427,27 @@ fn utf8(text) {
     return -1;
 }
 
-fn arg_text(index) {
-    if index >= load(heap) { return -1; }
+fn arg_bytes(index) {
     text = load(load(heap + 8) + index * 8);
     length = 0;
     while load8(text + length) { length = length + 1; }
-    return utf8(copy_range(text, length, 1));
+    return copy_range(text, length, 1);
+}
+
+fn arg_text(index) {
+    if index >= load(heap) { return -1; }
+    return utf8(arg_bytes(index));
+}
+
+fn arguments() {
+    n = load(heap);
+    list = array(n, 8);
+    i = 0;
+    while i < n {
+        store(list + 8 + 8 * i, arg_bytes(i));
+        i = i + 1;
+    }
+    return list;
 }
 
 # Mode 0 reads bytes or exits, 1 and 2 read bytes and UTF-8 or return

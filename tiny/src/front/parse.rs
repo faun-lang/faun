@@ -236,7 +236,7 @@ impl<'a> Front<'a, '_> {
                 }
                 let ends = matches!(
                     self.host_method(host),
-                    Some(Op::Exit | Op::Run | Op::RunStdin | Op::TryRunStdin)
+                    Some(Op::Exit | Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin)
                 );
                 if !ends {
                     self.statement(host, exits, &mut input)?;
@@ -247,7 +247,7 @@ impl<'a> Front<'a, '_> {
             (receiver == host).then_some(())?;
             let method = self.method(ty::HOST)?;
             let code = match method {
-                Op::Run | Op::RunStdin | Op::TryRunStdin => self.run_host(method)?,
+                Op::Run | Op::TryRun | Op::RunStdin | Op::TryRunStdin => self.run_host(method)?,
                 Op::Exit => self.exit_code()?,
                 _ => return None,
             };
@@ -847,14 +847,23 @@ impl<'a> Front<'a, '_> {
         Some((self.ssa.binary(Bin::Sub, zero, v, INT), INT))
     }
 
+    /// Whether `args` means the arguments of the program here.
+    fn reads_arguments(&self) -> bool {
+        self.frame.id == 0 && self.frame.host.is_none() && self.binding("args").is_none()
+    }
+
     fn arguments(&mut self, next: u16) -> Option<Value> {
-        match self.method(ty::LIST)? {
-            Op::Get => self.argument_at(next),
-            Op::Size => {
+        match self.peek_method(ty::LIST) {
+            Some(Op::Get) => {
+                self.method(ty::LIST)?;
+                self.argument_at(next)
+            }
+            Some(Op::Size) => {
+                self.method(ty::LIST)?;
                 self.eat(RParen)?;
                 Some((self.ssa.bind(Inst::Argc, U64), NAT))
             }
-            _ => None,
+            _ => Some(self.all_arguments()),
         }
     }
 
@@ -871,7 +880,7 @@ impl<'a> Front<'a, '_> {
 
     fn name(&mut self, next: u16) -> Option<Value> {
         let name = self.take(Ident)?;
-        if self.frame.id == 0 && name == "args" && self.frame.host.is_none() {
+        if name == "args" && self.reads_arguments() {
             return self.arguments(next);
         }
         if self.frame.host == Some(name) {
@@ -1146,7 +1155,7 @@ impl<'a> Front<'a, '_> {
         {
             self.force(id)?;
             let output = self.aggregates.get(&id).and_then(|a| a.output);
-            if let Some(Output::Pair(first, _) | Output::Array(first, _)) = output {
+            if let Some(Output::Pair(first, _)) = output {
                 // The other results have to come right after the call.
                 let last = self.ssa.ssa().repr.len() - 1;
                 (value.0.index() == last).then_some(())?;
@@ -1286,7 +1295,7 @@ impl<'a> Front<'a, '_> {
         }
         let t = self.types.root(t);
         let first = match output {
-            Some(Output::Pair(x, _) | Output::Array(x, _) | Output::Record(x)) => x,
+            Some(Output::Pair(x, _) | Output::Record(x)) => x,
             _ if matches!(t, PAIR | TRY_PAIR | TUPLE) => return None,
             _ => t,
         };
@@ -1318,17 +1327,6 @@ impl<'a> Front<'a, '_> {
                     self.ssa.bind(read, ty);
                 }
                 Some((self.ssa.record((0..fields.len()).map(|i| v + i), t), t))
-            }
-            Some(Output::Array(list, n)) => {
-                let ty = super::loops::item(list)?;
-                let start = self.members.len();
-                for i in 0..n {
-                    let at = self.ssa.int(i.into());
-                    let value = (self.read_item(v, at, ty)?, ty);
-                    self.members.push(super::pairs::Member { value, width: 0 });
-                }
-                self.members[start].width = n.into();
-                Some((Val::new(start), TUPLE))
             }
             Some(Output::Pair(x, y)) => {
                 let second = self.ssa.bind(Inst::Second, y);

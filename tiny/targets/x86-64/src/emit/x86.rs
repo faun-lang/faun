@@ -281,9 +281,11 @@ impl Code {
         }
     }
 
-    // This leaves the flags alone.
+    // This can change the flags, so it never goes between a test and its jump.
     pub(super) fn number(&mut self, r: u8, n: i64) {
-        if let Ok(n) = u32::try_from(n) {
+        if n == 0 {
+            self.encode(0x40, 0x33, r, Rm::Reg(r)); // xor
+        } else if let Ok(n) = u32::try_from(n) {
             self.put(n.to_le_bytes());
             self.stack(0xb8, r);
         } else if let Ok(n) = i32::try_from(n) {

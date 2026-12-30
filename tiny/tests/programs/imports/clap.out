@@ -1,0 +1,13 @@
+> no arguments
+True 3 a+b
+expected at least 1 positional values, got 0
+options `--loud` and `--no-loud` cannot be used together
+option `--count` could not parse `x` as NAT
+Options:
+  -l, --[no-]loud  [default: False]  Shout
+  -n, --count <NAT>  [default: 1]  How often
+  -h, --help  Print help
+
+Arguments:
+  <REST>...  At least 1 required
+

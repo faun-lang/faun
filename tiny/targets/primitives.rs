@@ -67,15 +67,14 @@ impl Code {
     fn routine(&mut self, f: &Routine) {
         let (spills, saved) = self.layout(f);
         self.labels.resize(f.code.len(), 0);
+        let mut exit = 0;
         for (i, &Step(op, d, x, y, n)) in f.code.iter().enumerate().rev() {
             let [to, a, b] = [d, x, y].map(|v| home(v, f.constants));
             if op == Op::Fail {
                 self.exit();
                 self.number(RESULT, 1);
             } else if op == Op::Return {
-                self.ret();
-                self.restore(saved);
-                self.drop_frame();
+                exit = self.finish_routine(saved, exit);
                 self.copy(Loc::Reg(RESULT), a);
                 if b != Loc::None {
                     self.copy(RESULTS[1], b);
@@ -100,6 +99,18 @@ impl Code {
             self.prologue();
         }
         self.save(saved);
+    }
+
+    /// Restore the registers and return, or jump to the code that does.
+    fn finish_routine(&mut self, saved: Mask, exit: usize) -> usize {
+        if exit != 0 && (self.frame || saved != 0) {
+            self.jump(None, exit);
+            return exit;
+        }
+        self.ret();
+        self.restore(saved);
+        self.drop_frame();
+        self.position()
     }
 
     fn local_jump(&mut self, cc: Option<u8>, i: usize, dest: usize) {

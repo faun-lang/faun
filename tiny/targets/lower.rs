@@ -399,7 +399,10 @@ impl<'a> Parser<'a> {
         self.code[branch].4 = index(self.code.len());
     }
     fn statement(&mut self) {
-        self.temp = 64;
+        // Values with the same number share a slot, so reuse few numbers.
+        if self.temp > 100 {
+            self.temp = 64;
+        }
         let name = self.next();
         if matches!(name, "if" | "while") {
             self.branch(name);
@@ -441,6 +444,7 @@ impl<'a> Parser<'a> {
         self.literals.clear();
         self.code.clear();
         self.stack = 0;
+        self.temp = 64;
         self.need("(");
         while !self.eat(")") {
             let arg = self.next();
@@ -690,7 +694,7 @@ impl Parser<'_> {
         for (kind, names) in [
             (
                 "Host",
-                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage take_item private arg_text open_read close_read report_error",
+                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage take_item private arg_text open_read close_read report_error arguments",
             ),
             (
                 "Own",

@@ -1,0 +1,6 @@
+package {}
+
+export {times}
+
+times : (Nat, Nat) -> Nat
+times(a, b) -> a * b

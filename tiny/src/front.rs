@@ -18,8 +18,8 @@ mod signature;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLE,
-    TUPLES, Types, U8, holds_numerals, integer, numerals,
+    BOOL, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, PAIR, RECORD, TRY_PAIR, TUPLES,
+    Types, U8, holds_numerals, integer, numerals,
 };
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
@@ -79,7 +79,6 @@ struct Aggregate {
 enum Output {
     Pair(Ty, Ty),
     Record(Ty),
-    Array(Ty, u16),
 }
 
 /// A bit for each error, from the lowest for -1, the highest number.
@@ -363,7 +362,7 @@ impl<'a, 's> Front<'a, 's> {
                 for &t in sig.args {
                     args.push(match t {
                         Type::Pair(a, b) => Arg::Pair(a.into(), b.into()),
-                        Type::Callback(..) | Type::Record | Type::Tuple(..) | Type::TryPair(..) => {
+                        Type::Callback(..) | Type::Record | Type::TryPair(..) => {
                             continue 'body;
                         }
                         _ => Arg::Data(self.resolve(&sig, t, None, &mut vec![])?),
@@ -636,7 +635,6 @@ impl<'a, 's> Front<'a, 's> {
             Some(Type::Data(t)) => t.into(),
             Some(Type::Pair(..)) => PAIR,
             Some(Type::TryPair(..)) => TRY_PAIR,
-            Some(Type::Tuple(..)) => TUPLE,
             _ => self.types.fresh(),
         };
         let start = self.args.len();
@@ -741,22 +739,7 @@ impl<'a, 's> Front<'a, 's> {
         let expected = self.types.root(result);
         let ty = self.settle((body, ty), expected)?;
         self.types.result(result, ty)?;
-        if self.types.root(ty) == TUPLE {
-            let Output::Array(list, n) = self.aggregates.get(&id)?.output? else {
-                return None;
-            };
-            let fields = self.components(body);
-            (fields.len() == usize::from(n)).then_some(())?;
-            let base = self.inputs.len();
-            for i in fields {
-                let field = self.members[i];
-                (i == body.index() || field.width == 0).then_some(())?;
-                self.types.argument(field.value.1, loops::item(list)?)?;
-                self.inputs.push(field.value.0);
-            }
-            let result = self.array(base, list)?;
-            self.ssa.finish([result]);
-        } else if matches!(ty, PAIR | TRY_PAIR) {
+        if matches!(ty, PAIR | TRY_PAIR) {
             let ((a, _), (b, _)) = self.parts(body);
             self.hint(id, (body, ty))?;
             self.ssa.finish([a, b]);

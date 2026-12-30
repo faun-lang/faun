@@ -1,6 +1,6 @@
-# A small integer is its own word. Larger magnitudes have a count and
-# that many words, least significant first. The tag holds the sign.
-const LIMIT = 0x2000000000000000;
+# A small integer is its own word, with its three highest bits the same.
+# Larger magnitudes have a count and that many words, least significant first.
+# The tag holds the sign.
 const POSITIVE = 0x4000000000000000;
 const NEGATIVE = 0x9000000000000000;
 
@@ -11,10 +11,10 @@ const BLOCK_LOG = 15;
 const ARENA_LOG = 36;
 # One byte for each block, below the first one.
 const MARKS = 2097152;
-const DIGITS = 1304;
-const DIGITS_CURSOR = 1312;
-const DIGITS_LIMIT = 1320;
-const BLOCKS = 1328;
+const DIGITS = 64;
+const DIGITS_CURSOR = 72;
+const DIGITS_LIMIT = 80;
+const BLOCKS = 88;
 
 fn words(count) {
     at = load(heap + DIGITS_CURSOR);
@@ -103,7 +103,7 @@ fn scan(from, to) {
     base = load(heap + DIGITS);
     size = load(heap + BLOCKS) << BLOCK_LOG;
     while from < to {
-        at = (load(from) & 0xffffffffffff) - base;
+        at = (load(from) << 16 >> 16) - base;
         if at < size {
             n = load(base + (at & -8));
             last = at;
@@ -119,7 +119,7 @@ fn scan(from, to) {
 }
 
 fn unpack(number, small) {
-    if number + LIMIT >= POSITIVE { return number & 0xffffffffffff; }
+    if sar(number, 61) + 1 >= 2 { return number << 16 >> 16; }
     if slt(number, 0) { number = -number; }
     store(small, number != 0);
     store(small + 8, number);
@@ -137,7 +137,7 @@ fn seal(digits, negative) {
     if n == 1 {
         word = load(digits + 8);
         # The range includes -2^61.
-        if word - negative < LIMIT {
+        if !((word - negative) >> 61) {
             if negative { return -word; }
             return word;
         }
@@ -150,7 +150,7 @@ fn seal(digits, negative) {
 fn finish(digits, negative) {
     result = seal(digits, negative);
     end = digits;
-    if result + LIMIT >= POSITIVE { end = end + 8 + load(digits) * 8; }
+    if sar(result, 61) + 1 >= 2 { end = end + 8 + load(digits) * 8; }
     store(heap + DIGITS_CURSOR, end);
     return result;
 }
@@ -170,10 +170,10 @@ fn compare_digits(a, b) {
 
 fn exact_compare(left, right) {
     if left == right { return 1; }
-    if ((left ^ right) >> 63) | (left + LIMIT < POSITIVE) | (right + LIMIT < POSITIVE) {
+    if ((left ^ right) >> 63) | (sar(left, 61) + 1 < 2) | (sar(right, 61) + 1 < 2) {
         return slt(right, left) * 2;
     }
-    order = compare_digits(left & 0xffffffffffff, right & 0xffffffffffff);
+    order = compare_digits(left << 16 >> 16, right << 16 >> 16);
     if slt(left, 0) { return 2 - order; }
     return order;
 }
@@ -291,9 +291,9 @@ fn shift_down(to, from, n, bits) {
 fn exact_shl(left, amount) {
     if !left { return 0; }
     if amount >> 45 { fail; }
-    if (left + LIMIT < POSITIVE) & (amount < 61) {
+    if (sar(left, 61) + 1 < 2) & (amount < 61) {
         result = left << amount;
-        if (result + LIMIT < POSITIVE) & (sar(result, amount) == left) { return result; }
+        if (sar(result, 61) + 1 < 2) & (sar(result, amount) == left) { return result; }
     }
     a = unpack(left, stack(16));
     skip = amount >> 6;
@@ -305,11 +305,11 @@ fn exact_shl(left, amount) {
 }
 
 fn exact_shr(left, amount) {
-    if left < LIMIT {
+    if !(left >> 61) {
         if amount >= 64 { return 0; }
         return left >> amount;
     }
-    a = left & 0xffffffffffff;
+    a = left << 16 >> 16;
     skip = amount >> 6;
     if skip >= load(a) { return 0; }
     n = load(a) - skip;
@@ -405,7 +405,7 @@ fn exact_div(left, right) {
     }
     q = seal(quotient, (left ^ right) >> 63);
     r = finish(rest, 0);
-    if (q + LIMIT < POSITIVE) & (r < LIMIT) { store(heap + DIGITS_CURSOR, quotient); }
+    if (sar(q, 61) + 1 < 2) & !(r >> 61) { store(heap + DIGITS_CURSOR, quotient); }
     return q, r;
 }
 
@@ -443,14 +443,14 @@ fn exact_or(left, right) { return bitwise(left, right, 1); }
 fn exact_xor(left, right) { return bitwise(left, right, 2); }
 
 fn low_word(number) {
-    if number + LIMIT < POSITIVE { return number; }
-    word = load((number & 0xffffffffffff) + 8);
+    if sar(number, 61) + 1 < 2 { return number; }
+    word = load((number << 16 >> 16) + 8);
     if slt(number, 0) { return -word; }
     return word;
 }
 
 fn word_natural(word) {
-    if word < LIMIT { return word; }
+    if !(word >> 61) { return word; }
     digits = words(1);
     store(digits + 8, word);
     return POSITIVE + digits;
@@ -478,8 +478,8 @@ fn floor(bits) {
 }
 
 fn exact_double(number) {
-    if number + LIMIT < POSITIVE { return tofloat(number); }
-    digits = number & 0xffffffffffff;
+    if sar(number, 61) + 1 < 2 { return tofloat(number); }
+    digits = number << 16 >> 16;
     sign = number & 0x8000000000000000;
     n = load(digits);
     top = load(digits + n * 8);

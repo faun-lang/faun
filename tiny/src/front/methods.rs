@@ -146,25 +146,7 @@ impl Front<'_, '_> {
         if tag == ty::LIST {
             return self.list(op, next);
         }
-        if op == Op::PackLittle {
-            return self.pack_little(next);
-        }
         self.conversion(op, tag, next)
-    }
-
-    fn pack_little(&mut self, next: u16) -> Option<Value> {
-        let byte = self.typed(U8, next)?;
-        let mut v = self.wrap((byte, U8), U32)?.0;
-        for bits in [8, 16, 24] {
-            self.eat(Comma)?;
-            let byte = self.typed(U8, next)?;
-            let byte = self.wrap((byte, U8), U32)?.0;
-            let shift = self.ssa.int(bits);
-            let high = self.ssa.binary(Bin::Shl, byte, shift, U32);
-            v = self.ssa.binary(Bin::Or, v, high, U32);
-        }
-        self.end_args()?;
-        Some((v, U32))
     }
 
     fn decode(&mut self, op: Op, value: Val, ty: Ty, next: u16) -> Option<Value> {
@@ -417,15 +399,11 @@ impl Front<'_, '_> {
                 }
                 (v, INT)
             }
-            Op::Not => {
-                let mask = self.ssa.bind(Inst::Num(-1), ty);
-                (self.ssa.binary(Bin::Xor, v, mask, ty), ty)
-            }
             Op::RotateRight => {
                 let n = self.typed(NAT, next)?;
                 (self.ssa.host(Host::RotateRight, &[v, n], U32), U32)
             }
-            Op::LittleBytes | Op::BigBytes => self.unpack_bytes(v, op)?,
+
             Op::Abs => {
                 let zero = self.ssa.int(0);
                 let neg = self.ssa.binary(Bin::Lt, v, zero, BOOL);
@@ -445,19 +423,6 @@ impl Front<'_, '_> {
             Sqrt => (self.ssa.binary(Bin::Sqrt, v, v, F64), F64),
             _ => return None,
         })
-    }
-
-    fn unpack_bytes(&mut self, v: Val, op: Op) -> Option<Value> {
-        let mut bytes = [(v, U8); 4];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            let shift = self.ssa.int(i64::try_from(i * 8).ok()?);
-            let v = self.ssa.binary(Bin::Shr, v, shift, U32);
-            *byte = self.wrap((v, U32), U8)?;
-        }
-        if op == Op::BigBytes {
-            bytes.reverse();
-        }
-        self.tuple(&bytes)
     }
 
     fn integer_part(&mut self, v: Val, next: u16) -> Option<Value> {

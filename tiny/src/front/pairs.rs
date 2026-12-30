@@ -298,7 +298,7 @@ impl Front<'_, '_> {
             return self.tuple_pattern(value);
         }
         let name = self.take(Ident)?;
-        if Some(name) == self.frame.host || (self.frame.id == 0 && name == "args") {
+        if Some(name) == self.frame.host {
             return self.types.fail("unsupported local binding");
         }
         self.available(name, self.frame.outer)?;

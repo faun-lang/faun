@@ -2,7 +2,8 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, NAT, NUM, Value};
 use crate::check::{
-    BOOL, BYTES, F64, FAILED, LONGS, STATUS, TEXT, TEXTS, Ty, U8, U16, U32, U64, integer, variable,
+    BOOL, BYTES, F64, FAILED, LONGS, STATUS, STRIDE, TEXT, TEXTS, Ty, U8, U16, U32, U64, integer,
+    variable,
 };
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
@@ -15,11 +16,14 @@ impl<'a> Front<'a, '_> {
     /// The status after running the program's function and printing its result.
     pub(super) fn run_host(&mut self, op: Op) -> Option<Value> {
         let rest = self.frame.tokens[self.frame.at..].iter().map(|t| t.kind);
-        let input = op != Op::Run;
-        if op == Op::TryRunStdin
-            || input && !rest.take(6).eq([Bar, LBrace, Ident, Comma, Star, RBrace])
-        {
-            return self.run_function(op == Op::TryRunStdin);
+        let input = op == Op::RunStdin;
+        let written = if input {
+            rest.take(6).eq([Bar, LBrace, Ident, Comma, Star, RBrace])
+        } else {
+            rest.take(5).eq([Bar, LBrace, Ident, RBrace, Bar])
+        };
+        if !written || matches!(op, Op::TryRun | Op::TryRunStdin) {
+            return self.run_function(op);
         }
         self.expect([Bar, LBrace])?;
         let field = self.take(Ident)?;
@@ -51,11 +55,23 @@ impl<'a> Front<'a, '_> {
         self.ssa.host(Host::ReadAll, &[stream, mode], BYTES)
     }
 
-    /// Pass the input to a function. The program can't read `args` from it.
-    fn run_function(&mut self, fails: bool) -> Option<Value> {
-        let input = (self.whole_input(), BYTES);
+    /// The arguments of the program, with its name first.
+    pub(super) fn all_arguments(&mut self) -> Value {
+        let t = BYTES + STRIDE;
+        (self.ssa.host(Host::Arguments, &[], t), t)
+    }
+
+    /// Pass the arguments or the input to a function. With the input, the program
+    /// can't read `args`.
+    fn run_function(&mut self, op: Op) -> Option<Value> {
+        let fails = matches!(op, Op::TryRun | Op::TryRunStdin);
+        let field = if matches!(op, Op::Run | Op::TryRun) {
+            ("args", self.all_arguments())
+        } else {
+            ("stdin", (self.whole_input(), BYTES))
+        };
         self.frame.host = None;
-        let input = self.named_record(&mut [("stdin", input)])?;
+        let input = self.whole_record(&mut [field], None, None)?;
         let value = self.apply(&[input], EXPR_DEPTH)?;
         let zero = self.ssa.int(0);
         if !fails {
@@ -73,10 +89,16 @@ impl<'a> Front<'a, '_> {
         self.end_line();
         self.known.truncate(known);
         let no = self.ssa.start();
-        let error = self.success(error?)?;
+        let error = match error {
+            Some(error) => {
+                let error = self.success(error)?;
+                self.shown(error, false)?
+            }
+            None => self.error_text(value.0, None)?,
+        };
         let mut line = self.ssa.literal("error: ".bytes().map(i64::from), TEXT);
         let end = self.ssa.literal([i64::from(b'\n')], TEXT);
-        for part in [self.shown(error, false)?, end] {
+        for part in [error, end] {
             line = self.ssa.host(Host::Concat, &[line, part], TEXT);
         }
         let status = self.ssa.host(Host::ReportError, &[line], U64);
