@@ -531,8 +531,10 @@ has_environment_entry! : Nat => Nat
 has_environment_entry!(at) -> argument!(argument_count!({}) + 1 + at).to_nat()
 
 environment_byte! : (Nat, Nat) => U8
-environment_byte!(at, place) ->
+environment_byte!(at, place) -> (
+  if has_environment_entry!(at) == 0 return 0
   byte_at!(argument!(argument_count!({}) + 1 + at), place)
+)
 
 # A task has a stack of its own. The number is where the end of that stack is.
 Task(answer) : [Task(U64, List(answer))]

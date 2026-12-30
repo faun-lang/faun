@@ -323,7 +323,7 @@ fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
             Item::Clause(c) => (c.name, c.span),
             _ => continue,
         };
-        if (module == "float_text") != (name.text(&f.text) == "fused64") {
+        if module == "float_format" || (module == "float_text") != (name.text(&f.text) == "fused64") {
             continue;
         }
         text.push_str(span.text(&f.text));
@@ -531,7 +531,7 @@ fn bounds(out: &mut String, files: &[File]) {
     out.push_str("];\n");
 }
 
-fn float_modules(files: &[File]) -> [File; 2] {
+fn float_modules(files: &[File]) -> [File; 3] {
     let text = floats(files, "float_text", &["wide", "format"], "");
     let trig = floats(
         files,
@@ -539,7 +539,16 @@ fn float_modules(files: &[File]) -> [File; 2] {
         &["wide", "pair", "trig"],
         "export {sine_moderate, cosine_moderate, sine_large, cosine_large}\n",
     );
-    [text, trig]
+    let f32 = files.iter().find(|f| f.module == "f32").unwrap();
+    let mut names = f32.imports().filter(|i| i.0 == "format");
+    let (_, names) = names.next().expect("what `f32` imports");
+    let names = names.iter().map(|e| {
+        let all = if e.constructors { ".*" } else { "" };
+        format!("{}{all}, ", e.exported.text(&f32.text))
+    });
+    let exports = format!("export {{{}}}\n", names.collect::<String>());
+    let format = floats(files, "float_format", &["wide", "format"], &exports);
+    [text, trig, format]
 }
 
 pub(crate) fn generate() {

@@ -26,6 +26,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) use signature::{Bound, Signature, Type};
 use std::{borrow::Cow, iter::once, ops::Range, path::Path, rc::Rc};
 
+/// The most fields that a record can have.
+pub(crate) const MAX_FIELDS: usize = 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(u32);
 
@@ -814,7 +817,7 @@ impl<'a> Index<'a> {
         else {
             return None;
         };
-        (fields.len() <= 14).then_some(())?;
+        (fields.len() <= MAX_FIELDS).then_some(())?;
         tree[fields]
             .iter()
             .map(|field| {

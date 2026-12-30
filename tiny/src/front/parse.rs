@@ -1618,7 +1618,16 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             }
             return either_side(f, (op, left), self.next, infix);
         }
-        let b = operand(f, self.next, infix)?;
+        let b = if matches!(op, Bin::Eq | Bin::Ne) && f.kind() == TypeIdent {
+            // The left side says which type a constructor belongs to.
+            f.place = (f.frame.tokens[f.frame.at].start, left.1);
+            let held = f.held.replace(left.1);
+            let b = operand(f, self.next, infix);
+            f.held = held;
+            b?
+        } else {
+            operand(f, self.next, infix)?
+        };
         f.infix(op, left, b).ok_or(())
     }
 }

@@ -17,7 +17,7 @@ struct Part<'a> {
 impl File {
     /// The names of modules have `shared.` before them for the files that targets
     /// share, which import each other without it.
-    fn imports(&self) -> impl Iterator<Item = (String, &[Exposure])> {
+    pub(super) fn imports(&self) -> impl Iterator<Item = (String, &[Exposure])> {
         self.ast.items.iter().filter_map(|item| match item {
             Item::Import(import) => match import.imported {
                 Imported::Names(names) => {
@@ -63,6 +63,16 @@ impl File {
     fn constructors(&self) -> impl Iterator<Item = &str> {
         let data = self.ast.items.iter().filter_map(|item| match item {
             Item::Data(d) => Some(&self.ast.tree[d.constructors()]),
+            _ => None,
+        });
+        data.flatten().map(|c| c.name.text(&self.text))
+    }
+
+    fn constructors_of(&self, name: &str) -> impl Iterator<Item = &str> {
+        let data = self.ast.items.iter().filter_map(move |item| match item {
+            Item::Data(d) if d.name.text(&self.text) == name => {
+                Some(&self.ast.tree[d.constructors()])
+            }
             _ => None,
         });
         data.flatten().map(|c| c.name.text(&self.text))
@@ -425,14 +435,16 @@ fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], ro
         writeln!(source, "({path:?}, {name:?}, {:?}),", position(module)).unwrap();
     };
     row("host", "Host", "host");
-    for (name, _) in host.exports() {
+    for (name, open) in host.exports() {
         let exposes =
             |names: &[Exposure]| names.iter().any(|e| e.exported.text(&host.text) == name);
         let Some((module, _)) = host.imports().find(|i| exposes(i.1)) else {
             continue;
         };
-        if modules.iter().any(|m| m.file.module == module) {
+        if let Some(m) = modules.iter().find(|m| m.file.module == module) {
             row("host", name, &module);
+            let own = m.file.constructors_of(name).filter(|_| open);
+            own.for_each(|c| row("host", c, &module));
         }
     }
     for (name, open) in roots[0].exports() {
@@ -489,22 +501,30 @@ pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &
         .collect();
     let find = |name| files.iter().find(|f| f.module == name);
     let [root, prelude] = ["faun", "prelude"].map(|n| find(n).expect("a library file"));
-    let mut modules = sorted(files, &hosts, prelude, root);
-    modules.extend(floats.iter().map(|f| Module::packed(f, &[])));
+    let mut modules: Vec<_> = floats.iter().map(|f| Module::packed(f, &[])).collect();
+    modules.extend(sorted(files, &hosts, prelude, root));
     write_exports(source, files, &modules, [root, prelude]);
     source.push_str("pub(crate) static MODULES: &[Module] = &[\n");
     let position = |name: &str| modules.iter().position(|m| m.file.module == name);
     assert!(modules.len() <= 64);
     let mut masks = Vec::new();
     for (i, module) in modules.iter().enumerate() {
-        let earlier = module.needs.iter().filter_map(|n| position(n));
+        // `float_format` has what `f32` uses of `float.format`.
+        let format = module.file.module == "f32";
+        let needs = module.needs.iter().map(String::as_str);
+        let needs = needs.chain(format.then_some("float_format"));
+        let earlier = needs.filter_map(position);
         let needs = earlier.fold(1_u64 << i, |bits, n| bits | masks[n]);
         masks.push(needs);
         let mut imports = Vec::new();
         for (from, names) in module.file.imports() {
             for item in names {
                 let [name, local] = [item.exported, item.local].map(|n| n.text(&module.file.text));
-                let Some(from) = position(&declaring(root, &from, name)) else {
+                let from = match declaring(root, &from, name) {
+                    from if from == "format" => String::from("float_format"),
+                    from => from,
+                };
+                let Some(from) = position(&from) else {
                     continue;
                 };
                 if !modules[from].global || !name.starts_with(char::is_uppercase) {

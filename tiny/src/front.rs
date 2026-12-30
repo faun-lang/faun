@@ -289,7 +289,7 @@ pub(super) fn check(
     else {
         return (Err("missing main!".into()), Retry::default());
     };
-    let library = [const { OnceCell::new() }; _];
+    let library = library::Library::new();
     let layouts = Layouts {
         declared: OnceCell::new(),
         shapes: [const { OnceCell::new() }; crate::check::UNDECLARED],

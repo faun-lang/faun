@@ -2,7 +2,7 @@
 use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
     check::{END_RECORD, NAMED, RECORD, RESULT, Ty, scalar},
-    index::{Constructor, NAMED_FIELD, SCHEMA},
+    index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
     ssa::{Val, narrow, wide},
     standard::ty,
 };
@@ -19,7 +19,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
         let hint = (self.frame.tokens[self.frame.at].start == self.place.0).then_some(self.place.1);
         self.eat(LBrace)?;
-        let mut values = [("", (Val::new(0), 0)); 16];
+        let mut values = [("", (Val::new(0), 0)); MAX_FIELDS];
         let mut count = 0;
         let mut spread = None;
         let mut paths = Vec::new();
@@ -276,7 +276,7 @@ impl<'a> Front<'a, '_> {
                 }
                 let (v, t) = self.old_field(base, name)?;
                 let old = (v, self.types.root(t));
-                let mut fields = [("", (Val::NONE, 0)); 16];
+                let mut fields = [("", (Val::NONE, 0)); MAX_FIELDS];
                 let n = self.with_paths(old, group, &mut fields)?;
                 self.fill_record(old.1, &mut fields[..n], Some(old))?
             };
@@ -373,7 +373,7 @@ impl<'a> Front<'a, '_> {
         let layout = self.types.layout(ty);
         let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
-        let mut slots = [Val::NONE; 14];
+        let mut slots = [Val::NONE; MAX_FIELDS];
         for (i, &(name, t)) in fields.iter().enumerate() {
             // Consume one initializer per declared field. Duplicates are left over.
             slots[i] = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {

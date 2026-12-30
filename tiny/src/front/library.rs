@@ -14,13 +14,28 @@ use std::cell::OnceCell;
 // An ordinary program calls only a few of the library's definitions.
 const GROUP: usize = 64;
 type Slots = [OnceCell<Box<Index<'static>>>; GROUP];
-pub(super) type Library = [OnceCell<Box<Slots>>; STANDARD.len().div_ceil(GROUP)];
+
+/// The library's definitions that a program uses.
+pub(super) struct Library {
+    single: [OnceCell<Box<Slots>>; STANDARD.len().div_ceil(GROUP)],
+    /// `float_text` and `float_trig`, which have many definitions each.
+    floats: [OnceCell<Box<Index<'static>>>; 2],
+}
+
+impl Library {
+    pub(super) const fn new() -> Self {
+        Self {
+            single: [const { OnceCell::new() }; _],
+            floats: [const { OnceCell::new() }; _],
+        }
+    }
+}
 
 impl Front<'_, '_> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
         let i = usize::from(entry.slot.checked_sub(1)?);
         let group =
-            self.library[i / GROUP].get_or_init(|| Box::new([const { OnceCell::new() }; GROUP]));
+            self.library.single[i / GROUP].get_or_init(|| Box::new([const { OnceCell::new() }; GROUP]));
         let slot = &group[i % GROUP];
         let packed = match entry.key() {
             "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),
@@ -29,34 +44,40 @@ impl Front<'_, '_> {
             }
             _ => None,
         };
+        if let Some(module) = packed {
+            return self.packed_def(module, entry.key().split_once('.')?.1);
+        }
+        if let Some(f) = slot.get() {
+            return DefId::new(f.base);
+        }
         let base = self.heads.len();
-        let start = self.files.last()?.end().1;
-        let (file, def) = if let Some(module) = packed {
-            let (_, name) = entry.key().split_once('.')?;
-            let path = std::path::Path::new(module);
-            let mut files = self.files[self.sources..].iter();
-            if let Some(f) = files.find(|f| f.path == Some(path)) {
-                return f.names.get(name).copied();
-            }
-            let m = crate::standard::MODULES.iter().find(|m| m.name == module)?;
-            let mut file = Index::module(m, (base, start), &Prelude::default()).ok()?;
-            self.types.reserve_records(file.end().1)?;
-            let mut records = std::mem::take(&mut file.records);
-            self.resolve_records(&file, &mut records)?;
-            file.records = records;
-            let def = *file.names.get(name)?;
-            (file, def)
-        } else {
-            if let Some(f) = slot.get() {
-                return DefId::new(f.base);
-            }
-            let mut file = Index::library(entry, base)?;
-            file.record_base = start;
-            (file, DefId::new(base)?)
-        };
+        let mut file = Index::library(entry, base)?;
+        file.record_base = self.files.last()?.end().1;
         self.heads.resize(base + file.defs.len(), 0);
         self.files.push(slot.get_or_init(|| Box::new(file)));
-        Some(def)
+        DefId::new(base)
+    }
+
+    /// A definition of a module of float helpers.
+    fn packed_def(&mut self, module: &str, name: &str) -> Option<DefId> {
+        let path = std::path::Path::new(module);
+        let mut files = self.files.iter();
+        if let Some(f) = files.find(|f| f.path == Some(path)) {
+            return f.names.get(name).copied();
+        }
+        let base = self.heads.len();
+        let start = self.files.last()?.end().1;
+        let m = crate::standard::MODULES.iter().find(|m| m.name == module)?;
+        let mut file = Index::module(m, (base, start), &Prelude::default()).ok()?;
+        self.types.reserve_records(file.end().1)?;
+        let mut records = std::mem::take(&mut file.records);
+        self.resolve_records(&file, &mut records)?;
+        file.records = records;
+        let def = file.names.get(name).copied();
+        self.heads.resize(base + file.defs.len(), 0);
+        let slot = &self.library.floats[usize::from(module == "float_trig")];
+        self.files.push(slot.get_or_init(|| Box::new(file)));
+        def
     }
 
     pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {
