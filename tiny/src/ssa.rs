@@ -463,6 +463,7 @@ routines! {
     Append(LIST) -> LIST,
     RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
+    Flat,
     Record,
     SetWord(LIST, INDEX, ITEM) -> LIST,
     FromAscii(BYTES, TEXT) -> TEXT,

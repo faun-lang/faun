@@ -1,11 +1,19 @@
 //! Operations needed by generated helpers. Like the rest of the emitter,
 //! each sequence starts with the last instruction to run.
 use super::x86::{LEA, LOAD, R14, RAX, RBP, RDX, RSP, Rm};
-use super::{Bin, Code, Exact, Loc};
+use super::{Bin, Code, Exact, Loc, Mask};
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::narrow;
 
 impl Code {
+    /// The registers that an operation changes besides its result.
+    pub(super) const fn fixed(op: Op, constant: bool) -> Mask {
+        match op {
+            Op::High | Op::Binary(Bin::Div | Bin::Rem) => 1 << RDX,
+            Op::Binary(Bin::Shl | Bin::Shr) | Op::Sar if !constant => 1 << 1,
+            _ => 0,
+        }
+    }
     pub(super) fn exit(&mut self) {
         self.put([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
     }
