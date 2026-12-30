@@ -91,11 +91,7 @@ fn compare_digits(a, b) {
     return 1;
 }
 
-fn exact_compare(left, right, takes) {
-    return taken(left, right, takes, compare_numbers(left, right));
-}
-
-fn compare_numbers(left, right) {
+fn exact_compare(left, right) {
     if left == right { return 1; }
     if ((left ^ right) >> 63) | is_small(left) | is_small(right) {
         return slt(right, left) * 2;

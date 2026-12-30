@@ -1620,7 +1620,7 @@ impl<'a> Index<'a> {
         let end = start + 2 + last;
         let mut item = self.tokens[start..=end].to_vec();
         item.push(*self.tokens.last()?);
-        let (module, _) = faun_syntax::parse_tokens(self.source, item).ok()?;
+        let module = faun_syntax::parse_part(self.source, &item)?;
         match module.items.first() {
             Some(Item::Alias(a)) => self.add_alias(&module.tree, *a).ok(),
             _ => None,

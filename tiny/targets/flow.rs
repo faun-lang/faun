@@ -1,6 +1,6 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
-use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, RESULTS, WORDS, argument};
+use super::{Code, DOUBLES, Homes, Insts, LESS, Loc, Mask, RESULTS, SPARE, WORDS, argument};
 use crate::runtime::Callee;
 use faun_tiny::ssa::{Bin, BlockId, End, Inst, Ssa, Val};
 
@@ -108,7 +108,6 @@ impl Code {
         if yes.index() != index + 1 {
             self.jump(None, self.labels[yes.index()]);
         }
-        let code = self.dropped_after(code, test);
         // Use the flags directly when nothing else needs the result.
         if let Some((&(v, Inst::Binary(op, a, b)), before)) = code.split_last()
             && v == test
@@ -189,7 +188,7 @@ impl Code {
         let homes = &mut self.homes;
         f.inputs(header, index, |v| {
             match v.index().checked_sub(first.index()) {
-                None => homes.outside(v),
+                None => homes.outside(v, SPARE),
                 Some(p) if p < params => used |= 1 << p.min(31),
                 Some(_) => {}
             }

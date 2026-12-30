@@ -22,15 +22,6 @@ struct Bodies {
     ends: Vec<[usize; 5]>,
 }
 
-/// Leave room for this many values, and for fewer of what a function has less of.
-fn reserve(f: &mut Ssa, values: usize) {
-    f.repr.reserve(values);
-    f.blocks.reserve(values / 4);
-    f.code.reserve(values);
-    f.operands.reserve(values / 2);
-    f.literals.reserve(values / 8);
-}
-
 #[derive(Clone, Copy)]
 struct Body<'a> {
     repr: &'a [Repr],
@@ -43,7 +34,7 @@ struct Body<'a> {
 impl Bodies {
     /// Leave room for most programs, so that the arrays seldom move.
     fn reserve(&mut self) {
-        reserve(&mut self.all, 2048);
+        self.all.reserve(2048);
         self.ends.reserve(64);
     }
 
@@ -130,10 +121,6 @@ struct Function {
 
 #[derive(Default)]
 pub(crate) struct Functions {
-    /// Whether to optimize the whole program first.
-    pub(crate) release: bool,
-    /// The program, if so.
-    whole: Vec<(usize, Ssa)>,
     all: Bodies,
     small: Bodies,
     /// Every function by its number.
@@ -148,14 +135,10 @@ pub(crate) struct Functions {
 
 impl Functions {
     pub(crate) fn add(&mut self, id: usize, f: &Ssa) {
-        if self.release {
-            self.whole.push((id, f.clone()));
-            return;
-        }
         if self.table.is_empty() {
             self.all.reserve();
-            reserve(&mut self.out.ssa, 256);
-            reserve(&mut self.next.ssa, 256);
+            self.out.ssa.reserve(256);
+            self.next.ssa.reserve(256);
             self.shapes.reserve();
             self.small.reserve();
         }
@@ -182,13 +165,6 @@ impl Functions {
 
     /// Pass on every function that a constant or `main!` still calls.
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
-        if std::mem::take(&mut self.release) {
-            let mut whole = std::mem::take(&mut self.whole);
-            crate::release::optimize(&mut whole);
-            for (id, f) in &whole {
-                self.add(*id, f);
-            }
-        }
         for id in std::mem::take(&mut self.constants).into_iter().chain([0]) {
             self.table[id].called = true;
             self.visit(id, emitter);

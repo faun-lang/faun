@@ -1,7 +1,7 @@
 //! Give each value one home for its whole life while walking a function
 //! backwards. The first use met is the last to run, so a register is taken
 //! there and is free again above the definition.
-use crate::emit::{ARGS, Mask, REGS, SPARE};
+use crate::emit::{ARGS, Mask, REGS};
 use faun_tiny::{
     range::Range,
     ssa::{Inst, Repr, Ssa, Val},
@@ -190,12 +190,12 @@ impl Homes {
     }
 
     /// Find a home for a value from outside a loop that is read inside it.
-    /// Leave registers for the values that the loop computes.
-    pub(super) fn outside(&mut self, v: Val) {
+    /// Leave `spare` registers for the values that the loop computes.
+    pub(super) fn outside(&mut self, v: Val, spare: u32) {
         let Home { loc, ty, .. } = self.values[v.index()];
         if loc == Loc::None {
             let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
-            if self.values.len() <= REGS.len() || open.count_ones() > SPARE {
+            if self.values.len() <= REGS.len() || open.count_ones() > spare {
                 self.take(v, 0);
             } else {
                 self.spill(v);

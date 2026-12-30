@@ -238,24 +238,28 @@ cold fn release(value) {
 }
 
 fn release_numbers(list) {
-    count_items(list, 0, load(list), 0);
+    count_numbers(list, 0, load(list), 0);
     discard(list);
 }
 
-# Take a reference to the items from `start` to `end`, or give one back. With 2,
-# they live until exit.
-cold fn count_items(list, start, end, change) {
-    kind = load32(list - 4);
-    if kind == LIST {
-        while end > start {
-            item = load(list + end * 8);
-            if change { hold(item); } else { drop(item); }
-            end = end - 1;
-        }
-        return 0;
+# Take a reference to the items from `start` to `end`, or give one back. The list
+# has references and does not live until exit.
+fn count_items(list, start, end, change) {
+    if load32(list - 4) == LIST { return count_values(list, start, end, change); }
+    return count_numbers(list, start, end, change);
+}
+
+fn count_values(list, start, end, change) {
+    while end > start {
+        item = load(list + end * 8);
+        if change { hold(item); } else { drop(item); }
+        end = end - 1;
     }
-    # It lives until exit.
-    if kind == 0xffffffff { return 0; }
+}
+
+# With 2, they live until exit.
+fn count_numbers(list, start, end, change) {
+    kind = load32(list - 4);
     width = (kind >> 4 & 7) * 8;
     at = list + 8 + start * width;
     last = list + 8 + end * width;
@@ -324,7 +328,7 @@ fn pin_later(value, link) {
     # It has no more counts or is already linked.
     if word >> 62 { return link; }
     if (word >> 32) - 1 > 1 {
-        count_items(value, 0, load(value), 2);
+        count_numbers(value, 0, load(value), 2);
         store(value - 8, -1);
         return link;
     }

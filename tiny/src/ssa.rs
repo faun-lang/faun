@@ -204,6 +204,15 @@ pub struct Ssa {
 }
 
 impl Ssa {
+    /// Leave room for this many values, and for fewer of what a function has less of.
+    pub(crate) fn reserve(&mut self, values: usize) {
+        self.repr.reserve(values);
+        self.blocks.reserve(values / 4);
+        self.code.reserve(values);
+        self.operands.reserve(values / 2);
+        self.literals.reserve(values / 8);
+    }
+
     #[must_use]
     pub fn arity(&self) -> usize {
         self.blocks[0].params.len()

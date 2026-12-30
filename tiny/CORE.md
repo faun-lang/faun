@@ -859,7 +859,9 @@ large integers each give both the quotient and the remainder.
 
 The digits of a large number have a reference count, like a list. Any `Int` or
 `Nat` can be large, so the [walk](src/share.rs) that counts references to lists
-also counts these. It skips a number whose bounds are small.
+also counts these. It skips a number whose bounds are small. The size of a new
+list is small, because the program ends when memory can't hold the list. If that
+size is `n * n`, then `n` is small too.
 
 Counting must cost a small number little. The program tests the number first and
 calls [the runtime](targets/runtime/big.ops) only for a large one. Often it needs
@@ -922,7 +924,8 @@ more values than available general registers.
 At the end of a loop one backward scan of its blocks finds homes for
 the values it reads from outside. Eight registers of each class stay
 free for values that the loop computes. Once only those are left the
-values from outside get slots. An instruction can often read a slot
+values from outside get slots. A number that is only released after the loop
+gets one once four are left. An instruction can often read a slot
 directly, but a result that lives in a slot takes extra copies on
 every step.
 

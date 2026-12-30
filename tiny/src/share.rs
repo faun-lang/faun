@@ -714,9 +714,6 @@ impl Program {
     // If only reads separate a projection from its release, borrow it
     // from the parent. If the parent dies here, release it there instead.
     fn borrow(&mut self, ssa: &Ssa, v: Val, op: Inst) -> bool {
-        if ssa.repr[v.index()].number() {
-            return self.borrow_number(ssa, v, op);
-        }
         let Some((_, Inst::Effect(Host::Drop, x))) = self.edits[self.barrier..].last_mut() else {
             return false;
         };
@@ -725,7 +722,11 @@ impl Program {
         }
         match op {
             Inst::Read(base, ..) | Inst::Field(base, _) if counts(ssa, base) => {
-                if self.live.insert(base, u64::MAX) == 0 {
+                let fields = match op {
+                    Inst::Field(_, i) => 1u64.checked_shl(i).unwrap_or(u64::MAX),
+                    _ => u64::MAX,
+                };
+                if self.live.insert(base, fields) == 0 {
                     *x = base;
                     return true;
                 }
@@ -735,33 +736,6 @@ impl Program {
         }
         self.edits.pop();
         true
-    }
-
-    /// The same for a number, whose release can come before others.
-    fn borrow_number(&mut self, ssa: &Ssa, v: Val, op: Inst) -> bool {
-        let (base, fields) = match op {
-            Inst::Read(base, ..) => (base, u64::MAX),
-            Inst::Field(base, i) => (base, 1u64.checked_shl(i).unwrap_or(u64::MAX)),
-            _ => return false,
-        };
-        if !counts(ssa, base) {
-            return false;
-        }
-        for i in (self.barrier..self.edits.len()).rev() {
-            match &mut self.edits[i].1 {
-                Inst::Effect(Host::Drop, x) if *x == v => {
-                    if self.live.insert(base, fields) == 0 {
-                        *x = base;
-                    } else {
-                        self.edits.remove(i);
-                    }
-                    return true;
-                }
-                Inst::Effect(Host::Drop, x) | Inst::ReleaseRest(x, _) if *x != base => {}
-                _ => return false,
-            }
-        }
-        false
     }
 
     fn result(&mut self, ssa: &Ssa, v: Val, op: Inst, after: usize) -> bool {
