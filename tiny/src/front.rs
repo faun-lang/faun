@@ -443,6 +443,7 @@ impl<'a, 's> Front<'a, 's> {
     fn unused(&mut self) -> Option<()> {
         let start = self.instances.len();
         let mut args = std::mem::take(&mut self.spill);
+        let mut bindings = Vec::new();
         for n in 0..self.sources {
             let file = self.files[n];
             if file.in_library() {
@@ -455,7 +456,8 @@ impl<'a, 's> Front<'a, 's> {
                 let sig = file.signature(*d)?;
                 args.clear();
                 // Inference checks that a body works for any type, so one is enough here.
-                let mut bindings = vec![Some(NAT); 64];
+                bindings.clear();
+                bindings.resize(64, Some(NAT));
                 for &t in sig.args {
                     args.extend(if let Type::Callback(start, n) = t {
                         self.placeholder(sig.callback(start, n).0.len())
