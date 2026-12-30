@@ -1,0 +1,7 @@
+error: only a target's routine can say `Waits`, `Consumes` or `Blocks`
+ --> a_mark_on_a_definition.fn:1:1
+  |
+1 | f! : Nat => Nat where Waits
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: the compiler finds out what a function with a body does from the routines it calls

@@ -227,6 +227,8 @@ pub enum Definition {
     External {
         /// Provider name, which may differ from the source name.
         symbol: Symbol,
+        /// The constructor of a task's step that a call of it is in a task.
+        request: Option<Symbol>,
     },
 }
 
@@ -337,7 +339,7 @@ impl Function {
     #[must_use]
     pub const fn provider(&self) -> Option<Symbol> {
         match self.definition {
-            Definition::External { symbol } => Some(symbol),
+            Definition::External { symbol, .. } => Some(symbol),
             Definition::Body(_) => None,
         }
     }

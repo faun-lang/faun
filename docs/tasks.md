@@ -132,8 +132,8 @@ from the table. It asks the system what else is ready once that line is empty, a
 after every 64 tasks from it, so that a socket is served while tasks keep waking each other.
 A time limit belongs to the task that set it, so `within!` starts no task.
 
-The checker finds the resources that a task waits for by name: a system routine called
-`wait_…!` waits for the resource passed to it.
+The checker finds the resources that a task waits for by the system routines that are
+declared `where Waits`. Each waits for the resource passed to it.
 
 `workers.run!` starts a thread that runs the same loop, and a channel can be waited for in
 the same way as a socket.

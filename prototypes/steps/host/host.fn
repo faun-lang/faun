@@ -1,0 +1,43 @@
+# A small host whose `main!` is a task. It has no other way to run, so a call that waits
+# means the same everywhere.
+
+package {}
+
+import system {Standard.*, Fault.*, exit!: system_exit!}
+import proactor {Proactor, Request.*, Answer.*}
+import tasks {run_with!, both!, first!, within!, sleep!, Driver}
+import streams {Stream.*, Listener, connect!: connected!, listen!: listening!, open_file!: opened!}
+
+export {
+  Host, Fault.*, Stream, Listener,
+  both!, first!, within!, sleep!,
+  # To write a driver of one's own.
+  run_with!, Driver, Proactor, Request.*, Answer.*,
+}
+
+start! : (Host => []) => []
+start!(main!) -> run_with!(Proactor.open!({}), |_| main!(Host))
+
+Host : [Host].(
+  println! : (Host, Str) => {}
+  println!(_, text) -> print_all!("${text}\n".to_utf8())
+
+  connect! : (Host, U16) => Result(Stream, Fault)
+  connect!(_, port) -> connected!(port)
+
+  listen! : (Host, U16) => Result(Listener, Fault)
+  listen!(_, port) -> listening!(port)
+
+  open_file! : (Host, Str) => Result(Stream, Fault)
+  open_file!(_, name) -> opened!(name)
+
+  exit! : (Host, U8) => []
+  exit!(_, status) -> system_exit!(status)
+)
+
+print_all! : List(U8) => {}
+print_all!([]) -> {}
+print_all!(bytes) -> Standard(1).write!(bytes) is (
+  Ok(size) then print_all!(bytes.drop(size))
+  Error(_) then {}
+)

@@ -1,0 +1,22 @@
+# The proactor by itself, without tasks: ask under keys, then take what is done.
+import faun.host {Host, Proactor, Request.*, Answer.*}
+
+main!(host) -> (
+  proactor = Proactor.open!({})
+  now = proactor.now!()
+  proactor = proactor.submit!(Until(now + U64.wrap(20000000), "later"))
+  proactor = proactor.submit!(Until(now + U64.wrap(10000000), "sooner"))
+  print_next!(host, proactor, 2)
+  host.exit!(0)
+)
+
+print_next! : (Host, Proactor(Str, Str), Nat) => {}
+print_next!(_, _, 0) -> {}
+print_next!(host, proactor, left) -> (
+  (next, answers) = proactor.wait!()
+  answers.each!(|answer| host.println!(answer is (
+    Count(_, key) then key
+    Bytes(_, key) then key
+  )))
+  print_next!(host, next, left - answers.size())
+)

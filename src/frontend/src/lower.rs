@@ -2,6 +2,7 @@
 //! emitted. A library has no entry to emit, but needs the checks in these
 //! stages too.
 
+use crate::blocking;
 use crate::context::Context;
 use crate::diagnostic::PassError;
 use crate::{CheckedProgram, Diagnostic, Package, Platform, WithWarnings};
@@ -99,6 +100,7 @@ fn compile_patterns(
         &cx.host().opaque,
         &cx.package,
     )?;
+    blocking::warn(&first_order, cx);
     drop(typed);
     let first_order = workers::lower(first_order, &passed, cx)?;
     pattern_compile::compile(first_order, cx)

@@ -1,0 +1,49 @@
+# What a task sees when it is told to stop: its wait fails, and it closes what it opened.
+import faun.host {Host, Stream, Fault, both!, first!, within!, sleep!}
+
+main!(host) -> (
+  # The server never answers, so the read is stopped after 20 ms, inside two tasks.
+  result = asked!(host)
+  host.println!("asked: ${result}")
+  # The error of the second task stops the first, which waits an hour.
+  failed = both!(|_| slept!(host, 3600000), |_| (
+    sleep!(milliseconds(5))?
+    within!(milliseconds(5), |_| slept!(host, 3600000))
+  ))
+  host.println!("both: ${failed}")
+  winner = first!(|_| named!(9, "slow"), |_| named!(3, "quick"))
+  host.println!("first: ${winner}")
+  host.exit!(0)
+)
+
+asked! : Host => Result(List(U8), Fault)
+asked!(host) -> (
+  listener = host.listen!(8097)?
+  stream = host.connect!(8097)
+  result = stream is (
+    Ok(open) then (
+      reply = within!(milliseconds(20), |_| both!(|_| open.read!(10), |_| slept!(host, 90)))
+      host.println!("closed: ${open.close!()}")
+      reply.map(|(bytes, _)| bytes)
+    )
+    Error(error) then Error(error)
+  )
+  _ = listener.close!()
+  result
+)
+
+slept! : (Host, Nat) => Result({}, Fault)
+slept!(host, count) -> (
+  result = sleep!(milliseconds(count))
+  host.println!("  slept: ${result}")
+  result
+)
+
+named! : (Nat, Str) => Str
+named!(count, name) -> (
+  _ = sleep!(milliseconds(count))
+  name
+)
+
+milliseconds : Nat -> U64
+milliseconds(count) -> U64.wrap(count * 1000000)

@@ -1,0 +1,78 @@
+# A driver of the program's own, in which time only passes when every task waits. Three
+# days of retries run at once, and the same program could run on the real clock.
+import faun.host {
+  Host, run_with!, both!, within!, sleep!, Request.*, Answer.*, Fault.*
+}
+
+main!(host) -> (
+  clock = Simulated({host, now: U64.zero, timers: SortedMap.empty, done: []})
+  result = run_with!(clock, |_| within!(hours(72), |_| both!(
+    |_| retry!(host, "backup", hours(1), 6),
+    |_| retry!(host, "report", hours(5), 3),
+  )))
+  host.println!("${result}")
+  late = run_with!(clock, |_| within!(hours(2), |_| retry!(host, "late", hours(1), 9)))
+  host.println!("${late}")
+  host.exit!(0)
+)
+
+hours : Nat -> U64
+hours(count) -> U64.wrap(count * 3600000000000)
+
+# Waits twice as long after each try.
+retry! : (Host, Str, U64, Nat) => Result(Str, Fault)
+retry!(_, name, _, 0) -> Ok("${name} gave up")
+retry!(host, name, delay, tries) -> (
+  host.println!("${name}: ${tries} left")
+  sleep!(delay)?
+  retry!(host, name, delay + delay, tries - 1)
+)
+
+Simulated(r, n) : {host: Host, now: U64, timers: SortedMap(U64, List(n)), done: List(Answer(r, n))}.(
+  now! : Simulated(r, n) => U64
+  now!(simulated) -> simulated.now
+
+  submit! : (Simulated(r, n), Request(r, n)) => Simulated(r, n)
+  submit!(simulated, request) -> request is (
+    Until(time, key) then Simulated({
+      timers: simulated.timers.update_or(time, [], |keys| keys.append(key)),
+      *simulated,
+    })
+    # What a task prints, with the hour. The driver itself runs in a task of the real one.
+    Write(_, bytes, key) then (
+      hour = simulated.now / U64.wrap(3600000000000)
+      text = Str.from_utf8(bytes).ok_or("").trim()
+      simulated.host.println!("${hour}:00  ${text}")
+      at_once(simulated, key, bytes.size())
+    )
+    (Close(_, key) | Accept(_, key)) then at_once(simulated, key, 0)
+    Read(_, _, _) then simulated
+  )
+
+  # Goes straight to the next time that a task waits for.
+  wait! : Simulated(r, n) => (Simulated(r, n), List(Answer(r, n)))
+  wait!(simulated) if !simulated.done.is_empty() then (
+    Simulated({done: [], *simulated}),
+    simulated.done,
+  )
+  wait!(simulated) -> simulated.timers.first() is (
+    Ok((time, keys)) then (
+      Simulated({now: time, timers: simulated.timers.remove(time), *simulated}),
+      keys.map(|key| Count(Ok(0), key)),
+    )
+    Error(_) then (simulated, [])
+  )
+
+  # A stopped wait is over at once.
+  cancel! : (Simulated(r, n), r -> Bool, n -> Bool) => Simulated(r, n)
+  cancel!(simulated, _, is_other) -> (
+    stopped = simulated.timers.fold([], |all, _, keys| all.concat(keys.keep_if(is_other)))
+    timers = simulated.timers.map_values(|keys| keys.drop_if(is_other))
+    now = simulated.now
+    Simulated({timers: timers.update_or(now, [], |keys| keys.concat(stopped)), *simulated})
+  )
+)
+
+at_once : (Simulated(r, n), n, Nat) -> Simulated(r, n)
+at_once(simulated, key, size) ->
+  Simulated({done: simulated.done.append(Count(Ok(size), key)), *simulated})

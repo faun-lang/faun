@@ -77,9 +77,10 @@ any-name          = NAME | EFFECT | TYPE ;
 typed             = type [ constraints ] [ methods ] ;
 methods           = "." "(" { line } ")" ;
 
-(* Constraints are joined by `&`, which no type contains. *)
+(* Constraints are joined by `&`, which no type contains. After a target's routine
+   they are marks: `where Consumes(Handle)`, `where Waits(Read)`, `where Blocks`. *)
 constraints       = "where" constraint { "&" constraint } ;
-constraint        = TYPE CALL_PAREN types ")"
+constraint        = TYPE [ CALL_PAREN types ")" ]
                   | member-constraint ;
 member-constraint = NAME "." ( NAME | EFFECT ) ":" type ;
 

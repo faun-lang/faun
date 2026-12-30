@@ -302,9 +302,12 @@ impl<'a> Bindings<'a> {
             if self.cx.library.contains(&function.site.module) {
                 output.set_in_library(id);
             }
-            if let p::Definition::External(provider) = function.definition {
-                let provider = self.cx.symbols.text(provider);
+            if let p::Definition::External(routine) = function.definition {
+                let provider = self.cx.symbols.text(routine.provider);
                 output.set_external_symbol(id, provider);
+                if let crate::hir::Waits::As(request) = routine.marks.waits {
+                    output.set_request(id, self.cx.symbols.text(request));
+                }
             }
             self.function_ids.insert(function.key.clone(), id);
         }

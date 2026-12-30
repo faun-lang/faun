@@ -1,0 +1,88 @@
+# What the target does, and what the compiler writes. Every definition without a body is
+# here, and says after `where` what the compiler can't see: that a call waits, that it
+# consumes its argument, or that it may stop the thread.
+
+export {
+  Handle.*, Standard.*, Raw.*, Fault.*, Rest, Step.*, Wrapped,
+  sleep_until!, now!, run_both!,
+  start_task!, resume_task!, wrap, unwrap,
+  socket!, option!, poller!, watch!, events!, clock!, open!, exit!,
+}
+
+# ---- Requests. A call of one of these ends the task's step with the constructor that it
+# names, which has the arguments and the rest of the task.
+
+# An open socket, file or stream, which one task at a time may read and one may write.
+Handle : [Handle(U32)].(
+  read! : (Handle, Nat) => Result(List(U8), Fault) where Waits(Read)
+  write! : (Handle, List(U8)) => Result(Nat, Fault) where Waits(Write)
+  accept! : Handle => Result(Nat, Fault) where Waits(Accept)
+  close! : Handle => Result(Nat, Fault) where Waits(Close) & Consumes(Handle)
+)
+
+# One of the streams a program starts with, which it never closes.
+Standard : [Standard(U32)].(
+  read! : (Standard, Nat) => Result(List(U8), Fault) where Waits(Read)
+  write! : (Standard, List(U8)) => Result(Nat, Fault) where Waits(Write)
+)
+
+sleep_until! : U64 => Result(Nat, Fault) where Waits(Until)
+now! : {} => U64 where Waits(Now)
+# Also returns whether the second ended first.
+run_both! : (Step, Step) => (Wrapped, Wrapped, Bool) where Waits(Both)
+
+# `Stopped` is what a task gets from each wait once it is told to stop. The number is the
+# system's.
+Fault : [Stopped, TimedOut, Failed(Nat)].(
+  equals : (Fault, Fault) -> Bool
+  inspect : Fault -> Str
+)
+
+# How far a task got: to its end, or to a request. `Done` is true for an end that stops the
+# task beside it.
+Step : [
+  Done(Bool, Wrapped),
+  Read(U32, Nat, Rest(Result(List(U8), Fault))),
+  Write(U32, List(U8), Rest(Result(Nat, Fault))),
+  Accept(U32, Rest(Result(Nat, Fault))),
+  Close(U32, Rest(Result(Nat, Fault))),
+  Until(U64, Rest(Result(Nat, Fault))),
+  Now({}, Rest(U64)),
+  Both(Step, Step, Rest((Wrapped, Wrapped, Bool))),
+]
+
+# ---- Written by the compiler
+
+# The rest of a task that waits for an answer.
+Rest(answer) : [Rest(answer)]
+
+# Runs a function to its first request, and the rest of one to its next.
+start_task! : (s, s => Step) => Step
+resume_task! : (Rest(answer), answer) => Step
+
+# A value of any type, unwrapped as what it was.
+Wrapped : [Wrapped]
+wrap : a -> Wrapped where Consumes(a)
+unwrap : Wrapped -> a
+
+# ---- System calls, which never wait but for `events!` and what says `Blocks`
+
+Raw : [Raw(U32)].(
+  read! : (Raw, List(U8), Nat) => (List(U8), Nat) where Blocks
+  write! : (Raw, List(U8)) => Nat where Blocks
+  receive_now! : (Raw, List(U8), Nat) => (List(U8), Nat)
+  send_now! : (Raw, List(U8)) => Nat
+  close! : Raw => Nat
+  bind! : (Raw, List(U8)) => Nat
+  listen! : (Raw, Nat) => Nat
+  connect! : (Raw, List(U8)) => Nat where Blocks
+  accept_from! : (Raw, Nat, Nat, Nat) => Nat
+)
+socket! : (Nat, Nat, Nat) => Nat
+option! : (Raw, Nat, Nat, List(U8)) => Nat
+poller! : Nat => Nat
+watch! : (Raw, Nat, Nat, List(U8)) => Nat
+events! : (Raw, Nat, Nat) => (List(U8), Nat) where Blocks
+clock! : Nat => U64
+open! : (List(U8), Nat, Nat) => Nat where Blocks
+exit! : U8 => []

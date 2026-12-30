@@ -1,0 +1,62 @@
+# A server and two clients on one thread. No call says that it waits.
+import faun.host {Host, Stream, Listener, both!, sleep!, within!}
+
+main!(host) -> (
+  result = serve_and_ask!(host)
+  host.println!("${result}")
+  slow = within!(U64.wrap(50000000), |_| sleep!(U64.wrap(3000000000)))
+  host.println!("${slow}")
+  host.exit!(0)
+)
+
+serve_and_ask! : Host => Result((List(U8), List(U8)), _)
+serve_and_ask!(host) -> (
+  listener = host.listen!(8099)?
+  result = both!(
+    |_| echo_two!(listener),
+    |_| both!(|_| ask!(host, 1, "one"), |_| ask!(host, 2, "two")),
+  ).map(|(_, replies)| replies)
+  _ = listener.close!()
+  result
+)
+
+# The checker rejects two tasks that accept from one listener, so this accepts in turn.
+echo_two! : Listener => Result(({}, {}), _)
+echo_two!(listener) -> (
+  one = listener.accept!()?
+  two = listener.accept!()
+  result = two is (
+    Ok(second) then (
+      echoed = both!(|_| echo!(one), |_| echo!(second))
+      _ = second.close!()
+      echoed
+    )
+    Error(error) then Error(error)
+  )
+  _ = one.close!()
+  result
+)
+
+echo! : Stream => Result({}, _)
+echo!(stream) -> stream.read!(4096)? is (
+  [] then Ok({})
+  bytes then (
+    stream.write!(bytes)?
+    echo!(stream)
+  )
+)
+
+ask! : (Host, Nat, Str) => Result(List(U8), _)
+ask!(host, delay, text) -> (
+  stream = host.connect!(8099)?
+  result = asked!(stream, delay, text)
+  _ = stream.close!()
+  result
+)
+
+asked! : (Stream, Nat, Str) => Result(List(U8), _)
+asked!(stream, delay, text) -> (
+  sleep!(U64.wrap(delay * 1000000))?
+  stream.write!(text.to_utf8())?
+  stream.read!(4096)
+)

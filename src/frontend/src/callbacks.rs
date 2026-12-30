@@ -916,7 +916,7 @@ answer = shift(3, |n| n + 1)
                     key: external.clone(),
                     site,
                     captured: 0,
-                    definition: Definition::External(provider),
+                    definition: Definition::External(crate::hir::Routine::plain(provider)),
                 },
                 Function {
                     key: defined.clone(),
@@ -932,9 +932,7 @@ answer = shift(3, |n| n + 1)
         assert_eq!(program.functions.len(), 2);
         assert_eq!(program.functions[0].key, external);
         assert_eq!(program.functions[1].key, defined);
-        assert!(
-            matches!(program.functions[0].definition, d::Definition::External(found) if found == provider)
-        );
+        assert_eq!(program.functions[0].definition.provider(), Some(provider));
         assert!(
             matches!(&program.functions[1].definition, d::Definition::Body(clauses) if clauses.is_empty())
         );

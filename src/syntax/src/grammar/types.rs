@@ -100,7 +100,13 @@ impl Parser<'_> {
 
     fn constraint(&mut self) -> Parsed<Constraint> {
         if let Some(head) = self.eat(Kind::TypeIdent) {
-            self.expect(Kind::CallParen, "`(`")?;
+            if self.eat(Kind::CallParen).is_none() {
+                return Ok(Constraint::Alias {
+                    span: head.span(),
+                    name: name(head),
+                    arguments: self.tree.run(&[]),
+                });
+            }
             let arguments = self.types()?;
             let close = self.expect(Kind::RParen, "`)`")?;
             return Ok(Constraint::Alias {

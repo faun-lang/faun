@@ -73,12 +73,12 @@ pub(super) fn finish(
             let signature = function.signature.as_ref();
             let signature = signature.and_then(t::WrittenSignature::of);
             let definition = if function.clauses.is_empty() {
-                t::Definition::External(
-                    function
-                        .signature
-                        .expect("a bodyless declaration has a signature")
-                        .spelling,
-                )
+                let signature = function.signature;
+                let signature = signature.expect("a bodyless declaration has a signature");
+                t::Definition::External(h::Routine {
+                    provider: signature.spelling,
+                    marks: signature.marks,
+                })
             } else {
                 t::Definition::Body(
                     function
