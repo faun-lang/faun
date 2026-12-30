@@ -1,0 +1,37 @@
+low : U8 -> U8
+low(x) -> x
+
+mid : U16 -> U16
+mid(x) -> x
+
+double(x) -> x + x
+quadruple(x) -> double(double(x))
+sum_pair(x, y) -> x + y
+
+# Its argument doesn't decide the type of its result.
+size(_) -> 100
+constant(x) -> double(size(x)) + double(4)
+
+count(xs) -> xs.fold(0, |sum, _| sum + 100)
+
+checked(xs) -> if xs.is_empty() then Error(Empty) else Ok(count(xs))
+
+twice : a -> a where a.add : (a, a) -> a
+twice(x) -> x + x
+
+total([]) -> 0
+total([x, *xs]) -> x + total(xs)
+
+main!(h) -> (
+  n = 100
+  h.println!("${low(double(n))} ${low(double(n + 1))} ${double(50 + 50) * 5}")
+  h.println!("${low(quadruple(60))} ${quadruple(60) * 5}")
+  h.println!("${low(sum_pair(100, 100))} ${sum_pair(100, 100) * 2}")
+  h.println!("${low(size(1))} ${mid(size(2)) * 5} ${size('a') * 1000}")
+  h.println!("${low(constant(1))} ${constant(2) * 5}")
+  h.println!("${low(twice(100))} ${twice(100) * 5}")
+  h.println!("${low(total([100, 50]))} ${total([200, 100])}")
+  h.println!("${low(count([1]))} ${count([1, 1, 1])}")
+  h.println!("${low(checked([1]).ok_or(0))} ${checked([1, 1, 1]).ok_or(0)}")
+  h.exit!(0)
+)

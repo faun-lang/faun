@@ -1079,9 +1079,11 @@ shares them](#who-can-update-a-list).
 
 The checker needs the type of a call before it has read the function. A signature
 gives it. If the program has a function without one, or a signature with a hole
-such as `Result(Str, _)`, then [inference](src/infer.rs) reads all the files and
-writes the missing signatures as text. The index then reads them as if they were
-in the file. This adds a fifth to the time to build a small program.
+such as `Result(Str, _)`, then [inference](src/infer.rs) writes the missing
+signatures as text, and the index adds them. It reads the functions that lack a
+signature, what they call, and the callers that can decide a part of their types.
+It parses no other body. Of the 81 benchmark programs, 14 need inference. The
+build of one takes at most 1.4 times as many instructions as without it.
 
 Inference gives each expression a type with variables and unifies them. A
 function can have more than one type, so each call gets a copy of its variables.
@@ -1099,6 +1101,13 @@ reads its body to find its result. The checker reports the errors in a function
 as it generates code. It can't do this for a function whose signature has type
 variables or callbacks, because those depend on the caller. Inference reads these
 functions and reports their errors, even in a program with every signature.
+
+The checker uses one copy of a function for all calls whose arguments have the same
+types. A literal such as `100` has no type yet, so `low(g(100))` and `g(100) * 5`
+share a copy of `g`, although the first needs a `U8` and the second a `Nat`. When
+calls share a number and it isn't a `Nat` in the end, the checker starts again.
+Inference then also gives the types of numbers in arguments and lists, and a call
+whose number still has no type gets its own copy.
 
 For `Result(a, e)`, each call decides whether `e` is a set of names, which fits in
 the word of the result, or a value, which needs a second word.

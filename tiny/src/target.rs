@@ -29,3 +29,13 @@ pub trait Emitter {
     /// Returns the whole executable, once every function has arrived.
     fn finish(&mut self) -> &[u8];
 }
+
+impl Emitter for Box<dyn Emitter> {
+    fn function(&mut self, id: FunId, function: &Ssa) {
+        (**self).function(id, function);
+    }
+
+    fn finish(&mut self) -> &[u8] {
+        (**self).finish()
+    }
+}

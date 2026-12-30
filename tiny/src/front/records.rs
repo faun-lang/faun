@@ -471,7 +471,8 @@ impl<'a> Front<'a, '_> {
         let mut all = Vec::new();
         for i in 1..self.sources {
             let file = self.files[i];
-            let base = all.len();
+            let base = wide(file.record_base - RECORD);
+            all.resize(base, Vec::new());
             all.extend(file.records.iter().cloned());
             self.resolve_records(file, &mut all[base..])?;
         }
@@ -496,7 +497,7 @@ impl<'a> Front<'a, '_> {
     /// Find the records that a list can hold without a pointer to each. A
     /// larger record takes too long to rebuild for a call that needs a pointer.
     pub(super) fn pack_records(&mut self) {
-        let n: usize = self.files.iter().map(|f| f.records.len()).sum();
+        let n = wide(self.files[self.sources - 1].end().1 - RECORD);
         let width = |i| {
             let fields = self.flat_record(RECORD + narrow(i))?;
             u8::try_from(fields.len()).ok().filter(|&n| n <= 4)

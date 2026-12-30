@@ -1,5 +1,5 @@
 //! Read the types in signatures and declarations, and write inferred ones.
-use super::terms::{GENERIC, Head, Kind, T, Term, Terms};
+use super::terms::{GENERIC, Head, Kind, List, T, Term, Terms};
 use super::{Constraint, Infer, Named, Scheme};
 use crate::{
     ssa::narrow,
@@ -10,12 +10,16 @@ use faun_syntax::ast::{self, DataRepresentation, Item, SignatureDecl, Tree, Type
 use rustc_hash::FxHashMap;
 use std::{borrow::Cow, fmt::Write};
 
+pub(super) const ORDER: &str = "Order";
+
 /// A type that a program or the library declares.
 #[derive(Debug)]
 pub(super) struct Declared<'a> {
     pub(super) name: &'a str,
     /// The file that declares it. `None` for the library's types.
     pub(super) file: Option<usize>,
+    /// The declaration of a library type, until something reads its fields.
+    text: Option<&'a str>,
     pub(super) parameters: Vec<T>,
     pub(super) constructors: Vec<(&'a str, Vec<T>)>,
     /// The fields that `value.name` can read.
@@ -43,7 +47,7 @@ impl<'a> Infer<'a> {
         }
         let t = if scope.rigid {
             self.rigid += 1;
-            self.terms.apply(Head::Rigid(self.rigid), [])
+            self.terms.apply(Head::Rigid(self.rigid), &[])
         } else {
             self.terms.add(Term::Variable(scope.level, Kind::Any))
         };
@@ -71,21 +75,21 @@ impl<'a> Infer<'a> {
                 let mut all = list(self, scope, &tree[parameters])?;
                 all.push(self.written(scope, result)?);
                 scope.open = open;
-                self.terms.apply(Head::Function, all)
+                self.terms.apply(Head::Function, &all)
             }
             ast::Type::Tuple { members, .. } => {
                 let members = list(self, scope, &tree[members])?;
-                self.terms.apply(Head::Tuple, members)
+                self.terms.apply(Head::Tuple, &members)
             }
             ast::Type::Hole { .. } => self.terms.add(Term::Variable(scope.level, Kind::Any)),
             ast::Type::Record { fields, open, .. } => {
                 let fields = tree[fields].iter().map(|f| {
                     let t = self.written(scope, f.ty)?;
-                    Some((f.name.text(scope.source), [t].into()))
+                    Some((f.name.text(scope.source), t))
                 });
-                let fields = fields.collect::<Option<_>>()?;
+                let fields = fields.collect::<Option<Vec<_>>>()?;
                 let rest = self.rest(scope, open);
-                self.terms.add(Term::Record(fields, rest))
+                self.terms.record(&fields, rest)
             }
             ast::Type::Variants {
                 constructors, open, ..
@@ -103,12 +107,12 @@ impl<'a> Infer<'a> {
         let tags = tree[tags].iter().map(|c| {
             let types = tree[c.fields].iter().map(|&t| self.written(scope, t));
             let types = types.collect::<Option<Vec<_>>>()?;
-            Some((c.name.text(scope.source), types.into()))
+            Some((c.name.text(scope.source), self.terms.list(&types)))
         });
-        let tags = tags.collect::<Option<std::rc::Rc<_>>>()?;
+        let tags = tags.collect::<Option<Vec<_>>>()?;
         let open = open || scope.open && !tags.is_empty();
         let rest = self.rest(scope, open);
-        Some(self.terms.add(Term::Tags(tags, rest)))
+        Some(self.terms.tags(&tags, rest))
     }
 
     fn rest(&mut self, scope: &Scope<'_, '_>, open: bool) -> T {
@@ -179,19 +183,29 @@ impl<'a> Infer<'a> {
         if let Some(&known) = self.library_types.get(name) {
             return known;
         }
-        let source = standard::declaration(name)?;
-        let module = faun_syntax::parse(source).ok()?;
-        let Some(&Item::Data(data)) = module.items.first() else {
-            self.library_types.insert(name, None);
-            return None;
-        };
-        let id = self.declare(name, None);
-        self.library_types.insert(name, Some(id));
-        if [ty::BOOL, ty::STR, ty::LIST, ty::RESULT, "Order"].contains(&name) {
-            self.terms.others.push(id);
+        // `Order : [Lt, Eq, Gt]`, but not `Bytes = List(U8)`.
+        let text = standard::declaration(name)?;
+        let nominal = text
+            .find([':', '='])
+            .is_some_and(|i| text[i..].starts_with(':'));
+        let id = nominal.then(|| self.declare(name, None));
+        self.library_types.insert(name, id);
+        self.types[wide(id?)].text = Some(text);
+        if [ty::BOOL, ty::STR, ty::LIST, ty::RESULT, ORDER].contains(&name) {
+            self.terms.others.extend(id);
         }
-        self.define(id, &module.tree, source, data);
-        Some(id)
+        id
+    }
+
+    /// A type with its fields.
+    pub(super) fn declared(&mut self, id: u32) -> &Declared<'a> {
+        if let Some(source) = self.types[wide(id)].text.take()
+            && let Ok(module) = faun_syntax::parse(source)
+            && let Some(&Item::Data(data)) = module.items.first()
+        {
+            self.define(id, &module.tree, source, data);
+        }
+        &self.types[wide(id)]
     }
 
     /// Name a type. Its fields can refer to types that come later.
@@ -199,6 +213,7 @@ impl<'a> Infer<'a> {
         self.types.push(Declared {
             name,
             file,
+            text: None,
             parameters: Vec::new(),
             constructors: Vec::new(),
             record: None,
@@ -359,7 +374,7 @@ impl<'a> Infer<'a> {
             return Some(result);
         }
         all.push(result);
-        Some(self.terms.apply(Head::Function, all))
+        Some(self.terms.apply(Head::Function, &all))
     }
 }
 
@@ -371,7 +386,7 @@ pub(super) struct Writer<'i, 'a> {
     /// Whether the body decides any other variable.
     pub(super) decided: bool,
     /// The types that the file has no name for.
-    pub(super) types: Vec<(usize, usize, &'a str, String)>,
+    pub(super) types: Vec<(usize, usize, String, String)>,
     pub(super) text: String,
     /// Whether this is for a message, which has the names in the source.
     pub(super) message: bool,
@@ -385,15 +400,15 @@ impl<'a> Writer<'_, 'a> {
             Term::Apply(Head::Named(id), args) => {
                 let name = self.name(id)?;
                 self.text.push_str(&name);
-                if !args.is_empty() {
+                if args.len() > 0 {
                     let errors = infer.types[wide(id)].name == ty::RESULT;
-                    self.arguments(&args, errors)?;
+                    self.arguments(&infer.terms[args], errors)?;
                 }
             }
-            Term::Apply(Head::Tuple, members) => self.arguments(&members, false)?,
+            Term::Apply(Head::Tuple, members) => self.arguments(&infer.terms[members], false)?,
             Term::Apply(Head::Function, types) => {
                 self.text.push('(');
-                self.function(&types)?;
+                self.function(types)?;
                 self.text.push(')');
             }
             Term::Record(..) => self.record(t)?,
@@ -419,7 +434,7 @@ impl<'a> Writer<'_, 'a> {
         for (i, (name, types)) in fields.iter().enumerate() {
             let comma = if i > 0 { ", " } else { "" };
             let _ = write!(self.text, "{comma}{name}: ");
-            self.write(types[0])?;
+            self.write(self.infer.terms.one(*types))?;
         }
         self.text.push('}');
         Some(())
@@ -444,15 +459,17 @@ impl<'a> Writer<'_, 'a> {
             self.decided = true;
             return self.write(t);
         };
-        let (&result, parameters) = types.split_last()?;
+        let infer = self.infer;
+        let (&result, parameters) = infer.terms[types].split_last()?;
         self.parameters(parameters)?;
         self.decided = true;
         self.write(result)?;
         (!self.text.ends_with("> _")).then_some(())
     }
 
-    fn function(&mut self, types: &[T]) -> Option<()> {
-        let (&result, parameters) = types.split_last()?;
+    fn function(&mut self, types: List) -> Option<()> {
+        let infer = self.infer;
+        let (&result, parameters) = infer.terms[types].split_last()?;
         self.parameters(parameters)?;
         self.write(result)
     }
@@ -501,8 +518,8 @@ impl<'a> Writer<'_, 'a> {
         for (i, (name, types)) in tags.iter().enumerate() {
             let comma = if i > 0 { ", " } else { "" };
             let _ = write!(self.text, "{comma}{name}");
-            if !types.is_empty() {
-                self.arguments(types, false)?;
+            if types.len() > 0 {
+                self.arguments(&infer.terms[*types], false)?;
             }
         }
         self.text.push(']');
@@ -554,7 +571,8 @@ impl<'a> Writer<'_, 'a> {
             return name.into();
         }
         let here = format!("{name}_{from}");
-        self.types.push((self.file, from, name, here.clone()));
+        self.types
+            .push((self.file, from, name.to_owned(), here.clone()));
         here.into()
     }
 }

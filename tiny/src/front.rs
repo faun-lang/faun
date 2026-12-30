@@ -182,6 +182,8 @@ struct Front<'a, 's> {
     /// How many files come before the library definitions.
     sources: usize,
     frame: Frame<'a>,
+    /// The types of the numbers that calls of one instance share.
+    shared: Vec<Ty>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
     /// Fields that are already read on every path to this point.
@@ -239,13 +241,13 @@ struct Layouts<'a> {
 pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
-) -> Result<Vec<u32>, Diagnostic> {
+) -> (Result<Vec<u32>, Diagnostic>, bool) {
     let file = super::modules::entry(files);
-    let entry = *file
-        .names
-        .get("main!")
-        .filter(|&&id| id.index().wrapping_sub(file.base) < file.defs.len())
-        .ok_or("missing main!")?;
+    let entry = file.names.get("main!");
+    let Some(&entry) = entry.filter(|id| id.index().wrapping_sub(file.base) < file.defs.len())
+    else {
+        return (Err("missing main!".into()), false);
+    };
     let library = [const { OnceCell::new() }; _];
     let layouts = Layouts {
         declared: OnceCell::new(),
@@ -257,7 +259,7 @@ pub(super) fn check(
         .and_then(|()| p.run(entry))
         .is_none()
     {
-        return Err(p.error());
+        return (Err(p.error()), true);
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
     for &id in p.closures.keys() {
@@ -268,13 +270,17 @@ pub(super) fn check(
             }
         }
     }
-    Ok(p.heads)
+    // A number that nothing decides is a natural.
+    let shared = std::mem::take(&mut p.shared);
+    let mut types = shared.into_iter().map(|t| p.types.root(t));
+    let mixed = types.any(|t| t <= LAST && t != NAT);
+    (Ok(p.heads), mixed)
 }
 
 fn types(files: &[Index<'_>]) -> Types {
     Types::with_generics(
         files.iter().flat_map(|f| &f.generics).copied().collect(),
-        RECORD + narrow(files.iter().map(|f| f.records.len()).sum()),
+        super::modules::entry(files).end().1,
     )
 }
 
@@ -290,6 +296,7 @@ impl<'a, 's> Front<'a, 's> {
             files: files.iter().collect(),
             sources: files.len(),
             frame: Frame::new(super::modules::entry(files), 0, 0, 0, 0),
+            shared: vec![],
             inputs: vec![],
             spill: vec![],
             known: vec![],
@@ -483,6 +490,51 @@ impl<'a, 's> Front<'a, 's> {
         Some((id, instance.result))
     }
 
+    /// Whether a call has to have its own instance, because it can decide a number that
+    /// it would share with the calls before it. Otherwise note those numbers.
+    fn needs_instance(&mut self, id: usize, args: &[Arg], first: usize) -> bool {
+        if self.frame.file.in_library() {
+            return false;
+        }
+        let Instance { def, .. } = self.instances[id];
+        let prior = self.instances[id].args();
+        let count = self.shared.len();
+        for (i, at) in prior.enumerate() {
+            if let (Arg::Data(x), Arg::Data(y)) = (args[i], self.args[at])
+                && self.types.undecided(y)
+                && self.types.root(x) != self.types.root(y)
+                && !self.implied(def, i, args)
+            {
+                self.shared.push(y);
+            }
+        }
+        if self.shared.len() == count {
+            return false;
+        }
+        // Few programs need this for their own functions, so that is for a second try.
+        let library = self.definition(def).0.in_library();
+        let own = library || !self.frame.file.numbers.is_empty() && self.may_repeat(first);
+        if own {
+            self.shared.truncate(count);
+        }
+        own
+    }
+
+    /// Whether another argument decides the type of a number, as in `set.add(3)`.
+    fn implied(&self, def: DefId, i: usize, args: &[Arg]) -> bool {
+        let (file, d) = self.definition(def);
+        let Some(sig) = file.signature(d) else {
+            return false;
+        };
+        let Type::Variable(name, _) = sig.args[i] else {
+            return false;
+        };
+        let known =
+            |arg: &Arg| matches!(*arg, Arg::Data(t) if t <= LAST && t != NUM && !numerals(t));
+        let mut all = sig.args.iter().zip(args);
+        all.any(|(&t, arg)| known(arg) && sig.uses(t, name))
+    }
+
     /// Whether an argument needs no other instance than one that has `prior`.
     fn fits(&self, def: DefId, i: usize, arg: Arg, prior: Arg) -> bool {
         if arg == prior || arg == prior.key(&self.types) {
@@ -540,27 +592,46 @@ impl<'a, 's> Front<'a, 's> {
             return self.reuse(self.frame.id, args, true);
         }
         let id = self.instances.len();
-        if self.varied.get(&first) == Some(&true) {
-            return self.register(id, def, args);
-        }
-        if self.instances[first].args().len() != args.len() {
+        if self.varies(def, first) || self.instances[first].args().len() != args.len() {
             return self.register(id, def, args);
         }
         let old = self.specialization_slot(def, args, first, recursive)?;
         if old != id {
+            if self.needs_instance(old, args, first) {
+                return self.register(id, def, args);
+            }
             return self.reuse(old, args, false);
         }
         // Unresolved results in a mutual cycle can keep creating fresh keys.
-        let initial = &mut self.instances[first];
-        if initial.state & !(STARTED | READY) < 256 {
-            initial.state += 1;
-        } else if args.iter().any(|&arg| match arg {
-            Arg::Data(t) | Arg::Type(t) => t > LAST,
-            Arg::Callback(_) => false,
-        }) {
+        let open = |&arg: &Arg| matches!(arg, Arg::Data(t) | Arg::Type(t) if t > LAST);
+        if !self.may_repeat(first) && args.iter().any(open) {
             return self.types.fail("too many unresolved specializations");
         }
         self.register(id, def, args)
+    }
+
+    /// Whether each call of a function has its own instance, because the arguments
+    /// don't decide the type of the result.
+    fn varies(&mut self, def: DefId, first: usize) -> bool {
+        if self.varied.get(&first) == Some(&true) {
+            return true;
+        }
+        let (file, _) = self.definition(def);
+        let number = file.varied.contains(&(def.index() - file.base));
+        if number && !self.may_repeat(first) {
+            self.shared.push(self.instances[first].result);
+            return false;
+        }
+        number
+    }
+
+    /// Count another instance of a function. A chain of functions that each call the
+    /// last one twice can need too many.
+    fn may_repeat(&mut self, first: usize) -> bool {
+        let state = &mut self.instances[first].state;
+        let few = *state & !(STARTED | READY) < 256;
+        *state += u16::from(few);
+        few
     }
 
     fn specialization_slot(
