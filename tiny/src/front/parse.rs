@@ -244,7 +244,19 @@ impl<'a> Front<'a, '_> {
             Kind::Bang => {
                 self.frame.at += 1;
                 let (v, t) = self.operand(next.checked_sub(1)?)?;
-                let (mask, ty) = match self.types.root(t) {
+                let template = self.types.template(t);
+                if let Some(def) = self.method_named(template, "not") {
+                    return self.invoke_values(def, &[(v, t)]);
+                }
+                // Only a U64 is likely to be written as `!0`.
+                let root = self.types.root(t);
+                let t = if root == NUM || self.types.undecided(root) {
+                    self.types.unify(t, U64)?;
+                    U64
+                } else {
+                    root
+                };
+                let (mask, ty) = match t {
                     BOOL => (1, BOOL),
                     U8 => (255, U8),
                     U16 => (0xffff, U16),
@@ -629,7 +641,9 @@ impl<'a> Front<'a, '_> {
         if self.instances[id].state == 0 {
             let prior = self.resolution;
             self.resolution = Resolution::Initializer;
+            let outside = std::mem::replace(&mut self.outside, self.active.len());
             self.force(id)?;
+            self.outside = outside;
             self.resolution = prior;
             // Constants have one instance. Its variant count stores the stack slot.
             self.constants += 1;
@@ -1345,9 +1359,39 @@ impl<'a> Front<'a, '_> {
         }
         if id != self.frame.id && self.instances[id].state & READY == 0 {
             if self.resolution == Resolution::Initializer {
+                return self.read_dependencies(id);
+            }
+            self.waits.push((self.frame.id, id));
+            self.frame.pending = true;
+        }
+        Some(())
+    }
+
+    /// Read everything that a function calls, so that every constant it uses comes
+    /// before the current one.
+    #[cold]
+    fn read_dependencies(&mut self, id: usize) -> Option<()> {
+        let mut all = vec![id];
+        let mut next = 0;
+        while let Some(&id) = all.get(next) {
+            next += 1;
+            if self.active[..self.outside].contains(&id) {
                 return self.types.fail("unresolved constant dependency");
             }
-            self.frame.pending = true;
+            if self.instances[id].state & STARTED == 0 {
+                self.force(id)?;
+            }
+            for &(_, callee) in self.waits.iter().filter(|w| w.0 == id) {
+                if self.instances[callee].state & READY == 0 && !all.contains(&callee) {
+                    all.push(callee);
+                }
+            }
+        }
+        // A function being read can still call others.
+        if !all.iter().any(|id| self.active.contains(id)) {
+            for id in all {
+                self.instances[id].state |= READY;
+            }
         }
         Some(())
     }
@@ -1622,6 +1666,8 @@ impl Front<'_, '_> {
                 Bin::Sub => "sub",
                 Bin::Mul => "mul",
                 Bin::Div => "div",
+                Bin::Rem => "mod",
+                Bin::Xor => "xor",
                 _ => return None,
             };
             return self.invoke_values(*owner.names.get(name)?, &[left, b]);

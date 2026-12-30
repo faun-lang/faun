@@ -682,6 +682,16 @@ impl<'a> Index<'a> {
         Some(narrow(self.error_sets.len() - 1))
     }
 
+    /// Note the errors of a field that is a `Result`.
+    pub(super) fn field_errors(&mut self, tree: &Tree, id: TypeId, (name, i): (&'a str, u32)) {
+        if let Some((ty::RESULT, &[_, errors])) = named(self.source, tree[id]).map(|(n, a)| (n, &tree[a]))
+            && let Some(set) = self.error_set(tree, errors)
+            && !self.fields.contains(&(name, i, set))
+        {
+            self.fields.push((name, i, set));
+        }
+    }
+
     fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
         let set = self.errors_in(tree, id, false);
         self.outcomes.extend(set.map(|set| (narrow(at), set)));

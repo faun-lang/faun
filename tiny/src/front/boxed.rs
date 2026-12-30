@@ -38,6 +38,8 @@ pub(super) struct Attempts {
     errors: Option<Errors>,
     /// Blocks that end with an error that is a value.
     exits: Option<Box<Exits>>,
+    /// Blocks that end with a result, at a `return` in an arm.
+    returns: Option<Box<Exits>>,
     /// Values made by `Ok` before anything said if their errors have values.
     pub(super) sure: Vec<Value>,
     /// What the nearest caller with a known result returns.
@@ -664,14 +666,32 @@ impl<'a> Front<'a, '_> {
             left.codes.clear();
         }
         let error = if !left.codes.is_empty() {
-            (self.ssa.meet(&left.codes, [FAILED]), FAILED)
+            Some((self.ssa.meet(&left.codes, [FAILED]), FAILED))
         } else if let Some(exits) = &left.exits {
             let error = self.met(exits)?;
-            self.half(error, false)?
+            Some(self.half(error, false)?)
         } else {
+            None
+        };
+        if let Some(error) = error {
+            value = self.join(Val::NONE, (yes, value), (self.ssa.block(), error))?;
+        }
+        let Some(returns) = &left.returns else {
             return Some(value);
         };
-        self.join(Val::NONE, (yes, value), (self.ssa.block(), error))
+        let yes = self.ssa.block();
+        let early = self.met(returns)?;
+        self.join(Val::NONE, (yes, value), (self.ssa.block(), early))
+    }
+
+    /// Leave the function or lambda with a value, at a `return` in an arm.
+    pub(super) fn leave_early(&mut self, value: Value) -> Option<()> {
+        let expected = self.return_type();
+        let value = self.with_fields_kept(value, expected)?;
+        let mut returns = self.attempts.returns.take().unwrap_or_default();
+        self.leave(value, &mut returns)?;
+        self.attempts.returns = Some(returns);
+        Some(())
     }
 
     /// The two halves of a result, if only the value or only the error is there.
@@ -815,11 +835,32 @@ impl<'a> Front<'a, '_> {
     fn set_of(&self, file: &Index, all: &[(u32, u32)], d: Def, i: usize) -> Option<Errors> {
         let at = d.signature.checked_sub(1)? + narrow(i);
         let i = all.binary_search_by_key(&at, |o| o.0).ok()?;
+        self.set_bits(file, all[i].1)
+    }
+
+    /// Take the errors of a result in a field from the declarations. Two that disagree
+    /// say nothing.
+    pub(super) fn field_errors(&mut self, name: &str, i: u32, value: Value) {
+        if scalar(value.1) || !self.is_result(value.1) || self.own_errors(value).is_some() {
+            return;
+        }
+        let files = self.files[..self.sources].iter();
+        let all = files.flat_map(|f| f.fields.iter().map(move |&field| (f, field)));
+        let same = all.filter(|(_, field)| (field.0, field.1) == (name, i));
+        let mut sets = same.map(|(f, field)| self.set_bits(f, field.2));
+        let first = sets.next().flatten();
+        if sets.all(|set| set == first) {
+            self.set_own_errors(value, first);
+        }
+    }
+
+    /// A bit for each error in a set of a file.
+    fn set_bits(&self, file: &Index, set: u32) -> Option<Errors> {
         let sets = file.error_sets.iter().map(|set| {
             let mut codes = set.iter().map(|t| self.error_code(t.0));
             codes.try_fold(0, |all, code| Some(all | one_error(code)?))
         });
-        file.error_bits.get_or_init(|| sets.collect())[wide(all[i].1)]
+        file.error_bits.get_or_init(|| sets.collect())[wide(set)]
     }
 
     /// Whether a type holds the errors of sets such as `[Missing, Malformed(Nat)]`.
@@ -1131,6 +1172,12 @@ impl<'a> Front<'a, '_> {
             return self.expr(next);
         };
         let tag = self.take(TypeIdent)?;
+        if self.kind() == CallParen
+            && let Some(c) = self.constructors(ERRORS).find(|c| c.name == tag)
+        {
+            // Another file's signature has this error.
+            return self.construct(c, next);
+        }
         let mut arity = 0;
         if self.eat(CallParen).is_some() {
             while self.kind() != RParen {

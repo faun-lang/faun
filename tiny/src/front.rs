@@ -226,6 +226,12 @@ struct Front<'a, 's> {
     instances: Vec<Instance>,
     depth: usize,
     constants: u16,
+    /// The functions being read, outermost first, and how many of them were before the
+    /// innermost constant.
+    active: Vec<usize>,
+    outside: usize,
+    /// Each call of a function that wasn't ready.
+    waits: Vec<(usize, usize)>,
     resolution: Resolution,
     closures: FxHashMap<DefId, Closure>,
     environment: Vec<(&'a str, Arg)>,
@@ -335,6 +341,9 @@ impl<'a, 's> Front<'a, 's> {
             instances: Vec::with_capacity(n),
             depth: 0,
             constants: 0,
+            active: vec![],
+            outside: 0,
+            waits: vec![],
             resolution: Resolution::Defer,
             closures: FxHashMap::default(),
             environment: vec![],
@@ -400,6 +409,10 @@ impl<'a, 's> Front<'a, 's> {
         while next < self.instances.len() {
             if self.instances[next].state & STARTED == 0 {
                 self.function(next)?;
+                if self.instances[next].args().is_empty() {
+                    // Another unused constant can read this one. Nothing emits either.
+                    self.instances[next].state |= 1;
+                }
             }
             next += 1;
         }
@@ -857,6 +870,7 @@ impl<'a, 's> Front<'a, 's> {
         let old = self.frame;
         let members = self.members.len();
         let (file, d) = self.definition(self.instances[id].def);
+        self.active.push(id);
         self.begin_function(id, file, d)?;
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
@@ -876,6 +890,7 @@ impl<'a, 's> Front<'a, 's> {
         }
         if std::env::var("DBG").is_ok() { let r=self.instances[id].result; let a=self.types.root(value.1); let b=self.types.root(r); eprintln!("FIN {id} {a:x} {} / {b:x} {}", self.types.show(a), self.types.show(b)); }
         self.finish_result(id, value)?;
+        self.active.pop();
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }

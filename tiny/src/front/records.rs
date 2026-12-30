@@ -2,7 +2,7 @@
 use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
     check::{END_RECORD, NAMED, RECORD, RESULT, Ty, scalar},
-    index::{Constructor, SCHEMA},
+    index::{Constructor, NAMED_FIELD, SCHEMA},
     ssa::{Val, narrow, wide},
     standard::ty,
 };
@@ -554,12 +554,16 @@ impl<'a> Front<'a, '_> {
             let (c, args) = shape;
             let i = c.names.iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
-            return Some((i, (self.field_of(v, c.slot(i), t), t)));
+            let value = (self.field_of(v, c.slot(i), t), t);
+            self.field_errors(name, NAMED_FIELD, value);
+            return Some((i, value));
         }
         let layout = self.types.layout(t);
         let fields = self.fields(layout)?;
         let i = fields.iter().position(|f| f.0 == name)?;
         let ty = fields[i].1;
-        Some((i, (self.ssa.field(v, i, ty), ty)))
+        let value = (self.ssa.field(v, i, ty), ty);
+        self.field_errors(name, NAMED_FIELD, value);
+        Some((i, value))
     }
 }

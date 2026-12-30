@@ -408,6 +408,11 @@ impl<'a> Front<'a, '_> {
             self.leave(value, exits)?;
             return Some(true);
         }
+        if self.eat(KwReturn).is_some() {
+            let value = self.expr(next)?;
+            self.leave_early(value)?;
+            return Some(true);
+        }
         loop {
             self.eat(KwIf)?;
             let base = self.locals.len();
@@ -505,7 +510,8 @@ impl<'a> Front<'a, '_> {
     }
 
     fn finish(&mut self, mut exits: Exits) -> Option<Value> {
-        let value = if exits.blocks.len() == 1 {
+        // The block of a single arm goes on, unless one after it returned.
+        let value = if exits.blocks[..] == [self.ssa.block()] {
             exits.first?
         } else {
             self.met(&exits)?
@@ -1022,6 +1028,7 @@ impl<'a> Front<'a, '_> {
                 let t = self.schema(c.ty, field, None, &mut args)?;
                 let field = self.field_of(v, c.slot(i), t);
                 self.member_errors(v, (field, t));
+                self.field_errors(c.name, narrow(i), (field, t));
                 let pat = self.alternatives((field, t), failed)?;
                 if !matches!(pat, Pat::Any) {
                     fields.resize(i, Pat::Any);

@@ -209,6 +209,15 @@ impl Front<'_, '_> {
                 _ => {}
             }
         }
+        let own_name = own.is_some_and(|t| self.method_named(t, name).is_some());
+        if let ([value], "inspect", Some(t @ RECORD..=END_RECORD), false) =
+            (&args[..], name, own, own_name)
+        {
+            // Every type can be shown.
+            if self.types.template(value.1) == t {
+                return Some((self.inspect(*value)?, TEXT));
+            }
+        }
         self.frame.at = start;
         let def = self.function_named(own)?;
         self.invoke_values(def, args)

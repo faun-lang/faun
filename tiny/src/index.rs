@@ -284,6 +284,9 @@ pub(crate) struct Index<'a> {
     pub(crate) outcomes: Vec<(u32, u32)>,
     /// The set of the value in each `Result([Data(Nat), End], _)` in `signatures`.
     pub(crate) values: Vec<(u32, u32)>,
+    /// The set of each `Result` in a field, by the name of the field, or by that of the
+    /// constructor and a position.
+    pub(crate) fields: Vec<(&'a str, u32, u32)>,
     /// The type variables of each signature with a `where` clause.
     bounded: Vec<(u32, signature::Bounds<'a>)>,
     constraints: Vec<(&'a str, Vec<Bound<'a>>, usize)>,
@@ -446,6 +449,9 @@ fn defer<'a>(mut file: Index<'a>, tokens: &[Token]) -> Option<Index<'a>> {
     }
     Some(file)
 }
+
+/// In place of a position, for a field with a name of its own.
+pub(crate) const NAMED_FIELD: u32 = u32::MAX;
 
 struct Batch<'a, 'm> {
     tree: &'m ast::Tree,
@@ -760,7 +766,9 @@ impl<'a> Index<'a> {
             .iter()
             .map(|field| {
                 let ty = self.schema(tree, field.ty, ast::Run::default())?;
-                Some((field.name.text(self.source), ty))
+                let name = field.name.text(self.source);
+                self.field_errors(tree, field.ty, (name, NAMED_FIELD));
+                Some((name, ty))
             })
             .collect()
     }
@@ -828,10 +836,15 @@ impl<'a> Index<'a> {
             DataRepresentation::Wrapper(_) => 1,
         };
         let mut constructors = Vec::new();
-        let mut add = |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names| {
+        let mut add = |file: &mut Self, name: ast::Name, types: &[ast::TypeId], names: Vec<&'a str>| {
             let fields = types.iter().map(|&t| file.schema(tree, t, d.params));
             let fields = fields.collect::<Option<Vec<_>>>()?;
             (fields.len() <= 100).then_some(())?;
+            for (i, &t) in types.iter().enumerate() {
+                let place = names.get(i).map(|&n| (n, NAMED_FIELD));
+                let name = name.text(file.source);
+                file.field_errors(tree, t, place.unwrap_or((name, narrow(i))));
+            }
             constructors.push(Constructor {
                 name: name.text(self.source),
                 start: name.0.start,
