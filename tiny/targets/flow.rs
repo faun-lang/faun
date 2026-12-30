@@ -128,7 +128,7 @@ impl Code {
     /// Ask callers to put arguments directly in their homes. A call already
     /// emitted, including a recursive one, has fixed the convention instead.
     fn incoming(&self, f: &Ssa) -> Option<[u8; ARGS]> {
-        if self.caller == 0 || f.arity() > ARGS || self.functions[self.caller].2.is_some() {
+        if self.caller == 0 || self.functions[self.caller].2.is_some() {
             return None;
         }
         let mut registers = [0; ARGS];
