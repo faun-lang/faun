@@ -5,7 +5,7 @@
 //! long as its operands are defined.
 use crate::{
     check::payload,
-    ssa::{Args, Bin, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, Bin, BlockId, End, Expressions, Inst, Repr, Ssa, Val, narrow, wide},
 };
 use std::cmp::Reverse;
 
@@ -23,9 +23,7 @@ pub(crate) struct Loops {
     written: Vec<Val>,
     /// What to use for each value, and the block that defines it.
     values: Vec<(Val, u32)>,
-    /// Instructions seen in this function, by their hash. A later one can
-    /// take the place of another.
-    seen: Vec<(Key, Val)>,
+    seen: Expressions,
     /// The block that each instruction moves to, `NUMBERS` or `GONE`.
     places: Vec<u32>,
     /// Where the next instruction of each block goes.
@@ -46,9 +44,6 @@ const GONE: u32 = u32::MAX;
 /// The start of the first block, before its own code. The last instruction has
 /// to stay the last, because a branch can use the flags that it sets.
 const NUMBERS: u32 = u32::MAX - 1;
-
-/// What an instruction computes: its kind, the type of its result and its operands.
-type Key = (u8, Repr, [u32; 2]);
 
 impl Loops {
     pub(crate) fn run(&mut self, f: &mut Ssa) {
@@ -150,7 +145,6 @@ impl Loops {
             }
         }
         self.seen.clear();
-        self.seen.resize(256, ((0, Repr::WORD, [0; 2]), Val::NONE));
         for i in 0..f.blocks.len() {
             let block = f.blocks[i].clone();
             let here = narrow(i);
@@ -184,16 +178,20 @@ impl Loops {
         if !number && self.around[wide(here)] == 0 {
             return here;
         }
-        let Some(key) = self.key(f, v, inst) else {
-            return here;
-        };
-        let slot = hash(key);
-        let (other, old) = self.seen[slot];
-        if old != Val::NONE && other == key && self.precedes(self.values[old.index()].1, here) {
+        // List construction can change the length. Keep comparisons next to
+        // their branches so that those can use the flags.
+        match inst {
+            Inst::Num(_) => {}
+            Inst::Length(x) if !self.written.contains(&x) => {}
+            Inst::Binary(op, ..) if !op.compares() => {}
+            _ => return here,
+        }
+        if let Some(old) = self.seen.previous(v, inst, f.repr[v.index()])
+            && self.precedes(self.values[old.index()].1, here)
+        {
             self.values[v.index()] = self.values[old.index()];
             return GONE;
         }
-        self.seen[slot] = (key, v);
         if number {
             NUMBERS
         } else {
@@ -283,27 +281,6 @@ impl Loops {
         }
         std::mem::swap(&mut f.repr, &mut self.repr);
     }
-
-    /// What an instruction computes, if it has no effect and always gives the same.
-    fn key(&self, f: &Ssa, v: Val, inst: Inst) -> Option<Key> {
-        #[expect(
-            clippy::as_conversions,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a number has two halves, and there are few operations"
-        )]
-        let (kind, operands) = match inst {
-            Inst::Num(n) => (0, [n, n >> 32].map(|n| n as u32)),
-            // The loop that fills a list can change its length.
-            Inst::Length(x) if !self.written.contains(&x) => (1, [narrow(x.index()), 0]),
-            // A branch can use the flags of a comparison just before it.
-            Inst::Binary(op, a, b) if !op.compares() => {
-                (2 + op as u8, [a, b].map(|x| narrow(x.index())))
-            }
-            _ => return None,
-        };
-        Some((kind, f.repr[v.index()], operands))
-    }
 }
 
 /// Whether the first instruction of `code` gives a length that only the next one
@@ -316,12 +293,6 @@ fn compared(v: Val, code: &[(Val, Inst)]) -> bool {
             rest.find(|inst| !matches!(inst, Inst::Num(_))),
             Some(Inst::Binary(op, a, b)) if op.compares() && (a == v || b == v)
         )
-}
-
-/// Where to look for an instruction among those seen.
-fn hash((kind, _, [a, b]): Key) -> usize {
-    let mixed = (a ^ b.rotate_left(16) ^ u32::from(kind) << 8).wrapping_mul(0x9e37_79b1);
-    mixed.to_le_bytes()[3].into()
 }
 
 fn rename(operands: &mut [Val], inst: &mut Inst, values: &[(Val, u32)]) {

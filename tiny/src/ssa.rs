@@ -506,6 +506,45 @@ impl Inst {
     }
 }
 
+/// The last instruction seen for each hash. Collisions can only cost
+/// a chance to reuse an expression.
+#[derive(Default)]
+pub(crate) struct Expressions(Vec<(Key, Val)>);
+
+/// The operation, the representation of its result and its inputs.
+type Key = (u8, Repr, [u32; 2]);
+
+impl Expressions {
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+        self.0.resize(256, ((0, Repr::WORD, [0; 2]), Val::NONE));
+    }
+
+    /// An earlier value of this expression. The caller decides where
+    /// it's available and rules out writes to the underlying storage.
+    pub(crate) fn previous(&mut self, v: Val, inst: Inst, repr: Repr) -> Option<Val> {
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a number has two halves, and there are few operations"
+        )]
+        let (kind, operands) = match inst {
+            Inst::Num(n) => (0, [n, n >> 32].map(|n| n as u32)),
+            Inst::Length(x) => (1, [x.0, 0]),
+            Inst::Field(x, i) => (u8::MAX, [x.0, i]),
+            Inst::Binary(op, a, b) => (2 + op as u8, [a.0, b.0]),
+            _ => return None,
+        };
+        let key = (kind, repr, operands);
+        let [a, b] = operands;
+        let mixed = (a ^ b.rotate_left(16) ^ u32::from(kind) << 8).wrapping_mul(0x9e37_79b1);
+        let slot = usize::from(mixed.to_le_bytes()[3]);
+        let (other, old) = std::mem::replace(&mut self.0[slot], (key, v));
+        (old != Val::NONE && other == key).then_some(old)
+    }
+}
+
 #[path = "binary.rs"]
 mod binary;
 pub use binary::Bin;

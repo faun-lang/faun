@@ -7,7 +7,7 @@ use crate::{
     loops::Loops,
     range::Range,
     share::Program,
-    ssa::{Args, Block, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, Block, BlockId, End, Expressions, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
 mod guards;
@@ -366,6 +366,7 @@ struct Writer {
     /// What a jump or a call passes.
     passed: Vec<Val>,
     looping: Vec<bool>,
+    seen: Expressions,
 }
 
 impl Writer {

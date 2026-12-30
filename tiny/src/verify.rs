@@ -963,8 +963,15 @@ main!(h) -> (
   c = {items: [4, 5, 6], current: h.args!().size(), fallback: 7}
   h.exit!(U8.wrap(read(c)))
 )";
-    for (index, checks) in [("c.current", 1), ("c.current + 1", 2)] {
-        let text = text.replace("at(c.items, c.current)", &format!("at(c.items, {index})"));
+    let deep = "c.current + 1 + 2 + 3 + 4 + 5";
+    for (guard, index, checks) in [
+        ("c.current", "c.current", 1),
+        ("c.current", deep, 2),
+        (deep, deep, 1),
+    ] {
+        let text = text
+            .replace("c.current >=", &format!("{guard} >="))
+            .replace("at(c.items, c.current)", &format!("at(c.items, {index})"));
         let program = build("main.fn", &text).unwrap();
         let main = &program.functions[&0];
         program.function(main).unwrap();

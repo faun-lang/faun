@@ -742,10 +742,11 @@ as it does for fields.
 
 In `if i >= xs.size() then 0 else at(xs, i)`, the caller has checked the
 index before entering the second arm. After copying `at`, the compiler
-[recognizes the same comparison](src/inline/guards.rs) there. It can
-follow short calculations on either side of the test, for example when
-`xs` and `i` come from fields of a record. Each arm has only one way in,
-so the compiler can jump straight to the read and leave out the fallback.
+[recognizes the same comparison](src/inline/guards.rs) there. It gives
+equal expressions the same name along that edge, using the same table as
+[loop optimization](src/loops.rs). It stops at a write because the length
+might have changed. Each arm has only one way in, so the compiler can jump
+straight to the read and leave out the fallback.
 
 In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
 and reads the result right away. After the copy, a read of a field from a record
