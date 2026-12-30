@@ -880,7 +880,7 @@ impl<'a> Infer<'a> {
         numbers.collect()
     }
 
-    fn writer(&self, file: usize, decided: bool) -> Writer<'_, 'a> {
+    const fn writer(&self, file: usize, decided: bool) -> Writer<'_, 'a> {
         Writer {
             infer: self,
             file,
