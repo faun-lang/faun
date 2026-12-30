@@ -168,6 +168,9 @@ struct Origin {
     /// The record that it's a field of, and the bit of that field.
     parent: Val,
     bit: u16,
+    /// Whether a list starts fresh, and whether anything can share it.
+    fresh: bool,
+    shared: bool,
     /// The first instruction that reads a counted field from it.
     opened: u32,
     /// The first instruction that can take the value away.
@@ -190,6 +193,8 @@ pub(crate) struct Program {
     plan: Vec<Plan>,
     barrier: usize,
     origins: Vec<Origin>,
+    moves: Vec<(Val, Val)>,
+    updates: Vec<usize>,
     loans: Loans,
     /// What each arm of the current branch does first.
     first: [Vec<Inst>; 2],
@@ -224,6 +229,7 @@ impl Program {
             for i in (0..ssa.blocks.len()).rev() {
                 self.block(ssa, i);
             }
+            self.reuse(ssa);
             self.rebuild(ssa);
         }
         emitter.function(FunId::new(id), ssa);
@@ -364,6 +370,8 @@ impl Program {
         let unknown = Origin {
             parent: Val::NONE,
             bit: 0,
+            fresh: false,
+            shared: false,
             opened: u32::MAX,
             taken: u32::MAX,
             field_taken: u32::MAX,
@@ -386,13 +394,67 @@ impl Program {
                     let opened = &mut self.origins[parent.index()].opened;
                     *opened = narrow(at).min(*opened);
                 }
+                Inst::Host(Host::Private, args) => {
+                    self.origins[v.index()].fresh = true;
+                    self.updates.push(at);
+                    self.take(narrow(at), ssa.args(args)[0]);
+                }
                 Inst::Record(args) | Inst::Call(_, args) | Inst::Host(_, args) => {
+                    if matches!(
+                        inst,
+                        Inst::Host(
+                            Host::Array
+                                | Host::Append
+                                | Host::RepeatWord
+                                | Host::Flatten
+                                | Host::Cons
+                                | Host::Sublist,
+                            _
+                        )
+                    ) {
+                        self.origins[v.index()].fresh = true;
+                    }
                     for &x in ssa.args(args) {
+                        // A call, even one borrowing x, can return an alias.
+                        self.origins[x.index()].shared = true;
                         self.take(narrow(at), x);
                     }
                 }
                 Inst::Store(_, _, x, _) | Inst::Replace(_, _, x, _) => self.take(narrow(at), x),
                 _ => {}
+            }
+        }
+    }
+
+    /// Every path to a private parameter must transfer a fresh list.
+    /// A shared input rules it out, including one from a later iteration.
+    fn reuse(&mut self, ssa: &mut Ssa) {
+        if self.updates.is_empty() {
+            return;
+        }
+        let private = |o: &Origin| o.fresh && !o.shared;
+        loop {
+            let mut changed = false;
+            for &(x, p) in self.moves.iter().rev() {
+                if !private(&self.origins[x.index()]) {
+                    let target = &mut self.origins[p.index()];
+                    changed |= target.fresh;
+                    target.fresh = false;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.moves.clear();
+        for at in self.updates.drain(..) {
+            let Inst::Host(_, args) = ssa.code[at].1 else {
+                unreachable!()
+            };
+            let x = ssa.args(args)[0];
+            let origin = &self.origins[x.index()];
+            if private(origin) {
+                ssa.code[at].1 = Inst::Move(x);
             }
         }
     }
@@ -585,6 +647,10 @@ impl Program {
             for (p, &x) in params.zip(ssa.args(args).iter().rev()) {
                 if !ssa.repr[p.index()].is_borrowed() {
                     self.use_value(ssa, x, at, true);
+                    if !self.updates.is_empty() && owns(ssa, p) {
+                        self.origins[p.index()].fresh = true;
+                        self.moves.push((x, p));
+                    }
                 }
             }
         } else {
@@ -683,6 +749,7 @@ impl Program {
         if takes && last {
             self.barrier = self.edits.len();
         } else if takes {
+            self.origins[v.index()].shared = true;
             self.effect(before, Host::Hold, v);
         } else if last {
             self.effect(before + 1, Host::Drop, v);

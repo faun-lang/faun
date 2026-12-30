@@ -414,6 +414,8 @@ pub enum Inst {
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
     TakeItem(Val, Val),
+    /// Transfer a private list to an update.
+    Move(Val),
     /// Move an item out of a private list before filling the same slot.
     MoveItem(Val, Val),
     /// Another result of the call before it, numbered from one. They come in
@@ -440,6 +442,7 @@ impl Inst {
                 operands[args.range()].iter().copied().for_each(mark);
             }
             Self::Length(v)
+            | Self::Move(v)
             | Self::Field(v, _)
             | Self::TakeField(v, _)
             | Self::Effect(_, v)
@@ -471,6 +474,7 @@ impl Inst {
                 *b = to(*b);
             }
             Self::Length(v)
+            | Self::Move(v)
             | Self::Field(v, _)
             | Self::TakeField(v, _)
             | Self::Effect(_, v)

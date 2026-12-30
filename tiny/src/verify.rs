@@ -339,6 +339,7 @@ impl Program {
             Inst::Argc => is(v, U64),
             // A constructor without fields is a literal too.
             Inst::Literal(..) => list(f.ty(v)) || record(f.ty(v)),
+            Inst::Move(x) => list(f.ty(x)) && is(x, f.ty(v)),
             Inst::Length(x) => list(f.ty(x)) && is(v, U64),
             Inst::Read(list, at, _) | Inst::MoveItem(list, at) => {
                 // Strings are compared as lists of bytes.
@@ -622,6 +623,38 @@ main!(h) -> h.exit!(U8.wrap(add([[1]], 0).size()))";
     program.function(add).unwrap();
     let mut code = add.blocks.iter().flat_map(|b| &add.code[b.range()]);
     assert!(code.any(|c| matches!(c.1, Inst::TakeItem(..))));
+}
+
+#[test]
+fn reuse_a_list_if_every_iteration_keeps_it_private() {
+    for (step, extra, private) in [
+        ("xs.update(i, .add(1))", "", true),
+        ("xs.update(i, .add(1))", " + a.sum()", false),
+        (
+            "if i == 1 then [1, 2, 3] else xs.update(i, .add(1))",
+            "",
+            false,
+        ),
+    ] {
+        let text = format!(
+            "main!(h) -> (
+  n = h.args!().size()
+  a = List.repeat(n, 3)
+  b = List.range(n).fold(a, |xs, i| {step})
+  h.exit!(U8.wrap(b.sum(){extra}))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let f = &program.functions[&0];
+        program.function(f).unwrap();
+        let ops = code(f);
+        assert_eq!(ops.iter().any(|i| matches!(i, Inst::Move(_))), private);
+        assert_eq!(
+            ops.iter()
+                .any(|i| matches!(i, Inst::Host(Host::Private, _))),
+            !private
+        );
+    }
 }
 
 #[test]

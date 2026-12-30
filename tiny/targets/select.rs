@@ -88,6 +88,10 @@ impl Code {
             Inst::Global(slot) => self.global(value, slot),
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
+            Inst::Move(x) => {
+                let from = self.homes.read(x, home.register().unwrap_or(0));
+                self.copy(home, from);
+            }
             Inst::Length(base) => self.load_field(value, base, 0),
             Inst::Record(fields) => self.record(f.args(fields), value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
