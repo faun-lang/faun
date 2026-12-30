@@ -8,6 +8,7 @@ use crate::{
     check::{ERRORS, PAIR, TUPLES, Ty},
     clauses::needs_cases,
     modules,
+    reach::Reach,
     ssa::narrow,
     standard, wide,
 };
@@ -112,19 +113,16 @@ struct GenericSet<'a> {
 impl<'a> Tags<'a> {
     /// Add errors such as `Error(Late)` that no set has. A result whose errors aren't
     /// written, as in `Result(a, _)`, can have them and others that have fields.
-    pub(crate) fn add_written(&mut self, source: &'a str, tokens: &[Token]) {
+    pub(crate) fn add_written<'f>(&mut self, files: impl IntoIterator<Item = &'f Index<'a>>)
+    where
+        'a: 'f,
+    {
         if self.all.is_empty() {
             return;
         }
-        for t in tokens.windows(4) {
-            if let [error, call, tag, end] = t
-                && (tag.kind, call.kind, end.kind) == (TypeIdent, CallParen, RParen)
-                && error.text(source) == standard::ty::ERROR
-            {
-                let tag = tag.text(source);
-                if self.all.iter().all(|t| !is_written(t.0, tag)) {
-                    self.all.push((tag, Cow::Borrowed(&[])));
-                }
+        for tag in files.into_iter().flat_map(Index::bare_errors) {
+            if self.all.iter().all(|t| !is_written(t.0, tag)) {
+                self.all.push((tag, Cow::Borrowed(&[])));
             }
         }
     }
@@ -737,19 +735,28 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// The build script has checked the syntax of every body and left it out.
+    /// Index the definitions of a module that a program can reach, or all of them. The
+    /// build script has checked the syntax of every body and left it out.
     pub(crate) fn module(
         module: &'static standard::Module,
+        reach: Option<&Reach>,
         next: (usize, Ty),
         prelude: &Prelude<'a>,
     ) -> Result<Self, Diagnostic> {
         let path = Path::new(module.name);
         let mut file = Self::new(path, module.source, module.tokens, next, prelude);
         file.library = true;
-        let lambdas = module.lambdas.iter();
-        let lambdas = lambdas.map(|&(start, end, n)| file.lambda(start, end, n));
-        let lambdas = lambdas.collect();
-        file.read(module.outline, None, lambdas)?;
+        let lambda = |&(start, end, n): &(u32, u32, u16)| file.spanned(wide(start), wide(end), n);
+        if let Some(reach) = reach {
+            let (outline, lambdas) = reach.definitions(module);
+            let lambdas = lambdas.map(lambda).collect();
+            if outline.len() > 1 {
+                file.read(&outline, None, lambdas)?;
+            }
+        } else {
+            let lambdas = module.lambdas.iter().map(lambda).collect();
+            file.read(module.outline, None, lambdas)?;
+        }
         Ok(file)
     }
 
@@ -1898,11 +1905,27 @@ impl<'a> Index<'a> {
 
     fn lambda(&self, start: u32, end: u32, arity: u16) -> Def {
         let at = |byte| self.tokens.partition_point(|t| t.start < byte);
-        let (start, end) = (at(start), at(end));
+        self.spanned(at(start), at(end), arity)
+    }
+
+    fn spanned(&self, start: usize, end: usize, arity: u16) -> Def {
         if self.tokens[start].kind == LBrace {
             return Def::builder(start, end);
         }
         Def::new(start, end, arity)
+    }
+
+    /// The names in every `Error(Name)` of the definitions.
+    pub(crate) fn bare_errors(&self) -> impl Iterator<Item = &'a str> {
+        let defs = self.defs[..self.lambda_start].iter();
+        let windows = defs.flat_map(|d| self.tokens[d.start()..d.end()].windows(4));
+        let written = windows.filter(|t| {
+            t[2].kind == TypeIdent
+                && t[1].kind == CallParen
+                && t[3].kind == RParen
+                && t[0].text(self.source) == standard::ty::ERROR
+        });
+        written.map(|t| t[2].text(self.source))
     }
 
     /// The definition and the type that come after this file's. Inferred signatures
@@ -2058,6 +2081,10 @@ impl<'a> Index<'a> {
         let mut effect = None;
         let mut passes = false;
         let mut token_at = |byte| {
+            if self.library {
+                // Nothing has checked the tokens between the definitions in use.
+                *cursor += self.tokens[*cursor..].partition_point(|t| t.start < byte);
+            }
             while self.tokens[*cursor].start < byte {
                 let t = self.tokens[*cursor];
                 if t.kind == EffectIdent && t.start >= clause.span.start {
@@ -2202,7 +2229,7 @@ fn an_outline_gives_the_same_definitions_as_the_whole_module() {
         let mut whole = Index::new(path, m.source, m.tokens, (0, 0), &Prelude::default());
         whole.library = true;
         whole.read(m.tokens, None, vec![]).unwrap();
-        let short = Index::module(m, (0, 0), &Prelude::default()).unwrap();
+        let short = Index::module(m, None, (0, 0), &Prelude::default()).unwrap();
         let summary = |file: &Index<'_>| {
             let def = |d: &Def| (d.start, d.end, d.arity, d.patterns, d.signature);
             let defs: Vec<_> = file.defs.iter().map(def).collect();

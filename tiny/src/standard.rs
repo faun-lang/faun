@@ -26,8 +26,10 @@ pub(crate) struct Module {
     pub(crate) tokens: &'static [Token],
     /// The tokens, with one name in place of each function's body.
     pub(crate) outline: &'static [Token],
-    /// Where each lambda starts and ends, and how many parameters it has.
+    /// The tokens where each lambda starts and ends, and how many parameters it has.
     pub(crate) lambdas: &'static [(u32, u32, u16)],
+    /// Its definitions in `PARTS`.
+    pub(crate) parts: std::ops::Range<usize>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

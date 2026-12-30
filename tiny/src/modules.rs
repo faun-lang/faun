@@ -5,6 +5,7 @@ use crate::{
     front::{self, Retry},
     index::{Index, Prelude, index},
     infer::{self, Signatures},
+    reach::Reach,
     standard::{EXPORTS, HOST_FIELDS, MODULES, module},
 };
 use faun_diagnostics::Source;
@@ -110,21 +111,24 @@ impl<'a> Package<'a> {
     /// Check the program and emit its functions.
     pub(super) fn check<E: Emitter>(&mut self, begin: impl Fn() -> E) -> Result<E> {
         let result = self.build(&begin);
-        // Few programs use a field such as `host.files` or show the fields of an error
-        // that they never read. Look for these after an error instead of in every
-        // program.
-        if result.is_err() && (self.load_fields() || self.sets) {
-            self.whole_errors = true;
-            return self.build(&begin);
+        if result.is_err() {
+            // Few programs show the fields of an error that they never read. Look for
+            // these after an error instead of in every program.
+            let library = self.fields();
+            if self.sets || self.library != library {
+                self.whole_errors = true;
+                self.library = library;
+                return self.build(&begin);
+            }
         }
         result
     }
 
-    /// Load the modules of the fields of `Host` that a file names. Return whether
-    /// there are any that weren't loaded.
+    /// The library with the modules of the fields of `Host` that a file names. Few
+    /// programs have any, so only an error leads here.
     #[cold]
-    fn load_fields(&mut self) -> bool {
-        let before = self.library;
+    fn fields(&self) -> u64 {
+        let mut library = self.library;
         for file in &self.files {
             for pair in file.tokens.windows(2) {
                 if pair[0].kind == Kind::Dot
@@ -132,11 +136,11 @@ impl<'a> Package<'a> {
                 {
                     let name = pair[1].text(&file.source);
                     let field = HOST_FIELDS.iter().find(|f| f.0 == name);
-                    self.library |= field.map_or(0, |f| MODULES[f.1].needs);
+                    library |= field.map_or(0, |f| MODULES[f.1].needs);
                 }
             }
         }
-        self.library != before
+        library
     }
 
     fn build<E: Emitter>(&self, begin: &impl Fn() -> E) -> Result<E> {
@@ -150,7 +154,8 @@ impl<'a> Package<'a> {
         }
         let mut emitter = begin();
         let (result, retry) = check(&files, &mut emitter);
-        if !retry.mixed && !retry.errors {
+        let missing = result.is_err() && self.fields() != self.library;
+        if missing || !retry.mixed && !retry.errors {
             return result.map(|()| emitter);
         }
         // Two calls share a number whose type only one of them decides.
@@ -461,6 +466,18 @@ impl<'a> Package<'a> {
         &scopes[module.map_or(0, |m| 1 + crate::wide(before(m)))]
     }
 
+    /// The library definitions that the files can reach.
+    fn reach(&self) -> Reach {
+        let mut reach = Reach::new(self.library);
+        for file in &self.files {
+            reach.names(&file.source, &file.tokens);
+        }
+        for &(id, module, item) in &self.library_imports {
+            reach.import(module, item.exported.text(&self.files[id].source));
+        }
+        reach
+    }
+
     /// Index the library modules, after the built-in types. Return what later
     /// files can use, and the first definition and type of the next file.
     fn library(&self) -> Result<(Vec<Index<'_>>, Prelude<'_>, (usize, Ty))> {
@@ -469,6 +486,7 @@ impl<'a> Package<'a> {
         scopes.push(Index::builtin());
         let mut next = (scopes[0].defs.len(), RECORD);
         let mut prelude = Prelude::after(&scopes[0]);
+        let reach = (self.library != 0).then(|| self.reach());
         let mut remaining = self.library;
         while remaining != 0 {
             let module = &MODULES[crate::wide(remaining.trailing_zeros())];
@@ -481,7 +499,7 @@ impl<'a> Package<'a> {
                     used.to_mut().import(from, name, local, open);
                 }
             }
-            let mut scope = Index::module(module, next, &used)?;
+            let mut scope = Index::module(module, reach.as_ref(), next, &used)?;
             let sets = module.sets.iter().filter_map(|name| scope.scalar(name));
             scope.sets = sets.collect();
             drop(used);
@@ -528,9 +546,7 @@ impl<'a> Package<'a> {
             scopes.push(scope);
         }
 
-        for scope in &scopes[first..] {
-            prelude.tags.add_written(scope.source, &scope.tokens);
-        }
+        prelude.tags.add_written(&scopes);
         scopes[0].declare_errors(prelude.tags);
         self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;
@@ -620,9 +636,8 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         records.extend(files.iter().flat_map(Index::shared_records));
     }
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
-    for file in library.iter().chain(&*files) {
-        file.share_sets(&mut tags);
-    }
+    let all = library.iter().chain(&*files);
+    all.for_each(|file| file.share_sets(&mut tags));
     for (id, def, text) in &signatures.all {
         let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
         let file = &mut files[*id];
@@ -636,6 +651,7 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
             records.extend(file.shared_records());
         }
     }
+    tags.add_written(library.iter().chain(&*files));
     library[0].declare_errors(tags);
     for (id, at, text) in &signatures.empties {
         files[*id].sign_empty(*at, text);

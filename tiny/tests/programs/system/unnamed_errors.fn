@@ -1,0 +1,18 @@
+# Nothing here names the error that `within!` returns when the time is up.
+import faun.host {Host}
+
+doubled! : (Host, Nat) => Result(Nat, _)
+doubled!(host, n) -> (
+  pause = Duration.of_milliseconds(if n == 0 then 5000 else 1)
+  host.monotonic_clock.sleep!(pause)?
+  if n > 2 then Error(TooMany(n)) else Ok(n * 2)
+)
+
+main!(host) -> (
+  limit = Duration.of_milliseconds(300)
+  List.range(4).each!(|n| (
+    result = host.monotonic_clock.within!(limit, |_| doubled!(host, n))
+    host.println!("${result}")
+  ))
+  host.exit!(0)
+)
