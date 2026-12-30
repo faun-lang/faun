@@ -230,14 +230,17 @@ impl Ssa {
         };
         let (list, pointers) = match routine {
             Host::EqualWords => (self.args(args)[0], None),
-            Host::Cons | Host::Swap | Host::Append | Host::SetWord | Host::RepeatWord => {
+            Host::Append | Host::SetWord | Host::Private => {
+                let stride = u16::from(self.repr[result.index()].stride());
+                return [Some(crate::share::mode(self, result) | stride << 2), None];
+            }
+            Host::Cons | Host::Swap | Host::RepeatWord => {
                 (result, Some(crate::share::mode(self, result)))
             }
             Host::Flatten
             | Host::Array
             | Host::Concat
             | Host::Suffix
-            | Host::Private
             | Host::Sublist
             | Host::Sort
             | Host::SortNumbers => (result, None),
@@ -497,7 +500,7 @@ routines! {
     Concat(LIST, LIST) -> LIST,
     Suffix(LIST, INDEX) -> LIST,
     Swap(LIST, INDEX, INDEX) -> LIST,
-    Append(LIST) -> LIST,
+    Append(LIST, INDEX) -> LIST,
     RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
     Flat,
