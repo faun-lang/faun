@@ -2,13 +2,12 @@ Row = {count: Nat, delta: Int}
 
 read(row) -> row.delta
 
-natural : Nat -> Nat
-natural(n) -> read({count: n, delta: 3}) - n
-
+# Numerals in a record take the types that its declaration gives its fields.
 signed : Nat -> Int
 signed(n) -> read({count: n, delta: 3}) - Int.of_nat(n)
 
 main!(host) -> (
-  host.println!("${natural(5)} ${signed(5)}")
+  row = {count: 1, delta: 3}
+  host.println!("${signed(5)} ${row.count - 5} ${row.delta - 5}")
   host.exit!(0)
 )

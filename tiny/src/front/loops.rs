@@ -1,7 +1,7 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value, boxed::untyped};
 use crate::check::{
-    BOOL, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS, OPEN,
+    BOOL, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS,
     RANGE, RECORD, RECORDS, ROWS, TEXT, TEXTS, TRY_NAT, Ty, Types, U8, U16, U32, U64, integer,
     payload, scalar, variable,
 };
@@ -45,8 +45,8 @@ impl Front<'_, '_> {
     /// The types of a record's fields.
     fn field_types(&mut self, t: Ty) -> Option<Vec<Ty>> {
         let layout = self.types.layout(t);
-        let fields = self.fields(layout)?.iter().enumerate();
-        Some(fields.map(|(i, f)| self.field_type(t, i, f.1)).collect())
+        let fields = self.fields(layout)?.iter();
+        Some(fields.map(|f| f.1).collect())
     }
 
     /// Read an item of a known type.
@@ -142,28 +142,10 @@ impl Front<'_, '_> {
     /// Give a value the type that a function takes, or decide it if the function
     /// takes any.
     pub(super) fn settle(&mut self, t: Ty, expected: Ty) -> Option<Ty> {
-        let t = self.types.root(t);
-        if self.types.has_arguments(t) {
-            if expected != NUM {
-                self.types.unify(t, expected)?;
-            }
-            return self.types.fix(t);
-        }
-        // Without a signature, a record keeps its inferred field types.
-        if expected == NUM || !Types::is_open(t) {
-            return Some(t);
-        }
-        if matches!(expected, RECORD..=END_RECORD) || Types::is_open(expected) {
+        if expected != NUM && Types::is_open(self.types.root(t)) {
             self.types.unify(t, expected)?;
-        } else {
-            self.types.declared(t);
         }
-        Some(self.types.layout(t))
-    }
-
-    /// Whether something can still decide the type of the numerals in a value.
-    pub(super) const fn open(t: Ty) -> bool {
-        t >= OPEN
+        self.types.fix(t)
     }
 
     /// The type of the items after including `x`.

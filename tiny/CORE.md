@@ -759,7 +759,8 @@ can be decided by a later callee. In [late_integer.fn](tests/programs/basics/lat
 functions the checker waits for the queue to empty before defaulting to
 `Nat`. Constant initializers settle their dependencies immediately.
 With `Shape = {count: Nat, delta: Int}` declared, the record
-`{count: 0, delta: 0}` only becomes a `Shape` when it is used as one.
+`{count: 0, delta: 0}` is a `Shape` from the start, so its `delta` is an `Int`.
+Stock Faun waits until something uses the record as a `Shape`.
 
 The type variable of a numeral keeps the smallest word that can hold it.
 For `n = 300`, a later call can use `n` as a `U16`. Passing it as a `U8`

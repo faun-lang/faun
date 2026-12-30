@@ -105,14 +105,6 @@ impl Front<'_, '_> {
         if t >= LISTS {
             (value, t) = self.another(value, t);
         }
-        if Self::open(t) && !self.types.has_arguments(t) {
-            let (file, d) = self.definition(def);
-            let expected = match file.signature(d).map(|s| s.args[i]) {
-                Some(Type::Data(t)) => t.into(),
-                _ => NUM,
-            };
-            t = self.settle(t, expected)?;
-        }
         self.inputs.push(value);
         Some(Arg::Data(t))
     }
