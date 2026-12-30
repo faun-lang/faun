@@ -1,0 +1,130 @@
+# The Distinguished Encoding Rules of ASN.1 (X.690), in which certificates are written.
+
+import number {from_bytes}
+
+export {Element, elements, only, optional, natural, bits, timestamp}
+
+# A tag, what it contains, and both together with the size between them.
+Element = {tag: U8, contents: List(U8), whole: List(U8)}
+
+# Returns the elements that follow each other in the bytes.
+elements : List(U8) -> Result(List(Element), [Malformed])
+elements(bytes) -> read_elements(bytes, [])
+expect elements([5, 0, 2, 1, 7]) == Ok([
+  {tag: 5, contents: [], whole: [5, 0]}, {tag: 2, contents: [7], whole: [2, 1, 7]}
+])
+expect elements([2, 2, 7]) == Error(Malformed)
+
+# A size below 128 must be one byte, and a longer one may not start with a zero.
+expect elements([4, 0x81, 1, 7]) == Error(Malformed)
+expect elements([4, 0x82, 0, 200, *List.repeat(7, 200)]) == Error(Malformed)
+expect elements([4, 0x81, 200, *List.repeat(7, 200)]).is_ok()
+expect elements([4, 0x80, 0, 0]) == Error(Malformed)
+expect elements([0x1f, 0x81, 1, 0]) == Error(Malformed)
+
+read_elements : (List(U8), List(Element)) -> Result(List(Element), [Malformed])
+read_elements([], read) -> Ok(read)
+read_elements(bytes, read) -> (
+  (element, rest) = first_element(bytes)?
+  read_elements(rest, read.append(element))
+)
+
+first_element : List(U8) -> Result((Element, List(U8)), [Malformed])
+first_element(bytes) -> (
+  bytes is [tag, first, *_] else return Error(Malformed)
+  # A tag number above 30 takes more bytes, and no certificate has one.
+  if (tag & 0x1f) == 0x1f return Error(Malformed)
+  more = if first < 0x80 then 0 else first.to_nat() - 0x80
+  written = bytes.slice(2, more)
+  size = if first < 0x80 then first.to_nat() else from_bytes(written)
+  if first >= 0x80 & (more == 0 | more > 3 | size < 0x80 | written.first() == Ok(0))
+    return Error(Malformed)
+  start = 2 + more
+  if bytes.size() < start + size return Error(Malformed)
+  Ok((
+    {tag, contents: bytes.slice(start, size), whole: bytes.keep(start + size)},
+    bytes.drop(start + size),
+  ))
+)
+
+# Returns the contents of the only element, which has the tag.
+only : (List(U8), U8) -> Result(List(U8), [Malformed])
+only(bytes, tag) -> elements(bytes)? is (
+  [{tag: ==tag, contents, *}] then Ok(contents)
+  _ then Error(Malformed)
+)
+
+# Returns the first element's contents if it has the tag, or else the default, and the
+# elements after it.
+optional : (List(Element), U8, List(U8)) -> (List(U8), List(Element))
+optional([{tag: found, contents, *}, *rest], tag, _) if found == tag then (contents, rest)
+optional(others, _, default) -> (default, others)
+
+# Returns the number that an INTEGER contains, unless it is negative.
+natural : List(U8) -> Result(Nat, [Malformed])
+natural([first, second, *_]) if first == 0 & second < 0x80 then Error(Malformed)
+natural([first, *rest]) if first < 0x80 then Ok(from_bytes([first, *rest]))
+natural(_) -> Error(Malformed)
+expect natural([0, 200]) == Ok(200)
+expect natural([200]) == Error(Malformed)
+expect natural([0, 100]) == Error(Malformed)
+
+# Returns the bytes of a BIT STRING, and how many of its last bits are not part of it.
+bits : List(U8) -> Result((List(U8), Nat), [Malformed])
+bits([unused, *bytes]) if unused < 8 & (unused == 0 | !bytes.is_empty()) then
+  Ok((bytes, unused.to_nat()))
+bits(_) -> Error(Malformed)
+
+# Returns the moment that a UTCTime or a GeneralizedTime says, to the second and in UTC,
+# as certificates must.
+timestamp : Element -> Result(Timestamp, [Malformed])
+timestamp({tag: 0x17, contents, *}) if contents.size() == 13 then (
+  year = digits(contents.keep(2))?
+  moment((if year < 50 then 2000 else 1900) + year, contents.drop(2))
+)
+timestamp({tag: 0x18, contents, *}) if contents.size() == 15 then
+  moment(digits(contents.keep(4))?, contents.drop(4))
+timestamp(_) -> Error(Malformed)
+expect timestamp(time_element(0x17, "500101000000Z"))
+  == Ok(Timestamp.of_unix_seconds(-631152000))
+expect timestamp(time_element(0x17, "491231235959Z"))
+  == Ok(Timestamp.of_unix_seconds(2524607999))
+expect timestamp(time_element(0x18, "20240229120000Z"))
+  == Ok(Timestamp.of_unix_seconds(1709208000))
+expect timestamp(time_element(0x18, "20230229120000Z")) == Error(Malformed)
+expect timestamp(time_element(0x18, "202402291200+1Z")) == Error(Malformed)
+
+time_element : (U8, Str) -> Element
+time_element(tag, text) -> {tag, contents: text.to_utf8(), whole: []}
+
+digits : List(U8) -> Result(Nat, [Malformed])
+digits(bytes) -> if bytes.all(.is_ascii_digit()) then
+    Nat.from_utf8(bytes).set_error(Malformed)
+  else Error(Malformed)
+
+moment : (Nat, List(U8)) -> Result(Timestamp, [Malformed])
+moment(year, [a, b, c, d, e, f, g, h, i, j, 'Z']) -> (
+  [[a, b], [c, d], [e, f], [g, h], [i, j]].try_map(digits)? is
+    [month, day, hour, minute, second] else return Error(Malformed)
+  1 <= month & month <= 12 & 1 <= day & day <= days_in(year, month)
+    else return Error(Malformed)
+  hour < 24 & minute < 60 & second < 60 else return Error(Malformed)
+  days = days_before(year)
+    + List.range(month - 1).map(|before| days_in(year, before + 1)).sum()
+    + day - 1
+  seconds = ((days * 24 + hour) * 60 + minute) * 60 + second
+  Ok(Timestamp.of_unix_seconds(seconds.to_int() - days_before(1970).to_int() * 86400))
+)
+moment(_, _) -> Error(Malformed)
+
+days_in : (Nat, Nat) -> Nat
+days_in(year, 2) -> if is_leap(year) then 29 else 28
+days_in(_, 4 | 6 | 9 | 11) -> 30
+days_in(_, _) -> 31
+
+is_leap : Nat -> Bool
+is_leap(year) -> year % 4 == 0 & (year % 100 != 0 | year % 400 == 0)
+
+# The days from the start of year 0.
+days_before : Nat -> Nat
+days_before(year) -> 365 * year + (year + 3) / 4 - (year + 99) / 100 + (year + 399) / 400

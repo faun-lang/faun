@@ -1,0 +1,31 @@
+# Naturals as the bytes and the remainders that public keys are made of.
+
+export {from_bytes, to_bytes, power_mod, bit_size}
+
+# The number that the bytes write, most significant first.
+from_bytes : List(U8) -> Nat
+from_bytes(bytes) -> bytes.fold(0, |number, byte| (number << 8) + byte.to_nat())
+expect from_bytes([1, 2]) == 258
+
+# The number modulo `256^size` as that many bytes, most significant first.
+to_bytes : (Nat, Nat) -> List(U8)
+to_bytes(number, size) ->
+  List.range(size).map(|at| U8.wrap(number >> (8 * (size - 1 - at))))
+expect to_bytes(258, 3) == [0, 1, 2]
+
+# The remainder of a power.
+power_mod : (Nat, Nat, Nat) -> Nat
+power_mod(_, 0, modulus) -> 1 % modulus
+power_mod(base, exponent, modulus) -> (
+  root = power_mod(base * base % modulus, exponent / 2, modulus)
+  if exponent % 2 == 1 then root * base % modulus else root
+)
+expect power_mod(3, 5, 7) == 5
+
+# How many bits the number has without leading zeros.
+bit_size : Nat -> Nat
+bit_size(0) -> 0
+bit_size(number) -> if number >= 2.pow(64) then 64 + bit_size(number >> 64)
+  else 64 - U64.wrap(number).leading_zeros()
+expect bit_size(255) == 8
+expect bit_size(2.pow(100)) == 101

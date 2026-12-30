@@ -1,0 +1,132 @@
+# AES (FIPS 197), a block at a time.
+
+export {RoundKeys, round_keys, encrypt_block}
+
+Block = (U32, U32, U32, U32)
+
+# The keys of each round, four words a round.
+RoundKeys = List(Block)
+
+# Returns the round keys of a key of 16 or 32 bytes.
+round_keys : List(U8) -> RoundKeys
+round_keys(key) -> (
+  words = words_of(key)
+  rounds = words.size() + 7
+  extended(words, words.size(), 4 * rounds, 1).blocks(4).complete.map(|round| round is (
+    [a, b, c, d] then (a, b, c, d)
+    _ then (0, 0, 0, 0)
+  ))
+)
+
+words_of : List(U8) -> List(U32)
+words_of(bytes) -> bytes.blocks(4).complete.map(|word| word is (
+  [a, b, c, d] then U32.of_be_bytes(a, b, c, d)
+  _ then 0
+))
+
+extended : (List(U32), Nat, Nat, U8) -> List(U32)
+extended(words, _, count, _) if words.size() >= count then words
+extended(words, step, count, constant) -> (
+  last = words.get(words.size() - 1).ok_or(0)
+  before = words.get(words.size() - step).ok_or(0)
+  at = words.size() % step
+  if at == 0 then extended(
+    words.append(
+      before ^ substituted(last.rotate_left(8)) ^ U32.of_be_bytes(constant, 0, 0, 0)
+    ),
+    step,
+    count,
+    doubled(constant),
+  )
+  if step == 8 & at == 4 then
+    extended(words.append(before ^ substituted(last)), step, count, constant)
+  else extended(words.append(before ^ last), step, count, constant)
+)
+
+# Returns the block encrypted under the round keys.
+encrypt_block : (RoundKeys, Block) -> Block
+encrypt_block([first, *rest], block) -> rounds(rest, added(block, first))
+encrypt_block([], block) -> block
+
+rounds : (RoundKeys, Block) -> Block
+rounds([], block) -> block
+rounds([last], (a, b, c, d)) -> added(
+  (
+    shifted_row(a, b, c, d),
+    shifted_row(b, c, d, a),
+    shifted_row(c, d, a, b),
+    shifted_row(d, a, b, c),
+  ),
+  last,
+)
+rounds([key, *rest], (a, b, c, d)) -> rounds(rest, added(
+  (mixed(a, b, c, d), mixed(b, c, d, a), mixed(c, d, a, b), mixed(d, a, b, c)), key
+))
+
+added : (Block, Block) -> Block
+added((a, b, c, d), (e, f, g, h)) -> (a ^ e, b ^ f, c ^ g, d ^ h)
+
+# A column after the steps SubBytes, ShiftRows and MixColumns.
+mixed : (U32, U32, U32, U32) -> U32
+mixed(a, b, c, d) -> column(a >> 24)
+  ^ column((b >> 16) & 0xff).rotate_right(8)
+  ^ column((c >> 8) & 0xff).rotate_right(16)
+  ^ column(d & 0xff).rotate_right(24)
+
+column : U32 -> U32
+column(byte) -> columns.get(byte.to_nat()).ok_or(0)
+
+# A column after SubBytes and ShiftRows alone, as the last round has it.
+shifted_row : (U32, U32, U32, U32) -> U32
+shifted_row(a, b, c, d) -> (
+  (first, _, _, _) = a.to_be_bytes()
+  (_, second, _, _) = b.to_be_bytes()
+  (_, _, third, _) = c.to_be_bytes()
+  (_, _, _, fourth) = d.to_be_bytes()
+  substituted(U32.of_be_bytes(first, second, third, fourth))
+)
+
+substituted : U32 -> U32
+substituted(word) -> (
+  (a, b, c, d) = word.to_be_bytes()
+  U32.of_be_bytes(substitute(a), substitute(b), substitute(c), substitute(d))
+)
+
+substitute : U8 -> U8
+substitute(byte) -> substitutes.get(byte.to_nat()).ok_or(0)
+
+# What MixColumns makes of a column whose first byte is each substitute.
+columns : List(U32)
+columns = substitutes.map(|byte|
+  U32.of_be_bytes(doubled(byte), byte, byte, doubled(byte) ^ byte)
+)
+
+substitutes : List(U8)
+substitutes = List.range(256).map(|byte| (
+  inverse = 254.times(1, |power| product(power, U8.wrap(byte), 0))
+  inverse
+    ^ inverse.rotate_left(1)
+    ^ inverse.rotate_left(2)
+    ^ inverse.rotate_left(3)
+    ^ inverse.rotate_left(4)
+    ^ 0x63
+))
+expect substitutes.keep(4) == [0x63, 0x7c, 0x77, 0x7b]
+
+# The product of two bytes as polynomials modulo x^8 + x^4 + x^3 + x + 1.
+product : (U8, U8, U8) -> U8
+product(_, 0, sum) -> sum
+product(a, b, sum) ->
+  product(doubled(a), b >> 1, if (b & 1) == 1 then sum ^ a else sum)
+
+doubled : U8 -> U8
+doubled(byte) -> if byte >= 0x80 then (byte << 1) ^ 0x1b else byte << 1
+
+# FIPS 197's examples in appendix C.
+plain : Block
+plain = (0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff)
+
+expect encrypt_block(round_keys(List.range(16).map(U8.wrap)), plain)
+  == (0x69c4e0d8, 0x6a7b0430, 0xd8cdb780, 0x70b4c55a)
+expect encrypt_block(round_keys(List.range(32).map(U8.wrap)), plain)
+  == (0x8ea2b7ca, 0x516745bf, 0xeafc4990, 0x4b496089)

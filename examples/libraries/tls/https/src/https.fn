@@ -1,0 +1,92 @@
+# HTTP over TLS, for a client.
+
+package {
+  uses: {
+    http: "../../../http/src/http",
+    tls: "../../src/tls",
+  },
+}
+
+import faun.host {Host, Address, TcpStream}
+import http {
+  ClientSettings,
+  Request,
+  Response,
+  ResponseFailure,
+  default_client_settings,
+  exchange!,
+}
+import tls {Failure, ServerName, Trust, with_tls!}
+
+export {fetch!, fetch_with!, Server, FetchError}
+
+# Where a server is, the name that its certificate has to have, such as `"example.org"`,
+# and the authorities that may vouch for it.
+Server = {address: Address, name: Str, trust: Trust}
+
+# Why a request has no response. `Failed` says that the server did not prove who it is, or
+# that what came is not what it sent.
+FetchError = [
+  InvalidName,
+  InvalidTarget,
+  InvalidHeader(Str),
+  Failed(Failure),
+  Malformed(ResponseFailure),
+  NoEntropy,
+  Refused,
+  Unreachable,
+  Denied,
+  TooManyOpen,
+  TimedOut,
+  Reset,
+  BrokenPipe,
+  Stalled,
+  Stopped,
+  Other(Nat),
+]
+
+# Connects to a server, has it prove who it is, sends a request and returns the response
+# with its whole body. The connection is closed after that.
+#
+# Fails with `Error(TimedOut)` where all of this takes longer than thirty seconds.
+fetch! : (Host, Server, Request) => Result(Response, FetchError)
+fetch!(host, server, request) ->
+  fetch_with!(host, server, default_client_settings, request)
+
+# Fetches as `fetch!` does, with other settings.
+fetch_with! : (Host, Server, ClientSettings, Request) => Result(Response, FetchError)
+fetch_with!(host, server, settings, request) -> (
+  name = ServerName.from_str(server.name).set_error(InvalidName)?
+  host.monotonic_clock.within!(settings.within, |_| (
+    stream = host.connections.open!(server.address, settings.within)?
+    fetched = fetch_over!(host, stream, server, name, settings, request)
+    _ = stream.close!()
+    fetched
+  ))
+)
+
+fetch_over! : (Host, TcpStream, Server, ServerName, ClientSettings, Request) =>
+  Result(Response, FetchError)
+fetch_over!(host, stream, {address, name: text, trust}, name, settings, request) -> (
+  # An IPv6 address is in brackets there.
+  bracketed = if text.split_once(":").is_ok() then "[${text}]" else text
+  named =
+    if address.port == 443 then bracketed else "${bracketed}:${address.port}"
+  exchanged = with_tls!(host, stream, {name, trust, protocols: ["http/1.1"]}, |tls|
+    exchange!(
+      named,
+      settings.limits,
+      request,
+      |pieces| tls.write_pieces!(stream, pieces),
+      |_| tls.read_some!(stream, 65536),
+    )
+  )?
+  exchanged is (
+    Error(Reading(error)) then Error(error)?
+    Error(Writing(error)) then Error(error)?
+    Error(InvalidTarget) then Error(InvalidTarget)
+    Error(InvalidHeader(header)) then Error(InvalidHeader(header))
+    Error(Malformed(failure)) then Error(Malformed(failure))
+    Ok(response) then Ok(response)
+  )
+)

@@ -1,0 +1,108 @@
+# The names that servers are known by.
+
+import faun {Ip.*}
+
+export {ServerName.*, name_text, is_named, Pattern.*, is_beneath}
+
+# A server's name, as its certificate has to have it. DNS names are in lower case.
+ServerName : [DnsName(Str), Address(Ip)].(
+  equals : (ServerName, ServerName) -> Bool
+  inspect : ServerName -> Str
+
+  # Returns the name that a text such as `example.org` or `127.0.0.1` writes. A dot at the
+  # end of a DNS name is left out. A name in another script must be in its ASCII form.
+  from_str : Str -> Result(ServerName, [Malformed])
+  from_str(text) -> (
+    if Ip.from_str(text) is Ok(ip) return Ok(Address(ip))
+    name = Str.from_ascii(text.drop_suffix(".").to_utf8().map(.to_ascii_lower()))
+      .set_error(Malformed)?
+    labels = name.split(".")
+    name.size() <= 253 & labels.all(is_label) else return Error(Malformed)
+    # A name that ends in a number is an address that is not written as one.
+    if labels.last().ok_or("").to_utf8().all(.is_ascii_digit()) return Error(Malformed)
+    Ok(DnsName(name))
+  )
+  expect ServerName.from_str("Example.org.") == Ok(DnsName("example.org"))
+  expect ServerName.from_str("::1") == Ok(Address(V6(0, 1)))
+  expect ServerName.from_str("a..b") == Error(Malformed)
+)
+expect ["", ".", "a b", "*.a.b", "127.0.0.256", "-", "a\n"].all(|text|
+  ServerName.from_str(text) == Error(Malformed)
+)
+
+is_label : Str -> Bool
+is_label(label) -> (
+  bytes = label.to_utf8()
+  0 < bytes.size() & bytes.size() < 64
+    & bytes.all(|byte| byte.is_ascii_alphanumeric() | byte == '-' | byte == '_')
+    & bytes.first() != Ok('-')
+    & bytes.last() != Ok('-')
+)
+
+# The name as `ServerName.from_str` reads it.
+name_text : ServerName -> Str
+name_text(DnsName(name)) -> name
+name_text(Address(ip)) -> ip.to_text()
+
+# A name in a certificate, or what a certificate says of the names it may be used for: the
+# DNS names that end so, or the addresses that have the same bits where the second is 1.
+Pattern : [Dns(Str), Exactly(Ip), Network(List(U8), List(U8))].(
+  equals : (Pattern, Pattern) -> Bool
+  inspect : Pattern -> Str
+)
+
+# Returns whether a certificate with this name is one for the server. A `*` stands for
+# one whole label, the first, and at least two others follow it.
+is_named : (Pattern, ServerName) -> Bool
+is_named(Exactly(ip), Address(address)) -> ip == address
+is_named(Dns(pattern), DnsName(name)) -> pattern == name
+  | (
+    pattern.starts_with("*.")
+      & pattern.drop_prefix("*.").split(".").size() >= 2
+      & name.split_once(".").map(.after) == Ok(pattern.drop_prefix("*."))
+  )
+is_named(_, _) -> False
+expect is_named(Dns("example.org"), DnsName("example.org"))
+expect is_named(Dns("*.example.org"), DnsName("www.example.org"))
+expect !is_named(Dns("*.example.org"), DnsName("a.www.example.org"))
+expect !is_named(Dns("*.example.org"), DnsName("example.org"))
+expect !is_named(Dns("*.org"), DnsName("example.org"))
+expect !is_named(Dns("w*.example.org"), DnsName("www.example.org"))
+expect !is_named(Dns("127.0.0.1"), Address(Ip.loopback))
+
+# Returns whether the name is among those that the pattern describes, or `Error(OtherKind)`
+# where the pattern says nothing about names of this kind.
+is_beneath : (ServerName, Pattern) -> Result(Bool, [OtherKind])
+is_beneath(DnsName(name), Dns(end)) -> (
+  suffix = end.drop_prefix(".")
+  Ok(suffix.is_empty()
+    | name.ends_with(".${suffix}")
+    | (name == suffix & !end.starts_with(".")))
+)
+is_beneath(Address(ip), Network(base, mask)) -> (
+  bytes = ip_bytes(ip)
+  Ok(bytes.size() == base.size() & bytes.zip(mask).zip(base).all(|((byte, bit), other)|
+    (byte & bit) == (other & bit)
+  ))
+)
+is_beneath(_, _) -> Error(OtherKind)
+expect is_beneath(DnsName("a.example.org"), Dns("example.org")) == Ok(True)
+expect is_beneath(DnsName("example.org"), Dns("example.org")) == Ok(True)
+expect is_beneath(DnsName("example.org"), Dns(".example.org")) == Ok(False)
+expect is_beneath(DnsName("badexample.org"), Dns("example.org")) == Ok(False)
+expect is_beneath(DnsName("a.b"), Dns("")) == Ok(True)
+expect is_beneath(Address(Ip.loopback), Network([127, 9, 9, 9], [255, 0, 0, 0]))
+  == Ok(True)
+expect is_beneath(Address(Ip.loopback), Network([10, 0, 0, 0], [255, 0, 0, 0]))
+  == Ok(False)
+expect is_beneath(Address(Ip.loopback), Dns("a.b")) == Error(OtherKind)
+
+ip_bytes : Ip -> List(U8)
+ip_bytes(V4(word)) -> (
+  (a, b, c, d) = word.to_be_bytes()
+  [a, b, c, d]
+)
+ip_bytes(V6(high, low)) -> [high, low].flat_map(|word| (
+  (a, b, c, d, e, f, g, h) = word.to_be_bytes()
+  [a, b, c, d, e, f, g, h]
+))

@@ -1,0 +1,128 @@
+# ChaCha20 and Poly1305 (RFC 8439).
+
+export {ChaChaKey}
+
+ChaChaKey : [ChaChaKey(List(U32))].(
+  # Returns the key of 32 bytes.
+  of_bytes : List(U8) -> ChaChaKey
+  of_bytes(bytes) -> ChaChaKey(words_of(bytes))
+
+  # Returns the bytes encrypted, or encrypted bytes as they were.
+  apply : (ChaChaKey, List(U8), List(U8)) -> List(U8)
+  apply(key, nonce, bytes) -> (
+    {complete, remainder} = bytes.blocks(64)
+    complete.append(remainder).with_index().flat_map(|(at, block)|
+      block.zip(mask(key, nonce, U32.wrap(at) + 1)).map(|(byte, other)| byte ^ other)
+    )
+  )
+
+  # Returns the 16 bytes that authenticate the encrypted bytes and the additional ones.
+  tag : (ChaChaKey, List(U8), List(U8), List(U8)) -> List(U8)
+  tag(key, nonce, additional, encrypted) -> (
+    (multiplier, last) = mask(key, nonce, 0).keep(32).split_at(16)
+    r = number(multiplier) & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    sizes = [additional.size(), encrypted.size()].flat_map(|size| bytes_of(size, 8))
+    sum = [filled(additional), filled(encrypted), sizes]
+      .flatten()
+      .blocks(16)
+      .complete
+      .fold(0, |sum, block| (sum + number(block) + 2.pow(128)) * r % poly1305_prime)
+    bytes_of(sum + number(last), 16)
+  )
+)
+
+poly1305_prime : Nat
+poly1305_prime = 2.pow(130) - 5
+
+# The bytes with zeros after them to a multiple of 16.
+filled : List(U8) -> List(U8)
+filled(bytes) -> bytes.concat(List.repeat(0, (16 - bytes.size() % 16) % 16))
+
+# A number of 16 bytes, least significant first.
+number : List(U8) -> Nat
+number([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]) ->
+  U64.of_le_bytes(a, b, c, d, e, f, g, h).to_nat()
+    + (U64.of_le_bytes(i, j, k, l, m, n, o, p).to_nat() << 64)
+number(_) -> 0
+
+bytes_of : (Nat, Nat) -> List(U8)
+bytes_of(number, size) -> List.range(size).map(|at| U8.wrap(number >> (8 * at)))
+
+words_of : List(U8) -> List(U32)
+words_of(bytes) -> bytes.blocks(4).complete.map(|word| word is (
+  [a, b, c, d] then U32.of_le_bytes(a, b, c, d)
+  _ then 0
+))
+
+# The bytes that hide a block.
+mask : (ChaChaKey, List(U8), U32) -> List(U8)
+mask(ChaChaKey(key), nonce, count) -> [
+  0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, *key, count, *words_of(nonce)
+] is (
+  [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] then (
+    start = State(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
+    10.times(start, State.mix).add(start).to_bytes()
+  )
+  _ then []
+)
+
+State : [
+  State(U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32, U32)
+].(
+  # A round over the columns and one over the diagonals.
+  mix : State -> State
+  mix(State(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)) -> (
+    (a, e, i, m) = quarter(a, e, i, m)
+    (b, f, j, n) = quarter(b, f, j, n)
+    (c, g, k, o) = quarter(c, g, k, o)
+    (d, h, l, p) = quarter(d, h, l, p)
+    (a, f, k, p) = quarter(a, f, k, p)
+    (b, g, l, m) = quarter(b, g, l, m)
+    (c, h, i, n) = quarter(c, h, i, n)
+    (d, e, j, o) = quarter(d, e, j, o)
+    State(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)
+  )
+
+  add : (State, State) -> State
+  add(
+    State(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p),
+    State(a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, n2, o2, p2),
+  ) -> State(
+    a + a2,
+    b + b2,
+    c + c2,
+    d + d2,
+    e + e2,
+    f + f2,
+    g + g2,
+    h + h2,
+    i + i2,
+    j + j2,
+    k + k2,
+    l + l2,
+    m + m2,
+    n + n2,
+    o + o2,
+    p + p2,
+  )
+
+  to_bytes : State -> List(U8)
+  to_bytes(State(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)) ->
+    [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p].flat_map(|word| (
+      (w, x, y, z) = word.to_le_bytes()
+      [w, x, y, z]
+    ))
+)
+
+quarter : (U32, U32, U32, U32) -> (U32, U32, U32, U32)
+quarter(a, b, c, d) -> (
+  a = a + b
+  d = (d ^ a).rotate_left(16)
+  c = c + d
+  b = (b ^ c).rotate_left(12)
+  a = a + b
+  d = (d ^ a).rotate_left(8)
+  c = c + d
+  b = (b ^ c).rotate_left(7)
+  (a, b, c, d)
+)

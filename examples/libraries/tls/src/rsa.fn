@@ -1,0 +1,134 @@
+# RSA signatures (RFC 8017), checked and not made.
+
+import hash {Hash.*}
+import number {from_bytes, to_bytes, power_mod, bit_size}
+
+export {RsaKey, Padding.*}
+
+# How a signature encodes its digest: `Pkcs1` in certificates, and `Pss` in TLS 1.3 and in
+# some certificates, with a salt of the digest's size.
+Padding : [Pkcs1, Pss].(
+  equals : (Padding, Padding) -> Bool
+  inspect : Padding -> Str
+)
+
+RsaKey : {modulus: Nat, exponent: Nat}.(
+  # Returns the key, unless it is shorter than 2048 bits, which is too weak, or longer than
+  # 8192, which takes long to compute with.
+  from_numbers : {modulus: Nat, exponent: Nat} -> Result(RsaKey, [InvalidKey])
+  from_numbers({modulus, exponent}) -> (
+    bits = bit_size(modulus)
+    2048 <= bits & bits <= 8192 & modulus % 2 == 1 else return Error(InvalidKey)
+    3 <= exponent & exponent < 2.pow(33) & exponent % 2 == 1
+      else return Error(InvalidKey)
+    Ok(RsaKey({modulus, exponent}))
+  )
+
+  # Returns whether the bytes are a signature of the digest.
+  is_signed : (RsaKey, Padding, Hash, List(U8), List(U8)) -> Bool
+  is_signed(RsaKey({modulus, exponent}), padding, hash, digest, signature) -> (
+    bits = bit_size(modulus)
+    size = (bits + 7) / 8
+    number = from_bytes(signature)
+    signature.size() == size & number < modulus else return False
+    opened = power_mod(number, exponent, modulus)
+    padding is (
+      Pkcs1 then to_bytes(opened, size) == pkcs1(hash, digest, size)
+      Pss then opened < 2.pow(8 * ((bits + 6) / 8))
+        & is_pss(hash, digest, to_bytes(opened, (bits + 6) / 8), bits - 1)
+    )
+  )
+
+  equals : (RsaKey, RsaKey) -> Bool
+  inspect : RsaKey -> Str
+)
+
+# The only bytes that a signature with the padding `Pkcs1` may contain.
+pkcs1 : (Hash, List(U8), Nat) -> List(U8)
+pkcs1(hash, digest, size) -> (
+  named = [
+    0x30, 0x31 + U8.wrap(digest.size() - 32), 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48,
+    0x01, 0x65, 0x03, 0x04, 0x02, hash_number(hash), 0x05, 0x00, 0x04,
+    U8.wrap(digest.size()), *digest,
+  ]
+  [0, 1, *List.repeat(0xff, size - named.size() - 3), 0, *named]
+)
+
+hash_number : Hash -> U8
+hash_number(Sha256) -> 1
+hash_number(Sha384) -> 2
+hash_number(Sha512) -> 3
+
+is_pss : (Hash, List(U8), List(U8), Nat) -> Bool
+is_pss(hash, digest, encoded, bits) -> (
+  size = hash.size()
+  encoded.size() >= 2 * size + 2 & encoded.last() == Ok(0xbc) else return False
+  (masked, rest) = encoded.split_at(encoded.size() - size - 1)
+  seed = rest.keep(size)
+  # The bits above the modulus's.
+  unused = 8 * encoded.size() - bits
+  masked.get(0).ok_or(0) >> (8 - unused) == 0 else return False
+  block = masked.zip(stretched(hash, seed, masked.size()))
+    .map(|(byte, mask)| byte ^ mask)
+    .update(0, |byte| (byte << unused) >> unused)
+  (filling, salt) = block.split_at(block.size() - size)
+  filling == [*List.repeat(0, filling.size() - 1), 1]
+    & hash.digest([*List.repeat(0, 8), *digest, *salt]) == seed
+)
+
+# As many bytes as asked, which the seed decides (MGF1).
+stretched : (Hash, List(U8), Nat) -> List(U8)
+stretched(hash, seed, size) -> List.range(size / hash.size() + 1)
+  .flat_map(|count| hash.digest(seed.concat(to_bytes(count, 4))))
+  .keep(size)
+
+# Another program's signatures, with a modulus of 2048 bits and one of 2049, whose PSS
+# encoding is a byte shorter than it.
+modulus_2048 : Nat
+modulus_2048 = 0x989967aafba02be32e92d6d1c4ab3975a7c3b5711a939e6d8ccdec2ad169a5dc3a6a0538146d067951c166a88bab86576293e560f3e054fef9d48aeb99527de592a0ae6669d3b23f0f6e86f744d2f5df880100955494f5c255b7a9b62a9e2e862ef43331ea96a50aefc00986ddf87b3afbce8f52b407b23c77b73784d954ed0648b9cc2aa5f1c723aecee824041fb6436d2b3a4eefb3322dcd5d05bcee90dee223127ffaf3fb4fcd90d2e57809861dcb6271873787e33d90a29f3810e9c3ee6d8bd1d9b4bebc4a747ba5858ba15f43d9e55bbe8a713671952b97449e8ee787aff79a2079d3cdec28c2e1c785fcc3254b8fbe0c9961fd9318e3e815ebf5c95793
+
+expect signs(modulus_2048, Pkcs1, Sha256,
+  0x15394d727a900fb67b42e1d766b208854ef7e17e3fccbec5de2be86e5fc72bc219eb7f60e6a9d197990c849c565de6d579577b9c228c44d08c5696f1f3a6e78b93ea2a1d009c5cbc3d2b81a80e6afccec941370c44e5e47d340512b09c5d0f196142cac2aaa96ecb39ca42a62e5d7052c8f664a658fb7946b7d37d9981789a0b6ff55a615ffa38e0ef6eadc66802d9e2c8c33895a15422231489daeb08b6821ac78d48a95d88c1e744c52ef2f7f65a3878de799d6386586d239f323cb1d6428dece5b5835b3474173354f584b0f4496bc6424c042c23cda051921902448425276d7ef170533932d8d19dfb8aafb14abf6e83db785a0a097021efd82c19ea0a63
+)
+expect signs(modulus_2048, Pss, Sha256,
+  0x257fd3f7725582cf0250cc6076b527a3ed096b0a3d7e5256cca7bde545d59c2c39a6b22aa519cde9ffb8d2f9154f18fc6407f76d00c42c7dea80989b1e6006ab69049921a39451b5290ef95a2365076d6909a87860ec123aadab28af3cfbedc1ba3ad50568704da74f5441d5aada04900c18740802326182bed9026be0e9c6e1622360938ae5397c420dd216af699e14638216c8e0cccf75809931c5da439da98e772366ebe704c371a9783b747149920061918763219d0e1918665cdaec8c62f84e72648c7b1a14c7e442586944381941f41bf0f90d93f21dddc25dc3ae1fc68478efb1bf3dad0e03d20abbda491a10e4d2ee2492785e6764b56fe59a4b6dfb
+)
+expect signs(modulus_2048, Pkcs1, Sha384,
+  0x77bc453d7d5db46bc4be1d9272ba95e44624615d8d98485ff3b5f30f0b680820417fdb3cd299eb4c9d215129c8bd90f93ab55100d2b2ef0a96579c0437b5d251ad32add3b06bcbd3ed62edcc28ca7fb641939f5c2cad5b394c22dfa44102d2060b6ee0094c492ab1da78472d1185679c3003d177540ac84d4618786890884bf01fc0dd519632662a255d9ee83b114da5fc199462011c633653a5672a1c8e5d4d02f11f8487e780e3a5b13abe73893f3c609b2aea3c03d4115f08bbeec0d38ce04d53280db2ed8b64a3796af67a011f085ca2bfdc3df182b9797876a4088534102efe1f865d52df819abb269171a7453404db770b8524338b54040ff85a7995db
+)
+expect signs(modulus_2048, Pss, Sha384,
+  0x205b0e7400d9c7f44dbd265357e65bce41a53151d6695e518fc75ecff68af634a79af954d8fd41a58410d1915112448fd22c93242bba3acb27d74609488b642393e6665dec145214835a2850bf03b5bb4fa61e2a3a7a208fc4413559b13c35d246e43c34b08c19f368a61012585de1b24c81834f8f718f4e6f71015de4e638c8a77f7b0262f1d2e5a77511fb2bcd06145da955829328a07393a966929bbd25b22557524f7cc8c97e3aefcec8c683eca83ddfac5eaff9901886cc565a33221ea6a404728f783aec1c166c6473b6a985305c4645fad0d3495d49924ad7d6d2e74b80398f8881bf3ac6a86b6395f3d88e6617a6627f6129f9c0903f167bbcd0f8f4
+)
+expect signs(modulus_2048, Pkcs1, Sha512,
+  0xd78442bcb405eac00b3c8d05f33d12e6a2a9261a6bc812ba459fa7d2899f6e8b851058b6ada2b6f179ee00b336aa7edcaad13345af4869917eede063ff6289bf25da2f4ab13bbad5376a46b10f4e28637948f4694e1ca684fb69c780d0bf76239345beebb3bdd1afa9795059403c3aba2ba99807e56d60ac17a5b57d66d40c8fc110d3b054ec6b6d06bd59eff5ad0d6f38888e274fd27de2593c25a56da1de4a428a2773608b94069dbc0db149923f3759bb9681e50fffbdfd20f4ed4f586294fb9dc7cd33ebd3114b3883ac6249b61a0d1c7b0aaba5a4db2151642e43857023ab37202ccb1a00bf96b7d37df9c7cbdf4cd2763af8b1f1170f47c6ba5d535ee
+)
+expect signs(modulus_2048, Pss, Sha512,
+  0x46fd2a92ad6f5f0846da0b5a929ad69ae89cdc92d3dbadbf54e7991a44e8c29bf400bf1664c781b814ac2fda0a1afcad6ec974ffbd5c8f61fb0d79ab355dc6a0ef28bac2035a9bc619f6cc6433de93c98f486eb7df0c8c6144c24ad6b2b23cfaa4ada612db77b046cdca45ef75143242fde87a0f8d4c57be6b281413ce478fd3c437b6a273e56b8e086d976896b92b4dc30ab61dfa8fcf19d7bf116f1c263ce4d5c4b692c4a7135adea771d2116cd572bb25acac6b11c2c426b218b06c6dc4238595e0eb4c04edce73979ec1221069105415fe12735842767349b9d8bed96e41b21f69db0ff4c098813c2185e75f241eb9e374d3059e8c5ce4db4aa4e7752d2c
+)
+
+modulus_2049 : Nat
+modulus_2049 = 0xbca6dace357ad2c6c05f710dd7eff0689439c22d9d2d9d44e231a8f1ae92eeff2ab3f60af9adb112087e3b5668787a7cb34c5151a7abba4a084796fdd6e5931f97616a3bb28c0ae1c5b75dc2e50a94d9f053800115c4ab44e25336494d31944ca96523dd4295baa523dc268a43db9750468dc0baffdeb3ba7bd8fe727772b8c8ce41ede3859487e29f4645f7d7122575f70558618e9d98ffeb4d86aa77c35a24214080d54a7529091d09af37bd98066642806edced67505624ab2a43c978e3347c0c26a24f2e7c85b8f28f75b71644789a2352523cca91a48123a67bacdf4768f2c622121bec8f73e8827e754bb3b245c5cb32418e256215a00eb543901c4be7
+
+expect signs(modulus_2049, Pkcs1, Sha256,
+  0x17cf68714915ebae0b3aeeac6c7c0a721c817980ec078b31fe4ff14e2a44c5370fec411c32a88eb8312baf3bf5ab80d5e98e12a8f450e365e05f91358941a37fc8c81d42b59a938933b07f4b193f3bc21cbcfdd8afffcb82e48e6d2842652c50535e88b8e5eda474016f1dd38dad386967c5354dfda88203e74d2f6a6346eb734f26bc74067aff0597d591e970e65b9f85e36ad03d4a6a1b263346826ef2ecc71135fd85f14f5bdac4f3949cc9890794b49d3a1d8ea88db5dfa116dd55fc982fbaadd7dfe52271a300cb526ec20d2f2a011baa192c477da7460e3db0afcf7f2f9ca6033a42808773b3e637928ec3b972d98dd8094f72ecc585c2e5b4e0447c1a
+)
+expect signs(modulus_2049, Pss, Sha256,
+  0x6b14e9047e438801c821a31d7db2477613df2df4b2323a299b083aaf19bc3354f921509aa7244d38a96efcf78547b075d77691a8c7f62f278992a74ec76556ce0ded6b14c7cba2b1f5d0ad598f3089b44f3fdaef76d7cc3986fa65fbf3b3d59a813a33ae828d878077572e989387655a847da84ce4fe21fd0a94b05b1219d79c9389b8d8d712a8d6ce14536f926d257dbece725345df62e00e6db11cc6ac4367e0d11580674c98814cdb8f434a232efbb6846e8b0fa19fb32cf897bdfe75860e0282f69c2d361819d98d8fc956a0db136e734d74f8ae81579cbd05cce7fb016c30509c4ad502fc5c65a37315c865e6be4ab413e62fe1551649c769b191431a1c
+)
+
+# The signature holds for its own message, and fails with any part of it changed.
+signs : (Nat, Padding, Hash, Nat) -> Bool
+signs(modulus, padding, hash, signature) -> (
+  RsaKey.from_numbers({modulus, exponent: 65537}) is Ok(key) else return False
+  digest = hash.digest("abc".to_utf8())
+  bytes = to_bytes(signature, (bit_size(modulus) + 7) / 8)
+  other = if padding == Pss then Pkcs1 else Pss
+  key.is_signed(padding, hash, digest, bytes)
+    & !key.is_signed(other, hash, digest, bytes)
+    & !key.is_signed(padding, hash, hash.digest("abd".to_utf8()), bytes)
+    & !key.is_signed(padding, hash, digest, bytes.update(99, |byte| byte ^ 1))
+    & !key.is_signed(padding, hash, digest, bytes.prepend(0))
+    & !key.is_signed(padding, hash, digest, [])
+)
+expect RsaKey.from_numbers({modulus: 2.pow(1024) + 1, exponent: 65537})
+  == Error(InvalidKey)

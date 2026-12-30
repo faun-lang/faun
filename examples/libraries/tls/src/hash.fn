@@ -1,0 +1,246 @@
+# The SHA-2 family (FIPS 180-4), HMAC (RFC 2104) and HKDF (RFC 5869), as TLS 1.3
+# uses them.
+
+export {Hash.*}
+
+# A hash function of TLS 1.3 and of certificates.
+Hash : [Sha256, Sha384, Sha512].(
+  equals : (Hash, Hash) -> Bool
+  inspect : Hash -> Str
+
+  # The number of bytes in a digest.
+  size : Hash -> Nat
+  size(Sha256) -> 32
+  size(Sha384) -> 48
+  size(Sha512) -> 64
+
+  # Returns the digest of the bytes.
+  digest : (Hash, List(U8)) -> List(U8)
+  digest(Sha256, bytes) -> blocks_of(bytes, 64).fold(start_256, compress_32)
+    .to_list()
+    .flat_map(bytes_of_32)
+  digest(Sha384, bytes) -> digest_64(start_384, bytes).keep(48)
+  digest(Sha512, bytes) -> digest_64(start_512, bytes)
+  expect Str.hex(Sha256.digest("abc".to_utf8()))
+    == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+  # Returns the code that authenticates the bytes under the key.
+  hmac : (Hash, List(U8), List(U8)) -> List(U8)
+  hmac(hash, key, bytes) -> (
+    block = if hash == Sha256 then 64 else 128
+    short = if key.size() > block then hash.digest(key) else key
+    padded = short.concat(List.repeat(0, block - short.size()))
+    inner = hash.digest(padded.map(|byte| byte ^ 0x36).concat(bytes))
+    hash.digest(padded.map(|byte| byte ^ 0x5c).concat(inner))
+  )
+  expect Str.hex(Sha256.hmac("Jefe".to_utf8(), "what do ya want for nothing?".to_utf8()))
+    == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+
+  # Returns a secret as strong as the input key, for `expand`.
+  extract : (Hash, List(U8), List(U8)) -> List(U8)
+  extract(hash, salt, key) -> hash.hmac(salt, key)
+
+  # Returns `size` bytes that the secret and the information decide.
+  expand : (Hash, List(U8), List(U8), Nat) -> List(U8)
+  expand(hash, secret, information, size) ->
+    expanded(hash, secret, information, size, [], [], 1)
+)
+
+expanded : (Hash, List(U8), List(U8), Nat, List(U8), List(U8), U8) -> List(U8)
+expanded(_, _, _, size, output, _, _) if output.size() >= size then output.keep(size)
+expanded(hash, secret, information, size, output, last, count) -> (
+  next = hash.hmac(secret, last.concat(information).append(count))
+  expanded(hash, secret, information, size, output.concat(next), next, count + 1)
+)
+
+# The message with a one bit, zeros and its size in bits after it, in blocks.
+blocks_of : (List(U8), Nat) -> List(List(U8))
+blocks_of(bytes, block) -> (
+  (a, b, c, d, e, f, g, h) = U64.wrap(bytes.size() * 8).to_be_bytes()
+  used = (bytes.size() + 9) % block
+  # The size of a long message has 16 bytes, of which the first 8 are always zero.
+  spare = if block == 128 then 8 else 0
+  zeros = (2 * block - used - spare) % block + spare
+  [*bytes, 0x80, *List.repeat(0, zeros), a, b, c, d, e, f, g, h].blocks(block).complete
+)
+expect blocks_of([], 64).size() == 1
+expect blocks_of(List.repeat('a', 55), 64).size() == 1
+expect blocks_of(List.repeat('a', 56), 64).size() == 2
+expect blocks_of(List.repeat('a', 111), 128).size() == 1
+expect blocks_of(List.repeat('a', 112), 128).size() == 2
+
+# The eight working words, a to h.
+State(w) : [State(w, w, w, w, w, w, w, w)].(
+  to_list : State(w) -> List(w)
+  to_list(State(a, b, c, d, e, f, g, h)) -> [a, b, c, d, e, f, g, h]
+
+  add : (State(w), State(w)) -> State(w) where w.add : (w, w) -> w
+  add(State(a, b, c, d, e, f, g, h), State(a2, b2, c2, d2, e2, f2, g2, h2)) ->
+    State(a + a2, b + b2, c + c2, d + d2, e + e2, f + f2, g + g2, h + h2)
+)
+
+# Moves every word on by one place. `first` is what is added to the new `a` alone, and
+# `both` what is added to it and to `e`.
+moved : (State(w), w, w) -> State(w) where w.add : (w, w) -> w
+moved(State(a, b, c, d, e, f, g, _), first, both) ->
+  State(first + both, a, b, c, d + both, e, f, g)
+
+chosen : (w, w, w) -> w
+  where w.and : (w, w) -> w & w.xor : (w, w) -> w & w.not : w -> w
+chosen(e, f, g) -> (e & f) ^ (!e & g)
+
+majority : (w, w, w) -> w where w.and : (w, w) -> w & w.xor : (w, w) -> w
+majority(a, b, c) -> (a & b) ^ (a & c) ^ (b & c)
+
+back : (List(w), Nat) -> w where w.zero : w
+back(words, count) -> words.get(words.size() - count).ok_or(w.zero)
+
+compress_32 : (State(U32), List(U8)) -> State(U32)
+compress_32(start, block) ->
+  start + schedule_32(words_32(block)).zip(constants_32).fold(start, round_32)
+
+round_32 : (State(U32), (U32, U32)) -> State(U32)
+round_32(state is State(a, b, c, _, e, f, g, h), (word, constant)) -> (
+  low = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)
+  high = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)
+  moved(state, high + majority(a, b, c), h + low + chosen(e, f, g) + constant + word)
+)
+
+schedule_32 : List(U32) -> List(U32)
+schedule_32(words) if words.size() >= 64 then words
+schedule_32(words) -> (
+  early = back(words, 15)
+  late = back(words, 2)
+  schedule_32(words.append(
+    back(words, 16)
+      + (early.rotate_right(7) ^ early.rotate_right(18) ^ (early >> 3))
+      + back(words, 7)
+      + (late.rotate_right(17) ^ late.rotate_right(19) ^ (late >> 10))
+  ))
+)
+
+words_32 : List(U8) -> List(U32)
+words_32([a, b, c, d, *rest]) -> [U32.of_be_bytes(a, b, c, d), *words_32(rest)]
+words_32(_) -> []
+
+bytes_of_32 : U32 -> List(U8)
+bytes_of_32(word) -> (
+  (a, b, c, d) = word.to_be_bytes()
+  [a, b, c, d]
+)
+
+digest_64 : (State(U64), List(U8)) -> List(U8)
+digest_64(start, bytes) ->
+  blocks_of(bytes, 128).fold(start, compress_64).to_list().flat_map(bytes_of_64)
+
+compress_64 : (State(U64), List(U8)) -> State(U64)
+compress_64(start, block) ->
+  start + schedule_64(words_64(block)).zip(constants_64).fold(start, round_64)
+
+round_64 : (State(U64), (U64, U64)) -> State(U64)
+round_64(state is State(a, b, c, _, e, f, g, h), (word, constant)) -> (
+  low = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41)
+  high = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39)
+  moved(state, high + majority(a, b, c), h + low + chosen(e, f, g) + constant + word)
+)
+
+schedule_64 : List(U64) -> List(U64)
+schedule_64(words) if words.size() >= 80 then words
+schedule_64(words) -> (
+  early = back(words, 15)
+  late = back(words, 2)
+  schedule_64(words.append(
+    back(words, 16)
+      + (early.rotate_right(1) ^ early.rotate_right(8) ^ (early >> 7))
+      + back(words, 7)
+      + (late.rotate_right(19) ^ late.rotate_right(61) ^ (late >> 6))
+  ))
+)
+
+words_64 : List(U8) -> List(U64)
+words_64([a, b, c, d, e, f, g, h, *rest]) ->
+  [U64.of_be_bytes(a, b, c, d, e, f, g, h), *words_64(rest)]
+words_64(_) -> []
+
+bytes_of_64 : U64 -> List(U8)
+bytes_of_64(word) -> (
+  (a, b, c, d, e, f, g, h) = word.to_be_bytes()
+  [a, b, c, d, e, f, g, h]
+)
+
+start_256 : State(U32)
+start_256 = State(
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+)
+
+start_384 : State(U64)
+start_384 = State(
+  0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+  0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+)
+
+start_512 : State(U64)
+start_512 = State(
+  0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+  0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+)
+
+constants_32 : List(U32)
+constants_32 = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+  0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+  0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+  0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+  0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+  0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+  0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+  0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+  0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+constants_64 : List(U64)
+constants_64 = [
+  0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+  0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+  0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+  0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+  0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+  0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+  0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+  0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+  0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+  0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+  0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+  0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+  0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+  0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+  0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+  0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+  0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+  0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+  0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+  0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+]
+
+# Every place that a message may end in a block, digested once more.
+expect Str.hex(digest_of_digests(Sha256))
+  == "fa70b867db0a30acb7218d62945db0df52eb393808b30675ea9aac6b058a9a9d"
+expect Str.hex(digest_of_digests(Sha384))
+  == "960929a702d4459cf68fcaab573d85b98a5d2d8b1026673f1198829cf429a13b0e8bb50b36fb7c0d3b0720605eef2998"
+expect Str.hex(digest_of_digests(Sha512))
+  == "5876909c163eee9aa8e3e0dbbe23ff09a3b1c1690c50ecab0cf75109b7ea093180f3b1db84ac4671a35db7394d95e9b645b20209761dc874ec013385e1db7916"
+
+digest_of_digests : Hash -> List(U8)
+digest_of_digests(hash) -> (
+  message = List.range(300).map(|at| U8.wrap(at % 251))
+  hash.digest(List.range(300).flat_map(|size| hash.digest(message.keep(size))))
+)
+
+# RFC 5869's first example.
+expect (
+  secret = Sha256.extract(List.range(13).map(U8.wrap), List.repeat(0x0b, 22))
+  information = List.range(10).map(|at| U8.wrap(0xf0 + at))
+  Str.hex(Sha256.expand(secret, information, 42))
+) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"

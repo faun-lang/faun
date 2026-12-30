@@ -1,0 +1,471 @@
+# The client's side of a TLS 1.3 connection (RFC 8446), with no input or output.
+
+import cipher {Cipher}
+import exchange {Group.*, Secrets}
+import failure {Failure, alert_of, read_alert}
+import handshake {Offer, Agreement.*, Step}
+import message {Kind.*, message, client_hello, Hello.*, read_hello}
+import name {ServerName}
+import pem {pem_certificates}
+import record {Content.*, plain_record, Protection, most_bytes}
+import samples {only_root, conversation, second_try}
+import schedule {hash_of, Traffic}
+import trust {Trust}
+import wire {sized}
+
+export {ClientConnection, Event}
+
+# What a server did:
+#
+# - `Connected`: it proved who it is and chose a protocol, `""` where it chose none.
+# - `Received`: it sent bytes.
+# - `Ended`: it sends nothing more.
+# - `Failed`: the connection cannot go on, and this is its last event.
+Event = [Connected(Str), Received(List(U8)), Ended, Failed(Failure)]
+
+# What the client waits for.
+Phase = [
+  # The server's hello, after the messages so far. The server may have asked for a second
+  # hello, and must then keep to the cipher.
+  Greeted({cipher: Result(Cipher, [Missing]), messages: List(U8)}),
+  Agreeing(Agreement, Step),
+  Open,
+  Over,
+]
+
+# The client's side of one connection. `receive` takes what the server sent, however it was
+# split, and `reply` returns what the protocol has the client send next.
+ClientConnection : {
+  offer: Offer,
+  secrets: Secrets,
+  phase: Phase,
+  # The group of the client's public key.
+  group: Group,
+  # Bytes of a record, and of a message, that have not come whole.
+  unread: List(U8),
+  partial: List(U8),
+  # Without keys, while nothing is encrypted yet.
+  reading: Result(Protection, [Plain]),
+  writing: Result(Protection, [Plain]),
+  owed: List(List(U8)),
+  # Whether the server asked for new keys on this side.
+  owes_keys: Bool,
+  has_changed_cipher: Bool,
+  has_closed: Bool,
+}.(
+  # Returns a connection on which nothing was said yet, so that `reply` has the first bytes
+  # to send. The secrets must be new ones.
+  start : (Offer, Secrets) -> ClientConnection
+  start(offer, secrets) -> (
+    hello = hello_of(offer, secrets, Curve25519, [])
+    ClientConnection({
+      offer,
+      secrets,
+      group: Curve25519,
+      phase: Greeted({cipher: Error(Missing), messages: hello}),
+      unread: [],
+      partial: [],
+      reading: Error(Plain),
+      writing: Error(Plain),
+      owed: [plain_record(Handshake, hello)],
+      owes_keys: False,
+      has_changed_cipher: False,
+      has_closed: False,
+    })
+  )
+
+  # Returns the events that the bytes complete, in order. Bytes after the server's end, or
+  # after a failure, are ignored. `reply` may have something to send after it.
+  receive : (ClientConnection, List(U8)) -> (ClientConnection, List(Event))
+  receive(connection, bytes) -> read_records(
+    ClientConnection({unread: connection.unread.concat(bytes), *connection}), []
+  )
+
+  # Reads the end of the stream. It is a failure unless the server had said that it ends,
+  # because someone else may have cut off the rest.
+  receive_end : ClientConnection -> (ClientConnection, List(Event))
+  receive_end(connection) -> connection.phase is (
+    Over then (connection, [])
+    _ then failed(connection, [], Truncated)
+  )
+
+  # Returns the bytes to write that the protocol asks for, and none where it asks for
+  # nothing: during the handshake, and once the connection has failed.
+  reply : ClientConnection -> (ClientConnection, List(List(U8)))
+  reply(connection) -> (ClientConnection({owed: [], *connection}), connection.owed)
+
+  # Returns the pieces to write that send the bytes. `NotConnected` says that the server
+  # has not proved who it is, and `Closed` that this end was closed or the connection
+  # failed. The server may still be sent to after it `Ended`.
+  send : (ClientConnection, List(U8)) ->
+    Result((ClientConnection, List(List(U8))), [NotConnected, Closed])
+  send(connection, bytes) -> (
+    if connection.has_closed return Error(Closed)
+    connection.writing is Ok(writing) & !connection.is_shaking_hands()
+      else return Error(NotConnected)
+    parts = bytes.blocks(most_bytes) is (
+      {complete, remainder: []} then complete
+      {complete, remainder} then complete.append(remainder)
+    )
+    (next, pieces) = parts.fold((writing, []), |(keys, sent), part| (
+      (fresh, update) = renewed(keys, sent.is_empty() & connection.owes_keys)
+      (after, sealed) = fresh.seal(Data, part)
+      (after, sent.concat(update).append(sealed))
+    ))
+    if pieces.is_empty() return Ok((connection, []))
+    (ready, owed) = connection.reply()
+    Ok((
+      ClientConnection({writing: Ok(next), owes_keys: False, *ready}), owed.concat(pieces)
+    ))
+  )
+
+  # Returns the pieces to write that say that nothing more is sent, with those that `reply`
+  # would return. There are none where this end was closed before.
+  close : ClientConnection -> (ClientConnection, List(List(U8)))
+  close(connection) if connection.has_closed then connection.reply()
+  close(connection) -> (
+    (closed, owed) = with_alert(connection, 0).reply()
+    (ClientConnection({has_closed: True, *closed}), owed)
+  )
+
+  # Returns whether the server has yet to prove who it is.
+  is_shaking_hands : ClientConnection -> Bool
+  is_shaking_hands(connection) -> connection.phase is (Greeted(_) | Agreeing(_, _))
+
+  # Returns whether the server sends nothing more, or nothing that is read.
+  is_over : ClientConnection -> Bool
+  is_over(connection) -> connection.phase is Over
+)
+
+hello_of : (Offer, Secrets, Group, List(U8)) -> List(U8)
+hello_of({name, protocols, *}, secrets, group, cookie) ->
+  client_hello({secrets, name, protocols, group, cookie})
+
+# Owes a record, encrypted if there are keys.
+with_record : (ClientConnection, Content, List(U8)) -> ClientConnection
+with_record(connection, content, bytes) -> connection.writing is (
+  Error(Plain) then ClientConnection({
+    owed: connection.owed.append(plain_record(content, bytes)), *connection
+  })
+  Ok(keys) then (
+    (next, sealed) = keys.seal(content, bytes)
+    ClientConnection({
+      writing: Ok(next), owed: connection.owed.append(sealed), *connection
+    })
+  )
+)
+
+# Owes an alert, of which only the end of the connection, 0, is no failure.
+with_alert : (ClientConnection, U8) -> ClientConnection
+with_alert(connection, number) ->
+  with_record(connection, Alert, [if number == 0 then 1 else 2, number])
+
+# Owes the record that changes nothing, once. Some networks let a connection pass only if
+# it looks like one of TLS 1.2, which has it here.
+with_changed_cipher : ClientConnection -> ClientConnection
+with_changed_cipher(connection) if connection.has_changed_cipher then connection
+with_changed_cipher(connection) -> ClientConnection({
+  owed: connection.owed.append(plain_record(ChangeCipher, [1])),
+  has_changed_cipher: True,
+  *connection,
+})
+
+# The keys to write the next record with, and the record that says so if they are new.
+renewed : (Protection, Bool) -> (Protection, List(List(U8)))
+renewed(keys, is_owed) if is_owed | keys.is_worn() then (
+  (worn, sealed) = keys.seal(Handshake, message(KeyUpdate, [0]))
+  (worn.next(), [sealed])
+)
+renewed(keys, _) -> (keys, [])
+
+failed : (ClientConnection, List(Event), Failure) -> (ClientConnection, List(Event))
+failed(connection, events, failure) -> (
+  told = failure is (
+    Alerted(_) | Truncated then connection
+    _ if connection.has_closed then connection
+    _ then with_alert(connection, alert_of(failure))
+  )
+  (
+    ClientConnection({
+      phase: Over, unread: [], partial: [], has_closed: True, *told
+    }),
+    events.append(Failed(failure)),
+  )
+)
+
+# The most bytes of a record's contents with what encryption adds.
+most_sealed : Nat
+most_sealed = most_bytes + 256
+
+read_records : (ClientConnection, List(Event)) -> (ClientConnection, List(Event))
+read_records(connection, events) if connection.phase is Over then
+  (ClientConnection({unread: [], *connection}), events)
+read_records(connection, events) -> connection.unread is (
+  [number, major, _, high, low, *rest] then (
+    size = U16.of_be_bytes(high, low).to_nat()
+    if major != 3 then failed(connection, events, UnexpectedMessage)
+    if size > most_sealed then failed(connection, events, TooLong)
+    if rest.size() < size then (connection, events)
+    else (
+      (contents, unread) = rest.split_at(size)
+      after = ClientConnection({unread, *connection})
+      opened(after, number, contents) is (
+        Error(failure) then failed(after, events, failure)
+        Ok((next, content, bytes)) then read_content(next, content, bytes) is (
+          Error(failure) then failed(next, events, failure)
+          Ok((read, more)) then read_records(read, events.concat(more))
+        )
+      )
+    )
+  )
+  _ then (connection, events)
+)
+
+# What a record contains, which only those of the first messages say in the open.
+opened : (ClientConnection, U8, List(U8)) ->
+  Result((ClientConnection, Content, List(U8)), Failure)
+opened(connection, number, contents) ->
+  (Content.from_number(number)?, connection.reading) is (
+    (ChangeCipher, _) if connection.is_shaking_hands() & contents == [1] then
+      Ok((connection, ChangeCipher, contents))
+    (Data, Ok(keys)) then (
+      (reading, content, bytes) = keys.open(contents)?
+      if content == ChangeCipher return Error(UnexpectedMessage)
+      Ok((ClientConnection({reading: Ok(reading), *connection}), content, bytes))
+    )
+    (content is (Alert | Handshake), Error(Plain))
+      if contents.size() > most_bytes then Error(TooLong)
+      else Ok((connection, content, contents))
+    _ then Error(UnexpectedMessage)
+  )
+
+read_content : (ClientConnection, Content, List(U8)) ->
+  Result((ClientConnection, List(Event)), Failure)
+read_content(connection, ChangeCipher, _) -> Ok((connection, []))
+read_content(connection, Handshake, bytes) ->
+  if bytes.is_empty() then Error(UnexpectedMessage)
+  else read_messages(
+    ClientConnection({partial: connection.partial.concat(bytes), *connection}), []
+  )
+# No other record may come inside a message.
+read_content(ClientConnection({partial: [_, *_], *}), _, _) -> Error(UnexpectedMessage)
+read_content(connection, Alert, bytes) -> (
+  read_alert(bytes)?
+  # An end in the open could be anyone's.
+  if connection.is_shaking_hands() return Error(Truncated)
+  Ok((ClientConnection({phase: Over, unread: [], *connection}), [Ended]))
+)
+read_content(connection, Data, bytes)
+  if connection.is_shaking_hands() then Error(UnexpectedMessage)
+  if bytes.is_empty() then Ok((connection, []))
+  else Ok((connection, [Received(bytes)]))
+
+# The most bytes of one message, which may be a long chain of certificates.
+most_message : Nat
+most_message = 131072
+
+read_messages : (ClientConnection, List(Event)) ->
+  Result((ClientConnection, List(Event)), Failure)
+read_messages(connection, events) -> connection.partial is (
+  [number, a, b, c, *rest] then (
+    size = U32.of_be_bytes(0, a, b, c).to_nat()
+    if size > most_message return Error(TooLong)
+    if rest.size() < size return Ok((connection, events))
+    (body, partial) = rest.split_at(size)
+    whole = connection.partial.keep(size + 4)
+    (next, more) = read_message(
+      ClientConnection({partial, *connection}), Kind.from_number(number), body, whole
+    )?
+    read_messages(next, events.concat(more))
+  )
+  _ then Ok((connection, events))
+)
+
+# Reads a message, by its kind, its body and all of its bytes.
+read_message : (ClientConnection, Kind, List(U8), List(U8)) ->
+  Result((ClientConnection, List(Event)), Failure)
+read_message(connection, kind, body, whole) -> (connection.phase, kind) is (
+  (Greeted({cipher, messages}), ServerHello) then
+    read_hello(body, connection.secrets)? is (
+      Agreed(chosen, group, key) then (
+        if cipher is Ok(before) & before != chosen return Error(Unoffered)
+        if group != connection.group return Error(Unoffered)
+        shared = connection.secrets.shared(group, key)?
+        begun = Agreement.of_secret(chosen, shared, messages.concat(whole))
+        encrypted = with_keys(connection, chosen, begun.traffic)?
+        Ok((ClientConnection({phase: Agreeing(begun, Extensions), *encrypted}), []))
+      )
+      Again(chosen, group, cookie) then (
+        if cipher.is_ok() return Error(UnexpectedMessage)
+        if group == Ok(connection.group) | (group.is_error() & cookie.is_empty())
+          return Error(Unoffered)
+        next = group.ok_or(connection.group)
+        hello = hello_of(connection.offer, connection.secrets, next, cookie)
+        # The first hello is replaced by its digest.
+        first = message(MessageHash, hash_of(chosen).digest(messages))
+        again = Greeted({
+          cipher: Ok(chosen), messages: [first, whole, hello].flatten()
+        })
+        Ok((
+          with_record(
+            with_changed_cipher(
+              ClientConnection({phase: again, group: next, *connection})
+            ),
+            Handshake,
+            hello,
+          ),
+          [],
+        ))
+      )
+    )
+  (Agreeing(agreement, Finish), Finished) then (
+    if body != agreement.finish(agreement.traffic.server) return Error(InvalidSignature)
+    finish(connection, agreement.with_message(whole))
+  )
+  (Agreeing(agreement, step), _) then (
+    (next, later) = agreement.read(connection.offer, step, kind, body)?
+    Ok((
+      ClientConnection({phase: Agreeing(next.with_message(whole), later), *connection}),
+      [],
+    ))
+  )
+  # A ticket is for a later connection, which this library does not resume.
+  (Open, NewTicket) then Ok((connection, []))
+  (Open, KeyUpdate) then (
+    connection.partial.is_empty() & connection.reading is Ok(keys)
+      else return Error(UnexpectedMessage)
+    if body != [0] & body != [1] return Error(Malformed)
+    Ok((
+      ClientConnection({
+        reading: Ok(keys.next()),
+        owes_keys: connection.owes_keys | body == [1],
+        *connection,
+      }),
+      [],
+    ))
+  )
+  _ then Error(UnexpectedMessage)
+)
+
+# The connection with the keys of new secrets, which may only come after a whole record.
+with_keys : (ClientConnection, Cipher, Traffic) ->
+  Result(ClientConnection, [UnexpectedMessage])
+with_keys(connection, cipher, {client, server}) ->
+  if connection.partial.is_empty() then Ok(ClientConnection({
+    reading: Ok(Protection.of_secret(cipher, server)),
+    writing: Ok(Protection.of_secret(cipher, client)),
+    *connection,
+  }))
+  else Error(UnexpectedMessage)
+
+# Owes the client's last messages after the server's, and opens the connection.
+finish : (ClientConnection, Agreement) ->
+  Result((ClientConnection, List(Event)), Failure)
+finish(connection, agreement) -> (
+  # A client without a certificate sends none, and the server decides what that means.
+  refusal = agreement.request is (
+    Ok(context) then message(Certificates, [*sized(context, 1), 0, 0, 0])
+    Error(Missing) then []
+  )
+  signed = agreement.with_message(refusal)
+  last = message(Finished, signed.finish(agreement.traffic.client))
+  told = with_record(with_changed_cipher(connection), Handshake, refusal.concat(last))
+  open = with_keys(told, agreement.cipher, agreement.application_traffic())?
+  Ok((ClientConnection({phase: Open, *open}), [Connected(agreement.protocol)]))
+)
+
+# A client of the server in the samples, before anything came.
+sample_client : List(Str) -> Result(ClientConnection, _)
+sample_client(protocols) -> (
+  secrets = Secrets.from_bytes(List.range(Secrets.size).map(U8.wrap))?
+  name = ServerName.from_str("example.org")?
+  trust = Trust.from_pem(only_root)?
+  now = Timestamp.of_unix_seconds(1893456000)
+  Ok(ClientConnection.start({name, trust, protocols, now}, secrets))
+)
+
+bytes_of : Str -> List(U8)
+bytes_of(sample) -> pem_certificates(sample).ok_or([]).flatten()
+
+# The events of each piece in turn, and the connection after them.
+heard : (ClientConnection, List(List(U8))) -> (ClientConnection, List(Event))
+heard(connection, pieces) -> pieces.fold((connection, []), |(before, events), piece| (
+  (after, more) = before.receive(piece)
+  (after, events.concat(more))
+))
+
+# What the server sent in a conversation, and whether it ended in order.
+outcome : (ClientConnection, List(List(U8))) -> (Str, Bool, Bool)
+outcome(connection, pieces) -> (
+  (_, events) = heard(connection, pieces)
+  received = events.flat_map(|event| event is (
+    Received(bytes) then bytes
+    _ then []
+  ))
+  (
+    Str.from_utf8(received).ok_or("?"),
+    events.first() == Ok(Connected("http/1.1")),
+    events.last() == Ok(Ended),
+  )
+)
+
+# However it is split, a conversation gives the same events.
+expect sample_client(["http/1.1"]).map(|client| (
+  (first, second) = (bytes_of(conversation), bytes_of(second_try))
+  outcome(client, [first]) == ("hello\nworld\n", True, False)
+    & outcome(client, [second]) == ("hello\n", True, True)
+    & outcome(client, first.map(|byte| [byte])) == ("hello\nworld\n", True, False)
+    & outcome(client, second.map(|byte| [byte])) == ("hello\n", True, True)
+    & List.range(first.size()).step_by(9).all(|at|
+      outcome(client, [first.keep(at), first.drop(at)])
+        == ("hello\nworld\n", True, False)
+    )
+)) == Ok(True)
+
+# A conversation that is cut off anywhere is a failure.
+expect sample_client(["http/1.1"]).map(|client| (
+  bytes = bytes_of(second_try)
+  List.range(bytes.size()).step_by(9).all(|at| (
+    (cut, _) = client.receive(bytes.keep(at))
+    cut.receive_end() is (_, [Failed(Truncated)])
+  ))
+)) == Ok(True)
+
+# With any byte changed, nothing is received that the server did not send, and the last
+# event is a failure. The version in the head of a record is not checked, as RFC 8446 asks.
+expect sample_client(["http/1.1"]).map(|client| (
+  bytes = bytes_of(second_try)
+  List.range(bytes.size()).step_by(7).all(|at| (
+    changed = bytes.update(at, |byte| byte ^ 1)
+    (after, events) = client.receive(changed)
+    (_, more) = after.receive_end()
+    (events.concat(more).last() is Ok(Failed(_)))
+      | outcome(client, [changed]) == ("hello\n", True, True)
+  ))
+)) == Ok(True)
+
+# The client sends only once it knows the server, and has new keys where it was asked to.
+expect sample_client(["http/1.1"]).map(|client| (
+  (open, _) = client.receive(bytes_of(conversation))
+  (ready, hello) = open.reply()
+  (closed, end) = ready.close()
+  client.send([1]).is_error()
+    & hello.size() == 3
+    & ready.reply() is (_, [])
+    & ready.send([]).map(|(_, pieces)| pieces) == Ok([])
+    & ready.send([1]).map(|(_, pieces)| pieces.map(.size())) == Ok([27, 23])
+    & ready.send(List.repeat(1, 16385)).map(|(_, pieces)| pieces.size()) == Ok(3)
+    & end.size() == 1
+    & closed.send([1]).is_error()
+    & closed.close() is (_, [])
+)) == Ok(True)
+
+# The conversation of a client that offered something else cannot be read, and the server is
+# told so.
+expect sample_client(["h2"]).map(|client| (
+  (after, events) = client.receive(bytes_of(conversation))
+  (_, pieces) = after.reply()
+  events == [Failed(Forged)] & pieces.size() == 2 & after.is_over()
+    & after.receive([1, 2, 3]) is (_, [])
+    & after.receive_end() is (_, [])
+)) == Ok(True)

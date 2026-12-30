@@ -1,0 +1,90 @@
+# Encryption that also authenticates, as RFC 5116 describes it.
+
+import chacha {ChaChaKey}
+import gcm {GcmKey}
+import hash {Sha256}
+
+export {Cipher.*, CipherKey, tag_size}
+
+Cipher : [Aes128Gcm, Aes256Gcm, ChaCha20Poly1305].(
+  equals : (Cipher, Cipher) -> Bool
+  inspect : Cipher -> Str
+
+  # The number of bytes in a key.
+  key_size : Cipher -> Nat
+  key_size(Aes128Gcm) -> 16
+  key_size(_) -> 32
+)
+
+# The number of bytes that `seal` adds.
+tag_size : Nat
+tag_size = 16
+
+CipherKey : [Gcm(GcmKey), ChaCha(ChaChaKey)].(
+  # Returns the key of a cipher's `key_size` bytes.
+  of_bytes : (Cipher, List(U8)) -> CipherKey
+  of_bytes(ChaCha20Poly1305, bytes) -> ChaCha(ChaChaKey.of_bytes(bytes))
+  of_bytes(_, bytes) -> Gcm(GcmKey.of_bytes(bytes))
+
+  # Encrypts the bytes, and authenticates them with the additional ones. A nonce of 12
+  # bytes may be used only once under a key.
+  seal : (CipherKey, List(U8), List(U8), List(U8)) -> List(U8)
+  seal(key, nonce, additional, bytes) -> (
+    encrypted = key.apply(nonce, bytes)
+    encrypted.concat(key.tag(nonce, additional, encrypted))
+  )
+
+  # Returns the bytes that were sealed, or `Error(Forged)` where anything differs.
+  open :
+    (CipherKey, List(U8), List(U8), List(U8)) -> Result(List(U8), [Forged])
+  open(key, nonce, additional, sealed) -> (
+    size = sealed.size().checked_sub(tag_size).set_error(Forged)?
+    (encrypted, tag) = sealed.split_at(size)
+    if key.tag(nonce, additional, encrypted) == tag then Ok(key.apply(nonce, encrypted))
+    else Error(Forged)
+  )
+
+  apply : (CipherKey, List(U8), List(U8)) -> List(U8)
+  apply(Gcm(key), nonce, bytes) -> key.apply(nonce, bytes)
+  apply(ChaCha(key), nonce, bytes) -> key.apply(nonce, bytes)
+
+  tag : (CipherKey, List(U8), List(U8), List(U8)) -> List(U8)
+  tag(Gcm(key), nonce, additional, encrypted) -> key.tag(nonce, additional, encrypted)
+  tag(ChaCha(key), nonce, additional, encrypted) ->
+    key.tag(nonce, additional, encrypted)
+)
+
+# Another program's results for every size of the last block.
+sealed_sizes : Cipher -> Str
+sealed_sizes(cipher) -> (
+  key = CipherKey.of_bytes(cipher, List.range(cipher.key_size()).map(U8.wrap))
+  nonce = List.range(12).map(|at| U8.wrap(at + 100))
+  text = List.range(150).map(U8.wrap)
+  additional = List.range(20).map(|at| U8.wrap(at + 50))
+  tags = List.range(150).map(|size| (
+    sealed = key.seal(nonce, additional.keep(size % 21), text.keep(size))
+    if key.open(nonce, additional.keep(size % 21), sealed) == Ok(text.keep(size)) then
+      sealed
+    else []
+  ))
+  Str.hex(Sha256.digest(tags.flatten()))
+)
+
+expect sealed_sizes(Aes128Gcm)
+  == "f7469dfebbd53936d3878b2441189c74ac5b78bfd2ea065c43642ccea1029dc7"
+expect sealed_sizes(Aes256Gcm)
+  == "78b1ffbd77c482cca2be91b2d86a31e02fa7e8789295f258d1af629286a5140c"
+expect sealed_sizes(ChaCha20Poly1305)
+  == "4816083b202edfded3576ad19ad93ab3b6361d0806c06f387005fb5f8a87428b"
+
+# Any byte changed is noticed.
+expect [Aes128Gcm, ChaCha20Poly1305].all(|cipher| (
+  key = CipherKey.of_bytes(cipher, List.repeat(7, cipher.key_size()))
+  nonce = List.repeat(9, 12)
+  sealed = key.seal(nonce, [1, 2], [3, 4, 5])
+  key.open(nonce, [1, 3], sealed) == Error(Forged)
+    & key.open(nonce, [1, 2], sealed.keep(10)) == Error(Forged)
+    & List.range(sealed.size()).all(|at|
+      key.open(nonce, [1, 2], sealed.update(at, |byte| byte ^ 1)) == Error(Forged)
+    )
+))

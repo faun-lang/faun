@@ -1,0 +1,53 @@
+# Numbers and lists of bytes as TLS writes them, most significant byte first.
+
+import number {to_bytes, from_bytes}
+
+export {two_bytes, sized, take, take_sized, extension, read_extensions}
+
+two_bytes : U16 -> List(U8)
+two_bytes(number) -> (
+  (high, low) = number.to_be_bytes()
+  [high, low]
+)
+
+# The bytes after their size, which is written in `width` bytes.
+sized : (List(U8), Nat) -> List(U8)
+sized(bytes, width) -> to_bytes(bytes.size(), width).concat(bytes)
+expect sized([7, 8], 2) == [0, 2, 7, 8]
+
+# Returns the first bytes and those after them.
+take : (List(U8), Nat) -> Result((List(U8), List(U8)), [Malformed])
+take(bytes, size) ->
+  if bytes.size() < size then Error(Malformed) else Ok(bytes.split_at(size))
+
+# Returns the bytes that follow their size of `width` bytes, and those after them.
+take_sized : (List(U8), Nat) -> Result((List(U8), List(U8)), [Malformed])
+take_sized(bytes, width) -> (
+  (size, rest) = take(bytes, width)?
+  take(rest, from_bytes(size))
+)
+expect take_sized([0, 2, 7, 8, 9], 2) == Ok(([7, 8], [9]))
+expect take_sized([0, 2, 7], 2) == Error(Malformed)
+expect take_sized([0], 2) == Error(Malformed)
+
+extension : (U16, List(U8)) -> List(U8)
+extension(id, contents) -> two_bytes(id).concat(sized(contents, 2))
+
+# Returns each extension of a message by its number, of which none may occur twice.
+read_extensions : List(U8) -> Result(List((U16, List(U8))), [Malformed])
+read_extensions(bytes) -> (
+  read = read_each_extension(bytes, [])?
+  if Set.of_list(read.map(|(id, _)| id)).size() == read.size() then Ok(read)
+  else Error(Malformed)
+)
+expect read_extensions(extension(5, [1]).concat(extension(6, []))) == Ok([(5, [1]), (6, [])])
+expect read_extensions(extension(5, [1]).concat(extension(5, []))) == Error(Malformed)
+
+read_each_extension :
+  (List(U8), List((U16, List(U8)))) -> Result(List((U16, List(U8))), [Malformed])
+read_each_extension([], read) -> Ok(read)
+read_each_extension([high, low, *bytes], read) -> (
+  (contents, rest) = take_sized(bytes, 2)?
+  read_each_extension(rest, read.append((U16.of_be_bytes(high, low), contents)))
+)
+read_each_extension(_, _) -> Error(Malformed)

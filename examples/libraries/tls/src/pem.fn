@@ -1,0 +1,57 @@
+# Certificates as text (RFC 7468).
+
+export {pem_certificates}
+
+# Returns the bytes of each certificate in the text, in order. Anything between them, such
+# as a comment or a private key, is left out.
+pem_certificates : Str -> Result(List(List(U8)), [Malformed])
+pem_certificates(text) -> text.split("-----BEGIN CERTIFICATE-----")
+  .drop(1)
+  .try_map(|part| (
+    {before, *} = part.split_once("-----END CERTIFICATE-----").set_error(Malformed)?
+    decode_base64(before.to_utf8().drop_if(is_space))
+  ))
+
+is_space : U8 -> Bool
+is_space(byte) -> byte == ' ' | byte == '\n' | byte == '\r' | byte == '\t'
+
+# Base64 with its padding (RFC 4648).
+decode_base64 : List(U8) -> Result(List(U8), [Malformed])
+decode_base64(text) -> (
+  symbols = text is (
+    [*most, '=', '='] then most
+    [*most, '='] then most
+    _ then text
+  )
+  {complete, remainder} = symbols.try_map(symbol_bits)?.blocks(4)
+  text.size() % 4 == 0 & remainder.size() != 1 else return Error(Malformed)
+  Ok(complete.append(remainder).flat_map(group_bytes))
+)
+expect ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "+/+/"].map(|text|
+  decode_base64(text.to_utf8())
+) == ["", "f", "fo", "foo", "foob"].map(|text| Ok(text.to_utf8()))
+  .append(Ok([251, 255, 191]))
+expect ["Z", "Zg", "Zg=", "Z===", "Zg==Zg==", "Zm9-"].all(|text|
+  decode_base64(text.to_utf8()) == Error(Malformed)
+)
+
+# The bytes of a group of up to four symbols, one fewer than there are symbols.
+group_bytes : List(U32) -> List(U8)
+group_bytes(symbols) -> (
+  bits = List.range(4).fold(0, |bits, at| (bits << 6) | symbols.get(at).ok_or(0))
+  [U8.wrap(bits >> 16), U8.wrap(bits >> 8), U8.wrap(bits)].keep(symbols.size() - 1)
+)
+
+symbol_bits : U8 -> Result(U32, [Malformed])
+symbol_bits(symbol)
+  if symbol.is_ascii_upper() then Ok(U32.wrap(symbol - 'A'))
+  if symbol.is_ascii_lower() then Ok(U32.wrap(symbol - 'a') + 26)
+  if symbol.is_ascii_digit() then Ok(U32.wrap(symbol - '0') + 52)
+  if symbol == '+' then Ok(62)
+  if symbol == '/' then Ok(63)
+  else Error(Malformed)
+
+expect pem_certificates("a\n-----BEGIN CERTIFICATE-----\r\nZm9v\r\nZg==\r\n-----END CERTIFICATE-----\nb")
+  == Ok(["foof".to_utf8()])
+expect pem_certificates("-----BEGIN CERTIFICATE-----\nZm9v") == Error(Malformed)
+expect pem_certificates("") == Ok([])

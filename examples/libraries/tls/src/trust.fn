@@ -1,0 +1,201 @@
+# The authorities a program trusts, and what follows about a server's certificate.
+
+import certificate {Certificate, Constraints}
+import name {ServerName.*, is_beneath}
+import pem {pem_certificates}
+import samples {
+  root,
+  middle,
+  server,
+  client,
+  lower,
+  lower_server,
+  impostor,
+  limited,
+  limited_server,
+  wide_server,
+  unknown,
+}
+import signature {PublicKey}
+
+export {Trust, CertificateError}
+
+# Why a server's certificate is not trusted. `UnknownIssuer` says that no chain of valid
+# certificates leads to an authority that the program trusts and that may sign for the
+# name.
+CertificateError = [
+  Malformed, Unsupported, WrongName, NotYetValid, Expired, WrongPurpose, UnknownIssuer
+]
+
+# An authority: a name and its key, which together stand for the certificate they came in.
+Anchor = {subject: List(U8), key: PublicKey, constraints: Constraints}
+
+# The authorities whose signature on a certificate a program accepts.
+Trust : [Trust(List(Anchor))].(
+  # No authority.
+  none : Trust
+  none = Trust([])
+
+  # Returns trust in each certificate of a PEM text. Those that this library cannot read
+  # are left out, as a system's list may have a few.
+  #
+  # The dates of an authority's own certificate are not checked, since the program's trust
+  # is in its key.
+  from_pem : Str -> Result(Trust, [Malformed])
+  from_pem(text) -> Ok(Trust(pem_certificates(text)?.flat_map(|bytes|
+    Certificate.from_der(bytes)
+      .map(|certificate| [{
+        subject: certificate.subject(),
+        key: certificate.key(),
+        constraints: certificate.constraints(),
+      }])
+      .ok_or([])
+  )))
+  expect Trust.from_pem("") == Ok(Trust.none)
+
+  # Returns trust in the authorities of both.
+  concat : (Trust, Trust) -> Trust
+  concat(Trust(some), Trust(others)) -> Trust(some.concat(others))
+
+  # The number of authorities.
+  size : Trust -> Nat
+  size(Trust(anchors)) -> anchors.size()
+
+  # Returns the server's certificate, which comes first, if it is for the name and valid,
+  # and a chain leads from it to an authority. The other certificates may be in any order,
+  # and those that are of no use are ignored.
+  check : (Trust, List(List(U8)), ServerName, Timestamp) ->
+    Result(Certificate, CertificateError)
+  check(_, [], _, _) -> Error(Malformed)
+  check(Trust(anchors), [first, *others], name, now) -> (
+    server = Certificate.from_der(first)?
+    if !server.is_for(name) return Error(WrongName)
+    server.check_time(now)?
+    if !server.may_serve() return Error(WrongPurpose)
+    # An authority may not sign for some of the names only.
+    names = [name, *server.names()]
+    usable = others.keep(most_others)
+      .flat_map(|bytes| Certificate.from_der(bytes).map(|read| [read]).ok_or([]))
+      .keep_if(|authority|
+        authority.check_time(now).is_ok() & may_sign_for(authority.constraints(), names)
+      )
+    named = anchors.keep_if(|anchor| may_sign_for(anchor.constraints, names))
+    if has_chain([{last: server, unused: usable, below: 0}], named, most_steps) then
+      Ok(server)
+    else Error(UnknownIssuer)
+  )
+
+  equals : (Trust, Trust) -> Bool
+  inspect : Trust -> Str
+)
+
+# A server decides what it sends, so these bound the work it can cause.
+most_others : Nat
+most_others = 10
+
+most_steps : Nat
+most_steps = 30
+
+most_comparisons : Nat
+most_comparisons = 100000
+
+# A chain that is not complete: its last certificate, those that may still be added, and
+# how many are between the last one and the server's.
+Chain = {last: Certificate, unused: List(Certificate), below: Nat}
+
+# Returns whether one of the chains can be completed, within so many steps.
+has_chain : (List(Chain), List(Anchor), Nat) -> Bool
+has_chain([], _, _) -> False
+has_chain(_, _, 0) -> False
+has_chain([{last, unused, below}, *chains], anchors, steps) -> anchors.any(|anchor|
+  anchor.subject == last.issuer() & last.is_signed_by(anchor.key)
+) | (
+  (issuers, others) = unused.partition(|authority| authority.subject() == last.issuer())
+  longer = issuers.with_index().keep_if(|(_, issuer)|
+    issuer.may_sign_above(below) & last.is_signed_by(issuer.key())
+  ).map(|(at, issuer)| {
+    last: issuer,
+    unused: issuers.keep(at).concat(issuers.drop(at + 1)).concat(others),
+    # An authority's new key may be signed with its old one, which makes no longer chain.
+    below: if issuer.subject() == issuer.issuer() then below else below + 1,
+  })
+  has_chain(longer.concat(chains), anchors, steps - 1)
+)
+
+may_sign_for : (Constraints, List(ServerName)) -> Bool
+may_sign_for({permitted, excluded}, names) ->
+  names.size() * (permitted.size() + excluded.size()) <= most_comparisons
+    & names.all(|name| (
+      allowed = permitted.flat_map(|pattern|
+        is_beneath(name, pattern).map(|is_allowed| [is_allowed]).ok_or([])
+      )
+      (allowed.is_empty() | allowed.contains(True))
+        & !excluded.any(|pattern| is_beneath(name, pattern) == Ok(True))
+    ))
+
+at_2030 : Timestamp
+at_2030 = Timestamp.of_unix_seconds(1893456000)
+
+# What becomes of the certificates, the server's first, where `root` is trusted.
+checked : (List(Str), Str, Timestamp) -> Result({}, CertificateError)
+checked(sent, name, now) -> (
+  trust = Trust.from_pem(root)?
+  server = ServerName.from_str(name)?
+  trust.check(pem_certificates(sent.join("\n"))?, server, now).map(|_| {})
+)
+
+# The certificates, the name, seconds from the start of 2030, and the result.
+cases : List((List(Str), Str, Int, Result({}, CertificateError)))
+cases = [
+  ([server, middle], "example.org", 0, Ok({})),
+  ([server, middle], "WWW.example.org", 0, Ok({})),
+  ([server, middle], "127.0.0.1", 0, Ok({})),
+  ([server, middle], "::1", 0, Ok({})),
+  ([server, middle], "example.com", 0, Error(WrongName)),
+  ([server, middle], "a.b.example.org", 0, Error(WrongName)),
+  ([server, middle], "127.0.0.2", 0, Error(WrongName)),
+  # The first and the last second of its time.
+  ([server, middle], "example.org", -315619200, Ok({})),
+  ([server, middle], "example.org", -315619201, Error(NotYetValid)),
+  ([server, middle], "example.org", 315532800, Ok({})),
+  ([server, middle], "example.org", 315532801, Error(Expired)),
+  # The others may be in any order, repeated or of no use.
+  ([server, limited, root, middle, middle], "example.org", 0, Ok({})),
+  ([server], "example.org", 0, Error(UnknownIssuer)),
+  ([], "example.org", 0, Error(Malformed)),
+  ([client, middle], "example.org", 0, Error(WrongPurpose)),
+  ([unknown, middle], "example.org", 0, Error(Unsupported)),
+  ([lower_server, lower, middle], "example.org", 0, Error(UnknownIssuer)),
+  ([impostor, server, middle], "example.org", 0, Error(UnknownIssuer)),
+  ([limited_server, limited], "www.example.org", 0, Ok({})),
+  # `limited` may not sign for its other name.
+  ([wide_server, limited], "www.example.org", 0, Error(UnknownIssuer)),
+  ([limited_server, limited], "private.example.org", 0, Error(UnknownIssuer)),
+]
+
+expect cases.drop_if(|(sent, name, seconds, result)|
+  checked(sent, name, at_2030.shift(Duration.of_seconds(seconds))) == result
+) == []
+
+# An authority is trusted by its key, and not by its name.
+expect (
+  Trust.from_pem(middle).map(|trust| (
+    chain = pem_certificates(server).ok_or([])
+    trust.check(chain, DnsName("example.org"), at_2030).is_ok()
+      & Trust.from_pem(limited)
+        .map(|other| other.check(chain, DnsName("example.org"), at_2030).is_error())
+        .ok_or(False)
+  )) == Ok(True)
+)
+
+# With a byte changed, a certificate is not trusted, and cut off anywhere it is not read.
+expect (
+  sent = pem_certificates([server, middle].join("\n")).ok_or([])
+  trust = Trust.from_pem(root).ok_or(Trust.none)
+  first = sent.first().ok_or([])
+  List.range(first.size()).all(|at| Certificate.from_der(first.keep(at)).is_error())
+    & List.range(first.size()).step_by(5).all(|at| (
+      changed = first.update(at, |byte| byte ^ 1)
+      trust.check(sent.set(0, changed), DnsName("example.org"), at_2030).is_error()
+    ))
+)

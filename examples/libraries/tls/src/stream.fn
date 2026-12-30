@@ -1,0 +1,139 @@
+# TLS over a connection that the program opened.
+
+import client_connection {ClientConnection, Event}
+import exchange {Secrets}
+import failure {Failure}
+import faun.host {Host, Shared, TcpStream, Chunk, with_shared!}
+import name {ServerName}
+import trust {Trust}
+
+export {TlsSession, with_tls!, TlsSettings, HandshakeError, TlsReadError, TlsWriteError}
+
+# Which server to accept: the one with the name, by the certificate that an authority in
+# `trust` stands for. `protocols` are those to offer it, such as `"http/1.1"`, the preferred
+# one first, and may be none.
+TlsSettings = {name: ServerName, trust: Trust, protocols: List(Str)}
+
+# Why there is no connection to the server.
+HandshakeError = [
+  Failed(Failure), NoEntropy, Reset, TimedOut, BrokenPipe, Stalled, Stopped, Other(Nat)
+]
+
+# Why nothing was read. `Failed(Truncated)` says that the stream ended before the server
+# had said that it would, so that some of what it sent may be missing.
+TlsReadError = [Failed(Failure), Reset, TimedOut, Stopped, Other(Nat)]
+
+TlsWriteError = [BrokenPipe, Reset, TimedOut, Stalled, Stopped, Other(Nat)]
+
+# What came of the server's records: the connection, the bytes that were not read yet, and
+# whether more may come.
+Heard = {connection: ClientConnection, unread: List(U8), end: End}
+
+End = [Open, Ended, Broken(Failure)]
+
+# Proves who the server is, then calls the function with the session, tells the server that
+# nothing more comes and returns the function's result. The caller closes the stream.
+#
+# The handshake has no time limit of its own. To set one, call this in
+# `MonotonicClock.within!`.
+with_tls! : (Host, TcpStream, TlsSettings, TlsSession => r) => Result(r, HandshakeError)
+with_tls!(host, stream, {name, trust, protocols}, use!) -> (
+  drawn = host.entropy.bytes!(Secrets.size).set_error(NoEntropy)?
+  secrets = Secrets.from_bytes(drawn).set_error(NoEntropy)?
+  now = host.wall_clock.now!()
+  start = ClientConnection.start({name, trust, protocols, now}, secrets)
+  (heard, protocol) =
+    shake_hands!(stream, {connection: start, unread: [], end: Open})?
+  (result, {connection, *}) =
+    with_shared!(heard, |shared| use!(TlsSession({heard: shared, protocol})))
+  (_, pieces) = connection.close()
+  _ = stream.write_pieces!(pieces)
+  Ok(result)
+)
+
+shake_hands! : (TcpStream, Heard) => Result((Heard, Str), HandshakeError)
+shake_hands!(stream, heard) -> (
+  (connection, pieces) = heard.connection.reply()
+  written = stream.write_pieces!(pieces)
+  # The server may have said why before it closed.
+  if heard.end is Broken(failure) return Error(Failed(failure))
+  if written is Error(error) & !(error is (BrokenPipe | Reset)) return Error(error)
+  (next, events) = stream.read_some!(65536)? is (
+    Data(bytes) then connection.receive(bytes)
+    End then connection.receive_end()
+  )
+  after = add_events({connection: next, *heard}, events)
+  events.find(|event| event is Connected(_)) is (
+    Ok(Connected(protocol)) then (
+      (ready, last) = after.connection.reply()
+      stream.write_pieces!(last)?
+      Ok(({connection: ready, *after}, protocol))
+    )
+    _ then shake_hands!(stream, after)
+  )
+)
+
+add_events : (Heard, List(Event)) -> Heard
+add_events(heard, events) -> events.fold(heard, |before, event| event is (
+  Connected(_) then before
+  Received(bytes) then {unread: before.unread.concat(bytes), *before}
+  Ended then {end: Ended, *before}
+  Failed(failure) then {end: Broken(failure), *before}
+))
+
+# What is encrypted on a stream. The methods are those of a `TcpStream`, and each is passed
+# the stream. One task may read while another writes.
+TlsSession : {heard: Shared(Heard), protocol: Str}.(
+  # The protocol that the server chose of those offered, or `""` for none.
+  protocol : TlsSession -> Str
+  protocol(tls) -> tls.protocol
+
+  # Waits for bytes and returns up to the requested number of them, or `Ok(End)` when the
+  # server finishes sending. A request for zero returns `Ok(Data([]))`.
+  read_some! : (TlsSession, TcpStream, Nat) => Result(Chunk, TlsReadError)
+  read_some!(_, _, 0) -> Ok(Data([]))
+  read_some!(tls, stream, count) -> tls.heard.change!(|heard| (
+    (now, later) = heard.unread.split_at(count)
+    ({unread: later, *heard}, (now, heard.end))
+  )) is (
+    ([], Ended) then Ok(End)
+    ([], Broken(failure)) then Error(Failed(failure))
+    ([], Open) then (
+      chunk = stream.read_some!(65536)?
+      tls.heard.change!(|heard| (
+        (connection, events) = chunk is (
+          Data(bytes) then heard.connection.receive(bytes)
+          End then heard.connection.receive_end()
+        )
+        (add_events({connection, *heard}, events), {})
+      ))
+      tls.read_some!(stream, count)
+    )
+    (bytes, _) then Ok(Data(bytes))
+  )
+
+  # Writes all the bytes.
+  write! : (TlsSession, TcpStream, List(U8)) => Result({}, TlsWriteError)
+  write!(tls, stream, bytes) -> (
+    sealed = tls.heard.change!(|heard| heard.connection.send(bytes) is (
+      Ok((connection, pieces)) then ({connection, *heard}, Ok(pieces))
+      Error(_) then (heard, Error(BrokenPipe))
+    ))
+    stream.write_pieces!(sealed?)
+  )
+
+  # Writes all of the bytes of `pieces`, in order.
+  write_pieces! : (TlsSession, TcpStream, List(List(U8))) => Result({}, TlsWriteError)
+  write_pieces!(tls, stream, pieces) -> tls.write!(stream, pieces.flatten())
+
+  # Finishes writing. The server's reads then reach the end, and this end can still read
+  # what the server sends.
+  finish_writing! : (TlsSession, TcpStream) => Result({}, TlsWriteError)
+  finish_writing!(tls, stream) -> (
+    pieces = tls.heard.change!(|heard| (
+      (connection, pieces) = heard.connection.close()
+      ({connection, *heard}, pieces)
+    ))
+    stream.write_pieces!(pieces)
+  )
+)

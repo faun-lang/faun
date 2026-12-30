@@ -909,6 +909,7 @@ fn ported_programs_pass() {
             } else if path.extension().is_some_and(|extension| extension == "fn")
                 && !is_inner_module(&path)
                 && !is_for_another_target(&path)
+                && !path.ends_with("tls/src/tls.fn")
             {
                 files.push(path);
             }
@@ -930,6 +931,14 @@ fn ported_programs_pass() {
             assert_eq!(failed, Vec::<String>::new(), "{}", file.display());
         }
     });
+}
+
+/// Its public-key arithmetic takes the interpreter too many steps.
+#[test]
+fn tls_library_passes_compiled() {
+    let entry = example("libraries/tls/src/tls.fn");
+    let ran = support::faun(&["test"], &entry, &[], b"");
+    assert_eq!(ran.status, Some(0), "{}{}", ran.stdout, ran.stderr);
 }
 
 /// The macOS entries run only on a Mac but can be built anywhere. A program

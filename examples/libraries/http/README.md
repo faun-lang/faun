@@ -67,8 +67,9 @@ and the program passes the stream's bytes to the other library from then on, as
 
 ## Limits
 
-- There is no TLS, and a client connects to an address, since the host does not
-  look up names yet.
+- A server has no TLS. A client's requests are encrypted by [tls](../tls/README.md), which
+  passes `exchange!` its own stream.
+- A client connects to an address, since the host does not look up names yet.
 - A header's value that is not UTF-8 is read as ISO-8859-1.
 - A route that computes for long, or reads a file, delays the clients on its thread.
   `cores.run!` and `workers.run!` move such work to another.

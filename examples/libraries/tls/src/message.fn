@@ -1,0 +1,229 @@
+# The messages of a handshake (RFC 8446, section 4).
+
+import cipher {Cipher.*}
+import exchange {Group.*, Secrets}
+import hash {Hash.*}
+import name {ServerName.*}
+import rsa {Padding.*}
+import signature {Scheme.*}
+import wire {two_bytes, sized, take, take_sized, extension, read_extensions}
+
+export {
+  Kind.*,
+  message,
+  client_hello,
+  Hello.*,
+  read_hello,
+  read_protocol,
+  read_certificates,
+  read_verification,
+}
+
+# A message's kind. `OtherKind` is one that a client has no use for.
+Kind : [
+  ClientHello,
+  ServerHello,
+  NewTicket,
+  EncryptedExtensions,
+  Certificates,
+  CertificateRequest,
+  CertificateVerify,
+  Finished,
+  KeyUpdate,
+  MessageHash,
+  OtherKind,
+].(
+  equals : (Kind, Kind) -> Bool
+  inspect : Kind -> Str
+
+  from_number : U8 -> Kind
+  from_number(number) -> kinds.find(|(_, known)| known == number)
+    .map(|(kind, _)| kind)
+    .ok_or(OtherKind)
+)
+
+kinds : List((Kind, U8))
+kinds = [
+  (ClientHello, 1),
+  (ServerHello, 2),
+  (NewTicket, 4),
+  (EncryptedExtensions, 8),
+  (Certificates, 11),
+  (CertificateRequest, 13),
+  (CertificateVerify, 15),
+  (Finished, 20),
+  (KeyUpdate, 24),
+  (MessageHash, 254),
+]
+
+message : (Kind, List(U8)) -> List(U8)
+message(kind, body) -> (
+  number = kinds.find(|(known, _)| known == kind).map(|(_, number)| number).ok_or(0)
+  [number, *sized(body, 3)]
+)
+
+ciphers : List((Cipher, U16))
+ciphers = [
+  (ChaCha20Poly1305, 0x1303), (Aes128Gcm, 0x1301), (Aes256Gcm, 0x1302)
+]
+
+# What a server may sign the handshake with.
+schemes : List((Scheme, U16))
+schemes = [
+  (EllipticScheme(Sha256), 0x0403),
+  (EllipticScheme(Sha384), 0x0503),
+  (RsaScheme(Pss, Sha256), 0x0804),
+  (RsaScheme(Pss, Sha384), 0x0805),
+  (RsaScheme(Pss, Sha512), 0x0806),
+]
+
+# What only certificates may be signed with.
+certificate_schemes : List(U16)
+certificate_schemes = [0x0401, 0x0501, 0x0601]
+
+# Returns the message that offers what this library can do. `protocols` are those to speak
+# over the connection, the preferred one first, and `cookie` is what a server asked to have
+# back.
+client_hello : {
+  secrets: Secrets, name: ServerName, protocols: List(Str), group: Group, cookie: List(U8)
+} -> List(U8)
+client_hello({secrets, name, protocols, group, cookie}) -> (
+  # RFC 6066 has names here and no addresses.
+  named = name is (
+    DnsName(text) then extension(0, sized([0, *sized(text.to_utf8(), 2)], 2))
+    Address(_) then []
+  )
+  offered = if protocols.is_empty() then []
+    else extension(16, sized(
+      protocols.flat_map(|protocol| sized(protocol.to_utf8(), 1)), 2
+    ))
+  signed = schemes.map(|(_, number)| number).concat(certificate_schemes)
+  groups = [Curve25519, Secp256r1].map(Group.to_number)
+  shared = [
+    *two_bytes(group.to_number()), *sized(secrets.public_key(group), 2)
+  ]
+  message(ClientHello, [
+    3,
+    3,
+    *secrets.random(),
+    *sized(secrets.session(), 1),
+    *sized(ciphers.flat_map(|(_, number)| two_bytes(number)), 2),
+    1,
+    0,
+    *sized(
+      [
+        named,
+        extension(10, sized(groups.flat_map(two_bytes), 2)),
+        extension(13, sized(signed.flat_map(two_bytes), 2)),
+        offered,
+        extension(43, [2, 3, 4]),
+        extension(51, sized(shared, 2)),
+        if cookie.is_empty() then [] else extension(44, sized(cookie, 2)),
+      ].flatten(),
+      2,
+    ),
+  ])
+)
+
+# What a server says first: the cipher and its public key, or that the client has to begin
+# again with a key in another group or with a cookie.
+Hello : [
+  Agreed(Cipher, Group, List(U8)),
+  Again(Cipher, Result(Group, [Missing]), List(U8)),
+].(
+  equals : (Hello, Hello) -> Bool
+  inspect : Hello -> Str
+)
+
+read_hello :
+  (List(U8), Secrets) -> Result(Hello, [Malformed, UnsupportedVersion, Unoffered])
+read_hello(body, secrets) -> (
+  body is [3, 3, *after_version] else return Error(UnsupportedVersion)
+  (random, after_random) = take(after_version, 32)?
+  (session, after_session) = take_sized(after_random, 1)?
+  after_session is [high, low, compression, *after_compression]
+    else return Error(Malformed)
+  # A server that speaks only TLS 1.2 may end here, or have extensions of its own.
+  if after_compression.is_empty() return Error(UnsupportedVersion)
+  take_sized(after_compression, 2)? is (extension_bytes, []) else return Error(Malformed)
+  extensions = read_extensions(extension_bytes)?
+  value_of(extensions, 43) == Ok([3, 4]) else return Error(UnsupportedVersion)
+  if session != secrets.session() | compression != 0 return Error(Unoffered)
+  number = U16.of_be_bytes(high, low)
+  (cipher, _) = ciphers.find(|(_, known)| known == number).set_error(Unoffered)?
+  if random == again_random then (
+    if !extensions.all(|(id, _)| [43, 44, 51].contains(id)) return Error(Unoffered)
+    group = value_of(extensions, 51) is (
+      Ok([a, b]) then
+        Ok(Group.from_number(U16.of_be_bytes(a, b)).set_error(Unoffered)?)
+      Ok(_) then Error(Malformed)?
+      Error(Missing) then Error(Missing)
+    )
+    cookie = value_of(extensions, 44) is (
+      Ok(value) then only_sized(value, 2)?
+      Error(Missing) then []
+    )
+    Ok(Again(cipher, group, cookie))
+  )
+  else (
+    if !extensions.all(|(id, _)| [43, 51].contains(id)) return Error(Unoffered)
+    value_of(extensions, 51) is Ok([a, b, *key]) else return Error(Malformed)
+    group = Group.from_number(U16.of_be_bytes(a, b)).set_error(Unoffered)?
+    Ok(Agreed(cipher, group, only_sized(key, 2)?))
+  )
+)
+
+# The random bytes of a server's hello that asks the client to begin again: the SHA-256
+# digest of "HelloRetryRequest".
+again_random : List(U8)
+again_random = Sha256.digest("HelloRetryRequest".to_utf8())
+
+value_of : (List((U16, List(U8))), U16) -> Result(List(U8), [Missing])
+value_of(extensions, id) ->
+  extensions.find(|(known, _)| known == id).map(|(_, value)| value)
+
+# The bytes that follow their size and have nothing after them.
+only_sized : (List(U8), Nat) -> Result(List(U8), [Malformed])
+only_sized(bytes, width) -> take_sized(bytes, width)? is (
+  (contents, []) then Ok(contents)
+  _ then Error(Malformed)
+)
+
+# Returns the protocol that the server chose of those offered, or `""` for none.
+read_protocol : (List(U8), List(Str)) -> Result(Str, [Malformed, Unoffered])
+read_protocol(body, offered) -> (
+  extensions = read_extensions(only_sized(body, 2)?)?
+  # The server may repeat that it knows the name and which groups it prefers.
+  if !extensions.all(|(id, _)| [0, 10, 16].contains(id)) return Error(Unoffered)
+  value_of(extensions, 16) is Ok(value) else return Ok("")
+  chosen = only_sized(only_sized(value, 2)?, 1)?
+  offered.find(|protocol| protocol.to_utf8() == chosen).set_error(Unoffered)
+)
+expect read_protocol(sized(extension(16, [0, 3, 2, 'h', '2']), 2), ["h2"]) == Ok("h2")
+expect read_protocol(sized(extension(16, [0, 3, 2, 'h', '3']), 2), ["h2"])
+  == Error(Unoffered)
+expect read_protocol([0, 0], ["h2"]) == Ok("")
+
+# Returns the certificates that a server sent, its own first.
+read_certificates : List(U8) -> Result(List(List(U8)), [Malformed])
+read_certificates([0, *body]) -> read_each_certificate(only_sized(body, 3)?, [])
+read_certificates(_) -> Error(Malformed)
+
+read_each_certificate :
+  (List(U8), List(List(U8))) -> Result(List(List(U8)), [Malformed])
+read_each_certificate([], read) -> Ok(read)
+read_each_certificate(bytes, read) -> (
+  (certificate, after_certificate) = take_sized(bytes, 3)?
+  (_, rest) = take_sized(after_certificate, 2)?
+  read_each_certificate(rest, read.append(certificate))
+)
+
+# Returns how the server signed the handshake, and the signature.
+read_verification :
+  List(U8) -> Result((Scheme, List(U8)), [Malformed, Unoffered])
+read_verification([high, low, *rest]) -> (
+  number = U16.of_be_bytes(high, low)
+  (scheme, _) = schemes.find(|(_, known)| known == number).set_error(Unoffered)?
+  Ok((scheme, only_sized(rest, 2)?))
+)
+read_verification(_) -> Error(Malformed)

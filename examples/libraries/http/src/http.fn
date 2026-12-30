@@ -3,7 +3,15 @@
 
 package {}
 
-import client {fetch!, fetch_with!, ClientSettings, default_client_settings, FetchError}
+import client {
+  fetch!,
+  fetch_with!,
+  exchange!,
+  ClientSettings,
+  default_client_settings,
+  FetchError,
+  ExchangeError,
+}
 import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
 import conversation {
   Conversation,
@@ -34,9 +42,11 @@ export {
   SwitchError,
   fetch!,
   fetch_with!,
+  exchange!,
   ClientSettings,
   default_client_settings,
   FetchError,
+  ExchangeError,
   Request,
   Method.*,
   request_to,

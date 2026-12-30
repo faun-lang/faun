@@ -1,0 +1,255 @@
+# The curves P-256 and P-384 (FIPS 186-5): Diffie-Hellman and signatures.
+
+import hash {Hash.*}
+import number {from_bytes, to_bytes, bit_size}
+
+export {Curve.*, public_point, shared_x, is_signed}
+
+Curve : [P256, P384].(
+  equals : (Curve, Curve) -> Bool
+  inspect : Curve -> Str
+)
+
+# The curve y^2 = x^3 - 3x + b modulo a prime, with a point that generates `order` points.
+Parameters = {prime: Nat, b: Nat, order: Nat, generator: (Nat, Nat), size: Nat}
+
+parameters : Curve -> Parameters
+parameters(P256) -> {
+  prime: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff,
+  b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b,
+  order: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551,
+  generator: (
+    0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296,
+    0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5,
+  ),
+  size: 32,
+}
+parameters(P384) -> {
+  prime: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff,
+  b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef,
+  order: 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973,
+  generator: (
+    0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7,
+    0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f,
+  ),
+  size: 48,
+}
+
+# Returns the public key of a secret, as an uncompressed point.
+public_point : (Curve, List(U8)) -> List(U8)
+public_point(curve, secret) -> (
+  on = parameters(curve)
+  multiplied(scalar_of(on, secret), point_of(on.generator), on)
+    .coordinates(on)
+    .map(|(x, y)| [4, *to_bytes(x, on.size), *to_bytes(y, on.size)])
+    .ok_or([])
+)
+
+# Returns the secret that this one and the peer's public key have in common, or
+# `Error(InvalidKey)` where the key is not a point of the curve.
+shared_x : (Curve, List(U8), List(U8)) -> Result(List(U8), [InvalidKey])
+shared_x(curve, secret, peer) -> (
+  on = parameters(curve)
+  point = read_point(on, peer)?
+  multiplied(scalar_of(on, secret), point, on)
+    .coordinates(on)
+    .map(|(x, _)| to_bytes(x, on.size))
+    .set_error(InvalidKey)
+)
+
+# Secrets have more bytes than the order, so that each scalar is about as likely.
+scalar_of : (Parameters, List(U8)) -> Nat
+scalar_of(on, secret) -> from_bytes(secret) % (on.order - 1) + 1
+
+# Returns whether `r` and `s` are an ECDSA signature of the digest by a public key, which
+# is an uncompressed point.
+is_signed : (Curve, List(U8), List(U8), {r: Nat, s: Nat}) -> Bool
+is_signed(curve, key, digest, {r, s}) -> (
+  on = parameters(curve)
+  read_point(on, key) is Ok(public) else return False
+  0 < r & r < on.order & 0 < s & s < on.order else return False
+  number = from_bytes(digest)
+  extra = 8 * digest.size() - bit_size(on.order)
+  over = inverse(s, on.order)
+  sum = both_multiplied(
+    (number >> extra) * over % on.order,
+    point_of(on.generator),
+    r * over % on.order,
+    public,
+    point_of(on.generator).add(public, on),
+    on,
+  )
+  sum.coordinates(on) is Ok((x, _)) & x % on.order == r
+)
+
+# A public key as the bytes write it, if it is on the curve.
+read_point : (Parameters, List(U8)) -> Result(Point, [InvalidKey])
+read_point(on, [4, *bytes]) if bytes.size() == 2 * on.size then (
+  (first, second) = bytes.split_at(on.size)
+  x = from_bytes(first)
+  y = from_bytes(second)
+  prime = on.prime
+  x < prime & y < prime else return Error(InvalidKey)
+  cubic = x * x % prime * x + 3 * (prime - x) + on.b
+  if y * y % prime == cubic % prime then Ok(point_of((x, y))) else Error(InvalidKey)
+)
+read_point(_, _) -> Error(InvalidKey)
+
+# The number whose product with this one is 1, modulo an odd prime.
+inverse : (Nat, Nat) -> Nat
+inverse(number, prime) -> inverted(prime, number % prime, 0, 1, prime)
+
+# Euclid's algorithm. Each remainder is a multiple of the number, by its factor.
+inverted : (Nat, Nat, Nat, Nat, Nat) -> Nat
+inverted(_, 0, factor, _, _) -> factor
+inverted(before, now, factor_before, factor, prime) -> inverted(
+  now,
+  before % now,
+  factor,
+  (factor_before + (prime - factor) * (before / now)) % prime,
+  prime,
+)
+expect inverse(3, 7) == 5
+expect List.range(12).all(|n| inverse(n + 1, 13) * (n + 1) % 13 == 1)
+
+# A point (x / z^2, y / z^3). The point at infinity has a `z` of 0.
+Point : {x: Nat, y: Nat, z: Nat}.(
+  double : (Point, Parameters) -> Point
+  double(Point({x, y, z}), {prime, *}) -> (
+    delta = z * z % prime
+    gamma = y * y % prime
+    beta = x * gamma % prime
+    alpha = 3 * (x + prime - delta) * (x + delta) % prime
+    next = (alpha * alpha + 8 * (prime - beta)) % prime
+    Point({
+      x: next,
+      y: (alpha * (4 * beta + prime - next) + 8 * (prime - gamma) * gamma) % prime,
+      z: 2 * y * z % prime,
+    })
+  )
+
+  add : (Point, Point, Parameters) -> Point
+  add(Point({z: 0, *}), other, _) -> other
+  add(point, Point({z: 0, *}), _) -> point
+  add(point is Point({x: x1, y: y1, z: z1}), Point({x: x2, y: y2, z: z2}), on) -> (
+    prime = on.prime
+    square1 = z1 * z1 % prime
+    square2 = z2 * z2 % prime
+    u1 = x1 * square2 % prime
+    u2 = x2 * square1 % prime
+    s1 = y1 * square2 % prime * z2 % prime
+    s2 = y2 * square1 % prime * z1 % prime
+    if u1 == u2 return (if s1 == s2 then point.double(on)
+      else infinity)
+    h = (u2 + prime - u1) % prime
+    r = (s2 + prime - s1) % prime
+    h2 = h * h % prime
+    h3 = h2 * h % prime
+    v = u1 * h2 % prime
+    x = (r * r + 3 * prime - h3 - 2 * v) % prime
+    Point({
+      x,
+      y: (r * (v + prime - x) + (prime - s1) * h3) % prime,
+      z: h * z1 % prime * z2 % prime,
+    })
+  )
+
+  coordinates : (Point, Parameters) -> Result((Nat, Nat), [Infinite])
+  coordinates(Point({z: 0, *}), _) -> Error(Infinite)
+  coordinates(Point({x, y, z}), {prime, *}) -> (
+    over = inverse(z, prime)
+    square = over * over % prime
+    Ok((x * square % prime, y * square % prime * over % prime))
+  )
+)
+
+point_of : ((Nat, Nat)) -> Point
+point_of((x, y)) -> Point({x, y, z: 1})
+
+infinity : Point
+infinity = Point({x: 1, y: 1, z: 0})
+
+# The sum of two points, each multiplied. Doubling once for both takes half the work.
+both_multiplied : (Nat, Point, Nat, Point, Point, Parameters) -> Point
+both_multiplied(0, _, 0, _, _, _) -> infinity
+both_multiplied(some, one, others, other, sum, on) -> (
+  twice = both_multiplied(some / 2, one, others / 2, other, sum, on).double(on)
+  (some % 2, others % 2) is (
+    (0, 0) then twice
+    (1, 0) then twice.add(one, on)
+    (0, _) then twice.add(other, on)
+    _ then twice.add(sum, on)
+  )
+)
+
+multiplied : (Nat, Point, Parameters) -> Point
+multiplied(0, _, _) -> infinity
+multiplied(scalar, point, on) -> (
+  twice = multiplied(scalar / 2, point, on).double(on)
+  if scalar % 2 == 1 then twice.add(point, on) else twice
+)
+
+# Another program's signatures, with the digest of each size.
+secret_32 : List(U8)
+secret_32 = to_bytes(0x0707070707070707070707070707070707070707070707070707070707070707 - 1, 32)
+
+expect public_point(P256, secret_32) == [
+  4,
+  *to_bytes(0x1e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896e, 32),
+  *to_bytes(0xa46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3, 32),
+]
+expect signs(P256, secret_32, Sha256, {
+  r: 0x35c37bce788bded8b6b1d3c3138695ba81fe9c0cdd1c82e2d643e5179b9d9f19,
+  s: 0xb8d5dc20f6dfb3d86f68b1a0fb680a0ff66a40a98af72801baca65bb0e789fc8,
+})
+expect signs(P256, secret_32, Sha384, {
+  r: 0xe5debf8d29683432c13bc2d2bb723c18b335dc9149de9d82a247e3ac95e2c1ce,
+  s: 0xa37061a693624d95b6c2e72af1b1b337702ff3e803ad53dde035d7034d9f7bf3,
+})
+expect signs(P256, secret_32, Sha512, {
+  r: 0xbdb51aac473714419a79f491dc466547d351e0e666cbef14f90892e23f0ca68c,
+  s: 0x3ce428d5f44f93976ae51ca5cdeef3fd9666aa21a29b935df070a0516a4d8afe,
+})
+
+secret_48 : List(U8)
+secret_48 = to_bytes(0x070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707 - 1, 48)
+
+expect public_point(P384, secret_48) == [
+  4,
+  *to_bytes(0xb01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8d191e85902c0a34eaa3a16e666880b73, 48),
+  *to_bytes(0x59f658c4d6a6e57c0959de80109b0fa6b56bd63d1d5701a93d15322f2267a15526641c60cd07c912a6df58aa993d89b, 48),
+]
+expect signs(P384, secret_48, Sha256, {
+  r: 0xdf1031d261b35f7151ba6994c40967d227beff68e6786d61cd296c4eb79a27e86c030c7586a0cdbeb04b26bae558008b,
+  s: 0x1e591d1a8400ed625d19897b3e0707abca5b4df8c7fe321d43bd88e3c1ce1786c337e54eec694724564209d91986e66e,
+})
+expect signs(P384, secret_48, Sha384, {
+  r: 0x4ab87932e91d65c9f02f205ab0a2bbaf911e7c5eea39cd83d191442cb8ffcbbae48ccd72e9acd37b3b2737c576264875,
+  s: 0xbe63c2072e85a8278e0c801d51f3554b9459db225d7a1d7be2bfd4090535e62b1ce4dc52afdd53b231e27007f6c35863,
+})
+expect signs(P384, secret_48, Sha512, {
+  r: 0x1c3834f7dddc6a93f8db60e061e134cc8fc123f54fab81e79fa45291bce4e61895a56734729f2ccf2b494399f4fd66bc,
+  s: 0x9659b08b04a18eba27b9c6292ff18d4bc60b8ef887cba2cb0a1ffafd6fcb525f58c0aea153d28558551c4424476c1ecc,
+})
+
+# The signature holds for its own message, and fails with any part of it changed.
+signs : (Curve, List(U8), Hash, {r: Nat, s: Nat}) -> Bool
+signs(curve, secret, hash, {r, s}) -> (
+  key = public_point(curve, secret)
+  digest = hash.digest("abc".to_utf8())
+  is_signed(curve, key, digest, {r, s})
+    & !is_signed(curve, key, hash.digest("abd".to_utf8()), {r, s})
+    & !is_signed(curve, key, digest, {r: r + 1, s})
+    & !is_signed(curve, key, digest, {r, s: s + 1})
+    & !is_signed(curve, key, digest, {r: 0, s})
+    & !is_signed(curve, key, digest, {r, s: 0})
+    & !is_signed(curve, key.update(9, |byte| byte ^ 1), digest, {r, s})
+)
+
+expect [P256, P384].all(|curve| (
+  (one, other) = (List.repeat(3, 56), List.repeat(5, 56))
+  shared = shared_x(curve, one, public_point(curve, other))
+  shared.is_ok() & shared == shared_x(curve, other, public_point(curve, one))
+))
+expect shared_x(P256, secret_32, [4, *List.repeat(1, 64)]) == Error(InvalidKey)
+expect shared_x(P256, secret_32, []) == Error(InvalidKey)

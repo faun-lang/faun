@@ -1,0 +1,274 @@
+# X.509 certificates (RFC 5280).
+
+import faun {Ip.*}
+import der {Element, elements, only, optional, natural, bits, timestamp}
+import name {ServerName.*, Pattern.*, is_named}
+import signature {PublicKey, Scheme}
+
+export {Certificate, Role.*, Constraints}
+
+# What a certificate may be used for: to sign others, below which there may be at most so
+# many between it and a server's, or only for a server.
+Role : [Authority(Result(Nat, [Unlimited])), Server].(
+  equals : (Role, Role) -> Bool
+  inspect : Role -> Str
+)
+
+# The names that an authority may sign for. One with permitted names of some kind may
+# sign for no other of that kind.
+Constraints = {permitted: List(Pattern), excluded: List(Pattern)}
+
+# A certificate that was read, and not yet trusted.
+Certificate : {
+  # What the issuer signed.
+  signed: List(U8),
+  # An authority's own signature may be of a kind that is not supported, as only its key
+  # matters.
+  scheme: Result(Scheme, [Unsupported]),
+  signature: List(U8),
+  # These are compared as bytes, as issuers copy their subject.
+  issuer: List(U8),
+  subject: List(U8),
+  starts: Timestamp,
+  ends: Timestamp,
+  key: PublicKey,
+  names: List(Pattern),
+  role: Role,
+  # Whether the key may sign what the role signs: certificates, or a handshake.
+  may_sign: Bool,
+  may_serve: Bool,
+  constraints: Constraints,
+}.(
+  # Reads a certificate. `Unsupported` says that it has a kind of key that this library does
+  # not know, or an extension that it does not know and must not ignore.
+  from_der : List(U8) -> Result(Certificate, [Malformed, Unsupported])
+  from_der(bytes) -> (
+    elements(only(bytes, 0x30)?)? is [
+      {tag: 0x30, contents, whole: signed},
+      {tag: 0x30, contents: algorithm, *},
+      {tag: 3, contents: signature, *},
+    ] else return Error(Malformed)
+    bits(signature)? is (signature_bytes, 0) else return Error(Malformed)
+    # Only version 3 has extensions, and with them the names of a server.
+    elements(contents)? is [
+      {tag: 0xa0, contents: [2, 1, 2], *},
+      {tag: 2, *},
+      {tag: 0x30, contents: inner_algorithm, *},
+      {tag: 0x30, whole: issuer, *},
+      {tag: 0x30, contents: validity, *},
+      {tag: 0x30, whole: subject, *},
+      {tag: 0x30, contents: key, *},
+      *others,
+    ] else return Error(Malformed)
+    if inner_algorithm != algorithm return Error(Malformed)
+    elements(validity)? is [starts, ends] else return Error(Malformed)
+    (_, after_issuer) = optional(others, 0x81, [])
+    (_, after_subject) = optional(after_issuer, 0x82, [])
+    (extensions, rest) = optional(after_subject, 0xa3, [0x30, 0])
+    if !rest.is_empty() return Error(Malformed)
+    read = elements(only(extensions, 0x30)?)?.try_map(read_extension)?
+    ids = read.map(.id)
+    if Set.of_list(ids).size() != ids.size() return Error(Malformed)
+    if read.any(|extension| extension.is_critical & !known.contains(extension.id))
+      return Error(Unsupported)
+    role = read_role(read)?
+    Ok(Certificate({
+      signed,
+      scheme: read_scheme(algorithm)?,
+      signature: signature_bytes,
+      issuer,
+      subject,
+      starts: timestamp(starts)?,
+      ends: timestamp(ends)?,
+      key: PublicKey.from_der(key)?,
+      names: read_names(read)?,
+      role,
+      may_sign: read_key_usage(read, role)?,
+      may_serve: read_purposes(read)?,
+      constraints: read_constraints(read)?,
+    }))
+  )
+
+  key : Certificate -> PublicKey
+  key(certificate) -> certificate.key
+
+  issuer : Certificate -> List(U8)
+  issuer(certificate) -> certificate.issuer
+
+  subject : Certificate -> List(U8)
+  subject(certificate) -> certificate.subject
+
+  constraints : Certificate -> Constraints
+  constraints(certificate) -> certificate.constraints
+
+  # Returns whether it is one for the server.
+  is_for : (Certificate, ServerName) -> Bool
+  is_for(certificate, name) ->
+    certificate.names.any(|pattern| is_named(pattern, name))
+
+  # The names of servers that it is for. One with a `*` is given as a name that has it.
+  names : Certificate -> List(ServerName)
+  names(certificate) -> certificate.names.flat_map(|pattern| pattern is (
+    Dns(name) then [DnsName(name)]
+    Exactly(ip) then [Address(ip)]
+    Network(_, _) then []
+  ))
+
+  # Returns whether a server may show that it has the certificate's key. An authority's
+  # certificate may be used so too, as many made for one network are.
+  may_serve : Certificate -> Bool
+  may_serve(certificate) -> certificate.may_serve
+    & (certificate.role != Server | certificate.may_sign)
+
+  # Returns whether it may sign another's, with that many between that and the server's.
+  may_sign_above : (Certificate, Nat) -> Bool
+  may_sign_above(certificate, below) ->
+    certificate.may_sign & certificate.may_serve & certificate.role is (
+      Authority(Ok(most)) then below <= most
+      Authority(Error(Unlimited)) then True
+      Server then False
+    )
+
+  # Returns whether it is valid at a moment.
+  check_time : (Certificate, Timestamp) -> Result({}, [NotYetValid, Expired])
+  check_time(certificate, now)
+    if now < certificate.starts then Error(NotYetValid)
+    # The last second belongs to the time that it is valid.
+    if now >= certificate.ends.shift(Duration.of_seconds(1)) then Error(Expired)
+    else Ok({})
+
+  # Returns whether the key signed this certificate.
+  is_signed_by : (Certificate, PublicKey) -> Bool
+  is_signed_by(certificate, key) -> certificate.scheme is Ok(scheme)
+    & key.has_signed(scheme, certificate.signed, certificate.signature)
+
+  equals : (Certificate, Certificate) -> Bool
+  inspect : Certificate -> Str
+)
+
+read_scheme : List(U8) -> Result(Result(Scheme, [Unsupported]), [Malformed])
+read_scheme(algorithm) -> Scheme.from_der(algorithm) is (
+  Ok(scheme) then Ok(Ok(scheme))
+  Error(Unsupported) then Ok(Error(Unsupported))
+  Error(Malformed) then Error(Malformed)
+)
+
+Extension = {id: List(U8), is_critical: Bool, value: List(U8)}
+
+read_extension : Element -> Result(Extension, [Malformed])
+read_extension({tag: 0x30, contents, *}) -> elements(contents)? is (
+  [{tag: 6, contents: id, *}, {tag: 4, contents: value, *}] then
+    Ok({id, is_critical: False, value})
+  [{tag: 6, contents: id, *}, {tag: 1, contents: [0xff], *}, {tag: 4, contents: value, *}]
+    then Ok({id, is_critical: True, value})
+  _ then Error(Malformed)
+)
+read_extension(_) -> Error(Malformed)
+
+# The identifiers of the extensions that are read.
+key_usage : List(U8)
+key_usage = [0x55, 0x1d, 15]
+
+alternative_names : List(U8)
+alternative_names = [0x55, 0x1d, 17]
+
+basic_constraints : List(U8)
+basic_constraints = [0x55, 0x1d, 19]
+
+name_constraints : List(U8)
+name_constraints = [0x55, 0x1d, 30]
+
+extended_key_usage : List(U8)
+extended_key_usage = [0x55, 0x1d, 37]
+
+known : List(List(U8))
+known = [
+  key_usage, alternative_names, basic_constraints, name_constraints, extended_key_usage
+]
+
+value_of : (List(Extension), List(U8)) -> Result(List(U8), [Missing])
+value_of(extensions, id) ->
+  extensions.find(|extension| extension.id == id).map(.value)
+
+read_role : List(Extension) -> Result(Role, [Malformed])
+read_role(extensions) -> (
+  value_of(extensions, basic_constraints) is Ok(value) else return Ok(Server)
+  elements(only(value, 0x30)?)? is (
+    [] then Ok(Server)
+    [{tag: 1, contents: [0xff], *}] then Ok(Authority(Error(Unlimited)))
+    [{tag: 1, contents: [0xff], *}, {tag: 2, contents: most, *}] then
+      Ok(Authority(Ok(natural(most)?)))
+    _ then Error(Malformed)
+  )
+)
+
+read_key_usage : (List(Extension), Role) -> Result(Bool, [Malformed])
+read_key_usage(extensions, role) -> (
+  value_of(extensions, key_usage) is Ok(value) else return Ok(True)
+  (flags, _) = bits(only(value, 3)?)?
+  needed = if role == Server then 0x80 else 0x04
+  Ok((flags.first().ok_or(0) & needed) != 0)
+)
+
+# Whether the certificate, or those below it, may be a server's.
+read_purposes : List(Extension) -> Result(Bool, [Malformed])
+read_purposes(extensions) -> (
+  value_of(extensions, extended_key_usage) is Ok(value) else return Ok(True)
+  purposes = elements(only(value, 0x30)?)?.map(.contents)
+  Ok(purposes.contains(server_purpose) | purposes.contains(any_purpose))
+)
+
+server_purpose : List(U8)
+server_purpose = [0x2b, 6, 1, 5, 5, 7, 3, 1]
+
+any_purpose : List(U8)
+any_purpose = [0x55, 0x1d, 37, 0]
+
+# Names of other kinds are left out, since no server is checked by them.
+read_names : List(Extension) -> Result(List(Pattern), [Malformed])
+read_names(extensions) -> (
+  value_of(extensions, alternative_names) is Ok(value) else return Ok([])
+  Ok(elements(only(value, 0x30)?)?.flat_map(|name| name is (
+    {tag: 0x82, contents, *} then dns_pattern(contents)
+    {tag: 0x87, contents, *} then address(contents).map(|ip| [Exactly(ip)]).ok_or([])
+    _ then []
+  )))
+)
+
+dns_pattern : List(U8) -> List(Pattern)
+dns_pattern(bytes) ->
+  Str.from_ascii(bytes.map(.to_ascii_lower())).map(|name| [Dns(name)]).ok_or([])
+
+address : List(U8) -> Result(Ip, [Malformed])
+address([a, b, c, d]) -> Ok(V4(U32.of_be_bytes(a, b, c, d)))
+address([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]) -> Ok(V6(
+  U64.of_be_bytes(a, b, c, d, e, f, g, h), U64.of_be_bytes(i, j, k, l, m, n, o, p)
+))
+address(_) -> Error(Malformed)
+
+read_constraints : List(Extension) -> Result(Constraints, [Malformed])
+read_constraints(extensions) -> (
+  value_of(extensions, name_constraints) is Ok(value)
+    else return Ok({permitted: [], excluded: []})
+  (permitted, others) = optional(elements(only(value, 0x30)?)?, 0xa0, [])
+  (excluded, rest) = optional(others, 0xa1, [])
+  if !rest.is_empty() return Error(Malformed)
+  Ok({permitted: read_subtrees(permitted)?, excluded: read_subtrees(excluded)?})
+)
+
+read_subtrees : List(U8) -> Result(List(Pattern), [Malformed])
+read_subtrees(bytes) -> elements(bytes)?
+  .try_map(|subtree| elements(subtree.contents)? is (
+    [{tag: 0x82, contents, *}] then
+      Str.from_ascii(contents.map(.to_ascii_lower()))
+        .map(|name| [Dns(name)])
+        .set_error(Malformed)
+    [{tag: 0x87, contents, *}] if contents.size() == 8 | contents.size() == 32 then (
+      (base, mask) = contents.split_at(contents.size() / 2)
+      Ok([Network(base, mask)])
+    )
+    [{tag: 0x82 | 0x87, *}, *_] then Error(Malformed)
+    [_, *_] then Ok([])
+    [] then Error(Malformed)
+  ))
+  .map(.flatten())

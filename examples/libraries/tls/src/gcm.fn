@@ -1,0 +1,132 @@
+# Galois/Counter Mode (NIST SP 800-38D) over AES, with a nonce of 12 bytes.
+
+import aes {RoundKeys, round_keys, encrypt_block}
+
+export {GcmKey}
+
+GcmKey : {rounds: RoundKeys, multiples: List(Element)}.(
+  # Returns the key of 16 or 32 bytes.
+  of_bytes : List(U8) -> GcmKey
+  of_bytes(bytes) -> (
+    rounds = round_keys(bytes)
+    (a, b, c, d) = encrypt_block(rounds, (0, 0, 0, 0))
+    GcmKey({rounds, multiples: multiples_of(Element(joined(a, b), joined(c, d)))})
+  )
+
+  # Returns the bytes encrypted, or encrypted bytes as they were.
+  apply : (GcmKey, List(U8), List(U8)) -> List(U8)
+  apply(key, nonce, bytes) -> (
+    {complete, remainder} = bytes.blocks(16)
+    complete.append(remainder).with_index().flat_map(|(at, block)|
+      block.zip(mask(key, nonce, U32.wrap(at) + 2)).map(|(byte, other)| byte ^ other)
+    )
+  )
+
+  # Returns the 16 bytes that authenticate the encrypted bytes and the additional ones.
+  tag : (GcmKey, List(U8), List(U8), List(U8)) -> List(U8)
+  tag(key, nonce, additional, encrypted) -> (
+    zero = Element(0, 0)
+    sizes = Element(
+      U64.wrap(additional.size() * 8), U64.wrap(encrypted.size() * 8)
+    )
+    sum = zero
+      .add_bytes(additional, key.multiples)
+      .add_bytes(encrypted, key.multiples)
+      .add(sizes)
+      .times(key.multiples)
+    sum.to_bytes().zip(mask(key, nonce, 1)).map(|(byte, other)| byte ^ other)
+  )
+)
+
+# The bytes that hide a block.
+mask : (GcmKey, List(U8), U32) -> List(U8)
+mask(key, nonce, count) -> nonce is (
+  [a, b, c, d, e, f, g, h, i, j, k, l] then (
+    (w, x, y, z) = encrypt_block(key.rounds, (
+      U32.of_be_bytes(a, b, c, d),
+      U32.of_be_bytes(e, f, g, h),
+      U32.of_be_bytes(i, j, k, l),
+      count,
+    ))
+    Element(joined(w, x), joined(y, z)).to_bytes()
+  )
+  _ then []
+)
+
+joined : (U32, U32) -> U64
+joined(high, low) -> (U64.wrap(high) << 32) | U64.wrap(low)
+
+# A polynomial of degree below 128 over the integers modulo 2, modulo
+# x^128 + x^7 + x^2 + x + 1. The highest bit is the coefficient of x^0.
+Element : [Element(U64, U64)].(
+  equals : (Element, Element) -> Bool
+
+  add : (Element, Element) -> Element
+  add(Element(a, b), Element(c, d)) -> Element(a ^ c, b ^ d)
+
+  # Adds each block of the bytes and multiplies after it. The last one is filled up with
+  # zeros.
+  add_bytes : (Element, List(U8), List(Element)) -> Element
+  add_bytes(sum, bytes, multiples) -> (
+    {complete, remainder} = bytes.blocks(16)
+    whole = complete.fold(sum, |before, block| before.add(of_block(block)).times(multiples))
+    if remainder.is_empty() then whole
+    else (
+      last = remainder.concat(List.repeat(0, 16 - remainder.size()))
+      whole.add(of_block(last)).times(multiples)
+    )
+  )
+
+  # The product with the element that the multiples are of.
+  times : (Element, List(Element)) -> Element
+  times(Element(high, low), multiples) ->
+    add_nibbles(high, multiples, 16, add_nibbles(low, multiples, 16, Element(0, 0)))
+
+  to_bytes : Element -> List(U8)
+  to_bytes(Element(high, low)) -> [high, low].flat_map(|word| (
+    (a, b, c, d, e, f, g, h) = word.to_be_bytes()
+    [a, b, c, d, e, f, g, h]
+  ))
+)
+
+of_block : List(U8) -> Element
+of_block([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]) -> Element(
+  U64.of_be_bytes(a, b, c, d, e, f, g, h), U64.of_be_bytes(i, j, k, l, m, n, o, p)
+)
+of_block(_) -> Element(0, 0)
+
+# Four bits at a time from the lowest, which are of the highest degree.
+add_nibbles : (U64, List(Element), Nat, Element) -> Element
+add_nibbles(_, _, 0, sum) -> sum
+add_nibbles(word, multiples, count, Element(high, low)) -> (
+  dropped = overflows.get((low & 15).to_nat()).ok_or(0)
+  moved = Element((high >> 4) ^ dropped, (low >> 4) | (high << 60))
+  multiple = multiples.get((word & 15).to_nat()).ok_or(Element(0, 0))
+  add_nibbles(word >> 4, multiples, count - 1, moved.add(multiple))
+)
+
+# The products of an element with each polynomial of four bits.
+multiples_of : Element -> List(Element)
+multiples_of(one) -> (
+  x = multiplied_by_x(one)
+  x2 = multiplied_by_x(x)
+  x3 = multiplied_by_x(x2)
+  List.range(16).map(|bits|
+    [(8, one), (4, x), (2, x2), (1, x3)].fold(Element(0, 0), |sum, (bit, multiple)|
+      if (bits & bit) != 0 then sum.add(multiple) else sum
+    )
+  )
+)
+
+multiplied_by_x : Element -> Element
+multiplied_by_x(Element(high, low)) -> Element(
+  (high >> 1) ^ (if (low & 1) == 1 then 0xe100000000000000 else 0),
+  (low >> 1) | (high << 63),
+)
+
+# What the lowest four bits add to the high word once they are moved out by x^4.
+overflows : List(U64)
+overflows = List.range(16).map(|bits| (
+  Element(high, _) = 4.times(Element(0, U64.wrap(bits)), multiplied_by_x)
+  high
+))

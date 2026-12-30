@@ -1,0 +1,62 @@
+# The groups in which a client and a server agree on a secret.
+
+import curve {Curve.*, public_point, shared_x}
+import x25519 {x25519, x25519_base}
+
+export {Group.*, Secrets}
+
+Group : [Curve25519, Secp256r1].(
+  equals : (Group, Group) -> Bool
+  inspect : Group -> Str
+
+  from_number : U16 -> Result(Group, [Unsupported])
+  from_number(29) -> Ok(Curve25519)
+  from_number(23) -> Ok(Secp256r1)
+  from_number(_) -> Error(Unsupported)
+
+  to_number : Group -> U16
+  to_number(Curve25519) -> 29
+  to_number(Secp256r1) -> 23
+)
+
+# What a client must draw at random for each connection. Whoever knows it can read what is
+# sent.
+Secrets : {random: List(U8), session: List(U8), key: List(U8)}.(
+  # The number of bytes that `from_bytes` needs.
+  size : Nat
+  size = 112
+
+  # Returns the secrets of `Secrets.size` bytes from the host's `Entropy`.
+  from_bytes : List(U8) -> Result(Secrets, [TooShort])
+  from_bytes(bytes) -> (
+    if bytes.size() < size return Error(TooShort)
+    Ok(Secrets({
+      random: bytes.keep(32), session: bytes.slice(32, 32), key: bytes.slice(64, 48)
+    }))
+  )
+  expect Secrets.from_bytes([1, 2, 3]).is_error()
+
+  random : Secrets -> List(U8)
+  random(secrets) -> secrets.random
+
+  session : Secrets -> List(U8)
+  session(secrets) -> secrets.session
+
+  # The client's public key in the group.
+  public_key : (Secrets, Group) -> List(U8)
+  public_key(secrets, Curve25519) -> x25519(secrets.key.keep(32), x25519_base)
+  public_key(secrets, Secp256r1) -> public_point(P256, secrets.key)
+
+  # The secret in common with a server that has a public key.
+  shared : (Secrets, Group, List(U8)) -> Result(List(U8), [InvalidKey])
+  shared(secrets, Curve25519, peer) -> (
+    if peer.size() != 32 return Error(InvalidKey)
+    found = x25519(secrets.key.keep(32), peer)
+    # Such a key gives the same secret to everyone.
+    if found.all(|byte| byte == 0) then Error(InvalidKey) else Ok(found)
+  )
+  shared(secrets, Secp256r1, peer) -> shared_x(P256, secrets.key, peer)
+)
+expect Secrets.from_bytes(List.range(112).map(U8.wrap)).map(|secrets|
+  secrets.shared(Curve25519, List.repeat(0, 32))
+) == Ok(Error(InvalidKey))

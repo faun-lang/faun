@@ -1,0 +1,110 @@
+# Public keys, and the signatures that certificates and servers make with them.
+
+import curve {Curve.*, is_signed}
+import der {elements, natural, bits}
+import hash {Hash.*}
+import rsa {RsaKey, Padding.*}
+
+export {PublicKey, Scheme.*}
+
+PublicKey : [Rsa(RsaKey), Elliptic(Curve, List(U8))].(
+  # Returns the key that the contents of a certificate's SubjectPublicKeyInfo describe.
+  from_der : List(U8) -> Result(PublicKey, [Malformed, Unsupported])
+  from_der(bytes) -> (
+    elements(bytes)? is [{tag: 0x30, contents: algorithm, *}, {tag: 3, contents: key, *}]
+      else return Error(Malformed)
+    bits(key)? is (key_bytes, 0) else return Error(Malformed)
+    elements(algorithm)? is (
+      [{tag: 6, contents: ==rsa_encryption, *}, {tag: 5, contents: [], *}] then (
+        elements(key_bytes)? is [{tag: 0x30, contents: numbers, *}]
+          else return Error(Malformed)
+        elements(numbers)? is [
+          {tag: 2, contents: modulus, *}, {tag: 2, contents: exponent, *}
+        ] else return Error(Malformed)
+        RsaKey.from_numbers({modulus: natural(modulus)?, exponent: natural(exponent)?})
+          .map(Rsa)
+          .set_error(Unsupported)
+      )
+      [{tag: 6, contents: ==elliptic_key, *}, {tag: 6, contents: ==curve_p256, *}] then
+        Ok(Elliptic(P256, key_bytes))
+      [{tag: 6, contents: ==elliptic_key, *}, {tag: 6, contents: ==curve_p384, *}] then
+        Ok(Elliptic(P384, key_bytes))
+      _ then Error(Unsupported)
+    )
+  )
+
+  # Returns whether the last bytes are a signature of the first ones by the key.
+  has_signed : (PublicKey, Scheme, List(U8), List(U8)) -> Bool
+  has_signed(Rsa(key), RsaScheme(padding, hash), message, signature) ->
+    key.is_signed(padding, hash, hash.digest(message), signature)
+  has_signed(Elliptic(curve, key), EllipticScheme(hash), message, signature) ->
+    elliptic_numbers(signature) is Ok(numbers)
+      & is_signed(curve, key, hash.digest(message), numbers)
+  has_signed(_, _, _, _) -> False
+
+  # Returns whether the key may sign a handshake so. There each curve has one hash function,
+  # and in certificates any.
+  may_sign_handshake : (PublicKey, Scheme) -> Bool
+  may_sign_handshake(Rsa(_), RsaScheme(padding, _)) -> padding == Pss
+  may_sign_handshake(Elliptic(P256, _), EllipticScheme(hash)) -> hash == Sha256
+  may_sign_handshake(Elliptic(P384, _), EllipticScheme(hash)) -> hash == Sha384
+  may_sign_handshake(_, _) -> False
+
+  equals : (PublicKey, PublicKey) -> Bool
+  inspect : PublicKey -> Str
+)
+
+elliptic_numbers : List(U8) -> Result({r: Nat, s: Nat}, [Malformed])
+elliptic_numbers(signature) -> (
+  elements(signature)? is [{tag: 0x30, contents, *}] else return Error(Malformed)
+  elements(contents)? is [{tag: 2, contents: r, *}, {tag: 2, contents: s, *}]
+    else return Error(Malformed)
+  Ok({r: natural(r)?, s: natural(s)?})
+)
+
+# How a message is signed.
+Scheme : [RsaScheme(Padding, Hash), EllipticScheme(Hash)].(
+  # Returns the scheme that a certificate's AlgorithmIdentifier names. SHA-1 and MD5 are not
+  # supported, as messages with equal digests can be made.
+  from_der : List(U8) -> Result(Scheme, [Malformed, Unsupported])
+  from_der(bytes) -> elements(bytes)? is (
+    [{tag: 6, contents: [*prefix, last], *}, {tag: 5, contents: [], *}]
+      if prefix == rsa_signature then last is (
+        11 then Ok(RsaScheme(Pkcs1, Sha256))
+        12 then Ok(RsaScheme(Pkcs1, Sha384))
+        13 then Ok(RsaScheme(Pkcs1, Sha512))
+        _ then Error(Unsupported)
+      )
+    [{tag: 6, contents: [*prefix, last], *}] if prefix == elliptic_signature then last is (
+      2 then Ok(EllipticScheme(Sha256))
+      3 then Ok(EllipticScheme(Sha384))
+      4 then Ok(EllipticScheme(Sha512))
+      _ then Error(Unsupported)
+    )
+    [{tag: 6, *}, *_] then Error(Unsupported)
+    _ then Error(Malformed)
+  )
+
+  equals : (Scheme, Scheme) -> Bool
+  inspect : Scheme -> Str
+)
+
+# Object identifiers, as DER writes them.
+rsa_encryption : List(U8)
+rsa_encryption = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1]
+
+elliptic_key : List(U8)
+elliptic_key = [0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1]
+
+curve_p256 : List(U8)
+curve_p256 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7]
+
+curve_p384 : List(U8)
+curve_p384 = [0x2b, 0x81, 4, 0, 34]
+
+# Without the last byte, which names the hash function.
+rsa_signature : List(U8)
+rsa_signature = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1]
+
+elliptic_signature : List(U8)
+elliptic_signature = [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3]

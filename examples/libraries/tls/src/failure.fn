@@ -1,0 +1,66 @@
+# Why a connection failed, and how each end tells the other.
+
+import trust {CertificateError}
+
+export {Failure, ServerAlert, alert_of, read_alert}
+
+# Why a connection failed. `Alerted` has the server's reason. All others are the client's.
+Failure = [
+  Alerted(ServerAlert),
+  UntrustedCertificate(CertificateError),
+  # The server speaks only an older TLS.
+  UnsupportedVersion,
+  # The server chose something that was not offered.
+  Unoffered,
+  # The server did not prove that it has its certificate's key.
+  InvalidSignature,
+  InvalidKey,
+  # What came is not what the server sent.
+  Forged,
+  Malformed,
+  UnexpectedMessage,
+  TooLong,
+  # The stream ended before the server had ended the connection.
+  Truncated,
+]
+
+# What a server says is wrong. `OtherAlert` has the number of a reason that is not named
+# here.
+ServerAlert = [
+  HandshakeFailure,
+  ProtocolVersion,
+  UnrecognizedName,
+  CertificateRequired,
+  NoApplicationProtocol,
+  InternalError,
+  OtherAlert(U8),
+]
+
+# The number that tells the server of a failure.
+alert_of : Failure -> U8
+alert_of(UnexpectedMessage) -> 10
+alert_of(Forged) -> 20
+alert_of(TooLong) -> 22
+alert_of(UntrustedCertificate(Expired | NotYetValid)) -> 45
+alert_of(UntrustedCertificate(UnknownIssuer)) -> 48
+alert_of(UntrustedCertificate(Unsupported)) -> 43
+alert_of(UntrustedCertificate(_)) -> 42
+alert_of(Unoffered | InvalidKey) -> 47
+alert_of(Malformed) -> 50
+alert_of(InvalidSignature) -> 51
+alert_of(UnsupportedVersion) -> 70
+alert_of(Alerted(_) | Truncated) -> 80
+
+# Returns whether the server ends the connection in order, or its failure.
+read_alert : List(U8) -> Result({}, Failure)
+read_alert([_, 0]) -> Ok({})
+read_alert([_, number]) -> Error(Alerted(number is (
+  40 then HandshakeFailure
+  70 then ProtocolVersion
+  112 then UnrecognizedName
+  116 then CertificateRequired
+  120 then NoApplicationProtocol
+  80 then InternalError
+  _ then OtherAlert(number)
+)))
+read_alert(_) -> Error(Malformed)

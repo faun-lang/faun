@@ -1,0 +1,65 @@
+# Diffie-Hellman over Curve25519 (RFC 7748).
+
+import number {power_mod, to_bytes, from_bytes}
+
+export {x25519, x25519_base}
+
+prime : Nat
+prime = 2.pow(255) - 19
+
+# The point from which public keys are computed.
+x25519_base : List(U8)
+x25519_base = [9, *List.repeat(0, 31)]
+
+# Returns the point multiplied by a secret of 32 bytes.
+x25519 : (List(U8), List(U8)) -> List(U8)
+x25519(secret, point) -> (
+  low = from_bytes(secret.reverse()) % 2.pow(254)
+  scalar = 2.pow(254) + low - low % 8
+  x = from_bytes(point.reverse()) % 2.pow(255) % prime
+  (top, bottom) = climbed(scalar, 255, x, (1, 0), (x, 1))
+  to_bytes(top * power_mod(bottom, prime - 2, prime) % prime, 32).reverse()
+)
+
+# A point's x coordinate as a fraction.
+Fraction = (Nat, Nat)
+
+# Goes through the scalar's bits from the highest. The two points always differ by the
+# one that is multiplied, whose coordinate is `x`.
+climbed : (Nat, Nat, Nat, Fraction, Fraction) -> Fraction
+climbed(_, 0, _, low, _) -> low
+climbed(scalar, bits, x, low, high) -> (
+  sum = added(low, high, x)
+  if (scalar >> (bits - 1)) % 2 == 1 then
+    climbed(scalar, bits - 1, x, sum, doubled(high))
+  else climbed(scalar, bits - 1, x, doubled(low), sum)
+)
+
+added : (Fraction, Fraction, Nat) -> Fraction
+added((a, b), (c, d), x) -> (
+  left = (a + prime - b) * (c + d) % prime
+  right = (a + b) * (c + prime - d) % prime
+  sum = left + right
+  difference = left + prime - right
+  (sum * sum % prime, difference * difference % prime * x % prime)
+)
+
+doubled : Fraction -> Fraction
+doubled((a, b)) -> (
+  sum = (a + b) * (a + b) % prime
+  difference = (a + prime - b) * (a + prime - b) % prime
+  fourfold = (sum + prime - difference) % prime
+  (sum * difference % prime, fourfold * (difference + 121666 * fourfold) % prime)
+)
+
+# Another program computes the same.
+expect (
+  secret = key_of(0x77076d0a7318a57d3c16c17251b26645df4c2f92ebc0992ac177fba51db92c2a)
+  other = key_of(0x5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb)
+  shared = x25519(secret, x25519(other, x25519_base))
+  shared == x25519(other, x25519(secret, x25519_base))
+    & Str.hex(shared) == "ec555394277877e3ef665c2af39d396d8572f112cc8ce2af0972cb6a3989406d"
+)
+
+key_of : Nat -> List(U8)
+key_of(number) -> to_bytes(number, 32)

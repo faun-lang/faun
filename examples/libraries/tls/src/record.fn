@@ -1,0 +1,101 @@
+# Records: what TLS sends, encrypted or not, in pieces with a head of 5 bytes.
+
+import cipher {Cipher, CipherKey, tag_size}
+import schedule {expand_label, hash_of}
+import wire {two_bytes, sized}
+
+export {Content.*, plain_record, Protection, most_bytes}
+
+# What a record contains.
+Content : [ChangeCipher, Alert, Handshake, Data].(
+  equals : (Content, Content) -> Bool
+  inspect : Content -> Str
+
+  from_number : U8 -> Result(Content, [UnexpectedMessage])
+  from_number(20) -> Ok(ChangeCipher)
+  from_number(21) -> Ok(Alert)
+  from_number(22) -> Ok(Handshake)
+  from_number(23) -> Ok(Data)
+  from_number(_) -> Error(UnexpectedMessage)
+
+  to_number : Content -> U8
+  to_number(ChangeCipher) -> 20
+  to_number(Alert) -> 21
+  to_number(Handshake) -> 22
+  to_number(Data) -> 23
+)
+
+# The most bytes that one record contains.
+most_bytes : Nat
+most_bytes = 16384
+
+plain_record : (Content, List(U8)) -> List(U8)
+plain_record(content, bytes) -> [content.to_number(), 3, 3, *sized(bytes, 2)]
+
+# The keys of one direction, and how many records they were used for.
+Protection : {
+  cipher: Cipher, secret: List(U8), key: CipherKey, start: List(U8), count: U64
+}.(
+  of_secret : (Cipher, List(U8)) -> Protection
+  of_secret(cipher, secret) -> (
+    hash = hash_of(cipher)
+    Protection({
+      cipher,
+      secret,
+      key: CipherKey.of_bytes(
+        cipher, expand_label(hash, secret, "key", [], cipher.key_size())
+      ),
+      start: expand_label(hash, secret, "iv", [], 12),
+      count: 0,
+    })
+  )
+
+  # Returns the keys that follow these, once either end asks for others.
+  next : Protection -> Protection
+  next(Protection({cipher, secret, *})) -> (
+    hash = hash_of(cipher)
+    of_secret(cipher, expand_label(hash, secret, "traffic upd", [], hash.size()))
+  )
+
+  # Whether other keys are due, since each record leaks a little about its key.
+  is_worn : Protection -> Bool
+  is_worn(protection) -> protection.count >= 0x1000000
+
+  # Returns the record with the bytes encrypted.
+  seal : (Protection, Content, List(U8)) -> (Protection, List(U8))
+  seal(protection, content, bytes) -> (
+    head = head_of(bytes.size() + 1 + tag_size)
+    sealed = protection.key
+      .seal(protection.nonce(), head, bytes.append(content.to_number()))
+    (protection.counted(), head.concat(sealed))
+  )
+
+  # Returns what a record contains, from the bytes after its head.
+  open : (Protection, List(U8)) -> Result(
+    (Protection, Content, List(U8)), [Forged, TooLong, UnexpectedMessage]
+  )
+  open(protection, sealed) -> (
+    opened = protection.key
+      .open(protection.nonce(), head_of(sealed.size()), sealed)?
+    if opened.size() > most_bytes + 1 return Error(TooLong)
+    without_zeros(opened) is [*bytes, last] else return Error(UnexpectedMessage)
+    Ok((protection.counted(), Content.from_number(last)?, bytes))
+  )
+
+  nonce : Protection -> List(U8)
+  nonce(Protection({start, count, *})) -> (
+    (a, b, c, d, e, f, g, h) = count.to_be_bytes()
+    [0, 0, 0, 0, a, b, c, d, e, f, g, h].zip(start).map(|(byte, other)| byte ^ other)
+  )
+
+  counted : Protection -> Protection
+  counted(protection) -> Protection({count: protection.count + 1, *protection})
+)
+
+head_of : Nat -> List(U8)
+head_of(size) -> [Content.Data.to_number(), 3, 3, *two_bytes(U16.wrap(size))]
+
+# A record may be filled up with zeros, to hide how long its contents are.
+without_zeros : List(U8) -> List(U8)
+without_zeros([*rest, 0]) -> without_zeros(rest)
+without_zeros(bytes) -> bytes

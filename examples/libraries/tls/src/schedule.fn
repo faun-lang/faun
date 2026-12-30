@@ -1,0 +1,57 @@
+# The secrets of a connection, each computed from the one before it (RFC 8446, section 7).
+
+import cipher {Cipher.*}
+import hash {Hash.*}
+import wire {two_bytes, sized}
+
+export {hash_of, Traffic, handshake_secrets, application_secrets, expand_label}
+
+hash_of : Cipher -> Hash
+hash_of(Aes256Gcm) -> Sha384
+hash_of(_) -> Sha256
+
+# A secret for each direction, from which its keys are computed.
+Traffic = {client: List(U8), server: List(U8)}
+
+# Returns the secrets of the rest of the handshake, from the secret in common and the
+# messages up to the server's hello, and the secret that the next step begins with.
+handshake_secrets : (Hash, List(U8), List(U8)) -> (Traffic, List(U8))
+handshake_secrets(hash, shared, messages) -> (
+  zeros = List.repeat(0, hash.size())
+  early = hash.extract(zeros, zeros)
+  secret = hash.extract(derived(hash, early, "derived", []), shared)
+  (
+    {
+      client: derived(hash, secret, "c hs traffic", messages),
+      server: derived(hash, secret, "s hs traffic", messages),
+    },
+    secret,
+  )
+)
+
+# Returns the secrets of what follows the handshake, whose messages are those up to the
+# server's last.
+application_secrets : (Hash, List(U8), List(U8)) -> Traffic
+application_secrets(hash, secret, messages) -> (
+  master =
+    hash.extract(derived(hash, secret, "derived", []), List.repeat(0, hash.size()))
+  {
+    client: derived(hash, master, "c ap traffic", messages),
+    server: derived(hash, master, "s ap traffic", messages),
+  }
+)
+
+derived : (Hash, List(U8), Str, List(U8)) -> List(U8)
+derived(hash, secret, label, messages) ->
+  expand_label(hash, secret, label, hash.digest(messages), hash.size())
+
+expand_label : (Hash, List(U8), Str, List(U8), Nat) -> List(U8)
+expand_label(hash, secret, label, context, size) -> hash.expand(
+  secret,
+  [
+    *two_bytes(U16.wrap(size)),
+    *sized("tls13 ${label}".to_utf8(), 1),
+    *sized(context, 1),
+  ],
+  size,
+)
