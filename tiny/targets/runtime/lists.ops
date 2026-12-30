@@ -73,10 +73,26 @@ fn sublist(list, start, count, stride) {
     return result;
 }
 
-# A private suffix slides the header along. The first drop of less than
-# one word needs a copy to make room for the pointer to the allocation.
 fn suffix(list, start, stride) {
     if !start { return list; }
+    if load(list - 8) == 1 {
+        base = load(list - 16);
+        if !(base & 1) { base = (list | 1) * (start * stride >= 8); }
+        if base {
+            rest = list + start * stride;
+            count = load(list) - start;
+            store(rest - 16, base);
+            store(rest - 8, 1);
+            store(rest, count);
+            return rest;
+        }
+    }
+    return drop_first(list, start, stride);
+}
+
+# A private suffix slides the header along. The first drop of less than
+# one word needs a copy to make room for the pointer to the allocation.
+fn drop_first(list, start, stride) {
     count = load(list) - start;
     offset = start * stride;
     rest = list + offset;
@@ -143,9 +159,24 @@ fn take_item(list, i) {
     return value;
 }
 
+fn grow(list, more, mode, stride) {
+    if load32(list - 8) == 1 {
+        size = load(list - 16);
+        if !(size & 1) {
+            n = load(list) + more;
+            if n * stride + 24 <= size {
+                store(list, n);
+                if mode { manage(list); }
+                return list;
+            }
+        }
+    }
+    return move_items(list, more, mode, stride);
+}
+
 # A private buffer transfers all its claims together. A shared buffer
 # needs a new claim on each item in the copy.
-fn grow(list, more, mode, stride) {
+fn move_items(list, more, mode, stride) {
     count = load(list);
     n = count + more;
     if load32(list - 8) == 1 {
@@ -181,22 +212,32 @@ fn private(list, stride) {
     return grow(list, 0, 0, stride);
 }
 
-fn put_item(at, value, stride) {
-    if stride == 8 { store(at, value); }
-    else if stride == 1 { store8(at, value); }
-    else if stride == 2 { store16(at, value); }
-    else { store32(at, value); }
+fn set_word(list, at, value, mode, stride) {
+    if at >= load(list) {
+        if mode { drop(value); }
+        return list;
+    }
+    if load32(list - 8) != 1 { return set_shared(list, at, value, mode, stride); }
+    if mode { return set_managed(list, at, value); }
+    to = list + 8 + at * stride;
+    if stride == 8 { store(to, value); }
+    else if stride == 1 { store8(to, value); }
+    else if stride == 2 { store16(to, value); }
+    else { store32(to, value); }
+    return list;
 }
 
-fn set_word(list, at, value, mode, stride) {
-    if at < load(list) {
-        if load32(list - 8) != 1 { list = grow(list, 0, mode, stride); }
-        if mode {
-            manage(list);
-            drop(load(list + 8 + at * 8));
-        }
-        put_item(list + 8 + at * stride, value, stride);
-    } else if mode { drop(value); }
+fn set_shared(list, at, value, mode, stride) {
+    list = grow(list, 0, mode, stride);
+    return set_word(list, at, value, mode, stride);
+}
+
+fn set_managed(list, at, value) {
+    manage(list);
+    to = list + 8 + at * 8;
+    old = load(to);
+    store(to, value);
+    drop(old);
     return list;
 }
 
@@ -238,27 +279,36 @@ fn concat(a, b, stride) {
     return list;
 }
 
-# Slide a private suffix back by one item. On growth leave room at
-# both ends so alternating prepend and append also take linear time.
+# Slide a private suffix back by one item.
 fn cons(list, mode, stride) {
-    count = load(list);
-    unique = load32(list - 8) == 1;
-    result = list - stride;
-    base = 0;
-    if unique {
-        word = load(list - 16);
-        if (word & 1) & (result >= word + 7) { base = word - 1; }
-    }
-    if !base {
-        bytes = count * stride;
-        base = array(2 * bytes + stride + 8, 1);
-        result = base + 8 + (count >> 1) * stride;
-        copy(result + 8 + stride, list + 8, bytes);
-        if unique { discard(list); }
-        else {
-            if mode { hold_items(list, 0); }
-            drop(list);
+    if load32(list - 8) == 1 {
+        base = load(list - 16);
+        if base & 1 {
+            result = list - stride;
+            if result >= base + 7 {
+                store(result - 16, base);
+                store(result - 8, 1);
+                store(result, load(list) + 1);
+                if mode { manage(result); }
+                return result;
+            }
         }
+    }
+    return move_back(list, mode, stride);
+}
+
+# On growth leave room at both ends so alternating prepend and append also
+# take linear time.
+fn move_back(list, mode, stride) {
+    count = load(list);
+    bytes = count * stride;
+    base = array(2 * bytes + stride + 8, 1);
+    result = base + 8 + (count >> 1) * stride;
+    copy(result + 8 + stride, list + 8, bytes);
+    if load32(list - 8) == 1 { discard(list); }
+    else {
+        if mode { hold_items(list, 0); }
+        drop(list);
     }
     store(result - 16, base | 1);
     store(result - 8, 1);

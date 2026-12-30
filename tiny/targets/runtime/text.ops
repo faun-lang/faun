@@ -250,17 +250,9 @@ fn arg_nat(index, fallback) {
 }
 
 fn from_ascii(text, fallback) {
-    n = load(text);
-    i = 0;
-    while i < n {
-        if load8(text + 8 + i) >= 128 {
-            text = fallback;
-            break;
-        }
-        i = i + 1;
-    }
-    hold(text);
-    return text;
+    end = text + 8 + load(text);
+    if skip_ascii(text + 8, end) < end { text = fallback; }
+    return hold(text);
 }
 
 fn hex_digit(digit) {
@@ -283,43 +275,77 @@ fn hex_text(bytes) {
 
 # Keep empty parts, including the last.
 fn split_text(text, separator) {
-    n = load(text);
-    m = load(separator);
-    parts = array(n + 1, 8);
+    from = text + 8;
+    end = from + load(text);
+    parts = array(load(text) + 1, 8);
     count = 0;
-    start = 0;
-    at = 0;
     while 1 {
-        more = (m != 0) & (at + m <= n);
-        if more {
-            i = 0;
-            while i < m {
-                if load8(text + 8 + at + i) != load8(separator + 8 + i) { break; }
-                i = i + 1;
-            }
-            if i < m {
-                at = at + 1;
-                continue;
-            }
-        } else { at = n; }
-        part = copy_range(text + 8 + start, at - start, 1);
+        at = find(from, end, separator);
         count = count + 1;
-        store(parts + 8 * count, part);
-        if !more { break; }
-        start = at + m;
-        at = start;
+        store(parts + 8 * count, copy_range(from, at - from, 1));
+        if at == end { break; }
+        from = at + load(separator);
     }
     store(parts, count);
     return parts;
 }
 
+# The place of the text, or the end if it isn't there or is empty.
+fn find(at, end, text) {
+    n = load(text);
+    if !n | (n > end - at) { return end; }
+    last = end - n + 1;
+    while 1 {
+        at = find_byte(at, last, load8(text + 8));
+        if at == last { return end; }
+        i = 1;
+        while i < n {
+            if load8(at + i) != load8(text + 8 + i) { break; }
+            i = i + 1;
+        }
+        if i >= n { return at; }
+        at = at + 1;
+    }
+}
+
+# Look at eight bytes at a time. Subtracting one borrows from the high bit of
+# the first byte that is zero.
+fn find_byte(at, end, byte) {
+    bytes = byte * 0x0101010101010101;
+    while end - at >= 8 {
+        word = load(at) ^ bytes;
+        found = (word - 0x0101010101010101) & ~word & 0x8080808080808080;
+        if found { return at + (ctz(found) >> 3); }
+        at = at + 8;
+    }
+    while at < end {
+        if load8(at) == byte { break; }
+        at = at + 1;
+    }
+    return at;
+}
+
+fn skip_ascii(at, end) {
+    while end - at >= 8 {
+        found = load(at) & 0x8080808080808080;
+        if found { return at + (ctz(found) >> 3); }
+        at = at + 8;
+    }
+    while at < end {
+        if load8(at) >= 128 { break; }
+        at = at + 1;
+    }
+    return at;
+}
+
 # The leading byte sets the length. The second rules out overlong
 # encodings, surrogate code points and values above U+10FFFF.
 fn valid_utf8(at, end) {
-    while at < end {
+    while 1 {
+        at = skip_ascii(at, end);
+        if at == end { return 1; }
         first = load8(at);
         at = at + 1;
-        if first < 128 { continue; }
         if (first < 0xc2) | (first > 0xf4) { return 0; }
         limit = at + 1 + (first >= 0xe0) + (first >= 0xf0);
         if limit > end { return 0; }
@@ -333,7 +359,6 @@ fn valid_utf8(at, end) {
             at = at + 1;
         }
     }
-    return 1;
 }
 
 fn utf8(text) {
@@ -397,11 +422,7 @@ fn read_line(input) {
         }
         end = limit;
         if mode > 2 {
-            end = start;
-            while end < limit {
-                if load8(bytes + end) == 10 { break; }
-                end = end + 1;
-            }
+            end = find_byte(bytes + start, bytes + limit, 10) - bytes;
         }
         size = load(line);
         line = grow(line, end - start, 0, 1);

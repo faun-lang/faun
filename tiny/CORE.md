@@ -740,11 +740,11 @@ uses a constant or a literal then does no counting.
 Most calls to [drop](targets/runtime/heap.ops) only lower a count or give back
 storage without children. Those paths are short and save no registers. The rest
 is a `cold` helper, which saves every register it uses itself.
-When a value with children dies, `release` replaces
-the count with a link to the dead parent. It takes one child at a time,
-clearing a bit or shortening the list. Once no children remain it returns
-the storage and follows the link back. Even a long chain takes constant
-stack space. Values are immutable and a new aggregate can refer only to
+When a value with children dies, `release` takes one child at a time,
+clearing a bit or shortening the list. If the child dies too, a link to its
+parent replaces the parent's count, and `release` follows the link back
+later. A parent goes before its last child, so it needs no link. Even a long
+chain takes constant stack space. Values are immutable and a new aggregate can refer only to
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
@@ -915,6 +915,7 @@ and assigns slots to locals and expression results. Two values can use the
 same slot if they never need it at the same time. Helpers can use
 the argument registers for values that die before the next call.
 A fatal error ends the path, so no value needs saving across it.
+A loop repeats a short test at its end, which saves a jump each time around.
 Then the [emitter encodes](targets/primitives.rs) these
 [operations](targets/runtime/steps.rs) for each target. Helpers and Faun functions
 use the [same operators](src/binary.rs), argument moves, result registers

@@ -213,14 +213,13 @@ impl<'a> Parser<'a> {
     // small constant byte offsets into the load or store.
     fn address(&mut self, p: u8) -> (u8, i32) {
         if (64..HEAP_SLOT).contains(&p)
-            && let Some(&Step(Op::Binary(op @ (Bin::Add | Bin::Sub)), d, a, b, _)) =
-                self.code.last()
+            && let Some(&Step(Op::Binary(Bin::Add), d, a, b, _)) = self.code.last()
             && d == p
             && let Some(n) = self.literal(b)
-            && let Ok(n) = i32::try_from(n)
+            && let Ok(n) = i32::try_from(n.cast_signed())
         {
             self.code.pop();
-            return (a, if op == Bin::Sub { -n } else { n });
+            return (a, n);
         }
         (p, 0)
     }
@@ -255,7 +254,7 @@ impl<'a> Parser<'a> {
                 self.emit(Op::Stack, 0, 0, self.stack)
             }
             ("second", []) => self.emit(Op::Second, 0, 0, 0),
-            ("clz", [x]) => self.emit(Op::Clz, *x, 0, 0),
+            ("log", [x]) => self.emit(Op::Log, *x, 0, 0),
             ("ctz", [x]) => self.emit(Op::Ctz, *x, 0, 0),
             ("tofloat", [x]) => self.emit(Op::Float, *x, 0, 0),
             ("mulhi", [a, b]) => self.emit(Op::High, *a, *b, 0),
@@ -366,10 +365,21 @@ impl<'a> Parser<'a> {
             a = if let (Some(x), Some(y)) = (self.literal(a), self.literal(b)) {
                 self.constant(fold(op, x, y))
             } else {
-                self.emit(Op::Binary(op), a, b, 0)
+                self.binary(op, a, b)
             };
         }
         a
+    }
+    /// Use the cheaper of two operations with the same result.
+    fn binary(&mut self, op: Bin, a: u8, b: u8) -> u8 {
+        let (op, b) = match (op, self.literal(b)) {
+            (Bin::Mul, Some(n)) if n.is_power_of_two() => {
+                (Bin::Shl, self.constant(n.trailing_zeros().into()))
+            }
+            (Bin::Sub, Some(n)) => (Bin::Add, self.constant(n.wrapping_neg())),
+            _ => (op, b),
+        };
+        self.emit(Op::Binary(op), a, b, 0)
     }
     fn block(&mut self) {
         self.need("{");
@@ -481,6 +491,47 @@ impl<'a> Parser<'a> {
         let zero = self.constant(0);
         self.code.push(Step(Op::Return, 0, zero, 0, 0));
     }
+    /// Repeat a short test at the end of its loop, in place of the jump to it.
+    fn rotate(&mut self) {
+        let zero = self.constant(0);
+        let mut i = 0;
+        while i < self.code.len() {
+            let Step(op, .., top) = self.code[i];
+            i += 1;
+            if op != Op::Jump || top >= index(i) {
+                continue;
+            }
+            let top = usize::try_from(top).unwrap();
+            let test = &self.code[top..(top + 3).min(i - 1)];
+            let Some(n) = test.iter().position(|s| s.branch()) else {
+                continue;
+            };
+            let mut test = test[..=n].to_vec();
+            let Step(op, _, a, b, exit) = test[n];
+            let (op, b) = match op {
+                Op::Zero => (Bin::Eq, zero),
+                Op::Binary(op) => (inverse(op), b),
+                _ => continue,
+            };
+            if exit != index(i) || test[..n].iter().any(|s| s.0 == Op::Call) {
+                continue;
+            }
+            // The jump leaves when the test is false, so the repeated test is
+            // the inverse one.
+            test[n] = Step(Op::Binary(op), 0, a, b, index(top + n + 1));
+            let more = index(n);
+            let end = index(i);
+            for step in self.code.iter_mut().chain(&mut test) {
+                if step.branch() && step.4 >= end {
+                    step.4 += more;
+                } else if step.0 == Op::Jump && step.4 == index(top) {
+                    step.4 = index(i - 1);
+                }
+            }
+            self.code.splice(i - 1..i, test);
+            i += n;
+        }
+    }
     fn program(&mut self) -> String {
         let mut result = String::from("&[");
         let mut count = 2;
@@ -502,6 +553,7 @@ impl<'a> Parser<'a> {
             count += 1;
             self.body(name);
             eliminate(&mut self.code, &self.literals);
+            self.rotate();
             let mut slots = assign(&mut self.code);
             if name == "collect" {
                 // Having more slots than registers saves them all.
@@ -592,6 +644,18 @@ fn reachable(code: &mut [Step], literals: &[i64]) -> Vec<bool> {
         }
     }
     live
+}
+
+fn inverse(op: Bin) -> Bin {
+    match op {
+        Bin::Eq => Bin::Ne,
+        Bin::Ne => Bin::Eq,
+        Bin::Lt => Bin::Ge,
+        Bin::Ge => Bin::Lt,
+        Bin::Le => Bin::Gt,
+        Bin::Gt => Bin::Le,
+        _ => unreachable!(),
+    }
 }
 
 const fn comparison(op: Op) -> bool {

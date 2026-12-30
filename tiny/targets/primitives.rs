@@ -130,10 +130,8 @@ impl Code {
                 continue;
             } else if op == Op::Return {
                 exit = self.finish_routine(saved, exit);
-                self.copy(Loc::Reg(RESULT), a);
-                if b != Loc::None {
-                    self.copy(RESULTS[1], b);
-                }
+                let a = if returned_at_once(f, i) { Loc::None } else { a };
+                self.results(a, b);
             } else if d == 0 && (op == Op::Jump || test(op).is_some()) {
                 let cc = test(op).map(|cc| cc ^ 1);
                 self.local_jump(cc, i, usize::try_from(n).unwrap());
@@ -141,6 +139,8 @@ impl Code {
                     self.compare_words(a, if op == Op::Zero { Loc::Num(0) } else { b });
                 }
             } else {
+                let returned = returned_at_once(f, i + 1);
+                let to = if returned { Loc::Reg(RESULT) } else { to };
                 self.operation(op, to, a, b, n, spills);
             }
             self.labels[i] = self.position();
@@ -150,6 +150,14 @@ impl Code {
             self.prologue();
         }
         self.save(saved);
+    }
+
+    fn results(&mut self, a: Loc, b: Loc) {
+        for (to, from) in [(Loc::Reg(RESULT), a), (RESULTS[1], b)] {
+            if from != Loc::None {
+                self.copy(to, from);
+            }
+        }
     }
 
     /// Patch the jumps whose places and targets follow the first `steps` labels.
@@ -234,12 +242,23 @@ fn ends_in_call(f: &Routine, i: usize) -> bool {
     if f.stack != 0 {
         return false; // An argument can point to it.
     }
+    call.0 == Op::Call && call.4 != 0 && (call.1, second) == (result, 0) && !arrives(f, i)
+}
+
+/// Whether a step returns what the step before computed, which can then go
+/// straight to the result register.
+fn returned_at_once(f: &Routine, i: usize) -> bool {
+    matches!(
+        (i.checked_sub(1).map(|i| f.code[i]), f.code.get(i)),
+        (Some(Step(_, to, ..)), Some(&Step(Op::Return, _, a, 0, _))) if to == a
+    ) && !arrives(f, i)
+}
+
+/// Whether a jump goes to a step.
+fn arrives(f: &Routine, i: usize) -> bool {
     let jumps = |s: &Step| s.1 == 0 && (s.0 == Op::Jump || test(s.0).is_some());
-    let arrives = |s: &Step| jumps(s) && usize::try_from(s.4) == Ok(i);
-    call.0 == Op::Call
-        && call.4 != 0
-        && (call.1, second) == (result, 0)
-        && !f.code.iter().any(arrives)
+    let to = |s: &Step| jumps(s) && usize::try_from(s.4) == Ok(i);
+    f.code.iter().any(to)
 }
 
 const fn test(op: Op) -> Option<u8> {
