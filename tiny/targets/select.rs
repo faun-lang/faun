@@ -62,7 +62,7 @@ impl Code {
             Inst::Store(list, at, item, i) => self.store((list, at, i), item),
             Inst::Replace(list, at, item, i) => {
                 self.store((list, at, i), item);
-                self.drop_slot(list, at, i);
+                self.drop_slot(list, at, i, false);
             }
             Inst::Effect(op, x) if self.homes.ty(x).number() => self.count(&code[..index], op, x),
             Inst::Call(target, args) => {

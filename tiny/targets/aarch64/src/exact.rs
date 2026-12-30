@@ -61,9 +61,13 @@ impl Code {
     }
 
     /// Give back a large number in a list, before another one takes its place.
-    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8) {
+    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8, pointer: bool) {
         let end = self.position();
-        let test = self.check_integer(X17);
+        let test = if pointer {
+            self.back_zero(X17, false)
+        } else {
+            self.check_integer(X17)
+        };
         let ((base, offset), _) = self.item(list, index, field);
         self.memory(LOAD, X17, base, offset);
         self.locate(list, index);
@@ -119,15 +123,6 @@ impl Code {
     pub(super) fn manage(&mut self, list: u8) {
         self.memory(STORE_HALF, X17, list, -4);
         self.number(X17, 1);
-    }
-
-    /// Jump away unless an item is zero.
-    pub(super) fn check_empty(&mut self, list: Val, index: Val) -> usize {
-        let test = self.back_zero(X17, false);
-        let ((base, offset), _) = self.item(list, index, 0);
-        self.memory(LOAD, X17, base, offset);
-        self.locate(list, index);
-        test
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
