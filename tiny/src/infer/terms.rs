@@ -44,6 +44,8 @@ pub(super) struct Terms<'a> {
     all: Vec<Term<'a>>,
     /// The types that a number can't have.
     pub(super) others: Vec<u32>,
+    /// The parts of two types that the last unification couldn't make the same.
+    pub(super) mismatch: Option<(T, T)>,
 }
 
 type Fields<'a> = Vec<(&'a str, Rc<[T]>)>;
@@ -55,6 +57,7 @@ impl<'a> Terms<'a> {
         Self {
             all: vec![Term::Apply(Head::Closed, Rc::new([]))],
             others: Vec::new(),
+            mismatch: None,
         }
     }
 
@@ -175,6 +178,14 @@ impl<'a> Terms<'a> {
         if a == b {
             return Some(());
         }
+        let found = self.join(a, b);
+        if found.is_none() {
+            self.mismatch.get_or_insert((a, b));
+        }
+        found
+    }
+
+    fn join(&mut self, a: T, b: T) -> Option<()> {
         match (self.get(a), self.get(b)) {
             (Term::Variable(..), _) => self.bind(a, b),
             (_, Term::Variable(..)) => self.bind(b, a),

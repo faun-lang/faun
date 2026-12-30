@@ -85,8 +85,10 @@ impl<'a> Infer<'a> {
 
     /// Two types of one value.
     pub(super) fn equate(&mut self, a: T, b: T) {
+        self.terms.mismatch = None;
         if self.terms.unify(a, b).is_none() {
-            self.fail("the types don't match");
+            let (a, b) = self.terms.mismatch.unwrap_or((a, b));
+            self.fail(self.mismatch(a, b));
         }
     }
 

@@ -627,6 +627,7 @@ impl<'a> Infer<'a> {
                 decided: false,
                 types: Vec::new(),
                 text: format!("{} : ", def.name),
+                message: false,
             };
             if writer.whole(def.scheme.ty).is_some() {
                 all.all.insert((def.file, first.span.start), writer.text);

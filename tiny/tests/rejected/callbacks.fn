@@ -6,32 +6,32 @@ main!(h) -> h.exit!(U8.wrap(apply(|x| apply(|y| (x = x + y x), 2), 1)))
 apply(f, x) -> f(x)
 main!(h) -> h.exit!(U8.wrap(apply(|x| apply(|x| x, 2), 1)))
 
-# error: the types don't match at main.fn:2:16
+# error: the types `b` and `a` don't match at main.fn:2:16
 apply : (a -> b, a) -> b
 apply(f, x) -> x
 main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
 
-# error: the types don't match at main.fn:2:16
+# error: a number doesn't have the type `a` at main.fn:2:16
 apply : (a -> b, a) -> b
 apply(f, x) -> f(0)
 main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
 
-# error: the types don't match at main.fn:2:16
+# error: the types `b` and `a` don't match at main.fn:2:16
 apply : (a -> b, a) -> b
 apply(f, x) -> f(x) + x
 main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
 
-# error: the types don't match at main.fn:2:16
+# error: the types `a` and `b` don't match at main.fn:2:16
 apply : (a -> b, a) -> b
 apply(f, x) -> f(f(x))
 main!(h) -> h.exit!(U8.wrap(apply(|x| x + 1, 7)))
 
-# error: the types don't match at main.fn:2:39
+# error: the types `b` and `a` don't match at main.fn:2:39
 choose : (a, a, a -> b, Bool) -> b
 choose(x, y, f, test) -> if test then x else f(y)
 main!(h) -> h.exit!(U8.wrap(choose(3, 7, |n| n + 1, h.args!().size() > 1)))
 
-# error: the types don't match at main.fn:2:49
+# error: the types `b` and `a` don't match at main.fn:2:49
 choose : (a, a, a -> b, Bool) -> b
 choose(x, y, f, test) -> if test then f(x) else y
 main!(h) -> h.exit!(U8.wrap(choose(3, 7, |n| n + 1, h.args!().size() > 1)))
