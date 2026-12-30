@@ -4,11 +4,10 @@ mod walk;
 
 use crate::{
     check::{
-        BOOL, END_RECORDS, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED, RECORDS, SMALL,
+        BOOL, END_RECORDS, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED, RECORDS, SMALL,
         STRIDE, Ty, Types, U64, numerals, payload,
     },
     index::MAX_FIELDS,
-    share::managed,
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 use std::iter::once;
@@ -231,13 +230,13 @@ impl Builder {
     pub(crate) fn bind(&mut self, inst: Inst, ty: Ty) -> Val {
         // Calls, allocations and control flow use arguments(). A tagged
         // pattern can also read a field through an address.
-        if let Inst::Field(v, _) | Inst::Store(_, _, v, _) = inst {
+        if let Inst::Field(v, _) | Inst::Store(_, _, v, _) | Inst::Replace(_, _, v, _) = inst {
             self.require(v);
         }
         let value = self.value(ty);
         let lasts = match inst {
             Inst::Literal(..) => ty <= LAST || ty >= LISTS,
-            Inst::Global(_) => ty >= LISTS || ty <= LAST && managed(ty),
+            Inst::Global(_) => ty >= LISTS || ty <= LAST && Repr::of(ty).counted(),
             _ => false,
         };
         if lasts {
@@ -297,6 +296,16 @@ impl Builder {
     }
     pub(crate) fn store_field(&mut self, base: Val, index: Val, field: u8, value: Val) -> Val {
         self.bind(Inst::Store(base, index, value, field), U64)
+    }
+    /// Write over a field of this type.
+    pub(crate) fn replace_field(&mut self, place: (Val, Val, u8), value: Val, ty: Ty) {
+        let (base, index, field) = place;
+        let inst = if matches!(ty, INT | NAT) {
+            Inst::Replace(base, index, value, field)
+        } else {
+            Inst::Store(base, index, value, field)
+        };
+        self.bind(inst, U64);
     }
 
     /// The index of the first word of an item that takes several.

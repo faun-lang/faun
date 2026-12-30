@@ -2,7 +2,7 @@
 //! instruction encoder, and their calls stay open until a program needs them.
 use super::{
     ARGS, Code, EQUAL, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS,
-    WORDS, argument,
+    argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Repr};
@@ -70,10 +70,6 @@ fn changes(routines: &[Routine]) -> Vec<Mask> {
 }
 
 fn writes(f: &Routine, changes: &[Mask]) -> Mask {
-    if usize::from(f.slots) > REGS.len() + 7 {
-        // The collector looks for numbers on the stack, so it saves everything.
-        return WORDS;
-    }
     let mut mask = 0;
     for &Step(op, d, _, b, n) in f.code {
         let n = usize::try_from(n).unwrap_or(0);

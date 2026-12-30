@@ -6,10 +6,15 @@ const LIMIT_ADDRESS = 24;
 const MAPPED = 32;
 const CONSTANTS = 40;
 const OUTPUT_USED = 48;
-const MAPPINGS = 56;
 const SMALL_MAX = 1024;
 const KEEP_LOG = 25;
+
+# The word before the count says what a value refers to. In a list of numbers it
+# has 3 in its low bits, then the words that an item takes from bit 4 and from
+# bit 8 a mask of those that have held a large number.
+const LIST = 1;
 const RECORD = 0x200000000;
+const NUMBERS = 275;
 
 fn reserve(count) {
     cursor = load(heap + CURSOR);
@@ -20,32 +25,10 @@ fn reserve(count) {
     if size < 1048576 { size = 1048576; }
     if size < mapped { size = mapped; }
     store(heap + MAPPED, mapped + size);
-    slot = map_slot(size);
-    store(heap + LIMIT_ADDRESS, slot + size);
-    cursor = slot + 16;
+    cursor = map(size, 0);
+    store(heap + LIMIT_ADDRESS, cursor + size);
     store(heap + CURSOR, cursor);
     return cursor;
-}
-
-# Keep a list of the mappings for the collector of large integers.
-fn map_slot(size) {
-    slot = map(size, 0);
-    store(slot, size);
-    n = load(heap + MAPPINGS);
-    if n >> MAPPINGS_LOG { exit 1; }
-    store(heap + OUTPUT + OUTPUT_MAX + n * 8, slot);
-    store(heap + MAPPINGS, n + 1);
-    return slot;
-}
-
-fn unmap_slot(slot, size) {
-    n = load(heap + MAPPINGS) - 1;
-    store(heap + MAPPINGS, n);
-    last = heap + OUTPUT + OUTPUT_MAX + n * 8;
-    at = last;
-    while load(at) != slot { at = at - 8; }
-    store(at, load(last));
-    unmap(slot, size);
 }
 
 # Free slots of one size link through their second word. The emitter knows
@@ -104,7 +87,8 @@ fn large_array(count, size) {
         if slot { store(head, load(slot + 8)); }
     }
     if !slot {
-        slot = map_slot(size);
+        slot = map(size, 0);
+        store(slot, size);
     }
     store(slot + 8, 1);
     store(slot + 16, count);
@@ -133,7 +117,7 @@ cold fn discard_large(value) {
         head = heap + SLOTS + size;
     } else {
         if size > (1 << KEEP_LOG) {
-            unmap_slot(slot, size);
+            unmap(slot, size);
             return 0;
         }
         head = heap + LARGE + ctz(size) * 8;
@@ -183,9 +167,14 @@ fn release_rest(value, taken) {
 fn share_rest(value, taken) {
     count = load32(value - 8);
     if STRESS { if !count { exit 1; } }
-    if count != 0xffffffff { store32(value - 8, count - 1); }
+    if count == 0xffffffff { return 0; }
+    store32(value - 8, count - 1);
+    if !load32(value - 4) { return 0; }
+    # Only a field with a large number has its bit in the record.
+    taken = taken & load(value);
     while taken {
-        hold(load(value + ctz(taken) * 8 + 8));
+        child = load(value + ctz(taken) * 8 + 8);
+        if child >> 60 { hold_number(child); } else { hold(child); }
         taken = taken & (taken - 1);
     }
 }
@@ -196,6 +185,7 @@ fn share_rest(value, taken) {
 # children are left.
 cold fn release(value) {
     kind = load32(value - 4);
+    if kind > 2 { return release_numbers(value); }
     left = load(value);
     link = 0;
     while 1 {
@@ -207,7 +197,12 @@ cold fn release(value) {
                 child = load(value + ctz(left) * 8 + 8);
                 left = left & (left - 1);
             }
-            if slt(child, 1) { continue; }
+            # A large number has a tag, and an error is negative.
+            if child >> 60 {
+                drop_number(child);
+                continue;
+            }
+            if !child { continue; }
             count = load32(child - 8);
             if count != 1 {
                 if STRESS { if !count { exit 1; } }
@@ -217,6 +212,10 @@ cold fn release(value) {
             next = load32(child - 4);
             if !next {
                 discard(child);
+                continue;
+            }
+            if next > 2 {
+                release_numbers(child);
                 continue;
             }
             if left {
@@ -236,6 +235,62 @@ cold fn release(value) {
         link = (link << 2) >> 2;
         left = load(value);
     }
+}
+
+fn release_numbers(list) {
+    count_items(list, 0, load(list), 0);
+    discard(list);
+}
+
+# Take a reference to the items from `start` to `end`, or give one back. With 2,
+# they live until exit.
+fn count_items(list, start, end, change) {
+    kind = load32(list - 4);
+    if kind == LIST {
+        while end > start {
+            item = load(list + end * 8);
+            if change { hold(item); } else { drop(item); }
+            end = end - 1;
+        }
+        return 0;
+    }
+    # A list without references, or one that lives until exit.
+    if !kind | (kind == 0xffffffff) { return 0; }
+    width = (kind >> 4 & 7) * 8;
+    at = list + 8 + start * width;
+    last = list + 8 + end * width;
+    while at < last {
+        mask = kind >> 8;
+        while mask {
+            number = load(at + ctz(mask) * 8);
+            if is_large(number) {
+                if change == 0 { drop_number(number); }
+                else if change == 1 { hold_number(number); }
+                else { pin_number(number); }
+            }
+            mask = mask & (mask - 1);
+        }
+        at = at + width;
+    }
+}
+
+# Note that a new record or a list has a large number.
+fn mark_field(record, none, field) {
+    if !load32(record - 4) {
+        store32(record - 4, RECORD >> 32);
+        store(record, 0);
+    }
+    store(record, load(record) | (1 << field));
+    return record;
+}
+
+fn mark_items(list, none, kind) {
+    store32(list - 4, load32(list - 4) | kind);
+}
+
+# Give back a number in a list before another one takes its place.
+fn drop_slot(list, at, field) {
+    drop_number(load(list + 8 + (at + field) * 8));
 }
 
 # Make a constant and everything in it live until exit, like a literal. Values
@@ -263,11 +318,13 @@ fn pin(value) {
 }
 
 fn pin_later(value, link) {
-    if slt(value, 1) { return link; }
+    if value >> 60 { pin_number(value); }
+    if slt(value, 1) | (value >> 60) { return link; }
     word = load(value - 8);
     # It has no more counts or is already linked.
     if word >> 62 { return link; }
-    if !(word >> 32) {
+    if (word >> 32) - 1 > 1 {
+        count_items(value, 0, load(value), 2);
         store(value - 8, -1);
         return link;
     }

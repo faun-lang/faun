@@ -219,28 +219,28 @@ fn compare_f64(a, b) {
 
 fn integer_part(bits, fallback, is_natural) {
     exponent = (bits >> 52) & 2047;
-    if exponent == 2047 { return fallback; }
+    if exponent == 2047 { return hold_number(fallback); }
     if exponent < 1023 { return 0; }
     n = (bits & 0xfffffffffffff) | 0x10000000000000;
     if exponent < 1075 { n = n >> (1075 - exponent); }
     if bits >> 63 {
-        if is_natural { return fallback; }
+        if is_natural { return hold_number(fallback); }
         n = -n;
     }
     if exponent <= 1075 { return n; }
     if exponent < 1084 { return n << (exponent - 1075); }
-    return exact_shl(n, exponent - 1075);
+    return shift_left(n, exponent - 1075);
 }
 
 fn arg_nat(index, fallback) {
-    if index >= load(heap) { return fallback; }
+    if index >= load(heap) { return hold_number(fallback); }
     text = load(load(heap + 8) + index * 8);
     if load8(text) == 43 { text = text + 1; }
     length = 0;
     number = 0;
     while 1 {
         digit = load8(text + length) - 48;
-        if digit > 9 { return fallback; }
+        if digit > 9 { return hold_number(fallback); }
         number = number * 10 + digit;
         length = length + 1;
         if !load8(text + length) { break; }

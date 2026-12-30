@@ -42,8 +42,12 @@ pub(crate) enum Own {
     Sub,
     NatSub,
     Mul,
+    /// A product past every index if it is large.
+    MulIndex,
     Div,
     Rem,
+    /// Both, with the remainder second.
+    DivRem,
     And,
     Or,
     Xor,
@@ -56,6 +60,14 @@ pub(crate) enum Own {
     /// A machine word as a natural.
     Nat,
     Double,
+    HoldNumber,
+    DropNumber,
+    PinNumber,
+    /// Note that a field of a new record or an item of a list is large.
+    MarkField,
+    MarkItems,
+    /// Give back a number in a list.
+    DropSlot,
     Start,
     Watch,
     Overflow,

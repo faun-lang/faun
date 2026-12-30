@@ -1,0 +1,55 @@
+# Large numbers in the fields of records, some beside a double or a U64 whose
+# bits look like the address of digits.
+# run: 0, 1, 5
+Pair = {count: Nat, scale: F64}
+Mixed = {bits: U64, count: Nat, delta: Int, scale: F64}
+Wide = {name: Str, a: Nat, b: Int, c: Nat, scale: F64, bits: U64, items: List(Nat)}
+
+big : Nat -> Nat
+big(i) -> (1 << 70) + i
+
+pair : Nat -> Pair
+pair(i) -> {count: big(i), scale: 2.0}
+
+mixed : Nat -> Mixed
+mixed(i) -> {bits: U64.wrap((1 << 61) + i), count: big(i), delta: -Int.of_nat(big(i)), scale: 2.0}
+
+wide : Nat -> Wide
+wide(i) -> {name: "w${i}", a: big(i), b: 3 - Int.of_nat(big(i)), c: i, scale: -2.0, bits: U64.wrap(-1), items: [big(i), i]}
+
+# The other fields keep their numbers when one changes.
+step : (Mixed, Nat) -> Mixed
+step(m, i) -> (
+  if i % 3 == 0 then {count: m.count + big(i), *m}
+  if i % 3 == 1 then {delta: m.delta - Int.of_nat(m.count), scale: m.scale + 1.0, *m}
+  else {count: i, bits: m.bits + U64.wrap(i), *m}
+)
+
+widen : (Wide, Nat) -> Wide
+widen(w, i) -> if i % 2 == 0 then {a: w.c, c: w.a, *w} else {a: w.a * 3, items: w.items.append(w.a), *w}
+
+swapped : {left: Nat, right: Nat} -> {left: Nat, right: Nat}
+swapped({left, right}) -> {left: right, right: left}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  rounds = List.range(40 + n)
+  first = mixed(n)
+  last = rounds.fold(first, step)
+  before = wide(n)
+  after = rounds.fold(before, widen)
+  p = pair(n)
+  q = {count: p.count - 1, *p}
+  r = {scale: q.scale * 1.5, *q}
+  sides = rounds.fold({left: big(n), right: n}, |s, i| swapped({left: s.left + i, *s}))
+  nested = {outer: {inner: big(n), other: 2.0}, count: big(n + 1)}
+  {outer: {inner, other}, count} = nested
+  [
+    "${first.count} ${first.delta} ${first.bits} ${first.scale.to_fixed(1)}",
+    "${last.count} ${last.delta} ${last.bits} ${last.scale.to_fixed(1)}",
+    "${before.a} ${before.b} ${before.c} ${before.items.sum()} ${before.bits}",
+    "${after.a} ${after.b} ${after.c} ${after.items.sum()} ${after.scale.to_fixed(1)} ${after.name}",
+    "${p.count} ${q.count} ${r.count} ${r.scale.to_fixed(1)} ${sides.left} ${sides.right}",
+    "${inner} ${other.to_fixed(1)} ${count} ${nested.outer.inner}",
+  ].join("\n")
+))

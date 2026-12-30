@@ -65,20 +65,33 @@ impl Front<'_, '_> {
 
     /// Write an item to a private list, at an index that is in range.
     pub(super) fn store(&mut self, list: Val, at: Val, x: Value) -> Option<()> {
-        self.store_changes(list, at, x, None)
-    }
-
-    /// Write the fields that differ from those of `old`, which was there.
-    fn store_changes(&mut self, list: Val, at: Val, (x, t): Value, old: Option<Val>) -> Option<()> {
+        let (x, t) = x;
         let Some(n) = self.packed(t) else {
             self.ssa.store(list, at, x);
             return Some(());
         };
         let first = self.ssa.first_word(at, n);
-        for (i, ty) in self.field_types(t)?.into_iter().enumerate() {
-            let field = self.ssa.field(x, i, ty);
-            if old.is_none_or(|old| self.ssa.field(old, i, ty) != field) {
-                self.ssa.store_field(list, first, i.try_into().ok()?, field);
+        for (i, ty) in (0..).zip(self.field_types(t)?) {
+            let field = self.ssa.field(x, i.into(), ty);
+            self.ssa.store_field(list, first, i, field);
+        }
+        Some(())
+    }
+
+    /// Write over an item, or only over the fields that differ from those of
+    /// `old`, which was there.
+    fn replace(&mut self, list: Val, at: Val, (x, t): Value, old: Option<Val>) -> Option<()> {
+        let Some(n) = self.packed(t) else {
+            let ty = self.types.layout(t);
+            self.ssa.replace_field((list, at, 0), x, ty);
+            return Some(());
+        };
+        let first = self.ssa.first_word(at, n);
+        for (i, ty) in (0_u8..).zip(self.field_types(t)?) {
+            let field = self.ssa.field(x, i.into(), ty);
+            if old.is_none_or(|old| self.ssa.field(old, i.into(), ty) != field) {
+                let ty = self.types.layout(ty);
+                self.ssa.replace_field((list, first, i), field, ty);
             }
         }
         Some(())
@@ -430,7 +443,7 @@ impl Front<'_, '_> {
             (new.0, Some(old.0))
         };
         let list = self.ssa.host(Host::Private, &[v], t);
-        self.store_changes(list, at, (new, item), old)?;
+        self.replace(list, at, (new, item), old)?;
         let no = self.ssa.start();
         let list = self.ssa.join(test, (yes, [list]), (no, [v]), [t]);
         self.ssa.taken = Some((v, self.ssa.block(), length));

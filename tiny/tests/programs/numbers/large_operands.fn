@@ -1,0 +1,30 @@
+# Arithmetic where only one operand is large, and numbers that return to a
+# small size.
+# run: 0, 1, 2, 9, 2305843009213693951, 2305843009213693952, 18446744073709551616, 5000000000000000000000000
+show : List(Nat) -> Str
+show(xs) -> xs.map(|x| "${x}").join(" ")
+
+signs : (Int, Int) -> Str
+signs(x, y) -> "${x + y} ${x - y} ${y - x} ${x * y} ${x / y} ${x % y} ${y / x} ${y % x} ${-x} ${x.abs()} ${x < y} ${x == y}"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  x = (1 << 80) + n
+  y = Int.of_nat(x)
+  m = Int.of_nat(n)
+  zero = n - n
+  f = F64.round_of_nat(x)
+  natural = Nat.from_str("${x}")
+  integer = Int.from_str("${-y}")
+  [
+    show([x + n, n + x, x - n, n - x, x * n, n * x, x / n, x % n, n / x, n % x]),
+    show([x * zero, zero * x, x / zero, x % zero, x - x, x / x, x % x, zero - x, x + zero, x - zero]),
+    show([x & n, x | n, x ^ n, x ^ x, x & 255, x >> 70, x >> 90, n << 70, n >> 1, x << 0]),
+    show([x.min(n), x.max(n), x.distance(n), n.distance(x), x.gcd(n + 1), n.pow(3), x.pow(0), x.pow(2)]),
+    signs(y, m), signs(-y, m), signs(-y, 7), signs(3, -y), signs(y, -y),
+    "${n == x} ${x == n + (1 << 80)} ${n < x} ${-y < m} ${Nat.from_int(m - y).ok_or(5)}",
+    "${U64.wrap(x)} ${U64.wrap(-y)} ${U64.wrap(m - y)} ${U8.wrap(x)} ${U8.wrap(-y)} ${U32.wrap(x + 3)} ${U64.from_nat(x)}",
+    "${f.to_fixed(1)} ${F64.round_of_int(m - y).to_fixed(1)} ${U64.wrap(n).to_nat() + x} ${U64.wrap(-1).to_int() * m}",
+    "${natural} ${integer} ${y.is_negative()} ${(x - (1 << 80)) == n} ${x - (1 << 80)}",
+  ].join("\n")
+))

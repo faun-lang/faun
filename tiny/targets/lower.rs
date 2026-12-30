@@ -553,11 +553,7 @@ impl<'a> Parser<'a> {
             self.body(name);
             eliminate(&mut self.code, &self.literals);
             self.rotate();
-            let mut slots = assign(&mut self.code);
-            if name == "collect" {
-                // Having more slots than registers saves them all.
-                slots = slots.max(32);
-            }
+            let slots = assign(&mut self.code);
             let heap = self
                 .code
                 .iter()
@@ -780,11 +776,11 @@ impl Parser<'_> {
         for (kind, names) in [
             (
                 "Host",
-                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part flat record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze pin compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage release_rest take_item private report_error exit system_word system_list system_call system_read system_result system_load system_store system_start open_task pause_task resume_task close_task arguments",
+                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part flat record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze pin compare_f64 floor sort equal_numbers sort_numbers hold drop manage release_rest take_item private report_error exit system_word system_list system_call system_read system_result system_load system_store system_start open_task pause_task resume_task close_task arguments",
             ),
             (
                 "Own",
-                "add sub nat_sub mul div rem and or xor shl shr compare word nat double start watch overflow",
+                "add sub nat_sub mul mul_index div rem div_rem and or xor shl shr compare word nat double hold_number drop_number pin_number mark_field mark_items drop_slot start watch overflow",
             ),
         ] {
             if kind == "Host" {
@@ -802,6 +798,7 @@ impl Parser<'_> {
                     ("Own", "word") => "low_word".to_owned(),
                     ("Own", "nat") => "word_natural".to_owned(),
                     ("Own", "start" | "watch" | "overflow") | ("Host", _) => name.to_owned(),
+                    ("Own", _) if name.contains('_') => name.to_owned(),
                     ("Own", _) => format!("exact_{name}"),
                     _ => unreachable!(),
                 };

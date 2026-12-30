@@ -1,0 +1,72 @@
+# Large numbers as parameters, results and the state of loops.
+# run: 0, 1, 2, 5, 50
+big : Nat -> Nat
+big(i) -> (1 << 70) + i
+
+# Only one arm reads `b`, another reads neither.
+arms : (Nat, Nat, Nat) -> Nat
+arms(0, a, _) -> a
+arms(1, _, b) -> b * 2
+arms(2, _, _) -> 5
+arms(k, a, b) -> if a > b then arms(k - 3, b, a + k) else arms(k - 1, a + b, b)
+
+unchanged : Nat -> Nat
+unchanged(x) -> x
+
+twice : (Nat, Nat) -> Nat
+twice(x, y) -> x * 3 - y
+
+add : (Nat, Nat) -> Nat
+add(y, x) -> y + x
+
+either : (Bool, Nat, Nat) -> Nat
+either(first, x, y) -> if first then x else y
+
+fibonacci : (Nat, Nat, Nat) -> (Nat, Nat)
+fibonacci(0, a, b) -> (a, b)
+fibonacci(k, a, b) -> fibonacci(k - 1, b, a + b)
+
+deep : (Nat, Nat) -> Nat
+deep(0, x) -> x
+deep(k, x) -> (
+  kept = x + k
+  below = deep(k - 1, x / 2 + (1 << 65))
+  if k % 2 == 0 then kept + below else below
+)
+
+# The state is small, then large, then small again.
+climb : (Nat, Nat, Bool) -> Nat
+climb(0, x, _) -> x
+climb(k, x, True) -> climb(k - 1, x * x + 3, x < 1 << 90)
+climb(k, x, False) -> climb(k - 1, x >> 40, x < 1 << 60)
+
+late : (Nat, Nat) -> Nat
+late(n, x) -> (
+  y = x * x
+  if n == 0 return x
+  z = y + 1
+  if n == 1 return z - y
+  if n == 2 then y else y - z + x
+)
+
+digits : (Nat, Nat) -> Nat
+digits(0, sum) -> sum
+digits(x, sum) -> digits(x / 10, sum + x % 10)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  x = big(n)
+  (a, b) = fibonacci(150 + n, 0, 1)
+  (c, (d, e)) = (90 + n).times((1, (x, 0)), |(p, (q, r))| (p * 3, (r + p, q)))
+  unused = List.range(n).fold(x, |_, i| big(i))
+  counted = List.range(n + 3).fold((x, 0), |(kept, k), i| (kept, k + i))
+  same = List.range(n + 3).fold(x, |kept, _| unchanged(kept))
+  [
+    "${[0, 1, 2, 3, 4, 5, 9].map(|k| arms(k + n, x, big(k)))}",
+    "${twice(x, x)} ${twice(unchanged(x), x)} ${either(n > 1, x, x)} ${either(n > 1, x, n)} ${x}",
+    "${a} ${b} ${c} ${d} ${e}",
+    "${deep(20 + n, x)} ${climb(30 + n, 2, True)} ${climb(31 + n, x, False)}",
+    "${late(n, x)} ${late(n + 1, x)} ${digits(a * b, 0)}",
+    "${unused} ${counted} ${same} ${[1, 2].map(|y| add(y, x))} ${add(x, x)}",
+  ].join("\n")
+))

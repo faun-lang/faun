@@ -4,9 +4,10 @@
 use crate::{
     Emitter,
     check::item,
-    check::{BYTES, EMPTY, END_PACKED, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
+    check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     loans::{Loans, Owner, takes},
-    ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
+    range::{Range, bound},
+    ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 
 pub(crate) fn managed(t: Ty) -> bool {
@@ -20,11 +21,22 @@ pub(crate) fn counts(ssa: &Ssa, v: Val) -> bool {
     v != Val::NONE && ssa.repr[v.index()].counted()
 }
 
+/// Whether a value is a list or a record with its own reference.
+pub(crate) fn owns(ssa: &Ssa, v: Val) -> bool {
+    counts(ssa, v) && ssa.repr[v.index()].pointer()
+}
+
 impl Repr {
     /// Whether this value owns a reference that needs a release.
     #[must_use]
     pub fn counted(self) -> bool {
-        !self.is_borrowed() && managed(self.ty())
+        !self.is_borrowed() && (managed(self.ty()) || self.number())
+    }
+
+    /// Whether this is a list or a record.
+    #[must_use]
+    pub fn pointer(self) -> bool {
+        managed(self.ty())
     }
 }
 
@@ -44,6 +56,22 @@ pub(crate) fn pointers(ssa: &Ssa, v: Val) -> bool {
     item(payload(t).unwrap_or(t)).is_some_and(managed)
 }
 
+/// What a routine has to count when it adds items to a list: nothing, pointers
+/// or numbers of any size.
+pub(crate) fn mode(ssa: &Ssa, v: Val) -> u16 {
+    let t = ssa.repr[v.index()].ty();
+    match item(payload(t).unwrap_or(t)) {
+        Some(t) if managed(t) => 1,
+        Some(INT | NAT) => 2,
+        _ => 0,
+    }
+}
+
+/// Whether a conversion gives the same number as another type.
+fn same_number(ssa: &Ssa, v: Val, from: Val) -> bool {
+    v != Val::NONE && [v, from].iter().all(|x| ssa.repr[x.index()].number())
+}
+
 /// Make the result of a constant live until exit, so that nothing has to count
 /// references to it.
 fn pin(ssa: &mut Ssa) {
@@ -59,6 +87,30 @@ fn pin(ssa: &mut Ssa) {
         }
     }
     block.code.end = narrow(ssa.code.len());
+}
+
+/// The number that can't be large in each arm of the branch after a block,
+/// because the block compares it with a small one.
+fn tested(ssa: &Ssa, block: usize) -> [Val; 2] {
+    let block = &ssa.blocks[block];
+    let (End::Branch(test, ..), Some(&(v, Inst::Binary(op, a, b)))) =
+        (block.end, ssa.code[block.range()].last())
+    else {
+        return [Val::NONE; 2];
+    };
+    // Below a small number an integer can still be large.
+    let natural = ssa.repr[a.index()].ty() != INT;
+    let small = ssa.ranges[b.index()].small() || ssa.repr[b.index()] == Repr::WORD;
+    if v != test || !ssa.repr[a.index()].number() || !small {
+        return [Val::NONE; 2];
+    }
+    match op {
+        Bin::Eq => [a, Val::NONE],
+        Bin::Ne => [Val::NONE, a],
+        Bin::Lt | Bin::Le if natural => [a, Val::NONE],
+        Bin::Gt | Bin::Ge if natural => [Val::NONE, a],
+        _ => [Val::NONE; 2],
+    }
 }
 
 /// Each live reference needs either the whole value (all bits set) or
@@ -82,6 +134,10 @@ impl Live {
                 0
             }
         }
+    }
+
+    fn has(&self, v: Val) -> bool {
+        self.values.binary_search_by_key(&v, |x| x.0).is_ok()
     }
 
     fn remove(&mut self, v: Val) -> bool {
@@ -125,6 +181,8 @@ struct Origin {
 #[derive(Default)]
 pub(crate) struct Program {
     borrowed: Vec<Option<u64>>,
+    /// The bounds of what each function returns.
+    results: Vec<Range>,
     live: Live,
     saved: Vec<(Val, u64)>,
     edits: Vec<(usize, Inst)>,
@@ -143,6 +201,7 @@ impl Program {
         if ssa.constant {
             pin(ssa);
         }
+        self.bound(id, ssa);
         let borrowed = &self.borrowed;
         self.loans.find(ssa, |inst, i| match inst {
             Inst::Call(f, _) => {
@@ -152,7 +211,10 @@ impl Program {
             Inst::Host(op, _) => !takes(op, i),
             _ => false,
         });
-        if ssa.repr.iter().copied().any(Repr::counted) && !self.reader(id, ssa) {
+        if ssa.repr.iter().copied().any(Repr::counted) {
+            self.borrow_parameters(id, ssa);
+        }
+        if ssa.repr.iter().copied().any(Repr::counted) {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();
@@ -166,6 +228,24 @@ impl Program {
         emitter.function(FunId::new(id), ssa);
     }
 
+    /// A number that can't be large needs no count.
+    fn bound(&mut self, id: usize, ssa: &mut Ssa) {
+        if self.results.len() <= id {
+            self.results.resize(id + 1, Range::ANY);
+        }
+        self.results[id] = bound(ssa, id, &self.results);
+        for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
+            if range.small() && repr.number() {
+                *repr = repr.borrowed();
+            }
+        }
+        for &(v, inst) in &ssa.code {
+            if let Inst::Numeral(..) = inst {
+                ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
+            }
+        }
+    }
+
     fn mask(&mut self, id: usize) -> &mut Option<u64> {
         if self.borrowed.len() <= id {
             self.borrowed.resize(id + 1, None);
@@ -173,42 +253,45 @@ impl Program {
         &mut self.borrowed[id]
     }
 
-    // A caller that already transferred its arguments fixes the convention.
-    fn reader(&mut self, id: usize, ssa: &mut Ssa) -> bool {
+    /// Choose the parameters that this function borrows, unless a caller has
+    /// already transferred its arguments.
+    fn borrow_parameters(&mut self, id: usize, ssa: &mut Ssa) {
         if self.mask(id).is_some() || ssa.arity() > 64 {
-            return false;
+            return;
         }
         let (reader, mut mask) = self.reads(id, ssa);
+        let params = ssa.blocks[0].params();
         if reader {
-            mask = u64::MAX;
-        } else {
-            if ssa.blocks[0]
-                .params()
-                .any(|p| mask & p.bit() != 0 && counts(ssa, p))
-            {
-                mask &= Self::late(id, ssa);
+            // It borrows every list and record, and only counts numbers.
+            self.loans.clear();
+            for repr in ssa.repr.iter_mut().filter(|r| r.pointer()) {
+                *repr = repr.borrowed();
             }
-            // In grow(a, a), a read of the first list can finish before the
-            // second grows. Borrowing the first would force a copy each time.
-            let mut owned = 0;
-            for p in ssa.blocks[0].params() {
-                if mask & p.bit() == 0 && counts(ssa, p) {
-                    owned |= family(ssa.repr[p.index()]);
-                }
+        } else if params
+            .clone()
+            .any(|p| mask & p.bit() != 0 && counts(ssa, p))
+        {
+            mask &= Self::late(id, ssa);
+        }
+        // In grow(a, a), a read of the first list can finish before the
+        // second grows. Borrowing the first would force a copy each time.
+        let mut owned = 0;
+        for p in params.clone() {
+            if mask & p.bit() == 0 && owns(ssa, p) {
+                owned |= family(ssa.repr[p.index()]);
             }
-            for p in ssa.blocks[0].params() {
-                if mask & p.bit() != 0 && counts(ssa, p) {
-                    let slot = &mut ssa.repr[p.index()];
-                    if owned & family(*slot) != 0 {
-                        mask &= !p.bit();
-                    } else {
-                        *slot = slot.borrowed();
-                    }
-                }
+        }
+        for p in params {
+            let slot = &mut ssa.repr[p.index()];
+            if !slot.counted() {
+                mask |= p.bit();
+            } else if slot.pointer() && owned & family(*slot) != 0 {
+                mask &= !p.bit();
+            } else if mask & p.bit() != 0 {
+                *slot = slot.borrowed();
             }
         }
         self.borrowed[id] = Some(mask);
-        reader
     }
 
     // The values that a function reads after its last allocation. It takes the
@@ -224,7 +307,7 @@ impl Program {
                 }
                 if !allocated {
                     inst.inputs(&ssa.operands, |x| late |= x.bit());
-                    allocated = matches!(inst, Inst::Call(..) | Inst::Host(..)) && counts(ssa, v);
+                    allocated = matches!(inst, Inst::Call(..) | Inst::Host(..)) && owns(ssa, v);
                 }
             }
         }
@@ -240,7 +323,7 @@ impl Program {
             if let End::Return(a) | End::Jump(_, a) = block.end {
                 for &x in ssa.args(a) {
                     mask &= !x.bit();
-                    reader &= !matches!(block.end, End::Return(_)) || !counts(ssa, x);
+                    reader &= !matches!(block.end, End::Return(_)) || !owns(ssa, x);
                 }
             }
             for &(v, inst) in &ssa.code[block.range()] {
@@ -253,20 +336,20 @@ impl Program {
                         if !recurse && known == 0 && returns(ssa, block.end, v) {
                             return (false, 0);
                         }
-                        reader &= recurse || !counts(ssa, v);
+                        reader &= recurse || !owns(ssa, v);
                         for (i, &x) in ssa.args(a).iter().enumerate() {
                             let p = Val::new(i);
                             if recurse && p != x {
                                 mask &= !(x.bit() | p.bit());
                             } else if !recurse && known & p.bit() == 0 {
                                 mask &= !x.bit();
-                                reader &= !counts(ssa, x);
+                                reader &= !owns(ssa, x);
                             }
                         }
                     }
-                    Inst::Field(x, _) | Inst::Read(x, ..) if counts(ssa, v) => mask &= !x.bit(),
-                    Inst::Result(_) => reader &= !counts(ssa, v),
-                    Inst::Host(..) if !counts(ssa, v) => (),
+                    Inst::Field(x, _) | Inst::Read(x, ..) if owns(ssa, v) => mask &= !x.bit(),
+                    Inst::Result(_) => reader &= !owns(ssa, v),
+                    Inst::Host(..) if !owns(ssa, v) => (),
                     Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
                         reader = false;
                         inst.inputs(&ssa.operands, |x| mask &= !x.bit());
@@ -278,8 +361,9 @@ impl Program {
         (reader, mask)
     }
 
-    /// Find where the values of a function come from.
-    fn origins(&mut self, ssa: &Ssa) {
+    /// Find where the values of a function come from. A number in a record or a
+    /// list that something else keeps alive needs no count of its own.
+    fn origins(&mut self, ssa: &mut Ssa) {
         self.origins.clear();
         let unknown = Origin {
             parent: Val::NONE,
@@ -290,6 +374,15 @@ impl Program {
         };
         self.origins.resize(ssa.repr.len(), unknown);
         for (at, &(v, inst)) in ssa.code.iter().enumerate() {
+            if let Inst::Field(from, _) | Inst::Read(from, ..) | Inst::Binary(Bin::To, from, _) =
+                inst
+                && ssa.repr[v.index()].number()
+                && (ssa.repr[from.index()].pointer() || ssa.repr[from.index()].number())
+                && !ssa.repr[from.index()].counted()
+                && self.loans.owner(from).is_none()
+            {
+                ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
+            }
             match inst {
                 Inst::Field(parent, i) if i < 16 && counts(ssa, v) => {
                     let origin = &mut self.origins[v.index()];
@@ -302,7 +395,7 @@ impl Program {
                         self.take(narrow(at), x);
                     }
                 }
-                Inst::Store(_, _, x, _) => self.take(narrow(at), x),
+                Inst::Store(_, _, x, _) | Inst::Replace(_, _, x, _) => self.take(narrow(at), x),
                 _ => {}
             }
         }
@@ -482,15 +575,7 @@ impl Program {
                 args
             }
             End::Branch(_, yes, no) => {
-                self.arm(yes.index(), no.index());
-                self.arm(no.index(), yes.index());
-                if !self.plan[i].header {
-                    self.sink(ssa, [yes.index(), no.index()], at);
-                }
-                let slot = self.plan[yes.index()].slot;
-                if slot == self.plan[no.index()].slot {
-                    self.live.slot = slot;
-                }
+                self.branch(ssa, i, [yes.index(), no.index()], at);
                 return;
             }
         };
@@ -507,14 +592,36 @@ impl Program {
         }
     }
 
-    fn arm(&mut self, arm: usize, other: usize) {
+    fn branch(&mut self, ssa: &Ssa, i: usize, [yes, no]: [usize; 2], at: usize) {
+        let [yes_small, no_small] = tested(ssa, i);
+        self.arm(yes, no, no_small);
+        self.arm(no, yes, yes_small);
+        if !self.plan[i].header {
+            // Nothing needs a tested number any more, as in `n > 0`.
+            for (v, arm) in [(yes_small, 1), (no_small, 0)] {
+                if counts(ssa, v) && !self.live.has(v) {
+                    self.live.insert(v, u64::MAX);
+                    self.first[arm].push(Inst::Effect(Host::Drop, v));
+                }
+            }
+            self.sink(ssa, [yes, no], at);
+        }
+        let slot = self.plan[yes].slot;
+        if slot == self.plan[no].slot {
+            self.live.slot = slot;
+        }
+    }
+
+    /// Let the other arm release what only this one needs, except `small`.
+    fn arm(&mut self, arm: usize, other: usize, small: Val) {
         let start = self.saved.len();
         for i in self.plan[arm].live.range() {
             let (v, mask) = self.saved[i];
             self.live.insert(v, mask);
-            if self.saved[self.plan[other].live.range()]
-                .binary_search_by_key(&v, |x| x.0)
-                .is_err()
+            if v != small
+                && self.saved[self.plan[other].live.range()]
+                    .binary_search_by_key(&v, |x| x.0)
+                    .is_err()
             {
                 self.saved.push((v, mask));
             }
@@ -563,6 +670,10 @@ impl Program {
             return false;
         }
         if !counts(ssa, v) {
+            // A number that something else keeps alive needs a reference here.
+            if takes && ssa.repr[v.index()].number() && !ssa.ranges[v.index()].small() {
+                self.effect(before, Host::Hold, v);
+            }
             return false;
         }
         if self.live.slot.is_some_and(|(x, _)| x == v) {
@@ -570,7 +681,9 @@ impl Program {
         }
         let last = self.live.insert(v, u64::MAX) == 0;
         if takes && last {
-            self.barrier = self.edits.len();
+            if ssa.repr[v.index()].pointer() {
+                self.barrier = self.edits.len();
+            }
         } else if takes {
             self.effect(before, Host::Hold, v);
         } else if last {
@@ -603,6 +716,9 @@ impl Program {
     // If only reads separate a projection from its release, borrow it
     // from the parent. If the parent dies here, release it there instead.
     fn borrow(&mut self, ssa: &Ssa, v: Val, op: Inst) -> bool {
+        if ssa.repr[v.index()].number() {
+            return self.borrow_number(ssa, v, op);
+        }
         let Some((_, Inst::Effect(Host::Drop, x))) = self.edits[self.barrier..].last_mut() else {
             return false;
         };
@@ -623,6 +739,33 @@ impl Program {
         true
     }
 
+    /// The same for a number, whose release can come before others.
+    fn borrow_number(&mut self, ssa: &Ssa, v: Val, op: Inst) -> bool {
+        let (base, fields) = match op {
+            Inst::Read(base, ..) => (base, u64::MAX),
+            Inst::Field(base, i) => (base, 1u64.checked_shl(i).unwrap_or(u64::MAX)),
+            _ => return false,
+        };
+        if !counts(ssa, base) {
+            return false;
+        }
+        for i in (self.barrier..self.edits.len()).rev() {
+            match &mut self.edits[i].1 {
+                Inst::Effect(Host::Drop, x) if *x == v => {
+                    if self.live.insert(base, fields) == 0 {
+                        *x = base;
+                    } else {
+                        self.edits.remove(i);
+                    }
+                    return true;
+                }
+                Inst::Effect(Host::Drop, x) | Inst::ReleaseRest(x, _) if *x != base => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn result(&mut self, ssa: &Ssa, v: Val, op: Inst, after: usize) -> bool {
         if !counts(ssa, v) {
             return false;
@@ -632,7 +775,12 @@ impl Program {
         }
         if !matches!(
             op,
-            Inst::Field(..) | Inst::Read(..) | Inst::Global(_) | Inst::Literal(..) | Inst::Num(_)
+            Inst::Field(..)
+                | Inst::Read(..)
+                | Inst::Global(_)
+                | Inst::Literal(..)
+                | Inst::Num(_)
+                | Inst::Binary(..)
         ) {
             self.effect(after, Host::Drop, v);
         }
@@ -662,7 +810,10 @@ impl Program {
         }
         if live & bit != 0 {
             self.effect(j + 1, Host::Hold, ssa.code[j].0);
-        } else if !self.unpack(base, bit) {
+        } else if self.unpack(base, bit) {
+        } else if ssa.repr[ssa.code[j].0.index()].number() {
+            self.effect(j + 1, Host::Hold, ssa.code[j].0);
+        } else {
             ssa.code[j].1 = Inst::TakeField(base, u8::try_from(i).unwrap());
             self.barrier = self.edits.len();
         }
@@ -688,7 +839,9 @@ impl Program {
         let (v, op) = ssa.code[j];
         let used = self.result(ssa, v, op, after);
         match op {
-            Inst::Read(base, at, _) if used && self.live.slot == Some((base, at)) => {
+            Inst::Read(base, at, _)
+                if used && self.live.slot == Some((base, at)) && owns(ssa, v) =>
+            {
                 ssa.code[j].1 = Inst::TakeItem(base, at);
                 self.barrier = self.edits.len();
                 self.use_value(ssa, base, j, false);
@@ -700,7 +853,7 @@ impl Program {
                     self.effect(after, Host::Hold, v);
                 }
             }
-            Inst::Store(to, _, x, _) => {
+            Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) => {
                 self.use_value(ssa, to, j, false);
                 self.use_value(ssa, x, j, true);
             }
@@ -709,6 +862,9 @@ impl Program {
             Inst::Host(op, args) => self.host(ssa, j, v, op, args),
             Inst::Length(x) => {
                 self.use_value(ssa, x, j, false);
+            }
+            Inst::Binary(Bin::To, a, _) if same_number(ssa, v, a) => {
+                self.use_value(ssa, a, j, used);
             }
             Inst::Binary(_, a, b) => {
                 self.use_value(ssa, a, j, false);
@@ -721,6 +877,7 @@ impl Program {
     fn host(&mut self, ssa: &Ssa, j: usize, v: Val, op: Host, args: Args) {
         match (op, ssa.args(args)) {
             (Host::SetWord, &[list, at, value]) => {
+                self.use_value(ssa, at, j, false);
                 self.use_value(ssa, value, j, true);
                 if self.use_value(ssa, list, j, true) && pointers(ssa, v) {
                     self.live.slot = Some((list, at));
@@ -733,18 +890,19 @@ impl Program {
                 | Host::Append
                 | Host::Suffix
                 | Host::Sublist
-                | Host::Private,
-                _,
-            ) => return self.give_all(ssa, j, args),
-            (Host::Leave, &[_, value]) => {
-                self.use_value(ssa, value, j, true);
+                | Host::Private
+                | Host::Concat
+                | Host::SystemRead,
+                &[list, ref rest @ ..],
+            ) => {
+                for &x in rest {
+                    self.use_value(ssa, x, j, false);
+                }
+                self.use_value(ssa, list, j, true);
                 return;
             }
-            (Host::Concat | Host::SystemRead, &[a, ref rest @ ..]) => {
-                for &b in rest {
-                    self.use_value(ssa, b, j, false);
-                }
-                self.use_value(ssa, a, j, true);
+            (Host::Leave, &[_, value]) => {
+                self.use_value(ssa, value, j, true);
                 return;
             }
             _ => {}
@@ -752,12 +910,8 @@ impl Program {
         for &x in ssa.args(args) {
             self.use_value(ssa, x, j, false);
         }
-        if pointers(ssa, v) {
-            let mark = match op {
-                Host::Array | Host::SplitText | Host::Arguments => Host::Manage,
-                _ => Host::ShareItems,
-            };
-            self.effect(j + 1, mark, v);
+        if matches!(op, Host::Array | Host::SplitText | Host::Arguments) && pointers(ssa, v) {
+            self.effect(j + 1, Host::Manage, v);
         }
     }
 

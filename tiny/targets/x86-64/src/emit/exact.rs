@@ -15,27 +15,54 @@ const OVERFLOW: u8 = 0;
 const NOT_ZERO: u8 = 5;
 
 impl Code {
-    /// Jump away if a value isn't small. Changes r14.
-    pub(super) fn check(&mut self, loc: Loc) -> usize {
+    /// Jump away if a number isn't small. Changes r14.
+    pub(super) fn check(&mut self, v: Val) -> usize {
+        self.check_at(self.rm(self.homes.loc(v)))
+    }
+
+    fn check_register(&mut self, r: u8) -> usize {
+        self.check_at(Rm::Reg(r))
+    }
+
+    fn check_at(&mut self, at: Rm) -> usize {
         let test = self.back(Some(OVERFLOW));
         self.put([4]);
-        self.op(0x6b, R14, self.rm(loc)); // imul r14,loc,4
+        self.op(0x6b, R14, at); // imul r14,at,4
         test
     }
 
-    pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
-        let (a, b) = (self.homes.loc(a), self.homes.loc(b));
+    /// Give back a large number in a list, before another one takes its place.
+    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8) {
         let end = self.out.position();
-        self.compare_words(a, b);
+        let (at, _) = self.item(list, index, field);
+        let test = self.check_at(at);
+        self.locate(list, index);
+        let operands = [list, index].map(|v| self.homes.loc(v));
+        self.leave_with(
+            Exact::DropSlot,
+            operands,
+            Loc::None,
+            end,
+            &[test],
+            field.into(),
+        );
+    }
+
+    pub(super) fn compare_exact(&mut self, a: Val, b: Val) {
+        let operands = [a, b].map(|v| self.homes.loc(v));
+        let end = self.out.position();
+        self.compare_words(operands[0], operands[1]);
         // A pointer is above or below every small number, as its sign says.
-        let test = self.check(a);
-        self.leave_fast(Exact::Compare, [a, b], Loc::None, end, [test, 0]);
+        let test = self.check_large(a);
+        let [_, other] = self.check_taken(Bin::Eq, a, b, a);
+        self.leave_fast(Exact::Compare, operands, Loc::None, end, [test, other]);
     }
 
     /// An integer as another type of integer.
     pub(super) fn convert(&mut self, a: Val, v: Val) {
         let (from, to) = (self.homes.ty(a), self.homes.ty(v));
         let small = self.homes.small(a);
+        let from_value = a;
         let a = self.homes.loc(a);
         let out = self.output(v);
         self.give(v, out);
@@ -43,13 +70,13 @@ impl Code {
         let end = self.out.position();
         self.copy(Loc::Reg(out), a);
         let (routine, test) = if !small {
-            (Exact::Word, self.check(a))
+            (Exact::Word, self.check(from_value))
         } else if to.exact() && from.wraps() {
             (Exact::Nat, self.high_bits(a, BITS))
         } else {
             return;
         };
-        self.leave_fast(routine, [a, Loc::None], Loc::Reg(out), end, [test, 0]);
+        self.leave_fast(routine, [a, Loc::None], Loc::Reg(out), end, [test]);
     }
 
     // Jump away if a natural has any bits from `bit` on. Changes r14.
@@ -66,7 +93,7 @@ impl Code {
         let amount = match (op, b) {
             (Bin::Shl | Bin::Shr, Loc::Num(n)) if n.cast_unsigned() < BITS => n.cast_unsigned(),
             (Bin::Shl | Bin::Shr, _) => {
-                return self.call_with(result, routine.into(), &[left, right], [None; 2]);
+                return self.call_exact(result, routine, left, right);
             }
             _ => 0,
         };
@@ -87,23 +114,24 @@ impl Code {
             }
             _ => self.small_arithmetic(op, left, right, result, reg),
         };
-        if tests != [0; 2] {
-            self.leave_fast(routine, [a, b], Loc::Reg(reg), end, tests);
-        }
+        let [first, second] = tests;
+        let [third, last] = self.check_taken(op, left, right, result);
+        let tests = [first, second, third, last];
+        self.leave_fast(routine, [a, b], Loc::Reg(reg), end, tests);
     }
 
     // A bitwise operation can hide a pointer tag. Test the inputs first.
     fn check_inputs(&mut self, left: Val, right: Val) -> usize {
         let (a, b) = (self.homes.loc(left), self.homes.loc(right));
         match (self.homes.small(left), self.homes.small(right)) {
-            (true, _) => self.check(b),
-            (_, true) => self.check(a),
+            (true, _) => self.check(right),
+            (_, true) => self.check(left),
             (false, false) => self.check_either(a, b),
         }
     }
 
     fn check_either(&mut self, a: Loc, b: Loc) -> usize {
-        let test = self.check(Loc::Reg(R14));
+        let test = self.check_register(R14);
         self.op(0x0b, R14, self.rm(b));
         self.copy(Loc::Reg(R14), a);
         test
@@ -117,7 +145,7 @@ impl Code {
             Bin::Shl if self.homes.bits(input) + amount > BITS => {
                 self.high_bits(source, BITS - amount)
             }
-            Bin::Shr if !self.homes.small(input) => self.check(source),
+            Bin::Shr if !self.homes.small(input) => self.check(input),
             _ => 0,
         }
     }
@@ -135,7 +163,7 @@ impl Code {
         match op {
             Bin::Mul => {
                 if self.homes.ty(result).exact() {
-                    tests[0] = self.check(Loc::Reg(reg));
+                    tests[0] = self.check_register(reg);
                 }
                 tests[1] = self.back(Some(OVERFLOW));
             }
@@ -143,17 +171,17 @@ impl Code {
                 // A small number less a pointer borrows and gives zero.
                 tests[0] = match (self.homes.small(left), self.homes.small(right)) {
                     (true, _) => 0,
-                    (false, true) => self.check(Loc::Reg(reg)),
+                    (false, true) => self.check_register(reg),
                     (false, false) => self.check_either(Loc::Reg(reg), b),
                 };
                 self.op(0x33, reg, Rm::Reg(reg));
                 self.put([0x73, 3]); // Skip the xor when subtraction did not borrow.
             }
             _ => {
-                tests[0] = self.check(Loc::Reg(reg));
+                tests[0] = self.check_register(reg);
                 // Two pointers can be close to each other.
                 if op == Bin::Sub && !self.homes.small(left) && !self.homes.small(right) {
-                    tests[1] = self.check(b);
+                    tests[1] = self.check(right);
                 }
             }
         }

@@ -353,3 +353,47 @@ fn linux_programs_only_pay_for_the_helpers_they_call() {
         }
     }
 }
+
+/// Every step makes large numbers in one way, and nothing keeps them.
+#[cfg(target_os = "linux")]
+const NUMBERS: &str = r#"Row = {key: Nat, weight: F64}
+Cell : [Empty, One(Nat, List(Nat))]
+cell : Nat -> Cell
+cell(n) -> if n % 3 == 0 then Empty else One(n, [n, 1])
+size : Cell -> Nat
+size(Empty) -> 0
+size(One(n, ns)) -> n + ns.sum()
+step : (Nat, Nat) -> Nat
+step(i, x) -> (
+  xs = [x, i, x * x]
+  rows = [{key: x, weight: 1.5}].append({key: i, weight: 2.5})
+  words = U64.wrap(x) | 0x8000000000000000
+  (
+    (x / 7 + x % (x - 1) + x * i + (x - i))
+      + xs.set(1, x + 1).reverse().sum()
+      + xs.get(x * 3 + i).ok_or(2)
+      + rows.update(0, |row| {key: row.key + i, *row}).map(.key).sum()
+      + size(cell(x + i))
+      + words.to_nat() + (if x > 5 then 1 else 0)
+  ) % (1 << 100) + (1 << 99)
+)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${List.range(n).fold(1 << 90, |x, i| step(i, x)) % 1000003}"
+))"#;
+
+#[test]
+#[cfg(target_os = "linux")]
+fn large_numbers_give_their_memory_back() {
+    let folder = Folder::new("numbers");
+    folder.write("main.fn", NUMBERS);
+    let result = folder.run(&["build", "main.fn", "-o", "program"]);
+    assert_eq!(result.0, 0, "{result:?}");
+    // The stack reserves 128 MiB. A step that lost 40 bytes would need more.
+    let result = Command::new("sh")
+        .args(["-c", "ulimit -v 150000; exec ./program 500000"])
+        .current_dir(&folder.0)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}

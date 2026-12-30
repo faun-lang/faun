@@ -749,7 +749,7 @@ The node of a tree stays a record, because another node usually stores it.
 
 A list points at its length and a record at its pointer bitmap. The word
 before it holds a count and a kind. The kind distinguishes flat storage,
-lists of pointers and records. The preceding word gives the allocation
+lists of pointers, lists with large numbers and records. The preceding word gives the allocation
 size. Literals have an all-ones count word and never change. When a constant
 is ready, `pin` gives it and everything in it the same count word. Code that
 uses a constant or a literal then does no counting.
@@ -835,12 +835,12 @@ tests whether the result is in range. Adding anything to a pointer gives a
 result out of range, so this test also covers the operands. When it fails,
 code after the end of the function calls a routine in
 [big.ops](targets/runtime/big.ops). The emitter omits the test when the operands are
-known to be small, such as a list length plus one. Before it emits a function,
-a pass over its instructions works out the least and the greatest value of each
-result, as [range.rs](src/range.rs) describes. In `(a * 7 + b * 3 + 128) / 256`,
-where `a` and `b` are bytes, no step needs a test. The emitter also keeps the
-bounds of what each function returns, for the functions that come after it. A
-parameter, a field or an item of type `Int` or `Nat` can have any size.
+known to be small, such as a list length plus one. A pass over the instructions
+of a function computes the least and the greatest value of each result, as
+[range.rs](src/range.rs) describes. In `(a * 7 + b * 3 + 128) / 256`, where `a`
+and `b` are bytes, no step needs a test. The pass also keeps the bounds of what
+each function returns, for the functions that come after it. A parameter, a field
+or an item of type `Int` or `Nat` can have any size.
 The emitter also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
@@ -850,18 +850,34 @@ the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
 result is exact for any small number. A division instruction and the routine for
 large integers each give both the quotient and the remainder.
 
-Nothing counts references to a large number, because then every `Int` and
-`Nat` would need it, however small. Their digits have an arena of their own
-instead, in blocks of 32 KiB. When a program has used 8 MiB,
-[collect](targets/runtime/big.ops) looks for the blocks that are still in use. It
-reads the stack, the constants and all records and lists, and any word that
-looks like the address of digits keeps its blocks. Numbers never move, so a
-word that only looks like an address costs some memory and nothing else. The
-limit then grows with what is in use and with the size of the heap. A program
-without large numbers never does any of this.
+### Counting references to large numbers
 
-The arena reserves 64 GiB of addresses when the first large number needs
-digits, so a program with a lower limit on its address space ends there.
+The digits of a large number have a reference count, like a list. Any `Int` or
+`Nat` can be large, so the [walk](src/share.rs) that counts references to lists
+also counts these. It skips a number whose bounds are small.
+
+Counting must cost a small number little. The program tests the number first and
+calls [the runtime](targets/runtime/big.ops) only for a large one. Often it needs
+no test. In
+
+```faun
+total(a, b, c) -> a + b * c
+```
+
+the sum is the last use of the product. A large product fails the test of the sum
+anyway, and the routine that adds large numbers then also releases it. The routine
+receives a bit for each operand that it has to release. After `n > 0`, only one of
+the two paths can have a large `n`, so the other doesn't release it.
+
+A number read from a list or record that something else keeps alive borrows its
+reference. It gets its own when something stores or returns it.
+
+A list or record remembers whether it has ever stored a large number. The kind in
+its header is zero until then, so releasing or copying one with only small numbers
+doesn't look at its items. The header of a list also says which words of each item
+can hold a number, because the bits of an `F64` beside a `Nat` can look like a
+pointer. A record has a bitmap of its fields for the same purpose. Overwriting an
+item tests the old number and releases it if it's large.
 
 `Int`, `Nat` and each machine word are separate types, also inside lists and
 records. For `x = 2` at run time, `x - 5` is 0 for a `Nat` and -3 for an

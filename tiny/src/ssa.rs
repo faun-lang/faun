@@ -144,6 +144,23 @@ impl Repr {
         matches!(self.ty(), INT | NAT)
     }
 
+    /// A number of any size, also as the value of a result.
+    #[must_use]
+    pub fn number(self) -> bool {
+        let ty = self.ty();
+        matches!(payload(ty).unwrap_or(ty), INT | NAT)
+    }
+
+    /// The type of a number, whether or not something else keeps it alive.
+    #[must_use]
+    pub fn unborrowed(self) -> Self {
+        if self.number() {
+            Self(self.0 & 0x7fff)
+        } else {
+            self
+        }
+    }
+
     /// How many bytes an item takes in this list.
     #[must_use]
     pub fn stride(self) -> u8 {
@@ -178,6 +195,8 @@ pub struct Ssa {
     /// What each [`Args`] refers to.
     pub operands: Vec<Val>,
     pub literals: Vec<i64>,
+    /// The bounds of each value, by its number, once the function is finished.
+    pub ranges: Vec<crate::range::Range>,
     /// Run once at startup and keep the result.
     pub constant: bool,
     /// Whether it needs a frame of its own, because it changes to another stack.
@@ -211,11 +230,10 @@ impl Ssa {
         };
         let (list, pointers) = match routine {
             Host::EqualWords => (self.args(args)[0], None),
-            Host::Cons | Host::Swap | Host::Append | Host::SetWord => {
-                (result, Some(crate::share::pointers(self, result).into()))
+            Host::Cons | Host::Swap | Host::Append | Host::SetWord | Host::RepeatWord => {
+                (result, Some(crate::share::mode(self, result)))
             }
-            Host::RepeatWord
-            | Host::Flatten
+            Host::Flatten
             | Host::Array
             | Host::Concat
             | Host::Suffix
@@ -270,7 +288,7 @@ impl Block {
     pub fn range(&self) -> Range<usize> {
         wide(self.code.start)..wide(self.code.end)
     }
-    pub fn params(&self) -> impl DoubleEndedIterator<Item = Val> + use<> {
+    pub fn params(&self) -> impl DoubleEndedIterator<Item = Val> + Clone + use<> {
         self.params.clone().map(Val)
     }
 }
@@ -342,6 +360,8 @@ pub enum Inst {
     /// Write to a list or a record in place, at an index and a field, a value.
     /// Index -1 is the length.
     Store(Val, Val, Val, u8),
+    /// The same for a number of any size that takes the place of another one.
+    Replace(Val, Val, Val, u8),
     /// A small number, or the bits of a double.
     Num(i64),
     /// The digits of a numeral of at least 2^61, in base 2^64 in `literals`.
@@ -371,7 +391,9 @@ impl Inst {
     #[inline]
     pub fn inputs(self, operands: &[Val], mut mark: impl FnMut(Val)) {
         match self {
-            Self::Store(a, b, c, _) => [a, b, c].into_iter().for_each(mark),
+            Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) => {
+                [a, b, c].into_iter().for_each(mark);
+            }
             Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
@@ -398,7 +420,11 @@ impl Inst {
     /// Change the operands that aren't in a run.
     pub(crate) fn rename(&mut self, mut to: impl FnMut(Val) -> Val) {
         match self {
-            Self::Store(a, b, c, _) => [a, b, c].into_iter().for_each(|v| *v = to(*v)),
+            Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) => {
+                for v in [a, b, c] {
+                    *v = to(*v);
+                }
+            }
             Self::Read(a, b, _) | Self::TakeItem(a, b) | Self::Binary(_, a, b) => {
                 *a = to(*a);
                 *b = to(*b);
@@ -492,7 +518,6 @@ routines! {
     Floor(F64) -> F64,
     Sort(LIST, LONGS) -> LIST,
     EqualNumbers(ANY, ANY) -> BOOL,
-    ShareItems(ANY) -> U64,
     SortNumbers(LIST, NATS) -> LIST,
     Hold(ANY) -> U64,
     Drop(ANY) -> U64,
