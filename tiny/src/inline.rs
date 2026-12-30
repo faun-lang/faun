@@ -4,6 +4,7 @@
 use crate::{
     Emitter,
     check::{END_RECORD, RECORD},
+    loops::Loops,
     share::Program,
     ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Ssa, Val, narrow, wide},
 };
@@ -130,6 +131,7 @@ pub(crate) struct Functions {
     out: Writer,
     next: Writer,
     shapes: Shapes,
+    loops: Loops,
     share: Program,
 }
 
@@ -223,6 +225,7 @@ impl Functions {
             self.unpack(id);
         }
         if !small || self.table[id].called {
+            self.loops.run(&mut self.out.ssa);
             self.share.add(id, &mut self.out.ssa, emitter);
         }
     }
