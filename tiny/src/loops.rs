@@ -9,6 +9,8 @@ use crate::{
 };
 use std::cmp::Reverse;
 
+mod cells;
+
 #[derive(Default)]
 pub(crate) struct Loops {
     /// The outer ones come first.
@@ -51,6 +53,7 @@ type Key = (u8, Repr, [u32; 2]);
 impl Loops {
     pub(crate) fn run(&mut self, f: &mut Ssa) {
         self.all.clear();
+        cells::count(f);
         for (i, block) in f.blocks.iter().enumerate() {
             if let End::Jump(to, _) = block.end
                 && to.index() <= i

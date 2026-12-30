@@ -61,7 +61,7 @@ mod primitives;
 mod select;
 #[path = "../../update.rs"]
 mod update;
-use flow::Loop;
+use flow::{Loop, Miss};
 use link::Start;
 use memory::Dead;
 pub(crate) use primitives::table;
@@ -88,6 +88,7 @@ pub(crate) struct Code {
     literals: Vec<u32>,
     frame: bool,
     slow: Vec<Slow>,
+    misses: Vec<Miss>,
     dead: Vec<Dead>,
     /// The operands that the next instruction to write has to give back.
     takes: u8,

@@ -4,7 +4,7 @@
 use crate::emit::{ARGS, Mask, REGS};
 use faun_tiny::{
     range::Range,
-    ssa::{Inst, Repr, Ssa, Val},
+    ssa::{End, Inst, Repr, Ssa, Val},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +22,9 @@ pub(crate) enum Loc {
     Wide(u32),
 }
 const _: () = assert!(size_of::<Loc>() == 8);
+
+/// How many free registers a value that an innermost loop doesn't read leaves to it.
+const INNER: u32 = 6;
 
 // The low half of a mask holds general registers. The high half holds doubles.
 const BANK: u8 = if Mask::BITS == 32 { 16 } else { 32 };
@@ -41,6 +44,8 @@ struct Home {
     loc: Loc,
     hint: u8,
     ty: Repr,
+    /// Whether an innermost loop reads it.
+    inner: bool,
 }
 
 /// The highest bit of a number in range, plus one.
@@ -72,6 +77,9 @@ pub(super) struct Homes {
     pub(super) frame: i32,
     arity: usize,
     calls: Vec<Call>,
+    /// The innermost loops above that point: where the code of the last block
+    /// starts, and the first value.
+    inner: Vec<(usize, Val)>,
 }
 
 pub(super) const DOUBLES: Mask = !3 << BANK; // The first two are scratch.
@@ -107,6 +115,7 @@ impl Homes {
     #[inline]
     pub(super) fn reach(&mut self, at: usize) {
         while self.calls.pop_if(|call| call.at >= at).is_some() {}
+        while self.inner.pop_if(|l| l.0 >= at).is_some() {}
     }
 
     #[inline]
@@ -167,6 +176,7 @@ impl Homes {
             }
         }
         self.calls.clear();
+        self.find_loops(f);
         for (at, &(v, inst)) in f.code.iter().enumerate() {
             let mask = changes(self, inst);
             if mask != 0 {
@@ -179,6 +189,22 @@ impl Homes {
             }
             if let Inst::Num(n) = inst {
                 self.constant(v, n);
+            }
+        }
+    }
+
+    /// Find the innermost loops and what they read.
+    fn find_loops(&mut self, f: &Ssa) {
+        self.inner.clear();
+        let mut end = 0;
+        for (i, block) in f.blocks.iter().enumerate() {
+            if let End::Jump(to, _) = block.end
+                && (end..=i).contains(&to.index())
+                && let Some(first) = f.blocks[to.index()].params().next()
+            {
+                end = i;
+                self.inner.push((block.range().start, first));
+                f.inputs(to.index(), i, |v| self.values[v.index()].inner = true);
             }
         }
     }
@@ -250,10 +276,21 @@ impl Homes {
         }
     }
 
+    /// Whether a value should leave the last `open` registers to an innermost loop
+    /// between its definition and this use.
+    fn yields(&self, v: Val, open: Mask) -> bool {
+        open.count_ones() <= INNER
+            && self.inner.last().is_some_and(|&(_, first)| first > v)
+            && !self.values[v.index()].inner
+    }
+
     fn take(&mut self, v: Val, near: u8) -> Loc {
         let Home { hint, ty, .. } = self.values[v.index()];
         let mut open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
         let mut near_only = LOCAL;
+        if self.yields(v, open) {
+            return self.spill(v);
+        }
         // Avoid what the calls between the definition and this use change.
         for call in self.calls.iter().rev().take_while(|call| call.next > v) {
             near_only = 0;
