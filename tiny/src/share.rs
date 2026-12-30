@@ -190,14 +190,14 @@ impl Origin {
         field_taken: u32::MAX,
     };
 
-    fn private(self) -> bool {
+    const fn private(self) -> bool {
         self.fresh && !self.shared
     }
 }
 
 impl Inst {
     /// Each of these returns a list with one owner.
-    fn fresh_list(self) -> bool {
+    const fn fresh_list(self) -> bool {
         use Host::{Append, Array, Cons, Flatten, RepeatWord, Sublist};
         matches!(
             self,
