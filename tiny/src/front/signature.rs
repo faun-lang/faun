@@ -164,31 +164,17 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    /// Give arguments whose type isn't known yet the one that the current function's
-    /// signature gives them, when they go to one of its parameters.
+    /// Give arguments whose type isn't known yet the one that the signature of the
+    /// function that took `def` first gives them.
     pub(super) fn parameter_types(&mut self, def: DefId, args: &[Arg]) -> Option<()> {
-        let instance = &self.instances[self.frame.id];
-        let (file, d) = self.definition(instance.def);
-        let own = self.args[instance.args()].to_vec();
-        let i = own.iter().position(|&a| a == Arg::Callback(def));
-        let (Some(i), Some(sig)) = (i, file.signature(d)) else {
+        let Some(Some(known)) = self.takes.get(&def) else {
             return Some(());
         };
-        let Type::Callback(first, n) = sig.args[i] else {
-            return Some(());
-        };
-        let mut bindings = vec![];
-        for (&arg, &ty) in own.iter().zip(sig.args) {
-            if let Arg::Data(t) = arg {
-                self.resolve(&sig, ty, Some(t), &mut bindings);
-            }
-        }
-        for (&arg, &ty) in args.iter().zip(sig.callback(first, n).0) {
-            if let Arg::Data(t) = arg
-                && crate::check::variable(self.types.root(t))
-                && let Some(known) = self.resolve(&sig, ty, None, &mut bindings)
+        for (&arg, t) in args.iter().zip(known.clone()) {
+            if let Arg::Data(arg) = arg
+                && crate::check::variable(self.types.root(arg))
             {
-                self.types.unify(t, known)?;
+                self.types.unify(arg, t)?;
             }
         }
         Some(())
@@ -436,6 +422,15 @@ impl<'a> Front<'a, '_> {
         // In (a -> b, a) -> b the last argument supplies the callback input.
         let mut kept = false;
         let mut failures = self.passes_errors(sig).then_some(0);
+        let (file, d) = self.definition(self.instances[id].def);
+        let added = if file.in_library() && self.valued {
+            crate::standard::added_errors(file.tokens[d.start()].text(file.source))
+        } else {
+            &[]
+        };
+        if !added.is_empty() {
+            failures = added.iter().try_fold(0, |all, tag| Some(all | self.one_of(tag)?));
+        }
         for (i, &ty) in range.zip(sig.args) {
             match (self.args[i], ty) {
                 (Arg::Callback(def), Type::Callback(start, count)) => {
@@ -444,7 +439,7 @@ impl<'a> Front<'a, '_> {
                     let types = (params, result);
                     let (callback, t) =
                         self.constrain_callback(sig, (&own, def), types, &mut bindings)?;
-                    if same_errors(sig, result, sig.result) {
+                    if !added.is_empty() || same_errors(sig, result, sig.result) {
                         let errors = self.errors_from(callback);
                         failures = failures.and_then(|all| Some(all | errors?));
                     }
@@ -579,6 +574,8 @@ impl<'a> Front<'a, '_> {
             let any = variable(t).map(|_| self.types.fresh());
             args.push(Arg::Data(self.resolve(sig, t, any, bindings)?));
         }
+        self.parameter_types(def, &args)?;
+        self.note_parameters(def, &args);
         let fresh = self.instances.len();
         self.boxes.insert(def);
         let (id, actual) = self.instance(def, &mut args)?;
@@ -617,6 +614,20 @@ impl<'a> Front<'a, '_> {
             self.types.unify(actual, expected)?;
         }
         Some((id, actual))
+    }
+
+    /// Note what a function takes. Functions that take it as well can know less.
+    fn note_parameters(&mut self, def: DefId, args: &[Arg]) {
+        let types = args.iter().map(|&arg| match arg {
+            Arg::Data(t) => Some(self.types.root(t)).filter(|&t| !crate::check::variable(t)),
+            _ => None,
+        });
+        if let Some(types) = types.collect::<Option<Vec<_>>>() {
+            let known = self.takes.entry(def).or_insert_with(|| Some(types.clone()));
+            if known.as_ref() != Some(&types) {
+                *known = None;
+            }
+        }
     }
 
     /// Whether the errors of a function's result all come from the functions that it

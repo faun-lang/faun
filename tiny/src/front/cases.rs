@@ -448,7 +448,8 @@ impl<'a> Front<'a, '_> {
         let counts = total && rows[at..].iter().all(Pat::counts);
         if at != 0 || !more {
             let (reachable, complete) = reach(rows, width, !more && counts);
-            if !reachable {
+            // The function that a library function takes doesn't have to fail in every way.
+            if !reachable && !self.frame.file.in_library() {
                 return self.types.fail("unreachable clause");
             }
             if !(more || counts && complete) {

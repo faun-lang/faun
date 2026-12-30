@@ -554,6 +554,8 @@ impl<'a> Infer<'a> {
             names: Vec::new(),
             level,
             rigid: false,
+            added: &[],
+            taken: None,
             open: false,
         }
     }
@@ -571,6 +573,8 @@ impl<'a> Infer<'a> {
             names: Vec::new(),
             level: GENERIC,
             rigid: false,
+            added: standard::added_errors(name),
+            taken: None,
             open: true,
         };
         self.signature(&mut scope, sig)

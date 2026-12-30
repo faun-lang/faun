@@ -8,10 +8,6 @@ pub(super) type T = u32;
 /// The level of a variable that each use of a definition replaces.
 pub(super) const GENERIC: u32 = u32::MAX;
 
-/// The tag that stands for the errors of a library function that its signature leaves
-/// out, as in `Result(a, _)`.
-pub(super) const UNKNOWN: &str = "_";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Head {
     /// The parameters, then the result.
@@ -202,7 +198,12 @@ impl<'a> Terms<'a> {
     pub(super) fn row(&self, mut t: T) -> (Vec<Field<'a>>, T) {
         let mut all = Vec::new();
         while let Term::Record(row, rest) | Term::Tags(row, rest) = self.get(t) {
-            all.extend_from_slice(&self.fields[row.range()]);
+            for &field in &self.fields[row.range()] {
+                // A library function and the one it takes can return the same error.
+                if all.iter().all(|f: &Field<'_>| f.0 != field.0) {
+                    all.push(field);
+                }
+            }
             t = rest;
         }
         (all, self.find(t))
@@ -316,13 +317,7 @@ impl<'a> Terms<'a> {
                 self.unify_all(*types, *others)?;
             }
         }
-        let (mut left, mut right) = (missing(&ours, &theirs), missing(&theirs, &ours));
-        // A set that ends says which errors a library function can have.
-        for (end, fields) in [(end, &mut right), (last, &mut left)] {
-            if end == Self::CLOSED {
-                fields.retain(|f| f.0 != UNKNOWN);
-            }
-        }
+        let (left, right) = (missing(&ours, &theirs), missing(&theirs, &ours));
         if left.is_empty() && right.is_empty() {
             return self.unify(end, last);
         }

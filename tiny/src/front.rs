@@ -206,6 +206,8 @@ struct Front<'a, 's> {
     valued: bool,
     /// The type of a callback's result, if another callback's has errors with fields.
     kept: FxHashMap<DefId, Ty>,
+    /// What each function that another one takes can take, unless that differs.
+    takes: FxHashMap<DefId, Option<Vec<Ty>>>,
     /// What the results of functions without a signature can fail with.
     failures: FxHashMap<usize, u128>,
     /// Whether a pattern names an error of a result whose errors aren't known.
@@ -333,6 +335,7 @@ impl<'a, 's> Front<'a, 's> {
             attempts: boxed::Attempts::default(),
             valued: files.iter().any(|f| f.error_values),
             kept: FxHashMap::default(),
+            takes: FxHashMap::default(),
             failures: FxHashMap::default(),
             unnamed: (false, false),
             unsure: false,
@@ -823,7 +826,7 @@ impl<'a, 's> Front<'a, 's> {
     fn finish_result(&mut self, id: usize, value: Value) -> Option<()> {
         if self.valued
             && self.instances[id].result > LAST
-            && let Some(errors) = self.own_errors(value)
+            && let Some(errors) = self.result_errors(value)
         {
             self.failures.insert(id, errors);
         }

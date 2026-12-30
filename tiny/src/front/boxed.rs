@@ -1106,6 +1106,21 @@ impl<'a> Front<'a, '_> {
         self.errors_of(v)
     }
 
+    /// The errors of a result, or of the results in a tuple.
+    pub(super) fn result_errors(&mut self, value: Value) -> Option<Errors> {
+        if self.is_result(value.1) || self.carries(value) {
+            return self.own_errors(value);
+        }
+        let members = self.made_from(value)?;
+        let mut all = None;
+        for &member in &*members {
+            if self.is_result(member.1) || self.carries(member) {
+                all = Some(all.unwrap_or(0) | self.own_errors(member)?);
+            }
+        }
+        all
+    }
+
     /// The same for the word that says whether a result is `Ok`.
     fn outcomes_of(&self, v: Val) -> Option<Errors> {
         let facts = self.lists.get(&v)?;

@@ -633,6 +633,7 @@ impl Types {
 
     #[cold]
     pub(super) fn fail<T>(&mut self, message: impl Into<String>) -> Option<T> {
+        if std::env::var("BT2").is_ok() { eprintln!("FAIL {}", std::backtrace::Backtrace::force_capture()); }
         self.error = Some(message.into());
         None
     }

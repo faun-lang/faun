@@ -65,6 +65,16 @@ pub(crate) fn signature(owner: &str, name: &str) -> Option<&'static str> {
     (!text.is_empty()).then_some(text)
 }
 
+/// The errors that a library function returns besides those of the function that it
+/// takes, if its signature has a `_` for them.
+pub(crate) fn added_errors(name: &str) -> &'static [&'static str] {
+    match name {
+        "within!" | "finish_within!" => &["TimedOut", "Stopped"],
+        "change_when!" | "read_when!" => &["Stopped", "Abandoned"],
+        _ => &[],
+    }
+}
+
 /// The text that declares a type, without its methods.
 pub(crate) fn declaration(name: &str) -> Option<&'static str> {
     let found = DECLARATIONS.iter().find(|d| d.1 == name)?;

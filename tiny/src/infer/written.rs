@@ -1,5 +1,5 @@
 //! Read the types in signatures and declarations, and write inferred ones.
-use super::terms::{GENERIC, Head, Kind, List, T, Term, Terms, UNKNOWN};
+use super::terms::{GENERIC, Head, Kind, List, T, Term, Terms};
 use super::{Constraint, Infer, Named, Scheme};
 use crate::{
     ssa::narrow,
@@ -36,6 +36,10 @@ pub(super) struct Scope<'a, 't> {
     pub(super) level: u32,
     /// Whether type variables stand for types that the body doesn't know.
     pub(super) rigid: bool,
+    /// The errors of a library function besides those of the function it takes.
+    pub(super) added: &'static [&'static str],
+    /// The errors of the function that it takes.
+    pub(super) taken: Option<T>,
     /// Whether the tags can join others, as in the result of a call.
     pub(super) open: bool,
 }
@@ -65,17 +69,7 @@ impl<'a> Infer<'a> {
             ast::Type::Named {
                 name, arguments, ..
             } => {
-                let mut args = list(self, scope, &tree[arguments])?;
-                let name_text = name.text(scope.source);
-                if scope.open
-                    && scope.file.is_none()
-                    && name_text == ty::RESULT
-                    && let Some(&error) = tree[arguments].get(1)
-                    && matches!(tree[error], ast::Type::Hole { .. })
-                {
-                    let none = self.terms.list(&[]);
-                    args[1] = self.terms.tags(&[(UNKNOWN, none)], args[1]);
-                }
+                let args = list(self, scope, &tree[arguments])?;
                 return self.named_type(scope, name.text(scope.source), &args);
             }
             ast::Type::Function {
@@ -91,7 +85,7 @@ impl<'a> Infer<'a> {
                 let members = list(self, scope, &tree[members])?;
                 self.terms.apply(Head::Tuple, &members)
             }
-            ast::Type::Hole { .. } => self.terms.add(Term::Variable(scope.level, Kind::Any)),
+            ast::Type::Hole { .. } => self.hole(scope),
             ast::Type::Record { fields, open, .. } => {
                 let fields = tree[fields].iter().map(|f| {
                     let t = self.written(scope, f.ty)?;
@@ -105,6 +99,23 @@ impl<'a> Infer<'a> {
                 constructors, open, ..
             } => return self.written_tags(scope, constructors, open),
         })
+    }
+
+    /// The errors that a signature leaves out. A library function that takes another
+    /// returns its errors, and some of its own.
+    fn hole(&mut self, scope: &mut Scope<'a, '_>) -> T {
+        if scope.added.is_empty() {
+            return self.terms.add(Term::Variable(scope.level, Kind::Any));
+        }
+        let level = scope.level;
+        let terms = &mut self.terms;
+        let taken = *(scope.taken).get_or_insert_with(|| terms.add(Term::Variable(level, Kind::Any)));
+        if !scope.open {
+            return taken;
+        }
+        let none = self.terms.list(&[]);
+        let added: Vec<_> = scope.added.iter().map(|&name| (name, none)).collect();
+        self.terms.tags(&added, taken)
     }
 
     fn written_tags(
@@ -240,6 +251,8 @@ impl<'a> Infer<'a> {
             names: Vec::new(),
             level: GENERIC,
             rigid: false,
+            added: &[],
+            taken: None,
             open: false,
         };
         let names = tree[data.params].iter().map(|p| p.text(source));
@@ -532,10 +545,6 @@ impl<'a> Writer<'_, 'a> {
         let infer = self.infer;
         let (tags, rest) = infer.terms.row(t);
         (rest == Terms::CLOSED || infer.terms.variable(rest)?.0 != GENERIC).then_some(())?;
-        if tags.iter().any(|t| t.0 == UNKNOWN) {
-            self.text.push('_');
-            return Some(());
-        }
         if let Some(name) = self.set(t, errors) {
             self.text.push_str(&name);
             return Some(());
