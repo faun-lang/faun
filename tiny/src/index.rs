@@ -277,7 +277,7 @@ const fn is_function(ty: &ast::Type) -> bool {
 /// Where the name of a type starts and how many parameters it has, if that is what
 /// comes last, as in `Tree(a)`.
 fn type_head(tokens: &[Token]) -> Option<(usize, usize)> {
-    let last = tokens.len() - 1;
+    let last = tokens.len().checked_sub(1)?;
     let i = tokens
         .iter()
         .rposition(|t| !matches!(t.kind, CallParen | Ident | Comma | RParen))?;
