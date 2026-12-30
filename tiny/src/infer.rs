@@ -245,17 +245,24 @@ struct Infer<'a> {
 /// A file, a place in it and what is wrong there.
 pub(super) type Error = (usize, ast::Span, String);
 
+/// Check definitions, each given by its file and its place in the index.
+pub(super) fn check<'a>(files: &'a [File<'a>], unused: &[(usize, usize)]) -> Result<(), Error> {
+    let mut infer = Infer::new(files);
+    for id in 0..infer.defs.len() {
+        if unused.contains(&(infer.defs[id].file, infer.indexed(id).1)) {
+            infer.check(id)?;
+        }
+    }
+    Ok(())
+}
+
 /// Infer the missing signatures, and check the functions that the code generator
 /// can't check without a caller. With `all`, read every definition.
 pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatures, Error> {
     let mut infer = Infer::new(files);
     for def in 0..infer.defs.len() {
         if infer.needs_caller(def) {
-            infer.read(def, 1);
-            let def = &mut infer.defs[def];
-            if let Some((at, message)) = def.error.take() {
-                return Err((def.file, at, message));
-            }
+            infer.check(def)?;
         }
     }
     for def in 0..infer.defs.len() {
@@ -599,6 +606,15 @@ impl<'a> Infer<'a> {
                 ty
             }
         }
+    }
+
+    fn check(&mut self, def: usize) -> Result<(), Error> {
+        if !self.seen[def] {
+            self.read(def, 1);
+        }
+        let def = &mut self.defs[def];
+        let error = def.error.take();
+        error.map_or(Ok(()), |(at, message)| Err((def.file, at, message)))
     }
 
     /// Infer the types in a body.

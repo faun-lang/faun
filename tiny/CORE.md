@@ -23,11 +23,15 @@ older program can keep running.
 ## Parsing on demand
 
 `build` reads one main file and the sibling files that it imports. It checks
-the syntax of all definitions. After the calls from `main!` it checks unused
-functions whose signatures give it concrete arguments it can build. For
-`count : List(Nat) -> Nat` it can supply the list parameter itself. The
-checker reuses its SSA buffer for these calls and skips ownership and machine
-code. A callback, an open record or some tuple layouts still need a caller.
+the syntax of all definitions. After the calls from `main!` it checks the
+unused functions whose signatures give it arguments it can build. For
+`count : List(a) -> Nat` it can supply the list itself, with `Nat` for `a`,
+since inference checks that a body works for any type. The checker reuses its
+SSA buffer for these calls and skips ownership and machine code.
+[Inference](#inferring-signatures) checks the rest: functions with a callback,
+an open record or a `where` clause, and definitions without a signature.
+It doesn't notice a missing case, a name used for two parameters, or a method
+that a number lacks.
 An unused function with a supported signature can now give an error if
 its body uses a feature outside the native subset.
 

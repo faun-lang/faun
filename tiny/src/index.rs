@@ -376,6 +376,8 @@ const FAILS: u8 = 4;
 const NEEDS_CALLER: u8 = 8;
 /// The result is `[]`, so a call never returns.
 const ENDS: u8 = 16;
+/// The caller decides more than what the type variables of the parameters are.
+const OPEN: u8 = 32;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -397,6 +399,10 @@ impl Def {
 
     pub(crate) const fn concrete(self) -> bool {
         !matches!(self.signature, 0 | u32::MAX) && !self.needs_caller()
+    }
+    /// Whether the signature is enough to check the body.
+    pub(crate) const fn closed(self) -> bool {
+        !matches!(self.signature, 0 | u32::MAX) && self.patterns & OPEN == 0
     }
     /// Whether the signature leaves a type or a function to the caller.
     pub(crate) const fn needs_caller(self) -> bool {
@@ -1700,6 +1706,8 @@ impl<'a> Index<'a> {
         if self.record_base + narrow(self.records.len()) > limit {
             self.records.truncate(records);
         } else if signed.is_ok() && d.signature != u32::MAX {
+            // Its type variables can have constraints that the text leaves out.
+            d.patterns |= u8::from(!batch.vars.is_empty()) * OPEN;
             self.defs[def] = d;
             if !self.numbers.is_empty() {
                 self.name_variables(d.signature, batch.vars);

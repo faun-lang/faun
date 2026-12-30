@@ -678,10 +678,13 @@ impl<'a> Front<'a, '_> {
                 (self.frame.file, self.frame.tokens, self.frame.at) = (file, &file.tokens, value);
                 let (v, t) = self.literal_list(EXPR_DEPTH)?;
                 self.frame = frame;
+                self.heads[def.index()] = u32::MAX;
                 return Some((Arg::Data(t), v));
             }
             return self.global(def);
         }
+        // It has no instance, but it's checked here.
+        self.heads[def.index()] = u32::MAX;
         let (v, mut ty) = self.literal(token, file.source, false)?;
         if d.signature != 0 {
             let super::Type::Data(t) = file.signature(d)?.result else {
