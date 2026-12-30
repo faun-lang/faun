@@ -35,7 +35,7 @@ pub struct Helper {
 pub(crate) const ARGC: i32 = 0;
 pub(crate) const GLOBALS: i32 = 1 << 14;
 
-/// Arithmetic slow paths and startup.
+/// Slow paths and startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Own {
     Add,
@@ -60,6 +60,7 @@ pub(crate) enum Own {
     /// A machine word as a natural.
     Nat,
     Double,
+    Release,
     HoldNumber,
     DropNumber,
     PinNumber,

@@ -21,6 +21,7 @@ pub(super) const REGS: [u8; 24] = [
 ];
 pub(super) const ARGS: usize = 7;
 pub(super) type Mask = u64;
+type Memory = (u8, i32);
 /// What the emitter writes and measures positions in.
 pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
@@ -48,6 +49,8 @@ mod flow;
 mod instructions;
 #[path = "../../link.rs"]
 mod link;
+#[path = "../../memory.rs"]
+mod memory;
 #[path = "../../primitives.rs"]
 mod primitives;
 #[path = "../../select.rs"]
@@ -56,6 +59,8 @@ mod select;
 mod update;
 use flow::Loop;
 use link::Start;
+use memory::Dead;
+pub(super) use memory::{COUNT, SIZE};
 pub(super) use primitives::table;
 use select::Slow;
 pub(super) use select::{Insts, integer_routine};
@@ -85,6 +90,7 @@ pub(super) struct Code {
     pub(super) literals: Vec<(u32, u32)>,
     pub(super) frame: bool,
     slow: Vec<Slow>,
+    dead: Vec<Dead>,
     /// The operands that the next instruction to write has to give back.
     takes: u8,
     /// Whether the instruction after a division gives its other result.

@@ -1,0 +1,31 @@
+# run: 0, 200000
+# Freeing a long chain or a list of trees doesn't use the call stack.
+Chain : [End, Link(Str, Chain)]
+Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+chain : (Nat, Chain) -> Chain
+chain(0, rest) -> rest
+chain(n, rest) -> chain(n - 1, Link("n${n}", rest))
+
+size : (Chain, Nat) -> Nat
+size(End, n) -> n
+size(Link(_, rest), n) -> size(rest, n + 1)
+
+left : (Nat, Tree) -> Tree
+left(0, tree) -> tree
+left(n, tree) -> left(n - 1, Node(tree, n, Leaf))
+
+head : Chain -> Str
+head(End) -> "end"
+head(Link(name, _)) -> name
+
+top : Tree -> Nat
+top(Leaf) -> 0
+top(Node(_, n, _)) -> n
+
+main!(h) -> h.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  links = chain(n, End)
+  trees = List.range(3).map(|i| left(n + i, Leaf))
+  "${head(links)} ${size(links, 0)} ${trees.map(top).sum()}"
+))

@@ -4,7 +4,10 @@
 use crate::{
     Emitter,
     check::item,
-    check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
+    check::{
+        BYTES, EMPTY, END_PACKED, FAILED, INT, NAT, PACKED, RECORD, ROWS, TEXT, TEXTS, TRY, Ty,
+        payload,
+    },
     loans::{Loans, Owner, takes},
     range::{Range, bound},
     ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
@@ -87,6 +90,27 @@ fn pin(ssa: &mut Ssa) {
         }
     }
     block.code.end = narrow(ssa.code.len());
+}
+
+/// A join can get an error for a pointer that nothing reads in that case. Give its
+/// parameter the type of a result, so that a count tests for that.
+fn admit_errors(ssa: &mut Ssa) {
+    let mut again = true;
+    while std::mem::take(&mut again) {
+        for i in 0..ssa.blocks.len() {
+            let End::Jump(to, args) = ssa.blocks[i].end else {
+                continue;
+            };
+            for (p, x) in ssa.blocks[to.index()].params().zip(args.range()) {
+                let x = ssa.repr[ssa.operands[x].index()];
+                let repr = ssa.repr[p.index()];
+                if (x.can_fail() || x.ty() == FAILED) && repr.pointer() && !repr.can_fail() {
+                    ssa.repr[p.index()] = Repr::of(TRY + repr.ty());
+                    again |= to.index() <= i;
+                }
+            }
+        }
+    }
 }
 
 /// The number that can't be large in each arm of the branch after a block,
@@ -201,6 +225,7 @@ impl Program {
         if ssa.constant {
             pin(ssa);
         }
+        admit_errors(ssa);
         self.bound(id, ssa);
         let borrowed = &self.borrowed;
         self.loans.find(ssa, |inst, i| match inst {
@@ -461,7 +486,10 @@ impl Program {
             Err(_) if wide(field_taken) < at || self.needs_sibling(arms[1 - a], parent) => {
                 return false;
             }
-            Err(_) => self.release(arms, a, parent, bit),
+            Err(_) => {
+                let number = if ssa.repr[v.index()].number() { bit } else { 0 };
+                self.release(arms, a, parent, [bit, number]);
+            }
         }
         self.live.insert(parent, bit.into());
         true
@@ -475,22 +503,23 @@ impl Program {
     }
 
     /// Release a record at the start of both arms. Arm `a` takes over the field
-    /// with this bit.
-    fn release(&mut self, arms: [usize; 2], a: usize, x: Val, bit: u16) {
+    /// with this bit, which the second mask repeats if it's a number.
+    fn release(&mut self, arms: [usize; 2], a: usize, x: Val, [bit, number]: [u16; 2]) {
         for inst in &mut self.first[a] {
             match inst {
-                Inst::ReleaseRest(y, bits) if *y == x => {
+                Inst::ReleaseRest(y, bits, numbers) if *y == x => {
                     *bits |= bit;
+                    *numbers |= number;
                     return;
                 }
                 Inst::Effect(Host::Drop, y) if *y == x => {
-                    *inst = Inst::ReleaseRest(x, bit);
+                    *inst = Inst::ReleaseRest(x, bit, number);
                     return;
                 }
                 _ => {}
             }
         }
-        self.first[a].push(Inst::ReleaseRest(x, bit));
+        self.first[a].push(Inst::ReleaseRest(x, bit, number));
         for k in self.plan[arms[a]].dead.range() {
             if self.saved[k].0 == x {
                 self.saved[k].0 = Val::NONE;
@@ -780,10 +809,11 @@ impl Program {
         if !used {
             return;
         }
+        let number = ssa.repr[ssa.code[j].0.index()].number();
         if live & bit != 0 {
             self.effect(j + 1, Host::Hold, ssa.code[j].0);
-        } else if self.unpack(base, bit) {
-        } else if ssa.repr[ssa.code[j].0.index()].number() {
+        } else if self.unpack(base, bit, number) {
+        } else if number {
             self.effect(j + 1, Host::Hold, ssa.code[j].0);
         } else {
             ssa.code[j].1 = Inst::TakeField(base, u8::try_from(i).unwrap());
@@ -792,16 +822,22 @@ impl Program {
     }
 
     /// Let the release of a record hand over its fields in `bits`.
-    fn unpack(&mut self, base: Val, bits: u64) -> bool {
+    fn unpack(&mut self, base: Val, bits: u64, number: bool) -> bool {
         let Some((_, last)) = self.edits[self.barrier..].last_mut() else {
             return false;
         };
         let Ok(bits) = u16::try_from(bits) else {
             return false;
         };
+        let numbers = if number { bits } else { 0 };
         match last {
-            Inst::Effect(Host::Drop, x) if *x == base => *last = Inst::ReleaseRest(base, bits),
-            Inst::ReleaseRest(x, taken) if *x == base => *taken |= bits,
+            Inst::Effect(Host::Drop, x) if *x == base => {
+                *last = Inst::ReleaseRest(base, bits, numbers);
+            }
+            Inst::ReleaseRest(x, taken, all) if *x == base => {
+                *taken |= bits;
+                *all |= numbers;
+            }
             _ => return false,
         }
         true

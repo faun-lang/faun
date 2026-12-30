@@ -8,7 +8,6 @@ const CONSTANTS = 40;
 const OUTPUT_USED = 48;
 const SMALL_MAX = 1024;
 const KEEP_LOG = 25;
-
 # The word before the count says what a value refers to. In a list of numbers it
 # has 3 in its low bits, then the words that an item takes from bit 4 and from
 # bit 8 a mask of those that have held a large number.
@@ -31,26 +30,27 @@ fn reserve(count) {
     return cursor;
 }
 
-# Free slots of one size link through their second word. The emitter knows
-# that the size is at most SMALL_MAX.
+# Free values of one size link through the word with the count. Functions do the
+# same without a call if the size is known and there is a free value.
 fn flat(size) {
     head = heap + size;
-    slot = load(head + SLOTS);
-    if !slot { return fresh(size, 0, 1); }
-    store(head + SLOTS, load(slot + 8));
-    store(slot + 8, 1);
-    return slot + 16;
+    value = load(head + SLOTS);
+    if !value { return fresh(size, 0, 1); }
+    store(head + SLOTS, load(value - 8));
+    store(value - 8, 1);
+    return value;
 }
 
-# A record with counted fields has a bit for each.
+# A record with counted fields has a bit for each. Without any, these can be
+# old bits.
 fn record(size, mask) {
     head = heap + size;
-    slot = load(head + SLOTS);
-    if !slot { return fresh(size, mask, RECORD | 1); }
-    store(head + SLOTS, load(slot + 8));
-    store(slot + 8, RECORD | 1);
-    store(slot + 16, mask);
-    return slot + 16;
+    value = load(head + SLOTS);
+    if !value { return fresh(size, mask, RECORD | 1); }
+    store(head + SLOTS, load(value - 8));
+    store(value - 8, RECORD | 1);
+    store(value, mask);
+    return value;
 }
 
 cold fn fresh(size, first, count) {
@@ -69,12 +69,12 @@ fn array(count, stride) {
     if size > SMALL_MAX { return large_array(count, size); }
     size = 2 << log(size - 1);
     head = heap + size;
-    slot = load(head + SLOTS);
-    if !slot { return fresh(size, count, 1); }
-    store(head + SLOTS, load(slot + 8));
-    store(slot + 8, 1);
-    store(slot + 16, count);
-    return slot + 16;
+    value = load(head + SLOTS);
+    if !value { return fresh(size, count, 1); }
+    store(head + SLOTS, load(value - 8));
+    store(value - 8, 1);
+    store(value, count);
+    return value;
 }
 
 fn large_array(count, size) {
@@ -101,7 +101,7 @@ fn discard(value) {
     if size > SMALL_MAX { return discard_large(value); }
     head = heap + size;
     store(value - 8, load(head + SLOTS));
-    store(head + SLOTS, value - 16);
+    store(head + SLOTS, value);
 }
 
 # A suffix stores the original value with a minus sign where a size would go.
@@ -115,13 +115,15 @@ cold fn discard_large(value) {
     if STRESS { fill(slot + 16, 0xdead, (size - 16) >> 3); }
     if size <= SMALL_MAX {
         head = heap + SLOTS + size;
-    } else {
-        if size > (1 << KEEP_LOG) {
-            unmap(slot, size);
-            return 0;
-        }
-        head = heap + LARGE + ctz(size) * 8;
+        store(slot + 8, load(head));
+        store(head, slot + 16);
+        return 0;
     }
+    if size > (1 << KEEP_LOG) {
+        unmap(slot, size);
+        return 0;
+    }
+    head = heap + LARGE + ctz(size) * 8;
     store(slot + 8, load(head));
     store(head, slot);
 }
@@ -185,6 +187,7 @@ fn share_rest(value, taken) {
 # children are left.
 cold fn release(value) {
     kind = load32(value - 4);
+    if !kind { return discard(value); }
     if kind > 2 { return release_numbers(value); }
     left = load(value);
     link = 0;
@@ -211,7 +214,16 @@ cold fn release(value) {
             }
             next = load32(child - 4);
             if !next {
-                discard(child);
+                # Do what `discard` does without a call.
+                next = load(child - 16);
+                if STRESS { next = PAGE; }
+                if next > SMALL_MAX {
+                    discard_large(child);
+                    continue;
+                }
+                next = heap + next;
+                store(child - 8, load(next + SLOTS));
+                store(next + SLOTS, child);
                 continue;
             }
             if next > 2 {

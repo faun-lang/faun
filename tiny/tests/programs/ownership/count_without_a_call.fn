@@ -1,0 +1,46 @@
+# Counts, takes and updates whose rare cases call the runtime
+
+Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+insert : (Tree, Nat) -> Tree
+insert(Leaf, n) -> Node(Leaf, n, Leaf)
+insert(Node(a, m, b), n) ->
+  if n < m then Node(insert(a, n), m, b)
+  if n > m then Node(a, m, insert(b, n))
+  else Node(a, m, b)
+
+total : Tree -> Nat
+total(Leaf) -> 0
+total(Node(a, n, b)) -> total(a) + n + total(b)
+
+# Each step can fail, and then its state is an error instead of a list.
+collect : (List(Nat), Nat) -> Result(List(Str), [TooLarge(Nat)])
+collect(numbers, limit) -> numbers.try_fold([], |all, n|
+  if n > limit then Error(TooLarge(n)) else Ok(all.append("n${n}")))
+
+shown : Result(List(Str), [TooLarge(Nat)]) -> Str
+shown(Ok(all)) -> all.join(",")
+shown(Error(TooLarge(n))) -> "${n} is too large"
+
+rename : (List(Str), Nat, Str) -> List(Str)
+rename(names, i, name) -> names.set(i, name)
+
+main!(host) -> (
+  few = [5, 2, 8].fold(Leaf, insert)
+  # The old tree stays, so every node on a path is shared.
+  more = [1, 3, 9, 7].fold(few, insert)
+  host.println!("${total(few)} ${total(more)}")
+  host.println!(shown(collect([1, 2, 3], 5)))
+  host.println!(shown(collect([1, 9, 3], 5)))
+  names = List.range(4).map(|i| "name${i}")
+  changed = rename(rename(names, 1, "one"), 9, "nine")
+  again = rename(rename(changed, 0, "zero"), 3, "three")
+  host.println!(names.join(" "))
+  host.println!(changed.join(" "))
+  host.println!(again.join(" "))
+  rows = List.range(3).map(|i| [i, i * i])
+  first = rows.map(|row| row.set(0, 7))
+  grown = first.update(1, .append(9))
+  host.println!("${rows} ${first} ${grown}")
+  host.exit!(0)
+)

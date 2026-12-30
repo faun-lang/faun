@@ -2,8 +2,8 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Arg, EXPR_DEPTH, Front, INT, NAT, NUM, Value};
 use crate::check::{
-    BOOL, BYTES, F64, FAILED, HOST, LONGS, RECORD, STATUS, STRIDE, TEXT, TEXTS, Ty, U8, U16, U32,
-    U64, integer, variable,
+    BOOL, BYTES, F64, FAILED, HOST, LONGS, RECORD, STATUS, STRIDE, TEXT, TEXTS, TRY, Ty, U8, U16,
+    U32, U64, integer, variable,
 };
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
@@ -383,7 +383,7 @@ impl Front<'_, '_> {
                     (1, BYTES)
                 };
                 let mode = self.ssa.int(mode);
-                let all = self.ssa.host(Host::ReadAll, &[stream, mode], t);
+                let all = self.ssa.host(Host::ReadAll, &[stream, mode], TRY + t);
                 ((all, t), self.succeeds(all, true))
             }
             Op::ReadLines | Op::FoldLines => {
@@ -408,7 +408,7 @@ impl Front<'_, '_> {
     /// Read the next line, and whether there is none. A positive pointer is a
     /// line. Zero is the end of the input and -1 is an error.
     pub(super) fn next_line(&mut self, stream: Val) -> (Val, Val) {
-        let line = self.ssa.host(Host::ReadLine, &[stream], TEXT);
+        let line = self.ssa.host(Host::ReadLine, &[stream], TRY + TEXT);
         let zero = self.ssa.int(0);
         (line, self.ssa.binary(Bin::Le, line, zero, BOOL))
     }
@@ -423,7 +423,7 @@ impl Front<'_, '_> {
         let one = self.ssa.int(1);
         let stream = self.stream();
         let (line, done) = self.next_line(stream);
-        let (header, i) = self.ssa.loop_start(one, done, [(line, TEXT)]);
+        let (header, i) = self.ssa.loop_start(one, done, [(line, TRY + TEXT)]);
         let (out, ty) = self.apply(&[(i + 1, TEXT)], next)?;
         self.types.unify(ty, TEXT)?;
         self.end_args()?;

@@ -4,7 +4,7 @@ use super::{
     ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, REGS, RESULT,
     RESULTS, argument,
 };
-use super::{Mask, PRIMITIVE, SPARE, Start};
+use super::{Mask, SPARE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
@@ -21,8 +21,9 @@ pub(super) struct Slow {
     /// The argument after the operands, and at least the third.
     more: i32,
     end: u32,
-    tests: [u32; 4],
-    saved: Mask,
+    pub(super) tests: [u32; 4],
+    /// The registers whose values the code at `end` still reads.
+    live: Mask,
 }
 
 impl Emitter for Code {
@@ -45,6 +46,7 @@ impl Emitter for Code {
             self.body(f);
         }
         self.functions[id] = (narrow(self.position()), self.homes.written);
+        self.last_drops();
         self.slow_paths();
     }
 
@@ -72,18 +74,12 @@ impl Code {
                 self.store((list, at, i), item);
                 self.drop_slot(list, at, i);
             }
-            Inst::Effect(op, x) if self.homes.ty(x).number() => self.count(&code[..index], op, x),
             Inst::Call(target, args) => {
                 self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);
             }
-            Inst::Effect(routine, x) => self.host(routine, value, &[x], [None; 2]),
-            Inst::ReleaseRest(x, taken) => {
-                self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
+            Inst::Effect(..) | Inst::ReleaseRest(..) | Inst::TakeField(..) | Inst::TakeItem(..) => {
+                self.references(&code[..index], value, inst);
             }
-            Inst::TakeField(x, i) => {
-                self.host(Host::TakeItem, value, &[x], [Some(i.into()), None]);
-            }
-            Inst::TakeItem(x, i) => self.host(Host::TakeItem, value, &[x, i], [None; 2]),
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.constants(code[index]));
             }
@@ -101,6 +97,24 @@ impl Code {
                 self.literal(value, inst, words);
             }
             Inst::Read(list, at, i) => self.read((list, at, i), value),
+        }
+    }
+
+    /// Count or move references.
+    fn references(&mut self, before: Insts<'_>, value: Val, inst: Inst) {
+        match inst {
+            Inst::Effect(op, x) if self.homes.ty(x).number() => self.count_number(before, op, x),
+            Inst::Effect(op, x) if !self.count(op, x) => self.host(op, value, &[x], [None; 2]),
+            Inst::ReleaseRest(x, taken, numbers) if !self.release_rest(x, taken, numbers) => {
+                self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
+            }
+            Inst::TakeField(x, i) if !self.take_field(x, i, value) => {
+                self.host(Host::TakeItem, value, &[x], [Some(i.into()), None]);
+            }
+            Inst::TakeItem(x, i) if !self.take_item(x, i, value) => {
+                self.host(Host::TakeItem, value, &[x, i], [None; 2]);
+            }
+            _ => (),
         }
     }
 
@@ -281,7 +295,7 @@ impl Code {
                 (mask << 1) | i64::from(self.homes.ty(x).pointer() && self.homes.ty(x).counted());
             self.write_item(self.homes.loc(x), Self::memory_at(RESULT, field(i)), 8);
         }
-        self.allocate(mask, 24 + 8 * i64::try_from(fields.len()).unwrap());
+        self.allocate(mask, 24 + 8 * i32::try_from(fields.len()).unwrap());
     }
 
     pub(super) fn start_program(&mut self) {
@@ -296,19 +310,6 @@ impl Code {
     fn call_result(&mut self, routine: impl Into<Callee>) {
         self.call(routine);
         self.copy(Loc::Reg(REGS[0]), RESULTS[0]);
-    }
-
-    fn allocate(&mut self, mask: i64, size: i64) {
-        let routine = if mask == 0 { Host::Flat } else { Host::Record };
-        let arguments = 1 << REGS[0] | if mask == 0 { 0 } else { 1 << REGS[1] };
-        let saved = self.saved(self.changes(routine.into()) | arguments);
-        self.restore(saved);
-        self.call(routine);
-        if mask != 0 {
-            self.number(REGS[1], mask);
-        }
-        self.number(REGS[0], size);
-        self.save(saved);
     }
 
     fn tail_call(&mut self, inst: Inst, args: &[Val], constants: Constants) -> bool {
@@ -565,10 +566,6 @@ impl Code {
         for (to, &test) in all.iter_mut().zip(tests) {
             *to = narrow(test);
         }
-        // The result has its register from here on.
-        let result = to.register().map_or(0, |r| 1 << r);
-        // Callers needn't know about a path that is rarely taken.
-        let saved = self.saved(0) | PRIMITIVE & !result;
         self.slow.push(Slow {
             callee: routine.into(),
             operands,
@@ -576,7 +573,7 @@ impl Code {
             more,
             end: narrow(end),
             tests: all,
-            saved,
+            live: self.homes.live,
         });
     }
 
@@ -585,22 +582,32 @@ impl Code {
         if compares.contains(&path.callee) {
             self.compare_words(Loc::Reg(RESULT), Loc::Num(1));
         }
+        let last = if path.operands[2] == Loc::None { 2 } else { 3 };
+        let result = path.to.register().map_or(0, |r| 1 << r);
+        let changed = self.changes(path.callee) | REGS[..=last].iter().fold(0, |m, r| m | 1 << r);
+        let saved = self.kept(path.live) & changed & !result | self.saved(0);
         self.copy(path.to, Loc::Reg(RESULT));
-        self.restore(path.saved);
+        self.restore(saved);
         self.call(path.callee);
         for (to, from) in REGS.into_iter().zip(path.operands) {
             if from != Loc::None {
                 self.queue(Loc::Reg(to), from);
             }
         }
-        let last = if path.operands[2] == Loc::None { 2 } else { 3 };
         self.queue(Loc::Reg(REGS[last]), Loc::Num(path.more));
         self.shuffle();
-        self.save(path.saved);
+        self.save(saved);
+    }
+
+    /// The registers that code after the function has to keep. Callers needn't know
+    /// about a path that is rarely taken, so it also keeps what the function itself
+    /// doesn't change.
+    pub(super) const fn kept(&self, live: Mask) -> Mask {
+        live | !self.homes.written
     }
 
     /// Count a reference to a number, if it's large.
-    fn count(&mut self, before: Insts<'_>, routine: Host, x: Val) {
+    fn count_number(&mut self, before: Insts<'_>, routine: Host, x: Val) {
         if self.homes.small(x) {
             return;
         }

@@ -168,8 +168,9 @@ impl Code {
         (5, 0, 0)
     }
 
-    pub(super) fn encode(&mut self, rex: u8, opcode: u16, reg: u8, rm: Rm) {
-        let (base, index, mode) = match rm {
+    /// The base, the index and the addressing mode, after any displacement.
+    fn addressing(&mut self, rm: Rm) -> (u8, u8, u8) {
+        match rm {
             Rm::Reg(r) => (r, 0, 0xc0),
             Rm::Mem(r, n) => (r, 0, self.displacement(r, n)),
             Rm::Index(r, i, _, n) => (r, i, self.displacement(r, n)),
@@ -179,7 +180,43 @@ impl Code {
                 self.image(at)
             }
             Rm::Image(at) => self.image(at),
+        }
+    }
+
+    /// `encode` for the most common operands in memory, with a single store.
+    fn memory(&mut self, rex: u8, opcode: u8, reg: u8, base: u8, offset: i32) {
+        let (mut word, mut bits, mode) = if offset == 0 && base & 7 != 5 {
+            (0, 0, 0)
+        } else if i8::try_from(offset).is_ok() {
+            (u64::from(offset.cast_unsigned() & 0xff), 8, 0x40)
+        } else {
+            (offset.cast_unsigned().into(), 32, 0x80)
         };
+        let mut push = |byte: u8| {
+            word = word << 8 | u64::from(byte);
+            bits += 8;
+        };
+        let direct = base & 7 != 4;
+        if !direct {
+            push(0x24);
+        }
+        push(mode | (reg & 7) << 3 | base & 7);
+        push(opcode);
+        let rex = rex | reg >> 3 << 2 | base >> 3;
+        // Without a prefix, registers 4 to 7 would be the second bytes of others.
+        if rex != 0x40 || u16::from(opcode) == STORE_BYTE {
+            push(rex);
+        }
+        self.out.word(word, bits / 8);
+    }
+
+    pub(super) fn encode(&mut self, rex: u8, opcode: u16, reg: u8, rm: Rm) {
+        if let Rm::Mem(base, offset) = rm
+            && let Ok(opcode) = u8::try_from(opcode)
+        {
+            return self.memory(rex, opcode, reg, base, offset);
+        }
+        let (base, index, mode) = self.addressing(rm);
         let rex = rex | reg >> 3 << 2 | index >> 3 << 1 | base >> 3;
         let (mut word, mut len) = (0, 0);
         let mut push = |byte: u8| {

@@ -1,0 +1,226 @@
+//! Reference counts and allocation without a call, for the common case. What
+//! remains is after the function, like the slow paths of arithmetic, and saves
+//! every register that it changes.
+use super::{BELOW_EQUAL, Code, EQUAL, LESS, LESS_EQUAL, Loc, Mask, Memory, REGS, RESULT};
+use crate::runtime::{Own, SLOTS, SMALL_MAX, STRESS};
+use faun_tiny::ssa::{Host, Val, narrow, wide};
+
+/// Where the count of a list or a record is. Its kind comes next.
+pub(crate) const COUNT: i32 = -8;
+/// The kind of a record with counted fields.
+const RECORD: i64 = 2;
+/// Where the size of its storage is.
+pub(crate) const SIZE: i32 = -16;
+
+const RETURNED: Loc = Loc::Reg(RESULT);
+
+/// The end of a value's life, after the function.
+pub(super) struct Dead {
+    value: u8,
+    rest: Rest,
+    test: u32,
+    end: u32,
+    live: Mask,
+}
+
+/// What to do with a value that `Dead` describes.
+enum Rest {
+    /// Release it if that was the last reference. A list can be large.
+    Drop { list: bool },
+    /// Count a reference for each field in a mask, and one less for the record.
+    /// If the record has large numbers among `numbers`, take this slow path.
+    Share { taken: u16, numbers: u16, path: u32 },
+}
+
+impl Code {
+    /// Do an operation that only counts, if the value is in a register.
+    pub(super) fn count(&mut self, op: Host, v: Val) -> bool {
+        let Loc::Reg(value) = self.homes.read(v, 0) else {
+            return false;
+        };
+        let end = self.position();
+        match op {
+            Host::Hold => self.raise(value),
+            Host::Drop => {
+                let test = narrow(self.lower(value));
+                let rest = Rest::Drop {
+                    list: !self.homes.ty(v).is_record(),
+                };
+                let end = narrow(end);
+                self.dead.push(Dead {
+                    value,
+                    rest,
+                    test,
+                    end,
+                    live: self.homes.live,
+                });
+            }
+            Host::Manage => {
+                self.manage(value);
+                return true;
+            }
+            _ => return false,
+        }
+        if self.homes.ty(v).can_fail() {
+            self.jump(Some(LESS_EQUAL), end);
+            self.compare_words(Loc::Reg(value), Loc::Num(0));
+        }
+        true
+    }
+
+    /// Release a record without the fields in `taken`, if it's in a register. Those
+    /// in `numbers` need a count only if they are large.
+    pub(super) fn release_rest(&mut self, v: Val, taken: u16, numbers: u16) -> bool {
+        if STRESS {
+            return false;
+        }
+        let Loc::Reg(value) = self.homes.read(v, 0) else {
+            return false;
+        };
+        let end = self.position();
+        self.free(value, None);
+        let others = self.unless_without(value, !i32::from(taken));
+        let test = narrow(self.check_private(value));
+        self.dead.push(Dead {
+            value,
+            rest: Rest::Share {
+                taken,
+                numbers,
+                path: narrow(self.slow.len()),
+            },
+            test,
+            end: narrow(end),
+            live: self.homes.live,
+        });
+        let operands = [Loc::Reg(value), Loc::Num(taken.into()), Loc::None];
+        self.leave_with(Host::ReleaseRest, operands, Loc::None, end, &[others], 0);
+        true
+    }
+
+    /// Take a field out of a record that nothing else refers to, or count another
+    /// reference to it.
+    pub(super) fn take_field(&mut self, record: Val, field: u8, v: Val) -> bool {
+        let Loc::Reg(base) = self.homes.read(record, 0) else {
+            return false;
+        };
+        self.take_at(base, Self::memory_at(base, 8 + 8 * i32::from(field)), v);
+        true
+    }
+
+    /// The same for an item of a list.
+    pub(super) fn take_item(&mut self, list: Val, index: Val, v: Val) -> bool {
+        let base = self.homes.read(list, 0);
+        let index_home = self.homes.read(index, 0);
+        let (Loc::Reg(base), Loc::Reg(_) | Loc::Num(_)) = (base, index_home) else {
+            return false;
+        };
+        let (from, _) = self.item(list, index, 0);
+        self.take_at(base, from, v);
+        self.locate(list, index);
+        true
+    }
+
+    fn take_at(&mut self, base: u8, from: Memory, v: Val) {
+        self.give(v, RESULT);
+        let end = self.position();
+        self.raise(RESULT);
+        self.jump(Some(LESS_EQUAL), end);
+        self.compare_words(RETURNED, Loc::Num(0));
+        let shared = self.position();
+        self.jump(None, end);
+        self.write_item(Loc::Num(0), from, 8);
+        self.jump(Some(EQUAL ^ 1), shared);
+        self.load(RETURNED, from, 8);
+        self.compare_at(base, COUNT, 1, 4);
+    }
+
+    /// Put a record into the result register, with the first one from the list
+    /// for its size.
+    pub(super) fn allocate(&mut self, mask: i64, size: i32) {
+        let end = self.position();
+        let list = SLOTS + size;
+        if mask == 0 {
+            self.write_item(Loc::Num(1), Self::memory_at(RESULT, COUNT), 8);
+            let empty = self.pop(list);
+            let operands = [Loc::Num(size), Loc::None, Loc::None];
+            return self.leave_with(Host::Flat, operands, RETURNED, end, &[empty], 0);
+        }
+        let [mask, header] = [mask, RECORD << 32 | 1].map(|n| self.homes.number(n));
+        self.write_item(mask, Self::memory_at(RESULT, 0), 8);
+        self.write_item(header, Self::memory_at(RESULT, COUNT), 8);
+        let empty = self.pop(list);
+        let operands = [Loc::Num(size), mask, Loc::None];
+        self.leave_with(Host::Record, operands, RETURNED, end, &[empty], 0);
+    }
+
+    /// Jump away if a record has any of the counted fields in `bits`.
+    fn unless_without(&mut self, record: u8, bits: i32) -> usize {
+        let test = self.back(Some(EQUAL ^ 1));
+        self.test_at(record, bits);
+        test
+    }
+
+    /// What `lower` leaves for later, when a count was 1 or belongs to a literal.
+    pub(super) fn last_drops(&mut self) {
+        let mut dead = std::mem::take(&mut self.dead);
+        for x in &dead {
+            let (end, first) = (wide(x.end), Loc::Reg(REGS[0]));
+            let list = match x.rest {
+                Rest::Drop { list } => list,
+                Rest::Share {
+                    taken,
+                    numbers,
+                    path,
+                } => {
+                    self.share_fields(x.value, taken & !numbers, end);
+                    if numbers != 0 {
+                        let large = self.unless_without(x.value, numbers.into());
+                        self.slow[wide(path)].tests[1] = narrow(large);
+                    }
+                    self.patch(wide(x.test), self.position());
+                    continue;
+                }
+            };
+            let saved = self.kept(x.live) & 1 << REGS[0] | self.saved(0);
+            self.jump(None, end);
+            self.restore(saved);
+            self.call(Own::Release);
+            self.copy(first, Loc::Reg(x.value));
+            self.save(saved);
+            let release = self.position();
+            self.jump(None, end);
+            self.free(x.value, (list || STRESS).then_some(release));
+            // A count of 1 and no kind.
+            self.jump(Some(EQUAL ^ 1), release);
+            self.compare_at(x.value, COUNT, 1, 8);
+            self.jump(Some(LESS), end);
+            self.patch(wide(x.test), self.position());
+        }
+        dead.clear();
+        self.dead = dead;
+    }
+
+    /// Release a record that others refer to, but keep a reference to some fields.
+    fn share_fields(&mut self, record: u8, mut fields: u16, end: usize) {
+        self.jump(None, end);
+        while fields != 0 {
+            let i = i32::try_from(fields.trailing_zeros()).unwrap();
+            let next = self.position();
+            self.raise(RESULT);
+            self.jump(Some(LESS_EQUAL), next);
+            self.compare_words(RETURNED, Loc::Num(0));
+            self.load(RETURNED, Self::memory_at(record, 8 + 8 * i), 8);
+            fields &= fields - 1;
+        }
+        // Everything in a constant is constant too.
+        let test = self.lower(record);
+        self.patch(test, end);
+    }
+
+    /// Jump if the size in a register is above that of the small objects.
+    pub(crate) fn jump_if_large(&mut self, size: u8, target: usize) {
+        self.jump(Some(BELOW_EQUAL ^ 1), target);
+        let most = if STRESS { 0 } else { SMALL_MAX };
+        self.compare_words(Loc::Reg(size), Loc::Num(most));
+    }
+}

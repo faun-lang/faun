@@ -6,7 +6,7 @@ use super::{
     check::{
         BOOL, BYTES, EMPTY, END_PACKED, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LONGS,
         NAT, NATS, NUM, NUMS, PACKED, PAIR, RANGE, RECORD, RECORDS, RESULT, ROWS, SMALL, STATUS,
-        STRIDE, TEXT, TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
+        STRIDE, TEXT, TEXTS, TRY, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
     modules,
     ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, wide},
@@ -327,7 +327,12 @@ impl Program {
             // A value that can be an error has another type, so `inline` can read
             // the fields of any record.
             Inst::Num(_) if (RECORD..=END_RECORD).contains(&f.ty(v)) => false,
-            Inst::Num(..0) if f.ty(v) == FAILED || record(f.ty(v)) || list(f.ty(v)) => true,
+            Inst::Num(..0)
+                if f.ty(v) == FAILED
+                    || payload(f.ty(v)).is_some() && (record(f.ty(v)) || list(f.ty(v))) =>
+            {
+                true
+            }
             Inst::Num(n) if f.repr[v.index()].exact() => (-SMALL..SMALL).contains(&n),
             Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
             Inst::Numeral(..) => is(v, INDEX),
@@ -353,7 +358,7 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
-            Inst::Field(x, _) | Inst::ReleaseRest(x, _) => record(f.ty(x)),
+            Inst::Field(x, _) | Inst::ReleaseRest(x, ..) => record(f.ty(x)),
             Inst::Record(args) => record(f.ty(v)) && args.len() <= 64,
             Inst::Effect(op, x) => {
                 matches!(op, Host::Drop | Host::Hold | Host::Manage | Host::Pin)
@@ -364,7 +369,7 @@ impl Program {
             }
             Inst::TakeItem(x, at) => {
                 is(at, INDEX)
-                    && item(f.ty(x)).is_some_and(|t| is(v, t))
+                    && item(payload(f.ty(x)).unwrap_or_else(|| f.ty(x))).is_some_and(|t| is(v, t))
                     && (record(f.ty(v)) || list(f.ty(v)))
             }
             Inst::Binary(op, a, b) => match op {
@@ -372,7 +377,7 @@ impl Program {
                     // A missing line is 0. An error in place of a list or a record is negative.
                     let pointer = record(f.ty(a)) || list(f.ty(a)) || f.ty(a) == FAILED;
                     let missing = pointer && (f.stops(b) || f.ty(b) == FAILED)
-                        || f.ty(a) == TEXT && f.number(b, 0);
+                        || f.ty(a) == TRY + TEXT && f.number(b, 0);
                     let numbers = is(a, INDEX) && is(b, INDEX);
                     is(v, BOOL) && (numbers || is(a, F64) && is(b, F64) || missing)
                 }
@@ -783,7 +788,7 @@ fn release_a_record_and_take_its_fields_at_once() {
     let code = code(insert);
     assert!(
         code.iter()
-            .any(|i| matches!(i, Inst::ReleaseRest(_, bits) if bits.count_ones() == 3))
+            .any(|i| matches!(i, Inst::ReleaseRest(_, bits, _) if bits.count_ones() == 3))
     );
     assert!(
         !code
@@ -807,7 +812,7 @@ size(Node(a, _, b)) -> size(a) + 1 + size(b)";
     program.function(find).unwrap();
     // `Leaf`, the arm that needs `a`, and the arm that needs no field.
     let released = code(find).into_iter().filter_map(|i| match i {
-        Inst::ReleaseRest(_, bits) => Some(bits.count_ones()),
+        Inst::ReleaseRest(_, bits, _) => Some(bits.count_ones()),
         i if counts_pointer(find, &i) => Some(0),
         _ => None,
     });
