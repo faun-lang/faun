@@ -354,6 +354,11 @@ position. A walk doesn't change its list in place. A list that a loop inside
 the function needs whole doesn't get a position, and neither does a pattern
 such as `[a, *middle, b]`.
 
+A traversal such as `xs.drop(k).map(f)` or `xs.slice(i, n).sum()` reads `xs` from
+where the part starts, so it doesn't copy the part. `keep_while` makes a list of
+the items it counted, and sorting copies its list anyway, so they still copy the
+part, and so does a traversal of a part that has a name.
+
 Two tests in [catalogue.rs](build/catalogue.rs) change the library before
 reading it. One renames its functions and types and expects the same operations
 to be recognized. The other changes a body and expects its operation to be lost.

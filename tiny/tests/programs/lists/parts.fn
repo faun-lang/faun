@@ -1,0 +1,54 @@
+# Walk parts of lists that no name refers to.
+Point = {x: Nat, y: Nat}
+
+numbers : Nat -> List(Nat)
+numbers(n) -> List.range(n).map(|i| i * i)
+
+words : List(Str)
+words = ["a", "bc", "def", "g"]
+
+show : List(Nat) -> Str
+show(xs) -> xs.map(|x| "${x}").join(" ")
+
+# The start and the count can be past the end.
+sums : (List(Nat), Nat, Nat) -> List(Nat)
+sums(xs, from, count) -> [
+  xs.drop(from).fold(0, |sum, x| sum * 3 + x),
+  xs.keep(count).fold(0, |sum, x| sum * 3 + x),
+  xs.slice(from, count).fold(0, |sum, x| sum * 3 + x),
+  xs.drop(from).fold_right(0, |x, sum| sum * 3 + x),
+  xs.drop(from).drop(count).fold(0, |sum, x| sum * 3 + x),
+  xs.slice(from, count).sum(),
+]
+
+main!(h) -> (
+  xs = numbers(6)
+  [(0, 0), (0, 9), (2, 3), (5, 1), (6, 1), (9, 9)].each!(|(from, count)|
+    h.println!(show(sums(xs, from, count)))
+  )
+  h.println!(show(xs.drop(2).map(|x| x + 1)))
+  h.println!(show(xs.slice(1, 3).reverse()))
+  h.println!(show(xs.slice(3, 9).sort()))
+  h.println!(show(xs.drop(1).keep_if(|x| x % 2 == 0)))
+  h.println!(show(xs.drop(1).with_index().map(|(x, i)| x * 10 + i)))
+  h.println!(show(xs.drop(2).zip(xs).map(|(a, b)| a - b)))
+  h.println!("${xs.drop(3).find_index(|x| x > 9) == Ok(1)}")
+  h.println!("${xs.drop(3).find_index(|x| x < 9) == Error(Missing)}")
+  h.println!("${xs.drop(3).any(|x| x == 4)} ${xs.keep(3).all(|x| x < 5)}")
+  h.println!(show(xs.drop(1).keep_while(|x| x < 9)))
+  h.println!(show(xs.slice(1, 4).flat_map(|x| [x, x + 1])))
+  h.println!("${xs.drop(4).contains(25)} ${xs.keep(4).contains(16)}")
+  h.println!("${xs.drop(9).keep_while(|x| x > 0).size()}")
+  # A name still refers to this part.
+  rest = xs.drop(4)
+  total = rest.fold(0, |sum, x| sum + x)
+  h.println!("${total} ${show(rest)}")
+  h.println!(words.drop(1).map(|w| w.concat("!")).join(","))
+  h.println!(words.slice(1, 2).fold("", |all, w| w.concat(all)))
+  points = List.range(4).map(|i| {x: i, y: i * 2})
+  h.println!("${points.drop(2).fold(0, |sum, p| sum * 10 + p.x + p.y)}")
+  h.println!("${points.slice(1, 2).map(|p| p.y).sum()}")
+  bytes = "héllo".to_utf8()
+  h.println!("${bytes.drop(1).fold(0, |sum, b| sum + b.to_nat())}")
+  h.exit!(0)
+)
