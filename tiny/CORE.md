@@ -673,9 +673,12 @@ weight(rows, i) -> (
 )
 ```
 
-nothing takes `r`, so it needs no count as long as `rows` stays alive. A
-[pass before the walk](src/loans.rs) finds these values, also through joins. The
-walk then treats each use of `r` as a use of `rows`, its owner. For a field, the
+nothing takes `r`, so it needs no count as long as `rows` stays alive.
+[Loan analysis](src/loans.rs) looks backwards to see which reads can borrow.
+Going forwards, it finds their owners, including at joins. On the same walk
+it records which arguments the function can borrow, starting the set of
+late reads again at each allocation. The reference counting walk then
+treats each use of `r` as a use of `rows`, its owner. For a field, the
 use only keeps that field of the owner, so the others can still move out.
 
 Keeping the owner longer can cost more than a count. The value gets its own

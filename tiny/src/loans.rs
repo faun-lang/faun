@@ -2,7 +2,7 @@
 //! one comes from stays alive, nothing has to count a reference to it.
 
 use crate::{
-    share::owns as counts,
+    share::{counts, owns},
     ssa::{End, Host, Inst, Ssa, Val, narrow, wide},
 };
 
@@ -108,7 +108,7 @@ impl Loans {
             if let End::Return(args) | End::Jump(_, args) = end {
                 for &x in ssa.args(args) {
                     reads.mask &= !x.bit();
-                    reads.reader &= !matches!(end, End::Return(_)) || !counts(ssa, x);
+                    reads.reader &= !matches!(end, End::Return(_)) || !owns(ssa, x);
                 }
             }
             if let End::Jump(to, args) = end
@@ -126,7 +126,7 @@ impl Loans {
     fn prepare(&mut self, ssa: &Ssa, borrowed: &[Option<u64>]) {
         self.uses.clear();
         let source = |&(v, inst): &(Val, Inst)| {
-            matches!(inst, Inst::Read(..) | Inst::Field(..)) && counts(ssa, v)
+            matches!(inst, Inst::Read(..) | Inst::Field(..)) && owns(ssa, v)
         };
         if !ssa.code.iter().any(source) {
             return;
@@ -185,7 +185,7 @@ impl Loans {
                     self.arguments(ssa.args(args), at, !known(borrowed, f.index()));
                 }
                 Inst::Host(op, args) => self.arguments(ssa.args(args), at, takes(op)),
-                Inst::Read(base, ..) | Inst::Field(base, _) if counts(ssa, v) => {
+                Inst::Read(base, ..) | Inst::Field(base, _) if owns(ssa, v) => {
                     self.projection(ssa, v, base, at, matches!(inst, Inst::Field(..)));
                 }
                 _ => inst.inputs(&ssa.operands, |x| self.read(x, at)),
@@ -242,7 +242,7 @@ impl Loans {
         for p in ssa.blocks[i].params() {
             self.uses[p.index()].block = narrow(i);
             if let Loan::From(owner) = self.uses[p.index()].loan
-                && counts(ssa, p)
+                && owns(ssa, p)
                 && self.uses[p.index()].taken == usize::MAX
                 && (owner == NOBODY
                     || self.dominates(wide(self.uses[owner.value.index()].block), i))
@@ -255,8 +255,8 @@ impl Loans {
     }
 
     fn lend(&mut self, ssa: &mut Ssa, v: Val, base: Val, fields: u64) {
-        if counts(ssa, v) && self.uses[v.index()].taken == usize::MAX {
-            let own = if counts(ssa, base) {
+        if owns(ssa, v) && self.uses[v.index()].taken == usize::MAX {
+            let own = if owns(ssa, base) {
                 Owner {
                     value: base,
                     fields,
@@ -274,7 +274,7 @@ impl Loans {
         let owner = self.owner(x).unwrap_or(NOBODY);
         let join = &mut self.uses[p.index()].loan;
         *join = match *join {
-            _ if counts(ssa, x) => Loan::Mixed,
+            _ if owns(ssa, x) => Loan::Mixed,
             Loan::Unseen | Loan::From(NOBODY) => Loan::From(owner),
             Loan::From(a) if owner == NOBODY || a.value == owner.value => Loan::From(Owner {
                 value: a.value,
@@ -336,17 +336,17 @@ impl Reads {
                     self.reader = false;
                     self.mask = 0;
                 }
-                self.reader &= !counts(ssa, v);
+                self.reader &= !owns(ssa, v);
                 for (i, &x) in ssa.args(a).iter().enumerate() {
                     if mask & Val::new(i).bit() == 0 {
                         self.mask &= !x.bit();
-                        self.reader &= !counts(ssa, x);
+                        self.reader &= !owns(ssa, x);
                     }
                 }
             }
-            Inst::Field(x, _) | Inst::Read(x, ..) if counts(ssa, v) => self.mask &= !x.bit(),
-            Inst::Result(_) => self.reader &= !counts(ssa, v),
-            Inst::Host(..) if !counts(ssa, v) => (),
+            Inst::Field(x, _) | Inst::Read(x, ..) if owns(ssa, v) => self.mask &= !x.bit(),
+            Inst::Result(_) => self.reader &= !owns(ssa, v),
+            Inst::Host(..) if !owns(ssa, v) => (),
             Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
                 self.reader = false;
                 inst.inputs(&ssa.operands, |x| self.mask &= !x.bit());
@@ -364,7 +364,7 @@ impl Reads {
             && late != u64::MAX
             && ssa.blocks[0]
                 .params()
-                .any(|p| mask & p.bit() != 0 && crate::share::counts(ssa, p))
+                .any(|p| mask & p.bit() != 0 && counts(ssa, p))
         {
             mask &= late;
         }
@@ -375,7 +375,7 @@ impl Reads {
         // Take arguments we finish with before the last allocation, to free
         // them first. For recursion, avoid counting on each call instead.
         if let Some(late) = &mut self.late {
-            if matches!(inst, Inst::Call(..) | Inst::Host(..)) && counts(ssa, v) {
+            if matches!(inst, Inst::Call(..) | Inst::Host(..)) && owns(ssa, v) {
                 *late = 0;
             }
             if *late != u64::MAX {
