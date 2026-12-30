@@ -155,7 +155,7 @@ impl Functions {
         self.whole.push((id, f.clone()));
     }
 
-    fn keep(&mut self, id: usize, f: &Ssa) {
+    fn enter(&mut self, id: usize, f: &Ssa) {
         if self.table.is_empty() {
             self.all.reserve();
             self.out.ssa.reserve(256);
@@ -214,7 +214,7 @@ impl Functions {
         let mut whole = std::mem::take(&mut self.whole);
         crate::flat::flatten(&mut whole, types);
         for (id, f) in &whole {
-            self.keep(*id, f);
+            self.enter(*id, f);
         }
         for id in std::mem::take(&mut self.constants).into_iter().chain([0]) {
             self.table[id].called = true;
