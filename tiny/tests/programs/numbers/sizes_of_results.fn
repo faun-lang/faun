@@ -1,0 +1,23 @@
+# run: 0, 3069, 6442450941, 2305843009213693952, 18446744073709551615
+# A remainder by a constant has a size that the compiler knows, and so do the
+# results of later operations on it. Here they come close to 61 bits or need more.
+
+naturals : (Nat, Nat) -> List(Nat)
+naturals(m, n) -> (
+  (a, b) = (m % 1073741824, n % 2147483648)
+  [a * b, a * b + b, a * b * 2, a * b * 4, (a * b * 4) / 4, a + b - 2147483648, (a | 1024) ^ b, m & 1023, a % n, m % n % 8]
+)
+
+integers : (Int, Int) -> List(Int)
+integers(m, n) -> (
+  (a, b) = (m % 1073741824, n % 1073741824)
+  (c, d) = (a - 1073741824, b - 1073741824)
+  [c * d, c * d * 2, c * d * 2 + c, c / 1073741824, (a - b) / 7, c % 7, c % n, a / (0 - n)]
+)
+
+main!(host) -> host.run!(|{args}| (
+  m = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  n = m / 3
+  (i, j) = (Int.of_nat(m), Int.of_nat(n))
+  "${naturals(m, n)} ${integers(i, j)} ${integers(0 - i, 1 - j)}"
+))

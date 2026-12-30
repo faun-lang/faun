@@ -2,7 +2,10 @@
 //! backwards. The first use met is the last to run, so a register is taken
 //! there and is free again above the definition.
 use crate::emit::{ARGS, Mask, REGS, SPARE};
-use faun_tiny::ssa::{Inst, Repr, Ssa, Val};
+use faun_tiny::{
+    range::Range,
+    ssa::{Bin, Inst, Repr, Ssa, Val, wide},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Loc {
@@ -38,11 +41,19 @@ struct Home {
     loc: Loc,
     hint: u8,
     ty: Repr,
+    /// Where its bounds are, or 0 if its type or constant gives them.
+    range: u16,
 }
+
+/// The highest bit of a number in range, plus one.
+pub(crate) const BITS: u32 = 61;
 
 #[derive(Default)]
 pub(super) struct Homes {
     values: Vec<Home>,
+    ranges: Vec<Range>,
+    /// The bounds of every result returned so far.
+    pub(super) returned: Option<Range>,
     pub(super) wide: Vec<i64>,
     free: Mask,
     /// The registers that the function has written.
@@ -87,22 +98,37 @@ impl Homes {
 
     /// Whether a value can't be a pointer to a large number.
     pub(super) fn small(&self, v: Val) -> bool {
-        !self.ty(v).exact() || matches!(self.loc(v), Loc::Num(_) | Loc::Wide(_))
+        let home = self.values[v.index()];
+        home.range != 0 || !home.ty.exact() || matches!(home.loc, Loc::Num(_) | Loc::Wide(_))
     }
 
-    /// The most bits that a number can have, or 64 if it can be a pointer.
-    pub(super) fn bits(&self, v: Val) -> u32 {
-        match (self.loc(v), self.ty(v)) {
-            (Loc::Num(n), _) => 32 - n.unsigned_abs().leading_zeros(),
-            (_, Repr::BOOL) => 1,
-            (_, Repr::U8) => 8,
-            (_, Repr::U16) => 16,
-            (_, Repr::U32) => 32,
-            // A length or an index, which the address space limits.
-            (_, Repr::WORD) => 48,
-            (Loc::Wide(_), _) | (_, Repr::NUMERAL) => 61,
-            _ => 64,
+    fn known(&self, v: Val) -> Range {
+        let home = self.values[v.index()];
+        let n = match home.loc {
+            _ if home.range != 0 => return self.ranges[usize::from(home.range)],
+            Loc::Num(n) => n.into(),
+            Loc::Wide(i) => self.wide[wide(i)],
+            _ => return Range::of(home.ty),
+        };
+        // A word has no sign, and the bits of a double aren't a number.
+        if home.ty == Repr::DOUBLE || n < 0 && !home.ty.exact() {
+            Range::ANY
+        } else {
+            Range::new(n, n)
         }
+    }
+
+    /// The bounds of an operand of exact arithmetic.
+    pub(super) fn range(&self, v: Val) -> Range {
+        match self.known(v) {
+            Range::ANY if self.ty(v) == Repr::WORD => Range::INDEX,
+            r => r,
+        }
+    }
+
+    /// The most bits that a number can have, or more than `BITS`.
+    pub(super) fn bits(&self, v: Val) -> u32 {
+        self.range(v).bits()
     }
 
     pub(super) fn set(&mut self, v: Val, loc: Loc) {
@@ -114,13 +140,17 @@ impl Homes {
         !self.free & (WORDS | DOUBLES)
     }
 
-    /// Start at the end of a function. Constants need no register.
-    pub(super) fn begin(&mut self, f: &Ssa) {
+    /// Start at the end of a function. Constants need no register. `results`
+    /// gives the bounds of what another function returns.
+    pub(super) fn begin(&mut self, f: &Ssa, results: impl Fn(usize) -> Range) {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
             ty,
             ..Home::default()
         }));
+        self.ranges.clear();
+        self.ranges.push(Range::ANY);
+        self.returned = None;
         self.free = WORDS | DOUBLES;
         self.written = 0;
         self.frame = 0;
@@ -135,16 +165,52 @@ impl Homes {
                 self.values[i].loc = loc;
             }
         }
+        self.bound(f, results);
+    }
+
+    #[inline]
+    fn bound(&mut self, f: &Ssa, results: impl Fn(usize) -> Range) {
         for &(v, inst) in &f.code {
-            if let Inst::Num(n) = inst {
-                self.values[v.index()].loc = if let Ok(n) = i32::try_from(n) {
-                    Loc::Num(n)
-                } else {
-                    self.wide.push(n);
-                    Loc::Wide(u32::try_from(self.wide.len() - 1).unwrap())
-                };
+            let range = match inst {
+                Inst::Num(n) => {
+                    self.constant(v, n);
+                    continue;
+                }
+                // Most operands have no bounds.
+                Inst::Binary(Bin::Add | Bin::Sub | Bin::Mul, a, _) if !self.small(a) => continue,
+                Inst::Binary(op, a, b) if self.ty(v).exact() => {
+                    let a = if op == Bin::To {
+                        self.known(a)
+                    } else {
+                        self.range(a)
+                    };
+                    a.result(op, self.range(b), self.ty(v) == Repr::NAT)
+                }
+                Inst::Call(to, _) if self.ty(v).exact() => results(to.index()),
+                _ => continue,
+            };
+            if range != Range::ANY {
+                self.values[v.index()].range = u16::try_from(self.ranges.len()).unwrap_or(0);
+                self.ranges.push(range);
             }
         }
+    }
+
+    fn constant(&mut self, v: Val, n: i64) {
+        let loc = i32::try_from(n).map_or_else(
+            |_| {
+                self.wide.push(n);
+                Loc::Wide(u32::try_from(self.wide.len() - 1).unwrap())
+            },
+            Loc::Num,
+        );
+        self.set(v, loc);
+    }
+
+    /// The function returns this value, among others.
+    pub(super) fn returns(&mut self, v: Val) {
+        let r = self.range(v);
+        self.returned = Some(self.returned.map_or(r, |all| all.join(r)));
     }
 
     #[inline]

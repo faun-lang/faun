@@ -1,0 +1,46 @@
+# run: 0, 5, 1152921504606846975, 2305843009213693951, 18446744073709551615
+# The compiler knows the size of a result that every path through a function
+# keeps small. A path that returns a parameter, or fails, changes that.
+
+low : Nat -> Nat
+low(n) -> if n > 10 then n % 1073741824 else n * 0 + 7
+
+either : Nat -> Nat
+either(n) -> if n % 2 == 0 then n % 8 else n
+
+last : (Nat, Nat) -> Nat
+last(0, digit) -> digit % 10
+last(n, _) -> last(n / 10, n)
+
+deep : Nat -> Nat
+deep(n) -> if n < 10 then n % 4 + 1 else deep(n / 10) + 1152921504606846976
+
+is_even : (Nat, Nat) -> Nat
+is_even(n, x) -> if n == 0 then x % 2147483648 else is_odd(n - 1, x + x)
+
+is_odd : (Nat, Nat) -> Nat
+is_odd(n, x) -> if n == 0 then x else is_even(n - 1, x * 3)
+
+digit : Nat -> Result(Nat, [Odd])
+digit(n) -> if n % 2 == 1 then Error(Odd) else Ok(n % 10)
+
+below : Int -> Int
+below(i) -> i % 1073741824 - 1073741824
+
+products : Nat -> List(Nat)
+products(n) ->
+  [low(n) * low(n + 1) * 4, either(n) * 9, either(n + 1) + either(n), last(n, n) * 9, deep(n) + deep(n)]
+
+more : Nat -> List(Nat)
+more(n) -> [is_even(3, n) * 4, is_even(4, n) * 4, digit(n).ok_or(n) * 8, digit(n + 1).map(|d| d * d).ok_or(n)]
+
+integers : Int -> List(Int)
+integers(i) -> [below(i) * below(i) * 2, below(0 - i) * 3]
+
+# A function that comes after those it calls knows their sizes. This order puts them first.
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  i = Int.of_nat(n)
+  first = [low(n), either(n), last(n, n), deep(n), is_even(3, n), digit(n).ok_or(n)]
+  "${first} ${below(i)} ${products(n)} ${more(n)} ${integers(i)}"
+))

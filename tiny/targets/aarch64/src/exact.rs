@@ -13,12 +13,10 @@ use crate::encode::{
     ADDS, MUL, MUL_HIGH, MUL_HIGH_UNSIGNED, NO_BORROW, NOT_EQUAL, OR, OVERFLOW, SUBS, X0, X16, X17,
     XOR, ZERO, shifted_left, shifted_right, shifted_right_signed,
 };
-use crate::homes::Loc;
+use crate::homes::{BITS, Loc};
 use crate::runtime::Own;
 use faun_tiny::ssa::{Bin, Repr, Val};
 
-/// The highest bit of a number in range, plus one.
-const BITS: u32 = 61;
 /// The bits that a small natural leaves clear.
 const ABOVE: u64 = !0 << BITS;
 
@@ -143,10 +141,6 @@ impl Code {
 
     fn small_product(&mut self, left: Val, right: Val, ty: Repr, reg: u8) -> [usize; 2] {
         let (a, b) = (self.homes.loc(left), self.homes.loc(right));
-        if self.homes.bits(left) + self.homes.bits(right) <= BITS {
-            self.word(MUL, a, b, reg);
-            return [0; 2];
-        }
         let (x, y) = (Self::source(a, X0), Self::source(b, X17));
         let test = if ty == Repr::NAT {
             // No bits from 61 on.
@@ -197,11 +191,9 @@ impl Code {
             self.word(SUBS, a, b, reg);
             return tests;
         }
-        if self.homes.bits(left).max(self.homes.bits(right)) >= BITS {
-            tests[0] = self.check_result(ty, reg);
-            if op == Bin::Sub && small == [false; 2] {
-                tests[1] = self.check(right);
-            }
+        tests[0] = self.check_result(ty, reg);
+        if op == Bin::Sub && small == [false; 2] {
+            tests[1] = self.check(right);
         }
         self.word(operation(op), a, b, reg);
         tests

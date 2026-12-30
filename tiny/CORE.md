@@ -720,7 +720,13 @@ tests whether the result is in range. Adding anything to a pointer gives a
 result out of range, so this test also covers the operands. When it fails,
 code after the end of the function calls a routine in
 [big.ops](targets/runtime/big.ops). The emitter omits the test when the operands are
-known to be small, such as a list length plus one. It also omits the test on
+known to be small, such as a list length plus one. Before it emits a function,
+a pass over its instructions works out the least and the greatest value of each
+result, as [range.rs](src/range.rs) describes. In `(a * 7 + b * 3 + 128) / 256`,
+where `a` and `b` are bytes, no step needs a test. The emitter also keeps the
+bounds of what each function returns, for the functions that come after it. A
+parameter, a field or an item of type `Int` or `Nat` can have any size.
+The emitter also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
 
