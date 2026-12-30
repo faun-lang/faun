@@ -1100,6 +1100,8 @@ impl<'a> Front<'a, '_> {
                 return Some(arg);
             };
             (slot, t)
+        } else if self.kind() == TypeIdent {
+            self.result_argument(def, i, next)?
         } else {
             self.expr(next)?
         };

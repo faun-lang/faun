@@ -9,9 +9,9 @@ use crate::{
         BOOL, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RECORD, RESULT, TRY_PAIR, TUPLE,
         Ty, Types, integer, members, numerals, payload, result, scalar, tuple,
     },
-    index::{Def, Index},
+    index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
-    standard::TAGS,
+    standard::{TAGS, ty},
 };
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, Ident, KwIs, KwThen, RParen, TypeIdent, Wild,
@@ -28,6 +28,9 @@ fn library_tag(tag: &str) -> Option<(usize, bool)> {
 fn one_error(code: i64) -> Option<Errors> {
     1_u128.checked_shl(u32::try_from(-1 - code).ok()?)
 }
+
+/// The type that a result needs, and those of its halves if its error is a value.
+type Wanted = (Ty, Option<(Ty, Ty)>);
 
 /// What leaves a function or a lambda early.
 #[derive(Default)]
@@ -311,9 +314,44 @@ impl<'a> Front<'a, '_> {
 
     /// `Ok(value)` or `Error(error)`, after its name.
     pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
-        self.eat(CallParen)?;
         let expected = self.return_type();
         let wanted = self.wanted(expected);
+        self.result_as(ok, (expected, wanted), next)
+    }
+
+    /// `Ok(value)` or `Error(error)` alone as an argument whose type a signature gives.
+    #[inline(never)]
+    pub(super) fn result_argument(&mut self, def: DefId, i: usize, next: u16) -> Option<Value> {
+        let f = &self.frame;
+        let tag = f.tokens[f.at].text(f.file.source);
+        if matches!(tag, ty::OK | ty::ERROR)
+            && let Some(end) = super::pairs::closing(&f.tokens[f.at + 1..])
+            && matches!(f.tokens[f.at + end + 2].kind, Comma | RParen)
+            && let (file, d) = self.definition(def)
+            && let Some(sig) = file.signature(d)
+            && d.concrete()
+            && let Some(types) = self.result_wanted(&sig, i)
+        {
+            self.frame.at += 1;
+            return self.result_as(tag == ty::OK, types, next);
+        }
+        self.expr(next)
+    }
+
+    /// The type of a parameter that takes a result, and both halves if it has them.
+    #[inline(never)]
+    fn result_wanted(&mut self, sig: &Signature<'_>, i: usize) -> Option<Wanted> {
+        if let Type::Pair(a, b) = sig.args[i] {
+            let (a, b) = (a.into(), b.into());
+            return self.is_result(a).then_some((PAIR, Some((a, b))));
+        }
+        let t = self.resolve(sig, sig.args[i], None, &mut vec![])?;
+        Some((t, self.wanted(t)))
+    }
+
+    #[inline]
+    fn result_as(&mut self, ok: bool, (expected, wanted): Wanted, next: u16) -> Option<Value> {
+        self.eat(CallParen)?;
         if !ok {
             let error = self.written_error(next)?;
             self.end_args()?;
@@ -334,7 +372,10 @@ impl<'a> Front<'a, '_> {
             self.set_errors(none.0, Some(0));
             return self.tuple(&[value, (none.0, b)]);
         }
-        if self.frame.inline.is_none() && self.error_has_value(self.frame.id) {
+        if self.frame.inline.is_none()
+            && self.payload(expected).is_none()
+            && self.error_has_value(self.frame.id)
+        {
             self.valued = true;
             let value = self.boxed(value)?;
             let value = self.succeed(value, FAILED)?;
@@ -359,7 +400,7 @@ impl<'a> Front<'a, '_> {
         let errors = (3..tokens.len() - 1).filter(|&i| tokens[i - 1].kind == CallParen);
         let errors = errors.filter_map(|i| match tokens[i - 2].kind {
             Ident if text(i - 2) == "set_error" => Some((i, false)),
-            TypeIdent if text(i - 2) == crate::standard::ty::ERROR => {
+            TypeIdent if text(i - 2) == ty::ERROR => {
                 let end = super::pairs::closing(&tokens[i - 1..])? + i;
                 let then = tokens.get(end).is_some_and(|t| t.kind == KwThen);
                 let inside = matches!(tokens[i - 3].kind, CallParen | Comma | KwIs | Bar);
@@ -1045,7 +1086,7 @@ impl Front<'_, '_> {
 
     fn result_operation(&mut self, value: Value, next: u16) -> Option<Value> {
         use crate::standard::Op;
-        let op = self.method(crate::standard::ty::RESULT)?;
+        let op = self.method(ty::RESULT)?;
         let (value, error) = self.halves(value)?;
         let (v, t) = self.boxed(value)?;
         let t = self.decide(t)?;

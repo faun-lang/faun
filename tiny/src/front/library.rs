@@ -88,28 +88,7 @@ impl Front<'_, '_> {
     fn list_items(&mut self, next: u16) -> Option<Value> {
         let mark = self.ssa.mark();
         let base = self.inputs.len();
-        let mut item = NUM;
-        let mut link = NUM; // of the lists in it
-        while self.kind() != RBracket && self.kind() != Star {
-            let x = self.expr(next)?;
-            let (x, u) = if self.inputs.len() == base || item == NUM {
-                x
-            } else {
-                self.like(x, item)?
-            };
-            let (x, u) = self.stored((x, u))?;
-            let u = self.types.root(u);
-            if self.inputs.len() == base {
-                item = u;
-                link = self.link(x);
-            } else if u != NUM || item != NUM {
-                (item, link) = self.lists((x, u), item, link)?;
-            }
-            self.inputs.push(x);
-            if self.eat(Comma).is_none() {
-                break;
-            }
-        }
+        let (item, link) = self.each_item(next)?;
         let (mut t, mut link) = if self.inputs.len() == base {
             (EMPTY, NUM)
         } else {
@@ -126,6 +105,78 @@ impl Front<'_, '_> {
         let dst = self.finish_list(mark, base, t, tail)?;
         self.set_inner(dst, errors);
         Some(self.with_items(dst, t, link))
+    }
+
+    /// The items up to the end of the list or `*`, and their type with the type of
+    /// the lists in them.
+    #[inline]
+    fn each_item(&mut self, next: u16) -> Option<(Ty, Ty)> {
+        let base = self.inputs.len();
+        let (mut item, mut link) = (NUM, NUM);
+        while self.kind() != RBracket && self.kind() != Star {
+            let x = self.expr(next)?;
+            let first = self.inputs.len() == base;
+            if first && self.is_outcome(x) {
+                return self.results(x, next);
+            }
+            let (x, u) = if first || item == NUM {
+                x
+            } else {
+                self.like(x, item)?
+            };
+            let (x, u) = self.stored((x, u))?;
+            let u = self.types.root(u);
+            if first {
+                item = u;
+                link = self.link(x);
+            } else if u != NUM || item != NUM {
+                (item, link) = self.lists((x, u), item, link)?;
+            }
+            self.inputs.push(x);
+            if self.eat(Comma).is_none() {
+                break;
+            }
+        }
+        Some((item, link))
+    }
+
+    /// Whether a value is a result, with or without a value in its error.
+    #[inline]
+    fn is_outcome(&mut self, x: Value) -> bool {
+        (x.1 > END_LIST || matches!(x.1, PAIR | TRY_PAIR | FAILED))
+            && (self.is_result(x.1) || self.carries(x))
+    }
+
+    /// The items of a list of results. A later one can say how to store them all, as
+    /// in `[Ok(3), Error("no")]`.
+    #[inline(never)]
+    fn results(&mut self, first: Value, next: u16) -> Option<(Ty, Ty)> {
+        let mut all = vec![first];
+        while self.eat(Comma).is_some() && !matches!(self.kind(), RBracket | Star) {
+            all.push(self.expr(next)?);
+        }
+        let form = if all.iter().any(|&x| self.carries(x)) {
+            PAIR
+        } else {
+            let known = all.iter().find(|x| x.1 != FAILED);
+            known.unwrap_or(&first).1
+        };
+        let mut decided = None;
+        for x in all {
+            let x = self.like(x, form)?;
+            let (x, u) = self.stored(x)?;
+            decided = Some(if let Some((item, link)) = decided {
+                if Types::is_open(item) || Types::is_open(self.types.root(u)) {
+                    self.types.unify(item, u)?;
+                }
+                let item = self.types.root(item);
+                self.lists((x, u), item, link)?
+            } else {
+                (self.types.root(u), self.link(x))
+            });
+            self.inputs.push(x);
+        }
+        decided
     }
 
     /// The list after `*`, and any items after it.
