@@ -489,6 +489,22 @@ fn fold_new_trees_and_share_repeated_subtrees() {
 }
 
 #[test]
+fn fused_trees_keep_large_forwarded_arguments() {
+    let text = "Tree : [Empty, Branch(Nat, Tree, Tree)]
+grow : (Nat, Nat) -> Tree
+grow(0, _) -> Empty
+grow(n, x) -> Branch(x, grow(n - 1, x), grow(n - 1, x))
+weight : Tree -> Nat
+weight(Empty) -> 0
+weight(Branch(n, left, right)) -> n + weight(left) + weight(right)
+main!(h) -> h.exit!(U8.wrap(weight(grow(h.args!().size(), 2305843009213693953))))";
+    let program = build("main.fn", text).unwrap();
+    let worker = program.functions.values().find(|f| f.arity() == 2).unwrap();
+    assert!(!worker.ranges[1].small());
+    assert!(!code(worker).iter().any(|op| matches!(op, Inst::Record(..))));
+}
+
+#[test]
 fn keep_a_tree_with_other_uses_or_a_partial_fold() {
     let source = include_str!("../tests/programs/fusion/tree.fn");
     let (trees, _) = source.split_once("main!").unwrap();
@@ -784,6 +800,23 @@ main!(h) -> (
 }
 
 #[test]
+fn bound_an_argument_passed_on_unchanged() {
+    let text = "walk : (Nat, Nat, Nat) -> Nat
+walk(0, left, right) -> left + right
+walk(n, left, right) -> walk(n - 1, left, right)
+main!(h) -> (
+  n = h.args!().size()
+  x = walk(n, 12, 0)
+  y = walk(n, 19, 2305843009213693953)
+  h.exit!(U8.wrap(x + y))
+)";
+    let program = build("main.fn", text).unwrap();
+    let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+    assert!(walk.ranges[1].small());
+    assert!(!walk.ranges[2].small());
+}
+
+#[test]
 fn copy_small_functions_through_each_other() {
     let text = "Point = {x: Nat, y: Nat}
 swap : Point -> Point
@@ -901,6 +934,25 @@ fn counted(text: &str, arity: usize) -> usize {
     let f = functions.find(|f| f.arity() == arity).unwrap();
     program.function(f).unwrap();
     code(f).iter().filter(|i| counts_pointer(f, i)).count()
+}
+
+#[test]
+fn bounds_of_fields_in_a_constant_list() {
+    for (last, small) in [(4, true), (1_u64 << 61, false)] {
+        let text = format!(
+            "offsets : List((Nat, Nat))
+offsets = [(1, 2), (3, {last})]
+main!(host) -> host.exit!(U8.wrap(offsets.count(|(x, y)| x + y > 5)))"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let &(y, _) = main
+            .code
+            .iter()
+            .find(|i| matches!(i.1, Inst::Field(_, 1)))
+            .unwrap();
+        assert_eq!(main.ranges[y.index()].small(), small);
+    }
 }
 
 #[test]

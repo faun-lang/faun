@@ -115,12 +115,15 @@ fn constant(n: i64, ty: Repr) -> Range {
 
 /// Find the bounds of each value from the values before it. `results` has what
 /// other functions return. Return the same for this function.
-pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
-    let mut all = std::mem::take(&mut f.ranges);
-    all.clear();
-    all.extend(f.repr.iter().map(|&ty| Range::of(ty)));
+pub(crate) fn bound(
+    f: &mut Ssa,
+    id: usize,
+    small: u64,
+    results: &[Range],
+    globals: &mut Vec<Range>,
+) -> Range {
+    let mut all = parameters(f, small);
     let mut returned = Range::NONE;
-    parameters(f, &mut all);
     for (i, block) in f.blocks.iter().enumerate() {
         let code = &f.code[block.range()];
         for (j, &(v, inst)) in code.iter().enumerate() {
@@ -129,7 +132,7 @@ pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
             } else if let Inst::Host(Host::Array, args) = inst {
                 size(f, &mut all, i, &code[..j], f.args(args)[0]);
             }
-            if let Some(range) = computed(f, &all, v, inst, results) {
+            if let Some(range) = computed(f, &all, v, inst, results, globals) {
                 all[v.index()] = range;
             }
         }
@@ -151,12 +154,36 @@ pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
             _ => {}
         }
     }
+    if f.constant {
+        globals.push(contents(f));
+    }
     f.ranges = all;
     if returned == Range::NONE {
         Range::ANY
     } else {
         returned
     }
+}
+
+/// A constant made only of literals, records and lists can hold any of the
+/// numbers written in it. This includes the fields of the list's items.
+fn contents(f: &Ssa) -> Range {
+    let mut range = Range::new(0, 0);
+    for &(v, inst) in &f.code {
+        match inst {
+            Inst::Num(n) => range = range.join(constant(n, f.repr[v.index()])),
+            Inst::Literal(..)
+            | Inst::Record(_)
+            | Inst::Store(..)
+            | Inst::Host(Host::Array, _)
+            | Inst::Effect(Host::Pin, _) => {}
+            _ => return Range::ANY,
+        }
+    }
+    for &n in &f.literals {
+        range = range.join(Range::new(n, n));
+    }
+    if range.small() { range } else { Range::ANY }
 }
 
 /// The program ends if it asks for a list that memory can't hold. So a natural
@@ -196,12 +223,21 @@ fn operand(f: &Ssa, all: &[Range], v: Val) -> Range {
 }
 
 /// The bounds of a result, unless only its type gives them.
-fn computed(f: &Ssa, all: &[Range], v: Val, inst: Inst, results: &[Range]) -> Option<Range> {
+fn computed(
+    f: &Ssa,
+    all: &[Range],
+    v: Val,
+    inst: Inst,
+    results: &[Range],
+    globals: &[Range],
+) -> Option<Range> {
     let ty = *f.repr.get(v.index())?;
     let natural = ty == Repr::NAT;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
         Inst::Length(_) => Range::INDEX,
+        Inst::Global(slot) if ty.number() || ty.pointer() => *globals.get(usize::from(slot) - 1)?,
+        Inst::Field(x, _) | Inst::Read(x, _, _) if ty.number() || ty.pointer() => all[x.index()],
         Inst::Binary(Bin::To, a, _) if ty.number() => {
             all[a.index()].result(Bin::To, Range::ANY, natural)
         }
@@ -226,7 +262,15 @@ fn computed(f: &Ssa, all: &[Range], v: Val, inst: Inst, results: &[Range]) -> Op
 /// Forward jumps supply the bounds of a parameter. A back edge comes
 /// after every forward edge and rules out using those bounds. Either
 /// kind of jump can pass an error in place of a pointer.
-fn parameters(ssa: &mut Ssa, ranges: &mut [Range]) {
+fn parameters(ssa: &mut Ssa, small: u64) -> Vec<Range> {
+    let mut ranges = std::mem::take(&mut ssa.ranges);
+    ranges.clear();
+    ranges.extend(ssa.repr.iter().map(|&ty| Range::of(ty)));
+    for p in ssa.blocks[0].params().take(64) {
+        if small & p.bit() != 0 && ssa.repr[p.index()].exact() {
+            ranges[p.index()] = Range::of(Repr::NUMERAL);
+        }
+    }
     let mut again = true;
     while std::mem::take(&mut again) {
         for i in 0..ssa.blocks.len() {
@@ -248,6 +292,7 @@ fn parameters(ssa: &mut Ssa, ranges: &mut [Range]) {
             }
         }
     }
+    ranges
 }
 
 #[cfg(test)]

@@ -83,6 +83,8 @@ impl Functions {
         let mut writer = Writer::default();
         writer.build(id, build, make, fold, read)?;
         self.add(id.index(), &writer.ssa);
+        // Fused callers keep the builder's arguments.
+        self.table[id.index()].large |= self.table[build.index()].large;
         Some(id)
     }
 }

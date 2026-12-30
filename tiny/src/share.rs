@@ -183,6 +183,7 @@ pub(crate) struct Program {
     borrowed: Vec<Option<u64>>,
     /// The bounds of what each function returns.
     results: Vec<Range>,
+    constants: Vec<Range>,
     live: Live,
     saved: Vec<(Val, u64)>,
     edits: Vec<(usize, Inst)>,
@@ -197,11 +198,11 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
+    pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, small: u64, emitter: &mut dyn Emitter) {
         if ssa.constant {
             pin(ssa);
         }
-        self.bound(id, ssa);
+        self.bound(id, ssa, small);
         let borrowed = &self.borrowed;
         self.loans.find(ssa, |inst, i| match inst {
             Inst::Call(f, _) => {
@@ -229,11 +230,11 @@ impl Program {
     }
 
     /// A number that can't be large needs no count.
-    fn bound(&mut self, id: usize, ssa: &mut Ssa) {
+    fn bound(&mut self, id: usize, ssa: &mut Ssa, small: u64) {
         if self.results.len() <= id {
             self.results.resize(id + 1, Range::ANY);
         }
-        self.results[id] = bound(ssa, id, &self.results);
+        self.results[id] = bound(ssa, id, small, &self.results, &mut self.constants);
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
             if range.small() && repr.number() {
                 *repr = repr.borrowed();

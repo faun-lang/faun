@@ -733,6 +733,10 @@ A small function still gets emitted if it calls itself, or if a function in the
 same cycle called it first. A large one does if some call outside of a loop remains. Because callees come first, the caller knows which
 arguments they borrow and which registers they change.
 
+While counting calls the compiler notes which arguments can be large numbers.
+If every call passes a small number, the parameter needs no reference count.
+Passing the same argument on in a recursive call keeps that bound.
+
 A copied body can have different types from its caller. A record can stand for any
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.

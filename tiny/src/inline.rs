@@ -5,6 +5,7 @@ use crate::{
     Emitter,
     check::{END_RECORD, RECORD},
     loops::Loops,
+    range::Range,
     share::Program,
     ssa::{Args, Block, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
@@ -134,6 +135,8 @@ struct Function {
     /// Calls outside and inside loops.
     sites: [u32; 2],
     recursive: bool,
+    /// Parameters for which a caller can pass a large number.
+    large: u64,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
     /// fields of a record instead.
     signature: Args,
@@ -167,9 +170,16 @@ impl Functions {
         for (block, looping) in blocks(&f.blocks) {
             for i in block.range() {
                 let (v, inst) = f.code[i];
-                if let Inst::Call(to, _) = inst {
+                if let Inst::Call(to, args) = inst {
                     self.known(to.index());
-                    self.table[to.index()].sites[usize::from(looping)] += 1;
+                    let callee = &mut self.table[to.index()];
+                    callee.sites[usize::from(looping)] += 1;
+                    for (i, &x) in f.args(args).iter().enumerate().take(64) {
+                        let forwarded = to.index() == id && i == x.index();
+                        if !forwarded && !Range::of(f.repr[x.index()]).small() {
+                            callee.large |= Val::new(i).bit();
+                        }
+                    }
                     self.table[id].recursive |= to.index() == id;
                     if f.repr.get(v.index()).is_some_and(|r| r.is_record())
                         && to.index() != id
@@ -264,7 +274,7 @@ impl Functions {
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
         self.loops.run(ssa);
-        self.share.add(id, ssa, emitter);
+        self.share.add(id, ssa, !self.table[id].large, emitter);
     }
 
     /// Unpack from the original body, or from the one just written.
@@ -272,6 +282,10 @@ impl Functions {
         let out = &mut self.out;
         let entry = &mut self.table[id];
         entry.signature = signature;
+        // A new signature may have moved the parameters around.
+        if !signature.is_empty() {
+            entry.large = u64::MAX;
+        }
         let f = if inlines {
             std::mem::swap(&mut out.ssa, &mut self.spare);
             Body::of(&self.spare)
