@@ -59,7 +59,8 @@ pub(crate) enum Type {
     Variable(u16, bool), // a or List(a)
     /// A function with this many parameters, plus `EFFECT` if it has effects.
     Callback(u32, u16),
-    /// The result of a function that ends the program.
+    /// `[]`, which no value has, such as the result of a function that ends the
+    /// program.
     Never,
     /// A list of another type.
     List(u32),
@@ -174,7 +175,9 @@ impl<'a> Index<'a> {
         };
         let names = |t: Type| {
             let any = matches!(t, Type::Callback(..));
-            any || self.parts(t).any(|t| matches!(t, Type::Variable(i, _) if i == error))
+            any || self
+                .parts(t)
+                .any(|t| matches!(t, Type::Variable(i, _) if i == error))
         };
         !sig.args.iter().any(|&t| names(t)) && self.bounds(d).is_none_or(|b| b.members.is_empty())
     }
@@ -271,6 +274,15 @@ impl<'a> Index<'a> {
             self.holes += usize::from(matches!(tree[id], ast::Type::Hole { .. }));
             vars.push("_");
             return Some(Type::Variable((vars.len() - 1).try_into().ok()?, false));
+        }
+        if let ast::Type::Variants {
+            constructors,
+            open: false,
+            ..
+        } = tree[id]
+            && constructors.is_empty()
+        {
+            return Some(Type::Never);
         }
         let Some((name, arguments)) = named(self.source, tree[id]) else {
             return self.standalone(tree, id);
@@ -471,12 +483,15 @@ impl<'a> Index<'a> {
 
     /// Whether two fields have the same type, such as `Map(Str, Nat)`.
     pub(super) fn same_schema(&self, a: Ty, b: Ty) -> bool {
-        a >= SCHEMA && b >= SCHEMA && self.same_type((&self.signatures, self.schema_type(a)), self.schema_type(b))
+        a >= SCHEMA
+            && b >= SCHEMA
+            && self.same_type((&self.signatures, self.schema_type(a)), self.schema_type(b))
     }
 
     /// Whether a type, whose parts are in `types`, is like one of this file.
     pub(super) fn same_type(&self, (types, a): (&[Type], Type), b: Type) -> bool {
-        let same = |a: u32, b: u32| self.same_type((types, types[wide(a)]), self.signatures[wide(b)]);
+        let same =
+            |a: u32, b: u32| self.same_type((types, types[wide(a)]), self.signatures[wide(b)]);
         match (a, b) {
             (Type::Applied(a, n), Type::Applied(b, m)) => {
                 n == m && (0..=u32::from(n)).all(|i| same(a + i, b + i))

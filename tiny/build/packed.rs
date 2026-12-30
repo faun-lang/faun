@@ -25,7 +25,11 @@ impl File {
                     let shared = [&self.module, path[0].text(&self.text)];
                     let shared = shared.iter().any(|m| m.split('.').next() == Some("shared"));
                     let last = path.last()?.text(&self.text);
-                    let prefix = if shared && last != "faun" { "shared." } else { "" };
+                    let prefix = if shared && last != "faun" {
+                        "shared."
+                    } else {
+                        ""
+                    };
                     Some((format!("{prefix}{last}"), &self.ast.tree[names]))
                 }
                 Imported::Module => None,
@@ -137,8 +141,9 @@ impl File {
             let before = used.len();
             for part in parts {
                 if used.contains(part.name) {
-                    let names =
-                        inside(part).filter(|t| matches!(t.kind, Kind::Ident | Kind::EffectIdent | Kind::TypeIdent));
+                    let names = inside(part).filter(|t| {
+                        matches!(t.kind, Kind::Ident | Kind::EffectIdent | Kind::TypeIdent)
+                    });
                     used.extend(names.map(|t| t.text(&self.text)));
                 }
             }
@@ -281,7 +286,10 @@ fn plain_sets(files: &[&File]) -> Vec<String> {
                 Kind::LParen => calls.push(""),
                 Kind::RParen => _ = calls.pop(),
                 Kind::TypeIdent => {
-                    let last = file.tokens.get(i + 1).is_some_and(|t| t.kind == Kind::RParen);
+                    let last = file
+                        .tokens
+                        .get(i + 1)
+                        .is_some_and(|t| t.kind == Kind::RParen);
                     let call = calls.last().copied().unwrap_or_default();
                     if call == "Result" && last || call == "LinesError" {
                         sets.remove(word(t));
@@ -292,7 +300,10 @@ fn plain_sets(files: &[&File]) -> Vec<String> {
         }
     }
     // `IoError` is only for programs.
-    sets.into_iter().filter(|s| !s.ends_with("Error")).map(str::to_owned).collect()
+    sets.into_iter()
+        .filter(|s| !s.ends_with("Error"))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn clauses(module: &ast::Module) -> impl Iterator<Item = &Clause> {
@@ -415,7 +426,8 @@ fn write_exports(source: &mut String, files: &[File], modules: &[Module<'_>], ro
     };
     row("host", "Host", "host");
     for (name, _) in host.exports() {
-        let exposes = |names: &[Exposure]| names.iter().any(|e| e.exported.text(&host.text) == name);
+        let exposes =
+            |names: &[Exposure]| names.iter().any(|e| e.exported.text(&host.text) == name);
         let Some((module, _)) = host.imports().find(|i| exposes(i.1)) else {
             continue;
         };
@@ -466,7 +478,8 @@ pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &
         .iter()
         .map(|name| {
             let mut all = own.iter().chain(files);
-            all.find(|f| f.module == *name).expect("a module for `Host`")
+            all.find(|f| f.module == *name)
+                .expect("a module for `Host`")
         })
         .collect();
     let find = |name| files.iter().find(|f| f.module == name);

@@ -4,8 +4,8 @@ mod walk;
 
 use crate::{
     check::{
-        BOOL, END_RECORDS, LAST, LISTS, NAT, NATS, NUM, NUMS, PACKED, RECORDS, SMALL, STRIDE, Ty,
-        Types, U64, numerals, payload,
+        BOOL, END_RECORDS, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED, RECORDS, SMALL,
+        STRIDE, Ty, Types, U64, numerals, payload,
     },
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -65,11 +65,11 @@ impl Resolution {
             }
             return Some(Repr::of(ty - NUMS + NATS));
         }
-        if ty <= LAST {
-            return Some(Repr::of(ty));
-        }
         if types.is_never(ty) {
             return Some(Repr::NEVER);
+        }
+        if ty <= LAST {
+            return Some(Repr::of(ty));
         }
         if !types.undecided(ty) {
             // After type checking, only calls that never return lack a type.
@@ -197,6 +197,8 @@ impl Builder {
             } else {
                 Repr::PENDING
             }
+        } else if ty == NOTHING {
+            Repr::NEVER
         } else {
             Repr::of(ty)
         }

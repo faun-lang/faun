@@ -127,8 +127,7 @@ impl<'a> Prelude<'a> {
                 self.share_errors(from, name, local);
                 // Its constructors need no import of their own.
                 let set = self.errors.last().map_or(&[][..], |e| &e.1);
-                self.constructors
-                    .extend(set.iter().map(|t| (t.0, ty, t.0)));
+                self.constructors.extend(set.iter().map(|t| (t.0, ty, t.0)));
             } else if from.union == Some(ty) {
                 self.share_errors(from, name, local);
                 // Its constructors need no import of their own.
@@ -706,7 +705,8 @@ impl<'a> Index<'a> {
     // Name every type before reading fields, because types can refer to each other.
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
         // `Tree(a) : [` or `Age : Nat`. A set such as `Speed = [Slow, Fast]`
-        // has a type of its own unless a `Result` uses it for errors.
+        // has a type of its own unless a `Result` uses it for errors, and so
+        // does a set with parameters, such as `Failure(e) = [Late, Reading(e)]`.
         let sum = |colon: usize| {
             let head = &tokens[..colon];
             let i = head
@@ -721,6 +721,13 @@ impl<'a> Index<'a> {
             for i in start..body.start {
                 let (at, parameters) = match tokens[i].kind {
                     Colon if let Some((at, count)) = sum(i) => (at, Some(count)),
+                    Eq if tokens[i + 1].kind == LBracket
+                        && i > start
+                        && tokens[i - 1].kind == RParen
+                        && let Some((at, count)) = sum(i) =>
+                    {
+                        (at, Some(count))
+                    }
                     Eq if i > start
                         && tokens[i - 1].kind == TypeIdent
                         && tokens[i + 1].kind == LBracket
@@ -826,7 +833,8 @@ impl<'a> Index<'a> {
             let fields = fields.collect::<Option<Vec<_>>>()?;
             let known = self.constructors.iter().filter(|c| c.ty == ty);
             if let Some(c) = known.clone().find(|c| c.name == name) {
-                self.same_fields(&self.signatures, &c.fields, &fields).then_some(())?;
+                self.same_fields(&self.signatures, &c.fields, &fields)
+                    .then_some(())?;
                 continue;
             }
             let earlier = self.prelude.tags.all[..before].iter().find(|t| t.0 == name);
@@ -1168,7 +1176,7 @@ impl<'a> Index<'a> {
             open: false,
             ..
         } = tree[a.ty]
-            && self.scalar(name).is_some_and(|ty| self.sets.contains(&ty))
+            && (!a.params.is_empty() || self.scalar(name).is_some_and(|ty| self.sets.contains(&ty)))
         {
             let representation = DataRepresentation::Sum(constructors);
             self.sum(

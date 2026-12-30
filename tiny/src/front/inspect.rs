@@ -14,6 +14,9 @@ impl<'a> Front<'a, '_> {
         if self.is_result(v.1) || self.carries(v) {
             return self.inspect_result(v);
         }
+        if self.types.is_never(v.1) {
+            return Some(self.ssa.literal([], TEXT));
+        }
         let v = self.boxed(v)?;
         let t = self.types.fix(v.1)?;
         let layout = self.types.layout(t);

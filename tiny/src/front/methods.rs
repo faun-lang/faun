@@ -48,7 +48,9 @@ impl Front<'_, '_> {
         if self.kind() == Dot
             && let Some(ty) = self.frame.file.scalar(tag)
             && let Some(name) = self.frame.tokens.get(self.frame.at + 1)
-            && self.method_named(ty, name.text(self.frame.file.source)).is_some()
+            && self
+                .method_named(ty, name.text(self.frame.file.source))
+                .is_some()
         {
             return self.own_function(ty, next);
         }

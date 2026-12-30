@@ -714,7 +714,7 @@ impl Parser<'_> {
         for (kind, names) in [
             (
                 "Host",
-                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage take_item private arg_text open_read close_read report_error exit system_word system_list system_call system_read system_result system_load system_store system_start open_task pause_task resume_task close_task arguments",
+                "equal_words arg_nat print_word print_int print_fixed repeat_word flatten write_bytes flush output array cons concat suffix swap append round_word integer_part record set_word from_ascii number_text fixed_text split_text read_line read_all hex_text sublist freeze compare_f64 floor sort equal_numbers share_items sort_numbers hold drop manage take_item private report_error exit system_word system_list system_call system_read system_result system_load system_store system_start open_task pause_task resume_task close_task arguments",
             ),
             (
                 "Own",

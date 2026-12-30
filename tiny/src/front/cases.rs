@@ -761,9 +761,13 @@ impl<'a> Front<'a, '_> {
         let wanted = self.decided_type(wanted);
         let at = self.frame.at;
         let owner = file.methods.iter().find(|m| m.body.contains(&at));
-        let written = file.tokens.get(at - 1).is_some_and(|t| t.start == self.place.0);
-        let written = written.then(|| self.types.root(self.place.1));
-        for t in [written, Some(wanted), owner.map(|m| m.ty)] {
+        let written = file
+            .tokens
+            .get(at - 1)
+            .is_some_and(|t| t.start == self.place.0);
+        let written = written.then(|| self.types.template(self.place.1));
+        let wanted_type = self.types.template(wanted);
+        for t in [written, Some(wanted_type), owner.map(|m| m.ty)] {
             if let Some(c) = all.iter().find(|c| Some(c.ty) == t) {
                 return Some(c);
             }

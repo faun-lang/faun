@@ -7,15 +7,15 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, Types, integer, members, payload,
-        result, scalar, tuple, variable,
+        BOOL, ERRORS, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, Types, integer, members,
+        payload, result, scalar, tuple, variable,
     },
     index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::{TAGS, ty},
 };
-use rustc_hash::FxHashSet;
 use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBracket, RBracket, RParen, TypeIdent};
+use rustc_hash::FxHashSet;
 
 /// The place of an error that the library names, and whether reading the input can
 /// return it.
@@ -249,7 +249,11 @@ impl<'a> Front<'a, '_> {
                 changed = true;
             }
         }
-        if changed { self.tuple(&members) } else { Some(value) }
+        if changed {
+            self.tuple(&members)
+        } else {
+            Some(value)
+        }
     }
 
     /// A result with a place for an error that is a value.
@@ -339,7 +343,8 @@ impl<'a> Front<'a, '_> {
             // Its use can still decide what it holds.
             let inner = self.payload(t)?;
             let root = self.types.root(inner);
-            return self.types.has_arguments(root).then_some((v, inner));
+            let open = variable(root) || self.types.has_arguments(root);
+            return open.then_some((v, inner));
         };
         if self.width(inner) == Some(1) {
             return self.members_of((v, inner))?.first().copied();
@@ -426,7 +431,14 @@ impl<'a> Front<'a, '_> {
         self.eat(CallParen)?;
         let wanted = self.wanted(expected);
         if !ok {
-            let error = self.written_error(next)?;
+            let own = wanted.and_then(|w| self.own_error(w.1));
+            let error = match own {
+                Some(c) => {
+                    self.frame.at += 1;
+                    self.construct(c, next)?
+                }
+                None => self.written_error(next)?,
+            };
             self.end_args()?;
             if error.1 == FAILED {
                 return self.with_fields_kept(error, expected);
@@ -672,8 +684,7 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a type holds the errors of sets such as `[Missing, Malformed(Nat)]`.
     pub(super) fn is_union(&self, t: Ty) -> bool {
-        self.valued
-            && (t == ERRORS || self.home(t).is_some_and(|file| file.union == Some(t)))
+        self.valued && (t == ERRORS || self.home(t).is_some_and(|file| file.union == Some(t)))
     }
 
     pub(super) fn one_of(&self, tag: &str) -> Option<Errors> {
@@ -894,6 +905,18 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    /// The constructor that comes next, if it is one of the type inside `result`. A
+    /// set with parameters has a type of its own, not that of other errors.
+    fn own_error(&mut self, result: Ty) -> Option<&'a crate::index::Constructor<'a>> {
+        let t = self.payload(result)?;
+        if self.kind() != TypeIdent || self.is_union(t) {
+            return None;
+        }
+        let own = self.types.template(t);
+        let tag = self.frame.tokens[self.frame.at].text(self.frame.file.source);
+        self.constructors(own).find(|c| c.name == tag)
+    }
+
     /// Whether an error's name comes next, and not a constructor.
     fn next_error(&mut self) -> Option<(i64, bool)> {
         if self.kind() != TypeIdent {
@@ -902,9 +925,8 @@ impl<'a> Front<'a, '_> {
         let at = self.frame.at;
         let tag = self.frame.tokens[at].text(self.frame.file.source);
         let error = self.error_named(tag)?;
-        // A constructor can have the name of an error of the library.
-        let library = -1 - error.0 <= i64::try_from(TAGS.len()).ok()?;
-        if library && !self.named_errors().iter().any(|t| t.0 == tag) {
+        // A constructor can have the name of an error that no set has.
+        if !self.named_errors().iter().any(|t| t.0 == tag) {
             let declared = self.constructor().is_some();
             self.frame.at = at;
             return (!declared).then_some(error);
@@ -995,6 +1017,9 @@ impl Front<'_, '_> {
     }
 
     fn returned_as(&mut self, id: usize, value: Value) -> Option<Value> {
+        if self.types.is_never(value.1) {
+            return Some(value);
+        }
         let instance = &self.instances[id];
         let expected = self.types.root(instance.result);
         let value = self.with_fields_kept(value, expected)?;

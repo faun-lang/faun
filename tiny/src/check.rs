@@ -13,7 +13,8 @@ macro_rules! tags {
         tags!($name + 1; $($rest),*);
     };
 }
-tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, HOST, FAILED);
+// No value has the type NOTHING, which is `[]`. Any other type fits it.
+tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, NOTHING, HOST, FAILED);
 
 // Each layer, starting at the element itself, has one slot per
 // scalar type and record layout. Wrapping a type adds one stride.
@@ -239,10 +240,11 @@ impl Types {
     }
     #[inline]
     pub(super) fn is_never(&mut self, t: Ty) -> bool {
-        t >= FIRST && {
-            let t = self.root(t);
-            variable(t) && self.vars[slot(t)].never
-        }
+        t == NOTHING
+            || t >= FIRST && {
+                let t = self.root(t);
+                t == NOTHING || variable(t) && self.vars[slot(t)].never
+            }
     }
     /// The type of an integer that isn't a numeral, but was computed from some.
     pub(super) fn numeral(&mut self) -> Ty {
@@ -666,9 +668,11 @@ impl Types {
             _ if low == high => return Some(low),
             FIRST..OPEN => return self.bind(low, high),
             OPEN.. if variable(low) => return self.bind(high, low),
+            _ if low == NOTHING => return Some(high),
             OPEN.. => return self.unify_open(low, high),
             NUM if integer(low) => return Some(low),
             TRY..=LAST | FAILED => "incompatible result",
+            _ if high == NOTHING => return Some(low),
             HOST => "cannot mix a Host and another type",
             TEXT..=STATUS => "incompatible text or stream type",
             F64 => "expected F64",
@@ -721,11 +725,12 @@ impl Types {
             Need::Unsigned => return self.fail("expected an unsigned number"),
             _ if integer(t) || self.undecided(t) => (),
             _ if variable(t) => self.pending.push((t, need)),
+            _ if t == NOTHING => (),
             Need::Number(true) if t == F64 => (),
             Need::Number(_) => return self.fail("expected a number"),
             Need::Field(_) if matches!(t, BOOL | F64) => (),
             Need::Field(true) if pointer => (),
-            Need::Field(_) => { if std::env::var_os("DBG").is_some() { eprintln!("DBGT {t} {}", std::backtrace::Backtrace::force_capture()); } return self.fail("expected a scalar value") }
+            Need::Field(_) => return self.fail("expected a scalar value"),
         }
         Some(())
     }

@@ -1,6 +1,6 @@
 //! Match a declaration to one specialization and check its callbacks.
 use super::{Arg, Def, DefId, Front, LAST, NAT, NUM, Ty, Type, Val};
-use crate::check::{END_RECORD, FAILED, RECORD, RESULT, members};
+use crate::check::{END_RECORD, FAILED, NOTHING, RECORD, RESULT, members};
 use crate::index::{Bound, Index, Signature};
 
 /// What each type variable of a signature stands for, if known.
@@ -194,7 +194,8 @@ impl<'a> Front<'a, '_> {
                 self.known_list(item)
             }
             Type::Applied(start, n) => self.resolve_applied(sig, (start, n), actual, bindings),
-            Type::Callback(..) | Type::Never => None,
+            Type::Never => Some(NOTHING),
+            Type::Callback(..) => None,
         }
     }
 
@@ -474,6 +475,24 @@ impl<'a> Front<'a, '_> {
         (open || matches!(sig.result, Type::Data(_) | Type::Never)).then_some(())
     }
 
+    /// Whether a type is a result whose errors have fields.
+    fn keeps_errors(&mut self, sig: &Signature<'_>, t: Type, bindings: &Bindings) -> bool {
+        let Type::Applied(at, 2) = t else {
+            return false;
+        };
+        match sig.applied(at, 2) {
+            (RESULT, &[_, Type::Variable(name, _)]) => bindings
+                .get(usize::from(name))
+                .copied()
+                .flatten()
+                .is_some_and(|t| self.is_union(t)),
+            (_, &[Type::Applied(..) | Type::Data(_), Type::Applied(at, 1)]) => {
+                sig.applied(at, 1).0 == RESULT
+            }
+            _ => false,
+        }
+    }
+
     fn constrain_callback(
         &mut self,
         sig: &Signature<'_>,
@@ -491,6 +510,13 @@ impl<'a> Front<'a, '_> {
         self.boxes.insert(def);
         let (id, actual) = self.instance(def, &mut args)?;
         if id == fresh && !matches!(result, Type::Data(_)) {
+            if self.keeps_errors(sig, result, bindings) {
+                // `|x| Ok(x)` doesn't say that an error can have fields.
+                let loose = self.loose;
+                let expected = self.resolve(sig, result, None, bindings)?;
+                self.loose = loose;
+                self.types.unify(actual, expected)?;
+            }
             self.force(id)?;
         }
         let actual = self.types.root(actual);

@@ -7,7 +7,8 @@ use crate::{
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
-    CallParen, Colon, Comma, Dot, EffectIdent, Ident, LBrace, LBracket, LParen, RBrace, RBracket, RParen, Star,
+    CallParen, Colon, Comma, Dot, EffectIdent, Ident, LBrace, LBracket, LParen, RBrace, RBracket,
+    RParen, Star,
 };
 use faun_syntax::lex::Token;
 

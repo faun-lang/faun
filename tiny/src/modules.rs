@@ -104,7 +104,8 @@ impl<'a> Package<'a> {
         let before = self.library;
         for file in &self.files {
             for pair in file.tokens.windows(2) {
-                if pair[0].kind == Kind::Dot && matches!(pair[1].kind, Kind::Ident | Kind::EffectIdent)
+                if pair[0].kind == Kind::Dot
+                    && matches!(pair[1].kind, Kind::Ident | Kind::EffectIdent)
                 {
                     let name = pair[1].text(&file.source);
                     let field = HOST_FIELDS.iter().find(|f| f.0 == name);
@@ -129,7 +130,11 @@ impl<'a> Package<'a> {
         if !mixed {
             return result.map(|()| emitter);
         }
-        if std::env::var_os("DBG").is_some() { if let Err(e) = &result { eprintln!("FIRST {e:?}"); } }
+        if std::env::var_os("DBG").is_some() {
+            if let Err(e) = &result {
+                eprintln!("FIRST {e:?}");
+            }
+        }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
         all = self.infer(own, true)?;

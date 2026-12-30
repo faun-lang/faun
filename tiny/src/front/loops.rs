@@ -2,8 +2,8 @@
 use super::{Arg, Front, Length::Local, Value, boxed::untyped};
 use crate::check::{
     BOOL, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS,
-    RANGE, RECORD, RECORDS, ROWS, TEXT, TEXTS, TRY_NAT, Ty, Types, U8, U16, U32, U64, integer,
-    payload, scalar, variable,
+    RANGE, RECORD, RECORDS, RESULT, ROWS, TEXT, TEXTS, TRY_NAT, Ty, Types, U8, U16, U32, U64,
+    integer, payload, scalar, variable,
 };
 use crate::ssa::{Bin, BlockId, Host, Inst, Val};
 #[allow(clippy::enum_glob_use, reason = "one arm for each operation")]
@@ -1054,6 +1054,9 @@ impl Front<'_, '_> {
 
     /// Collect the values until a result is an error.
     fn try_map(&mut self, body: &Loop, dst: Val, result: Value) -> Option<Value> {
+        if self.unknown(result.1) {
+            self.returned_item(result.1)?;
+        }
         let (result, error) = self.halves(result)?;
         let (v, t) = self.boxed(result)?;
         self.payload(t)?;
@@ -1079,6 +1082,24 @@ impl Front<'_, '_> {
         let state = std::iter::once(step + 1).chain(kept.map(|_| step + 2));
         self.ssa.loop_jump(body.header, step, state);
         self.collected(body, (dst, value), next, error.is_some())
+    }
+
+    /// Decide the type of a result that nothing has decided, such as `unwrap(x)`, if
+    /// the function returns a list of what is in it.
+    #[cold]
+    fn returned_item(&mut self, t: Ty) -> Option<()> {
+        let expected = self.expected_result();
+        let halves = self.carried(expected);
+        let list = self.payload(halves.map_or(expected, |h| h.0))?;
+        let item = self.item_of(list)?;
+        let item = self.types.apply(RESULT, vec![item])?;
+        let result = match halves {
+            Some((_, error)) => self
+                .types
+                .apply(crate::check::tuple(2)?, vec![item, error])?,
+            None => item,
+        };
+        self.types.unify(t, result)
     }
 
     /// The list, or the error that stopped the loop.
@@ -1300,6 +1321,9 @@ impl Front<'_, '_> {
             types[i] = self.pass(v, def, i, true)?;
         }
         let (id, t) = self.instance(def, &mut types)?;
+        if self.unknown(t) && self.early(id) {
+            self.force(id)?;
+        }
         self.invoke(id, t, base)
     }
 }

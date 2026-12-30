@@ -313,91 +313,6 @@ fn split_text(text, separator) {
     return parts;
 }
 
-# Darwin kernels before 24.4 ignore O_RESOLVE_BENEATH.
-fn resolves_beneath() {
-    name = stack(8);
-    store(name, 0x200000001);
-    size = stack(8);
-    store(size, 64);
-    release = stack(64);
-    if call(202, name, 2, release, size) { return 0; }
-    if load(size) < 5 { return 0; }
-    if load8(release + 2) != 46 { return 0; }
-    major = (load8(release) - 48) * 10 + load8(release + 1) - 48;
-    if major != 24 { return major > 24; }
-    return (load8(release + 3) >= 52) | (load8(release + 4) - 48 <= 9);
-}
-
-# Like path in calls.fn, count the components before following links.
-fn relative_path(path) {
-    if load8(path) == 47 { return 0; }
-    depth = 0;
-    while load8(path) {
-        end = path;
-        while load8(end) {
-            if load8(end) == 47 { break; }
-            end = end + 1;
-        }
-        length = end - path;
-        if (length == 2) & (load16(path) == 0x2e2e) {
-            if !depth { return 0; }
-            depth = depth - 1;
-        } else if (length != 0) & ((length != 1) | (load8(path) != 46)) {
-            depth = depth + 1;
-        }
-        path = end + (load8(end) != 0);
-    }
-    return 1;
-}
-
-fn open_input(path) {
-    if MACOS {
-        if !relative_path(path) { return -1; }
-        if !resolves_beneath() { return -1; }
-    }
-    how = stack(24);
-    if !MACOS {
-        store(how, 0x80000);  # O_CLOEXEC
-        store(how + 8, 0);
-        store(how + 16, 8);   # RESOLVE_BENEATH
-    }
-    attempts = 9;
-    while 1 {
-        if MACOS {
-            file = call(5, path, 0x1001000, 0, 0);
-        } else {
-            file = call(437, -100, path, how, 24);
-        }
-        attempts = attempts - 1;
-        if !attempts { return file; }
-        if (file != INTERRUPTED) & (file != AGAIN) { return file; }
-    }
-}
-
-# A stream holds the mode, two positions, 8192 bytes and a file descriptor.
-fn open_read(path, input) {
-    n = load(path);
-    if n >= 8192 { return 0; }
-    bytes = input + 24;
-    i = 0;
-    while i < n {
-        byte = load8(path + 8 + i);
-        if !byte { return 0; }
-        store8(bytes + i, byte);
-        i = i + 1;
-    }
-    store8(bytes + n, 0);
-    file = open_input(bytes);
-    store(input + 8216, file);
-    return !slt(file, 0);
-}
-
-fn close_read(input) {
-    file = load(input + 8216);
-    store(input + 8216, -1);
-    return !call(CLOSE, file, 0, 0, 0);
-}
-
 # The leading byte sets the length. The second rules out overlong
 # encodings, surrogate code points and values above U+10FFFF.
 fn valid_utf8(at, end) {
@@ -434,11 +349,6 @@ fn arg_bytes(index) {
     return copy_range(text, length, 1);
 }
 
-fn arg_text(index) {
-    if index >= load(heap) { return -1; }
-    return utf8(arg_bytes(index));
-}
-
 fn arguments() {
     n = load(heap);
     list = array(n, 8);
@@ -466,7 +376,7 @@ fn read_line(input) {
         limit = load(input + 16);
         if start == limit {
             flush();
-            n = call(READ, load(input + 8216), bytes, 8192, 0);
+            n = call(READ, 0, bytes, 8192, 0);
             if n == INTERRUPTED { continue; }
             if slt(n, 0) {
                 if !mode { fail; }

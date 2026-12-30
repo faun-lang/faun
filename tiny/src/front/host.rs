@@ -460,12 +460,6 @@ impl<'a> Front<'a, '_> {
         let tag = self.take(TypeIdent)?;
         self.eat(Dot)?;
         (self.take(Ident)? == "from_utf8").then_some(())?;
-        if tag == ty::STR {
-            self.end_args()?;
-            self.unnamed((false, true))?;
-            let t = crate::check::result(TEXT)?;
-            return Some((self.ssa.host(Host::ArgText, &[index], t), t));
-        }
         if matches!(self.frame.file.scalar(tag)?, U8 | U16 | U32 | U64) {
             // An argument that isn't a number is too large for a word.
             let large = self.ssa.numeral([0, 1], NAT);

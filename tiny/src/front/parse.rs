@@ -732,8 +732,8 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    /// Whether `.get(i).try_map(Str.from_utf8)` comes next, or the same with a word
-    /// or with `Nat` and `ok_or`. Those need no list of the arguments.
+    /// Whether `.get(i).try_map(U64.from_utf8)` comes next, or the same with another
+    /// word or with `Nat` and `ok_or`. Those need no list of the arguments.
     fn parses_argument(&self) -> bool {
         let tokens = &self.frame.tokens[self.frame.at + 2..];
         let source = &self.frame.file.source;
@@ -746,7 +746,11 @@ impl<'a> Front<'a, '_> {
         dot.kind == Dot
             && map.text(source) == "try_map"
             && from.text(source) == "from_utf8"
-            && (tag.text(source) != ty::NAT || default())
+            && match tag.text(source) {
+                ty::U8 | ty::U16 | ty::U32 | ty::U64 => true,
+                ty::NAT => default(),
+                _ => false,
+            }
     }
 
     pub(super) fn effects(&self) -> bool {
@@ -846,8 +850,7 @@ impl<'a> Front<'a, '_> {
     fn neighbor(&self, name: &str) -> Option<&'static crate::standard::Entry> {
         let entry = self.frame.file.origin?;
         let (owner, _) = entry.key().rsplit_once('.')?;
-        lookup(owner, name)
-            .or_else(|| lookup(entry.code().0, name))
+        lookup(owner, name).or_else(|| lookup(entry.code().0, name))
     }
 
     /// A value or function that an argument names.
@@ -984,7 +987,11 @@ impl<'a> Front<'a, '_> {
         for (i, word) in (0..).zip(words) {
             if let Some((v, is_list)) = word {
                 let i = self.ssa.int(i);
-                let store = if is_list { Host::SystemList } else { Host::SystemWord };
+                let store = if is_list {
+                    Host::SystemList
+                } else {
+                    Host::SystemWord
+                };
                 self.ssa.host(store, &[i, v], U64);
             }
         }
