@@ -5,15 +5,12 @@
 //! to the block that starts the next one. The last clause needs no checks once
 //! the clauses are known to cover every value.
 use super::{
-    Arg, EXPR_DEPTH, Errors, Front, Value,
-    boxed::spread,
-    pairs::{Member, closing},
-    signature::Bindings,
+    Arg, EXPR_DEPTH, Errors, Front, Value, boxed::untyped, pairs::closing, signature::Bindings,
 };
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_LIST, F64, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RANGE, RECORD,
-        TEXT, TEXTS, TUPLE, Ty, U32, U64, integer,
+        BOOL, BYTES, EMPTY, END_LIST, F64, FAILED, INTS, LAST, NAT, NATS, NUM, RANGE, RECORD, TEXT,
+        TEXTS, Ty, U32, U64, integer,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -212,10 +209,11 @@ pub(super) struct Exits {
     function: Option<usize>,
     blocks: Vec<BlockId>,
     first: Option<Value>,
-    /// The type, link and width of each word.
-    fields: Vec<(Ty, Ty, u32)>,
-    /// The errors that each word can be, if errors with fields are in use.
-    errors: Vec<Option<Errors>>,
+    /// The type and link of each word that the exits have in common, and the errors
+    /// that it can be if they are known.
+    words: Vec<(Ty, Ty, Option<Errors>)>,
+    /// Room for the words of one exit.
+    leaves: Vec<Value>,
 }
 
 /// The end of a list that a pattern names. Copy it once the pattern matches.
@@ -225,17 +223,6 @@ pub(super) struct Rest<'a> {
     size: Val,
     before: usize,
     after: usize,
-}
-
-impl Exits {
-    fn add_errors(&mut self, errors: impl Iterator<Item = Option<Errors>>) {
-        if self.errors.is_empty() {
-            return self.errors.extend(errors);
-        }
-        for (all, one) in self.errors.iter_mut().zip(errors) {
-            *all = all.zip(one).map(|(a, b)| a | b);
-        }
-    }
 }
 
 impl<'a> Front<'a, '_> {
@@ -268,16 +255,15 @@ impl<'a> Front<'a, '_> {
         exits.function = Some(self.frame.id);
         self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
         let mut slot = Val::new(0);
-        for p in self.instances[self.frame.id].args() {
+        for (i, p) in self.instances[self.frame.id].args().enumerate() {
             let arg = self.args[p];
-            exits.inputs.push((arg, self.incoming(arg, &mut slot)?));
+            exits.inputs.push((arg, self.incoming(i, arg, &mut slot)?));
         }
         loop {
             let mut failed = Failed::default();
             for (i, &(arg, slot)) in exits.inputs.iter().enumerate() {
                 let value = match arg {
                     Arg::Data(t) => (slot, t),
-                    Arg::Pair(a, b) => self.pair((slot, a), (slot + 1, b))?,
                     Arg::Callback(_) | Arg::Type(_) => {
                         self.local(i, arg, slot)?;
                         exits.rows.push(Pat::Any);
@@ -310,7 +296,7 @@ impl<'a> Front<'a, '_> {
     /// the argument only ever has an error. No type is known for the value.
     fn present(&self, mut at: usize, end: usize, rows: &mut Vec<Pat>) -> usize {
         let args = &self.args[self.instances[self.frame.id].args()];
-        let failed = |a: &Arg| matches!(*a, Arg::Data(FAILED) | Arg::Pair(FAILED, _));
+        let failed = |a: &Arg| matches!(*a, Arg::Data(t) if t == FAILED || self.always_fails(t));
         let Some(absent) = args.iter().position(failed) else {
             return at;
         };
@@ -474,52 +460,32 @@ impl<'a> Front<'a, '_> {
         let value = exits
             .function
             .map_or(Some(value), |id| self.returned(id, value))?;
-        let (v, t) = match exits.first {
-            Some(first) => self.agree(first, value)?,
-            // A later arm can decide the payload of an initial Error.
-            None if value.1 == FAILED => self.boxed(value)?,
-            None => value,
-        };
-        let t = self.types.root(t);
-        if let Some(id) = exits.function {
-            self.hint(id, (v, t))?;
-        }
-        let base = self.members.len();
-        let words = self.words((v, t));
-        let fields = &self.members[words.clone()];
-        let values = fields.iter().map(|f| f.value.0);
-        exits.blocks.push(self.ssa.exit(values));
-        if self.valued {
-            exits.add_errors(fields.iter().map(|f| self.errors_of(f.value.0)));
-        }
-        if let Some((_, kind)) = exits.first {
-            let widths = fields.iter().map(|f| f.width);
-            let same = t == kind && widths.eq(exits.fields.iter().map(|f| f.2));
-            if (spread(t) || spread(kind)) && !same {
-                return self.types.fail("arms of different types");
-            }
-            for (i, (ty, link, _)) in words.zip(&mut exits.fields) {
-                (*ty, *link) = self.lists(self.members[i].value, *ty, *link)?;
-            }
+        // A later arm can decide the payload of an initial Error.
+        let value = if value.1 == FAILED && exits.first.is_none() {
+            self.boxed(value)?
         } else {
-            exits.first = Some((v, t));
-            for field in fields {
-                let (v, t) = field.value;
-                let t = self.types.root(t);
-                exits.fields.push((t, self.link(v), field.width));
+            value
+        };
+        let first = *exits.first.get_or_insert(value);
+        let mut leaves = take(&mut exits.leaves);
+        self.leaves(first, value, &mut leaves)?;
+        exits.blocks.push(self.ssa.exit(leaves.iter().map(|l| l.0)));
+        let start = exits.words.is_empty();
+        for (i, &(v, ty)) in leaves.iter().enumerate() {
+            let errors = self.errors_of(v);
+            if start {
+                exits
+                    .words
+                    .push((self.types.root(ty), self.link(v), errors));
+                continue;
             }
+            let (t, link, known) = &mut exits.words[i];
+            (*t, *link) = self.lists((v, ty), *t, *link)?;
+            *known = known.zip(errors).map(|(a, b)| a | b);
         }
-        self.members.truncate(base);
+        leaves.clear();
+        exits.leaves = leaves;
         Some(())
-    }
-
-    fn words(&mut self, value: Value) -> std::ops::Range<usize> {
-        if spread(value.1) {
-            return self.components(value.0);
-        }
-        let start = self.members.len();
-        self.members.push(Member { value, width: 1 });
-        start..start + 1
     }
 
     fn finish(&mut self, mut exits: Exits) -> Option<Value> {
@@ -532,8 +498,7 @@ impl<'a> Front<'a, '_> {
         exits.inputs.clear();
         exits.rows.clear();
         exits.blocks.clear();
-        exits.fields.clear();
-        exits.errors.clear();
+        exits.words.clear();
         exits.function = None;
         self.joins.push(exits);
         Some(value)
@@ -541,21 +506,19 @@ impl<'a> Front<'a, '_> {
 
     /// Start the block where these exits meet.
     pub(super) fn met(&mut self, exits: &Exits) -> Option<Value> {
-        let (_, kind) = exits.first?;
-        let types = exits.fields.iter().map(|f| f.0);
+        let types = exits.words.iter().map(|w| w.0);
         let first = self.ssa.meet(&exits.blocks, types);
-        let start = self.members.len();
-        for (i, &(t, link, width)) in exits.fields.iter().enumerate() {
-            let value = self.with_items(first + i, t, link);
-            if let Some(&errors) = exits.errors.get(i) {
-                self.set_errors(value.0, errors);
+        let shape = exits.first?;
+        let mut words = Vec::new();
+        for (i, &(t, link, errors)) in exits.words.iter().enumerate() {
+            self.set_errors(first + i, errors);
+            let word = self.with_items(first + i, t, link);
+            if !untyped(shape.1) {
+                return Some(word);
             }
-            self.members.push(Member { value, width });
+            words.push(word);
         }
-        if spread(kind) {
-            return Some((Val::new(start), kind));
-        }
-        Some(self.members[start].value)
+        self.regrouped(shape, &mut words.into_iter())
     }
 
     /// `A(n) | B(n)` checks one after the other and then binds one set of names.
@@ -616,7 +579,7 @@ impl<'a> Front<'a, '_> {
         let mut values = Vec::with_capacity(bound.len());
         for (i, &(name, arg, v)) in bound.iter().enumerate() {
             let Arg::Data(t) = arg else { return None };
-            (t != PAIR).then_some(())?;
+            let (v, t) = self.boxed((v, t))?;
             if first {
                 let t = self.types.root(t);
                 names.push((name, t, self.link(v)));
@@ -648,8 +611,7 @@ impl<'a> Front<'a, '_> {
                 Some(Pat::Any)
             }
             LBrace => self.record_pattern((v, t), failed),
-            LParen if matches!(t, PAIR | TUPLE) => self.grouped((v, t), failed),
-            LParen if let Some(n) = self.group_size() => self.boxed_group((v, t), n, failed),
+            LParen if let Some(n) = self.group_size() => self.grouped((v, t), n, failed),
             LParen => {
                 self.frame.at += 1;
                 let inner = self.alternatives((v, t), failed)?;
@@ -733,22 +695,6 @@ impl<'a> Front<'a, '_> {
             .map(Some)
     }
 
-    fn grouped(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
-        matches!(t, TUPLE | PAIR).then_some(())?;
-        self.eat(LParen)?;
-        let mut all = vec![];
-        for (i, k) in self.components(v).enumerate() {
-            self.separator(i)?;
-            let (value, last) = self.member(i, k);
-            all.push(self.alternatives(value, failed)?);
-            if last {
-                break;
-            }
-        }
-        self.end_args()?;
-        Some(Pat::Case(0, 1, all))
-    }
-
     /// How many members a tuple pattern has.
     fn group_size(&self) -> Option<usize> {
         let mut depth = 0;
@@ -765,9 +711,20 @@ impl<'a> Front<'a, '_> {
         None
     }
 
-    fn boxed_group(&mut self, (v, t): Value, n: usize, failed: &mut Failed) -> Option<Pat> {
-        let c = self.constructors(crate::check::tuple(n)?).next()?;
-        self.with_fields(c, (v, t), failed)
+    fn grouped(&mut self, value: Value, n: usize, failed: &mut Failed) -> Option<Pat> {
+        if !untyped(value.1) {
+            self.types.expect(value.1, crate::check::tuple(n)?)?;
+        }
+        let members = self.members_of(value)?;
+        (members.len() == n).then_some(())?;
+        self.eat(LParen)?;
+        let mut all = vec![];
+        for (i, &member) in members.iter().enumerate() {
+            self.separator(i)?;
+            all.push(self.alternatives(member, failed)?);
+        }
+        self.end_args()?;
+        Some(Pat::Case(0, 1, all))
     }
 
     pub(super) fn has_tag(&mut self, v: Val, c: &Constructor<'a>) -> Val {
@@ -1016,7 +973,7 @@ impl<'a> Front<'a, '_> {
                     continue;
                 }
                 let t = self.schema(c.ty, field, None, &mut args)?;
-                let field = self.field_of(v, i + 1, t);
+                let field = self.field_of(v, c.slot(i), t);
                 self.member_errors(v, (field, t));
                 let pat = self.alternatives((field, t), failed)?;
                 if !matches!(pat, Pat::Any) {
@@ -1413,10 +1370,10 @@ impl<'a> Front<'a, '_> {
             let tag = i64::from(c.index);
             return (self.ssa.literal([tag], ty), ty);
         }
-        let (fields, rest) = fields.split_at(fields.len().min(TAIL - 1));
+        let (fields, rest) = fields.split_at(fields.len().min(TAIL - c.slot(0)));
         let tail = (!rest.is_empty()).then(|| self.ssa.record(rest.iter().map(|f| f.0), RECORD));
-        let tag = self.ssa.int(c.index.into());
-        let slots = std::iter::once(tag).chain(fields.iter().map(|f| f.0));
+        let tag = (c.slot(0) != 0).then(|| self.ssa.int(c.index.into()));
+        let slots = tag.into_iter().chain(fields.iter().map(|f| f.0));
         (self.ssa.record(slots.chain(tail), ty), ty)
     }
 
@@ -1470,16 +1427,24 @@ impl<'a> Front<'a, '_> {
     /// Call a constructor as a function.
     pub(super) fn construct_from(&mut self, c: &Constructor<'a>, args: &[Value]) -> Option<Value> {
         (args.len() == c.fields.len()).then_some(())?;
-        let args: Vec<_> = args.iter().map(|&v| self.boxed(v)).collect::<Option<_>>()?;
+        let args: Vec<_> = args.iter().map(|&v| self.materialize(v)).collect();
         let ty = if self.types.is_generic(c.ty) {
             self.types.fresh()
         } else {
             c.ty
         };
+        let ty = self.fit(c, &args, ty)?;
+        Some(self.build(c, &args, ty))
+    }
+
+    /// The type `ty` that a constructor makes, after these fields decide its
+    /// parameters.
+    pub(super) fn fit(&mut self, c: &Constructor<'a>, args: &[Value], ty: Ty) -> Option<Ty> {
         let mut params = self.parameters_of(c.ty, ty)?;
-        for (&field, &v) in c.fields.iter().zip(&args) {
+        for (&field, &v) in c.fields.iter().zip(args) {
             // An earlier field can decide the type of a later one.
             let expected = self.schema(c.ty, field, None, &mut params);
+            let v = self.typed_as(v, expected.unwrap_or(NUM))?;
             let mut actual = self.types.root(v.1);
             // A tuple keeps its open arguments. A record stored by layout
             // must have the field types of that layout.
@@ -1510,8 +1475,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.types.layout(ty);
-        let ty = self.types.root(ty);
-        Some(self.build(c, &args, ty))
+        Some(self.types.root(ty))
     }
 
     pub(super) fn parameters_of(&mut self, template: Ty, t: Ty) -> Option<Bindings> {

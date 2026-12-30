@@ -49,7 +49,8 @@ pub(crate) struct Methods<'a> {
     pub(crate) names: FxHashMap<&'a str, DefId>,
 }
 
-/// A value has its constructor's place in the type, then the fields.
+/// A value has its constructor's place in the type if there are others, then the
+/// fields.
 pub(crate) struct Constructor<'a> {
     pub(crate) name: &'a str,
     /// Where the source declares it.
@@ -76,6 +77,12 @@ impl<'a> Constructor<'a> {
             fields: Cow::Borrowed(&BUILTIN_FIELDS[..n]),
             names,
         }
+    }
+
+    /// The word that holds field `i`. A type with one constructor has no word for
+    /// the constructor.
+    pub(crate) fn slot(&self, i: usize) -> usize {
+        i + usize::from(self.variants != 1)
     }
 }
 

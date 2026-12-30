@@ -416,9 +416,8 @@ A string uses the same storage as its UTF-8 byte list. Converting it to
 bytes preserves any aliases. Splitting a string produces a list of strings.
 The checker can bind a fixed number of elements in an `is` expression
 with a fallback arm. A `Result` can
-carry a natural number, a word list or a record in one register. A pair
-can use two registers when its first component is a pointer. An error
-is negative in the first register. In SSA the error has type `FAILED`,
+carry a natural number, a word list or a record in one register. An error
+is a negative number in that register. In SSA the error has type `FAILED`,
 which fits any result even before the checker knows the payload type.
 
 Every error without fields has a number of its own. The
@@ -473,15 +472,10 @@ Maps and filters can share a loop with each other and a final sum.
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
-Local pairs and tuples name consecutive entries in a [field
-buffer](src/front/pairs.rs). Each entry gives an SSA value and
-its type. A group stores its width at the first field. For example,
-`(a, (b, c))` has widths `3, 2, 0` and `(a, b, c)` has `3, 0, 0`.
-Destructuring and branch joins can tell them apart without building a
-tree. A lambda fold takes one loop parameter per field, so a step can
-swap two inputs. Calls pass pairs as two arguments and return the
-components in `rax` and `r14`. A function returns a longer tuple in a
-[record](#tuples-and-results-as-one-value).
+A fold whose state is a [tuple](#tuples-and-results-as-one-value) takes one
+loop parameter per member, so a step can swap two inputs. A tuple in the tuple
+has parameters for its own members. A branch that makes a tuple in each arm
+joins them member by member.
 
 The index assigns up to 2,048 record layouts across the package. Each has
 up to 14 word-sized fields. Aliases can share a layout. A nominal
@@ -544,7 +538,7 @@ directly. When every field changes, the operands of each constructor
 double as jump arguments.
 
 A lambda in `fold`, `fold_right` or `times` can carry the same fields
-around the loop using the tuple machinery. This works for a
+around the loop, one parameter for each. This works for a
 local constructor. It also works for an incoming pointer when the first
 lambda parameter unpacks the state, as in `.fold(totals, |{count, sum}, x| ...)`.
 Otherwise an existing pointer stays intact, since splitting it can force
@@ -910,8 +904,7 @@ position where the matching suffix starts. Longer keys are built from
 right to left using the same table. A declared signature can coerce
 arguments while checking a callback, so these keys keep all arguments.
 Two private callbacks with the same spelling keep distinct numbers.
-Only unresolved argument types, including either member of a pair,
-trigger the guard against an unbounded cycle of new specializations.
+Only unresolved argument types trigger the guard against an unbounded cycle of new specializations.
 All loaded files have their imports and exports checked. Use explicit
 sibling imports such as `import ops {apply}` or `import ops {apply: run}`. `import faun {Reverse}`
 and `import faun.combinatorics {product2}` import from the [packed
@@ -954,8 +947,7 @@ The compiler registers a specialization before checking its body. This
 gives recursive calls a function number. A single table indexed by
 specialization records whether to pass a record's fields separately and
 how to return the result.
-An ordinary scalar function needs no entry. A pair result records both
-field types. The caller reads the length of a list at runtime. A known
+An ordinary scalar function needs no entry. The caller reads the length of a list at runtime. A known
 empty input still evaluates its producer and skips the loop.
 
 After emission the next function can reuse the SSA buffers.
@@ -988,10 +980,10 @@ first, as in `xs.fold(Empty, |tree, x| tree.insert(x))`. The checker then finds
 their type from a later `insert`, or from the signature of a function that takes
 the tree.
 
-A constructor is a record with the constructor index first. A constructor
-without fields is a literal in the executable. The bitmap covers up to
-64 words. A constructor with more than 62 fields puts the remaining
-fields in a record in the last slot.
+A constructor is a record with the constructor index first, unless its type
+has no other constructor. A constructor without fields is a literal in the
+executable. The bitmap covers up to 64 words. A constructor with more than 62
+fields puts the remaining fields in a record in the last slot.
 
 [Clauses and arms](src/front/cases.rs) run from top to bottom. When a
 check fails, control goes to the next clause. Later clauses use the fields that
@@ -1009,11 +1001,14 @@ combines two different traversals of an uneven tree.
 
 ### Tuples and results as one value
 
-A tuple in a local variable or a call has a register for each member. A list,
-a field, a type variable or the result of a function can need one word, so `[("a", 1), ("b", 2)]` stores each
-tuple in a record, like a constructor with two fields. The
-[front end](src/front/boxed.rs) makes the record when a tuple goes into the list
-and reads the members when it comes out.
+A tuple is a record, like the only constructor of a type. The [front
+end](src/front/boxed.rs) also remembers the members of each tuple that a
+function makes, and uses them wherever the function takes the tuple apart. If
+nothing else reads the record, the program never makes it.
+
+A call passes and returns a tuple of two or three members in registers if the
+signature has the tuple. It passes one record if a type variable stands for the
+tuple, as in `id : a -> a`.
 
 A `Result` is its value, or a negative number for the error. If the error carries
 a value, the result is a tuple of two such results. The value goes into a record

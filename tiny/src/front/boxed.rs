@@ -1,15 +1,16 @@
 //! A tuple that a list, a field or a type variable contains is one value, like
 //! a constructor with a field for each member. The built-in file declares it.
 use super::{
-    DefId, Errors, Front, KnownErrors, Output, Value,
+    Arg, DefId, Errors, Front, KnownErrors, Value,
     cases::{Exits, Failed, Pat},
+    pairs::Few,
 };
 use crate::{
     check::{
-        BOOL, END_LIST, FAILED, INTS, LAST, NAT, NATS, NUM, PAIR, RECORD, RESULT, TRY_PAIR, TUPLE,
-        Ty, Types, integer, members, numerals, payload, result, scalar, tuple,
+        BOOL, END_LIST, FAILED, INTS, LAST, NAMED, NAT, NATS, NUM, RESULT, TUPLES, Ty, Types,
+        integer, members, numerals, payload, result, scalar, tuple,
     },
-    index::{Def, Index},
+    index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::TAGS,
 };
@@ -42,35 +43,40 @@ pub(super) struct Attempts {
     pub(super) skipped: bool,
 }
 
-/// Whether each member of a value has a word of its own.
-pub(super) const fn spread(t: Ty) -> bool {
-    matches!(t, PAIR | TUPLE | TRY_PAIR)
+/// Whether a value is a tuple whose members decide its type.
+pub(super) const fn untyped(t: Ty) -> bool {
+    TUPLES < t && t < NAMED
 }
 
 impl<'a> Front<'a, '_> {
-    /// Make one value from the members of a tuple.
+    /// A value that a field can hold.
     pub(super) fn boxed(&mut self, value: Value) -> Option<Value> {
-        let (v, t) = self.materialize(value);
-        if t == TRY_PAIR {
-            let (a, b) = self.parts(v);
-            let test = self.succeeds(a.0, true);
-            let yes = self.ssa.start();
-            let (v, t) = self.construct_tuple(&[a, b])?;
-            let t = result(self.types.fix(t)?)?;
-            let no = self.ssa.start();
-            let bad = self.ssa.bind(Inst::Num(-1), t);
-            return Some((self.ssa.join(test, (yes, [v]), (no, [bad]), [t]), t));
+        let value = self.materialize(value);
+        self.typed_as(value, NUM)
+    }
+
+    /// Give an error a type for its result, and a tuple that this function made a
+    /// type for each member. `expected` decides those that it knows.
+    #[inline]
+    pub(super) fn typed_as(&mut self, value: Value, expected: Ty) -> Option<Value> {
+        if value.1 == FAILED || untyped(value.1) {
+            return self.newly_typed(value, expected);
         }
+        Some(value)
+    }
+
+    fn newly_typed(&mut self, (v, t): Value, expected: Ty) -> Option<Value> {
         if t == FAILED {
             let value = self.types.fresh();
             let t = self.types.open_record(RESULT, vec![(value, value)]);
             return Some((v, t));
         }
-        if !spread(t) {
-            return Some((v, t));
-        }
-        let fields = self.members_of((v, t))?;
-        self.construct_tuple(&fields)
+        let fields = self.made_from((v, t))?;
+        let c = self.constructors(t).next()?;
+        let expected = self.types.root(expected);
+        let known = !untyped(expected) && self.width(expected) == Some(fields.len());
+        let t = if known { expected } else { self.types.fresh() };
+        Some((v, self.fit(c, &fields, t)?))
     }
 
     /// An item in a list. A result goes in a tuple with one member, which no
@@ -78,7 +84,10 @@ impl<'a> Front<'a, '_> {
     pub(super) fn stored(&mut self, value: Value) -> Option<Value> {
         let value = self.boxed(value)?;
         if self.is_result(value.1) {
-            return self.construct_tuple(&[value]);
+            let c = self.constructors(tuple(1)?).next()?;
+            let made = self.construct_from(c, &[value])?;
+            self.set_inner(made.0, self.errors_of(value.0));
+            return Some(made);
         }
         Some(value)
     }
@@ -86,111 +95,135 @@ impl<'a> Front<'a, '_> {
     /// The value of an item that `stored` made.
     pub(super) fn loaded(&mut self, value: Value) -> Option<Value> {
         if self.width(value.1) == Some(1) {
-            return self.members_of(value)?.pop();
+            return self.members_of(value)?.first().copied();
         }
         Some(value)
     }
 
-    pub(super) fn construct_tuple(&mut self, fields: &[Value]) -> Option<Value> {
-        let c = self.constructors(tuple(fields.len())?).next()?;
-        let made = self.construct_from(c, fields)?;
-        if let &[(v, t)] = fields
-            && self.is_result(t)
+    /// Most tuples are soon taken apart. `boxed` finds the type of one that isn't.
+    pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
+        let t = tuple(fields.len())?;
+        let c = self.constructors(t).next()?;
+        let fields: Few<_> = fields.iter().map(|&v| self.materialize(v)).collect();
+        let made = self.build(c, &fields, t);
+        if let &[_, (error, _)] = &*fields
+            && self.valued
         {
-            self.set_inner(made.0, self.errors_of(v));
+            self.set_errors(made.0, self.errors_of(error));
+        }
+        let start = narrow(self.members.len());
+        self.members.extend_from_slice(&fields);
+        let end = narrow(self.members.len());
+        if start != end {
+            self.lists.entry(made.0).or_default().members = start..end;
         }
         Some(made)
     }
 
-    pub(super) fn unboxed(&mut self, value: Value) -> Option<Value> {
-        let fields = self.members_of(value)?;
-        self.tuple(&fields)
+    /// The members of a tuple that this function made.
+    pub(super) fn made_from(&mut self, (v, t): Value) -> Option<Few<Value>> {
+        if self.members.is_empty() {
+            return None;
+        }
+        // A result can have the same number as the tuple in it.
+        let n = self.width(t).filter(|&n| n > 0)?;
+        let members = &self.lists.get(&v)?.members;
+        let members = &self.members[wide(members.start)..wide(members.end)];
+        (members.len() == n).then(|| members.iter().copied().collect())
+    }
+
+    /// Whether a function takes the members of a tuple apart, because its signature
+    /// has one and nothing can still change the types of its arguments.
+    pub(super) fn separates(&mut self, id: usize, sig: &Signature<'_>) -> bool {
+        let args = self.instances[id].args();
+        let mut written = args.clone().zip(sig.args);
+        let any = written.any(|(i, t)| {
+            matches!(t, Type::Applied(..))
+                && matches!({ self.args[i] }, Arg::Data(t) if self.few_members(t).is_some())
+        });
+        any && !args
+            .into_iter()
+            .any(|i| matches!({ self.args[i] }, Arg::Data(t) if self.unknown(t)))
+    }
+
+    /// The types of a tuple's members or a record's fields, if an argument can have a
+    /// register for each.
+    pub(super) fn separate(&mut self, arg: Arg) -> Option<Few<Ty>> {
+        let Arg::Data(t) = arg else {
+            return None;
+        };
+        let fields = self
+            .small_record(t)
+            .map(|f| f.iter().map(|f| f.1).collect());
+        fields.or_else(|| self.few_members(t))
+    }
+
+    /// The types of a tuple's members, if registers can hold them all.
+    pub(super) fn few_members(&mut self, t: Ty) -> Option<Few<Ty>> {
+        let t = self.types.root(t);
+        let n = self.width(t).filter(|n| t <= LAST && matches!(n, 2..=3))?;
+        (0..n).map(|i| self.types.given(t, i)).collect()
     }
 
     /// Read every member of a tuple.
-    pub(super) fn members_of(&mut self, (v, t): Value) -> Option<Vec<Value>> {
-        if spread(t) {
-            let mut fields = Vec::new();
-            for (i, k) in self.components(v).enumerate() {
-                let (field, last) = self.member(i, k);
-                fields.push(field);
-                if last {
-                    break;
-                }
-            }
-            return Some(fields);
+    pub(super) fn members_of(&mut self, (v, t): Value) -> Option<Few<Value>> {
+        if let Some(members) = self.made_from((v, t)) {
+            return Some(members);
         }
         let n = self.width(t)?;
         let c = self.constructors(tuple(n)?).next()?;
         let mut args = self.parameters_of(c.ty, t)?;
         let read = |(i, &field)| {
             let t = self.schema(c.ty, field, None, &mut args)?;
-            let field = self.field_of(v, i + 1, t);
+            let field = self.field_of(v, c.slot(i), t);
             self.member_errors(v, (field, t));
             Some((field, t))
         };
-        c.fields.iter().enumerate().map(read).collect()
+        let members = c.fields.iter().enumerate().map(read);
+        let members: Few<_> = members.collect::<Option<_>>()?;
+        if self.carries((v, t)) {
+            self.set_errors(members[0].0, Some(0));
+            self.set_errors(members[1].0, self.errors_of(v));
+        }
+        Some(members)
     }
 
-    /// How many members a boxed tuple has.
+    /// How many members a tuple has.
     pub(super) fn width(&mut self, t: Ty) -> Option<usize> {
         members(self.types.template(t))
     }
 
     /// Store a value in the same way as another of type `expected`.
     pub(super) fn like(&mut self, value: Value, expected: Ty) -> Option<Value> {
-        let expected = self.types.root(expected);
-        if self.valued
-            && self.attempts.sure.contains(&value)
-            && (expected == PAIR || self.width(expected) == Some(2))
-        {
-            let value = self.boxed(value)?;
-            let value = self.half(value, true)?;
-            return self.like(value, expected);
-        }
         if value.1 == FAILED {
-            if !self.is_result(expected) || matches!(expected, FAILED | TRY_PAIR) {
-                return Some(value);
-            }
-            return Some((value.0, expected));
+            let t = if self.is_result(expected) {
+                self.types.root(expected)
+            } else {
+                FAILED
+            };
+            return Some((value.0, t));
         }
-        if spread(value.1) {
-            let unknown = expected > LAST && !Types::is_open(expected);
-            if spread(expected) || unknown {
-                return Some(value);
-            }
-            return self.boxed(value);
-        }
-        if expected == TRY_PAIR {
-            return self.unboxed_result(value);
-        }
-        if matches!(expected, PAIR | TUPLE) && self.width(value.1).is_some() {
-            return self.unboxed(value);
+        let value = if self.valued && self.width(expected) == Some(2) {
+            self.halved(value)?
+        } else {
+            value
+        };
+        if untyped(value.1) {
+            return self.typed_as(value, expected);
         }
         Some(value)
     }
 
-    fn unboxed_result(&mut self, (v, t): Value) -> Option<Value> {
-        let t = self.types.fix(t)?;
-        let inner = payload(self.types.layout(t))?;
-        let test = self.succeeds(v, true);
-        let known = self.known.len();
-        let yes = self.ssa.start();
-        let &[left, right] = &self.members_of((v, inner))?[..] else {
-            return None;
-        };
-        self.known.truncate(known);
-        let no = self.ssa.start();
-        let bad = self.ssa.bind(Inst::Num(-1), left.1);
-        let unused = self.ssa.bind(Inst::Num(0), right.1);
-        let (yes, no) = ((yes, [left.0, right.0]), (no, [bad, unused]));
-        let first = self.ssa.join(test, yes, no, [left.1, right.1]);
-        let pair = self.pair((first, left.1), (first + 1, right.1))?;
-        Some((pair.0, TRY_PAIR))
+    /// A result with a place for an error that is a value.
+    fn halved(&mut self, value: Value) -> Option<Value> {
+        if self.attempts.sure.contains(&value) {
+            return self.half(value, true);
+        }
+        Some(value)
     }
 
     pub(super) fn is_result(&mut self, t: Ty) -> bool {
-        matches!(t, TRY_PAIR | FAILED) || self.types.template(t) == RESULT
+        t == FAILED || self.types.template(t) == RESULT
     }
 
     /// The type of the value in a result.
@@ -230,17 +263,16 @@ impl<'a> Front<'a, '_> {
     /// Whether a value is a result whose error is a value.
     pub(super) fn carries(&mut self, (v, t): Value) -> bool {
         self.valued
-            && if t == PAIR {
-                let (a, b) = self.parts(v);
-                self.is_result(a.1) && self.is_result(b.1)
-            } else {
-                self.carried(t).is_some()
+            && match self.made_from((v, t)).as_deref() {
+                Some(&[a, b]) => self.is_result(a.1) && self.is_result(b.1),
+                Some(_) => false,
+                None => self.carried(t).is_some(),
             }
     }
 
     /// The types of both halves, in one place.
     pub(super) fn carried(&mut self, t: Ty) -> Option<(Ty, Ty)> {
-        if spread(t) || self.width(t) != Some(2) {
+        if self.width(t) != Some(2) {
             return None;
         }
         let root = self.types.root(t);
@@ -250,9 +282,6 @@ impl<'a> Front<'a, '_> {
 
     /// The word that says whether a result is `Ok`.
     pub(super) fn code(&mut self, (v, t): Value) -> Option<Val> {
-        if t == TRY_PAIR {
-            return Some(self.members[v.index()].value.0);
-        }
         if t != FAILED {
             self.payload(t)?;
         }
@@ -268,9 +297,6 @@ impl<'a> Front<'a, '_> {
 
     /// The value in a result that is `Ok`.
     pub(super) fn success(&mut self, (v, t): Value) -> Option<Value> {
-        if t == TRY_PAIR {
-            return Some((v, PAIR));
-        }
         let t = self.decide(t)?;
         let Some(inner) = payload(self.types.layout(t)) else {
             // Its use can still decide what it holds.
@@ -280,23 +306,14 @@ impl<'a> Front<'a, '_> {
             return pointer.then_some((v, inner));
         };
         if self.width(inner) == Some(1) {
-            return self.members_of((v, inner))?.pop();
+            return self.members_of((v, inner))?.first().copied();
         }
         Some((v, inner))
     }
 
     /// The halves of what the current function returns.
     fn wanted(&mut self, expected: Ty) -> Option<(Ty, Ty)> {
-        if !self.valued {
-            return None;
-        }
-        if expected != PAIR {
-            return self.carried(expected);
-        }
-        match self.aggregates.get(&self.frame.id)?.output? {
-            Output::Pair(a, b) if self.is_result(a) && self.is_result(b) => Some((a, b)),
-            _ => None,
-        }
+        self.valued.then(|| self.carried(expected))?
     }
 
     fn return_type(&mut self) -> Ty {
@@ -332,24 +349,12 @@ impl<'a> Front<'a, '_> {
             self.set_errors(none.0, Some(0));
             return self.tuple(&[value, (none.0, b)]);
         }
-        let value = self.succeeded_with(value, expected)?;
+        let value = self.materialize(value);
+        let wanted = self.payload(expected).unwrap_or(NUM);
+        let value = self.typed_as(value, wanted)?;
+        let value = self.succeed(value, expected)?;
         self.attempts.sure.push(value);
         Some(value)
-    }
-
-    fn succeeded_with(&mut self, value: Value, expected: Ty) -> Option<Value> {
-        if expected == TRY_PAIR {
-            let (v, t) = self.like(value, PAIR)?;
-            return (t == PAIR).then_some((v, TRY_PAIR));
-        }
-        if value.1 == PAIR && expected > LAST && !Types::is_open(expected) {
-            let head = self.members[value.0.index()].value.1;
-            if matches!(self.types.root(head), RECORD..=END_LIST) {
-                return Some((value.0, TRY_PAIR));
-            }
-        }
-        let value = self.boxed(value)?;
-        self.succeed(value, expected)
     }
 
     /// A result with this value. Another result can have type `expected`.
@@ -400,7 +405,8 @@ impl<'a> Front<'a, '_> {
         if let Some(t) = result(t) {
             return Some((v, t));
         }
-        let (v, t) = self.construct_tuple(&[(v, t)])?;
+        let c = self.constructors(tuple(1)?).next()?;
+        let (v, t) = self.construct_from(c, &[(v, t)])?;
         Some((v, result(self.types.layout(t))?))
     }
 
@@ -440,7 +446,7 @@ impl<'a> Front<'a, '_> {
     /// `outer` has the attempts of the function around it.
     pub(super) fn attempted(&mut self, mut value: Value, outer: Attempts) -> Option<Value> {
         if self.attempts.exits.is_some() {
-            value = self.like(value, PAIR)?;
+            value = self.halved(value)?;
         }
         let left = std::mem::replace(&mut self.attempts, outer);
         if left.sure.contains(&value) {
@@ -617,27 +623,17 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Take the errors in the value of an argument or a call from its signature.
-    pub(super) fn declare_errors(
-        &mut self,
-        errors: Option<Errors>,
-        values: &[Value],
-    ) -> Option<()> {
-        let Some(errors) = errors else {
-            return Some(());
-        };
-        for &value in values {
-            let code = if value.1 == TRY_PAIR {
-                self.code(value)?
-            } else {
-                value.0
-            };
-            if self.is_result(value.1) || self.is_union(value.1) {
-                self.set_errors(code, Some(errors));
-            } else if values.len() == 1 {
-                self.set_inner(code, Some(errors));
+    pub(super) fn declare_errors(&mut self, errors: Option<Errors>, value: Value) {
+        if self.is_result(value.1) || self.is_union(value.1) || self.carries(value) {
+            self.set_errors(value.0, errors);
+        } else {
+            self.set_inner(value.0, errors);
+        }
+        if errors.is_some() {
+            for &member in &*self.made_from(value).unwrap_or_default() {
+                self.declare_errors(errors, member);
             }
         }
-        Some(())
     }
 
     /// Check that a value with an error whose fields are kept is one that a
@@ -694,9 +690,6 @@ impl<'a> Front<'a, '_> {
         }
         let errors = self.either_errors(v, v);
         self.only_declared(declared, errors)?;
-        if spread(v.1) {
-            return Some(());
-        }
         let inner = self.lists.get(&v.0).and_then(|f| f.inner.get());
         self.only_declared(declared, inner)
     }
@@ -728,12 +721,7 @@ impl<'a> Front<'a, '_> {
         if scalar(a.1) {
             return None;
         }
-        let [a, b] = [a, b].map(|(v, t)| match t {
-            TRY_PAIR => Some(self.members[v.index()].value.0),
-            PAIR | TUPLE => None,
-            _ => Some(v),
-        });
-        Some(self.errors_of(a?)? | self.errors_of(b?)?)
+        Some(self.errors_of(a.0)? | self.errors_of(b.0)?)
     }
 
     pub(super) fn set_errors(&mut self, v: Val, errors: Option<Errors>) {
@@ -855,35 +843,20 @@ impl Front<'_, '_> {
         self.agree_with(first, value)
     }
 
-    fn agree_with(&mut self, (v, first): Value, value: Value) -> Option<Value> {
+    fn agree_with(&mut self, (_, first): Value, value: Value) -> Option<Value> {
         let first = self.types.root(first);
         if first == FAILED {
-            let value = if value.1 == TRY_PAIR {
-                self.boxed(value)?
-            } else {
-                value
-            };
-            self.like((v, first), value.1)?;
+            // Nothing says yet where the first one keeps a value.
+            if self.carries(value) {
+                return self.types.fail("incompatible result");
+            }
             return Some(value);
-        }
-        if value.1 == FAILED && first == TRY_PAIR {
-            let (a, b) = self.parts(v);
-            return self.failed_pair(value.0, a.1, b.1);
         }
         if value.1 == FAILED && first > LAST && !Types::is_open(first) {
             // A recursive call whose type isn't known yet.
             return Some((value.0, first));
         }
-        if spread(first) == spread(value.1) && value.1 != FAILED {
-            return Some(value);
-        }
         self.like(value, first)
-    }
-
-    fn failed_pair(&mut self, code: Val, a: Ty, b: Ty) -> Option<Value> {
-        let bad = self.ssa.binary(Bin::To, code, code, a);
-        let unused = self.ssa.bind(Inst::Num(0), b);
-        Some((self.pair((bad, a), (unused, b))?.0, TRY_PAIR))
     }
 
     /// Store a result in the way that the callers of a function read it.
@@ -898,18 +871,17 @@ impl Front<'_, '_> {
     fn returned_as(&mut self, id: usize, value: Value) -> Option<Value> {
         let instance = &self.instances[id];
         let expected = self.types.root(instance.result);
-        if expected == TRY_PAIR && value.1 == FAILED {
-            // The first field is always a pointer, so it can be missing.
-            let Output::Pair(a, b) = self.aggregates.get(&id)?.output? else {
-                return None;
-            };
-            return self.failed_pair(value.0, a, b);
-        }
         let value = self.with_fields_kept(value, expected)?;
         let value = self.like(value, expected)?;
-        // Registers hold at most two results.
-        let boxed = value.1 == TUPLE || self.boxes.contains(&self.instances[id].def);
-        if boxed || self.ssa.ssa().constant {
+        if self.aggregates.get(&id).is_some_and(|a| a.output.is_some())
+            && self.few_members(expected).is_some()
+        {
+            let value = self.typed_as(value, expected)?;
+            self.types.unify(value.1, expected)?;
+            let members = self.members_of(value)?;
+            return self.tuple(&members);
+        }
+        if self.boxes.contains(&self.instances[id].def) || self.ssa.ssa().constant {
             return self.boxed(value);
         }
         Some(value)
@@ -1046,7 +1018,7 @@ impl Front<'_, '_> {
         let mut mapped = self.apply(&[value], next)?;
         self.known.truncate(known);
         if !map && error.is_some() {
-            mapped = self.like(mapped, PAIR)?;
+            mapped = self.halved(mapped)?;
         } else {
             mapped = self.boxed(mapped)?;
         }

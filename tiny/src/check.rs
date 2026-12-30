@@ -13,7 +13,7 @@ macro_rules! tags {
         tags!($name + 1; $($rest),*);
     };
 }
-tags!(1; RANGE, PAIR, EMPTY, TEXT, TEXTS, STATUS, TUPLE, TRY_PAIR, FAILED);
+tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, FAILED);
 
 // Each layer, starting at the element itself, has one slot per
 // scalar type and record layout. Wrapping a type adds one stride.
@@ -609,16 +609,14 @@ impl Types {
             OPEN.. => return self.unify_record(low, high),
             NUM if integer(low) => return Some(low),
             _ if holds_numerals(high, low) => return Some(low),
-            TRY..=LAST | TRY_PAIR | FAILED => "incompatible result",
+            TRY..=LAST | FAILED => "incompatible result",
             TEXT..=STATUS => "incompatible text or stream type",
             F64 => "expected F64",
             RECORD..=END_RECORD => "expected a record",
-            PAIR => "expected a pair",
             RANGE | INTS..=ROWS | EMPTY => "incompatible list types",
             U32 => "expected U32",
             U16 => "expected U16",
             U8 => "expected U8",
-            TUPLE => "expected a tuple",
             U64 => "expected U64",
             INT => "expected Int",
             NAT if low == INT => "cannot mix Nat and Int",
