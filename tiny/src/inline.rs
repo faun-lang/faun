@@ -1,5 +1,5 @@
 //! Keep the checked functions until all of them are known. Then copy some of them
-//! to where it's called and pass the rest on, callees first.
+//! to where they're called and pass the rest on, callees first.
 
 use crate::{
     Emitter,
@@ -238,26 +238,22 @@ impl Functions {
         let small =
             ordinary && (size <= SMALL || size <= LARGE && !called && outside + looping == 1);
         let large = ordinary && size <= LARGE && looping != 0 && !f.recursive;
+        let keep = called || !small && (!large || outside != 0);
+        let signature = if keep && !small {
+            self.shapes
+                .find(body, id, ordinary && id != 0 && f.state != State::Fixed)
+        } else {
+            None
+        };
         if small || large {
             entry.state = if small { State::Small } else { State::Large };
             if inlines {
                 entry.body = narrow(self.all.push(&out.ssa));
             }
-            if !called && (small || outside == 0) {
+            if !keep {
                 return;
             }
         }
-        let signature = if small {
-            None
-        } else {
-            let body = if inlines {
-                Body::of(&out.ssa)
-            } else {
-                self.all.get(wide(f.body))
-            };
-            self.shapes
-                .find(body, id, ordinary && id != 0 && f.state != State::Fixed)
-        };
         if let Some(signature) = signature {
             self.unpack(id, signature, inlines);
         } else if !inlines {
