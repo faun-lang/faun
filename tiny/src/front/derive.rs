@@ -517,8 +517,7 @@ impl<'a> Front<'a, '_> {
             let result = self.derive_items(a, b, bound, (same, BOOL), Self::equal)?;
             return Some((result, BOOL));
         }
-        let shorter = self.ssa.binary(Bin::Lt, n, m, BOOL);
-        let bound = self.ssa.select(shorter, n, m, U64);
+        let bound = self.ssa.least(n, m);
         let start = (self.ssa.int(EQUAL), U64);
         let result = self.derive_items(a, b, bound, start, Self::compare)?;
         let equal = self.ssa.int(EQUAL);

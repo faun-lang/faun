@@ -420,9 +420,10 @@ impl Builder {
         Some((list, start, self.least(count, left)))
     }
 
-    fn least(&mut self, a: Val, b: Val) -> Val {
+    /// A count clipped to a list's length fits in a word.
+    pub(crate) fn least(&mut self, a: Val, b: Val) -> Val {
         let test = self.binary(Bin::Lt, a, b, BOOL);
-        self.select(test, a, b, NAT)
+        self.select(test, a, b, NUM)
     }
 
     /// The value of a number that the program states.

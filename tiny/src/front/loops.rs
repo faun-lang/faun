@@ -321,8 +321,7 @@ impl<'a> Front<'a, '_> {
     /// A list without its first `n` items, or an empty list if it has fewer.
     fn without(&mut self, (v, t): Value, n: Val) -> Value {
         let size = self.bound(v);
-        let test = self.ssa.binary(Bin::Lt, n, size, BOOL);
-        let start = self.ssa.select(test, n, size, NAT);
+        let start = self.ssa.least(n, size);
         let rest = self.ssa.suffix(v, start, t);
         (rest, t)
     }
@@ -765,9 +764,7 @@ impl Front<'_, '_> {
             let u = self.types.root(u);
             (u != RANGE && self.types.item(u).is_some()).then_some(())?;
             let n = self.bound(p);
-            let bound = input.bound;
-            let test = self.ssa.binary(Bin::Lt, n, bound, BOOL);
-            input.bound = self.ssa.select(test, n, bound, NAT);
+            input.bound = self.ssa.least(input.bound, n);
             if op == Zip {
                 self.end_args()?;
                 input.zipped = Some((p, u));
