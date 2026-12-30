@@ -1,0 +1,38 @@
+# run: 0, 1, 2, 3, 7, 40, 700
+# Lists that grow at either end while something else holds them, or part of them.
+Point = {x: Nat, y: Nat}
+
+grown : (List(a), Nat, Nat -> a) -> List(a)
+grown(xs, n, make) -> List.range(n).fold(xs, |done, i| done.append(make(i)))
+
+# A list grows after it loses its first items, and then at the front again.
+turned : (List(Nat), Nat) -> List(Nat)
+turned(xs, 0) -> xs
+turned([], n) -> turned([n], n - 1)
+turned([x, *rest], n) -> turned(if n % 3 == 0 then [n, x, *rest] else rest.append(n).append(x), n - 1)
+
+counted : Nat -> List(Nat)
+counted(0) -> []
+counted(n) -> [n, *counted(n - 1)]
+
+letters : Nat -> List(U8)
+letters(0) -> []
+letters(n) -> [U8.wrap(n), *letters(n - 1)]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  few = grown([], n, |i| i * i)
+  more = grown(few, 3, |i| i)
+  start = grown([7, 8], n, |i| i)
+  points = grown([], n, |i| {x: i, y: n - i})
+  moved = grown(points, 2, |i| {x: i, y: 5})
+  names = grown(["first"], n, |i| "n${i}")
+  text = names.append("one").concat(names.append("two")).join("")
+  bytes = grown([], n, |i| U8.wrap(i * 7))
+  huge = grown([], n, |i| i + 100000000000000000000)
+  a = "${few.sum()} ${more.size()} ${more.sum()} ${start.sum()} ${start.get(1).ok_or(0)}"
+  b = "${points.map(|p| p.x * p.y).sum()} ${moved.map(|p| p.x + p.y).sum()} ${text.size()}"
+  c = "${bytes.map(|byte| byte.to_nat()).sum()} ${huge.sum()} ${turned(few, n + 5).keep(20)}"
+  d = "${counted(n).keep(12)} ${counted(n).sum()} ${letters(n).map(|byte| byte.to_nat()).sum()}"
+  "${a} ${b} ${c} ${d}"
+))
