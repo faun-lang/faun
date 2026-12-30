@@ -171,6 +171,7 @@ impl<'a> Infer<'a> {
                     changed: &mut changed,
                     locals: vec![],
                     frozen: 0,
+                    pending: false,
                     at: Span::default(),
                 };
                 for item in &module.items {
@@ -204,6 +205,8 @@ struct Walk<'b, 'a> {
     locals: Vec<Local<'a>>,
     /// A lambda can borrow the names before this point.
     frozen: usize,
+    /// A file already passed to a call or constructor still being evaluated.
+    pending: bool,
     at: Span,
 }
 
@@ -212,6 +215,7 @@ impl<'a> Walk<'_, 'a> {
         for branch in self.tree.branches(c.results) {
             self.at = c.span;
             self.frozen = 0;
+            self.pending = false;
             self.locals.clear();
             for (i, &p) in self.tree[c.patterns].iter().enumerate() {
                 let arg = self.calls[self.id].args.get(i).cloned().unwrap_or_default();
@@ -230,6 +234,9 @@ impl<'a> Walk<'_, 'a> {
     }
 
     fn finish(&self) -> Check {
+        if self.pending {
+            return Err("returning here would leave an earlier file argument open");
+        }
         for local in &self.locals[self.frozen..] {
             if local.param.is_none_or(|i| self.calls[self.id].takes[i]) {
                 local.held.discard()?;
@@ -302,7 +309,9 @@ impl<'a> Walk<'_, 'a> {
             };
             return self.place(i, path, take);
         }
+        let pending = self.pending;
         let val = self.value(root)?;
+        self.pending = pending;
         if !path.is_empty() || !take {
             val.discard()?;
         }
@@ -338,6 +347,12 @@ impl<'a> Walk<'_, 'a> {
     fn expr(&mut self, id: ExprId) -> Check<Held<'a>> {
         self.at = self.tree[id].span;
         self.read(id, true)
+    }
+
+    fn part(&mut self, id: ExprId) -> Check<Held<'a>> {
+        let h = self.expr(id)?;
+        self.pending |= h.live();
+        Ok(h)
     }
 
     fn value(&mut self, id: ExprId) -> Check<Held<'a>> {
@@ -383,7 +398,7 @@ impl<'a> Walk<'_, 'a> {
             E::List(xs, rest) => {
                 let mut item = Plain;
                 for &x in &t[xs] {
-                    item.join(self.expr(x)?)?;
+                    item.join(self.part(x)?)?;
                 }
                 let mut list = item.wrap(Held::List);
                 if let Some(rest) = rest {
@@ -394,13 +409,13 @@ impl<'a> Walk<'_, 'a> {
             E::Tuple(xs) => Ok(Held::parts(
                 t[xs]
                     .iter()
-                    .map(|&x| Ok(("", self.expr(x)?)))
+                    .map(|&x| Ok(("", self.part(x)?)))
                     .collect::<Check<_>>()?,
             )),
             E::Record(fields) => Ok(Held::parts(
                 t[fields]
                     .iter()
-                    .map(|f| Ok((t[f.path][0].text(self.scope.source), self.expr(f.value)?)))
+                    .map(|f| Ok((t[f.path][0].text(self.scope.source), self.part(f.value)?)))
                     .collect::<Check<_>>()?,
             )),
             _ => {
@@ -528,6 +543,7 @@ impl<'a> Walk<'_, 'a> {
             self.bind(p, File, None)?;
         }
         let frozen = mem::replace(&mut self.frozen, self.locals.len());
+        self.pending = false;
         self.expr(body)?.discard()?;
         self.trim(self.frozen)?;
         self.frozen = frozen;
@@ -547,7 +563,7 @@ impl<'a> Walk<'_, 'a> {
             }
             ("close_after!", [x, f]) => self.close_after(*x, *f),
             ("append" | "prepend" | "concat" | "reverse", [x, rest @ ..]) => {
-                let mut result = self.expr(*x)?;
+                let mut result = self.part(*x)?;
                 for &y in rest {
                     let item = self.expr(y)?;
                     result.join(if name == "concat" {
@@ -616,7 +632,11 @@ impl<'a> Walk<'_, 'a> {
     fn user(&mut self, id: usize, args: &[ExprId]) -> Check<Held<'a>> {
         for (i, &x) in args.iter().enumerate() {
             let take = self.calls[id].takes.get(i).copied().unwrap_or(false);
-            let h = self.read(x, take)?;
+            let h = if take {
+                self.part(x)?
+            } else {
+                self.read(x, false)?
+            };
             if h.live() || matches!(h, Held::Files) {
                 let Some(param) = self.calls[id].args.get_mut(i) else {
                     return Err("unexpected file argument");

@@ -422,3 +422,28 @@ main!(h) -> h.exit!(0)
     );
     assert_eq!(folder.run(&args).0, 0);
 }
+
+#[test]
+fn a_later_argument_can_return_before_the_call_takes_the_file() {
+    let folder = Folder::new("file-argument");
+    folder.write(
+        "main.fn",
+        r#"import faun.host {Files, InputFile, IoError}
+
+close_both! : (InputFile, InputFile) => {}
+close_both!(a, b) -> (
+  _ = a.close!()
+  _ = b.close!()
+  {}
+)
+
+test! : Files => Result({}, IoError)
+test!(files) -> Ok(close_both!(files.open!("one")?, files.open!("two")?))
+
+main!(h) -> h.exit!(0)
+"#,
+    );
+    let (status, _, message) = folder.run(&["check", "main.fn"]);
+    assert_eq!(status, 1);
+    assert!(message.contains("earlier file argument"), "{message}");
+}
