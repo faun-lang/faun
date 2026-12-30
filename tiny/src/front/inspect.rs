@@ -24,6 +24,7 @@ impl<'a> Front<'a, '_> {
             return Some(self.ssa.literal([], TEXT));
         }
         let v = self.boxed(v)?;
+        self.decide_errors(v.1)?;
         let t = self.types.fix(v.1)?;
         let layout = self.types.layout(t);
         if layout == FAILED || payload(layout).is_some() {

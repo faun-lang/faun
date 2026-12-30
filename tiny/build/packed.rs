@@ -471,6 +471,11 @@ const HOSTS: &[&str] = &[
     "environment",
     "entropy",
     "clocks",
+    "pipes",
+    "programs",
+    "local",
+    "display",
+    "sound",
 ];
 
 pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &[File]) {

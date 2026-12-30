@@ -11,7 +11,7 @@ use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
 use faun_syntax::ast::Arrow;
 use faun_syntax::lex::Kind::{
-    Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, KwIs, LBrace, LParen, Le, Lt, Ne, RParen,
+    EffectIdent, Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, KwIs, LBrace, LParen, Le, Lt, Ne, RParen,
     TypeIdent,
 };
 
@@ -179,7 +179,7 @@ impl Front<'_, '_> {
         self.eat(Dot)?;
         let name = self
             .take(Ident)
-            .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
+            .or_else(|| self.take(EffectIdent))?;
         self.eat(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if entry.op == Some(Each) {
@@ -704,7 +704,7 @@ impl Front<'_, '_> {
         self.end_args()?;
 
         match (op, output) {
-            (TryFold, _) => self.try_fold(&body, result),
+            (TryFold | TryEach, _) => self.try_fold(&body, result),
             (Attempt, Some(dst)) => self.try_map(&body, dst, result),
             (Sort | SortOn, Some(dst)) => self.sort(&body, input.list, dst, result),
             (_, Some(dst)) => self.collect_loop(&body, op, dst, result),
@@ -775,7 +775,8 @@ impl Front<'_, '_> {
                     _ => (v, t),
                 }
             }
-            Reverse | Sort | SortOn | Map2 | Count | TryEach | Attempt | Map | FlatMap | KeepIf
+            TryEach => self.tuple(&[])?,
+            Reverse | Sort | SortOn | Map2 | Count | Attempt | Map | FlatMap | KeepIf
             | KeepWhile => (zero, U64),
             Sum => (zero, ty),
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All)), BOOL), BOOL),
@@ -799,7 +800,7 @@ impl Front<'_, '_> {
             None => vec![self.boxed(init)?],
         };
         // A loop that can fail needs a place for the error that stops it.
-        let keeps = self.valued && op == TryFold || op == Attempt;
+        let keeps = self.valued && matches!(op, TryFold | TryEach) || op == Attempt;
         if keeps {
             let error = self.missing();
             slots.push(self.boxed(error)?);
@@ -1303,7 +1304,10 @@ impl Front<'_, '_> {
             }
             return self.referenced(args, next);
         }
-        let name = self.take(Ident)?;
+        if self.kind() == EffectIdent {
+            self.allow_effect()?;
+        }
+        let name = self.take_name()?;
         let (Arg::Callback(def), _) = self.argument_named(name)? else {
             return None;
         };

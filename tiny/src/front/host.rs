@@ -489,9 +489,6 @@ impl<'a> Front<'a, '_> {
         if ty < RECORD {
             return self.typed(ty, next);
         }
-        if self.kind() == LBrace {
-            self.place = (self.frame.tokens[self.frame.at].start, ty);
-        }
         let v = self.part(Some(ty), next)?;
         let v = self.kept_as(v, ty)?;
         self.expected(v, ty)

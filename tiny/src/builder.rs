@@ -698,6 +698,16 @@ impl Builder {
         block
     }
 
+    /// Pass another value from an exit.
+    pub(crate) fn exit_with(&mut self, exit: BlockId, value: Val) {
+        let End::Jump(_, args) = self.ssa.blocks[exit.index()].end else {
+            unreachable!("an exit ends its block")
+        };
+        let args = self.ssa.args(args).to_vec();
+        self.ssa.blocks[exit.index()].end =
+            End::Jump(exit, self.ssa.arguments(args.into_iter().chain([value])));
+    }
+
     /// Start the block where these exits meet. Return its first parameter.
     pub(crate) fn meet(&mut self, exits: &[BlockId], types: impl IntoIterator<Item = Ty>) -> Val {
         let result = Val::new(self.ssa.repr.len());

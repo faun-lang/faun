@@ -2,7 +2,7 @@
 use crate::{
     Diagnostic, Emitter, Target,
     check::{ERRORS, RECORD, Ty},
-    front,
+    front::{self, Retry},
     index::{Index, Prelude, index},
     infer::{self, Signatures},
     standard::{EXPORTS, HOST_FIELDS, MODULES, module},
@@ -135,8 +135,8 @@ impl<'a> Package<'a> {
             sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
-        let (result, mixed) = check(&files, &mut emitter);
-        if !mixed {
+        let (result, retry) = check(&files, &mut emitter);
+        if !retry.mixed && !retry.errors {
             return result.map(|()| emitter);
         }
         if std::env::var_os("DBG").is_some() {
@@ -146,11 +146,12 @@ impl<'a> Package<'a> {
         }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
+        own[0].error_values |= retry.errors;
         all = self.infer(own, true)?;
         sign(&mut files, first, &all);
         let mut emitter = begin();
-        let (retried, mixed) = check(&files, &mut emitter);
-        if retried.is_ok() && mixed {
+        let (retried, retry) = check(&files, &mut emitter);
+        if retried.is_ok() && retry.mixed {
             return Err("two calls of a function need numbers of different types".into());
         }
         // The first error is about the program as it was written.
@@ -632,6 +633,9 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         records.extend(files.iter().flat_map(Index::shared_records));
     }
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
+    for file in library.iter().chain(&*files) {
+        file.share_sets(&mut tags);
+    }
     for (id, def, text) in &signatures.all {
         let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
         let file = &mut files[*id];
@@ -660,10 +664,10 @@ pub(super) const fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
 }
 
 /// Emit every function that the program reaches, and check the syntax of the rest.
-/// Also return whether calls with numbers of different types can share a function.
-fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> (Result<()>, bool) {
-    let (result, mixed) = front::check(files, emitter);
-    (validate(files, result), mixed)
+/// Also return why to do so again.
+fn check(files: &[Index<'_>], emitter: &mut dyn Emitter) -> (Result<()>, Retry) {
+    let (result, retry) = front::check(files, emitter);
+    (validate(files, result), retry)
 }
 
 // Check any syntax the checker did not reach, including after a type error.

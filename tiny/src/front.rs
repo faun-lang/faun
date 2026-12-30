@@ -268,15 +268,26 @@ struct Layouts<'a> {
     shapes: [OnceCell<Constructor<'a>>; crate::check::UNDECLARED],
 }
 
+/// Why to check a program again, with the types of all its functions.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Retry {
+    /// Whether calls with numbers of different types share a function, or the program
+    /// has an error.
+    pub(super) mixed: bool,
+    /// Whether an error has a value although no signature says so. What came before it
+    /// has no place for the value.
+    pub(super) errors: bool,
+}
+
 pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
-) -> (Result<Vec<u32>, Diagnostic>, bool) {
+) -> (Result<Vec<u32>, Diagnostic>, Retry) {
     let file = super::modules::entry(files);
     let entry = file.names.get("main!");
     let Some(&entry) = entry.filter(|id| id.index().wrapping_sub(file.base) < file.defs.len())
     else {
-        return (Err("missing main!".into()), false);
+        return (Err("missing main!".into()), Retry::default());
     };
     let library = [const { OnceCell::new() }; _];
     let layouts = Layouts {
@@ -284,12 +295,17 @@ pub(super) fn check(
         shapes: [const { OnceCell::new() }; crate::check::UNDECLARED],
     };
     let mut p = Front::new(files, emitter, &library, &layouts);
+    let valued = p.valued;
     if p.resolve_fields()
         .map(|()| p.pack_records())
         .and_then(|()| p.run(entry))
         .is_none()
     {
-        return (Err(p.error()), true);
+        let retry = Retry {
+            mixed: true,
+            errors: p.valued != valued,
+        };
+        return (Err(p.error()), retry);
     }
     // Recheck the enclosing definition if a callee ignored its lambda argument.
     for &id in p.closures.keys() {
@@ -303,8 +319,11 @@ pub(super) fn check(
     // A number that nothing decides is a natural.
     let shared = std::mem::take(&mut p.shared);
     let mut types = shared.into_iter().map(|t| p.types.root(t));
-    let mixed = types.any(|t| t <= LAST && t != NAT);
-    (Ok(p.heads), mixed)
+    let retry = Retry {
+        mixed: types.any(|t| t <= LAST && t != NAT),
+        errors: p.valued != valued,
+    };
+    (Ok(p.heads), retry)
 }
 
 fn types(files: &[Index<'_>]) -> Types {
@@ -891,6 +910,10 @@ impl<'a, 's> Front<'a, 's> {
         let (file, d) = self.definition(self.instances[id].def);
         self.active.push(id);
         self.begin_function(id, file, d)?;
+        if std::env::var("DBG").is_ok() {
+            let args: Vec<_> = self.instances[id].args().map(|i| match self.args[i] { Arg::Data(t) => self.types.show(t), _ => "fn".into() }).collect();
+            eprintln!("FN {id} {} {:?} {args:?}", file.tokens.get(d.start()).map_or("", |t| t.text(file.source)), Derived::of(self.instances[id].def).is_some());
+        }
         let value = match Derived::of(self.instances[id].def) {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,

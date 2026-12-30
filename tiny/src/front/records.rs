@@ -39,7 +39,8 @@ impl<'a> Front<'a, '_> {
                 self.eat(Ident)?;
             }
             let path = &self.frame.tokens[start..self.frame.at];
-            let value = self.initializer(path, &mut spread, next)?;
+            let place = hint.and_then(|t| self.field_place(t, name));
+            let value = self.initializer(path, place, &mut spread, next)?;
             if path.len() == 1 {
                 *values.get_mut(count)? = (name, value);
                 count += 1;
@@ -57,6 +58,12 @@ impl<'a> Front<'a, '_> {
         }
         let hint = hint.filter(|&t| spread.is_none() && self.has_names(t, &values[..count]));
         self.whole_record(&mut values[..count], owner.or(hint), spread)
+    }
+
+    /// The type of a field of a record type.
+    fn field_place(&self, t: Ty, name: &str) -> Option<Ty> {
+        let (_, fields) = self.home(t)?.layouts().find(|l| l.0 == t)?;
+        fields.iter().find(|f| f.0 == name).map(|f| f.1)
     }
 
     /// Whether a type is a record that has the names of these fields.
@@ -196,6 +203,7 @@ impl<'a> Front<'a, '_> {
     fn initializer(
         &mut self,
         path: &[Token],
+        place: Option<Ty>,
         spread: &mut Option<(Value, usize)>,
         next: u16,
     ) -> Option<Value> {
@@ -216,7 +224,7 @@ impl<'a> Front<'a, '_> {
             }
             return self.methods(old, next);
         }
-        self.part(None, next)
+        self.part(place.filter(|_| path.len() == 1), next)
     }
 
     /// The token after the `*` of the record around the parser.

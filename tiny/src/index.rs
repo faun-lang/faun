@@ -1092,7 +1092,7 @@ impl<'a> Index<'a> {
     }
 
     /// The type of a set such as `[Full(Nat), Partial(Nat)]` with the values of a
-    /// declared set that has parameters.
+    /// declared set that `tags` or this file has.
     fn declared_set(
         &mut self,
         tree: &ast::Tree,
@@ -1140,7 +1140,21 @@ impl<'a> Index<'a> {
             }
         }
         let args = args.into_iter().collect::<Option<Vec<_>>>()?;
+        if args.is_empty() {
+            return Some(Type::Data(set.ty.try_into().ok()?));
+        }
         self.apply(set.ty, &args)
+    }
+
+    /// Let the signatures that inference writes for other files have the values of the
+    /// sets that this one declares, whose names those files may not import.
+    pub(crate) fn share_sets(&self, shared: &mut Tags<'a>) {
+        for &ty in &self.sets {
+            if self.generics.iter().all(|g| g.0 != ty) {
+                let set = self.generic_set(ty, 0, &mut shared.types);
+                shared.generic.push(set);
+            }
+        }
     }
 
     /// Whether the fields `a`, whose types are in `types`, are like those of this file.

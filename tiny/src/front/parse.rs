@@ -13,7 +13,7 @@ use crate::{
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
 use faun_syntax::lex::Kind::{
-    self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBracket,
+    self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBrace, LBracket,
     LParen, Minus, Number, Question, RParen, TypeIdent, Wild,
 };
 use faun_syntax::{
@@ -490,6 +490,7 @@ impl<'a> Front<'a, '_> {
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
+        let a = self.halved_like(a, b)?;
         if let Some(members) = self.made_from(a)
             && self.made_from(b).is_some()
         {
@@ -1019,6 +1020,9 @@ impl<'a> Front<'a, '_> {
         while !matches!(self.kind(), RParen) {
             if first.len() + words.len() > 0 {
                 self.eat(Comma)?;
+                if self.kind() == RParen {
+                    break;
+                }
             }
             if first.len() == before
                 && self.frame.tokens[self.frame.at].text(self.frame.file.source) == "here"
@@ -1223,7 +1227,7 @@ impl<'a> Front<'a, '_> {
                 return Some(arg);
             };
             (slot, t)
-        } else if matches!(self.kind(), TypeIdent | LBracket) {
+        } else if matches!(self.kind(), TypeIdent | LBracket | LBrace) {
             self.written_argument(def, i, next)?
         } else {
             self.expr(next)?

@@ -14,7 +14,7 @@ use crate::{
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::{TAGS, ty},
 };
-use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBracket, RBracket, RParen, TypeIdent};
+use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBrace, LBracket, RBracket, RParen, TypeIdent};
 use rustc_hash::FxHashSet;
 
 /// The place of an error that the library names, and whether reading the input can
@@ -290,6 +290,14 @@ impl<'a> Front<'a, '_> {
         self.with_fields_kept(value, t)
     }
 
+    /// A result with a place for an error that is a value if another one has it.
+    pub(super) fn halved_like(&mut self, value: Value, other: Value) -> Option<Value> {
+        if self.carries(other) && !self.carries(value) {
+            return self.halved(value);
+        }
+        Some(value)
+    }
+
     /// A result with a place for an error that is a value.
     fn halved(&mut self, value: Value) -> Option<Value> {
         if self.attempts.sure.contains(&value) {
@@ -339,6 +347,23 @@ impl<'a> Front<'a, '_> {
                 self.force(id)?;
             }
             id += 1;
+        }
+        Some(())
+    }
+
+    /// Do this for every result in a type.
+    pub(super) fn decide_errors(&mut self, t: Ty) -> Option<()> {
+        let t = self.types.root(t);
+        if !self.valued || !self.types.has_arguments(t) {
+            return Some(());
+        }
+        if let Some((_, error)) = self.carried(t) {
+            self.decide_error(error)?;
+        }
+        let mut i = 0;
+        while let Some(part) = self.types.given(t, i) {
+            self.decide_errors(part)?;
+            i += 1;
         }
         Some(())
     }
@@ -461,7 +486,7 @@ impl<'a> Front<'a, '_> {
     #[inline]
     pub(super) fn written(&mut self, expected: Option<Ty>, next: u16) -> Option<Value> {
         if let Some(expected) = expected
-            && matches!(self.kind(), TypeIdent | LBracket)
+            && matches!(self.kind(), TypeIdent | LBracket | LBrace)
         {
             return self.written_as(expected, next);
         }

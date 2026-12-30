@@ -490,7 +490,9 @@ impl<'a> Front<'a, '_> {
         } else {
             value
         };
+        self.make_room(value, exits)?;
         let first = *exits.first.get_or_insert(value);
+        let value = self.halved_like(value, first)?;
         let mut leaves = take(&mut exits.leaves);
         self.leaves(first, value, &mut leaves)?;
         exits.blocks.push(self.ssa.exit(leaves.iter().map(|l| l.0)));
@@ -507,6 +509,32 @@ impl<'a> Front<'a, '_> {
         }
         leaves.clear();
         exits.leaves = leaves;
+        Some(())
+    }
+
+    /// Give each earlier `Ok` a place for an error, if `value` is the first with one.
+    fn make_room(&mut self, value: Value, exits: &mut Exits) -> Option<()> {
+        if !self.carries(value) {
+            return Some(());
+        }
+        let Some(first) = exits.first else {
+            return Some(());
+        };
+        let made = self.halved_like(first, value)?;
+        if made == first {
+            return Some(());
+        }
+        let &[_, error] = &self.members_of(made)?[..] else {
+            return None;
+        };
+        if exits.words[0].1 != Some(0) {
+            return self.types.fail("incompatible result");
+        }
+        for &block in &exits.blocks {
+            self.ssa.exit_with(block, error.0);
+        }
+        exits.first = Some(made);
+        exits.words.push((self.types.root(error.1), Some(0)));
         Some(())
     }
 
@@ -799,11 +827,7 @@ impl<'a> Front<'a, '_> {
         let wanted = self.decided_type(wanted);
         let at = self.frame.at;
         let owner = file.methods.iter().find(|m| m.body.contains(&at));
-        let written = file
-            .tokens
-            .get(at - 1)
-            .is_some_and(|t| t.start == self.place.0);
-        let written = written.then(|| self.types.template(self.place.1));
+        let written = self.written_place();
         let wanted_type = self.types.template(wanted);
         for t in [written, Some(wanted_type), owner.map(|m| m.ty)] {
             if let Some(c) = all.iter().find(|c| Some(c.ty) == t) {
@@ -827,6 +851,12 @@ impl<'a> Front<'a, '_> {
         self.types.fail(format!("{name} is in more than one type"))
     }
 
+    /// The type of the place where the name before the parser is written, if it is known.
+    fn written_place(&mut self) -> Option<Ty> {
+        let name = self.frame.file.tokens.get(self.frame.at - 1)?;
+        (name.start == self.place.0).then(|| self.types.template(self.place.1))
+    }
+
     /// The constructor of the set `wanted` in another file, if the name also means one
     /// of `found` here.
     fn constructor_in_set(
@@ -847,10 +877,19 @@ impl<'a> Front<'a, '_> {
     /// The constructor of a set in another file, which needs no import.
     #[cold]
     fn set_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
-        let wanted = self.decided_type(wanted);
-        let wanted = self.types.template(wanted);
+        let place = self.written_place();
+        if place == Some(ERRORS) {
+            return self.shared_error(name, None);
+        }
+        let wanted = match place {
+            Some(place) => place,
+            None => {
+                let wanted = self.decided_type(wanted);
+                self.types.template(wanted)
+            }
+        };
         if let Some(home) = self.home(wanted)
-            && home.library
+            && (home.library || place.is_some())
             && home.sets.contains(&wanted)
         {
             return self.constructors(wanted).find(|c| c.name == name);
