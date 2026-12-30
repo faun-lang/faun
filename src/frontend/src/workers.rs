@@ -43,7 +43,7 @@ pub(crate) fn lower(
     let mut writer = Writer::new(program, cx);
     let mut workers = Vec::new();
     for mut function in functions {
-        if let d::Definition::External(provider) = function.definition
+        if let Some(provider) = function.definition.provider()
             && let Some(passed) = passed.get(&function.key)
         {
             function.definition = writer.written(provider, &function, passed, &mut workers)?;
@@ -214,7 +214,7 @@ impl<'a> Writer<'a> {
                 key: key.clone(),
                 site,
                 captured: 0,
-                definition: d::Definition::External(provider),
+                definition: d::Definition::External(crate::hir::Routine::plain(provider)),
             });
         }
         key

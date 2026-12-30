@@ -301,7 +301,7 @@ impl<F: Phase> Function<F> {
 /// An external provider has no body, even if a body could have no clauses.
 #[derive(Clone, Debug)]
 pub(crate) enum Definition<F: Phase = Callable> {
-    External(Symbol),
+    External(crate::hir::Routine),
     Body(Vec<Clause<F>>),
 }
 
@@ -309,8 +309,16 @@ impl<F: Phase> Definition<F> {
     /// The routine of the target that this is, which has no body.
     pub(crate) const fn provider(&self) -> Option<Symbol> {
         match self {
-            Self::External(provider) => Some(*provider),
+            Self::External(routine) => Some(routine.provider),
             Self::Body(_) => None,
+        }
+    }
+
+    /// What the target says of the routine that this is, or nothing of a body.
+    pub(crate) fn marks(&self) -> crate::hir::Marks {
+        match self {
+            Self::External(routine) => routine.marks,
+            Self::Body(_) => crate::hir::Marks::default(),
         }
     }
 }

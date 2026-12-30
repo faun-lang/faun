@@ -1,0 +1,6 @@
+f! : Nat => Nat where Waits
+f!(n) -> n
+main!(host) -> (
+  host.println!("${f!(1)}")
+  host.exit!(0)
+)

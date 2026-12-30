@@ -133,6 +133,7 @@ fn equals_of(program: &n::Program, cx: &mut Context, at: usize, equals: Symbol) 
         result: h::Type::Named(cx.prelude.bool_, Vec::new()),
         source: h::SignatureSource::Implied,
         constraints: signature.constraints.clone(),
+        marks: h::Marks::default(),
     });
     let clause = equal_order(order_name, name, span, &cx.prelude, &mut cx.sites);
     n::Function {

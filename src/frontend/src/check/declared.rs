@@ -33,6 +33,15 @@ fn externals(
     target: &[ModuleId],
     symbols: &Symbols,
 ) -> Result<(), PassError> {
+    let marked = program.functions.iter().find(|function| {
+        let signature = function.signature.as_ref();
+        !function.clauses.is_empty()
+            && signature.is_some_and(|signature| signature.marks != h::Marks::default())
+    });
+    if let Some(function) = marked {
+        let span = function.signature.as_ref().expect("a mark").span;
+        return Err(signatures::mark_on_definition().at(function.module, span));
+    }
     let bodyless = program
         .functions
         .iter()

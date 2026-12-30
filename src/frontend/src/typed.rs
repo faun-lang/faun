@@ -138,7 +138,7 @@ impl Function {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Definition {
-    External(Symbol),
+    External(crate::hir::Routine),
     Body(Clauses),
 }
 

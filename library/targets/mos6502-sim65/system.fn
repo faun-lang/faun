@@ -11,7 +11,7 @@ export {Opened.*, Stream.*, open!, exit!, argument_count!, argument_byte!}
 Opened : [Opened(U16)].(
   read! : (Opened, List(U8), Nat) => (List(U8), Nat)
   write! : (Opened, List(U8)) => Nat
-  close! : Opened => Nat
+  close! : Opened => Nat where Consumes(Opened)
 )
 
 # One of the streams a program starts with, which it never closes.

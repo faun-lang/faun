@@ -1,10 +1,10 @@
 //! Checks that each resource is consumed exactly once.
 //!
-//! A resource is a type that the target's `close!` or `release!` routine takes
-//! as its first parameter, such as the handle of something open. The routine
-//! consumes the resource. A type that contains a resource, such as a file, is
-//! checked too, and the fields of a record are tracked separately. Calls and
-//! returns pass a resource on. `?` closes nothing when it returns early.
+//! A resource is a type that a routine of the target is declared to consume, such as
+//! the handle of something open: `close! : Handle => Nat where Consumes(Handle)`. A type
+//! that contains a resource, such as a file, is checked too, and the fields of a record
+//! are tracked separately. Calls and returns pass a resource on. `?` closes nothing when
+//! it returns early.
 //!
 //! A lambda may lend the resources it captures but never consume them, because
 //! the function that receives the lambda may call it any number of times.
@@ -36,13 +36,6 @@ use faun_diagnostics::functions::{state_that_leaves, worker_with_resource};
 use faun_diagnostics::resources::{
     Disagreement, Extent, GoneBy, JoinKind, Leaving, Owner, PathEnd, Resource, ResourceError,
 };
-
-/// Returns whether the target's routine `name` consumes its first argument.
-/// `close!` closes a handle, and `release!` gives up a claim on an object of a
-/// library. `pack` and `wrap` move what a value holds into another value.
-fn consumes(name: &str) -> bool {
-    matches!(name, "close!" | "release!" | "pack" | "wrap")
-}
 
 mod closing;
 mod settling;
@@ -103,25 +96,27 @@ pub(crate) fn check(
     facts.reject_shared_by_tasks(package)
 }
 
-/// Returns every type that `close!` or `release!` consumes, even if the program
-/// never calls the routine.
-fn resources(declared: &crate::typed::Program, symbols: &Symbols) -> HashSet<Symbol> {
+/// Returns every type that a routine consumes, even if the program never calls the
+/// routine.
+fn resources(declared: &crate::typed::Program) -> HashSet<Symbol> {
     declared
         .functions
         .iter()
         .filter_map(|function| {
-            let crate::typed::Definition::External(provider) = function.definition else {
+            let crate::typed::Definition::External(routine) = function.definition else {
                 return None;
             };
+            let consumed = routine.marks.consumes;
+            if consumed == 0 {
+                return None;
+            }
             let crate::check::View::Function(parameters, _) = function.scheme.ty.view() else {
                 unreachable!("every definition has a function scheme")
             };
-            match parameters.first().map(|ty| ty.view()) {
-                Some(crate::check::View::Named(resource, _))
-                    if consumes(symbols.text(provider)) =>
-                {
-                    Some(resource)
-                }
+            let mut parameters = parameters.iter().enumerate();
+            let (_, consumed) = parameters.find(|(at, _)| consumed & (1 << at) != 0)?;
+            match consumed.view() {
+                crate::check::View::Named(resource, _) => Some(resource),
                 _ => None,
             }
         })
@@ -160,9 +155,9 @@ struct Facts<'a> {
     opaque: &'a HashSet<Symbol>,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
-    /// For each function, the parameter that it consumes if it's a target's
-    /// `close!` or `release!`.
-    uses_up: Vec<Option<usize>>,
+    /// For each function, a bit for each parameter that it consumes if it's a target's
+    /// routine.
+    uses_up: Vec<u32>,
     /// The first close method declared for each spelling, before checking its type.
     close_methods: HashMap<&'a str, &'a crate::typed::Function>,
     carries: RefCell<HashMap<Type, bool>>,
@@ -187,10 +182,7 @@ impl<'a> Facts<'a> {
         let uses_up = program
             .functions
             .iter()
-            .map(|function| {
-                let provider = function.definition.provider()?;
-                consumes(symbols.text(provider)).then_some(0)
-            })
+            .map(|function| function.definition.marks().consumes)
             .collect();
         Self {
             program,
@@ -199,7 +191,7 @@ impl<'a> Facts<'a> {
             result: prelude.result,
             ok: prelude.result_ok,
             opaque,
-            resources: resources(declared, symbols),
+            resources: resources(declared),
             close_methods,
             functions: program
                 .functions
@@ -231,7 +223,7 @@ impl<'a> Facts<'a> {
     /// that runs the function still uses it.
     fn reject_captured_by_worker(&self, package: &[ModuleId]) -> Result<(), PassError> {
         for (at, function) in self.program.functions.iter().enumerate() {
-            let d::Definition::External(provider) = function.definition else {
+            let Some(provider) = function.definition.provider() else {
                 continue;
             };
             let parameters = &function.key.signature.parameters;
@@ -303,14 +295,16 @@ impl<'a> Facts<'a> {
                 let parameters = &function.key.signature.parameters;
                 // An absent contract means Lent at the call. Keep plain
                 // functions out of the fixed point, including its cycle search.
-                if uses_up.is_none() && !parameters.iter().any(|&ty| self.carries(ty)) {
+                if *uses_up == 0 && !parameters.iter().any(|&ty| self.carries(ty)) {
                     return Vec::new();
                 }
                 let mut contracts = vec![Contract::Unknown; parameters.len()];
                 if function.definition.provider().is_some() {
                     contracts.fill(Contract::Lent);
-                    if let Some(contract) = uses_up.and_then(|at| contracts.get_mut(at)) {
-                        *contract = Contract::Taken;
+                    for (at, contract) in contracts.iter_mut().enumerate().take(32) {
+                        if uses_up & (1 << at) != 0 {
+                            *contract = Contract::Taken;
+                        }
                     }
                 }
                 contracts
@@ -339,7 +333,7 @@ impl<'a> Facts<'a> {
         mut found: Option<&mut Vec<Found>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
-        if matches!(function.definition, d::Definition::External(_)) || self.uses_up[at].is_some() {
+        if matches!(function.definition, d::Definition::External(_)) || self.uses_up[at] != 0 {
             return known[at].clone();
         }
         let parameters = &function.key.signature.parameters;

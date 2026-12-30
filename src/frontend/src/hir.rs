@@ -93,6 +93,33 @@ pub struct SignatureDecl {
     pub result: Type,
     pub source: SignatureSource,
     pub constraints: Vec<Constraint>,
+    pub marks: Marks,
+}
+
+/// What a target says of a routine after `where`, which the checker reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marks {
+    /// `Consumes(T)`: a bit for each parameter of the type `T`.
+    pub consumes: u32,
+    /// `Waits`: it waits for the resource that is its first argument.
+    pub waits: bool,
+}
+
+/// A routine of the target, by the name that the target knows it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Routine {
+    pub provider: Symbol,
+    pub marks: Marks,
+}
+
+impl Routine {
+    /// One that the compiler calls itself, which says nothing more.
+    pub(crate) fn plain(provider: Symbol) -> Self {
+        Self {
+            provider,
+            marks: Marks::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
