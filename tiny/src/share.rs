@@ -3,8 +3,8 @@
 
 use crate::{
     Emitter,
+    check::item,
     check::{BYTES, EMPTY, END_PACKED, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
-    front::loops::item,
     ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 

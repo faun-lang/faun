@@ -5,7 +5,7 @@ use super::{
     Value,
 };
 use crate::{
-    check::{EMPTY, NAT},
+    check::NAT,
     ssa::{Inst, Val},
 };
 
@@ -16,8 +16,8 @@ impl Front<'_, '_> {
 
     /// Whether a list whose items have no type yet can still have some, like the
     /// state of `fold([], …)`.
-    pub(super) fn growing(&self, (v, t): Value) -> bool {
-        t == EMPTY && self.length(v) != Some(Exact(0))
+    pub(super) fn growing(&mut self, (v, t): Value) -> bool {
+        self.types.empty(t) && self.length(v) != Some(Exact(0))
     }
 
     pub(super) fn set_length(&mut self, v: Val, n: Length) {

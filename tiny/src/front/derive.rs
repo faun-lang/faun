@@ -198,7 +198,7 @@ impl<'a> Front<'a, '_> {
             if self.growing(b) { a.1 } else { b.1 },
         ];
         let (a, b) = ((a.0, types[0]), (b.0, types[1]));
-        let types = [self.types.root(a.1), self.types.root(b.1)];
+        let types = [a.1, b.1].map(|t| self.types.layout(t));
         if types.into_iter().any(scalar) || !self.composite(types[0]) && types[0] > LAST {
             return Some(self.arithmetic(Bin::Eq, a, b)?.0);
         }
@@ -211,7 +211,7 @@ impl<'a> Front<'a, '_> {
             return Some(self.ssa.host(Host::EqualWords, &[a.0, b.0], BOOL));
         }
         if matches!(types[0], INTS..=NUMS) || word_equality(types[0]) {
-            let (ty, _) = self.either(a, b)?;
+            let ty = self.types.common(a.1, b.1)?;
             let routine = if word_equality(ty) {
                 Host::EqualWords
             } else {

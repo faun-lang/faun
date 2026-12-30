@@ -2,8 +2,7 @@
 use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
     check::{
-        EMPTY, END_RECORD, NAMED, NAT, NUM, NUMS, RECORD, RESULT, ROWS, STRIDE, TEXTS, Ty, Types,
-        inner, integer, leaf, numerals, scalar,
+        END_RECORD, LISTS, NAMED, NAT, NUM, RECORD, RESULT, TEXTS, Ty, Types, integer, item, scalar,
     },
     index::{Constructor, SCHEMA},
     ssa::{Val, narrow, wide},
@@ -18,43 +17,26 @@ use faun_syntax::lex::Token;
 pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
 
 impl<'a> Front<'a, '_> {
-    // What a field holds, or a list in it, with the type that the value alone
-    // gives it. The field was declared with type `t`.
-    fn holds(&mut self, (v, u): Value, t: Ty) -> Option<Ty> {
+    // What a field declared with type `t` holds, with the type that the value alone
+    // gives it.
+    fn holds(&mut self, u: Ty, t: Ty) -> Option<Ty> {
         let u = self.types.root(u);
-        let declared = leaf(t);
-        if (t != declared || t == TEXTS) && matches!(u, EMPTY | ROWS) {
-            return Some(self.loosen(declared));
-        }
-        let item = if inner(u).is_some() {
-            self.types.root(self.link(v))
-        } else {
-            u
-        };
-        if self.types.has_arguments(item) {
-            let same = inner(u).map(|l| l.1) == inner(t).map(|l| l.1);
-            same.then_some(())?;
-            self.types.unify(item, declared)?;
-            return Some(declared);
-        }
         if u == NUM || self.types.undecided(u) {
             integer(t).then_some(())?;
             return Some(self.types.open(u));
         }
-        if Types::is_open(u) {
+        if Types::is_open(u) && !self.types.has_arguments(u) {
             return (self.types.layout(u) == t).then_some(u);
         }
-        self.types.unify(u, t)?;
-        if numerals(u) {
-            self.numeral_item(v);
+        if self.types.empty(u) {
+            let loose = self.loosen(t);
+            self.types.unify(u, loose)?;
+            return Some(loose);
         }
-        let link = self.types.root(self.link(v));
-        let open = Types::is_open(link) || self.types.undecided(link);
-        Some(if open && t != declared {
-            link
-        } else {
-            declared
-        })
+        if u < LISTS || self.types.layout(u) == t {
+            self.types.unify(u, t)?;
+        }
+        Some(u)
     }
 
     // The type of values that haven't been seen yet.
@@ -62,30 +44,26 @@ impl<'a> Front<'a, '_> {
         if integer(declared) {
             return self.types.numeral();
         }
+        if let Some(item) = item(declared).filter(|_| declared != TEXTS) {
+            let item = self.loosen(item);
+            return self.types.list(item).unwrap_or(declared);
+        }
         // Constructors name the types of their fields.
         let Some(fields) = self.fields(declared).filter(|f| !f[0].0.is_empty()) else {
             return declared;
         };
-        let fields = fields
-            .iter()
-            .map(|&(_, t)| (self.loosen(leaf(t)), leaf(t)))
-            .collect();
+        let fields = fields.iter().map(|&(_, t)| (self.loosen(t), t)).collect();
         self.types.open_record(declared, fields)
     }
 
-    /// The type of field `i` in a record, and of the numerals in it.
-    pub(super) fn field_type(&mut self, t: Ty, i: usize, declared: Ty) -> (Ty, Ty) {
+    /// The type of field `i` in a record.
+    pub(super) fn field_type(&mut self, t: Ty, i: usize, declared: Ty) -> Ty {
         let root = self.types.root(t);
         if !Types::is_open(root) {
-            return (declared, NUM);
+            return declared;
         }
-        let link = self.types.open_field(root, i);
-        let link = self.types.root(link);
-        match inner(declared) {
-            None => (link, NUM),
-            Some((_, layers)) if self.types.undecided(link) => (NUMS + layers * STRIDE, link),
-            Some(_) => (declared, link),
-        }
+        let field = self.types.open_field(root, i);
+        self.types.root(field)
     }
 
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
@@ -380,14 +358,10 @@ impl<'a> Front<'a, '_> {
                 let value = self.materialize(values[count].1);
                 let (v, u) = self.like(value, t)?;
                 if infer {
-                    held[i] = (self.holds((v, u), t)?, leaf(t));
+                    held[i] = (self.holds(u, t)?, t);
                 } else {
-                    let (t, link) = self.field_type(ty, i, t);
-                    if inner(t).is_some() {
-                        self.lists((v, u), t, link)?;
-                    } else {
-                        self.types.unify(u, t)?;
-                    }
+                    let t = self.field_type(ty, i, t);
+                    self.types.unify(u, t)?;
                 }
                 v
             } else {
@@ -604,8 +578,7 @@ impl<'a> Front<'a, '_> {
         let layout = self.types.layout(t);
         let fields = self.fields(layout)?;
         let i = fields.iter().position(|f| f.0 == name)?;
-        let (ty, link) = self.field_type(t, i, fields[i].1);
-        let field = self.ssa.field(v, i, ty);
-        Some((i, self.with_items(field, ty, link)))
+        let ty = self.field_type(t, i, fields[i].1);
+        Some((i, (self.ssa.field(v, i, ty), ty)))
     }
 }

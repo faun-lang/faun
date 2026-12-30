@@ -181,7 +181,7 @@ impl<'a> Index<'a> {
         Some(match item {
             Type::Variable(i, false) => Type::Variable(i, true),
             Type::Data(t) => {
-                let list = crate::front::loops::list_of(t.into())?;
+                let list = crate::check::list_of(t.into())?;
                 Type::Data(list.try_into().ok()?)
             }
             inner => {

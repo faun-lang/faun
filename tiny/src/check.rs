@@ -60,7 +60,37 @@ pub(super) fn members(t: Ty) -> Option<usize> {
 }
 
 /// The first type of a record whose uses can still decide its numerals.
-const OPEN: Ty = 1 << 30;
+pub(super) const OPEN: Ty = 1 << 30;
+/// The first type of a list whose items can still get a type.
+pub(super) const LISTS: Ty = 3 << 30;
+/// The generic type of lists. Once the items have a type, `apply` gives the
+/// number of that type plus a stride.
+pub(super) const LIST: Ty = Ty::MAX;
+
+/// Where an open type is in the table of them.
+fn entry(t: Ty) -> usize {
+    wide(t & (OPEN - 1))
+}
+
+/// The type of the items of a list.
+pub(super) const fn item(t: Ty) -> Option<Ty> {
+    Some(match t {
+        ROWS => EMPTY,
+        RANGE => NAT,
+        TEXTS => TEXT,
+        INTS..=END_LIST => t - STRIDE,
+        _ => return None,
+    })
+}
+
+pub(super) const fn list_of(t: Ty) -> Option<Ty> {
+    Some(match t {
+        EMPTY => ROWS,
+        TEXT => TEXTS,
+        INT..=END_LIST if t + STRIDE <= END_LIST => t + STRIDE,
+        _ => return None,
+    })
+}
 
 // Concrete types never need a union-find entry.
 const FIRST: Ty = LAST + 1;
@@ -108,20 +138,6 @@ pub(super) const fn numerals(t: Ty) -> bool {
     matches!(inner(t), Some((NUMS, _)))
 }
 
-// Whether a list of numerals can have type `t`.
-pub(super) const fn holds_numerals(list: Ty, t: Ty) -> bool {
-    match (inner(list), inner(t)) {
-        (Some((NUMS, m)), Some((INTS..=LONGS, n))) => m == n,
-        _ => false,
-    }
-}
-
-/// The type of what a list holds in its innermost layer. Other types are
-/// their own.
-pub(super) fn leaf(t: Ty) -> Ty {
-    inner(t).map_or(t, |(list, _)| list - STRIDE)
-}
-
 pub(super) const fn word_equality(t: Ty) -> bool {
     matches!(t, TEXT | BYTES..=LONGS | FLAGS)
 }
@@ -157,7 +173,7 @@ struct Var {
 struct Open {
     parent: Ty,
     layout: Ty,
-    /// The type of each field, or of what a list holds, and the declared one.
+    /// The type of each field, and the declared one.
     /// For a generic type, the arguments.
     fields: Vec<(Ty, Ty)>,
 }
@@ -166,7 +182,6 @@ enum Need {
     Declared,
     Unsigned,
     Signed,
-    List,
     Field(bool),  // allow pointers
     Number(bool), // allow doubles
 }
@@ -255,18 +270,43 @@ impl Types {
     }
     pub(super) fn empty_list(&mut self) -> Ty {
         let t = self.fresh();
-        self.pending.push((t, Need::List));
-        t
+        self.open_record(LIST, vec![(t, t)])
     }
-    /// Whether an unknown type has to be a list.
-    pub(super) fn lists(&mut self, t: Ty) -> bool {
+    /// The type of a list with these items, which later ones can still decide.
+    pub(super) fn list(&mut self, item: Ty) -> Option<Ty> {
+        let item = self.open(item);
+        self.apply(LIST, vec![item])
+    }
+    /// The type of the items of a list.
+    pub(super) fn item(&mut self, t: Ty) -> Option<Ty> {
         let root = self.root(t);
-        (0..self.pending.len()).any(|i| {
-            let (t, need) = &self.pending[i];
-            let list = matches!(need, Need::List);
-            let t = *t;
-            list && self.root(t) == root
-        })
+        if root < LISTS {
+            return item(root);
+        }
+        let item = self.open_field(root, 0);
+        Some(self.root(item))
+    }
+    /// Whether this is a list and nothing says yet what it holds.
+    pub(super) fn empty(&mut self, t: Ty) -> bool {
+        let root = self.root(t);
+        if root < LISTS {
+            return false;
+        }
+        let item = self.root(self.open_field(root, 0));
+        variable(item) && !self.undecided(item)
+    }
+    /// Another type for a literal, whose numerals other uses decide.
+    pub(super) fn again(&mut self, t: Ty) -> Ty {
+        let t = self.root(t);
+        if self.undecided(t) {
+            return self.var(self.vars[slot(t)].minimum.into());
+        }
+        if t < LISTS {
+            return t;
+        }
+        let item = self.open_field(t, 0);
+        let item = self.again(item);
+        self.open_record(LIST, vec![(item, item)])
     }
     #[inline]
     pub(super) fn root(&mut self, t: Ty) -> Ty {
@@ -285,7 +325,7 @@ impl Types {
         }
         // The parent of a record is another record or a declared type.
         while t >= OPEN {
-            let parent = self.records[wide(t - OPEN)].parent;
+            let parent = self.records[entry(t)].parent;
             if parent == t {
                 return t;
             }
@@ -296,7 +336,8 @@ impl Types {
 
     /// Fields pair inferred types with declared ones.
     pub(super) fn open_record(&mut self, layout: Ty, fields: Vec<(Ty, Ty)>) -> Ty {
-        let parent = OPEN + narrow(self.records.len());
+        let first = if layout == LIST { LISTS } else { OPEN };
+        let parent = first + narrow(self.records.len());
         self.records.push(Open {
             parent,
             layout,
@@ -305,7 +346,7 @@ impl Types {
         parent
     }
     pub(super) const fn is_open(root: Ty) -> bool {
-        root >= OPEN
+        root >= OPEN && root < LISTS
     }
     /// The type that decides how a value is stored.
     #[inline]
@@ -319,8 +360,11 @@ impl Types {
     }
 
     fn record_layout(&mut self, root: Ty) -> Ty {
-        let i = wide(root - OPEN);
+        let i = entry(root);
         let layout = self.records[i].layout;
+        if layout == LIST {
+            return self.list_layout(root);
+        }
         if self.is_generic(layout)
             && let Some(t) = self.applied(root)
         {
@@ -328,6 +372,27 @@ impl Types {
             return t;
         }
         layout
+    }
+
+    /// How a list is stored, as far as its items have a type.
+    fn list_layout(&mut self, root: Ty) -> Ty {
+        let i = entry(root);
+        let item = self.records[i].fields[0].0;
+        let layout = self.layout(item);
+        let item = self.root(item);
+        let known = item <= LAST && !self.is_generic(item);
+        let layout = match layout {
+            _ if self.undecided(item) => NUM,
+            t if variable(t) => EMPTY,
+            t => t,
+        };
+        let Some(list) = list_of(layout) else {
+            return ROWS; // Every list is a pointer.
+        };
+        if known {
+            self.records[i].parent = list;
+        }
+        list
     }
 
     pub(super) fn with_generics(declared: Vec<(Ty, usize)>, first: Ty) -> Self {
@@ -349,7 +414,7 @@ impl Types {
     }
     pub(super) fn parameters(&self, layout: Ty) -> usize {
         match layout {
-            RESULT => 1,
+            RESULT | LIST => 1,
             TUPLES..NAMED => wide(layout - TUPLES),
             _ => {
                 let mut declared = self.generics.declared.iter();
@@ -357,19 +422,15 @@ impl Types {
             }
         }
     }
-    /// Whether a list's own type leaves out some of this type of its items.
-    pub(super) fn decides(&self, root: Ty) -> bool {
-        Self::is_open(root) || self.has_arguments(root)
-    }
     pub(super) fn has_arguments(&self, t: Ty) -> bool {
         let made = self.generics.first..TUPLES;
-        made.contains(&t) || t >= OPEN && self.is_generic(self.records[wide(t - OPEN)].layout)
+        made.contains(&t) || t >= OPEN && self.is_generic(self.records[entry(t)].layout)
     }
     /// The declared type that has the constructors and methods of `t`.
     pub(super) fn template(&mut self, t: Ty) -> Ty {
         let t = self.root(t);
         if t >= OPEN {
-            return self.records[wide(t - OPEN)].layout;
+            return self.records[entry(t)].layout;
         }
         if payload(t).is_some() {
             return RESULT;
@@ -379,16 +440,20 @@ impl Types {
     }
     // The type for a generic one whose arguments are known.
     fn applied(&mut self, root: Ty) -> Option<Ty> {
-        let i = wide(root - OPEN);
+        let i = entry(root);
         let mut args = Vec::with_capacity(self.records[i].fields.len());
         for j in 0..self.records[i].fields.len() {
             let t = self.layout(self.records[i].fields[j].0);
-            (t <= LAST && !self.is_generic(t)).then_some(())?;
+            let open = self.root(self.records[i].fields[j].0) >= LISTS;
+            (t <= LAST && !open && !self.is_generic(t)).then_some(())?;
             args.push(t);
         }
         self.closed(self.records[i].layout, args)
     }
     fn closed(&mut self, layout: Ty, args: Vec<Ty>) -> Option<Ty> {
+        if layout == LIST {
+            return list_of(args[0]);
+        }
         if layout != RESULT {
             return self.instance((layout, args));
         }
@@ -422,7 +487,7 @@ impl Types {
         let root = self.root(t);
         root >= OPEN
             && self.has_arguments(root)
-            && (0..self.records[wide(root - OPEN)].fields.len()).any(|i| {
+            && (0..self.records[entry(root)].fields.len()).any(|i| {
                 let t = self.root(self.open_field(root, i));
                 variable(t) || self.unsettled(t)
             })
@@ -435,8 +500,6 @@ impl Types {
             // The function's body holds the numeral.
             return if self.undecided(root) {
                 root
-            } else if self.lists(root) {
-                self.empty_list()
             } else {
                 self.fresh()
             };
@@ -444,7 +507,7 @@ impl Types {
         if !self.has_arguments(root) || root < OPEN {
             return root;
         }
-        let record = &self.records[wide(root - OPEN)];
+        let record = &self.records[entry(root)];
         let layout = record.layout;
         let fields = (0..record.fields.len()).map(|i| {
             let t = self.varied(self.open_field(root, i));
@@ -475,7 +538,7 @@ impl Types {
     /// Read one argument of a known generic type without copying the others.
     pub(super) fn given(&self, root: Ty, at: usize) -> Option<Ty> {
         if root >= OPEN {
-            return Some(self.records[wide(root - OPEN)].fields.get(at)?.0);
+            return Some(self.records[entry(root)].fields.get(at)?.0);
         }
         let value = payload(root);
         let i = wide((TUPLES - 1).wrapping_sub(value.unwrap_or(root)));
@@ -492,12 +555,18 @@ impl Types {
         if root < OPEN || !self.has_arguments(root) {
             return Some(root);
         }
-        for i in 0..self.records[wide(root - OPEN)].fields.len() {
+        for i in 0..self.records[entry(root)].fields.len() {
             let t = self.root(self.open_field(root, i));
             if self.undecided(t) {
                 self.unify(t, NAT)?;
             } else {
                 self.fix(t)?;
+            }
+            if root >= LISTS && Self::is_open(t) && !self.has_arguments(t) {
+                self.declared(t);
+                let layout = self.layout(t);
+                self.records[entry(root)].parent = list_of(layout)?;
+                return Some(self.root(root));
             }
         }
         self.record_layout(root);
@@ -514,13 +583,25 @@ impl Types {
         self.pending.push((t, Need::Declared));
     }
     pub(super) fn open_field(&self, root: Ty, i: usize) -> Ty {
-        self.records[wide(root - OPEN)].fields[i].0
+        self.records[entry(root)].fields[i].0
     }
 
     fn unify_record(&mut self, low: Ty, high: Ty) -> Option<Ty> {
-        let i = wide(high - OPEN);
+        let i = entry(high);
         let layout = self.records[i].layout;
         let generic = self.is_generic(layout);
+        if layout == LIST {
+            let Some(item) = self.item(low) else {
+                return self.fail(match low {
+                    TRY..=LAST | FAILED => "incompatible result",
+                    _ => "incompatible list types",
+                });
+            };
+            let own = self.records[i].fields[0].0;
+            self.records[i].parent = low;
+            self.unify(item, own)?;
+            return Some(self.root(low));
+        }
         if generic {
             if self.template(low) != layout || low == layout {
                 return self.fail("expected another type");
@@ -542,30 +623,30 @@ impl Types {
     }
 
     fn fields_agree(&mut self, record: Ty) -> bool {
-        let i = wide(record - OPEN);
+        let i = entry(record);
         if self.is_generic(self.records[i].layout) {
             return true;
         }
         let fields = std::mem::take(&mut self.records[i].fields);
-        fields.into_iter().all(|(t, declared)| {
-            let t = self.root(t);
-            t == declared
-                || declared == NAT && self.undecided(t)
-                || t >= OPEN && self.fields_agree(t)
-        })
+        let mut fields = fields.into_iter();
+        fields.all(|(t, declared)| self.agrees(t, declared))
+    }
+
+    fn agrees(&mut self, t: Ty, declared: Ty) -> bool {
+        let t = self.root(t);
+        if t >= LISTS {
+            let own = self.open_field(t, 0);
+            return item(declared).is_some_and(|declared| self.agrees(own, declared));
+        }
+        t == declared
+            || declared == NAT && self.undecided(t)
+            || Self::is_open(t) && self.fields_agree(t)
     }
 
     #[cold]
     pub(super) fn fail<T>(&mut self, message: impl Into<String>) -> Option<T> {
         self.error = Some(message.into());
         None
-    }
-
-    pub(super) fn argument(&mut self, actual: Ty, expected: Ty) -> Option<()> {
-        match (actual, expected) {
-            (EMPTY, INTS..=END_LIST | TEXTS) => Some(()),
-            _ => self.unify(actual, expected),
-        }
     }
 
     // A variable bound to a list may later receive more than just numerals.
@@ -587,7 +668,7 @@ impl Types {
         } else if v.minimum != 0 && !integer(t) {
             return self.fail("expected an integer");
         }
-        self.vars[i].parent = if numerals(t) { t - NUMS + NATS } else { t };
+        self.vars[i].parent = t;
         Some(self.vars[i].parent)
     }
 
@@ -608,7 +689,6 @@ impl Types {
             OPEN.. if variable(low) => return self.bind(high, low),
             OPEN.. => return self.unify_record(low, high),
             NUM if integer(low) => return Some(low),
-            _ if holds_numerals(high, low) => return Some(low),
             TRY..=LAST | FAILED => "incompatible result",
             TEXT..=STATUS => "incompatible text or stream type",
             F64 => "expected F64",
@@ -630,11 +710,7 @@ impl Types {
     pub(super) fn result(&mut self, var: Ty, ty: Ty) -> Option<()> {
         let root = self.root(var);
         let ty = self.root(ty);
-        if variable(root) && numerals(ty) {
-            self.vars[slot(root)].parent = ty;
-            return Some(());
-        }
-        self.argument(ty, root)
+        self.unify(ty, root)
     }
 
     // A forward call may produce a pointer. Check unresolved uses once
@@ -659,8 +735,6 @@ impl Types {
             Need::Signed => return self.fail("negative result needs Int"),
             Need::Unsigned if matches!(t, NAT..=NUM) => (),
             Need::Unsigned => return self.fail("expected an unsigned number"),
-            Need::List if matches!(t, INTS..=END_LIST | EMPTY | TEXTS) => (),
-            Need::List => return self.fail("expected a list"),
             _ if integer(t) || self.undecided(t) => (),
             _ if variable(t) => self.pending.push((t, need)),
             Need::Number(true) if t == F64 => (),
@@ -675,7 +749,7 @@ impl Types {
     pub(super) fn finish(&mut self) -> Option<()> {
         while let Some((t, need)) = self.pending.pop() {
             let t = self.root(t);
-            if !variable(t) || matches!(need, Need::List | Need::Signed) {
+            if !variable(t) || matches!(need, Need::Signed) {
                 self.require(t, need)?;
             }
         }
@@ -690,14 +764,7 @@ impl Types {
 
     pub(super) fn operand(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (a, b) = (self.root(a), self.root(b));
-        match (a, b) {
-            (EMPTY, t @ (TEXTS | INTS..=END_LIST)) | (t @ (TEXTS | INTS..=END_LIST), EMPTY) => {
-                Some(t)
-            }
-            // An empty row fits any list of lists.
-            (ROWS, t) | (t, ROWS) if (END_RECORDS + 1..=END_LIST).contains(&t) => Some(t),
-            _ => self.merge(a, b),
-        }
+        self.merge(a, b)
     }
 
     /// The result type of an operator. Numerals give a numeral.

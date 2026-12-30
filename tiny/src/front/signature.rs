@@ -1,5 +1,5 @@
 //! Match a declaration to one specialization and check its callbacks.
-use super::{Arg, Def, DefId, EMPTY, Front, LAST, NAT, NUM, Ty, Type, Val, loops};
+use super::{Arg, Def, DefId, Front, LAST, NAT, NUM, Ty, Type, Val};
 use crate::check::{END_RECORD, FAILED, RECORD, RESULT};
 use crate::index::{Bound, Index, Signature};
 
@@ -40,12 +40,12 @@ impl<'a> Front<'a, '_> {
                 if let Some(name) = variable(ty) {
                     self.grown(&sig, args, (name, t), &mut bindings)?;
                     let bound = bindings.get(usize::from(name)).is_some_and(Option::is_some);
-                    if self.types.root(t) == EMPTY && !bound {
+                    if self.types.empty(t) && !bound {
                         self.callback_results(&sig, args, &mut bindings)?;
                     }
                 }
                 let u = self.resolve(&sig, ty, Some(t), &mut bindings)?;
-                self.types.argument(t, u)?;
+                self.types.unify(t, u)?;
                 args[i] = Arg::Data(u);
             }
             bindings.clear();
@@ -80,7 +80,7 @@ impl<'a> Front<'a, '_> {
         let number = start == NUM || self.types.undecided(start) || self.types.unsettled(start);
         let i = usize::from(name);
         let bound = bindings.get(i).and_then(|&t| Some(self.types.root(t?)));
-        if !number && start != EMPTY || bound.is_some_and(|t| t <= LAST) {
+        if !number && !self.types.empty(start) || bound.is_some_and(|t| t <= LAST) {
             return Some(());
         }
         let start = self.types.open(start);
@@ -169,7 +169,7 @@ impl<'a> Front<'a, '_> {
                 }
                 if bindings[i].is_none() {
                     let t = actual?;
-                    let t = if list { loops::item(t)? } else { t };
+                    let t = if list { self.types.item(t)? } else { t };
                     // The arguments of a type can't be numerals.
                     let decided = t == NUM && sig.names_types();
                     bindings[i] = Some(if decided { NAT } else { t });
@@ -177,19 +177,19 @@ impl<'a> Front<'a, '_> {
                 let value = self.types.root(bindings[i]?);
                 if list
                     && value > LAST
-                    && let Some(items) = actual.and_then(loops::item)
+                    && let Some(items) = actual.and_then(|t| self.types.item(t))
                 {
                     self.types.unify(value, items)?;
                 }
                 let value = self.types.root(value);
                 if list {
-                    loops::list_of(value)
+                    self.types.list(value)
                 } else {
                     Some(value)
                 }
             }
             Type::List(at) => {
-                let item = actual.and_then(|t| loops::item(self.types.root(t)));
+                let item = actual.and_then(|t| self.types.item(t));
                 let item = self.resolve(sig, sig.inner(at), item, bindings)?;
                 self.known_list(item)
             }
@@ -269,14 +269,12 @@ impl<'a> Front<'a, '_> {
         self.types.apply(template, args)
     }
 
-    /// The type of a list whose items are all known to have type `item`.
+    /// The type of a list whose items can have type `item`.
     fn known_list(&mut self, mut item: Ty) -> Option<Ty> {
         if self.is_result(item) {
             item = self.types.apply(crate::check::tuple(1)?, vec![item])?;
         }
-        let t = self.types.layout(item);
-        (t <= LAST && !self.types.is_generic(t)).then_some(())?;
-        loops::list_of(t)
+        self.types.list(item)
     }
 
     fn bounds(&self, id: usize) -> Option<&[&'a str]> {
@@ -365,7 +363,8 @@ impl<'a> Front<'a, '_> {
         for i in 0..2 * n {
             let (at, ty) = (range.start + i % n, sig.args[i % n]);
             // The other arguments decide what an empty list holds.
-            if (self.args[at] == Arg::Data(EMPTY)) != (i >= n) {
+            let empty = matches!({ self.args[at] }, Arg::Data(t) if self.types.empty(t));
+            if empty != (i >= n) {
                 continue;
             }
             match (self.args[at], ty) {
@@ -373,12 +372,12 @@ impl<'a> Front<'a, '_> {
                     let error = self.types.given(t, 1)?;
                     let ty = sig.applied(at, 2).1[1];
                     let expected = self.resolve(sig, ty, Some(error), &mut bindings)?;
-                    self.types.argument(error, expected)?;
+                    self.types.unify(error, expected)?;
                 }
                 (Arg::Data(t), _) => {
                     let actual = self.types.root(t);
                     let expected = self.resolve(sig, ty, Some(actual), &mut bindings)?;
-                    self.types.argument(t, expected)?;
+                    self.types.unify(t, expected)?;
                     self.args[at] = Arg::Data(expected);
                 }
                 (Arg::Callback(_), Type::Callback(..)) => {}
