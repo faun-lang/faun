@@ -155,9 +155,31 @@ fn hold(value) {
 fn drop(value) {
     if slt(value, 1) { return 0; }
     count = load32(value - 8);
-    if count == 1 { return release(value); }
+    if count == 1 {
+        if load32(value - 4) { return release(value); }
+        return discard(value);
+    }
     if STRESS { if !count { fail; } }
     if count != 0xffffffff { store32(value - 8, count - 1); }
+}
+
+# Give back a record without the fields that have a bit in `taken`.
+fn release_rest(value, taken) {
+    count = load32(value - 8);
+    if count == 1 {
+        if !load32(value - 4) { return discard(value); }
+        left = load(value);
+        left = left & (left ^ taken);
+        if !left { return discard(value); }
+        store(value, left);
+        return release(value);
+    }
+    if STRESS { if !count { fail; } }
+    if count != 0xffffffff { store32(value - 8, count - 1); }
+    while taken {
+        hold(load(value + ctz(taken) * 8 + 8));
+        taken = taken & (taken - 1);
+    }
 }
 
 # Give back a value that nothing refers to. While its children go, a parent
@@ -165,7 +187,6 @@ fn drop(value) {
 # mask says which children are left.
 cold fn release(value) {
     kind = load32(value - 4);
-    if !kind { return discard(value); }
     link = 0;
     while 1 {
         store(value - 8, link | (kind << 62));

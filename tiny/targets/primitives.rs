@@ -1,7 +1,8 @@
 //! Encode the helpers when Cargo builds the compiler. They use the ordinary
 //! instruction encoder, and their calls stay open until a program needs them.
 use super::{
-    Code, EQUAL, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS, WORDS, ARGS, argument,
+    ARGS, Code, EQUAL, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS,
+    WORDS, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Repr};
@@ -29,7 +30,10 @@ fn home(n: u8, constants: &[i64]) -> Loc {
 pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
     let mut table = String::from("&[");
     let changes = changes(routines);
-    for routine in std::iter::once(None).chain(routines.iter().map(Some)).enumerate() {
+    for routine in std::iter::once(None)
+        .chain(routines.iter().map(Some))
+        .enumerate()
+    {
         let (id, routine) = routine;
         let mut code = new();
         if let Some(f) = routine {
@@ -81,7 +85,9 @@ fn writes(f: &Routine, changes: &[Mask]) -> Mask {
             Op::Call => changes[n],
             _ => Code::fixed(op, b > HEAP_SLOT),
         };
-        if let Loc::Reg(r) = home(d, &[]) && (op, r) != (Op::Input, REGS[n.min(ARGS)]) {
+        if let Loc::Reg(r) = home(d, &[])
+            && (op, r) != (Op::Input, REGS[n.min(ARGS)])
+        {
             mask |= 1 << r;
         }
     }
@@ -142,15 +148,20 @@ impl Code {
             }
             self.labels[i] = self.position();
         }
-        while self.labels.len() > f.code.len() {
-            let dest = self.labels.pop().unwrap();
-            let at = self.labels.pop().unwrap();
-            self.patch(at, self.labels[dest]);
-        }
+        self.jumps_ahead(f.code.len());
         if self.frame {
             self.prologue();
         }
         self.save(saved);
+    }
+
+    /// Patch the jumps whose places and targets follow the first `steps` labels.
+    fn jumps_ahead(&mut self, steps: usize) {
+        while self.labels.len() > steps {
+            let dest = self.labels.pop().unwrap();
+            let at = self.labels.pop().unwrap();
+            self.patch(at, self.labels[dest]);
+        }
     }
 
     /// Restore the registers and return, or jump to the code that does.
@@ -228,7 +239,10 @@ fn ends_in_call(f: &Routine, i: usize) -> bool {
     }
     let jumps = |s: &Step| s.1 == 0 && (s.0 == Op::Jump || test(s.0).is_some());
     let arrives = |s: &Step| jumps(s) && usize::try_from(s.4) == Ok(i);
-    call.0 == Op::Call && call.4 != 0 && (call.1, second) == (result, 0) && !f.code.iter().any(arrives)
+    call.0 == Op::Call
+        && call.4 != 0
+        && (call.1, second) == (result, 0)
+        && !f.code.iter().any(arrives)
 }
 
 const fn test(op: Op) -> Option<u8> {

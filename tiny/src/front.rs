@@ -25,7 +25,7 @@ use crate::{
     Emitter,
     builder::{Builder, Resolution},
     check::Ty,
-    share::Program,
+    inline::Functions,
     ssa::{FunId, Val, narrow, wide},
 };
 use boxed::untyped;
@@ -227,7 +227,7 @@ struct Front<'a, 's> {
     /// Builders to use again, so that they keep their buffers.
     spare: Vec<Builder>,
     deferred: Vec<(usize, Builder)>,
-    program: Program,
+    functions: Functions,
     emitter: Option<&'s mut dyn Emitter>,
 }
 
@@ -328,7 +328,7 @@ impl<'a, 's> Front<'a, 's> {
             ssa: Builder::default(),
             spare: vec![],
             deferred: vec![],
-            program: Program::default(),
+            functions: Functions::default(),
             emitter: Some(emitter),
         }
     }
@@ -356,7 +356,6 @@ impl<'a, 's> Front<'a, 's> {
     // When a function has no caller its signature can still supply the arguments.
     fn unused(&mut self) -> Option<()> {
         let start = self.instances.len();
-        self.emitter = None;
         let mut args = std::mem::take(&mut self.spill);
         for n in 0..self.sources {
             let file = self.files[n];
@@ -401,10 +400,9 @@ impl<'a, 's> Front<'a, 's> {
                     id = first;
                     continue;
                 }
-                let emitter = self.emitter.as_deref_mut()?;
                 while let Some((_, body)) = self.deferred.pop_if(|(id, body)| {
                     body.resolve(&mut self.types, Resolution::Defer)
-                        .map(|ssa| self.program.add(*id, ssa, emitter))
+                        .map(|ssa| self.functions.add(*id, ssa))
                         .is_some()
                 }) {
                     self.spare.push(body);
@@ -415,9 +413,10 @@ impl<'a, 's> Front<'a, 's> {
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
-                self.program.add(id, ssa, self.emitter.as_deref_mut()?);
+                self.functions.add(id, ssa);
             }
         }
+        self.functions.finish(self.emitter.take()?);
         self.unused()
     }
 
@@ -786,11 +785,11 @@ impl<'a, 's> Front<'a, 's> {
     }
 
     fn emit(&mut self, id: usize) {
-        let Some(emitter) = self.emitter.as_deref_mut() else {
+        if self.emitter.is_none() {
             return;
-        };
+        }
         if let Some(ssa) = self.ssa.resolve(&mut self.types, self.resolution) {
-            self.program.add(id, ssa, emitter);
+            self.functions.add(id, ssa);
         } else {
             let next = self.spare.pop().unwrap_or_default();
             self.deferred

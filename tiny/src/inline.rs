@@ -1,0 +1,475 @@
+//! Keep the checked functions until all of them are known. Then copy each small
+//! one to where it's called and pass the rest on, callees first.
+
+use crate::{
+    Emitter,
+    check::{END_RECORD, RECORD},
+    share::Program,
+    ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Ssa, Val, narrow, wide},
+};
+
+/// The most instructions in a small function, except numbers.
+const SMALL: usize = 14;
+
+/// Functions in shared arrays, so that keeping one allocates nothing.
+#[derive(Default)]
+struct Bodies {
+    all: Ssa,
+    /// Where each function ends in every array.
+    ends: Vec<[usize; 5]>,
+}
+
+#[derive(Clone, Copy)]
+struct Body<'a> {
+    repr: &'a [Repr],
+    blocks: &'a [Block],
+    code: &'a [(Val, Inst)],
+    operands: &'a [Val],
+    literals: &'a [i64],
+}
+
+impl Bodies {
+    /// Leave room for most programs, so that the arrays seldom move.
+    fn reserve(&mut self) {
+        self.all.repr.reserve(2048);
+        self.all.blocks.reserve(512);
+        self.all.code.reserve(2048);
+        self.all.operands.reserve(1024);
+        self.all.literals.reserve(256);
+        self.ends.reserve(64);
+    }
+
+    /// Keep a copy of a function. Return its number for `get`.
+    fn push(&mut self, f: &Ssa) -> usize {
+        let all = &mut self.all;
+        all.repr.extend_from_slice(&f.repr);
+        all.blocks.extend_from_slice(&f.blocks);
+        all.code.extend_from_slice(&f.code);
+        all.operands.extend_from_slice(&f.operands);
+        all.literals.extend_from_slice(&f.literals);
+        self.ends.push([
+            all.repr.len(),
+            all.blocks.len(),
+            all.code.len(),
+            all.operands.len(),
+            all.literals.len(),
+        ]);
+        self.ends.len() - 1
+    }
+
+    fn get(&self, n: usize) -> Body<'_> {
+        let all = &self.all;
+        let from = n.checked_sub(1).map_or([0; 5], |n| self.ends[n]);
+        let to = self.ends[n];
+        Body {
+            repr: &all.repr[from[0]..to[0]],
+            blocks: &all.blocks[from[1]..to[1]],
+            code: &all.code[from[2]..to[2]],
+            operands: &all.operands[from[3]..to[3]],
+            literals: &all.literals[from[4]..to[4]],
+        }
+    }
+}
+
+impl Body<'_> {
+    fn args(&self, args: Args) -> &[Val] {
+        &self.operands[args.range()]
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum State {
+    #[default]
+    Unseen,
+    /// Its callees come first. One of them can call it again.
+    Open,
+    Done,
+    /// Its place in `Functions::small`.
+    Small(u32),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Function {
+    /// Its place in `Functions::all`.
+    body: u32,
+    state: State,
+    /// Whether some call remains.
+    called: bool,
+    constant: bool,
+    /// The functions that it calls.
+    calls: Args,
+}
+
+#[derive(Default)]
+pub(crate) struct Functions {
+    all: Bodies,
+    small: Bodies,
+    /// Every function by its number.
+    table: Vec<Function>,
+    calls: Vec<usize>,
+    constants: Vec<usize>,
+    out: Writer,
+    share: Program,
+}
+
+impl Functions {
+    pub(crate) fn add(&mut self, id: usize, f: &Ssa) {
+        if self.table.is_empty() {
+            self.all.reserve();
+            self.small.reserve();
+        }
+        let first = self.calls.len();
+        for &(_, inst) in &f.code {
+            if let Inst::Call(to, _) = inst {
+                self.calls.push(to.index());
+            }
+        }
+        if self.table.len() <= id {
+            self.table.resize(id + 1, Function::default());
+        }
+        self.table[id] = Function {
+            body: narrow(self.all.push(f)),
+            constant: f.constant,
+            calls: Args::new(first..self.calls.len()),
+            ..Function::default()
+        };
+        if f.constant {
+            self.constants.push(id);
+        }
+    }
+
+    /// Pass on every function that a constant or `main!` still calls.
+    pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
+        for id in std::mem::take(&mut self.constants).into_iter().chain([0]) {
+            self.table[id].called = true;
+            self.visit(id, emitter);
+        }
+    }
+
+    fn visit(&mut self, root: usize, emitter: &mut dyn Emitter) {
+        let mut open = vec![(root, self.table[root].calls.range())];
+        while let Some((id, calls)) = open.last_mut() {
+            if let Some(i) = calls.next() {
+                let to = self.calls[i];
+                let f = &mut self.table[to];
+                if f.state == State::Unseen {
+                    f.state = State::Open;
+                    open.push((to, f.calls.range()));
+                }
+            } else {
+                let id = *id;
+                open.pop();
+                self.function(id, emitter);
+            }
+        }
+    }
+
+    fn function(&mut self, id: usize, emitter: &mut dyn Emitter) {
+        let f = self.table[id];
+        self.table[id].state = State::Done;
+        let body = self.all.get(wide(f.body));
+        let mut inlines = false;
+        for &to in &self.calls[f.calls.range()] {
+            let to = &mut self.table[to];
+            let small = matches!(to.state, State::Small(_));
+            to.called |= !small;
+            inlines |= small;
+        }
+        let out = &mut self.out;
+        if inlines {
+            out.function(body, &self.small, &self.table);
+        } else {
+            out.whole(body);
+        }
+        out.ssa.constant = f.constant;
+        // A function that called this one first still needs it.
+        let small = small(&out.ssa);
+        if small {
+            self.table[id].state = State::Small(narrow(self.small.push(&out.ssa)));
+        }
+        if !small || self.table[id].called {
+            self.share.add(id, &mut self.out.ssa, emitter);
+        }
+    }
+}
+
+/// Whether to copy a function to where it's called.
+fn small(f: &Ssa) -> bool {
+    let counted = |c: &&(Val, Inst)| !matches!(c.1, Inst::Num(_));
+    let back = |(i, b): (usize, &Block)| matches!(b.end, End::Jump(to, _) if to.index() <= i);
+    !f.constant
+        && f.code.len() <= 2 * SMALL
+        && f.code.iter().filter(counted).count() + f.blocks.len() <= SMALL
+        && !f.blocks.iter().enumerate().any(back)
+}
+
+/// Whether a value can take the place of one with another type, without a
+/// change to any instruction that reads it.
+fn replaces(value: Repr, other: Repr) -> bool {
+    let record = |r: Repr| matches!(r.ty(), RECORD..=END_RECORD);
+    value.ty() == other.ty()
+        || record(value) && record(other)
+        || value == Repr::NUMERAL && (other.exact() || other.wraps())
+        || value.wraps() && other == Repr::NAT
+}
+
+/// Writes one function, with others copied into it.
+#[derive(Default)]
+struct Writer {
+    ssa: Ssa,
+    /// Every record that this makes, in order, with its fields.
+    records: Vec<(Val, Args)>,
+    /// What the values of the function being copied are called here.
+    names: Vec<Val>,
+    /// Where the blocks of the function being copied start.
+    starts: Vec<BlockId>,
+}
+
+impl Writer {
+    fn clear(&mut self) {
+        let ssa = &mut self.ssa;
+        ssa.repr.clear();
+        ssa.blocks.clear();
+        ssa.code.clear();
+        ssa.operands.clear();
+        ssa.literals.clear();
+        self.records.clear();
+    }
+
+    /// Write a function as it is.
+    fn whole(&mut self, f: Body<'_>) {
+        self.clear();
+        let ssa = &mut self.ssa;
+        ssa.repr.extend_from_slice(f.repr);
+        ssa.blocks.extend_from_slice(f.blocks);
+        ssa.code.extend_from_slice(f.code);
+        ssa.operands.extend_from_slice(f.operands);
+        ssa.literals.extend_from_slice(f.literals);
+    }
+
+    fn function(&mut self, f: Body<'_>, small: &Bodies, functions: &[Function]) {
+        self.clear();
+        self.names.clear();
+        self.names.resize(f.repr.len(), Val::NONE);
+        let entry = &f.blocks[0];
+        self.start(entry.params().map(|p| f.repr[p.index()]));
+        for p in entry.params() {
+            self.names[p.index()] = p;
+        }
+        let results = self.copy(f, 0, Some(&Calls { small, functions }));
+        self.ssa.blocks.last_mut().unwrap().end = End::Return(results);
+        self.close();
+    }
+
+    /// End the instructions of the current block.
+    fn close(&mut self) {
+        let end = narrow(self.ssa.code.len());
+        if let Some(block) = self.ssa.blocks.last_mut() {
+            block.code.end = end;
+        }
+    }
+
+    /// Start a block with these parameters. Return the first.
+    fn start(&mut self, params: impl Iterator<Item = Repr>) -> Val {
+        self.close();
+        let first = self.ssa.repr.len();
+        self.ssa.repr.extend(params);
+        let code = narrow(self.ssa.code.len());
+        self.ssa.blocks.push(Block {
+            params: narrow(first)..narrow(self.ssa.repr.len()),
+            code: code..code,
+            end: End::Return(Args::default()),
+        });
+        Val::new(first)
+    }
+
+    /// End a block that isn't the last. One without instructions only passes its
+    /// parameters on, so the target can skip it. If a later block can read them,
+    /// a number that nothing uses prevents that.
+    fn end(&mut self, end: End, read: bool) {
+        let block = self.ssa.blocks.last_mut().unwrap();
+        block.end = end;
+        if read && !block.params.is_empty() && block.range().start == self.ssa.code.len() {
+            self.push(Inst::Num(0), Repr::NUMERAL);
+        }
+    }
+
+    fn push(&mut self, inst: Inst, repr: Repr) -> Val {
+        let v = Val::new(self.ssa.repr.len());
+        self.ssa.repr.push(repr);
+        self.ssa.code.push((v, inst));
+        v
+    }
+
+    const fn block(&self) -> BlockId {
+        BlockId::new(self.ssa.blocks.len() - 1)
+    }
+
+    /// Append a function to the current block. Its values are called what `names`
+    /// says from `base`, which has its arguments. Return its results.
+    fn copy(&mut self, f: Body<'_>, base: usize, calls: Option<&Calls<'_>>) -> Args {
+        let first = self.starts.len();
+        let literals = narrow(self.ssa.literals.len());
+        self.ssa.literals.extend_from_slice(f.literals);
+        let mut results = Args::default();
+        for (i, block) in f.blocks.iter().enumerate() {
+            if i != 0 {
+                let new = self.start(block.params().map(|p| f.repr[p.index()]));
+                for (i, p) in block.params().enumerate() {
+                    self.names[base + p.index()] = new + i;
+                }
+            }
+            self.starts.push(self.block());
+            self.code(f, base, literals, &f.code[block.range()], calls);
+            let end = match block.end {
+                End::Return(args) => {
+                    results = self.renamed(f, base, args);
+                    continue;
+                }
+                End::Jump(to, args) => End::Jump(to, self.renamed(f, base, args)),
+                End::Branch(test, yes, no) => End::Branch(self.names[base + test.index()], yes, no),
+            };
+            self.end(end, !block.code.is_empty());
+        }
+        self.targets(first);
+        self.starts.truncate(first);
+        results
+    }
+
+    /// Correct the jumps of a function whose blocks start at `starts[first..]`.
+    /// A block can have become several. The last has its end.
+    fn targets(&mut self, first: usize) {
+        let starts = &self.starts[first..];
+        for next in &starts[1..] {
+            match &mut self.ssa.blocks[next.index() - 1].end {
+                End::Jump(to, _) => *to = starts[to.index()],
+                End::Branch(_, yes, no) => {
+                    *yes = starts[yes.index()];
+                    *no = starts[no.index()];
+                }
+                End::Return(_) => {}
+            }
+        }
+    }
+
+    /// Append the instructions of one block.
+    fn code(
+        &mut self,
+        f: Body<'_>,
+        base: usize,
+        literals: u32,
+        code: &[(Val, Inst)],
+        calls: Option<&Calls<'_>>,
+    ) {
+        let mut code = code.iter();
+        while let Some(&(v, inst)) = code.next() {
+            if let Inst::Call(to, args) = inst
+                && let Some(body) = calls.and_then(|calls| calls.body(to))
+            {
+                let rest = code.as_slice().iter();
+                let more = rest.take_while(|c| matches!(c.1, Inst::Second | Inst::Third));
+                let more = more.count();
+                self.inline(f, body, args, v, more);
+                code = code.as_slice()[more..].iter();
+            } else {
+                self.instruction(f, base, literals, (v, inst));
+            }
+        }
+    }
+
+    fn renamed(&mut self, f: Body<'_>, base: usize, args: Args) -> Args {
+        let names = &self.names[base..];
+        self.ssa
+            .arguments(f.args(args).iter().map(|v| names[v.index()]))
+    }
+
+    /// Copy the body of a function that `f` calls. `v` and the `more` values after
+    /// it are the results.
+    fn inline(&mut self, f: Body<'_>, body: Body<'_>, args: Args, v: Val, more: usize) {
+        let base = self.names.len();
+        self.names.reserve(body.repr.len());
+        for x in f.args(args) {
+            self.names.push(self.names[x.index()]);
+        }
+        self.convert(base, body.repr, args.len());
+        self.names.resize(base + body.repr.len(), Val::NONE);
+        let results = self.copy(body, base, None);
+        self.names.truncate(base);
+        self.names.extend_from_slice(self.ssa.args(results));
+        self.convert(base, &f.repr[v.index()..], more + 1);
+        for i in 0..=more {
+            self.names[v.index() + i] = self.names[base + i];
+        }
+        self.names.truncate(base);
+    }
+
+    /// Give the names from `base` the types in `to`. A value that can't have its
+    /// new type as it is becomes the parameter of another block.
+    fn convert(&mut self, base: usize, to: &[Repr], n: usize) {
+        let repr = &self.ssa.repr;
+        let names = &self.names[base..base + n];
+        let other: Vec<_> = (0..n)
+            .filter(|&i| !replaces(repr[names[i].index()], to[i]))
+            .collect();
+        if other.is_empty() {
+            return;
+        }
+        let args = self.ssa.arguments(other.iter().map(|&i| names[i]));
+        let next = BlockId::new(self.ssa.blocks.len());
+        self.end(End::Jump(next, args), true);
+        let first = self.start(other.iter().map(|&i| to[i]));
+        for (k, &i) in other.iter().enumerate() {
+            self.names[base + i] = first + k;
+        }
+    }
+
+    fn instruction(&mut self, f: Body<'_>, base: usize, literals: u32, (v, inst): (Val, Inst)) {
+        let mut inst = inst;
+        match &mut inst {
+            Inst::Literal(start, end) | Inst::Numeral(start, end) => {
+                *start += literals;
+                *end += literals;
+            }
+            inst => {
+                if let Some(args) = inst.args() {
+                    *args = self.renamed(f, base, *args);
+                } else {
+                    inst.rename(|x| self.names[base + x.index()]);
+                }
+            }
+        }
+        let repr = f.repr[v.index()];
+        let known = self.known(inst, repr);
+        let value = known.unwrap_or_else(|| self.push(inst, repr));
+        if let Inst::Record(args) = inst {
+            self.records.push((value, args));
+        }
+        self.names[base + v.index()] = value;
+    }
+
+    /// A value that already has what an instruction computes.
+    fn known(&self, inst: Inst, repr: Repr) -> Option<Val> {
+        let Inst::Field(base, i) = inst else {
+            return None;
+        };
+        let record = self.records.binary_search_by_key(&base, |r| r.0).ok()?;
+        let &x = self.ssa.args(self.records[record].1).get(wide(i))?;
+        replaces(self.ssa.repr[x.index()], repr).then_some(x)
+    }
+}
+
+/// The functions that the one being written can call.
+struct Calls<'a> {
+    small: &'a Bodies,
+    functions: &'a [Function],
+}
+
+impl<'a> Calls<'a> {
+    /// The body to copy in place of a call, if it's small.
+    fn body(&self, to: FunId) -> Option<Body<'a>> {
+        match self.functions[to.index()].state {
+            State::Small(i) => Some(self.small.get(wide(i))),
+            _ => None,
+        }
+    }
+}

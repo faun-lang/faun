@@ -67,7 +67,12 @@ impl Code {
                 self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);
             }
             Inst::Effect(routine, x) => self.host(routine, value, &[x], [None; 2]),
-            Inst::TakeField(x, i) => self.host(Host::TakeItem, value, &[x], [Some(i), None]),
+            Inst::ReleaseRest(x, taken) => {
+                self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
+            }
+            Inst::TakeField(x, i) => {
+                self.host(Host::TakeItem, value, &[x], [Some(i.into()), None]);
+            }
             Inst::TakeItem(x, i) => self.host(Host::TakeItem, value, &[x, i], [None; 2]),
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.constants(code[index]));
@@ -277,16 +282,15 @@ impl Code {
     /// a register too, unless the argument already lives there.
     fn around(&mut self, callee: Callee, args: &[Val], constants: Constants) -> Mask {
         let mut changed = self.changes(callee);
-        if callee.routine().is_some() {
-            for (i, &x) in args.iter().enumerate() {
-                let to = argument(i, false);
-                if self.homes.loc(x) != to {
-                    changed |= 1 << to.register().unwrap_or(0);
-                }
+        let native = callee.routine().is_none();
+        for (i, &x) in args.iter().enumerate().take(ARGS) {
+            let to = argument(i, native && self.homes.double(x));
+            if self.homes.loc(x) != to {
+                changed |= to.register().map_or(0, |r| 1 << r);
             }
-            for i in 0..constants.iter().flatten().count() {
-                changed |= 1 << REGS[args.len() + i];
-            }
+        }
+        for i in 0..constants.iter().flatten().count() {
+            changed |= 1 << REGS[args.len() + i];
         }
         self.saved(changed)
     }
@@ -457,7 +461,8 @@ impl Code {
         }
         // The result has its register from here on.
         let result = to.register().map_or(0, |r| 1 << r);
-        let saved = self.saved(PRIMITIVE) & !result;
+        // Callers needn't know about a path that is rarely taken.
+        let saved = self.saved(0) | PRIMITIVE & !result;
         self.slow.push(Slow {
             callee: routine.into(),
             operands,
