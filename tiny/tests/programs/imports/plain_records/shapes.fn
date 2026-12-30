@@ -1,0 +1,12 @@
+export {plain, shape, shown, start}
+
+Shape = {count: Nat, delta: Int}
+
+plain(n) -> {count: n, delta: List.repeat(5, n).sum() - 64}
+
+shape(n) -> {count: n, delta: List.repeat(5, n).sum() - 64}
+
+start = {count: 0, delta: 0}
+
+shown : Shape -> Str
+shown(s) -> "${s.delta}"

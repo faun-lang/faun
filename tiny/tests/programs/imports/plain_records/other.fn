@@ -1,0 +1,9 @@
+export {bare, needed}
+import shapes {shown}
+
+bare(n) -> (
+  s = {count: 1, delta: List.repeat(5, n).sum() - 64}
+  s.delta
+)
+
+needed(n) -> shown({count: 1, delta: List.repeat(5, n).sum() - 64})

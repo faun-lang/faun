@@ -3,7 +3,7 @@ use crate::{
     Diagnostic, Emitter, Target,
     check::{ERRORS, RECORD, Ty},
     front::{self, Retry},
-    index::{Index, Prelude, index},
+    index::{Index, Prelude, SharedRecords, index},
     infer::{self, Signatures},
     reach::Reach,
     standard::{EXPORTS, HOST_FIELDS, Library, module},
@@ -177,7 +177,7 @@ impl<'a> Package<'a> {
         let mut emitter = begin();
         let (result, retry) = check(&files, &mut emitter);
         let missing = result.is_err() && self.fields() != self.library;
-        if missing || !retry.mixed && !retry.errors {
+        if missing || !self.mixed(&files[first..], &retry)? && !retry.errors {
             self.check_unused(&files[first..], &result?)?;
             return Ok(emitter);
         }
@@ -188,7 +188,7 @@ impl<'a> Package<'a> {
         sign(&mut files, first, &all);
         let mut emitter = begin();
         let (retried, retry) = check(&files, &mut emitter);
-        if retried.is_ok() && retry.mixed {
+        if retried.is_ok() && self.mixed(&files[first..], &retry)? {
             return Err("two calls of a function need numbers of different types".into());
         }
         // The first error is about the program as it was written.
@@ -197,6 +197,15 @@ impl<'a> Package<'a> {
         }
         self.check_unused(&files[first..], &retried?)?;
         Ok(emitter)
+    }
+
+    /// Whether some number has the wrong type: calls share it, or its record isn't the
+    /// declared one that the front end took from the names of the fields.
+    fn mixed(&self, files: &[Index<'_>], retry: &Retry) -> Result<bool> {
+        if retry.mixed || retry.guesses.is_empty() {
+            return Ok(retry.mixed);
+        }
+        self.infer(files, |files| Ok(infer::differs(files, &retry.guesses)))
     }
 
     /// Check the definitions that have no signature and that nothing uses. `heads`
@@ -688,31 +697,46 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         rest[0].adopt(&before[from], name, local);
     }
     // The same fields are the same type in every file, and in the library.
-    let shares = files.len() > 1;
     let mut records = files[0].prelude.records.clone();
-    if shares {
+    if files.len() > 1 {
         records.extend(files.iter().flat_map(Index::shared_records));
     }
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
     let all = library.iter().chain(&*files);
     all.for_each(|file| file.share_sets(&mut tags));
     for (id, def, text, limited) in &signatures.all {
-        let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
-        let file = &mut files[*id];
-        std::mem::swap(&mut file.prelude.records, &mut records);
-        file.prelude.tags = tags;
-        file.sign_inferred(*def, (text, *limited), limit);
-        tags = std::mem::take(&mut file.prelude.tags);
-        file.share_errors(&mut tags);
-        std::mem::swap(&mut file.prelude.records, &mut records);
-        if shares {
-            records.extend(file.shared_records());
-        }
+        with_records(files, *id, &mut records, |file, limit| {
+            file.prelude.tags = std::mem::take(&mut tags);
+            file.sign_inferred(*def, (text, *limited), limit);
+            tags = std::mem::take(&mut file.prelude.tags);
+            file.share_errors(&mut tags);
+        });
     }
     tags.add_written(library.iter().chain(&*files));
     library[0].declare_errors(tags);
     for (id, at, text) in &signatures.empties {
-        files[*id].sign_empty(*at, text);
+        with_records(files, *id, &mut records, |file, limit| {
+            file.sign_empty(*at, text, limit);
+        });
+    }
+}
+
+/// Add types to a file that knows the records of the others. Also pass on where the
+/// records of the next file start.
+fn with_records<'a>(
+    files: &mut [Index<'a>],
+    id: usize,
+    records: &mut SharedRecords<'a>,
+    sign: impl FnOnce(&mut Index<'a>, Ty),
+) {
+    let shares = files.len() > 1;
+    let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
+    let file = &mut files[id];
+    std::mem::swap(&mut file.prelude.records, records);
+    sign(file, limit);
+    std::mem::swap(&mut file.prelude.records, records);
+    if shares {
+        records.extend(file.shared_records());
     }
 }
 

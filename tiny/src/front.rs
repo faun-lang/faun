@@ -198,6 +198,9 @@ struct Front<'a, 's> {
     frame: Frame<'a>,
     /// The types of the numbers that calls of one instance share.
     shared: Vec<Ty>,
+    /// The records that got a declared type from the names of their fields: the first
+    /// definition of the file, the place in it, and the type.
+    guesses: Vec<((usize, u32), Ty)>,
     inputs: Vec<Val>,
     spill: Vec<Arg>,
     /// Fields that are already read on every path to this point.
@@ -277,8 +280,10 @@ struct Layouts<'a> {
 }
 
 /// Why to check a program again, with the types of all its functions.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Retry {
+    /// Records whose types inference has to confirm.
+    pub(super) guesses: Vec<(usize, u32)>,
     /// Whether calls with numbers of different types share a function, or the program
     /// has an error.
     pub(super) mixed: bool,
@@ -307,6 +312,7 @@ pub(super) fn check(
     let valued = p.valued;
     if p.resolve_fields().and_then(|()| p.run(entry)).is_none() {
         let retry = Retry {
+            guesses: vec![],
             mixed: true,
             errors: p.valued != valued,
         };
@@ -324,8 +330,11 @@ pub(super) fn check(
     }
     // A number that nothing decides is a natural.
     let shared = std::mem::take(&mut p.shared);
+    let mut guesses = std::mem::take(&mut p.guesses);
+    guesses.retain(|g| p.types.unsure || Types::is_open(p.types.root(g.1)));
     let mut types = shared.into_iter().map(|t| p.types.root(t));
     let retry = Retry {
+        guesses: guesses.into_iter().map(|g| g.0).collect(),
         mixed: types.any(|t| t <= LAST && t != NAT),
         errors: p.valued != valued,
     };
@@ -353,6 +362,7 @@ impl<'a, 's> Front<'a, 's> {
             sources: files.len(),
             frame: Frame::new(super::modules::entry(files), 0, 0, 0, 0),
             shared: vec![],
+            guesses: vec![],
             inputs: vec![],
             spill: vec![],
             known: vec![],

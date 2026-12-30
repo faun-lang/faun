@@ -263,7 +263,7 @@ keep : a -> a where a.add : a -> a
 keep(x) -> x
 main!(h) -> h.exit!(keep(3))
 
-# error: an anonymous record has no order
+# error: a record has no order
 main!(h) -> (
   a = {before: 2, after: 1}
   b = {after: 2, before: 1}
@@ -288,3 +288,10 @@ Point : {x: Nat, y: Nat}.(
 
 x_of(v) -> v.x
 main!(h) -> h.exit!(U8.wrap(x_of(Point.of(1, 2))))
+
+# error: two calls of a function need numbers of different types
+Shape = {count: Nat, delta: Int}
+make(n) -> {count: n, delta: List.repeat(5, n).sum() - 64}
+delta_of : Shape -> Int
+delta_of(shape) -> shape.delta
+main!(h) -> h.exit!(U8.wrap(delta_of(make(3))) + U8.wrap(make(3).delta))

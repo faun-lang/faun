@@ -214,6 +214,9 @@ pub(super) struct Types {
     /// Taken while matching one signature, so nested callbacks get their own bindings.
     pub(super) substitutions: Vec<Option<Ty>>,
     pending: Vec<(Ty, Need)>,
+    /// Whether a type such as `Map(Str, Shape)` has a guess for an argument. Another
+    /// record that is the same as the argument can then look like it needs a `Shape`.
+    pub(super) unsure: bool,
     pub(super) error: Option<String>,
     /// How many words an item takes in a list of each declared record, or 0
     /// for a pointer. Empty if every record is behind one.
@@ -368,6 +371,10 @@ impl Types {
         });
         parent
     }
+    /// A declared record that nothing needs yet. It becomes `t` once something does.
+    pub(super) fn guess(&mut self, t: Ty) -> Ty {
+        self.open_type(t, vec![])
+    }
     pub(super) const fn is_open(root: Ty) -> bool {
         root >= OPEN
     }
@@ -387,6 +394,9 @@ impl Types {
         let layout = self.opened[i].layout;
         if layout == LIST {
             return self.list_layout(root);
+        }
+        if self.opened[i].args.is_empty() {
+            return layout;
         }
         if let Some(t) = self.applied(root) {
             self.opened[i].parent = t;
@@ -463,12 +473,16 @@ impl Types {
     fn applied(&mut self, root: Ty) -> Option<Ty> {
         let i = entry(root);
         let mut args = Vec::with_capacity(self.opened[i].args.len());
+        let mut guessed = false;
         for j in 0..self.opened[i].args.len() {
             let t = self.layout(self.opened[i].args[j]);
-            let open = self.root(self.opened[i].args[j]) >= LISTS;
+            let root = self.root(self.opened[i].args[j]);
+            let open = root >= LISTS;
+            guessed |= root >= OPEN && t < ERRORS;
             (t <= LAST && !open && !self.is_generic(t)).then_some(())?;
             args.push(t);
         }
+        self.unsure |= guessed;
         self.closed(self.opened[i].layout, args)
     }
     fn closed(&mut self, layout: Ty, args: Vec<Ty>) -> Option<Ty> {
@@ -502,6 +516,20 @@ impl Types {
         let t = self.open_type(template, args);
         self.layout(t);
         Some(self.root(t))
+    }
+    /// Whether a type is an integer besides `Nat`, or holds some in lists or tuples.
+    pub(super) fn has_integer(&mut self, t: Ty) -> bool {
+        self.any_part(t, &|_, t| integer(t) && t != NAT)
+    }
+    /// Whether a type is a number or an item of any type, or holds one.
+    pub(super) fn open_number(&mut self, t: Ty) -> bool {
+        self.any_part(t, &|_, t| t == NUM || variable(t))
+    }
+    /// Whether a type is a guess, or holds one.
+    pub(super) fn has_guess(&mut self, t: Ty) -> bool {
+        self.any_part(t, &|types, t| {
+            t >= OPEN && types.opened[entry(t)].args.is_empty()
+        })
     }
     /// Whether an argument of a type is a number of any type, or isn't known.
     pub(super) fn unsettled(&mut self, t: Ty) -> bool {
@@ -564,17 +592,21 @@ impl Types {
     }
     /// Whether `t` has `part` as the value of a result, a member or an item.
     pub(super) fn mentions(&mut self, t: Ty, part: Ty) -> bool {
+        self.any_part(t, &|_, t| t == part)
+    }
+    /// Whether a type passes a test, or the value of a result, a member or an item does.
+    fn any_part(&mut self, t: Ty, test: &impl Fn(&Self, Ty) -> bool) -> bool {
         let t = self.root(t);
-        if t == part {
+        if test(self, t) {
             return true;
         }
         if let Some(inner) = payload(t).or_else(|| self.item(t)) {
-            return self.mentions(inner, part);
+            return self.any_part(inner, test);
         }
         let template = self.template(t);
         (0..self.parameters(template)).any(|i| {
             let given = self.given(t, i);
-            given.is_some_and(|given| given != t && self.mentions(given, part))
+            given.is_some_and(|given| given != t && self.any_part(given, test))
         })
     }
 
@@ -621,7 +653,8 @@ impl Types {
             self.unify(item, own)?;
             return Some(self.root(low));
         }
-        if self.template(low) != layout || low == layout {
+        let guess = self.opened[i].args.is_empty();
+        if self.template(low) != layout || low == layout && !guess {
             return self.fail("expected another type");
         }
         self.opened[i].parent = low;

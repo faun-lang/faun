@@ -448,6 +448,16 @@ impl<'a> Writer<'_, 'a> {
         Some(())
     }
 
+    /// Whether a function takes records of several types, and one of them is declared.
+    /// Without a signature, the code generator reads the function once for each type.
+    fn splits(&self, t: T) -> bool {
+        let terms = &self.infer.terms;
+        let mut varied = false;
+        terms.variables(t, &mut |_, _, _| varied = true);
+        let mut declared = self.infer.files.iter().flat_map(|f| &f.records);
+        varied && declared.any(|d| terms.has_row(d.1, t, |_, _, _| true))
+    }
+
     fn record(&mut self, t: T) -> Option<()> {
         let (fields, rest) = self.infer.terms.row(t);
         if rest != Terms::CLOSED {
@@ -459,6 +469,9 @@ impl<'a> Writer<'_, 'a> {
         {
             self.text.push_str(&name);
             return Some(());
+        }
+        if !self.message && !self.decided && self.splits(t) {
+            return None;
         }
         self.text.push('{');
         for (i, (name, types)) in fields.iter().enumerate() {

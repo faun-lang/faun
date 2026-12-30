@@ -323,15 +323,10 @@ impl<'a> Front<'a, '_> {
         let pairs = Pairs { a, b, u };
         if matches!(t, RECORD..=END_RECORD) {
             let template = self.types.template(t);
-            if derived == Derived::Compare && self.named_shape(t).is_some() {
-                return self.types.fail("an anonymous record has no order");
-            }
-            if derived == Derived::Compare
-                && self.declared_type(template).is_some_and(|m| !m.ordered)
-            {
-                return self.types.fail("this type has no compare method");
-            }
             let all: Vec<_> = self.constructors(template).collect();
+            if derived == Derived::Compare {
+                self.ordered(t, all.is_empty())?;
+            }
             if all.is_empty() {
                 let fields = self.fields(t)?.iter().enumerate();
                 let fields: Vec<_> = fields.map(|(i, f)| (i, f.1)).collect();
@@ -340,6 +335,19 @@ impl<'a> Front<'a, '_> {
             return self.derive_cases(derived, pairs, t, &all);
         }
         self.derive_list(derived, (a, t), (b, u))
+    }
+
+    /// Fail if values of a type have no order. A `plain` record has a declaration, but
+    /// no type of its own.
+    fn ordered(&mut self, t: Ty, plain: bool) -> Option<()> {
+        let template = self.types.template(t);
+        if self.declared_type(template).is_some_and(|m| !m.ordered) {
+            return self.types.fail("this type has no compare method");
+        }
+        if plain || self.named_shape(t).is_some() {
+            return self.types.fail("a record has no order");
+        }
+        Some(())
     }
 
     fn derive_result(&mut self, derived: Derived, a: Value, b: Value) -> Option<Value> {

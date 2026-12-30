@@ -149,7 +149,7 @@ pub(crate) struct Prelude<'a> {
     /// The name of each constructor, its type and the name in its declaration.
     pub(crate) constructors: Vec<(&'a str, Ty, &'a str)>,
     /// Records of the files before this one. The same fields are the same type.
-    pub(crate) records: Vec<(Ty, Vec<(&'a str, Ty)>)>,
+    pub(crate) records: SharedRecords<'a>,
     /// Imported types whose file keeps their constructors to itself.
     pub(crate) sealed: Vec<Ty>,
     pub(crate) host: Option<&'a str>,
@@ -247,6 +247,9 @@ impl<'a> Prelude<'a> {
             || self.constructors.iter().any(|c| c.0 == name)
     }
 }
+
+/// Records that several files use, each with its fields.
+pub(crate) type SharedRecords<'a> = Vec<(Ty, Vec<(&'a str, Ty)>)>;
 
 pub(crate) const SCHEMA: Ty = 1 << 31;
 
@@ -1720,7 +1723,7 @@ impl<'a> Index<'a> {
     }
 
     /// Give an empty value the type that inference found.
-    pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str) {
+    pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str, limit: Ty) {
         let mut def = Def::new(0, 0, 0);
         let Ok(module) = faun_syntax::parse(text) else {
             return;
@@ -1734,10 +1737,13 @@ impl<'a> Index<'a> {
             callbacks: vec![],
             functions: vec![],
         };
+        let records = self.records.len();
         let source = std::mem::replace(&mut self.source, text);
         let signed = self.sign(&mut def, &mut batch, sig);
         self.source = source;
-        if signed.is_ok() && def.signature != u32::MAX {
+        if self.record_base + narrow(self.records.len()) > limit {
+            self.records.truncate(records);
+        } else if signed.is_ok() && def.signature != u32::MAX {
             self.empties.insert(at, def);
         }
     }
@@ -1778,7 +1784,7 @@ impl<'a> Index<'a> {
     }
 
     /// The records that are the same type in another file with the same fields.
-    pub(crate) fn shared_records(&self) -> Vec<(Ty, Vec<(&'a str, Ty)>)> {
+    pub(crate) fn shared_records(&self) -> SharedRecords<'a> {
         let plain = |fields: &[(&str, Ty)]| fields.iter().all(|f| !f.0.is_empty() && f.1 < SCHEMA);
         let records = self.layouts().filter(|l| plain(l.1));
         records.map(|(t, fields)| (t, fields.to_vec())).collect()
@@ -1942,12 +1948,8 @@ impl<'a> Index<'a> {
 
     /// The definition and the type that come after this file's. Inferred signatures
     /// can have records that the file doesn't name.
-    pub(crate) fn end(&self) -> (usize, Ty) {
-        let room = if !self.library && self.lacks_signature() {
-            32
-        } else {
-            0
-        };
+    pub(crate) const fn end(&self) -> (usize, Ty) {
+        let room = if self.library { 0 } else { 32 };
         let types = self.record_base + narrow(self.records.len()) + room;
         (self.base + self.defs.len(), types)
     }
