@@ -1,0 +1,15 @@
+row : Nat -> Result(List(Nat), [Empty])
+row(0) -> Error(Empty)
+row(n) -> Ok([n, n])
+
+total : List(Nat) -> Result(Nat, [Empty])
+total(ns) -> (
+  rows = ns.try_map(row)?
+  Ok(rows.flatten().sum())
+)
+
+main!(host) -> (
+  host.println!("${total([1, 2])}")
+  host.println!("${total([1, 0])}")
+  host.exit!(0)
+)

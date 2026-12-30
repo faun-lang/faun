@@ -322,6 +322,11 @@ impl Program {
     #[expect(clippy::too_many_lines, reason = "Each instruction has one arm.")]
     fn fits(&self, f: &Ssa, v: Val, inst: Inst) -> bool {
         let is = |x: Val, t: Ty| fits(f.ty(x), t);
+        // After `?`, a list still has the representation of the successful result.
+        let element = |x| {
+            let t = f.ty(x);
+            item(payload(t).unwrap_or(t))
+        };
         match inst {
             // An error is negative in the first word. Any second word is an unused 0.
             // A value that can be an error has another type, so `inline` can read
@@ -351,7 +356,7 @@ impl Program {
             }
             Inst::Store(to, at, x, _) | Inst::Replace(to, at, x, _) => {
                 // Slot -1 is the length. A record's fields have their own types.
-                let fits = match item(f.ty(to)) {
+                let fits = match element(to) {
                     _ if f.number(at, -1) => is(x, INDEX),
                     None => record(f.ty(to)) || packed(f.ty(to)),
                     Some(t) => is(x, t),
@@ -369,7 +374,7 @@ impl Program {
             }
             Inst::TakeItem(x, at) => {
                 is(at, INDEX)
-                    && item(payload(f.ty(x)).unwrap_or_else(|| f.ty(x))).is_some_and(|t| is(v, t))
+                    && element(x).is_some_and(|t| is(v, t))
                     && (record(f.ty(v)) || list(f.ty(v)))
             }
             Inst::Binary(op, a, b) => match op {
@@ -398,7 +403,7 @@ impl Program {
                 let (params, result) = routine.signature();
                 let expected = |t| match t {
                     LIST => f.ty(v),
-                    ITEM => item(f.ty(v)).unwrap_or(ANY),
+                    ITEM => element(v).unwrap_or(ANY),
                     t => t,
                 };
                 let args = f.args(args);
@@ -411,7 +416,7 @@ impl Program {
                         let t = f.ty(args[0]);
                         crate::check::word_equality(payload(t).unwrap_or(t)) && is(args[1], t)
                     }
-                    Host::Flatten => item(f.ty(args[0])).is_some_and(|t| is(v, t)),
+                    Host::Flatten => element(args[0]).is_some_and(|t| is(v, t)),
                     _ => true,
                 };
                 related
