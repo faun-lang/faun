@@ -1229,8 +1229,10 @@ impl<'a> Front<'a, '_> {
     fn method_argument(&mut self) -> Option<DefId> {
         let f = &self.frame;
         let start = f.at;
-        let kinds = [1, 2, 3].map(|i| f.tokens[start + i].kind);
-        if !matches!(kinds, [Dot, Ident, Comma | RParen]) {
+        let kinds = f.tokens[start + 1..].iter().map(|t| t.kind);
+        if !kinds.take(2).eq([Dot, Ident])
+            || !matches!(f.tokens.get(start + 3)?.kind, Comma | RParen)
+        {
             return None;
         }
         let own = f.file.scalar(f.tokens[start].text(f.file.source));

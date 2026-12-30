@@ -1,0 +1,5 @@
+main!(host) -> (
+  host.entropy.bytes!(100000) is Ok(bytes) else return host.exit!(1)
+  host.println!("${bytes.size()} ${bytes.contains(7)}")
+  host.exit!(0)
+)

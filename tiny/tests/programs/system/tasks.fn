@@ -1,0 +1,25 @@
+import faun.host {both!, first!, Host}
+
+serve! : (Host, Nat) => Result({}, [Full])
+serve!(host, n) -> if n > 5 then Error(Full) else (
+  host.println!("served ${n}")
+  Ok({})
+)
+
+wait! : Host => Result({}, [Stopped, Other(Nat)])
+wait!(host) -> (
+  _ = host.monotonic_clock.sleep!(Duration.of_milliseconds(30))
+  Error(Other(3))
+)
+
+main!(host) -> (
+  [1, 9].each!(|n| (
+    a = first!(|_| wait!(host), |_| serve!(host, n))
+    b = first!(|_| serve!(host, n), |_| wait!(host))
+    host.println!("${a} ${b}")
+  ))
+  both = both!(|_| Ok(1), |_| Ok("two"))
+  failed = both!(|_| Ok(1), |_| wait!(host))
+  host.println!("${both} ${failed}")
+  host.exit!(0)
+)

@@ -1,0 +1,13 @@
+head : (Str, Nat) -> Result(Nat, [Inc, Long, Mal])
+head(s, n) -> (
+  end = Nat.from_str(s).set_error(if n < 3 then Inc else Long)?
+  if end == 5 then Error(Mal) else Ok(end)
+)
+main!(host) -> (
+  ["1", "5", "x"].each!(|s| List.range(5).each!(|n| host.println!(head(s, n) is (
+    Ok(m) then "${m}"
+    Error(Inc) then "inc"
+    Error(e) then "${e}"
+  ))))
+  host.exit!(0)
+)

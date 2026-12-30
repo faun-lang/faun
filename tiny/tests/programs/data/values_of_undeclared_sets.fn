@@ -1,0 +1,18 @@
+Q = {id: Nat, amount: Nat}
+Fill(o) = [Full(o), Partial(o)]
+some : (List(o), Nat) -> (List([Full(o), Partial(o)]), Nat)
+some(xs, n) -> (
+  xs.with_index().map(|(i, x)| if i < n then Full(x) else Partial(x)),
+  n + 1,
+)
+made : [Full(Q), Partial(Q)] -> Q
+made(Full(q) | Partial(q)) -> q
+main!(host) -> (
+  (fills, m) = some([{id: 1, amount: 5}, {id: 2, amount: 6}], 1)
+  x = fills.fold(0, |total, fill| (
+    q = made(fill)
+    total * 31 + q.id + q.amount
+  ))
+  host.println!("${x} ${m}")
+  host.exit!(0)
+)

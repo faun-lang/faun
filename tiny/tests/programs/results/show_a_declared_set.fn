@@ -1,0 +1,7 @@
+Problem = [Slow, Bad(Nat)]
+one : Nat -> Result(Nat, Problem)
+one(n) -> if n == 3 then Error(Bad(n)) else Ok(n)
+main!(host) -> (
+  host.println!("${one(3)}")
+  host.exit!(0)
+)

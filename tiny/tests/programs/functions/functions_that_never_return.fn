@@ -1,0 +1,17 @@
+end! : U8 => []
+end!(status) -> end!(status)
+un : List(s) -> s
+un(x) -> x is (
+  [a, *_] then a
+  [] then un(x)
+)
+pick! : List(s) => (s, Nat)
+pick!(n) -> n is (
+  [_, *_] then (un(n), 5)
+  _ then end!(251)
+)
+main!(host) -> (
+  (a, b) = pick!([3, 4])
+  host.println!("${a} ${b}")
+  host.exit!(0)
+)

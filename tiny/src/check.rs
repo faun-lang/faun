@@ -577,6 +577,7 @@ impl Types {
             given.is_some_and(|given| given != t && self.mentions(given, part))
         })
     }
+
     /// Numerals that decide an argument of a generic type are naturals.
     pub(super) fn fix(&mut self, t: Ty) -> Option<Ty> {
         let root = self.root(t);
@@ -661,6 +662,13 @@ impl Types {
         Some(self.vars[i].parent)
     }
 
+    fn bind_open(&mut self, t: Ty, var: Ty) -> Option<Ty> {
+        if self.mentions(t, var) {
+            return self.fail("a type can't contain itself");
+        }
+        self.bind(t, var)
+    }
+
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
         if a == b {
             return Some(());
@@ -675,7 +683,7 @@ impl Types {
         self.fail(match high {
             _ if low == high => return Some(low),
             FIRST..OPEN => return self.bind(low, high),
-            OPEN.. if variable(low) => return self.bind(high, low),
+            OPEN.. if variable(low) => return self.bind_open(high, low),
             _ if low == NOTHING => return Some(high),
             OPEN.. => return self.unify_open(low, high),
             NUM if integer(low) => return Some(low),

@@ -1,0 +1,10 @@
+
+pair(n) -> n is (
+  0 then {least: 0, most: Error(Unbounded)}
+  _ then {least: 0, most: Ok(1)}
+)
+main!(host) -> (
+  a = pair(0)
+  host.println!("${pair(0)} ${pair(1)}")
+  host.exit!(0)
+)

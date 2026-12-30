@@ -1,0 +1,9 @@
+g : (Nat, Nat) -> Nat
+g(a, b) -> (a, b) is (
+  (0, _) | (_, 5) then 0
+  (n, code) then code + n
+)
+main!(h) -> (
+  h.println!("${g(1, 1)} ${g(0, 5)} ${g(6, 5)} ${g(0, 7)}")
+  h.exit!(0)
+)

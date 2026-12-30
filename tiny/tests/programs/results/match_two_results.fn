@@ -1,0 +1,21 @@
+q : Nat -> Result(Nat, [Q(Nat), Missing])
+q(n) -> if n > 2 then Error(Q(1)) else Ok(1)
+c : Nat -> Result(Nat, [Late])
+c(n) -> if n > 3 then Error(Late) else Ok(n)
+two : Nat -> (Result(Nat, [Late]), Result(Nat, [Late]))
+two(n) -> (c(n), c(n + 2))
+P = (Result(Nat, [Late]), Result(Nat, [Late]))
+show : P -> Str
+show((Ok(a), Ok(b))) -> "both ${a} ${b}"
+show((Ok(a), _)) -> "one ${a}"
+show(_) -> "none"
+main!(host) -> (
+  (x, y) = two(3)
+  z = two(1)
+  host.println!("${x} ${y} ${z} ${q(1)} ${q(4)}")
+  host.println!(show(z))
+  host.println!(show(two(3)))
+  host.println!(show((c(7), c(8))))
+  host.println!(show((c(1), c(8))))
+  host.exit!(0)
+)

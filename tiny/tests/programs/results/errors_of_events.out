@@ -1,0 +1,7 @@
+> no arguments
+acc 1 Error(Cancelled) x
+sent 2 Error(Cancelled) y
+acc 1 Error(Closed) x
+sent 2 Error(Closed) y
+acc 1 Error(Busy) x
+sent 2 Error(Cancelled) y

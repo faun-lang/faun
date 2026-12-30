@@ -1,0 +1,22 @@
+E1(c) : [Rec(Nat, Result({from: Nat, b: Str}, [TooLong, Other(Nat)]), c), El(c)]
+Nx(c) : [Fired(Nat, E1(c)), Empty(Nat)]
+g : Nat -> Nx({})
+g(n) -> n is (
+  0 then Fired(1, Rec(1, Ok({from: 4, b: "x"}), {}))
+  1 then Fired(1, Rec(1, Error(TooLong), {}))
+  2 then Fired(1, Rec(1, Error(Other(5)), {}))
+  3 then Fired(1, El({}))
+  _ then Empty(8)
+)
+main!(host) -> (
+  List.range(5).each!(|n| (
+    t = g(n) is (
+      Fired(next, Rec(_, Ok({from, b}), _)) then "${next} ${from} ${b}"
+      Fired(next, Rec(_, Error(TooLong), _)) then "long ${next}"
+      Fired(next, Rec(_, Error(_), _)) then "err ${next}"
+      (Fired(next, _) | Empty(next)) then "n ${next}"
+    )
+    host.println!(t)
+  ))
+  host.exit!(0)
+)

@@ -1,0 +1,23 @@
+S(o) = {ops: List(Result(o, [Missing])), n: Nat}
+Step(o) = [Give(o, Nat), Next(Nat)]
+taken_out : (S(o), Nat) -> (Result(o, [Missing]), S(o))
+taken_out(state, at) -> (
+  (operation, ops) = state.ops.replace(at, Error(Missing))
+  (operation, {ops, *state})
+)
+given : (S(o), Nat) -> Step(o)
+given(state, at) -> (
+  (operation, next) = taken_out(state, at)
+  operation is (
+    Ok(started) then Give(started, next.n)
+    Error(_) then Next(next.ops.size())
+  )
+)
+main!(host) -> (
+  s = {ops: [Ok("a"), Error(Missing), Ok("c")], n: 7}
+  [0, 1, 2].each!(|i| host.println!(given(s, i) is (
+    Give(x, n) then "give ${x} ${n}"
+    Next(n) then "next ${n}"
+  )))
+  host.exit!(0)
+)

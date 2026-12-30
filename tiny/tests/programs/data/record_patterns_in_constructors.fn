@@ -1,0 +1,24 @@
+Plan : [
+  Whole,
+  Numbered(Nat, Plan),
+  Both({middle: Nat, before: Plan, after: Plan}),
+]
+M = {start: Nat, end: Nat}
+divided : (Plan, M, List(Result(M, [Missing]))) -> List(Result(M, [Missing]))
+divided(Whole, _, found) -> found
+divided(Numbered(number, plan), whole, found) ->
+  divided(plan, whole, found.set(number, Ok(whole)))
+divided(Both({middle: place, before, after}), {start, end}, found) -> (
+  middle = place is (
+    3 then start + 1
+    n then n
+  )
+  found = divided(before, {start, end: middle}, found)
+  divided(after, {start: middle, end}, found)
+)
+main!(host) -> (
+  p = Both({middle: 3, before: Numbered(0, Whole), after: Numbered(1, Whole)})
+  x = divided(p, {start: 0, end: 9}, List.repeat(Error(Missing), 3))
+  host.println!("${x}")
+  host.exit!(0)
+)

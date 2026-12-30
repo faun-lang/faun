@@ -1,0 +1,6 @@
+> no arguments
+served 1
+served 1
+Ok({}) Ok({})
+Error(Full) Error(Full)
+Ok((1, "two")) Error(Other(3))

@@ -1,0 +1,2 @@
+> no arguments
+[Ok({end: 1, start: 0}), Ok({end: 9, start: 1}), Error(Missing)]

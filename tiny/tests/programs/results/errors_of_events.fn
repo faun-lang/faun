@@ -1,0 +1,28 @@
+Cause = [TimedOut, Closed, Busy]
+Op(c) = [Accepting(Nat, c), Sending(Nat, c)]
+Event(c) : [
+  Accepted(Nat, Result(Nat, [Full, Cancelled, Closed, Busy, Other(Nat)]), c),
+  Sent(Nat, Result({}, [Reset, Cancelled, Closed, Other(Nat)]), c),
+]
+ended : (Op(c), Cause) -> Event(c)
+ended(Accepting(l, value), cause) -> Accepted(l, cause is (
+    TimedOut then Error(Cancelled)
+    Closed then Error(Closed)
+    Busy then Error(Busy)
+  ), value)
+ended(Sending(l, value), cause) -> Sent(l, cause is (
+    TimedOut | Busy then Error(Cancelled)
+    Closed then Error(Closed)
+  ), value)
+show : Event(Str) -> Str
+show(e) -> e is (
+  Accepted(l, r, v) then "acc ${l} ${r} ${v}"
+  Sent(l, r, v) then "sent ${l} ${r} ${v}"
+)
+main!(host) -> (
+  [TimedOut, Closed, Busy].each!(|c| (
+    host.println!(show(ended(Accepting(1, "x"), c)))
+    host.println!(show(ended(Sending(2, "y"), c)))
+  ))
+  host.exit!(0)
+)

@@ -1,0 +1,14 @@
+Flags = [Absent, Found(Bool)]
+Values = [Absent, Found(Str)]
+Both = {flags: Flags, values: Values}
+flag : Flags -> Bool
+flag(found) -> found == Absent
+text : Both -> Str
+text({flags, values}) -> "${flags} ${values}"
+main!(h) -> (
+  h.println!("${flag(Found(True))} ${flag(Absent)}")
+  a = text({flags: Found(False), values: Absent})
+  b = text({values: Found("x"), flags: Found(True)})
+  h.println!("${a} ${b}")
+  h.exit!(0)
+)

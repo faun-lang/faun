@@ -1,0 +1,19 @@
+R = {a: Nat, r: Result(Nat, [Bad(Nat), Late])}
+f : Nat -> R
+f(n) -> n is (
+  0 then {a: 0, r: Error(Late)}
+  1 then {a: 1, r: Error(Bad(3))}
+  _ then {a: 2, r: Ok(1)}
+)
+g : Nat -> Result(R, [Late])
+g(n) -> n is (
+  0 then Ok({a: 0, r: Error(Late)})
+  1 then Ok({a: 1, r: Error(Bad(3))})
+  2 then Ok({a: 2, r: Ok(1)})
+  _ then Error(Late)
+)
+main!(host) -> (
+  host.println!("${f(0)} ${f(1)} ${f(2)}")
+  host.println!("${g(0)} ${g(1)} ${g(2)} ${g(3)}")
+  host.exit!(0)
+)

@@ -1,0 +1,36 @@
+Sock : [Vac, Str1(Nat)].(
+  accept! : (Sock, Nat) => Result(Sock, [WouldWait, TooMany, Stopped, Other(Nat)])
+  accept!(Str1(k), n) -> n is (0 then Ok(Str1(k))  1 then Error(TooMany)  2 then Error(WouldWait)  _ then Error(Other(n)))
+  accept!(_, _) -> Error(Other(9))
+)
+Id(s) : [Id(Nat)]
+Ev(c) : [Accepted(Nat, Result(Id(Str), [TooMany, Cancelled, Stopped, Other(Nat)]), c)]
+Nx(c) = [Fired(Nat, Ev(c)), Waited(Nat)]
+own! : (Nat, Result(Sock, e)) => (Nat, Result(Id(s), e))
+own!(p, Error(error)) -> (p, Error(error))
+own!(p, Ok(_)) -> (p + 1, Ok(Id(p)))
+performed! : (Nat, Nat, Sock, c) => Nx(c)
+performed!(p, n, sock, value) -> (
+  accepted = sock.accept!(n)
+  accepted is (
+    Ok(stream) then (
+      (owning, id) = own!(p, Ok(stream))
+      Fired(owning, Accepted(3, id, value))
+    )
+    Error(WouldWait) then Waited(p)
+    Error(TooMany) then Fired(p, Accepted(3, Error(TooMany), value))
+    Error(Stopped) then Fired(p, Accepted(3, Error(Stopped), value))
+    Error(Other(code)) then Fired(p, Accepted(3, Error(Other(code)), value))
+  )
+)
+main!(host) -> (
+  [0, 1, 2, 3].each!(|n| (
+    t = performed!(5, n, Str1(6), "v") is (
+      Fired(q, Accepted(a, Ok(Id(b)), v)) then "ok ${q} ${a} ${b} ${v}"
+      Fired(_, Accepted(_, Error(e), v)) then "err ${e} ${v}"
+      Waited(q) then "wait ${q}"
+    )
+    host.println!(t)
+  ))
+  host.exit!(0)
+)

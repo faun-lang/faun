@@ -68,7 +68,7 @@ impl<'a> Front<'a, '_> {
             let value = self.frame.tokens.get(self.frame.at + 1)?.start;
             self.place_errors = errors.map(|errors| (value, errors));
         }
-        Some(place)
+        self.schema(t, place, None, &mut vec![])
     }
 
     /// Whether a type is a record that has the names of these fields.

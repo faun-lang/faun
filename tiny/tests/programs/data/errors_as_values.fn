@@ -1,0 +1,18 @@
+Speed = [Fast, Slow]
+f : ([Keep, Plus], Nat) -> [Up, Down]
+f(Keep, n) if n > 3 then Up
+f(_, _) -> Down
+g : Nat -> Result(Nat, Speed)
+g(n) -> if n > 3 then Error(Fast) else if_slow(n)
+if_slow : Nat -> Result(Nat, Speed)
+if_slow(n) -> if n == 3 then Error(Slow) else Ok(n)
+name : Speed -> Str
+name(s) -> s is (Fast then "fast"  Slow then "slow")
+main!(host) -> (
+  x = f(Keep, 4) is (Up then "up" Down then "down")
+  y = f(Plus, 4) == Down
+  host.println!("${x} ${y} ${g(3)} ${g(4)} ${name(Slow)}")
+
+  host.println!("${f(Keep, 1)}")
+  host.exit!(0)
+)

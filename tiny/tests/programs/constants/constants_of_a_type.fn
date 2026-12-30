@@ -1,0 +1,15 @@
+B : U64.(
+  full : B
+  full = B(!0)
+  n : B -> U64
+  n(B(x)) -> x
+)
+E : [E]
+all : List(B)
+all = [B.full, B.full]
+main!(host) -> (
+  x = B.full
+  host.println!("${all.size()}")
+  host.println!("${x.n()}")
+  host.exit!(0)
+)

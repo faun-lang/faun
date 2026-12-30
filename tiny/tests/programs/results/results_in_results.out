@@ -1,0 +1,4 @@
+> no arguments
+Error(Unknown) Ok(Ok({})) Ok(Error(Late)) Error(Unknown) Ok(Error(Other(7)))
+Error(Other(7))
+Ok({}) Error(Late) Error(TimedOut) Error(Other(9))

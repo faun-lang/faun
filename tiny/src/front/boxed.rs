@@ -738,7 +738,9 @@ impl<'a> Front<'a, '_> {
         let yes = self.ssa.block();
         self.widen_codes(value, &mut left)?;
         let error = if !left.codes.is_empty() {
-            Some((self.ssa.meet(&left.codes, [FAILED]), FAILED))
+            let code = self.ssa.meet(&left.codes, [FAILED]);
+            self.set_errors(code, left.errors);
+            Some((code, FAILED))
         } else if let Some(exits) = &left.exits {
             let error = self.met(exits)?;
             Some(self.half(error, false)?)

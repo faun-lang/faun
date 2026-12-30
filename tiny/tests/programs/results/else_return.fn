@@ -1,0 +1,27 @@
+import faun.host {Host}
+
+one : Nat -> Result(Nat, [Bad])
+one(0) -> Error(Bad)
+one(n) -> Ok(n)
+a! : Host => Nat
+a!(host) -> (
+  one(3) is Ok(last) else return 7
+  host.println!("${last}")
+  one(0) is Ok(last2) else return 7
+  last2
+)
+b : {} -> Nat
+b(_) -> (
+  one(3) is Ok(last) else return 7
+  last
+)
+main!(host) -> (
+  x = a!(host)
+  w = b({})
+  host.println!("${x} ${w}")
+  one(2) is Ok(y) else return host.exit!(2)
+  host.println!("${y}")
+  one(0) is Ok(z) else return host.exit!(2)
+  host.println!("${z}")
+  host.exit!(0)
+)

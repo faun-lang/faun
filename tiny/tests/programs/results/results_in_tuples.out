@@ -1,0 +1,2 @@
+> no arguments
+Ok((1, Ok(1))) Ok((0, Ok(0))) Ok((3, Error(NotRead)))

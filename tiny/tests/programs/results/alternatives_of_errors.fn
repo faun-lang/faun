@@ -1,0 +1,12 @@
+f : Nat -> Result(Nat, [NotR, InvH(Str), InvS])
+f(k) -> k is (1 then Error(NotR)  2 then Error(InvH("x"))  3 then Error(InvS)  _ then Ok(k))
+g : Nat -> Result(Nat, [NotR])
+g(k) -> f(k) is (
+  Ok(r) then Ok(r)
+  Error(NotR) then Error(NotR)
+  Error(InvH(_) | InvS) then Error(NotR)
+)
+main!(host) -> (
+  List.range(5).each!(|k| g(k) is (Ok(m) then host.println!("${m}")  Error(NotR) then host.println!("no")))
+  host.exit!(0)
+)

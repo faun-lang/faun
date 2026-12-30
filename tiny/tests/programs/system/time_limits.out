@@ -1,0 +1,5 @@
+> no arguments
+Error(TimedOut)
+Ok(2)
+Error(Bad(3))
+Ok(4)

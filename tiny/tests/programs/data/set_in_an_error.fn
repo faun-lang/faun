@@ -1,0 +1,18 @@
+H = [Res, Unk]
+F = [Res, Unk, Mis, Not]
+Ev : [Got(Nat), Broken(F)]
+rd : Nat -> Result(Nat, [Inc, Invalid(H)])
+rd(n) -> n is (1 then Error(Inc)  2 then Error(Invalid(Res))  3 then Error(Invalid(Unk))  _ then Ok(n))
+failed : (Nat, F) -> Ev
+failed(n, f) -> if n > 100 then Got(n) else Broken(f)
+go : Nat -> Ev
+go(n) -> rd(n) is (
+  Error(Inc) then Got(0)
+  Error(Invalid(f)) then failed(n, f)
+  Ok(m) if m > 5 then failed(m, Mis)
+  Ok(m) then Got(m)
+)
+main!(host) -> (
+  List.range(8).each!(|n| host.println!(go(n) is (Got(m) then "got ${m}"  Broken(Not) then "not"  Broken(f) then "${f}")))
+  host.exit!(0)
+)

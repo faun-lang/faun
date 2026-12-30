@@ -1,0 +1,18 @@
+W : [W].(
+  read! : (W, List(U8), Nat) => (List(U8), Nat)
+  read!(_, bytes, 0) -> (bytes, 1)
+  read!(_, bytes, count) -> 5 is (
+    3 then (bytes, 1)
+    _ then (
+      (read, answer) = (bytes, count - 1)
+      if answer == 7 then (
+        W.read!(W, read, count - 1)
+      ) else (read, answer)
+    )
+  )
+)
+main!(host) -> (
+  (a, b) = W.read!(W, [3, 4], 5)
+  host.println!("${a} ${b}")
+  host.exit!(0)
+)

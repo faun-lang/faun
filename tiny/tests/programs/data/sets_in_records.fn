@@ -1,0 +1,25 @@
+B : [Broken(Why), Done]
+Why = [Mal, Big]
+read : Nat -> Result(Nat, [Mal])
+read(n) -> if n == 1 then Error(Mal) else Ok(n)
+S = {pieces: Nat, state: B}
+take : Nat -> Result((Nat, Nat), [Inc, Long, Bare])
+take(n) -> n is (7 then Error(Inc)  8 then Error(Long)  9 then Error(Bare)  _ then Ok((n, n)))
+d : Nat -> S
+d(n) -> take(n) is (
+  Ok((k, _)) then read(k) is (
+    Ok(0) then {pieces: 0, state: Done}
+    Ok(m) if m > 3 then d(m - 1)
+    Ok(_) then {pieces: 1, state: Broken(Big)}
+    Error(error) then {pieces: 2, state: Broken(error)}
+  )
+  Error(Inc) then {pieces: 3, state: Done}
+  Error(Long | Bare) then {pieces: 4, state: Broken(Mal)}
+)
+main!(host) -> (
+  List.range(10).each!(|n| (
+    {pieces, state} = d(n)
+    host.println!(state is (Done then "done ${pieces}"  Broken(Mal) then "mal ${pieces}"  Broken(Big) then "big ${pieces}"))
+  ))
+  host.exit!(0)
+)

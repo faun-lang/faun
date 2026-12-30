@@ -1,0 +1,21 @@
+conn : Nat -> Result(Result({}, [Late, Other(Nat)]), [Unknown])
+conn(n) -> n is (
+  0 then Error(Unknown)
+  1 then Ok(Ok({}))
+  2 then Ok(Error(Late))
+  _ if n < 5 then Error(Unknown) else Ok(Error(Other(n)))
+)
+reached : Nat -> Result({}, [Late, Other(Nat), TimedOut])
+reached(n) -> conn(n) is (
+  Ok(result) then result
+  Error(_) if n == 3 then Error(TimedOut) else reached(n + 1)
+)
+main!(h) -> (
+  h.println!("${conn(0)} ${conn(1)} ${conn(2)} ${conn(3)} ${conn(7)}")
+  conn(7) is (
+    Ok(got) then h.println!("${got}")
+    Error(_) then h.println!("unknown")
+  )
+  h.println!("${reached(0)} ${reached(2)} ${reached(3)} ${reached(9)}")
+  h.exit!(0)
+)

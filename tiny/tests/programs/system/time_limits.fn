@@ -1,0 +1,19 @@
+import faun.host {Host}
+
+Problem = [Slow, Bad(Nat), TimedOut, Stopped]
+
+limited! : (Host, Nat) => Result(Nat, Problem)
+limited!(host, n) -> (
+  limit = Duration.of_milliseconds(500)
+  m = host.monotonic_clock.within!(limit, |_| (
+    pause = Duration.of_milliseconds(if n == 0 then 5000 else 1)
+    host.monotonic_clock.sleep!(pause)?
+    Ok(n + 1)
+  ))?
+  if m == 3 then Error(Bad(m)) else Ok(m)
+)
+
+main!(host) -> (
+  List.range(4).each!(|n| host.println!("${limited!(host, n)}"))
+  host.exit!(0)
+)

@@ -1,0 +1,21 @@
+R = [Over, In(Nat)]
+Un : [Un]
+Conn(k) : {reading: R, largest: Nat, closed: Bool}.(
+  server : Nat -> Conn(Un)
+  server(largest) -> Conn({reading: Over, largest, closed: False})
+  size : Conn(k) -> Nat
+  size(c) -> c.largest + (c.reading is (Over then 0  In(n) then n))
+)
+reading : (Conn(k), R) -> Conn(k)
+reading(c, next) -> Conn({reading: next, *c})
+failed : (Conn(k), List(Nat)) -> (Conn(k), List(Nat))
+failed(c, e) -> (
+  Conn({reading: Over, closed: True, *c}),
+  e.append(1),
+)
+main!(host) -> (
+  c = reading(Conn.server(5), In(4))
+  (d, l) = failed(c, [])
+  host.println!("${c.size()} ${d.size()} ${l.size()}")
+  host.exit!(0)
+)

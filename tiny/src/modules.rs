@@ -37,6 +37,8 @@ pub(super) struct Package<'a> {
     library: u64,
     /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
+    /// Whether errors keep their fields even if no pattern reads them.
+    whole_errors: bool,
 }
 
 struct File<'a> {
@@ -108,9 +110,11 @@ impl<'a> Package<'a> {
     /// Check the program and emit its functions.
     pub(super) fn check<E: Emitter>(&mut self, begin: impl Fn() -> E) -> Result<E> {
         let result = self.build(&begin);
-        // Few programs use a field such as `host.files`, so look for them after an
-        // error instead of in every program.
-        if result.is_err() && self.load_fields() {
+        // Few programs use a field such as `host.files` or show the fields of an error
+        // that they never read. Look for these after an error instead of in every
+        // program.
+        if result.is_err() && (self.load_fields() || self.sets) {
+            self.whole_errors = true;
             return self.build(&begin);
         }
         result
@@ -507,7 +511,7 @@ impl<'a> Package<'a> {
         let first = scopes.len();
         if self.sets {
             for file in &self.files {
-                prelude.note_sets(&file.source, &file.tokens);
+                prelude.note_sets(&file.source, &file.tokens, self.whole_errors);
             }
         }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {

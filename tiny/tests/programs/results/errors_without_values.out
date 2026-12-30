@@ -1,0 +1,4 @@
+> no arguments
+p3 none
+300
+Error(Bad(7)) Ok({least: 0, most: Error(Unbounded)}) Ok({least: 0, most: Ok(1)}) Error(Bad(2))

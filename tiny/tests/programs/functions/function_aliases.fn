@@ -1,0 +1,9 @@
+Func = F64 -> F64
+twice : (Func, F64) -> F64
+twice(f, x) -> f(f(x))
+g : Func
+g(x) -> x * x
+main!(host) -> (
+  host.println!("${twice(g, 3.0)}")
+  host.exit!(0)
+)

@@ -1,0 +1,18 @@
+classes : List(Nat) -> (List(Nat), List(Nat))
+classes(xs) -> (
+  start = {seen: Map.empty, all: []}
+  ({all, *}, of) = xs.map_with_state(start, |table, n| (
+    key = [n % 2 == 0, n % 3 == 0]
+    if table.seen.get(key) is Ok(class) return (table, class)
+    class = table.all.size()
+    seen = table.seen.insert(key, class)
+    all = table.all.append(n)
+    ({seen, all}, class)
+  ))
+  (all, of)
+)
+main!(host) -> (
+  (a, b) = classes([1, 2, 3, 4, 5, 6])
+  host.println!("${a} ${b}")
+  host.exit!(0)
+)

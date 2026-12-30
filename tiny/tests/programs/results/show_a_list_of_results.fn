@@ -1,0 +1,3 @@
+f : Nat -> Result(Nat, [Late])
+f(n) -> if n > 3 then Error(Late) else Ok(n)
+main!(host) -> host.run!(|{args}| "${[f(args.size())]}")

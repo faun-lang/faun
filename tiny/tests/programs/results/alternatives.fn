@@ -1,0 +1,11 @@
+f : Nat -> Result(Nat, Nat)
+f(n) -> if n < 5 then Ok(n) else Error(n)
+g : Nat -> Result({}, Nat)
+g(n) -> f(n) is (
+  Ok(_) | Error(5) | Error(6) then Ok({})
+  Error(code) then Error(code)
+)
+main!(h) -> (
+  h.println!("${g(1)} ${g(5)} ${g(6)} ${g(7)}")
+  h.exit!(0)
+)

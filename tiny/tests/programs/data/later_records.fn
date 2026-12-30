@@ -1,0 +1,12 @@
+Answer : [NoTask, Stands(Standing), Level(Nat)]
+Told : [Going, Told(U64)]
+Standing = {told: Told, checks: Nat, most: Nat}
+most : Answer -> Nat
+most(NoTask) -> 0
+most(Stands(s)) -> s.most
+most(Level(n)) -> n
+main!(host) -> (
+  a = most(Stands({told: Going, checks: 0, most: 16}))
+  host.println!("${a} ${most(Level(3))} ${most(NoTask)}")
+  host.exit!(0)
+)

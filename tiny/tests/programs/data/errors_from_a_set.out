@@ -1,0 +1,5 @@
+> no arguments
+Error(Fast) f False
+Error(Slow) s True
+Error(Off) o False
+Ok(9) 9 False

@@ -1,0 +1,10 @@
+
+f(xs) -> xs.fold(Map.empty, |m, n| (
+  if m.get(n) is Ok(c) return m.insert(n + 10, c)
+  m.insert(n, 1)
+))
+main!(host) -> (
+  m = f([1, 2, 1])
+  host.println!("${m.size()}")
+  host.exit!(0)
+)

@@ -1,0 +1,14 @@
+export {Streams, look, make}
+Pipe : [Pipe(Nat)]
+Streams = {
+  stdin: [Null, Inherited, FromPipe(Pipe)],
+  stdout: [Null, Inherited, ToPipe(Pipe)],
+  stderr: [Null, Inherited, ToPipe(Pipe)],
+}
+make : Nat -> Pipe
+make(n) -> Pipe(n)
+look : Streams -> Nat
+look({stdin: _, stdout, stderr: _}) -> stdout is (
+  ToPipe(Pipe(n)) then n
+  _ then 0
+)
