@@ -23,12 +23,12 @@ impl Code {
         match op {
             Host::SetWord => {
                 self.store((v, args[1], 0), args[2]);
-                let mode = more & 3;
-                if mode == 1 {
+                let items = more & 3;
+                if items == 1 {
                     self.manage(self.input(v, RESULT));
                 }
-                if mode != 0 {
-                    self.drop_slot(v, args[1], 0, mode == 1);
+                if items != 0 {
+                    self.drop_slot(v, args[1], 0, items == 1);
                 }
                 tests[1] = self.check_bound(to, operands[1]);
             }

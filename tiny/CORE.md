@@ -602,7 +602,8 @@ buffer transfers all its items together.
 
 The program tests this itself when it appends or replaces an item, and then writes
 the item without a call. If the list is shared or full, [code after the
-function](targets/update.rs) calls the runtime.
+function](targets/update.rs) calls the runtime. The same goes for an old item that has
+to be given back.
 
 Two bindings can name the same SSA value. Only uses that take the value
 count. In [temporary_alias.fn](tests/programs/ownership/temporary_alias.fn)
