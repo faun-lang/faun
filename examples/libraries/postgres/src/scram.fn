@@ -1,0 +1,91 @@
+# The client's side of SCRAM-SHA-256 (RFC 5802, RFC 7677), which shows a server that the
+# client knows the password without sending it, and shows the client that the server
+# knows it too.
+
+import base64 {encode, decode}
+import sha256 {sha256, hmac, stretched}
+
+export {Nonce, SignIn, SignInError}
+
+# What a client draws at random for each time that it signs in.
+Nonce : [Nonce(Str)].(
+  # The number of bytes that `from_bytes` needs.
+  size : Nat
+  size = 18
+
+  # Returns the nonce of `Nonce.size` bytes from the host's `Entropy`.
+  from_bytes : List(U8) -> Result(Nonce, [TooShort])
+  from_bytes(bytes) ->
+    if bytes.size() < size then Error(TooShort) else Ok(Nonce(encode(bytes.keep(size))))
+  expect Nonce.from_bytes([1, 2, 3]).is_error()
+)
+
+# Why a client does not go on to sign in: the server's message breaks the rules, the
+# server wants more rounds than `most_rounds`, or it does not know the password.
+SignInError = [Malformed, TooManyRounds, UnprovenServer]
+
+# The most rounds that a server may have the client do. A server that nobody has proved
+# yet picks the number, and PostgreSQL's own is 4096.
+most_rounds : Nat
+most_rounds = 1000000
+
+# A client that has sent its first message and waits for the server's.
+SignIn : {password: Str, nonce: Str}.(
+  # Returns the client's first message with what is needed to go on from it. The message
+  # names no user, since the connection has already.
+  start : (Str, Nonce) -> (SignIn, Str)
+  start(password, Nonce(nonce)) -> (SignIn({password, nonce}), "n,,${bare(nonce)}")
+
+  # Returns the client's last message, and what the server must send back to prove
+  # itself.
+  prove : (SignIn, Str) -> Result({message: Str, expected: Str}, SignInError)
+  prove(SignIn({password, nonce}), challenge) ->
+    proof(password, nonce, challenge)
+)
+
+bare : Str -> Str
+bare(nonce) -> "n=,r=${nonce}"
+
+# The tests of `connection.fn` compare this with a real server's proof.
+proof : (Str, Str, Str) -> Result({message: Str, expected: Str}, SignInError)
+proof(password, nonce, challenge) -> (
+  {joined, salt, rounds} = read_challenge(challenge)?
+  joined.starts_with(nonce) & joined != nonce else return Error(Malformed)
+  if rounds > most_rounds return Error(TooManyRounds)
+  salted = stretched(password.to_utf8(), salt, rounds)
+  client_key = hmac(salted, "Client Key".to_utf8())
+  # "biws" is the first message's "n,," in base64.
+  last = "c=biws,r=${joined}"
+  signed = "${bare(nonce)},${challenge},${last}".to_utf8()
+  proven = client_key.map2(hmac(sha256(client_key), signed), U8.xor)
+  server_key = hmac(salted, "Server Key".to_utf8())
+  Ok({
+    message: "${last},p=${encode(proven)}",
+    expected: "v=${encode(hmac(server_key, signed))}",
+  })
+)
+
+read_challenge :
+  Str -> Result({joined: Str, salt: List(U8), rounds: Nat}, [Malformed])
+read_challenge(challenge) -> challenge.split(",") is (
+  [joined, salt, rounds, *_] then (
+    count = Nat.from_str(rounds.drop_prefix("i=")).set_error(Malformed)?
+    [(joined, "r="), (salt, "s="), (rounds, "i=")].all(|(part, name)|
+      part.starts_with(name)
+    ) & count > 0 else return Error(Malformed)
+    Ok({
+      joined: joined.drop_prefix("r="),
+      salt: decode(salt.drop_prefix("s="))?,
+      rounds: count,
+    })
+  )
+  _ then Error(Malformed)
+)
+
+# A server has to add to the client's nonce, and may not ask for any amount of work.
+expect [
+  "", "r=abX", "r=abX,s=AAAA", "r=ab,s=AAAA,i=1", "r=aXb,s=AAAA,i=1", "r=abX,s=A,i=1",
+  "r=abX,s=AAAA,i=0", "r=abX,s=AAAA,i=x", "s=AAAA,r=abX,i=1", "m=1,r=abX,s=AAAA,i=1",
+].all(|challenge| proof("", "ab", challenge) == Error(Malformed))
+expect proof("", "ab", "r=abX,s=AAAA,i=1000001") == Error(TooManyRounds)
+expect proof("", "ab", "r=abX,s=AAAA,i=1").is_ok()

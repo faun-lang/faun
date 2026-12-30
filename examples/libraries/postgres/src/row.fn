@@ -1,0 +1,157 @@
+# The rows that a query returns, and how a program reads its values from them.
+
+export {Row, RowError, nullable, row_of}
+
+# Why a value was not read, with the name of its column. `InvalidColumn` says that the
+# value is not one of the type asked for. `RepeatedColumn` says that two columns of the
+# query have the name, as in a join of tables that both have an `id`. Tell them apart
+# with `as`.
+RowError = [
+  MissingColumn(Str), RepeatedColumn(Str), NullColumn(Str), InvalidColumn(Str)
+]
+
+# One row of a result. A program reads each value by the name of its column, as the type
+# that it expects there.
+Row : {names: List(Str), values: List(Result(List(U8), [Missing]))}.(
+  # Returns the names of the columns, in the query's order.
+  names : Row -> List(Str)
+  names(row) -> row.names
+
+  # Returns a value as text. This works for a column of any type, and gives the text
+  # that PostgreSQL writes for the value.
+  text : (Row, Str) -> Result(Str, RowError)
+  text(row, name) -> Str.from_utf8(bytes_at(row, name)?).set_error(InvalidColumn(name))
+  expect sample.text("name") == Ok("Ada")
+  expect sample.text("nam") == Error(MissingColumn("nam"))
+  expect sample.text("email") == Error(NullColumn("email"))
+
+  # Returns a value as any type with a `from_str`, such as `Nat`, `Int`, `F64` or a type
+  # of the program's own.
+  parse : (Row, Str) -> Result(a, RowError) where a.from_str : Str -> Result(a, e)
+  parse(row, name) -> a.from_str(row.text(name)?).set_error(InvalidColumn(name))
+  expect sample.parse("id") == Ok(7)
+  expect sample.parse("name").map(|id| id + 1) == Error(InvalidColumn("name"))
+
+  # Returns the value of a `boolean`.
+  boolean : (Row, Str) -> Result(Bool, RowError)
+  boolean(row, name) -> bytes_at(row, name)? is (
+    ['t'] then Ok(True)
+    ['f'] then Ok(False)
+    _ then Error(InvalidColumn(name))
+  )
+  expect sample.boolean("is_admin") == Ok(True)
+
+  # Returns the value of a `bytea`.
+  bytes : (Row, Str) -> Result(List(U8), RowError)
+  bytes(row, name) -> bytes_at(row, name)? is (
+    ['\\', 'x', *digits] then from_hex(digits).set_error(InvalidColumn(name))
+    _ then Error(InvalidColumn(name))
+  )
+  expect sample.bytes("photo") == Ok([1, 255])
+
+  # Returns the value of a `timestamptz`. A `timestamp` has no time zone, so it does not
+  # say which moment it is, and gives `Error(InvalidColumn(name))`. So do `infinity` and
+  # years before 1 or after 9999.
+  time : (Row, Str) -> Result(Timestamp, RowError)
+  time(row, name) -> read_time(row.text(name)?).set_error(InvalidColumn(name))
+  expect sample.time("joined") == Timestamp.from_rfc3339("2026-12-30T23:33:45.5Z")
+
+  equals : (Row, Row) -> Bool
+
+  # Writes each column's name with its value's text, or `null`.
+  inspect : Row -> Str
+  inspect(row) -> (
+    columns = row.names.zip(row.values).map(|(name, value)| (
+      shown = value is (
+        Ok(bytes) then Str.from_utf8(bytes).map(.inspect()).ok_or(bytes.inspect())
+        Error(Missing) then "null"
+      )
+      "${name}: ${shown}"
+    ))
+    list = columns.join(", ")
+    "Row({${list}})"
+  )
+)
+
+# Returns the row with these values, or `Error(WrongSize)` if there is not one for each
+# name.
+row_of : (List(Str), List(Result(List(U8), [Missing]))) -> Result(Row, [WrongSize])
+row_of(names, values) ->
+  if names.size() == values.size() then Ok(Row({names, values})) else Error(WrongSize)
+
+# Reads a value that may be null, which is `Error(Missing)`.
+nullable : Result(a, RowError) -> Result(Result(a, [Missing]), RowError)
+nullable(read) -> read is (
+  Ok(value) then Ok(Ok(value))
+  Error(NullColumn(_)) then Ok(Error(Missing))
+  Error(error) then Error(error)
+)
+expect nullable(sample.text("name")) == Ok(Ok("Ada"))
+expect nullable(sample.text("email")) == Ok(Error(Missing))
+expect nullable(sample.text("nam")) == Error(MissingColumn("nam"))
+
+expect Row({
+  names: ["id", "email"], values: [Ok("7".to_utf8()), Error(Missing)]
+}).inspect() == "Row({id: \"7\", email: null})"
+
+sample : Row
+sample = Row({
+  names: ["id", "name", "email", "is_admin", "photo", "joined", "twice", "twice"],
+  values: [
+    Ok("7".to_utf8()),
+    Ok("Ada".to_utf8()),
+    Error(Missing),
+    Ok("t".to_utf8()),
+    Ok("\\x01ff".to_utf8()),
+    Ok("2026-12-31 01:33:45.5+02".to_utf8()),
+    Error(Missing),
+    Error(Missing),
+  ],
+})
+
+expect sample.text("twice") == Error(RepeatedColumn("twice"))
+expect sample.boolean("name") == Error(InvalidColumn("name"))
+expect sample.bytes("name") == Error(InvalidColumn("name"))
+
+bytes_at : (Row, Str) -> Result(List(U8), RowError)
+bytes_at(row, name) -> (
+  at = row.names.find_index(|other| other == name).set_error(MissingColumn(name))?
+  if row.names.drop(at + 1).contains(name) return Error(RepeatedColumn(name))
+  row.values.get(at) is Ok(Ok(bytes)) else return Error(NullColumn(name))
+  Ok(bytes)
+)
+
+from_hex : List(U8) -> Result(List(U8), [Malformed])
+from_hex(digits) -> (
+  {complete, remainder} = digits.blocks(2)
+  remainder.is_empty() else return Error(Malformed)
+  complete.try_map(|pair| (
+    halves = pair.try_map(half)?
+    Ok(halves.fold(0, |byte, next| byte * 16 + next))
+  ))
+)
+expect from_hex("00fF".to_utf8()) == Ok([0, 255])
+expect ["0", "0g", "0x"].all(|text| from_hex(text.to_utf8()) == Error(Malformed))
+
+half : U8 -> Result(U8, [Malformed])
+half(digit)
+  if digit.is_ascii_digit() then Ok(digit - '0')
+  if digit >= 'a' & digit <= 'f' then Ok(digit - 'a' + 10)
+  if digit >= 'A' & digit <= 'F' then Ok(digit - 'A' + 10)
+  else Error(Malformed)
+
+# PostgreSQL's ISO style has a space for the `T`, and an offset of whole hours without
+# minutes.
+read_time : Str -> Result(Timestamp, [Malformed])
+read_time(text) -> (
+  {before: date, after: rest} = text.split_once(" ").set_error(Malformed)?
+  offset = rest.to_utf8().drop_while(|byte| byte != '+' & byte != '-')
+  minutes = if offset.size() == 3 then ":00" else ""
+  Timestamp.from_rfc3339("${date}T${rest}${minutes}")
+)
+expect read_time("1970-01-01 05:30:00+05:30") == Ok(Timestamp.unix_epoch)
+expect read_time("1969-12-31 16:00:00-08") == Ok(Timestamp.unix_epoch)
+expect [
+  "", "infinity", "1970-01-01 00:00:00", "0044-03-15 00:00:00+00 BC",
+  "10000-01-01 00:00:00+00", "1970-01-01 00:19:32+00:19:32",
+].all(|text| read_time(text) == Error(Malformed))

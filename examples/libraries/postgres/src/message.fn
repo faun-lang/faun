@@ -1,0 +1,254 @@
+# The messages of PostgreSQL's protocol, version 3.0, as its manual's chapter "Message
+# Formats" lays them out.
+
+import value {Value.*}
+
+export {
+  Credentials,
+  ServerError,
+  Status.*,
+  take_message,
+  read_names,
+  read_values,
+  read_server_error,
+  read_mechanisms,
+  startup,
+  first_proof,
+  last_proof,
+  prepared,
+  simple,
+  refuse_copy,
+  sync,
+  terminate,
+}
+
+# Whom to sign in as, and to which database.
+Credentials = {user: Str, password: Str, database: Str}
+
+# What a server says is wrong with a query, or why it ends the connection. `code` is the
+# SQLSTATE, such as `"23505"` for a value that must be unique, and the same in every
+# language that the server may word `message` in. The others are `""` where the server
+# does not say.
+ServerError = {code: Str, message: Str, detail: Str, hint: Str, constraint: Str}
+
+# Whether the connection is in a transaction, and in one that can only be rolled back.
+Status : [NoTransaction, InTransaction, FailedTransaction].(
+  # Reads the byte that a server sends for the status.
+  from_byte : U8 -> Result(Status, [Malformed])
+  from_byte('I') -> Ok(NoTransaction)
+  from_byte('T') -> Ok(InTransaction)
+  from_byte('E') -> Ok(FailedTransaction)
+  from_byte(_) -> Error(Malformed)
+
+  equals : (Status, Status) -> Bool
+  inspect : Status -> Str
+)
+
+# ---- What a server sends
+
+# Takes the first message, as its kind and content, and returns it with what follows.
+take_message : (List(U8), Nat) ->
+  Result(({kind: U8, content: List(U8)}, List(U8)), [Incomplete, Malformed, TooLarge])
+take_message(bytes, limit) -> bytes is (
+  [kind, a, b, c, d, *rest] then (
+    # A message's size counts its own four bytes.
+    size = U32.of_be_bytes(a, b, c, d).to_nat().checked_sub(4).set_error(Malformed)?
+    if size > limit return Error(TooLarge)
+    if rest.size() < size return Error(Incomplete)
+    Ok(({kind, content: rest.keep(size)}, rest.drop(size)))
+  )
+  _ then Error(Incomplete)
+)
+expect take_message([90, 0, 0, 0, 5, 73, 1], 9)
+  == Ok(({kind: 'Z', content: ['I']}, [1]))
+expect take_message([90, 0, 0, 0, 5], 9) == Error(Incomplete)
+expect take_message([90, 0, 0, 0, 3], 9) == Error(Malformed)
+expect take_message([90, 0, 0, 0, 14], 9) == Error(TooLarge)
+
+# Reads the names of the columns from a `RowDescription`.
+read_names : List(U8) -> Result(List(Str), [Malformed])
+read_names([high, low, *rest]) ->
+  names_from(rest, U16.of_be_bytes(high, low).to_nat(), [])
+read_names(_) -> Error(Malformed)
+expect read_names([0, 1, 97, 0, *List.repeat(0, 18)]) == Ok(["a"])
+expect read_names([0, 1, 97, 0, *List.repeat(0, 17)]) == Error(Malformed)
+expect read_names([0, 0, 0]) == Error(Malformed)
+
+names_from : (List(U8), Nat, List(Str)) -> Result(List(Str), [Malformed])
+names_from([], 0, names) -> Ok(names)
+names_from(_, 0, _) -> Error(Malformed)
+names_from(bytes, count, names) -> (
+  (name, rest) = take_text(bytes)?
+  # The column's table, type and format. Every value is asked for as text.
+  if rest.size() < 18 return Error(Malformed)
+  names_from(rest.drop(18), count - 1, names.append(name))
+)
+
+# Reads the values from a `DataRow`.
+read_values : List(U8) -> Result(List(Result(List(U8), [Missing])), [Malformed])
+read_values([high, low, *rest]) ->
+  values_from(rest, U16.of_be_bytes(high, low).to_nat(), [])
+read_values(_) -> Error(Malformed)
+expect read_values([0, 3, 0, 0, 0, 1, 55, 255, 255, 255, 255, 0, 0, 0, 0])
+  == Ok([Ok([55]), Error(Missing), Ok([])])
+expect [[], [0, 1], [0, 1, 0, 0, 0, 1], [0, 0, 1], [0, 1, 255, 255, 255, 254]].all(
+  |bytes| read_values(bytes) == Error(Malformed)
+)
+
+values_from : (List(U8), Nat, List(Result(List(U8), [Missing]))) ->
+  Result(List(Result(List(U8), [Missing])), [Malformed])
+values_from([], 0, values) -> Ok(values)
+values_from(_, 0, _) -> Error(Malformed)
+values_from([255, 255, 255, 255, *rest], count, values) ->
+  values_from(rest, count - 1, values.append(Error(Missing)))
+values_from([a, b, c, d, *rest], count, values) -> (
+  size = U32.of_be_bytes(a, b, c, d).to_nat()
+  if rest.size() < size return Error(Malformed)
+  values_from(rest.drop(size), count - 1, values.append(Ok(rest.keep(size))))
+)
+values_from(_, _, _) -> Error(Malformed)
+
+# Reads an `ErrorResponse`: fields that each start with a byte for what they say.
+read_server_error : List(U8) -> Result(ServerError, [Malformed])
+read_server_error(content) -> error_from(content, {
+  code: "", message: "", detail: "", hint: "", constraint: ""
+})
+expect read_server_error("C23505\0Mno\0nkey\0R?\0\0".to_utf8()) == Ok({
+  code: "23505", message: "no", detail: "", hint: "", constraint: "key"
+})
+expect read_server_error("C23505\0Mno\0".to_utf8()) == Error(Malformed)
+
+error_from : (List(U8), ServerError) -> Result(ServerError, [Malformed])
+error_from([0], error) -> Ok(error)
+error_from([], _) -> Error(Malformed)
+error_from([field, *bytes], error) -> (
+  (text, rest) = take_text(bytes)?
+  error_from(rest, field is (
+    'C' then {code: text, *error}
+    'M' then {message: text, *error}
+    'D' then {detail: text, *error}
+    'H' then {hint: text, *error}
+    'n' then {constraint: text, *error}
+    _ then error
+  ))
+)
+
+# Reads the names of the ways to sign in that a server offers.
+read_mechanisms : List(U8) -> Result(List(Str), [Malformed])
+read_mechanisms(content) -> mechanisms_from(content, [])
+
+mechanisms_from : (List(U8), List(Str)) -> Result(List(Str), [Malformed])
+mechanisms_from([0], names) -> Ok(names)
+mechanisms_from([], _) -> Error(Malformed)
+mechanisms_from(bytes, names) -> (
+  (name, rest) = take_text(bytes)?
+  mechanisms_from(rest, names.append(name))
+)
+expect read_mechanisms("A\0BC\0\0".to_utf8()) == Ok(["A", "BC"])
+expect read_mechanisms("A\0BC\0".to_utf8()) == Error(Malformed)
+
+# Takes the text before a zero byte. Before a client has signed in, a server may word an
+# error in an encoding other than UTF-8, and its bytes past ASCII are then `?`.
+take_text : List(U8) -> Result((Str, List(U8)), [Malformed])
+take_text(bytes) -> (
+  size = bytes.find_index(|byte| byte == 0).set_error(Malformed)?
+  text = bytes.keep(size)
+  read = Str.from_utf8(text)
+    | Str.from_utf8(text.map(|byte| if byte < 128 then byte else '?'))
+  Ok((read.set_error(Malformed)?, bytes.drop(size + 1)))
+)
+expect take_text([97, 0, 98]) == Ok(("a", [98]))
+expect take_text([233, 97, 0]) == Ok(("?a", []))
+expect take_text([97]) == Error(Malformed)
+
+# ---- What a client sends
+
+# Asks for a session. The dates, bytes and texts of its results are in the formats that
+# `Row` reads, whatever the server's settings are.
+startup : Credentials -> List(U8)
+startup({user, database, *}) -> (
+  settings = [
+    ("user", user),
+    ("database", database),
+    ("client_encoding", "UTF8"),
+    ("DateStyle", "ISO"),
+    ("bytea_output", "hex"),
+  ].flat_map(|(name, setting)| [*zero_ended(name), *zero_ended(setting)])
+  sized([0, 3, 0, 0, *settings, 0])
+)
+expect startup({user: "a", password: "secret", database: "b"}).keep(16)
+  == [0, 0, 0, 79, 0, 3, 0, 0, *"user\0a\0d".to_utf8()]
+
+# The first message of a way to sign in, and the later ones.
+first_proof : (Str, Str) -> List(U8)
+first_proof(mechanism, text) ->
+  message('p', [*zero_ended(mechanism), *sized_value(text)])
+
+last_proof : Str -> List(U8)
+last_proof(text) -> message('p', text.to_utf8())
+
+# Runs one statement with values for its places: `Parse`, `Bind`, `Describe`, `Execute`
+# and `Sync`, all with the empty name.
+prepared : (Str, List(Value)) -> List(List(U8))
+prepared(sql, values) -> [
+  message('P', [0, *zero_ended(sql), 0, 0]),
+  message('B', [
+    0, 0, 0, 0, *two_bytes(values.size()), *values.flat_map(bound), 0, 0
+  ]),
+  message('D', ['P', 0]),
+  message('E', [0, 0, 0, 0, 0]),
+  sync,
+]
+expect prepared("x", [Text("ab"), Null]).keep(2) == [
+  [80, 0, 0, 0, 9, 0, 120, 0, 0, 0],
+  [66, 0, 0, 0, 22, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 97, 98, 255, 255, 255, 255, 0, 0],
+]
+
+bound : Value -> List(U8)
+bound(value) -> value.to_text() is (
+  Ok(text) then sized_value(text)
+  Error(Missing) then [255, 255, 255, 255]
+)
+
+# Runs any number of statements, without values.
+simple : Str -> List(U8)
+simple(sql) -> message('Q', zero_ended(sql))
+expect simple("x") == [81, 0, 0, 0, 6, 120, 0]
+
+# Ends a `COPY` that waits for the client's data.
+refuse_copy : List(U8)
+refuse_copy = message('f', zero_ended("this client does not support COPY"))
+
+# Asks the server to say that it is ready.
+sync : List(U8)
+sync = message('S', [])
+expect sync == [83, 0, 0, 0, 4]
+
+# Says that the client leaves.
+terminate : List(U8)
+terminate = message('X', [])
+
+message : (U8, List(U8)) -> List(U8)
+message(kind, content) -> [kind, *sized(content)]
+
+# The content after its size, which counts its own four bytes.
+sized : List(U8) -> List(U8)
+sized(content) -> [*four_bytes(content.size() + 4), *content]
+
+sized_value : Str -> List(U8)
+sized_value(text) -> [*four_bytes(text.size()), *text.to_utf8()]
+
+zero_ended : Str -> List(U8)
+zero_ended(text) -> [*text.to_utf8(), 0]
+
+two_bytes : Nat -> List(U8)
+two_bytes(number) -> (
+  (a, b) = U16.wrap(number).to_be_bytes()
+  [a, b]
+)
+
+four_bytes : Nat -> List(U8)
+four_bytes(number) -> (
+  (a, b, c, d) = U32.wrap(number).to_be_bytes()
+  [a, b, c, d]
+)

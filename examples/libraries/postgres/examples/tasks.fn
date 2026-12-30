@@ -1,0 +1,74 @@
+# Keep a list of things to do in a database.
+#
+#     faun run tasks.fn -- add "Write to Ada"
+#     faun run tasks.fn -- finish 1
+#     faun run tasks.fn
+#
+# Signs in as `PGUSER` with `PGPASSWORD`, to a server on this machine.
+
+package {uses: {postgres: "../src/postgres"}}
+
+import postgres {
+  with_database!, default_settings, Database, Row, RowError, Value.*, nullable
+}
+
+Task = {id: Int, title: Str, finished: Result(Timestamp, [Missing])}
+
+main!(host) -> (
+  variables = host.environment!()
+  user = variables.get("PGUSER").try_map(Str.from_utf8).ok_or("postgres")
+  password = variables.get("PGPASSWORD").try_map(Str.from_utf8).ok_or("")
+  words = host.args!().drop(1).try_map(Str.from_utf8).ok_or([])
+  done = with_database!(host, {user, password, *default_settings}, |db| (
+    db.run_script!(schema)?
+    follow!(db, words, host.wall_clock.now!())?
+    rows = db.query!("select id, title, finished from tasks order by id", [])?
+    rows.try_map(task)
+  ))
+  done is (
+    Ok(tasks) then (
+      tasks.each!(|listed| host.println!(line(listed)))
+      host.exit!(0)
+    )
+    Error(error) then (
+      host.eprintln!("error: ${error}")
+      host.exit!(1)
+    )
+  )
+)
+
+schema : Str
+schema = "
+  create table if not exists tasks (
+    id bigint generated always as identity primary key,
+    title text not null,
+    finished timestamptz
+  )
+"
+
+follow! : (Database, List(Str), Timestamp) => Result({}, _)
+follow!(_, [], _) -> Ok({})
+follow!(db, ["add", title], _) -> (
+  db.query!("insert into tasks (title) values ($1)", [Text(title)])?
+  Ok({})
+)
+follow!(db, ["finish", id], now) -> (
+  sql = "update tasks set finished = $1 where id = $2"
+  count = db.execute!(sql, [Time(now), Text(id)])?
+  if count == 0 then Error(NoSuchTask) else Ok({})
+)
+follow!(_, _, _) -> Error(UnknownCommand)
+
+task : Row -> Result(Task, RowError)
+task(row) -> Ok({
+  id: row.parse("id")?,
+  title: row.text("title")?,
+  finished: nullable(row.time("finished"))?,
+})
+
+line : Task -> Str
+line({id, title, finished}) -> finished is (
+  Ok(at) then "${id}. ${title} (finished ${at.to_rfc3339()})"
+  Error(Missing) then "${id}. ${title}"
+)
+expect line({id: 1, title: "Rest", finished: Error(Missing)}) == "1. Rest"

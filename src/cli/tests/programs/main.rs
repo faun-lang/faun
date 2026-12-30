@@ -10,6 +10,7 @@ mod files;
 mod http;
 mod lines;
 mod network;
+mod postgres;
 mod processes;
 mod reader;
 mod renaming;

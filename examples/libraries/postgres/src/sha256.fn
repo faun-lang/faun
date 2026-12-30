@@ -1,0 +1,149 @@
+# SHA-256 (FIPS 180-4), and the HMAC (RFC 2104) and PBKDF2 (RFC 8018) made of it, as
+# signing in with a password uses them.
+
+export {sha256, hmac, stretched}
+
+# Returns the message's 32-byte digest.
+sha256 : List(U8) -> List(U8)
+sha256(message) -> digest(start, message, 0)
+expect Str.hex(sha256("abc".to_utf8()))
+  == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+expect Str.hex(sha256([]))
+  == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+# Returns the code that authenticates the message under the key.
+hmac : (List(U8), List(U8)) -> List(U8)
+hmac(key, message) -> authenticated(keyed(key), message)
+expect Str.hex(hmac("Jefe".to_utf8(), "what do ya want for nothing?".to_utf8()))
+  == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+
+# Returns the 32 bytes that PBKDF2 makes of a password and a salt. Whoever guesses at
+# the password has to do the same number of rounds for each guess.
+stretched : (List(U8), List(U8), Nat) -> List(U8)
+stretched(password, salt, rounds) -> (
+  key = keyed(password)
+  first = authenticated(key, salt.concat([0, 0, 0, 1]))
+  more_rounds(key, rounds - 1, first, first)
+)
+expect Str.hex(stretched("password".to_utf8(), "salt".to_utf8(), 1))
+  == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+expect Str.hex(stretched("password".to_utf8(), "salt".to_utf8(), 2))
+  == "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+
+more_rounds : (Key, Nat, List(U8), List(U8)) -> List(U8)
+more_rounds(_, 0, _, mixed) -> mixed
+more_rounds(key, rounds, last, mixed) -> (
+  next = authenticated(key, last)
+  more_rounds(key, rounds - 1, next, mixed.map2(next, U8.xor))
+)
+
+# The eight working words, a to h.
+State = (U32, U32, U32, U32, U32, U32, U32, U32)
+
+# What a key's block leaves of the inner and the outer digest.
+Key = {inner: State, outer: State}
+
+keyed : List(U8) -> Key
+keyed(key) -> (
+  short = if key.size() > 64 then sha256(key) else key
+  block = short.concat(List.repeat(0, 64 - short.size()))
+  {
+    inner: compress(start, block.map(|byte| byte ^ 0x36)),
+    outer: compress(start, block.map(|byte| byte ^ 0x5c)),
+  }
+)
+
+authenticated : (Key, List(U8)) -> List(U8)
+authenticated({inner, outer}, message) -> digest(outer, digest(inner, message, 64), 64)
+
+# The digest of a message that comes after `before` bytes, which gave the state.
+digest : (State, List(U8), Nat) -> List(U8)
+digest(state, message, before) -> (
+  (a, b, c, d, e, f, g, h) =
+    padded(message, before).blocks(64).complete.fold(state, compress)
+  [a, b, c, d, e, f, g, h].flat_map(word_bytes)
+)
+
+# The message with a one bit, zeros and the size of everything in bits after it.
+padded : (List(U8), Nat) -> List(U8)
+padded(message, before) -> (
+  zeros = (119 - message.size() % 64) % 64
+  (a, b, c, d, e, f, g, h) = U64.wrap((before + message.size()) * 8).to_be_bytes()
+  [*message, 0x80, *List.repeat(0, zeros), a, b, c, d, e, f, g, h]
+)
+expect [0, 55].all(|size| padded(List.repeat('a', size), 0).size() == 64)
+expect [56, 64, 119].all(|size| padded(List.repeat('a', size), 0).size() == 128)
+
+compress : (State, List(U8)) -> State
+compress(before, block) -> (
+  (a, b, c, d, e, f, g, h) = before
+  (a2, b2, c2, d2, e2, f2, g2, h2) =
+    schedule(block_words(block)).zip(constants).fold(before, round)
+  (a + a2, b + b2, c + c2, d + d2, e + e2, f + f2, g + g2, h + h2)
+)
+
+round : (State, (U32, U32)) -> State
+round((a, b, c, d, e, f, g, h), (word, constant)) -> (
+  low = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)
+  high = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)
+  both = h + low + ((e & f) ^ (!e & g)) + constant + word
+  (both + high + ((a & b) ^ (a & c) ^ (b & c)), a, b, c, d + both, e, f, g)
+)
+
+# The block's 16 words extended to 64.
+schedule : List(U32) -> List(U32)
+schedule(words) if words.size() >= 64 then words
+schedule(words) -> (
+  early = back(words, 15)
+  late = back(words, 2)
+  schedule(words.append(
+    back(words, 16)
+      + (early.rotate_right(7) ^ early.rotate_right(18) ^ (early >> 3))
+      + back(words, 7)
+      + (late.rotate_right(17) ^ late.rotate_right(19) ^ (late >> 10))
+  ))
+)
+
+back : (List(U32), Nat) -> U32
+back(words, count) -> words.get(words.size() - count).ok_or(0)
+
+block_words : List(U8) -> List(U32)
+block_words([a, b, c, d, *rest]) -> [U32.of_be_bytes(a, b, c, d), *block_words(rest)]
+block_words(_) -> []
+
+word_bytes : U32 -> List(U8)
+word_bytes(word) -> (
+  (a, b, c, d) = word.to_be_bytes()
+  [a, b, c, d]
+)
+
+start : State
+start = (
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+  0x5be0cd19,
+)
+
+constants : List(U32)
+constants = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+  0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+  0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+  0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+  0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+  0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+  0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+  0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+  0xc67178f2,
+]
+
+# Every place that a message may end in a block, digested once more.
+expect Str.hex(sha256(List.range(130).flat_map(|size|
+  sha256(List.range(size).map(U8.wrap))
+))) == "105812602bb337abca31d9f6bf3a57a3907500005fad7c01e1e1140aa77e4499"
+
+# RFC 4231's case of a key longer than a block.
+expect Str.hex(hmac(
+  List.repeat(0xaa, 131),
+  "Test Using Larger Than Block-Size Key - Hash Key First".to_utf8(),
+)) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"

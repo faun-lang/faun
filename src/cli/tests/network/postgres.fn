@@ -1,0 +1,75 @@
+# What a database client says of a server that a test pretends to be, one line for each
+# thing that it tries. The argument is the server's port.
+
+package {uses: {postgres: "../../../../examples/libraries/postgres/src/postgres"}}
+
+import faun {Ip}
+import faun.host {Host, all!}
+import postgres {with_database!, default_settings, Database, Value.*}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  settings = {
+    address: {ip: Ip.loopback, port},
+    connections: 2,
+    within: Duration.of_seconds(1),
+    *default_settings,
+  }
+  with_database!(host, settings, |db| (
+    values!(host, db)
+    transactions!(host, db)
+    losses!(host, db)
+  ))
+  host.exit!(0)
+)
+
+show!(host, value) -> host.println!("${value}")
+
+values! : (Host, Database) => {}
+values!(host, db) -> (
+  show!(host, db.query!("echo", [Text("é"), Null, Integer(-1)]))
+  show!(host, db.execute!("echo", []))
+  # More tasks than there are connections.
+  echoed = all!(List.range(20), |n| db.query!("echo", [Integer(n.to_int())]))
+  sum = echoed.ok_or([])
+    .flatten()
+    .try_map(|row| row.parse("value"))
+    .map(|numbers| numbers.fold(0, Nat.add))
+  show!(host, sum)
+)
+
+transactions! : (Host, Database) => {}
+transactions!(host, db) -> (
+  show!(host, db.in_transaction!(|tx| tx.execute!("one", [])))
+  show!(host, db.in_transaction!(|tx| (
+    tx.execute!("two", [])?
+    Error(Changed)
+  )) == Error(Changed))
+  show!(host, db.in_transaction!(|tx| (
+    _ = tx.execute!("fail", [])
+    Ok({})
+  )))
+  show!(host, db.in_transaction!(|tx| tx.in_transaction!(|_| Ok({}))))
+  show!(host, db.execute!("begin", []))
+)
+
+losses! : (Host, Database) => {}
+losses!(host, db) -> (
+  short = Duration.of_milliseconds(300)
+  # The caller's own limit, in a transaction and out of it.
+  show!(host, host.monotonic_clock.within!(short, |_| db.in_transaction!(|tx| (
+    tx.execute!("three", [])?
+    _ = host.monotonic_clock.sleep!(Duration.of_seconds(1))
+    Ok({})
+  ))))
+  show!(host, db.execute!("silence", []))
+  show!(host, db.execute!("leave", []))
+  show!(host, db.in_transaction!(|tx| (
+    _ = tx.execute!("leave", [])
+    tx.execute!("four", [])
+  )))
+  # The server leaves after its reply, which shows once the connection has been idle.
+  show!(host, db.execute!("last", []))
+  _ = host.monotonic_clock.sleep!(Duration.of_milliseconds(1100))
+  show!(host, db.execute!("five", []))
+)

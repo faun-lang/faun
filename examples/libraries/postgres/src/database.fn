@@ -1,0 +1,447 @@
+# Connections to a database, which the tasks of a program share.
+#
+# Each connection has a task of its own. A task that has a query puts a request in a
+# list that all of them see, and waits there for the reply. So one that is told to stop,
+# or runs out of time, leaves its connection as it was for the others.
+
+import connection {Connection, Failure, Outcome, StatementError}
+import faun {Ip}
+import faun.host {Host, Address, TcpStream, Shared, all!, both!, with_shared!}
+import message {ServerError, Status.*, terminate}
+import row {Row}
+import scram {Nonce}
+import value {Value.*}
+
+export {Database, DatabaseSettings, default_settings, with_database!, QueryError}
+
+# Where a database is, who signs in to it and what a query may cost. At most
+# `connections` are open at once. A query has `within` to finish, with the wait for a
+# connection, and its result has at most `limit` bytes.
+DatabaseSettings = {
+  address: Address,
+  user: Str,
+  password: Str,
+  database: Str,
+  connections: Nat,
+  within: Duration,
+  limit: Nat,
+}
+
+# The database `postgres` on this machine, as the user `postgres` without a password.
+# Ten connections, thirty seconds and 64 MiB.
+default_settings : DatabaseSettings
+default_settings = {
+  address: {ip: Ip.loopback, port: 5432},
+  user: "postgres",
+  password: "",
+  database: "postgres",
+  connections: 10,
+  within: Duration.of_seconds(30),
+  limit: 64 << 20,
+}
+
+# Why a query has no result.
+QueryError = [
+  # The server says what is wrong with the query, or what it would break.
+  Rejected(ServerError),
+  # The query has a zero byte, more than 65,535 values, or over a gigabyte.
+  InvalidSql,
+  TooManyValues,
+  TooLong,
+  CopyUnsupported,
+  # The query began a transaction and did not end it, which has been rolled back.
+  # `in_transaction!` is for that.
+  OpenTransaction,
+  # `in_transaction!` was called in a transaction.
+  NestedTransaction,
+  # The function returned `Ok` though a statement in its transaction had failed, so the
+  # transaction was rolled back.
+  RolledBack,
+  # The connection that a transaction was on has ended.
+  Closed,
+  # The connection ended, or could not be made, for a reason of the protocol's.
+  Disconnected(Failure),
+  InvalidCredentials,
+  NoEntropy,
+  Refused,
+  Unreachable,
+  Denied,
+  TooManyOpen,
+  TimedOut,
+  Reset,
+  BrokenPipe,
+  Stalled,
+  Stopped,
+  Other(Nat),
+]
+
+Reply = Result(Outcome, QueryError)
+
+# What a connection is to do. `Hold` begins a transaction and keeps the connection for
+# the requests made `Under` the id of its own request, until one of them is a `Release`.
+Work = [Query(Str, List(Value)), Script(Str), Hold, Release]
+
+Use = [Anyone, Under(Nat)]
+
+Request = {id: Nat, use: Use, work: Work}
+
+# What the tasks share: the requests that no connection has taken, the replies that a
+# task waits for, and how many connections are open and wait for a request.
+Board = {
+  next: Nat,
+  requests: List(Request),
+  replies: Map(Nat, Result(Reply, [NotYet])),
+  ready: Nat,
+}
+
+empty_board : Board
+empty_board = {next: 0, requests: [], replies: Map.empty, ready: 0}
+
+# A database that any number of tasks can use at once.
+Database : {host: Host, within: Duration, use: Use, board: Shared(Board)}.(
+  # Runs one statement and returns its rows. `$1` in the query stands for the first of
+  # the values, `$2` for the second and so on. Never put a value into the text of the
+  # query, as whoever wrote the value could then change what the query does.
+  #
+  # An error other than `Rejected` may come after the server has run the statement.
+  query! : (Database, Str, List(Value)) => Result(List(Row), QueryError)
+  query!(db, sql, values) -> call!(db, Query(sql, values)).map(.rows)
+
+  # Runs one statement as `query!` does, and returns how many rows it inserted, changed,
+  # deleted or selected.
+  execute! : (Database, Str, List(Value)) => Result(Nat, QueryError)
+  execute!(db, sql, values) -> call!(db, Query(sql, values)).map(|{command, *}|
+    row_count(command)
+  )
+
+  # Runs any number of statements with semicolons between them, such as a file that
+  # creates the tables. They take effect together or not at all.
+  run_script! : (Database, Str) => Result({}, QueryError)
+  run_script!(db, sql) -> call!(db, Script(sql)).map(|_| {})
+
+  # Calls the function with a database whose queries are all in one transaction. Commits
+  # it if the function returns `Ok`, and rolls it back if it returns an `Error`.
+  #
+  # In the function, use only the database that it is passed. The other one's queries
+  # are not in the transaction, and may wait for what it has locked.
+  #
+  # `Ok` means that the transaction was committed. If the connection is lost during the
+  # commit, the transaction may have been committed although this returns an error.
+  in_transaction! : (Database, Database => Result(a, _)) => Result(a, _)
+  in_transaction!(db, use!) -> (
+    db.use is Anyone else return Error(NestedTransaction)
+    id = post!(db, Hold)
+    result = in_held!(db, id, use!)
+    release!(db, id)
+    result
+  )
+)
+
+in_held! : (Database, Nat, Database => Result(a, _)) => Result(a, _)
+in_held!(db, id, use!) -> (
+  _ = replied!(db, id)?
+  held = Database({use: Under(id), *db})
+  value = use!(held)?
+  {command, *} = call!(held, Query("commit", []))?
+  if command == "COMMIT" then Ok(value) else Error(RolledBack)
+)
+
+# Lets go of the connection that a `Hold` has taken, or withdraws one that none has.
+release! : (Database, Nat) => {}
+release!(db, id) -> db.board.change!(|board| (
+  withdrawn = without(board, id)
+  if withdrawn.requests.size() < board.requests.size() then (withdrawn, {})
+  else (with_request(withdrawn, {id: board.next, use: Under(id), work: Release}), {})
+))
+
+# Has a connection do the work, and returns the reply.
+call! : (Database, Work) => Reply
+call!(db, work) -> (
+  id = post!(db, work)
+  reply = replied!(db, id)
+  # A task that has stopped waiting leaves nothing behind.
+  if reply.is_error() then db.board.change!(|board| (without(board, id), {})) else {}
+  reply
+)
+
+post! : (Database, Work) => Nat
+post!(db, work) -> db.board.change!(|board| (
+  id = board.next
+  replies = board.replies.insert(id, Error(NotYet))
+  (with_request({replies, *board}, {id, use: db.use, work}), id)
+))
+
+replied! : (Database, Nat) => Reply
+replied!(db, id) -> (
+  waited = db.host.monotonic_clock.within!(db.within, |_|
+    db.board.change_when!(|board| board.replies.get(id) is (
+      Ok(Ok(reply)) then (without(board, id), Ok(reply))
+      _ then (board, Error(NotYet))
+    ))
+  )
+  waited is (
+    Ok(reply) then reply
+    Error(Abandoned | NotYet) then Error(Closed)
+    Error(TimedOut) then Error(TimedOut)
+    Error(Stopped) then Error(Stopped)
+  )
+)
+
+with_request : (Board, Request) -> Board
+with_request(board, request) ->
+  {next: board.next + 1, requests: board.requests.append(request), *board}
+
+without : (Board, Nat) -> Board
+without(board, id) -> {
+  requests: board.requests.drop_if(|request| request.id == id),
+  replies: board.replies.remove(id),
+  *board,
+}
+
+# How many rows a command says that it was about, such as `INSERT 0 2`.
+row_count : Str -> Nat
+row_count(command) -> Nat.from_str(command.words().last().ok_or("")).ok_or(0)
+expect ["INSERT 0 2", "UPDATE 3", "CREATE TABLE", ""].map(row_count) == [2, 3, 0, 0]
+
+# Calls the function with a database and returns its result. A connection is opened when
+# a query first needs it, so a wrong password is an error of the first query. When the
+# function returns, the connections are closed.
+#
+# ```faun
+# import postgres {with_database!, default_settings, Value.*}
+#
+# main!(host) -> (
+#   settings = {user: "ada", password: "secret", *default_settings}
+#   greeting = with_database!(host, settings, |db| (
+#     rows = db.query!("select 'Hello, ' || $1 as greeting", [Text("world")])?
+#     rows.try_map(|row| row.text("greeting"))
+#   ))
+#   host.println!("${greeting}")
+#   host.exit!(0)
+# )
+# ```
+with_database! : (Host, DatabaseSettings, Database => r) => r
+with_database!(host, settings, use!) -> (
+  (result, _) = with_shared!(empty_board, |board| (
+    ended = both!(
+      |_| (
+        db = Database({host, within: settings.within, use: Anyone, board})
+        never(Used(use!(db)))
+      ),
+      |_| (
+        _ = all!(List.range(settings.connections.max(1)), |_|
+          keep_connected!({host, settings, board})
+        )
+        Ok({})
+      ),
+    )
+    ended is (
+      Error(Used(result)) then result
+    )
+  ))
+  result
+)
+
+never : e -> Result([], e)
+never(error) -> Error(error)
+
+# ---- The connections
+
+Link = {host: Host, settings: DatabaseSettings, board: Shared(Board)}
+
+# Opens a connection once there is more to do than the open ones can take, and another
+# after that has ended. Ends when it is told to stop.
+keep_connected! : Link => Result({}, _)
+keep_connected!(link) -> (
+  request = link.board.change_when!(|board| (
+    waiting = board.requests.count(|request| request.use is Anyone)
+    if waiting > board.ready then take(board, Anyone) else (board, Error(NotYet))
+  ))?
+  {address, within, *} = link.settings
+  link.host.connections.open!(address, within) is (
+    Ok(stream) then (
+      signed_in!(link, stream) is (
+        Ok(connection) then serve!(link, stream, connection, request)
+        Error(error) then lose!(link, request, error)
+      )
+      _ = link.host.monotonic_clock.finish_within!(Duration.of_seconds(1), |_|
+        stream.write!(terminate)
+      )
+      _ = stream.close!()
+      {}
+    )
+    Error(error) then lose!(link, request, error)
+  )
+  keep_connected!(link)
+)
+
+signed_in! : (Link, TcpStream) => Result(Connection, QueryError)
+signed_in!(link, stream) -> (
+  {user, password, database, limit, *} = link.settings
+  nonce = Nonce.from_bytes(link.host.entropy.bytes!(Nonce.size)?).set_error(NoEntropy)?
+  started = Connection.start({user, password, database}, nonce, limit)?
+  (connection, _) = finished!(link, stream, started)?
+  Ok(connection)
+)
+
+# Does what is asked for on the connection, until the connection is lost.
+serve! : (Link, TcpStream, Connection, Request) => {}
+serve!(link, stream, connection, request) -> (
+  done!(link, stream, connection, request) is Ok(after) else return {}
+  since = link.host.monotonic_clock.now!()
+  link.board.change!(|board| ({ready: board.ready + 1, *board}, {}))
+  taken = link.board.change_when!(|board| take(board, Anyone) is (
+    (left, Ok(next)) then ({ready: left.ready - 1, *left}, Ok(next))
+    waiting then waiting
+  ))
+  taken is Ok(next) else return {}
+  # The server may have left since. The request is not lost with it, as it was not sent.
+  idle = link.host.monotonic_clock.now!().since(since)
+  if idle < Duration.of_seconds(1) return serve!(link, stream, after, next)
+  is_alive!(link, stream, after) is (
+    Ok(alive) then serve!(link, stream, alive, next)
+    Error(_) then put_back!(link, next)
+  )
+)
+
+is_alive! : (Link, TcpStream, Connection) => Result(Connection, _)
+is_alive!(link, stream, connection) -> (
+  (checked, _) = finished!(link, stream, connection.check()?)?
+  Ok(checked)
+)
+
+put_back! : (Link, Request) => {}
+put_back!(link, request) -> link.board.change!(|board| (
+  is_wanted = request.work is Hold | board.replies.get(request.id).is_ok()
+  if is_wanted then ({requests: board.requests.prepend(request), *board}, {})
+  else (board, {})
+))
+
+# Does the work and replies. For a `Hold`, does what is asked for under it as well,
+# until the `Release`. Fails if the connection is lost.
+done! : (Link, TcpStream, Connection, Request) => Result(Connection, [Lost])
+done!(link, stream, connection, request) ->
+  ran!(link, stream, connection, request.work) is (
+    Error(error) then (
+      lose!(link, request, error)
+      Error(Lost)
+    )
+    Ok((after, reply)) if request.work is Hold then (
+      reply!(link, request.id, reply)
+      held!(link, stream, after, request.id)
+    )
+    Ok((after, reply)) if after.status() is NoTransaction then (
+      reply!(link, request.id, reply)
+      Ok(after)
+    )
+    Ok((after, reply)) then (
+      ended = ran!(link, stream, after, Release)
+      reply!(link, request.id, if reply.is_ok() then Error(OpenTransaction) else reply)
+      ended.map(|(last, _)| last).set_error(Lost)
+    )
+  )
+
+held! : (Link, TcpStream, Connection, Nat) => Result(Connection, [Lost])
+held!(link, stream, connection, holder) -> (
+  request = link.board.change_when!(|board| take(board, Under(holder))).set_error(Lost)?
+  if request.work is Release & connection.status() is NoTransaction return
+    Ok(connection)
+  ran!(link, stream, connection, request.work) is (
+    Ok((after, _)) if request.work is Release then Ok(after)
+    Ok((after, reply)) then (
+      reply!(link, request.id, reply)
+      held!(link, stream, after, holder)
+    )
+    Error(error) then (
+      reply!(link, request.id, Error(error))
+      if request.work is Release then {} else refuse!(link, holder)
+      Error(Lost)
+    )
+  )
+)
+
+# Replies to a request whose connection is lost, and to all that are made under it.
+lose! : (Link, Request, QueryError) => {}
+lose!(link, request, error) -> (
+  reply!(link, request.id, Error(error))
+  if request.work is Hold then refuse!(link, request.id) else {}
+)
+
+refuse! : (Link, Nat) => {}
+refuse!(link, holder) -> (
+  taken = link.board.change_when!(|board| take(board, Under(holder)))
+  taken is Ok(request) & !(request.work is Release) else return {}
+  reply!(link, request.id, Error(Closed))
+  refuse!(link, holder)
+)
+
+# Replies, if the task still waits for it.
+reply! : (Link, Nat, Reply) => {}
+reply!(link, id, reply) -> link.board.change!(|board|
+  if board.replies.get(id).is_ok() then
+    ({replies: board.replies.insert(id, Ok(reply)), *board}, {})
+  else (board, {})
+)
+
+# Takes the first request for the use.
+take : (Board, Use) -> (Board, Result(Request, [NotYet]))
+take(board, use) -> board.requests.find(|request| request.use == use) is (
+  Ok(request) then (
+    requests = board.requests.drop_if(|other| other.id == request.id)
+    ({requests, *board}, Ok(request))
+  )
+  Error(_) then (board, Error(NotYet))
+)
+
+# Does the work. An `Error` within the `Ok` concerns only the work, and the connection
+# can do more.
+ran! : (Link, TcpStream, Connection, Work) => Result((Connection, Reply), QueryError)
+ran!(link, stream, connection, work) -> (
+  started = work is (
+    Query(sql, values) then connection.query(sql, values)
+    Script(sql) then connection.run_script(sql)
+    Hold then connection.run_script("begin")
+    Release then connection.run_script("rollback")
+  )
+  started is (
+    Ok(running) then (
+      (after, result) = finished!(link, stream, running)?
+      Ok((after, result is (
+        Ok(outcome) then Ok(outcome)
+        Error(error) then Error(error)
+      )))
+    )
+    Error(NotReady) then Error(Closed)
+    Error(InvalidSql) then Ok((connection, Error(InvalidSql)))
+    Error(TooManyValues) then Ok((connection, Error(TooManyValues)))
+    Error(TooLong) then Ok((connection, Error(TooLong)))
+  )
+)
+
+finished! : (Link, TcpStream, Connection) =>
+  Result((Connection, Result(Outcome, StatementError)), QueryError)
+finished!(link, stream, connection) ->
+  link.host.monotonic_clock.within!(link.settings.within, |_|
+    exchange!(stream, connection)
+  )
+
+# Sends what the connection has to send, and reads until it has signed in or finished a
+# query.
+exchange! : (TcpStream, Connection) =>
+  Result((Connection, Result(Outcome, StatementError)), _)
+exchange!(stream, connection) -> (
+  (sent, pieces) = connection.reply()
+  written = if pieces.is_empty() then Ok({}) else stream.write_pieces!(pieces)
+  # A server that has closed the connection may have said why before.
+  if written is Error(error) & !(error is (BrokenPipe | Reset)) return Error(error)
+  (heard, events) = stream.read_some!(65536)? is (
+    Data(bytes) then sent.receive(bytes)
+    End then sent.receive_end()
+  )
+  events is (
+    [] then exchange!(stream, heard)
+    [Connected, *_] then Ok((heard, Ok({rows: [], command: ""})))
+    [Finished(result), *_] then Ok((heard, result))
+    [Failed(failure), *_] then Error(Disconnected(failure))
+  )
+)

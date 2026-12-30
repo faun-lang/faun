@@ -17,7 +17,8 @@ source are its examples and tests.
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
   lines), [dns](dns/README.md) (looking up names), [http](http/README.md) (a
   server and a client), [poller](poller/README.md) (waiting for several things
-  at once), [proptest](proptest/README.md), [save](save/README.md) (replacing a
+  at once), [postgres](postgres/README.md) (a database client),
+  [proptest](proptest/README.md), [save](save/README.md) (replacing a
   file), [websocket](websocket/README.md)
 - **Games:** [chess](chess/README.md)
 - **Windows and sound:** [pixels](pixels/README.md) (runs a pure program in a

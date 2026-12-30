@@ -1,0 +1,59 @@
+# Base64 in its standard alphabet, padded (RFC 4648).
+
+export {encode, decode}
+
+encode : List(U8) -> Str
+encode(bytes) -> (
+  {complete, remainder} = bytes.blocks(3)
+  whole = complete.flat_map(|group| symbols(group, 4))
+  last = remainder is (
+    [] then []
+    _ then symbols(remainder, remainder.size() + 1).concat(List.repeat(
+      '=', 3 - remainder.size()
+    ))
+  )
+  Str.from_ascii(whole.concat(last)).ok_or("")
+)
+
+# The first symbols for a group of up to three bytes.
+symbols : (List(U8), Nat) -> List(U8)
+symbols(group, count) -> (
+  bits = [0, 1, 2].fold(0, |bits, at| bits * 256 + group.get(at).ok_or(0).to_nat())
+  [18, 12, 6, 0].keep(count).map(|shift| alphabet.get((bits >> shift) & 63).ok_or('='))
+)
+
+alphabet : List(U8)
+alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_utf8()
+
+# Accepts only what `encode` returns.
+decode : Str -> Result(List(U8), [Malformed])
+decode(text) -> (
+  bytes = text.to_utf8()
+  digits = bytes.keep_while(|byte| byte != '=')
+    .try_map(|byte| alphabet.find_index(|symbol| symbol == byte))
+    .set_error(Malformed)?
+  decoded = digits.blocks(4).complete.flat_map(|group| octets(group, 3))
+  last = digits.blocks(4).remainder
+  read = decoded.concat(octets(last, last.size() - 1))
+  if encode(read) == text then Ok(read) else Error(Malformed)
+)
+
+# The first bytes that a group of up to four digits says.
+octets : (List(Nat), Nat) -> List(U8)
+octets(group, count) -> (
+  bits = [0, 1, 2, 3].fold(0, |bits, at| bits * 64 + group.get(at).ok_or(0))
+  [16, 8, 0].keep(count).map(|shift| U8.wrap(bits >> shift))
+)
+
+# RFC 4648's test vectors.
+expect ["", "f", "fo", "foo", "foob", "fooba", "foobar"].map(|text|
+  encode(text.to_utf8())
+) == ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+expect ["", "f", "fo", "foo", "foob", "fooba", "foobar"].all(|text|
+  decode(encode(text.to_utf8())) == Ok(text.to_utf8())
+)
+expect decode("+/+/") == Ok([251, 255, 191])
+expect ["Z", "Zg", "Zg=", "Zh==", "Zg==Zg==", "Zm9v=", "Zm9*", "Zm 9v", "===="].all(
+  |text| decode(text) == Error(Malformed)
+)

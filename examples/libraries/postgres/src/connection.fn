@@ -1,0 +1,471 @@
+# The client's side of one connection, with no input or output.
+
+import message {
+  Credentials,
+  ServerError,
+  Status.*,
+  take_message,
+  read_names,
+  read_values,
+  read_server_error,
+  read_mechanisms,
+  startup,
+  first_proof,
+  last_proof,
+  prepared,
+  simple,
+  refuse_copy,
+  sync,
+}
+import row {Row, row_of}
+import samples {sample_nonce, sample_exchanges}
+import scram {Nonce, SignIn}
+import value {Value.*}
+
+export {Connection, Event, Outcome, StatementError, SendError, Failure}
+
+# What a server sent. `Connected` comes once, when the client has signed in, and
+# `Finished` once for each `query`, `run_script` and `check`, in order. A failure is the
+# last event.
+Event = [Connected, Finished(Result(Outcome, StatementError)), Failed(Failure)]
+
+# The rows that a query returned, and what the server says that it did, such as
+# `"INSERT 0 1"`.
+Outcome = {rows: List(Row), command: Str}
+
+# Why a statement had no result. The connection can be used after it.
+StatementError = [Rejected(ServerError), CopyUnsupported]
+
+# Why a query was not sent: the connection waits for something else, the text contains a
+# zero byte, it has more than 65,535 values, or all of it is over a gigabyte.
+SendError = [NotReady, InvalidSql, TooManyValues, TooLong]
+
+# Why a connection ended.
+Failure = [
+  # The server said why, as for a wrong password or when it is shut down.
+  Rejected(ServerError),
+  # The server wants a password in some way other than SCRAM-SHA-256.
+  UnsupportedSignIn,
+  # The server wants more work for a password than any should.
+  TooManyRounds,
+  # The server has not shown that it knows the password, so it may be another.
+  UnprovenServer,
+  # A result is over the limit.
+  TooLarge,
+  Malformed,
+  # The stream ended without a reason.
+  Truncated,
+]
+
+# How far a client has signed in: nothing was asked of it yet, it waits for the server's
+# challenge, it waits for the server's own proof, or both are done.
+Step = [
+  Greeted({password: Str, nonce: Nonce}),
+  Challenging(SignIn),
+  Proving({expected: Str}),
+  Proven,
+  Accepted,
+]
+
+Phase = [SigningIn(Step), Idle, Running({is_script: Bool}), Over]
+
+# The client's side of a connection. `receive` takes what the server sends, however it
+# was split, and `reply` returns what is to be sent after `start`, after each `receive`
+# and after each query.
+Connection : {
+  phase: Phase,
+  status: Status,
+  limit: Nat,
+  unread: List(U8),
+  unsent: List(List(U8)),
+  # What the server has said of the query that runs.
+  names: List(Str),
+  rows: List(Row),
+  rows_size: Nat,
+  command: Str,
+  problem: Result({}, StatementError),
+}.(
+  # Returns a connection that will sign in. `limit` is the most bytes that one result
+  # may have. Fails where the user or the database contains a zero byte.
+  start : (Credentials, Nonce, Nat) -> Result(Connection, [InvalidCredentials])
+  start(credentials, nonce, limit) -> (
+    if has_zero(credentials.user) | has_zero(credentials.database) return
+      Error(InvalidCredentials)
+    Ok(Connection({
+      phase: SigningIn(Greeted({password: credentials.password, nonce})),
+      status: NoTransaction,
+      limit,
+      unread: [],
+      unsent: [startup(credentials)],
+      names: [],
+      rows: [],
+      rows_size: 0,
+      command: "",
+      problem: Ok({}),
+    }))
+  )
+
+  # Returns the pieces that are to be sent, once.
+  reply : Connection -> (Connection, List(List(U8)))
+  reply(connection) -> (Connection({unsent: [], *connection}), connection.unsent)
+
+  # Runs one statement, with a value for each of its places `$1`, `$2` and so on.
+  query : (Connection, Str, List(Value)) -> Result(Connection, SendError)
+  query(connection, sql, values) -> (
+    checked(connection, sql)?
+    if values.size() > 65535 return Error(TooManyValues)
+    pieces = prepared(sql, values)
+    if pieces.map(.size()).sum() > longest_query return Error(TooLong)
+    Ok(run(connection, {is_script: False}, pieces))
+  )
+
+  # Runs any number of statements with semicolons between them. The outcome has no rows.
+  run_script : (Connection, Str) -> Result(Connection, SendError)
+  run_script(connection, sql) -> (
+    checked(connection, sql)?
+    Ok(run(connection, {is_script: True}, [simple(sql)]))
+  )
+
+  # Asks for a sign of life, which is a `Finished` without rows.
+  check : Connection -> Result(Connection, SendError)
+  check(connection) -> (
+    connection.phase is Idle else return Error(NotReady)
+    Ok(run(connection, {is_script: True}, [sync]))
+  )
+
+  # Returns whether the connection was in a transaction when the last query finished.
+  status : Connection -> Status
+  status(connection) -> connection.status
+
+  # Reads what the server sent, and returns the events that it completes.
+  receive : (Connection, List(U8)) -> (Connection, List(Event))
+  receive(connection, bytes) ->
+    read_on(Connection({unread: connection.unread.concat(bytes), *connection}), [])
+
+  # Reads the end of the stream, which is always a failure, as it is the client that
+  # leaves.
+  receive_end : Connection -> (Connection, List(Event))
+  receive_end(connection) -> (
+    events = (connection.phase, connection.problem) is (
+      (Over, _) then []
+      (_, Error(Rejected(error))) then [Failed(Rejected(error))]
+      _ then [Failed(Truncated)]
+    )
+    (over(connection), events)
+  )
+)
+
+longest_query : Nat
+longest_query = 1 << 30
+
+has_zero : Str -> Bool
+has_zero(text) -> text.to_utf8().contains(0)
+
+checked : (Connection, Str) -> Result({}, SendError)
+checked(connection, sql) -> (
+  connection.phase is Idle else return Error(NotReady)
+  if has_zero(sql) return Error(InvalidSql)
+  if sql.size() > longest_query return Error(TooLong)
+  Ok({})
+)
+
+run : (Connection, {is_script: Bool}, List(List(U8))) -> Connection
+run(connection, kind, pieces) -> Connection({
+  phase: Running(kind),
+  unsent: connection.unsent.concat(pieces),
+  names: [],
+  rows: [],
+  rows_size: 0,
+  command: "",
+  problem: Ok({}),
+  *connection,
+})
+
+over : Connection -> Connection
+over(connection) -> Connection({
+  phase: Over, unread: [], unsent: [], rows: [], problem: Ok({}), *connection
+})
+
+read_on : (Connection, List(Event)) -> (Connection, List(Event))
+read_on(connection, events) -> (
+  if connection.phase is Over return (over(connection), events)
+  take_message(connection.unread, connection.limit) is (
+    Error(Incomplete) then (connection, events)
+    Error(Malformed) then (over(connection), events.append(Failed(Malformed)))
+    Error(TooLarge) then (over(connection), events.append(Failed(TooLarge)))
+    Ok(({kind, content}, rest)) then
+      read_message(Connection({unread: rest, *connection}), kind, content) is (
+        Ok((next, more)) then read_on(next, events.concat(more))
+        Error(failure) then (over(connection), events.append(Failed(failure)))
+      )
+  )
+)
+
+read_message :
+  (Connection, U8, List(U8)) -> Result((Connection, List(Event)), Failure)
+# A setting of the server, a notice and a notification may come at any time.
+read_message(connection, 'S' | 'N' | 'A', _) -> Ok((connection, []))
+read_message(connection, kind, content) -> connection.phase is (
+  SigningIn(_) if kind == 'E' then Error(Rejected(read_server_error(content)?))
+  Idle if kind == 'E' then Error(Rejected(read_server_error(content)?))
+  SigningIn(Accepted) if kind == 'Z' then (
+    status = read_status(content)?
+    Ok((Connection({phase: Idle, status, *connection}), [Connected]))
+  )
+  # What a client would cancel a query with.
+  SigningIn(Accepted) if kind == 'K' then Ok((connection, []))
+  SigningIn(step) if kind == 'R' then (
+    (next, pieces) = sign_in(step, content)?
+    unsent = connection.unsent.concat(pieces)
+    Ok((Connection({phase: SigningIn(next), unsent, *connection}), []))
+  )
+  Running({is_script}) then read_result(connection, is_script, kind, content)
+  _ then Error(Malformed)
+)
+
+read_status : List(U8) -> Result(Status, [Malformed])
+read_status([byte]) -> Status.from_byte(byte)
+read_status(_) -> Error(Malformed)
+
+# Takes a request of the server's for a proof, or its word that the client is in. Only a
+# server that asks for no password may leave out its own proof.
+sign_in : (Step, List(U8)) -> Result((Step, List(List(U8))), Failure)
+sign_in(Greeted(_) | Proven, [0, 0, 0, 0]) -> Ok((Accepted, []))
+sign_in(_, [0, 0, 0, 0]) -> Error(UnprovenServer)
+sign_in(Greeted({password, nonce}), [0, 0, 0, 10, *content]) -> (
+  mechanism = "SCRAM-SHA-256"
+  read_mechanisms(content)?.contains(mechanism) else return Error(UnsupportedSignIn)
+  (started, text) = SignIn.start(password, nonce)
+  Ok((Challenging(started), [first_proof(mechanism, text)]))
+)
+sign_in(Challenging(started), [0, 0, 0, 11, *content]) -> (
+  challenge = Str.from_utf8(content).set_error(Malformed)?
+  {message, expected} = started.prove(challenge)?
+  Ok((Proving({expected}), [last_proof(message)]))
+)
+sign_in(Proving({expected}), [0, 0, 0, 12, *content]) ->
+  if content == expected.to_utf8() then Ok((Proven, [])) else Error(UnprovenServer)
+sign_in(Greeted(_), [0, 0, 0, _, *_]) -> Error(UnsupportedSignIn)
+sign_in(_, _) -> Error(Malformed)
+
+read_result : (Connection, Bool, U8, List(U8)) ->
+  Result((Connection, List(Event)), Failure)
+read_result(connection, is_script, kind, content) -> kind is (
+  # `ParseComplete`, `BindComplete`, `NoData`, `EmptyQueryResponse`, and the data and
+  # the end of a `COPY`.
+  ('1' | '2' | 'n' | 'I' | 'd' | 'c') then Ok((connection, []))
+  'T' then (
+    names = read_names(content)?
+    Ok((Connection({names, *connection}), []))
+  )
+  'D' if is_script then Ok((connection, []))
+  'D' then (
+    rows_size = connection.rows_size + content.size()
+    if rows_size > connection.limit return Error(TooLarge)
+    row = row_of(connection.names, read_values(content)?).set_error(Malformed)?
+    Ok((Connection({rows: connection.rows.append(row), rows_size, *connection}), []))
+  )
+  'C' then (
+    command = Str.from_utf8(content.keep_while(|byte| byte != 0)).set_error(Malformed)?
+    Ok((Connection({command, *connection}), []))
+  )
+  'E' then Ok((with_problem(connection, Rejected(read_server_error(content)?)), []))
+  # A `COPY` to the client, and one from it, during which the server skips a `Sync`.
+  'H' then Ok((with_problem(connection, CopyUnsupported), []))
+  'G' then (
+    pieces = if is_script then [refuse_copy] else [refuse_copy, sync]
+    unsent = connection.unsent.concat(pieces)
+    Ok((with_problem(Connection({unsent, *connection}), CopyUnsupported), []))
+  )
+  'Z' then (
+    status = read_status(content)?
+    outcome = {rows: connection.rows, command: connection.command}
+    result = connection.problem.map(|_| outcome)
+    Ok((Connection({phase: Idle, status, rows: [], *connection}), [Finished(result)]))
+  )
+  _ then Error(Malformed)
+)
+
+# Only the first problem has a cause of its own.
+with_problem : (Connection, StatementError) -> Connection
+with_problem(connection, error) ->
+  if connection.problem.is_error() then connection
+  else Connection({problem: Error(error), *connection})
+
+# ---- Tests, which repeat a conversation with a server
+
+# What the client does in the conversation once it has signed in.
+sample_work : List([Query(Str, List(Value)), Script(Str)])
+sample_work = [
+  Query("select $1::int as id, $2 as name, null as email", [Integer(7), Text("Ada")]),
+  Query("select 1/0", []),
+  Script("begin; select 1; rollback"),
+  Query("copy (select 1) to stdout", []),
+]
+
+sample_start : Str -> Result(Connection, _)
+sample_start(password) -> Connection.start(
+  {user: "eve", password, database: "postgres"}, Nonce.from_bytes(sample_nonce)?, 1000
+)
+
+# The events of the conversation where what the server sends each time comes divided.
+# Fails with what the client sent instead of what it sent then.
+converse : (Str, List(U8) -> List(List(U8))) -> Result(List(Event), _)
+converse(password, divide) -> (
+  state = {connection: sample_start(password)?, work: sample_work, events: []}
+  {events, *} = sample_exchanges.try_fold(state, |{connection, work, events},
+    {sent, received}| (
+      (asked, pieces) = connection.reply()
+      if pieces.flatten() != sent return Error(Sent(pieces))
+      (heard, more) = hear(asked, divide(received))
+      if more.is_empty() return Ok({connection: heard, work, events})
+      next = work is (
+        [] then heard
+        [Query(sql, values), *_] then heard.query(sql, values)?
+        [Script(sql), *_] then heard.run_script(sql)?
+      )
+      Ok({connection: next, work: work.drop(1), events: events.concat(more)})
+    ))?
+  Ok(events)
+)
+
+hear : (Connection, List(List(U8))) -> (Connection, List(Event))
+hear(connection, reads) -> reads.fold((connection, []), |(before, events), bytes| (
+  (after, more) = before.receive(bytes)
+  (after, events.concat(more))
+))
+
+sample_events : List(Event)
+sample_events = [
+  Connected,
+  Finished(Ok({
+    rows: row_of(
+      ["id", "name", "email"], [Ok("7".to_utf8()), Ok("Ada".to_utf8()), Error(Missing)]
+    ).map(|row| [row]).ok_or([]),
+    command: "SELECT 1",
+  })),
+  Finished(Error(Rejected({
+    code: "22012", message: "division by zero", detail: "", hint: "", constraint: ""
+  }))),
+  Finished(Ok({rows: [], command: "ROLLBACK"})),
+  Finished(Error(CopyUnsupported)),
+]
+
+expect converse("pencil", |bytes| [bytes]) == Ok(sample_events)
+expect converse("pencil", |bytes| bytes.map(|byte| [byte])) == Ok(sample_events)
+
+# The connection at each point of signing in and then during a query, and what the
+# server sent next.
+stages : List({connection: Connection, next: List(U8)})
+stages = List.range(4).try_map(after_exchanges).ok_or([])
+
+after_exchanges : Nat -> Result({connection: Connection, next: List(U8)}, _)
+after_exchanges(count) -> (
+  connection = sample_exchanges.keep(count).fold(sample_start("pencil")?,
+    |before, {received, *}| (
+      (asked, _) = before.reply()
+      (heard, _) = asked.receive(received)
+      heard
+    ))
+  (asked, _) = connection.reply()
+  next = sample_exchanges.get(count)?.received
+  if count < 3 return Ok({connection: asked, next})
+  (running, _) = asked.query("select 1", [])?.reply()
+  Ok({connection: running, next})
+)
+expect stages.size() == 4
+
+# Divided at any place, the bytes mean the same.
+expect stages.all(|{connection, next}| (
+  whole = heard_and_sent(connection, [next])
+  List.range(next.size()).all(|at|
+    heard_and_sent(connection, [next.keep(at), next.drop(at)]) == whole
+  )
+))
+
+heard_and_sent : (Connection, List(List(U8))) -> (List(Event), List(List(U8)))
+heard_and_sent(connection, reads) -> (
+  (heard, events) = hear(connection, reads)
+  (_, pieces) = heard.reply()
+  (events, pieces)
+)
+
+# What the client makes of these bytes at a stage, and then of the end.
+events_at : ({connection: Connection, *}, List(U8)) -> List(Event)
+events_at({connection, *}, bytes) -> (
+  (heard, events) = connection.receive(bytes)
+  (_, last) = heard.receive_end()
+  events.concat(last)
+)
+
+# A stream that ends early is a failure wherever it does.
+expect stages.all(|stage| List.range(stage.next.size()).all(|size|
+  events_at(stage, stage.next.keep(size)) == [Failed(Truncated)]
+))
+
+# With any one byte changed there is still at most one result, and one failure at the
+# end.
+expect stages.all(|stage| List.range(stage.next.size()).all(|at|
+  [0, 73, 255].all(|byte| (
+    events = events_at(stage, stage.next.set(at, byte))
+    events.size() <= 2 & events.count(|event| event is Failed(_)) == 1
+  ))
+))
+
+# Only a server that has proved that it knows the password is believed, or one that asks
+# for none.
+welcome : List(U8)
+welcome = ['R', 0, 0, 0, 8, 0, 0, 0, 0, 'Z', 0, 0, 0, 5, 'I']
+
+expect stages.keep(3).map(|stage| events_at(stage, welcome))
+  == [
+    [Connected, Failed(Truncated)], [Failed(UnprovenServer)], [Failed(UnprovenServer)]
+  ]
+expect stages.slice(2, 1).map(|stage| events_at(stage, stage.next.set(11, 'X')))
+  == [[Failed(UnprovenServer)]]
+
+# A password in clear text, one digested with MD5, and SASL in a way that is not known.
+expect stages.keep(1).all(|stage|
+  [[0, 0, 0, 3], [0, 0, 0, 5, 1, 2, 3, 4], [0, 0, 0, 10, 'X', 0, 0]].all(|content|
+    events_at(stage, ['R', 0, 0, 0, U8.wrap(content.size() + 4), *content])
+      == [Failed(UnsupportedSignIn)]
+  )
+)
+
+# A server may say at any time why it ends the connection.
+farewell : List(U8)
+farewell = ['E', 0, 0, 0, 15, *"C57P01\0M!\0\0".to_utf8()]
+
+expect stages.all(|stage| events_at(stage, farewell) == [Failed(Rejected({
+  code: "57P01", message: "!", detail: "", hint: "", constraint: ""
+}))])
+
+# What a `COPY` from the client is told.
+expect stages.drop(3).map(|{connection, *}| (
+  (asked, _) = connection.receive(['G', 0, 0, 0, 7, 0, 0, 0])
+  (_, pieces) = asked.reply()
+  pieces
+)) == [[refuse_copy, sync]]
+
+# While a query runs, no other may be sent.
+expect stages.drop(3).all(|{connection, *}|
+  connection.query("select 2", []).is_error()
+)
+
+# Each row has 106 bytes, so that nine are within the limit of 1000.
+rows_of : Nat -> List(U8)
+rows_of(count) -> [
+  *['T', 0, 0, 0, 26, 0, 1, 'a', 0, *List.repeat(0, 18)],
+  *List.repeat(['D', 0, 0, 0, 110, 0, 1, 0, 0, 0, 100, *List.repeat('x', 100)], count)
+    .flatten(),
+  *['Z', 0, 0, 0, 5, 'I'],
+]
+
+expect stages.drop(3).all(|stage| (
+  events_at(stage, rows_of(9)).first() is Ok(Finished(Ok({rows, *}))) & rows.size() == 9
+))
+expect stages.drop(3).map(|stage| events_at(stage, rows_of(10))) == [[Failed(TooLarge)]]
+
+expect Nonce.from_bytes(sample_nonce).map(|nonce|
+  Connection.start({user: "a\0", password: "", database: "a"}, nonce, 0).is_error()
+) == Ok(True)

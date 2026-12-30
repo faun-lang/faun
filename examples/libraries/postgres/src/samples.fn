@@ -1,0 +1,75 @@
+# A conversation recorded with PostgreSQL 16, for the tests. The user `eve` with the
+# password `pencil` signs in, and then does the work of `connection.fn`'s `sample_work`.
+# Most of the server's settings were taken out.
+
+import base64 {decode}
+
+export {sample_nonce, sample_exchanges}
+
+# What the client drew at random.
+sample_nonce : List(U8)
+sample_nonce = decoded("YyOuR77wSTfVHqcL11b2INO+")
+
+# What the client sent each time, and what the server sent back.
+sample_exchanges : List({sent: List(U8), received: List(U8)})
+sample_exchanges = [
+  {
+    sent: decoded(
+      "AAAAWAADAAB1c2VyAGV2ZQBkYXRhYmFzZQBwb3N0Z3JlcwBjbGllbnRfZW5jb2RpbmcAVVRGOABEYXRlU3R5bGUASVNPAGJ5dGVhX291dHB1dABoZXgAAA==",
+    ),
+    received: decoded(
+      "UgAAABcAAAAKU0NSQU0tU0hBLTI1NgAA",
+    ),
+  },
+  {
+    sent: decoded(
+      "cAAAADZTQ1JBTS1TSEEtMjU2AAAAACBuLCxuPSxyPVl5T3VSNzd3U1RmVkhxY0wxMWIySU5PKw==",
+    ),
+    received: decoded(
+      "UgAAAFkAAAALcj1ZeU91Ujc3d1NUZlZIcWNMMTFiMklOTytldFJveUs5MXFKWGpyUWUzSnFEdVhuY3gscz1Bb3BSbU12eTZQTlVZTXFHSzFybWtnPT0saT0x",
+    ),
+  },
+  {
+    sent: decoded(
+      "cAAAAGxjPWJpd3Mscj1ZeU91Ujc3d1NUZlZIcWNMMTFiMklOTytldFJveUs5MXFKWGpyUWUzSnFEdVhuY3gscD1MNXZWV1pTL29CTXBtZUowQ1RPd2dPQ001bWFZUHBPMUNFa0xIVXBlbngwPQ==",
+    ),
+    received: decoded(
+      "UgAAADYAAAAMdj1vTnNwaUNrbWQvRjdDalByQnpBMHFIejBlS3lGOVJibnpzUlQ0MCtHSEtzPVIAAAAIAAAAAFMAAAAZY2xpZW50X2VuY29kaW5nAFVURjgASwAAAAwAAHr4r/WZ/loAAAAFSQ==",
+    ),
+  },
+  {
+    sent: decoded(
+      "UAAAADcAc2VsZWN0ICQxOjppbnQgYXMgaWQsICQyIGFzIG5hbWUsIG51bGwgYXMgZW1haWwAAABCAAAAGAAAAAAAAgAAAAE3AAAAA0FkYQAARAAAAAZQAEUAAAAJAAAAAABTAAAABA==",
+    ),
+    received: decoded(
+      "MQAAAAQyAAAABFQAAABKAANpZAAAAAAAAAAAAAAXAAT/////AABuYW1lAAAAAAAAAAAAABn///////8AAGVtYWlsAAAAAAAAAAAAABn///////8AAEQAAAAWAAMAAAABNwAAAANBZGH/////QwAAAA1TRUxFQ1QgMQBaAAAABUk=",
+    ),
+  },
+  {
+    sent: decoded(
+      "UAAAABIAc2VsZWN0IDEvMAAAAEIAAAAMAAAAAAAAAABEAAAABlAARQAAAAkAAAAAAFMAAAAE",
+    ),
+    received: decoded(
+      "MQAAAARFAAAAQVNFUlJPUgBWRVJST1IAQzIyMDEyAE1kaXZpc2lvbiBieSB6ZXJvAEZpbnQuYwBMODcwAFJpbnQ0ZGl2AABaAAAABUk=",
+    ),
+  },
+  {
+    sent: decoded(
+      "UQAAAB5iZWdpbjsgc2VsZWN0IDE7IHJvbGxiYWNrAA==",
+    ),
+    received: decoded(
+      "QwAAAApCRUdJTgBUAAAAIQABP2NvbHVtbj8AAAAAAAAAAAAAFwAE/////wAARAAAAAsAAQAAAAExQwAAAA1TRUxFQ1QgMQBDAAAADVJPTExCQUNLAFoAAAAFSQ==",
+    ),
+  },
+  {
+    sent: decoded(
+      "UAAAACEAY29weSAoc2VsZWN0IDEpIHRvIHN0ZG91dAAAAEIAAAAMAAAAAAAAAABEAAAABlAARQAAAAkAAAAAAFMAAAAE",
+    ),
+    received: decoded(
+      "MQAAAAQyAAAABG4AAAAESAAAAAkAAAEAAGQAAAAGMQpjAAAABEMAAAALQ09QWSAxAFoAAAAFSQ==",
+    ),
+  },
+]
+
+decoded : Str -> List(U8)
+decoded(text) -> decode(text).ok_or([])

@@ -1,0 +1,35 @@
+# What a query is sent beside its text.
+
+export {Value.*}
+
+# A value for one of the places `$1`, `$2` and so on of a query. The server decides from
+# the query what type each place has, so any value can be sent as the `Text` that
+# PostgreSQL reads for its type: a date as `Text("2026-12-30")`, and a list for
+# `= any($1)` as `Text("{1,2,3}")`.
+Value : [
+  Null,
+  Text(Str),
+  Integer(Int),
+  Float(F64),
+  Boolean(Bool),
+  Bytes(List(U8)),
+  Time(Timestamp),
+].(
+  # Returns the value's text as PostgreSQL reads it, or `Error(Missing)`.
+  to_text : Value -> Result(Str, [Missing])
+  to_text(value) -> value is (
+    Null then Error(Missing)
+    Text(text) then Ok(text)
+    Integer(number) then Ok(number.inspect())
+    Float(number) then Ok(number.inspect())
+    Boolean(truth) then Ok(if truth then "true" else "false")
+    Bytes(bytes) then Ok("\\x${Str.hex(bytes)}")
+    Time(at) then Ok(at.to_rfc3339())
+  )
+  expect Integer(-3).to_text() == Ok("-3")
+  expect Bytes([1, 255]).to_text() == Ok("\\x01ff")
+  expect Null.to_text() == Error(Missing)
+
+  equals : (Value, Value) -> Bool
+  inspect : Value -> Str
+)
