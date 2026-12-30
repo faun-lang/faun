@@ -80,8 +80,7 @@ impl Code {
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
-            Inst::Second => self.copy(home, RESULTS[1]),
-            Inst::Third => self.copy(home, RESULTS[2]),
+            Inst::Result(i) => self.copy(home, RESULTS[wide(i)]),
             Inst::Global(slot) => self.global(value, slot),
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
@@ -355,15 +354,10 @@ fn tail<'a>(
         .enumerate()
         .rev()
         .filter(|c| !matches!(c.1.1, Inst::Num(_)));
-    if let Some(third) = results.get(2)
-        && !matches!(last.next(), Some((_, (v, Inst::Third))) if v == third)
-    {
-        return None;
-    }
-    if let Some(second) = results.get(1)
-        && !matches!(last.next(), Some((_, (v, Inst::Second))) if v == second)
-    {
-        return None;
+    for (i, x) in results.iter().enumerate().skip(1).rev() {
+        if !matches!(last.next(), Some((_, (v, Inst::Result(k)))) if v == x && wide(*k) == i) {
+            return None;
+        }
     }
     let (i, &(v, inst)) = last.next()?;
     let (Inst::Call(_, args) | Inst::Host(_, args)) = inst else {

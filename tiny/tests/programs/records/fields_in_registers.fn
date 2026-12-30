@@ -1,0 +1,98 @@
+# Functions that take, return and pass on records of every shape: with more fields
+# than there are registers, with variants of different sizes, in loops and in
+# functions that call each other.
+# run: 1, 7, 30
+
+Place : [Found(Nat), Free(Nat, Str), Row(Nat, List(Nat), F64), Full]
+
+Big = {a: Nat, b: Str, c: List(Nat), d: F64, e: Nat, f: Nat, g: Nat}
+
+State = {items: List(Nat), sum: Nat, last: Nat, name: Str}
+
+Pair = {left: State, right: State}
+
+Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+place : (List(Nat), Nat, Nat) -> Place
+place(xs, x, i) -> xs.get(i) is (
+  Ok(y) if x == y then Found(i)
+  Ok(y) if y > 50 then Row(y, xs, 1.5)
+  Ok(_) then place(xs, x, i + 1)
+  Error(_) if i > 9 then Full
+  Error(_) then Free(i, "free ${x}")
+)
+
+show : Place -> Str
+show(Found(i)) -> "found ${i}"
+show(Free(i, name)) -> "${name} at ${i}"
+show(Row(y, xs, z)) -> "row ${y} ${xs.size()} ${(z * 2.0).integer_part().ok_or(0)}"
+show(Full) -> "full"
+
+big : (Nat, Str) -> Big
+big(n, b) -> if n == 0 then {a: 1, b, c: [], d: 0.5, e: 2, f: 3, g: 4} else (
+  r = big(n - 1, b)
+  {a: r.g, b: r.b, c: r.c.append(n), d: r.d + 1.0, e: r.a, f: r.e + n % 5, g: r.f}
+)
+
+step : (State, Nat) -> State
+step({items, sum, last, name}, i) -> (
+  mixed = (sum * 31 + last * 7 + i * 3) % 1009 + (sum % 7) * (last % 5)
+  if mixed % 3 == 0 then {items: items.append(mixed), sum: mixed, last: sum, name}
+  else {items, sum: mixed + items.size(), last: i, name}
+)
+
+# These two call each other, so the second is written while the first still can't
+# change what it returns.
+even : (State, Nat) -> State
+even(s, n) -> if n == 0 then s else odd({sum: s.sum + n * n % 13 + s.last % 3, last: n, *s}, n - 1)
+
+odd : (State, Nat) -> State
+odd(s, n) -> if n == 0 then s else even({sum: s.sum * 3 % 997 + n % 11 + s.last, last: s.sum, *s}, n - 1)
+
+# A record in a record, of which one is returned whole.
+swap : (Pair, Nat) -> Pair
+swap({left, right}, n) -> if n == 0 then {left, right} else (
+  next = step(right, n)
+  swap({left: next, right: left}, n - 1)
+)
+
+# Only the first and the third field are read.
+partial : (Big, Nat) -> Nat
+partial(r, n) -> if n == 0 then r.a + r.c.size() else (
+  partial(r, n - 1) + (r.a * n + r.c.get(n).ok_or(1)) % 10 + (n * 3 + 1) % 7 + (n * 5 + 2) % 11
+)
+
+insert : (Tree, Nat) -> Tree
+insert(Leaf, n) -> Node(Leaf, n, Leaf)
+insert(Node(a, m, b), n) ->
+  if n < m then Node(insert(a, n), m, b) else Node(a, m, insert(b, n))
+
+split : Tree -> (Nat, Nat, Nat)
+split(Leaf) -> (0, 1, 0)
+split(Node(a, n, b)) -> (
+  (p, q, r) = split(a)
+  (s, t, u) = split(b)
+  (p + s + n, q + t, r.max(u) + 1)
+)
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  xs = List.range(n).map(|i| i * 7 % 61)
+  host.println!(show(place(xs, 14, 0)))
+  host.println!(show(place(xs, 1, 0)))
+  host.println!(show(place(xs.append(3), 59, n)))
+  host.println!(show(place(List.repeat(2, 12), 5, 0)))
+  r = big(n, "name ${n}")
+  host.println!("${r.a} ${r.b} ${r.c.sum()} ${r.d.integer_part().ok_or(0)} ${r.e} ${r.f} ${r.g}")
+  start = {items: xs, sum: n, last: 1, name: "s${n}"}
+  s = List.range(n).fold(start, step)
+  host.println!("${s.items.sum()} ${s.sum} ${s.last} ${s.name}")
+  t = even(start, n)
+  host.println!("${t.items.size()} ${t.sum} ${t.last} ${t.name}")
+  p = swap({left: s, right: t}, n)
+  host.println!("${p.left.items.sum()} ${p.left.sum} ${p.right.items.sum()} ${p.right.last} ${p.left.name}")
+  host.println!("${partial(r, n)} ${start.items.size()}")
+  (a, b, c) = split(xs.fold(Leaf, insert))
+  host.println!("${a} ${b} ${c}")
+  host.exit!(0)
+)

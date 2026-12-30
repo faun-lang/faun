@@ -34,7 +34,12 @@ const BELOW: u8 = 2;
 const BELOW_EQUAL: u8 = 6;
 const LESS_EQUAL: u8 = 14;
 const RESULT: u8 = RAX;
-const RESULTS: [Loc; 3] = [Loc::Reg(RESULT), Loc::Reg(R14), Loc::Double(0)];
+const RESULTS: [Loc; 4] = [
+    Loc::Reg(RESULT),
+    Loc::Reg(R14),
+    Loc::Double(0),
+    Loc::Double(1),
+];
 const LESS: u8 = 12; // the condition code of a signed comparison
 const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const RETURN_ADDRESS: Mask = 0;

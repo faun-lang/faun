@@ -8,6 +8,9 @@ use crate::{
     ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
+mod unpack;
+use unpack::{Shapes, Source};
+
 /// The most instructions in a small function, except numbers.
 const SMALL: usize = 14;
 
@@ -17,6 +20,15 @@ struct Bodies {
     all: Ssa,
     /// Where each function ends in every array.
     ends: Vec<[usize; 5]>,
+}
+
+/// Leave room for this many values, and for fewer of what a function has less of.
+fn reserve(f: &mut Ssa, values: usize) {
+    f.repr.reserve(values);
+    f.blocks.reserve(values / 4);
+    f.code.reserve(values);
+    f.operands.reserve(values / 2);
+    f.literals.reserve(values / 8);
 }
 
 #[derive(Clone, Copy)]
@@ -31,11 +43,7 @@ struct Body<'a> {
 impl Bodies {
     /// Leave room for most programs, so that the arrays seldom move.
     fn reserve(&mut self) {
-        self.all.repr.reserve(2048);
-        self.all.blocks.reserve(512);
-        self.all.code.reserve(2048);
-        self.all.operands.reserve(1024);
-        self.all.literals.reserve(256);
+        reserve(&mut self.all, 2048);
         self.ends.reserve(64);
     }
 
@@ -71,7 +79,17 @@ impl Bodies {
     }
 }
 
-impl Body<'_> {
+impl<'a> Body<'a> {
+    fn of(f: &'a Ssa) -> Self {
+        Self {
+            repr: &f.repr,
+            blocks: &f.blocks,
+            code: &f.code,
+            operands: &f.operands,
+            literals: &f.literals,
+        }
+    }
+
     fn args(&self, args: Args) -> &[Val] {
         &self.operands[args.range()]
     }
@@ -89,12 +107,21 @@ enum State {
 }
 
 #[derive(Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says something else about it"
+)]
 struct Function {
     /// Its place in `Functions::all`.
     body: u32,
     state: State,
     /// Whether some call remains.
     called: bool,
+    /// Whether a function in the same cycle calls it and came first.
+    fixed: bool,
+    /// Where `Functions::shapes` has its signature, if it takes or returns the
+    /// fields of a record instead.
+    signature: Args,
     constant: bool,
     framed: bool,
     /// The functions that it calls.
@@ -110,6 +137,8 @@ pub(crate) struct Functions {
     calls: Vec<usize>,
     constants: Vec<usize>,
     out: Writer,
+    next: Writer,
+    shapes: Shapes,
     share: Program,
 }
 
@@ -117,6 +146,9 @@ impl Functions {
     pub(crate) fn add(&mut self, id: usize, f: &Ssa) {
         if self.table.is_empty() {
             self.all.reserve();
+            reserve(&mut self.out.ssa, 256);
+            reserve(&mut self.next.ssa, 256);
+            self.shapes.reserve();
             self.small.reserve();
         }
         let first = self.calls.len();
@@ -175,11 +207,17 @@ impl Functions {
             let to = &mut self.table[to];
             let small = matches!(to.state, State::Small(_));
             to.called |= !small;
-            inlines |= small;
+            to.fixed |= to.state == State::Open;
+            inlines |= small || !to.signature.is_empty();
         }
         let out = &mut self.out;
         if inlines {
-            out.function(body, &self.small, &self.table);
+            let calls = Calls {
+                small: &self.small,
+                functions: &self.table,
+                shapes: &self.shapes,
+            };
+            out.function(body, &calls);
         } else {
             out.whole(body);
         }
@@ -190,10 +228,40 @@ impl Functions {
         if small {
             self.table[id].state = State::Small(narrow(self.small.push(&out.ssa)));
         }
+        if !small {
+            self.unpack(id);
+        }
         if !small || self.table[id].called {
             self.share.add(id, &mut self.out.ssa, emitter);
         }
     }
+
+    /// Take apart the records that the function just written makes, takes or returns.
+    fn unpack(&mut self, id: usize) {
+        let f = &self.out.ssa;
+        let (constant, framed) = (f.constant, f.framed);
+        let open = id != 0 && !constant && !framed && !self.table[id].fixed;
+        if let Some(signature) = self.shapes.find(f, id, open) {
+            self.table[id].signature = signature;
+            let shapes = &self.shapes;
+            self.next.unpack(Source {
+                f,
+                id,
+                signature,
+                shapes,
+            });
+            std::mem::swap(&mut self.out, &mut self.next);
+            self.out.ssa.constant = constant;
+            self.out.ssa.framed = framed;
+        }
+    }
+}
+
+/// How many of the instructions after a call read its other results.
+fn results_after(code: &[(Val, Inst)]) -> usize {
+    code.iter()
+        .take_while(|c| matches!(c.1, Inst::Result(_)))
+        .count()
 }
 
 /// Whether to copy a function to where it's called.
@@ -227,6 +295,10 @@ struct Writer {
     names: Vec<Val>,
     /// Where the blocks of the function being copied start.
     starts: Vec<BlockId>,
+    /// The values that something reads.
+    read: Vec<bool>,
+    /// What a jump or a call passes.
+    passed: Vec<Val>,
 }
 
 impl Writer {
@@ -251,7 +323,7 @@ impl Writer {
         ssa.literals.extend_from_slice(f.literals);
     }
 
-    fn function(&mut self, f: Body<'_>, small: &Bodies, functions: &[Function]) {
+    fn function(&mut self, f: Body<'_>, calls: &Calls<'_>) {
         self.clear();
         self.names.clear();
         self.names.resize(f.repr.len(), Val::NONE);
@@ -260,9 +332,40 @@ impl Writer {
         for p in entry.params() {
             self.names[p.index()] = p;
         }
-        let results = self.copy(f, 0, Some(&Calls { small, functions }));
+        let results = self.copy(f, 0, Some(calls));
+        self.finish(results);
+    }
+
+    /// Return from the last block.
+    fn finish(&mut self, results: Args) {
         self.ssa.blocks.last_mut().unwrap().end = End::Return(results);
         self.close();
+        if !self.records.is_empty() {
+            self.prune();
+        }
+    }
+
+    /// Leave out the records that nothing reads. Reading a field can find what
+    /// was put there instead.
+    fn prune(&mut self) {
+        let ssa = &mut self.ssa;
+        self.read.clear();
+        self.read.resize(ssa.repr.len(), false);
+        for block in &ssa.blocks {
+            let (End::Jump(_, args) | End::Return(args)) = block.end else {
+                continue;
+            };
+            for v in &ssa.operands[args.range()] {
+                self.read[v.index()] = true;
+            }
+        }
+        for (v, inst) in ssa.code.iter_mut().rev() {
+            if matches!(inst, Inst::Record(_)) && !self.read[v.index()] {
+                *inst = Inst::Num(0);
+                ssa.repr[v.index()] = Repr::NUMERAL;
+            }
+            inst.inputs(&ssa.operands, |x| self.read[x.index()] = true);
+        }
     }
 
     /// End the instructions of the current block.
@@ -367,16 +470,20 @@ impl Writer {
     ) {
         let mut code = code.iter();
         while let Some(&(v, inst)) = code.next() {
-            if let Inst::Call(to, args) = inst
-                && let Some(body) = calls.and_then(|calls| calls.body(to))
-            {
-                let rest = code.as_slice().iter();
-                let more = rest.take_while(|c| matches!(c.1, Inst::Second | Inst::Third));
-                let more = more.count();
+            let (Some(calls), Inst::Call(to, args)) = (calls, inst) else {
+                self.instruction(f, base, literals, (v, inst));
+                continue;
+            };
+            let signature = calls.functions[to.index()].signature;
+            if let Some(body) = calls.body(to) {
+                let more = results_after(code.as_slice());
                 self.inline(f, body, args, v, more);
                 code = code.as_slice()[more..].iter();
-            } else {
+            } else if signature.is_empty() {
                 self.instruction(f, base, literals, (v, inst));
+            } else {
+                let more = self.call(f, base, (v, to, args), signature, calls.shapes);
+                code = code.as_slice()[more..].iter();
             }
         }
     }
@@ -427,6 +534,11 @@ impl Writer {
         }
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "it runs for every instruction, in two places"
+    )]
+    #[inline(always)]
     fn instruction(&mut self, f: Body<'_>, base: usize, literals: u32, (v, inst): (Val, Inst)) {
         let mut inst = inst;
         match &mut inst {
@@ -466,6 +578,7 @@ impl Writer {
 struct Calls<'a> {
     small: &'a Bodies,
     functions: &'a [Function],
+    shapes: &'a Shapes,
 }
 
 impl<'a> Calls<'a> {

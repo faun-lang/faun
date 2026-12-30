@@ -265,7 +265,7 @@ impl Program {
                         }
                     }
                     Inst::Field(x, _) | Inst::Read(x, ..) if counts(ssa, v) => mask &= !x.bit(),
-                    Inst::Second | Inst::Third => reader &= !counts(ssa, v),
+                    Inst::Result(_) => reader &= !counts(ssa, v),
                     Inst::Host(..) if !counts(ssa, v) => (),
                     Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
                         reader = false;
@@ -431,7 +431,7 @@ impl Program {
         let mut after = end;
         for j in (start..end).rev() {
             self.instruction(ssa, j, after);
-            if !matches!(ssa.code[j].1, Inst::Second | Inst::Third) {
+            if !matches!(ssa.code[j].1, Inst::Result(_)) {
                 after = j;
             }
         }

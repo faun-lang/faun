@@ -688,7 +688,7 @@ and blocks, without counting numbers. A function with a loop is never copied.
 In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
 and reads the result right away. After the copy, a read of a field from a record
 that the caller made becomes the value itself. If nothing else reads the record,
-the emitter skips its allocation.
+the compiler leaves it out.
 
 A small function still gets emitted if it calls itself, or if a function in the
 same cycle called it first. Because callees come first, the caller knows which
@@ -697,6 +697,36 @@ arguments they borrow and which registers they change.
 A copied body can have different types from its caller. A record can stand for any
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.
+
+### Passing the fields of a record
+
+A function that isn't copied often makes a record only for its caller to read a
+field or two. In
+
+```faun
+place : (List(Nat), Nat, Nat) -> Place
+place(xs, x, i) -> xs.get(i) is (
+  Ok(y) then if x == y then Found(i) else place(xs, x, i + 1)
+  Error(_) then Free(i, "end")
+)
+```
+
+every path returns a record that `place` has just made. So it
+[returns the fields](src/inline/unpack.rs) instead, in up to four registers. The
+tag counts as a field, and a variant with fewer fields than another fills the rest
+with zeros and empty lists. Its callers know about this, because they come later.
+Each makes the record again right after the call. Usually it only reads fields, so
+that record is left out too.
+
+The same goes for a parameter of a block or a loop, unless something reads the whole
+record, such as a call or a list that stores it. A parameter of a function arrives as
+fields if the function only reads fields of it, up to six parameters in all. The
+caller then reads just those fields, even if a branch in the function would have
+skipped some. That's only possible for a type with one constructor, since another
+variant may not have the field.
+
+A function keeps its signature if another in the same cycle calls it and came first.
+The node of a tree stays a record, because another node usually stores it.
 
 ### Releasing storage
 
@@ -861,7 +891,7 @@ every step.
 Faun calls pass the first six words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
-Results use `rax`, `r14` and `xmm0` in order. The caller saves the live
+Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the live
 registers that the callee can change. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.
 An argument that already is in its register doesn't count, unless the callee uses
@@ -913,7 +943,7 @@ ends the program with a signal.
 ### The arm64 target
 
 The [emitter for arm64](targets/aarch64/src/emit.rs) works the same way, with 24
-registers for values. Results use `x0`, `x17` and `d0`, and none of these holds a
+registers for values. Results use `x0`, `x17`, `d0` and `d1`, and none of these holds a
 value between instructions. A call changes the link register, so the caller
 saves it with its live registers, unless the function has a frame.
 
