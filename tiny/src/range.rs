@@ -201,6 +201,7 @@ fn computed(f: &Ssa, all: &[Range], v: Val, inst: Inst, results: &[Range]) -> Op
     let natural = ty == Repr::NAT;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
+        Inst::Length(_) => Range::INDEX,
         Inst::Binary(Bin::To, a, _) if ty.number() => {
             all[a.index()].result(Bin::To, Range::ANY, natural)
         }
@@ -236,7 +237,7 @@ fn parameters(ssa: &mut Ssa, ranges: &mut [Range]) {
                 ranges[p.index()] = if to.index() > i {
                     Range::NONE
                 } else {
-                    Range::ANY
+                    Range::of(ssa.repr[p.index()])
                 };
                 let x = ssa.repr[ssa.operands[x].index()];
                 let repr = ssa.repr[p.index()];
