@@ -3,13 +3,31 @@
 export {from_utf8, inspect, to_bits, fused64}
 
 from_utf8 : List(U8) -> Result(F64, [Malformed])
-from_utf8(bytes) -> parse(bytes).map(
-  |spelled| F64(U64.wrap(nearest(binary64, spelled)))
-)
+from_utf8(bytes) -> parse(bytes).map(rounded_once)
+
+# Returns the float nearest to a parsed number. A float holds each natural number
+# up to `2^53` and each power of ten up to `10^22` exactly, so multiplying or
+# dividing two of them rounds only once.
+rounded_once : Spelled -> F64
+rounded_once(Times(negative, n, power)) if n < 0x20000000000000 & power <= 22 then
+  negated(negative, F64.round_of_nat(n) * power_of(power, 1.0))
+rounded_once(Over(negative, n, power)) if n < 0x20000000000000 & power <= 22 then
+  negated(negative, F64.round_of_nat(n) / power_of(power, 1.0))
+rounded_once(spelled) -> F64(U64.wrap(nearest(binary64, spelled)))
+
+negated : (Bool, F64) -> F64
+negated(negative, x) -> if negative then -x else x
+
+# Returns `10^power * x`.
+power_of : (Nat, F64) -> F64
+power_of(0, x) -> x
+power_of(power, x) -> power_of(power - 1, x * 10.0)
 
 inspect : F64 -> Str
 inspect(F64(word)) ->
   Str.from_ascii(text(binary64, unpack(binary64, word.to_nat()))).ok_or("")
 
 to_bits : F64 -> U64
-to_bits(F64(word)) -> U64.wrap(observe(binary64, word.to_nat()))
+to_bits(F64(word)) ->
+  # The shift removes the sign. Every NaN has the same bits here.
+  if word << 1 > 0xffe0000000000000 then 0x7ff8000000000000 else word

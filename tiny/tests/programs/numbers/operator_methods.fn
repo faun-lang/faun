@@ -1,0 +1,20 @@
+main!(h) -> (
+  xs = [0, 1, 7, 200, 255, 65535, 4294967295, 9223372036854775807, 18446744073709551615]
+  xs.each!(|x| xs.each!(|y| (
+    a = U64.wrap(x)
+    b = U64.wrap(y)
+    h.println!("${[a.add(b), a.sub(b), a.mul(b), a.div(b), a.mod(b), a.and(b), a.or(b), a.xor(b)]}")
+    c = U8.wrap(x)
+    d = U8.wrap(y)
+    h.println!("${[c.add(d), c.sub(d), c.mul(d), c.div(d), c.mod(d), c.and(d), c.or(d), c.xor(d)]}")
+    h.println!("${[x.add(y), x.sub(y), x.mul(y), x.div(y), x.mod(y), x.and(y), x.or(y), x.xor(y)]}")
+    i = x.to_int()
+    j = 3 - y.to_int()
+    h.println!("${[i.add(j), i.sub(j), i.mul(j), i.div(j), i.mod(j)]}")
+  )))
+  h.println!("${[1.5.add(2.0), 1.5.sub(2.0), 1.5.mul(2.0), 1.5.div(2.0)]}")
+  h.println!("${[True.and(False), True.or(False), True.xor(True)]}")
+  h.println!("${xs.fold(0, Nat.add)} ${xs.map(|x| U64.wrap(x)).fold(1, U64.xor)} ${[1.5, 2.5].fold(1.0, F64.mul)}")
+  h.println!("${List.range(4).map(|i| U64.wrap(i)).update(1, .add(5))}")
+  h.exit!(0)
+)
