@@ -419,7 +419,7 @@ impl<'a> Index<'a> {
     /// The type of a set of errors that isn't in a result.
     fn standalone(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
         let set = self.error_set(tree, id)?;
-        if let Some(t) = self.set_type(tree, id) {
+        if let Some(t) = self.set_type(tree, id, false) {
             return Some(t);
         }
         Some(Type::Data(self.plain_set(set)?.try_into().ok()?))
@@ -431,7 +431,10 @@ impl<'a> Index<'a> {
         let Some(id) = error else {
             return self.result_type(value);
         };
-        let error = self.atom(tree, id, vars)?;
+        let error = match tree[id] {
+            ast::Type::Variants { .. } => self.set_type(tree, id, true)?,
+            _ => self.atom(tree, id, vars)?,
+        };
         self.outcome_type(value, error)
     }
 
@@ -650,16 +653,16 @@ impl<'a> Index<'a> {
             return None;
         };
         let set = self.error_set(tree, errors);
-        let names = set.is_some() && self.set_type(tree, errors).is_none();
+        let names = set.is_some() && self.set_type(tree, errors, true).is_none();
         self.error_values |= !names;
         Some((value, (!names).then_some(errors)))
     }
 
     /// The type of a set of errors, or of an alias of one, if some have fields.
-    fn set_type(&mut self, tree: &Tree, id: TypeId) -> Option<Type> {
+    fn set_type(&mut self, tree: &Tree, id: TypeId, error: bool) -> Option<Type> {
         match named(self.source, tree[id]) {
             Some((name, _)) => self.alias(name),
-            None => Some(Type::Data(self.union(tree, id)?.try_into().ok()?)),
+            None => Some(Type::Data(self.union(tree, id, error)?.try_into().ok()?)),
         }
     }
 
@@ -724,11 +727,17 @@ impl<'a> Index<'a> {
         Some(narrow(self.error_sets.len() - 1))
     }
 
-    /// Note the errors of a field that is a `Result`.
+    /// Note the errors of a field that is a `Result` or a set of them.
     pub(super) fn field_errors(&mut self, tree: &Tree, id: TypeId, (name, i): (&'a str, u32)) {
-        if let Some((ty::RESULT, &[_, errors])) =
-            named(self.source, tree[id]).map(|(n, a)| (n, &tree[a]))
-            && let Some(set) = self.error_set(tree, errors)
+        let set = match named(self.source, tree[id]).map(|(n, a)| (n, &tree[a])) {
+            Some((ty::RESULT, &[_, errors])) => self.error_set(tree, errors),
+            Some((name, [])) if self.errors.iter().any(|e| e.0 == name) => {
+                self.error_set(tree, id)
+            }
+            None => self.error_set(tree, id),
+            _ => None,
+        };
+        if let Some(set) = set
             && !self.fields.contains(&(name, i, set))
         {
             self.fields.push((name, i, set));

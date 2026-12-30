@@ -125,6 +125,17 @@ impl<'a> Tags<'a> {
     }
 }
 
+/// Which sets of a file have a type of their own, because a name in them has other
+/// fields elsewhere.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+pub(crate) enum Separate {
+    #[default]
+    None,
+    /// Those that aren't the errors of a `Result`.
+    Values,
+    All,
+}
+
 /// The types and constructors that a file can use from the library and imports.
 #[derive(Clone, Default)]
 pub(crate) struct Prelude<'a> {
@@ -147,7 +158,7 @@ pub(crate) struct Prelude<'a> {
     pub(crate) tags: Tags<'a>,
     /// Whether the file has an error of its own with the name of one in `tags`. The
     /// errors of the file then have another type.
-    pub(crate) separate: bool,
+    pub(crate) separate: Separate,
     /// The types inside those of `synonyms`, `templates` and `constraints`.
     signatures: Vec<Type>,
 }
@@ -162,7 +173,7 @@ impl<'a> Prelude<'a> {
                 // Its constructors need no import of their own.
                 let set = self.errors.last().map_or(&[][..], |e| &e.1);
                 self.constructors.extend(set.iter().map(|t| (t.0, ty, t.0)));
-            } else if from.union == Some(ty) {
+            } else if from.has_union(ty) {
                 self.share_errors(from, name, local);
                 // Its constructors need no import of their own.
                 let set = self.errors.last().map(|e| e.1.as_slice());
@@ -289,6 +300,8 @@ pub(crate) struct Index<'a> {
     pub(crate) union: Option<Ty>,
     /// Whether an error has other fields than one with its name in an earlier file.
     pub(crate) clashes: bool,
+    /// The type of sets that aren't errors, if some name in them has other fields as one.
+    apart: Option<Ty>,
     /// A bit for each error in those sets, once a function needs them.
     pub(crate) error_bits: std::cell::OnceCell<Vec<Option<u128>>>,
     /// The set of each argument or result in `signatures` that is a `Result`, or
@@ -929,7 +942,7 @@ impl<'a> Index<'a> {
 
     /// The type of errors such as `[Missing, Malformed(Nat)]`, if one has fields.
     /// All the sets of a file share it, so that an error can go from one to another.
-    fn union(&mut self, tree: &ast::Tree, id: ast::TypeId) -> Option<Ty> {
+    fn union(&mut self, tree: &ast::Tree, id: ast::TypeId, error: bool) -> Option<Ty> {
         let ast::Type::Variants {
             constructors,
             open: false,
@@ -947,7 +960,7 @@ impl<'a> Index<'a> {
             let fields = fields.collect::<Option<_>>()?;
             all.push((tag.name.text(self.source), fields));
         }
-        self.union_of(all)
+        self.union_of(all, error)
     }
 
     /// The type of values such as `Fast` in `[Fast, Slow]`, which only have names. They
@@ -957,18 +970,28 @@ impl<'a> Index<'a> {
         let all = set.map(|&(name, fields)| (fields == 0).then_some((name, vec![])));
         let all = all.collect::<Option<_>>()?;
         self.error_values = true;
-        self.union_of(all)
+        self.union_of(all, true)
     }
 
-    fn union_of(&mut self, tags: Vec<(&'a str, Vec<Ty>)>) -> Option<Ty> {
-        if self.union.is_none() {
-            self.union = Some(if self.prelude.separate {
-                self.layout(ERROR.to_vec(), true)?
-            } else {
-                ERRORS
-            });
+    /// Whether a type is that of the sets that have no declaration.
+    pub(crate) fn has_union(&self, ty: Ty) -> bool {
+        self.union == Some(ty) || self.apart == Some(ty)
+    }
+
+    fn union_of(&mut self, tags: Vec<(&'a str, Vec<Ty>)>, error: bool) -> Option<Ty> {
+        let separate = self.prelude.separate;
+        let apart = separate == Separate::Values && !error;
+        let known = if apart { self.apart } else { self.union };
+        let ty = match known {
+            Some(ty) => ty,
+            None if apart || separate == Separate::All => self.layout(ERROR.to_vec(), true)?,
+            None => ERRORS,
+        };
+        if apart {
+            self.apart = Some(ty);
+        } else {
+            self.union = Some(ty);
         }
-        let ty = self.union?;
         let before = if ty == ERRORS {
             self.prelude.tags.all.len()
         } else {
@@ -977,8 +1000,10 @@ impl<'a> Index<'a> {
         for (name, fields) in tags {
             let known = self.constructors.iter().filter(|c| c.ty == ty);
             if let Some(c) = known.clone().find(|c| c.name == name) {
-                self.same_fields(&self.signatures, &c.fields, &fields)
-                    .then_some(())?;
+                if !self.same_fields(&self.signatures, &c.fields, &fields) {
+                    self.clashes = true;
+                    return None;
+                }
                 continue;
             }
             let earlier = self.prelude.tags.all[..before].iter().find(|t| t.0 == name);
@@ -1096,7 +1121,7 @@ impl<'a> Index<'a> {
                     .push(self.generic_set(ty, parameters, &mut shared.types));
             }
         }
-        if self.union != Some(ERRORS) {
+        if self.constructors.iter().all(|c| c.ty != ERRORS) {
             return;
         }
         let (tags, own): (Vec<_>, _) = std::mem::take(&mut self.constructors)
@@ -1483,7 +1508,7 @@ impl<'a> Index<'a> {
         if let Some(set) = self.add_errors(tree, a.ty) {
             self.errors.push((name, set));
             if self.prelude.needs_fields(name, &self.error_sets[wide(set)])
-                && let Some(ty) = self.union(tree, a.ty)
+                && let Some(ty) = self.union(tree, a.ty, true)
             {
                 self.aliases.push((name, ty));
             }

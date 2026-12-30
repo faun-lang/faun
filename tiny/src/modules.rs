@@ -3,7 +3,7 @@ use crate::{
     Diagnostic, Emitter, Target,
     check::{ERRORS, RECORD, Ty},
     front,
-    index::{Index, Prelude, index},
+    index::{Separate, Index, Prelude, index},
     infer::{self, Signatures},
     standard::{EXPORTS, HOST_FIELDS, MODULES, module},
 };
@@ -510,8 +510,11 @@ impl<'a> Package<'a> {
             let tokens = &file.tokens[file.body..];
             let parsed = file.parsed.as_deref();
             let mut scope = index(path, &file.source, tokens, parsed, next, &used)?;
-            if scope.clashes {
-                used.to_mut().separate = true;
+            for separate in [Separate::Values, Separate::All] {
+                if !scope.clashes {
+                    break;
+                }
+                used.to_mut().separate = separate;
                 scope = index(path, &file.source, tokens, parsed, next, &used)?;
             }
             drop(used);

@@ -549,6 +549,7 @@ impl<'a> Front<'a, '_> {
         let base = self.locals.len();
         let start = self.frame.at;
         let mut mine = Failed::default();
+        let pending = self.rests.len();
         let first = self.single(value, &mut mine)?;
         if self.kind() != Bar {
             failed.append(mine);
@@ -558,7 +559,7 @@ impl<'a> Front<'a, '_> {
         let (mut blocks, mut names) = (vec![], vec![]);
         let mut known = usize::MAX;
         loop {
-            self.rests()?;
+            self.rests_from(pending)?;
             let values = self.same_names(base, blocks.is_empty(), &mut names)?;
             blocks.push(self.ssa.exit(values));
             if !mine.is_empty() {
@@ -1254,8 +1255,14 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Bind the ends of lists, now that every check has passed.
+    #[inline]
     fn rests(&mut self) -> Option<()> {
-        for rest in take(&mut self.rests) {
+        self.rests_from(0)
+    }
+
+    /// The same without the first ones, which belong to the pattern around this one.
+    fn rests_from(&mut self, first: usize) -> Option<()> {
+        for rest in self.rests.split_off(first) {
             let (v, t) = rest.list;
             let start = self.ssa.int(rest.before.try_into().ok()?);
             let xs = if rest.before > 0 && rest.after == 0 {

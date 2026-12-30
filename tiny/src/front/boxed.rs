@@ -541,7 +541,12 @@ impl<'a> Front<'a, '_> {
             }
             self.valued = true;
             let error = self.boxed(error)?;
-            let error = self.succeed(error, wanted.map_or(FAILED, |w| w.1))?;
+            let error = if variable(self.types.root(error.1)) {
+                // The caller decides the type, as in `f : Result(a, e) -> Result(b, e)`.
+                (error.0, self.types.apply(RESULT, vec![error.1])?)
+            } else {
+                self.succeed(error, wanted.map_or(FAILED, |w| w.1))?
+            };
             return self.half(error, false);
         }
         let payload = self.payload(wanted.map_or(expected, |w| w.0));
@@ -892,7 +897,8 @@ impl<'a> Front<'a, '_> {
     /// Take the errors of a result in a field from the declarations. Two that disagree
     /// say nothing.
     pub(super) fn field_errors(&mut self, name: &str, i: u32, value: Value) {
-        if scalar(value.1) || !self.is_result(value.1) || self.own_errors(value).is_some() {
+        let holds = self.is_result(value.1) || self.is_union(value.1);
+        if scalar(value.1) || !holds || self.own_errors(value).is_some() {
             return;
         }
         let files = self.files[..self.sources].iter();
@@ -916,7 +922,7 @@ impl<'a> Front<'a, '_> {
 
     /// Whether a type holds the errors of sets such as `[Missing, Malformed(Nat)]`.
     pub(super) fn is_union(&self, t: Ty) -> bool {
-        self.valued && (t == ERRORS || self.home(t).is_some_and(|file| file.union == Some(t)))
+        self.valued && (t == ERRORS || self.home(t).is_some_and(|file| file.has_union(t)))
     }
 
     pub(super) fn one_of(&self, tag: &str) -> Option<Errors> {
