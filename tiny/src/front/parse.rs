@@ -1742,6 +1742,8 @@ fn either_side(
         return f.invoke_values(def, &[left, b]).ok_or(());
     }
     f.types.unify(left.1, BOOL).ok_or(())?;
+    // A field read on the right may never run.
+    let known = f.known.len();
     let yes = f.ssa.start();
     let (a, no, b) = if op == Bin::Or {
         let a = (f.ssa.bind(Inst::Num(1), BOOL), BOOL);
@@ -1751,6 +1753,7 @@ fn either_side(
         let no = f.ssa.start();
         (a, no, (f.ssa.bind(Inst::Num(0), BOOL), BOOL))
     };
+    f.known.truncate(known);
     f.join(left.0, (yes, a), (no, b)).ok_or(())
 }
 

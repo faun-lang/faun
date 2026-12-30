@@ -1,0 +1,13 @@
+State : [Ready, Running, Done]
+
+check : (Bool, State) -> Bool
+check(skip, state) -> (
+  ready = skip | state is Ready
+  if ready then state is Done else False
+)
+
+main!(host) -> (
+  host.println!("${check(True, Done)}")
+  host.println!("${check(False, Ready)}")
+  host.exit!(0)
+)
