@@ -500,14 +500,15 @@ impl<'a> Infer<'a> {
             self.body.numbers.push((id, t));
         }
         let ast::Expr { kind, span } = self.body.tree[id];
-        let empty = match kind {
+        let written = match kind {
             ExprKind::List(items, None) => items.is_empty(),
+            ExprKind::Record(_) => true,
             ExprKind::Member(..) => {
                 self.body.source[crate::wide(span.start)..].starts_with(char::is_uppercase)
             }
             _ => false,
         };
-        if empty {
+        if written {
             self.defs[self.body.def].empties.push((span.start, t));
         }
         self.body.at = outer;

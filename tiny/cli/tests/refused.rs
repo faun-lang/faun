@@ -10,13 +10,6 @@ use std::{
 
 const THREADS: usize = 4;
 
-/// The programs that still compile. One declares a type without values but never uses
-/// it, and only the hash of a dependency is wrong in the other.
-const ACCEPTED: [&str; 2] = [
-    "a_type_no_value_can_be_built_of",
-    "a_url_dependency_names_its_bundle_by_hash",
-];
-
 /// The name and the file of each program that has a `main!`.
 fn cases(folder: &Path) -> Vec<(String, PathBuf)> {
     let mut cases = Vec::new();
@@ -57,7 +50,7 @@ fn accepts(file: &Path, image: &Path) -> bool {
 fn refuses_what_the_full_compiler_refuses() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cases = cases(&root.join("../../src/cli/tests/refused"));
-    let mut accepted: Vec<_> = thread::scope(|s| {
+    let accepted: Vec<_> = thread::scope(|s| {
         let parts = cases.chunks(cases.len().div_ceil(THREADS)).enumerate();
         #[expect(clippy::needless_collect, reason = "every thread starts first")]
         let work: Vec<_> = parts
@@ -71,8 +64,17 @@ fn refuses_what_the_full_compiler_refuses() {
             .collect();
         work.into_iter().flat_map(|w| w.join().unwrap()).collect()
     });
-    // This compiler doesn't check yet that a program closes each file once.
-    accepted.retain(|name| !name.contains("file"));
-    accepted.sort_unstable();
-    assert_eq!(accepted, ACCEPTED);
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn lend_and_transfer_files_across_calls() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/files");
+    let image = Path::new(env!("CARGO_TARGET_TMPDIR")).join("files.out");
+    for name in ["batch", "copy", "pieces", "resource-list", "trickle"] {
+        assert!(
+            accepts(&examples.join(format!("{name}.fn")), &image),
+            "{name}"
+        );
+    }
 }

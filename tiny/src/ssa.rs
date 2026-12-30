@@ -134,6 +134,11 @@ impl Repr {
         Self(self.0 | 0x8000)
     }
 
+    /// A field keeps its representation when it moves into an owned record.
+    pub(crate) const fn owned(self) -> Self {
+        Self(self.0 & 0x7fff)
+    }
+
     pub(crate) const fn is_borrowed(self) -> bool {
         self.0 >= 0x8000
     }
@@ -170,11 +175,7 @@ impl Repr {
     /// The type of a number, whether or not something else keeps it alive.
     #[must_use]
     pub fn unborrowed(self) -> Self {
-        if self.number() {
-            Self(self.0 & 0x7fff)
-        } else {
-            self
-        }
+        if self.number() { self.owned() } else { self }
     }
 
     /// How many bytes an item takes in this list.

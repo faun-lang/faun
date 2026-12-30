@@ -21,6 +21,7 @@ use faun_syntax::{
     ast::{BinaryOp, Numeral, NumeralKind},
     lex::Token,
 };
+use num_bigint::{BigInt, Sign};
 
 impl<'a> Front<'a, '_> {
     pub(super) const fn kind(&self) -> Kind {
@@ -1544,16 +1545,34 @@ impl<'a> Front<'a, '_> {
 
 impl Front<'_, '_> {
     pub(super) fn arithmetic(&mut self, op: Bin, a: Value, b: Value) -> Option<Value> {
-        let ty = self.types.binary(op, a.1, b.1)?;
+        let mut ty = self.types.binary(op, a.1, b.1)?;
         if self.types.exact(a.1) && self.types.exact(b.1) {
             if let Some(n) = self.fold(op, a.0, b.0) {
                 // The operands and the result must all fit the chosen word.
                 let (v, result) = self.numeral(n);
                 return Some((v, self.types.operand(ty, result)?));
             }
-            if op == Bin::Sub && self.ssa.smaller(a.0, b.0) == Some(true) {
-                let signed = self.types.difference();
-                self.types.unify(ty, signed)?;
+            if matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Shl)
+                && let Some(left) = self.ssa.integer(a.0)
+                && let Some(right) = self.ssa.integer(b.0)
+                && let Some(n) = op.exact(left, right)
+            {
+                if n.sign() == Sign::Minus {
+                    let signed = self.types.difference();
+                    self.types.unify(ty, signed)?;
+                } else {
+                    let width = self.types.literal(n.bits());
+                    ty = self.types.operand(ty, width)?;
+                    if n.bits() <= 61 {
+                        return Some((self.ssa.int(i64::try_from(n).unwrap()), ty));
+                    }
+                    if n.bits() <= Bin::LONGEST {
+                        let v = self
+                            .ssa
+                            .numeral(n.iter_u64_digits().map(u64::cast_signed), ty);
+                        return Some((v, ty));
+                    }
+                }
             }
         }
         let ty = self.types.open(ty);
@@ -1561,7 +1580,7 @@ impl Front<'_, '_> {
         Some((v, ty))
     }
 
-    // Leave a result that isn't small to the running program.
+    // Keep arithmetic on small literals allocation free.
     fn fold(&self, op: Bin, a: Val, b: Val) -> Option<i64> {
         let repr = &self.ssa.ssa().repr;
         if repr[a.index()].ty() != NUM || repr[b.index()].ty() != NUM {
@@ -1572,6 +1591,20 @@ impl Front<'_, '_> {
 }
 
 impl Bin {
+    // Match the limit on exact arithmetic in the stock checker. A larger
+    // shift already rules out every word type. Leave its value to runtime.
+    pub(crate) const LONGEST: u64 = 1024;
+
+    pub(crate) fn exact(self, a: BigInt, b: BigInt) -> Option<BigInt> {
+        Some(match self {
+            Self::Add => a + b,
+            Self::Sub => a - b,
+            Self::Mul => a * b,
+            Self::Shl => a << u64::try_from(b).unwrap_or(Self::LONGEST).min(Self::LONGEST),
+            _ => self.fold(a.try_into().ok()?, b.try_into().ok()?)?.into(),
+        })
+    }
+
     pub(crate) fn fold(self, a: i64, b: i64) -> Option<i64> {
         let n = match self {
             Self::Add => a.checked_add(b),
@@ -1709,6 +1742,8 @@ fn either_side(
         return f.invoke_values(def, &[left, b]).ok_or(());
     }
     f.types.unify(left.1, BOOL).ok_or(())?;
+    // A field read on the right may never run.
+    let known = f.known.len();
     let yes = f.ssa.start();
     let (a, no, b) = if op == Bin::Or {
         let a = (f.ssa.bind(Inst::Num(1), BOOL), BOOL);
@@ -1718,6 +1753,7 @@ fn either_side(
         let no = f.ssa.start();
         (a, no, (f.ssa.bind(Inst::Num(0), BOOL), BOOL))
     };
+    f.known.truncate(known);
     f.join(left.0, (yes, a), (no, b)).ok_or(())
 }
 

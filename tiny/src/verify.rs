@@ -322,6 +322,11 @@ impl Program {
     #[expect(clippy::too_many_lines, reason = "Each instruction has one arm.")]
     fn fits(&self, f: &Ssa, v: Val, inst: Inst) -> bool {
         let is = |x: Val, t: Ty| fits(f.ty(x), t);
+        // After `?`, a list still has the representation of the successful result.
+        let element = |x| {
+            let t = f.ty(x);
+            item(payload(t).unwrap_or(t))
+        };
         match inst {
             // An error is negative in the first word. Any second word is an unused 0.
             // A value that can be an error has another type, so `inline` can read
@@ -351,7 +356,7 @@ impl Program {
             }
             Inst::Store(to, at, x, _) | Inst::Replace(to, at, x, _) => {
                 // Slot -1 is the length. A record's fields have their own types.
-                let fits = match item(f.ty(to)) {
+                let fits = match element(to) {
                     _ if f.number(at, -1) => is(x, INDEX),
                     None => record(f.ty(to)) || packed(f.ty(to)),
                     Some(t) => is(x, t),
@@ -369,7 +374,7 @@ impl Program {
             }
             Inst::TakeItem(x, at) => {
                 is(at, INDEX)
-                    && item(payload(f.ty(x)).unwrap_or_else(|| f.ty(x))).is_some_and(|t| is(v, t))
+                    && element(x).is_some_and(|t| is(v, t))
                     && (record(f.ty(v)) || list(f.ty(v)))
             }
             Inst::Binary(op, a, b) => match op {
@@ -398,7 +403,7 @@ impl Program {
                 let (params, result) = routine.signature();
                 let expected = |t| match t {
                     LIST => f.ty(v),
-                    ITEM => item(f.ty(v)).unwrap_or(ANY),
+                    ITEM => element(v).unwrap_or(ANY),
                     t => t,
                 };
                 let args = f.args(args);
@@ -411,7 +416,7 @@ impl Program {
                         let t = f.ty(args[0]);
                         crate::check::word_equality(payload(t).unwrap_or(t)) && is(args[1], t)
                     }
-                    Host::Flatten => item(f.ty(args[0])).is_some_and(|t| is(v, t)),
+                    Host::Flatten => element(args[0]).is_some_and(|t| is(v, t)),
                     _ => true,
                 };
                 related
@@ -469,6 +474,45 @@ flag(i) -> i == 0"#,
 fn projected_record_needs_no_pointer() {
     no_record_pointer(include_str!("../tests/programs/records/projected_fold.fn"));
     no_record_pointer(include_str!("../tests/programs/records/rotate_fields.fn"));
+}
+
+#[test]
+fn fold_new_trees_and_share_repeated_subtrees() {
+    let text = include_str!("../tests/programs/fusion/tree.fn");
+    let program = build("main.fn", text).unwrap();
+    let mut recursive = 0;
+    for (&id, f) in &program.functions {
+        program.function(f).unwrap();
+        for op in code(f) {
+            assert!(!matches!(op, Inst::Record(..) | Inst::Field(..)));
+            if matches!(op, Inst::Call(to, _) if to.index() == id) {
+                recursive += 1;
+            }
+        }
+    }
+    assert_eq!(recursive, 1);
+}
+
+#[test]
+fn keep_a_tree_with_other_uses_or_a_partial_fold() {
+    let source = include_str!("../tests/programs/fusion/tree.fn");
+    let (trees, _) = source.split_once("main!").unwrap();
+    for use_of_tree in ["weight(t) + weight(t)", "if n == 0 then 0 else weight(t)"] {
+        let text = format!(
+            "{trees}main!(h) -> (
+  n = h.args!().size()
+  t = grow(n)
+  h.exit!(U8.wrap({use_of_tree}))
+)"
+        );
+        assert!(makes_records(&text));
+    }
+    let partial = source
+        .replace("left, right", "left, _")
+        .replace(" + 2 * weight(right)", "");
+    assert!(makes_records(&partial));
+    let shifts = source.replace("2 * weight(right)", "(weight(right) << n)");
+    assert!(makes_records(&shifts));
 }
 
 fn no_record_pointer(text: &str) {

@@ -426,15 +426,24 @@ impl<'a> Terms<'a> {
 
     /// Whether two rows have the same fields so far.
     pub(super) fn same_fields(&self, a: T, b: T) -> bool {
-        self.row(a).0.len() == self.row(b).0.len() && self.contains(a, b)
+        self.has_row(a, b, Self::same)
+    }
+
+    /// Whether two rows have fields with the same names so far, whose types pass a test.
+    pub(super) fn has_row(&self, a: T, b: T, test: fn(&Self, T, T) -> bool) -> bool {
+        self.row(a).0.len() == self.row(b).0.len() && self.includes(a, b, test)
     }
 
     /// Whether a row has all the fields of another so far.
     pub(super) fn contains(&self, all: T, some: T) -> bool {
+        self.includes(all, some, Self::same)
+    }
+
+    fn includes(&self, all: T, some: T, test: fn(&Self, T, T) -> bool) -> bool {
         let ((all, _), (some, _)) = (self.row(all), self.row(some));
         let has = |f: &Field<'_>| {
             let mut named = all.iter().filter(|a| a.0 == f.0);
-            named.any(|a| self.all_pairs(a.1, f.1, Self::same))
+            named.any(|a| self.all_pairs(a.1, f.1, test))
         };
         some.iter().all(has)
     }

@@ -271,8 +271,16 @@ A program can declare several [data types](#data-types), with or without type
 parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
 A package can use others by a path, as in `package {uses: {clap: "../src/clap"}}`,
 but not by a URL. Escaping lambdas, workers and `try_every_order!` still require
-the stock compiler. This compiler also doesn't check that a program closes each
-file and socket once.
+the stock compiler.
+
+For a program that uses `Files`, inference also checks how each body uses
+open files, including bodies that nothing calls. A function can lend a file
+to another function, move it, return it or close it. Each returning path
+must agree about which arguments it takes. A lambda can only borrow its
+captures and the file that `close_after!` lends it. The checker follows
+the contents of `Ok`, tuples, lists and record fields. Some patterns that
+take a custom variant apart and some higher-order uses are unsupported.
+It does not check socket or process lifetimes.
 
 ### Library facts and user definitions
 
@@ -725,6 +733,17 @@ A copied body can have different types from its caller. A record can stand for a
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.
 
+### Folding a tree as it grows
+
+In [weight(grow(n))](tests/programs/fusion/tree.fn), only `weight` reads
+the tree. The [inliner](src/inline/trees.rs) makes a version of `grow` that
+returns a weight. At each constructor it follows the tag tests of `weight`
+and uses the answers for the children. Two equal calls in the same block
+share one answer.
+
+The calls must be adjacent in the same block. The fold must read every
+recursive field. A fold that skips a child might save a large calculation.
+
 ### Computing unchanging values before a loop
 
 In `row.with_index().map(|(j, x)| x + b.get(k * n + j).ok_or(0.0))`, the loop
@@ -832,12 +851,12 @@ items even if it needs a larger allocation. When the items are pointers,
 only the ones copied from `ys` need new claims. A shared `xs` needs a
 copy and new claims for its items too.
 
-A declared record of up to four numbers or `Bool`s takes a word per field, side
+A declared record of up to six numbers or `Bool`s takes a word per field, side
 by side. `Read` and `Store` then access one field, so reading an item doesn't
 allocate, and `update` writes only the fields that change. The record needs an
 allocation only where something asks for its address, such as a call that can't
 take its fields. Larger records keep a pointer, because rebuilding them for each
-call takes longer than following it. These lists have nothing to count.
+call takes longer than following it.
 
 A later use can decide what `[1, 2, 3]` holds. Until then its value has a type
 variable for the items, which `list_layout` makes and every list made from it
@@ -933,18 +952,23 @@ can be decided by a later callee. In [late_integer.fn](tests/programs/basics/lat
 `signed` makes an earlier subtraction signed. For arithmetic in ordinary
 functions the checker waits for the queue to empty before defaulting to
 `Nat`. Constant initializers settle their dependencies immediately.
-With `Shape = {count: Nat, delta: Int}` declared, the record
-`{count: 0, delta: 0}` is a `Shape` from the start, so its `delta` is an `Int`.
-Stock Faun waits until something uses the record as a `Shape`.
+
+A record without an annotation is a plain record until something needs a
+declared type. With `Shape = {count: Nat, delta: Int}` declared, the `delta` of
+`{count: 0, delta: 0}` is a `Nat`, or an `Int` if the program passes the record to a
+function that takes a `Shape`. The front end guesses that the record is a `Shape`
+and gives it an open type, which a real `Shape` closes. If nothing closes it,
+[inference](src/infer.rs) works out the types of its fields. After a wrong guess
+the front end reads the program again with the inferred types.
+
+A function without a signature has one type for the numbers in a record or list
+that it returns. If one call needs a `Shape` and another a plain record, stock Faun
+compiles the function twice, but this compiler refuses it.
 
 The type variable of a numeral keeps the smallest word that can hold it.
 For `n = 300`, a later call can use `n` as a `U16`. Passing it as a `U8`
 is an error. Only ASCII characters fit a `U8`. An explicit `U8.wrap(300)`
 still gives 44.
-
-Some programs that stock Faun accepts don't compile. A record of numerals can
-need a declared type if two records in the program have the same field names. A
-function that takes both a `U32` and a `Nat` can refuse one of them.
 
 The [emitter](targets/x86-64/src/emit.rs) walks each function once, from its last
 instruction to its first, and writes machine code from the end of the

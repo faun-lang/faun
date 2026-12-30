@@ -3,7 +3,7 @@ use crate::{
     Diagnostic, Emitter, Target,
     check::{ERRORS, RECORD, Ty},
     front::{self, Retry},
-    index::{Index, Prelude, index},
+    index::{Index, Prelude, SharedRecords, index},
     infer::{self, Signatures},
     reach::Reach,
     standard::{EXPORTS, HOST_FIELDS, Library, module},
@@ -38,6 +38,7 @@ pub(super) struct Package<'a> {
     library: u64,
     /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
+    resources: bool,
     /// Whether errors keep their fields even if no pattern reads them.
     whole_errors: bool,
 }
@@ -92,6 +93,7 @@ pub(super) fn load<'a>(
         library_imports: vec![],
         library: 0,
         sets: false,
+        resources: false,
         whole_errors: false,
     };
     package.paths.push(root.into());
@@ -170,25 +172,34 @@ impl<'a> Package<'a> {
         let mut files = std::mem::ManuallyDrop::new(self.index()?);
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
-        if own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
-            signatures = self.infer(own, |files| infer::signatures(files, false))?;
+        if self.resources || own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
+            signatures = self.infer(own, |files| {
+                infer::signatures(
+                    files,
+                    if self.resources {
+                        infer::Mode::Files
+                    } else {
+                        infer::Mode::Needed
+                    },
+                )
+            })?;
             sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
         let (result, retry) = check(&files, &mut emitter);
         let missing = result.is_err() && self.fields() != self.library;
-        if missing || !retry.mixed && !retry.errors {
+        if missing || !self.mixed(&files[first..], &retry)? && !retry.errors {
             self.check_unused(&files[first..], &result?)?;
             return Ok(emitter);
         }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
         own[0].error_values |= retry.errors;
-        all = self.infer(own, |files| infer::signatures(files, true))?;
+        all = self.infer(own, |files| infer::signatures(files, infer::Mode::All))?;
         sign(&mut files, first, &all);
         let mut emitter = begin();
         let (retried, retry) = check(&files, &mut emitter);
-        if retried.is_ok() && retry.mixed {
+        if retried.is_ok() && self.mixed(&files[first..], &retry)? {
             return Err("two calls of a function need numbers of different types".into());
         }
         // The first error is about the program as it was written.
@@ -199,19 +210,28 @@ impl<'a> Package<'a> {
         Ok(emitter)
     }
 
+    /// Whether some number has the wrong type: calls share it, or its record isn't the
+    /// declared one that the front end took from the names of the fields.
+    fn mixed(&self, files: &[Index<'_>], retry: &Retry) -> Result<bool> {
+        if retry.mixed || retry.guesses.is_empty() {
+            return Ok(retry.mixed);
+        }
+        self.infer(files, |files| Ok(infer::differs(files, &retry.guesses)))
+    }
+
     /// Check the definitions that have no signature and that nothing uses. `heads`
     /// tells which ones the code generator read.
     fn check_unused(&self, files: &[Index<'_>], heads: &[u32]) -> Result<()> {
-        let unused = files.iter().enumerate().flat_map(|(id, file)| {
-            let all = file.functions().iter().enumerate();
-            let unused = all.filter(|(i, d)| d.signature == 0 && heads[file.base + i] == 0);
-            unused.map(move |(i, _)| (id, i))
-        });
-        let unused: Vec<_> = unused.collect();
-        if unused.is_empty() {
-            return Ok(());
+        let unused = |file: &Index<'_>, i: usize| {
+            file.functions()[i].signature == 0 && heads[file.base + i] == 0
+        };
+        if files
+            .iter()
+            .any(|file| (0..file.functions().len()).any(|i| unused(file, i)))
+        {
+            self.infer(files, |files| infer::check(files, unused))?;
         }
-        self.infer(files, |files| infer::check(files, &unused))
+        Ok(())
     }
 
     /// Give the files to a function of the inference pass.
@@ -319,6 +339,7 @@ impl<'a> Package<'a> {
             match t.kind {
                 Kind::KwImport | Kind::KwExport => last = Some(i),
                 Kind::TypeIdent => {
+                    self.resources |= t.text(source) == "Files" || infer::resource(t.text(source));
                     self.library |= module(t.text(source));
                     self.sets |=
                         tokens[i + 1].kind == Kind::Eq && tokens[i + 2].kind == Kind::LBracket;
@@ -341,6 +362,7 @@ impl<'a> Package<'a> {
     /// Note the library's module for a field of `Host`, such as `files`. Few programs
     /// need more for `stdin`, `stdout` and `stderr` than the checker knows.
     fn add_field(&mut self, name: &str) {
+        self.resources |= name == "files";
         let field = HOST_FIELDS.iter().find(|f| f.0 == name);
         let field = field.filter(|f| !["stdin", "stdout", "stderr"].contains(&f.0));
         let module = field.map(|f| &self.target.modules[f.1]);
@@ -687,32 +709,57 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         let (before, rest) = files.split_at_mut(id);
         rest[0].adopt(&before[from], name, local);
     }
+    if !signatures.all.is_empty() || !signatures.empties.is_empty() {
+        sign_definitions(library, files, signatures);
+    }
+}
+
+fn sign_definitions<'a>(
+    library: &mut [Index<'a>],
+    files: &mut [Index<'a>],
+    signatures: &'a Signatures,
+) {
     // The same fields are the same type in every file, and in the library.
-    let shares = files.len() > 1;
     let mut records = files[0].prelude.records.clone();
-    if shares {
+    if files.len() > 1 {
         records.extend(files.iter().flat_map(Index::shared_records));
     }
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
     let all = library.iter().chain(&*files);
     all.for_each(|file| file.share_sets(&mut tags));
     for (id, def, text, limited) in &signatures.all {
-        let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
-        let file = &mut files[*id];
-        std::mem::swap(&mut file.prelude.records, &mut records);
-        file.prelude.tags = tags;
-        file.sign_inferred(*def, (text, *limited), limit);
-        tags = std::mem::take(&mut file.prelude.tags);
-        file.share_errors(&mut tags);
-        std::mem::swap(&mut file.prelude.records, &mut records);
-        if shares {
-            records.extend(file.shared_records());
-        }
+        with_records(files, *id, &mut records, |file, limit| {
+            file.prelude.tags = std::mem::take(&mut tags);
+            file.sign_inferred(*def, (text, *limited), limit);
+            tags = std::mem::take(&mut file.prelude.tags);
+            file.share_errors(&mut tags);
+        });
     }
     tags.add_written(library.iter().chain(&*files));
     library[0].declare_errors(tags);
     for (id, at, text) in &signatures.empties {
-        files[*id].sign_empty(*at, text);
+        with_records(files, *id, &mut records, |file, limit| {
+            file.sign_empty(*at, text, limit);
+        });
+    }
+}
+
+/// Add types to a file that knows the records of the others. Also pass on where the
+/// records of the next file start.
+fn with_records<'a>(
+    files: &mut [Index<'a>],
+    id: usize,
+    records: &mut SharedRecords<'a>,
+    sign: impl FnOnce(&mut Index<'a>, Ty),
+) {
+    let shares = files.len() > 1;
+    let limit = files.get(id + 1).map_or(ERRORS, |f| f.record_base);
+    let file = &mut files[id];
+    std::mem::swap(&mut file.prelude.records, records);
+    sign(file, limit);
+    std::mem::swap(&mut file.prelude.records, records);
+    if shares {
+        records.extend(file.shared_records());
     }
 }
 

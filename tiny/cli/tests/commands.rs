@@ -397,3 +397,53 @@ fn large_numbers_give_their_memory_back() {
         .unwrap();
     assert!(result.status.success(), "{result:?}");
 }
+
+#[test]
+fn check_files_in_uncalled_functions() {
+    let folder = Folder::new("unused-file");
+    let source = r#"import faun.host {Files, IoError}
+
+unused! : Files => Result(Nat, IoError)
+unused!(files) -> (
+  file = files.open!("a.txt")?
+  Ok(0)
+)
+
+main!(h) -> h.exit!(0)
+"#;
+    let args = ["check", "main.fn"];
+    folder.write("main.fn", source);
+    let (status, _, message) = folder.run(&args);
+    assert_eq!(status, 1);
+    assert!(message.contains("still needs to be closed"), "{message}");
+    folder.write(
+        "main.fn",
+        &source.replace("Ok(0)", "file.close!()?\n  Ok(0)"),
+    );
+    assert_eq!(folder.run(&args).0, 0);
+}
+
+#[test]
+fn a_later_argument_can_return_before_the_call_takes_the_file() {
+    let folder = Folder::new("file-argument");
+    folder.write(
+        "main.fn",
+        r#"import faun.host {Files, InputFile, IoError}
+
+close_both! : (InputFile, InputFile) => {}
+close_both!(a, b) -> (
+  _ = a.close!()
+  _ = b.close!()
+  {}
+)
+
+test! : Files => Result({}, IoError)
+test!(files) -> Ok(close_both!(files.open!("one")?, files.open!("two")?))
+
+main!(h) -> h.exit!(0)
+"#,
+    );
+    let (status, _, message) = folder.run(&["check", "main.fn"]);
+    assert_eq!(status, 1);
+    assert!(message.contains("earlier file argument"), "{message}");
+}

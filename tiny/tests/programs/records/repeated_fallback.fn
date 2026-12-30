@@ -1,0 +1,9 @@
+Cell = {a: Nat}
+step : List(Cell) -> List(Cell)
+step(xs) -> xs.map(|p| {a: p.a + xs.first().ok_or(p).a + xs.first().ok_or(p).a, *p})
+main!(h) -> (
+  cells = List.range(7).map(|x| {a: x + 0})
+  after = step(cells)
+  h.println!("${after.map(.a).sum()} ${step(cells).size()}")
+  h.exit!(0)
+)

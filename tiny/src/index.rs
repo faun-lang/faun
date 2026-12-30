@@ -1,5 +1,6 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
 
+mod construct;
 pub(crate) mod literal;
 mod signature;
 
@@ -149,7 +150,7 @@ pub(crate) struct Prelude<'a> {
     /// The name of each constructor, its type and the name in its declaration.
     pub(crate) constructors: Vec<(&'a str, Ty, &'a str)>,
     /// Records of the files before this one. The same fields are the same type.
-    pub(crate) records: Vec<(Ty, Vec<(&'a str, Ty)>)>,
+    pub(crate) records: SharedRecords<'a>,
     /// Imported types whose file keeps their constructors to itself.
     pub(crate) sealed: Vec<Ty>,
     pub(crate) host: Option<&'a str>,
@@ -247,6 +248,9 @@ impl<'a> Prelude<'a> {
             || self.constructors.iter().any(|c| c.0 == name)
     }
 }
+
+/// Records that several files use, each with its fields.
+pub(crate) type SharedRecords<'a> = Vec<(Ty, Vec<(&'a str, Ty)>)>;
 
 pub(crate) const SCHEMA: Ty = 1 << 31;
 
@@ -713,6 +717,56 @@ fn makes_error(before: &[Token], source: &str) -> bool {
             "Error" => matches!(start.kind, Arrow | KwThen | KwElse | KwReturn | Eq),
             _ => false,
         }
+}
+
+fn dependency(path: &str) -> Result<(), &'static str> {
+    let Some((scheme, rest)) = path.split_once("://") else {
+        return Ok(());
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host
+        .rsplit_once(':')
+        .filter(|(_, p)| p.parse::<u16>().is_ok())
+        .map_or(host, |x| x.0);
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    if !(scheme == "https" || scheme == "http" && local) {
+        return Err("a dependency URL needs HTTPS");
+    }
+    let (prefix, file) = rest.rsplit_once('/').unwrap_or(("", ""));
+    if rest.contains(['?', '#']) || !bundle(file) {
+        return Err("invalid bundle URL");
+    }
+    let parts = prefix.split(|c: char| !c.is_ascii_digit() && c != '.');
+    let version = |s: &&str| {
+        let mut fields = s.split('.');
+        (0..3).all(|_| fields.next().is_some_and(|n| n.parse::<u64>().is_ok()))
+            && fields.next().is_none()
+    };
+    if parts.filter(version).nth(1).is_some() {
+        return Err("a dependency URL has two versions");
+    }
+    Ok(())
+}
+
+/// A bundle has a 32-byte name in base58. Each leading `1` denotes a zero byte.
+fn bundle(file: &str) -> bool {
+    const DIGITS: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let Some(hash) = file.strip_suffix(".tar.zst") else {
+        return false;
+    };
+    if !(32..=44).contains(&hash.len()) {
+        return false;
+    }
+    let zeroes = hash.bytes().take_while(|&c| c == b'1').count();
+    let mut number = num_bigint::BigUint::default();
+    for c in hash.bytes().skip(zeroes) {
+        let Some(digit) = DIGITS.iter().position(|&d| d == c) else {
+            return false;
+        };
+        number *= 58u8;
+        number += digit;
+    }
+    number.bits().div_ceil(8) + u64::from(narrow(zeroes)) == 32
 }
 
 impl<'a> Index<'a> {
@@ -1374,14 +1428,14 @@ impl<'a> Index<'a> {
             .map(|group| group[0].begin()..group.last().unwrap().end())
             .collect();
         self.declare_types(tokens, &skip)?;
-        let mut cursor = 0;
+        let (mut cursor, mut types) = (0, construct::Types::default());
         let mut result = Ok(());
         let callbacks = source.contains('|') || source.contains('.');
         let mut visit = |m: &Module| {
             if result.is_err() {
                 return;
             }
-            result = self.add(m, &mut cursor);
+            result = self.add(m, &mut cursor, &mut types);
             if callbacks {
                 for (span, n) in m.tree.lambdas() {
                     let Ok(arity) = u16::try_from(n) else {
@@ -1403,6 +1457,7 @@ impl<'a> Index<'a> {
                 .map_err(|errors| self.syntax(errors))?;
         }
         result?;
+        types.check(self)?;
         self.add_callbacks(lambdas);
         Ok(())
     }
@@ -1446,7 +1501,12 @@ impl<'a> Index<'a> {
         self.callback(m.start)
     }
 
-    fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
+    fn add(
+        &mut self,
+        module: &Module,
+        cursor: &mut usize,
+        types: &mut construct::Types<'a>,
+    ) -> Result<(), Diagnostic> {
         let tree = &module.tree;
         let functions = module.items.iter().filter_map(|item| match item {
             Item::Alias(a) if a.params.is_empty() && is_function(&tree[a.ty]) => {
@@ -1460,8 +1520,7 @@ impl<'a> Index<'a> {
             callbacks: vec![],
             functions: functions.collect(),
         };
-        let mut continues = false;
-        let mut items = module.items.iter();
+        let (mut items, mut continues) = (module.items.iter(), false);
         while let Some(item) = items.next() {
             match item {
                 Item::Clause(c) => {
@@ -1484,6 +1543,7 @@ impl<'a> Index<'a> {
                 Item::Data(d) => self.add_data(&mut batch, cursor, *d)?,
                 _ => (),
             }
+            types.add(self.source, tree, item);
             continues = false;
         }
         Ok(())
@@ -1507,21 +1567,7 @@ impl<'a> Index<'a> {
                     .map(|p| faun_syntax::literal::decode_text(p.text(self.source)))
                     .collect::<Result<String, _>>()
                     .map_err(|_| self.at(dep.span, "invalid dependency path"))?;
-                let Some((_, rest)) = path.split_once("://") else {
-                    continue;
-                };
-                let Some((prefix, _)) = rest.rsplit_once('/') else {
-                    continue;
-                };
-                let parts = prefix.split(|c: char| !c.is_ascii_digit() && c != '.');
-                let version = |s: &&str| {
-                    let mut fields = s.split('.');
-                    (0..3).all(|_| fields.next().is_some_and(|n| n.parse::<u64>().is_ok()))
-                        && fields.next().is_none()
-                };
-                if parts.filter(version).nth(1).is_some() {
-                    return Err(self.at(dep.span, "a dependency URL has two versions"));
-                }
+                dependency(&path).map_err(|message| self.at(dep.span, message))?;
             }
         }
         Ok(())
@@ -1683,19 +1729,12 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    /// Give a definition the signature that inference found, and note whether something
-    /// limits its type variables. The file's records end before `limit`.
-    pub(crate) fn sign_inferred(
-        &mut self,
-        def: usize,
-        (text, limited): (&'a str, bool),
-        limit: Ty,
-    ) {
-        let Ok(module) = faun_syntax::parse(text) else {
-            return;
-        };
-        let Some(&Item::Signature(sig)) = module.items.first() else {
-            return;
+    /// Read the inferred signature of a definition or a value. The file's records end
+    /// before `limit`.
+    fn inferred(&mut self, mut d: Def, text: &'a str, limit: Ty) -> Option<(Def, Vec<&'a str>)> {
+        let module = faun_syntax::parse(text).ok()?;
+        let &Item::Signature(sig) = module.items.first()? else {
+            return None;
         };
         let mut batch = Batch {
             tree: &module.tree,
@@ -1703,41 +1742,37 @@ impl<'a> Index<'a> {
             callbacks: vec![],
             functions: vec![],
         };
-        let mut d = self.defs[def];
         let records = self.records.len();
         let source = std::mem::replace(&mut self.source, text);
         let signed = self.sign(&mut d, &mut batch, sig);
         self.source = source;
         if self.record_base + narrow(self.records.len()) > limit {
             self.records.truncate(records);
-        } else if signed.is_ok() && d.signature != u32::MAX {
+            return None;
+        }
+        (signed.is_ok() && d.signature != u32::MAX).then_some((d, batch.vars))
+    }
+
+    /// Give a definition the signature that inference found, and note whether something
+    /// limits its type variables.
+    pub(crate) fn sign_inferred(
+        &mut self,
+        def: usize,
+        (text, limited): (&'a str, bool),
+        limit: Ty,
+    ) {
+        if let Some((mut d, vars)) = self.inferred(self.defs[def], text, limit) {
             d.patterns |= u8::from(limited) * OPEN;
             self.defs[def] = d;
             if !self.numbers.is_empty() {
-                self.name_variables(d.signature, batch.vars);
+                self.name_variables(d.signature, vars);
             }
         }
     }
 
     /// Give an empty value the type that inference found.
-    pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str) {
-        let mut def = Def::new(0, 0, 0);
-        let Ok(module) = faun_syntax::parse(text) else {
-            return;
-        };
-        let Some(&Item::Signature(sig)) = module.items.first() else {
-            return;
-        };
-        let mut batch = Batch {
-            tree: &module.tree,
-            vars: vec![],
-            callbacks: vec![],
-            functions: vec![],
-        };
-        let source = std::mem::replace(&mut self.source, text);
-        let signed = self.sign(&mut def, &mut batch, sig);
-        self.source = source;
-        if signed.is_ok() && def.signature != u32::MAX {
+    pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str, limit: Ty) {
+        if let Some((def, _)) = self.inferred(Def::new(0, 0, 0), text, limit) {
             self.empties.insert(at, def);
         }
     }
@@ -1778,7 +1813,7 @@ impl<'a> Index<'a> {
     }
 
     /// The records that are the same type in another file with the same fields.
-    pub(crate) fn shared_records(&self) -> Vec<(Ty, Vec<(&'a str, Ty)>)> {
+    pub(crate) fn shared_records(&self) -> SharedRecords<'a> {
         let plain = |fields: &[(&str, Ty)]| fields.iter().all(|f| !f.0.is_empty() && f.1 < SCHEMA);
         let records = self.layouts().filter(|l| plain(l.1));
         records.map(|(t, fields)| (t, fields.to_vec())).collect()
@@ -1942,12 +1977,8 @@ impl<'a> Index<'a> {
 
     /// The definition and the type that come after this file's. Inferred signatures
     /// can have records that the file doesn't name.
-    pub(crate) fn end(&self) -> (usize, Ty) {
-        let room = if !self.library && self.lacks_signature() {
-            32
-        } else {
-            0
-        };
+    pub(crate) const fn end(&self) -> (usize, Ty) {
+        let room = if self.library { 0 } else { 32 };
         let types = self.record_base + narrow(self.records.len()) + room;
         (self.base + self.defs.len(), types)
     }

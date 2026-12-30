@@ -1,4 +1,5 @@
 //! The least and the greatest value that a number can have.
+use crate::check::{FAILED, TRY};
 use crate::ssa::{Bin, End, Host, Inst, Repr, Ssa, Val};
 
 /// Bounds of an integer, which lie within `LIMIT`, or [`Range::ANY`].
@@ -119,16 +120,16 @@ pub(crate) fn bound(f: &mut Ssa, id: usize, results: &[Range]) -> Range {
     all.clear();
     all.extend(f.repr.iter().map(|&ty| Range::of(ty)));
     let mut returned = Range::NONE;
-    join_forward(f, &mut all);
+    parameters(f, &mut all);
     for (i, block) in f.blocks.iter().enumerate() {
         let code = &f.code[block.range()];
         for (j, &(v, inst)) in code.iter().enumerate() {
-            if let Inst::Host(Host::Array, args) = inst {
+            if let Inst::Numeral(..) = inst {
+                f.repr[v.index()] = f.repr[v.index()].borrowed();
+            } else if let Inst::Host(Host::Array, args) = inst {
                 size(f, &mut all, i, &code[..j], f.args(args)[0]);
             }
-            if v != Val::NONE
-                && let Some(range) = computed(f, &all, v, inst, results)
-            {
+            if let Some(range) = computed(f, &all, v, inst, results) {
                 all[v.index()] = range;
             }
         }
@@ -196,7 +197,7 @@ fn operand(f: &Ssa, all: &[Range], v: Val) -> Range {
 
 /// The bounds of a result, unless only its type gives them.
 fn computed(f: &Ssa, all: &[Range], v: Val, inst: Inst, results: &[Range]) -> Option<Range> {
-    let ty = f.repr[v.index()];
+    let ty = *f.repr.get(v.index())?;
     let natural = ty == Repr::NAT;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
@@ -221,20 +222,28 @@ fn computed(f: &Ssa, all: &[Range], v: Val, inst: Inst, results: &[Range]) -> Op
     })
 }
 
-/// Let the jumps to a block decide the bounds of its parameters, unless one
-/// jumps back.
-fn join_forward(f: &Ssa, all: &mut [Range]) {
-    for block in f.blocks.iter().skip(1) {
-        for p in block.params() {
-            all[p.index()] = Range::NONE;
-        }
-    }
-    for (i, block) in f.blocks.iter().enumerate() {
-        if let End::Jump(to, _) = block.end
-            && to.index() <= i
-        {
-            for p in f.blocks[to.index()].params() {
-                all[p.index()] = Range::ANY;
+/// Forward jumps supply the bounds of a parameter. A back edge comes
+/// after every forward edge and rules out using those bounds. Either
+/// kind of jump can pass an error in place of a pointer.
+fn parameters(ssa: &mut Ssa, ranges: &mut [Range]) {
+    let mut again = true;
+    while std::mem::take(&mut again) {
+        for i in 0..ssa.blocks.len() {
+            let End::Jump(to, args) = ssa.blocks[i].end else {
+                continue;
+            };
+            for (p, x) in ssa.blocks[to.index()].params().zip(args.range()) {
+                ranges[p.index()] = if to.index() > i {
+                    Range::NONE
+                } else {
+                    Range::ANY
+                };
+                let x = ssa.repr[ssa.operands[x].index()];
+                let repr = ssa.repr[p.index()];
+                if (x.can_fail() || x.ty() == FAILED) && repr.pointer() && !repr.can_fail() {
+                    ssa.repr[p.index()] = Repr::of(TRY + repr.ty());
+                    again |= to.index() <= i;
+                }
             }
         }
     }

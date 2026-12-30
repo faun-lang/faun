@@ -3,7 +3,7 @@
 
 use crate::{
     share::owns as counts,
-    ssa::{End, Host, Inst, Ssa, Val, wide},
+    ssa::{End, Host, Inst, Ssa, Val, narrow, wide},
 };
 
 /// Whether a routine takes this argument. It only reads the others.
@@ -29,6 +29,8 @@ struct Uses {
     taken: usize,
     /// The last place that reads it or something borrowed from it.
     last: usize,
+    /// The block that defines the value.
+    block: u32,
     /// Whether something takes a field or an item of it.
     opened: bool,
 }
@@ -45,9 +47,10 @@ const NOBODY: Owner = Owner {
     fields: 0,
 };
 
-/// What the parameter of a block can borrow from, as far as the jumps to it say.
+/// Jumps agree on an owner in the parameter's own slot. When we
+/// reach its block, only a loan that survives the dominance check stays.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Join {
+enum Loan {
     Unseen,
     From(Owner),
     Mixed,
@@ -56,19 +59,17 @@ enum Join {
 #[derive(Default)]
 pub(crate) struct Loans {
     uses: Vec<Uses>,
-    /// `NOBODY` for a value that has its own reference or needs none.
-    owners: Vec<Owner>,
-    joins: Vec<Join>,
-    /// The block that defines each value.
-    blocks: Vec<usize>,
+    owners: Vec<Loan>,
     /// The first block that leads to each block after the first.
     sources: Vec<usize>,
 }
 
 impl Loans {
     pub(crate) fn owner(&self, v: Val) -> Option<Owner> {
-        let owner = self.owners.get(v.index()).copied()?;
-        (owner != NOBODY).then_some(owner)
+        match *self.owners.get(v.index())? {
+            Loan::From(owner) if owner != NOBODY => Some(owner),
+            _ => None,
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -85,12 +86,13 @@ impl Loans {
         if !ssa.code.iter().any(source) {
             return;
         }
-        self.owners.resize(ssa.repr.len(), NOBODY);
+        self.owners.resize(ssa.repr.len(), Loan::Unseen);
         self.uses.clear();
         let unused = Uses {
             taken: usize::MAX,
             last: 0,
             opened: false,
+            block: 0,
         };
         self.uses.resize(ssa.repr.len(), unused);
         self.sources.clear();
@@ -98,10 +100,6 @@ impl Loans {
         for i in (0..ssa.blocks.len()).rev() {
             self.uses(ssa, i, &borrows);
         }
-        self.joins.clear();
-        self.joins.resize(ssa.repr.len(), Join::Unseen);
-        self.blocks.clear();
-        self.blocks.resize(ssa.repr.len(), 0);
         for i in 0..ssa.blocks.len() {
             self.lend(ssa, i);
         }
@@ -193,13 +191,16 @@ impl Loans {
 
     fn parameters(&mut self, ssa: &mut Ssa, i: usize) {
         for p in ssa.blocks[i].params() {
-            self.blocks[p.index()] = i;
-            if let Join::From(owner) = self.joins[p.index()]
+            self.uses[p.index()].block = narrow(i);
+            if let Loan::From(owner) = self.owners[p.index()]
                 && counts(ssa, p)
                 && self.uses[p.index()].taken == usize::MAX
-                && (owner == NOBODY || self.dominates(self.blocks[owner.value.index()], i))
+                && (owner == NOBODY
+                    || self.dominates(wide(self.uses[owner.value.index()].block), i))
             {
-                self.borrow(ssa, p, owner);
+                ssa.repr[p.index()] = ssa.repr[p.index()].borrowed();
+            } else {
+                self.owners[p.index()] = Loan::Unseen;
             }
         }
     }
@@ -212,7 +213,7 @@ impl Loans {
             if v == Val::NONE {
                 continue;
             }
-            self.blocks[v.index()] = i;
+            self.uses[v.index()].block = narrow(i);
             let (base, fields) = match inst {
                 Inst::Read(base, ..) => (base, u64::MAX),
                 Inst::Field(base, k) => (base, 1u64.checked_shl(k).unwrap_or(u64::MAX)),
@@ -224,7 +225,8 @@ impl Loans {
                     fields,
                 };
                 let own = if counts(ssa, base) { own } else { NOBODY };
-                self.borrow(ssa, v, self.owner(base).unwrap_or(own));
+                self.owners[v.index()] = Loan::From(self.owner(base).unwrap_or(own));
+                ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
             }
         }
         if let End::Jump(to, args) = ssa.blocks[i].end
@@ -238,23 +240,17 @@ impl Loans {
 
     /// Note that a jump gives `x` to the block parameter `p`.
     fn join(&mut self, ssa: &Ssa, p: Val, x: Val) {
-        let owner = self.owners[x.index()];
-        let join = &mut self.joins[p.index()];
+        let owner = self.owner(x).unwrap_or(NOBODY);
+        let join = &mut self.owners[p.index()];
         *join = match *join {
-            _ if counts(ssa, x) => Join::Mixed,
-            Join::Unseen | Join::From(NOBODY) => Join::From(owner),
-            Join::From(a) if owner == NOBODY || a.value == owner.value => Join::From(Owner {
+            _ if counts(ssa, x) => Loan::Mixed,
+            Loan::Unseen | Loan::From(NOBODY) => Loan::From(owner),
+            Loan::From(a) if owner == NOBODY || a.value == owner.value => Loan::From(Owner {
                 value: a.value,
                 fields: a.fields | owner.fields,
             }),
-            _ => Join::Mixed,
+            _ => Loan::Mixed,
         };
-    }
-
-    fn borrow(&mut self, ssa: &mut Ssa, v: Val, from: Owner) {
-        let repr = &mut ssa.repr[v.index()];
-        *repr = repr.borrowed();
-        self.owners[v.index()] = from;
     }
 
     /// Whether every path to block `b` goes through block `a`, as when no jump

@@ -9,13 +9,27 @@ use crate::{
     ssa::{Args, Block, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
+mod trees;
 mod unpack;
 use unpack::{Shapes, Source};
 
-/// The most instructions, except numbers, in a function to copy to every call.
+/// The most instructions in a small function, except numbers.
 const SMALL: usize = 14;
-/// The most in one to copy to its only call, or to calls in a loop.
+/// The limit for a single call or a call inside a loop.
 const LARGE: usize = 100;
+
+/// Visit blocks backwards so a back edge marks the loop before its first call.
+fn blocks(blocks: &[Block]) -> impl Iterator<Item = (&Block, bool)> {
+    let mut outer = usize::MAX;
+    blocks.iter().enumerate().rev().map(move |(i, block)| {
+        if let End::Jump(to, _) = block.end
+            && to.index() <= i
+        {
+            outer = outer.min(to.index());
+        }
+        (block, outer <= i)
+    })
+}
 
 /// Functions in shared arrays, so that keeping one allocates nothing.
 #[derive(Default)]
@@ -44,11 +58,7 @@ impl Bodies {
     /// Keep a copy of a function. Return its number for `get`.
     fn push(&mut self, f: &Ssa) -> usize {
         let all = &mut self.all;
-        all.repr.extend_from_slice(&f.repr);
-        all.blocks.extend_from_slice(&f.blocks);
-        all.code.extend_from_slice(&f.code);
-        all.operands.extend_from_slice(&f.operands);
-        all.literals.extend_from_slice(&f.literals);
+        Body::of(f).append_to(all);
         self.ends.push([
             all.repr.len(),
             all.blocks.len(),
@@ -84,6 +94,18 @@ impl<'a> Body<'a> {
         }
     }
 
+    fn append_to(self, ssa: &mut Ssa) {
+        ssa.repr.extend_from_slice(self.repr);
+        ssa.blocks.extend_from_slice(self.blocks);
+        ssa.code.extend_from_slice(self.code);
+        ssa.operands.extend_from_slice(self.operands);
+        ssa.literals.extend_from_slice(self.literals);
+    }
+
+    fn arity(&self) -> usize {
+        self.blocks[0].params.len()
+    }
+
     fn args(&self, args: Args) -> &[Val] {
         &self.operands[args.range()]
     }
@@ -95,54 +117,39 @@ enum State {
     Unseen,
     /// Its callees come first. One of them can call it again.
     Open,
+    /// A root or a function that calls itself still needs a body.
+    Called,
+    /// Another function in this cycle has already used its original signature.
+    Fixed,
     Done,
-    /// Copied to every call. This is its place in `Functions::copied`.
-    Small(u32),
-    /// Copied only to calls in a loop.
-    Large(u32),
-}
-
-/// A call to a function.
-#[derive(Clone, Copy)]
-struct Site {
-    to: u32,
-    looping: bool,
+    Small,
+    Large,
 }
 
 #[derive(Clone, Copy, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each says something else about it"
-)]
 struct Function {
     /// Its place in `Functions::all`.
     body: u32,
     state: State,
-    /// How many calls to it are outside of loops and how many are in one.
+    /// Calls outside and inside loops.
     sites: [u32; 2],
-    /// Whether some call remains that it was expected to be copied to.
-    called: bool,
-    /// Whether a function in the same cycle calls it and came first.
-    fixed: bool,
+    recursive: bool,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
     /// fields of a record instead.
     signature: Args,
     constant: bool,
     framed: bool,
-    /// The calls that it makes, in order.
-    calls: Args,
 }
 
 #[derive(Default)]
 pub(crate) struct Functions {
     all: Bodies,
-    copied: Bodies,
     /// Every function by its number.
     table: Vec<Function>,
-    calls: Vec<Site>,
     constants: Vec<usize>,
+    trees: Vec<trees::Site>,
     out: Writer,
-    next: Writer,
+    spare: Ssa,
     shapes: Shapes,
     loops: Loops,
     share: Program,
@@ -153,156 +160,130 @@ impl Functions {
         if self.table.is_empty() {
             self.all.reserve();
             self.out.ssa.reserve(256);
-            self.next.ssa.reserve(256);
             self.shapes.reserve();
-            self.copied.reserve();
         }
-        let first = self.calls.len();
-        // The first block of the outermost loop around the current block.
-        let mut outer = usize::MAX;
         self.known(id);
-        for (i, block) in f.blocks.iter().enumerate().rev() {
-            if let End::Jump(to, _) = block.end
-                && to.index() <= i
-            {
-                outer = outer.min(to.index());
-            }
-            for &(_, inst) in f.code[block.range()].iter().rev() {
+        let mut uses = Vec::new();
+        for (block, looping) in blocks(&f.blocks) {
+            for i in block.range() {
+                let (v, inst) = f.code[i];
                 if let Inst::Call(to, _) = inst {
-                    self.site(to.index(), outer <= i);
+                    self.known(to.index());
+                    self.table[to.index()].sites[usize::from(looping)] += 1;
+                    self.table[id].recursive |= to.index() == id;
+                    if f.repr.get(v.index()).is_some_and(|r| r.is_record())
+                        && to.index() != id
+                        && i + 1 < block.range().end
+                    {
+                        self.site(f, i, &mut uses);
+                    }
                 }
             }
         }
-        self.calls[first..].reverse();
-        self.table[id] = Function {
-            body: narrow(self.all.push(f)),
-            constant: f.constant,
-            framed: f.framed,
-            calls: Args::new(first..self.calls.len()),
-            sites: self.table[id].sites,
-            ..Function::default()
-        };
+        self.table[id].body = narrow(self.all.push(f));
+        self.table[id].constant = f.constant;
+        self.table[id].framed = f.framed;
         if f.constant {
             self.constants.push(id);
         }
     }
 
-    /// Make room for a function in the table.
     fn known(&mut self, id: usize) {
         if self.table.len() <= id {
             self.table.resize(id + 1, Function::default());
         }
     }
 
-    fn site(&mut self, to: usize, looping: bool) {
-        self.known(to);
-        self.table[to].sites[usize::from(looping)] += 1;
-        self.calls.push(Site {
-            to: narrow(to),
-            looping,
-        });
-    }
-
     /// Pass on every function that a constant or `main!` still calls.
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
-        for id in std::mem::take(&mut self.constants).into_iter().chain([0]) {
-            self.table[id].called = true;
-            self.visit(id, emitter);
-        }
-    }
-
-    fn visit(&mut self, root: usize, emitter: &mut dyn Emitter) {
-        let mut open = vec![(root, self.table[root].calls.range())];
-        while let Some((id, calls)) = open.last_mut() {
-            if let Some(i) = calls.next() {
-                let to = wide(self.calls[i].to);
-                let f = &mut self.table[to];
-                if f.state == State::Unseen {
-                    f.state = State::Open;
-                    open.push((to, f.calls.range()));
+        self.fuse();
+        let mut open = vec![];
+        for root in std::mem::take(&mut self.constants).into_iter().chain([0]) {
+            open.push((root, 0, false));
+            self.table[root].state = State::Called;
+            'next: while let Some((id, start, mut inlines)) = open.pop() {
+                let code = self.all.get(wide(self.table[id].body)).code;
+                for (i, &(_, inst)) in code.iter().enumerate().skip(start) {
+                    let Inst::Call(to, _) = inst else { continue };
+                    let f = &mut self.table[to.index()];
+                    match f.state {
+                        State::Unseen => {
+                            f.state = State::Open;
+                            open.push((id, i, inlines));
+                            open.push((to.index(), 0, false));
+                            continue 'next;
+                        }
+                        State::Open | State::Called if to.index() == id => f.state = State::Called,
+                        State::Open | State::Called => f.state = State::Fixed,
+                        State::Fixed => {}
+                        State::Small | State::Large => inlines = true,
+                        State::Done => inlines |= !f.signature.is_empty(),
+                    }
                 }
-            } else {
-                let id = *id;
-                open.pop();
-                self.function(id, emitter);
+                self.function(id, inlines, emitter);
             }
         }
     }
 
-    fn function(&mut self, id: usize, emitter: &mut dyn Emitter) {
+    fn function(&mut self, id: usize, inlines: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         self.table[id].state = State::Done;
         let body = self.all.get(wide(f.body));
-        let mut inlines = false;
-        let sites = &self.calls[f.calls.range()];
-        for site in sites {
-            let to = &mut self.table[wide(site.to)];
-            let copied = matches!(to.state, State::Small(_) | State::Large(_));
-            to.called |= !copied;
-            to.fixed |= to.state == State::Open;
-            inlines |= copied || !to.signature.is_empty();
-        }
-        let recursive = sites.iter().any(|s| wide(s.to) == id);
         let out = &mut self.out;
-        if inlines {
+        let body = if inlines {
             let calls = Calls {
-                sites,
-                copied: &self.copied,
+                all: &self.all,
                 functions: &self.table,
                 shapes: &self.shapes,
             };
             out.function(body, &calls);
+            Body::of(&out.ssa)
         } else {
-            out.whole(body);
+            body
+        };
+        let entry = &mut self.table[id];
+        let keep = entry.keep(body, f.state != State::Open);
+        let signature = if keep && entry.state != State::Small {
+            let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
+            self.shapes.find(body, id, unpack)
+        } else {
+            None
+        };
+        if inlines && entry.state != State::Done {
+            entry.body = narrow(self.all.push(&out.ssa));
         }
-        out.ssa.constant = f.constant;
-        out.ssa.framed = f.framed;
-        if self.keep(id, recursive) {
-            self.loops.run(&mut self.out.ssa);
-            self.share.add(id, &mut self.out.ssa, emitter);
+        if !keep {
+            return;
         }
+        if let Some(signature) = signature {
+            self.unpack(id, signature, inlines);
+        } else if !inlines {
+            out.clear();
+            self.all.get(wide(f.body)).append_to(&mut out.ssa);
+        }
+        let ssa = &mut self.out.ssa;
+        (ssa.constant, ssa.framed) = (f.constant, f.framed);
+        self.loops.run(ssa);
+        self.share.add(id, ssa, emitter);
     }
 
-    /// Decide where to copy the function just written, and return whether some call
-    /// to it can remain.
-    fn keep(&mut self, id: usize, recursive: bool) -> bool {
-        let size = size(&self.out.ssa);
-        // Another function in a cycle can have called this one first.
-        let Function { called, sites, .. } = self.table[id];
-        let [outside, looping] = sites;
-        let small = size <= SMALL || size <= LARGE && !called && outside + looping == 1;
-        // Taking its records apart would change how the copies have to call it.
-        let large = !small && size <= LARGE && looping != 0 && !recursive;
-        if small || large {
-            let copy = narrow(self.copied.push(&self.out.ssa));
-            let state = if small { State::Small } else { State::Large };
-            self.table[id].state = state(copy);
-        }
-        let kept = called || !small && (!large || outside != 0);
-        if kept && !small {
-            self.unpack(id);
-        }
-        kept
-    }
-
-    /// Take apart the records that the function just written makes, takes or returns.
-    fn unpack(&mut self, id: usize) {
-        let f = &self.out.ssa;
-        let (constant, framed) = (f.constant, f.framed);
-        let open = id != 0 && !constant && !framed && !self.table[id].fixed;
-        if let Some(signature) = self.shapes.find(f, id, open) {
-            self.table[id].signature = signature;
-            let shapes = &self.shapes;
-            self.next.unpack(Source {
-                f,
-                id,
-                signature,
-                shapes,
-            });
-            std::mem::swap(&mut self.out, &mut self.next);
-            self.out.ssa.constant = constant;
-            self.out.ssa.framed = framed;
-        }
+    /// Unpack from the original body, or from the one just written.
+    fn unpack(&mut self, id: usize, signature: Args, inlines: bool) {
+        let out = &mut self.out;
+        let entry = &mut self.table[id];
+        entry.signature = signature;
+        let f = if inlines {
+            std::mem::swap(&mut out.ssa, &mut self.spare);
+            Body::of(&self.spare)
+        } else {
+            self.all.get(wide(entry.body))
+        };
+        out.unpack(Source {
+            f,
+            id,
+            signature,
+            shapes: &self.shapes,
+        });
     }
 }
 
@@ -313,15 +294,34 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
         .count()
 }
 
-/// How many blocks and instructions, except numbers, a copy of a function would
-/// add. One that can't be copied has no limit.
-fn size(f: &Ssa) -> usize {
-    let back = |(i, b): (usize, &Block)| matches!(b.end, End::Jump(to, _) if to.index() <= i);
-    if f.constant || f.framed || f.code.len() > 2 * LARGE || f.blocks.iter().enumerate().any(back) {
-        return usize::MAX;
+impl Function {
+    /// Choose where to copy this body and whether any call still needs it.
+    /// A root or a function already called in a cycle must stay.
+    fn keep(&mut self, f: Body<'_>, called: bool) -> bool {
+        if self.constant
+            || self.framed
+            || f.code.len() > 2 * LARGE
+            || blocks(f.blocks).any(|(_, looping)| looping)
+        {
+            return true;
+        }
+        let size = f
+            .code
+            .iter()
+            .filter(|c| !matches!(c.1, Inst::Num(_)))
+            .count()
+            + f.blocks.len();
+        let [outside, looping] = self.sites;
+        if size <= SMALL || size <= LARGE && !called && outside + looping == 1 {
+            self.state = State::Small;
+            return called;
+        }
+        if size <= LARGE && looping != 0 && !self.recursive {
+            self.state = State::Large;
+            return called || outside != 0;
+        }
+        true
     }
-    let counted = |c: &&(Val, Inst)| !matches!(c.1, Inst::Num(_));
-    f.code.iter().filter(counted).count() + f.blocks.len()
 }
 
 /// Whether a value can take the place of one with another type, without a
@@ -348,8 +348,7 @@ struct Writer {
     read: Vec<bool>,
     /// What a jump or a call passes.
     passed: Vec<Val>,
-    /// How many calls of the function being written came before.
-    calls: usize,
+    looping: Vec<bool>,
 }
 
 impl Writer {
@@ -363,17 +362,6 @@ impl Writer {
         self.records.clear();
     }
 
-    /// Write a function as it is.
-    fn whole(&mut self, f: Body<'_>) {
-        self.clear();
-        let ssa = &mut self.ssa;
-        ssa.repr.extend_from_slice(f.repr);
-        ssa.blocks.extend_from_slice(f.blocks);
-        ssa.code.extend_from_slice(f.code);
-        ssa.operands.extend_from_slice(f.operands);
-        ssa.literals.extend_from_slice(f.literals);
-    }
-
     fn function(&mut self, f: Body<'_>, calls: &Calls<'_>) {
         self.clear();
         self.names.clear();
@@ -383,7 +371,9 @@ impl Writer {
         for p in entry.params() {
             self.names[p.index()] = p;
         }
-        self.calls = 0;
+        self.looping.clear();
+        self.looping
+            .extend(blocks(f.blocks).map(|(_, looping)| looping));
         let results = self.copy(f, 0, Some(calls));
         self.finish(results);
     }
@@ -520,25 +510,23 @@ impl Writer {
         code: &[(Val, Inst)],
         calls: Option<&Calls<'_>>,
     ) {
+        let looping = calls.is_some() && self.looping.pop().unwrap();
         let mut code = code.iter();
         while let Some(&(v, inst)) = code.next() {
             let (Some(calls), Inst::Call(to, args)) = (calls, inst) else {
                 self.instruction(f, base, literals, (v, inst));
                 continue;
             };
-            let Function {
-                state, signature, ..
-            } = calls.functions[to.index()];
-            let looping = calls.sites[self.calls].looping;
-            self.calls += 1;
-            if let Some(body) = calls.body(state, looping) {
+            let callee = calls.functions[to.index()];
+            if callee.state == State::Small || looping && callee.state == State::Large {
+                let body = calls.all.get(wide(callee.body));
                 let more = results_after(code.as_slice());
                 self.inline(f, body, args, v, more);
                 code = code.as_slice()[more..].iter();
-            } else if signature.is_empty() {
+            } else if callee.signature.is_empty() {
                 self.instruction(f, base, literals, (v, inst));
             } else {
-                let more = self.call(f, base, (v, to, args), signature, calls.shapes);
+                let more = self.call(f, base, (v, to, args), callee.signature, calls.shapes);
                 code = code.as_slice()[more..].iter();
             }
         }
@@ -632,20 +620,7 @@ impl Writer {
 
 /// The functions that the one being written can call.
 struct Calls<'a> {
-    /// The calls of the function being written, in order.
-    sites: &'a [Site],
-    copied: &'a Bodies,
+    all: &'a Bodies,
     functions: &'a [Function],
     shapes: &'a Shapes,
-}
-
-impl<'a> Calls<'a> {
-    /// The body to copy in place of a call.
-    fn body(&self, state: State, looping: bool) -> Option<Body<'a>> {
-        match state {
-            State::Small(i) => Some(self.copied.get(wide(i))),
-            State::Large(i) if looping => Some(self.copied.get(wide(i))),
-            _ => None,
-        }
-    }
 }

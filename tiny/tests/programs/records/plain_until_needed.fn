@@ -1,0 +1,40 @@
+# A record without an annotation is a `Shape` only if something needs a `Shape`.
+Shape = {count: Nat, delta: Int}
+Outer = {inner: Shape, size: Nat}
+Hash = {seed: U8, steps: Nat}
+
+delta_of : Shape -> Int
+delta_of(shape) -> shape.delta
+
+same : a -> a
+same(x) -> x
+
+step(shape) -> {count: shape.count + 1, delta: shape.delta - 3}
+
+zero = {count: 0, delta: 0}
+
+main!(host) -> (
+  n = List.repeat(1, 2).sum()
+
+  plain = {count: 1, delta: List.repeat(1, 2).sum() - 5}
+  needed = {count: 1, delta: n - 5}
+  host.println!("${plain.delta} ${delta_of(needed)}")
+
+  stepped = step({count: 1, delta: 2})
+  signed = step({count: 1, delta: 2})
+  again = same({count: 1, delta: 2})
+  host.println!("${stepped.delta} ${delta_of(signed)} ${zero.delta - 1}")
+
+  folded = [1, 2].fold({count: 0, delta: 0}, |s, x| {count: s.count + x, delta: s.delta - x})
+  counted = 3.times({count: 0, delta: 1}, |s| {count: s.count, delta: s.delta - 1})
+  host.println!("${folded.delta} ${counted.delta} ${again.delta - 5}")
+
+  listed = [{count: 1, delta: List.repeat(1, 2).sum() - 5}]
+  mapped = Map.empty.insert("a", {count: 1, delta: 2}).get("a").ok_or({count: 0, delta: 0})
+  outer = {inner: {count: 1, delta: List.repeat(1, 2).sum() - 5}, size: 1}
+  host.println!("${listed.map(.delta).sum()} ${mapped.delta - 5} ${outer.inner.delta}")
+
+  hash = {seed: 200, steps: 1}
+  host.println!("${hash.seed + 100}")
+  host.exit!(0)
+)

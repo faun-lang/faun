@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 6, 12
+Tree : [Empty, Branch(Nat, Tree, Tree)]
+
+grow : Nat -> Tree
+grow(0) -> Empty
+grow(n) -> Branch(n, grow(n - 1), grow(n - 1))
+
+weight : Tree -> Nat
+weight(Empty) -> 7
+weight(Branch(n, left, right)) -> n + weight(left) + 2 * weight(right)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${weight(grow(n))}"
+))

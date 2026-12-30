@@ -15,7 +15,7 @@ use faun_syntax::lex::Kind::{
     RParen, TypeIdent,
 };
 
-impl Front<'_, '_> {
+impl<'a> Front<'a, '_> {
     /// The type of the items that a list has from now on. Those of a list that
     /// starts empty are numbers unless something else decided it.
     pub(super) fn item(&mut self, t: Ty) -> Option<Ty> {
@@ -43,10 +43,10 @@ impl Front<'_, '_> {
     }
 
     /// The types of a record's fields.
-    fn field_types(&mut self, t: Ty) -> Option<Vec<Ty>> {
+    fn field_types(&mut self, t: Ty) -> Option<impl Iterator<Item = Ty> + use<'a>> {
         let layout = self.types.layout(t);
         let fields = self.fields(layout)?.iter();
-        Some(fields.map(|f| f.1).collect())
+        Some(fields.map(|f| f.1))
     }
 
     /// Read an item of a known type.
@@ -465,9 +465,11 @@ impl Front<'_, '_> {
         if self.ssa.fields(v).is_some() {
             return Some(v);
         }
-        let fields = self.field_types(t)?.into_iter().enumerate();
-        let values: Vec<_> = fields.map(|(i, t)| self.ssa.field(v, i, t)).collect();
-        Some(self.ssa.record(values, t))
+        let fields = self.field_types(t)?.enumerate();
+        let start = self.inputs.len();
+        self.inputs
+            .extend(fields.map(|(i, t)| self.ssa.field(v, i, t)));
+        Some(self.ssa.record(self.inputs.drain(start..), t))
     }
 
     fn replaced(&mut self, list: Value, at: Val, (x, item): Value) -> Option<Value> {

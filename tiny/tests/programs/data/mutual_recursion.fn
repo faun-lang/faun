@@ -1,0 +1,11 @@
+Link : {next: Chain}
+Chain : [End, More(Link)]
+
+length : Chain -> Nat
+length(End) -> 0
+length(More(link)) -> 1 + length(link.next)
+
+main!(host) -> host.run!(|_| (
+  chain = More(Link({next: End}))
+  "${length(chain)}"
+))
