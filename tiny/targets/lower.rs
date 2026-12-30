@@ -224,20 +224,23 @@ impl<'a> Parser<'a> {
         }
         (p, 0)
     }
-    fn call(&mut self, name: &'a str) -> u8 {
-        // Fold the address before computing the value to store.
-        if let Some(size) = width(name) {
-            let p = self.expr(0);
-            let (a, n) = self.address(p);
-            if name.starts_with("load") {
-                self.need(")");
-                return self.emit(Op::Load(size), a, 0, n);
-            }
-            self.need(",");
-            let x = self.expr(0);
+    // Fold the address before computing the value to store.
+    fn memory(&mut self, name: &str, size: u8) -> u8 {
+        let p = self.expr(0);
+        let (a, n) = self.address(p);
+        if name.starts_with("load") {
             self.need(")");
-            self.code.push(Step(Op::Store(size), 0, a, x, n));
-            return 0;
+            return self.emit(Op::Load(size), a, 0, n);
+        }
+        self.need(",");
+        let x = self.expr(0);
+        self.need(")");
+        self.code.push(Step(Op::Store(size), 0, a, x, n));
+        0
+    }
+    fn call(&mut self, name: &'a str) -> u8 {
+        if let Some(size) = width(name) {
+            return self.memory(name, size);
         }
         let mut args = vec![];
         while !self.eat(")") {
@@ -257,6 +260,9 @@ impl<'a> Parser<'a> {
             ("tofloat", [x]) => self.emit(Op::Float, *x, 0, 0),
             ("mulhi", [a, b]) => self.emit(Op::High, *a, *b, 0),
             ("sar", [a, b]) => self.emit(Op::Sar, *a, *b, 0),
+            ("is_small", [x]) => self.is_small(*x, Bin::Lt),
+            ("is_large", [x]) => self.is_small(*x, Bin::Ge),
+            ("digits_of", [x]) => self.digits_of(*x),
             ("slt", [a, b]) => self.emit(Op::Signed, *a, *b, 0),
             _ => {
                 self.check_arity(name, args.len());
@@ -266,6 +272,20 @@ impl<'a> Parser<'a> {
                 self.emit(Op::Call, 0, 0, self.function(name))
             }
         }
+    }
+    /// Whether the three highest bits of an integer are the same, or with `Ge`
+    /// whether they differ.
+    fn is_small(&mut self, x: u8, test: Bin) -> u8 {
+        let [bits, one, two] = [61, 1, 2].map(|n| self.constant(n));
+        let top = self.emit(Op::Sar, x, bits, 0);
+        let sum = self.emit(Op::Binary(Bin::Add), top, one, 0);
+        self.emit(Op::Binary(test), sum, two, 0)
+    }
+    /// The address in the low 48 bits.
+    fn digits_of(&mut self, x: u8) -> u8 {
+        let tag = self.constant(16);
+        let shifted = self.emit(Op::Binary(Bin::Shl), x, tag, 0);
+        self.emit(Op::Binary(Bin::Shr), shifted, tag, 0)
     }
     fn check_arity(&mut self, name: &'a str, n: usize) {
         assert!(n <= 5, "too many arguments for {name}");
