@@ -596,6 +596,8 @@ impl<'a> Front<'a, '_> {
             self.eat(KwThen)?;
             self.branch(next)?
         };
+        // The other branch can give a list in memory.
+        let a = self.materialize(a);
         self.locals.truncate(base);
         let no = self.otherwise(failed)?;
         let b = if early {

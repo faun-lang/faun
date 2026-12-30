@@ -37,6 +37,8 @@ fn blocks(count) {
         if STRESS { store(heap + BLOCKS, 1); } else { store(heap + BLOCKS, 256); }
     }
     i = (load(heap + DIGITS_LIMIT) - base) >> BLOCK_LOG;
+    # Collect at every new block instead.
+    if STRESS { i = load(heap + BLOCKS); }
     run = 0;
     collected = 0;
     while run < size {
@@ -92,7 +94,6 @@ fn collect(limit) {
         }
         i = i + 1;
     }
-    if STRESS { return used + 1; }
     # Reading a large heap has to pay off.
     next = used * 2 + (scanned >> (BLOCK_LOG + 2));
     if next < limit { return limit; }
