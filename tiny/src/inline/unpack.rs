@@ -1,11 +1,11 @@
 //! Takes apart records that a function always makes itself. A block or a caller
 //! gets their fields in place of a pointer.
 //!
-//! This makes the record again from its fields wherever it was passed. Mostly
-//! nothing reads that one, and then `prune` leaves it out.
+//! A parameter stays in parts until a use needs the whole record. A caller
+//! gets a record after the call, which `prune` leaves out if nothing reads it.
 use super::{Body, Writer, replaces, results_after};
 use crate::check::{BOOL, END_RECORD, INT, RECORD, Ty};
-use crate::ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Val, narrow, wide};
+use crate::ssa::{Args, Block, End, FunId, Inst, Repr, Val, narrow, wide};
 
 /// The most results a function can have.
 const RESULTS: usize = 4;
@@ -24,7 +24,7 @@ pub(super) enum Shape {
     Open,
     /// The value itself.
     Whole,
-    /// Fields of these types, in `Shapes::types`.
+    /// Field numbers and types in passing order, in `Shapes::fields`.
     Fields(Args),
 }
 
@@ -32,13 +32,13 @@ pub(super) enum Shape {
 pub(super) struct Shapes {
     /// The values of one function, then its results.
     values: Vec<Shape>,
-    types: Vec<Repr>,
+    /// A function parameter can skip fields or take them out of order.
+    /// All other records pass every field in order.
+    fields: Vec<(u32, Repr)>,
     /// What passes one value on as another, and where to.
     moves: Vec<(Val, Val)>,
     /// Whether some shape changed since the last look at `moves`.
     changed: bool,
-    /// The first block of every loop.
-    loops: Vec<usize>,
     /// Whether each value is a parameter of a block, which needs its shape only
     /// if nothing reads the whole value.
     params: Vec<bool>,
@@ -46,20 +46,23 @@ pub(super) struct Shapes {
     /// types of the fields that it reads.
     reads: Vec<(Val, u32, Repr)>,
     /// The parameters and results of every function that takes or returns
-    /// fields, as `Function` says. Those of a parameter are in `fields`.
+    /// fields, as `Function` says.
     signatures: Vec<Shape>,
-    fields: Vec<(u32, Repr)>,
 }
 
 impl Shapes {
+    /// Split parameters arrive without a record.
+    fn split(&self, v: Val) -> bool {
+        self.params[v.index()] && matches!(self.values[v.index()], Shape::Fields(_))
+    }
+
     /// Leave room for most functions, so that the arrays seldom move.
     pub(super) fn reserve(&mut self) {
         self.values.reserve(256);
         self.params.reserve(256);
-        self.types.reserve(256);
+        self.fields.reserve(256);
         self.moves.reserve(64);
         self.reads.reserve(32);
-        self.fields.reserve(64);
         self.signatures.reserve(64);
     }
 
@@ -88,7 +91,7 @@ impl Shapes {
         if takes {
             self.take(f);
         }
-        let types = self.types.len();
+        let start = self.fields.len();
         let (made, rebuilt) = self.code(f, id, returns.then_some(first));
         let changed = takes && self.arguments(f, rebuilt);
         if made {
@@ -99,7 +102,7 @@ impl Shapes {
         }
         let apart = |v: Val| self.values[v.index()] != Shape::Whole;
         if !changed && !self.moves.iter().any(|m| apart(m.0)) {
-            self.types.truncate(types);
+            self.fields.truncate(start);
             return None;
         }
         if !changed && !(0..results.len()).any(|i| apart(first + i)) {
@@ -117,15 +120,11 @@ impl Shapes {
         Args::new(from..self.signatures.len())
     }
 
-    /// Find where records become parameters of a block, and the loops.
+    /// Find where records become parameters of a block.
     fn moves(&mut self, f: Body<'_>) {
         self.moves.clear();
-        self.loops.clear();
-        for (i, block) in f.blocks.iter().enumerate() {
+        for block in f.blocks {
             if let End::Jump(to, args) = block.end {
-                if to.index() <= i {
-                    self.loops.push(to.index());
-                }
                 let params = f.blocks[to.index()].params();
                 let passed = params.zip(f.args(args).iter().copied());
                 self.moves.extend(passed.filter(|m| record(f, m.0)));
@@ -182,18 +181,19 @@ impl Shapes {
                 }
                 _ => {
                     inst.inputs(f.operands, |x| self.need(x));
-                    let from = self.types.len();
+                    let from = self.fields.len();
                     match inst {
                         // Another node usually takes the node of a tree.
                         Inst::Record(args) if f.args(args).iter().all(|&x| repr(x) != repr(v)) => {
-                            let types = f.args(args).iter().map(|&x| repr(x));
-                            self.types.extend(types);
+                            let fields = f.args(args).iter().enumerate();
+                            self.fields
+                                .extend(fields.map(|(i, &x)| (narrow(i), repr(x))));
                         }
                         // A constructor without fields.
-                        Inst::Literal(..) if record(f, v) => self.types.push(Repr::NUMERAL),
+                        Inst::Literal(..) if record(f, v) => self.fields.push((0, Repr::NUMERAL)),
                         _ => continue,
                     }
-                    self.values[v.index()] = Shape::Fields(Args::new(from..self.types.len()));
+                    self.values[v.index()] = Shape::Fields(Args::new(from..self.fields.len()));
                     made = true;
                 }
             }
@@ -246,9 +246,9 @@ impl Shapes {
             return false;
         };
         let mut reads = self.reads.iter().filter(|r| r.0 == x);
-        let fields = &self.types[layout.range()];
+        let fields = &self.fields[layout.range()];
         reads.clone().count() == fields.len()
-            && reads.all(|r| fields.get(wide(r.1)).is_some_and(|&t| replaces(t, r.2)))
+            && reads.all(|r| fields.get(wide(r.1)).is_some_and(|t| replaces(t.1, r.2)))
     }
 
     /// Decide which of the parameters to take apart.
@@ -325,19 +325,19 @@ impl Shapes {
             (Shape::Fields(a), Shape::Fields(b)) => (a, b),
         };
         if a.len() < b.len() {
-            let start = self.types.len();
-            self.types.extend_from_within(a.range());
-            self.types
+            let start = self.fields.len();
+            self.fields.extend_from_within(a.range());
+            self.fields
                 .extend_from_within(b.range().start + a.len()..b.range().end);
-            a = Args::new(start..self.types.len());
+            a = Args::new(start..self.fields.len());
         }
         for (a, b) in a.range().zip(b.range()) {
-            let (x, y) = (self.types[a], self.types[b]);
+            let (x, y) = (self.fields[a].1, self.fields[b].1);
             if !replaces(y, x) {
                 if !replaces(x, y) {
                     return Shape::Whole;
                 }
-                self.types[a] = y;
+                self.fields[a].1 = y;
                 self.changed = true;
             }
         }
@@ -354,22 +354,21 @@ pub(super) struct Source<'a> {
     pub shapes: &'a Shapes,
 }
 
-impl<'a> Source<'a> {
-    /// The types of what arrives for a parameter of a block, and whether these are
-    /// the fields of a record.
-    fn param(self, p: Val) -> (&'a [Repr], bool) {
-        match self.shapes.values[p.index()] {
-            Shape::Fields(args) => (&self.shapes.types[args.range()], true),
-            _ => (std::slice::from_ref(&self.f.repr[p.index()]), false),
+impl Shape {
+    /// Whether to pass the value itself or these fields.
+    fn fields(self, shapes: &Shapes) -> Option<&[(u32, Repr)]> {
+        match self {
+            Self::Fields(args) => Some(&shapes.fields[args.range()]),
+            _ => None,
         }
     }
 
-    /// The fields that the function reads of a parameter that is taken apart.
-    fn fields(self, p: Val) -> Option<&'a [(u32, Repr)]> {
-        match self.shapes.values[p.index()] {
-            Shape::Fields(args) => Some(&self.shapes.fields[args.range()]),
-            _ => None,
-        }
+    fn types(self, shapes: &Shapes, whole: Repr) -> impl Iterator<Item = Repr> {
+        let fields = self.fields(shapes);
+        let whole = fields.is_none().then_some(whole);
+        whole
+            .into_iter()
+            .chain(fields.unwrap_or_default().iter().map(|r| r.1))
     }
 }
 
@@ -380,27 +379,14 @@ impl Writer {
         self.names.clear();
         self.names.resize(f.repr.len(), Val::NONE);
         self.ssa.literals.extend_from_slice(f.literals);
-        self.take(from);
-        // Each loop's parameters, and the two blocks that can follow its test.
-        let mut loops: Vec<(Val, usize, [BlockId; 2])> = vec![];
-        for (i, block) in f.blocks.iter().enumerate() {
-            if i != 0 {
-                let types = block.params().flat_map(|p| from.param(p).0);
-                let new = self.start(types.copied());
-                // The first block of a loop has no room for a record. It only
-                // tests a number.
-                match block.end {
-                    End::Branch(_, yes, no) if shapes.loops.contains(&i) => {
-                        self.enter(from, i, new, false);
-                        loops.push((new, i, [yes, no]));
-                    }
-                    _ => self.enter(from, i, new, true),
-                }
-                for &(new, header, next) in &loops {
-                    if next.iter().any(|to| to.index() == i) {
-                        self.enter(from, header, new, true);
-                    }
-                }
+        for block in f.blocks {
+            let types = block
+                .params()
+                .flat_map(|p| shapes.values[p.index()].types(shapes, f.repr[p.index()]));
+            let mut new = self.start(types);
+            for p in block.params() {
+                let fields = shapes.values[p.index()].fields(shapes);
+                self.names[p.index()] = self.bind(&mut new, fields, None);
             }
             self.rewrite(from, &f.code[block.range()]);
             self.leave(from, block);
@@ -426,20 +412,6 @@ impl Writer {
         self.end(end, !block.code.is_empty());
     }
 
-    /// Name the parameters of a block, which are called `new` and what follows it.
-    /// If `make` is set, make records of the fields.
-    fn enter(&mut self, from: Source<'_>, block: usize, mut new: Val, make: bool) {
-        for p in from.f.blocks[block].params() {
-            let (types, apart) = from.param(p);
-            self.names[p.index()] = if apart && make {
-                self.record(new, types.len(), from.f.repr[p.index()])
-            } else {
-                new
-            };
-            new = new + types.len();
-        }
-    }
-
     /// Copy the instructions of a block.
     fn rewrite(&mut self, from: Source<'_>, code: &[(Val, Inst)]) {
         let body = from.f;
@@ -450,7 +422,17 @@ impl Writer {
                     let more = self.call(body, 0, (v, to, args), from.signature, from.shapes);
                     code = code.as_slice()[more..].iter();
                 }
-                Inst::Literal(tag, _) if from.param(v).1 => {
+                // A join can widen the type of a field. Read it through
+                // the record if its value cannot stand in for this read.
+                Inst::Field(p, i) if from.shapes.split(p) => {
+                    let field = Inst::Field(self.names[p.index()], i);
+                    let repr = body.repr[v.index()];
+                    self.names[v.index()] = self.known(field, repr).unwrap_or_else(|| {
+                        let record = self.whole(from, p);
+                        self.push(Inst::Field(record, i), repr)
+                    });
+                }
+                Inst::Literal(tag, _) if from.shapes.values[v.index()] != Shape::Whole => {
                     self.instruction(body, 0, 0, (v, inst));
                     let tag = self.push(Inst::Num(from.f.literals[wide(tag)]), Repr::NUMERAL);
                     let args = self.ssa.arguments([tag]);
@@ -461,25 +443,30 @@ impl Writer {
         }
     }
 
+    /// Only a parameter can still need a record at the point of use.
+    fn whole(&mut self, from: Source<'_>, x: Val) -> Val {
+        let v = self.names[x.index()];
+        if from.shapes.split(x) {
+            let args = self.made(v).unwrap();
+            self.push(Inst::Record(args), from.f.repr[x.index()])
+        } else {
+            v
+        }
+    }
+
     /// The values to pass for others. A variant with fewer fields than another has
     /// something harmless in place of the rest.
     fn apart(&mut self, from: Source<'_>, args: Args, to: impl Iterator<Item = Shape>) -> Args {
         self.passed.clear();
         for (&x, shape) in from.f.args(args).iter().zip(to) {
-            let v = self.names[x.index()];
-            if shape == Shape::Whole && (x.index() >= from.f.arity() || from.fields(x).is_none()) {
+            let Some(fields) = shape.fields(from.shapes) else {
+                let v = self.whole(from, x);
                 self.passed.push(v);
                 continue;
-            }
-            let at = self.records.binary_search_by_key(&v, |r| r.0).unwrap();
-            let made = self.records[at].1;
-            let Shape::Fields(fields) = shape else {
-                let record = self.push(Inst::Record(made), from.f.repr[x.index()]);
-                self.passed.push(record);
-                continue;
             };
+            let made = self.made(self.names[x.index()]).unwrap();
             self.passed.extend_from_slice(self.ssa.args(made));
-            for &repr in &from.shapes.types[fields.range()][made.len()..] {
+            for &(_, repr) in &fields[made.len()..] {
                 let v = self.harmless(repr);
                 self.passed.push(v);
             }
@@ -501,39 +488,35 @@ impl Writer {
         self.push(inst, repr)
     }
 
-    /// Make a record of the `n` values from `first`.
-    fn record(&mut self, first: Val, n: usize, repr: Repr) -> Val {
-        let args = self.ssa.arguments((0..n).map(|i| first + i));
-        let record = self.push(Inst::Record(args), repr);
+    /// A block parameter or call result arrives as one value or several fields.
+    /// Only a call result can be read whole by an instruction. Give a
+    /// parameter a name and leave its record for an exit that needs it.
+    fn bind(
+        &mut self,
+        next: &mut Val,
+        fields: Option<&[(u32, Repr)]>,
+        result: Option<Repr>,
+    ) -> Val {
+        let first = *next;
+        let Some(fields) = fields else {
+            *next = first + 1;
+            return first;
+        };
+        *next = first + fields.len();
+        let start = self.ssa.operands.len();
+        let count = fields.iter().map(|r| wide(r.0) + 1).max().unwrap_or(0);
+        self.ssa.operands.resize(start + count, Val::NONE);
+        for (i, &(field, _)) in fields.iter().enumerate() {
+            self.ssa.operands[start + wide(field)] = first + i;
+        }
+        let args = Args::new(start..start + count);
+        let record = if let Some(repr) = result {
+            self.push(Inst::Record(args), repr)
+        } else {
+            self.push(Inst::Num(0), Repr::NUMERAL)
+        };
         self.records.push((record, args));
         record
-    }
-
-    /// Start with the function's parameters. A record that is taken apart only has
-    /// the fields that the function reads.
-    fn take(&mut self, from: Source<'_>) {
-        let entry = &from.f.blocks[0];
-        let mut new = self.start(entry.params().flat_map(|p| {
-            let fields = from.fields(p);
-            let whole = fields.is_none().then(|| from.f.repr[p.index()]);
-            let fields = fields.unwrap_or_default().iter().map(|r| r.1);
-            whole.into_iter().chain(fields)
-        }));
-        for p in entry.params() {
-            let Some(fields) = from.fields(p) else {
-                self.names[p.index()] = new;
-                new = new + 1;
-                continue;
-            };
-            let count = fields.iter().map(|r| r.0 + 1).max().unwrap_or(0);
-            let place = |i| fields.iter().position(|r| r.0 == i);
-            let args = (0..count).map(|i| place(i).map_or(Val::NONE, |k| new + k));
-            let args = self.ssa.arguments(args);
-            let record = self.push(Inst::Num(0), Repr::NUMERAL);
-            self.records.push((record, args));
-            self.names[p.index()] = record;
-            new = new + fields.len();
-        }
     }
 
     /// Pass a function what it reads of these arguments.
@@ -541,11 +524,11 @@ impl Writer {
         self.passed.clear();
         for (x, &shape) in args.iter().zip(params) {
             let x = self.names[base + x.index()];
-            let Shape::Fields(fields) = shape else {
+            let Some(fields) = shape.fields(shapes) else {
                 self.passed.push(x);
                 continue;
             };
-            for &(i, repr) in &shapes.fields[fields.range()] {
+            for &(i, repr) in fields {
                 let inst = Inst::Field(x, i);
                 let known = self.known(inst, repr);
                 let value = known.unwrap_or_else(|| self.push(inst, repr));
@@ -569,12 +552,7 @@ impl Writer {
         let mut new = Val::new(self.ssa.repr.len());
         let mut next = Some(Inst::Call(to, args));
         for (i, &shape) in results.iter().enumerate() {
-            let whole = [f.repr[(v + i).index()]];
-            let types = match shape {
-                Shape::Fields(args) => &shapes.types[args.range()],
-                _ => &whole,
-            };
-            for &repr in types {
+            for repr in shape.types(shapes, f.repr[(v + i).index()]) {
                 let k = self.ssa.repr.len() - new.index();
                 let inst = next.take().unwrap_or_else(|| Inst::Result(narrow(k)));
                 self.push(inst, repr);
@@ -582,13 +560,8 @@ impl Writer {
         }
         for (i, &shape) in results.iter().enumerate() {
             let v = v + i;
-            let mut n = 1;
-            self.names[base + v.index()] = new;
-            if let Shape::Fields(args) = shape {
-                n = args.len();
-                self.names[base + v.index()] = self.record(new, n, f.repr[v.index()]);
-            }
-            new = new + n;
+            let fields = shape.fields(shapes);
+            self.names[base + v.index()] = self.bind(&mut new, fields, Some(f.repr[v.index()]));
         }
         results.len() - 1
     }

@@ -820,9 +820,14 @@ with zeros and empty lists. Its callers know about this, because they come later
 Each makes the record again right after the call. Usually it only reads fields, so
 that record is left out too.
 
-The same goes for a parameter of a block or a loop, unless something reads the whole
-record, such as a call or a list that stores it. A parameter of a function arrives as
-fields if the function only reads fields of it, usually up to six parameters in all.
+A block parameter, a function parameter and a call result all use the same list
+of field numbers and types. A parameter needs no record until a jump or return
+passes it whole. So a loop that folds input lines into a record can carry just
+the fields and make the record on success, after it has checked for an input error.
+
+A parameter stays whole if an instruction needs the record, such as a call or
+a list that stores it. A function can take just the fields that it reads,
+usually up to six parameters in all.
 A recursive call passing a fresh record can use stack slots for the extra fields.
 It can then reuse those slots on every step. If the base case returns the original
 record, the compiler can still pass its fields. It checks that the function reads

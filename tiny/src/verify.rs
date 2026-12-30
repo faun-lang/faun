@@ -855,6 +855,31 @@ main!(h) -> (
 }
 
 #[test]
+fn build_the_accumulator_only_on_a_successful_exit() {
+    let text = "State = {sum: Nat, count: Nat}
+add : (State, Str) -> State
+add(s, line) -> {sum: s.sum + line.size(), count: s.count + 1}
+main!(h) -> (
+  result = h.stdin.fold_lines!({sum: 0, count: 0}, add)
+  result is Ok(s) else return h.exit!(1)
+  h.exit!(U8.wrap(s.sum + s.count))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    // The loop test and the check for an input error both precede the record.
+    for block in &main.blocks {
+        if matches!(block.end, End::Branch(..)) {
+            assert!(
+                !main.code[block.range()]
+                    .iter()
+                    .any(|c| matches!(c.1, Inst::Record(_)))
+            );
+        }
+    }
+}
+
+#[test]
 fn rebuild_a_recursive_record_only_at_the_exit() {
     let text = "State = {items: List(Nat), sum: Nat, step: Nat, left: Nat, right: Nat}
 

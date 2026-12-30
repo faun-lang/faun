@@ -674,13 +674,18 @@ impl Writer {
         self.names[base + v.index()] = value;
     }
 
+    /// The fields of a record made here or received in parts.
+    fn made(&self, v: Val) -> Option<Args> {
+        let record = self.records.binary_search_by_key(&v, |r| r.0).ok()?;
+        Some(self.records[record].1)
+    }
+
     /// A value that already has what an instruction computes.
     fn known(&self, inst: Inst, repr: Repr) -> Option<Val> {
         let Inst::Field(base, i) = inst else {
             return None;
         };
-        let record = self.records.binary_search_by_key(&base, |r| r.0).ok()?;
-        let &x = self.ssa.args(self.records[record].1).get(wide(i))?;
+        let &x = self.ssa.args(self.made(base)?).get(wide(i))?;
         replaces(self.ssa.repr[x.index()], repr).then_some(x)
     }
 }
