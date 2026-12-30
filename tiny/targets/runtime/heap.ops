@@ -48,21 +48,34 @@ fn unmap_slot(slot, size) {
     unmap(slot, size);
 }
 
-# Free slots of one size link through their second word.
-fn record(mask, size) {
-    if size > SMALL_MAX { fail; }
+# Free slots of one size link through their second word. The emitter knows
+# that the size is at most SMALL_MAX.
+fn flat(size) {
     head = heap + SLOTS + size;
     slot = load(head);
-    if slot {
-        store(head, load(slot + 8));
-    } else {
-        slot = reserve((size >> 3) - 1);
-        store(heap + CURSOR, slot + size);
-        store(slot, size);
-    }
-    if mask { store(slot + 8, RECORD | 1); } else { store(slot + 8, 1); }
-    store(slot + 16, mask);
+    if !slot { return fresh(size) + 16; }
+    store(head, load(slot + 8));
+    store(slot + 8, 1);
     return slot + 16;
+}
+
+# A record with counted fields has a bit for each.
+fn record(size, mask) {
+    head = heap + SLOTS + size;
+    slot = load(head);
+    if slot { store(head, load(slot + 8)); }
+    else { slot = fresh(size); }
+    store(slot + 16, mask);
+    store(slot + 8, RECORD | 1);
+    return slot + 16;
+}
+
+cold fn fresh(size) {
+    slot = reserve((size >> 3) - 1);
+    store(heap + CURSOR, slot + size);
+    store(slot, size);
+    store(slot + 8, 1);
+    return slot;
 }
 
 fn array(count, stride) {
@@ -71,8 +84,7 @@ fn array(count, stride) {
     if bytes >> 48 { fail; }
     size = bytes + 24;
     if size <= SMALL_MAX {
-        # A small list starts as a record with no counted fields.
-        list = record(0, 2 << (63 - clz(size - 1)));
+        list = flat(2 << (63 - clz(size - 1)));
         store(list, count);
         return list;
     }
@@ -92,8 +104,17 @@ fn array(count, stride) {
     return slot + 16;
 }
 
-# A suffix stores the original base plus one where a size would go.
 fn discard(value) {
+    if STRESS { return discard_large(value); }
+    size = load(value - 16);
+    if size > SMALL_MAX { return discard_large(value); }
+    head = heap + SLOTS + size;
+    store(value - 8, load(head));
+    store(head, value - 16);
+}
+
+# A suffix stores the original base plus one where a size would go.
+cold fn discard_large(value) {
     slot = value - 16;
     size = load(slot);
     if size & 1 {
@@ -118,56 +139,90 @@ fn manage(list) {
     store32(list - 4, 1);
 }
 
+# The count of a literal is all ones, so adding one gives 2^32.
 fn hold(value) {
     if slt(value, 1) { return value; }
-    count = load32(value - 8);
-    if count == 0xffffffff {
-        if load(value - 8) != -1 { fail; }
-    } else {
-        if !count { fail; }
-        store32(value - 8, count + 1);
+    count = load32(value - 8) + 1;
+    if count >= 0xffffffff {
+        if count == 0xffffffff { fail; }
+        return value;
     }
+    if STRESS { if count == 1 { fail; } }
+    store32(value - 8, count);
     return value;
 }
 
-# A dead parent holds a link to its parent in place of the count.
-# Each step removes one child from the length or field mask.
 fn drop(value) {
-    parent = 0;
+    if slt(value, 1) { return 0; }
+    count = load32(value - 8);
+    if count == 1 {
+        if load32(value - 4) { return release(value); }
+        return discard(value);
+    }
+    if STRESS { if !count { fail; } }
+    if count != 0xffffffff { store32(value - 8, count - 1); }
+}
+
+# Give back a record without the fields that have a bit in `taken`.
+fn release_rest(value, taken) {
+    count = load32(value - 8);
+    if count == 1 {
+        if !load32(value - 4) { return discard(value); }
+        left = load(value);
+        left = left & (left ^ taken);
+        if !left { return discard(value); }
+        store(value, left);
+        return release(value);
+    }
+    if STRESS { if !count { fail; } }
+    if count != 0xffffffff { store32(value - 8, count - 1); }
+    while taken {
+        hold(load(value + ctz(taken) * 8 + 8));
+        taken = taken & (taken - 1);
+    }
+}
+
+# Give back a value that nothing refers to. While its children go, a parent
+# holds a link to its own parent in place of the count, and its length or field
+# mask says which children are left.
+cold fn release(value) {
+    kind = load32(value - 4);
+    link = 0;
     while 1 {
-        if slt(0, value) {
-            count = load32(value - 8);
-            if count == 1 {
-                kind = load32(value - 4);
-                if kind {
-                    store(value - 8, parent | (kind << 62));
-                    parent = value;
-                } else {
-                    discard(value);
-                }
-            } else if load(value - 8) != -1 {
-                if !count { fail; }
-                store32(value - 8, count - 1);
-            }
-        }
+        store(value - 8, link | (kind << 62));
+        parent = value;
+        left = load(parent);
         while 1 {
-            if !parent { return 0; }
-            fields = load(parent);
-            link = load(parent - 8);
-            if !fields {
+            if !left {
+                link = load(parent - 8);
                 discard(parent);
                 parent = (link << 2) >> 2;
+                if !parent { return 0; }
+                kind = load(parent - 8) >> 62;
+                left = load(parent);
                 continue;
             }
-            if link >> 62 == 1 {
-                value = load(parent + fields * 8);
-                store(parent, fields - 1);
+            if kind == 1 {
+                value = load(parent + left * 8);
+                left = left - 1;
             } else {
-                value = load(parent + 8 + ctz(fields) * 8);
-                store(parent, fields & (fields - 1));
+                value = load(parent + ctz(left) * 8 + 8);
+                left = left & (left - 1);
             }
-            break;
+            if slt(value, 1) { continue; }
+            count = load32(value - 8);
+            if count != 1 {
+                if STRESS { if !count { fail; } }
+                if count != 0xffffffff { store32(value - 8, count - 1); }
+                continue;
+            }
+            next = load32(value - 4);
+            if next { break; }
+            discard(value);
         }
+        store(parent, left);
+        kind = next;
+        link = parent;
     }
 }
 
@@ -178,6 +233,15 @@ fn freeze(result) {
 }
 
 fn copy(to, from, bytes) {
+    while bytes >= 32 {
+        store(to, load(from));
+        store(to + 8, load(from + 8));
+        store(to + 16, load(from + 16));
+        store(to + 24, load(from + 24));
+        to = to + 32;
+        from = from + 32;
+        bytes = bytes - 32;
+    }
     while bytes >= 8 {
         store(to, load(from));
         to = to + 8;

@@ -1,0 +1,9 @@
+main!(host) -> (
+  list = [Ok(1), Error("x"), Ok(3)]
+  m = host.args!().size()
+  c = if m > 5 then Ok(7) else list.get(m).ok_or(Ok(0))
+  host.println!("${c}")
+  d = if m > 5 then list.get(m).ok_or(Ok(0)) else Ok(5)
+  host.println!("${d}")
+  host.exit!(0)
+)

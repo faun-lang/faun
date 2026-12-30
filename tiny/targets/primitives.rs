@@ -1,7 +1,8 @@
 //! Encode the helpers when Cargo builds the compiler. They use the ordinary
 //! instruction encoder, and their calls stay open until a program needs them.
 use super::{
-    Code, EQUAL, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS, argument,
+    ARGS, Code, EQUAL, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS,
+    WORDS, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Repr};
@@ -28,11 +29,12 @@ fn home(n: u8, constants: &[i64]) -> Loc {
 /// The table of `Helper`s in Rust. The first two make system calls.
 pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
     let mut table = String::from("&[");
+    let changes = changes(routines);
     for id in 0..2 + routines.len() {
         let mut code = new();
         let routine = id.checked_sub(2).map(|i| &routines[i]);
         match (routine, id) {
-            (Some(f), _) => code.routine(f),
+            (Some(f), _) => code.routine(f, &changes),
             (None, 0) => code.syscall(),
             (None, _) => code.syscall_with_words(),
         }
@@ -42,7 +44,8 @@ pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
         let code = code.written();
         writeln!(
             table,
-            "Helper {{ heap: {heap}, code: &{code:?}, calls: &{calls:?} }},"
+            "Helper {{ heap: {heap}, changes: {}, code: &{code:?}, calls: &{calls:?} }},",
+            changes[id]
         )
         .unwrap();
     }
@@ -50,30 +53,81 @@ pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
     table
 }
 
+/// The registers that each helper changes, by itself or in its calls, apart from
+/// moving its arguments into place. A cold one saves them.
+fn changes(routines: &[Routine]) -> Vec<Mask> {
+    let mut all = vec![RETURN_ADDRESS; routines.len() + 2];
+    all[..2].fill(PRIMITIVE | RETURN_ADDRESS);
+    loop {
+        let before = all.clone();
+        for (i, f) in routines.iter().enumerate().filter(|(_, f)| !f.cold) {
+            all[i + 2] |= writes(f, &before) & PRIMITIVE;
+        }
+        if all == before {
+            return all;
+        }
+    }
+}
+
+fn writes(f: &Routine, changes: &[Mask]) -> Mask {
+    if usize::from(f.slots) > REGS.len() + 7 {
+        // The collector looks for numbers on the stack, so it saves everything.
+        return WORDS;
+    }
+    let mut mask = 0;
+    for &Step(op, d, _, b, n) in f.code {
+        let n = usize::try_from(n).unwrap_or(0);
+        mask |= match op {
+            Op::Arg => 1 << REGS[n],
+            Op::Call => changes[n],
+            _ => Code::fixed(op, b > HEAP_SLOT),
+        };
+        if let Loc::Reg(r) = home(d, &[])
+            && (op, r) != (Op::Input, REGS[n.min(ARGS)])
+        {
+            mask |= 1 << r;
+        }
+    }
+    mask
+}
+
 impl Code {
-    fn layout(&mut self, f: &Routine) -> (i32, Mask) {
+    fn layout(&mut self, f: &Routine, changes: &[Mask]) -> (i32, Mask) {
         self.homes.wide.clear();
         self.homes.wide.extend(f.constants);
         let locals = usize::from(f.slots).min(REGS.len());
         let spills = 8 * (i32::from(f.slots) - i32::try_from(locals).unwrap());
         self.homes.frame = spills + f.stack;
         self.frame = self.homes.frame != 0;
-        let mut saved: Mask = REGS[..locals].iter().fold(0, |mask, r| mask | 1 << r) & !PRIMITIVE;
+        let mut saved = writes(f, changes) & !RETURN_ADDRESS;
+        if !f.cold {
+            saved &= !PRIMITIVE;
+        }
         if !self.frame && f.calls {
             saved |= RETURN_ADDRESS;
         }
         (spills, saved)
     }
 
-    fn routine(&mut self, f: &Routine) {
-        let (spills, saved) = self.layout(f);
+    fn routine(&mut self, f: &Routine, changes: &[Mask]) {
+        let (spills, saved) = self.layout(f, changes);
         self.labels.resize(f.code.len(), 0);
         let mut exit = 0;
-        for (i, &Step(op, d, x, y, n)) in f.code.iter().enumerate().rev() {
+        let mut steps = f.code.iter().enumerate().rev();
+        while let Some((i, &Step(op, d, x, y, n))) = steps.next() {
             let [to, a, b] = [d, x, y].map(|v| home(v, f.constants));
             if op == Op::Fail {
                 self.exit();
                 self.number(RESULT, 1);
+            } else if op == Op::Return && saved & PRIMITIVE == 0 && ends_in_call(f, i) {
+                // Leave first and let the other helper return.
+                self.labels[i] = self.position();
+                let (i, call) = steps.next().unwrap();
+                self.go(Callee::helper(usize::try_from(call.4).unwrap()), false);
+                self.restore(saved);
+                self.drop_frame();
+                self.labels[i] = self.position();
+                continue;
             } else if op == Op::Return {
                 exit = self.finish_routine(saved, exit);
                 self.copy(Loc::Reg(RESULT), a);
@@ -91,15 +145,20 @@ impl Code {
             }
             self.labels[i] = self.position();
         }
-        while self.labels.len() > f.code.len() {
-            let dest = self.labels.pop().unwrap();
-            let at = self.labels.pop().unwrap();
-            self.patch(at, self.labels[dest]);
-        }
+        self.jumps_ahead(f.code.len());
         if self.frame {
             self.prologue();
         }
         self.save(saved);
+    }
+
+    /// Patch the jumps whose places and targets follow the first `steps` labels.
+    fn jumps_ahead(&mut self, steps: usize) {
+        while self.labels.len() > steps {
+            let dest = self.labels.pop().unwrap();
+            let at = self.labels.pop().unwrap();
+            self.patch(at, self.labels[dest]);
+        }
     }
 
     /// Restore the registers and return, or jump to the code that does.
@@ -164,6 +223,23 @@ impl Code {
             }
         }
     }
+}
+
+/// Whether a helper returns the result of the step before, a call that no
+/// jump skips. The other helper then finds its arguments in place.
+fn ends_in_call(f: &Routine, i: usize) -> bool {
+    let (Step(_, _, result, second, _), Some(call)) = (f.code[i], f.code[..i].last()) else {
+        return false;
+    };
+    if f.stack != 0 {
+        return false; // An argument can point to it.
+    }
+    let jumps = |s: &Step| s.1 == 0 && (s.0 == Op::Jump || test(s.0).is_some());
+    let arrives = |s: &Step| jumps(s) && usize::try_from(s.4) == Ok(i);
+    call.0 == Op::Call
+        && call.4 != 0
+        && (call.1, second) == (result, 0)
+        && !f.code.iter().any(arrives)
 }
 
 const fn test(op: Op) -> Option<u8> {

@@ -787,9 +787,10 @@ impl<'a> Front<'a, '_> {
 
     /// The two halves of a result, if only the value or only the error is there.
     pub(super) fn half(&mut self, half: Value, ok: bool) -> Option<Value> {
-        let none = self.missing();
-        self.set_errors(none.0, Some(0));
-        let none = self.boxed(none)?;
+        // An arm that is already over can need this half.
+        let none = self.ssa.early(-1, FAILED);
+        self.set_errors(none, Some(0));
+        let none = self.boxed((none, FAILED))?;
         if ok {
             self.pair(half, none)
         } else {

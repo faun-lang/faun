@@ -80,8 +80,26 @@ struct Plan {
     start: usize,
     live: Args,
     slot: Option<(Val, Val)>,
+    /// What to do first, from `Program::sunk`.
+    sunk: Args,
     dead: Args,
     unused: Args,
+    /// Whether a jump back repeats this block.
+    header: bool,
+}
+
+/// Where a value comes from, and what happens to it.
+#[derive(Clone, Copy)]
+struct Origin {
+    /// The record that it's a field of, and the bit of that field.
+    parent: Val,
+    bit: u16,
+    /// The first instruction that reads a counted field from it.
+    opened: u32,
+    /// The first instruction that can take the value away.
+    taken: u32,
+    /// The same for the values of its fields.
+    field_taken: u32,
 }
 
 /// Scratch storage for one function. The two arms of a branch each have
@@ -91,9 +109,14 @@ pub(crate) struct Program {
     borrowed: Vec<Option<u64>>,
     live: Live,
     saved: Vec<(Val, u64)>,
-    edits: Vec<(usize, Host, Val)>,
+    edits: Vec<(usize, Inst)>,
     plan: Vec<Plan>,
     barrier: usize,
+    origins: Vec<Origin>,
+    /// What each arm of the current branch does first.
+    first: [Vec<Inst>; 2],
+    /// The same for all arms, for `Plan::sunk`.
+    sunk: Vec<Inst>,
 }
 
 impl Program {
@@ -102,6 +125,8 @@ impl Program {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();
+            self.sunk.clear();
+            self.origins(ssa);
             for i in (0..ssa.blocks.len()).rev() {
                 self.block(ssa, i);
             }
@@ -222,6 +247,135 @@ impl Program {
         (reader, mask)
     }
 
+    /// Find where the values of a function come from.
+    fn origins(&mut self, ssa: &Ssa) {
+        self.origins.clear();
+        let unknown = Origin {
+            parent: Val::NONE,
+            bit: 0,
+            opened: u32::MAX,
+            taken: u32::MAX,
+            field_taken: u32::MAX,
+        };
+        self.origins.resize(ssa.repr.len(), unknown);
+        for (at, &(v, inst)) in ssa.code.iter().enumerate() {
+            match inst {
+                Inst::Field(parent, i) if i < 16 && counts(ssa, v) => {
+                    let origin = &mut self.origins[v.index()];
+                    (origin.parent, origin.bit) = (parent, 1 << i);
+                    let opened = &mut self.origins[parent.index()].opened;
+                    *opened = narrow(at).min(*opened);
+                }
+                Inst::Record(args) | Inst::Call(_, args) | Inst::Host(_, args) => {
+                    for &x in ssa.args(args) {
+                        self.take(narrow(at), x);
+                    }
+                }
+                Inst::Store(_, _, x, _) => self.take(narrow(at), x),
+                _ => {}
+            }
+        }
+    }
+
+    /// The instruction at `at` can take `v` away.
+    fn take(&mut self, at: u32, v: Val) {
+        let origin = &mut self.origins[v.index()];
+        origin.taken = at.min(origin.taken);
+        if origin.parent != Val::NONE {
+            let parent = origin.parent.index();
+            let taken = &mut self.origins[parent].field_taken;
+            *taken = at.min(*taken);
+        }
+    }
+
+    /// Hold the fields that only one arm of a branch needs at the start of that
+    /// arm. Until then their record keeps them.
+    fn sink(&mut self, ssa: &Ssa, arms: [usize; 2], at: usize) {
+        for (a, b) in [(0, 1), (1, 0)] {
+            // What only arm `a` needs dies at the start of the other.
+            for k in self.plan[arms[b]].dead.range() {
+                let v = self.saved[k].0;
+                if self.sink_field(ssa, arms, a, v, at) {
+                    self.saved[k].0 = Val::NONE;
+                    self.live.remove(v);
+                }
+            }
+        }
+        for (list, arm) in self.first.iter_mut().zip(arms) {
+            let start = self.sunk.len();
+            self.sunk.append(list);
+            self.plan[arm].sunk = Args::new(start..self.sunk.len());
+        }
+    }
+
+    /// Hold `v` at the start of arm `a`, if it's a field whose record can keep it
+    /// until the branch at `at`.
+    fn sink_field(&mut self, ssa: &Ssa, arms: [usize; 2], a: usize, v: Val, at: usize) -> bool {
+        let Some(&origin) = self.origins.get(v.index()) else {
+            return false;
+        };
+        let (parent, bit) = (origin.parent, origin.bit);
+        if parent == Val::NONE || wide(origin.opened) < at {
+            return false;
+        }
+        let Origin {
+            taken, field_taken, ..
+        } = self.origins[parent.index()];
+        if wide(taken) < at {
+            return false;
+        }
+        if !counts(ssa, parent) {
+            self.first[a].push(Inst::Effect(Host::Hold, v));
+            return true;
+        }
+        let live = &self.saved[self.plan[arms[a]].live.range()];
+        match live.binary_search_by_key(&parent, |x| x.0) {
+            Ok(i) if live[i].1 & u64::from(bit) == 0 => return false,
+            Ok(_) => self.first[a].push(Inst::Effect(Host::Hold, v)),
+            // Taking all fields out at once costs less than keeping the record
+            // for this one.
+            Err(_) if wide(field_taken) < at || self.needs_sibling(arms[1 - a], parent) => {
+                return false;
+            }
+            Err(_) => self.release(arms, a, parent, bit),
+        }
+        self.live.insert(parent, bit.into());
+        true
+    }
+
+    /// Whether a block needs a field of a record, but not the record.
+    fn needs_sibling(&self, block: usize, parent: Val) -> bool {
+        let mut live = self.saved[self.plan[block].live.range()].iter();
+        live.clone().all(|x| x.0 != parent)
+            && live.any(|x| self.origins[x.0.index()].parent == parent)
+    }
+
+    /// Release a record at the start of both arms. Arm `a` takes over the field
+    /// with this bit.
+    fn release(&mut self, arms: [usize; 2], a: usize, x: Val, bit: u16) {
+        for inst in &mut self.first[a] {
+            match inst {
+                Inst::ReleaseRest(y, bits) if *y == x => {
+                    *bits |= bit;
+                    return;
+                }
+                Inst::Effect(Host::Drop, y) if *y == x => {
+                    *inst = Inst::ReleaseRest(x, bit);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.first[a].push(Inst::ReleaseRest(x, bit));
+        for k in self.plan[arms[a]].dead.range() {
+            if self.saved[k].0 == x {
+                self.saved[k].0 = Val::NONE;
+                return;
+            }
+        }
+        self.first[1 - a].push(Inst::Effect(Host::Drop, x));
+    }
+
     fn call(&mut self, ssa: &Ssa, j: usize, after: usize, id: usize, args: Args) {
         let mask = *self.mask(id).get_or_insert(0);
         // A call can borrow and take the same value. Keep the borrow live
@@ -299,6 +453,9 @@ impl Program {
             End::Branch(_, yes, no) => {
                 self.arm(yes.index(), no.index());
                 self.arm(no.index(), yes.index());
+                if !self.plan[i].header {
+                    self.sink(ssa, [yes.index(), no.index()], at);
+                }
                 let slot = self.plan[yes.index()].slot;
                 if slot == self.plan[no.index()].slot {
                     self.live.slot = slot;
@@ -330,6 +487,7 @@ impl Program {
         let End::Branch(_, _, done) = ssa.blocks[header].end else {
             unreachable!("a loop starts with its test")
         };
+        self.plan[header].header = true;
         let first = wide(ssa.blocks[header].params.start);
         let mut read = |x: Val| {
             if x.index() < first && counts(ssa, x) {
@@ -344,7 +502,7 @@ impl Program {
     }
 
     fn effect(&mut self, at: usize, op: Host, v: Val) {
-        self.edits.push((at, op, v));
+        self.edits.push((at, Inst::Effect(op, v)));
     }
 
     fn use_value(&mut self, ssa: &Ssa, v: Val, before: usize, takes: bool) -> bool {
@@ -374,7 +532,7 @@ impl Program {
     // If only reads separate a projection from its release, borrow it
     // from the parent. If the parent dies here, release it there instead.
     fn borrow(&mut self, ssa: &Ssa, v: Val, op: Inst) -> bool {
-        let Some((_, Host::Drop, x)) = self.edits[self.barrier..].last_mut() else {
+        let Some((_, Inst::Effect(Host::Drop, x))) = self.edits[self.barrier..].last_mut() else {
             return false;
         };
         if *x != v {
@@ -411,7 +569,8 @@ impl Program {
     }
 
     // Move a field out of a private record when only its siblings remain
-    // live. A shared record supplies a new reference instead.
+    // live. A shared record supplies a new reference instead. If nothing can
+    // use up the field before the release of the record, that does it.
     fn field(&mut self, ssa: &mut Ssa, j: usize, base: Val, i: u32, used: bool) {
         if !counts(ssa, base) {
             return;
@@ -424,12 +583,28 @@ impl Program {
         if !used {
             return;
         }
-        if live != 0 && live & bit == 0 {
+        if live & bit != 0 {
+            self.effect(j + 1, Host::Hold, ssa.code[j].0);
+        } else if !self.unpack(base, bit) {
             ssa.code[j].1 = Inst::TakeField(base, u8::try_from(i).unwrap());
             self.barrier = self.edits.len();
-        } else {
-            self.effect(j + 1, Host::Hold, ssa.code[j].0);
         }
+    }
+
+    /// Let the release of a record hand over its fields in `bits`.
+    fn unpack(&mut self, base: Val, bits: u64) -> bool {
+        let Some((_, last)) = self.edits[self.barrier..].last_mut() else {
+            return false;
+        };
+        let Ok(bits) = u16::try_from(bits) else {
+            return false;
+        };
+        match last {
+            Inst::Effect(Host::Drop, x) if *x == base => *last = Inst::ReleaseRest(base, bits),
+            Inst::ReleaseRest(x, taken) if *x == base => *taken |= bits,
+            _ => return false,
+        }
+        true
     }
 
     fn instruction(&mut self, ssa: &mut Ssa, j: usize, after: usize) {
@@ -512,19 +687,28 @@ impl Program {
 
     fn rebuild(&mut self, ssa: &mut Ssa) {
         for (i, plan) in self.plan.iter().enumerate() {
-            if plan.start == self.edits.len() && plan.dead.is_empty() && plan.unused.is_empty() {
+            if plan.start == self.edits.len()
+                && plan.dead.is_empty()
+                && plan.unused.is_empty()
+                && plan.sunk.is_empty()
+            {
                 continue;
             }
             let start = ssa.code.len();
+            for &inst in &self.sunk[plan.sunk.range()] {
+                ssa.code.push((Val::NONE, inst));
+            }
             for k in plan.dead.range().chain(plan.unused.range()) {
                 let x = self.saved[k].0;
-                ssa.code.push((Val::NONE, Inst::Effect(Host::Drop, x)));
+                if x != Val::NONE {
+                    ssa.code.push((Val::NONE, Inst::Effect(Host::Drop, x)));
+                }
             }
             let block = &mut ssa.blocks[i];
             let mut from = block.range().start;
-            for (at, op, v) in self.edits.drain(plan.start..).rev() {
+            for (at, inst) in self.edits.drain(plan.start..).rev() {
                 ssa.code.extend_from_within(from..at);
-                ssa.code.push((Val::NONE, Inst::Effect(op, v)));
+                ssa.code.push((Val::NONE, inst));
                 from = at;
             }
             ssa.code.extend_from_within(from..block.range().end);

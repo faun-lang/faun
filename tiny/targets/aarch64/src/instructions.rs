@@ -1,5 +1,5 @@
 //! Extra instructions for the shared word operations.
-use super::{Code, DOUBLES, Exact, Loc, PRIMITIVE, System, WORDS};
+use super::{Code, DOUBLES, Exact, Loc, Mask, PRIMITIVE, System, WORDS};
 use crate::encode::{
     ADD, FRAME, HEAP, LINK, LOAD, LOAD_PAIR_BEFORE, MUL_HIGH_UNSIGNED, NOT_EQUAL, POP_PAIR,
     PUSH_PAIR, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17, ZERO,
@@ -8,6 +8,9 @@ use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, Val};
 
 impl Code {
+    pub(super) const fn fixed(_: Op, _: bool) -> Mask {
+        0
+    }
     pub(super) fn exit(&mut self) {
         if self.system == System::Linux {
             self.put(0xd400_0001);

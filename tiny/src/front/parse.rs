@@ -493,14 +493,18 @@ impl<'a> Front<'a, '_> {
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
+        let mark = self.ssa.arm_mark();
         let a = self.halved_like(a, b)?;
+        self.ssa.move_to_arm(mark, no);
         if let Some(members) = self.made_from(a)
             && self.made_from(b).is_some()
         {
             let a = self.regroup(a.1, &members)?;
             return self.join_tuple(test, (yes, a), (no, b));
         }
+        let mark = self.ssa.arm_mark();
         let a = if untyped(a.1) { self.boxed(a)? } else { a };
+        self.ssa.move_to_arm(mark, no);
         let b = self.agree(a, b)?;
         let errors = self.either_errors(a, b);
         let a = if a.1 == FAILED { (a.0, b.1) } else { a };

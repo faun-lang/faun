@@ -19,6 +19,10 @@ pub(crate) struct Builder {
     open: Vec<(Val, Ty)>,
     /// Local constructors in value order. Fields live in the SSA operand array.
     records: Vec<Record>,
+    /// Whether a record can come before one with a smaller number.
+    moved: bool,
+    /// Numbers that a block before theirs can pass on, in order.
+    early: Vec<Val>,
     /// The last product of an index and a size, and its block.
     word: Option<(Val, u8, BlockId, Val)>,
     /// A list that an operation took, a block after it, and the list's length.
@@ -104,6 +108,8 @@ impl Builder {
         ssa.framed = false;
         self.open.clear();
         self.records.clear();
+        self.moved = false;
+        self.early.clear();
         self.word = None;
         self.taken = None;
         self.found = None;
@@ -131,6 +137,9 @@ impl Builder {
         block.code.end = code;
         if self.needed != 0 {
             self.emit_records();
+        }
+        if !self.early.is_empty() {
+            self.move_numbers();
         }
         fits(self.ssa.repr.len().max(self.ssa.code.len()));
         fits(self.ssa.operands.len().max(self.ssa.literals.len()));
@@ -434,6 +443,9 @@ impl Builder {
     fn emit_records(&mut self) {
         let mut n = self.needed;
         self.records.retain(|r| r.needed);
+        if self.moved {
+            self.records.sort_by_key(|r| (r.block.index(), r.at));
+        }
         let s = &mut self.ssa;
         let mut end = s.code.len();
         let mut block = s.blocks.len() - 1;
@@ -451,6 +463,60 @@ impl Builder {
             s.code[at + n] = (r.value, Inst::Record(r.fields));
             end = at;
         }
+    }
+
+    /// Where the next instruction and the next record go, for `move_to_arm`.
+    pub(crate) const fn arm_mark(&self) -> (usize, usize) {
+        (self.ssa.code.len(), self.records.len())
+    }
+
+    /// Move everything since `arm_mark` to the end of the arm before the one that
+    /// starts at `no`.
+    pub(crate) fn move_to_arm(&mut self, mark: (usize, usize), no: BlockId) {
+        if mark == self.arm_mark() {
+            return;
+        }
+        let (code, records) = mark;
+        let arm = no.index() - 1;
+        let end = wide(self.ssa.blocks[arm].code.end);
+        let n = self.ssa.code.len() - code;
+        self.ssa.code[end..].rotate_right(n);
+        let n = narrow(n);
+        self.ssa.blocks[arm].code.end += n;
+        for block in &mut self.ssa.blocks[no.index()..] {
+            block.code.start += n;
+            block.code.end += n;
+        }
+        for (i, r) in self.records.iter_mut().enumerate() {
+            if i >= records {
+                r.at = r.at - narrow(code) + narrow(end);
+                r.block = BlockId::new(arm);
+            } else if r.block.index() > arm {
+                r.at += n;
+            }
+        }
+        self.moved = true;
+    }
+
+    /// A number that a block before this one can pass on.
+    pub(crate) fn early(&mut self, n: i64, ty: Ty) -> Val {
+        let v = self.bind(Inst::Num(n), ty);
+        self.early.push(v);
+        v
+    }
+
+    /// Define the early numbers at the start of the function.
+    fn move_numbers(&mut self) {
+        let early = |c: &&(Val, Inst)| self.early.binary_search(&c.0).is_ok();
+        let old = std::mem::take(&mut self.ssa.code);
+        let mut code = Vec::with_capacity(old.len());
+        code.extend(old.iter().filter(early));
+        for (i, block) in self.ssa.blocks.iter_mut().enumerate() {
+            let start = if i == 0 { 0 } else { code.len() };
+            code.extend(old[block.range()].iter().filter(|c| !early(c)));
+            block.code = narrow(start)..narrow(code.len());
+        }
+        self.ssa.code = code;
     }
 
     /// The function and arguments of the call that produced a value.

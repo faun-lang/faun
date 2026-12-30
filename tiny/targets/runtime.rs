@@ -1,11 +1,12 @@
 //! Helper numbers share the call instruction with user function numbers.
-use crate::emit::Unit;
+use crate::emit::{Mask, Unit};
 use faun_tiny::ssa::{Bin, Host};
 #[path = "runtime/steps.rs"]
 mod steps;
 pub(crate) use steps::{HEAP_SLOT, Op, Step};
 
 pub(crate) struct Routine {
+    pub(crate) cold: bool,
     pub(crate) calls: bool,
     pub(crate) heap: bool,
     pub(crate) slots: u8,
@@ -22,6 +23,8 @@ pub(crate) const LINUX: &[Routine] = include!(concat!(env!("OUT_DIR"), "/linux.r
 pub struct Helper {
     /// Whether the helper needs the heap.
     pub heap: bool,
+    /// The registers that a caller has to save.
+    pub changes: Mask,
     /// What an image needs, in the order of the emitter.
     pub code: &'static [Unit],
     /// The positions of the calls, which hold the numbers of helpers.

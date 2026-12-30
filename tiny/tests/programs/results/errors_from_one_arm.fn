@@ -1,0 +1,25 @@
+Box = {r: Result(Nat, Str), n: Nat}
+pick : (Nat, Result(Nat, Str)) -> Result(Nat, Str)
+pick(n, r) -> if n > 3 then Ok(n * 2) else r
+
+both : (Nat, Box) -> Result(Nat, Str)
+both(n, b) -> (
+  x = if n > 3 then Ok(n * 2) else b.r
+  y = if n > 5 then Error("n${n}") else x
+  z = if n > 7 then y else Ok(n)
+  z
+)
+
+main!(host) -> (
+  a = Error("a")
+  host.println!("${pick(4, a)} ${pick(1, a)} ${pick(1, Ok(9))}")
+  b = {r: Error("boxed"), n: 3}
+  host.println!("${both(1, b)} ${both(4, b)} ${both(6, b)} ${both(8, b)}")
+  list = [Ok(1), Error("x"), Ok(3)]
+  m = host.args!().size()
+  c = if m > 5 then Ok(7) else list.get(m).ok_or(Ok(0))
+  host.println!("${c}")
+  d = if m > 5 then list.get(m).ok_or(Ok(0)) else Ok(5)
+  host.println!("${d}")
+  host.exit!(0)
+)

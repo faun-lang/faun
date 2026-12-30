@@ -67,7 +67,12 @@ impl Code {
                 self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);
             }
             Inst::Effect(routine, x) => self.host(routine, value, &[x], [None; 2]),
-            Inst::TakeField(x, i) => self.host(Host::TakeItem, value, &[x], [Some(i), None]),
+            Inst::ReleaseRest(x, taken) => {
+                self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
+            }
+            Inst::TakeField(x, i) => {
+                self.host(Host::TakeItem, value, &[x], [Some(i.into()), None]);
+            }
             Inst::TakeItem(x, i) => self.host(Host::TakeItem, value, &[x, i], [None; 2]),
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.constants(code[index]));
@@ -224,11 +229,15 @@ impl Code {
     }
 
     fn allocate(&mut self, mask: i64, size: i64) {
-        let saved = self.saved(PRIMITIVE);
+        let routine = if mask == 0 { Host::Flat } else { Host::Record };
+        let arguments = 1 << REGS[0] | if mask == 0 { 0 } else { 1 << REGS[1] };
+        let saved = self.saved(self.changes(routine.into()) | arguments);
         self.restore(saved);
-        self.call(Host::Record);
-        self.number(REGS[1], size);
-        self.number(REGS[0], mask);
+        self.call(routine);
+        if mask != 0 {
+            self.number(REGS[1], mask);
+        }
+        self.number(REGS[0], size);
         self.save(saved);
     }
 
@@ -248,13 +257,13 @@ impl Code {
         }
         self.go(target, false);
         self.drop_frame();
-        self.homes.written |= self.changes(target);
+        self.around(target, args, constants);
         self.arguments(args, target, constants);
         true
     }
 
     pub(crate) fn call_with(&mut self, v: Val, callee: Callee, args: &[Val], constants: Constants) {
-        let saved = self.saved(self.changes(callee));
+        let saved = self.around(callee, args, constants);
         if v != Val::NONE {
             self.give(v, RESULT);
         }
@@ -269,6 +278,23 @@ impl Code {
         self.arguments(registers, callee, constants);
         self.push_args(stack, size);
         self.save(saved);
+    }
+
+    /// The registers to save around a call. Moving an argument into place changes
+    /// a register too, unless the argument already lives there.
+    fn around(&mut self, callee: Callee, args: &[Val], constants: Constants) -> Mask {
+        let mut changed = self.changes(callee);
+        let native = callee.routine().is_none();
+        for (i, &x) in args.iter().enumerate().take(ARGS) {
+            let to = argument(i, native && self.homes.double(x));
+            if self.homes.loc(x) != to {
+                changed |= to.register().map_or(0, |r| 1 << r);
+            }
+        }
+        for i in 0..constants.iter().flatten().count() {
+            changed |= 1 << REGS[args.len() + i];
+        }
+        self.saved(changed)
     }
 
     fn arguments(&mut self, args: &[Val], callee: Callee, constants: Constants) {
@@ -437,7 +463,8 @@ impl Code {
         }
         // The result has its register from here on.
         let result = to.register().map_or(0, |r| 1 << r);
-        let saved = self.saved(PRIMITIVE) & !result;
+        // Callers needn't know about a path that is rarely taken.
+        let saved = self.saved(0) | PRIMITIVE & !result;
         self.slow.push(Slow {
             callee: routine.into(),
             operands,

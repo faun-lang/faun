@@ -59,6 +59,7 @@ pub(super) struct Homes {
     /// The registers that the function has written.
     pub(super) written: Mask,
     pub(super) frame: i32,
+    arity: usize,
 }
 
 pub(super) const DOUBLES: Mask = !3 << BANK; // The first two are scratch.
@@ -154,12 +155,11 @@ impl Homes {
         self.free = WORDS | DOUBLES;
         self.written = 0;
         self.frame = 0;
+        self.arity = f.arity();
         self.wide.clear();
         for i in 0..f.arity() {
             let loc = argument(i, f.repr[i] == Repr::DOUBLE);
             if let Some(r) = loc.register() {
-                // A caller writes the argument registers even for unused inputs.
-                self.written |= 1 << r;
                 self.values[i].hint = r;
             } else {
                 self.values[i].loc = loc;
@@ -275,7 +275,12 @@ impl Homes {
             Loc::Double(r - BANK)
         };
         self.set(v, loc);
+        let written = self.written;
         self.occupy(loc);
+        // The caller has already written an argument.
+        if v.index() < self.arity && r == hint {
+            self.written = written;
+        }
         loc
     }
 
