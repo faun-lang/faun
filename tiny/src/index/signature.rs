@@ -57,7 +57,6 @@ pub(crate) enum Type {
     Data(u16),
     Record, // a record parameter with more fields
     Pair(u16, u16),
-    Tuple(u16, u16),
     TryPair(u16, u16),
     Variable(u16, bool), // a or List(a)
     Callback(u32, u16),
@@ -527,27 +526,17 @@ impl<'a> Index<'a> {
         let ast::Type::Tuple { members, .. } = tree[value] else {
             return None;
         };
-        let Type::Pair(a, b) = self.tuple(tree, &tree[members], false)? else {
+        let Type::Pair(a, b) = self.pair(tree, &tree[members])? else {
             return None;
         };
         matches!(Ty::from(a), RECORD..=END_LIST).then_some(Type::TryPair(a, b))
     }
 
-    fn tuple(&mut self, tree: &Tree, fields: &[TypeId], result: bool) -> Option<Type> {
-        let &[a, b, ref rest @ ..] = fields else {
+    fn pair(&mut self, tree: &Tree, fields: &[TypeId]) -> Option<Type> {
+        let &[a, b] = fields else {
             return None;
         };
-        let a = self.concrete(tree, a)?;
-        let b = self.concrete(tree, b)?;
-        if rest.is_empty() {
-            return Some(Type::Pair(a, b));
-        }
-        // Wider tuples use a homogeneous array for the return value.
-        (result && a == b).then_some(())?;
-        for &field in rest {
-            (self.concrete(tree, field)? == a).then_some(())?;
-        }
-        Some(Type::Tuple(a, fields.len().try_into().ok()?))
+        Some(Type::Pair(self.concrete(tree, a)?, self.concrete(tree, b)?))
     }
 
     fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
@@ -783,7 +772,7 @@ impl<'a> Index<'a> {
                 _ if returns && terminal => Type::Data(U8.try_into().ok()?),
                 ast::Type::Named { .. } if let Some(t) = self.try_pair(tree, id, returns) => t,
                 ast::Type::Tuple { members, .. }
-                    if let Some(t) = self.tuple(tree, &tree[members], returns) =>
+                    if let Some(t) = self.pair(tree, &tree[members]) =>
                 {
                     t
                 }

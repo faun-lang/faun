@@ -389,9 +389,7 @@ impl Front<'_, '_> {
 
     pub(super) fn sequence_call(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
         let (v, t) = match op {
-            Sort | SortOn | Blocks | Append | Swap | Set | Update | Replace => {
-                self.materialize((v, t))
-            }
+            Sort | SortOn | Append | Swap | Set | Update | Replace => self.materialize((v, t)),
             _ => (v, t),
         };
         let t = self.types.root(t);
@@ -684,9 +682,6 @@ impl Front<'_, '_> {
                     collect,
                     ..Input::default()
                 };
-                if op == Blocks {
-                    return self.blocks(input, ty, next);
-                }
                 self.pipeline(input, ty, op, next)
             }
         }
@@ -826,7 +821,7 @@ impl Front<'_, '_> {
     }
 }
 
-// A traversal can combine a list with its indices, another list or whole blocks.
+// A traversal can combine a list with its indices or another list.
 #[derive(Clone, Copy, Default)]
 struct Input {
     list: Value,
@@ -834,7 +829,6 @@ struct Input {
     indexed: bool,
     zipped: Option<Value>,
     other: Option<Value>,
-    block_width: Option<Val>,
     /// The items go to a list, because no operation follows that can take them.
     collect: bool,
 }
@@ -908,33 +902,6 @@ impl Front<'_, '_> {
             SortOn | FlatMap | Attempt => self.apply(&[x], next),
             _ => self.apply(&[acc, x], next),
         }
-    }
-
-    fn blocks(&mut self, mut input: Input, ty: Ty, next: u16) -> Option<Value> {
-        matches!(input.list.1, INTS..=END_LIST | TEXTS).then_some(())?;
-        let width = self.typed(NAT, next)?;
-        self.end_args()?;
-        let Some(op) = self.each_block() else {
-            let def = self.library_def(crate::standard::lookup(ty::LIST, "blocks")?)?;
-            return self.invoke_values(def, &[input.list, (width, NAT)]);
-        };
-        input.bound = self.ssa.binary(Bin::Div, input.bound, width, NAT);
-        input.block_width = Some(width);
-        self.pipeline(input, ty, op, next)
-    }
-
-    /// The operation on the whole blocks, as in `.complete.map(`.
-    fn each_block(&mut self) -> Option<Op> {
-        let start = self.frame.at;
-        let op = self.eat(Dot).and_then(|()| {
-            (self.take(Ident)? == "complete").then_some(())?;
-            self.method(ty::LIST)
-        });
-        if !matches!(op, Some(Fold | Map | FlatMap)) {
-            self.frame.at = start;
-            return None;
-        }
-        op
     }
 
     fn inputs_for_loop(&mut self, input: &mut Input, mut op: Op, next: u16) -> Option<Op> {
@@ -1142,11 +1109,7 @@ impl Front<'_, '_> {
         } else {
             i
         };
-        let mut x = if let Some(width) = input.block_width {
-            let offset = self.ssa.binary(Bin::Mul, i, width, U64);
-            let block = self.ssa.host(Host::Sublist, &[v, offset, width], t);
-            self.with_items(block, t, self.link(v))
-        } else if t == NAT {
+        let mut x = if t == NAT {
             (at, NAT)
         } else {
             self.read((v, t), at)?

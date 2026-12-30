@@ -1155,7 +1155,7 @@ impl<'a> Front<'a, '_> {
         {
             self.force(id)?;
             let output = self.aggregates.get(&id).and_then(|a| a.output);
-            if let Some(Output::Pair(first, _) | Output::Array(first, _)) = output {
+            if let Some(Output::Pair(first, _)) = output {
                 // The other results have to come right after the call.
                 let last = self.ssa.ssa().repr.len() - 1;
                 (value.0.index() == last).then_some(())?;
@@ -1295,7 +1295,7 @@ impl<'a> Front<'a, '_> {
         }
         let t = self.types.root(t);
         let first = match output {
-            Some(Output::Pair(x, _) | Output::Array(x, _) | Output::Record(x)) => x,
+            Some(Output::Pair(x, _) | Output::Record(x)) => x,
             _ if matches!(t, PAIR | TRY_PAIR | TUPLE) => return None,
             _ => t,
         };
@@ -1327,17 +1327,6 @@ impl<'a> Front<'a, '_> {
                     self.ssa.bind(read, ty);
                 }
                 Some((self.ssa.record((0..fields.len()).map(|i| v + i), t), t))
-            }
-            Some(Output::Array(list, n)) => {
-                let ty = super::loops::item(list)?;
-                let start = self.members.len();
-                for i in 0..n {
-                    let at = self.ssa.int(i.into());
-                    let value = (self.read_item(v, at, ty)?, ty);
-                    self.members.push(super::pairs::Member { value, width: 0 });
-                }
-                self.members[start].width = n.into();
-                Some((Val::new(start), TUPLE))
             }
             Some(Output::Pair(x, y)) => {
                 let second = self.ssa.bind(Inst::Second, y);

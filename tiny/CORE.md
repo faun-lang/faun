@@ -480,8 +480,8 @@ its type. A group stores its width at the first field. For example,
 Destructuring and branch joins can tell them apart without building a
 tree. A lambda fold takes one loop parameter per field, so a step can
 swap two inputs. Calls pass pairs as two arguments and return the
-components in `rax` and `r14`. A function can return a longer tuple of
-one scalar type in an array. The caller reads out the fields.
+components in `rax` and `r14`. A function returns a longer tuple in a
+[record](#tuples-and-results-as-one-value).
 
 The index assigns up to 2,048 record layouts across the package. Each has
 up to 14 word-sized fields. Aliases can share a layout. A nominal
@@ -952,9 +952,8 @@ gives recursive calls a function number. A single table indexed by
 specialization records whether to pass a record's fields separately and
 how to return the result.
 An ordinary scalar function needs no entry. A pair result records both
-field types and a wider tuple records its array type and width. The caller
-reads the length of a list at runtime. A known empty input still evaluates
-its producer and skips the loop.
+field types. The caller reads the length of a list at runtime. A known
+empty input still evaluates its producer and skips the loop.
 
 After emission the next function can reuse the SSA buffers.
 The emitter patches local branches immediately. Calls and references to
@@ -1008,7 +1007,7 @@ combines two different traversals of an uneven tree.
 ### Tuples and results as one value
 
 A tuple in a local variable or a call has a register for each member. A list,
-a field or a type variable needs one word, so `[("a", 1), ("b", 2)]` stores each
+a field, a type variable or the result of a function can need one word, so `[("a", 1), ("b", 2)]` stores each
 tuple in a record, like a constructor with two fields. The
 [front end](src/front/boxed.rs) makes the record when a tuple goes into the list
 and reads the members when it comes out.
