@@ -18,6 +18,22 @@ size : Result(a, Str) -> Nat
 size(Ok(_)) -> 1
 size(Error(e)) -> e.size()
 
+byte : Result(U8, Str) -> Nat
+byte(Ok(x)) -> x.to_nat()
+byte(Error(e)) -> e.size()
+
+code : Result(Str, U16) -> Nat
+code(Ok(x)) -> x.size()
+code(Error(n)) -> n.to_nat()
+
+signed : Result(Int, [Odd]) -> Int
+signed(Ok(x)) -> x - 300
+signed(Error(Odd)) -> 0
+
+list : (Nat, Result(List(Int), Str)) -> Str
+list(n, Ok(xs)) -> "${n} ${xs}"
+list(_, Error(e)) -> e
+
 main!(host) -> (
   # Each function is called with `Ok` and with `Error`, in both orders.
   a = length(Error("no"))
@@ -34,5 +50,14 @@ main!(host) -> (
   m = size(Error("abc"))
   n = size(Ok("x"))
   host.println!("${m} ${n} ${size(Ok(3))}")
+  # The signature decides the types of the numbers.
+  o = byte(Ok(200))
+  p = code(Error(60000))
+  q = signed(Ok(200))
+  host.println!("${o} ${p} ${q}")
+  r = list(1, Ok([1, 2]))
+  s = list(1, Ok([]))
+  t = list(1, Error("none"))
+  host.println!("${r} ${s} ${t}")
   host.exit!(0)
 )

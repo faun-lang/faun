@@ -97,3 +97,14 @@ main!(h) -> (
   h.println!("${a - 1500}")
   h.exit!(0)
 )
+
+# error: integer literal too large at main.fn:4:41
+byte : Result(U8, Str) -> Nat
+byte(Ok(x)) -> x.to_nat()
+byte(Error(e)) -> e.size()
+main!(h) -> h.exit!(U8.wrap(byte(Ok(300))))
+
+# error: integer literal too large at main.fn:3:50
+count : List(Result(U8, Str)) -> Nat
+count(xs) -> xs.size()
+main!(h) -> h.exit!(U8.wrap(count([Ok(1), Ok(300)])))

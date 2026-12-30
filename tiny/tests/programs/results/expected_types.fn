@@ -1,0 +1,36 @@
+grid : List(List(Result(Nat, Str))) -> Nat
+grid(rows) -> rows.map(|r| r.size()).sum()
+
+both : Result(Result(U8, Str), Str) -> Nat
+both(Ok(Ok(x))) -> x.to_nat()
+both(Ok(Error(e))) -> e.size()
+both(Error(e)) -> 10 + e.size()
+
+deep : Result(List(Result(U8, Str)), Str) -> Nat
+deep(Ok(xs)) -> xs.size()
+deep(Error(_)) -> 0
+
+xs_of : Nat -> List(Result(Nat, Str))
+xs_of(n) -> [Ok(n), Ok(4), Error("w")]
+
+pick : Bool -> Result(U8, Str)
+pick(True) -> Ok(200)
+pick(False) -> Error("n")
+
+main!(host) -> (
+  # The type reaches the values inside a list or a result.
+  a = grid([[Ok(1), Error("a")], [], [Ok(3)]])
+  b = both(Ok(Ok(200)))
+  c = both(Ok(Error("abc")))
+  d = both(Error("abc"))
+  e = deep(Ok([Ok(200), Error("x")]))
+  f = deep(Ok([Ok(200)]))
+  host.println!("${a} ${b} ${c} ${d} ${e} ${f}")
+  # The other items and the lists after `*` also decide what an item is.
+  xs = xs_of(2)
+  ys = xs.set(0, Ok(9)).append(Ok(1)).concat([Ok(5)])
+  host.println!("${ys} ${pick(True)}")
+  zs = [Ok(1), *xs, Ok(2), Error("t")]
+  host.println!("${zs} ${zs.contains(Ok(2))}")
+  host.exit!(0)
+)

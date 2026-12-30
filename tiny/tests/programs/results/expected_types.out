@@ -1,0 +1,4 @@
+> no arguments
+3 200 3 13 2 1
+[Ok(9), Ok(4), Error("w"), Ok(1), Ok(5)] Ok(200)
+[Ok(1), Ok(2), Ok(4), Error("w"), Ok(2), Error("t")] True

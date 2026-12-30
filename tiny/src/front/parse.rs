@@ -1106,11 +1106,22 @@ impl<'a> Front<'a, '_> {
                 return Some(arg);
             };
             (slot, t)
+        } else if matches!(self.kind(), TypeIdent | LBracket) {
+            self.written_argument(def, i, next)?
         } else {
             self.expr(next)?
         };
         let value = self.resolve_argument(value)?;
         self.pass(value, def, i, concrete)
+    }
+
+    /// An argument that can start from the type in a signature.
+    #[inline(never)]
+    fn written_argument(&mut self, def: DefId, i: usize, next: u16) -> Option<Value> {
+        let (file, d) = self.definition(def);
+        let sig = file.signature(d).filter(|_| d.concrete());
+        let expected = sig.and_then(|s| self.resolve(&s, s.args[i], None, &mut vec![]));
+        self.written(expected, next)
     }
 
     /// Whether a function can be checked before its caller. The caller may have

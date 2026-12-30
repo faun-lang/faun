@@ -39,7 +39,8 @@ jobs:
       - run: just compare "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          # The event's base SHA can be older than the base that was merged.
+          BASE: HEAD^1
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('target/compare/latest.json') != ''
         with:

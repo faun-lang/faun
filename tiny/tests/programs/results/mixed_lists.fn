@@ -1,0 +1,33 @@
+Problem : [Bad, Worse]
+
+score : List(Result(Nat, Problem)) -> Nat
+score([]) -> 0
+score([Ok(x), *rest]) -> x + score(rest)
+score([Error(_), *rest]) -> 100 + score(rest)
+
+check : Nat -> Result(Nat, Problem)
+check(x) -> if x > 3 then Ok(x) else Error(Worse)
+
+make : Nat -> Result(Nat, Str)
+make(x) -> if x > 3 then Ok(x) else Error("small ${x}")
+
+show : Result(Nat, Str) -> Str
+show(Ok(x)) -> "ok ${x}"
+show(Error(why)) -> "error ${why}"
+
+main!(host) -> (
+  # An item after the first can say what the errors hold.
+  xs = [Ok(3), Error("no"), make(1), make(8), Ok(1)]
+  xs.each!(|x| host.println!(show(x)))
+  [Error("first"), Ok(3)].each!(|x| host.println!(show(x)))
+  words = [Ok("a"), Error("b")]
+  words.each!(|x| host.println!(x.ok_or("none")))
+  lists = [Ok([1, 2]), Error("e"), Ok([])]
+  host.println!("${lists.size()} ${xs.append(Ok(7)).size()}")
+  ys = [Ok(3), Error(Bad), Ok(5), check(1), check(9)]
+  a = score(ys)
+  b = score([Error(Worse), Ok(2), *ys])
+  c = score([check(4), Error(Bad), check(2)])
+  host.println!("${a} ${b} ${c}")
+  host.exit!(0)
+)

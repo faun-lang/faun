@@ -80,60 +80,104 @@ impl Front<'_, '_> {
 
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
         self.eat(LBracket)?;
-        let list = self.list_items(next)?;
+        let list = self.list_items(None, next)?;
         self.eat(RBracket)?;
         Some(list)
     }
 
-    fn list_items(&mut self, next: u16) -> Option<Value> {
+    pub(super) fn list_items(&mut self, expected: Option<Ty>, next: u16) -> Option<Value> {
         let mark = self.ssa.mark();
         let base = self.inputs.len();
-        let mut item = NUM;
-        let mut link = NUM; // of the lists in it
+        // A later item can say how to store the results before it.
+        let mut results = vec![];
+        let (mut item, mut link) = (NUM, NUM); // `link` is of the lists in it
         while self.kind() != RBracket && self.kind() != Star {
-            let x = self.expr(next)?;
-            let (x, u) = if self.inputs.len() == base || item == NUM {
-                x
+            let x = self.written(expected, next)?;
+            if !results.is_empty() || self.inputs.len() == base && self.is_outcome(x) {
+                results.push(x);
             } else {
-                self.like(x, item)?
-            };
-            let (x, u) = self.stored((x, u))?;
-            let u = self.types.root(u);
-            if self.inputs.len() == base {
-                item = u;
-                link = self.link(x);
-            } else if u != NUM || item != NUM {
-                (item, link) = self.lists((x, u), item, link)?;
+                (item, link) = self.add_item(x, base, (item, link))?;
             }
-            self.inputs.push(x);
             if self.eat(Comma).is_none() {
                 break;
             }
+        }
+        let tail = if self.eat(Star).is_some() {
+            Some(self.rest(expected, next)?)
+        } else {
+            None
+        };
+        if !results.is_empty() {
+            let expected = expected.or_else(|| self.item_of(tail?.1));
+            (item, link) = self.add_results(&results, expected, base)?;
         }
         let (mut t, mut link) = if self.inputs.len() == base {
             (EMPTY, NUM)
         } else {
             self.list_layout(item, link)?
         };
-        let tail = if self.eat(Star).is_some() {
-            let tail = self.rest(next)?;
+        if let Some(tail) = tail {
             (t, link) = self.lists(tail, t, link)?;
-            Some(tail.0)
-        } else {
-            None
-        };
+        }
         let errors = self.inner_errors(base).filter(|_| tail.is_none());
-        let dst = self.finish_list(mark, base, t, tail)?;
+        let dst = self.finish_list(mark, base, t, tail.map(|v| v.0))?;
         self.set_inner(dst, errors);
         Some(self.with_items(dst, t, link))
     }
 
+    /// Store an item, and return the type of the items with that of the lists in them.
+    #[inline]
+    fn add_item(&mut self, x: Value, base: usize, (item, link): (Ty, Ty)) -> Option<(Ty, Ty)> {
+        let first = self.inputs.len() == base;
+        let x = if first || item == NUM {
+            x
+        } else {
+            self.like(x, item)?
+        };
+        let (x, u) = self.stored(x)?;
+        let u = self.types.root(u);
+        self.inputs.push(x);
+        if first {
+            return Some((u, self.link(x)));
+        }
+        if u == NUM && item == NUM {
+            return Some((item, link));
+        }
+        self.lists((x, u), item, link)
+    }
+
+    #[inline]
+    fn is_outcome(&mut self, x: Value) -> bool {
+        (x.1 >= TRY || x.1 == FAILED || super::boxed::untyped(x.1))
+            && (self.is_result(x.1) || self.carries(x))
+    }
+
+    #[inline(never)]
+    fn add_results(
+        &mut self,
+        results: &[Value],
+        expected: Option<Ty>,
+        base: usize,
+    ) -> Option<(Ty, Ty)> {
+        let expected = expected
+            .or_else(|| results.iter().find(|&&x| self.carries(x)).map(|x| x.1))
+            .or_else(|| results.iter().find(|x| x.1 != FAILED).map(|x| x.1))
+            .unwrap_or(FAILED);
+        let mut all = (NUM, NUM);
+        for &x in results {
+            let x = self.like(x, expected)?;
+            all = self.add_item(x, base, all)?;
+        }
+        Some(all)
+    }
+
     /// The list after `*`, and any items after it.
-    fn rest(&mut self, next: u16) -> Option<Value> {
+    fn rest(&mut self, expected: Option<Ty>, next: u16) -> Option<Value> {
         let v = self.expr(next)?;
         let tail = self.materialize(v);
         if self.eat(Comma).is_some() && self.kind() != RBracket {
-            let rest = self.list_items(next.checked_sub(1)?)?;
+            let expected = self.item_of(tail.1).or(expected);
+            let rest = self.list_items(expected, next.checked_sub(1)?)?;
             return self.concat(tail, rest);
         }
         Some(tail)
