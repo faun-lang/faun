@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, END_LIST, FAILED, INTS, LAST, NAMED, NAT, NATS, NUM, RESULT, TUPLES, Ty, Types,
-        integer, members, numerals, payload, result, scalar, tuple,
+        BOOL, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, integer, members, payload, result,
+        scalar, tuple, variable,
     },
     index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
@@ -240,8 +240,7 @@ impl<'a> Front<'a, '_> {
         let mut id = 0;
         while id < self.instances.len()
             && let Some(inner) = self.payload(t)
-            && self.types.root(inner) > LAST
-            && self.types.lists(inner)
+            && self.types.empty(inner)
         {
             if self.instances[id].state & super::STARTED == 0 {
                 self.force(id)?;
@@ -301,9 +300,8 @@ impl<'a> Front<'a, '_> {
         let Some(inner) = payload(self.types.layout(t)) else {
             // Its use can still decide what it holds.
             let inner = self.payload(t)?;
-            let layout = self.types.layout(inner);
-            let pointer = self.types.is_generic(layout) || self.types.lists(inner);
-            return pointer.then_some((v, inner));
+            let root = self.types.root(inner);
+            return self.types.has_arguments(root).then_some((v, inner));
         };
         if self.width(inner) == Some(1) {
             return self.members_of((v, inner))?.first().copied();
@@ -362,7 +360,7 @@ impl<'a> Front<'a, '_> {
 
     /// What the items of a list are, without the tuple around each result.
     pub(super) fn item_of(&mut self, list: Ty) -> Option<Ty> {
-        let item = super::loops::item(self.types.root(list))?;
+        let item = self.types.item(list)?;
         if self.width(item) == Some(1) {
             return self.types.given(item, 0);
         }
@@ -420,36 +418,21 @@ impl<'a> Front<'a, '_> {
 
     fn succeed_as(&mut self, (v, t): Value, expected: Ty) -> Option<Value> {
         let wanted = self.payload(expected);
-        let t = self.settle((v, t), wanted.unwrap_or(NUM))?;
+        // Another result doesn't have to hold a list too.
+        let hint = wanted.filter(|&w| self.types.item(t).is_none() || self.types.item(w).is_some());
+        let t = self.settle(t, hint.unwrap_or(NUM))?;
         let t = self.types.root(t);
-        let list = t > LAST && self.types.lists(t);
-        if list || t == crate::check::EMPTY || numerals(t) {
-            // The signature can name the payload.
-            let wanted = wanted.map(|t| self.types.root(t));
-            if let Some(wanted @ (INTS..=END_LIST | crate::check::TEXTS)) = wanted {
-                self.types.argument(t, wanted)?;
-                return Some((v, expected));
-            }
-            let list = if list { t } else { self.types.empty_list() };
-            if numerals(t) {
-                let item = self.numeral_item(v);
-                self.types.unify(item, NAT)?;
-                self.types.unify(list, NATS)?;
-            }
-            return Some((v, self.types.apply(RESULT, vec![list])?));
-        }
         if self.types.undecided(t) {
             let wanted = wanted.map(|t| self.types.root(t));
             let number = wanted.filter(|&t| integer(t)).unwrap_or(NAT);
             self.types.unify(t, number)?;
         }
         let t = self.types.fix(t)?;
-        let open = t;
-        let t = self.types.layout(t);
-        if Types::is_open(open) && self.types.is_generic(t) {
+        if t > LAST && self.types.has_arguments(t) {
             // A later use can decide the arguments of the type.
-            return Some((v, self.types.apply(RESULT, vec![open])?));
+            return Some((v, self.types.apply(RESULT, vec![t])?));
         }
+        let t = self.types.layout(t);
         let wanted = wanted.map(|t| self.types.root(t));
         let t = wanted.filter(|&w| t == NUM && integer(w)).unwrap_or(t);
         if let Some(t) = result(t) {
@@ -666,7 +649,7 @@ impl<'a> Front<'a, '_> {
         let (_, error) = self.wanted(expected)?;
         let error = self.payload(error)?;
         let error = self.types.root(error);
-        if crate::check::variable(error) {
+        if variable(error) {
             return self.frame.file.union;
         }
         self.is_union(error).then_some(error)
@@ -902,7 +885,7 @@ impl Front<'_, '_> {
             }
             return Some(value);
         }
-        if value.1 == FAILED && first > LAST && !Types::is_open(first) {
+        if value.1 == FAILED && variable(first) {
             // A recursive call whose type isn't known yet.
             return Some((value.0, first));
         }

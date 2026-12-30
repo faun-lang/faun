@@ -27,7 +27,7 @@ byte : U8
 byte = 'é'
 main!(h) -> h.exit!(byte)
 
-# error: integer literal too large at main.fn:4:35
+# error: integer literal too large at main.fn:4:36
 first : List(U8) -> U8
 first([]) -> 0
 first([x, *]) -> x

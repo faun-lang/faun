@@ -7,8 +7,8 @@ use super::{
 use crate::standard::{Op, ty};
 use crate::{
     check::{
-        BYTES, EMPTY, END_LIST, END_RECORD, F64, FAILED, INTS, LAST, NAT, NUMS, RANGE, RECORD,
-        ROWS, SMALL, STATUS, TEXT, TEXTS, Ty, Types, U8, U16, U32, U64, integer,
+        BYTES, END_RECORD, F64, FAILED, LAST, NAT, RECORD, SMALL, STATUS, TEXT, Ty, Types, U8, U16,
+        U32, U64, integer, variable,
     },
     ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
@@ -534,20 +534,18 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    /// The type of a value before a method call, if it's a list without items or
-    /// one whose items have no type yet.
-    fn receiver(&mut self, (v, t): Value) -> Ty {
+    /// Decide that a value of unknown type is a list if a method says so.
+    fn receiver(&mut self, t: Ty) -> Option<()> {
         let root = self.types.root(t);
-        if root != EMPTY && !self.unknown(root) {
-            return t;
+        if !variable(root) || self.types.undecided(root) {
+            return Some(());
         }
-        match self.peek_method(ty::LIST) {
-            Some(Op::Append) => EMPTY,
-            None if self.names("prepend") => EMPTY,
-            // Assume that the items are numbers.
-            Some(Op::Get | Op::Contains) if self.growing((v, root)) => NUMS,
-            _ => t,
+        let op = self.peek_method(ty::LIST);
+        if op != Some(Op::Append) && !(op.is_none() && self.names("prepend")) {
+            return Some(());
         }
+        let list = self.types.empty_list();
+        self.types.unify(root, list)
     }
 
     /// The fields and method calls after a value.
@@ -558,7 +556,7 @@ impl<'a> Front<'a, '_> {
                 v = self.attempt(v)?;
                 continue;
             }
-            v.1 = self.receiver(v);
+            self.receiver(v.1)?;
             if let Some(value) = self.derived_method(v, next)? {
                 v = value;
                 continue;
@@ -577,7 +575,7 @@ impl<'a> Front<'a, '_> {
                     self.end_args()?;
                     (v.0, BOOL)
                 }
-                EMPTY | RANGE | INTS..=ROWS | TEXTS => self.list_method(v, next)?,
+                t if self.types.item(t).is_some() => self.list_method(v, next)?,
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => {
                     let after = self.frame.tokens.get(self.frame.at + 5);
                     if after.is_some_and(|t| t.kind == Kind::InterpolationEnd) {
@@ -608,7 +606,7 @@ impl<'a> Front<'a, '_> {
         let b = self.agree(a, b)?;
         let errors = self.either_errors(a, b);
         let a = if a.1 == FAILED { (a.0, b.1) } else { a };
-        let (ty, item) = self.either(a, b)?;
+        let ty = self.types.common(b.1, a.1)?;
         if matches!(ty, RECORD..=END_RECORD)
             && let (Some(x), Some(y)) = (self.ssa.fields(a.0), self.ssa.fields(b.0))
             && let Some(fields) = self.flat_record(ty)
@@ -620,10 +618,10 @@ impl<'a> Front<'a, '_> {
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         self.set_errors(id, errors);
-        if matches!(ty, INTS..=END_LIST | EMPTY) {
+        if self.types.item(ty).is_some() {
             self.join_length(id, a.0, b.0);
         }
-        Some(self.with_items(id, ty, item))
+        Some((id, ty))
     }
 
     /// Join two tuples that this function made without storing either.
@@ -636,14 +634,17 @@ impl<'a> Front<'a, '_> {
         let (mut left, mut right) = (vec![], vec![]);
         self.leaves(a, a, &mut left)?;
         self.leaves(a, b, &mut right)?;
-        let types = left.iter().zip(&right).map(|(&x, &y)| self.either(x, y));
+        let types = left
+            .iter()
+            .zip(&right)
+            .map(|(&x, &y)| self.types.common(y.1, x.1));
         let types: Vec<_> = types.collect::<Option<_>>()?;
         let values = |all: &[Value]| all.iter().map(|x| x.0).collect::<Vec<_>>();
         let (yes, no) = ((yes, values(&left)), (no, values(&right)));
-        let first = self.ssa.join(test, yes, no, types.iter().map(|t| t.0));
+        let first = self.ssa.join(test, yes, no, types.iter().copied());
         let mut joined = Vec::with_capacity(types.len());
-        for (i, (t, link)) in types.into_iter().enumerate() {
-            let value = self.with_items(first + i, t, link);
+        for (i, t) in types.into_iter().enumerate() {
+            let value = (first + i, t);
             self.set_errors(value.0, self.either_errors(left[i], right[i]));
             joined.push(value);
         }
@@ -1034,7 +1035,7 @@ impl<'a> Front<'a, '_> {
         if let Arg::Data(t) = arg {
             let (whole, t) = self.boxed((v, t))?;
             v = whole;
-            let t = self.settle((v, t), NUM)?;
+            let t = self.settle(t, NUM)?;
             self.types.field(t, true)?;
             arg = Arg::Data(self.types.root(t));
         }
@@ -1186,9 +1187,6 @@ impl<'a> Front<'a, '_> {
                 self.separator(i - usize::from(receiver.is_some()))?;
                 self.argument(def, i, next, eager || d.signature != 0)?
             };
-            if eager && d.signature == 0 && *arg == Arg::Data(EMPTY) {
-                *arg = Arg::Data(self.types.empty_list());
-            }
         }
         self.end_args()?;
         let value = self.dispatch(def, args, base, eager);

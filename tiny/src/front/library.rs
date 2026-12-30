@@ -60,9 +60,9 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {
-        let (t, item) = self.either(a, b)?;
+        let t = self.types.common(b.1, a.1)?;
         let v = self.ssa.host(Host::Concat, &[a.0, b.0], t);
-        Some(self.with_items(v, t, item))
+        Some((v, t))
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
@@ -90,13 +90,13 @@ impl Front<'_, '_> {
         let base = self.inputs.len();
         // A later item can say how to store the results before it.
         let mut results = vec![];
-        let (mut item, mut link) = (NUM, NUM); // `link` is of the lists in it
+        let mut item = NUM;
         while self.kind() != RBracket && self.kind() != Star {
             let x = self.written(expected, next)?;
             if !results.is_empty() || self.inputs.len() == base && self.is_outcome(x) {
                 results.push(x);
             } else {
-                (item, link) = self.add_item(x, base, (item, link))?;
+                item = self.add_item(x, base, item)?;
             }
             if self.eat(Comma).is_none() {
                 break;
@@ -109,25 +109,25 @@ impl Front<'_, '_> {
         };
         if !results.is_empty() {
             let expected = expected.or_else(|| self.item_of(tail?.1));
-            (item, link) = self.add_results(&results, expected, base)?;
+            item = self.add_results(&results, expected, base)?;
         }
-        let (mut t, mut link) = if self.inputs.len() == base {
-            (EMPTY, NUM)
+        let mut t = if self.inputs.len() == base {
+            self.types.empty_list()
         } else {
-            self.list_layout(item, link)?
+            self.types.list(item)?
         };
         if let Some(tail) = tail {
-            (t, link) = self.lists(tail, t, link)?;
+            t = self.types.common(t, tail.1)?;
         }
         let errors = self.inner_errors(base).filter(|_| tail.is_none());
         let dst = self.finish_list(mark, base, t, tail.map(|v| v.0))?;
         self.set_inner(dst, errors);
-        Some(self.with_items(dst, t, link))
+        Some((dst, t))
     }
 
-    /// Store an item, and return the type of the items with that of the lists in them.
+    /// Store an item, and return the type of the items.
     #[inline]
-    fn add_item(&mut self, x: Value, base: usize, (item, link): (Ty, Ty)) -> Option<(Ty, Ty)> {
+    fn add_item(&mut self, x: Value, base: usize, item: Ty) -> Option<Ty> {
         let first = self.inputs.len() == base;
         let x = if first || item == NUM {
             x
@@ -138,12 +138,12 @@ impl Front<'_, '_> {
         let u = self.types.root(u);
         self.inputs.push(x);
         if first {
-            return Some((u, self.link(x)));
+            return Some(u);
         }
         if u == NUM && item == NUM {
-            return Some((item, link));
+            return Some(item);
         }
-        self.lists((x, u), item, link)
+        self.types.common(item, u)
     }
 
     #[inline]
@@ -153,22 +153,17 @@ impl Front<'_, '_> {
     }
 
     #[inline(never)]
-    fn add_results(
-        &mut self,
-        results: &[Value],
-        expected: Option<Ty>,
-        base: usize,
-    ) -> Option<(Ty, Ty)> {
+    fn add_results(&mut self, results: &[Value], expected: Option<Ty>, base: usize) -> Option<Ty> {
         let expected = expected
             .or_else(|| results.iter().find(|&&x| self.carries(x)).map(|x| x.1))
             .or_else(|| results.iter().find(|x| x.1 != FAILED).map(|x| x.1))
             .unwrap_or(FAILED);
-        let mut all = (NUM, NUM);
+        let mut item = NUM;
         for &x in results {
             let x = self.like(x, expected)?;
-            all = self.add_item(x, base, all)?;
+            item = self.add_item(x, base, item)?;
         }
-        Some(all)
+        Some(item)
     }
 
     /// The list after `*`, and any items after it.
@@ -187,7 +182,10 @@ impl Front<'_, '_> {
         let values = &self.inputs[base..];
         let dst = match (tail, values) {
             (Some(rest), []) => rest,
-            (Some(rest), &[x]) => self.cons((x, super::loops::item(t)?), rest, t)?,
+            (Some(rest), &[x]) => {
+                let item = self.types.item(t)?;
+                self.cons((x, item), rest, t)?
+            }
             (Some(rest), _) => {
                 let dst = self.array(base, t)?;
                 return Some(self.ssa.host(Host::Concat, &[dst, rest], t));
@@ -207,7 +205,7 @@ impl Front<'_, '_> {
     pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {
         let values = self.inputs.split_off(base);
         let len = values.len();
-        let item = super::loops::item(t).unwrap_or(t);
+        let item = self.types.item(t).unwrap_or(t);
         let n = self.ssa.int(len.try_into().ok()?);
         let dst = self.ssa.host(Host::Array, &[n], t);
         for (i, &x) in values.iter().enumerate() {

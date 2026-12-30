@@ -208,8 +208,10 @@ have local numbers in order of first use.
 
 The checker gives scalars, records and each level of lists the same
 order of type tags. Adding one stride wraps an element in a list.
-Subtracting it recovers the element. Text, ranges and empty lists have
-separate tags.
+Subtracting it recovers the element. Text and ranges have separate tags.
+While a use can still decide what a list holds, as with `[]` and `[1, 2]`,
+its type is generic with one argument, like `Result`. It becomes a tag once
+the items have a type.
 
 The first call registers its argument types directly. Later calls use
 the definition number to find that instance. The checker computes keys

@@ -1,6 +1,6 @@
 //! Arguments of calls, and names bound to values and to the members of tuples.
 use super::{Arg, DefId, Front, Type, Value, boxed::untyped};
-use crate::check::{FAILED, NUM, RANGE, Ty, integer, numerals, tuple};
+use crate::check::{FAILED, LISTS, NUM, RANGE, Ty, integer, numerals, tuple};
 use crate::ssa::{Inst, Val, wide};
 use faun_syntax::lex::Kind::{CallParen, Comma, Eq, Ident, LBrace, LParen, TypeIdent, Wild};
 use faun_syntax::lex::Token;
@@ -102,16 +102,16 @@ impl Front<'_, '_> {
         let v = self.sent(v, def, i)?;
         let mut t = self.types.root(v.1);
         let mut value = v.0;
-        if self.open(value, t) && !self.types.has_arguments(t) {
+        if t >= LISTS {
+            (value, t) = self.another(value, t);
+        }
+        if Self::open(t) && !self.types.has_arguments(t) {
             let (file, d) = self.definition(def);
             let expected = match file.signature(d).map(|s| s.args[i]) {
                 Some(Type::Data(t)) => t.into(),
                 _ => NUM,
             };
-            if expected == NUM && numerals(t) {
-                value = self.another(value, t);
-            }
-            t = self.settle((value, t), expected)?;
+            t = self.settle(t, expected)?;
         }
         self.inputs.push(value);
         Some(Arg::Data(t))
@@ -131,7 +131,7 @@ impl Front<'_, '_> {
             return Some(None);
         }
         self.inputs.push(v.0);
-        let error = self.settle(error, NUM)?;
+        let error = self.settle(error.1, NUM)?;
         let error = self.types.layout(error);
         let t = self.types.apply(tuple(2)?, vec![FAILED, error])?;
         Some(Some(Arg::Data(t)))
@@ -152,17 +152,15 @@ impl Front<'_, '_> {
 
     /// Make a named literal again for a function that takes any list, so that a
     /// later use can still decide the numerals in the first one.
-    fn another(&mut self, v: Val, t: Ty) -> Val {
+    fn another(&mut self, v: Val, t: Ty) -> Value {
         let named = self.locals[self.frame.base..].iter().any(|l| l.2 == v);
-        let link = self.types.root(self.link(v));
-        if !named || !self.types.undecided(link) {
-            return v;
+        if !named || !numerals(self.types.layout(t)) {
+            return (v, t);
         }
-        let Some(copy) = self.ssa.literal_again(v, t) else {
-            return v;
-        };
-        self.numeral_item(copy);
-        copy
+        let other = self.types.again(t);
+        self.ssa
+            .literal_again(v, other)
+            .map_or((v, t), |copy| (copy, other))
     }
 
     /// Store an argument in the way that the callee reads it.

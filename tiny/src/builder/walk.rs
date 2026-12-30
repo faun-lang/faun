@@ -6,8 +6,8 @@
 
 use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow, wide};
 use crate::{
-    check::Types,
-    front::loops::item,
+    check::item,
+    check::{Types, numerals},
     ssa::{Args, Bin, FunId, Repr},
 };
 
@@ -110,13 +110,13 @@ struct Walk<'b> {
     copies: Vec<(Val, Val)>,
     /// The last index that `word` computed in this block, after what it's for.
     words: Option<(Val, Val, Val)>,
-    types: &'b Types,
+    types: &'b mut Types,
 }
 
 impl Builder {
     /// Move the body to `walker` if it can walk a parameter. Return the
     /// function that calls it. No call has changed yet.
-    pub(crate) fn walk(&mut self, this: FunId, walker: FunId, types: &Types) -> Option<Self> {
+    pub(crate) fn walk(&mut self, this: FunId, walker: FunId, types: &mut Types) -> Option<Self> {
         let plan = Plan::new(&self.ssa, this);
         let arity = self.ssa.arity();
         let lists: Vec<_> = (0..arity)
@@ -155,7 +155,7 @@ impl Builder {
     fn ty(&self, v: Val) -> Ty {
         let repr = self.ssa.repr[v.index()];
         let open = self.open.iter().rev().find(|o| o.0 == v);
-        open.filter(|_| repr == Repr::PENDING)
+        open.filter(|_| repr == Repr::PENDING || numerals(repr.ty()))
             .map_or_else(|| repr.ty(), |o| o.1)
     }
 
@@ -287,7 +287,8 @@ impl Walk<'_> {
 
     /// The index in a list for `at` in the items after `start`.
     fn word(&mut self, list: Val, start: Val, at: Val) -> Val {
-        let item = item(self.builder.ty(list)).and_then(|t| self.types.width(t));
+        let list = self.types.layout(self.builder.ty(list));
+        let item = item(list).and_then(|t| self.types.width(t));
         let Some(words) = item else {
             return self.after(start, at);
         };

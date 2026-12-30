@@ -9,8 +9,7 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_LIST, F64, FAILED, INTS, LAST, NAT, NATS, NUM, RANGE, RECORD, TEXT,
-        TEXTS, Ty, U32, U64, integer,
+        BOOL, BYTES, F64, FAILED, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64, integer, variable,
     },
     index::{Constructor, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
@@ -209,9 +208,9 @@ pub(super) struct Exits {
     function: Option<usize>,
     blocks: Vec<BlockId>,
     first: Option<Value>,
-    /// The type and link of each word that the exits have in common, and the errors
-    /// that it can be if they are known.
-    words: Vec<(Ty, Ty, Option<Errors>)>,
+    /// The type of each word that the exits have in common, and the errors that it
+    /// can be if they are known.
+    words: Vec<(Ty, Option<Errors>)>,
     /// Room for the words of one exit.
     leaves: Vec<Value>,
 }
@@ -474,13 +473,11 @@ impl<'a> Front<'a, '_> {
         for (i, &(v, ty)) in leaves.iter().enumerate() {
             let errors = self.errors_of(v);
             if start {
-                exits
-                    .words
-                    .push((self.types.root(ty), self.link(v), errors));
+                exits.words.push((self.types.root(ty), errors));
                 continue;
             }
-            let (t, link, known) = &mut exits.words[i];
-            (*t, *link) = self.lists((v, ty), *t, *link)?;
+            let (t, known) = &mut exits.words[i];
+            *t = self.types.common(*t, ty)?;
             *known = known.zip(errors).map(|(a, b)| a | b);
         }
         leaves.clear();
@@ -510,9 +507,9 @@ impl<'a> Front<'a, '_> {
         let first = self.ssa.meet(&exits.blocks, types);
         let shape = exits.first?;
         let mut words = Vec::new();
-        for (i, &(t, link, errors)) in exits.words.iter().enumerate() {
+        for (i, &(t, errors)) in exits.words.iter().enumerate() {
             self.set_errors(first + i, errors);
-            let word = self.with_items(first + i, t, link);
+            let word = (first + i, t);
             if !untyped(shape.1) {
                 return Some(word);
             }
@@ -558,9 +555,8 @@ impl<'a> Front<'a, '_> {
         failed.append(mine);
         self.known.truncate(known);
         let first = self.ssa.meet(&blocks, names.iter().map(|n| n.1));
-        for (i, (name, t, link)) in names.into_iter().enumerate() {
-            let (v, t) = self.with_items(first + i, t, link);
-            self.locals.push((name, Arg::Data(t), v));
+        for (i, (name, t)) in names.into_iter().enumerate() {
+            self.locals.push((name, Arg::Data(t), first + i));
         }
         Some(Pat::Or(all))
     }
@@ -571,7 +567,7 @@ impl<'a> Front<'a, '_> {
         &mut self,
         base: usize,
         first: bool,
-        names: &mut Vec<(&'a str, Ty, Ty)>,
+        names: &mut Vec<(&'a str, Ty)>,
     ) -> Option<Vec<Val>> {
         let mut bound: Vec<_> = self.locals.drain(base..).collect();
         bound.retain(|b| !b.0.is_empty());
@@ -582,11 +578,10 @@ impl<'a> Front<'a, '_> {
             let (v, t) = self.boxed((v, t))?;
             if first {
                 let t = self.types.root(t);
-                names.push((name, t, self.link(v)));
+                names.push((name, t));
             } else {
-                let (_, t0, link) = *names.get(i).filter(|n| n.0 == name)?;
-                let (t, link) = self.lists((v, t), t0, link)?;
-                names[i] = (name, t, link);
+                let (_, first) = *names.get(i).filter(|n| n.0 == name)?;
+                names[i].1 = self.types.common(first, t)?;
             }
             values.push(v);
         }
@@ -1090,10 +1085,10 @@ impl<'a> Front<'a, '_> {
 
     fn elements(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
         let mut t = self.types.root(t);
-        if t > LAST || t == EMPTY {
+        if variable(t) || self.types.empty(t) {
             t = self.types.common(t, NATS)?;
         }
-        if !matches!(t, RANGE | INTS..=END_LIST | TEXTS) {
+        if self.types.item(t).is_none() {
             return self.types.fail("expected a list");
         }
         let list = self.materialize((v, t));
@@ -1193,7 +1188,6 @@ impl<'a> Front<'a, '_> {
                 self.ssa.host(Host::Sublist, &[v, start, size], t)
             };
             self.available(rest.name, self.locals.len())?;
-            let (xs, t) = self.with_items(xs, t, self.link(v));
             self.locals.push((rest.name, Arg::Data(t), xs));
         }
         Some(())
@@ -1454,23 +1448,18 @@ impl<'a> Front<'a, '_> {
                 self.types.unify(actual, layout)?;
             }
             match expected {
-                None if actual == EMPTY => {}
                 None => {
                     // The items decide the parameters of the type.
                     if !tuple {
-                        actual = self.settle(v, NUM)?;
+                        actual = self.settle(v.1, NUM)?;
                     }
                     self.schema(c.ty, field, Some(actual), &mut params)?;
                 }
-                Some(t) if actual == EMPTY && self.types.root(t) > LAST => {
-                    let list = self.types.empty_list();
-                    self.types.unify(t, list)?;
-                }
                 Some(t) => {
                     if !tuple {
-                        actual = self.settle(v, t)?;
+                        actual = self.settle(v.1, t)?;
                     }
-                    self.types.argument(actual, t)?;
+                    self.types.unify(actual, t)?;
                 }
             }
         }

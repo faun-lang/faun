@@ -150,8 +150,8 @@ impl Front<'_, '_> {
     }
 
     fn decode(&mut self, op: Op, value: Val, ty: Ty, next: u16) -> Option<Value> {
-        let ty = self.settle((value, ty), BYTES)?;
-        self.types.argument(ty, BYTES)?;
+        let ty = self.settle(ty, BYTES)?;
+        self.types.unify(ty, BYTES)?;
         if op == Op::Hex {
             return Some((self.ssa.host(Host::HexText, &[value], TEXT), TEXT));
         }
@@ -226,12 +226,12 @@ impl Front<'_, '_> {
             }
             Op::Decimal => self.numeric_unary(op, v, t, next)?,
             Op::OfU32 => {
-                self.types.argument(t, U32)?;
+                self.types.unify(t, U32)?;
                 (v, U64)
             }
             Op::RoundWord | Op::RoundU32 => {
                 let word = if op == Op::RoundWord { U64 } else { U32 };
-                self.types.argument(t, word)?;
+                self.types.unify(t, word)?;
                 (self.ssa.host(Host::RoundWord, &[v], F64), F64)
             }
             Op::FromInt => {

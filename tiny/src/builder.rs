@@ -4,8 +4,8 @@ mod walk;
 
 use crate::{
     check::{
-        BOOL, END_RECORDS, LAST, NAT, NUM, PACKED, RECORDS, SMALL, STRIDE, Ty, Types, U64,
-        numerals, payload,
+        BOOL, END_RECORDS, LAST, LISTS, NAT, NATS, NUM, NUMS, PACKED, RECORDS, SMALL, STRIDE, Ty,
+        Types, U64, numerals, payload,
     },
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -55,6 +55,16 @@ pub(crate) enum Resolution {
 impl Resolution {
     fn decide(self, types: &mut Types, t: Ty, arithmetic: bool) -> Option<Repr> {
         let ty = types.layout(t);
+        if numerals(ty) {
+            match self {
+                Self::Defer => return None,
+                Self::Initializer => {
+                    types.fix(t)?;
+                }
+                Self::Final => {}
+            }
+            return Some(Repr::of(ty - NUMS + NATS));
+        }
         if ty <= LAST {
             return Some(Repr::of(ty));
         }
@@ -131,8 +141,7 @@ impl Builder {
             if *slot == Repr::PENDING {
                 *slot = mode.decide(types, t, self.arithmetic & v.bit() != 0)?;
             } else if numerals(slot.ty()) {
-                let item = mode.decide(types, t, true)?;
-                let list = Repr::of(slot.ty() - NUM + item.ty());
+                let list = mode.decide(types, t, true)?;
                 *slot = if slot.is_borrowed() {
                     list.borrowed()
                 } else {
@@ -174,18 +183,16 @@ impl Builder {
         &mut self.ssa
     }
 
-    /// The type of the numerals in a list decides their size.
-    pub(crate) fn list(&mut self, value: Val, item: Ty) {
-        if numerals(self.ssa.repr[value.index()].ty()) {
-            self.open.push((value, item));
-        }
-    }
-
     #[inline]
     fn layout(&mut self, value: Val, ty: Ty) -> Repr {
         if ty > LAST {
             self.open.push((value, ty));
-            Repr::PENDING
+            // Every list is a pointer. `resolve` finds the size of the items.
+            if ty >= LISTS {
+                Repr::of(NUMS)
+            } else {
+                Repr::PENDING
+            }
         } else {
             Repr::of(ty)
         }
@@ -211,8 +218,8 @@ impl Builder {
             self.require(v);
         }
         let value = self.value(ty);
-        if matches!(inst, Inst::Literal(..)) && ty <= LAST {
-            self.ssa.repr[value.index()] = Repr::of(ty).borrowed();
+        if matches!(inst, Inst::Literal(..)) && (ty <= LAST || ty >= LISTS) {
+            self.ssa.repr[value.index()] = self.ssa.repr[value.index()].borrowed();
         }
         self.emit(value, inst);
         value

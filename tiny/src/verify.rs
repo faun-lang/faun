@@ -2,12 +2,12 @@
 
 use super::{
     Diagnostic, Emitter,
+    check::item,
     check::{
         BOOL, BYTES, EMPTY, END_PACKED, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LONGS,
         NAT, NATS, NUM, NUMS, PACKED, RANGE, RECORD, RECORDS, ROWS, SMALL, STATUS, STRIDE, TEXT,
         TEXTS, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
-    front::loops::item,
     modules,
     ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val},
 };

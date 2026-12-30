@@ -1,0 +1,11 @@
+# A fold that starts empty can add lists whose own items have no type yet.
+main!(host) -> (
+  n = host.args!().size()
+  deep = [1, n].fold([], |all, i| all.append([[[[]]]]))
+  rows = [1, n].fold([], |all, i| all.append([])).append([n, 300])
+  small = [[1, 2], [3]].append([U8.wrap(n)])
+  signed = [[1, 2], [3]].append([-4])
+  host.println!("${deep.size()} ${rows.map(.sum())}")
+  host.println!("${small.map(.sum())} ${signed.map(.sum())} ${rows == [[], [], [1, 300]]}")
+  host.exit!(0)
+)

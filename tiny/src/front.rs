@@ -18,8 +18,7 @@ mod signature;
 
 use super::Diagnostic;
 use super::check::{
-    BOOL, EMPTY, END_LIST, END_RECORD, INT, INTS, LAST, NAT, NUM, RECORD, TUPLES, Types, U8,
-    holds_numerals, integer, numerals,
+    BOOL, END_RECORD, INT, LAST, NAT, NUM, RECORD, TUPLES, Types, U8, integer, numerals,
 };
 use super::index::{Constructor, Def, DefId, Index, Type};
 use crate::{
@@ -103,8 +102,6 @@ impl KnownErrors {
 #[derive(Default)]
 struct ListFacts {
     length: Option<Length>,
-    // The leaf type shared by all nested lists once a use constrains it.
-    item: Option<Ty>,
     /// The errors that a result can have, if they are known.
     errors: KnownErrors,
     /// The same for the results in a list or a tuple.
@@ -493,8 +490,6 @@ impl<'a, 's> Front<'a, 's> {
         }
         let coerces = match (arg, prior) {
             (Arg::Data(NUM), Arg::Data(p)) => integer(p),
-            (Arg::Data(EMPTY), Arg::Data(INTS..=END_LIST)) => true,
-            (Arg::Data(a), Arg::Data(p)) => holds_numerals(a, p),
             _ => false,
         };
         if !coerces {
@@ -509,7 +504,7 @@ impl<'a, 's> Front<'a, 's> {
         let callback = args.iter().any(|a| matches!(a, Arg::Callback(_)));
         if args.iter().any(|&a| {
             // What a callback returns can decide the items of an empty list.
-            matches!(a, Arg::Data(t) if callback && t == EMPTY || self.types.has_arguments(t))
+            matches!(a, Arg::Data(t) if self.types.has_arguments(t))
         }) {
             self.declared_arguments(def, args, callback)?;
             return self.keyed(def, args);
@@ -702,7 +697,7 @@ impl<'a, 's> Front<'a, 's> {
         }
         let result = self.instances[id].result;
         let expected = self.types.root(result);
-        let ty = self.settle((body, ty), expected)?;
+        let ty = self.settle(ty, expected)?;
         self.types.result(result, ty)?;
         if matches!(expected, RECORD..=END_RECORD)
             && self.aggregates.get(&id).is_some_and(|a| a.output.is_some())
@@ -737,7 +732,7 @@ impl<'a, 's> Front<'a, 's> {
         let walker = self.instances.len();
         let caller = self
             .ssa
-            .walk(FunId::new(id), FunId::new(walker), &self.types);
+            .walk(FunId::new(id), FunId::new(walker), &mut self.types);
         if let Some(caller) = caller {
             self.instances.push(Instance {
                 state: STARTED | READY,
@@ -766,11 +761,6 @@ impl<'a, 's> Front<'a, 's> {
         self.finish_result(id, value)?;
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
-        }
-        for (&v, facts) in &self.lists {
-            if let Some(item) = facts.item {
-                self.ssa.list(v, item);
-            }
         }
         if self.ssa.suffixes && self.emitter.is_some() {
             self.walk(id);
