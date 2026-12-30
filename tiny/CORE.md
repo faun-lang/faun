@@ -734,6 +734,13 @@ one load. When building a block, the compiler reuses a scalar result if the
 function and its arguments are the same. It looks back up to 16 instructions,
 as it does for fields.
 
+In `if i >= xs.size() then 0 else at(xs, i)`, the caller has checked the
+index before entering the second arm. After copying `at`, the compiler
+[recognizes the same comparison](src/inline/guards.rs) there. It can
+follow short calculations on either side of the test, for example when
+`xs` and `i` come from fields of a record. Each arm has only one way in,
+so the compiler can jump straight to the read and leave out the fallback.
+
 In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
 and reads the result right away. After the copy, a read of a field from a record
 that the caller made becomes the value itself. If nothing else reads the record,

@@ -377,6 +377,19 @@ pub enum End {
     Jump(BlockId, Args),
 }
 
+impl End {
+    pub(crate) fn each_target(&mut self, mut visit: impl FnMut(&mut BlockId)) {
+        match self {
+            Self::Jump(to, _) => visit(to),
+            Self::Branch(_, yes, no) => {
+                visit(yes);
+                visit(no);
+            }
+            Self::Return(_) => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Inst {
     /// A record in declaration order.

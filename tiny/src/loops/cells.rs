@@ -183,18 +183,10 @@ fn rename_all(f: &mut Ssa, rename: impl Fn(Val) -> Val) {
 /// Point jumps past the block `last` as many blocks further.
 fn make_room(f: &mut Ssa, last: usize, count: usize) {
     for block in &mut f.blocks {
-        let shift = |to: &mut BlockId| {
+        block.end.each_target(|to| {
             if to.index() > last {
                 *to = BlockId::new(to.index() + count);
             }
-        };
-        match &mut block.end {
-            End::Branch(_, yes, no) => {
-                shift(yes);
-                shift(no);
-            }
-            End::Jump(to, _) => shift(to),
-            End::Return(_) => {}
-        }
+        });
     }
 }

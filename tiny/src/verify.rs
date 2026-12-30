@@ -186,6 +186,7 @@ impl Program {
         let open = |v: &Val| *v != Val::NONE && numerals(f.ty(*v));
         require!(!all.iter().any(open), "a list of numerals of any size");
         let mut starts = vec![None; f.blocks.len()];
+        let mut arms = vec![false; f.blocks.len()];
         starts[0] = Some(HashSet::new());
         for (i, b) in f.blocks.iter().enumerate() {
             let mut known = starts[i]
@@ -201,6 +202,12 @@ impl Program {
             let mut edge = |to: BlockId| -> Check {
                 let j = to.index();
                 require!(j != 0, "edge to entry block");
+                let branch = matches!(b.end, End::Branch(..));
+                require!(
+                    !arms[j] && (!branch || starts[j].is_none()),
+                    "two paths into a branch arm"
+                );
+                arms[j] = branch;
                 match &mut starts[j] {
                     None => starts[j] = Some(known.clone()),
                     Some(s) if j > i => s.retain(|v| known.contains(v)),
@@ -914,6 +921,43 @@ main!(h) -> h.exit!(U8.wrap(twice([4, 5, 6], h.args!().size())))";
         ops.iter().filter(|i| matches!(i, Inst::Read(..))).count(),
         1
     );
+}
+
+#[test]
+fn check_a_guarded_lookup_once() {
+    let text = "Cursor = {items: List(U32), current: Nat, fallback: U32}
+
+at : (List(U32), Nat) -> U32
+at(items, i) -> items.get(i).ok_or(0)
+
+read : Cursor -> U32
+read(c) if c.current >= c.items.size() then c.fallback
+read(c) -> at(c.items, c.current)
+
+main!(h) -> (
+  c = {items: [4, 5, 6], current: h.args!().size(), fallback: 7}
+  h.exit!(U8.wrap(read(c)))
+)";
+    for (index, checks) in [("c.current", 1), ("c.current + 1", 2)] {
+        let text = text.replace("at(c.items, c.current)", &format!("at(c.items, {index})"));
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        program.function(main).unwrap();
+        assert_eq!(
+            main.blocks
+                .iter()
+                .filter(|b| matches!(b.end, End::Branch(..)))
+                .count(),
+            checks
+        );
+        assert_eq!(
+            code(main)
+                .iter()
+                .filter(|i| matches!(i, Inst::Length(_)))
+                .count(),
+            checks
+        );
+    }
 }
 
 #[test]

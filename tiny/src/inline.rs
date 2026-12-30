@@ -10,6 +10,7 @@ use crate::{
     ssa::{Args, Block, BlockId, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
+mod guards;
 mod trees;
 mod unpack;
 use unpack::{Shapes, Source};
@@ -271,6 +272,9 @@ impl Functions {
         } else if !inlines {
             out.clear();
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
+            if out.guards() {
+                out.prune();
+            }
         }
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
@@ -397,7 +401,7 @@ impl Writer {
     fn finish(&mut self, results: Args) {
         self.ssa.blocks.last_mut().unwrap().end = End::Return(results);
         self.close();
-        if !self.records.is_empty() {
+        if self.guards() || !self.records.is_empty() {
             self.prune();
         }
     }
@@ -413,8 +417,14 @@ impl Writer {
             trim |= Self::mark_end(ssa, i, &mut self.read);
             let code = ssa.blocks[i].range();
             for (v, inst) in ssa.code[code].iter_mut().rev() {
-                if matches!(inst, Inst::Record(_) | Inst::Read(..) | Inst::Field(..))
-                    && !self.read[v.index()]
+                if matches!(
+                    inst,
+                    Inst::Record(_)
+                        | Inst::Read(..)
+                        | Inst::Field(..)
+                        | Inst::Length(_)
+                        | Inst::Binary(..)
+                ) && !self.read[v.index()]
                 {
                     *inst = Inst::Num(0);
                     ssa.repr[v.index()] = Repr::NUMERAL;
@@ -553,14 +563,9 @@ impl Writer {
     fn targets(&mut self, first: usize) {
         let starts = &self.starts[first..];
         for next in &starts[1..] {
-            match &mut self.ssa.blocks[next.index() - 1].end {
-                End::Jump(to, _) => *to = starts[to.index()],
-                End::Branch(_, yes, no) => {
-                    *yes = starts[yes.index()];
-                    *no = starts[no.index()];
-                }
-                End::Return(_) => {}
-            }
+            self.ssa.blocks[next.index() - 1]
+                .end
+                .each_target(|t| *t = starts[t.index()]);
         }
     }
 
