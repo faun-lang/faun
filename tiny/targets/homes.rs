@@ -30,6 +30,14 @@ const INNER: u32 = 6;
 const BANK: u8 = if Mask::BITS == 32 { 16 } else { 32 };
 
 impl Loc {
+    pub(super) const fn from_register(r: u8) -> Self {
+        if r < BANK {
+            Loc::Reg(r)
+        } else {
+            Loc::Double(r - BANK)
+        }
+    }
+
     pub(super) const fn register(self) -> Option<u8> {
         match self {
             Self::Reg(r) => Some(r),
@@ -311,11 +319,7 @@ impl Homes {
         } else {
             return self.spill(v);
         };
-        let loc = if r < BANK {
-            Loc::Reg(r)
-        } else {
-            Loc::Double(r - BANK)
-        };
+        let loc = Loc::from_register(r);
         self.set(v, loc);
         let written = self.written;
         self.occupy(loc);

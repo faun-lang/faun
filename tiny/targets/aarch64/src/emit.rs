@@ -73,8 +73,8 @@ pub(super) struct Code {
     /// Instructions, from the last to the first.
     pub(super) out: Vec<u32>,
     constants: Vec<usize>,
-    /// Entry position and registers changed of each function.
-    pub(super) functions: Vec<(u32, Mask)>,
+    /// Entry position, registers changed and incoming registers of each function.
+    pub(super) functions: Vec<(u32, Mask, Option<[u8; ARGS]>)>,
     /// The calls and jumps to a function that hadn't arrived.
     pub(super) calls: Vec<u32>,
     labels: Vec<usize>,

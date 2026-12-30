@@ -37,7 +37,7 @@ impl Code {
         }
         self.functions
             .get(target.0)
-            .map_or(WORDS | DOUBLES, |&(_, changed)| changed)
+            .map_or(WORDS | DOUBLES, |&(_, changed, _)| changed)
     }
 
     /// The registers that an instruction changes if it's a call, including those
@@ -62,7 +62,11 @@ impl Code {
             }
             _ => return 0,
         };
-        let arguments = REGS[..args.min(ARGS)].iter().fold(0, |all, r| all | 1 << r);
+        let registers = match self.functions.get(callee.0) {
+            Some((_, _, Some(rs))) if rs[0] != 0 => &rs[..],
+            _ => &REGS[..ARGS],
+        };
+        let arguments = registers.iter().take(args).fold(0, |all, r| all | 1 << r);
         self.changes(callee) | arguments
     }
 
@@ -97,14 +101,31 @@ impl Code {
             self.labels[index] = self.position();
             self.needs[index] = self.homes.live;
         }
-        for (i, p) in f.blocks[0].params().enumerate() {
-            self.queue(self.homes.loc(p), argument(i, self.homes.double(p)));
+        if let Some(registers) = self.incoming(f) {
+            self.functions[self.caller].2 = Some(registers);
+        } else {
+            for (i, p) in f.blocks[0].params().enumerate() {
+                self.queue(self.homes.loc(p), argument(i, self.homes.double(p)));
+            }
+            self.shuffle();
         }
-        self.shuffle();
         if self.frame {
             self.prologue();
         }
         true
+    }
+
+    /// Ask callers to put arguments directly in their homes. A call already
+    /// emitted, including a recursive one, has fixed the convention instead.
+    fn incoming(&self, f: &Ssa) -> Option<[u8; ARGS]> {
+        if self.caller == 0 || f.arity() > ARGS || self.functions[self.caller].2.is_some() {
+            return None;
+        }
+        let mut registers = [0; ARGS];
+        for (r, p) in registers.iter_mut().zip(f.blocks[0].params()) {
+            *r = self.homes.loc(p).register()?;
+        }
+        Some(registers)
     }
 
     /// The length of everything that writing a function adds to.

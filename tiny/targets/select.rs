@@ -30,10 +30,7 @@ impl Emitter for Code {
     fn function(&mut self, id: FunId, f: &Ssa) {
         let id = id.index();
         self.caller = id;
-        if self.functions.len() <= id {
-            self.functions
-                .resize(id + 1, (0, super::WORDS | super::DOUBLES));
-        }
+        self.reserve_function(id);
         if f.constant {
             self.constants.push(id);
         }
@@ -45,7 +42,8 @@ impl Emitter for Code {
             self.frame = true;
             self.body(f);
         }
-        self.functions[id] = (narrow(self.position()), self.homes.written);
+        self.functions[id].0 = narrow(self.position());
+        self.functions[id].1 = self.homes.written;
         self.last_drops();
         self.slow_paths();
     }
@@ -369,14 +367,30 @@ impl Code {
         self.call_with(v, routine.into(), &[a, b], [Some(takes.into()), None]);
     }
 
+    fn reserve_function(&mut self, id: usize) {
+        if self.functions.len() <= id {
+            self.functions
+                .resize(id + 1, (0, super::WORDS | super::DOUBLES, None));
+        }
+    }
+
+    fn parameter(&self, callee: Callee, i: usize, x: Val) -> Loc {
+        if let Some((_, _, Some(rs))) = self.functions.get(callee.0)
+            && i < ARGS
+            && rs[i] != 0
+        {
+            return Loc::from_register(rs[i]);
+        }
+        argument(i, callee.routine().is_none() && self.homes.double(x))
+    }
+
     /// The registers to save around a call. Moving an argument into place changes
     /// a register too, unless the argument already lives there.
     fn around(&mut self, callee: Callee, args: &[Val], constants: Constants) -> Mask {
         let own = callee.0 == self.caller;
         let mut changed = if own { 0 } else { self.changes(callee) };
-        let native = callee.routine().is_none();
         for (i, &x) in args.iter().enumerate().take(ARGS) {
-            let to = argument(i, native && self.homes.double(x));
+            let to = self.parameter(callee, i, x);
             if self.homes.loc(x) != to {
                 changed |= to.register().map_or(0, |r| 1 << r);
             }
@@ -393,13 +407,13 @@ impl Code {
         for (i, n) in constants.into_iter().flatten().enumerate() {
             self.copy(argument(args.len() + i, false), Loc::Num(n.into()));
         }
-        let native = callee.routine().is_none();
-        self.pass(args, native);
-    }
-
-    fn pass(&mut self, args: &[Val], native: bool) {
+        if callee.routine().is_none() {
+            self.reserve_function(callee.0);
+            // Zero (the result register) stands for the usual argument register.
+            self.functions[callee.0].2.get_or_insert([0; ARGS]);
+        }
         for (i, &x) in args.iter().enumerate() {
-            let to = argument(i, native && self.homes.double(x));
+            let to = self.parameter(callee, i, x);
             let from = self.homes.read(x, to.register().unwrap_or(0));
             self.queue(to, from);
         }

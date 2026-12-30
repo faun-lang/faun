@@ -73,8 +73,8 @@ pub(crate) struct Code {
     helpers: &'static [Helper],
     out: Image,
     constants: Vec<usize>,
-    /// Entry position and registers changed of each function.
-    functions: Vec<(u32, Mask)>,
+    /// Entry position, registers changed and incoming registers of each function.
+    functions: Vec<(u32, Mask, Option<[u8; ARGS]>)>,
     calls: Vec<u32>,
     labels: Vec<usize>,
     /// The registers that each block reads before it writes them.

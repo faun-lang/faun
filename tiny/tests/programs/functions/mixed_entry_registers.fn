@@ -1,0 +1,26 @@
+# Each half of the cycle is called from outside it too.
+# run: 0, 1, 2, 7
+left : (Nat, F64, Nat, F64) -> F64
+left(n, x, k, y) ->
+  if n == 0 then x - y + F64.round_of_nat(k)
+  else right(y, k + 1, x + 0.5, n - 1)
+
+right : (F64, Nat, F64, Nat) -> F64
+right(x, k, y, n) ->
+  if n == 0 then 2.0 * x + y - F64.round_of_nat(k)
+  else left(n - 1, x - 0.25, k * 2, y)
+
+drive : (Nat, Nat, F64, F64) -> F64
+drive(n, k, x, y) -> (
+  a = left(n, x, k, y)
+  b = right(a, k, y, n)
+  c = left(n, b, k, x)
+  a + b - c
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = drive(n, 3, 2.0, 7.0)
+  b = drive(n, 5, a, 1.5)
+  "${a.to_fixed(2)} ${b.to_fixed(2)}"
+))
