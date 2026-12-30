@@ -47,10 +47,6 @@ fn family(repr: Repr) -> u64 {
     1u64.wrapping_shl(if t == TEXT { BYTES } else { t })
 }
 
-fn returns(ssa: &Ssa, end: End, v: Val) -> bool {
-    matches!(end, End::Jump(_, a) | End::Return(a) if ssa.args(a).first() == Some(&v))
-}
-
 pub(crate) fn pointers(ssa: &Ssa, v: Val) -> bool {
     let t = ssa.repr[v.index()].ty();
     item(payload(t).unwrap_or(t)).is_some_and(managed)
@@ -235,15 +231,6 @@ impl Program {
             pin(ssa);
         }
         self.bound(id, ssa, small);
-        let borrowed = &self.borrowed;
-        self.loans.find(ssa, |inst, i| match inst {
-            Inst::Call(f, _) => {
-                let mask = borrowed.get(f.index()).copied().flatten().unwrap_or(0);
-                mask & Val::new(i).bit() != 0
-            }
-            Inst::Host(op, _) => !takes(op, i),
-            _ => false,
-        });
         if ssa.repr.iter().copied().any(Repr::counted) {
             self.borrow_parameters(id, ssa);
         }
@@ -285,10 +272,10 @@ impl Program {
     /// Choose the parameters that this function borrows, unless a caller has
     /// already transferred its arguments.
     fn borrow_parameters(&mut self, id: usize, ssa: &mut Ssa) {
+        let (reader, mut mask) = self.loans.find(id, ssa, &self.borrowed);
         if self.mask(id).is_some() || ssa.arity() > 64 {
             return;
         }
-        let (reader, mut mask) = self.reads(id, ssa);
         let params = ssa.blocks[0].params();
         if reader {
             // It borrows every list and record, and only counts numbers.
@@ -296,11 +283,6 @@ impl Program {
             for repr in ssa.repr.iter_mut().filter(|r| r.pointer()) {
                 *repr = repr.borrowed();
             }
-        } else if params
-            .clone()
-            .any(|p| mask & p.bit() != 0 && counts(ssa, p))
-        {
-            mask &= Self::late(id, ssa);
         }
         // In grow(a, a), a read of the first list can finish before the
         // second grows. Borrowing the first would force a copy each time.
@@ -321,73 +303,6 @@ impl Program {
             }
         }
         self.borrowed[id] = Some(mask);
-    }
-
-    // The values that a function reads after its last allocation. It takes the
-    // others, so that it can free them first. A recursive function borrows
-    // everything instead of counting on each call.
-    fn late(id: usize, ssa: &Ssa) -> u64 {
-        let mut late = 0;
-        let mut allocated = false;
-        for block in ssa.blocks.iter().rev() {
-            for &(v, inst) in ssa.code[block.range()].iter().rev() {
-                if matches!(inst, Inst::Call(f, _) if f.index() == id) {
-                    return u64::MAX;
-                }
-                if !allocated {
-                    inst.inputs(&ssa.operands, |x| late |= x.bit());
-                    allocated = matches!(inst, Inst::Call(..) | Inst::Host(..)) && owns(ssa, v);
-                }
-            }
-        }
-        if allocated { late } else { u64::MAX }
-    }
-
-    // A reader can borrow projections and joins too. In a mixed function
-    // those still need their owner, so exclude the source from the mask.
-    fn reads(&self, id: usize, ssa: &Ssa) -> (bool, u64) {
-        let mut reader = true;
-        let mut mask = u64::MAX;
-        for block in &ssa.blocks {
-            if let End::Return(a) | End::Jump(_, a) = block.end {
-                for &x in ssa.args(a) {
-                    mask &= !x.bit();
-                    reader &= !matches!(block.end, End::Return(_)) || !owns(ssa, x);
-                }
-            }
-            for &(v, inst) in &ssa.code[block.range()] {
-                match inst {
-                    Inst::Call(f, a) => {
-                        let recurse = f.index() == id;
-                        let known = self.borrowed.get(f.index()).copied().flatten().unwrap_or(0);
-                        // A tail call to an unfinished callee can close a cycle.
-                        // Releasing an argument afterwards would lose its tail jump.
-                        if !recurse && known == 0 && returns(ssa, block.end, v) {
-                            return (false, 0);
-                        }
-                        reader &= recurse || !owns(ssa, v);
-                        for (i, &x) in ssa.args(a).iter().enumerate() {
-                            let p = Val::new(i);
-                            if recurse && p != x {
-                                mask &= !(x.bit() | p.bit());
-                            } else if !recurse && known & p.bit() == 0 {
-                                mask &= !x.bit();
-                                reader &= !owns(ssa, x);
-                            }
-                        }
-                    }
-                    Inst::Field(x, _) | Inst::Read(x, ..) if owns(ssa, v) => mask &= !x.bit(),
-                    Inst::Result(_) => reader &= !owns(ssa, v),
-                    Inst::Host(..) if !owns(ssa, v) => (),
-                    Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
-                        reader = false;
-                        inst.inputs(&ssa.operands, |x| mask &= !x.bit());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        (reader, mask)
     }
 
     /// Find where the values of a function come from. A number in a record or a
@@ -565,20 +480,6 @@ impl Program {
             }
         }
         self.first[1 - a].push(Inst::Effect(Host::Drop, x));
-    }
-
-    fn call(&mut self, ssa: &Ssa, j: usize, after: usize, id: usize, args: Args) {
-        let mask = *self.mask(id).get_or_insert(0);
-        // A call can borrow and take the same value. Keep the borrow live
-        // while transferring ownership, and put releases after every result.
-        for takes in [false, true] {
-            for (i, arg) in args.range().enumerate() {
-                if (mask & Val::new(i).bit() == 0) == takes {
-                    let at = if takes { j } else { after - 1 };
-                    self.use_value(ssa, ssa.operands[arg], at, takes);
-                }
-            }
-        }
     }
 
     fn block(&mut self, ssa: &mut Ssa, i: usize) {
@@ -909,8 +810,11 @@ impl Program {
                 self.use_value(ssa, x, j, true);
             }
             Inst::Record(args) => self.give_all(ssa, j, args),
-            Inst::Call(f, args) => self.call(ssa, j, after, f.index(), args),
-            Inst::Host(op, args) => self.host(ssa, j, v, op, args),
+            Inst::Call(f, args) => {
+                let taken = !*self.mask(f.index()).get_or_insert(0);
+                self.call(ssa, j, after, args, taken);
+            }
+            Inst::Host(op, args) => self.call(ssa, j, j + 1, args, takes(op)),
             Inst::Length(x) | Inst::MoveItem(x, _) => {
                 self.use_value(ssa, x, j, false);
             }
@@ -925,44 +829,33 @@ impl Program {
         }
     }
 
-    fn host(&mut self, ssa: &Ssa, j: usize, v: Val, op: Host, args: Args) {
-        match (op, ssa.args(args)) {
-            (Host::SetWord, &[list, at, value]) => {
-                self.use_value(ssa, at, j, false);
-                self.use_value(ssa, value, j, true);
-                if self.use_value(ssa, list, j, true) && pointers(ssa, v) {
-                    self.live.slot = Some((list, at));
-                }
+    fn call(&mut self, ssa: &Ssa, j: usize, after: usize, args: Args, taken: u64) {
+        use Host::{Arguments, Array, Private, SplitText};
+        let args = ssa.args(args);
+        let (v, inst) = ssa.code[j];
+        // A call can borrow and take the same value. Keep the borrow live
+        // while transferring ownership, and put releases after every result.
+        for (i, &x) in args.iter().enumerate() {
+            if taken & Val::new(i).bit() == 0 {
+                self.use_value(ssa, x, after - 1, false);
             }
-            (
-                Host::Cons
-                | Host::Swap
-                | Host::Append
-                | Host::Suffix
-                | Host::Sublist
-                | Host::Private
-                | Host::Concat
-                | Host::SystemRead,
-                &[list, ref rest @ ..],
-            ) => {
-                for &x in rest {
-                    self.use_value(ssa, x, j, false);
-                }
-                if op == Host::Private && pointers(ssa, v) {
-                    self.effect(j + 1, Host::Manage, v);
-                }
-                self.use_value(ssa, list, j, true);
+        }
+        if matches!(inst, Inst::Host(Private | Array | SplitText | Arguments, _))
+            && pointers(ssa, v)
+        {
+            self.effect(j + 1, Host::Manage, v);
+        }
+        // In set(xs, i, x) take x before xs. If xs dies here, a read of
+        // the same slot can move the old item out.
+        if let Inst::Host(Host::SetWord, _) = inst {
+            self.use_value(ssa, args[2], j, true);
+            if self.use_value(ssa, args[0], j, true) && pointers(ssa, v) {
+                self.live.slot = Some((args[0], args[1]));
             }
-            (Host::Leave, &[_, value]) => {
-                self.use_value(ssa, value, j, true);
-            }
-            (_, args) => {
-                for &x in args {
-                    self.use_value(ssa, x, j, false);
-                }
-                if matches!(op, Host::Array | Host::SplitText | Host::Arguments) && pointers(ssa, v)
-                {
-                    self.effect(j + 1, Host::Manage, v);
+        } else if taken != 0 {
+            for (i, &x) in args.iter().enumerate() {
+                if taken & Val::new(i).bit() != 0 {
+                    self.use_value(ssa, x, j, true);
                 }
             }
         }

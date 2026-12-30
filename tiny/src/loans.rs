@@ -6,10 +6,10 @@ use crate::{
     ssa::{End, Host, Inst, Ssa, Val, narrow, wide},
 };
 
-/// Whether a routine takes this argument. It only reads the others.
-pub(crate) const fn takes(op: Host, argument: usize) -> bool {
+/// The arguments a routine takes. It only reads the others.
+pub(crate) const fn takes(op: Host) -> u64 {
     match op {
-        Host::SetWord => argument != 1,
+        Host::SetWord => 0b101,
         Host::Cons
         | Host::Swap
         | Host::Append
@@ -17,9 +17,9 @@ pub(crate) const fn takes(op: Host, argument: usize) -> bool {
         | Host::Sublist
         | Host::Private
         | Host::Concat
-        | Host::SystemRead => argument == 0,
-        Host::Leave => argument == 1,
-        _ => false,
+        | Host::SystemRead => 1,
+        Host::Leave => 0b10,
+        _ => 0,
     }
 }
 
@@ -33,6 +33,7 @@ struct Uses {
     block: u32,
     /// Whether something takes a field or an item of it.
     opened: bool,
+    loan: Loan,
 }
 
 /// The value that keeps a borrowed one alive, and the fields that it needs.
@@ -59,49 +60,89 @@ enum Loan {
 #[derive(Default)]
 pub(crate) struct Loans {
     uses: Vec<Uses>,
-    owners: Vec<Loan>,
     /// The first block that leads to each block after the first.
     sources: Vec<usize>,
 }
 
 impl Loans {
     pub(crate) fn owner(&self, v: Val) -> Option<Owner> {
-        match *self.owners.get(v.index())? {
+        match self.uses.get(v.index())?.loan {
             Loan::From(owner) if owner != NOBODY => Some(owner),
             _ => None,
         }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.owners.clear();
+        self.uses.clear();
     }
 
-    /// Mark the values that `ssa` can borrow. `borrows` says whether a call
-    /// only reads an argument.
-    pub(crate) fn find(&mut self, ssa: &mut Ssa, borrows: impl Fn(Inst, usize) -> bool) {
-        self.owners.clear();
+    /// Resolve loans and choose which arguments the caller can keep.
+    pub(crate) fn find(
+        &mut self,
+        id: usize,
+        ssa: &mut Ssa,
+        borrowed: &[Option<u64>],
+    ) -> (bool, u64) {
+        self.prepare(ssa, borrowed);
+        let mut reads = Reads {
+            reader: true,
+            mask: u64::MAX,
+            late: Some(u64::MAX),
+        };
+        for i in 0..ssa.blocks.len() {
+            if !self.uses.is_empty() {
+                self.parameters(ssa, i);
+            }
+            let end = ssa.blocks[i].end;
+            for j in ssa.blocks[i].range() {
+                let (v, inst) = ssa.code[j];
+                match inst {
+                    Inst::Read(x, ..) => self.lend(ssa, v, x, u64::MAX),
+                    Inst::Field(x, k) => {
+                        self.lend(ssa, v, x, 1u64.checked_shl(k).unwrap_or(u64::MAX));
+                    }
+                    _ => {}
+                }
+                reads.instruction(ssa, id, borrowed, end, v, inst);
+            }
+            if let End::Return(args) | End::Jump(_, args) = end {
+                for &x in ssa.args(args) {
+                    reads.mask &= !x.bit();
+                    reads.reader &= !matches!(end, End::Return(_)) || !counts(ssa, x);
+                }
+            }
+            if let End::Jump(to, args) = end
+                && to.index() > i
+                && !self.uses.is_empty()
+            {
+                for (p, &x) in ssa.blocks[to.index()].params().zip(ssa.args(args)) {
+                    self.join(ssa, p, x);
+                }
+            }
+        }
+        reads.finish(ssa)
+    }
+
+    fn prepare(&mut self, ssa: &Ssa, borrowed: &[Option<u64>]) {
+        self.uses.clear();
         let source = |&(v, inst): &(Val, Inst)| {
             matches!(inst, Inst::Read(..) | Inst::Field(..)) && counts(ssa, v)
         };
         if !ssa.code.iter().any(source) {
             return;
         }
-        self.owners.resize(ssa.repr.len(), Loan::Unseen);
-        self.uses.clear();
         let unused = Uses {
             taken: usize::MAX,
             last: 0,
             opened: false,
+            loan: Loan::Unseen,
             block: 0,
         };
         self.uses.resize(ssa.repr.len(), unused);
         self.sources.clear();
         self.sources.resize(ssa.blocks.len(), 0);
         for i in (0..ssa.blocks.len()).rev() {
-            self.uses(ssa, i, &borrows);
-        }
-        for i in 0..ssa.blocks.len() {
-            self.lend(ssa, i);
+            self.uses(ssa, i, borrowed);
         }
     }
 
@@ -117,7 +158,7 @@ impl Loans {
 
     /// Go through a block backwards. Each instruction has an even place and the
     /// end of a block an odd one.
-    fn uses(&mut self, ssa: &Ssa, i: usize, borrows: &impl Fn(Inst, usize) -> bool) {
+    fn uses(&mut self, ssa: &Ssa, i: usize, borrowed: &[Option<u64>]) {
         let block = &ssa.blocks[i];
         let end = 2 * wide(block.code.end) + 1;
         match block.end {
@@ -130,6 +171,9 @@ impl Loans {
         }
         for j in block.range().rev() {
             let (v, inst) = ssa.code[j];
+            if v != Val::NONE {
+                self.uses[v.index()].block = narrow(i);
+            }
             let at = 2 * j + 2;
             match inst {
                 Inst::Record(args) => ssa.args(args).iter().for_each(|&x| self.take(x, at)),
@@ -137,19 +181,24 @@ impl Loans {
                     self.read(to, at);
                     self.take(x, at);
                 }
-                Inst::Call(_, args) | Inst::Host(_, args) => {
-                    for (i, &x) in ssa.args(args).iter().enumerate() {
-                        if borrows(inst, i) {
-                            self.read(x, at);
-                        } else {
-                            self.take(x, at);
-                        }
-                    }
+                Inst::Call(f, args) => {
+                    self.arguments(ssa.args(args), at, !known(borrowed, f.index()));
                 }
+                Inst::Host(op, args) => self.arguments(ssa.args(args), at, takes(op)),
                 Inst::Read(base, ..) | Inst::Field(base, _) if counts(ssa, v) => {
                     self.projection(ssa, v, base, at, matches!(inst, Inst::Field(..)));
                 }
                 _ => inst.inputs(&ssa.operands, |x| self.read(x, at)),
+            }
+        }
+    }
+
+    fn arguments(&mut self, args: &[Val], at: usize, taken: u64) {
+        for (i, &x) in args.iter().enumerate() {
+            if taken & Val::new(i).bit() == 0 {
+                self.read(x, at);
+            } else {
+                self.take(x, at);
             }
         }
     }
@@ -192,7 +241,7 @@ impl Loans {
     fn parameters(&mut self, ssa: &mut Ssa, i: usize) {
         for p in ssa.blocks[i].params() {
             self.uses[p.index()].block = narrow(i);
-            if let Loan::From(owner) = self.owners[p.index()]
+            if let Loan::From(owner) = self.uses[p.index()].loan
                 && counts(ssa, p)
                 && self.uses[p.index()].taken == usize::MAX
                 && (owner == NOBODY
@@ -200,48 +249,30 @@ impl Loans {
             {
                 ssa.repr[p.index()] = ssa.repr[p.index()].borrowed();
             } else {
-                self.owners[p.index()] = Loan::Unseen;
+                self.uses[p.index()].loan = Loan::Unseen;
             }
         }
     }
 
-    /// Go through a block forwards and find an owner for what can borrow.
-    fn lend(&mut self, ssa: &mut Ssa, i: usize) {
-        self.parameters(ssa, i);
-        for j in ssa.blocks[i].range() {
-            let (v, inst) = ssa.code[j];
-            if v == Val::NONE {
-                continue;
-            }
-            self.uses[v.index()].block = narrow(i);
-            let (base, fields) = match inst {
-                Inst::Read(base, ..) => (base, u64::MAX),
-                Inst::Field(base, k) => (base, 1u64.checked_shl(k).unwrap_or(u64::MAX)),
-                _ => continue,
-            };
-            if counts(ssa, v) && self.uses[v.index()].taken == usize::MAX {
-                let own = Owner {
+    fn lend(&mut self, ssa: &mut Ssa, v: Val, base: Val, fields: u64) {
+        if counts(ssa, v) && self.uses[v.index()].taken == usize::MAX {
+            let own = if counts(ssa, base) {
+                Owner {
                     value: base,
                     fields,
-                };
-                let own = if counts(ssa, base) { own } else { NOBODY };
-                self.owners[v.index()] = Loan::From(self.owner(base).unwrap_or(own));
-                ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
-            }
-        }
-        if let End::Jump(to, args) = ssa.blocks[i].end
-            && to.index() > i
-        {
-            for (p, &x) in ssa.blocks[to.index()].params().zip(ssa.args(args)) {
-                self.join(ssa, p, x);
-            }
+                }
+            } else {
+                NOBODY
+            };
+            self.uses[v.index()].loan = Loan::From(self.owner(base).unwrap_or(own));
+            ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
         }
     }
 
     /// Note that a jump gives `x` to the block parameter `p`.
     fn join(&mut self, ssa: &Ssa, p: Val, x: Val) {
         let owner = self.owner(x).unwrap_or(NOBODY);
-        let join = &mut self.owners[p.index()];
+        let join = &mut self.uses[p.index()].loan;
         *join = match *join {
             _ if counts(ssa, x) => Loan::Mixed,
             Loan::Unseen | Loan::From(NOBODY) => Loan::From(owner),
@@ -257,5 +288,99 @@ impl Loans {
     /// from before `a` leads past it.
     fn dominates(&self, a: usize, b: usize) -> bool {
         a <= b && self.sources[a..b].iter().all(|&from| from >= a)
+    }
+}
+
+fn returns(ssa: &Ssa, end: End, v: Val) -> bool {
+    matches!(end, End::Jump(_, a) | End::Return(a) if ssa.args(a).first() == Some(&v))
+}
+
+fn known(borrowed: &[Option<u64>], id: usize) -> u64 {
+    borrowed.get(id).copied().flatten().unwrap_or(0)
+}
+
+/// A reader can borrow every list and record, including projections and joins.
+/// Other functions can borrow individual parameters in `mask`.
+struct Reads {
+    reader: bool,
+    mask: u64,
+    late: Option<u64>,
+}
+
+impl Reads {
+    fn instruction(
+        &mut self,
+        ssa: &Ssa,
+        id: usize,
+        borrowed: &[Option<u64>],
+        end: End,
+        v: Val,
+        inst: Inst,
+    ) {
+        self.allocation(ssa, v, inst);
+        match inst {
+            Inst::Call(f, a) if f.index() == id => {
+                self.late = None;
+                for (i, &x) in ssa.args(a).iter().enumerate() {
+                    let p = Val::new(i);
+                    if p != x {
+                        self.mask &= !(x.bit() | p.bit());
+                    }
+                }
+            }
+            Inst::Call(f, a) => {
+                let mask = known(borrowed, f.index());
+                // Releasing an argument after a tail call to an unfinished
+                // callee could break a cycle of tail jumps.
+                if mask == 0 && returns(ssa, end, v) {
+                    self.reader = false;
+                    self.mask = 0;
+                }
+                self.reader &= !counts(ssa, v);
+                for (i, &x) in ssa.args(a).iter().enumerate() {
+                    if mask & Val::new(i).bit() == 0 {
+                        self.mask &= !x.bit();
+                        self.reader &= !counts(ssa, x);
+                    }
+                }
+            }
+            Inst::Field(x, _) | Inst::Read(x, ..) if counts(ssa, v) => self.mask &= !x.bit(),
+            Inst::Result(_) => self.reader &= !counts(ssa, v),
+            Inst::Host(..) if !counts(ssa, v) => (),
+            Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
+                self.reader = false;
+                inst.inputs(&ssa.operands, |x| self.mask &= !x.bit());
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self, ssa: &Ssa) -> (bool, u64) {
+        let mut mask = self.mask;
+        // A zero mask also marks a potential cycle of tail calls. Leave
+        // the high bits alone if there are no loans to shorten.
+        if !self.reader
+            && let Some(late) = self.late
+            && late != u64::MAX
+            && ssa.blocks[0]
+                .params()
+                .any(|p| mask & p.bit() != 0 && crate::share::counts(ssa, p))
+        {
+            mask &= late;
+        }
+        (self.reader, mask)
+    }
+
+    fn allocation(&mut self, ssa: &Ssa, v: Val, inst: Inst) {
+        // Take arguments we finish with before the last allocation, to free
+        // them first. For recursion, avoid counting on each call instead.
+        if let Some(late) = &mut self.late {
+            if matches!(inst, Inst::Call(..) | Inst::Host(..)) && counts(ssa, v) {
+                *late = 0;
+            }
+            if *late != u64::MAX {
+                inst.inputs(&ssa.operands, |x| *late |= x.bit());
+            }
+        }
     }
 }

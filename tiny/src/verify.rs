@@ -727,6 +727,22 @@ main!(h) -> h.exit!(U8.wrap(size([{items: [1, 2]}])))",
 }
 
 #[test]
+fn release_an_input_before_allocating_and_borrow_one_read_later() {
+    let text = "grow : (List(U8), List(Nat), List(U16)) -> Nat
+grow(xs, ys, zs) -> (
+  n = xs.size()
+  fresh = ys.append(n)
+  fresh.sum() + zs.size()
+)
+main!(h) -> h.exit!(U8.wrap(grow([1], [2], [3])))";
+    let program = build("main.fn", text).unwrap();
+    let grow = &program.functions[&1];
+    program.function(grow).unwrap();
+    assert!(!grow.repr[0].is_borrowed());
+    assert!(grow.repr[2].is_borrowed());
+}
+
+#[test]
 fn borrow_only_inputs_that_cannot_alias_an_update() {
     for (item, borrow) in [("U8", true), ("Nat", false)] {
         let text = format!(
