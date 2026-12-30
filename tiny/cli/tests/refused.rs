@@ -10,12 +10,8 @@ use std::{
 
 const THREADS: usize = 4;
 
-/// The programs that still compile. One declares a type without values but never uses
-/// it, and only the hash of a dependency is wrong in the other.
-const ACCEPTED: [&str; 2] = [
-    "a_type_no_value_can_be_built_of",
-    "a_url_dependency_names_its_bundle_by_hash",
-];
+/// The compiler doesn't check the hash of a dependency yet.
+const ACCEPTED: [&str; 1] = ["a_url_dependency_names_its_bundle_by_hash"];
 
 /// The name and the file of each program that has a `main!`.
 fn cases(folder: &Path) -> Vec<(String, PathBuf)> {

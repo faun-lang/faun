@@ -288,3 +288,12 @@ Point : {x: Nat, y: Nat}.(
 
 x_of(v) -> v.x
 main!(h) -> h.exit!(U8.wrap(x_of(Point.of(1, 2))))
+
+# error: type Loop has no values at main.fn:1:1
+Loop : [Next(Loop)]
+main!(h) -> h.exit!(0)
+
+# error: type A has no values at main.fn:1:1
+A : {b: B}
+B : [Left(A), Right((Nat, A))]
+main!(h) -> h.exit!(0)

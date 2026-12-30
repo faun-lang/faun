@@ -1,5 +1,6 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
 
+mod construct;
 pub(crate) mod literal;
 mod signature;
 
@@ -1376,12 +1377,13 @@ impl<'a> Index<'a> {
         self.declare_types(tokens, &skip)?;
         let mut cursor = 0;
         let mut result = Ok(());
+        let mut types = construct::Types::default();
         let callbacks = source.contains('|') || source.contains('.');
         let mut visit = |m: &Module| {
             if result.is_err() {
                 return;
             }
-            result = self.add(m, &mut cursor);
+            result = self.add(m, &mut cursor, &mut types);
             if callbacks {
                 for (span, n) in m.tree.lambdas() {
                     let Ok(arity) = u16::try_from(n) else {
@@ -1403,6 +1405,7 @@ impl<'a> Index<'a> {
                 .map_err(|errors| self.syntax(errors))?;
         }
         result?;
+        types.check(self)?;
         self.add_callbacks(lambdas);
         Ok(())
     }
@@ -1446,7 +1449,12 @@ impl<'a> Index<'a> {
         self.callback(m.start)
     }
 
-    fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), Diagnostic> {
+    fn add(
+        &mut self,
+        module: &Module,
+        cursor: &mut usize,
+        types: &mut construct::Types<'a>,
+    ) -> Result<(), Diagnostic> {
         let tree = &module.tree;
         let functions = module.items.iter().filter_map(|item| match item {
             Item::Alias(a) if a.params.is_empty() && is_function(&tree[a.ty]) => {
@@ -1484,6 +1492,7 @@ impl<'a> Index<'a> {
                 Item::Data(d) => self.add_data(&mut batch, cursor, *d)?,
                 _ => (),
             }
+            types.add(self.source, tree, item);
             continues = false;
         }
         Ok(())
