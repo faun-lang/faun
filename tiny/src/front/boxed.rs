@@ -12,9 +12,9 @@ use crate::{
     },
     index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
-    standard::TAGS,
+    standard::{TAGS, ty},
 };
-use faun_syntax::lex::Kind::{CallParen, Dot, Ident, RParen, TypeIdent};
+use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBracket, RBracket, RParen, TypeIdent};
 
 /// The place of an error that the library names, and whether reading the input can
 /// return it.
@@ -324,10 +324,59 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    /// An expression where a value of type `expected` belongs. A written result or list
+    /// starts from that type, and so does what it holds.
+    #[inline]
+    pub(super) fn written(&mut self, expected: Option<Ty>, next: u16) -> Option<Value> {
+        if let Some(expected) = expected
+            && matches!(self.kind(), TypeIdent | LBracket)
+        {
+            return self.written_as(expected, next);
+        }
+        self.expr(next)
+    }
+
+    #[inline(never)]
+    fn written_as(&mut self, expected: Ty, next: u16) -> Option<Value> {
+        let f = &self.frame;
+        let tokens = &f.tokens[f.at..];
+        let tag = tokens[0].text(f.file.source);
+        let result = matches!(tag, ty::OK | ty::ERROR);
+        // A method call or an operator would give the value another type.
+        let inner = &tokens[usize::from(result)..];
+        let whole = (result || tokens[0].kind == LBracket)
+            && super::pairs::closing(inner)
+                .is_some_and(|end| matches!(inner[end + 1].kind, Comma | RParen | RBracket));
+        if !whole {
+            return self.expr(next);
+        }
+        self.frame.at += 1;
+        if result {
+            return self.result_as(tag == ty::OK, expected, next);
+        }
+        let item = self.item_of(expected);
+        let list = self.list_items(item, next)?;
+        self.eat(RBracket)?;
+        Some(list)
+    }
+
+    /// What the items of a list are, without the tuple around each result.
+    pub(super) fn item_of(&mut self, list: Ty) -> Option<Ty> {
+        let item = super::loops::item(self.types.root(list))?;
+        if self.width(item) == Some(1) {
+            return self.types.given(item, 0);
+        }
+        Some(item)
+    }
+
     /// `Ok(value)` or `Error(error)`, after its name.
     pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
-        self.eat(CallParen)?;
         let expected = self.return_type();
+        self.result_as(ok, expected, next)
+    }
+
+    fn result_as(&mut self, ok: bool, expected: Ty, next: u16) -> Option<Value> {
+        self.eat(CallParen)?;
         let wanted = self.wanted(expected);
         if !ok {
             let error = self.written_error(next)?;
@@ -340,7 +389,8 @@ impl<'a> Front<'a, '_> {
             let error = self.succeed(error, wanted.map_or(FAILED, |w| w.1))?;
             return self.half(error, false);
         }
-        let value = self.expr(next)?;
+        let payload = self.payload(wanted.map_or(expected, |w| w.0));
+        let value = self.written(payload, next)?;
         self.end_args()?;
         if let Some((a, b)) = wanted {
             let value = self.boxed(value)?;
@@ -985,7 +1035,7 @@ impl Front<'_, '_> {
 
     fn result_operation(&mut self, value: Value, next: u16) -> Option<Value> {
         use crate::standard::Op;
-        let op = self.method(crate::standard::ty::RESULT)?;
+        let op = self.method(ty::RESULT)?;
         let (value, error) = self.halves(value)?;
         let (v, t) = self.boxed(value)?;
         let t = self.decide(t)?;

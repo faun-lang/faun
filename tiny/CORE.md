@@ -433,6 +433,12 @@ An error that carries a value makes the result a pair of two results, one for
 the value and one for the error. The half that is absent is -1. The error can
 be any value, such as `Str` or a data type.
 
+A type that the program already gives decides what is written there. An `Ok(…)`,
+`Error(…)` or list starts from the type of the parameter, the other items of its
+list or the list before it, and passes that type on to the values inside. So
+`f(Ok(200))` can pass a `U8`, and `[Ok(3), Error("no")]` stores both items alike.
+See [expected_types.fn](tests/programs/results/expected_types.fn).
+
 For `Problem = [Late(Nat), Early]`, the index checks how the package uses
 `Problem` and `Late`. With only `Result(Nat, Problem)` and
 `then Error(Late(n))`, the program can store a number for `Late`. A pattern

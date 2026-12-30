@@ -443,7 +443,7 @@ impl Front<'_, '_> {
     fn sublist(&mut self, xs: Value, op: Op, next: u16) -> Option<Value> {
         let (v, t) = self.materialize(xs);
         if op == Concat {
-            let other = self.expr(next)?;
+            let other = self.written(Some(t), next)?;
             let other = self.materialize(other);
             let list = self.concat((v, t), other)?;
             self.end_args()?;
@@ -505,7 +505,8 @@ impl Front<'_, '_> {
 
     /// An expression for an item of a list.
     fn item_value(&mut self, (v, t): Value, next: u16) -> Option<Value> {
-        let mut x = self.expr(next)?;
+        let expected = self.item_of(t);
+        let mut x = self.written(expected, next)?;
         if x.1 == FAILED && t != EMPTY {
             let ty = self.item(v, t)?;
             x = self.like(x, ty)?;
