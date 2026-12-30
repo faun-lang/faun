@@ -9,3 +9,44 @@ import faun.host {Host}
 finish! : Host => []
 finish!(h) -> h.exit!(10)
 main!(h) -> finish!(other)
+
+# error: effect in a pure callback at main.fn:7:22
+import faun.host {Host}
+
+say! : (Host, Str) => {}
+say!(h, s) -> h.println!(s)
+
+main!(h) -> (
+  _ = [1, 2].map(|x| say!(h, "${x}"))
+  h.exit!(0)
+)
+
+# error: invalid or unsupported expression at main.fn:7:8
+import faun.host {Host}
+
+say! : (Host, Str) => {}
+say!(h, s) -> h.println!(s)
+
+main!(h) -> (
+  say!("a", "b")
+  h.exit!(0)
+)
+
+# error: invalid or unsupported expression at main.fn:6:13
+import faun.host {Host}
+
+say! : (Host, Str) => {}
+say!(h, s) -> h.println!(s)
+
+main!(h) -> say!(h, "a")
+
+# error: invalid or unsupported expression at main.fn:7:18
+import faun.host {Host}
+
+code! : (Host, U8) => U8
+code!(_, x) -> x
+
+main!(h) -> (
+  if True return code!(h, 1)
+  h.exit!(0)
+)

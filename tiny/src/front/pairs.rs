@@ -176,7 +176,9 @@ impl Front<'_, '_> {
     /// Store an argument in the way that the callee reads it.
     fn sent(&mut self, v: Value, def: DefId, i: usize) -> Option<Value> {
         let t = self.types.root(v.1);
-        if !spread(t) && t != FAILED && self.width(t).is_none() {
+        // `Ok(3)` doesn't say how the callee stores an error.
+        if !spread(t) && t != FAILED && self.width(t).is_none() && !self.attempts.sure.contains(&v)
+        {
             return Some(v);
         }
         let (file, d) = self.definition(def);
@@ -384,9 +386,13 @@ impl Front<'_, '_> {
     // Check the call but discard it before ownership counts its tree arguments.
     // An earlier binding can also name the last call, as in x = f(y), _ = x.
     fn discard_call(&mut self, first: usize, result: Val) {
-        let code = &mut self.ssa.edit().code;
-        if code.len() > first && matches!(code.last(), Some((v, Inst::Call(..))) if *v == result) {
-            code.pop();
+        let code = &self.ssa.ssa().code;
+        if code.len() > first
+            && let Some(&(v, Inst::Call(f, _))) = code.last()
+            && v == result
+            && !self.definition(self.instances[f.index()].def).1.returns()
+        {
+            self.ssa.edit().code.pop();
         }
     }
 }

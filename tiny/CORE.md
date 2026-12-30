@@ -140,8 +140,8 @@ another argument. A constructor like `Node(left, right)` tells the index
 to send the clauses to the [matcher](src/front/cases.rs). It can leave
 the field names and the body for the checker. The checker can unpack a record and check operator
 precedence while building SSA. It uses the syntax crate's rule for when
-two operators need parentheses. Constants, type declarations, list
-patterns, `is`, early returns and signatures with type variables go
+two operators need parentheses. Constants, type declarations, early
+returns, blocks with effects and signatures with type variables go
 through the grammar. Other functions in the same file can defer their bodies.
 
 The index keeps the deferred definitions together at the start of the
@@ -171,6 +171,13 @@ has a pure arrow. Only `each!` and `try_each!` give their steps an effect
 arrow. An inner `map` therefore can't call `host.println!` even inside
 `each!`. The outer arrow is restored after the step.
 
+An effect such as `say! : (Host, Str) => {}` takes the host as its first
+parameter. The host exists only by name, so calls don't pass anything for it.
+A result of `[]` means that the effect ends the program, and it returns the
+exit code. Code can call other effects wherever it can print. See
+[effects.fn](tests/programs/functions/effects.fn). If the text to print calls
+an effect, the program finishes the text before it writes any of it.
+
 A lambda that captures locals passes their values as extra arguments.
 Only lambdas passed as arguments get an entry in the closure table.
 Each entry points into one array of captured names and types. The checker
@@ -180,7 +187,7 @@ location, it gets another definition number pointing to the same source.
 A single lambda supports up to 256 capture variants.
 
 The compiler uses full syntax indexing when it cannot identify boundaries,
-including some files with list patterns or type declarations. There is
+including some files with type declarations. There is
 no expression IR between the checker and SSA. Storing the shape of each
 expression didn't make builds faster than reading the tokens again. A failed
 check ends the build after syntax diagnostics.
@@ -252,7 +259,8 @@ have no size limit, as in full Faun.
 
 A program can declare several [data types](#data-types), with or without type
 parameters, and use the library's [`Map`, `Set` and `SortedMap`](#library-types).
-General packages, effects and escaping lambdas still require the stock compiler.
+General packages, effects without a `Host`, effects as arguments and escaping
+lambdas still require the stock compiler.
 
 ### Library facts and user definitions
 

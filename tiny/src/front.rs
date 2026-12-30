@@ -336,9 +336,11 @@ impl<'a, 's> Front<'a, 's> {
             // This error comes after every function.
             return Diagnostic::new(reason);
         }
-        // The next token is on another line if the last one was the problem.
+        // The last token was the problem if it's a name, or if it ends the line.
         let between = wide(file.tokens[at - 1].end)..wide(file.tokens[at].start);
-        let ended = at + 1 == file.tokens.len() || file.source[between].contains('\n');
+        let ended = at + 1 == file.tokens.len()
+            || reason.starts_with("unknown name")
+            || file.source[between].contains('\n');
         file.error(at - usize::from(ended), reason)
     }
 
@@ -639,7 +641,7 @@ impl<'a, 's> Front<'a, 's> {
         };
         let start = self.args.len();
         self.args
-            .extend(args.iter().map(|arg| arg.map(|t| self.types.open(t))));
+            .extend(args.iter().map(|arg| arg.map(|t| self.types.parameter(t))));
         self.instances.push(Instance {
             def,
             start: narrow(start),

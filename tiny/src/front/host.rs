@@ -7,8 +7,8 @@ use crate::check::{
 use crate::ssa::{Bin, Host, Inst, Val};
 use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
-    Bar, CallParen, Comma, Dot, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen,
-    LBrace, LParen, RBrace, RParen, Star, StrEnd, StrStart, StrText, TypeIdent,
+    Bar, CallParen, Comma, Dot, EffectIdent, Ident, InterpolationEnd, InterpolationStart, KwElse,
+    KwIf, KwThen, LBrace, LParen, RBrace, RParen, Star, StrEnd, StrStart, StrText, TypeIdent,
 };
 
 impl<'a> Front<'a, '_> {
@@ -104,7 +104,9 @@ impl<'a> Front<'a, '_> {
     fn output(&mut self, op: Op) -> Option<()> {
         // Only a complete text can bypass the buffer. An enclosing print
         // might already have written part of a line.
+        let whole = self.performs();
         let parts = match self.kind() {
+            _ if whole => false,
             KwIf => true,
             StrStart => {
                 self.frame.tokens[self.frame.at + 1..]
@@ -127,12 +129,13 @@ impl<'a> Front<'a, '_> {
         }
         let nested = std::mem::replace(&mut self.ssa.printing, true);
         match op {
-            Op::Print => self.print()?,
-            Op::Println => {
-                self.print()?;
-                self.write("\n");
+            Op::Print | Op::Println => {
+                self.print(whole)?;
+                if op == Op::Println {
+                    self.write("\n");
+                }
             }
-            Op::PrintLines => self.print_lines()?,
+            Op::PrintLines => self.print_lines(whole)?,
             _ => return None,
         }
         self.ssa.printing = nested;
@@ -151,7 +154,10 @@ impl<'a> Front<'a, '_> {
         self.flush();
     }
 
-    fn print(&mut self) -> Option<()> {
+    fn print(&mut self, whole: bool) -> Option<()> {
+        if whole {
+            return self.print_text();
+        }
         if self.eat(KwIf).is_none() {
             return self.print_value();
         }
@@ -178,10 +184,17 @@ impl<'a> Front<'a, '_> {
         end.is_some_and(|i| matches!(rest[i + 1].kind, RParen | Comma))
     }
 
+    // Whether what the call prints can print something else first.
+    fn performs(&self) -> bool {
+        let tokens = &self.frame.tokens[self.frame.at - 1..];
+        let end = super::pairs::closing(tokens).unwrap_or(0);
+        tokens[..end].iter().any(|t| t.kind == EffectIdent)
+    }
+
     // Stream a literal list directly. A formatted float need not become a string.
-    fn print_lines(&mut self) -> Option<()> {
+    fn print_lines(&mut self, whole: bool) -> Option<()> {
         use faun_syntax::lex::Kind::{LBracket, RBracket};
-        if self.kind() != LBracket || !self.closes_argument() {
+        if whole || self.kind() != LBracket || !self.closes_argument() {
             let list = self.typed(TEXTS, EXPR_DEPTH)?;
             let n = self.bound(list);
             let zero = self.ssa.int(0);
@@ -206,10 +219,14 @@ impl<'a> Front<'a, '_> {
     fn print_value(&mut self) -> Option<()> {
         if self.kind() == StrStart {
             self.string(EXPR_DEPTH, true)?;
-        } else {
-            let v = self.typed(TEXT, EXPR_DEPTH)?;
-            self.ssa.host(Host::WriteBytes, &[v], U64);
+            return Some(());
         }
+        self.print_text()
+    }
+
+    fn print_text(&mut self) -> Option<()> {
+        let v = self.typed(TEXT, EXPR_DEPTH)?;
+        self.ssa.host(Host::WriteBytes, &[v], U64);
         Some(())
     }
 
@@ -339,7 +356,7 @@ impl<'a> Front<'a, '_> {
 
     /// Keep the handle out of ordinary values. Only `close_after!` can consume it.
     pub(super) fn open_input(&mut self) -> Option<(Val, &'a str, Val)> {
-        use faun_syntax::lex::Kind::{EffectIdent, KwIs};
+        use faun_syntax::lex::Kind::KwIs;
         self.expect([Ident, Dot, Ident, Dot])?;
         (self.take(EffectIdent)? == "open!").then_some(())?;
         self.eat(CallParen)?;
@@ -357,7 +374,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn close_after(&mut self, name: &str, stream: Val) -> Option<Value> {
-        let use_file = self.take(faun_syntax::lex::Kind::EffectIdent)?;
+        let use_file = self.take(EffectIdent)?;
         let def = *self.frame.file.names.get(use_file)?;
         let (file, _) = self.definition(def);
         (file.library && file.names.get("close_after!") == Some(&def)).then_some(())?;

@@ -143,7 +143,12 @@ impl Index<'_> {
 impl Body<'_, '_> {
     fn check(&mut self, c: &Clause) -> Check<()> {
         let start = wide(self.def.signature - 1);
-        for (i, &p) in self.tree[c.patterns].iter().enumerate() {
+        let host = self.def.parameters() - self.def.arity();
+        let (host, params) = self.tree[c.patterns].split_at(host);
+        for &p in host {
+            self.bind(p, UNKNOWN)?;
+        }
+        for (i, &p) in params.iter().enumerate() {
             self.bind(p, self.file.signatures[start + i])?;
         }
         let base = self.locals.len();
@@ -490,11 +495,12 @@ impl Body<'_, '_> {
         let ctor = tags
             .position(|c| c.name == name)
             .filter(|_| !tags.any(|c| c.name == name));
-        if def.is_some_and(|d| d.arity() != args.len())
+        if def.is_some_and(|d| d.parameters() != args.len())
             || ctor.is_some_and(|j| self.file.constructors[j].fields.len() != args.len())
         {
             return Err("wrong number of arguments");
         }
+        let args = &args[def.map_or(0, |d| d.parameters() - d.arity())..];
         let base = self.bindings.len();
         for (i, &e) in args.iter().enumerate() {
             let t = self.expr(e)?;

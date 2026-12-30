@@ -1,0 +1,38 @@
+length : Result(Nat, Str) -> Nat
+length(Ok(x)) -> x
+length(Error(e)) -> e.size()
+
+either : Result(Str, Str) -> Str
+either(Ok(x)) -> x
+either(Error(e)) -> "error ${e}"
+
+Problem : [Bad, Long(Nat)]
+
+first : (Nat, Result(List(Nat), Problem)) -> Nat
+first(n, Ok([])) -> n
+first(n, Ok([x, *])) -> n + x
+first(_, Error(Long(n))) -> n
+first(_, Error(_)) -> 9
+
+size : Result(a, Str) -> Nat
+size(Ok(_)) -> 1
+size(Error(e)) -> e.size()
+
+main!(host) -> (
+  # Each function is called with `Ok` and with `Error`, in both orders.
+  a = length(Error("no"))
+  b = length(Ok(3))
+  c = either(Ok("yes"))
+  d = either(Error("no"))
+  host.println!("${a} ${b} ${c} ${d}")
+  items = Ok([4])
+  e = first(1, items)
+  f = first(1, Ok([]))
+  g = first(1, Error(Bad))
+  k = first(1, Error(Long(77)))
+  host.println!("${e} ${f} ${g} ${k} ${first(2, items)}")
+  m = size(Error("abc"))
+  n = size(Ok("x"))
+  host.println!("${m} ${n} ${size(Ok(3))}")
+  host.exit!(0)
+)

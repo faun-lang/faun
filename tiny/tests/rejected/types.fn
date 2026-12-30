@@ -22,7 +22,7 @@ main!(h) -> h.exit!(U8.wrap(if True then 2 else False))
 # error: cannot mix Bool and integer at main.fn:1:38
 main!(h) -> h.exit!(U8.wrap(1 + False))
 
-# error: unknown name missing at main.fn:1:36
+# error: unknown name missing at main.fn:1:29
 main!(h) -> h.exit!(U8.wrap(missing(0)))
 
 # error: expected an integer at main.fn:2:16

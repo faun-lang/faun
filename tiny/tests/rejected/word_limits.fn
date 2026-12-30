@@ -67,3 +67,33 @@ main!(h) -> h.exit!(U8.wrap(difference))
 # error: negative result needs Int at main.fn:1:13
 times(x) -> ((0 - 1) % 40).times(x, |y| y)
 main!(h) -> h.exit!(0)
+
+# error: integer literal too large at main.fn:6:22
+low : U16 -> U16
+low(x) -> x
+main!(h) -> (
+  x = 60000
+  h.println!("${low(x)}")
+  h.println!("${x + x}")
+  h.exit!(0)
+)
+
+# error: integer literal too large at main.fn:6:25
+low : U16 -> U16
+low(x) -> x
+main!(h) -> (
+  a = 300
+  h.println!("${low(a)}")
+  h.println!("${a * 1000}")
+  h.exit!(0)
+)
+
+# error: negative result needs Int
+nat : Nat -> Nat
+nat(x) -> x
+main!(h) -> (
+  a = 1000
+  h.println!("${nat(a)}")
+  h.println!("${a - 1500}")
+  h.exit!(0)
+)
