@@ -36,7 +36,7 @@ its body uses a feature outside the native subset.
    Interleaved directives require a full module tree. The index records
    definitions, signatures and type layouts and links the imports.
    If a function has no signature, [inference](#inferring-signatures) writes
-   one and the index reads the files again.
+   one and the index adds it.
 2. Starting at `main!`, each new combination of definition, argument types
    and callback targets gets a result type and a place in the work queue.
    Recursive calls can use the result before its type is known.
@@ -391,8 +391,9 @@ The other fields of `Host`, such as `host.files` and `host.listeners`, have
 their code in the library for [Linux](../library/targets/x86_64-linux) and
 [macOS](../library/targets/aarch64-macos). The build script packs each target's
 library like the [library types](#library-types), and stores what they share once.
-If a program fails to compile and names one of these fields, the compiler adds its
-modules and tries again, so other programs don't pay for them. A target refuses a
+The loader adds the modules of each field that a program names. `stdin`, `stdout` and
+`stderr` rarely need theirs, so the compiler adds those only after an error and then
+tries again. A target refuses a
 program that needs a module it lacks. On macOS those are directories, windows, sound
 and other programs.
 
