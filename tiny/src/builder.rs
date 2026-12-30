@@ -644,6 +644,26 @@ impl Builder {
         }
     }
 
+    /// Read each item from the private list that will receive its replacement.
+    /// Other uses still name the original, so a captured list gets copied.
+    pub(crate) fn map_over(&mut self, header: BlockId, source: Val, end: usize) {
+        let before = &self.ssa.blocks[header.index() - 1];
+        let (dst, inst) = &mut self.ssa.code[before.range().end - 1];
+        let Inst::Host(Host::Array, args) = *inst else {
+            unreachable!()
+        };
+        self.ssa.operands[args.range().start] = source;
+        *inst = Inst::Host(Host::Private, args);
+        let dst = *dst;
+        let start = self.ssa.blocks[header.index()].range().end;
+        for (_, inst) in &mut self.ssa.code[start..end] {
+            if let Inst::Read(base, ..) = inst {
+                debug_assert_eq!(*base, source);
+                *base = dst;
+            }
+        }
+    }
+
     /// Remove a value from the end of the block before `header`.
     pub(crate) fn remove_last(&mut self, header: BlockId, v: Val) {
         let before = &mut self.ssa.blocks[header.index() - 1];

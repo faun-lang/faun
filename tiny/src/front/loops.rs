@@ -714,12 +714,8 @@ impl Front<'_, '_> {
         let mut body = self.begin_loop(init, op, input.bound, zero, output, None)?;
         let acc = self.loop_value(&body)?;
         let x = self.loop_item(input, op, body.i)?;
-        if input.collect {
-            let x = self.stored(x)?;
-            return self.finish_fusion(&body, x, Map, vec![]);
-        }
         match op {
-            Map | KeepIf | Sum => return self.fuse(&body, x, op, next),
+            Map | KeepIf | Sum => return self.fuse(&body, input, x, op, next),
             Count | Any | All | FindIndex | KeepWhile => {
                 return self.search(&body, x, op, wanted, init, next);
             }
@@ -954,9 +950,18 @@ impl Front<'_, '_> {
         Some(x)
     }
 
-    fn fuse(&mut self, body: &Loop, mut x: Value, mut op: Op, next: u16) -> Option<Value> {
+    fn fuse(
+        &mut self,
+        body: &Loop,
+        input: Input,
+        mut x: Value,
+        mut op: Op,
+        next: u16,
+    ) -> Option<Value> {
+        let old = x;
+        let end = self.ssa.mark();
         let mut filters = Vec::new();
-        while op != Sum {
+        while !input.collect && op != Sum {
             let y = self.apply(&[x], next)?;
             self.end_args()?;
             if op == Map {
@@ -971,22 +976,31 @@ impl Front<'_, '_> {
                 break;
             }
         }
+        let x = self.fused_item(x, op)?;
+        let whole = input.start.is_none() && input.zipped.is_none() && !input.indexed;
+        let same = whole && old.1 == x.1 && self.types.width(old.1).is_some();
+        let reuse = (same && op == Map && filters.is_empty()).then(|| {
+            self.ssa.map_over(body.header, input.list.0, end);
+            old.0
+        });
+        self.finish_fusion(body, x, op, filters, reuse)
+    }
+
+    fn fused_item(&mut self, (v, t): Value, op: Op) -> Option<Value> {
+        let mut ty = self.types.root(t);
+        if op != Sum {
+            return self.stored((v, ty));
+        }
         // A recursive sum can reach its own result before its input is known.
-        let mut ty = self.types.root(x.1);
-        if op == Sum && ty > LAST && !self.types.undecided(ty) {
+        if ty > LAST && !self.types.undecided(ty) {
             self.types.unify(ty, NAT)?;
             ty = NAT;
         }
-        if op == Sum {
-            ty = self.types.open(ty);
-            self.types.list(ty)?;
-        }
-        let x = if op == Sum {
-            (x.0, ty)
-        } else {
-            self.stored((x.0, ty))?
-        };
-        self.finish_fusion(body, x, op, filters)
+        ty = self.types.open(ty);
+        self.types.list(ty)?;
+        self.types.number(ty)?;
+        self.end_args()?;
+        Some((v, ty))
     }
 
     fn finish_fusion(
@@ -995,11 +1009,10 @@ impl Front<'_, '_> {
         (x, ty): Value,
         op: Op,
         filters: Vec<(Val, BlockId)>,
+        old: Option<Val>,
     ) -> Option<Value> {
         let filtered = !filters.is_empty();
         let mut step = if op == Sum {
-            self.types.number(ty)?;
-            self.end_args()?;
             if let Some(dst) = body.output {
                 // Drop the tentative array allocation just before the loop.
                 self.ssa.remove_last(body.header, dst);
@@ -1012,7 +1025,11 @@ impl Front<'_, '_> {
             self.ssa.binary(Bin::Add, body.slots[0].0, one, U64)
         } else {
             self.set_length(body.output?, Local(body.bound));
-            self.store(body.output?, body.i, (x, ty))?;
+            if old.is_some() {
+                self.replace(body.output?, body.i, (x, ty), old)?;
+            } else {
+                self.store(body.output?, body.i, (x, ty))?;
+            }
             body.slots[0].0
         };
         for (test, yes) in filters.into_iter().rev() {
