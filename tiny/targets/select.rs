@@ -131,8 +131,12 @@ impl Code {
             near = 0;
         }
         self.homes.read(a, near);
-        let shift = matches!(op, Bin::Shl | Bin::Shr);
-        self.homes.read(b, if shift { super::AMOUNT } else { 0 });
+        let other = match op {
+            Bin::Shl | Bin::Shr => super::AMOUNT,
+            Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor => near,
+            _ => 0,
+        };
+        self.homes.read(b, other);
         if apart {
             self.homes.release(home);
         }
