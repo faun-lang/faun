@@ -618,6 +618,12 @@ the item without a call. If the list is shared or full, [code after the
 function](targets/update.rs) calls the runtime. The same goes for an old item that has
 to be given back.
 
+A loop can start with a fresh list and update it in every iteration.
+If every path to the next iteration hands over its only reference,
+the [ownership walk](src/share.rs) replaces the check with a move.
+Keeping a copy of the initial list or saving an intermediate result
+can make the check necessary again.
+
 Two bindings can name the same SSA value. Only uses that take the value
 count. In [temporary_alias.fn](tests/programs/ownership/temporary_alias.fn)
 a loop sometimes gives one list to two parameters. Each parameter owns a

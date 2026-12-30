@@ -179,6 +179,33 @@ struct Origin {
     field_taken: u32,
 }
 
+impl Origin {
+    const UNKNOWN: Self = Self {
+        parent: Val::NONE,
+        bit: 0,
+        fresh: false,
+        shared: false,
+        opened: u32::MAX,
+        taken: u32::MAX,
+        field_taken: u32::MAX,
+    };
+
+    fn private(self) -> bool {
+        self.fresh && !self.shared
+    }
+}
+
+impl Inst {
+    /// Each of these returns a list with one owner.
+    fn fresh_list(self) -> bool {
+        use Host::{Append, Array, Cons, Flatten, RepeatWord, Sublist};
+        matches!(
+            self,
+            Self::Host(Array | Append | RepeatWord | Flatten | Cons | Sublist, _)
+        )
+    }
+}
+
 /// Scratch storage for one function. The two arms of a branch each have
 /// exactly one predecessor, so a release on an edge goes at the arm's start.
 #[derive(Default)]
@@ -367,16 +394,7 @@ impl Program {
     /// list that something else keeps alive needs no count of its own.
     fn origins(&mut self, ssa: &mut Ssa) {
         self.origins.clear();
-        let unknown = Origin {
-            parent: Val::NONE,
-            bit: 0,
-            fresh: false,
-            shared: false,
-            opened: u32::MAX,
-            taken: u32::MAX,
-            field_taken: u32::MAX,
-        };
-        self.origins.resize(ssa.repr.len(), unknown);
+        self.origins.resize(ssa.repr.len(), Origin::UNKNOWN);
         for (at, &(v, inst)) in ssa.code.iter().enumerate() {
             if let Inst::Field(from, _) | Inst::Read(from, ..) | Inst::Binary(Bin::To, from, _) =
                 inst
@@ -400,18 +418,7 @@ impl Program {
                     self.take(narrow(at), ssa.args(args)[0]);
                 }
                 Inst::Record(args) | Inst::Call(_, args) | Inst::Host(_, args) => {
-                    if matches!(
-                        inst,
-                        Inst::Host(
-                            Host::Array
-                                | Host::Append
-                                | Host::RepeatWord
-                                | Host::Flatten
-                                | Host::Cons
-                                | Host::Sublist,
-                            _
-                        )
-                    ) {
+                    if inst.fresh_list() {
                         self.origins[v.index()].fresh = true;
                     }
                     for &x in ssa.args(args) {
@@ -432,11 +439,10 @@ impl Program {
         if self.updates.is_empty() {
             return;
         }
-        let private = |o: &Origin| o.fresh && !o.shared;
         loop {
             let mut changed = false;
             for &(x, p) in self.moves.iter().rev() {
-                if !private(&self.origins[x.index()]) {
+                if !self.origins[x.index()].private() {
                     let target = &mut self.origins[p.index()];
                     changed |= target.fresh;
                     target.fresh = false;
@@ -452,8 +458,7 @@ impl Program {
                 unreachable!()
             };
             let x = ssa.args(args)[0];
-            let origin = &self.origins[x.index()];
-            if private(origin) {
+            if self.origins[x.index()].private() {
                 ssa.code[at].1 = Inst::Move(x);
             }
         }

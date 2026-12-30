@@ -272,9 +272,7 @@ impl Functions {
         } else if !inlines {
             out.clear();
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
-            if out.guards() {
-                out.prune();
-            }
+            out.prune();
         }
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
@@ -401,14 +399,15 @@ impl Writer {
     fn finish(&mut self, results: Args) {
         self.ssa.blocks.last_mut().unwrap().end = End::Return(results);
         self.close();
-        if self.guards() || !self.records.is_empty() {
-            self.prune();
-        }
+        self.prune();
     }
 
     /// Leave out the records that nothing reads, and the fields that only
     /// those records read. A field can come from either arm of a branch.
     fn prune(&mut self) {
+        if !self.guards() && self.records.is_empty() {
+            return;
+        }
         let ssa = &mut self.ssa;
         self.read.clear();
         self.read.resize(ssa.repr.len(), false);
