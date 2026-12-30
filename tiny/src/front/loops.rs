@@ -2,7 +2,7 @@
 use super::{Arg, Front, Length::Local, Value, boxed::untyped};
 use crate::check::{
     BOOL, END_RECORD, END_RECORDS, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS,
-    RANGE, RECORD, RECORDS, RESULT, ROWS, TEXT, TEXTS, TRY_NAT, Ty, Types, U8, U16, U32, U64,
+    RANGE, RECORD, RECORDS, RESULT, ROWS, TEXT, TEXTS, TRY, TRY_NAT, Ty, Types, U8, U16, U32, U64,
     integer, payload, scalar, variable,
 };
 use crate::ssa::{Bin, BlockId, Host, Inst, Val};
@@ -916,7 +916,7 @@ impl Front<'_, '_> {
         let line = stream.map(|s| self.next_line(s));
         let start = line.map_or(zero, |l| l.1);
         let carried = slots.iter().copied();
-        let carried = carried.chain(line.map(|l| (l.0, TEXT)));
+        let carried = carried.chain(line.map(|l| (l.0, TRY + TEXT)));
         let (header, i) = self.ssa.loop_start(bound, start, carried);
         for (n, slot) in slots.iter_mut().enumerate() {
             slot.0 = i + 1 + n;

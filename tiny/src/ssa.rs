@@ -4,8 +4,8 @@
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
-    BOOL, BYTES, END_PACKED, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, PACKED, SHORTS, TEXT, Ty, U8,
-    U16, U32, U64, payload,
+    BOOL, BYTES, END_PACKED, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, PACKED, RECORD, RESULT,
+    SHORTS, TEXT, Ty, U8, U16, U32, U64, payload,
 };
 use std::ops::{Add, Range};
 
@@ -136,6 +136,22 @@ impl Repr {
 
     pub(crate) const fn is_borrowed(self) -> bool {
         self.0 >= 0x8000
+    }
+
+    /// Whether a list or a record can be a number that stands for an error. Lists
+    /// of flat records have no type of their own for that. A result whose value
+    /// has no type yet is a plain `RESULT`.
+    #[must_use]
+    pub fn can_fail(self) -> bool {
+        let ty = self.ty();
+        payload(ty).is_some() || ty == RESULT || (PACKED..=END_PACKED).contains(&ty)
+    }
+
+    /// Whether a value is certain to be a record, or a result with one.
+    #[must_use]
+    pub fn is_record(self) -> bool {
+        let ty = self.ty();
+        (RECORD..RESULT).contains(&payload(ty).unwrap_or(ty))
     }
 
     /// A number of any size.
@@ -388,8 +404,8 @@ pub enum Inst {
     /// A reference count operation with no result.
     Effect(Host, Val),
     /// Release a record whose fields with these bits have been read. This
-    /// function now owns those.
-    ReleaseRest(Val, u16),
+    /// function now owns those. The second mask has the ones that are numbers.
+    ReleaseRest(Val, u16, u16),
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
     TakeItem(Val, Val),
@@ -417,7 +433,7 @@ impl Inst {
             | Self::Field(v, _)
             | Self::TakeField(v, _)
             | Self::Effect(_, v)
-            | Self::ReleaseRest(v, _) => {
+            | Self::ReleaseRest(v, ..) => {
                 mark(v);
             }
             Self::Literal(..)
@@ -445,7 +461,7 @@ impl Inst {
             | Self::Field(v, _)
             | Self::TakeField(v, _)
             | Self::Effect(_, v)
-            | Self::ReleaseRest(v, _) => {
+            | Self::ReleaseRest(v, ..) => {
                 *v = to(*v);
             }
             _ => {}

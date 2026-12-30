@@ -800,7 +800,7 @@ impl Parser<'_> {
             ),
             (
                 "Own",
-                "add sub nat_sub mul mul_index div rem div_rem and or xor shl shr compare word nat double hold_number drop_number pin_number mark_field mark_items drop_slot start watch overflow",
+                "add sub nat_sub mul mul_index div rem div_rem and or xor shl shr compare word nat double hold_number drop_number pin_number mark_field mark_items drop_slot release start watch overflow",
             ),
         ] {
             if kind == "Host" {
@@ -817,8 +817,8 @@ impl Parser<'_> {
                     ("Own", "nat_sub") => "natural_sub".to_owned(),
                     ("Own", "word") => "low_word".to_owned(),
                     ("Own", "nat") => "word_natural".to_owned(),
-                    ("Own", "start" | "watch" | "overflow") | ("Host", _) => name.to_owned(),
-                    ("Own", _) if name.contains('_') => name.to_owned(),
+                    (_, "release" | "start" | "watch" | "overflow") => name.to_owned(),
+                    _ if kind == "Host" || name.contains('_') => name.to_owned(),
                     ("Own", _) => format!("exact_{name}"),
                     _ => unreachable!(),
                 };
@@ -829,7 +829,18 @@ impl Parser<'_> {
             }
             out.push_str("}) } }\n");
         }
+        self.export_constants(&mut out);
         out
+    }
+
+    /// The emitter allocates and releases small objects itself.
+    fn export_constants(&self, out: &mut String) {
+        for name in ["SLOTS", "SMALL_MAX"] {
+            let value = self.constants[name];
+            writeln!(out, "pub(crate) const {name}: i32 = {value};").unwrap();
+        }
+        let stress = self.constants["STRESS"] != 0;
+        writeln!(out, "pub(crate) const STRESS: bool = {stress};").unwrap();
     }
 }
 

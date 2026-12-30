@@ -1,0 +1,8 @@
+> no arguments
+15 35
+n1,n2,n3
+9 is too large
+name0 name1 name2 name3
+name0 one name2 name3
+zero one name2 three
+[[0, 0], [1, 1], [2, 4]] [[7, 0], [7, 1], [7, 4]] [[7, 0], [7, 1, 9], [7, 4]]

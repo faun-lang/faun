@@ -4,6 +4,7 @@
 //! One walk over each function, from its end to its start, assigns registers and writes code.
 
 mod arith;
+mod counts;
 mod exact;
 #[path = "../../homes.rs"]
 mod homes;
@@ -24,6 +25,7 @@ const REGS: [u8; 11] = [6, 2, 1, 8, 9, 7, 10, 11, 3, 12, 13];
 const ARGS: usize = 6;
 const HEAP: u8 = R15;
 pub(super) type Mask = u32;
+type Memory = Rm;
 /// What the emitter writes and measures positions in.
 pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
@@ -51,6 +53,8 @@ mod flow;
 mod instructions;
 #[path = "../../link.rs"]
 mod link;
+#[path = "../../memory.rs"]
+mod memory;
 #[path = "../../primitives.rs"]
 mod primitives;
 #[path = "../../select.rs"]
@@ -59,6 +63,7 @@ mod select;
 mod update;
 use flow::Loop;
 use link::Start;
+use memory::Dead;
 pub(crate) use primitives::table;
 use select::{Insts, Slow};
 
@@ -83,6 +88,7 @@ pub(crate) struct Code {
     literals: Vec<u32>,
     frame: bool,
     slow: Vec<Slow>,
+    dead: Vec<Dead>,
     /// The operands that the next instruction to write has to give back.
     takes: u8,
     /// Whether the instruction after a division gives its other result.

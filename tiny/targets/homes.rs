@@ -184,14 +184,19 @@ impl Homes {
     }
 
     fn constant(&mut self, v: Val, n: i64) {
-        let loc = i32::try_from(n).map_or_else(
+        let loc = self.number(n);
+        self.set(v, loc);
+    }
+
+    /// A number as an operand.
+    pub(super) fn number(&mut self, n: i64) -> Loc {
+        i32::try_from(n).map_or_else(
             |_| {
                 self.wide.push(n);
                 Loc::Wide(u32::try_from(self.wide.len() - 1).unwrap())
             },
             Loc::Num,
-        );
-        self.set(v, loc);
+        )
     }
 
     #[inline]

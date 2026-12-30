@@ -1,5 +1,6 @@
 //! Emit a complete executable directly.
 mod arith;
+mod counts;
 #[path = "../../elf.rs"]
 mod elf;
 mod emit;

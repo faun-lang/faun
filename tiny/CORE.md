@@ -775,9 +775,18 @@ size. Literals have an all-ones count word and never change. When a constant
 is ready, `pin` gives it and everything in it the same count word. Code that
 uses a constant or a literal then does no counting.
 
-Most calls to [drop](targets/runtime/heap.ops) only lower a count or give back
-storage without children. Those paths are short and save no registers. The rest
-is a `cold` helper, which saves every register it uses itself.
+The usual path of counting and allocating is part of each function.
+[memory.rs](targets/memory.rs) lowers a count, frees a value without counted
+fields and takes a record from its free list. It also takes the fields of a
+matched record, and adds to their counts if the record is shared. The rest,
+such as an empty free list or a value with children, jumps to a call after the
+end of the function. That call saves the registers whose values are still
+needed and those that callers expect the function to leave alone. This makes
+programs about 14% larger, but they run a tenth fewer instructions.
+
+The helpers in [heap.ops](targets/runtime/heap.ops) have the same short paths and
+save no registers. The rest is a `cold` helper, which saves every register it
+uses itself.
 When a value with children dies, `release` takes one child at a time,
 clearing a bit or shortening the list. If the child dies too, a link to its
 parent replaces the parent's count, and `release` follows the link back

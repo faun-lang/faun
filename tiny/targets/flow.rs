@@ -33,7 +33,6 @@ impl Code {
     fn across(&self, f: &Ssa, homes: &Homes, inst: Inst) -> Mask {
         let (callee, args) = match inst {
             Inst::Call(to, args) => (Callee(to.index()), f.args(args).len()),
-            // The last three only call after the function.
             Inst::Host(
                 Host::Floor
                 | Host::RotateRight
@@ -45,12 +44,7 @@ impl Code {
                 | Host::Private,
                 _,
             ) => return 0,
-            Inst::Effect(_, x) if homes.ty(x).number() => return 0,
             Inst::Host(routine, args) => (routine.into(), f.args(args).len()),
-            Inst::Effect(routine, _) => (routine.into(), 1),
-            Inst::ReleaseRest(..) => (Host::ReleaseRest.into(), 2),
-            Inst::TakeField(..) | Inst::TakeItem(..) => (Host::TakeItem.into(), 2),
-            Inst::Record(_) => (Host::Record.into(), 2),
             Inst::Binary(op, _, b) => {
                 return Self::fixed(Op::Binary(op), matches!(homes.loc(b), Loc::Num(_)));
             }
@@ -121,6 +115,7 @@ impl Code {
         self.data.truncate(data);
         self.literals.truncate(literals);
         self.slow.clear();
+        self.dead.clear();
         self.loops.clear();
         self.arrivals.clear();
         self.takes = 0;
