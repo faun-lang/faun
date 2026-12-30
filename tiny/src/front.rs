@@ -290,7 +290,6 @@ pub(super) struct Retry {
 pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
-    release: bool,
 ) -> (Result<Vec<u32>, Diagnostic>, Retry) {
     let file = super::modules::entry(files);
     let entry = file.names.get("main!");
@@ -305,7 +304,6 @@ pub(super) fn check(
     };
     let shared = ManuallyDrop::new((library::Library::new(), layouts));
     let mut p = ManuallyDrop::new(Front::new(files, emitter, &shared.0, &shared.1));
-    p.functions.release = release;
     let valued = p.valued;
     if p.resolve_fields().and_then(|()| p.run(entry)).is_none() {
         let retry = Retry {

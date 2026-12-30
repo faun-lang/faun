@@ -15,8 +15,7 @@ The Rust build includes the instructions for each target. Building Faun
 programs needs no C compiler, external assembler or linker.
 
 `run` compiles a program and runs it, `build` writes `./fib`, and `check` only
-looks for errors. `--release` makes the program faster, but it takes longer
-to compile. [release.rs](src/release.rs) runs the passes that do this. The command line uses
+looks for errors. The command line uses
 [lexopt](https://docs.rs/lexopt), because setting up a larger parser such as
 bpaf takes a noticeable part of the time to compile a small program.
 

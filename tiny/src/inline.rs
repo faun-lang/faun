@@ -121,10 +121,6 @@ struct Function {
 
 #[derive(Default)]
 pub(crate) struct Functions {
-    /// Whether to optimize the whole program first.
-    pub(crate) release: bool,
-    /// The program, if so.
-    whole: Vec<(usize, Ssa)>,
     all: Bodies,
     small: Bodies,
     /// Every function by its number.
@@ -139,10 +135,6 @@ pub(crate) struct Functions {
 
 impl Functions {
     pub(crate) fn add(&mut self, id: usize, f: &Ssa) {
-        if self.release {
-            self.whole.push((id, f.clone()));
-            return;
-        }
         if self.table.is_empty() {
             self.all.reserve();
             self.out.ssa.reserve(256);
@@ -173,13 +165,6 @@ impl Functions {
 
     /// Pass on every function that a constant or `main!` still calls.
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
-        if std::mem::take(&mut self.release) {
-            let mut whole = std::mem::take(&mut self.whole);
-            crate::release::optimize(&mut whole);
-            for (id, f) in &whole {
-                self.add(*id, f);
-            }
-        }
         for id in std::mem::take(&mut self.constants).into_iter().chain([0]) {
             self.table[id].called = true;
             self.visit(id, emitter);

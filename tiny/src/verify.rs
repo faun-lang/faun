@@ -26,13 +26,7 @@ pub(super) struct Program {
 }
 
 pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
-    build_for(name, text, false)
-}
-
-fn build_for(name: &str, text: &str, release: bool) -> Result<Program, Diagnostic> {
-    let mut package = modules::load("x86_64-linux", name, text)?;
-    package.release = release;
-    package.check(Program::default)
+    modules::load("x86_64-linux", name, text)?.check(Program::default)
 }
 
 impl Emitter for Program {
@@ -50,14 +44,12 @@ impl Emitter for Program {
 
 /// Return whether the program compiles. Panic if its SSA is wrong.
 fn verify(name: &str, text: &str) -> bool {
-    for release in [false, true] {
-        let Ok(program) = build_for(name, text, release) else {
-            return false;
-        };
-        for (id, f) in &program.functions {
-            if let Err(error) = program.function(f) {
-                panic!("{name} function {id}, release {release}: {error}\n{f:#?}");
-            }
+    let Ok(program) = build(name, text) else {
+        return false;
+    };
+    for (id, f) in &program.functions {
+        if let Err(error) = program.function(f) {
+            panic!("{name} function {id}: {error}\n{f:#?}");
         }
     }
     true
