@@ -636,11 +636,9 @@ mod tests {
     fn recognize_the_library_under_other_names() {
         let files = read_library();
         let before = recognize(&files);
-        // The language defines the names of the arithmetic operators, and
-        // programs call the host by name.
-        let operators = ["add", "sub", "mul"];
+        // Programs call the host by name.
         let mut names: BTreeSet<_> = before.keys().map(|key| key.1.clone()).collect();
-        names.retain(|n| !n.ends_with('!') && !operators.contains(&n.as_str()));
+        names.retain(|n| !n.ends_with('!'));
         names.insert("range_from".to_owned());
         let types = [
             "List", "Nil", "Cons", "Nat", "Zero", "Succ", "Bool", "True", "False", "Int", "Pos",

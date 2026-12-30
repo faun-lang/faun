@@ -1,5 +1,5 @@
 //! Constructors, associated functions and numeric methods.
-use super::{Arg, DefId, Front, Value};
+use super::{Arg, DefId, Front, Value, parse::operator};
 use crate::{
     check::{
         BOOL, BYTES, END_RECORD, F64, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16, U32, U64,
@@ -225,6 +225,14 @@ impl Front<'_, '_> {
                 return Some((self.inspect(*value)?, TEXT));
             }
         }
+        if let &[a, b] = &args[..]
+            && let Some(op) = operator(name)
+            && let Some(t) = own.filter(|&t| scalar(t) && t != BOOL)
+        {
+            self.types.unify(a.1, t)?;
+            self.types.unify(b.1, t)?;
+            return self.arithmetic(op, (a.0, t), (b.0, t));
+        }
         self.frame.at = start;
         let def = self.function_named(own)?;
         self.invoke_values(def, args)
@@ -309,6 +317,13 @@ impl Front<'_, '_> {
         let name = self.take(Ident)?;
         self.eat(CallParen)?;
         let ty = self.types.root(t);
+        if ty != BOOL
+            && let Some(op) = operator(name)
+        {
+            let other = self.expr(next)?;
+            self.end_args()?;
+            return self.arithmetic(op, (v, ty), other);
+        }
         if let Some(entry) = self.numeric_entry(ty, name) {
             return self.numeric_operation(entry, (v, ty), next);
         }
@@ -326,7 +341,7 @@ impl Front<'_, '_> {
         (v, t): Value,
         next: u16,
     ) -> Option<Value> {
-        use Op::{Add, Max, Min, Mul, Select, ShiftLeft, ShiftRight, Sub, Times};
+        use Op::{Max, Min, Select, ShiftLeft, ShiftRight, Times};
         let ty = self.types.root(t);
         let Some(op) = entry.op else {
             let def = self.library_def(entry)?;
@@ -338,15 +353,9 @@ impl Front<'_, '_> {
                 return self.sequence_call((v, NAT), Times, next);
             }
             Select | Min | Max => self.choose(op, (v, t), next)?,
-            Add | Sub | Mul | ShiftLeft | ShiftRight => {
+            ShiftLeft | ShiftRight => {
                 let b = self.expr(next)?;
-                let bin = match op {
-                    ShiftLeft => Bin::Shl,
-                    ShiftRight => Bin::Shr,
-                    Add => Bin::Add,
-                    Sub => Bin::Sub,
-                    _ => Bin::Mul,
-                };
+                let bin = if op == ShiftLeft { Bin::Shl } else { Bin::Shr };
                 self.arithmetic(bin, (v, ty), b)?
             }
             _ => self.numeric_unary(op, v, ty, next)?,
@@ -388,7 +397,7 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn numeric_entry(&self, ty: Ty, name: &str) -> Option<&'static Entry> {
-        use Op::{Add, Max, Min, Mul, Sub};
+        use Op::{Max, Min};
         let owner = self.number(ty)?;
         let shared = if ty == INT {
             crate::standard::lookup(ty::NAT, name)
@@ -396,7 +405,7 @@ impl Front<'_, '_> {
             None
         };
         shared
-            .filter(|e| matches!(e.op, Some(Add | Sub | Mul | Min | Max)))
+            .filter(|e| matches!(e.op, Some(Min | Max)))
             .or_else(|| crate::standard::lookup(owner, name))
     }
 
