@@ -1,0 +1,32 @@
+# error: a number doesn't have the type `Str` at main.fn:1:39
+greeting!(host) -> host.stdout.write!(1 + "a")
+main!(h) -> h.exit!(0)
+
+# error: a number doesn't have the type `Str` at main.fn:1:9
+limit = "a" + 1
+main!(h) -> h.exit!(0)
+
+# error: unknown name missing at main.fn:1:16
+shout(text) -> missing(text)
+main!(h) -> h.exit!(0)
+
+# error: a number doesn't have the type `Str` at main.fn:1:7
+odd = [1, "a"]
+main!(h) -> h.exit!(0)
+
+# error: missing clause at main.fn:2:18
+pick : (a, Bool) -> Nat
+pick(_, True) -> 1
+main!(h) -> h.exit!(0)
+
+# error: invalid or unsupported expression at main.fn:2:31
+count : List(a) -> Nat
+count(items) -> items.nothing()
+main!(h) -> h.exit!(0)
+
+# error: unknown name missing at ops.fn:2:22
+import ops {size}
+main!(h) -> h.exit!(0)
+# file: ops.fn
+export {size}
+size(text) -> text + missing

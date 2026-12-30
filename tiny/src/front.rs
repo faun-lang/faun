@@ -436,13 +436,15 @@ impl<'a, 's> Front<'a, 's> {
                 continue;
             }
             for (i, d) in file.defs[..file.lambda_start].iter().enumerate() {
-                if self.heads[file.base + i] != 0 || !d.concrete() {
+                if self.heads[file.base + i] != 0 || !d.closed() {
                     continue;
                 }
                 let sig = file.signature(*d)?;
                 args.clear();
+                // Inference checks that a body works for any type, so one is enough here.
+                let mut bindings = vec![Some(NAT); 64];
                 for &t in sig.args {
-                    args.push(Arg::Data(self.resolve(&sig, t, None, &mut vec![])?));
+                    args.push(Arg::Data(self.resolve(&sig, t, None, &mut bindings)?));
                 }
                 self.keyed(DefId::new(file.base + i)?, &args)?;
             }

@@ -173,19 +173,20 @@ impl<'a> Package<'a> {
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
         if own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
-            signatures = self.infer(own, false)?;
+            signatures = self.infer(own, |files| infer::signatures(files, false))?;
             sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
         let (result, retry) = check(&files, &mut emitter, self.release);
         let missing = result.is_err() && self.fields() != self.library;
         if missing || !retry.mixed && !retry.errors {
-            return result.map(|()| emitter);
+            self.check_unused(&files[first..], &result?)?;
+            return Ok(emitter);
         }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
         own[0].error_values |= retry.errors;
-        all = self.infer(own, true)?;
+        all = self.infer(own, |files| infer::signatures(files, true))?;
         sign(&mut files, first, &all);
         let mut emitter = begin();
         let (retried, retry) = check(&files, &mut emitter, self.release);
@@ -196,13 +197,31 @@ impl<'a> Package<'a> {
         if retried.is_err() {
             result?;
         }
-        retried.map(|()| emitter)
+        self.check_unused(&files[first..], &retried?)?;
+        Ok(emitter)
     }
 
-    /// Infer the signatures that are missing, and check the functions that the code
-    /// generator can't check without a caller. With `all`, also infer the type of
-    /// each number.
-    fn infer(&self, files: &[Index<'_>], all: bool) -> Result<Signatures> {
+    /// Check the definitions that have no signature and that nothing uses. `heads`
+    /// tells which ones the code generator read.
+    fn check_unused(&self, files: &[Index<'_>], heads: &[u32]) -> Result<()> {
+        let unused = files.iter().enumerate().flat_map(|(id, file)| {
+            let all = file.functions().iter().enumerate();
+            let unused = all.filter(|(i, d)| d.signature == 0 && heads[file.base + i] == 0);
+            unused.map(move |(i, _)| (id, i))
+        });
+        let unused: Vec<_> = unused.collect();
+        if unused.is_empty() {
+            return Ok(());
+        }
+        self.infer(files, |files| infer::check(files, &unused))
+    }
+
+    /// Give the files to a function of the inference pass.
+    fn infer<T: Default>(
+        &self,
+        files: &[Index<'_>],
+        run: impl for<'f> Fn(&'f [infer::File<'f>]) -> std::result::Result<T, infer::Error>,
+    ) -> Result<T> {
         let sources = files.iter().enumerate().map(|(id, index)| {
             let imports = self.imports.iter().filter(|i| i.0 == id);
             let library = self.library_imports.iter().filter(|i| i.0 == id);
@@ -215,8 +234,7 @@ impl<'a> Package<'a> {
         });
         let sources: Option<Vec<_>> = sources.collect();
         let sources = sources.as_deref();
-        let found =
-            sources.map_or_else(|| Ok(Signatures::default()), |s| infer::signatures(s, all));
+        let found = sources.map_or_else(|| Ok(T::default()), run);
         found.map_err(|(file, at, message)| {
             // A syntax error can cause others.
             for (file, path) in self.files.iter().zip(&self.paths) {
@@ -707,13 +725,17 @@ pub(super) const fn entry<'f, 'a>(files: &'f [Index<'a>]) -> &'f Index<'a> {
 
 /// Emit every function that the program reaches, and check the syntax of the rest.
 /// Also return why to do so again.
-fn check(files: &[Index<'_>], emitter: &mut dyn Emitter, release: bool) -> (Result<()>, Retry) {
+fn check(
+    files: &[Index<'_>],
+    emitter: &mut dyn Emitter,
+    release: bool,
+) -> (Result<Vec<u32>>, Retry) {
     let (result, retry) = front::check(files, emitter, release);
     (validate(files, result), retry)
 }
 
 // Check any syntax the checker did not reach, including after a type error.
-fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
+fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<Vec<u32>> {
     for file in files.iter().filter(|f| f.unchecked != 0) {
         let count = file.unchecked;
         if let Ok(heads) = &result {
@@ -750,7 +772,7 @@ fn validate(files: &[Index<'_>], result: Result<Vec<u32>>) -> Result<()> {
         faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
             .map_err(|errors| file.syntax(errors))?;
     }
-    result.map(|_| ())
+    result
 }
 
 #[test]
@@ -850,8 +872,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     let source = "export {a}
                   Row = {value: Nat}
                   Rows = List(Row)
-                  size : Nat
-                  size = 3
+                  size : Nat size = 3
                   read : Row -> Nat
                   read(row) -> row.value
                   a(x) -> x + 1
@@ -860,7 +881,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   c(x, y) -> x + y
                   keep([], _) -> []
                   keep([x, *xs], f) if f(x) then [x, *keep(xs, f)] else keep(xs, f)
-                  unused(x) -> missing(x)
+                  unused(x) -> 7 - x
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
     let package = load("x86_64-linux", "test.fn", source).unwrap();
     let files = package.index().unwrap();
@@ -879,7 +900,8 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
         source.replace("value: Nat", "value:"),
         source.replace("size = 3", "size = 3 +"),
         source.replace("row.value", "row."),
-        source.replace("missing(x)", "(x + )"),
+        source.replace("7 - x", "(x + )"),
+        source.replace("7 - x", "missing(x)"),
         source.replace("keep(xs, f)", "keep(xs, +)"),
         source.replace("y * 2", "y *"),
         source.replace("(Int, Int)", "(Int, Int, Int)"),

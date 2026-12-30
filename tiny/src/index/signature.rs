@@ -118,6 +118,22 @@ fn applied(types: &[Type], start: u32, count: u16) -> (Ty, &[Type]) {
     (ty.into(), &types[1..])
 }
 
+/// Whether a type is `[]`, the result of an effect that ends the program.
+const fn ends(ty: &ast::Type) -> bool {
+    matches!(ty, ast::Type::Variants { constructors, open: false, .. } if constructors.is_empty())
+}
+
+/// Note what a signature leaves to the caller, and whether a call returns. The
+/// parameters have the first `given` type variables.
+fn mark(def: &mut Def, vars: &[&str], given: usize, types: &[Type]) {
+    let left = |t: &Type| matches!(t, Type::Callback(..) | Type::Record);
+    let left = types.iter().any(left);
+    let open = left || vars.len() > given || vars.contains(&"_");
+    let ends = types.ends_with(&[Type::Never]);
+    def.patterns |= u8::from(left || !vars.is_empty()) * super::NEEDS_CALLER;
+    def.patterns |= u8::from(open) * super::OPEN + u8::from(ends) * super::ENDS;
+}
+
 /// Whether a type uses a type variable.
 fn has_variable(source: &str, tree: &Tree, id: TypeId) -> bool {
     let any = |ids: &[TypeId]| ids.iter().any(|&id| has_variable(source, tree, id));
@@ -959,12 +975,15 @@ impl<'a> Index<'a> {
         &mut self,
         tree: &Tree,
         params: &[TypeId],
-        (result, effect): (TypeId, bool),
+        (result, arrow): (TypeId, ast::Arrow),
         vars: &mut Vec<&'a str>,
     ) -> Option<Type> {
         let at = self.atoms(tree, params, Some(result), vars)?;
         let count = u16::try_from(params.len()).ok()?;
-        Some(Type::Callback(at, count | (u16::from(effect) * EFFECT)))
+        Some(Type::Callback(
+            at,
+            count | (u16::from(arrow == ast::Arrow::Effect) * EFFECT),
+        ))
     }
 
     pub(super) fn types(
@@ -976,14 +995,9 @@ impl<'a> Index<'a> {
         let start = self.signatures.len();
         let tree = batch.tree;
         let args = &tree[sig.ty.parameters];
-        // `[]` is the result of an effect that ends the program.
-        let ends = matches!(tree[sig.ty.result], ast::Type::Variants {
-            constructors, open: false, ..
-        } if constructors.is_empty());
-        def.patterns |= u8::from(ends) * super::ENDS;
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));
-        let vars = &mut batch.vars;
+        let (vars, mut given) = (&mut batch.vars, 0);
         vars.clear();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let returns = i == args.len();
@@ -991,35 +1005,30 @@ impl<'a> Index<'a> {
             self.fallible = !self.errors.is_empty();
             self.signatures[start + i] = match tree[id] {
                 ast::Type::Record { open: true, .. } if !returns => Type::Record,
-                _ if returns && ends => Type::Never,
+                ref t if returns && ends(t) => Type::Never,
                 ast::Type::Function {
                     parameters,
                     result,
                     arrow,
                     ..
                 } if !returns => {
-                    let effect = arrow == ast::Arrow::Effect;
-                    self.callback_type(tree, &tree[parameters], (result, effect), vars)?
+                    self.callback_type(tree, &tree[parameters], (result, arrow), vars)?
                 }
                 _ => self.atom(tree, id, vars)?,
             };
             if self.fallible {
                 self.record_errors(tree, id, start + i);
             }
+            given = if returns { given } else { vars.len() };
         }
-        self.mark_open(def, !vars.is_empty(), start);
+        let types = &self.signatures[start..=start + args.len()];
+        mark(def, vars, given, types);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {
             self.add_bounds(start, batch, sig);
+            def.patterns |= super::OPEN;
         }
         Some(start)
-    }
-
-    /// Note whether a signature leaves a type or a function to the caller.
-    fn mark_open(&self, def: &mut Def, variables: bool, start: usize) {
-        let left = |t: &Type| matches!(t, Type::Callback(..) | Type::Record);
-        let mut args = self.signatures[start..].iter().take(def.arity());
-        def.patterns |= u8::from(variables || args.any(left)) * super::NEEDS_CALLER;
     }
 
     /// Let a body use the type variables of a signature that has no `where`.

@@ -99,7 +99,7 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             let program = build(&path, &text).unwrap();
             assert_eq!(program.functions.len(), count, "{name}");
-            let more = format!("unused(x) -> unknown(x) + False\n{text}");
+            let more = format!("unused(x) -> x + 1\n{text}");
             if !text.contains("import") {
                 assert_eq!(build(&path, &more).unwrap().functions.len(), count);
             }

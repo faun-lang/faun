@@ -1,0 +1,20 @@
+# Nothing uses these definitions, which are still checked.
+first : (List({x: Nat, *}), a) -> Nat
+first(rows, _) -> rows.fold(0, |sum, row| sum + row.x)
+
+swap : (a, b) -> (b, a)
+swap(x, y) -> (y, x)
+
+collect : Result(a, e) -> Result(List(a), e)
+collect(result) -> Ok([result?])
+
+limit = 5
+
+doubled(x) -> x * 2
+
+show!(host, text) -> host.println!(text)
+
+main!(host) -> (
+  host.println!("nothing else runs")
+  host.exit!(0)
+)
