@@ -567,7 +567,6 @@ impl<'a> Front<'a, '_> {
                 }
                 t if self.carries((v.0, t)) => self.result_method((v.0, t), next)?,
                 t @ (RECORD..=END_RECORD) => self.project(v.0, t, next)?,
-                t if Types::is_open(t) => self.project(v.0, t, next)?,
                 TEXT => self.text_method(v.0, next)?,
                 t if self.is_result(t) => self.result_method((v.0, t), next)?,
                 STATUS => {
@@ -576,6 +575,7 @@ impl<'a> Front<'a, '_> {
                     (v.0, BOOL)
                 }
                 t if self.types.item(t).is_some() => self.list_method(v, next)?,
+                t if Types::is_open(t) => self.project(v.0, t, next)?,
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => {
                     let after = self.frame.tokens.get(self.frame.at + 5);
                     if after.is_some_and(|t| t.kind == Kind::InterpolationEnd) {

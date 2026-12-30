@@ -1439,26 +1439,13 @@ impl<'a> Front<'a, '_> {
             // An earlier field can decide the type of a later one.
             let expected = self.schema(c.ty, field, None, &mut params);
             let v = self.typed_as(v, expected.unwrap_or(NUM))?;
-            let mut actual = self.types.root(v.1);
-            // A tuple keeps its open arguments. A record stored by layout
-            // must have the field types of that layout.
-            let tuple = self.types.has_arguments(actual);
-            if !tuple && crate::check::Types::is_open(actual) {
-                let layout = self.types.layout(actual);
-                self.types.unify(actual, layout)?;
-            }
+            let actual = self.types.root(v.1);
             match expected {
                 None => {
                     // The items decide the parameters of the type.
-                    if !tuple {
-                        actual = self.settle(v.1, NUM)?;
-                    }
                     self.schema(c.ty, field, Some(actual), &mut params)?;
                 }
                 Some(t) => {
-                    if !tuple {
-                        actual = self.settle(v.1, t)?;
-                    }
                     self.types.unify(actual, t)?;
                 }
             }

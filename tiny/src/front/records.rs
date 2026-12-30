@@ -1,9 +1,7 @@
 // A closed record has one word per field in declaration order.
 use super::{Aggregate, Arg, DefId, Front, Value};
 use crate::{
-    check::{
-        END_RECORD, LISTS, NAMED, NAT, NUM, RECORD, RESULT, TEXTS, Ty, Types, integer, item, scalar,
-    },
+    check::{END_RECORD, NAMED, RECORD, RESULT, Ty, scalar},
     index::{Constructor, SCHEMA},
     ssa::{Val, narrow, wide},
     standard::ty,
@@ -17,55 +15,6 @@ use faun_syntax::lex::Token;
 pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
 
 impl<'a> Front<'a, '_> {
-    // What a field declared with type `t` holds, with the type that the value alone
-    // gives it.
-    fn holds(&mut self, u: Ty, t: Ty) -> Option<Ty> {
-        let u = self.types.root(u);
-        if u == NUM || self.types.undecided(u) {
-            integer(t).then_some(())?;
-            return Some(self.types.open(u));
-        }
-        if Types::is_open(u) && !self.types.has_arguments(u) {
-            return (self.types.layout(u) == t).then_some(u);
-        }
-        if self.types.empty(u) {
-            let loose = self.loosen(t);
-            self.types.unify(u, loose)?;
-            return Some(loose);
-        }
-        if u < LISTS || self.types.layout(u) == t {
-            self.types.unify(u, t)?;
-        }
-        Some(u)
-    }
-
-    // The type of values that haven't been seen yet.
-    fn loosen(&mut self, declared: Ty) -> Ty {
-        if integer(declared) {
-            return self.types.numeral();
-        }
-        if let Some(item) = item(declared).filter(|_| declared != TEXTS) {
-            let item = self.loosen(item);
-            return self.types.list(item).unwrap_or(declared);
-        }
-        // Constructors name the types of their fields.
-        let Some(fields) = self.fields(declared).filter(|f| !f[0].0.is_empty()) else {
-            return declared;
-        };
-        let fields = fields.iter().map(|&(_, t)| (self.loosen(t), t)).collect();
-        self.types.open_record(declared, fields)
-    }
-
-    /// The type of field `i` in a record.
-    pub(super) fn field_type(&mut self, t: Ty, i: usize, declared: Ty) -> Ty {
-        let root = self.types.root(t);
-        if !Types::is_open(root) {
-            return declared;
-        }
-        let field = self.types.open_field(root, i);
-        self.types.root(field)
-    }
-
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
         self.eat(LBrace)?;
         let mut values = [("", (Val::new(0), 0)); 14];
@@ -140,7 +89,7 @@ impl<'a> Front<'a, '_> {
                 }
             }
         };
-        self.fill_record(ty, values, spread, owner.is_none() && spread.is_none())
+        self.fill_record(ty, values, spread)
     }
 
     /// The only record of the file whose fields have the names and types of `values`.
@@ -297,7 +246,7 @@ impl<'a> Front<'a, '_> {
                 let old = (v, self.types.root(t));
                 let mut fields = [("", (Val::NONE, 0)); 14];
                 let n = self.with_paths(old, group, &mut fields)?;
-                self.fill_record(old.1, &mut fields[..n], Some(old), false)?
+                self.fill_record(old.1, &mut fields[..n], Some(old))?
             };
             *values.get_mut(count)? = (name, value);
             count += 1;
@@ -342,14 +291,12 @@ impl<'a> Front<'a, '_> {
         ty: Ty,
         values: &mut [(&'a str, Value)],
         spread: Option<Value>,
-        infer: bool,
     ) -> Option<Value> {
         let mut count = values.len();
         let layout = self.types.layout(ty);
         let fields = self.fields(layout)?;
         (!fields.iter().any(|f| f.0.is_empty())).then_some(())?;
         let mut slots = [Val::NONE; 14];
-        let mut held = [(0, 0); 14];
         for (i, &(name, t)) in fields.iter().enumerate() {
             // Consume one initializer per declared field. Duplicates are left over.
             slots[i] = if let Some(j) = values[..count].iter().position(|x| x.0 == name) {
@@ -357,40 +304,18 @@ impl<'a> Front<'a, '_> {
                 values.swap(j, count);
                 let value = self.materialize(values[count].1);
                 let (v, u) = self.like(value, t)?;
-                if infer {
-                    held[i] = (self.holds(u, t)?, t);
-                } else {
-                    let t = self.field_type(ty, i, t);
-                    self.types.unify(u, t)?;
-                }
+                self.types.unify(u, t)?;
                 v
             } else {
                 self.ssa.field(spread?.0, i, t)
             };
         }
         (count == 0).then_some(())?;
-        let pending = if infer { &held[..fields.len()] } else { &[] };
-        let ty = self.record_type(ty, pending)?;
         Some((
             self.ssa.record(slots.into_iter().take(fields.len()), ty),
             ty,
         ))
     }
-    fn record_type(&mut self, mut ty: Ty, held: &[(Ty, Ty)]) -> Option<Ty> {
-        // A numeral is a natural unless something else decides its type.
-        if held
-            .iter()
-            .any(|&(t, declared)| t != declared && !(declared == NAT && self.types.undecided(t)))
-        {
-            ty = self.types.open_record(ty, held.to_vec());
-        } else {
-            for &(t, declared) in held {
-                self.types.unify(t, declared)?;
-            }
-        }
-        Some(ty)
-    }
-
     // Keep both sides of a call flat. A function taking a list or a nested
     // record can return an existing pointer that its caller stores again.
     pub(super) fn field_call(&self, id: usize, result: Ty) -> Option<Aggregate> {
@@ -578,7 +503,7 @@ impl<'a> Front<'a, '_> {
         let layout = self.types.layout(t);
         let fields = self.fields(layout)?;
         let i = fields.iter().position(|f| f.0 == name)?;
-        let ty = self.field_type(t, i, fields[i].1);
+        let ty = fields[i].1;
         Some((i, (self.ssa.field(v, i, ty), ty)))
     }
 }

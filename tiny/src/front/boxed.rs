@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, integer, members, payload, result,
-        scalar, tuple, variable,
+        BOOL, FAILED, LAST, NAMED, NAT, NUM, RESULT, TUPLES, Ty, Types, integer, members, payload,
+        result, scalar, tuple, variable,
     },
     index::{Def, Index, Signature, Type},
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
@@ -68,7 +68,7 @@ impl<'a> Front<'a, '_> {
     fn newly_typed(&mut self, (v, t): Value, expected: Ty) -> Option<Value> {
         if t == FAILED {
             let value = self.types.fresh();
-            let t = self.types.open_record(RESULT, vec![(value, value)]);
+            let t = self.types.open_type(RESULT, vec![value]);
             return Some((v, t));
         }
         let fields = self.made_from((v, t))?;
@@ -428,7 +428,7 @@ impl<'a> Front<'a, '_> {
             self.types.unify(t, number)?;
         }
         let t = self.types.fix(t)?;
-        if t > LAST && self.types.has_arguments(t) {
+        if Types::is_open(t) {
             // A later use can decide the arguments of the type.
             return Some((v, self.types.apply(RESULT, vec![t])?));
         }
