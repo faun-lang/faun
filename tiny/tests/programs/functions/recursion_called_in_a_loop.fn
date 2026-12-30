@@ -1,0 +1,17 @@
+# `walk` takes the fields of its record apart, and a loop calls it.
+
+Pair = {left: Nat, right: Nat, names: List(Str)}
+
+walk : (Pair, Nat, Str) -> Str
+walk({left, right, names}, n, seen) -> if n == 0 then "${left} ${right} ${seen}" else (
+  name = names.get(n % names.size()).ok_or("none")
+  walk({left: right + n, right: left, names}, n - 1, "${seen}${name}")
+)
+
+main!(host) -> (
+  names = ["a", "b", "c"]
+  lines = List.range(5).map(|n| walk({left: n, right: 1, names}, n, ""))
+  host.print_lines!(lines)
+  host.print_lines!([walk({left: 1, right: 2, names}, 3, "")])
+  host.exit!(0)
+)
