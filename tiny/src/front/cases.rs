@@ -416,10 +416,7 @@ impl<'a> Front<'a, '_> {
             return Some(true);
         }
         if self.eat(KwReturn).is_some() {
-            let held = self.held.take();
-            let value = self.expr(next)?;
-            self.held = held;
-            self.leave_early(value)?;
+            self.early_return(next)?;
             return Some(true);
         }
         loop {
@@ -1478,52 +1475,35 @@ impl<'a> Front<'a, '_> {
     /// Lines of a block after its bindings. `test else return value` leaves
     /// unless the test succeeds, and the names it binds stay in scope.
     pub(super) fn lines(&mut self, next: u16) -> Option<Value> {
-        let known = self.known.len();
-        let (value, failed, base) = loop {
+        loop {
             self.bindings(next)?;
             let base = self.locals.len();
             let mut failed = Failed::default();
             let value = self.line(next, &mut failed)?;
-            if self.kind() == KwElse {
-                break (value, failed, base);
+            if self.eat(KwElse).is_some() {
+                self.eat(KwReturn)?;
+                if value.0 != Val::NONE {
+                    self.types.unify(value.1, BOOL)?;
+                    self.check(value.0, &mut failed);
+                }
+                let passed = self.ssa.exit([]);
+                let bound = self.locals.split_off(base);
+                let read = self.known.split_off(failed.known.min(self.known.len()));
+                self.otherwise(&failed)?;
+                self.early_return(next)?;
+                // Only the successful path reads these fields and binds these names.
+                self.known.truncate(failed.known);
+                self.locals.extend(bound);
+                self.known.extend(read);
+                self.ssa.meet(&[passed], []);
+                continue;
             }
             let value = self.decided(value, &failed, base)?;
             // Only effects can discard a value.
             if matches!(self.kind(), RParen | Comma) || !self.effects() {
                 return Some(value);
             }
-        };
-        self.expect([KwElse, KwReturn])?;
-        let (passed, a, no) = self.required(value, failed, base, |f| f.expr(next))?;
-        let b = self.lines(next.checked_sub(1)?)?;
-        self.known.truncate(known);
-        self.join(Val::NONE, (passed, a), (no, b))
-    }
-
-    /// Leave with the value that `exit` reads unless a condition holds. Return
-    /// the block that goes on, the value and the first block after it.
-    pub(super) fn required(
-        &mut self,
-        value: Value,
-        mut failed: Failed,
-        base: usize,
-        exit: impl FnOnce(&mut Self) -> Option<Value>,
-    ) -> Option<(BlockId, Value, BlockId)> {
-        if value.0 != Val::NONE {
-            self.types.unify(value.1, BOOL)?;
-            self.check(value.0, &mut failed);
         }
-        let passed = self.ssa.exit([]);
-        let bound = self.locals.split_off(base);
-        let read = self.known.split_off(failed.known.min(self.known.len()));
-        self.otherwise(&failed)?;
-        let a = exit(self)?;
-        // Fields read by the early return are absent on the path that goes on.
-        self.known.truncate(failed.known);
-        self.locals.extend(bound);
-        self.known.extend(read);
-        self.ssa.meet(&[passed], []);
-        Some((passed, a, self.ssa.block()))
     }
 
     /// `decided`, without a call for the many expressions that can't fail.

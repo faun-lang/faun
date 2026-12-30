@@ -41,7 +41,7 @@ pub(super) struct Attempts {
     errors: Option<Errors>,
     /// Blocks that end with an error that is a value.
     exits: Option<Box<Exits>>,
-    /// Blocks that end with a result, at a `return` in an arm.
+    /// Blocks that end with a result, at an explicit `return`.
     returns: Option<Box<Exits>>,
     /// Values made by `Ok` before anything said if their errors have values.
     pub(super) sure: Vec<Value>,
@@ -755,12 +755,11 @@ impl<'a> Front<'a, '_> {
         if let Some(error) = error {
             value = self.join(Val::NONE, (yes, value), (self.ssa.block(), error))?;
         }
-        let Some(returns) = &left.returns else {
+        let Some(returns) = &mut left.returns else {
             return Some(value);
         };
-        let yes = self.ssa.block();
-        let early = self.met(returns)?;
-        self.join(Val::NONE, (yes, value), (self.ssa.block(), early))
+        self.leave(value, returns)?;
+        self.met(returns)
     }
 
     /// Give the errors without fields that left before one that has them its type.
@@ -780,8 +779,11 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    /// Leave the function or lambda with a value, at a `return` in an arm.
-    pub(super) fn leave_early(&mut self, value: Value) -> Option<()> {
+    /// A return leaves the enclosing function or lambda, even inside a block.
+    pub(super) fn early_return(&mut self, next: u16) -> Option<()> {
+        let held = self.held.take();
+        let value = self.expr(next)?;
+        self.held = held;
         let expected = self.return_type();
         let value = self.with_fields_kept(value, expected)?;
         let mut returns = self.attempts.returns.take().unwrap_or_default();

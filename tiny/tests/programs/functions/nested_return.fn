@@ -1,0 +1,31 @@
+f : Nat -> Nat
+f(n) -> (
+  b = (
+    if n < 50 return 9
+    n + 1
+  )
+  b + 100
+)
+
+pick : List(Nat) -> Nat
+pick(xs) -> (
+  ok = (
+    xs.get(0) is Ok(x) else return 7
+    x > 10
+  )
+  if ok then 1 else 0
+)
+
+main!(h) -> (
+  h.println!("${f(1)} ${f(50)}")
+  h.println!("${pick([])} ${pick([4])} ${pick([20])}")
+  values = List.range(3).map(|n| (
+    b = (
+      if n == 1 return 8
+      n
+    )
+    b + 10
+  ))
+  h.println!("${values.sum()}")
+  h.exit!(0)
+)

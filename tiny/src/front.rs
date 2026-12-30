@@ -960,11 +960,10 @@ impl<'a, 's> Front<'a, 's> {
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };
-        self.returns_declared((file, d), value)?;
-        let last = value.0;
         let value = self.attempted(value, boxed::Attempts::default())?;
+        self.returns_declared((file, d), value)?;
         if id == 0 || d.ends() {
-            if value.0 != last || !variable(self.types.root(value.1)) {
+            if !variable(self.types.root(value.1)) {
                 return self.types.fail(ENDS);
             }
             self.ending.push(value.1);

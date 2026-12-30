@@ -625,21 +625,22 @@ impl<'a> Front<'a, '_> {
         failed: &Failed,
     ) -> Option<Value> {
         let next = limit.checked_sub(1)?;
-        let early = end == 0 && self.eat(Kind::KwReturn).is_some();
+        if end == 0 && self.eat(Kind::KwReturn).is_some() {
+            self.early_return(next)?;
+            self.locals.truncate(base);
+            self.otherwise(failed)?;
+            let value = self.lines(next)?;
+            self.known.truncate(known);
+            return Some(value);
+        }
         let yes = self.ssa.block();
-        let a = if early {
-            self.expr(next)?
-        } else {
-            self.eat(KwThen)?;
-            self.branch(next)?
-        };
+        self.eat(KwThen)?;
+        let a = self.branch(next)?;
         // The other branch can give a list in memory.
         let a = self.materialize(a);
         self.locals.truncate(base);
         let no = self.otherwise(failed)?;
-        let b = if early {
-            self.lines(next)?
-        } else if self.kind() == KwIf {
+        let b = if self.kind() == KwIf {
             self.guards(next, end)?
         } else if self.eat(KwElse).is_some() {
             self.branch(next)?
