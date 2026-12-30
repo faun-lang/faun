@@ -681,9 +681,7 @@ impl Program {
         }
         let last = self.live.insert(v, u64::MAX) == 0;
         if takes && last {
-            if ssa.repr[v.index()].pointer() {
-                self.barrier = self.edits.len();
-            }
+            self.barrier = self.edits.len();
         } else if takes {
             self.effect(before, Host::Hold, v);
         } else if last {
