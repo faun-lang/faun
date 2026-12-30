@@ -724,14 +724,10 @@ impl Builder {
             };
         }
         let width = a.len();
-        let mut changed = |args, values: &[Val]| {
-            if count == width {
-                args
-            } else {
-                self.ssa.arguments(values[..count].iter().copied())
-            }
-        };
-        let (a, b) = (changed(a, &left), changed(b, &right));
+        // A record can supply several jumps. Each needs its own operands
+        // because moving instructions out of loops renumbers them in place.
+        let a = self.ssa.arguments(left[..count].iter().copied());
+        let b = self.ssa.arguments(right[..count].iter().copied());
         self.join_args(test, (yes, a), (no, b));
         self.record(result[..width].iter().copied(), ty)
     }
