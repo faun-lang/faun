@@ -396,10 +396,6 @@ impl<'a> Front<'a, '_> {
     fn aggregate(&mut self, id: usize, result: Type) -> Option<()> {
         let output = match result {
             Type::Pair(a, b) | Type::TryPair(a, b) => Output::Pair(a.into(), b.into()),
-            Type::Tuple(t, n) => {
-                self.types.scalar(t.into())?;
-                Output::Array(loops::list_of(t.into())?, n)
-            }
             Type::Data(_) => return Some(()),
             _ => return None,
         };

@@ -1,0 +1,21 @@
+# A function with no signature can return any number of values.
+spread(n) -> (n, n + 1, n + 2, n + 3)
+
+mixed(n) -> (U8.wrap(n), n.inspect(), n == 5)
+
+clamped(n) -> if n > 9 then (9, 9, 9) else spread_three(n)
+
+spread_three(n) -> (n, n * 2, n * 3)
+
+main!(host) -> (
+  (a, b, c, d) = spread(5)
+  host.println!("${a} ${b} ${c} ${d}")
+  (byte, text, same) = mixed(5)
+  host.println!("${byte.to_nat()} ${text} ${same}")
+  (x, _, z) = clamped(4)
+  (_, y, _) = clamped(40)
+  host.println!("${x} ${y} ${z}")
+  (e, _, _, h) = U32.wrap(0x12345678).to_be_bytes()
+  host.println!("${e.to_nat()} ${h.to_nat()}")
+  host.exit!(0)
+)

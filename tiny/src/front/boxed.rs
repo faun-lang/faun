@@ -13,9 +13,7 @@ use crate::{
     ssa::{Bin, BlockId, Inst, Val, narrow, wide},
     standard::TAGS,
 };
-use faun_syntax::lex::Kind::{
-    Bar, CallParen, Comma, Dot, Ident, KwIs, KwThen, RParen, TypeIdent, Wild,
-};
+use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, Ident, KwIs, KwThen, RParen, TypeIdent};
 
 /// The place of an error that the library names, and whether reading the input can
 /// return it.
@@ -941,7 +939,9 @@ impl Front<'_, '_> {
         }
         let value = self.with_fields_kept(value, expected)?;
         let value = self.like(value, expected)?;
-        if self.boxes.contains(&self.instances[id].def) || self.ssa.ssa().constant {
+        // Registers hold at most two results.
+        let boxed = value.1 == TUPLE || self.boxes.contains(&self.instances[id].def);
+        if boxed || self.ssa.ssa().constant {
             return self.boxed(value);
         }
         Some(value)
@@ -1057,19 +1057,9 @@ impl Front<'_, '_> {
             self.end_args()?;
             return Some((test, BOOL));
         }
+        matches!(op, Op::MapOk | Op::TryMap).then_some(())?;
         let yes = self.ssa.start();
-        let known = self.known.len();
-        let result = match op {
-            Op::MapOk | Op::TryMap => self.map_result((v, t), error, (op, test, yes), next)?,
-            Op::OrElse if error.is_none() => {
-                let no = self.ssa.start();
-                self.expect([Bar, Wild, Bar])?;
-                let alt = self.typed(t, next)?;
-                self.known.truncate(known);
-                (self.ssa.join(test, (yes, [v]), (no, [alt]), [t]), t)
-            }
-            _ => return None,
-        };
+        let result = self.map_result((v, t), error, (op, test, yes), next)?;
         self.end_args()?;
         Some(result)
     }
