@@ -1,0 +1,29 @@
+# Some lists have no register of their own when they give back the old item.
+mixed : (U64, U64) -> U64
+mixed(x, y) -> if x < 2 then y else mixed(x / 2, y + x % 3) + 1
+
+turn : (U64, U64, U64, U64, U64, U64, U64, U64, Nat, List(Str), List(Str), List(Str)) -> (List(Str), U64)
+turn(a, b, c, d, e, f, g, h, 0, xs, ys, zs) -> (xs.concat(ys).concat(zs), a ^ b ^ c ^ d ^ e ^ f ^ g ^ h)
+turn(a, b, c, d, e, f, g, h, n, xs, ys, zs) -> (
+  z = mixed(a, h)
+  (i, j, k, l) = (a * b, c * d, e * f, g * h)
+  (p, q, r, s) = (a ^ c, b ^ d, e ^ g, f ^ h)
+  name = if z > b then "one" else "two"
+  xs = xs.set(n % 5, name)
+  ys = ys.set(n % 4, name)
+  zs = zs.set(n % 3, name)
+  (t, u, v, w) = (i + p * j, j + q * k, k + r * l, l + s * i)
+  turn(
+    a + t, b + u, c + v, d + w, e + i * q, f + j * r, g + k * s, h + l * p + z,
+    n - 1, xs, ys, zs,
+  )
+)
+
+names : Nat -> List(Str)
+names(k) -> List.range(5).map(|i| "old ${i + k}")
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  (after, sum) = turn(1, 2, 3, 4, 5, 6, 7, U64.wrap(n), 40, names(n), names(3), names(4))
+  "${after} ${sum}"
+))
