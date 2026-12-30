@@ -166,14 +166,14 @@ impl Shapes {
     /// need whole. Return whether they make any. If the function returns records,
     /// `first` is its first result.
     fn code(&mut self, f: Body<'_>, id: usize, first: Option<Val>) -> bool {
-        let ty = |v: Val| f.repr[v.index()].ty();
+        let repr = |v: Val| f.repr[v.index()].owned();
         let mut made = false;
         for (at, &(v, inst)) in f.code.iter().enumerate() {
             match inst {
                 Inst::Num(_) => {}
                 Inst::Field(p, i) => {
                     if p.index() < f.arity() && self.values[p.index()] == Shape::Open {
-                        self.read(p, i, Repr::of(ty(v)), ty(p));
+                        self.read(p, i, repr(v), repr(p).ty());
                     }
                 }
                 Inst::Call(to, args) if to.index() == id => {
@@ -195,8 +195,8 @@ impl Shapes {
                     let from = self.types.len();
                     match inst {
                         // Another node usually takes the node of a tree.
-                        Inst::Record(args) if f.args(args).iter().all(|&x| ty(x) != ty(v)) => {
-                            let types = f.args(args).iter().map(|&x| Repr::of(ty(x)));
+                        Inst::Record(args) if f.args(args).iter().all(|&x| repr(x) != repr(v)) => {
+                            let types = f.args(args).iter().map(|&x| repr(x));
                             self.types.extend(types);
                         }
                         // A constructor without fields.
