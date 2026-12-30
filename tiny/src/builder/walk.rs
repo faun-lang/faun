@@ -185,16 +185,35 @@ impl Builder {
         caller
     }
 
-    /// Number the `count` values from `first` as parameters after `arity`.
+    /// Number the `count` values from `first` as parameters after `arity`, and
+    /// the other values in the order of the code. The rest of the compiler can
+    /// then tell from its number whether a value is from before a loop.
     fn add_parameters(&mut self, arity: usize, first: usize, count: usize) {
-        let end = first + count;
-        let to = |v: Val| match v.index() {
-            i if i < arity || i >= end => v,
-            i if i < first => v + count,
-            i => Val::new(i - first + arity),
-        };
         let ssa = &mut self.ssa;
-        ssa.repr[arity..end].rotate_right(count);
+        let mut order: Vec<usize> = (0..arity).chain(first..first + count).collect();
+        ssa.blocks[0].params = 0..narrow(order.len());
+        for (i, block) in ssa.blocks.iter_mut().enumerate() {
+            if i != 0 {
+                let params = block.params.clone().map(wide);
+                block.params.start = narrow(order.len());
+                order.extend(params);
+                block.params.end = narrow(order.len());
+            }
+            let values = ssa.code[block.range()].iter().map(|c| c.0);
+            order.extend(values.filter(|&v| v != Val::NONE).map(Val::index));
+        }
+        // The values that nothing computes now go last.
+        let mut to = vec![Val::NONE; ssa.repr.len()];
+        for (new, &old) in order.iter().enumerate() {
+            to[old] = Val::new(new);
+        }
+        let unused = (0..to.len()).filter(|&old| to[old] == Val::NONE);
+        order.extend(unused.collect::<Vec<_>>());
+        for (new, &old) in order.iter().enumerate() {
+            to[old] = Val::new(new);
+        }
+        let to = |v: Val| to.get(v.index()).copied().unwrap_or(v);
+        ssa.repr = order.iter().map(|&old| ssa.repr[old]).collect();
         for (v, inst) in &mut ssa.code {
             *v = to(*v);
             inst.rename(to);
@@ -203,17 +222,19 @@ impl Builder {
             *v = to(*v);
         }
         for block in &mut ssa.blocks {
-            block.params.start += narrow(count);
-            block.params.end += narrow(count);
             if let End::Branch(test, ..) = &mut block.end {
                 *test = to(*test);
             }
         }
-        ssa.blocks[0].params.start = 0;
         for (v, _) in &mut self.open {
             *v = to(*v);
         }
-        self.arithmetic |= self.arithmetic.rotate_left(narrow(count));
+        let arithmetic = std::mem::take(&mut self.arithmetic);
+        for v in (0..order.len()).map(Val::new) {
+            if arithmetic & v.bit() != 0 {
+                self.arithmetic |= to(v).bit();
+            }
+        }
     }
 }
 

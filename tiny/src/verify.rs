@@ -197,8 +197,8 @@ impl Program {
         let mut all = HashSet::new();
         for b in &f.blocks {
             let values = f.code[b.range()].iter().map(|c| c.0);
-            for v in b.params().chain(values) {
-                require!(v == Val::NONE || all.insert(v), "{v:?} is defined twice");
+            for v in b.params().chain(values).filter(|&v| v != Val::NONE) {
+                require!(all.insert(v), "{v:?} is defined twice");
             }
         }
         let open = |v: &Val| *v != Val::NONE && numerals(f.ty(*v));
@@ -263,6 +263,29 @@ impl Program {
                     }
                     edge(to)?;
                 }
+            }
+        }
+        // The target tells from the number of a value whether a loop defines it.
+        for (last, b) in f.blocks.iter().enumerate() {
+            if let End::Jump(to, _) = b.end
+                && to.index() <= last
+                && let Some(first) = f.blocks[to.index()].params().next()
+            {
+                let blocks = &f.blocks[to.index()..=last];
+                let code = |b: &crate::ssa::Block| f.code[b.range()].iter().map(|c| c.0);
+                let inside: HashSet<_> = blocks
+                    .iter()
+                    .flat_map(|b| b.params().chain(code(b).collect::<Vec<_>>()))
+                    .collect();
+                let mut ordered = true;
+                f.inputs(to.index(), last, |v| {
+                    let number = f
+                        .code
+                        .iter()
+                        .any(|c| c.0 == v && matches!(c.1, Inst::Num(_)));
+                    ordered &= number || inside.contains(&v) == (v >= first);
+                });
+                require!(ordered, "a loop reads a value with a wrong number");
             }
         }
         Ok(())
