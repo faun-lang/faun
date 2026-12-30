@@ -489,6 +489,17 @@ impl<'a> Infer<'a> {
         ) {
             self.body.numbers.push((id, t));
         }
+        let ast::Expr { kind, span } = self.body.tree[id];
+        let empty = match kind {
+            ExprKind::List(items, None) => items.is_empty(),
+            ExprKind::Member(..) => {
+                self.body.source[crate::wide(span.start)..].starts_with(char::is_uppercase)
+            }
+            _ => false,
+        };
+        if empty {
+            self.defs[self.body.def].empties.push((span.start, t));
+        }
         self.body.at = outer;
         t
     }

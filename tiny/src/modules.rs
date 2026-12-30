@@ -146,6 +146,7 @@ impl<'a> Package<'a> {
         }
         // The first error is about the program as it was written.
         if retried.is_err() {
+            if std::env::var("DBG").is_ok() { if let Err(e) = &retried { eprintln!("SECOND {:?} {:?}", e.message, e.labels.first().map(|l| (&l.location.path, l.location.line, l.location.column))); } }
             result?;
         }
         retried.map(|()| emitter)
@@ -619,6 +620,9 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
         }
     }
     library[0].declare_errors(tags);
+    for (id, at, text) in &signatures.empties {
+        files[*id].sign_empty(*at, text);
+    }
 }
 
 /// The file that declares `main!`. It follows all the others.

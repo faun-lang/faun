@@ -249,17 +249,25 @@ impl<'a> Front<'a, '_> {
         let mut members = self.members_of(value)?.to_vec();
         let mut changed = false;
         for (member, &t) in members.iter_mut().zip(&*types) {
-            if self.carried(t).is_some() && self.is_result(member.1) {
-                let kept = self.halved(*member)?;
-                *member = self.with_fields_kept(kept, t)?;
-                changed = true;
-            }
+            let kept = self.kept_as(*member, t)?;
+            changed |= kept != *member;
+            *member = kept;
         }
         if changed {
             self.tuple(&members)
         } else {
             Some(value)
         }
+    }
+
+    /// A value for a place with the type `t`. A result can need a place for an error
+    /// that is a value.
+    pub(super) fn kept_as(&mut self, value: Value, t: Ty) -> Option<Value> {
+        if !self.valued || !self.is_result(value.1) || self.carried(t).is_none() {
+            return Some(value);
+        }
+        let value = self.halved(value)?;
+        self.with_fields_kept(value, t)
     }
 
     /// A result with a place for an error that is a value.
@@ -387,7 +395,9 @@ impl<'a> Front<'a, '_> {
 
     /// The value or the error in half of a result.
     pub(super) fn held(&mut self, (v, t): Value) -> Option<Value> {
+        if std::env::var("DBG").is_ok() { eprintln!("HELD {}", self.types.show(t)); }
         let t = self.decide(t)?;
+        if std::env::var("DBG").is_ok() { eprintln!("HELD2 {}", self.types.show(t)); }
         let Some(inner) = payload(self.types.layout(t)) else {
             // Its use can still decide what it holds.
             let inner = self.payload(t)?;
@@ -412,7 +422,10 @@ impl<'a> Front<'a, '_> {
         if !self.valued {
             return Some(made);
         }
-        let expected = self.return_type();
+        let expected = match self.held {
+            Some(t) => t,
+            None => self.return_type(),
+        };
         self.members_kept(made, expected)
     }
 
@@ -472,8 +485,19 @@ impl<'a> Front<'a, '_> {
 
     /// `Ok(value)` or `Error(error)`, after its name.
     pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
-        let expected = self.return_type();
+        let expected = match self.held {
+            Some(t) => t,
+            None => self.return_type(),
+        };
         self.result_as(ok, expected, next)
+    }
+
+    /// An expression for a part of another value, which has the type `t` if it is known.
+    pub(super) fn part(&mut self, t: Option<Ty>, next: u16) -> Option<Value> {
+        let outer = self.held.replace(t.unwrap_or(FAILED));
+        let value = self.written(t, next);
+        self.held = outer;
+        value
     }
 
     fn result_as(&mut self, ok: bool, expected: Ty, next: u16) -> Option<Value> {
@@ -498,7 +522,7 @@ impl<'a> Front<'a, '_> {
             return self.half(error, false);
         }
         let payload = self.payload(wanted.map_or(expected, |w| w.0));
-        let value = self.written(payload, next)?;
+        let value = self.part(payload, next)?;
         self.end_args()?;
         if let Some((a, b)) = wanted {
             let value = self.boxed(value)?;

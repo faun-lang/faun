@@ -570,9 +570,8 @@ impl Front<'_, '_> {
             _ => self.index(next)?,
         };
         self.end_args()?;
-        let tag = &self.frame.tokens[self.frame.at + 1];
         if matches!(self.kind(), EqEq | Ne)
-            && tag.text(self.frame.file.source) == ty::OK
+            && self.frame.tokens[self.frame.at + 1].text(self.frame.file.source) == ty::OK
             && (scalar(ty) && ty != F64 || variable(ty))
         {
             return self.compare_item(v, ty, at, bound, next);
@@ -1264,12 +1263,14 @@ impl Front<'_, '_> {
             self.allow_effect()?;
         }
         let outer = std::mem::take(&mut self.attempts);
+        let held = self.held.take();
         // What a step reads doesn't hold after the loop.
         let known = self.known.len();
         let previous = self.frame.inline.replace(arrow);
         let value = self.applied(args, next)?;
         self.frame.inline = previous;
         self.known.truncate(known);
+        self.held = held;
         self.attempted(value, outer)
     }
 

@@ -194,7 +194,7 @@ impl<'a> Front<'a, '_> {
             }
             return self.methods(old, next);
         }
-        self.expr(next)
+        self.part(None, next)
     }
 
     /// The token after the `*` of the record around the parser.
@@ -350,6 +350,7 @@ impl<'a> Front<'a, '_> {
                 count -= 1;
                 values.swap(j, count);
                 let value = self.materialize(values[count].1);
+                let value = self.kept_as(value, t)?;
                 let (v, u) = self.like(value, t)?;
                 self.types.unify(u, t)?;
                 v

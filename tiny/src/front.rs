@@ -226,6 +226,8 @@ struct Front<'a, 's> {
     instances: Vec<Instance>,
     depth: usize,
     constants: u16,
+    /// The type of the value that the parser reads, if it is a part of another one.
+    held: Option<Ty>,
     /// The functions being read, outermost first, and how many of them were before the
     /// innermost constant.
     active: Vec<usize>,
@@ -341,6 +343,7 @@ impl<'a, 's> Front<'a, 's> {
             instances: Vec::with_capacity(n),
             depth: 0,
             constants: 0,
+            held: None,
             active: vec![],
             outside: 0,
             waits: vec![],

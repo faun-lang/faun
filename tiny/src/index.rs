@@ -304,6 +304,9 @@ pub(crate) struct Index<'a> {
     pub(super) lambda_start: usize,
     /// The types of numbers by their place in the source, if inference found them.
     pub(crate) numbers: FxHashMap<u32, &'a str>,
+    /// The same for each `[]` and each value such as `Map.empty`, as a definition with
+    /// a signature.
+    pub(crate) empties: FxHashMap<u32, Def>,
     /// The definitions that return a number whose type each call decides.
     pub(crate) varied: FxHashSet<usize>,
     /// How many definitions, from the first, can have unchecked syntax.
@@ -1418,6 +1421,29 @@ impl<'a> Index<'a> {
             if !self.numbers.is_empty() {
                 self.name_variables(d.signature, batch.vars);
             }
+        }
+    }
+
+    /// Give an empty value the type that inference found.
+    pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str) {
+        let mut def = Def::new(0, 0, 0);
+        let Ok(module) = faun_syntax::parse(text) else {
+            return;
+        };
+        let Some(&Item::Signature(sig)) = module.items.first() else {
+            return;
+        };
+        let mut batch = Batch {
+            tree: &module.tree,
+            vars: vec![],
+            callbacks: vec![],
+            functions: vec![],
+        };
+        let source = std::mem::replace(&mut self.source, text);
+        let signed = self.sign(&mut def, &mut batch, sig);
+        self.source = source;
+        if signed.is_ok() && def.signature != u32::MAX {
+            self.empties.insert(at, def);
         }
     }
 

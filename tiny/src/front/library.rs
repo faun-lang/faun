@@ -223,11 +223,13 @@ impl Front<'_, '_> {
         let caller = replace(&mut self.ssa, next);
         let expected = self.expected_result();
         let saved = (take(&mut self.lists), take(&mut self.attempts));
+        let held = take(&mut self.held);
         self.attempts.expected = expected;
         self.depth += 1;
         self.function(id)?;
         self.depth -= 1;
         (self.lists, self.attempts) = saved;
+        self.held = held;
         self.spare.push(replace(&mut self.ssa, caller));
         Some(())
     }

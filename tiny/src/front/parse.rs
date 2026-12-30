@@ -248,15 +248,15 @@ impl<'a> Front<'a, '_> {
                 if let Some(def) = self.method_named(template, "not") {
                     return self.invoke_values(def, &[(v, t)]);
                 }
-                // Only a U64 is likely to be written as `!0`.
                 let root = self.types.root(t);
-                let t = if root == NUM || self.types.undecided(root) {
-                    self.types.unify(t, U64)?;
-                    U64
-                } else {
-                    root
-                };
-                let (mask, ty) = match t {
+                if root == NUM || self.types.undecided(root) {
+                    // A later use decides the width, and so the word with every bit.
+                    let t = self.types.numeral();
+                    let [zero, one] = [0, 1].map(|n| self.ssa.int(n));
+                    let all = self.ssa.binary(Bin::Sub, zero, one, t);
+                    return Some((self.ssa.binary(Bin::Sub, all, v, t), t));
+                }
+                let (mask, ty) = match root {
                     BOOL => (1, BOOL),
                     U8 => (255, U8),
                     U16 => (0xffff, U16),
@@ -272,17 +272,40 @@ impl<'a> Front<'a, '_> {
                 self.allow_effect()?;
                 self.name(next)?
             }
-            TypeIdent => self.tag(next)?,
+            TypeIdent => {
+                let start = self.frame.tokens[self.frame.at].start;
+                let value = self.tag(next)?;
+                self.empty_value(start, value)?
+            }
             Kind::StrStart => (self.string(next, false)?, TEXT),
             Kind::LBrace if self.frame.tokens[self.frame.at + 1].kind == Kind::RBrace => {
                 self.expect([Kind::LBrace, Kind::RBrace])?;
                 self.tuple(&[])?
             }
             Kind::LBrace => self.record(next, None)?,
-            LBracket => self.literal_list(next)?,
+            LBracket => {
+                let start = self.frame.tokens[self.frame.at].start;
+                let value = self.literal_list(next)?;
+                self.empty_value(start, value)?
+            }
             LParen => return self.group(next),
             _ => return None,
         })
+    }
+
+    /// `[]` or a value such as `Map.empty`, whose type inference can have found.
+    #[inline]
+    fn empty_value(&mut self, start: u32, value: Value) -> Option<Value> {
+        let file = self.frame.file;
+        if file.empties.is_empty() {
+            return Some(value);
+        }
+        if let Some(&def) = file.empties.get(&start) {
+            let sig = file.signature(def)?;
+            let t = self.resolve(&sig, sig.result, None, &mut vec![])?;
+            self.types.unify(value.1, t)?;
+        }
+        Some(value)
     }
 
     #[inline]

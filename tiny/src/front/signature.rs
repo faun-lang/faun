@@ -418,7 +418,7 @@ impl<'a> Front<'a, '_> {
         let (file, d) = self.definition(self.instances[id].def);
         let Some(bounds) = file.bounds(d) else { return };
         for bound in &bounds.members {
-            if let Some(result @ Type::Applied(..)) = bound.result
+            if let Some(result @ (Type::Applied(..) | Type::List(_))) = bound.result
                 && let Some(&Some(t)) = bindings.get(bound.variable)
                 && let Some(actual) = self.member_result(t, bound.name)
             {

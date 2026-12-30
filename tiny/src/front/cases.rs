@@ -1012,7 +1012,18 @@ impl<'a> Front<'a, '_> {
         }
         if !c.names.is_empty() {
             self.eat(CallParen)?;
-            let fields = self.named_fields(Some((c, args)), (v, t), failed)?;
+            let fields = if self.kind() == LBrace {
+                self.named_fields(Some((c, args)), (v, t), failed)?
+            } else {
+                // `R(record)` holds the same fields without the name.
+                let mut values = Vec::with_capacity(c.names.len());
+                let mut shape = Some((c, args));
+                for name in &c.names {
+                    values.push((*name, self.field(shape.as_mut(), (v, t), name)?.1));
+                }
+                let record = self.whole_record(&mut values, None, None)?;
+                vec![self.alternatives(record, failed)?]
+            };
             self.end_args()?;
             return Some(Pat::Case(c.index.into(), count, fields));
         }
@@ -1466,7 +1477,7 @@ impl<'a> Front<'a, '_> {
                 self.frame.at -= 1;
             }
             let i = c.names.iter().position(|&n| n == name)?;
-            let value = self.expr(next)?;
+            let value = self.part(None, next)?;
             fields[i].replace(value).is_none().then_some(())?;
             if self.eat(Comma).is_none() {
                 break;
@@ -1480,7 +1491,13 @@ impl<'a> Front<'a, '_> {
     /// Call a constructor as a function.
     pub(super) fn construct_from(&mut self, c: &Constructor<'a>, args: &[Value]) -> Option<Value> {
         (args.len() == c.fields.len()).then_some(())?;
-        let args: Vec<_> = args.iter().map(|&v| self.materialize(v)).collect();
+        let mut args: Vec<_> = args.iter().map(|&v| self.materialize(v)).collect();
+        if self.valued && !self.types.is_generic(c.ty) {
+            for (arg, &t) in args.iter_mut().zip(&*c.fields) {
+                let t = self.schema(c.ty, t, None, &mut vec![])?;
+                *arg = self.kept_as(*arg, t)?;
+            }
+        }
         let ty = if self.types.is_generic(c.ty) {
             self.types.fresh()
         } else {

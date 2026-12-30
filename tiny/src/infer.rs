@@ -115,6 +115,8 @@ pub(super) struct Signatures {
     /// The file and the place of each literal that is an argument or an item, and its
     /// type.
     pub(super) numbers: Vec<(usize, u32, String)>,
+    /// The same for each `[]` and each value such as `Map.empty`, as a signature.
+    pub(super) empties: Vec<(usize, u32, String)>,
     /// The file and the place in its index of each definition that returns a number
     /// whose type each call decides.
     pub(super) varied: Vec<(usize, usize)>,
@@ -196,6 +198,8 @@ struct Def<'a> {
     failed: bool,
     /// The place and the type of each literal that is an argument or an item in it.
     literals: Vec<(u32, T)>,
+    /// The same for each `[]` and each value such as `Map.empty`.
+    empties: Vec<(u32, T)>,
     error: Option<(ast::Span, String)>,
     /// The caller of each use, and the types in place of this one's variables.
     uses: Vec<(usize, FxHashMap<T, T>)>,
@@ -266,7 +270,9 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatu
     for i in (0..infer.order.len()).rev() {
         infer.finish(infer.order[i]);
     }
-    Ok(infer.write(all))
+    let out = infer.write(all);
+    if std::env::var("DBG").is_ok() { for d in &infer.defs { if d.failed { eprintln!("INF {} err={:?}", d.name, d.error.as_ref().map(|e| &e.1)); } } for e in &out.empties { eprintln!("EMPTY {e:?}"); } }
+    Ok(out)
 }
 
 /// The names for constraints, such as `Readable(a) = where a.read : Nat -> a`.
@@ -482,6 +488,7 @@ impl<'a> Infer<'a> {
                 unsettled: Vec::new(),
                 failed: false,
                 literals: Vec::new(),
+                empties: Vec::new(),
                 error: None,
                 uses: Vec::new(),
             });
@@ -819,6 +826,18 @@ impl<'a> Infer<'a> {
         numbers.collect()
     }
 
+    fn writer(&self, file: usize, name: &str, decided: bool) -> Writer<'_, 'a> {
+        Writer {
+            infer: self,
+            file,
+            variables: Vec::new(),
+            decided,
+            types: Vec::new(),
+            text: format!("{name} : "),
+            message: false,
+        }
+    }
+
     /// Write the signatures. With `numbers`, also write the types of literals.
     fn write(&self, numbers: bool) -> Signatures {
         let mut all = Signatures::default();
@@ -827,15 +846,7 @@ impl<'a> Infer<'a> {
             if def.failed {
                 continue;
             }
-            let mut writer = Writer {
-                infer: self,
-                file: def.file,
-                variables: Vec::new(),
-                decided: false,
-                types: Vec::new(),
-                text: format!("{} : ", def.name),
-                message: false,
-            };
+            let mut writer = self.writer(def.file, &def.name, false);
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
             let effect = def.name.ends_with('!');
@@ -852,6 +863,14 @@ impl<'a> Infer<'a> {
             }
             if numbers {
                 all.numbers.extend(self.numbers(def, &writer.variables));
+                for &(at, t) in &def.empties {
+                    let mut writer = self.writer(def.file, "empty", true);
+                    let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
+                    if !function && writer.write(t).is_some() && !has_hole(&writer.text) {
+                        all.empties.push((def.file, at, writer.text));
+                        all.types.extend(writer.types);
+                    }
+                }
             }
         }
         all.types.sort_unstable();
