@@ -46,10 +46,6 @@ main!(host) -> host.run!(|{args}| (
   "${[1, 2].update(1, |x| True).size()}"
 ))
 
-# error: expected a scalar value
-make(n) -> List.repeat(True, n)
-main!(h) -> h.run!(|{args}| if make(1) == make(1) then "1" else "2")
-
 # error: expected a tuple at main.fn:3:62
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)

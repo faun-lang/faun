@@ -520,9 +520,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<Val> {
-        let v = self.expect_value(ty, next)?;
-        self.ssa.fixed(v);
-        Some(v)
+        self.expect_value(ty, next)
     }
 
     pub(super) fn expect_value(&mut self, ty: Ty, next: u16) -> Option<Val> {

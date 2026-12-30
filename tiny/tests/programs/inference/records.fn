@@ -1,0 +1,12 @@
+# run: 0, 1
+R = {x: Nat, y: Nat}
+with(a, b, g) -> g(a, b)
+f(n) -> with.{x: n, y: "a"}
+count(words) -> words.fold({all: 0, seen: Map.empty}, |{all, seen}, word|
+  {all: all + 1, seen: seen.update_or(word, 0, .add(1))}
+)
+main!(host) -> host.run!(|{args}| (
+  {all, seen} = count(["a", "b", "a"])
+  a = seen.get("a").ok_or(0)
+  "${f(args.size()).y} ${all} ${a}"
+))

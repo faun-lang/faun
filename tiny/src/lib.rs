@@ -47,6 +47,7 @@ pub mod cli;
 mod front;
 mod hash;
 mod index;
+mod infer;
 mod modules;
 #[cfg(test)]
 mod oracle;
@@ -111,9 +112,10 @@ mod tests {
 
     #[test]
     fn reuse_map_lengths_until_a_filter_can_shorten_the_list() {
+        // The list goes through a call, which takes it as a whole list.
         assert_eq!(
             loads("main.fn", include_str!("../tests/programs/fusion/chain.fn")),
-            (0, 0)
+            (1, 1)
         );
         for (tail, expected) in [("", 0), (".keep_if(|x| x < 5)", 1)] {
             let text =

@@ -7,6 +7,7 @@ use crate::{
     Diagnostic,
     check::{TUPLES, Ty},
     clauses::needs_cases,
+    infer::Signatures,
     modules,
     ssa::narrow,
     standard, wide,
@@ -223,9 +224,13 @@ pub(crate) struct Index<'a> {
     fallible: bool,
     /// Whether some signature has an error that isn't in such a set.
     pub(crate) error_values: bool,
+    /// How many parts signatures leave out, as in `parse : Str -> _`.
+    holes: usize,
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
+    /// The number of the file, and the signatures of functions that have none.
+    inferred: Option<(usize, &'a Signatures<'a>)>,
     pub(super) lambda_start: usize,
     /// How many definitions, from the first, can have unchecked syntax.
     pub(super) unchecked: usize,
@@ -331,8 +336,12 @@ pub(crate) fn index<'a>(
     parsed: Option<&Module>,
     next: (usize, Ty),
     prelude: &Prelude<'a>,
+    inferred: Option<(usize, &'a Signatures<'a>)>,
 ) -> Result<Index<'a>, Diagnostic> {
-    let new = || Index::new(path, source, tokens, next, prelude);
+    let new = || Index {
+        inferred,
+        ..Index::new(path, source, tokens, next, prelude)
+    };
     if parsed.is_none()
         && let Some(file) = defer(new(), tokens)
     {
@@ -827,7 +836,13 @@ impl<'a> Index<'a> {
         let shared = shared.map(|(ty, fields)| (*ty, fields.as_slice()));
         let mut layouts = self.layouts().chain(shared);
         // Records have the same type if their fields are in another order.
-        let same = |f: &[_]| f.len() == fields.len() && f.iter().all(|f| fields.contains(f));
+        let same = |f: &[(&str, Ty)]| {
+            let equal = |a: &(&str, Ty)| {
+                let mut all = fields.iter();
+                all.any(|b| a.0 == b.0 && (a.1 == b.1 || self.same_schema(a.1, b.1)))
+            };
+            f.len() == fields.len() && f.iter().all(equal)
+        };
         if !nominal && let Some((ty, _)) = layouts.find(|&(_, f)| same(f)) {
             return Some(ty);
         }
@@ -1124,6 +1139,39 @@ impl<'a> Index<'a> {
         d.signature = self.types(batch, sig, d).unwrap_or(u32::MAX);
         d.patterns |= u8::from(self.outcomes.len() > count) * FAILS;
         Ok(())
+    }
+
+    /// Read a signature that isn't in the file.
+    fn sign_inferred(&mut self, d: &mut Def, text: &'a str) -> Result<(), Diagnostic> {
+        let module = faun_syntax::parse(text).map_err(|errors| self.syntax(errors))?;
+        if let Some(&Item::Signature(sig)) = module.items.first() {
+            let mut batch = Batch {
+                tree: &module.tree,
+                vars: vec![],
+                signed: vec![],
+                callbacks: vec![],
+            };
+            let source = std::mem::replace(&mut self.source, text);
+            let result = self.sign(d, &mut batch, sig);
+            self.source = source;
+            result?;
+            d.patterns &= !CHECK;
+            if d.signature == u32::MAX {
+                d.signature = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether some function or constant needs an inferred signature. A number has
+    /// a type for each use.
+    pub(crate) fn lacks_signature(&self) -> bool {
+        let lacks = |d: &Def| {
+            let value = |i: usize| matches!(self.tokens[d.start() + i].kind, LBrace | LBracket);
+            let known = d.signature != 0 || self.tokens[d.start()].kind != Ident;
+            !known && (d.arity > 0 || value(2))
+        };
+        !self.library && (self.holes > 0 || self.defs[..self.lambda_start].iter().any(lacks))
     }
 
     // A signature can need the grammar even when its body doesn't.
@@ -1467,7 +1515,11 @@ impl<'a> Index<'a> {
         let matched = patterns.iter().any(|&p| tests(batch.tree[p], source));
         let cases = needs_cases(batch.tree, clause);
         d.patterns = u8::from(matched) * MATCHED + u8::from(cases) * CASES;
-        if let Some(sig) = sig {
+        if let Some((file, all)) = self.inferred
+            && let Some(text) = all.all.get(&(file, clause.span.start))
+        {
+            self.sign_inferred(&mut d, text)?;
+        } else if let Some(sig) = sig {
             // A signature outside the native subset only matters if called.
             self.sign(&mut d, batch, sig)?;
         }

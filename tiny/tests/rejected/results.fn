@@ -64,10 +64,6 @@ main!(h) -> (
   h.exit!(0)
 )
 
-# error: missing clause, or the errors need a signature at main.fn:2:82
-f(n) -> if n > 3 then Error(Malformed) else Ok(n)
-main!(h) -> h.exit!(f(h.args!().size()) is (Ok(_) then 0  Error(Malformed) then 1))
-
 # error: the signature has no such error at main.fn:2:49
 f : Nat -> Result(Nat, [Late])
 f(n) -> if n > 5 then Error(Malformed) else Ok(n)
@@ -100,3 +96,17 @@ g : List(Result(Nat, [Early])) -> U8
 g([Error(Early), *_]) -> 1
 g(_) -> 0
 main!(h) -> h.exit!(g([f(h.args!().size())]))
+
+# error: the signature has no such error at main.fn:5:24
+load : Nat -> Result(Nat, [A, B])
+load(k) -> if k > 5 then Error(B) else Ok(k)
+walk(k) -> if k == 0 then load(9) else walk(k - 1)
+next : Nat -> Result(Nat, [A])
+next(k) -> Ok(walk(k)? + 1)
+show : Result(Nat, [A]) -> Str
+show(Ok(k)) -> "ok ${k}"
+show(Error(A)) -> "it was A"
+main!(host) -> (
+  host.println!(show(next(9)))
+  host.exit!(0)
+)

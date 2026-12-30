@@ -1,0 +1,477 @@
+//! Names, fields and methods, and what must wait until a type is known.
+use super::terms::{GENERIC, Head, Kind, T, Term};
+use super::{Infer, Known, Named, Origin, Scheme};
+use crate::{
+    standard::{self, ty},
+    wide,
+};
+use faun_syntax::ast::{ExprId, ExprKind, Run};
+use rustc_hash::FxHashMap;
+use std::rc::Rc;
+
+/// Something to check once a type is known.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Constraint<'a> {
+    /// The type `owner` has a function or a value `name` of type `ty`.
+    Member { owner: T, name: &'a str, ty: T },
+    /// `of.name` has type `ty`.
+    Field { of: T, name: &'a str, ty: T },
+    /// `result` is a record with the fields of `base`, which can have a name.
+    Copy { base: T, result: T },
+    /// `Malformed` as an argument is a tag, or a function that makes one.
+    Tag { name: &'a str, ty: T },
+}
+
+impl Constraint<'_> {
+    pub(super) const fn types(self) -> [T; 2] {
+        match self {
+            Self::Member {
+                owner: a, ty: b, ..
+            }
+            | Self::Field { of: a, ty: b, .. }
+            | Self::Copy { base: a, result: b } => [a, b],
+            Self::Tag { ty, .. } => [ty, ty],
+        }
+    }
+
+    fn map(self, mut f: impl FnMut(T) -> T) -> Self {
+        match self {
+            Self::Member { owner, name, ty } => Self::Member {
+                owner: f(owner),
+                name,
+                ty: f(ty),
+            },
+            Self::Field { of, name, ty } => Self::Field {
+                of: f(of),
+                name,
+                ty: f(ty),
+            },
+            Self::Copy { base, result } => Self::Copy {
+                base: f(base),
+                result: f(result),
+            },
+            Self::Tag { name, ty } => Self::Tag { name, ty: f(ty) },
+        }
+    }
+}
+
+/// How many uses of definitions can need each other before inference gives up.
+const DEEPEST: u32 = 40;
+
+const INTEGERS: [&str; 6] = [ty::NAT, ty::INT, ty::U8, ty::U16, ty::U32, ty::U64];
+
+impl<'a> Infer<'a> {
+    /// The type of a name in an expression.
+    pub(super) fn name(&mut self, name: &'a str) -> T {
+        let local = self.body.locals.iter().rev().find(|l| l.0 == name);
+        if let Some(local) = local {
+            return local.1;
+        }
+        if name.starts_with(char::is_uppercase) {
+            return if let Some((ty, fields)) = self.constructor(None, name) {
+                self.made(ty, fields)
+            } else {
+                self.tag(name, &[])
+            };
+        }
+        let owner = self.defs[self.body.def].owner;
+        let own = owner.and_then(|o| self.types[wide(o)].methods.get(name));
+        let known = own.map(|&d| Known::Def(d));
+        match known.or_else(|| self.files[self.body.file].names.get(name).copied()) {
+            Some(Known::Def(def)) => self.definition(def),
+            Some(Known::Library(owner, name)) => {
+                let t = self.library_function(owner, name);
+                t.unwrap_or_else(|| self.fresh())
+            }
+            None => self.fresh(),
+        }
+    }
+
+    /// The type of a constructor as a value or a function.
+    fn made(&mut self, ty: T, mut fields: Vec<T>) -> T {
+        if fields.is_empty() {
+            return ty;
+        }
+        fields.push(ty);
+        self.terms.apply(Head::Function, fields)
+    }
+
+    /// The type that a constructor makes, and its fields.
+    pub(super) fn constructor(
+        &mut self,
+        of: Option<&'a str>,
+        name: &'a str,
+    ) -> Option<(T, Vec<T>)> {
+        let id = if let Some(of) = of {
+            self.type_named(of)?
+        } else {
+            let owner = self.defs[self.body.def].owner;
+            let own = |t: &u32| {
+                self.types[wide(*t)]
+                    .constructors
+                    .iter()
+                    .any(|c| c.0 == name)
+            };
+            let known = owner.filter(own);
+            let file = &self.files[self.body.file];
+            match known.or_else(|| file.constructors.get(name).copied()) {
+                Some(id) => id,
+                None => self.global_constructor(name)?,
+            }
+        };
+        let ty = &self.types[wide(id)];
+        let fields = ty.constructors.iter().find(|c| c.0 == name)?.1.clone();
+        let parameters = ty.parameters.clone();
+        let mut new = FxHashMap::default();
+        let level = self.body.level;
+        let mut copy = |t: &T| self.terms.copy(*t, level, &mut new);
+        let args: Vec<_> = parameters.iter().map(&mut copy).collect();
+        let fields = fields.iter().map(copy).collect();
+        Some((self.terms.apply(Head::Named(id), args), fields))
+    }
+
+    /// `Ok`, `True`, `Lt` and the others that every file can use.
+    fn global_constructor(&mut self, name: &str) -> Option<u32> {
+        [ty::RESULT, ty::BOOL, "Order"].into_iter().find_map(|ty| {
+            let id = self.library_type(ty)?;
+            let mut all = self.types[wide(id)].constructors.iter();
+            all.any(|c| c.0 == name).then_some(id)
+        })
+    }
+
+    fn type_named(&mut self, name: &'a str) -> Option<u32> {
+        let file = &self.files[self.body.file];
+        match file.types.get(name) {
+            Some(&Named::Type(id)) => Some(id),
+            Some(Named::Alias(..)) => None,
+            None => self.library_type(name),
+        }
+    }
+
+    pub(super) fn method_of(&mut self, owner: T, name: &'a str, args: &[T]) -> T {
+        let result = self.fresh();
+        let all: Vec<_> = args.iter().copied().chain([result]).collect();
+        let ty = self.terms.apply(Head::Function, all);
+        self.require(Constraint::Member { owner, name, ty });
+        result
+    }
+
+    /// `value.field`, `Type.function` or `a.zero`.
+    pub(super) fn member(&mut self, value: ExprId, name: &'a str) -> T {
+        if let ExprKind::Name(of) = self.body.tree[value].kind {
+            let of = of.text(self.body.source);
+            if let Some(t) = self.of_type(of, name) {
+                return t;
+            }
+        }
+        let of = self.expr(value);
+        let ty = self.fresh();
+        self.require(Constraint::Field { of, name, ty });
+        ty
+    }
+
+    pub(super) fn method(&mut self, of: ExprId, name: &'a str, args: Run<ExprId>) -> T {
+        let tree = self.body.tree;
+        if let ExprKind::Name(of) = tree[of].kind {
+            let of = of.text(self.body.source);
+            if let Some(function) = self.of_type(of, name) {
+                let args = self.arguments(args);
+                return self.applied(function, &args);
+            }
+        }
+        let receiver = self.expr(of);
+        let mut all = vec![receiver];
+        all.extend(self.arguments(args));
+        self.method_of(receiver, name, &all)
+    }
+
+    /// A member of a type, by the name of the type or of a variable for one.
+    fn of_type(&mut self, of: &'a str, name: &'a str) -> Option<T> {
+        if !of.starts_with(char::is_uppercase) {
+            if self.body.locals.iter().any(|l| l.0 == of) {
+                return None;
+            }
+            let owner = self.body.names.iter().find(|n| n.0 == of)?.1;
+            let ty = self.fresh();
+            self.require(Constraint::Member { owner, name, ty });
+            return Some(ty);
+        }
+        if name.starts_with(char::is_uppercase) {
+            let (ty, fields) = self.constructor(Some(of), name)?;
+            return Some(self.made(ty, fields));
+        }
+        let id = self.type_named(of)?;
+        let member = self.type_member(id, name);
+        Some(member.unwrap_or_else(|| self.fresh()))
+    }
+
+    fn type_member(&mut self, id: u32, name: &'a str) -> Option<T> {
+        let ty = &self.types[wide(id)];
+        if ty.file.is_none() {
+            return self.library_function(ty.name, name);
+        }
+        let def = *ty.methods.get(name)?;
+        Some(self.definition(def))
+    }
+
+    fn library_function(&mut self, owner: &'a str, name: &'a str) -> Option<T> {
+        if !self.library.contains_key(&(owner, name)) {
+            let scheme = self.library_scheme(owner, name);
+            self.library.insert((owner, name), scheme);
+        }
+        let scheme = self.library[&(owner, name)].clone()?;
+        Some(self.instantiate(&scheme).0)
+    }
+
+    /// A type for one use of a definition, and what it put in place of each variable.
+    pub(super) fn instantiate(&mut self, scheme: &Scheme<'a>) -> (T, FxHashMap<T, T>) {
+        let mut new = FxHashMap::default();
+        let level = self.body.level;
+        let ty = self.terms.copy(scheme.ty, level, &mut new);
+        if scheme.constraints.is_empty() {
+            return (ty, new);
+        }
+        let parent = self.origin;
+        let depth = self.origins.get(wide(parent)).map_or(0, |o| o.depth + 1);
+        if depth > DEEPEST {
+            self.body.failed = true;
+            return (ty, new);
+        }
+        self.origin = crate::ssa::narrow(self.origins.len());
+        self.origins.push(Origin {
+            of: scheme.ty,
+            ty,
+            parent,
+            depth,
+        });
+        for c in &*scheme.constraints {
+            let c = c.map(|t| self.terms.copy(t, level, &mut new));
+            self.require(c);
+        }
+        self.origin = parent;
+        (ty, new)
+    }
+
+    pub(super) fn require(&mut self, constraint: Constraint<'a>) {
+        if !self.settle(constraint) {
+            self.body.constraints.push((constraint, self.origin));
+        }
+    }
+
+    /// Settle what the types allow by now.
+    pub(super) fn solve(&mut self) {
+        loop {
+            let waiting = std::mem::take(&mut self.body.constraints);
+            let before = waiting.len();
+            for (constraint, origin) in waiting {
+                self.origin = origin;
+                self.require(constraint);
+            }
+            self.origin = u32::MAX;
+            if self.body.constraints.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// Whether a constraint needs no more attention.
+    fn settle(&mut self, constraint: Constraint<'a>) -> bool {
+        match constraint {
+            Constraint::Member { owner, name, ty } => self.settle_member(owner, name, ty),
+            Constraint::Field { of, name, ty } => {
+                let Some(record) = self.record_of(of) else {
+                    return false;
+                };
+                let (fields, rest) = self.terms.row(record);
+                if let Some(field) = fields.iter().find(|f| f.0 == name) {
+                    self.equate(ty, field.1[0]);
+                } else if self.terms.variable(rest).is_some() {
+                    let end = self.fresh();
+                    let field = (name, [ty].into());
+                    let row = self.terms.add(Term::Record([field].into(), end));
+                    self.equate(rest, row);
+                } else {
+                    self.body.failed = true;
+                }
+                true
+            }
+            Constraint::Tag { name, ty } => self.settle_tag(name, ty, false),
+            Constraint::Copy { base, result } => {
+                if let Some(record) = self.record_of(base) {
+                    self.equate(result, record);
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    /// Whether a tag has fields, once its context says so or can't any more.
+    fn settle_tag(&mut self, name: &'a str, ty: T, last: bool) -> bool {
+        let made = match self.terms.get(ty) {
+            Term::Apply(Head::Function, types) => {
+                let mut types = types.to_vec();
+                types.pop();
+                let tag = self.tag(name, &types);
+                self.made(tag, types)
+            }
+            Term::Variable(..) if !last => return false,
+            _ => self.tag(name, &[]),
+        };
+        self.equate(ty, made);
+        true
+    }
+
+    /// Settle what a body needs before its type can be copied.
+    pub(super) fn solve_rest(&mut self) {
+        self.solve();
+        let mut waiting = std::mem::take(&mut self.body.constraints);
+        waiting.retain(|(c, _)| match *c {
+            Constraint::Tag { name, ty } => !self.settle_tag(name, ty, true),
+            Constraint::Field { of, name, .. } => {
+                self.assume_record(of, name);
+                true
+            }
+            _ => true,
+        });
+        waiting.append(&mut self.body.constraints);
+        self.body.constraints = waiting;
+        self.solve();
+    }
+
+    /// Reading a field of an unknown value takes the type whose block it is in, or
+    /// a record.
+    fn assume_record(&mut self, of: T, name: &str) {
+        if self.terms.variable(of).is_none() {
+            return;
+        }
+        let record = self.defs[self.body.def].owner.and_then(|id| {
+            let ty = &self.types[wide(id)];
+            let has = self.terms.row(ty.record?).0.iter().any(|f| f.0 == name);
+            let count = ty.parameters.len();
+            has.then(|| {
+                let args: Vec<_> = (0..count).map(|_| self.fresh()).collect();
+                self.terms.apply(Head::Named(id), args)
+            })
+        });
+        let record = record.unwrap_or_else(|| {
+            let rest = self.fresh();
+            self.terms.add(Term::Record([].into(), rest))
+        });
+        self.equate(of, record);
+    }
+
+    /// The fields of a record, or of a type that wraps one.
+    fn record_of(&mut self, t: T) -> Option<T> {
+        match self.terms.get(t) {
+            Term::Record(..) => Some(t),
+            Term::Apply(Head::Named(id), args) => {
+                let ty = &self.types[wide(id)];
+                let record = ty.record?;
+                let new = ty.parameters.iter().copied().zip(args.iter().copied());
+                let mut new = new.collect();
+                Some(self.terms.copy(record, self.body.level, &mut new))
+            }
+            _ => None,
+        }
+    }
+
+    fn settle_member(&mut self, owner: T, name: &'a str, ty: T) -> bool {
+        let found = match self.terms.get(owner) {
+            Term::Variable(_, Kind::Any) => return false,
+            Term::Variable(..) => {
+                let Some(found) = self.numeral_member(name, ty) else {
+                    return false;
+                };
+                Some(found)
+            }
+            Term::Apply(Head::Named(id), _) => {
+                let same = self.recursive(id, name, owner);
+                same.or_else(|| self.type_member(id, name))
+            }
+            Term::Apply(Head::Rigid(_), _) => {
+                let bounds = Rc::clone(&self.body.bounds);
+                bounds.iter().find_map(|b| match *b {
+                    Constraint::Member {
+                        owner: of,
+                        name: n,
+                        ty,
+                    } if n == name => self.terms.same(of, owner).then_some(ty),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let found = found.or_else(|| self.derived(owner, name));
+        if let Some(found) = found {
+            self.equate(ty, found);
+        }
+        true
+    }
+
+    /// A method of a numeral, if only one integer type has a method that fits.
+    fn numeral_member(&mut self, name: &'a str, ty: T) -> Option<T> {
+        let mut found = None;
+        for owner in INTEGERS {
+            if standard::lookup(owner, name).is_some()
+                && let Some(t) = self.library_function(owner, name)
+                && self.terms.fits(t, ty)
+                && found.replace(t).is_some()
+            {
+                return None;
+            }
+        }
+        found
+    }
+
+    /// The type of the use of a method that led to this use of it. A recursive
+    /// method has one type for each type of its callers.
+    fn recursive(&self, id: u32, name: &str, owner: T) -> Option<T> {
+        let def = *self.types[wide(id)].methods.get(name)?;
+        let of = self.defs[def].scheme.ty;
+        let mut origin = self.origins.get(wide(self.origin));
+        while let Some(o) = origin {
+            let receiver = self.terms.parts(o.ty).first().copied();
+            if o.of == of && receiver.is_some_and(|t| self.terms.same(t, owner)) {
+                return Some(o.ty);
+            }
+            origin = self.origins.get(wide(o.parent));
+        }
+        None
+    }
+
+    /// The members that records, tuples and tags have.
+    fn derived(&mut self, t: T, name: &str) -> Option<T> {
+        let (args, result) = match name {
+            "equals" => (vec![t, t], self.library(ty::BOOL, &[])),
+            "compare" => (vec![t, t], self.library("Order", &[])),
+            "inspect" => (vec![t], self.library(ty::STR, &[])),
+            "hash_into" => {
+                let hasher = self.fresh();
+                (vec![t, hasher], hasher)
+            }
+            _ => return None,
+        };
+        let all: Vec<_> = args.into_iter().chain([result]).collect();
+        Some(self.terms.apply(Head::Function, all))
+    }
+
+    /// Give what is left of a finished body the types that nothing else decides.
+    pub(super) fn default(&mut self, t: T) {
+        let mut found = Vec::new();
+        self.terms.variables(t, &mut |v, level, kind| {
+            if level != GENERIC && kind != Kind::Any {
+                found.push((v, kind));
+            }
+        });
+        for (v, kind) in found {
+            let name = if kind == Kind::Negative {
+                ty::INT
+            } else {
+                ty::NAT
+            };
+            let number = self.library(name, &[]);
+            let _ = self.terms.unify(v, number);
+        }
+    }
+}

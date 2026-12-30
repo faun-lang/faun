@@ -27,7 +27,7 @@ pub(super) struct Program {
 
 pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
     let mut program = Program::default();
-    modules::check(&modules::load(name, text)?.index()?, &mut program)?;
+    modules::load(name, text)?.check(&mut program)?;
     Ok(program)
 }
 

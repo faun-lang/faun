@@ -636,7 +636,7 @@ impl Types {
             self.vars[slot(root)].parent = ty;
             return Some(());
         }
-        self.merge(root, ty).map(|_| ())
+        self.argument(ty, root)
     }
 
     // A forward call may produce a pointer. Check unresolved uses once

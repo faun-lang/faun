@@ -1,0 +1,456 @@
+//! Read the types in signatures and declarations, and write inferred ones.
+use super::terms::{GENERIC, Head, Kind, T, Term, Terms};
+use super::{Constraint, Infer, Named, Scheme};
+use crate::{ssa::narrow, standard, wide};
+use faun_syntax::ast::{self, DataRepresentation, Item, SignatureDecl, Tree, TypeId};
+use rustc_hash::FxHashMap;
+use std::{borrow::Cow, fmt::Write};
+
+/// A type that a program or the library declares.
+#[derive(Debug)]
+pub(super) struct Declared<'a> {
+    pub(super) name: &'a str,
+    /// The file that declares it. `None` for the library's types.
+    pub(super) file: Option<usize>,
+    pub(super) parameters: Vec<T>,
+    pub(super) constructors: Vec<(&'a str, Vec<T>)>,
+    /// The fields that `value.name` can read.
+    pub(super) record: Option<T>,
+    pub(super) methods: FxHashMap<&'a str, usize>,
+}
+
+/// Where to look for the names in a type, and what its variables are.
+pub(super) struct Scope<'a, 't> {
+    pub(super) tree: &'t Tree,
+    pub(super) source: &'a str,
+    pub(super) file: Option<usize>,
+    pub(super) names: Vec<(&'a str, T)>,
+    pub(super) level: u32,
+    /// Whether type variables stand for types that the body doesn't know.
+    pub(super) rigid: bool,
+    /// Whether the tags can join others, as in the result of a call.
+    pub(super) open: bool,
+}
+
+impl<'a> Infer<'a> {
+    fn type_variable(&mut self, scope: &mut Scope<'a, '_>, name: &'a str) -> T {
+        if let Some(known) = scope.names.iter().find(|n| n.0 == name) {
+            return known.1;
+        }
+        let t = if scope.rigid {
+            self.rigid += 1;
+            self.terms.apply(Head::Rigid(self.rigid), [])
+        } else {
+            self.terms.add(Term::Variable(scope.level, Kind::Any))
+        };
+        scope.names.push((name, t));
+        t
+    }
+
+    pub(super) fn written(&mut self, scope: &mut Scope<'a, '_>, id: TypeId) -> Option<T> {
+        let tree = scope.tree;
+        let list = |infer: &mut Self, scope: &mut Scope<'a, '_>, ids: &[TypeId]| {
+            let types = ids.iter().map(|&id| infer.written(scope, id));
+            types.collect::<Option<Vec<_>>>()
+        };
+        Some(match tree[id] {
+            ast::Type::Named {
+                name, arguments, ..
+            } => {
+                let args = list(self, scope, &tree[arguments])?;
+                return self.named_type(scope, name.text(scope.source), &args);
+            }
+            ast::Type::Function {
+                parameters, result, ..
+            } => {
+                let open = std::mem::replace(&mut scope.open, false);
+                let mut all = list(self, scope, &tree[parameters])?;
+                all.push(self.written(scope, result)?);
+                scope.open = open;
+                self.terms.apply(Head::Function, all)
+            }
+            ast::Type::Tuple { members, .. } => {
+                let members = list(self, scope, &tree[members])?;
+                self.terms.apply(Head::Tuple, members)
+            }
+            ast::Type::Hole { .. } => self.terms.add(Term::Variable(scope.level, Kind::Any)),
+            ast::Type::Record { fields, open, .. } => {
+                let fields = tree[fields].iter().map(|f| {
+                    let t = self.written(scope, f.ty)?;
+                    Some((f.name.text(scope.source), [t].into()))
+                });
+                let fields = fields.collect::<Option<_>>()?;
+                let rest = self.rest(scope, open);
+                self.terms.add(Term::Record(fields, rest))
+            }
+            ast::Type::Variants {
+                constructors, open, ..
+            } => return self.written_tags(scope, constructors, open),
+        })
+    }
+
+    fn written_tags(
+        &mut self,
+        scope: &mut Scope<'a, '_>,
+        tags: ast::Run<ast::ConstructorDecl>,
+        open: bool,
+    ) -> Option<T> {
+        let tree = scope.tree;
+        let tags = tree[tags].iter().map(|c| {
+            let types = tree[c.fields].iter().map(|&t| self.written(scope, t));
+            let types = types.collect::<Option<Vec<_>>>()?;
+            Some((c.name.text(scope.source), types.into()))
+        });
+        let tags = tags.collect::<Option<std::rc::Rc<_>>>()?;
+        let open = open || scope.open && !tags.is_empty();
+        let rest = self.rest(scope, open);
+        Some(self.terms.add(Term::Tags(tags, rest)))
+    }
+
+    fn rest(&mut self, scope: &Scope<'_, '_>, open: bool) -> T {
+        if open {
+            self.terms.add(Term::Variable(scope.level, Kind::Any))
+        } else {
+            Terms::CLOSED
+        }
+    }
+
+    fn named_type(&mut self, scope: &mut Scope<'a, '_>, name: &'a str, args: &[T]) -> Option<T> {
+        if name.starts_with(char::is_lowercase) {
+            return Some(self.type_variable(scope, name));
+        }
+        let known = scope.file.and_then(|f| self.files[f].types.get(name));
+        match known.copied() {
+            Some(Named::Type(id)) => return Some(self.terms.apply(Head::Named(id), args)),
+            Some(Named::Alias(file, alias)) => {
+                let of = &self.files[file];
+                let (tree, source) = (of.tree, of.source);
+                return self.alias(scope, (Some(file), source, tree), alias, args);
+            }
+            None => {}
+        }
+        if let Some(id) = self.library_type(name) {
+            return Some(self.terms.apply(Head::Named(id), args));
+        }
+        let source = standard::declaration(name)?;
+        let module = faun_syntax::parse(source).ok()?;
+        let Some(&Item::Alias(alias)) = module.items.first() else {
+            return None;
+        };
+        self.alias(scope, (None, source, &module.tree), alias, args)
+    }
+
+    fn alias(
+        &mut self,
+        scope: &Scope<'a, '_>,
+        (file, source, tree): (Option<usize>, &'a str, &Tree),
+        alias: ast::AliasDecl,
+        args: &[T],
+    ) -> Option<T> {
+        // The index reports an alias that names itself.
+        (self.nested < 50).then_some(())?;
+        self.nested += 1;
+        let names = tree[alias.params].iter().map(|p| p.text(source));
+        let mut inner = Scope {
+            tree,
+            source,
+            file,
+            names: names.zip(args.iter().copied()).collect(),
+            ..*scope
+        };
+        let t = self.written(&mut inner, alias.ty);
+        self.nested -= 1;
+        t
+    }
+
+    /// A type of the library, from the text of its declaration.
+    pub(super) fn library_type(&mut self, name: &'a str) -> Option<u32> {
+        if let Some(&known) = self.library_types.get(name) {
+            return known;
+        }
+        let source = standard::declaration(name)?;
+        let module = faun_syntax::parse(source).ok()?;
+        let Some(&Item::Data(data)) = module.items.first() else {
+            self.library_types.insert(name, None);
+            return None;
+        };
+        let id = self.declare(name, None);
+        self.library_types.insert(name, Some(id));
+        self.define(id, &module.tree, source, data);
+        Some(id)
+    }
+
+    /// Name a type. Its fields can refer to types that come later.
+    pub(super) fn declare(&mut self, name: &'a str, file: Option<usize>) -> u32 {
+        self.types.push(Declared {
+            name,
+            file,
+            parameters: Vec::new(),
+            constructors: Vec::new(),
+            record: None,
+            methods: FxHashMap::default(),
+        });
+        narrow(self.types.len() - 1)
+    }
+
+    pub(super) fn define(&mut self, id: u32, tree: &Tree, source: &'a str, data: ast::DataDecl) {
+        let mut scope = Scope {
+            tree,
+            source,
+            file: self.types[wide(id)].file,
+            names: Vec::new(),
+            level: GENERIC,
+            rigid: false,
+            open: false,
+        };
+        let names = tree[data.params].iter().map(|p| p.text(source));
+        let parameters = names.map(|n| self.type_variable(&mut scope, n)).collect();
+        let mut constructors = Vec::new();
+        let mut record = None;
+        match data.representation {
+            DataRepresentation::Sum(all) => {
+                for c in &tree[all] {
+                    let fields = tree[c.fields].iter();
+                    let fields = fields.map(|&t| self.written(&mut scope, t));
+                    if let Some(fields) = fields.collect() {
+                        constructors.push((c.name.text(source), fields));
+                    }
+                }
+            }
+            DataRepresentation::Wrapper(t) => {
+                if let Some(inner) = self.written(&mut scope, t) {
+                    constructors.push((data.name.text(source), vec![inner]));
+                    record = matches!(self.terms.get(inner), Term::Record(..)).then_some(inner);
+                }
+            }
+        }
+        let ty = &mut self.types[wide(id)];
+        (ty.parameters, ty.constructors, ty.record) = (parameters, constructors, record);
+    }
+
+    /// The type of a definition, from its signature, and what a `where` asks of it.
+    pub(super) fn signature(
+        &mut self,
+        scope: &mut Scope<'a, '_>,
+        sig: &SignatureDecl,
+    ) -> Option<Scheme<'a>> {
+        let tree = scope.tree;
+        let ty = self.signature_type(scope, sig.ty)?;
+        let mut constraints = Vec::new();
+        for &c in &tree[sig.constraints] {
+            if let ast::Constraint::Member {
+                variable,
+                member,
+                ty,
+                ..
+            } = c
+            {
+                let owner = self.type_variable(scope, variable.text(scope.source));
+                let ty = self.signature_type(scope, ty)?;
+                let name = member.text(scope.source);
+                constraints.push(Constraint::Member { owner, name, ty });
+            }
+        }
+        Some(Scheme {
+            ty,
+            constraints: constraints.into(),
+        })
+    }
+
+    fn signature_type(&mut self, scope: &mut Scope<'a, '_>, ty: ast::SignatureType) -> Option<T> {
+        let open = std::mem::replace(&mut scope.open, false);
+        let parameters = scope.tree[ty.parameters].iter();
+        let parameters = parameters.map(|&t| self.written(scope, t));
+        let mut all = parameters.collect::<Option<Vec<_>>>()?;
+        scope.open = open;
+        let result = self.written(scope, ty.result)?;
+        if all.is_empty() {
+            return Some(result);
+        }
+        all.push(result);
+        Some(self.terms.apply(Head::Function, all))
+    }
+}
+
+/// Writes types as a file would, with the names that it has for them.
+pub(super) struct Writer<'i, 'a> {
+    pub(super) infer: &'i Infer<'a>,
+    pub(super) file: usize,
+    pub(super) variables: Vec<T>,
+    /// Whether the body decides any other variable.
+    pub(super) decided: bool,
+    /// The types that the file has no name for.
+    pub(super) types: Vec<(usize, usize, &'a str, String)>,
+    pub(super) text: String,
+}
+
+impl<'a> Writer<'_, 'a> {
+    /// Append a type, or stop if the file has no way to write it.
+    pub(super) fn write(&mut self, t: T) -> Option<()> {
+        let infer = self.infer;
+        match infer.terms.get(t) {
+            Term::Apply(Head::Named(id), args) => {
+                let name = self.name(id)?;
+                self.text.push_str(&name);
+                if !args.is_empty() {
+                    let errors = infer.types[wide(id)].name == standard::ty::RESULT;
+                    self.arguments(&args, errors)?;
+                }
+            }
+            Term::Apply(Head::Tuple, members) => self.arguments(&members, false)?,
+            Term::Apply(Head::Function, types) => {
+                self.text.push('(');
+                self.function(&types)?;
+                self.text.push(')');
+            }
+            Term::Record(..) => self.record(t)?,
+            Term::Tags(..) => self.tags(t, false)?,
+            Term::Variable(..) => self.variable(infer.terms.find(t)),
+            Term::Apply(..) | Term::Link(_) => return None,
+        }
+        Some(())
+    }
+
+    fn record(&mut self, t: T) -> Option<()> {
+        let (fields, rest) = self.infer.terms.row(t);
+        if rest != Terms::CLOSED {
+            self.text.push('_');
+            return Some(());
+        }
+        self.text.push('{');
+        for (i, (name, types)) in fields.iter().enumerate() {
+            let comma = if i > 0 { ", " } else { "" };
+            let _ = write!(self.text, "{comma}{name}: ");
+            self.write(types[0])?;
+        }
+        self.text.push('}');
+        Some(())
+    }
+
+    fn variable(&mut self, t: T) {
+        let known = self.variables.iter().position(|&v| v == t);
+        if known.is_none() && self.decided {
+            self.text.push('_');
+            return;
+        }
+        let i = known.unwrap_or_else(|| {
+            self.variables.push(t);
+            self.variables.len() - 1
+        });
+        let _ = write!(self.text, "t{i}");
+    }
+
+    /// Append the type of a definition.
+    pub(super) fn whole(&mut self, t: T) -> Option<()> {
+        let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
+            self.decided = true;
+            return self.write(t);
+        };
+        let (&result, parameters) = types.split_last()?;
+        self.parameters(parameters)?;
+        self.decided = true;
+        self.write(result)?;
+        (!self.text.ends_with("> _")).then_some(())
+    }
+
+    fn function(&mut self, types: &[T]) -> Option<()> {
+        let (&result, parameters) = types.split_last()?;
+        self.parameters(parameters)?;
+        self.write(result)
+    }
+
+    /// Append the types of parameters and an arrow.
+    fn parameters(&mut self, parameters: &[T]) -> Option<()> {
+        let pair = |t: T| matches!(self.infer.terms.get(t), Term::Apply(Head::Tuple, _));
+        if let [one] = parameters
+            && !pair(*one)
+        {
+            self.write(*one)?;
+        } else {
+            self.arguments(parameters, false)?;
+        }
+        self.text.push_str(" -> ");
+        Some(())
+    }
+
+    fn arguments(&mut self, args: &[T], errors: bool) -> Option<()> {
+        self.text.push('(');
+        for (i, &arg) in args.iter().enumerate() {
+            if i > 0 {
+                self.text.push_str(", ");
+            }
+            // Nothing makes an error whose type is still unknown.
+            let last = errors && i == 1;
+            match self.infer.terms.get(arg) {
+                Term::Variable(level, _) if last && level != GENERIC => self.text.push_str("[]"),
+                Term::Tags(..) if last => self.tags(arg, true)?,
+                _ => self.write(arg)?,
+            }
+        }
+        self.text.push(')');
+        Some(())
+    }
+
+    fn tags(&mut self, t: T, errors: bool) -> Option<()> {
+        let infer = self.infer;
+        let (tags, rest) = infer.terms.row(t);
+        (rest == Terms::CLOSED || infer.terms.variable(rest)?.0 != GENERIC).then_some(())?;
+        if let Some(name) = self.set(t, errors) {
+            self.text.push_str(&name);
+            return Some(());
+        }
+        self.text.push('[');
+        for (i, (name, types)) in tags.iter().enumerate() {
+            let comma = if i > 0 { ", " } else { "" };
+            let _ = write!(self.text, "{comma}{name}");
+            if !types.is_empty() {
+                self.arguments(types, false)?;
+            }
+        }
+        self.text.push(']');
+        Some(())
+    }
+
+    /// The name of a set of tags. Sets of errors can share their tags, but other
+    /// values have the type of the declared set.
+    fn set(&mut self, t: T, errors: bool) -> Option<Cow<'a, str>> {
+        let infer = self.infer;
+        let mut local = infer.files[self.file].sets.iter();
+        if let Some(set) = local.find(|s| infer.terms.same_fields(s.1, t)) {
+            return Some(set.0.into());
+        }
+        let others = infer.files.iter().enumerate();
+        let mut others = others.flat_map(|(i, f)| f.sets.iter().map(move |s| (i, s)));
+        if let Some((from, set)) = others.find(|(_, s)| infer.terms.same_fields(s.1, t)) {
+            return Some(self.foreign(from, set.0));
+        }
+        if errors {
+            return None;
+        }
+        let mut larger = infer.files[self.file].sets.iter();
+        let first = larger.find(|s| infer.terms.contains(s.1, t))?;
+        let other = larger.any(|s| infer.terms.contains(s.1, t));
+        (!other).then_some(first.0.into())
+    }
+
+    fn name(&mut self, id: u32) -> Option<Cow<'a, str>> {
+        let ty = &self.infer.types[wide(id)];
+        let types = &self.infer.files[self.file].types;
+        let mut names = types.iter();
+        if let Some(n) = names.find(|n| matches!(n.1, Named::Type(t) if *t == id)) {
+            return Some((*n.0).into());
+        }
+        if let Some(from) = ty.file {
+            return Some(self.foreign(from, ty.name));
+        }
+        let free = standard::prelude(ty.name) && !types.contains_key(ty.name);
+        free.then_some(ty.name.into())
+    }
+
+    /// A name for a type of a file that this one doesn't import it from.
+    fn foreign(&mut self, from: usize, name: &'a str) -> Cow<'a, str> {
+        let here = format!("{name}_{from}");
+        self.types.push((self.file, from, name, here.clone()));
+        here.into()
+    }
+}

@@ -1131,14 +1131,6 @@ impl<'a> Front<'a, '_> {
                     .any(|arg| matches!(arg, Arg::Callback(_))))
     }
 
-    /// Whether a function without a signature can return part of a generic type.
-    pub(super) fn generic(&self, id: usize, t: Ty) -> bool {
-        t > LAST && {
-            let (file, d) = self.definition(self.instances[id].def);
-            d.signature == 0 && !file.generics.is_empty()
-        }
-    }
-
     #[inline]
     pub(super) fn resolve_argument(&mut self, value: Value) -> Option<Value> {
         if value.1 <= LAST {
@@ -1197,7 +1189,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.end_args()?;
-        self.concrete_call(d, base);
         let value = self.dispatch(def, args, base, eager);
         if !spill.is_empty() {
             self.spill = spill;
@@ -1215,13 +1206,6 @@ impl<'a> Front<'a, '_> {
         self.separator(d.arity())
     }
 
-    fn concrete_call(&mut self, d: Def, base: usize) {
-        if !self.ssa.roots.is_empty() && d.concrete() {
-            for &v in &self.inputs[base..] {
-                self.ssa.fixed(v);
-            }
-        }
-    }
     pub(super) fn dispatch(
         &mut self,
         def: DefId,
@@ -1238,7 +1222,7 @@ impl<'a> Front<'a, '_> {
             && args
                 .iter()
                 .any(|a| matches!(*a, Arg::Data(t) if !crate::check::scalar(t)));
-        if (force || reader || self.generic(id, t)) && self.early(id) {
+        if (force || reader) && self.early(id) {
             self.force(id)?;
             t = self.vary(id, t);
         }
@@ -1273,11 +1257,7 @@ impl<'a> Front<'a, '_> {
         {
             self.force(id)?;
         }
-        if id == self.frame.id {
-            if self.unknown(t) && self.depth > 0 {
-                self.expect_pair(id)?;
-            }
-        } else if self.instances[id].state & READY == 0 {
+        if id != self.frame.id && self.instances[id].state & READY == 0 {
             if self.resolution == Resolution::Initializer {
                 return self.types.fail("unresolved constant dependency");
             }
@@ -1359,14 +1339,6 @@ impl Front<'_, '_> {
         }
         let ty = self.types.open(ty);
         let v = self.ssa.binary(op, a.0, b.0, ty);
-        if !self.ssa.roots.is_empty() {
-            if !matches!(op, Bin::Shl | Bin::Shr) {
-                self.ssa.same(a.0, b.0);
-            }
-            if !op.compares() {
-                self.ssa.roots[v.index()] = self.ssa.source(a.0);
-            }
-        }
         Some((v, ty))
     }
 

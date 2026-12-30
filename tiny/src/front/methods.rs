@@ -245,7 +245,6 @@ impl Front<'_, '_> {
             }
             Op::OfNat => {
                 self.types.unify(t, NAT)?;
-                self.ssa.fixed(v);
                 (v, INT)
             }
             Op::Round => {
@@ -376,9 +375,6 @@ impl Front<'_, '_> {
     }
 
     fn natural(&mut self, v: Val, ty: Ty) -> Value {
-        if ty == NUM {
-            self.ssa.fixed(v);
-        }
         // A narrower word has the same bits as a natural.
         if ty == U64 || self.types.undecided(ty) {
             self.types.unsigned(ty);
