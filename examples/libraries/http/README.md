@@ -74,7 +74,7 @@ and the program passes the stream's bytes to the other library from then on, as
   `cores.run!` and `workers.run!` move such work to another.
 - The server and the client need a host with tasks: x86-64 Linux or macOS. Only Linux has
   the threads that `parallel` needs. The protocol itself runs anywhere.
-- On one core the server takes about a quarter fewer requests a second than one over the
+- On one core the server does more work for a request than one over the
   [poller](../poller/README.md), for the reasons in [the notes on
   tasks](../../../docs/tasks.md#limitations).
 

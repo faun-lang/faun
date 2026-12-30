@@ -162,7 +162,7 @@ fn every_order_goes_through_work_on_other_threads() {
           late = try_every_order!(still, |_| counted!(host, add_late!), |count| count == 2)
           host.println!(\"${late.outcome}\")
           once = try_every_order!(still, |_| counted!(host, add_at_once!), |count| count <= 2)
-          host.println!(\"${once.outcome.is_ok()} ${once.states > 3}\")
+          host.println!(\"${once.outcome.is_ok()} ${once.states == 3}\")
           host.exit!(0)
         )
 
@@ -192,7 +192,8 @@ fn every_order_goes_through_work_on_other_threads() {
         )";
     let package = Package::new("tasks-tried-elsewhere", source);
     let ran = support::faun(&["run"], &package.entry(), &[], b"");
-    // Both sleep at once, so both add to the count as it was at the start.
+    // Both sleep at once, so both add to the count as it was at the start. Both sleep in one
+    // state of the second program, and only one or the other in two more.
     let expected = "Error(Wrong([\"1000 ms passed\", \"0 ms passed\"]))\nTrue True\n";
     assert_eq!(ran.stdout, expected, "{}", ran.stderr);
 }

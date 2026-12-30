@@ -125,6 +125,13 @@ locals that are read afterwards. That value is the paused task, so a task needs 
 of its own. In a program without tasks, the compiler replaces `pause_task!` with its second
 argument.
 
+Each thread has one loop, which keeps all of its tasks in one table. A task pauses to ask
+the loop for something, such as to wait for a socket or to take a shared state. When a task
+changes a shared state, the tasks that wait for it join a line, and the loop resumes them
+from the table. It asks the system what else is ready once that line is empty, and also
+after every 64 tasks from it, so that a socket is served while tasks keep waking each other.
+A time limit belongs to the task that set it, so `within!` starts no task.
+
 The checker finds the resources that a task waits for by name: a system routine called
 `wait_…!` waits for the resource passed to it.
 
@@ -157,17 +164,11 @@ numbers. Functions for other threads run in place during such a test.
 - Threads are missing on macOS, so `host.cores` and `host.workers` are too. Windows and
   WASI have neither tasks nor threads.
 - A message between threads is copied about three times.
-- A program with tasks is larger and compiles more slowly. The chat server is 1.2 MB and
+- A program with tasks is larger and compiles more slowly. The chat server is 1.3 MB and
   takes about 7 seconds to compile.
 - `try_every_order!` cannot simulate new connections or partial writes.
 
-On one core, the [http](../examples/libraries/http/README.md) server handles fewer requests
-than the server on the poller that it replaced. A request takes 19,700 instructions, and
-took 12,200 before. Much of the difference is the memory allocated and freed at each pause.
-The table has requests a second, each the median of at least three runs:
-
-| Server and connections   | Poller  | Tasks   |
-| ------------------------ | ------- | ------- |
-| One core, 64             | 153,000 | 120,000 |
-| One core, 400            | 146,000 | 110,000 |
-| Two cores, 64            |         | 237,000 |
+On one core, the [http](../examples/libraries/http/README.md) server does more work for a
+request than the server on the poller that it replaced: 13,600 instructions, where that one
+took 12,200 when it was last measured. Part of the difference is the memory allocated and
+freed at each pause.
