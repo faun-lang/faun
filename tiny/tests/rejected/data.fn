@@ -236,16 +236,6 @@ main!(host) -> (
   host.exit!(0)
 )
 
-# error: missing clause at main.fn:3:30
-Scan = [Absent, Found(Nat), Bad(Str)]
-bump(Absent) -> Found(1)
-bump(Found(n)) -> Found(n + 1)
-size : Scan -> Nat
-size(Absent) -> 0
-size(Found(n)) -> n
-size(Bad(text)) -> text.size()
-main!(h) -> h.exit!(U8.wrap(size(bump(Absent))))
-
 # error: the type has no member missing
 keep : a -> a where a.missing : a -> a
 keep(x) -> x

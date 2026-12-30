@@ -998,7 +998,7 @@ impl Front<'_, '_> {
     ) -> Option<Value> {
         let filtered = !filters.is_empty();
         let mut step = if op == Sum {
-            self.types.scalar(ty)?;
+            self.types.number(ty)?;
             self.end_args()?;
             if let Some(dst) = body.output {
                 // Drop the tentative array allocation just before the loop.

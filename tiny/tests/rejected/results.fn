@@ -39,14 +39,6 @@ f : List(Str) -> U8
 f(["a", *_]) -> 1
 main!(h) -> h.exit!(f([]))
 
-# error: incompatible result at main.fn:3:53
-f : Nat -> Result(Nat, Str)
-f(n) -> (
-  x = (if n > 9 then Error(Malformed) else Ok(n + 1)).set_error("big ${n}")?
-  Ok(x + 1)
-)
-main!(h) -> h.exit!(if f(h.args!().size()) is Ok(6) then 1 else 0)
-
 # error: missing clause at main.fn:1:83
 f(text) -> U64.from_utf8(text.to_utf8()) is (Ok(_) then 0  Error(Malformed) then 1)
 main!(h) -> h.exit!(f("300"))

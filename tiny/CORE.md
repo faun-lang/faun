@@ -499,6 +499,11 @@ cover each of them. If they aren't known, the match needs a clause for any
 error, such as `Error(_)`. A result with an error that a signature leaves out
 can't be returned from the function, passed to it or go through its `?`.
 
+`Ok(value)` and `Error(error)` start from the type that the function returns only if
+the function can return them. If the program binds, matches or compares one, or calls
+a method of it, it gets its own type. In `r = Ok(xs.sum() - 9)`, the number is a
+`Nat` even in a function that returns a `Result(Int, Str)`.
+
 ### Arrays and fold state
 
 A range travels as its exclusive bound until a parameter names a list. A concrete
@@ -1253,8 +1258,7 @@ A signature can say which one to take in either place. See
 [nominal.fn](tests/programs/data/nominal.fn).
 
 `"${x}"` and `x.inspect()` show the same types in the form of their source, in
-[functions](src/front/inspect.rs) that the compiler also writes. A result, or an
-error that keeps no fields, can't be shown.
+[functions](src/front/inspect.rs) that the compiler also writes.
 
 ### Functions of a type variable
 

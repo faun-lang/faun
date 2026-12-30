@@ -1,0 +1,21 @@
+# The value of `r` has a number of its own type, which isn't what the function returns.
+counted : Nat -> Result(Int, [Bad])
+counted(n) -> (
+  r = if n > 50 then Error(Late) else Ok(List.repeat(1, n).sum() - 9)
+  k = r.ok_or(0)
+  if n > 100 then Error(Bad) else Ok(Int.of_nat(k) - 1)
+)
+
+next : Nat -> Result(Nat, Str)
+next(n) -> (
+  x = (if n > 9 then Error(Malformed) else Ok(n + 1)).set_error("big ${n}")?
+  y = (if n > 8 then Error(Malformed(n)) else Ok(n + 1)).map_error(|_| "nine")?
+  Ok(x + y)
+)
+
+main!(host) -> (
+  n = host.args!().size()
+  host.println!("${counted(n)} ${counted(n + 60)} ${counted(n + 200)}")
+  host.println!("${next(n)} ${next(9)} ${next(10)}")
+  host.exit!(0)
+)

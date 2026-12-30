@@ -297,8 +297,16 @@ impl Front<'_, '_> {
         (self.ssa.binary(Bin::Xor, v, zero, t), t)
     }
 
-    pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {
-        let t = self.types.root(t);
+    /// The low bits of a number, a `Bool` or a value with a `to_int` method.
+    pub(super) fn wrap(&mut self, (mut v, t): Value, out: Ty) -> Option<Value> {
+        let mut t = self.types.root(t);
+        let owner = self.types.template(t);
+        if t == BOOL {
+            (v, t) = self.same_bits(v, U64);
+        } else if let Some(own) = self.method_named(owner, "to_int") {
+            (v, t) = self.invoke_values(own, &[(v, t)])?;
+            t = self.types.root(t);
+        }
         self.types.unify(t, NUM)?;
         let number = if t == NUM {
             self.ssa.number(v)

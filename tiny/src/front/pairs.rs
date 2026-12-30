@@ -248,7 +248,8 @@ impl Front<'_, '_> {
             }
             self.frame.at += width + 1;
             let first = self.ssa.ssa().code.len();
-            let mut value = self.expr(next)?;
+            // Only what the function returns has the type of its result.
+            let mut value = self.part(None, next)?;
             if self.types.is_never(value.1) {
                 return self
                     .types

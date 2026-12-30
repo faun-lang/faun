@@ -611,7 +611,7 @@ impl<'a> Writer<'_, 'a> {
         if let Some(name) = self.alias(t, |file| &file.sets) {
             return Some(name);
         }
-        if errors {
+        if errors || infer.terms.row(t).1 == Terms::CLOSED {
             return None;
         }
         let mut larger = infer.files[self.file].sets.iter();

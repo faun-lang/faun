@@ -15,7 +15,8 @@ use crate::{
     standard::{TAGS, ty},
 };
 use faun_syntax::lex::Kind::{
-    CallParen, Comma, Dot, Ident, LBrace, LBracket, RBracket, RParen, TypeIdent,
+    CallParen, Comma, Dot, EqEq, Ident, KwIs, LBrace, LBracket, Ne, Question, RBracket, RParen,
+    TypeIdent,
 };
 use rustc_hash::FxHashSet;
 
@@ -521,8 +522,23 @@ impl<'a> Front<'a, '_> {
 
     /// `Ok(value)` or `Error(error)`, after its name.
     pub(super) fn result_constructor(&mut self, ok: bool, next: u16) -> Option<Value> {
-        let expected = self.held.unwrap_or_else(|| self.return_type());
+        let held = self.kept_type(self.frame.at);
+        let expected = held.unwrap_or_else(|| self.return_type());
         self.result_as(ok, expected, next)
+    }
+
+    /// The type to expect for a value whose bracket opens at `at`. A match or a method
+    /// can take a result of another type than its own.
+    pub(super) fn kept_type(&mut self, at: usize) -> Option<Ty> {
+        let expected = self.held.unwrap_or_else(|| self.return_type());
+        let result = self.is_result(expected) || self.carried(expected).is_some();
+        if expected == FAILED || !result {
+            return self.held;
+        }
+        let tokens = &self.frame.tokens[at..];
+        let after = super::pairs::closing(tokens).and_then(|end| tokens.get(end + 1));
+        let used = after.is_some_and(|t| matches!(t.kind, Dot | KwIs | EqEq | Ne | Question));
+        if used { Some(FAILED) } else { self.held }
     }
 
     /// An expression for a part of another value, which has the type `t` if it is known.

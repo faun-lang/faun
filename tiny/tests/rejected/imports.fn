@@ -212,7 +212,7 @@ export {inc}
 inc : Bool -> Nat
 inc(n) -> n + 1
 
-# error: cannot mix Bool and integer at main.fn:2:51
+# error: cannot mix Bool and integer at lib.fn:3:15
 import lib {inc}
 main!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))
 # file: lib.fn
