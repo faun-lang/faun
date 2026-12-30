@@ -730,17 +730,23 @@ gets copied to each place that calls it. For example, given
 `score({a: n, b: 2, c: 3, d: 4})`, the caller already has the four fields.
 The cost of copying `score` depends on what it computes with them.
 
-Each block and most instructions count once. Small numbers, making or reading
-records and picking up extra results of a call are free. A read or write of
-a packed item counts once for the entire item. A write or a call costs four,
-as much as a branch with two arms and a join. A call to the function itself
-can become a jump and costs one.
+Each block and most instructions cost one. The estimate skips small number
+literals, record construction, field reads and extra results of a call.
+A call can spill registers and a write can need a private copy, so each
+costs four, as much as a branch with two arms and a join. Reading a packed
+item costs one and writing it costs four, however many words it takes.
+A call to the function itself can become a jump and costs one.
 
 A function costing up to 14 is small. One costing up to 100 also gets copied
 to its only call, and to calls inside a loop unless it calls itself. To limit
 the space needed for the copy, the compiler keeps bodies over 200 instructions
 out of line. It also keeps loops separate so they have the registers that
 the caller's values would take.
+
+Even a small recursive function needs its own body. If the compiler changes
+that body to [pass fields](#passing-the-fields-of-a-record), all callers use
+the new signature. Copying the original body would leave a recursive call
+that still passes or expects a whole record.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too
