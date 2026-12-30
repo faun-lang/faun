@@ -599,6 +599,10 @@ takes a reference to each item of the copy and drops its reference to the
 original. Growing at either end can need more room. Moving a private
 buffer transfers all its items together.
 
+The program tests this itself when it appends or replaces an item, and then writes
+the item without a call. If the list is shared or full, [code after the
+function](targets/update.rs) calls the runtime.
+
 Two bindings can name the same SSA value. Only uses that take the value
 count. In [temporary_alias.fn](tests/programs/ownership/temporary_alias.fn)
 a loop sometimes gives one list to two parameters. Each parameter owns a

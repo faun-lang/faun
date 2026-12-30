@@ -345,7 +345,7 @@ impl Front<'_, '_> {
         let item = self.with(t, x)?;
         let t = self.types.list(item)?;
         let end = self.bound(v);
-        let update = self.ssa.host(Host::Append, &[v], t);
+        let update = self.ssa.host(Host::Append, &[v, end], t);
         self.store(update, end, x)?;
         self.ssa.taken = Some((v, self.ssa.block(), end));
         Some((update, t))

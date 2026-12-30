@@ -52,6 +52,8 @@ mod link;
 mod primitives;
 #[path = "../../select.rs"]
 mod select;
+#[path = "../../update.rs"]
+mod update;
 use flow::Loop;
 use link::Start;
 pub(crate) use primitives::table;
@@ -261,6 +263,9 @@ impl Code {
             (Host::Frame, _) => self.give(v, RBP),
             (Host::Enter, &[top]) => self.enter_stack(v, top),
             (Host::Leave, &[frame, value]) => self.leave_to(frame, value),
+            (Host::Append | Host::Private | Host::SetWord, _) => {
+                self.update(op, v, args, constants);
+            }
             _ => self.call_with(v, op.into(), args, constants),
         }
     }
