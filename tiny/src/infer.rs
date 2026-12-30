@@ -20,7 +20,7 @@ use crate::{standard, wide};
 use body::Body;
 use faun_syntax::ast::{self, Clause, Exposure, Item, MethodItem, Module, SignatureDecl, Tree};
 use members::Constraint;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 use terms::{GENERIC, Head, T, Term, Terms};
 use written::{Declared, Scope, Writer};
@@ -29,6 +29,9 @@ use written::{Declared, Scope, Writer};
 pub(super) struct File<'a> {
     pub(super) source: &'a str,
     pub(super) module: &'a Module,
+    /// The start of each function that can't be checked without a caller, because its
+    /// signature has type variables or callbacks.
+    pub(super) open: &'a FxHashSet<u32>,
     /// The names from other files, by their place in the list of files.
     pub(super) imports: Vec<(usize, Exposure)>,
     /// The names from the library, and the module of each.
@@ -60,6 +63,7 @@ enum Known<'a> {
 struct Scoped<'a> {
     source: &'a str,
     tree: &'a Tree,
+    open: &'a FxHashSet<u32>,
     types: FxHashMap<&'a str, Named>,
     /// The type that each constructor makes, and its name there.
     constructors: FxHashMap<&'a str, (u32, &'a str)>,
@@ -67,6 +71,21 @@ struct Scoped<'a> {
     names: FxHashMap<&'a str, Known<'a>>,
     /// The aliases for sets of tags.
     sets: Vec<(&'a str, T)>,
+}
+
+impl<'a> Scoped<'a> {
+    fn new(file: &File<'a>) -> Self {
+        Self {
+            source: file.source,
+            tree: &file.module.tree,
+            open: file.open,
+            types: FxHashMap::default(),
+            constructors: FxHashMap::default(),
+            bounds: bounds(file),
+            names: FxHashMap::default(),
+            sets: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -100,8 +119,6 @@ struct Def<'a> {
     unsettled: Vec<(Constraint<'a>, u32)>,
     failed: bool,
     error: Option<(ast::Span, String)>,
-    /// Whether its signature leaves a type or a function to the caller.
-    needs_caller: bool,
     /// The caller of each use, and the types in place of this one's variables.
     uses: Vec<(usize, FxHashMap<T, T>)>,
 }
@@ -121,6 +138,8 @@ struct Infer<'a> {
     types: Vec<Declared<'a>>,
     library_types: FxHashMap<&'a str, Option<u32>>,
     library: FxHashMap<(&'a str, &'a str), Option<Scheme<'a>>>,
+    /// The types of aliases that have no variables, by file and place.
+    aliases: FxHashMap<(Option<usize>, u32), T>,
     defs: Vec<Def<'a>>,
     /// The definitions in the order in which their bodies ended.
     order: Vec<usize>,
@@ -138,8 +157,7 @@ struct Infer<'a> {
 /// A file, a place in it and what is wrong there.
 pub(super) type Error = (usize, ast::Span, String);
 
-/// Check each function that the code generator can't check without a caller, because
-/// its signature has type variables or callbacks.
+/// Check each function that the code generator can't check without a caller.
 pub(super) fn check(files: &[File<'_>]) -> Result<(), Error> {
     let mut infer = Infer::new(files);
     (0..infer.defs.len()).try_for_each(|def| {
@@ -198,6 +216,7 @@ impl<'a> Infer<'a> {
             types: Vec::new(),
             library_types: FxHashMap::default(),
             library: FxHashMap::default(),
+            aliases: FxHashMap::default(),
             defs: Vec::new(),
             order: Vec::new(),
             waiting: Vec::new(),
@@ -214,11 +233,10 @@ impl<'a> Infer<'a> {
         infer
     }
 
-    fn needs_caller(&mut self, def: usize) -> bool {
-        if self.whole_signature(def).is_some() {
-            self.definition(def);
-        }
-        self.defs[def].needs_caller
+    fn needs_caller(&self, def: usize) -> bool {
+        let def = &self.defs[def];
+        let first = def.clauses.first();
+        first.is_some_and(|c| self.files[def.file].open.contains(&c.span.start))
     }
 
     fn error(&self, def: usize) -> Result<(), Error> {
@@ -231,15 +249,7 @@ impl<'a> Infer<'a> {
     fn scope(&mut self, file: &File<'a>) {
         let id = self.files.len();
         let (source, tree) = (file.source, &file.module.tree);
-        self.files.push(Scoped {
-            source,
-            tree,
-            types: FxHashMap::default(),
-            constructors: FxHashMap::default(),
-            bounds: bounds(file),
-            names: FxHashMap::default(),
-            sets: Vec::new(),
-        });
+        self.files.push(Scoped::new(file));
         self.import(id, file);
         let mut declared = Vec::new();
         for item in &file.module.items {
@@ -358,7 +368,6 @@ impl<'a> Infer<'a> {
                 unsettled: Vec::new(),
                 failed: false,
                 error: None,
-                needs_caller: false,
                 uses: Vec::new(),
             });
             match owner {
@@ -434,9 +443,6 @@ impl<'a> Infer<'a> {
                 let Some(scheme) = self.signature(&mut scope, &sig) else {
                     return self.fresh();
                 };
-                let callback = |&t| matches!(self.terms.get(t), Term::Apply(Head::Function, _));
-                let callbacks = self.terms.parts(scheme.ty).iter().any(callback);
-                self.defs[def].needs_caller = callbacks || !scope.names.is_empty();
                 self.defs[def].scheme = scheme;
                 self.defs[def].state = State::Done;
             } else {
@@ -627,6 +633,7 @@ impl<'a> Infer<'a> {
                 decided: false,
                 types: Vec::new(),
                 text: format!("{} : ", def.name),
+                message: false,
             };
             if writer.whole(def.scheme.ty).is_some() {
                 all.all.insert((def.file, first.span.start), writer.text);

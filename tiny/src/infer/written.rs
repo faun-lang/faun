@@ -151,6 +151,11 @@ impl<'a> Infer<'a> {
         alias: ast::AliasDecl,
         args: &[T],
     ) -> Option<T> {
+        let place = (file, alias.span.start);
+        let shared = file.is_some() && args.is_empty() && !scope.open;
+        if shared && let Some(&known) = self.aliases.get(&place) {
+            return Some(known);
+        }
         // The index reports an alias that names itself.
         (self.nested < 50).then_some(())?;
         self.nested += 1;
@@ -164,6 +169,8 @@ impl<'a> Infer<'a> {
         };
         let t = self.written(&mut inner, alias.ty);
         self.nested -= 1;
+        let fixed = t.filter(|&t| shared && self.terms.fixed(t));
+        self.aliases.extend(fixed.map(|t| (place, t)));
         t
     }
 
@@ -318,6 +325,29 @@ impl<'a> Infer<'a> {
         found
     }
 
+    /// Say that two types aren't the same.
+    pub(super) fn mismatch(&self, a: T, b: T) -> String {
+        let number = |t| matches!(self.terms.variable(t), Some((_, kind)) if kind != Kind::Any);
+        let (a, b) = if number(b) { (b, a) } else { (a, b) };
+        let text = |t| {
+            let mut writer = Writer {
+                infer: self,
+                file: self.body.file,
+                variables: Vec::new(),
+                decided: true,
+                types: Vec::new(),
+                text: String::new(),
+                message: true,
+            };
+            writer.write(t).map(|()| writer.text)
+        };
+        match (text(a), text(b)) {
+            (_, Some(b)) if number(a) => format!("a number doesn't have the type `{b}`"),
+            (Some(a), Some(b)) => format!("the types `{a}` and `{b}` don't match"),
+            _ => "the types don't match".into(),
+        }
+    }
+
     fn signature_type(&mut self, scope: &mut Scope<'a, '_>, ty: ast::SignatureType) -> Option<T> {
         let open = std::mem::replace(&mut scope.open, false);
         let parameters = scope.tree[ty.parameters].iter();
@@ -343,6 +373,8 @@ pub(super) struct Writer<'i, 'a> {
     /// The types that the file has no name for.
     pub(super) types: Vec<(usize, usize, &'a str, String)>,
     pub(super) text: String,
+    /// Whether this is for a message, which has the names in the source.
+    pub(super) message: bool,
 }
 
 impl<'a> Writer<'_, 'a> {
@@ -367,6 +399,11 @@ impl<'a> Writer<'_, 'a> {
             Term::Record(..) => self.record(t)?,
             Term::Tags(..) => self.tags(t, false)?,
             Term::Variable(..) => self.variable(infer.terms.find(t)),
+            Term::Apply(Head::Rigid(_), _) => {
+                let mut names = infer.body.names.iter();
+                let name = names.find(|n| infer.terms.same(n.1, t))?.0;
+                self.text.push_str(name);
+            }
             Term::Apply(..) | Term::Link(_) => return None,
         }
         Some(())
@@ -496,6 +533,9 @@ impl<'a> Writer<'_, 'a> {
 
     fn name(&mut self, id: u32) -> Option<Cow<'a, str>> {
         let ty = &self.infer.types[wide(id)];
+        if self.message {
+            return Some(ty.name.into());
+        }
         let types = &self.infer.files[self.file].types;
         let mut names = types.iter();
         if let Some(n) = names.find(|n| matches!(n.1, Named::Type(t) if *t == id)) {
@@ -510,6 +550,9 @@ impl<'a> Writer<'_, 'a> {
 
     /// A name for a type of a file that this one doesn't import it from.
     fn foreign(&mut self, from: usize, name: &'a str) -> Cow<'a, str> {
+        if self.message {
+            return name.into();
+        }
         let here = format!("{name}_{from}");
         self.types.push((self.file, from, name, here.clone()));
         here.into()
