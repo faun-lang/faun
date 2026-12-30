@@ -288,7 +288,7 @@ def trees(levels):
 def unused(levels):
     """As many functions again that nothing calls."""
     text, status = scalar(levels)
-    return text + "".join(f"q{i}(x) -> missing(x + {i})\n" for i in range(1 << levels)), status
+    return text + "".join(f"q{i}(x) -> x + {i}\n" for i in range(1 << levels)), status
 
 
 def declared(levels):
