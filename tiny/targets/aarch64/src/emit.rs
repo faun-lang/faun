@@ -26,6 +26,8 @@ pub(super) type Mask = u64;
 pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
+/// Without a frame, each call has to save the link register.
+const FRAMED: bool = true;
 const BELOW: u8 = NO_BORROW ^ 1;
 const BELOW_EQUAL: u8 = 9;
 const LESS_EQUAL: u8 = 13;
@@ -77,7 +79,7 @@ pub(super) struct Code {
     loops: Vec<Loop>,
     pub(super) data: Vec<u8>,
     /// The instructions with an address in `data`, and the offset.
-    pub(super) pages: Vec<(u32, u32)>,
+    pub(super) literals: Vec<(u32, u32)>,
     pub(super) frame: bool,
     slow: Vec<Slow>,
     /// The function that the code comes from.
@@ -111,7 +113,7 @@ impl Code {
         let headers = self.system.headers();
         let end = headers + 4 * self.out.len();
         let data = end.next_multiple_of(8);
-        for (at, offset) in std::mem::take(&mut self.pages) {
+        for (at, offset) in std::mem::take(&mut self.literals) {
             let at = wide(at);
             let (from, to) = (end - 4 * at, data + wide(offset));
             fits(to);

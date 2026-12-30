@@ -10,6 +10,9 @@ use faun_tiny::Emitter;
 use faun_tiny::range::Range;
 use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
 
+/// A function with more values than this often keeps some in a frame.
+const LARGE: usize = 64;
+
 /// A call after the function, reached when the inline operation fails.
 pub(super) struct Slow {
     callee: Callee,
@@ -32,9 +35,14 @@ impl Emitter for Code {
         if f.constant {
             self.constants.push(id);
         }
-        // No value can spill if every value can have its own register.
-        self.frame = f.arity() > ARGS || f.repr.len() > REGS.len() || f.framed;
-        self.body(f);
+        // Assume that every value gets a register until one doesn't.
+        self.frame = f.arity() > ARGS || f.framed || f.repr.len() > LARGE;
+        let start = self.mark();
+        if !self.body(f) {
+            self.rewind(start);
+            self.frame = true;
+            self.body(f);
+        }
         self.functions[id] = (
             narrow(self.position()),
             self.homes.written,

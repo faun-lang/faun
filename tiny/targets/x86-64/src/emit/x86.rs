@@ -47,6 +47,11 @@ impl Image {
         }
     }
 
+    /// Remove everything before a position.
+    pub(super) const fn truncate(&mut self, position: usize) {
+        self.start = self.bytes.len() - position;
+    }
+
     pub(super) const fn position(&self) -> usize {
         self.bytes.len() - self.start
     }

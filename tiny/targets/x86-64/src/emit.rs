@@ -29,6 +29,7 @@ pub(super) type Mask = u32;
 pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
+const FRAMED: bool = false;
 const EQUAL: u8 = 4;
 const BELOW: u8 = 2;
 const BELOW_EQUAL: u8 = 6;

@@ -186,6 +186,11 @@ impl Homes {
         self.bound(f, results, changes);
     }
 
+    /// Whether the function calls anything.
+    pub(super) const fn calls(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
     /// The walk has reached this place in the code.
     #[inline]
     pub(super) fn reach(&mut self, at: usize) {
@@ -193,17 +198,16 @@ impl Homes {
     }
 
     #[inline]
-    fn bound(
-        &mut self,
-        f: &Ssa,
-        results: impl Fn(usize) -> Range,
-        changes: impl Fn(Inst) -> Mask,
-    ) {
+    fn bound(&mut self, f: &Ssa, results: impl Fn(usize) -> Range, changes: impl Fn(Inst) -> Mask) {
         for (at, &(v, inst)) in f.code.iter().enumerate() {
             let mask = changes(inst);
             if mask != 0 {
                 let next = f.code[at..].iter().find(|c| c.0 != Val::NONE);
-                self.calls.push(Call { at, next: next.map_or(Val::NONE, |c| c.0), changes: mask });
+                self.calls.push(Call {
+                    at,
+                    next: next.map_or(Val::NONE, |c| c.0),
+                    changes: mask,
+                });
             }
             let range = match inst {
                 Inst::Num(n) => {
@@ -315,7 +319,9 @@ impl Homes {
             hint
         } else if open != 0 {
             // Callers prefer a function that changes few registers.
-            let best = [open & self.written, open & near_only].into_iter().find(|&m| m != 0);
+            let best = [open & self.written, open & near_only]
+                .into_iter()
+                .find(|&m| m != 0);
             u8::try_from(best.unwrap_or(open).ilog2()).unwrap()
         } else {
             return self.spill(v);
