@@ -863,6 +863,11 @@ allocation only where something asks for its address, such as a call that can't
 take its fields. Larger records keep a pointer, because rebuilding them for each
 call takes longer than following it.
 
+When a map preserves the type of a flat record and visits a whole list,
+each step reads the item from the private list it writes back to. Fields
+that stay the same need no store. A callback that captures the list still
+reads the original, so the usual ownership rules make a copy in that case.
+
 A later use can decide what `[1, 2, 3]` holds. Until then its value has a type
 variable for the items, which `list_layout` makes and every list made from it
 shares. The builder reads the sizes from these variables when it finishes the
