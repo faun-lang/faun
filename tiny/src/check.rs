@@ -242,6 +242,10 @@ impl Types {
         }
         t
     }
+    /// The type of a parameter for an argument. The argument stays a numeral.
+    pub(super) fn parameter(&mut self, t: Ty) -> Ty {
+        if t == NUM { self.numeral() } else { t }
+    }
     pub(super) fn exact(&self, t: Ty) -> bool {
         t == NUM || variable(t) && self.vars[slot(t)].exact
     }

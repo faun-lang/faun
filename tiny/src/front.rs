@@ -641,7 +641,7 @@ impl<'a, 's> Front<'a, 's> {
         };
         let start = self.args.len();
         self.args
-            .extend(args.iter().map(|arg| arg.map(|t| self.types.open(t))));
+            .extend(args.iter().map(|arg| arg.map(|t| self.types.parameter(t))));
         self.instances.push(Instance {
             def,
             start: narrow(start),
