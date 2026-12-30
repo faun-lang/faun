@@ -22,15 +22,6 @@ struct Bodies {
     ends: Vec<[usize; 5]>,
 }
 
-/// Leave room for this many values, and for fewer of what a function has less of.
-fn reserve(f: &mut Ssa, values: usize) {
-    f.repr.reserve(values);
-    f.blocks.reserve(values / 4);
-    f.code.reserve(values);
-    f.operands.reserve(values / 2);
-    f.literals.reserve(values / 8);
-}
-
 #[derive(Clone, Copy)]
 struct Body<'a> {
     repr: &'a [Repr],
@@ -43,7 +34,7 @@ struct Body<'a> {
 impl Bodies {
     /// Leave room for most programs, so that the arrays seldom move.
     fn reserve(&mut self) {
-        reserve(&mut self.all, 2048);
+        self.all.reserve(2048);
         self.ends.reserve(64);
     }
 
@@ -154,8 +145,8 @@ impl Functions {
         }
         if self.table.is_empty() {
             self.all.reserve();
-            reserve(&mut self.out.ssa, 256);
-            reserve(&mut self.next.ssa, 256);
+            self.out.ssa.reserve(256);
+            self.next.ssa.reserve(256);
             self.shapes.reserve();
             self.small.reserve();
         }
