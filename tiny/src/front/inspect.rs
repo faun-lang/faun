@@ -66,7 +66,12 @@ impl<'a> Front<'a, '_> {
     /// The text of the error in a result, which is its name or a value.
     pub(super) fn error_text(&mut self, code: Val, error: Option<Value>) -> Option<Val> {
         if let Some(error) = error {
+            self.decide_error(error.1)?;
             let error = self.success(error)?;
+            if self.unknown_error(error.1) {
+                // No function returns an error.
+                return Some(self.ssa.literal([], TEXT));
+            }
             return self.inspect(error);
         }
         let Some(names) = self.error_names(code) else {

@@ -292,6 +292,28 @@ impl<'a> Front<'a, '_> {
         self.types.fix(t)
     }
 
+    /// Check functions that wait for their turn until the type of the error in a
+    /// result is known. The function that `Result(a, _)` came from decides it.
+    pub(super) fn decide_error(&mut self, t: Ty) -> Option<()> {
+        let inner = self.payload(t)?;
+        let mut id = 0;
+        while id < self.instances.len() && self.unknown_error(inner) {
+            let instance = &self.instances[id];
+            let error = self.types.root(inner);
+            // One that calls another leaves the error to it, which comes later.
+            if instance.state & super::STARTED == 0 && self.types.mentions(instance.result, error) {
+                self.force(id)?;
+            }
+            id += 1;
+        }
+        Some(())
+    }
+
+    pub(super) fn unknown_error(&mut self, t: Ty) -> bool {
+        let t = self.types.root(t);
+        variable(t) && !self.types.undecided(t)
+    }
+
     /// A result without its error, and the error if it's a value.
     pub(super) fn halves(&mut self, (v, t): Value) -> Option<(Value, Option<Value>)> {
         if !self.carries((v, t)) {
@@ -332,7 +354,7 @@ impl<'a> Front<'a, '_> {
     /// The error in a result that isn't `Ok`, for a result of any type.
     pub(super) fn failure(&mut self, code: Val) -> Value {
         let error = self.ssa.binary(Bin::To, code, code, FAILED);
-        self.set_errors(error, self.errors_of(code));
+        self.set_errors(error, self.outcomes_of(code));
         (error, FAILED)
     }
 
@@ -469,6 +491,10 @@ impl<'a> Front<'a, '_> {
     /// A result with this value. Another result can have type `expected`.
     pub(super) fn succeed(&mut self, value: Value, expected: Ty) -> Option<Value> {
         let value = self.succeed_as(value, expected)?;
+        if self.nests(value.1) {
+            self.set_own_errors(value, Some(0));
+            return Some(value);
+        }
         // The value can also be what `?` read from another result.
         let errors = &mut self.lists.entry(value.0).or_default().errors;
         if errors.get().is_none() {
@@ -624,7 +650,7 @@ impl<'a> Front<'a, '_> {
         let tags = TAGS.iter().map(|tag| (tag.0, 0));
         let named = self.named_errors().iter().chain(self.loose_errors());
         let all: Vec<_> = tags.chain(named.copied()).collect();
-        let errors = self.errors_of(code);
+        let errors = self.outcomes_of(code);
         // Any error without fields can come from a call that takes a function.
         let mut errors = errors.unwrap_or_else(|| {
             let places = (0..).zip(&all).filter(|(_, e)| e.1 == 0);
@@ -747,7 +773,8 @@ impl<'a> Front<'a, '_> {
         let error = self.payload(error)?;
         let error = self.types.root(error);
         if variable(error) {
-            return self.frame.file.union;
+            // The caller can have errors with fields when this file has none.
+            return self.frame.file.union.or(Some(ERRORS));
         }
         self.is_union(error).then_some(error)
     }
@@ -755,7 +782,7 @@ impl<'a> Front<'a, '_> {
     /// Take the errors in the value of an argument or a call from its signature.
     pub(super) fn declare_errors(&mut self, errors: Option<Errors>, value: Value) {
         if self.is_result(value.1) || self.is_union(value.1) || self.carries(value) {
-            self.set_errors(value.0, errors);
+            self.set_own_errors(value, errors);
         } else {
             self.set_inner(value.0, errors);
         }
@@ -799,8 +826,8 @@ impl<'a> Front<'a, '_> {
         (file, d): (&Index, Def),
         value: Value,
     ) -> Option<()> {
-        let declared = self.declared_errors(file, d, d.arity());
-        self.only_declared(declared, self.either_errors(value, value))
+        let errors = self.either_errors(value, value);
+        self.only_declared(self.declared_errors(file, d, d.arity()), errors)
     }
 
     fn only_declared(&mut self, declared: Option<Errors>, errors: Option<Errors>) -> Option<()> {
@@ -836,6 +863,16 @@ impl<'a> Front<'a, '_> {
         self.set_inner(to, self.lists.get(&from).and_then(|f| f.inner.get()));
     }
 
+    /// Set what `own_errors` returns.
+    pub(super) fn set_own_errors(&mut self, (v, t): Value, errors: Option<Errors>) {
+        if self.nests(t) {
+            let errors = errors.map_or_else(KnownErrors::default, KnownErrors::new);
+            self.lists.entry(v).or_default().outer = errors;
+        } else {
+            self.set_errors(v, errors);
+        }
+    }
+
     pub(super) fn set_inner(&mut self, v: Val, errors: Option<Errors>) {
         if let Some(errors) = errors {
             self.lists.entry(v).or_default().inner = KnownErrors::new(errors);
@@ -853,12 +890,35 @@ impl<'a> Front<'a, '_> {
         self.lists.get(&v)?.errors.get()
     }
 
+    /// The errors of a result, and not those of one inside it.
+    pub(super) fn own_errors(&mut self, (v, t): Value) -> Option<Errors> {
+        if self.nests(t) {
+            return self.lists.get(&v)?.outer.get();
+        }
+        self.errors_of(v)
+    }
+
+    /// The same for the word that says whether a result is `Ok`.
+    fn outcomes_of(&self, v: Val) -> Option<Errors> {
+        let facts = self.lists.get(&v)?;
+        facts.outer.get().or_else(|| facts.errors.get())
+    }
+
+    /// Whether a result holds another whose errors have fields. Both have the same
+    /// number, since a tuple holds the inner one.
+    fn nests(&mut self, t: Ty) -> bool {
+        self.valued && t != FAILED && {
+            let inner = self.payload(t);
+            inner.is_some_and(|t| self.carried(t).is_some())
+        }
+    }
+
     /// The errors of either result, if both are known.
-    pub(super) fn either_errors(&self, a: Value, b: Value) -> Option<Errors> {
+    pub(super) fn either_errors(&mut self, a: Value, b: Value) -> Option<Errors> {
         if scalar(a.1) {
             return None;
         }
-        Some(self.errors_of(a.0)? | self.errors_of(b.0)?)
+        Some(self.own_errors(a)? | self.own_errors(b)?)
     }
 
     pub(super) fn set_errors(&mut self, v: Val, errors: Option<Errors>) {
@@ -881,7 +941,7 @@ impl<'a> Front<'a, '_> {
         let number = self.ssa.int(code);
         let test = self.ssa.binary(Bin::Eq, v, number, BOOL);
         self.check(test, failed);
-        let Some(errors) = self.errors_of(v) else {
+        let Some(errors) = self.outcomes_of(v) else {
             self.unsure = true;
             return Some(Pat::Some);
         };

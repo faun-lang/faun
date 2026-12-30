@@ -472,7 +472,7 @@ impl<'a> Front<'a, '_> {
             return Some((result, ty));
         }
         let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
-        self.set_errors(id, errors);
+        self.set_own_errors((id, ty), errors);
         if self.types.item(ty).is_some() {
             self.join_length(id, a.0, b.0);
         }
@@ -500,7 +500,8 @@ impl<'a> Front<'a, '_> {
         let mut joined = Vec::with_capacity(types.len());
         for (i, t) in types.into_iter().enumerate() {
             let value = (first + i, t);
-            self.set_errors(value.0, self.either_errors(left[i], right[i]));
+            let errors = self.either_errors(left[i], right[i]);
+            self.set_own_errors(value, errors);
             joined.push(value);
         }
         self.regrouped(a, &mut joined.into_iter())
@@ -811,7 +812,10 @@ impl<'a> Front<'a, '_> {
                 let nothing = self.tuple(&[])?;
                 return self.call(*def, Some(nothing), next);
             }
-            let c = library.find_map(|f| f.constructors.iter().find(|c| c.name == name))?;
+            let c = library.find_map(|f| {
+                let mut all = f.constructors.iter();
+                all.find(|c| c.name == name && f.scalar(name) == Some(c.ty))
+            })?;
             self.expect([Dot, Ident])?;
             return self.construct(c, next);
         }

@@ -587,12 +587,16 @@ without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?
 without_writing(Error(Writing(never))) -> never
 
+# How far a connection is that was still being made. `WouldWait` has what to finish
+# later.
+Connecting =
+  [Ready(WatchedTcpStream), WouldWait(ConnectingTcpStream), Failed(ConnectError)]
+
 # A connection that a watcher watches and that is still being made.
 ConnectingTcpStream : [ConnectingTcpStream(Handle)].(
   # Returns the connected stream, still watched under the same key, or why it
-  # did not connect, which closes it. `WouldWait` has what to finish later.
-  finish! : ConnectingTcpStream =>
-    [Ready(WatchedTcpStream), WouldWait(ConnectingTcpStream), Failed(ConnectError)]
+  # did not connect, which closes it.
+  finish! : ConnectingTcpStream => Connecting
   finish!(ConnectingTcpStream(socket)) -> connection!(socket, 0) is (
     Ok(Ok(_)) then Ready(WatchedTcpStream(socket))
     Ok(Error(error)) then (

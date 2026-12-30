@@ -510,6 +510,9 @@ impl<'a> Package<'a> {
             scopes.push(scope);
         }
 
+        for scope in &scopes[first..] {
+            prelude.tags.add_written(scope.source, &scope.tokens);
+        }
         scopes[0].declare_errors(prelude.tags);
         self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;

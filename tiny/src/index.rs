@@ -93,6 +93,27 @@ pub(crate) struct Tags<'a> {
     types: Vec<Type>,
 }
 
+impl<'a> Tags<'a> {
+    /// Add errors such as `Error(Late)` that no set has. A result whose errors aren't
+    /// written, as in `Result(a, _)`, can have them and others that have fields.
+    pub(crate) fn add_written(&mut self, source: &'a str, tokens: &[Token]) {
+        if self.all.is_empty() {
+            return;
+        }
+        for t in tokens.windows(4) {
+            if let [error, call, tag, end] = t
+                && (tag.kind, call.kind, end.kind) == (TypeIdent, CallParen, RParen)
+                && error.text(source) == standard::ty::ERROR
+            {
+                let tag = tag.text(source);
+                if self.all.iter().all(|t| t.0 != tag) {
+                    self.all.push((tag, Cow::Borrowed(&[])));
+                }
+            }
+        }
+    }
+}
+
 /// The types and constructors that a file can use from the library and imports.
 #[derive(Clone, Default)]
 pub(crate) struct Prelude<'a> {

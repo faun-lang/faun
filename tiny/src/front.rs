@@ -104,6 +104,8 @@ struct ListFacts {
     length: Option<Length>,
     /// The errors that a result can have, if they are known.
     errors: KnownErrors,
+    /// The errors of a result that has another result with the same number inside.
+    outer: KnownErrors,
     /// The same for the results in a list or a tuple.
     inner: KnownErrors,
     /// The members of a tuple that this function made. Each can have a more

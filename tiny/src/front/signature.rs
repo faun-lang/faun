@@ -386,13 +386,27 @@ impl<'a> Front<'a, '_> {
             }
         }
         // In (a -> b, a) -> b the last argument supplies the callback input.
+        let mut kept = false;
         for (i, &ty) in range.zip(sig.args) {
-            if let (Arg::Callback(def), Type::Callback(start, count)) = (self.args[i], ty) {
-                let (params, result) = sig.callback(start, count);
-                self.constrain_callback(sig, def, (params, result), &mut bindings)?;
+            match (self.args[i], ty) {
+                (Arg::Callback(def), Type::Callback(start, count)) => {
+                    let (params, result) = sig.callback(start, count);
+                    let t = self.constrain_callback(sig, def, (params, result), &mut bindings)?;
+                    kept |= self.valued && self.carried(t).is_some();
+                }
+                (Arg::Data(t), _) => kept |= self.valued && self.carried(t).is_some(),
+                _ => (),
             }
         }
         self.member_results(id, sig, &mut bindings);
+        // The errors of `Result(a, _)` can have fields if those of an argument have.
+        if kept
+            && let Type::Applied(at, 2) = sig.result
+            && let (RESULT, &[_, Type::Variable(error, _)]) = sig.applied(at, 2)
+            && bindings.get(usize::from(error)).is_none_or(Option::is_none)
+        {
+            bind(&mut bindings, error.into(), self.types.fresh());
+        }
         self.constrain_result(id, sig, &mut bindings)?;
         bindings.clear();
         self.types.substitutions = bindings;
@@ -499,7 +513,7 @@ impl<'a> Front<'a, '_> {
         def: DefId,
         (params, result): (&[Type], Type),
         bindings: &mut Bindings,
-    ) -> Option<()> {
+    ) -> Option<Ty> {
         let mut args = Vec::with_capacity(params.len());
         for &t in params {
             // No argument decides this type if the function never calls it.
@@ -520,10 +534,10 @@ impl<'a> Front<'a, '_> {
             self.force(id)?;
         }
         let actual = self.types.root(actual);
-        if result == Type::Never {
-            return Some(());
+        if result != Type::Never {
+            let expected = self.resolve(sig, result, Some(actual), bindings)?;
+            self.types.unify(actual, expected)?;
         }
-        let expected = self.resolve(sig, result, Some(actual), bindings)?;
-        self.types.unify(actual, expected)
+        Some(actual)
     }
 }

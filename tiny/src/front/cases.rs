@@ -79,6 +79,22 @@ impl Pat {
         }
     }
 
+    /// The part of it that coverage counts, if any.
+    fn counted(self) -> Option<Self> {
+        Some(match self {
+            Self::Any => self,
+            Self::Some | Self::Equal => return None,
+            Self::Case(tag, n, fields) => {
+                let fields = fields.into_iter().map(Self::counted);
+                Self::Case(tag, n, fields.collect::<Option<_>>()?)
+            }
+            Self::Or(all) => {
+                let all: Vec<_> = all.into_iter().filter_map(Self::counted).collect();
+                (!all.is_empty()).then_some(Self::Or(all))?
+            }
+        })
+    }
+
     /// The alternatives at the head of a column.
     fn each<'a>(&'a self, f: &mut impl FnMut(&'a Self)) {
         match self {
@@ -443,7 +459,10 @@ impl<'a> Front<'a, '_> {
                 return self.types.fail("unreachable clause");
             }
             if !counts {
-                rows.truncate(at);
+                let last = rows.split_off(at).into_iter().map(Pat::counted);
+                if total && let Some(last) = last.collect::<Option<Vec<_>>>() {
+                    rows.extend(last);
+                }
             }
             self.otherwise(failed)?;
         } else {
@@ -471,7 +490,7 @@ impl<'a> Front<'a, '_> {
         exits.blocks.push(self.ssa.exit(leaves.iter().map(|l| l.0)));
         let start = exits.words.is_empty();
         for (i, &(v, ty)) in leaves.iter().enumerate() {
-            let errors = self.errors_of(v);
+            let errors = self.own_errors((v, ty));
             if start {
                 exits.words.push((self.types.root(ty), errors));
                 continue;
@@ -508,8 +527,8 @@ impl<'a> Front<'a, '_> {
         let shape = exits.first?;
         let mut words = Vec::new();
         for (i, &(t, errors)) in exits.words.iter().enumerate() {
-            self.set_errors(first + i, errors);
             let word = (first + i, t);
+            self.set_own_errors(word, errors);
             if !untyped(shape.1) {
                 return Some(word);
             }
@@ -793,8 +812,11 @@ impl<'a> Front<'a, '_> {
         {
             return self.constructors(wanted).find(|c| c.name == name);
         }
-        self.frame.file.prelude.sets.as_ref()?;
-        let files = self.files[..self.sources].iter();
+        let library = self.frame.file.library;
+        (library || self.frame.file.prelude.sets.is_some()).then_some(())?;
+        let files = self.files[..self.sources]
+            .iter()
+            .filter(|f| f.library == library);
         let all = files.flat_map(|f| f.constructors.iter().filter(|c| f.sets.contains(&c.ty)));
         let mut all = all.filter(|c| c.name == name);
         let found = all
@@ -952,6 +974,7 @@ impl<'a> Front<'a, '_> {
             let value = self.success(value)?;
             self.alternatives(value, failed)?
         } else if let Some(error) = error {
+            self.decide_error(error.1)?;
             let error = self.success(error)?;
             self.alternatives(error, failed)?
         } else if self.kind() == Ident {
