@@ -49,6 +49,7 @@ mod hash;
 mod index;
 mod infer;
 mod inline;
+mod loans;
 mod modules;
 #[cfg(test)]
 mod oracle;

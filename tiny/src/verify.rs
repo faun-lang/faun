@@ -335,7 +335,7 @@ impl Program {
             Inst::Effect(op, x) => {
                 matches!(
                     op,
-                    Host::Drop | Host::Hold | Host::Manage | Host::ShareItems
+                    Host::Drop | Host::Hold | Host::Manage | Host::Pin | Host::ShareItems
                 ) && (record(f.ty(x)) || list(f.ty(x)))
             }
             Inst::TakeField(x, i) => {
@@ -754,6 +754,63 @@ size(Node(a, _, b)) -> size(a) + 1 + size(b)";
         _ => None,
     });
     assert_eq!(released.collect::<Vec<_>>(), [0, 1, 0]);
+}
+
+/// How often the first function with this many parameters holds or drops something.
+#[cfg(test)]
+fn counted(text: &str, arity: usize) -> usize {
+    let program = build("main.fn", text).unwrap();
+    let mut functions = program.functions.values();
+    let f = functions.find(|f| f.arity() == arity).unwrap();
+    program.function(f).unwrap();
+    let counts = |i: &Inst| matches!(i, Inst::Effect(Host::Hold | Host::Drop, _));
+    code(f).iter().filter(|i| counts(i)).count()
+}
+
+#[test]
+fn constants_need_no_counts() {
+    let text = "names = List.range(3).map(|i| List.range(i))
+last : Nat -> Nat
+last(i) -> if i > 9 then last(i - 1) else names.get(i).ok_or([]).size()
+main!(h) -> h.exit!(U8.wrap(last(h.args!().size())))";
+    assert_eq!(counted(text, 1), 0);
+}
+
+#[test]
+fn borrow_an_item_through_a_join() {
+    let text = "Row = {cells: List(Nat), next: Nat}
+blank = {cells: [], next: 0}
+walk : (List(Row), Nat, List(Nat)) -> List(Nat)
+walk(rows, i, out) -> (
+  r = rows.get(i).ok_or(blank)
+  n = if r.next > 2 then r.cells.size() else r.cells.get(0).ok_or(1)
+  if n > 5 then out.append(n) else walk(rows, r.next, out.append(n))
+)
+main!(h) -> (
+  rows = List.range(h.args!().size()).map(|i| {cells: [i], next: i + 1})
+  h.exit!(U8.wrap(walk(rows, 0, []).size()))
+)";
+    assert_eq!(counted(text, 3), 0);
+}
+
+#[test]
+fn an_update_ends_a_borrow() {
+    // `path` moves out of the record while the loop still reads `delta`.
+    let text = "Closure = {path: List(Nat), delta: List(Nat)}
+grow : (Closure, Nat) -> Closure
+grow(c, n) -> if n == 0 then c else (
+  grown = c.delta.fold(c.path, |path, x| path.append(x))
+  grow({path: grown, delta: [n]}, n - 1)
+)
+main!(h) -> h.exit!(U8.wrap(grow({path: [1], delta: [2]}, h.args!().size()).path.size()))";
+    let program = build("main.fn", text).unwrap();
+    let grow = &program.functions[&1];
+    program.function(grow).unwrap();
+    assert!(
+        code(grow)
+            .iter()
+            .any(|i| matches!(i, Inst::TakeField(_, 0)))
+    );
 }
 
 #[test]

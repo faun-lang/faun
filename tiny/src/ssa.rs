@@ -489,6 +489,7 @@ routines! {
     RotateRight(U32, INDEX) -> U32,
     Sublist(LIST, INDEX, INDEX) -> LIST,
     Freeze,
+    Pin(ANY) -> U64,
     CompareF64,
     Floor(F64) -> F64,
     Sort(LIST, LONGS) -> LIST,

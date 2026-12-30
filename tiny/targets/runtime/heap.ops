@@ -226,6 +226,43 @@ cold fn release(value) {
     }
 }
 
+# Make a constant and everything in it live until exit, like a literal. Values
+# still to look into are linked in place of their counts, below the kind.
+fn pin(value) {
+    link = pin_later(value, 0);
+    while link {
+        value = link;
+        word = load(value - 8);
+        store(value - 8, -1);
+        link = (word << 2) >> 2;
+        left = load(value);
+        if word >> 62 == 1 {
+            while left {
+                link = pin_later(load(value + left * 8), link);
+                left = left - 1;
+            }
+        } else {
+            while left {
+                link = pin_later(load(value + ctz(left) * 8 + 8), link);
+                left = left & (left - 1);
+            }
+        }
+    }
+}
+
+fn pin_later(value, link) {
+    if slt(value, 1) { return link; }
+    word = load(value - 8);
+    # It has no more counts or is already linked.
+    if word >> 62 { return link; }
+    if !(word >> 32) {
+        store(value - 8, -1);
+        return link;
+    }
+    store(value - 8, link | ((word >> 32) << 62));
+    return value;
+}
+
 fn freeze(result) {
     index = load(heap + CONSTANTS);
     store(heap + GLOBALS + index * 8, result);

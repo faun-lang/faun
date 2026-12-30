@@ -1,0 +1,32 @@
+# Everything in a constant lives until exit, also a list as long as `chain` and
+# an item that two constants share.
+# run: 0, 5
+
+Chain : [End, Link(List(Nat), Chain)]
+
+built : (Nat, Chain) -> Chain
+built(0, chain) -> chain
+built(n, chain) -> built(n - 1, Link([n], chain))
+
+chain = built(200000, End)
+
+row = List.range(3).map(|x| x + 1)
+
+rows = [row, row.append(9), row]
+
+both = {rows, first: row, name: "both"}
+
+total : (Chain, Nat) -> Nat
+total(End, sum) -> sum
+total(Link(xs, rest), sum) -> total(rest, sum + xs.sum())
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(5)
+  changed = List.range(n).fold(rows, |all, i| all.update(i % 3, .append(i)))
+  mine = both.first.set(0, n)
+  tail = chain is (
+    Link(_, rest) then rest
+    End then End
+  )
+  "${total(chain, 0)} ${total(tail, 0)} ${changed.map(.sum()).sum()} ${rows.map(.sum()).sum()} ${mine.sum()} ${row.sum()} ${both.name} ${both.rows.size()}"
+))

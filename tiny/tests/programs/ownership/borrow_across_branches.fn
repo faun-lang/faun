@@ -1,0 +1,48 @@
+# Reads items and fields across branches, joins and loops, while other parts of
+# the same value change.
+# run: 1, 2, 6, 40
+
+Row = {name: Str, cells: List(Nat), next: Nat, seen: Bool, tag: Nat}
+
+Closure = {path: List(List(Nat)), delta: List(List(Nat)), sum: Nat}
+
+row : (List(Row), Nat) -> Row
+row(rows, i) -> rows.get(i).ok_or({name: "none", cells: [9], next: 0, seen: False, tag: 1})
+
+# The item comes from the list or from a constant, and only gets read.
+weight : (List(Row), Nat, Nat) -> Nat
+weight(rows, i, n) -> (
+  r = row(rows, i)
+  if r.seen then n + r.cells.size() else (
+    m = if n > 2 then r.cells.sum() else r.tag
+    weight(rows, r.next, m + r.cells.get(0).ok_or(0) * 0 + n).max(m) + r.name.size()
+  )
+)
+
+# `delta` is read in the loop while `path` grows.
+grow : (Closure, Nat) -> Closure
+grow(c, n) -> if n == 0 then c else (
+  joined = c.delta.fold({delta: [], *c}, |now, pair|
+    {path: now.path.append(pair.append(n)), delta: now.delta.append([n, *pair]), sum: now.sum + pair.size()}
+  )
+  grow(joined, n - 1)
+)
+
+# The old item is still read after its place in the list changes.
+swap_in : (List(Row), Nat) -> (List(Row), Nat)
+swap_in(rows, i) -> (
+  old = row(rows, i)
+  changed = rows.update(i, |r| {cells: r.cells.append(i), tag: old.tag + 1, *r})
+  (changed, old.cells.size() + changed.size())
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(6)
+  rows = List.range(n).map(|i| {
+    name: "r${i}", cells: List.range(i + 1), next: i + 1, seen: i == n - 1, tag: i,
+  })
+  (rows, a) = swap_in(rows, 2)
+  (rows, b) = swap_in(rows, 2)
+  c = grow({path: [], delta: [[1], [2, 3]], sum: 0}, n)
+  "${weight(rows, 0, 1)} ${a} ${b} ${rows.map(|r| r.cells.sum()).sum()} ${c.sum} ${c.path.size()} ${c.path.map(.sum()).sum()} ${c.delta.map(.size()).sum()}"
+))

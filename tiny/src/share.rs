@@ -5,17 +5,18 @@ use crate::{
     Emitter,
     check::item,
     check::{BYTES, EMPTY, END_PACKED, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
+    loans::{Loans, Owner, takes},
     ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 
-fn managed(t: Ty) -> bool {
+pub(crate) fn managed(t: Ty) -> bool {
     matches!(
         payload(t).unwrap_or(t),
         EMPTY | TEXT | TEXTS | RECORD..=ROWS | PACKED..=END_PACKED
     )
 }
 
-fn counts(ssa: &Ssa, v: Val) -> bool {
+pub(crate) fn counts(ssa: &Ssa, v: Val) -> bool {
     v != Val::NONE && ssa.repr[v.index()].counted()
 }
 
@@ -41,6 +42,23 @@ fn returns(ssa: &Ssa, end: End, v: Val) -> bool {
 pub(crate) fn pointers(ssa: &Ssa, v: Val) -> bool {
     let t = ssa.repr[v.index()].ty();
     item(payload(t).unwrap_or(t)).is_some_and(managed)
+}
+
+/// Make the result of a constant live until exit, so that nothing has to count
+/// references to it.
+fn pin(ssa: &mut Ssa) {
+    let block = ssa.blocks.last_mut().unwrap();
+    let End::Return(args) = block.end else {
+        return;
+    };
+    debug_assert_eq!(wide(block.code.end), ssa.code.len());
+    for i in args.range() {
+        let v = ssa.operands[i];
+        if ssa.repr[v.index()].counted() {
+            ssa.code.push((Val::NONE, Inst::Effect(Host::Pin, v)));
+        }
+    }
+    block.code.end = narrow(ssa.code.len());
 }
 
 /// Each live reference needs either the whole value (all bits set) or
@@ -113,6 +131,7 @@ pub(crate) struct Program {
     plan: Vec<Plan>,
     barrier: usize,
     origins: Vec<Origin>,
+    loans: Loans,
     /// What each arm of the current branch does first.
     first: [Vec<Inst>; 2],
     /// The same for all arms, for `Plan::sunk`.
@@ -121,6 +140,18 @@ pub(crate) struct Program {
 
 impl Program {
     pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
+        if ssa.constant {
+            pin(ssa);
+        }
+        let borrowed = &self.borrowed;
+        self.loans.find(ssa, |inst, i| match inst {
+            Inst::Call(f, _) => {
+                let mask = borrowed.get(f.index()).copied().flatten().unwrap_or(0);
+                mask & Val::new(i).bit() != 0
+            }
+            Inst::Host(op, _) => !takes(op, i),
+            _ => false,
+        });
         if ssa.repr.iter().copied().any(Repr::counted) && !self.reader(id, ssa) {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
@@ -315,7 +346,7 @@ impl Program {
             return false;
         };
         let (parent, bit) = (origin.parent, origin.bit);
-        if parent == Val::NONE || wide(origin.opened) < at {
+        if parent == Val::NONE || wide(origin.opened) < at || self.loans.owner(parent).is_some() {
             return false;
         }
         let Origin {
@@ -463,7 +494,17 @@ impl Program {
                 return;
             }
         };
-        self.give_all(ssa, at, args);
+        if let End::Jump(to, args) = end {
+            // The target has already used the owners of the values it borrows.
+            let params = ssa.blocks[to.index()].params().rev();
+            for (p, &x) in params.zip(ssa.args(args).iter().rev()) {
+                if !ssa.repr[p.index()].is_borrowed() {
+                    self.use_value(ssa, x, at, true);
+                }
+            }
+        } else {
+            self.give_all(ssa, at, args);
+        }
     }
 
     fn arm(&mut self, arm: usize, other: usize) {
@@ -489,14 +530,22 @@ impl Program {
         };
         self.plan[header].header = true;
         let first = wide(ssa.blocks[header].params.start);
+        for i in self.plan[done.index()].live.range() {
+            let (x, fields) = self.saved[i];
+            if x.index() < first {
+                self.live.insert(x, fields);
+            }
+        }
         let mut read = |x: Val| {
-            if x.index() < first && counts(ssa, x) {
-                self.live.insert(x, u64::MAX);
+            let whole = Owner {
+                value: x,
+                fields: u64::MAX,
+            };
+            let Owner { value, fields } = self.loans.owner(x).unwrap_or(whole);
+            if value.index() < first && counts(ssa, value) {
+                self.live.insert(value, fields);
             }
         };
-        for i in self.plan[done.index()].live.range() {
-            read(self.saved[i].0);
-        }
         ssa.inputs(header, last, &mut read);
         ssa.args(args).iter().copied().for_each(read);
     }
@@ -506,6 +555,13 @@ impl Program {
     }
 
     fn use_value(&mut self, ssa: &Ssa, v: Val, before: usize, takes: bool) -> bool {
+        if let Some(owner) = self.loans.owner(v) {
+            self.use_owner(ssa, owner, before, takes);
+            if takes {
+                self.effect(before, Host::Hold, v);
+            }
+            return false;
+        }
         if !counts(ssa, v) {
             return false;
         }
@@ -521,6 +577,21 @@ impl Program {
             self.effect(before + 1, Host::Drop, v);
         }
         last
+    }
+
+    /// Keep the owner of a borrowed value alive for a use of that value. Before
+    /// something takes the value, it gets its own reference.
+    fn use_owner(&mut self, ssa: &Ssa, owner: Owner, before: usize, takes: bool) {
+        let Owner { value, fields } = owner;
+        if !counts(ssa, value) {
+            return;
+        }
+        if self.live.slot.is_some_and(|(x, _)| x == value) {
+            self.live.slot = None;
+        }
+        if self.live.insert(value, fields) == 0 {
+            self.effect(before + usize::from(!takes), Host::Drop, value);
+        }
     }
 
     fn give_all(&mut self, ssa: &Ssa, j: usize, args: Args) {
@@ -573,6 +644,12 @@ impl Program {
     // use up the field before the release of the record, that does it.
     fn field(&mut self, ssa: &mut Ssa, j: usize, base: Val, i: u32, used: bool) {
         if !counts(ssa, base) {
+            if self.loans.owner(base).is_some() {
+                self.use_value(ssa, base, j, false);
+                if used {
+                    self.effect(j + 1, Host::Hold, ssa.code[j].0);
+                }
+            }
             return;
         }
         let bit = 1u64.checked_shl(i).unwrap_or(u64::MAX);
@@ -623,7 +700,6 @@ impl Program {
                     self.effect(after, Host::Hold, v);
                 }
             }
-            Inst::Global(_) if used => self.effect(after, Host::Hold, v),
             Inst::Store(to, _, x, _) => {
                 self.use_value(ssa, to, j, false);
                 self.use_value(ssa, x, j, true);

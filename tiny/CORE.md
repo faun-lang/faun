@@ -622,7 +622,26 @@ A borrowed argument stays in its slot in a self call. A tail call
 to an unfinished function could recurse through this one, so the
 function takes all its arguments in that case.
 
-Inside other functions, the walk can borrow a field or list item up to
+Other functions can borrow what they read out of a record or list too. In
+
+```faun
+weight(rows, i) -> (
+  r = rows.get(i).ok_or(blank)
+  if r.seen then r.cells.size() else r.tag
+)
+```
+
+nothing takes `r`, so it needs no count as long as `rows` stays alive. A
+[pass before the walk](src/loans.rs) finds these values, also through joins. The
+walk then treats each use of `r` as a use of `rows`, its owner. For a field, the
+use only keeps that field of the owner, so the others can still move out.
+
+Keeping the owner longer can cost more than a count. The value gets its own
+reference if something updates the owner before the last use of the value, or if
+the owner could otherwise be freed before a call. It also does if something takes
+a list out of the value, because that list could then no longer grow in place.
+
+For the remaining values, the walk can borrow a field or list item up to
 its last read in the same block. When the next counting operation would
 release that item, the walk cancels the release if the parent stays live.
 Otherwise it releases the parent there instead. A transfer of ownership
@@ -684,8 +703,9 @@ parameter of a new block, which has the type that the code after it expects.
 A list points at its length and a record at its pointer bitmap. The word
 before it holds a count and a kind. The kind distinguishes flat storage,
 lists of pointers and records. The preceding word gives the allocation
-size. Literals have an all-ones count word and never change. A global
-keeps its initial reference until exit.
+size. Literals have an all-ones count word and never change. When a constant
+is ready, `pin` gives it and everything in it the same count word. Code that
+uses a constant or a literal then does no counting.
 
 Most calls to [drop](targets/runtime/heap.ops) only lower a count or give back
 storage without children. Those paths are short and save no registers. The rest
