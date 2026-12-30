@@ -5,14 +5,14 @@
 //! nothing reads that one, and then `prune` leaves it out.
 use super::{Body, Writer, replaces, results_after};
 use crate::check::{BOOL, END_RECORD, INT, RECORD, Ty};
-use crate::ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Ssa, Val, narrow, wide};
+use crate::ssa::{Args, Block, BlockId, End, FunId, Inst, Repr, Val, narrow, wide};
 
 /// The most results a function can have.
 const RESULTS: usize = 4;
 /// The most parameters it can have after this adds some.
 const PARAMS: usize = 6;
 
-fn record(f: &Ssa, v: Val) -> bool {
+fn record(f: Body<'_>, v: Val) -> bool {
     matches!(f.repr[v.index()].ty(), RECORD..=END_RECORD)
 }
 
@@ -66,7 +66,7 @@ impl Shapes {
     /// Find the records to take apart in a function. Return its new signature, which
     /// is empty if it keeps the old one, or nothing if it has no such record.
     /// `open` says whether it can have a new one.
-    pub(super) fn find(&mut self, f: &Ssa, id: usize, open: bool) -> Option<Args> {
+    pub(super) fn find(&mut self, f: Body<'_>, id: usize, open: bool) -> Option<Args> {
         let End::Return(results) = f.blocks.last()?.end else {
             unreachable!("a function returns from its last block")
         };
@@ -118,7 +118,7 @@ impl Shapes {
     }
 
     /// Find where records become parameters of a block, and the loops.
-    fn moves(&mut self, f: &Ssa) {
+    fn moves(&mut self, f: Body<'_>) {
         self.moves.clear();
         self.loops.clear();
         for (i, block) in f.blocks.iter().enumerate() {
@@ -134,7 +134,7 @@ impl Shapes {
     }
 
     /// Expect to take apart the parameters in `moves`, and no other value.
-    fn reset(&mut self, f: &Ssa, results: usize) {
+    fn reset(&mut self, f: Body<'_>, results: usize) {
         let count = f.repr.len() + results;
         self.values.clear();
         self.values.resize(count, Shape::Whole);
@@ -147,13 +147,13 @@ impl Shapes {
     }
 
     /// Expect the same of the function's own parameters, except those passed on.
-    fn take(&mut self, f: &Ssa) {
+    fn take(&mut self, f: Body<'_>) {
         self.reads.clear();
         for p in f.blocks[0].params().filter(|&p| record(f, p)) {
             self.values[p.index()] = Shape::Open;
             self.params[p.index()] = true;
         }
-        for block in &f.blocks {
+        for block in f.blocks {
             if let End::Jump(_, args) | End::Return(args) = block.end {
                 for x in f.args(args).iter().filter(|x| x.index() < f.arity()) {
                     self.values[x.index()] = Shape::Whole;
@@ -165,7 +165,7 @@ impl Shapes {
     /// Find the records that the instructions make, and the parameters that they
     /// need whole. Return whether they make any. If the function returns records,
     /// `first` is its first result.
-    fn code(&mut self, f: &Ssa, id: usize, first: Option<Val>) -> bool {
+    fn code(&mut self, f: Body<'_>, id: usize, first: Option<Val>) -> bool {
         let ty = |v: Val| f.repr[v.index()].ty();
         let mut made = false;
         for (at, &(v, inst)) in f.code.iter().enumerate() {
@@ -191,7 +191,7 @@ impl Shapes {
                     }
                 }
                 _ => {
-                    inst.inputs(&f.operands, |x| self.need(x));
+                    inst.inputs(f.operands, |x| self.need(x));
                     let from = self.types.len();
                     match inst {
                         // Another node usually takes the node of a tree.
@@ -312,7 +312,7 @@ impl Shapes {
 /// A function to write again, with records taken apart as `find` said.
 #[derive(Clone, Copy)]
 pub(super) struct Source<'a> {
-    pub f: &'a Ssa,
+    pub f: Body<'a>,
     pub id: usize,
     pub signature: Args,
     pub shapes: &'a Shapes,
@@ -343,7 +343,7 @@ impl Writer {
         self.clear();
         self.names.clear();
         self.names.resize(f.repr.len(), Val::NONE);
-        self.ssa.literals.extend_from_slice(&f.literals);
+        self.ssa.literals.extend_from_slice(f.literals);
         self.take(from);
         // Each loop's parameters, and the two blocks that can follow its test.
         let mut loops: Vec<(Val, usize, [BlockId; 2])> = vec![];
@@ -406,7 +406,7 @@ impl Writer {
 
     /// Copy the instructions of a block.
     fn rewrite(&mut self, from: Source<'_>, code: &[(Val, Inst)]) {
-        let body = Body::of(from.f);
+        let body = from.f;
         let mut code = code.iter();
         while let Some(&(v, inst)) = code.next() {
             match inst {
