@@ -672,6 +672,7 @@ impl Types {
 
     /// Unify two roots and return their common type.
     fn merge(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        if std::env::var("DBG3").is_ok() { let x = self.show(a); let y = self.show(b); eprintln!("MERGE {x} {y}"); }
         let (low, high) = (a.min(b), a.max(b));
         if std::env::var("DBG").is_ok() {
             let x = self.show(low);

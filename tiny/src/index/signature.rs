@@ -400,7 +400,7 @@ impl<'a> Index<'a> {
             return Some(t);
         }
         self.read_ahead(name)?;
-        self.alias(name)
+        self.alias(name).or_else(|| self.standalone(tree, id))
     }
 
     #[inline]

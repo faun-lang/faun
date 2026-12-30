@@ -593,8 +593,17 @@ fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
 
 #[derive(Default, Clone)]
 pub(crate) struct SetUse {
+    /// Whether a `Result` has this set or this name as its error.
     error: bool,
     mentions: usize,
+}
+
+/// What the parentheses or brackets around a name are for.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Result,
+    Errors,
+    Other,
 }
 
 impl<'a> Prelude<'a> {
@@ -606,18 +615,23 @@ impl<'a> Prelude<'a> {
         let mut depths = Vec::new();
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
-                CallParen => depths.push(tokens[i - 1].text(source) == "Result"),
-                LParen => depths.push(false),
-                RParen => {
+                CallParen if tokens[i - 1].text(source) == "Result" => depths.push(Place::Result),
+                // The errors in `Result(Nat, [Late, Early])`.
+                LBracket if depths.last() == Some(&Place::Result) => depths.push(Place::Errors),
+                CallParen | LParen | LBracket => depths.push(Place::Other),
+                RParen | RBracket => {
                     depths.pop();
                 }
                 TypeIdent => {
                     let usage = uses.entry(t.text(source)).or_default();
-                    if tokens[i + 1].kind == RParen && depths.last() == Some(&true) {
+                    let place = depths.last().copied().unwrap_or(Place::Other);
+                    if tokens[i + 1].kind == RParen && place == Place::Result {
                         usage.error = true;
-                    } else if !makes_error(&tokens[..i], source) {
-                        usage.mentions += 1;
+                        continue;
                     }
+                    let made = makes_error(&tokens[..i], source);
+                    usage.error |= place == Place::Errors || made;
+                    usage.mentions += usize::from(!made);
                 }
                 _ => {}
             }
@@ -819,7 +833,8 @@ impl<'a> Index<'a> {
                         && tokens[i + 1].kind == LBracket
                         && tokens[i + 2].kind == TypeIdent
                         && let Some(uses) = &self.prelude.sets
-                        && !uses[tokens[i - 1].text(self.source)].error =>
+                        && !uses[tokens[i - 1].text(self.source)].error
+                        && !self.lists_errors(&tokens[i + 2..], uses) =>
                     {
                         (i - 1, None)
                     }
@@ -845,6 +860,21 @@ impl<'a> Index<'a> {
             start = body.end;
         }
         Ok(())
+    }
+
+    /// Whether one of the values of a set is an error elsewhere.
+    fn lists_errors(&self, tokens: &[Token], uses: &FxHashMap<&str, SetUse>) -> bool {
+        let mut depth = 0;
+        for t in tokens {
+            match t.kind {
+                TypeIdent if depth == 0 && uses[t.text(self.source)].error => return true,
+                CallParen | LParen | LBracket | LBrace => depth += 1,
+                RBracket if depth == 0 => break,
+                RParen | RBracket | RBrace => depth -= 1,
+                _ => {}
+            }
+        }
+        false
     }
 
     // Leave out a type with an unsupported field until something uses it.
@@ -1426,7 +1456,7 @@ impl<'a> Index<'a> {
         self.early.push(name);
         let start = self.tokens.windows(3).position(|t| {
             t[1].kind == Eq
-                && matches!(t[2].kind, LBrace | TypeIdent | LParen)
+                && matches!(t[2].kind, LBrace | LBracket | TypeIdent | LParen)
                 && t[0].kind == TypeIdent
                 && t[0].text(self.source) == name
         })?;
