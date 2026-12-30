@@ -39,7 +39,8 @@ fn cases(folder: &Path) -> Vec<(String, PathBuf)> {
 
 fn accepts(file: &Path, image: &Path) -> bool {
     let result = Command::new(env!("CARGO_BIN_EXE_tiny-core"))
-        .arg("build")
+        // Other targets also refuse the programs that use files or tasks.
+        .args(["build", "--target", "x86_64-linux"])
         .arg(file)
         .arg("-o")
         .arg(image)
