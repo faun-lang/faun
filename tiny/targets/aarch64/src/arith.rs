@@ -1,6 +1,6 @@
 //! Arithmetic on values in their homes. x0, x17, d0 and d1 are scratch. Each
 //! function writes its last instruction first.
-use crate::emit::Code;
+use crate::emit::{Code, Insts};
 use crate::encode::{
     ADD, ADD_DOUBLE, AND, COMPARE_DOUBLE, DIV, DIV_DOUBLE, DIV_UNSIGNED, EQUAL, LESS, MUL,
     MUL_DOUBLE, NO_BORROW, OR, OVERFLOW, SHL, SHR, SQRT, SUB, SUB_DOUBLE, SUBS, TO_DOUBLE, WIDE,
@@ -32,6 +32,16 @@ impl Code {
     pub(super) fn compare_words(&mut self, a: Loc, b: Loc) {
         self.apply(SUBS, ZERO, Self::source(a, X0), b);
         self.bring(a, X0);
+    }
+
+    /// The machine can't compare with memory.
+    pub(super) const fn compare_in_place<'a>(
+        &self,
+        _: Insts<'a>,
+        _: Val,
+        _: Val,
+    ) -> Option<Insts<'a>> {
+        None
     }
 
     // The flags work for unsigned conditions. Zeros differ by their sign and

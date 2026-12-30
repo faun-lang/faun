@@ -16,7 +16,7 @@ use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
-    LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, RBP, Rm, STORE, STORE_BYTE,
+    LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, RBP, RCX, Rm, STORE, STORE_BYTE,
     STORE_DOUBLE,
 };
 
@@ -29,6 +29,8 @@ pub(super) type Mask = u32;
 pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
+/// Where a shift reads how far to go.
+const AMOUNT: u8 = RCX;
 const FRAMED: bool = false;
 const EQUAL: u8 = 4;
 const BELOW: u8 = 2;
@@ -80,6 +82,8 @@ pub(crate) struct Code {
     literals: Vec<u32>,
     frame: bool,
     slow: Vec<Slow>,
+    /// The next division has to leave both its results in their registers.
+    pair: bool,
     /// The function that the code comes from.
     caller: usize,
     start: Start,

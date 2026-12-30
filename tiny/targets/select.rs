@@ -57,9 +57,9 @@ impl Emitter for Code {
 }
 
 /// Instructions and the values they define.
-pub(super) type Insts<'a> = &'a [(Val, Inst)];
+pub(crate) type Insts<'a> = &'a [(Val, Inst)];
 
-fn field(index: usize) -> i32 {
+pub(super) fn field(index: usize) -> i32 {
     8 + 8 * i32::try_from(index).unwrap()
 }
 
@@ -104,13 +104,31 @@ impl Code {
 
     fn arithmetic(&mut self, op: Bin, a: Val, b: Val, result: Val, before: Insts<'_>) {
         let home = self.homes.loc(result);
-        self.homes.read(a, home.register().unwrap_or(0));
-        self.homes.read(b, 0);
         // Numbers that can't be large are like machine words, except that
         // subtracting naturals stops at zero.
         let plain = [a, b, result].iter().all(|&v| self.homes.small(v))
             && !matches!(op, Bin::Shl | Bin::Shr)
             && (op, self.homes.ty(result)) != (Bin::Sub, Repr::NAT);
+        self.homes.after = self.homes.live;
+        // The slow path of exact arithmetic reads both operands after the
+        // result is there.
+        let apart = !plain && self.homes.ty(result).exact() && op != Bin::To && !op.compares();
+        if apart {
+            self.homes.occupy(home);
+        }
+        self.homes.read(
+            a,
+            if apart {
+                0
+            } else {
+                home.register().unwrap_or(0)
+            },
+        );
+        let shift = matches!(op, Bin::Shl | Bin::Shr);
+        self.homes.read(b, if shift { super::AMOUNT } else { 0 });
+        if apart {
+            self.homes.release(home);
+        }
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),
             Bin::To if self.homes.ty(a).exact() && self.homes.ty(result).exact() => {
@@ -199,13 +217,17 @@ impl Code {
     fn load_field(&mut self, value: Val, base: Val, offset: i32) {
         self.homes.read(base, 0);
         let from = Self::memory_at(self.input(base, RESULT), offset);
-        let size = if self.homes.ty(value) == Repr::HALF {
+        self.load(self.homes.loc(value), from, self.width(value));
+        self.fetch(base, RESULT);
+    }
+
+    /// How many bytes a field takes.
+    pub(super) fn width(&self, field: Val) -> u8 {
+        if self.homes.ty(field) == Repr::HALF {
             4
         } else {
             8
-        };
-        self.load(self.homes.loc(value), from, size);
-        self.fetch(base, RESULT);
+        }
     }
 
     fn record(&mut self, fields: &[Val], v: Val) {

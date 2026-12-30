@@ -26,6 +26,8 @@ pub(super) type Mask = u64;
 pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
+/// A shift reads how far to go from any register.
+const AMOUNT: u8 = 0;
 /// Without a frame, each call has to save the link register.
 const FRAMED: bool = true;
 const BELOW: u8 = NO_BORROW ^ 1;
@@ -54,8 +56,8 @@ mod select;
 use flow::Loop;
 use link::Start;
 pub(super) use primitives::table;
-pub(super) use select::integer_routine;
-use select::{Insts, Slow};
+use select::Slow;
+pub(super) use select::{Insts, integer_routine};
 
 /// Positions in the output are distances from its end, in instructions.
 #[derive(Default)]

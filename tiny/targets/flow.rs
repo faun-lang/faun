@@ -3,7 +3,7 @@
 use super::{
     ARGS, Code, DOUBLES, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS, argument,
 };
-use crate::runtime::Callee;
+use crate::runtime::{Callee, Op};
 use faun_tiny::range::Range;
 use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Ssa, Val};
 
@@ -30,7 +30,7 @@ impl Code {
 
     /// The registers that an instruction changes if it's a call, including those
     /// of its arguments.
-    fn across(&self, f: &Ssa, inst: Inst) -> Mask {
+    fn across(&self, f: &Ssa, homes: &Homes, inst: Inst) -> Mask {
         let (callee, args) = match inst {
             Inst::Call(to, args) => (Callee(to.index()), f.args(args).len()),
             Inst::Host(
@@ -42,6 +42,9 @@ impl Code {
             Inst::ReleaseRest(..) => (Host::ReleaseRest.into(), 2),
             Inst::TakeField(..) | Inst::TakeItem(..) => (Host::TakeItem.into(), 2),
             Inst::Record(_) => (Host::Record.into(), 2),
+            Inst::Binary(op, _, b) => {
+                return Self::fixed(Op::Binary(op), matches!(homes.loc(b), Loc::Num(_)));
+            }
             _ => return 0,
         };
         let arguments = REGS[..args.min(ARGS)].iter().fold(0, |all, r| all | 1 << r);
@@ -54,7 +57,7 @@ impl Code {
         homes.begin(
             f,
             |id| self.functions.get(id).map_or(Range::ANY, |f| f.2),
-            |inst| self.across(f, inst),
+            |homes, inst| self.across(f, homes, inst),
         );
         self.homes = homes;
         self.frame |= FRAMED && f.repr.len() > REGS.len() && self.homes.calls();
@@ -190,6 +193,9 @@ impl Code {
             && let Some(cc) = self.condition(op, a, b)
         {
             self.jump(Some(cc ^ 1), self.labels[no.index()]);
+            if let Some(before) = self.compare_in_place(before, a, b) {
+                return before;
+            }
             self.homes.read(a, 0);
             self.homes.read(b, 0);
             self.compare(a, b);

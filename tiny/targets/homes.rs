@@ -69,6 +69,8 @@ pub(super) struct Homes {
     /// The registers whose values this path still reads. Others can be taken
     /// only because of another path.
     pub(super) live: Mask,
+    /// The same after an arithmetic operation, without its operands.
+    pub(super) after: Mask,
     /// The registers that the function has written.
     pub(super) written: Mask,
     pub(super) frame: i32,
@@ -143,6 +145,20 @@ impl Homes {
         }
     }
 
+    /// Whether a value is between zero and `most`.
+    pub(super) fn within(&self, v: Val, most: i64) -> bool {
+        let r = self.known(v);
+        r.min >= 0 && r.max <= most
+    }
+
+    pub(super) fn is_number(&self, v: Val) -> bool {
+        matches!(self.loc(v), Loc::Num(_) | Loc::Wide(_))
+    }
+
+    pub(super) fn positive(&self, v: Val) -> bool {
+        self.known(v).min > 0
+    }
+
     /// The most bits that a number can have, or more than `BITS`.
     pub(super) fn bits(&self, v: Val) -> u32 {
         self.range(v).bits()
@@ -159,7 +175,7 @@ impl Homes {
         &mut self,
         f: &Ssa,
         results: impl Fn(usize) -> Range,
-        changes: impl Fn(Inst) -> Mask,
+        changes: impl Fn(&Self, Inst) -> Mask,
     ) {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
@@ -198,9 +214,14 @@ impl Homes {
     }
 
     #[inline]
-    fn bound(&mut self, f: &Ssa, results: impl Fn(usize) -> Range, changes: impl Fn(Inst) -> Mask) {
+    fn bound(
+        &mut self,
+        f: &Ssa,
+        results: impl Fn(usize) -> Range,
+        changes: impl Fn(&Self, Inst) -> Mask,
+    ) {
         for (at, &(v, inst)) in f.code.iter().enumerate() {
-            let mask = changes(inst);
+            let mask = changes(self, inst);
             if mask != 0 {
                 let next = f.code[at..].iter().find(|c| c.0 != Val::NONE);
                 self.calls.push(Call {
@@ -224,6 +245,20 @@ impl Homes {
                     };
                     a.result(op, self.range(b), self.ty(v) == Repr::NAT)
                 }
+                Inst::Binary(Bin::And, a, b) => {
+                    let least = |a: Range, b: Range| {
+                        if b.min < 0 || a.min >= 0 && a.max < b.max {
+                            a
+                        } else {
+                            b
+                        }
+                    };
+                    least(self.known(a), self.known(b))
+                }
+                Inst::Binary(Bin::Shr, _, b) => match self.loc(b) {
+                    Loc::Num(n @ 1..64) => Range::new(0, i64::MAX >> (n - 1)),
+                    _ => continue,
+                },
                 Inst::Call(to, _) if self.ty(v).exact() => results(to.index()),
                 _ => continue,
             };

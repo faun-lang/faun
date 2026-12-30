@@ -1,8 +1,9 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
-use super::x86::{LEA, LOAD, R14, RAX, RDX, Rm};
+use super::select::{Insts, field};
+use super::x86::{HALF, LEA, LOAD, LOAD_BYTE, LOAD_SHORT, QUAD, R14, RAX, RCX, RDX, Rm};
 use super::{BITS, Bin, Code, EQUAL, Exact, Host, Val, homes::Loc};
-use faun_tiny::ssa::Repr;
+use faun_tiny::ssa::{Inst, Repr, wide};
 
 impl Code {
     // A small constant, a general register or a slot. Others go through r14.
@@ -46,18 +47,115 @@ impl Code {
         self.copy(right, b);
     }
 
+    /// Compare a value with one that the code before loads just for this. Give
+    /// back the code before the load.
+    pub(super) fn compare_in_place<'a>(
+        &mut self,
+        code: Insts<'a>,
+        a: Val,
+        b: Val,
+    ) -> Option<Insts<'a>> {
+        let i = code.iter().rposition(|c| !matches!(c.1, Inst::Num(_)))?;
+        let (v, load) = code[i];
+        let other = if v == a { b } else { a };
+        if v != a && v != b
+            || a == b
+            || self.homes.loc(v) != Loc::None
+            || self.homes.double(v)
+            || !self.homes.small(a) && !self.homes.small(b)
+        {
+            return None;
+        }
+        let (base, index, size) = match load {
+            Inst::Length(base) | Inst::Field(base, _) => (base, None, self.width(v)),
+            Inst::Read(list, index, _) => (list, Some(index), self.stride(list)),
+            _ => return None,
+        };
+        let (x, y) = (self.homes.ty(v), self.homes.ty(other));
+        if size != 8 && x != Repr::BOOL && (!x.wraps() || y == Repr::INT) {
+            return None; // A signed comparison would read the sign elsewhere.
+        }
+        // A part of a word can only be compared with a number of its size.
+        let number = match self.homes.loc(other) {
+            Loc::Num(n) if v == a && (size == 8 || (0..128).contains(&n)) => Some(n),
+            _ if size != 8 || self.homes.is_number(other) => return None,
+            _ => None,
+        };
+        if number.is_none() && !matches!(self.homes.read(other, 0), Loc::Reg(_)) {
+            return None;
+        }
+        self.homes.read(base, 0);
+        if let Some(index) = index {
+            self.homes.read(index, 0);
+        }
+        let from = match load {
+            Inst::Field(_, i) => Rm::Mem(self.input(base, RAX), field(wide(i))),
+            Inst::Read(list, index, i) => self.item(list, index, i).0,
+            _ => Rm::Mem(self.input(base, RAX), 0),
+        };
+        match (number, self.homes.loc(other)) {
+            (Some(n), _) => self.compare_memory(size, from, n),
+            (_, Loc::Reg(r)) => self.op(if v == a { 0x39 } else { 0x3b }, r, from),
+            _ => unreachable!("the other value has a register"),
+        }
+        match index {
+            Some(index) => self.locate(base, index),
+            None => self.fetch(base, RAX),
+        }
+        Some(&code[..i])
+    }
+
+    fn compare_memory(&mut self, size: u8, at: Rm, n: i32) {
+        match size {
+            1 => {
+                self.put([n.to_le_bytes()[0]]);
+                self.encode(HALF, 0x80, 7, at);
+            }
+            2 => {
+                self.put([n.to_le_bytes()[0]]);
+                self.encode(HALF, 0x83, 7, at);
+                self.put([0x66]);
+            }
+            4 => self.sized_group(HALF, 7, at, n),
+            _ => self.group(7, at, n),
+        }
+    }
+
     /// Drop the bits above a word's width.
     pub(super) fn truncate(&mut self, ty: Repr, r: u8) {
         match ty {
-            Repr::U8 => self.group(4, Rm::Reg(r), 255),
-            Repr::U16 => self.group(4, Rm::Reg(r), 0xffff),
-            Repr::U32 => self.encode(0x40, LOAD, r, Rm::Reg(r)),
+            Repr::U8 | Repr::U16 | Repr::U32 => self.copy_low(ty, r, Loc::Reg(r)),
             _ => {}
         }
     }
 
-    pub(super) fn binary_word(&mut self, op: Bin, mut a: Loc, mut b: Loc, to: Loc, ty: Repr) {
+    /// Copy as many bits as a type has.
+    pub(super) fn copy_low(&mut self, ty: Repr, to: u8, from: Loc) {
+        let ready = matches!(from, Loc::Reg(_) | Loc::Slot(_));
+        let rm = self.rm(if ready { from } else { Loc::Reg(to) });
+        match ty {
+            Repr::U8 => self.op(LOAD_BYTE, to, rm),
+            Repr::U16 => self.op(LOAD_SHORT, to, rm),
+            Repr::U32 => self.sized(HALF, LOAD, to, rm),
+            _ => return self.copy(Loc::Reg(to), from),
+        }
+        if !ready {
+            self.copy(Loc::Reg(to), from);
+        }
+    }
+
+    /// Add the opposite of a constant, which can write another register. Unlike
+    /// a subtraction this doesn't set the carry flag for a borrow.
+    pub(super) const fn add_instead(op: Bin, b: Loc) -> (Bin, Loc) {
+        match (op, b) {
+            (Bin::Sub, Loc::Num(n)) if n != i32::MIN => (Bin::Add, Loc::Num(-n)),
+            _ => (op, b),
+        }
+    }
+
+    pub(super) fn binary_word(&mut self, op: Bin, mut a: Loc, b: Loc, to: Loc, ty: Repr) {
         let out = Self::source(to, RAX);
+        let (op, mut b) = Self::add_instead(op, b);
         if op != Bin::Sub && b == Loc::Reg(out) {
             (a, b) = (b, a);
         }
@@ -68,14 +166,17 @@ impl Code {
             out
         };
         self.copy(to, Loc::Reg(r));
+        if ty == Repr::U32 {
+            return self.word(HALF, op, a, b, r);
+        }
         if matches!(op, Bin::Add | Bin::Sub | Bin::Mul) {
             self.truncate(ty, r);
         }
-        self.word(op, a, b, r);
+        self.word(QUAD, op, a, b, r);
     }
 
     /// Compute in a register that can hold the left operand but not the right.
-    pub(super) fn word(&mut self, op: Bin, mut a: Loc, mut b: Loc, r: u8) {
+    pub(super) fn word(&mut self, rex: u8, op: Bin, mut a: Loc, mut b: Loc, r: u8) {
         if op != Bin::Sub && matches!(a, Loc::Num(_) | Loc::Wide(_)) {
             (a, b) = (b, a);
         }
@@ -84,13 +185,13 @@ impl Code {
             (Bin::Mul, Loc::Reg(left), Loc::Num(n)) => {
                 self.immediate(n);
                 let opcode = if i8::try_from(n).is_ok() { 0x6b } else { 0x69 };
-                return self.op(opcode, r, Rm::Reg(left));
+                return self.sized(rex, opcode, r, Rm::Reg(left));
             }
             (Bin::Add, Loc::Reg(left), Loc::Num(n)) if left != r => {
-                return self.op(LEA, r, Rm::Mem(left, n));
+                return self.sized(rex, LEA, r, Rm::Mem(left, n));
             }
             (Bin::Add, Loc::Reg(left), Loc::Reg(right)) if left != r && b == Loc::Reg(right) => {
-                return self.op(LEA, r, Rm::Index(left, right, 1, 0));
+                return self.sized(rex, LEA, r, Rm::Index(left, right, 1, 0));
             }
             _ => {}
         }
@@ -105,10 +206,10 @@ impl Code {
         match right {
             Loc::Num(n) if op == Bin::Mul => {
                 self.put(n.to_le_bytes());
-                self.op(0x69, r, Rm::Reg(r));
+                self.sized(rex, 0x69, r, Rm::Reg(r));
             }
-            Loc::Num(n) => self.group(extension, Rm::Reg(r), n),
-            _ => self.op(opcode, r, self.rm(right)),
+            Loc::Num(n) => self.sized_group(rex, extension, Rm::Reg(r), n),
+            _ => self.sized(rex, opcode, r, self.rm(right)),
         }
         self.copy(Loc::Reg(r), a);
         self.copy(right, b);
@@ -117,6 +218,7 @@ impl Code {
     // x86 shifts use the low six bits. Larger amounts give zero.
     pub(super) fn shift(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let extension = if op == Bin::Shl { 4 } else { 5 };
+        let below = self.homes.within(b, 63);
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         if let Loc::Num(n) = b {
             let out = self.output(v);
@@ -132,16 +234,34 @@ impl Code {
             }
             return;
         }
-        self.give(v, RAX);
+        let amount = Loc::Reg(RCX);
+        let out = self.output(v);
+        let r = if [amount, b].contains(&Loc::Reg(out)) {
+            RAX
+        } else {
+            out
+        };
+        self.give(v, r);
         if op == Bin::Shl {
-            self.truncate(self.homes.ty(v), RAX);
+            self.truncate(self.homes.ty(v), r);
         }
-        // cmp rcx,64; jb +2; xor eax,eax; pop rcx
-        self.put([0x48, 0x83, 0xf9, 64, 0x72, 2, 0x31, 0xc0, 0x59]);
-        self.op(0xd3, extension, Rm::Reg(RAX));
-        self.put([0x51, 0x4c, 0x89, 0xf1]); // push rcx; mov rcx,r14
-        self.copy(Loc::Reg(RAX), a);
-        self.copy(Loc::Reg(R14), b);
+        let saved = if b == amount { 0 } else { self.borrow(RCX) };
+        self.restore(saved);
+        if !below {
+            self.op(0x33, r, Rm::Reg(r));
+            self.put([0x48, 0x83, 0xf9, 64, 0x72, 3]); // cmp rcx,64; jb +3
+        }
+        self.op(0xd3, extension, Rm::Reg(r));
+        self.copy(amount, b);
+        self.save(saved);
+        self.copy(Loc::Reg(r), a);
+    }
+
+    /// The mask of a register to save around code that changes it, if a value
+    /// in it is needed later.
+    const fn borrow(&mut self, r: u8) -> u32 {
+        self.homes.written |= 1 << r;
+        self.homes.after & 1 << r
     }
 
     pub(super) fn shift_by(&mut self, extension: u8, r: u8, n: u32) {
@@ -149,7 +269,8 @@ impl Code {
         self.op(0xc1, extension, Rm::Reg(r));
     }
 
-    /// `ready` says that the instruction before divides the same operands.
+    /// `ready` says that the instruction before divides the same operands. It
+    /// then leaves the quotient in rax and the remainder in r14.
     pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, ready: bool) {
         let quotient = op == Bin::Div;
         let small = self.homes.small(a);
@@ -157,33 +278,55 @@ impl Code {
         // With both operands small, a natural is a machine word.
         let natural = self.homes.ty(v) != Repr::INT;
         let word = natural && small && self.homes.small(b);
+        let zero = !self.homes.positive(b);
         let (a, b) = (self.homes.loc(a), self.homes.loc(b));
         if let Loc::Num(n) = b
             && u32::try_from(n).is_ok_and(u32::is_power_of_two)
         {
             return self.divide_by_power(op, a, n, v, small);
         }
-        self.give(v, if quotient { RAX } else { R14 });
         if ready {
-            return;
+            self.pair = true;
+            return self.give(v, if quotient { RAX } else { R14 });
         }
-        if let Loc::Num(n) = b
-            && natural
-            && let Some(reciprocal) = reciprocal(n, bits)
-        {
-            let end = self.out.position();
-            self.multiply_back(a, n, reciprocal);
+        let pair = std::mem::take(&mut self.pair);
+        let saved = self.borrow(RDX);
+        let by = match b {
+            Loc::Num(n) if natural => reciprocal(n, bits).map(|r| (n, r)),
+            _ => None,
+        };
+        // The routine returns the remainder in r14 too.
+        let slow = if by.is_some() { !small } else { !word };
+        let both = pair || slow || saved != 0 || by.is_some();
+        let remainder = if both { R14 } else { RDX };
+        self.give(v, if quotient { RAX } else { remainder });
+        let end = self.position();
+        self.restore(saved);
+        if let Some((n, reciprocal)) = by {
+            self.multiply_back(a, n, reciprocal, [quotient || pair, !quotient || pair]);
+            self.save(saved);
             if !small {
                 let test = self.check(a);
                 self.leave_fast(Exact::Div, [a, b], Loc::Reg(RAX), end, [test, 0]);
             }
             return;
         }
-        let end = self.position();
-        // A zero divisor leaves the dividend as the remainder.
-        self.put([0x52, 0x31, 0xd2, 0x49, 0xf7, 0xf6, 0x49, 0x89, 0xd6, 0x5a]);
-        self.put([0x4d, 0x85, 0xf6, 0x75, 4, 0x49, 0x96, 0xeb, 10]);
-        self.copy(Loc::Reg(R14), b);
+        if both && (pair || !quotient) {
+            self.copy(Loc::Reg(R14), Loc::Reg(RDX));
+        }
+        let by = match b {
+            Loc::Reg(r) if r != RDX => r,
+            _ => R14,
+        };
+        self.op(0xf7, 6, Rm::Reg(by));
+        if zero {
+            // A zero divisor leaves the dividend as the remainder.
+            self.put([0x75, 4, 0x48, 0x92, 0xeb, 3]); // jne +4; xchg rax,rdx; jmp +3
+            self.op(0x85, by, Rm::Reg(by));
+        }
+        self.put([0x31, 0xd2]); // xor edx,edx
+        self.copy(Loc::Reg(by), b);
+        self.save(saved);
         let mut tests = [0; 2];
         if !word {
             // A negative operand or a large integer goes to the runtime.
@@ -217,21 +360,27 @@ impl Code {
     }
 
     /// Divide by a constant with a multiplication, which is several times
-    /// faster. Like the routine, leave the quotient in rax and the remainder
-    /// in r14.
-    fn multiply_back(&mut self, a: Loc, n: i32, (factor, shift): (u64, u32)) {
-        self.op(0x03, R14, self.rm(a));
-        self.op(0xf7, 3, Rm::Reg(R14)); // neg
-        self.put(n.to_le_bytes());
-        self.op(0x69, R14, Rm::Reg(RAX));
-        self.copy(Loc::Reg(RAX), Loc::Reg(R14));
-        self.shift_by(5, R14, shift);
-        // The high half goes to rdx, which may hold a value.
-        self.op(0x87, RDX, Rm::Reg(R14));
-        self.op(0xf7, 4, Rm::Reg(RDX));
-        self.op(0x87, RDX, Rm::Reg(R14));
-        self.number(R14, factor.cast_signed());
-        self.copy(Loc::Reg(RAX), a);
+    /// faster. Changes rdx, and leaves the quotient in rax and the remainder in
+    /// r14, if they're wanted.
+    fn multiply_back(&mut self, a: Loc, n: i32, (factor, shift): (u64, u32), wants: [bool; 2]) {
+        let [quotient, remainder] = wants;
+        if remainder {
+            self.op(0x2b, R14, Rm::Reg(RDX));
+            self.immediate(n);
+            let opcode = if i8::try_from(n).is_ok() { 0x6b } else { 0x69 };
+            self.op(opcode, RDX, Rm::Reg(RDX));
+        }
+        if quotient {
+            self.copy(Loc::Reg(RAX), Loc::Reg(RDX));
+        }
+        self.shift_by(5, RDX, shift);
+        let from = match a {
+            Loc::Reg(_) | Loc::Slot(_) if !remainder => a,
+            _ => Loc::Reg(R14),
+        };
+        self.op(0xf7, 4, self.rm(from));
+        self.number(RAX, factor.cast_signed());
+        self.copy(from, a);
     }
 
     const fn double(loc: Loc, scratch: u8) -> u8 {
