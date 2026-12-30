@@ -304,10 +304,28 @@ impl<'a> Package<'a> {
                     self.sets |=
                         tokens[i + 1].kind == Kind::Eq && tokens[i + 2].kind == Kind::LBracket;
                 }
+                // A call such as `.map(f)` is no field of `Host`.
+                Kind::Ident
+                    if i > 0
+                        && tokens[i - 1].kind == Kind::Dot
+                        && tokens[i + 1].kind != Kind::CallParen =>
+                {
+                    self.add_field(t.text(source));
+                }
+                Kind::EffectIdent => self.add_field(t.text(source)),
                 _ => {}
             }
         }
         last
+    }
+
+    /// Note the library's module for a field of `Host`, such as `files`. Few programs
+    /// need more for `stdin`, `stdout` and `stderr` than the checker knows.
+    fn add_field(&mut self, name: &str) {
+        let field = HOST_FIELDS.iter().find(|f| f.0 == name);
+        let field = field.filter(|f| !["stdin", "stdout", "stderr"].contains(&f.0));
+        let module = field.map(|f| &self.target.modules[f.1]);
+        self.library |= module.filter(|m| !m.missing).map_or(0, |m| m.needs);
     }
 
     fn link_names(&mut self, id: usize, source: &str, ast: &ast::Module) -> Result<()> {
