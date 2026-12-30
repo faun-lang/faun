@@ -101,6 +101,11 @@ impl Code {
             self.labels[index] = self.position();
             self.needs[index] = self.homes.live;
         }
+        self.entry(f);
+        true
+    }
+
+    fn entry(&mut self, f: &Ssa) {
         if let Some(registers) = self.incoming(f) {
             self.functions[self.caller].2 = Some(registers);
         } else {
@@ -109,10 +114,15 @@ impl Code {
             }
             self.shuffle();
         }
+        // Tail calls to this function keep its frame. Their jumps follow
+        // the block labels and land just before the argument moves.
+        while self.labels.len() > f.blocks.len() {
+            let back = self.labels.pop().unwrap();
+            self.patch(back, self.position());
+        }
         if self.frame {
             self.prologue();
         }
-        true
     }
 
     /// Ask callers to put arguments directly in their homes. A call already

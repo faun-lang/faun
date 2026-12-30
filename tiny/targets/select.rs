@@ -341,8 +341,13 @@ impl Code {
         if target.0 < self.caller {
             self.start = Start::Watched;
         }
-        self.go(target, false);
-        self.drop_frame();
+        if target.0 == self.caller {
+            let back = self.back(None);
+            self.labels.push(back);
+        } else {
+            self.go(target, false);
+            self.drop_frame();
+        }
         self.around(target, args, constants);
         self.arguments(args, target, constants);
         true
