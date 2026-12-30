@@ -183,6 +183,13 @@ enum State {
     Done,
 }
 
+/// The types that callers give one variable.
+enum Choice {
+    Unknown,
+    One(T),
+    Several,
+}
+
 struct Def<'a> {
     file: usize,
     /// Its place in the file's `order`.
@@ -207,8 +214,8 @@ struct Def<'a> {
     /// The same for each `[]` and each value such as `Map.empty`.
     empties: Vec<(u32, T)>,
     error: Option<(ast::Span, String)>,
-    /// The caller of each use, and the types in place of this one's variables.
-    uses: Vec<(usize, FxHashMap<T, T>)>,
+    /// Each variable and its type at a call. `None` if nothing calls this definition.
+    uses: Option<Vec<(T, T)>>,
 }
 
 /// A use of a definition, which can need more uses once its types are known.
@@ -235,6 +242,7 @@ struct Infer<'a> {
     seen: Vec<bool>,
     /// The groups of [`Def::group`] that something else uses.
     used: FxHashSet<usize>,
+    bindings: FxHashMap<T, T>,
     waiting: Vec<usize>,
     /// The lowest level of an unfinished definition that the last body used.
     lowest: u32,
@@ -286,7 +294,7 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], all: bool) -> Result<Signatu
             infer.read(def, 1);
         }
     }
-    let used = infer.defs.iter().filter(|d| !d.uses.is_empty());
+    let used = infer.defs.iter().filter(|d| d.uses.is_some());
     infer.used = used.map(|d| d.group).collect();
     for i in (0..infer.order.len()).rev() {
         infer.finish(infer.order[i]);
@@ -322,6 +330,7 @@ impl<'a> Infer<'a> {
             order: Vec::new(),
             seen: Vec::new(),
             used: FxHashSet::default(),
+            bindings: FxHashMap::default(),
             waiting: Vec::new(),
             lowest: u32::MAX,
             nested: 0,
@@ -513,7 +522,7 @@ impl<'a> Infer<'a> {
                 literals: Vec::new(),
                 empties: Vec::new(),
                 error: None,
-                uses: Vec::new(),
+                uses: None,
             });
             match owner {
                 Some(ty) => _ = self.types[wide(ty)].methods.insert(name, def),
@@ -613,11 +622,8 @@ impl<'a> Infer<'a> {
             }
             _ => {
                 let scheme = self.defs[def].scheme.clone();
-                let (ty, new) = self.instantiate(&scheme);
-                if self.whole_signature(def).is_none() {
-                    self.defs[def].uses.push((self.body.def, new));
-                }
-                ty
+                let inferred = self.whole_signature(def).is_none();
+                self.instantiate(&scheme, inferred.then_some(def))
             }
         }
     }
@@ -792,23 +798,22 @@ impl<'a> Infer<'a> {
     }
 
     fn agree(&mut self, def: usize) {
-        let uses = std::mem::take(&mut self.defs[def].uses);
+        let uses = self.defs[def].uses.take();
         let main = self.defs[def].name == "main!";
         let unused = !main && !self.used.contains(&self.defs[def].group);
         // The uses of the others in a recursion decide.
-        if uses.is_empty() && !unused && !main {
+        if uses.is_none() && !unused && !main {
             return;
         }
-        // No type for a variable that nothing decides, and more than one for a
-        // variable that each caller decides.
-        let mut found: FxHashMap<T, Vec<T>> = FxHashMap::default();
-        for (_, new) in uses {
-            for (variable, t) in new {
-                self.default(t);
-                let all = found.entry(variable).or_default();
-                let decided = self.terms.variable(t).is_none_or(|v| v.0 == GENERIC);
-                if decided && all.iter().all(|&other| !self.terms.same(other, t)) {
-                    all.push(t);
+        let mut found = FxHashMap::default();
+        for (variable, t) in uses.unwrap_or_default() {
+            self.default(t);
+            let choice = found.entry(variable).or_insert(Choice::Unknown);
+            if self.terms.variable(t).is_none_or(|v| v.0 == GENERIC) {
+                match *choice {
+                    Choice::Unknown => *choice = Choice::One(t),
+                    Choice::One(other) if !self.terms.same(other, t) => *choice = Choice::Several,
+                    _ => {}
                 }
             }
         }
@@ -817,7 +822,7 @@ impl<'a> Infer<'a> {
         for t in constraints.chain([scheme.ty]) {
             self.terms.variables(t, &mut |v, level, kind| {
                 if level == GENERIC && !(unused && kind == terms::Kind::Any) {
-                    found.entry(v).or_default();
+                    found.entry(v).or_insert(Choice::Unknown);
                 }
             });
         }
@@ -826,9 +831,9 @@ impl<'a> Infer<'a> {
             let Some((GENERIC, kind)) = self.terms.variable(variable) else {
                 continue;
             };
-            match types[..] {
-                [] => self.terms.set(variable, Term::Variable(0, kind)),
-                [t] if self.terms.find(t) != self.terms.find(variable) => {
+            match types {
+                Choice::Unknown => self.terms.set(variable, Term::Variable(0, kind)),
+                Choice::One(t) if self.terms.find(t) != self.terms.find(variable) => {
                     self.terms.set(variable, Term::Link(t));
                 }
                 _ => {}
