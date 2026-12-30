@@ -537,40 +537,45 @@ impl<'a> Package<'a> {
 
     fn link(&self, scopes: &mut [Index<'_>]) -> Result<()> {
         let mut public = FxHashMap::default();
-        for &(id, export) in &self.exports {
-            let scope = &scopes[id];
-            let name = export.name.text(scope.source);
-            if name.starts_with(char::is_uppercase) {
-                let mut shared = Prelude::default();
-                shared
-                    .share(scope, name, name)
-                    .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
-                continue;
-            }
-            let def = *scope
-                .names
-                .get(name)
-                .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
-            if export.constructors || public.insert((id, name), def).is_some() {
-                return Err(scope.at(export.name.0, format!("invalid export {name}")));
-            }
-        }
-        for &(id, from, origin, item) in &self.imports {
-            let scope = &mut scopes[id];
-            let local = item.local.text(scope.source);
-            let name = item.exported.text(scope.source);
-            if name.starts_with(char::is_uppercase) {
-                if scope.declares_type(local) && !scope.prelude.types.iter().all(|t| t.0 != local) {
+        // A file can export what it imports from one before it.
+        for at in 0..scopes.len() {
+            for &(id, from, origin, item) in self.imports.iter().filter(|i| i.0 == at) {
+                let scope = &mut scopes[id];
+                let local = item.local.text(scope.source);
+                let name = item.exported.text(scope.source);
+                if name.starts_with(char::is_uppercase) {
+                    if scope.declares_type(local)
+                        && !scope.prelude.types.iter().all(|t| t.0 != local)
+                    {
+                        return Err(scope.at(item.local.0, format!("invalid import {local}")));
+                    }
+                    continue;
+                }
+                let def = *public.get(&(from, name)).ok_or_else(|| {
+                    let module = origin.text(scope.source);
+                    scope.at(item.exported.0, format!("{module} does not export {name}"))
+                })?;
+                if item.constructors || scope.names.insert(local, def).is_some() {
                     return Err(scope.at(item.local.0, format!("invalid import {local}")));
                 }
-                continue;
             }
-            let def = *public.get(&(from, name)).ok_or_else(|| {
-                let module = origin.text(scope.source);
-                scope.at(item.exported.0, format!("{module} does not export {name}"))
-            })?;
-            if item.constructors || scope.names.insert(local, def).is_some() {
-                return Err(scope.at(item.local.0, format!("invalid import {local}")));
+            for &(id, export) in self.exports.iter().filter(|e| e.0 == at) {
+                let scope = &scopes[id];
+                let name = export.name.text(scope.source);
+                if name.starts_with(char::is_uppercase) {
+                    let mut shared = Prelude::default();
+                    shared
+                        .share(scope, name, name)
+                        .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
+                    continue;
+                }
+                let def = *scope
+                    .names
+                    .get(name)
+                    .ok_or_else(|| scope.at(export.name.0, format!("unknown export {name}")))?;
+                if export.constructors || public.insert((id, name), def).is_some() {
+                    return Err(scope.at(export.name.0, format!("invalid export {name}")));
+                }
             }
         }
         Ok(())

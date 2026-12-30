@@ -116,6 +116,22 @@ fn applied(types: &[Type], start: u32, count: u16) -> (Ty, &[Type]) {
     (ty.into(), &types[1..])
 }
 
+/// Whether a type uses a type variable.
+fn has_variable(source: &str, tree: &Tree, id: TypeId) -> bool {
+    let any = |ids: &[TypeId]| ids.iter().any(|&id| has_variable(source, tree, id));
+    match tree[id] {
+        ast::Type::Named {
+            name, arguments, ..
+        } => name.text(source).starts_with(char::is_lowercase) || any(&tree[arguments]),
+        ast::Type::Tuple { members, .. } => any(&tree[members]),
+        ast::Type::Record { fields, .. } => {
+            let mut fields = tree[fields].iter();
+            fields.any(|f| has_variable(source, tree, f.ty))
+        }
+        _ => false,
+    }
+}
+
 impl<'a> Index<'a> {
     pub(crate) fn signature(&self, d: Def) -> Option<Signature<'_>> {
         let types = self.signatures.get(wide(d.signature.checked_sub(1)?)..)?;
@@ -254,12 +270,82 @@ impl<'a> Index<'a> {
         self.apply(RESULT, &[value])
     }
 
+    /// The type of a record such as `{key: k, value: v}`, whose fields use type
+    /// variables, or of any other record with the same names.
+    fn open_record(
+        &mut self,
+        tree: &Tree,
+        fields: &[ast::TypeField],
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        let known = self.constructors.iter().find(|c| {
+            self.shapes.contains(&c.ty)
+                && c.names.len() == fields.len()
+                && (fields.iter()).all(|f| c.names.contains(&f.name.text(self.source)))
+        });
+        if let Some(c) = known {
+            let (ty, names, schemas) = (c.ty, c.names.clone(), c.fields.to_vec());
+            let mut args = vec![None; self.parameters(ty)];
+            for f in fields {
+                let i = names.iter().position(|&n| n == f.name.text(self.source))?;
+                let actual = self.atom(tree, f.ty, vars)?;
+                if schemas[i] >= SCHEMA {
+                    self.matched(self.schema_type(schemas[i]), actual, &mut args);
+                }
+            }
+            return self.apply(ty, &args.into_iter().collect::<Option<Vec<_>>>()?);
+        }
+        let open = |f: &ast::TypeField| has_variable(self.source, tree, f.ty);
+        fields.iter().any(open).then_some(())?;
+        let args = fields.iter().map(|f| self.atom(tree, f.ty, vars));
+        let args = args.collect::<Option<Vec<_>>>()?;
+        let ty = self.layout(vec![("", U64)], true)?;
+        self.generics.push((ty, fields.len()));
+        let schemas = (0..fields.len()).map(|i| {
+            self.signatures
+                .push(Type::Variable(i.try_into().ok()?, false));
+            Some(SCHEMA | narrow(self.signatures.len() - 1))
+        });
+        let schemas = schemas.collect::<Option<_>>()?;
+        self.add_shape(ty, fields.iter().map(|f| f.name), schemas);
+        self.apply(ty, &args)
+    }
+
+    /// Find what the variables of a schema stand for in a type.
+    fn matched(&self, schema: Type, actual: Type, args: &mut [Option<Type>]) {
+        match (schema, actual) {
+            (Type::Variable(i, false), t) => args[usize::from(i)] = Some(t),
+            (Type::Variable(i, true), Type::List(at)) => {
+                args[usize::from(i)] = Some(self.signatures[wide(at)]);
+            }
+            (Type::List(a), Type::List(b)) => {
+                self.matched(self.signatures[wide(a)], self.signatures[wide(b)], args);
+            }
+            (Type::Applied(a, n), Type::Applied(b, m)) if n == m => {
+                for i in 1..=u32::from(n) {
+                    let [a, b] = [a, b].map(|at| self.signatures[wide(at + i)]);
+                    self.matched(a, b, args);
+                }
+            }
+            _ => (),
+        }
+    }
+
     pub(super) fn atom(
         &mut self,
         tree: &Tree,
         id: TypeId,
         vars: &mut Vec<&'a str>,
     ) -> Option<Type> {
+        if let ast::Type::Record {
+            fields,
+            open: false,
+            ..
+        } = tree[id]
+            && let Some(t) = self.open_record(tree, &tree[fields], vars)
+        {
+            return Some(t);
+        }
         if let Some(fields) = self.record_fields(tree, id) {
             if fields.is_empty() {
                 return Some(Type::Data(TUPLES.try_into().ok()?));
@@ -716,11 +802,16 @@ impl<'a> Index<'a> {
                 Alias {
                     name, arguments, ..
                 } => {
-                    for b in self.alias_bounds(name.text(self.source)) {
-                        if let Some(&id) = tree[arguments].get(b.variable)
+                    let bounds = self.alias_bounds(name.text(self.source)).to_vec();
+                    let args = &tree[arguments];
+                    let types = args.iter().map(|&t| self.atom(tree, t, &mut found.names));
+                    let types = types.collect::<Option<Vec<_>>>().unwrap_or_default();
+                    for b in bounds {
+                        if let Some(&id) = args.get(b.variable)
                             && let Some((var, _)) = named(self.source, tree[id])
                         {
-                            found.add(var, (b.name, b.arity), None);
+                            let result = b.result.and_then(|t| self.substitute(t, &types));
+                            found.add(var, (b.name, b.arity), result);
                         }
                     }
                 }

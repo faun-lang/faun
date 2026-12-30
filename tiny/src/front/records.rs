@@ -18,7 +18,7 @@ pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
 impl<'a> Front<'a, '_> {
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
         self.eat(LBrace)?;
-        let mut values = [("", (Val::new(0), 0)); 14];
+        let mut values = [("", (Val::new(0), 0)); 16];
         let mut count = 0;
         let mut spread = None;
         let mut paths = Vec::new();
@@ -214,7 +214,8 @@ impl<'a> Front<'a, '_> {
 
     fn old_field(&mut self, (v, t): Value, name: &str) -> Option<Value> {
         let t = self.types.root(t);
-        Some(self.field(None, (v, t), name)?.1)
+        let mut shape = self.named_shape(t);
+        Some(self.field(shape.as_mut(), (v, t), name)?.1)
     }
 
     /// Put paths with the same first field together. In `{a.b: x, a.c: y, *r}`
@@ -245,7 +246,7 @@ impl<'a> Front<'a, '_> {
                 }
                 let (v, t) = self.old_field(base, name)?;
                 let old = (v, self.types.root(t));
-                let mut fields = [("", (Val::NONE, 0)); 14];
+                let mut fields = [("", (Val::NONE, 0)); 16];
                 let n = self.with_paths(old, group, &mut fields)?;
                 self.fill_record(old.1, &mut fields[..n], Some(old))?
             };
@@ -258,6 +259,9 @@ impl<'a> Front<'a, '_> {
 
     /// Field order gives each set of names a single constructor.
     pub(super) fn named_record(&mut self, values: &mut [(&'a str, Value)]) -> Option<Value> {
+        if let Some(c) = self.shape_with(values) {
+            return self.shaped(c, values, None);
+        }
         values.sort_unstable_by_key(|v| v.0);
         if !matches!(values.len(), 1..=8) || values.windows(2).any(|v| v[0].0 == v[1].0) {
             return None;
@@ -280,10 +284,46 @@ impl<'a> Front<'a, '_> {
         self.types.fail("too many records without a declaration")
     }
 
+    /// The record with type variables whose fields have the names of `values`.
+    fn shape_with(&self, values: &[(&str, Value)]) -> Option<&'a Constructor<'a>> {
+        let others = self.files[..self.sources].iter().copied();
+        let mut files = std::iter::once(self.frame.file).chain(others);
+        files.find_map(|f| {
+            let mut all = f.constructors.iter().filter(|c| f.shapes.contains(&c.ty));
+            all.find(|c| {
+                c.names.len() == values.len()
+                    && c.names.iter().all(|n| values.iter().any(|v| v.0 == *n))
+            })
+        })
+    }
+
+    /// A record made by `c` with these fields, and the others of `spread`.
+    fn shaped(
+        &mut self,
+        c: &'a Constructor<'a>,
+        values: &[(&'a str, Value)],
+        spread: Option<Value>,
+    ) -> Option<Value> {
+        (values.iter().all(|v| c.names.contains(&v.0))).then_some(())?;
+        let mut args = Vec::with_capacity(c.names.len());
+        for name in &c.names {
+            let mut given = values.iter().filter(|v| v.0 == *name);
+            args.push(match given.next() {
+                Some(v) => v.1,
+                None => self.old_field(spread?, name)?,
+            });
+            given.next().is_none().then_some(())?;
+        }
+        self.construct_from(c, &args)
+    }
+
     pub(super) fn named_shape(&mut self, t: Ty) -> Option<Shape<'a>> {
         let template = self.types.template(t);
-        let named = (NAMED..RESULT).contains(&template);
-        let c = named.then(|| self.constructors(template))?.next()?;
+        (RECORD..RESULT).contains(&template).then_some(())?;
+        let mut all = self.constructors(template);
+        let c = all
+            .next()
+            .filter(|c| c.name.is_empty() && !c.names.is_empty())?;
         Some((c, self.parameters_of(c.ty, t)?))
     }
 
@@ -293,6 +333,9 @@ impl<'a> Front<'a, '_> {
         values: &mut [(&'a str, Value)],
         spread: Option<Value>,
     ) -> Option<Value> {
+        if let Some((c, _)) = self.named_shape(ty) {
+            return self.shaped(c, values, spread);
+        }
         let mut count = values.len();
         let layout = self.types.layout(ty);
         let fields = self.fields(layout)?;

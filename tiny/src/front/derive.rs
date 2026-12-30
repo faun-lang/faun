@@ -3,8 +3,8 @@
 use super::{Arg, DefId, Front, Value};
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAMED, NAT, NUMS, RECORD, RESULT,
-        TEXT, TRY, Ty, U64, integer, payload, scalar, word_equality,
+        BOOL, BYTES, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT, TRY, Ty,
+        U64, integer, payload, scalar, word_equality,
     },
     index::Constructor,
     ssa::{Bin, Host, Inst, Val},
@@ -327,7 +327,7 @@ impl<'a> Front<'a, '_> {
         let pairs = Pairs { a, b, u };
         if matches!(t, RECORD..=END_RECORD) {
             let template = self.types.template(t);
-            if derived == Derived::Compare && (NAMED..RESULT).contains(&template) {
+            if derived == Derived::Compare && self.named_shape(t).is_some() {
                 return self.types.fail("an anonymous record has no order");
             }
             if derived == Derived::Compare

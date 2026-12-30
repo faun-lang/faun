@@ -130,12 +130,14 @@ pub(crate) struct Prelude<'a> {
     pub(crate) sets: Option<Rc<FxHashMap<&'a str, SetUse>>>,
     synonyms: Vec<(&'a str, Type)>,
     templates: Vec<(&'a str, usize, Type)>,
+    /// Imported sets of bounds.
+    constraints: Vec<(&'a str, Vec<Bound<'a>>, usize)>,
     errors: Vec<(&'a str, ErrorSet<'a>)>,
     pub(crate) tags: Tags<'a>,
     /// Whether the file has an error of its own with the name of one in `tags`. The
     /// errors of the file then have another type.
     pub(crate) separate: bool,
-    /// The types inside those of `synonyms` and `templates`.
+    /// The types inside those of `synonyms`, `templates` and `constraints`.
     signatures: Vec<Type>,
 }
 
@@ -170,6 +172,12 @@ impl<'a> Prelude<'a> {
         } else if let Some(&(_, count, t)) = from.templates.iter().find(|s| s.0 == name) {
             let t = from.copy(t, &mut self.signatures);
             self.templates.push((local, count, t));
+        } else if let Some((_, bounds, count)) = from.constraints.iter().find(|c| c.0 == name) {
+            let mut bounds = bounds.clone();
+            for b in &mut bounds {
+                b.result = b.result.map(|t| from.copy(t, &mut self.signatures));
+            }
+            self.constraints.push((local, bounds, *count));
         } else {
             self.share_errors(from, name, local)?;
         }
@@ -254,6 +262,8 @@ pub(crate) struct Index<'a> {
     pub(crate) constructors: Vec<Constructor<'a>>,
     /// Types with parameters, and how many.
     pub(crate) generics: Vec<(Ty, usize)>,
+    /// The types of records whose fields use type variables.
+    pub(crate) shapes: Vec<Ty>,
     aliases: Vec<(&'a str, Ty)>,
     /// The types of sets such as `[Flag, Named(Str)]` that no `Result` names.
     pub(crate) sets: Vec<Ty>,
@@ -599,6 +609,7 @@ impl<'a> Index<'a> {
             defs: Vec::with_capacity(tokens.len() / 16),
             synonyms: prelude.synonyms.clone(),
             templates: prelude.templates.clone(),
+            constraints: prelude.constraints.clone(),
             errors: prelude.errors.iter().map(|e| e.0).zip(0..).collect(),
             error_sets: prelude.errors.iter().map(|e| e.1.clone()).collect(),
             signatures: prelude.signatures.clone(),
@@ -727,7 +738,7 @@ impl<'a> Index<'a> {
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
         // `Tree(a) : [` or `Age : Nat`. A set such as `Speed = [Slow, Fast]`
         // has a type of its own unless a `Result` uses it for errors, and so
-        // does a set with parameters, such as `Failure(e) = [Late, Reading(e)]`.
+        // does a set or a record with parameters, such as `Edge(w) = {to: Nat, weight: w}`.
         let sum = |colon: usize| {
             let head = &tokens[..colon];
             let i = head
@@ -742,7 +753,7 @@ impl<'a> Index<'a> {
             for i in start..body.start {
                 let (at, parameters) = match tokens[i].kind {
                     Colon if let Some((at, count)) = sum(i) => (at, Some(count)),
-                    Eq if tokens[i + 1].kind == LBracket
+                    Eq if matches!(tokens[i + 1].kind, LBracket | LBrace)
                         && i > start
                         && tokens[i - 1].kind == RParen
                         && let Some((at, count)) = sum(i) =>
@@ -1212,7 +1223,34 @@ impl<'a> Index<'a> {
             );
             return Ok(());
         }
+        if let ast::Type::Record {
+            fields,
+            open: false,
+            ..
+        } = tree[a.ty]
+            && !a.params.is_empty()
+        {
+            let types: Vec<_> = tree[fields].iter().map(|f| f.ty).collect();
+            let types = types.iter().map(|&t| self.schema(tree, t, a.params));
+            let types = types.collect();
+            if let (Some(ty), Some(types)) = (self.scalar(name), types) {
+                self.add_shape(ty, tree[fields].iter().map(|f| f.name), types);
+            }
+            return Ok(());
+        }
         self.define_alias(tree, a)
+    }
+
+    /// Give the type `ty` to records with these fields, some of which use its
+    /// parameters. A literal finds the type by the names.
+    fn add_shape(&mut self, ty: Ty, names: impl Iterator<Item = ast::Name>, fields: Vec<Ty>) {
+        let names = names.map(|n| n.text(self.source)).collect();
+        self.constructors.push(Constructor {
+            fields: fields.into(),
+            names,
+            ..Constructor::record(ty, 0, vec![])
+        });
+        self.shapes.push(ty);
     }
 
     /// Read an alias such as `Size = {width: Nat}` that the file declares further on.
