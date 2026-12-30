@@ -234,6 +234,9 @@ impl Code {
                 self.fetch(n, X17);
                 self.fetch(x, X0);
             }
+            (Host::Frame, _) => self.give(value, FRAME),
+            (Host::Enter, &[top]) => self.enter_stack(value, top),
+            (Host::Leave, &[frame, result]) => self.leave_to(frame, result),
             _ => self.call_with(value, routine.into(), args, constants),
         }
     }

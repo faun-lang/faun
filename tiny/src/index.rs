@@ -264,6 +264,8 @@ pub(crate) struct Index<'a> {
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
+    /// The names of records whose types were read before their declarations.
+    early: Vec<&'a str>,
     pub(super) lambda_start: usize,
     /// The types of numbers by their place in the source, if inference found them.
     pub(crate) numbers: FxHashMap<u32, &'a str>,
@@ -1182,6 +1184,34 @@ impl<'a> Index<'a> {
             return Ok(());
         }
         self.define_alias(tree, a)
+    }
+
+    /// Read an alias such as `Size = {width: Nat}` that the file declares further on.
+    fn read_ahead(&mut self, name: &'a str) -> Option<()> {
+        (!self.early.contains(&name)).then_some(())?;
+        self.early.push(name);
+        let start = self.tokens.windows(3).position(|t| {
+            t[1].kind == Eq
+                && matches!(t[2].kind, LBrace | TypeIdent | LParen)
+                && t[0].kind == TypeIdent
+                && t[0].text(self.source) == name
+        })?;
+        let mut depth = 0_usize;
+        let rest = &self.tokens[start + 2..];
+        let last = rest.windows(2).position(|t| {
+            let (t, next) = (t[0], t[1]);
+            depth += usize::from(matches!(t.kind, LBrace | LParen | CallParen | LBracket));
+            depth -= usize::from(matches!(t.kind, RBrace | RParen | RBracket));
+            depth == 0 && next.kind != CallParen
+        })?;
+        let end = start + 2 + last;
+        let mut item = self.tokens[start..=end].to_vec();
+        item.push(*self.tokens.last()?);
+        let (module, _) = faun_syntax::parse_tokens(self.source, item).ok()?;
+        match module.items.first() {
+            Some(Item::Alias(a)) => self.add_alias(&module.tree, *a).ok(),
+            _ => None,
+        }
     }
 
     fn define_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {

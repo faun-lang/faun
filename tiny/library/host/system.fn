@@ -26,9 +26,15 @@ export {
   load!,
   store!,
   shared_words!,
+  argument_count!,
+  argument_byte!,
+  has_environment_entry!,
+  environment_byte!,
   Task.*,
   Step.*,
   Wrapped,
+  wrap,
+  unwrap,
   start_task!,
   pause_task!,
   resume_task!,
@@ -264,7 +270,10 @@ sleep!(clock, until) -> system_call!(
 ).to_nat()
 
 exit! : U8 => []
-exit!(status) -> system_exit!(status)
+exit!(status) -> (
+  _ = system_call!(231, U64.of_u8(status))
+  exit!(status)
+)
 
 socket! : (Nat, Nat, Nat) => Nat
 socket!(family, kind, protocol) ->
@@ -322,26 +331,76 @@ open_pipe! : (Nat, Nat) => (List(U8), Nat)
 open_pipe!(flags, room) ->
   filled!(system_fill!([], room, 293, here, U64.wrap(flags)), room)
 
-# The words that threads share. Only one is in use: whether a test answers in
-# the system's place, which none does here.
 load! : U64 => U64
-load!(_) -> U64.zero
+load!(address) -> system_load!(address)
 
 store! : (U64, U64) => {}
-store!(_, _) -> {}
+store!(address, word) -> (
+  system_store!(address, word)
+  {}
+)
 
+# Where the 33 words are that threads share, which start as zeros.
 shared_words! : {} => U64
-shared_words!(_) -> U64.zero
+shared_words!(_) -> system_start!() + 2112
 
-Task(answer) : [Task(answer)]
+argument_count! : {} => Nat
+argument_count!(_) -> system_load!(system_start!()).to_nat()
+
+argument_byte! : (Nat, Nat) => U8
+argument_byte!(at, place) -> byte_at!(argument!(at), place)
+
+# The address of an argument. A zero follows the last one, then the addresses of
+# the entries in the environment and another zero.
+argument! : Nat => U64
+argument!(at) ->
+  system_load!(system_load!(system_start!() + 8) + U64.wrap(at * 8))
+
+byte_at! : (U64, Nat) => U8
+byte_at!(start, place) -> (
+  address = start + U64.wrap(place)
+  U8.wrap(system_load!(address - (address & 7)) >> ((address & 7) * 8).to_nat())
+)
+
+has_environment_entry! : Nat => Nat
+has_environment_entry!(at) -> argument!(argument_count!({}) + 1 + at).to_nat()
+
+environment_byte! : (Nat, Nat) => U8
+environment_byte!(at, place) ->
+  byte_at!(argument!(argument_count!({}) + 1 + at), place)
+
+# A task has a stack of its own. The number is where the end of that stack is.
+Task(answer) : [Task(U64, List(answer))]
 Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
-Wrapped : [Wrapped]
+Wrapped : [Wrapped(Str)]
 
+# The rest of this function runs on the new stack, until the task ends. Whoever
+# waits for the task by then goes on with the step as what its call returned.
 start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
-start_task!(given, run!) -> run!(given)
+start_task!(given, run!) -> (
+  system_enter!(system_open_task!(system_frame!()))
+  step = run!(given)
+  system_leave!(system_close_task!(), step)
+)
 
 pause_task! : (ask, answer) => answer
-pause_task!(_, answer) -> answer
+pause_task!(ask, answer) -> (
+  task = running_task!({})
+  if task == 0 then answer else (
+    step = Paused(ask, Task(task, []))
+    system_leave!(system_pause_task!(system_frame!()), step)
+  )
+)
+
+running_task! : {} => U64
+running_task!(_) -> system_load!(system_start!() + 2384)
 
 resume_task! : (Task(answer), answer) => Step(ask, answer)
-resume_task!(task, answer) -> resume_task!(task, answer)
+resume_task!(Task(task, _), answer) ->
+  system_leave!(system_resume_task!(task, system_frame!()), answer)
+
+wrap : a -> Wrapped
+wrap(value) -> system_wrap!(value)
+
+unwrap : Wrapped -> a
+unwrap(wrapped) -> system_unwrap!(wrapped)

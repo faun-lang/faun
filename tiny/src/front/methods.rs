@@ -8,7 +8,7 @@ use crate::{
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, Op, ty},
 };
-use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident, LBrace, TypeIdent};
+use faun_syntax::lex::Kind::{CallParen, Comma, Dot, EffectIdent, Ident, LBrace, TypeIdent};
 
 const BUILTINS: [&str; 10] = {
     use ty::{BOOL, F64, INT, LIST, NAT, STR, U8, U16, U32, U64};
@@ -44,6 +44,14 @@ impl Front<'_, '_> {
         if matches!(tag, ty::OK | ty::ERROR) {
             return self.result_constructor(tag == ty::OK, next);
         }
+        // `Log.read(x)` names the type even if it has a constructor `Log`.
+        if self.kind() == Dot
+            && let Some(ty) = self.frame.file.scalar(tag)
+            && let Some(name) = self.frame.tokens.get(self.frame.at + 1)
+            && self.method_named(ty, name.text(self.frame.file.source)).is_some()
+        {
+            return self.own_function(ty, next);
+        }
         self.frame.at -= 1;
         if let Some(c) = self.constructor() {
             return self.construct(c, next);
@@ -61,7 +69,7 @@ impl Front<'_, '_> {
 
     fn own_function(&mut self, ty: Ty, next: u16) -> Option<Value> {
         self.eat(Dot)?;
-        let name = self.take(Ident)?;
+        let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
         let def = self.method_named(ty, name)?;
         match self.named(def)? {
             (Arg::Callback(_), _) => self.call(def, None, next),

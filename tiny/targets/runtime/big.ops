@@ -70,7 +70,7 @@ fn collect(limit) {
     base = load(heap + DIGITS);
     marks = base - MARKS;
     fill(marks, 0, (limit + 7) >> 3);
-    scan(0, heap + GLOBALS + load(heap + CONSTANTS) * 8);
+    scan_stacks(heap + GLOBALS + load(heap + CONSTANTS) * 8);
     scanned = 0;
     at = heap + OUTPUT + OUTPUT_MAX;
     last = at + load(heap + MAPPINGS) * 8;
@@ -97,6 +97,26 @@ fn collect(limit) {
     next = used * 2 + (scanned >> (BLOCK_LOG + 2));
     if next < limit { return limit; }
     return next;
+}
+
+# Read the running stack, the ones that wait for it, and those of paused tasks.
+# The main stack goes up to `end`.
+fn scan_stacks(end) {
+    task = load(heap + TASK);
+    from = 0;
+    while task {
+        scan(from, task);
+        from = load(task);
+        task = load(task + 16);
+    }
+    scan(from, end);
+    last = load(heap + STACKS_USED);
+    task = load(heap + STACKS) + TASK_STACK - TASK_STATE;
+    while last {
+        if load(task + 8) { scan(load(task + 8), task); }
+        task = task + TASK_STACK;
+        last = last - 1;
+    }
 }
 
 fn scan(from, to) {

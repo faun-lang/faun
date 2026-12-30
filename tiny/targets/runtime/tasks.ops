@@ -1,0 +1,61 @@
+# Tasks have a stack each and take turns. The state of a task is at the end of its
+# stack: the frame that waits for the task, the frame where the task paused, the
+# task that the waiting frame is in, and the next stack that is free.
+const TASK = 2384;
+const STACKS_USED = 2400;
+const FREE_STACK = 2408;
+const TASK_STACK = 67108864;
+const TASK_STATE = 32;
+
+# Make a task that `frame` waits for. The caller then continues on its stack.
+fn open_task(frame) {
+    task = load(heap + FREE_STACK);
+    if task {
+        store(heap + FREE_STACK, load(task + 24));
+    } else {
+        stacks = load(heap + STACKS);
+        if !stacks {
+            stacks = map(STACKS_MAX, NORESERVE);
+            store(heap + STACKS, stacks);
+        }
+        used = load(heap + STACKS_USED) + 1;
+        if used * TASK_STACK > STACKS_MAX { fail; }
+        store(heap + STACKS_USED, used);
+        task = stacks + used * TASK_STACK - TASK_STATE;
+        call(MPROTECT, task + TASK_STATE - TASK_STACK, GUARD, 0, 0);
+    }
+    enter_task(task, frame);
+    return task;
+}
+
+fn enter_task(task, frame) {
+    store(task, frame);
+    store(task + 16, load(heap + TASK));
+    store(heap + TASK, task);
+}
+
+# Stop the running task at a frame. Return the frame that waits for it.
+fn pause_task(frame) {
+    task = load(heap + TASK);
+    store(task + 8, frame);
+    store(heap + TASK, load(task + 16));
+    return load(task);
+}
+
+# Return the frame where the task paused.
+fn resume_task(task, frame) {
+    enter_task(task, frame);
+    paused = load(task + 8);
+    store(task + 8, 0);
+    return paused;
+}
+
+# End the running task, whose stack another one can then use. Return the frame
+# that waits for it. Nothing else runs before the caller goes there.
+fn close_task() {
+    task = load(heap + TASK);
+    store(heap + TASK, load(task + 16));
+    store(task + 24, load(heap + FREE_STACK));
+    store(heap + FREE_STACK, task);
+    return load(task);
+}

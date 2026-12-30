@@ -454,6 +454,11 @@ const HOSTS: &[&str] = &[
     "network",
     "streams",
     "files",
+    "directories",
+    "shared.arguments",
+    "environment",
+    "entropy",
+    "clocks",
 ];
 
 pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &[File]) {
@@ -512,7 +517,8 @@ pub(super) fn write(source: &mut String, files: &[File], own: &[File], floats: &
     write_fields(source, find("host").unwrap(), position);
 }
 
-/// The fields of `Host`, with the module and the name of the type of each.
+/// The fields of `Host`, with the module and the name of the type of each. One
+/// method is in a module too.
 fn write_fields(source: &mut String, host: &File, position: impl Fn(&str) -> Option<usize>) {
     let tree = &host.ast.tree;
     let mut fields = Vec::new();
@@ -536,6 +542,9 @@ fn write_fields(source: &mut String, host: &File, position: impl Fn(&str) -> Opt
                 fields.push((field.name.text(&host.text), module, name));
             }
         }
+    }
+    if let Some(module) = position("environment") {
+        fields.push(("environment!", module, "read_environment!"));
     }
     writeln!(
         source,

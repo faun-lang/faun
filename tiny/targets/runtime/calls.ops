@@ -37,3 +37,10 @@ fn system_read(list, room, number, a, b) {
 fn system_result() {
     return load(heap + SYSTEM_RESULT);
 }
+
+fn system_load(address) { return load(address); }
+
+fn system_store(address, value) { store(address, value); }
+
+# The number of arguments and the address of the first are the first two words.
+fn system_start() { return heap; }

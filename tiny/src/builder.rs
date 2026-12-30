@@ -100,6 +100,7 @@ impl Builder {
         ssa.operands.clear();
         ssa.literals.clear();
         ssa.constant = constant;
+        ssa.framed = false;
         self.open.clear();
         self.records.clear();
         self.word = None;
@@ -334,7 +335,7 @@ impl Builder {
     }
 
     #[inline]
-    fn arguments(&mut self, values: impl IntoIterator<Item = Val>) -> Args {
+    pub(crate) fn arguments(&mut self, values: impl IntoIterator<Item = Val>) -> Args {
         let args = self.ssa.arguments(values);
         if !self.records.is_empty() {
             self.require_args(args);
@@ -347,6 +348,7 @@ impl Builder {
         self.bind(Inst::Call(FunId::new(fun), args), ty)
     }
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
+        self.ssa.framed |= matches!(routine, Host::Frame | Host::Enter);
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
     }

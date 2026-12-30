@@ -74,6 +74,7 @@ pub(super) const STORE_DOUBLE: u32 = 0xfd00_0000;
 
 /// Two words at once. The first two also move the stack pointer.
 pub(super) const PUSH_PAIR: u32 = 0xa980_0000;
+pub(super) const LOAD_PAIR_BEFORE: u32 = 0xa9c0_0000;
 pub(super) const POP_PAIR: u32 = 0xa8c0_0000;
 const STORE_PAIR: u32 = 0xa900_0000;
 pub(super) const LOAD_PAIR: u32 = 0xa940_0000;

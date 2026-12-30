@@ -293,7 +293,11 @@ impl<'a> Index<'a> {
             });
             return Some(Type::Variable(i.try_into().ok()?, false));
         }
-        self.alias(name).or_else(|| self.standalone(tree, id))
+        if let Some(t) = self.alias(name).or_else(|| self.standalone(tree, id)) {
+            return Some(t);
+        }
+        self.read_ahead(name)?;
+        self.alias(name)
     }
 
     #[inline]

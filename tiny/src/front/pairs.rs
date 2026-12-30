@@ -55,7 +55,16 @@ impl Front<'_, '_> {
             all.push(self.typed_as(value, shape.1)?);
             return Some(());
         }
-        let (shapes, members) = (self.made_from(shape)?, self.members_of(value)?);
+        let shapes = self.made_from(shape)?;
+        if self.types.is_never(value.1) {
+            for &shape in &*shapes {
+                let t = self.types.never();
+                let v = self.ssa.bind(Inst::Num(0), t);
+                self.leaves(shape, (v, t), all)?;
+            }
+            return Some(());
+        }
+        let members = self.members_of(value)?;
         if shapes.len() != members.len() {
             return self.types.fail("expected a tuple of another size");
         }

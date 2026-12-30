@@ -180,6 +180,8 @@ pub struct Ssa {
     pub literals: Vec<i64>,
     /// Run once at startup and keep the result.
     pub constant: bool,
+    /// Whether it needs a frame of its own, because it changes to another stack.
+    pub framed: bool,
 }
 
 impl Ssa {
@@ -496,5 +498,18 @@ routines! {
     SystemCall(INDEX, ANY, ANY, ANY) -> U64,
     SystemRead(LIST, INDEX, INDEX, ANY, ANY) -> LIST,
     SystemResult() -> U64,
+    SystemLoad(ANY) -> U64,
+    SystemStore(ANY, ANY) -> U64,
+    SystemStart() -> U64,
+    OpenTask(ANY) -> U64,
+    PauseTask(ANY) -> U64,
+    ResumeTask(ANY, ANY) -> U64,
+    CloseTask() -> U64,
+    // Where the frame of the function is.
+    Frame() -> U64,
+    // Continue the function on another stack, with a copy of its frame.
+    Enter(ANY) -> U64,
+    // Return the value from the function that has this frame.
+    Leave(ANY, ANY) -> ANY,
     Arguments() -> LIST,
 }

@@ -1,11 +1,12 @@
 //! Extra instructions for the shared word operations.
-use super::{Code, Exact, Loc, System};
+use super::{Code, DOUBLES, Exact, Loc, PRIMITIVE, System, WORDS};
 use crate::encode::{
-    ADD, FRAME, HEAP, LOAD, MUL_HIGH_UNSIGNED, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17,
+    ADD, FRAME, HEAP, LINK, LOAD, LOAD_PAIR_BEFORE, MUL_HIGH_UNSIGNED, NOT_EQUAL, POP_PAIR,
+    PUSH_PAIR, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17,
     ZERO,
 };
 use crate::runtime::{Callee, Op};
-use faun_tiny::ssa::Bin;
+use faun_tiny::ssa::{Bin, Val};
 
 impl Code {
     pub(super) fn exit(&mut self) {
@@ -57,7 +58,7 @@ impl Code {
     pub(super) fn point_to_argc(&mut self) {
         self.copy_stack(HEAP, SP);
         if self.system == System::Macos {
-            self.pair(crate::encode::PUSH_PAIR, 0, 1, -16);
+            self.pair(PUSH_PAIR, 0, 1, -16);
         }
     }
     pub(super) fn enter_heap(&mut self) {
@@ -71,6 +72,40 @@ impl Code {
             self.copy(Loc::Reg(1), Loc::Reg(X0));
             self.copy(Loc::Reg(2), Loc::Reg(1));
         }
+    }
+    /// Continue on the stack that ends at `top`, with a copy of the frame and up to
+    /// six arguments above it.
+    pub(super) fn enter_stack(&mut self, value: Val, top: Val) {
+        self.homes.written |= WORDS | DOUBLES;
+        let saved = self.saved(PRIMITIVE);
+        if value != Val::NONE {
+            self.give(value, X0);
+        }
+        self.homes.read(top, 3);
+        self.restore(saved);
+        self.apply(SUB, FRAME, X0, Loc::Num(64));
+        self.copy_stack(SP, 3);
+        let again = self.back(Some(NOT_EQUAL));
+        self.apply(SUBS, ZERO, X17, Loc::Reg(1));
+        self.pair_at(PUSH_PAIR, 2, 4, 3, -16);
+        self.pair_at(LOAD_PAIR_BEFORE, 2, 4, X17, -16);
+        self.patch(again, self.position());
+        self.apply(ADD, X17, FRAME, Loc::Num(64));
+        self.copy_stack(1, SP);
+        self.copy(Loc::Reg(X0), Loc::Reg(3));
+        self.copy(Loc::Reg(3), self.homes.loc(top));
+        self.save(saved);
+    }
+    pub(super) fn leave_to(&mut self, frame: Val, value: Val) {
+        self.homes.written |= WORDS | DOUBLES;
+        self.homes.read(frame, 0);
+        self.homes.read(value, 0);
+        self.ret();
+        self.pair(POP_PAIR, FRAME, LINK, 16);
+        self.copy_stack(SP, 1);
+        self.queue(Loc::Reg(X0), self.homes.loc(value));
+        self.queue(Loc::Reg(1), self.homes.loc(frame));
+        self.shuffle();
     }
     /// The address of a jump to the helper, which the code here skips.
     pub(super) fn helper_address(&mut self, r: u8, helper: Callee) {

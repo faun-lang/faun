@@ -104,7 +104,8 @@ impl<'a> Package<'a> {
         let before = self.library;
         for file in &self.files {
             for pair in file.tokens.windows(2) {
-                if pair[0].kind == Kind::Dot && pair[1].kind == Kind::Ident {
+                if pair[0].kind == Kind::Dot && matches!(pair[1].kind, Kind::Ident | Kind::EffectIdent)
+                {
                     let name = pair[1].text(&file.source);
                     let field = HOST_FIELDS.iter().find(|f| f.0 == name);
                     self.library |= field.map_or(0, |f| MODULES[f.1].needs);

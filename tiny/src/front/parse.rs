@@ -784,6 +784,12 @@ impl<'a> Front<'a, '_> {
             && op(ty::STDOUT) != Some(Op::Write)
         {
             let mut library = self.files.iter().take_while(|f| f.library);
+            if name.ends_with('!') {
+                let def = library.find_map(|f| f.names.get(name))?;
+                self.expect([Dot, EffectIdent, CallParen])?;
+                let nothing = self.tuple(&[])?;
+                return self.call(*def, Some(nothing), next);
+            }
             let c = library.find_map(|f| f.constructors.iter().find(|c| c.name == name))?;
             self.expect([Dot, Ident])?;
             return self.construct(c, next);
@@ -865,7 +871,47 @@ impl<'a> Front<'a, '_> {
         self.types.fail(format!("unknown name {name}"))
     }
 
-    /// The routines that `system.fn` in the library uses. The arguments of
+    /// A call of a routine that takes and returns words.
+    fn system_word(&mut self, routine: Host, count: usize, next: u16) -> Option<Value> {
+        self.eat(CallParen)?;
+        let mut args = Vec::with_capacity(count);
+        for i in 0..count {
+            self.separator(i)?;
+            args.push(self.typed(U64, next)?);
+        }
+        self.end_args()?;
+        Some((self.ssa.host(routine, &args, U64), U64))
+    }
+
+    /// `system_leave!` returns a value from the function with the given frame.
+    /// `system_wrap!` puts one in a record, whose type then says nothing about it, and
+    /// `system_unwrap!` takes it out.
+    #[cold]
+    fn system_value(&mut self, name: &str, next: u16) -> Option<Value> {
+        self.eat(CallParen)?;
+        let frame = if name == "system_leave!" {
+            let frame = self.typed(U64, next)?;
+            self.eat(Comma)?;
+            Some(frame)
+        } else {
+            None
+        };
+        let value = self.expr(next)?;
+        let value = self.boxed(value)?;
+        self.end_args()?;
+        let t = self.types.never();
+        let v = match (frame, name) {
+            (Some(frame), _) => self.ssa.host(Host::Leave, &[frame, value.0], t),
+            (None, "system_wrap!") => {
+                let fields = self.ssa.arguments([value.0]);
+                self.ssa.bind(Inst::Record(fields), t)
+            }
+            _ => self.ssa.bind(Inst::Field(value.0, 0), t),
+        };
+        Some((v, t))
+    }
+
+    /// The routines that `system.fn` uses in `library/host`. The arguments of
     /// `system_call!` are the number and up to six words or lists of bytes, which
     /// pass their address. `system_read!` first has a list, how many bytes to add
     /// and `here` as the argument with their address. `system_fill!` always adds them all.
@@ -875,9 +921,18 @@ impl<'a> Front<'a, '_> {
             "system_call!" => None,
             "system_read!" => Some(0),
             "system_fill!" => Some(0x80000),
-            "system_result!" => {
-                self.expect([CallParen, RParen])?;
-                return Some((self.ssa.host(Host::SystemResult, &[], U64), U64));
+            "system_result!" => return self.system_word(Host::SystemResult, 0, next),
+            "system_load!" => return self.system_word(Host::SystemLoad, 1, next),
+            "system_store!" => return self.system_word(Host::SystemStore, 2, next),
+            "system_start!" => return self.system_word(Host::SystemStart, 0, next),
+            "system_open_task!" => return self.system_word(Host::OpenTask, 1, next),
+            "system_pause_task!" => return self.system_word(Host::PauseTask, 1, next),
+            "system_resume_task!" => return self.system_word(Host::ResumeTask, 2, next),
+            "system_close_task!" => return self.system_word(Host::CloseTask, 0, next),
+            "system_frame!" => return self.system_word(Host::Frame, 0, next),
+            "system_enter!" => return self.system_word(Host::Enter, 1, next),
+            "system_leave!" | "system_wrap!" | "system_unwrap!" => {
+                return self.system_value(name, next);
             }
             _ => return None,
         };
