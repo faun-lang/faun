@@ -1591,11 +1591,20 @@ shares them](#who-can-update-a-list).
 
 ## Inferring signatures
 
-The checker needs the type of a call before it has read the function. A signature
-gives it. If the program has a function without one, or a signature with a hole
-such as `Result(Str, _)`, then [inference](src/infer.rs) writes the missing
-signatures as text, and the index adds them. It reads the functions that lack a
-signature, what they call, and the callers that can decide a part of their types.
+The checker often needs the type of a call before it reads the body for
+that caller. [Inference](src/infer.rs) gives a definition a type with
+variables and a set of requirements. Together these form its *scheme*.
+A written signature constrains the scheme. Inference reads the functions
+that lack a signature or have a hole such as `Result(Str, _)`, what they call,
+and the callers that can decide a part of their types.
+
+[Specialization](src/index/signature/inferred.rs) gets the parts of the scheme
+that determine the layout of a call. Both written and inferred types use the
+same slots for parameters, results and type variables. A literal that depends
+on a type variable refers to its slot. Filling the result in
+`f : {x: Nat, *} -> _` keeps the requirement on `x`, even if the body ignores it.
+The compiler only formats inferred types for diagnostics.
+
 An `expect` is a caller too. Inference checks each one as a pure body that must
 return `Bool`, even when there is no call from `main!`. The index checks the
 names and arities of types in declarations before any specialization.
@@ -1608,7 +1617,9 @@ A parameter can turn out to be a callback. Storing it in a data structure or
 returning it restricts it to a value, even if a later call decides its type.
 
 In `pair(x) -> (x.empty(), x.empty())`, the type of `x` must supply
-`empty`. The [same function](tests/programs/inference/method_receivers.fn)
+`empty`. The index keeps a slot for the receiver and one for each
+result. Each use of `empty` links its result to the same receiver. The
+[same function](tests/programs/inference/method_receivers.fn)
 returns two numbers for `Count` and two strings for `Label`. The type
 [`Source`](tests/programs/inference/method_results.fn) supplies
 `empty : Source -> List(a)`. Each call gets a fresh `a`,
@@ -1637,12 +1648,14 @@ checks the fields with the assumptions from the method signature.
 The types of the callers then go back to the function. In `add(x) -> x + 1`, `x`
 can be any number. If every call passes a `U8`, the signature is `U8 -> U8`. If
 nothing decides the number, it is a `Nat`. A variable for which callers have
-different types stays a variable in the signature. The rest of a record that a
-caller decides is written as a hole.
+different types stays a variable in the signature. An effect can also have
+an inferred signature. If it only calls itself and nothing supplies a value
+of its result type, it returns `[]`.
 
-A function whose type has no way to be written gets no signature. A call can
-still find its result by reading its body. Inference keeps the result of
-checking the body separately from the signature. If no call reaches the body,
+Some layouts still depend on the caller. For example, the type of an open
+record can determine which other fields a copy keeps. The checker can find
+the result by specializing the body. Inference keeps the result of checking
+the body separately from the layout. If no call reaches the body,
 the checker can report an error found while settling its constraints without
 running inference again.
 
