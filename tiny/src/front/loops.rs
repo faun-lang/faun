@@ -193,6 +193,10 @@ impl<'a> Front<'a, '_> {
         let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
         self.eat(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
+        if entry.op == Some(Sort) && self.types.empty(v.1) {
+            let item = self.types.item(v.1)?;
+            self.require_owner(item, "compare")?;
+        }
         if entry.op == Some(Each) {
             return self.each(v, next);
         }
@@ -1286,6 +1290,7 @@ impl Front<'_, '_> {
 
     fn sort(&mut self, body: &Loop, (v, t): Value, dst: Val, result: Value) -> Option<Value> {
         let key = self.types.root(result.1);
+        self.require_owner(key, "compare")?;
         let sort = match key {
             BOOL | U8 | U16 | U32 | U64 => Host::Sort,
             _ if integer(key) || variable(key) => {

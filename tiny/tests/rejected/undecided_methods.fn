@@ -1,0 +1,17 @@
+# error: the type that supplies `compare` is unknown at main.fn:2:1
+ordered(xs) -> xs.sort()
+unused(x) -> ordered([]).size()
+main!(h) -> h.exit!(0)
+
+# error: the type that supplies `compare` is unknown at main.fn:3:1
+size : List(a) -> Nat where Ordered(a)
+size(xs) -> xs.size()
+unused(x) -> size([])
+main!(h) -> h.exit!(0)
+
+# error: the type that supplies `compare` is unknown at main.fn:1:8
+expect [].sort().size() == 0
+main!(h) -> h.exit!(0)
+
+# error: the type that supplies `compare` is unknown at main.fn:1:35
+main!(h) -> h.run!(|_| "${[].sort().size()}")

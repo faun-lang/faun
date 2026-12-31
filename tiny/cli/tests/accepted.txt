@@ -1,4 +1,3 @@
 a_numeral_s_default_leaves_another_type_unknown
 a_type_nothing_infers_needs_a_signature
-empty_lists_sorted_need_their_element_type_decided
 numeral_defaults_contradict_a_bound

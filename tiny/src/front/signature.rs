@@ -377,6 +377,20 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
+    /// A numeral can default to Nat. The item type of an empty list
+    /// needs a caller if a method will be used on it.
+    pub(super) fn require_owner(&mut self, t: Ty, name: &str) -> Option<()> {
+        if crate::check::variable(t)
+            && !self.types.undecided(t)
+            && !matches!(name, "equals" | "inspect")
+        {
+            return self
+                .types
+                .fail(format!("the type that supplies `{name}` is unknown"));
+        }
+        Some(())
+    }
+
     /// A caller supplies all the members in the signature, including unused ones.
     fn require_member(
         &mut self,
@@ -389,6 +403,7 @@ impl<'a> Front<'a, '_> {
         use crate::standard::{lookup, ty};
         let t = self.types.template(t);
         let name = bound.name;
+        self.require_owner(t, name)?;
         let arity = if let Some(id) = self.method_named(t, name) {
             if grows == Some(id) {
                 return self.types.fail("this bound needs larger and larger types");

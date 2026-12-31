@@ -1,0 +1,13 @@
+ordered(xs) -> xs.sort()
+ready(_) -> [].sort()
+number : List(Nat) -> Nat
+number(xs) -> xs.size()
+named : List(a) -> Nat where Ordered(a)
+named(xs) -> xs.size()
+main!(h) -> h.run!(|_| (
+  a = ordered([3, 1])
+  b = ready(True).append(True)
+  c = number([].sort())
+  d = named([1])
+  "${a} ${b} ${c} ${d} ${[] == []}"
+))

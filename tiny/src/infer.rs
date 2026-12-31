@@ -772,6 +772,7 @@ impl<'a> Infer<'a> {
         self.solve_rest();
         self.check_numbers();
         self.settle_defaults();
+        self.check_receivers(Terms::CLOSED);
         self.body
             .error
             .take()
@@ -990,6 +991,50 @@ impl<'a> Infer<'a> {
         self.solve();
     }
 
+    /// A pending method needs a receiver that a caller can choose, directly
+    /// or through another requirement. In `[].sort().size()` nothing can
+    /// supply the element type that `compare` needs.
+    fn check_receivers(&mut self, ty: T) {
+        if self.body.constraints.is_empty() || self.body.error.is_some() {
+            return;
+        }
+        let mut visible = FxHashSet::default();
+        self.terms.variables(ty, &mut |v, _, _| {
+            visible.insert(v);
+        });
+        loop {
+            let n = visible.len();
+            let mut missing = None;
+            for &(c, _) in &self.body.constraints {
+                let [owner, t] = c.types();
+                if let Constraint::Member { name, .. } = c
+                    && self
+                        .terms
+                        .variable(owner)
+                        .is_some_and(|(_, k)| !k.numeric())
+                    && !visible.contains(&self.terms.find(owner))
+                {
+                    // Values that are only compared for equality or printed
+                    // can belong to the empty set, as in `[] == []`.
+                    if !matches!(name, "equals" | "inspect") {
+                        missing = Some(name);
+                    }
+                    continue;
+                }
+                self.terms.variables(t, &mut |v, _, _| {
+                    visible.insert(v);
+                });
+            }
+            if visible.len() == n {
+                if let Some(name) = missing {
+                    let message = format!("the type that supplies `{name}` is unknown");
+                    self.fail(message);
+                }
+                return;
+            }
+        }
+    }
+
     fn definition_span(&self, def: usize) -> ast::Span {
         let (index, i) = self.indexed(def);
         let token = index.tokens[index.functions()[i].start()];
@@ -1011,6 +1056,9 @@ impl<'a> Infer<'a> {
         self.settle_defaults();
         let ty = self.defs[def].scheme.ty;
         self.default(ty);
+        if !self.defs[def].failed {
+            self.check_receivers(ty);
+        }
         self.finish_errors(ty);
         let Def {
             literals, empties, ..
