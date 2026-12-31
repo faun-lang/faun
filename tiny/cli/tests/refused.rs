@@ -174,7 +174,6 @@ fn accepts_examples_and_regressions() {
         "examples",
         "examples/syntax",
         "src/cli/tests/probes",
-        "src/cli/tests/found",
         "src/cli/tests/workloads",
         "src/cli/tests/warned",
     ] {

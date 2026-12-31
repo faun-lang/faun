@@ -68,8 +68,10 @@ fail to compile, with the message that each one should give. The top of
 arguments and input. To add a program, write its `.fn` file and let the full
 compiler write the output.
 [commands.rs](cli/tests/commands.rs) tests the command line.
+[programs.rs](cli/tests/programs.rs) also runs the full compiler's fuzzer regressions
+with the argument and expected output from each .out file.
 [refused.rs](cli/tests/refused.rs) checks the full compiler's examples,
-regressions, warning cases and refusals. It keeps the path of the source file
+warning cases and refusals. It keeps the path of the source file
 so that imports still work. When a file has definitions but no `main!`, the
 test adds a `main!` that only exits. Every definition in the file is then unused.
 

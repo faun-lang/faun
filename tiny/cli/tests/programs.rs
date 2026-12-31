@@ -51,6 +51,11 @@ fn main() {
             trials.push(Trial::test(name(&path), move || program(&path)));
         }
     }
+    let found = tests().join("../../src/cli/tests/found");
+    for path in files(&found, "fn") {
+        let name = format!("found/{}", path.file_stem().unwrap().to_string_lossy());
+        trials.push(Trial::test(name, move || regression(&path)));
+    }
     trials.push(Trial::test("every_result_has_a_program", orphans));
     // The full compiler gives other messages and generates other code.
     if env::var_os("COMPILER").is_none() {
@@ -246,6 +251,20 @@ fn unescape(quoted: &str) -> Vec<u8> {
         bytes.extend(rest.as_bytes());
     }
     bytes
+}
+
+/// The first line of a fuzzer regression gives its single argument.
+/// The rest is the expected output, shared with the full compiler.
+fn regression(path: &Path) -> Check {
+    let expected = fs::read_to_string(path.with_extension("out"))?;
+    let (arg, printed) = expected.split_once('\n').unwrap();
+    let folder = Folder::new();
+    let image = folder.compile(fs::canonicalize(path)?.to_str().unwrap())??;
+    let result = execute(&image, &[arg.to_owned()], &[])?;
+    if !result.status.success() {
+        return Err(format!("the program failed: {result:?}").into());
+    }
+    same(printed, &String::from_utf8(result.stdout)?)
 }
 
 fn program(path: &Path) -> Check {
