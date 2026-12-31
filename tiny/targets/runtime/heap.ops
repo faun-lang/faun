@@ -16,6 +16,8 @@ const KEEP_LOG = 25;
 const LIST = 1;
 const RECORD = 0x200000000;
 const NUMBERS = 275;
+# The tag of a large number starts here.
+const NUMBER = 1152921504606846976;
 
 fn reserve(count) {
     cursor = load(heap + CURSOR);
@@ -180,7 +182,7 @@ fn share_rest(value, taken) {
 # Give back a value that nothing refers to, with its children. A parent goes
 # before its last child. While other children go, it holds a link to its own
 # parent in place of the count, and its length or field mask says which
-# children are left.
+# children are left. The lowest bit of a link is set if it leads to a record.
 cold fn release(value) {
     kind = load32(value - 4);
     if !kind { return discard(value); }
@@ -197,50 +199,51 @@ cold fn release(value) {
                 left = left & (left - 1);
             }
             # A large number has a tag, and an error is negative.
-            if child >> 60 {
-                drop_number(child);
+            if child - 1 >= NUMBER - 1 {
+                if child { drop_number(child); }
                 continue;
             }
-            if !child { continue; }
-            count = load32(child - 8);
-            if count != 1 {
-                if STRESS { if !count { exit 1; } }
-                if count != 0xffffffff { store32(child - 8, count - 1); }
-                continue;
-            }
-            next = load32(child - 4);
-            if !next {
+            word = load(child - 8);
+            if word == 1 {
                 # Do what `discard` does without a call.
-                next = load(child - 16);
-                if STRESS { next = PAGE; }
-                if next > SMALL_MAX {
+                size = load(child - 16);
+                if STRESS { size = PAGE; }
+                if size > SMALL_MAX {
                     discard_large(child);
                     continue;
                 }
-                next = heap + next;
-                store(child - 8, load(next + SLOTS));
-                store(next + SLOTS, child);
+                size = heap + size;
+                store(child - 8, load(size + SLOTS));
+                store(size + SLOTS, child);
                 continue;
             }
-            if next > 2 {
+            # A constant or a literal lives until exit.
+            if word == -1 { continue; }
+            count = load32(child - 8);
+            if count != 1 {
+                if STRESS { if !count { exit 1; } }
+                store32(child - 8, count - 1);
+                continue;
+            }
+            word = load32(child - 4);
+            if word > 2 {
                 release_numbers(child);
                 continue;
             }
             if left {
                 store(value, left);
-                store(value - 8, link | (kind << 62));
-                link = value;
+                store(value - 8, link);
+                link = value + kind - 1;
             } else { discard(value); }
             value = child;
-            kind = next;
+            kind = word;
             left = load(value);
         }
         discard(value);
         if !link { return 0; }
-        value = link;
+        kind = (link & 1) + 1;
+        value = link & -2;
         link = load(value - 8);
-        kind = link >> 62;
-        link = (link << 2) >> 2;
         left = load(value);
     }
 }
