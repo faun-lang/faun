@@ -1,0 +1,39 @@
+# A heap agrees with sorting, whatever was pushed and popped.
+
+package {
+  uses: {
+    heap: "../src/heap",
+    proptest: "https://github.com/faun-lang/proptest/releases/download/v0.1.0/BuYhRriirB79WCJEqpS451F5sb4xkZUpEFDMWNoFKUHa.tar.zst",
+  },
+}
+
+import heap {Heap}
+import proptest {check}
+
+keyed : List(Nat) -> List((Nat, {}))
+keyed(keys) -> keys.map(|key| (key, {}))
+
+keys_of : List((Nat, {})) -> List(Nat)
+keys_of(entries) -> entries.map(|(key, _)| key)
+
+expect check(.list(50, .nat(100)), |keys|
+  keys_of(Heap.of_list(keyed(keys)).to_list()) == keys.sort()
+).passed()
+
+# Pushes each `Ok` and pops at each `Error`, on a heap and on a sorted list.
+agrees : (List(Result(Nat, {})), Heap(Nat, {}), List(Nat)) -> Bool
+agrees([], heap, sorted) -> keys_of(heap.to_list()) == sorted
+agrees([Ok(key), *rest], heap, sorted) ->
+  agrees(rest, heap.push(key, {}), sorted.append(key).sort())
+agrees([Error(_), *rest], heap, sorted) -> heap.pop() is (
+  Error(Empty) then sorted == [] & agrees(rest, heap, sorted)
+  Ok({key, rest: left, *}) then
+    sorted.first() == Ok(key) & agrees(rest, left, sorted.drop(1))
+)
+
+expect check(
+  .list(60, .pair(.bool(), .nat(30))),
+  |steps| agrees(
+    steps.map(|(pops, key)| if pops then Error({}) else Ok(key)), Heap.empty, []
+  ),
+).passed()

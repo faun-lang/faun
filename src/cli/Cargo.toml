@@ -42,6 +42,7 @@ faun-barb = { workspace = true, features = ["test-support"] }
 faun-machine = { workspace = true, features = ["test-support"] }
 libtest-mimic = "0.8"
 num-bigint.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # One test sends urgent data.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

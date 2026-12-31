@@ -1,0 +1,46 @@
+# Fetch a page over an encrypted connection.
+#
+#     faun run get.fn -- example.org 104.20.26.136 /
+#
+# The host does not look up names, so the address comes from elsewhere, such as the `dns`
+# library's example.
+
+package {
+  uses: {
+    http: "../../http/src/http",
+    https: "../src/https",
+    tls: "https://github.com/faun-lang/tls/releases/download/v0.1.0/6cS9aAfgYs7i3By57wedZxQES9sYwhmnJVaMA592xhCW.tar.zst",
+  },
+}
+
+import faun {Ip}
+import http {Method.*, Request, request_to}
+import https {Server, fetch!}
+import tls {mozilla_trust}
+
+main!(host) -> asked(host.args!()) is (
+  Ok((server, request)) then fetch!(host, server, request) is (
+    Ok(response) then (
+      _ = host.stdout.write!(response.body)
+      host.exit!(0)
+    )
+    Error(error) then (
+      host.eprintln!("${server.name}: ${error}")
+      host.exit!(1)
+    )
+  )
+  Error(_) then (
+    host.eprintln!("usage: get NAME ADDRESS PATH")
+    host.exit!(2)
+  )
+)
+
+asked : List(List(U8)) -> Result((Server, Request), _)
+asked(args) -> (
+  args.drop(1).try_map(Str.from_utf8)? is [name, address, path]
+    else return Error(Malformed)
+  ip = Ip.from_str(address)?
+  Ok((
+    {address: {ip, port: 443}, name, trust: mozilla_trust}, request_to(Get, path)
+  ))
+)
