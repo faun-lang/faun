@@ -1255,6 +1255,24 @@ main!(h) -> h.exit!(U8.wrap(walk(h.args!().size(), 0)))"
 }
 
 #[test]
+fn copy_an_inner_loop_for_a_small_natural_argument() {
+    let text = "row : Nat -> Nat
+row(i) -> List.range(20).fold(0, |s, j| s + i * i + j)
+main!(h) -> (
+  n = h.args!().size()
+  h.exit!(U8.wrap(List.range(n).fold(0, |s, i| s + row(i))))
+)";
+    let large = text.replace("s + row(i)", "s + row(i + 2305843009213693952)");
+    for (body, count) in [(text, 1), (large.as_str(), 2)] {
+        let program = build("main.fn", body).unwrap();
+        assert_eq!(program.functions.len(), count);
+        for f in program.functions.values() {
+            program.function(f).unwrap();
+        }
+    }
+}
+
+#[test]
 fn keep_a_small_function_that_calls_itself() {
     let text = "down : Nat -> Nat
 down(n) -> if n == 0 then 7 else down(n - 1)

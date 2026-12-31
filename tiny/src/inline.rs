@@ -125,6 +125,14 @@ impl<'a> Body<'a> {
                     .any(|c| matches!(c.1, Inst::Host(Host::Private, _))))
     }
 
+    /// An inner loop can use the index of the outer loop directly.
+    fn takes_index(self, bounds: &[sizes::Size]) -> bool {
+        self.repr[..self.arity()]
+            .iter()
+            .zip(bounds)
+            .any(|(&ty, n)| ty == Repr::NAT && n.bits() <= 61)
+    }
+
     fn arity(&self) -> usize {
         self.blocks[0].params.len()
     }
@@ -267,7 +275,7 @@ impl Functions {
     fn function(&mut self, id: usize, inlines: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         self.table[id].state = State::Done;
-        let body = self.all.get(wide(f.body));
+        let (body, base) = (self.all.get(wide(f.body)), self.all.start(wide(f.body))[0]);
         let out = &mut self.out;
         let body = if inlines {
             let calls = Calls {
@@ -276,14 +284,14 @@ impl Functions {
                 functions: &self.table,
                 shapes: &self.shapes,
             };
-            let base = self.all.start(wide(f.body))[0];
             out.function(body, &calls, base);
             Body::of(&out.ssa)
         } else {
             body
         };
         let entry = &mut self.table[id];
-        let keep = entry.keep(body, id, f.state == State::Fixed);
+        let bounds = out.bounds.get(base..).unwrap_or_default();
+        let keep = entry.keep(body, id, f.state == State::Fixed, bounds);
         let signature = if keep {
             let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
             self.shapes.find(body, id, unpack)
@@ -385,12 +393,13 @@ impl Function {
 
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
-    fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool) -> bool {
+    fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, bounds: &[sizes::Size]) -> bool {
         if self.constant
             || self.framed
             // Even a record that costs nothing to run takes space to copy.
             || f.code.len() > COPY_LIMIT
             || blocks(f.blocks).any(|(_, looping)| looping)
+                && (fixed || self.recursive || self.sites[0] != 0 || !f.takes_index(bounds))
         {
             return true;
         }
