@@ -848,10 +848,6 @@ impl<'a, 's> Front<'a, 's> {
         }
     }
 
-    fn scalar(&self, t: Ty) -> bool {
-        crate::check::scalar(t) || self.types.undecided(t)
-    }
-
     fn begin_function(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
         let inst = &self.instances[id];
         let constant = d.arity() == 0 && file.tokens[d.start() + 1].kind == Kind::Eq;
