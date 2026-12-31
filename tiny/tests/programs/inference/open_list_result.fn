@@ -1,0 +1,6 @@
+none = []
+empty(_n) -> []
+main!(host) -> host.run!(|{args}| (
+  xs = empty(args.size())
+  "${none.size()} ${xs.size()} ${empty(1).get(0).ok_or(5)}"
+))

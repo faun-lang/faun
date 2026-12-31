@@ -578,7 +578,8 @@ impl<'a> Front<'a, '_> {
             if undecided(&sig.result) {
                 self.loose = true;
                 own = true;
-                bind(bindings, variable(sig.result)?.into(), result);
+                // In `List(a)`, `a` must have its own type apart from the list.
+                bind(bindings, variable(sig.result)?.into(), self.types.fresh());
             } else if let Type::Applied(at, n) = sig.result {
                 let (owner, items) = sig.applied(at, n);
                 own |= members(owner).is_some() && items.iter().any(undecided);
