@@ -883,6 +883,13 @@ impl<'a> Front<'a, '_> {
 
     /// The errors that the signature or the declaration has for this place.
     fn place_errors(&self) -> Option<Errors> {
+        let file = self.frame.file;
+        if let Some(name) = file.tokens.get(self.frame.at - 1)
+            && let Some(&def) = file.empties.get(&name.start)
+            && let Some(set) = self.declared_errors(file, def, 0)
+        {
+            return Some(set);
+        }
         let (start, errors) = self.place_errors?;
         self.is_written_at(start).then_some(errors)
     }

@@ -117,7 +117,7 @@ impl<'a> Infer<'a> {
         }
         let none = self.terms.list(&[]);
         let added: Vec<_> = scope.added.iter().map(|&name| (name, none)).collect();
-        self.terms.tags(&added, taken)
+        self.terms.tags(&added, taken, false)
     }
 
     fn written_tags(
@@ -135,7 +135,8 @@ impl<'a> Infer<'a> {
         let tags = tags.collect::<Option<Vec<_>>>()?;
         let open = open || scope.open && !tags.is_empty();
         let rest = self.rest(scope, open);
-        Some(self.terms.tags(&tags, rest))
+        let given = scope.open && scope.file.is_some();
+        Some(self.terms.tags(&tags, rest, given))
     }
 
     fn rest(&mut self, scope: &Scope<'_, '_>, open: bool) -> T {

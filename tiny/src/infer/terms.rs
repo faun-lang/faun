@@ -72,7 +72,9 @@ pub(super) enum Term {
     Variable(u32, Kind),
     Apply(Head, List),
     Record(Row, T),
-    Tags(Row, T),
+    /// Whether the labels come from a signature. A join may extend the result of
+    /// a call, but a test of it must use the tags that the signature names.
+    Tags(Row, T, bool),
 }
 
 #[derive(Debug)]
@@ -87,6 +89,8 @@ pub(super) struct Terms<'a> {
     pub(super) others: Vec<u32>,
     /// The parts of two types that the last unification couldn't make the same.
     pub(super) mismatch: Option<(T, T)>,
+    /// A comparison or pattern cannot add labels to a declared result.
+    pub(super) testing: bool,
     /// The tag whose fields failed to unify.
     pub(super) conflict: Option<&'a str>,
 }
@@ -110,6 +114,7 @@ impl<'a> Terms<'a> {
             fixed: vec![true],
             others: Vec::new(),
             mismatch: None,
+            testing: false,
             conflict: None,
         }
     }
@@ -119,7 +124,7 @@ impl<'a> Terms<'a> {
         let fixed = match term {
             Term::Link(_) | Term::Variable(..) | Term::Tail(_) => false,
             Term::Apply(_, args) => all(args),
-            Term::Record(row, rest) | Term::Tags(row, rest) => {
+            Term::Record(row, rest) | Term::Tags(row, rest, _) => {
                 self.fixed(rest) && self.fields[row.range()].iter().all(|f| all(f.1))
             }
         };
@@ -159,14 +164,14 @@ impl<'a> Terms<'a> {
         self.add(Term::Record(Row(start, narrow(self.fields.len())), rest))
     }
 
-    pub(super) fn tags(&mut self, tags: &[Field<'a>], rest: T) -> T {
+    pub(super) fn tags(&mut self, tags: &[Field<'a>], rest: T, given: bool) -> T {
         let row = self.row_of(tags);
-        self.add(Term::Tags(row, rest))
+        self.add(Term::Tags(row, rest, given))
     }
 
     /// The type of what never has a value.
     pub(super) fn nothing(&mut self) -> T {
-        self.tags(&[], Self::CLOSED)
+        self.tags(&[], Self::CLOSED, false)
     }
 
     /// Whether a type has no variables, as far as is known.
@@ -215,7 +220,7 @@ impl<'a> Terms<'a> {
     /// The fields or tags of a row, and what follows them.
     pub(super) fn row(&self, mut t: T) -> (Vec<Field<'a>>, T) {
         let mut all = Vec::new();
-        while let Term::Record(row, rest) | Term::Tags(row, rest) = self.get(t) {
+        while let Term::Record(row, rest) | Term::Tags(row, rest, _) = self.get(t) {
             for &field in &self.fields[row.range()] {
                 // A library function and the one it takes can return the same error.
                 if all.iter().all(|f: &Field<'_>| f.0 != field.0) {
@@ -247,7 +252,7 @@ impl<'a> Terms<'a> {
             match self.all[wide(t)] {
                 Term::Variable(level, kind) => visit(t, level, kind),
                 Term::Apply(_, args) => pending.extend_from_slice(&self[args]),
-                Term::Record(row, rest) | Term::Tags(row, rest) => {
+                Term::Record(row, rest) | Term::Tags(row, rest, _) => {
                     let fields = &self.fields[row.range()];
                     pending.extend(fields.iter().flat_map(|f| &self[f.1]));
                     pending.push(rest);
@@ -323,7 +328,7 @@ impl<'a> Terms<'a> {
                 self.unify_all(xs, ys)
             }
             (Term::Record(..), Term::Record(..)) => self.rows(a, b, Term::Record),
-            (Term::Tags(..), Term::Tags(..)) => self.rows(a, b, Term::Tags),
+            (Term::Tags(..), Term::Tags(..)) => self.rows(a, b, |r, t| Term::Tags(r, t, false)),
             _ => None,
         }
     }
@@ -351,6 +356,10 @@ impl<'a> Terms<'a> {
             }
         }
         let (left, right) = (missing(&ours, &theirs), missing(&theirs, &ours));
+        let known = |t| self.testing && matches!(self.get(t), Term::Tags(_, _, true));
+        if known(a) && !right.is_empty() || known(b) && !left.is_empty() {
+            return None;
+        }
         if left.is_empty() && right.is_empty() {
             return self.unify(end, last);
         }
@@ -406,9 +415,9 @@ impl<'a> Terms<'a> {
                 let row = self.copy_row(row, level, new);
                 Term::Record(row, self.copy(rest, level, new))
             }
-            Term::Tags(row, rest) => {
+            Term::Tags(row, rest, given) => {
                 let row = self.copy_row(row, level, new);
-                Term::Tags(row, self.copy(rest, level, new))
+                Term::Tags(row, self.copy(rest, level, new), given)
             }
             _ => return t,
         };

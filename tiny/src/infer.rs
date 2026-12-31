@@ -660,6 +660,7 @@ impl<'a> Infer<'a> {
         if self.defs[def].state == State::New {
             if let Some(sig) = self.whole_signature(def) {
                 let mut scope = self.scope_of(self.defs[def].file, GENERIC);
+                scope.open = true;
                 let Some(scheme) = self.signature(&mut scope, &sig) else {
                     return self.argument();
                 };

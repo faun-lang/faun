@@ -851,13 +851,16 @@ fn sign_definitions<'a>(
             file.share_errors(&mut tags);
         });
     }
-    tags.add_written(library.iter().chain(&*files));
-    library[0].declare_errors(tags);
     for (id, at, text) in &signatures.empties {
         with_records(files, *id, &mut records, |file, limit| {
+            file.prelude.tags = std::mem::take(&mut tags);
             file.sign_empty(*at, text, limit);
+            tags = std::mem::take(&mut file.prelude.tags);
+            file.share_errors(&mut tags);
         });
     }
+    tags.add_written(library.iter().chain(&*files));
+    library[0].declare_errors(tags);
 }
 
 /// Add types to a file that knows the records of the others. Also pass on where the

@@ -96,6 +96,12 @@ impl<'a> Infer<'a> {
         self.library(ty::LIST, &[item])
     }
 
+    fn test(&mut self, a: T, b: T) {
+        self.terms.testing = true;
+        self.equate(a, b);
+        self.terms.testing = false;
+    }
+
     /// Two types of one value.
     pub(super) fn equate(&mut self, a: T, b: T) {
         self.terms.mismatch = None;
@@ -260,7 +266,7 @@ impl<'a> Infer<'a> {
         } else {
             let types: Vec<_> = tree[fields].iter().map(|_| self.fresh()).collect();
             let tags = self.tag(name, &types);
-            self.equate(t, tags);
+            self.test(t, tags);
             self.body.tested.push(t);
             self.body.empties.push((at, t));
             types
@@ -544,6 +550,7 @@ impl<'a> Infer<'a> {
         let written = match kind {
             ExprKind::List(items, None) => items.is_empty(),
             ExprKind::Record(_) => true,
+            ExprKind::Call(..) | ExprKind::Name(_) => matches!(self.terms.get(t), Term::Tags(..)),
             ExprKind::Member(..) => {
                 self.body.source[crate::wide(span.start)..].starts_with(char::is_uppercase)
             }
@@ -764,7 +771,7 @@ impl<'a> Infer<'a> {
     pub(super) fn tag(&mut self, name: &'a str, fields: &[T]) -> T {
         let rest = self.fresh();
         let tag = (name, self.terms.list(fields));
-        self.terms.tags(&[tag], rest)
+        self.terms.tags(&[tag], rest, false)
     }
 
     /// The name of `Malformed` in `Malformed(3)`, if no type declares it.
@@ -852,7 +859,7 @@ impl<'a> Infer<'a> {
         let (a, b) = self.operands(op, left, right);
         let name = match op {
             Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
-                self.equate(a, b);
+                self.test(a, b);
                 if self.terms.variable(a).is_none_or(|(_, k)| !k.numeric()) {
                     let equal = matches!(op, Equal | NotEqual);
                     self.method_of(a, if equal { "equals" } else { "compare" }, &[a, b]);
@@ -892,7 +899,7 @@ impl<'a> Infer<'a> {
             return error;
         }
         let rest = self.fresh();
-        self.terms.tags(&tags, rest)
+        self.terms.tags(&tags, rest, false)
     }
 
     /// The value in `r?`. The body returns the error.

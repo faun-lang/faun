@@ -1,0 +1,7 @@
+# count: 0, 3
+main!(host) -> (
+  n = host.args!().size()
+  term = List.range(n).fold(End, |_, x| More(x))
+  host.println!(term is (End then "done" More(k) then "${k}"))
+  host.exit!(0)
+)
