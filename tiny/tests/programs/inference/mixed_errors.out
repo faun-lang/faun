@@ -1,0 +1,9 @@
+> 0 arguments
+extra 1
+[Error(Missing)]
+> 1 arguments
+other 2
+[Error(Other(2))]
+> 2 arguments
+ok 3
+[Ok(3)]

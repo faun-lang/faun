@@ -614,6 +614,9 @@ impl<'a> Front<'a, '_> {
             return self.with_fields_kept(error, expected);
         }
         self.valued = true;
+        // The value succeeds in the error half. Its labels still say which
+        // failures a caller can match after joining two results.
+        let labels = self.errors_of(error.0).filter(|_| self.is_union(union));
         let error = self.boxed(error)?;
         let error = if variable(self.types.root(error.1)) {
             // The caller decides the type, as in `f : Result(a, e) -> Result(b, e)`.
@@ -621,6 +624,7 @@ impl<'a> Front<'a, '_> {
         } else {
             self.succeed(error, wanted.map_or(FAILED, |w| w.1))?
         };
+        self.set_errors(error.0, labels);
         self.half(error, false)
     }
 
@@ -1379,6 +1383,15 @@ impl<'a> Front<'a, '_> {
 
     /// Whether these tokens start with an error of the file whose fields are kept.
     fn error_has_fields(&self, file: &Index<'_>, tokens: &[faun_syntax::lex::Token]) -> bool {
+        // All alternatives of an inferred row share the payload layout.
+        if let Some(&row) = file.empties.get(&tokens[0].start)
+            && let Some(tags) = self.declared_errors(file, row, 0)
+            && self
+                .constructors(ERRORS)
+                .any(|c| !c.fields.is_empty() && self.one_of(c.name).is_some_and(|e| tags & e != 0))
+        {
+            return true;
+        }
         let tag = tokens[0].text(file.source);
         let mut shared = file.prelude.constructors.iter();
         tokens[1].kind == CallParen && shared.any(|&(n, t, _)| n == tag && self.is_union(t))

@@ -1,0 +1,17 @@
+# count: 0, 1, 2
+failure : Nat -> Result(Nat, [Lost, Other(Nat)])
+failure(n) -> if n == 2 then Error(Other(n)) else Ok(n)
+main!(host) -> (
+  n = host.args!().size()
+  r = if n == 1 then Error(Extra(n)) else failure(n)
+  s = r is (
+    Error(Extra(x)) then "extra ${x}"
+    Error(Lost) then "lost"
+    Error(Other(x)) then "other ${x}"
+    Ok(k) then "ok ${k}"
+  )
+  host.println!(s)
+  rs = if n == 1 then [Error(Missing)] else [failure(n)]
+  host.println!("${rs}")
+  host.exit!(0)
+)
