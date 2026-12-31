@@ -1052,6 +1052,12 @@ the next call and an exit, the exit can build it from those same fields.
 The recursive path then needs no allocation. The compiler skips this
 move in functions with loops, where the exit could run many times.
 
+A result that holds a record comes apart too, with a status in front of the
+fields. The status is the error, or zero if there is none. An error comes with
+zeros and empty lists for the fields, and the caller releases none of them after
+testing the status. If a caller needs the whole result, such as to store it in a
+list, it puts the parts back together on the path where the call succeeded.
+
 The caller reads just the fields the function uses, even if a branch would have
 skipped some. That's only possible for a type with one constructor, since another
 variant may not have the field.
@@ -1337,7 +1343,9 @@ in memory with 2 in a single instruction.
 
 When a jump supplies a known flag or tag for the next test, it can go
 straight to the chosen arm. The jump still puts the other arguments in
-the places that the arm expects.
+the places that the arm expects. This also works if the test compares the value
+with a number, as `n < 0` does, and when a jump passes a list or record to a
+block that tests for an error.
 
 In `xs.get(i).ok_or(0)`, the constant for a missing item goes after the function,
 with the slow paths of arithmetic. A read inside the list then takes no jump.

@@ -240,6 +240,9 @@ pub struct Ssa {
     /// What each [`Args`] refers to.
     pub operands: Vec<Val>,
     pub literals: Vec<i64>,
+    /// The status of a result in parts, and each field that is only a literal
+    /// if the status is an error.
+    pub absent: Vec<(Val, Val)>,
     /// The bounds of each value, by its number, once the function is finished.
     pub ranges: Vec<crate::range::Range>,
     /// Run once at startup and keep the result.

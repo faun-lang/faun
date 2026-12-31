@@ -581,8 +581,16 @@ impl Program {
 
     fn branch(&mut self, ssa: &Ssa, i: usize, [yes, no]: [usize; 2], at: usize) {
         let [yes_small, no_small] = tested(ssa, i);
-        self.arm(yes, no, no_small);
-        self.arm(no, yes, yes_small);
+        let error = if ssa.absent.is_empty() {
+            None
+        } else {
+            ssa.blocks[i].test(&ssa.code)
+        };
+        let absent = |arm: Bin, v: Val| {
+            error.is_some_and(|(op, status, ..)| op == arm && ssa.absent.contains(&(status, v)))
+        };
+        self.arm(yes, no, |v| v == no_small || absent(Bin::Ge, v));
+        self.arm(no, yes, |v| v == yes_small || absent(Bin::Lt, v));
         if !self.plan[i].header {
             // Nothing needs a tested number any more, as in `n > 0`.
             for (v, arm) in [(yes_small, 1), (no_small, 0)] {
@@ -599,13 +607,14 @@ impl Program {
         }
     }
 
-    /// Let the other arm release what only this one needs, except `small`.
-    fn arm(&mut self, arm: usize, other: usize, small: Val) {
+    /// Let the other arm release what only this one needs, unless that arm has
+    /// `nothing` to release.
+    fn arm(&mut self, arm: usize, other: usize, nothing: impl Fn(Val) -> bool) {
         let start = self.saved.len();
         for i in self.plan[arm].live.range() {
             let (v, mask) = self.saved[i];
             self.live.insert(v, mask);
-            if v != small
+            if !nothing(v)
                 && self.saved[self.plan[other].live.range()]
                     .binary_search_by_key(&v, |x| x.0)
                     .is_err()

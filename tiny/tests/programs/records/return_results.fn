@@ -1,0 +1,73 @@
+# run: 0, 1, 2, 5, 6
+# Functions that return a record or an error, whose callers want its fields,
+# the whole result, or only to know which it is.
+Word = {text: Str, rest: List(U8), size: Nat}
+
+word : (List(U8), Nat) -> Result(Word, [Empty, TooLong(Nat)])
+word(bytes, limit) -> (
+  found = bytes.keep_while(|b| b != ' ')
+  !found.is_empty() else return Error(Empty)
+  found.size() <= limit else return Error(TooLong(found.size()))
+  Str.from_utf8(found) is Ok(text) else return Error(Empty)
+  Ok({text, rest: bytes.drop(found.size() + 1), size: found.size() + 2305843009213693950})
+)
+
+# Only the fields matter to the loop.
+words : (List(U8), Nat, List(Str), Nat) -> (List(Str), Nat)
+words(bytes, limit, before, total) -> word(bytes, limit) is (
+  Ok({text, rest, size}) then words(rest, limit, before.append(text), total + size)
+  Error(_) then (before, total)
+)
+
+# Pass an error on, or change the record.
+second : (List(U8), Nat) -> Result(Word, [Empty, TooLong(Nat)])
+second(bytes, limit) -> (
+  first = word(bytes, limit)?
+  next = word(first.rest, limit)?
+  Ok({size: first.size + next.size, *next})
+)
+
+either : (List(U8), Nat) -> Result(Word, [Empty, TooLong(Nat)])
+either(bytes, limit) -> second(bytes, limit).or_else(|_| word(bytes, 9))
+
+Shape : [Dot, Line(Nat), Box(Nat, List(Nat))]
+
+shape : (Nat, Nat) -> Result(Shape, [Missing])
+shape(n, more) -> (
+  if n == 0 then Ok(Dot)
+  if n == 1 then Ok(Line(more))
+  if n < 4 then Ok(Box(n, [more, n]))
+  if n < 9 then shape(n - 4, more + 1)
+  else Error(Missing)
+)
+
+area : Shape -> Nat
+area(Dot) -> 0
+area(Line(n)) -> n
+area(Box(n, sides)) -> n * sides.sum()
+
+show : Result(Word, [Empty, TooLong(Nat)]) -> Str
+show(Ok({text, rest, size})) -> "${text}/${rest.size()}/${size}"
+show(Error(Empty)) -> "empty"
+show(Error(TooLong(n))) -> "too long ${n}"
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(2)
+  limit = n % 7
+  lines = ["", "a bc def", "one two", "longest of all", "x", " y"].map(.to_utf8())
+  host.print_lines!(lines.map(|line| (
+    (found, total) = words(line, limit, [], 0)
+    found = found.join(",")
+    "${found} ${total} ${show(word(line, limit))} ${show(second(line, limit))}"
+  )))
+  # The list needs the whole results.
+  kept = lines.map(|line| either(line, limit))
+  host.println!(kept.map(show).join(" "))
+  good = lines.count(|line| word(line, limit).is_ok())
+  host.println!("${kept.count(.is_ok())} ${good}")
+  shapes = List.range(12).map(|i| shape(i, n))
+  host.print_lines!(shapes.map(|s| s is (Ok(found) then "${area(found)}" Error(Missing) then "-")))
+  areas = List.range(12).map(|i| shape(i, n) is (Ok(found) then area(found) Error(_) then 1000))
+  host.println!("${areas.sum()}")
+  host.exit!(0)
+)

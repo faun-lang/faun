@@ -3,7 +3,7 @@
 
 use crate::{
     Emitter,
-    check::{END_RECORD, RECORD},
+    check::{BYTES, END_RECORD, RECORD, TEXT, payload},
     loops::Loops,
     share::Program,
     ssa::{Args, Bin, Block, BlockId, End, Expressions, Host, Inst, Repr, Ssa, Val, narrow, wide},
@@ -43,7 +43,7 @@ fn blocks(blocks: &[Block]) -> impl Iterator<Item = (&Block, bool)> {
 struct Bodies {
     all: Ssa,
     /// Where each function ends in every array.
-    ends: Vec<[usize; 5]>,
+    ends: Vec<[usize; 6]>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +53,7 @@ struct Body<'a> {
     code: &'a [(Val, Inst)],
     operands: &'a [Val],
     literals: &'a [i64],
+    absent: &'a [(Val, Val)],
 }
 
 impl Bodies {
@@ -72,12 +73,13 @@ impl Bodies {
             all.code.len(),
             all.operands.len(),
             all.literals.len(),
+            all.absent.len(),
         ]);
         self.ends.len() - 1
     }
 
-    fn start(&self, n: usize) -> [usize; 5] {
-        n.checked_sub(1).map_or([0; 5], |n| self.ends[n])
+    fn start(&self, n: usize) -> [usize; 6] {
+        n.checked_sub(1).map_or([0; 6], |n| self.ends[n])
     }
 
     fn get(&self, n: usize) -> Body<'_> {
@@ -90,6 +92,7 @@ impl Bodies {
             code: &all.code[from[2]..to[2]],
             operands: &all.operands[from[3]..to[3]],
             literals: &all.literals[from[4]..to[4]],
+            absent: &all.absent[from[5]..to[5]],
         }
     }
 }
@@ -102,6 +105,7 @@ impl<'a> Body<'a> {
             code: &f.code,
             operands: &f.operands,
             literals: &f.literals,
+            absent: &f.absent,
         }
     }
 
@@ -111,6 +115,7 @@ impl<'a> Body<'a> {
         ssa.code.extend_from_slice(self.code);
         ssa.operands.extend_from_slice(self.operands);
         ssa.literals.extend_from_slice(self.literals);
+        ssa.absent.extend_from_slice(self.absent);
     }
 
     fn linear(&self) -> bool {
@@ -328,6 +333,7 @@ impl Functions {
 
     /// Form counted loops and drop the fallback arms of redundant checks.
     fn emit(&mut self, id: usize, body: u32, open: bool, emitter: &mut dyn Emitter) {
+        self.out.whole_results(&mut self.spare);
         let f = self.table[id];
         let mut windows = false;
         if f.recursive && !f.framed {
@@ -497,10 +503,14 @@ impl Function {
 /// change to any instruction that reads it.
 fn replaces(value: Repr, other: Repr) -> bool {
     let record = |r: Repr| matches!(r.ty(), RECORD..=END_RECORD);
+    let text = |r: Repr| matches!(r.ty(), TEXT | BYTES);
     value.ty() == other.ty()
         || record(value) && record(other)
+        || text(value) && text(other)
         || value == Repr::NUMERAL && (other.exact() || other.wraps())
         || value.wraps() && other == Repr::NAT
+        // What a result holds, after a test ruled out an error.
+        || payload(value.ty()) == Some(other.ty())
 }
 
 /// Writes one function, with others copied into it.
@@ -509,6 +519,10 @@ struct Writer {
     ssa: Ssa,
     /// Every record that this makes, in order, with its fields.
     records: Vec<(Val, Args)>,
+    /// The status of each result in parts, whose fields are in `records`.
+    statuses: Vec<(Val, Val)>,
+    /// Whether to put those results together.
+    whole: bool,
     /// What the values of the function being copied are called here.
     names: Vec<Val>,
     /// The position of the current search if all its values fit in a small natural.
@@ -534,7 +548,9 @@ impl Writer {
         ssa.code.clear();
         ssa.operands.clear();
         ssa.literals.clear();
+        ssa.absent.clear();
         self.records.clear();
+        self.statuses.clear();
         self.params = 0..0;
     }
 
@@ -551,6 +567,7 @@ impl Writer {
             self.names[p.index()] = p;
         }
         let results = self.copy(f, 0, Some(calls), None);
+        self.absent(f, 0);
         self.finish(results);
     }
 
@@ -835,6 +852,7 @@ impl Writer {
         self.convert(base, body.repr, body.arity());
         self.names.resize(base + body.repr.len(), Val::NONE);
         let results = self.copy(body, base, None, search);
+        self.absent(body, base);
         self.position = None;
         self.names.truncate(base);
         self.names.extend_from_slice(self.ssa.args(results));
@@ -886,11 +904,11 @@ impl Writer {
             }
         }
         let repr = f.repr[v.index()];
-        if let Inst::Host(Host::Concat, args) = inst
-            && let &[a, b] = self.ssa.args(args)
-            && let Some(joined) = self.ssa.rejoin(a, b)
+        if (!self.statuses.is_empty() || matches!(inst, Inst::Record(_)))
+            && let Some(value) = self.split_result(&mut inst, repr)
         {
-            inst = joined;
+            self.names[base + v.index()] = value;
+            return;
         }
         let inst = self.evaluate(inst, repr);
         // Keep newly known words for callers that read them out of a record.
@@ -1045,6 +1063,11 @@ impl Writer {
     /// arithmetic agree and neither operand nor the result needs truncation.
     fn evaluate(&mut self, inst: Inst, ty: Repr) -> Inst {
         let Inst::Binary(op, a, b) = inst else {
+            if let Inst::Host(Host::Concat, args) = inst
+                && let &[a, b] = self.ssa.args(args)
+            {
+                return self.ssa.rejoin(a, b).unwrap_or(inst);
+            }
             return self.constant_field(inst, ty).map_or(inst, Inst::Num);
         };
         if matches!(op, Bin::Ge | Bin::Lt)
