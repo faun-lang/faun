@@ -107,6 +107,7 @@ impl Code {
         if value == Val::NONE {
             return Loc::None;
         }
+        self.homes.at = value;
         let home = self.homes.loc(value);
         self.homes.release(home);
         home

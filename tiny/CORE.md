@@ -1390,10 +1390,15 @@ registers for what the loop reads from outside. An instruction can often read a 
 directly, but a result that lives in a slot takes extra copies on
 every step.
 
-A loop can also use the register where a parameter is read after the loop.
-When the body is one block and passes no old parameters back, the new
-value goes straight to that register. Walking backwards past its definition
-frees the register for the old parameter.
+The code after a loop can read a parameter of the loop, and expects it in one
+register. If the loop needs no old value of it once the next one is there, the
+next one is computed in that register, which saves a copy in each step. Between
+the last use of the old value and the next one, other values can have the register.
+
+The last free register goes only to a value that is read soon after it's
+computed, and so do the last three for floating-point numbers. Many such values
+can share a register, one after another. In long arithmetic, a value that
+kept it would send all of them to the stack.
 
 Faun calls pass the first seven words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
