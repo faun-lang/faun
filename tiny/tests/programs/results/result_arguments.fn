@@ -1,0 +1,22 @@
+unwrap : Result(Result(Nat, Str), Str) -> Nat
+unwrap(Ok(Ok(n))) -> n
+unwrap(Ok(Error(_))) -> 1
+unwrap(Error(_)) -> 0
+
+expect unwrap(Error("outer")) == 0
+
+first : ((Result(Nat, {}), Nat)) -> Nat
+first(pair) -> (
+  (Ok(n), _) | (_, n) = pair
+  n
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  a = unwrap(Ok(Ok(n)))
+  b = unwrap(Ok(Error("inner")))
+  c = unwrap(Error("outer"))
+  d = first((Ok(n), 7))
+  e = first((Error({}), 7))
+  "${a} ${b} ${c} ${d} ${e}"
+))

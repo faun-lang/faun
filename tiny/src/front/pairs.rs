@@ -156,10 +156,8 @@ impl Front<'_, '_> {
     /// that it leaves out can stay unknown.
     #[expect(clippy::option_option, reason = "the type of the error can be wrong")]
     fn only_error(&mut self, v: Value, def: DefId) -> Option<Option<Arg>> {
-        let Some(error) = self
-            .failed_with(v)
-            .filter(|_| self.definition(def).1.cases())
-        else {
+        let d = self.definition(def).1;
+        let Some(error) = self.failed_with(v).filter(|_| d.cases() && !d.concrete()) else {
             return Some(None);
         };
         self.inputs.push(v.0);
@@ -208,11 +206,12 @@ impl Front<'_, '_> {
             return Some(v);
         }
         let (file, d) = self.definition(def);
-        match file.signature(d).map(|s| s.args[i]) {
-            Some(Type::Data(t)) => {
-                let v = self.decimal(v, t.into())?;
-                let v = self.like(v, t.into())?;
-                self.typed_as(v, t.into())
+        match file.signature(d) {
+            Some(sig) if d.concrete() || matches!(sig.args[i], Type::Data(_)) => {
+                let expected = self.resolve(&sig, sig.args[i], None, &mut vec![])?;
+                let v = self.decimal(v, expected)?;
+                let v = self.like(v, expected)?;
+                self.typed_as(v, expected)
             }
             None if t == FAILED
                 && let Some(id) = self.heads[def.index()].checked_sub(1) =>
