@@ -143,11 +143,10 @@ impl<'a> Front<'a, '_> {
     pub(super) fn local(&mut self, i: usize, arg: Arg, slot: Val) -> Option<()> {
         self.separator(i)?;
         if let Arg::Data(t) = arg {
-            if self.kind() == LBrace {
+            if matches!(self.kind(), LBrace | LParen | LBracket)
+                || self.kind() == Ident && self.frame.tokens[self.frame.at + 1].kind == Kind::KwIs
+            {
                 return self.certainly((slot, t), false);
-            }
-            if self.kind() == LParen {
-                return self.pattern((slot, t));
             }
             if let Some(name) = self.take(TypeIdent) {
                 let ty = self.frame.file.scalar(name)?;
