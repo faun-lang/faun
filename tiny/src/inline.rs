@@ -112,13 +112,19 @@ impl<'a> Body<'a> {
         ssa.literals.extend_from_slice(self.literals);
     }
 
+    fn linear(&self) -> bool {
+        self.blocks.iter().enumerate().all(|(i, b)| match b.end {
+            End::Jump(to, _) => to.index() == i + 1,
+            End::Return(_) => true,
+            End::Branch(..) => false,
+        })
+    }
+
     /// A straight-line call costs no extra branches when repeated.
     /// Copying a list update into a chain of them lets
     /// all the updates after the first use the same private list.
     fn straight_line(&self, repeated: u32) -> bool {
-        self.blocks
-            .iter()
-            .all(|b| !matches!(b.end, End::Branch(..)))
+        self.linear()
             && (repeated > 0
                 || self
                     .code
@@ -618,6 +624,9 @@ impl Writer {
         let first = self.starts.len();
         let literals = narrow(self.ssa.literals.len());
         self.ssa.literals.extend_from_slice(f.literals);
+        if calls.is_none() && f.linear() {
+            return self.chain(f, base, literals);
+        }
         let mut results = Args::default();
         for (i, block) in f.blocks.iter().enumerate() {
             if i != 0 {
@@ -653,6 +662,27 @@ impl Writer {
         self.targets(first);
         self.starts.truncate(first);
         results
+    }
+
+    /// An inlined body has no back edges. Without a branch each
+    /// parameter has just one argument, as at the call itself.
+    fn chain(&mut self, f: Body<'_>, base: usize, literals: u32) -> Args {
+        for block in f.blocks {
+            self.code(f, base, literals, &f.code[block.range()], None);
+            match block.end {
+                End::Jump(to, args) => {
+                    let next = &f.blocks[to.index()];
+                    for (p, x) in next.params().zip(f.args(args)) {
+                        self.names[base + p.index()] = self.names[base + x.index()];
+                    }
+                    let first = wide(next.params.start);
+                    self.convert(base + first, &f.repr[first..], args.len());
+                }
+                End::Return(args) => return self.renamed(f, base, args),
+                End::Branch(..) => unreachable!(),
+            }
+        }
+        unreachable!()
     }
 
     /// Correct the jumps of a function whose blocks start at `starts[first..]`.
