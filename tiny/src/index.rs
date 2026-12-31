@@ -2398,12 +2398,13 @@ fn tests(pattern: Pattern, source: &str) -> bool {
 
 #[test]
 fn an_outline_gives_the_same_definitions_as_the_whole_module() {
+    let base = (0, crate::check::RECORD);
     let path = Path::new("module.fn");
     for m in standard::LIBRARIES.iter().flat_map(|l| l.modules) {
-        let mut whole = Index::new(path, m.source, m.tokens, (0, 0), &Prelude::default());
+        let mut whole = Index::new(path, m.source, m.tokens, base, &Prelude::default());
         whole.library = true;
         whole.read(m.tokens, None, vec![]).unwrap();
-        let short = Index::module(m, None, (0, 0), &Prelude::default()).unwrap();
+        let short = Index::module(m, None, base, &Prelude::default()).unwrap();
         let summary = |file: &Index<'_>| {
             let def = |d: &Def| (d.start, d.end, d.arity, d.patterns, d.signature);
             let defs: Vec<_> = file.defs.iter().map(def).collect();

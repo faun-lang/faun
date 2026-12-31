@@ -410,7 +410,8 @@ impl Program {
                         || f.ty(a) == FAILED
                 }
                 Bin::Xor if is(v, F64) => is(a, F64) && f.number(b, i64::MIN) || f.number(b, 0),
-                Bin::Xor if is(a, F64) => is(v, U64) && f.number(b, 0),
+                // Combining word constants can fold a sign change into to_bits.
+                Bin::Xor if is(a, F64) => is(v, U64) && (f.number(b, 0) || f.number(b, i64::MIN)),
                 Bin::Shl | Bin::Shr => is(a, f.ty(v)) && is(b, INDEX),
                 _ if matches!(f.ty(v), F64 | U8 | U16 | U32) => is(a, f.ty(v)) && is(b, f.ty(v)),
                 // The compiler also counts with words, from a length that a program gave it.
