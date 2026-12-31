@@ -155,9 +155,9 @@ pub(crate) fn bound(
     results: &[Results],
     globals: &mut Vec<Range>,
     stored: &Contents,
+    forwarded: &mut Vec<(Val, Val)>,
 ) -> Results {
     let mut all = parameters(f);
-    let mut returned = [Range::ANY; REGISTER_RESULTS];
     for (i, block) in f.blocks.iter().enumerate() {
         let code = &f.code[block.range()];
         let mut callee = None;
@@ -173,33 +173,43 @@ pub(crate) fn bound(
                 all[v.index()] = range;
             }
         }
-        match block.end {
-            End::Jump(to, args) if to.index() > i => {
-                let target = &f.blocks[to.index()];
-                if matches!(target.end, End::Return(_))
-                    && f.forwards(target)
-                    && let Some(call) = crate::ssa::returned_call(code, f.args(args))
-                    && matches!(code[call].1, Inst::Call(to, _) if to.index() == id)
-                {
-                    continue;
-                }
-                for (p, &v) in target.params().zip(f.args(args)) {
+        if let End::Jump(to, args) = block.end
+            && to.index() > i
+        {
+            let target = &f.blocks[to.index()];
+            let passed = target.params().zip(f.args(args).iter().copied());
+            if matches!(target.end, End::Return(_))
+                && f.forwards(target)
+                && let Some(call) = crate::ssa::returned_call(code, f.args(args))
+                && matches!(code[call].1, Inst::Call(to, _) if to.index() == id)
+            {
+                forwarded.extend(passed);
+            } else {
+                for (p, v) in passed {
                     all[p.index()] = all[p.index()].join(all[v.index()]);
                 }
             }
-            End::Return(args) => {
-                for (slot, &v) in returned.iter_mut().zip(f.args(args)) {
-                    *slot = operand(f, &all, v);
-                }
-            }
-            _ => {}
         }
     }
     if f.constant {
         globals.push(contents(f));
     }
     f.ranges = all;
-    returned.map(|r| if r == Range::NONE { Range::ANY } else { r })
+    returned(f)
+}
+
+fn returned(f: &Ssa) -> Results {
+    let End::Return(args) = f.blocks.last().unwrap().end else {
+        unreachable!("a function returns from its last block")
+    };
+    let mut results = [Range::ANY; REGISTER_RESULTS];
+    for (slot, &v) in results.iter_mut().zip(f.args(args)) {
+        let r = operand(f, &f.ranges, v);
+        if r != Range::NONE {
+            *slot = r;
+        }
+    }
+    results
 }
 
 /// A constant made only of literals, records and lists can hold any of the

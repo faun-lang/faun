@@ -257,7 +257,19 @@ impl Program {
             self.results
                 .resize(id + 1, [Range::ANY; crate::ssa::REGISTER_RESULTS]);
         }
-        self.results[id] = bound(ssa, id, &self.results, &mut self.constants, &self.contents);
+        self.results[id] = bound(
+            ssa,
+            id,
+            &self.results,
+            &mut self.constants,
+            &self.contents,
+            &mut self.moves,
+        );
+        // The recursive call has the bounds of the base cases. A count
+        // after the call would prevent a tail jump.
+        for (p, v) in self.moves.drain(..) {
+            ssa.ranges[v.index()] = ssa.ranges[p.index()];
+        }
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
             if range.small() && repr.number() {
                 *repr = repr.borrowed();

@@ -1110,12 +1110,22 @@ main!(host) -> (
     let main = &program.functions[&0];
     program.function(main).unwrap();
     let fields: Vec<_> = main
-        .code
+        .blocks
         .iter()
+        .flat_map(|b| &main.code[b.range()])
         .filter(|c| matches!(c.1, Inst::Result(_)))
         .map(|c| main.ranges[c.0.index()].small())
         .collect();
     assert_eq!(fields, [true, false, true]);
+    let walk = &program.functions[&1];
+    for block in &walk.blocks {
+        let code = &walk.code[block.range()];
+        if let End::Jump(_, args) = block.end
+            && code.iter().any(|c| matches!(c.1, Inst::Call(..)))
+        {
+            assert!(crate::ssa::returned_call(code, walk.args(args)).is_some());
+        }
+    }
 }
 
 #[test]
