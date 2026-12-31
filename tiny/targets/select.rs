@@ -71,7 +71,7 @@ impl Code {
             Inst::Store(list, at, item, i) => self.store((list, at, i), item, None),
             Inst::Replace(list, at, item, i) => {
                 self.store((list, at, i), item, None);
-                self.drop_slot(list, at, i, false);
+                self.drop_slot(list, at, i);
             }
             Inst::Call(target, args) => {
                 self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);

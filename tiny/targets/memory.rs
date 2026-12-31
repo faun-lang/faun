@@ -1,7 +1,7 @@
 //! Reference counts and allocation without a call, for the common case. What
 //! remains is after the function, like the slow paths of arithmetic, and saves
 //! every register that it changes.
-use super::{BELOW_EQUAL, Code, EQUAL, LESS, LESS_EQUAL, Loc, Mask, Memory, REGS, RESULT};
+use super::{BELOW_EQUAL, Code, EQUAL, LESS, LESS_EQUAL, Loc, Mask, Memory, REGS, RESULT, WORDS};
 use crate::runtime::{Own, SLOTS, SMALL_MAX, STRESS};
 use faun_tiny::ssa::{Host, Val, narrow, wide};
 
@@ -41,20 +41,7 @@ impl Code {
         let end = self.position();
         match op {
             Host::Hold => self.raise(value),
-            Host::Drop => {
-                let test = narrow(self.lower(value));
-                let rest = Rest::Drop {
-                    list: !self.homes.ty(v).is_record(),
-                };
-                let end = narrow(end);
-                self.dead.push(Dead {
-                    value,
-                    rest,
-                    test,
-                    end,
-                    live: self.homes.live,
-                });
-            }
+            Host::Drop => self.give_back(value, !self.homes.ty(v).is_record()),
             Host::Manage => {
                 self.manage(value);
                 return true;
@@ -66,6 +53,33 @@ impl Code {
             self.compare_words(Loc::Reg(value), Loc::Num(0));
         }
         true
+    }
+
+    fn give_back(&mut self, value: u8, list: bool) {
+        let end = narrow(self.position());
+        let test = narrow(self.lower(value));
+        self.dead.push(Dead {
+            value,
+            rest: Rest::Drop { list },
+            test,
+            end,
+            live: self.homes.live,
+        });
+    }
+
+    /// An item moved out earlier has left zero in its slot. An error is negative.
+    pub(super) fn drop_pointer(&mut self, list: Val, index: Val) {
+        let available = WORDS & !self.homes.live & self.homes.written;
+        let value = available
+            .checked_ilog2()
+            .map_or(RESULT, |r| u8::try_from(r).unwrap());
+        let end = self.position();
+        self.give_back(value, true);
+        self.jump(Some(LESS_EQUAL), end);
+        self.compare_words(Loc::Reg(value), Loc::Num(0));
+        let (at, _) = self.item(list, index, 0);
+        self.load(Loc::Reg(value), at, 8);
+        self.locate(list, index);
     }
 
     /// Release a record without the fields in `taken`, if it's in a register. Those
@@ -193,11 +207,13 @@ impl Code {
             self.copy(first, Loc::Reg(x.value));
             self.save(saved);
             let release = self.position();
-            self.jump(None, end);
-            self.free(x.value, (list || STRESS).then_some(release));
-            // A count of 1 and no kind.
-            self.jump(Some(EQUAL ^ 1), release);
-            self.compare_at(x.value, COUNT, 1, 8);
+            // Freeing an object uses the result register for its size.
+            if x.value != RESULT {
+                self.jump(None, end);
+                self.free(x.value, (list || STRESS).then_some(release));
+                self.jump(Some(EQUAL ^ 1), release);
+                self.compare_at(x.value, COUNT, 1, 8);
+            }
             self.jump(Some(LESS), end);
             self.patch(wide(x.test), self.position());
         }

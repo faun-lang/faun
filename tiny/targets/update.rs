@@ -24,12 +24,11 @@ impl Code {
             Host::SetWord => {
                 self.store((v, args[1], 0), args[2], None);
                 let items = more & 3;
-                if items != 0 {
-                    self.drop_slot(v, args[1], 0, items == 1);
-                }
-                // The call for the old item can change this register.
                 if items == 1 {
+                    self.drop_pointer(v, args[1]);
                     self.manage(to);
+                } else if items == 2 {
+                    self.drop_slot(v, args[1], 0);
                 }
                 tests[1] = self.check_bound(to, operands[1]);
             }

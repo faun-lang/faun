@@ -61,13 +61,9 @@ impl Code {
     }
 
     /// Give back a large number in a list, before another one takes its place.
-    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8, pointer: bool) {
+    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8) {
         let end = self.position();
-        let test = if pointer {
-            self.back_zero(X17, false)
-        } else {
-            self.check_integer(X17)
-        };
+        let test = self.check_integer(X17);
         let ((base, offset), _) = self.item(list, index, field);
         self.memory(LOAD, X17, base, offset);
         self.locate(list, index);

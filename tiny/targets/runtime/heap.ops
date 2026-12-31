@@ -304,12 +304,8 @@ fn mark_items(list, none, kind) {
     store32(list - 4, load32(list - 4) | kind);
 }
 
-# Give back a pointer or a large number, which has a tag, before another item takes
-# its place in a list.
 fn drop_slot(list, at, field) {
-    item = load(list + 8 + (at + field) * 8);
-    if item >> 60 { return drop_number(item); }
-    return drop(item);
+    return drop_number(load(list + 8 + (at + field) * 8));
 }
 
 fn drop_item(item, mode) {

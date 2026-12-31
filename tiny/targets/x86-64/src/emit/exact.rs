@@ -33,18 +33,11 @@ impl Code {
         test
     }
 
-    /// Give back a pointer or a large number in a list, before another item takes its
-    /// place.
-    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8, pointer: bool) {
+    /// Give back a large number in a list before another takes its place.
+    pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8) {
         let end = self.out.position();
         let (at, _) = self.item(list, index, field);
-        let test = if pointer {
-            let test = self.back(Some(NOT_ZERO));
-            self.group(7, at, 0);
-            test
-        } else {
-            self.check_at(at)
-        };
+        let test = self.check_at(at);
         self.locate(list, index);
         let operands = [self.homes.loc(list), self.homes.loc(index), Loc::None];
         self.leave_with(
