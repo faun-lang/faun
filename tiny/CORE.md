@@ -899,7 +899,7 @@ to it hasn't been written yet.
 
 A parameter stays whole if an instruction needs the record, such as a call or
 a list that stores it. A function can take just the fields that it reads,
-usually up to six parameters in all.
+usually up to seven parameters in all.
 A recursive call passing a fresh record can use stack slots for the extra fields.
 It can then reuse those slots on every step. If the base case returns the original
 record, the compiler can still pass its fields. It checks that the function reads

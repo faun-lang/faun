@@ -5,12 +5,10 @@
 //! gets a record after the call, which `prune` leaves out if nothing reads it.
 use super::{Body, Writer, replaces, results_after};
 use crate::check::{BOOL, END_RECORD, INT, RECORD, Ty};
-use crate::ssa::{Args, Block, End, FunId, Inst, Repr, Val, narrow, wide};
+use crate::ssa::{Args, Block, End, FunId, Inst, REGISTER_ARGUMENTS, Repr, Val, narrow, wide};
 
 /// The most results a function can have.
 const RESULTS: usize = 4;
-/// The usual number of parameters in registers.
-const PARAMS: usize = 6;
 
 fn record(f: Body<'_>, v: Val) -> bool {
     matches!(f.repr[v.index()].ty(), RECORD..=END_RECORD)
@@ -300,7 +298,7 @@ impl Shapes {
         let values = &mut self.values[..arity];
         // A recursive step can reuse its caller's argument slots. Passing
         // rebuilt fields there avoids allocating their record on each step.
-        if count > PARAMS && self.rebuilt.is_empty() {
+        if count > REGISTER_ARGUMENTS && self.rebuilt.is_empty() {
             values.fill(Shape::Whole);
         }
         // Only sink an allocation if the recursive call takes fields.

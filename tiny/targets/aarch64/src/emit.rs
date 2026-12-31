@@ -12,6 +12,7 @@ use crate::encode::{
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{Callee, Helper, Own as Exact};
+pub(super) use faun_tiny::ssa::REGISTER_ARGUMENTS as ARGS;
 use faun_tiny::ssa::{Constants, Host, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. Helpers keep the last ones, which
@@ -19,7 +20,6 @@ use faun_tiny::ssa::{Constants, Host, Val, fits, narrow, wide};
 pub(super) const REGS: [u8; 24] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27,
 ];
-pub(super) const ARGS: usize = 7;
 pub(super) type Mask = u64;
 type Memory = (u8, i32);
 /// What the emitter writes and measures positions in.

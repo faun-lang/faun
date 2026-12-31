@@ -12,7 +12,7 @@ mod x86;
 
 use crate::elf::{HEADERS, headers};
 use crate::runtime::{Callee, Helper, Own as Exact};
-use faun_tiny::ssa::{Bin, Constants, Host, Val, fits, narrow, wide};
+use faun_tiny::ssa::{Bin, Constants, Host, REGISTER_ARGUMENTS as ARGS, Val, fits, narrow, wide};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
@@ -22,7 +22,6 @@ use x86::{
 
 // Helpers take up to five arguments in the same registers.
 const REGS: [u8; 11] = [6, 2, 1, 8, 9, 7, 10, 11, 3, 12, 13];
-const ARGS: usize = 7;
 const HEAP: u8 = R15;
 pub(super) type Mask = u32;
 type Memory = Rm;

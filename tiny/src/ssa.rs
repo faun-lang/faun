@@ -9,6 +9,9 @@ use crate::check::{
 };
 use std::ops::{Add, Range};
 
+/// How many words a Faun call passes in registers on both targets.
+pub const REGISTER_ARGUMENTS: usize = 7;
+
 macro_rules! index {
     ($(#[$doc:meta] $name:ident)*) => {$(
         #[$doc]
