@@ -218,10 +218,6 @@ impl<'a> Front<'a, '_> {
             };
             return Some(self.ssa.host(routine, &[a.0, b.0], BOOL));
         }
-        // A derived equality reads both sets of fields with one layout.
-        if types.into_iter().any(|t| matches!(t, RECORD..=END_RECORD)) {
-            self.types.unify(a.1, b.1)?;
-        }
         let (v, t) = self.call_derived(Derived::Equals, a, b)?;
         self.types.unify(t, BOOL)?;
         Some(v)
@@ -248,10 +244,16 @@ impl<'a> Front<'a, '_> {
     }
 
     fn call_derived(&mut self, derived: Derived, a: Value, b: Value) -> Option<Value> {
-        if derived == Derived::Equals
-            && let Some(own) = self.own(a.1, derived)
-        {
-            return self.invoke_values(own, &[a, b]);
+        if derived == Derived::Equals {
+            // Derived equality reads both operands with the same layout.
+            if matches!(self.types.layout(a.1), RECORD..=END_RECORD)
+                || matches!(self.types.layout(b.1), RECORD..=END_RECORD)
+            {
+                self.types.unify(a.1, b.1)?;
+            }
+            if let Some(own) = self.own(a.1, derived) {
+                return self.invoke_values(own, &[a, b]);
+            }
         }
         if derived != Derived::HashInto
             && let Some(own) = self.own(a.1, Derived::Compare)
@@ -266,9 +268,12 @@ impl<'a> Front<'a, '_> {
             let equal = self.ssa.int(EQUAL);
             return Some((self.ssa.binary(Bin::Eq, code, equal, BOOL), BOOL));
         }
-        if derived == Derived::Equals {
+        // Packed library modules can omit the methods of a type.
+        if derived == Derived::Equals && !self.frame.file.in_library() {
             let template = self.types.template(a.1);
-            if self.declared_type(template).is_some_and(|m| !m.equality) {
+            if self.declared_type(template).is_some_and(|m| !m.equality)
+                && !self.home(template)?.in_library()
+            {
                 return self.types.fail("this type has no equals method");
             }
         }
