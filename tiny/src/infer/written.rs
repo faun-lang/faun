@@ -444,7 +444,18 @@ impl<'a> Writer<'_, 'a> {
                     self.arguments(&infer.terms[args], errors)?;
                 }
             }
-            Term::Apply(Head::Tuple, members) => self.arguments(&infer.terms[members], false)?,
+            Term::Apply(Head::Tuple, members) => {
+                // A tuple needs the layout of each member. If only the receiver
+                // of a method decides it, specialize the body at each call.
+                let unknown = |&item| {
+                    infer.terms.variable(item).is_some()
+                        && !self.variables.contains(&infer.terms.find(item))
+                };
+                if self.decided && !self.message && infer.terms[members].iter().any(unknown) {
+                    return None;
+                }
+                self.arguments(&infer.terms[members], false)?;
+            }
             Term::Apply(Head::Function, types) => {
                 self.text.push('(');
                 self.function(types)?;

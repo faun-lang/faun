@@ -1,0 +1,11 @@
+Count : [Count].(
+  empty : Count -> Nat
+  empty(_) -> 0
+)
+Label : [Label].(
+  empty : Label -> Str
+  empty(_) -> "none"
+)
+
+pair(x) -> (x.empty(), x.empty())
+main!(host) -> host.run!(|_| "${pair(Count)} ${pair(Label)}")
