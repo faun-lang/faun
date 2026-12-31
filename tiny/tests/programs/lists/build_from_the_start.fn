@@ -51,6 +51,13 @@ counts([_, *rest]) -> (
   [after.size() + 1, *after]
 )
 
+twice : List(Nat) -> List(Nat)
+twice([]) -> [1]
+twice([_, *rest]) -> (
+  after = twice(rest)
+  [*after, *after]
+)
+
 # Most of the list stays where it is.
 insert : (List(Nat), Nat) -> List(Nat)
 insert([], x) -> [x]
@@ -77,7 +84,7 @@ main!(host) -> host.run!(|{args}| (
     "${names(small)} ${names(xs).size()}",
     "${rows(n.min(4), [9])}",
     "${pairs(small, 2.pow(70))} ${pairs(small, 3)}",
-    "${counts(small)}",
+    "${counts(small)} ${twice(small).size()}",
     "${insert(kept, 1)} ${insert(kept, 5)} ${insert(kept, 7)} ${kept}",
     "${sum(xs.keep(300).fold([], insert))}",
     "${floats(n.min(5), 3.0)}",

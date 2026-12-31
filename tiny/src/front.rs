@@ -940,19 +940,15 @@ impl<'a, 's> Front<'a, 's> {
         let next = |this: &Self| FunId::new(this.instances.len());
         let mut callers = vec![];
         let mut body = id;
-        if self.ssa.suffixes {
-            let to = next(self);
-            if let Some(caller) = self.ssa.walk(FunId::new(id), to, &mut self.types) {
-                callers.push((body, caller));
-                body = self.copied(id);
-            }
+        let to = next(self);
+        if let Some(caller) = self.ssa.walk(FunId::new(id), to, &mut self.types) {
+            callers.push((body, caller));
+            body = self.copied(id);
         }
-        if self.ssa.fronts {
-            let to = next(self);
-            if let Some(caller) = self.ssa.collect(FunId::new(body), to, &mut self.types) {
-                callers.push((body, caller));
-                body = self.copied(id);
-            }
+        let to = next(self);
+        if let Some(caller) = self.ssa.collect(FunId::new(body), to, &mut self.types) {
+            callers.push((body, caller));
+            body = self.copied(id);
         }
         while let Some((id, caller)) = callers.pop() {
             self.emit(body);
@@ -1001,7 +997,7 @@ impl<'a, 's> Front<'a, 's> {
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }
-        if (self.ssa.suffixes || self.ssa.fronts) && self.emitter.is_some() {
+        if self.ssa.splits && self.emitter.is_some() {
             self.split(id);
         }
         self.emit(id);

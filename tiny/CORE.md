@@ -1071,6 +1071,21 @@ second result goes straight to the caller. A call whose result is also used
 elsewhere keeps its place. In `Node(right.mirror(), x, left.mirror())` only the
 last call can move.
 
+### Building a list from its start
+
+In `double([x, *rest]) -> [x * 2, *double(rest)]` nothing can go in the list
+until the recursive call returns. The compiler moves the body to [a second
+function](src/builder/collect.rs) that also takes the items so far. It appends
+`x * 2` and then calls itself, so the call becomes a jump. `double` now only
+passes an empty list to it. A long list no longer needs a stack frame for each
+item, and items go at the end of a list with room to grow.
+
+An arm can add several items or a whole list, or return the recursive result as
+it is. An arm without a recursive call returns the items so far, followed by its
+own list. If there are none so far, it returns its own list without a copy.
+The call stays where it is if something else reads its result, or if other calls
+come after it.
+
 ### Releasing storage
 
 A list points at its length and a record at its pointer bitmap. The word

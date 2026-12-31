@@ -173,8 +173,7 @@ impl Builder {
             args.resize(args.len() + count, caller.int(0));
         }
         args.extend(list.map(|t| caller.literal([], t)));
-        let last = self.ssa.blocks.last().map(|b| b.end);
-        let Some(End::Return(results)) = last else {
+        let Some(&End::Return(results)) = self.ssa.blocks.last().map(|b| &b.end) else {
             unreachable!("a function returns from its last block")
         };
         let results = self.ssa.args(results).iter().map(|&v| self.ty(v));

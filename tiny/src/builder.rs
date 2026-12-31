@@ -40,10 +40,8 @@ pub(crate) struct Builder {
     arithmetic: u64,
     /// Loops around the current block.
     pub(crate) loops: u32,
-    /// Whether a pattern names the end of a list.
-    pub(crate) suffixes: bool,
-    /// Whether something puts an item before a list.
-    pub(crate) fronts: bool,
+    /// Whether a pattern names the end of a list or something puts an item before one.
+    pub(crate) splits: bool,
     /// A partial line in this function may still need to be flushed.
     pub(crate) printing: bool,
 }
@@ -126,8 +124,7 @@ impl Builder {
         self.needed = 0;
         self.arithmetic = 0;
         self.loops = 0;
-        self.suffixes = false;
-        self.fronts = false;
+        self.splits = false;
         self.printing = false;
         self.start();
     }
@@ -404,7 +401,7 @@ impl Builder {
         {
             return self.bind(inst, ty);
         }
-        self.fronts |= routine == Host::Cons;
+        self.splits |= routine == Host::Cons;
         self.ssa.framed |= matches!(routine, Host::Frame | Host::Enter | Host::Leave);
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
@@ -424,7 +421,7 @@ impl Builder {
 
     /// The items of a list after the first `count`, which is at least 1.
     pub(crate) fn suffix(&mut self, list: Val, count: Val, ty: Ty) -> Val {
-        self.suffixes = true;
+        self.splits = true;
         self.host(Host::Suffix, &[list, count], ty)
     }
     /// A traversal can use a part directly. Another use may still need a copy.

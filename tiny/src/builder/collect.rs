@@ -45,8 +45,7 @@ impl Builder {
         let exits = self.exits(this)?;
         let ty = self.ty(exits[0].result);
         let arity = self.ssa.arity();
-        let mut caller = self.caller(collector, 0, Some(ty));
-        caller.suffixes = false;
+        let caller = self.caller(collector, 0, Some(ty));
         let values = self.ssa.repr.len();
         let list = self.value(ty);
         let mut exits = exits.into_iter().peekable();
@@ -124,17 +123,7 @@ impl Builder {
             if v == next {
                 let next = match inst {
                     Inst::Call(to, _) if to == this => {
-                        // The other instructions now run before the call.
-                        let ready = code[at + 1..].iter().all(|&(v, inst)| {
-                            let mut free = true;
-                            let mut read = |x| free &= !made.contains(&x);
-                            if let Inst::Store(_, _, x, _) = inst {
-                                read(x);
-                            } else if !made.contains(&v) {
-                                inst.inputs(&self.ssa.operands, read);
-                            }
-                            free
-                        });
+                        let ready = self.apart(&code[at + 1..], &made, &front);
                         return ready.then_some(Source { made, front });
                     }
                     Inst::Host(Host::Cons, args) => {
@@ -142,35 +131,49 @@ impl Builder {
                         self.ssa.args(args)[0]
                     }
                     Inst::Host(Host::Concat, args) => {
-                        let &[list, rest] = self.ssa.args(args) else {
-                            return None;
-                        };
-                        front.push(Front::List(list));
-                        rest
+                        let args = self.ssa.args(args);
+                        front.push(Front::List(args[0]));
+                        args[1]
                     }
                     _ => return None,
                 };
                 made.push(next);
                 continue;
             }
-            let moves = match inst {
-                Inst::Store(list, ..) => made.contains(&list),
+            let moves = matches!(
+                inst,
                 Inst::Num(_)
-                | Inst::Binary(..)
-                | Inst::Length(_)
-                | Inst::Read(..)
-                | Inst::Field(..)
-                | Inst::Record(_)
-                | Inst::Literal(..)
-                | Inst::Numeral(..)
-                | Inst::Global(_) => true,
-                _ => false,
-            };
-            if !moves {
+                    | Inst::Binary(..)
+                    | Inst::Length(_)
+                    | Inst::Read(..)
+                    | Inst::Field(..)
+                    | Inst::Record(_)
+                    | Inst::Literal(..)
+                    | Inst::Numeral(..)
+                    | Inst::Global(_)
+            );
+            if !moves && !matches!(inst, Inst::Store(list, ..) if made.contains(&list)) {
                 return None;
             }
         }
         None
+    }
+
+    /// Whether the code after a call can run before it. Only the lists in `made`
+    /// can depend on the call.
+    fn apart(&self, code: &[(Val, Inst)], made: &[Val], front: &[Front]) -> bool {
+        let used = |f: &Front| matches!(f, Front::List(v) if made.contains(v));
+        !front.iter().any(used)
+            && code.iter().all(|&(v, inst)| {
+                let mut free = true;
+                let mut read = |x| free &= !made.contains(&x);
+                if let Inst::Store(_, _, x, _) = inst {
+                    read(x);
+                } else if !made.contains(&v) {
+                    inst.inputs(&self.ssa.operands, read);
+                }
+                free
+            })
     }
 
     /// The result of a block, after the items in `list`.
@@ -212,7 +215,9 @@ impl Builder {
             }
         }
         let call = source.made.last();
-        let at = code.clone().find(|&at| Some(&self.ssa.code[at].0) == call);
+        let at = code
+            .into_iter()
+            .find(|&at| Some(&self.ssa.code[at].0) == call);
         let (_, Inst::Call(_, args)) = self.ssa.code[at.unwrap()] else {
             unreachable!()
         };
