@@ -113,7 +113,7 @@ impl Lengths {
                         blocks.nth(1);
                     }
                 }
-                _ => {}
+                End::Return(_) => {}
             }
         }
     }
