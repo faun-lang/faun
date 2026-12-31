@@ -29,7 +29,7 @@ pub(super) struct Package<'a> {
     /// The first file of the package that each file is in.
     packages: Vec<usize>,
     /// The first file of a package, and the name and path of each package it uses.
-    uses: Vec<(usize, String, String)>,
+    uses: Vec<(usize, String, Option<PathBuf>)>,
     exports: Vec<(usize, Export)>,
     /// What each file imports from the library, and the module if the prelude
     /// doesn't have it.
@@ -95,6 +95,20 @@ fn same_file(a: &Path, b: &Path) -> bool {
         || a.file_name() == b.file_name()
             && (leaves(a) || leaves(b))
             && matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// A module named `a.b` lives in a/b.fn or a/b/b.fn, relative to
+/// the package root even when a file in a subdirectory imports it.
+fn module_file(mut base: PathBuf) -> Result<Option<PathBuf>> {
+    let mut nested = base.join(base.file_name().ok_or("missing module name")?);
+    base.add_extension("fn");
+    nested.add_extension("fn");
+    match (base.is_file(), nested.is_file()) {
+        (true, false) => Ok(Some(base)),
+        (false, true) => Ok(Some(nested)),
+        (false, false) => Ok(None),
+        (true, true) => Err(format!("ambiguous module {}", base.display()).into()),
+    }
 }
 
 pub(super) fn source(path: &Path, text: &str) -> Source {
@@ -467,13 +481,14 @@ impl<'a> Package<'a> {
                 let path = decoded(text, &tree[dep.path])
                     .ok_or_else(|| error(dep.span, "invalid dependency path"))?;
                 crate::index::dependency(&path).map_err(|message| error(dep.span, message))?;
-                if !path.contains("://")
-                    && !self.paths[id]
-                        .with_file_name(format!("{path}.fn"))
-                        .is_file()
-                {
-                    return Err(error(dep.span, "missing dependency"));
-                }
+                let path = if path.contains("://") {
+                    None
+                } else {
+                    Some(
+                        module_file(self.paths[id].with_file_name(path))?
+                            .ok_or_else(|| error(dep.span, "missing dependency"))?,
+                    )
+                };
                 self.uses.push((id, name.to_owned(), path));
             }
         }
@@ -542,36 +557,34 @@ impl<'a> Package<'a> {
         if library {
             return self.link_library(id, text, &path[1..], names);
         }
-        let &[name] = path else {
-            return Err("expected a sibling import".into());
-        };
-        let from = self.sibling(id, name.text(text))?;
+        let name = path[0];
+        let from = self.sibling(id, path, text)?;
         self.imports
             .extend(names.iter().map(|&e| (id, from, name, e)));
         Ok(())
     }
 
-    /// The file that `name` means in the file `id`: a file beside it, or the first
-    /// file of a package that its own package uses.
-    fn sibling(&mut self, id: usize, name: &str) -> Result<usize> {
+    fn sibling(&mut self, id: usize, parts: &[Name], text: &str) -> Result<usize> {
         let package = self.packages[id];
+        let name = parts[0].text(text);
         let other = self.uses.iter().find(|u| u.0 == package && u.1 == name);
-        let file = format!("{name}.fn");
-        let direct = self.paths[id].with_file_name(&file);
-        let nested = self.paths[id].with_file_name(name).join(&file);
-        let sibling = || direct != self.paths[id] && direct.is_file();
-        let path = if nested.is_file() {
-            if other.is_some() || sibling() {
+        let mut base = self.paths[package].with_file_name(name);
+        base.extend(parts[1..].iter().map(|n| n.text(text)));
+        let local = module_file(base)?;
+        let path = if let Some((_, _, dep)) = other {
+            let dep = dep.as_ref().ok_or("missing dependency")?;
+            if parts.len() != 1 {
+                return Err("expected a package import".into());
+            }
+            if let Some(p) = local
+                && p != self.paths[id]
+                && !same_file(&p, dep)
+            {
                 return Err(format!("ambiguous module {name}").into());
             }
-            nested
-        } else if let Some((_, _, dep)) = other {
-            if sibling() {
-                return Err(format!("ambiguous module {name}").into());
-            }
-            self.paths[package].with_file_name(format!("{dep}.fn"))
+            dep.clone()
         } else {
-            direct
+            local.ok_or_else(|| format!("missing module {name}"))?
         };
         let package = other.is_none().then_some(package);
         let paths = &mut self.paths;
@@ -593,7 +606,11 @@ impl<'a> Package<'a> {
         path: &[Name],
         names: &[Exposure],
     ) -> Result<()> {
-        let path = path.first().map_or("", |name| name.text(source));
+        let path = match path {
+            [] => "",
+            [name] => name.text(source),
+            _ => return Err("unknown library module".into()),
+        };
         for &item in names {
             let name = item.exported.text(source);
             let exported = EXPORTS.iter().find(|e| (e.0, e.1) == (path, name));

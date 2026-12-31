@@ -1,0 +1,11 @@
+import math {square}
+
+export {Shape.*, unit_square}
+
+Shape : [Square(Nat)].(
+  area : Shape -> Nat
+  area(Square(side)) -> square(side)
+)
+
+unit_square : Shape
+unit_square = Square(1)

@@ -1,0 +1,3 @@
+import geometry.shapes {Shape.*, unit_square: unit}
+
+main!(host) -> host.run!(|_| "${unit.area()} ${Square(3).area()}")
