@@ -21,10 +21,10 @@ impl Homes {
 }
 
 impl Code {
-    // A small constant, a general register or a slot. Others go through r14.
+    // A general register, a slot or a constant. XMM values go through r14.
     const fn operand(loc: Loc) -> Loc {
         match loc {
-            Loc::Wide(_) | Loc::Double(_) => Loc::Reg(R14),
+            Loc::Double(_) => Loc::Reg(R14),
             loc => loc,
         }
     }
@@ -35,8 +35,9 @@ impl Code {
         let equal = self.back(Some(EQUAL));
         let operands = [a, b].map(|v| self.homes.loc(v));
         let [x, y] = operands;
-        self.sse(0x66, 0x2e, Self::double(x, 0), Rm::Reg(Self::double(y, 1)));
-        self.copy(Loc::Double(Self::double(y, 1)), y);
+        let right = Self::double_source(y);
+        self.sse(0x66, 0x2e, Self::double(x, 0), self.rm(right));
+        self.copy(right, y);
         self.copy(Loc::Double(Self::double(x, 0)), x);
         self.leave_fast(Host::CompareF64, operands, Loc::None, end, [equal]);
     }
@@ -49,14 +50,15 @@ impl Code {
     pub(super) fn compare_words(&mut self, a: Loc, b: Loc) {
         let right = Self::operand(b);
         let left = match (a, right) {
-            (Loc::Reg(_), _) | (Loc::Slot(_), Loc::Num(_)) => a,
+            (Loc::Reg(_), _) | (Loc::Slot(_), Loc::Num(_) | Loc::Reg(_)) => a,
             _ => Loc::Reg(RAX),
         };
         match (left, right) {
             (Loc::Reg(r), Loc::Num(0)) => self.op(0x85, r, Rm::Reg(r)),
             (_, Loc::Num(n)) => self.group(7, self.rm(left), n),
             (Loc::Reg(r), _) => self.op(0x3b, r, self.rm(right)),
-            _ => unreachable!("only a constant is compared with a slot"),
+            (Loc::Slot(_), Loc::Reg(r)) => self.op(0x39, r, self.rm(left)),
+            _ => unreachable!("an operand must be a register or a constant"),
         }
         self.copy(left, a);
         self.copy(right, b);
@@ -203,10 +205,10 @@ impl Code {
         }
         let right = Self::operand(b);
         match (op, a, right) {
-            (Bin::Mul, Loc::Reg(left), Loc::Num(n)) => {
+            (Bin::Mul, Loc::Reg(_) | Loc::Slot(_), Loc::Num(n)) => {
                 self.immediate(n);
                 let opcode = if i8::try_from(n).is_ok() { 0x6b } else { 0x69 };
-                return self.sized(rex, opcode, r, Rm::Reg(left));
+                return self.sized(rex, opcode, r, self.rm(a));
             }
             (Bin::Add, Loc::Reg(left), Loc::Num(n)) if left != r => {
                 return self.sized(rex, LEA, r, Rm::Mem(left, n));
