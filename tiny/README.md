@@ -89,19 +89,35 @@ python3 tiny/fuzz.py target/release/faun target/release/tiny-core --target aarch
 
 ## Comparing two versions
 
-Build the old version, copy its `tiny-core` somewhere, then build the new one
-with the same flags. With a checkout of
-[faun-lang/benchmarks](https://github.com/faun-lang/benchmarks) beside this
-repository, compare the build time, run time and memory of its programs:
+Run `just tiny-core` at the old revision and save `target/tiny/tiny-core`
+as `old/tiny-core`. Run the same recipe at the new revision. On Linux it
+links the compiler statically with musl. Startup time matters because
+[bench.py](bench.py) starts a fresh process for each build.
+
+With [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks)
+beside this repository, compare build time, run time and memory.
 
 ```sh
-python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --baseline old/tiny-core
+python3 tiny/bench.py programs target/tiny/tiny-core ../benchmarks --baseline old/tiny-core
 ```
 
-`scale` compares the build time of large generated programs:
+On Linux, Cachegrind can count the instructions for each half of the
+comparison. The first `I refs` count below includes compiler startup.
+The second counts the program at the check size in `lru/program.toml`.
+Use a fresh directory for each compiler. Replacing an existing executable
+also costs instructions to check that the output path is safe.
 
 ```sh
-python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core
+work=$(mktemp -d)
+valgrind --tool=cachegrind --cachegrind-out-file="$work/build" \
+    target/tiny/tiny-core build ../benchmarks/programs/lru/main.fn -o "$work/lru"
+valgrind --tool=cachegrind --cachegrind-out-file="$work/run" "$work/lru" 100000
+```
+
+Use `scale` to compare build times for large generated programs.
+
+```sh
+python3 tiny/bench.py scale target/tiny/tiny-core --baseline old/tiny-core
 ```
 
 Put the results in the pull request.
