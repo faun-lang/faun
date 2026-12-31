@@ -1141,12 +1141,12 @@ items even if it needs a larger allocation. When the items are pointers,
 only the ones copied from `ys` need new claims. A shared `xs` needs a
 copy and new claims for its items too.
 
-A declared record of up to six numbers or `Bool`s takes a word per field, side
+A declared record of up to seven numbers or `Bool`s takes a word per field, side
 by side. `Read` and `Store` then access one field, so reading an item doesn't
 allocate, and `update` writes only the fields that change. The record needs an
 allocation only where something asks for its address, such as a call that can't
-take its fields. Larger records keep a pointer, because rebuilding them for each
-call takes longer than following it.
+take its fields. A call passes up to seven words in registers. Larger records keep
+a pointer, because rebuilding them for each call takes longer than following it.
 
 In
 
@@ -1155,7 +1155,8 @@ Body = {position: Vec3, velocity: Vec3, mass: F64}
 ```
 
 each `Vec3` is a declared record that a list could hold side by side. So a `Body` has
-the seven numbers in it and no pointers. Reading `body.velocity` reads three
+the seven numbers in it and no pointers, and a list can hold those side by side too.
+Reading `body.velocity` reads three
 fields and gives a record that needs no allocation of its own unless something
 asks for its address. [`member`](src/front/records.rs) finds where each field
 starts. A record keeps pointers to its small records if it would need more than

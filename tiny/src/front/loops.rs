@@ -42,11 +42,10 @@ impl<'a> Front<'a, '_> {
         self.types.width(t)
     }
 
-    /// The types of a record's fields.
+    /// The types of the words of a record without pointers.
     fn field_types(&mut self, t: Ty) -> Option<impl Iterator<Item = Ty> + use<'a>> {
         let layout = self.types.layout(t);
-        let fields = self.fields(layout)?.iter();
-        Some(fields.map(|f| f.1))
+        self.flat_record(layout)
     }
 
     /// Read an item of a known type.
@@ -1008,8 +1007,8 @@ impl Front<'_, '_> {
             return Some(fields);
         }
         self.types.unify(whole.1, t)?;
-        let fields = self.flat_record(whole.1)?.iter().enumerate();
-        let fields = fields.map(|(i, &(_, ty))| (self.ssa.field(v, i, ty), ty));
+        let fields = self.flat_record(whole.1)?.enumerate();
+        let fields = fields.map(|(i, ty)| (self.ssa.field(v, i, ty), ty));
         Some(fields.collect())
     }
 

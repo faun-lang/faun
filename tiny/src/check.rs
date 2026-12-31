@@ -231,7 +231,11 @@ impl Types {
                 .and_then(|i| self.nested.get(wide(i)))
                 .is_some_and(|&n| n)
     }
-    /// How many fields the items of a list have, if it has no pointers to them.
+    /// How many words a field with this type takes, if it holds a record.
+    pub(super) fn inner(&self, field: Ty) -> Option<u8> {
+        self.width(field).filter(|_| !self.nested(field))
+    }
+    /// How many words the items of a list have, if it has no pointers to them.
     pub(super) fn width(&self, item: Ty) -> Option<u8> {
         let width = self.widths.get(wide(item.checked_sub(RECORD)?));
         width.copied().filter(|&n| n != 0)
