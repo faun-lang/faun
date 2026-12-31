@@ -927,9 +927,9 @@ impl<'a> Index<'a> {
         match args {
             [] if !nested && !self.errors.is_empty() => self.error_set(tree, id),
             &[_, errors] if name.text(self.source) == ty::RESULT => self.error_set(tree, errors),
-            &[item] if !nested && name.text(self.source) == ty::LIST => {
-                self.errors_in(tree, item, true)
-            }
+            &[item] if !nested && name.text(self.source) == ty::LIST => self
+                .error_set(tree, item)
+                .or_else(|| self.errors_in(tree, item, true)),
             _ => None,
         }
     }

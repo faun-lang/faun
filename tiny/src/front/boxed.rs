@@ -112,6 +112,12 @@ impl<'a> Front<'a, '_> {
 
     /// The value of an item that `stored` made.
     pub(super) fn loaded(&mut self, value: Value) -> Option<Value> {
+        if self.is_union(value.1) {
+            self.set_errors(
+                value.0,
+                self.lists.get(&value.0).and_then(|f| f.inner.get()),
+            );
+        }
         if self.width(value.1) == Some(1) {
             return self.members_of(value)?.first().copied();
         }
