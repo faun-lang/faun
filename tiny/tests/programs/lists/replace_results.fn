@@ -1,0 +1,12 @@
+sum : List(Result(List(Nat), [Missing])) -> Nat
+sum(rows) -> rows.fold(0, |total, row| total + row.ok_or([10]).sum())
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  large = 4611686018427387904 + n
+  rows = [Error(Missing), Ok([large, n]), Error(Missing), Ok([n])]
+  a = rows.set(0, Ok([7, n]))
+  b = a.set(1, Error(Missing)).set(2, Ok([n, large])).set(3, Error(Missing))
+  c = b.set(1, Ok([9]))
+  "${sum(rows)} ${sum(b)} ${sum(c)}"
+))
