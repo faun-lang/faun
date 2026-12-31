@@ -183,12 +183,7 @@ impl Code {
             _ => 0,
         };
         // The slow path needs both operands, so leave them alone until the end.
-        let out = self.output(result);
-        let reg = if [a, b].contains(&Loc::Reg(out)) {
-            RAX
-        } else {
-            out
-        };
+        let reg = self.apart(result, a, b);
         self.give(result, reg);
         let end = self.out.position();
         let tests = match op {
@@ -197,12 +192,51 @@ impl Code {
                 self.word(QUAD, op, a, b, reg);
                 [self.check_inputs(left, right), 0]
             }
+            Bin::Min | Bin::Max => {
+                let tests = if self.homes.ty(result) == Repr::NAT {
+                    [self.check_inputs(left, right), 0]
+                } else {
+                    [left, right].map(|v| self.check_large(v))
+                };
+                self.extreme(op, left, right, reg);
+                tests
+            }
             _ => self.small_arithmetic(op, left, right, result, reg),
         };
         let [first, second] = tests;
         let [third, last] = self.check_taken(op, left, right, result);
         let tests = [first, second, third, last];
         self.leave_fast(routine, [a, b], Loc::Reg(reg), end, tests);
+    }
+
+    /// The register for a result that can't replace an operand yet.
+    pub(super) fn apart(&self, result: Val, a: Loc, b: Loc) -> u8 {
+        let out = self.output(result);
+        if [a, b].contains(&Loc::Reg(out)) {
+            RAX
+        } else {
+            out
+        }
+    }
+
+    /// Copy the smaller or larger operand to `r` without a jump.
+    pub(super) fn extreme(&mut self, op: Bin, a: Val, b: Val, r: u8) {
+        let less = if op == Bin::Min { Bin::Lt } else { Bin::Gt };
+        let cc = self.better(less, a, b);
+        // Start with a constant, which a conditional move can't copy.
+        let [mut from, mut other] = [a, b].map(|v| self.homes.loc(v));
+        if !matches!(from, Loc::Num(_) | Loc::Wide(_)) {
+            (from, other) = (other, from);
+        }
+        let to = match other {
+            Loc::Num(_) | Loc::Wide(_) => Loc::Reg(R14),
+            _ => other,
+        };
+        self.op(0x0f40 | u16::from(cc), r, self.rm(to));
+        self.compare_words(to, Loc::Reg(r));
+        self.copy(Loc::Reg(r), from);
+        self.queue(to, other);
+        self.shuffle();
     }
 
     // A bitwise operation can hide a pointer tag. Test the inputs first.

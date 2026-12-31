@@ -800,7 +800,7 @@ impl Parser<'_> {
             ),
             (
                 "Own",
-                "add sub nat_sub mul mul_index div rem div_rem and or xor shl shr compare word nat double hold_number drop_number pin_number mark_field mark_items drop_slot release start watch overflow",
+                "add sub nat_sub mul mul_index div rem div_rem and or xor shl shr min max compare word nat double hold_number drop_number pin_number mark_field mark_items drop_slot release start watch overflow",
             ),
         ] {
             if kind == "Host" {

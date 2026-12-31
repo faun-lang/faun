@@ -128,6 +128,8 @@ impl Range {
                 Self::new(if a.min.min(b.min) < 0 { -end } else { 0 }, end - 1)
             }
             Bin::To => a,
+            Bin::Min => Self::new(a.min.min(b.min), a.max.min(b.max)),
+            Bin::Max => Self::new(a.min.max(b.min), a.max.max(b.max)),
             _ => Self::ANY,
         };
         let r = Self::new(r.min.max(least), r.max.max(least));
@@ -367,13 +369,15 @@ fn apply(op: Bin, x: i64, y: i64) -> i128 {
         Bin::Or => p | q,
         Bin::Xor => p ^ q,
         Bin::Shl => p << y,
+        Bin::Min => p.min(q),
+        Bin::Max => p.max(q),
         _ => p >> y,
     }
 }
 
 #[test]
 fn ranges_hold() {
-    use Bin::{Add, And, Div, Mul, Or, Rem, Shl, Shr, Sub, Xor};
+    use Bin::{Add, And, Div, Max, Min, Mul, Or, Rem, Shl, Shr, Sub, Xor};
     let edges = [0, 1, 2, 7, 8, 200, 1 << 30, 1 << 48, 1 << 60, LIMIT];
     let mut points: Vec<i64> = edges.iter().flat_map(|x| [-x, (x - 1).max(0)]).collect();
     points.sort_unstable();
@@ -386,7 +390,7 @@ fn ranges_hold() {
     let some = |r: Range| [r.min, r.max, r.min.midpoint(r.max), 0.clamp(r.min, r.max)];
     let mut known = 0;
     for (a, b) in spans.iter().flat_map(|&a| pairs(a)) {
-        for op in [Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr] {
+        for op in [Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Min, Max] {
             for natural in [true, false] {
                 let r = a.result(op, b, natural);
                 if natural && a.min.min(b.min) < 0 || r == Range::ANY {

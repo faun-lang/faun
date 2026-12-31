@@ -188,6 +188,11 @@ impl Code {
             }
             _ if self.homes.ty(result).exact() && !plain => self.exact(op, a, b, result),
             Bin::Shl | Bin::Shr => self.shift(op, a, b, result),
+            Bin::Min | Bin::Max => {
+                let out = self.apart(result, self.homes.loc(a), self.homes.loc(b));
+                self.give(result, out);
+                self.extreme(op, a, b, out);
+            }
             _ => {
                 let [x, y] = [a, b].map(|v| self.homes.loc(v));
                 self.binary_word(op, x, y, home, self.homes.ty(result));
@@ -543,6 +548,11 @@ impl Code {
         x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT
     }
 
+    /// The condition for `a` to be the smaller or larger operand.
+    pub(crate) fn better(&self, op: Bin, a: Val, b: Val) -> u8 {
+        Self::word_condition(op, self.unsigned(a, b)).unwrap()
+    }
+
     pub(super) const fn word_condition(op: Bin, unsigned: bool) -> Option<u8> {
         Some(match op {
             Bin::Eq => EQUAL,
@@ -772,6 +782,8 @@ pub(crate) fn integer_routine(op: Bin, ty: Repr) -> Exact {
         Bin::Xor => Exact::Xor,
         Bin::Shl => Exact::Shl,
         Bin::Shr => Exact::Shr,
+        Bin::Min => Exact::Min,
+        Bin::Max => Exact::Max,
         _ => unreachable!("expected integer arithmetic"),
     }
 }

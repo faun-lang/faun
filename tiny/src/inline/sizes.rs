@@ -114,7 +114,7 @@ impl Source {
                 }
                 let bits = if op == Bin::And {
                     a.bits().min(b.bits())
-                } else if matches!(op, Bin::Xor | Bin::Or) {
+                } else if matches!(op, Bin::Xor | Bin::Or | Bin::Max) {
                     a.bits().max(b.bits())
                 } else if op == Bin::Mul {
                     a.bits() + b.bits()
@@ -243,11 +243,12 @@ impl Lengths {
                 (Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr, Repr::NAT, _) => {
                     Some(Source::Limit(a + base))
                 }
-                (Bin::Mul | Bin::Add | Bin::Xor | Bin::Or, Repr::NAT, _)
+                (Bin::Mul | Bin::Add | Bin::Xor | Bin::Or | Bin::Max, Repr::NAT, _)
                 | (Bin::And, Repr::WORD, _) => Some(self.width(f, base, at, op, a, b)),
                 (Bin::To, Repr::NAT, Repr::WORD) | (Bin::To, Repr::WORD, Repr::NAT) => {
                     Some(Source::Value(a + base))
                 }
+                (Bin::Min, Repr::NAT, _) => Some(Source::Min(a + base, b + base)),
                 (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
                 _ => None,
             },
