@@ -68,12 +68,17 @@ fail to compile, with the message that each one should give. The top of
 arguments and input. To add a program, write its `.fn` file and let the full
 compiler write the output.
 [commands.rs](cli/tests/commands.rs) tests the command line.
-[refused.rs](cli/tests/refused.rs) checks the full compiler's refusal cases.
-When a file has definitions but no `main!`, the test adds a `main!` that
-only exits. Every definition in the file is then unused.
-[accepted.txt](cli/tests/accepted.txt) lists the cases in this group that
-still compile. The test reports both new mistakes and fixes. Remove a name
-when the compiler catches the mistake.
+[refused.rs](cli/tests/refused.rs) checks the full compiler's examples,
+regressions, warning cases and refusals. It keeps the path of the source file
+so that imports still work. When a file has definitions but no `main!`, the
+test adds a `main!` that only exits. Every definition in the file is then unused.
+
+[accepted.txt](cli/tests/accepted.txt) names four differences in inference.
+Three programs compile with a signature in the full compiler. Here the calls
+give enough information to omit it. The fourth calls `pow` nine times.
+Each power has the type of its base, so `neg` can decide the type of the
+numeral at the start. The full compiler looks back at most eight calls.
+The tests check the exact set of differences and the types that justify them.
 
 ```sh
 cargo build --release --locked -p faun

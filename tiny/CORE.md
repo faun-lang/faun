@@ -22,7 +22,12 @@ older program can keep running.
 
 ## Parsing on demand
 
-`build` reads one main file and the sibling files that it imports. It checks
+`build` reads one main file and the files that it imports. A path such as
+`geometry.shapes` names `geometry/shapes.fn` or `geometry/shapes/shapes.fn`
+relative to the package root. If both exist the import is ambiguous. An
+import with an empty list of names still checks the imported file.
+
+The compiler checks
 the syntax of all definitions. After the calls from `main!` it checks the
 unused functions whose signatures give it arguments it can build. For
 `count : List(a) -> Nat` it can supply the list itself, with `Nat` for `a`,
@@ -515,8 +520,14 @@ A match has to cover the errors that the checker knows a value can have, or
 else every error of that type. The type of a field in one doesn't narrow what
 it can be. When `?` meets an error that is a number, it makes the value for it.
 
-When `f(Error(e))` leaves out the type of the value, the call skips the clauses
-for `Ok`.
+When `f(Error(e))` leaves out the type of the value, the call can skip the
+clauses for `Ok` if the parameter is generic. A concrete signature keeps its
+declared type for the value.
+
+When two results share a layout with other results, equality compares only
+the tags that either operand can have. A caller can add an error whose
+fields have no equality method. That leaves the comparison in the callee
+unchanged. See [closed_errors.fn](tests/programs/results/closed_errors.fn).
 
 The checker rejects ordering and hashing if a signature lists several errors together.
 The checker can still accept an error with a field of the wrong type.
