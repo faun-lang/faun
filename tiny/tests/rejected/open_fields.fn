@@ -9,3 +9,21 @@ f(r) -> r.x == r.x
 unused : Nat -> Bool
 unused(n) -> f({x: "str", y: n})
 main!(h) -> h.exit!(0)
+
+# error: expected Nat at main.fn:4:25
+f : {x: Nat, *} -> _
+f(r) -> r.x == r.x
+main!(host) -> (
+  b = f({x: "str", y: 1})
+  host.println!("${b}")
+  host.exit!(0)
+)
+
+# error: expected Nat at main.fn:4:28
+f : (_, {x: Nat, *}) -> _
+f(_, r) -> r.x == r.x
+main!(host) -> (
+  b = f(3, {x: "str", y: 1})
+  host.println!("${b}")
+  host.exit!(0)
+)

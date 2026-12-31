@@ -1137,13 +1137,11 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// If only the result has a hole, the index already has the parameter types.
+    /// A written parameter can constrain part of a value even when another
+    /// part is a hole. Keep those requirements when supplying the result.
     fn project(&self, def: &Def<'a>, writer: &mut Writer<'_, 'a>) -> Option<Vec<Shape>> {
         let ty = def.scheme.ty;
-        if let Some(sig) = def.signature
-            && known_parameters(self.files[def.file].tree, sig)
-            && !def.value
-        {
+        if def.signature.is_some() && !def.value {
             return writer.result(ty);
         }
         writer.whole(ty, def.name.ends_with('!'))

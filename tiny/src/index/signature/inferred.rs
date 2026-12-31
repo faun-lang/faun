@@ -6,6 +6,19 @@ use crate::{
     infer::Shape,
 };
 
+/// A result hole can precede other declarations already in the table.
+fn note(sets: &mut Vec<(u32, u32)>, at: usize, set: u32) {
+    let at = narrow(at);
+    if sets.last().is_none_or(|last| last.0 < at) {
+        sets.push((at, set));
+    } else {
+        match sets.binary_search_by_key(&at, |s| s.0) {
+            Ok(i) => sets[i].1 = set,
+            Err(i) => sets.insert(i, (at, set)),
+        }
+    }
+}
+
 impl Shape {
     fn variable(&self) -> bool {
         match self {
@@ -88,13 +101,14 @@ impl<'a> Index<'a> {
 
     fn note_errors(&mut self, shape: &'a Shape, at: usize) {
         if let Some(set) = self.shape_errors(shape, false) {
-            self.outcomes.push((narrow(at), set));
+            note(&mut self.outcomes, at, set);
         }
-        if let Shape::Named(_, args) = shape
+        if let Shape::Named(name, args) = shape
+            && name == ty::RESULT
             && let [value, _] = &args[..]
             && let Some(set) = self.shape_set(value)
         {
-            self.values.push((narrow(at), set));
+            note(&mut self.values, at, set);
         }
     }
 
