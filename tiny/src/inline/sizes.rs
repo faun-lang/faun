@@ -1,12 +1,14 @@
-//! A group of lists that must agree gets one length or none. This gives
-//! up a fact upstream too if another input to a join disagrees.
+//! Group lists connected by calls, jumps and updates. Give the whole
+//! group a length only when every source agrees, even around a cycle.
 use super::{Body, End, Functions, Host, Inst, Val, narrow, wide};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Size {
+    /// No source in this group yet. An unknown source rules out a length.
     Open,
     Known(u32),
     Unknown,
+    /// The literal index -1 addresses the length word.
     Header,
     Link(u32),
 }
@@ -69,12 +71,10 @@ impl Lengths {
 }
 
 impl Functions {
-    fn start(&self, id: usize) -> usize {
-        self.all.start(wide(self.table[id].body))[0]
-    }
-
     pub(super) fn sizes(&mut self) {
+        // Function results follow all the original values.
         let result = self.all.all.repr.len();
+        crate::ssa::fits(result + self.table.len());
         let mut sizes = Lengths(vec![Open; result + self.table.len()]);
         let mut reads = Vec::new();
         for (id, entry) in self.table.iter().enumerate() {
@@ -83,7 +83,7 @@ impl Functions {
             let at = |v: Val| base + v.index();
             for (i, &(v, inst)) in f.code.iter().enumerate() {
                 if let Inst::Call(to, args) = inst {
-                    let target = self.start(to.index());
+                    let target = self.all.start(wide(self.table[to.index()].body))[0];
                     for (j, &x) in f.args(args).iter().enumerate() {
                         if self.all.all.repr[target + j].pointer() {
                             sizes.join(at(x), target + j);
@@ -105,8 +105,8 @@ impl Functions {
             }
             sizes.blocks(f, base, result + id);
         }
-        for (i, x) in reads {
-            let v = sizes.root(x);
+        for (i, source) in reads {
+            let v = sizes.root(source);
             if let Known(n) = sizes.0[v] {
                 self.all.all.code[i].1 = Inst::Num(i64::from(n));
             }

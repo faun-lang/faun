@@ -767,11 +767,18 @@ a list of 32 items and each recursive step can pass the list with two
 items swapped. The swap preserves the length, so every call sees 32.
 A return can pass the same length back to the caller.
 
-The first known length can travel around a cycle. If a different length
-or an unknown input reaches it, the length becomes unknown. A filter can
-shorten its array, so its capacity gives no answer. Only after the lengths
-stop changing does the compiler replace reads with constants. If they
-still change after 16 rounds, the compiler leaves the reads alone.
+The compiler groups each argument with its parameter and each call with
+the result of its function. A swap puts its input and output in the same
+group. A recursive call can join two lists already in the same group.
+When all the sources agree, the compiler replaces every length read in
+the group with that number. A filter can shorten its array, so the whole
+group loses the length, even before the filter.
+
+When copying a call to `half(n) -> n >> 1`, the inliner may already have
+replaced `n` with 32. It then emits 16. A comparison of known numbers can
+also tell it which arm to take. It looks up each operand by its distance
+from the end of the code. A block parameter can throw off that count,
+so it checks the value number before using the instruction.
 
 A copied body can have different types from its caller. A record can stand for any
 other record and a numeral for any integer type. Another value passes through the

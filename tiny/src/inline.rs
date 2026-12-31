@@ -747,7 +747,7 @@ impl Writer {
     /// Numbering advances with the code except at parameters. Check
     /// the value itself so we can miss across blocks without searching.
     fn number(&self, v: Val) -> Option<i64> {
-        let distance = self.ssa.repr.len() - v.index();
+        let distance = self.ssa.repr.len().checked_sub(v.index())?;
         let (x, inst) = self.ssa.code[self.ssa.code.len().checked_sub(distance)?];
         match inst {
             Inst::Num(n) if x == v && n >= 0 && self.ssa.repr[v.index()] != Repr::DOUBLE => Some(n),
