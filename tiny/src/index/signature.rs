@@ -1,4 +1,6 @@
 //! Parameter types and the result occupy consecutive slots in the file.
+mod inferred;
+
 use super::{Def, Diagnostic, ERRORS, FieldErrors, Index, SCHEMA, is_written};
 
 use crate::check::{
@@ -496,18 +498,32 @@ impl<'a> Index<'a> {
         else {
             return None;
         };
-        let fields = &tree[fields];
+        let source = self.source;
+        let fields = tree[fields].iter().map(|f| (f.name.text(source), f.ty));
+        self.record_shape(
+            fields,
+            |id| has_variable(source, tree, id),
+            |file, id| file.atom(tree, id, vars),
+        )
+    }
+
+    fn record_shape<T>(
+        &mut self,
+        fields: impl ExactSizeIterator<Item = (&'a str, T)> + Clone,
+        open: impl Fn(T) -> bool,
+        mut field_type: impl FnMut(&mut Self, T) -> Option<Type>,
+    ) -> Option<Type> {
         let known = self.constructors.iter().find(|c| {
             self.shapes.contains(&c.ty)
                 && c.names.len() == fields.len()
-                && (fields.iter()).all(|f| c.names.contains(&f.name.text(self.source)))
+                && fields.clone().all(|(name, _)| c.names.contains(&name))
         });
         if let Some(c) = known {
             let (ty, names, schemas) = (c.ty, c.names.clone(), c.fields.to_vec());
             let mut args = vec![None; self.parameters(ty)];
-            for f in fields {
-                let i = names.iter().position(|&n| n == f.name.text(self.source))?;
-                let actual = self.atom(tree, f.ty, vars)?;
+            for (name, field) in fields {
+                let i = names.iter().position(|&n| n == name)?;
+                let actual = field_type(self, field)?;
                 let schema = if schemas[i] >= SCHEMA {
                     self.schema_type(schemas[i])
                 } else {
@@ -518,9 +534,8 @@ impl<'a> Index<'a> {
             }
             return self.apply(ty, &args.into_iter().collect::<Option<Vec<_>>>()?);
         }
-        let open = |f: &ast::TypeField| has_variable(self.source, tree, f.ty);
-        fields.iter().any(open).then_some(())?;
-        let args = fields.iter().map(|f| self.atom(tree, f.ty, vars));
+        fields.clone().any(|(_, field)| open(field)).then_some(())?;
+        let args = fields.clone().map(|(_, field)| field_type(self, field));
         let args = args.collect::<Option<Vec<_>>>()?;
         let ty = self.layout(vec![("", U64)], true)?;
         self.generics.push((ty, fields.len()));
@@ -530,7 +545,7 @@ impl<'a> Index<'a> {
             Some(SCHEMA | narrow(self.signatures.len() - 1))
         });
         let schemas = schemas.collect::<Option<_>>()?;
-        self.add_shape(ty, fields.iter().map(|f| f.name), schemas);
+        self.add_shape(ty, fields.map(|f| f.0).collect(), schemas);
         self.apply(ty, &args)
     }
 
@@ -770,11 +785,15 @@ impl<'a> Index<'a> {
         let declared = vars.len();
         let t = self.atom(tree, id, &mut vars)?;
         (vars.len() == declared).then_some(())?;
+        Some(self.field_type(t))
+    }
+
+    fn field_type(&mut self, t: Type) -> Ty {
         if let Type::Data(t) = t {
-            return Some(t.into());
+            return t.into();
         }
         self.signatures.push(t);
-        Some(SCHEMA | narrow(self.signatures.len() - 1))
+        SCHEMA | narrow(self.signatures.len() - 1)
     }
 
     /// Whether two fields have the same type, such as `Map(Str, Nat)`.
@@ -935,10 +954,14 @@ impl<'a> Index<'a> {
             let name = self.error_name(tree, error.name.text(self.source), fields);
             set.push((name, fields.len()));
         }
+        Some(self.store_set(set))
+    }
+
+    fn store_set(&mut self, set: Vec<(&'a str, usize)>) -> u32 {
         if self.error_sets.last() != Some(&set) {
             self.error_sets.push(set);
         }
-        Some(narrow(self.error_sets.len() - 1))
+        narrow(self.error_sets.len() - 1)
     }
 
     /// What an error with these fields is called, which can differ from what the source

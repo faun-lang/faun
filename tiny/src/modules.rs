@@ -843,18 +843,18 @@ fn sign_definitions<'a>(
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
     let all = library.iter().chain(&*files);
     all.for_each(|file| file.share_sets(&mut tags));
-    for (id, def, text, limited) in &signatures.all {
+    for (id, def, parts, limited) in &signatures.all {
         with_records(files, *id, &mut records, |file, limit| {
             file.prelude.tags = std::mem::take(&mut tags);
-            file.sign_inferred(*def, (text, *limited), limit);
+            file.sign_inferred(*def, parts, *limited, limit);
             tags = std::mem::take(&mut file.prelude.tags);
             file.share_errors(&mut tags);
         });
     }
-    for (id, at, text) in &signatures.empties {
+    for (id, at, shape) in &signatures.empties {
         with_records(files, *id, &mut records, |file, limit| {
             file.prelude.tags = std::mem::take(&mut tags);
-            file.sign_empty(*at, text, limit);
+            file.sign_empty(*at, shape, limit);
             tags = std::mem::take(&mut file.prelude.tags);
             file.share_errors(&mut tags);
         });

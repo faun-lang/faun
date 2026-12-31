@@ -33,6 +33,7 @@ use members::Constraint;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::OnceCell, rc::Rc};
 use terms::{GENERIC, Head, T, Term, Terms};
+pub(crate) use written::Shape;
 use written::{Declared, Scope, Writer};
 
 /// A file and what it imports.
@@ -113,7 +114,7 @@ pub(super) struct Signatures {
     pub(super) checked: FxHashMap<usize, Option<Error>>,
     /// The file and the place in its index of each definition, the signature, and
     /// whether something else limits what its type variables can be.
-    pub(super) all: Vec<(usize, usize, String, bool)>,
+    pub(super) all: Vec<(usize, usize, Vec<Shape>, bool)>,
     /// The types that a file has no name for: the file, the file that declares the
     /// type, its name there and the name in the signatures.
     pub(super) types: Vec<(usize, usize, String, String)>,
@@ -122,7 +123,7 @@ pub(super) struct Signatures {
     pub(super) numbers: Vec<(usize, u32, String)>,
     /// The same for each `[]`, each value such as `Map.empty` and each pattern for a value
     /// of a set, as a signature.
-    pub(super) empties: Vec<(usize, u32, String)>,
+    pub(super) empties: Vec<(usize, u32, Shape)>,
     /// The file and the place in its index of each definition that returns a number
     /// whose type each call decides.
     pub(super) varied: Vec<(usize, usize)>,
@@ -1075,7 +1076,7 @@ impl<'a> Infer<'a> {
             variables: Vec::new(),
             decided,
             types: Vec::new(),
-            text: String::new(),
+            holes: false,
             message: false,
         }
     }
@@ -1094,25 +1095,30 @@ impl<'a> Infer<'a> {
     fn write_empties(&self, def: &Def<'a>, all: &mut Signatures) {
         for &(at, t) in &def.empties {
             let mut writer = self.writer(def.file, true);
-            writer.text.push_str("empty : ");
             let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
-            if !function && writer.write(t).is_some() && !has_hole(&writer.text) {
-                all.empties.push((def.file, at, writer.text));
+            if !function
+                && let Some(shape) = writer.project(t)
+                && !writer.holes
+            {
+                all.empties.push((def.file, at, shape));
                 all.types.extend(writer.types);
             }
         }
     }
 
-    /// A partial signature can name parameters the writer cannot express.
-    fn write_type<'i>(&'i self, def: &Def<'a>, effect: bool, writer: &mut Writer<'i, 'a>) -> bool {
-        writer.text = format!("{} : ", def.name);
-        let mut written = writer.whole(def.scheme.ty, effect).is_some();
-        if !written && let Some(parameters) = self.parameters(def) {
-            *writer = self.writer(def.file, false);
-            parameters.clone_into(&mut writer.text);
-            written = writer.result(def.scheme.ty).is_some();
+    /// If only the result has a hole, the index already has the parameter types.
+    fn project<'i>(
+        &'i self,
+        def: &Def<'a>,
+        effect: bool,
+        writer: &mut Writer<'i, 'a>,
+    ) -> Option<Vec<Shape>> {
+        if let Some(parts) = writer.whole(def.scheme.ty, effect) {
+            return Some(parts);
         }
-        written
+        self.parameters(def)?;
+        *writer = self.writer(def.file, false);
+        writer.result(def.scheme.ty)
     }
 
     /// Write the signatures. With `numbers`, also write the types of literals.
@@ -1134,10 +1140,9 @@ impl<'a> Infer<'a> {
             let effect = def.name.ends_with('!');
             let skip = def.name == "main!" || number || def.whole;
             let mut writer = self.writer(def.file, false);
-            let written = !skip && self.write_type(def, effect, &mut writer);
-            if written {
+            if !skip && let Some(parts) = self.project(def, effect, &mut writer) {
                 all.all
-                    .push((def.file, at, writer.text, !def.unsettled.is_empty()));
+                    .push((def.file, at, parts, !def.unsettled.is_empty()));
                 all.types.extend(writer.types);
             } else {
                 writer.variables.clear();

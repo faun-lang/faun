@@ -1297,9 +1297,20 @@ impl<'a> Index<'a> {
         };
         let tags = &tree[constructors];
         let text = self.source;
+        let tags = tags.iter().map(|c| (c.name.text(text), &tree[c.fields]));
+        self.match_set(tags, |file, &id| file.atom(tree, id, vars))
+    }
+
+    fn match_set<'t, T: 't>(
+        &mut self,
+        tags: impl ExactSizeIterator<Item = (&'a str, &'t [T])> + Clone,
+        mut field_type: impl FnMut(&mut Self, &'t T) -> Option<Type>,
+    ) -> Option<Type> {
         let named = |set: &GenericSet<'_>| {
-            let mut names = tags.iter().map(|c| c.name.text(text));
-            set.values.len() == tags.len() && names.all(|n| set.values.iter().any(|v| v.0 == n))
+            set.values.len() == tags.len()
+                && tags
+                    .clone()
+                    .all(|(name, _)| set.values.iter().any(|v| v.0 == name))
         };
         let mut types = Vec::new();
         let own = self.generics.iter().filter(|g| self.sets.contains(&g.0));
@@ -1310,12 +1321,11 @@ impl<'a> Index<'a> {
             self.prelude.tags.generic.iter().find(|s| named(s)).cloned()
         })?;
         let mut args = vec![None; set.parameters];
-        for tag in tags {
-            let name = tag.name.text(self.source);
+        for (name, actual) in tags {
             let (_, fields) = set.values.iter().find(|v| v.0 == name)?;
-            (fields.len() == tag.fields.len()).then_some(())?;
-            for (&field, &id) in fields.iter().zip(&tree[tag.fields]) {
-                let written = self.atom(tree, id, vars)?;
+            (fields.len() == actual.len()).then_some(())?;
+            for (&field, part) in fields.iter().zip(actual) {
+                let written = field_type(self, part)?;
                 self.bind((&types, field), written, &mut args)
                     .then_some(())?;
             }
@@ -1698,7 +1708,11 @@ impl<'a> Index<'a> {
             let types = types.iter().map(|&t| self.schema(tree, t, a.params));
             let types = types.collect();
             if let (Some(ty), Some(types)) = (self.scalar(name), types) {
-                self.add_shape(ty, tree[fields].iter().map(|f| f.name), types);
+                let names = tree[fields]
+                    .iter()
+                    .map(|f| f.name.text(self.source))
+                    .collect();
+                self.add_shape(ty, names, types);
             }
             return Ok(());
         }
@@ -1707,8 +1721,7 @@ impl<'a> Index<'a> {
 
     /// Give the type `ty` to records with these fields, some of which use its
     /// parameters. A literal finds the type by the names.
-    fn add_shape(&mut self, ty: Ty, names: impl Iterator<Item = ast::Name>, fields: Vec<Ty>) {
-        let names = names.map(|n| n.text(self.source)).collect();
+    fn add_shape(&mut self, ty: Ty, names: Vec<&'a str>, fields: Vec<Ty>) {
         self.constructors.push(Constructor {
             fields: fields.into(),
             names,
@@ -1796,57 +1809,6 @@ impl<'a> Index<'a> {
         d.signature = self.types(batch, sig, d).unwrap_or(u32::MAX);
         d.patterns |= u8::from(self.outcomes.len() > count) * FAILS;
         Ok(())
-    }
-
-    /// Read the inferred signature of a definition or a value. The file's records end
-    /// before `limit`.
-    fn inferred(&mut self, mut d: Def, text: &'a str, limit: Ty) -> Option<(Def, Vec<&'a str>)> {
-        let module = faun_syntax::parse(text).ok()?;
-        let &Item::Signature(sig) = module.items.first()? else {
-            return None;
-        };
-        (sig.ty.parameters.len() == d.arity()).then_some(())?;
-        let mut batch = Batch {
-            tree: &module.tree,
-            vars: vec![],
-            callbacks: vec![],
-            functions: vec![],
-        };
-        let records = self.records.len();
-        let source = std::mem::replace(&mut self.source, text);
-        let tokens = std::mem::take(&mut self.tokens);
-        let signed = self.sign(&mut d, &mut batch, sig);
-        self.tokens = tokens;
-        self.source = source;
-        if self.record_base + narrow(self.records.len()) > limit {
-            self.records.truncate(records);
-            return None;
-        }
-        (signed.is_ok() && d.signature != u32::MAX).then_some((d, batch.vars))
-    }
-
-    /// Give a definition the signature that inference found, and note whether something
-    /// limits its type variables.
-    pub(crate) fn sign_inferred(
-        &mut self,
-        def: usize,
-        (text, limited): (&'a str, bool),
-        limit: Ty,
-    ) {
-        if let Some((mut d, vars)) = self.inferred(self.defs[def], text, limit) {
-            d.patterns |= u8::from(limited) * OPEN;
-            self.defs[def] = d;
-            if !self.numbers.is_empty() {
-                self.name_variables(d.signature, vars);
-            }
-        }
-    }
-
-    /// Give an empty value the type that inference found.
-    pub(crate) fn sign_empty(&mut self, at: u32, text: &'a str, limit: Ty) {
-        if let Some((def, _)) = self.inferred(Def::new(0, 0, 0), text, limit) {
-            self.empties.insert(at, def);
-        }
     }
 
     /// Name a type of another file, for the signatures that inference found.

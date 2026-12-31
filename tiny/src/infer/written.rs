@@ -1,5 +1,5 @@
-//! Read the types in signatures and declarations, and write inferred ones.
-use super::terms::{GENERIC, Head, Kind, List, T, Term, Terms};
+//! Types in signatures and declarations.
+use super::terms::{GENERIC, Head, Kind, T, Term, Terms};
 use super::{Constraint, Infer, Named, Scheme};
 use crate::{
     ssa::narrow,
@@ -8,7 +8,7 @@ use crate::{
 };
 use faun_syntax::ast::{self, DataRepresentation, Item, SignatureDecl, Tree, TypeId};
 use rustc_hash::FxHashMap;
-use std::{borrow::Cow, fmt::Write};
+use std::{borrow::Cow, fmt};
 
 pub(super) const ORDER: &str = "Order";
 
@@ -384,16 +384,9 @@ impl<'a> Infer<'a> {
         let number = |t| matches!(self.terms.variable(t), Some((_, kind)) if kind.numeric());
         let (a, b) = if number(b) { (b, a) } else { (a, b) };
         let text = |t| {
-            let mut writer = Writer {
-                infer: self,
-                file: self.body.file,
-                variables: Vec::new(),
-                decided: true,
-                types: Vec::new(),
-                text: String::new(),
-                message: true,
-            };
-            writer.write(t).map(|()| writer.text)
+            let mut writer = self.writer(self.body.file, true);
+            writer.message = true;
+            writer.project(t).map(|ty| ty.to_string())
         };
         match (text(a), text(b)) {
             (_, Some(b)) if number(a) => format!("a number doesn't have the type `{b}`"),
@@ -417,7 +410,84 @@ impl<'a> Infer<'a> {
     }
 }
 
-/// Writes types as a file would, with the names that it has for them.
+/// The part of a scheme that a caller needs. Each variable belongs to one
+/// definition. A hole leaves a choice to the body at specialization time.
+pub(crate) enum Shape {
+    Named(String, Vec<Self>),
+    Tuple(Vec<Self>),
+    Function(Vec<Self>),
+    Record(Vec<(String, Self)>),
+    Tags(Vec<(String, Vec<Self>)>),
+    Variable(String),
+    Hole,
+}
+
+impl Shape {
+    const fn name(name: String) -> Self {
+        Self::Named(name, Vec::new())
+    }
+}
+
+impl fmt::Display for Shape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn arguments(f: &mut fmt::Formatter<'_>, args: &[Shape]) -> fmt::Result {
+            f.write_str("(")?;
+            for (i, t) in args.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{t}")?;
+            }
+            f.write_str(")")
+        }
+        match self {
+            Self::Hole => f.write_str("_"),
+            Self::Variable(name) => f.write_str(name),
+            Self::Named(name, args) => {
+                f.write_str(name)?;
+                if args.is_empty() {
+                    Ok(())
+                } else {
+                    arguments(f, args)
+                }
+            }
+            Self::Tuple(items) => arguments(f, items),
+            Self::Function(types) => {
+                let (result, args) = types.split_last().ok_or(fmt::Error)?;
+                f.write_str("(")?;
+                match args {
+                    [one] if !matches!(one, Self::Tuple(_)) => one.fmt(f)?,
+                    _ => arguments(f, args)?,
+                }
+                write!(f, " -> {result})")
+            }
+            Self::Record(fields) => {
+                f.write_str("{")?;
+                for (i, (name, t)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{name}: {t}")?;
+                }
+                f.write_str("}")
+            }
+            Self::Tags(tags) => {
+                f.write_str("[")?;
+                for (i, (name, args)) in tags.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(name)?;
+                    if !args.is_empty() {
+                        arguments(f, args)?;
+                    }
+                }
+                f.write_str("]")
+            }
+        }
+    }
+}
+
 pub(super) struct Writer<'i, 'a> {
     pub(super) infer: &'i Infer<'a>,
     pub(super) file: usize,
@@ -426,27 +496,21 @@ pub(super) struct Writer<'i, 'a> {
     pub(super) decided: bool,
     /// The types that the file has no name for.
     pub(super) types: Vec<(usize, usize, String, String)>,
-    pub(super) text: String,
+    pub(super) holes: bool,
     /// Whether this is for a message, which has the names in the source.
     pub(super) message: bool,
 }
 
 impl<'a> Writer<'_, 'a> {
-    /// Append a type, or stop if the file has no way to write it.
-    pub(super) fn write(&mut self, t: T) -> Option<()> {
+    pub(super) fn project(&mut self, t: T) -> Option<Shape> {
         let infer = self.infer;
-        match infer.terms.get(t) {
+        Some(match infer.terms.get(t) {
             Term::Apply(Head::Named(id), args) => {
-                let name = self.name(id)?;
-                self.text.push_str(&name);
-                if args.len() > 0 {
-                    let errors = infer.types[wide(id)].name == ty::RESULT;
-                    self.arguments(&infer.terms[args], errors)?;
-                }
+                let name = self.name(id)?.into_owned();
+                let errors = infer.types[wide(id)].name == ty::RESULT;
+                Shape::Named(name, self.arguments(&infer.terms[args], errors)?)
             }
             Term::Apply(Head::Tuple, members) => {
-                // A tuple needs the layout of each member. If only the receiver
-                // of a method decides it, specialize the body at each call.
                 let unknown = |&item| {
                     infer.terms.variable(item).is_some()
                         && !self.variables.contains(&infer.terms.find(item))
@@ -454,12 +518,10 @@ impl<'a> Writer<'_, 'a> {
                 if self.decided && !self.message && infer.terms[members].iter().any(unknown) {
                     return None;
                 }
-                self.arguments(&infer.terms[members], false)?;
+                Shape::Tuple(self.arguments(&infer.terms[members], false)?)
             }
             Term::Apply(Head::Function, types) => {
-                self.text.push('(');
-                self.function(types)?;
-                self.text.push(')');
+                Shape::Function(self.arguments(&infer.terms[types], false)?)
             }
             Term::Record(..) => self.record(t)?,
             Term::Tags(..) => self.tags(t, false)?,
@@ -467,11 +529,10 @@ impl<'a> Writer<'_, 'a> {
             Term::Apply(Head::Rigid(_), _) => {
                 let mut names = infer.body.names.iter();
                 let name = names.find(|n| infer.terms.same(n.1, t))?.0;
-                self.text.push_str(name);
+                Shape::Variable(name.to_owned())
             }
             Term::Apply(..) | Term::Link(_) | Term::Tail(_) => return None,
-        }
-        Some(())
+        })
     }
 
     /// Whether a function takes records of several types, and one of them is declared.
@@ -484,133 +545,91 @@ impl<'a> Writer<'_, 'a> {
         varied && declared.any(|d| terms.has_row(d.1, t, |_, _, _| true))
     }
 
-    fn record(&mut self, t: T) -> Option<()> {
+    fn record(&mut self, t: T) -> Option<Shape> {
         let (fields, rest) = self.infer.terms.row(t);
         if rest != Terms::CLOSED {
-            self.text.push('_');
-            return Some(());
+            self.holes = true;
+            return Some(Shape::Hole);
         }
         if !self.message
             && let Some(name) = self.alias(t, |file| &file.records)
         {
-            self.text.push_str(&name);
-            return Some(());
+            return Some(Shape::name(name.into_owned()));
         }
         if !self.message && !self.decided && self.splits(t) {
             return None;
         }
-        self.text.push('{');
-        for (i, (name, types)) in fields.iter().enumerate() {
-            let comma = if i > 0 { ", " } else { "" };
-            let _ = write!(self.text, "{comma}{name}: ");
-            self.write(self.infer.terms.one(*types))?;
-        }
-        self.text.push('}');
-        Some(())
+        let fields = fields.iter().map(|&(name, types)| {
+            Some((name.to_owned(), self.project(self.infer.terms.one(types))?))
+        });
+        Some(Shape::Record(fields.collect::<Option<_>>()?))
     }
 
-    fn variable(&mut self, t: T) {
+    fn variable(&mut self, t: T) -> Shape {
         let known = self.variables.iter().position(|&v| v == t);
         if known.is_none() && self.decided {
-            self.text.push('_');
-            return;
+            self.holes = true;
+            return Shape::Hole;
         }
         let i = known.unwrap_or_else(|| {
             self.variables.push(t);
             self.variables.len() - 1
         });
-        let _ = write!(self.text, "t{i}");
+        Shape::Variable(format!("t{i}"))
     }
 
-    /// Append the type of a definition.
-    pub(super) fn whole(&mut self, t: T, effect: bool) -> Option<()> {
+    pub(super) fn whole(&mut self, t: T, effect: bool) -> Option<Vec<Shape>> {
         let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
             self.decided = true;
-            return self.write(t);
+            return Some(vec![self.project(t)?]);
         };
-        let infer = self.infer;
-        let (&result, parameters) = infer.terms[types].split_last()?;
-        self.parameters(parameters)?;
-        if effect {
-            // Inference doesn't tell which parameters are effects.
-            let arrow = self.text.len() - " -> ".len();
-            (!self.text[..arrow].contains(" -> ")).then_some(())?;
-            self.text.replace_range(arrow.., " => ");
+        let (&result, parameters) = self.infer.terms[types].split_last()?;
+        let mut parts = self.arguments(parameters, false)?;
+        if effect && parts.iter().any(|t| matches!(t, Shape::Function(_))) {
+            return None;
         }
         self.decided = true;
-        self.write(result)?;
-        (!self.text.ends_with("> _")).then_some(())
+        let result = self.project(result)?;
+        if matches!(result, Shape::Hole) {
+            return None;
+        }
+        parts.push(result);
+        Some(parts)
     }
 
-    /// Append the result of a function after its written parameters, whose type variables
-    /// the result can't have.
-    pub(super) fn result(&mut self, t: T) -> Option<()> {
+    pub(super) fn result(&mut self, t: T) -> Option<Vec<Shape>> {
         let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
             return None;
         };
-        self.write(*self.infer.terms[types].last()?)?;
-        (self.variables.is_empty() && !self.text.ends_with("> _")).then_some(())
+        let result = self.project(*self.infer.terms[types].last()?)?;
+        (self.variables.is_empty() && !self.holes).then_some(vec![result])
     }
 
-    fn function(&mut self, types: List) -> Option<()> {
-        let infer = self.infer;
-        let (&result, parameters) = infer.terms[types].split_last()?;
-        self.parameters(parameters)?;
-        self.write(result)
-    }
-
-    /// Append the types of parameters and an arrow.
-    fn parameters(&mut self, parameters: &[T]) -> Option<()> {
-        let pair = |t: T| matches!(self.infer.terms.get(t), Term::Apply(Head::Tuple, _));
-        if let [one] = parameters
-            && !pair(*one)
-        {
-            self.write(*one)?;
-        } else {
-            self.arguments(parameters, false)?;
-        }
-        self.text.push_str(" -> ");
-        Some(())
-    }
-
-    fn arguments(&mut self, args: &[T], errors: bool) -> Option<()> {
-        self.text.push('(');
+    fn arguments(&mut self, args: &[T], errors: bool) -> Option<Vec<Shape>> {
+        let mut types = Vec::with_capacity(args.len());
         for (i, &arg) in args.iter().enumerate() {
-            if i > 0 {
-                self.text.push_str(", ");
-            }
-            // When only errors occur, a field such as [Error(Bad)] has no
-            // success payload. Leave a signature free for its callers to decide.
             let last = errors && i == 1;
             let empty = last || errors && self.decided && !self.message;
-            match self.infer.terms.get(arg) {
-                Term::Variable(level, _) if empty && level != GENERIC => self.text.push_str("[]"),
+            types.push(match self.infer.terms.get(arg) {
+                Term::Variable(level, _) if empty && level != GENERIC => Shape::Tags(vec![]),
                 Term::Tags(..) if last => self.tags(arg, true)?,
-                _ => self.write(arg)?,
-            }
+                _ => self.project(arg)?,
+            });
         }
-        self.text.push(')');
-        Some(())
+        Some(types)
     }
 
-    fn tags(&mut self, t: T, errors: bool) -> Option<()> {
+    fn tags(&mut self, t: T, errors: bool) -> Option<Shape> {
         let infer = self.infer;
         let (tags, rest) = infer.terms.row(t);
         (rest == Terms::CLOSED || infer.terms.variable(rest)?.0 != GENERIC).then_some(())?;
         if let Some(name) = self.set(t, errors) {
-            self.text.push_str(&name);
-            return Some(());
+            return Some(Shape::name(name.into_owned()));
         }
-        self.text.push('[');
-        for (i, (name, types)) in tags.iter().enumerate() {
-            let comma = if i > 0 { ", " } else { "" };
-            let _ = write!(self.text, "{comma}{name}");
-            if types.len() > 0 {
-                self.arguments(&infer.terms[*types], false)?;
-            }
-        }
-        self.text.push(']');
-        Some(())
+        let tags = tags.iter().map(|&(name, types)| {
+            Some((name.to_owned(), self.arguments(&infer.terms[types], false)?))
+        });
+        Some(Shape::Tags(tags.collect::<Option<_>>()?))
     }
 
     /// The name of a record or a set of tags that this file or one before it has a
