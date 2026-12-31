@@ -77,7 +77,7 @@ impl<'a> Index<'a> {
             let returns = at == start + arity;
             self.signatures[at] = match shape {
                 Shape::Function(types) if !returns => {
-                    let first = self.shape_parts(types)?;
+                    let first = self.atoms(types, None, Self::shape)?;
                     Type::Callback(first, (types.len() - 1).try_into().ok()?)
                 }
                 _ => self.shape(shape)?,
@@ -90,8 +90,7 @@ impl<'a> Index<'a> {
         }
         mark(
             &mut d,
-            parts.iter().filter(|t| t.variable()).count(),
-            false,
+            parts.iter().any(Shape::variable),
             &self.signatures[start..=start + arity],
         );
         d.signature = (start + 1).try_into().ok()?;
@@ -112,21 +111,12 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn shape_parts(&mut self, args: &'a [Shape]) -> Option<u32> {
-        let start = self.signatures.len();
-        self.signatures.resize(start + args.len(), Type::Data(0));
-        for (i, arg) in args.iter().enumerate() {
-            self.signatures[start + i] = self.shape(arg)?;
-        }
-        Some(narrow(start))
-    }
-
     fn shape(&mut self, shape: &'a Shape) -> Option<Type> {
         match shape {
             Shape::Variable(slot) | Shape::Hole(slot) => {
                 Some(Type::Variable((*slot).try_into().ok()?, false))
             }
-            Shape::Tuple(items) => self.shape_apply(tuple(items.len())?, items),
+            Shape::Tuple(items) => self.application(tuple(items.len())?, items, Self::shape),
             Shape::Function(_) => None,
             Shape::Named(name, args) => self.shape_named(shape, name, args),
             Shape::Record(fields) if fields.is_empty() => Some(Type::Data(TUPLES.try_into().ok()?)),
@@ -178,27 +168,8 @@ impl<'a> Index<'a> {
                 let set = self.shape_set(shape)?;
                 Some(Type::Data(self.plain_set(set)?.try_into().ok()?))
             }),
-            (name, args) => {
-                if let Some(&(_, count, t)) = self.templates.iter().find(|a| a.0 == name) {
-                    (args.len() == count).then_some(())?;
-                    let args = args
-                        .iter()
-                        .map(|arg| self.shape(arg))
-                        .collect::<Option<Vec<_>>>()?;
-                    return self.substitute(t, &args);
-                }
-                let template = self.scalar(name)?;
-                (self.parameters(template) == args.len()).then_some(())?;
-                self.shape_apply(template, args)
-            }
+            (name, args) => self.generic(name, args, Self::shape),
         }
-    }
-
-    fn shape_apply(&mut self, ty: Ty, args: &'a [Shape]) -> Option<Type> {
-        let at = narrow(self.signatures.len());
-        self.signatures.push(Type::Data(ty.try_into().ok()?));
-        self.shape_parts(args)?;
-        Some(Type::Applied(at, args.len().try_into().ok()?))
     }
 
     fn shape_field(&mut self, shape: &'a Shape, place: (&'a str, u32)) -> Option<Ty> {

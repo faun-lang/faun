@@ -127,14 +127,13 @@ const fn ends(ty: &ast::Type) -> bool {
 }
 
 /// Note what a signature leaves to the caller, and whether a call returns.
-fn mark(def: &mut Def, variables: usize, open: bool, types: &[Type]) {
+fn mark(def: &mut Def, generic: bool, types: &[Type]) {
     let has = |of: fn(&Type) -> bool| types.iter().any(of);
     let record = has(|t| matches!(t, Type::Record(..)));
     let left = record || has(|t| matches!(t, Type::Callback(..)));
-    let open = record || open;
     let ends = types.ends_with(&[Type::Never]);
-    def.patterns |= u8::from(left || variables != 0) * super::NEEDS_CALLER;
-    def.patterns |= u8::from(open) * super::OPEN + u8::from(ends) * super::ENDS;
+    def.patterns |= u8::from(left || generic) * super::NEEDS_CALLER;
+    def.patterns |= u8::from(record) * super::OPEN + u8::from(ends) * super::ENDS;
 }
 
 /// Whether a type uses a type variable.
@@ -578,7 +577,9 @@ impl<'a> Index<'a> {
             return self.result(tree, &tree[arguments], vars);
         }
         if !arguments.is_empty() {
-            return self.generic(tree, name, &tree[arguments], vars);
+            return self.generic(name, &tree[arguments], |file, &id| {
+                file.atom(tree, id, vars)
+            });
         }
         if name.starts_with(char::is_lowercase) {
             let i = vars.iter().position(|&v| v == name).unwrap_or_else(|| {
@@ -598,7 +599,9 @@ impl<'a> Index<'a> {
     fn unnamed(&mut self, tree: &Tree, id: TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
         match tree[id] {
             ast::Type::Tuple { members, .. } => {
-                self.application(tree, tuple(members.len())?, &tree[members], vars)
+                self.application(tuple(members.len())?, &tree[members], |file, &id| {
+                    file.atom(tree, id, vars)
+                })
             }
             ast::Type::Hole { .. }
             | ast::Type::Record { open: true, .. }
@@ -661,36 +664,35 @@ impl<'a> Index<'a> {
         self.apply(PAIR, &halves)
     }
 
-    fn generic(
+    /// A written type and an inferred one use the same substitutions and layouts.
+    fn generic<'t, T>(
         &mut self,
-        tree: &Tree,
         name: &str,
-        args: &[TypeId],
-        vars: &mut Vec<&'a str>,
+        args: &'t [T],
+        mut read: impl FnMut(&mut Self, &'t T) -> Option<Type>,
     ) -> Option<Type> {
         if let Some(&(_, count, t)) = self.templates.iter().find(|a| a.0 == name) {
             (args.len() == count).then_some(())?;
             let args = args
                 .iter()
-                .map(|&id| self.atom(tree, id, vars))
+                .map(|t| read(self, t))
                 .collect::<Option<Vec<_>>>()?;
             return self.substitute(t, &args);
         }
         let ty = self.scalar(name)?;
         (args.len() == self.parameters(ty)).then_some(())?;
-        self.application(tree, ty, args, vars)
+        self.application(ty, args, read)
     }
 
-    fn application(
+    fn application<'t, T>(
         &mut self,
-        tree: &Tree,
         ty: Ty,
-        args: &[TypeId],
-        vars: &mut Vec<&'a str>,
+        args: &'t [T],
+        read: impl FnMut(&mut Self, &'t T) -> Option<Type>,
     ) -> Option<Type> {
         let start = narrow(self.signatures.len());
         self.signatures.push(Type::Data(ty.try_into().ok()?));
-        self.atoms(tree, args, None, vars)?;
+        self.atoms(args, None, read)?;
         Some(Type::Applied(start, args.len().try_into().ok()?))
     }
 
@@ -740,20 +742,19 @@ impl<'a> Index<'a> {
         Some(Type::Applied(at, n))
     }
 
-    fn atoms(
+    fn atoms<'t, T>(
         &mut self,
-        tree: &Tree,
-        args: &[TypeId],
-        result: Option<TypeId>,
-        vars: &mut Vec<&'a str>,
+        args: &'t [T],
+        result: Option<&'t T>,
+        mut read: impl FnMut(&mut Self, &'t T) -> Option<Type>,
     ) -> Option<u32> {
         let at = self.signatures.len();
         self.signatures.resize(
             at + args.len() + usize::from(result.is_some()),
             Type::Data(0),
         );
-        for (i, &id) in args.iter().chain(&result).enumerate() {
-            self.signatures[at + i] = self.atom(tree, id, vars)?;
+        for (i, arg) in args.iter().chain(result).enumerate() {
+            self.signatures[at + i] = read(self, arg)?;
         }
         at.try_into().ok()
     }
@@ -1210,7 +1211,7 @@ impl<'a> Index<'a> {
         (result, arrow): (TypeId, ast::Arrow),
         vars: &mut Vec<&'a str>,
     ) -> Option<Type> {
-        let at = self.atoms(tree, params, Some(result), vars)?;
+        let at = self.atoms(params, Some(&result), |file, &id| file.atom(tree, id, vars))?;
         let count = u16::try_from(params.len()).ok()?;
         Some(Type::Callback(
             at,
@@ -1271,7 +1272,8 @@ impl<'a> Index<'a> {
         }
         let types = &self.signatures[start..=start + args.len()];
         let open = vars.len() > given || vars.contains(&"_");
-        mark(def, vars.len(), open, types);
+        def.patterns |= u8::from(open) * super::OPEN;
+        mark(def, !vars.is_empty(), types);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {
             self.add_bounds(start, batch, sig);
