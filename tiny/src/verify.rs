@@ -988,6 +988,27 @@ main!(h) -> (
 }
 
 #[test]
+fn renumber_each_copy_of_a_variant_once() {
+    let text = "Tree : [Empty, Node(Int, Tree, Tree)]
+
+total : Tree -> Int
+total(Empty) -> 0
+total(Node(x, a, b)) -> x + total(a) + total(b)
+
+main!(h) -> (
+  n = h.args!().size().to_int()
+  v = List.range(1).fold(Node(n, Empty, Empty), |x, _| Node(n, x, Empty))
+  v = Node(n, v, Empty)
+  v = Node(n, v, Empty)
+  v = Node(n, v, Empty)
+  v = Node(n, v, Empty)
+  t = if True then Empty else Empty
+  h.exit!(U8.wrap(total(v) + total(t)))
+)";
+    assert!(verify("main.fn", text));
+}
+
+#[test]
 fn carry_the_fields_of_a_nested_record_around_a_loop() {
     no_record_pointer(
         "Pair = {x: Nat, y: Nat}
