@@ -197,7 +197,12 @@ def time_program(args, bench, compilers, source, settings):
         return []
     memory = [median(r[2] for r in runs[c]) for c in compilers]
     times = ([milliseconds(s[c]) for c in compilers] for s in (builds, runs))
-    return [[new / old for new, old in (*times, memory)]]
+    # Some kernels report zero peak RSS for small programs. Leave memory
+    # out of the summary unless every pair has two measurements.
+    ratios = [new / old for new, old in times]
+    if all(memory):
+        ratios.append(memory[0] / memory[1])
+    return [ratios]
 
 
 bench_order = Random(174)
