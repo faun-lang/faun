@@ -313,6 +313,7 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], mode: Mode) -> Result<Signat
             infer.read(def, 1);
         }
     }
+    infer.derivations()?;
     for (file, owner, clause) in std::mem::take(&mut infer.expectations) {
         infer.expectation(file, owner, clause)?;
     }
@@ -555,7 +556,7 @@ impl<'a> Infer<'a> {
             let start = |i: usize| from.index.tokens[from.index.functions()[i].start()].start;
             let place = |&i: &usize| start(i) < clause.span.start;
             let name = clause.name.text(source);
-            let signature = signed.take();
+            let signature = signed.take().filter(|s| s.name.text(source) == name);
             let def = self.defs.len();
             self.defs.push(Def {
                 file,

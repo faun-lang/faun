@@ -489,6 +489,72 @@ impl<'a> Infer<'a> {
         true
     }
 
+    /// A compiler-written method has the same obligations as a body that
+    /// applies the method to each field. Check it with rigid parameters too.
+    pub(super) fn derivations(&mut self) -> Result<(), super::Error> {
+        for id in 0..self.types.len() {
+            let Some(file) = self.types[id].file else {
+                continue;
+            };
+            for i in 0..self.types[id].signatures.len() {
+                let sig = self.types[id].signatures[i];
+                let mut scope = self.scope_of(file, 1);
+                let name = sig.name.text(scope.source);
+                if self.types[id].methods.contains_key(name) {
+                    continue;
+                }
+                self.body = super::Body::new(None, file, scope.source, scope.tree);
+                scope.rigid = true;
+                self.body.at = sig.span;
+                let Some(scheme) = self.signature(&mut scope, &sig) else {
+                    continue;
+                };
+                self.body.bounds = scheme.constraints;
+                let args = self.terms.args(scheme.ty);
+                let Some(&receiver) = args.first() else {
+                    continue;
+                };
+                let value = self.terms.args(receiver).iter().copied();
+                let ty = &self.types[id];
+                let mut bindings = ty.parameters.iter().copied().zip(value).collect();
+                let fields = ty.constructors.iter().flat_map(|c| c.1.iter().copied());
+                let fields: Vec<_> = fields
+                    .map(|t| self.terms.copy(t, 1, &mut bindings))
+                    .collect();
+                self.derived_fields(scheme.ty, name, fields, ty.constructors.len() > 1);
+                if let Some((at, message)) = self.body.error.take() {
+                    return Err((file, at, message));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn derived_fields(&mut self, method: T, name: &'a str, fields: Vec<T>, tagged: bool) {
+        let hash = name == "hash_into";
+        if hash && tagged {
+            let Some(&h) = self.terms.args(method).get(1) else {
+                return;
+            };
+            let word = self.library(ty::U64, &[]);
+            let out = self.method_of(h, "write_u64", &[h, word]);
+            self.equate(h, out);
+        }
+        for field in fields {
+            if let Some(ty) = self.derived(field, name) {
+                if hash {
+                    let hasher = self.terms.args(method)[1];
+                    self.equate(hasher, self.terms.args(ty)[1]);
+                }
+                self.require(Constraint::Member {
+                    owner: field,
+                    name,
+                    ty,
+                });
+            }
+        }
+    }
+
     /// Derived operations exist structurally for tuples and rows. A named
     /// type must supply them, with compare also supplying equals.
     fn implicit(&mut self, owner: T, name: &'a str) -> Option<T> {
@@ -521,14 +587,12 @@ impl<'a> Infer<'a> {
                         .flat_map(|&(_, items)| self.terms[items].iter().copied())
                         .collect(),
                 };
-                for field in parts {
-                    let ty = self.derived(field, name)?;
-                    self.require(Constraint::Member {
-                        owner: field,
-                        name,
-                        ty,
-                    });
-                }
+                self.derived_fields(
+                    method,
+                    name,
+                    parts,
+                    matches!(self.terms.get(owner), Term::Tags(..)),
+                );
                 Some(method)
             }
             _ => None,

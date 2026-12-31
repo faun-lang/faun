@@ -383,7 +383,7 @@ pub(crate) struct Index<'a> {
     pub(crate) error_values: bool,
     /// How many parts signatures leave out, as in `parse : Str -> _`.
     holes: usize,
-    expects: bool,
+    obligations: bool,
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
@@ -1600,7 +1600,7 @@ impl<'a> Index<'a> {
                 }
                 Item::Expect(c) => {
                     self.clause_span(tree, cursor, c, None)?;
-                    self.expects = true;
+                    self.obligations = true;
                 }
                 Item::Header(header) => self.header(tree, *header)?,
                 Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a)?,
@@ -1865,9 +1865,9 @@ impl<'a> Index<'a> {
         &self.defs[..self.lambda_start]
     }
 
-    /// Whether this file has expectations or needs the types of callers.
+    /// Whether this file has expectations, derived members or signatures to check.
     pub(crate) fn needs_caller(&self) -> bool {
-        self.expects || self.functions().iter().any(|d| d.needs_inference())
+        self.obligations || self.functions().iter().any(|d| d.needs_inference())
     }
 
     /// Whether some function or constant needs an inferred signature.
@@ -2002,7 +2002,7 @@ impl<'a> Index<'a> {
                 }
                 MethodItem::Expect(c) => {
                     self.clause_span(tree, cursor, c, None)?;
-                    self.expects = true;
+                    self.obligations = true;
                 }
                 MethodItem::Clause(c) => {
                     more = self.clause(batch, cursor, c, signature.take(), more)?;
@@ -2036,6 +2036,7 @@ impl<'a> Index<'a> {
     ) -> Result<(), Diagnostic> {
         let name = sig.name.text(self.source);
         let explicit = self.methods.last().unwrap().names.contains_key(name);
+        self.obligations |= !explicit;
         if name == "compare" {
             let result = tree[sig.ty.result];
             let order = match result {
