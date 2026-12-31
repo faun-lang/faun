@@ -538,7 +538,12 @@ impl Writer {
     fn whole(&mut self, from: Source<'_>, x: Val) -> Val {
         let v = self.names[x.index()];
         if from.shapes.split(x) || from.shapes.rebuilt.iter().any(|&(v, _)| v == x) {
-            let args = self.made(v).unwrap();
+            // Loop formation renames each instruction's operands in place.
+            // Two copies of this record must not share the same slots.
+            let fields = self.made(v).unwrap();
+            let start = self.ssa.operands.len();
+            self.ssa.operands.extend_from_within(fields.range());
+            let args = Args::new(start..self.ssa.operands.len());
             self.push(Inst::Record(args), from.f.repr[x.index()])
         } else {
             v
