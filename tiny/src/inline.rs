@@ -321,12 +321,21 @@ impl Functions {
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
         }
+        self.emit(id, emitter);
+    }
+
+    /// Form counted loops and drop the fallback arms of redundant checks.
+    fn emit(&mut self, id: usize, emitter: &mut dyn Emitter) {
+        let f = &self.table[id];
         if f.recursive && !f.framed {
             self.out.windows(id, &mut self.spare);
         }
-        let ssa = self.out.optimize(&mut self.loops);
+        if self.loops.run(&mut self.out.ssa) {
+            self.out.prune();
+        }
+        let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
-        self.share.add(id, ssa, !self.table[id].large, emitter);
+        self.share.add(id, ssa, !f.large, emitter);
     }
 
     /// Unpack from the original body, or from the one just written.
@@ -467,14 +476,6 @@ impl Writer {
         }
         let results = self.copy(f, 0, Some(calls));
         self.finish(results);
-    }
-
-    /// Drop the fallback arms of bounds checks the loop made redundant.
-    fn optimize(&mut self, loops: &mut Loops) -> &mut Ssa {
-        if loops.run(&mut self.ssa) {
-            self.prune();
-        }
-        &mut self.ssa
     }
 
     /// Return from the last block.

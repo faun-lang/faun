@@ -1,5 +1,5 @@
-//! A walk from i to end may read both xs[i] and xs[i + gap]. If
-//! end + gap <= xs.size(), turn that path into one counted loop.
+//! A walk from `i` to `end` may read both `xs[i]` and `xs[i + gap]`. If
+//! `end + gap <= xs.size()`, turn that path into one counted loop.
 //! Other calls follow the original body, including its fallback values.
 use super::{Body, Writer};
 use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
