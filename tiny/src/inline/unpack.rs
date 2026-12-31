@@ -45,7 +45,7 @@ pub(super) struct Shapes {
     fields: Vec<(u32, Repr)>,
     /// What passes one value on as another, and where to.
     moves: Vec<(Val, Val)>,
-    /// For each block, the last jump to it and the jump before its own.
+    /// For each block, its last predecessor and the one before it at its target.
     incoming: Vec<Edge>,
     /// A fresh record passed to a recursive call, and the parameter taking it.
     rebuilt: Vec<(Val, usize)>,
@@ -140,23 +140,29 @@ impl Shapes {
         self.incoming.clear();
         self.rebuilt.clear();
         self.looping = false;
+        if f.blocks.len() == 1 {
+            return;
+        }
+        self.incoming.resize(
+            f.blocks.len(),
+            Edge {
+                last: usize::MAX,
+                previous: usize::MAX,
+                start: 0,
+                reads: Args::default(),
+            },
+        );
         for (i, block) in f.blocks.iter().enumerate() {
+            if let End::Branch(_, yes, no) = block.end {
+                // Each arm has just this predecessor.
+                self.incoming[yes.index()].last = i;
+                self.incoming[no.index()].last = i;
+            }
             if let End::Jump(to, args) = block.end {
                 self.looping |= to.index() <= i;
-                if !args.is_empty() {
-                    self.incoming.resize(
-                        f.blocks.len(),
-                        Edge {
-                            last: usize::MAX,
-                            previous: usize::MAX,
-                            start: 0,
-                            reads: Args::default(),
-                        },
-                    );
-                    self.incoming[i].previous =
-                        std::mem::replace(&mut self.incoming[to.index()].last, i);
-                    self.incoming[i].start = self.moves.len();
-                }
+                self.incoming[i].previous =
+                    std::mem::replace(&mut self.incoming[to.index()].last, i);
+                self.incoming[i].start = self.moves.len();
                 let params = f.blocks[to.index()].params();
                 let passed = params.zip(f.args(args).iter().copied());
                 self.moves.extend(passed.filter(|m| record(f, m.0)));
@@ -164,7 +170,7 @@ impl Shapes {
         }
     }
 
-    /// Jumps to a block, from the last one back to the first.
+    /// Predecessors of a block, from the last one back to the first.
     fn jumps(&self, i: usize) -> impl Iterator<Item = usize> + Clone {
         std::iter::successors(Some(self.incoming[i].last), |&j| {
             let prev = self.incoming[j].previous;
@@ -331,7 +337,7 @@ impl Shapes {
     /// One arm updates a record and the other passes it on. The test
     /// dominates both arms, so each can pass the fields it read.
     fn forward(&mut self, f: Body<'_>) {
-        for block in f.blocks {
+        for (i, block) in f.blocks.iter().enumerate() {
             let End::Branch(_, yes, no) = block.end else {
                 continue;
             };
@@ -358,7 +364,10 @@ impl Shapes {
                 let Some(fields) = self.values[y.index()].fields(self) else {
                     continue;
                 };
-                if let Some(reads) = f.reads(block, x, fields) {
+                if let Some(reads) = f.reads(block, x, fields).or_else(|| {
+                    let entry = self.before_loop(f, i)?;
+                    f.reads(entry, x, fields)
+                }) {
                     // Both arms now have the constructor's complete layout.
                     let edge = &mut self.incoming[arm];
                     self.moves[edge.start].1 = y;
@@ -366,6 +375,24 @@ impl Shapes {
                 }
             }
         }
+    }
+
+    /// If the test follows a short loop, reuse fields read on entry.
+    /// No edge can skip that block and enter the loop or its exit.
+    fn before_loop<'a>(&self, f: Body<'a>, test: usize) -> Option<&'a Block> {
+        let End::Jump(to, _) = f.blocks[test.checked_sub(1)?].end else {
+            return None;
+        };
+        let start = to.index();
+        let entry = start.checked_sub(1)?;
+        if start >= test || test - start > super::COPY_LIMIT {
+            return None;
+        }
+        let outside = |p| p < entry || p > test;
+        if (start..=test).any(|i| self.jumps(i).any(outside)) {
+            return None;
+        }
+        Some(&f.blocks[entry])
     }
 
     /// Give every value the shape of those passed to it. Return whether some

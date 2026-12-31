@@ -1087,6 +1087,34 @@ main!(h) -> h.exit!(U8.wrap(change(base.state, h.args!().size() > 1)))";
 }
 
 #[test]
+fn pass_fields_read_before_an_inlined_search() {
+    let text = "State = {items: List(U64), count: Nat}
+Boxed = {state: State, flag: Bool}
+base : Boxed
+base = {state: {items: [1, 2], count: 2}, flag: False}
+seek : (List(U64), U64, U64) -> Nat
+seek(xs, key, i) -> (
+  if xs.get(i.to_nat()).ok_or(0) == key return i.to_nat()
+  seek(xs, key, (i + 1) % U64.wrap(xs.size()))
+)
+main!(h) -> (
+  s = base.state
+  {items, count} = s
+  key = U64.wrap(h.args!().size() % 2 + 1)
+  after = if seek(items, key, 0) == 0 then {items: items.append(key), count: count + 1} else s
+  h.exit!(U8.wrap(after.items.size() + after.count))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(
+        !code(main)
+            .iter()
+            .any(|i| matches!(i, Inst::Call(..) | Inst::Record(..)))
+    );
+}
+
+#[test]
 fn return_fields_read_out_of_order() {
     let text = "State = {sum: Nat, items: List(Nat), step: Nat}
 walk : State -> State

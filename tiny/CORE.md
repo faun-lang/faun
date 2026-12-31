@@ -781,9 +781,9 @@ through the original join, where the caller can take them apart.
 A search needs one outside call and a test that still has both arms after
 substitution. For example, the item or fallback in `xs.get(i).ok_or(0)`
 reaches the comparison as a block parameter. A function that ends with
-such a loop can pass it on to its own callers for the same total cost
-as a chain of packed edits. The search tests inside the body, so its
-back edge jumps without a test.
+such a loop can pass it on to its own callers if the total cost across
+sites fits the copy limit. The search tests inside the body, so its back
+edge jumps without a test.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too
@@ -792,8 +792,11 @@ A loop keeps all its parameters.
 
 One branch can pass a record unchanged while the other constructs an
 updated record. If the test block already read every field in order,
-the unchanged branch can pass those values. Both paths then supply the
-same fields to the join, so the updated record needs no allocation.
+the unchanged branch can pass those values. If the test follows a short
+loop, it can also use fields read just before the loop. Every path into
+the loop or its exit must go through the block that read the fields.
+Both paths then supply the same fields to the join, so the updated
+record needs no allocation.
 
 When copying word arithmetic the compiler can see constants that were
 arguments before. In `(x + a) + b` with two known offsets it adds them
