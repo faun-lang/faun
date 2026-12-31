@@ -672,7 +672,7 @@ impl super::Functions {
                     ranges.push(bound.unwrap_or_else(|| Range::of(repr)));
                 }
             } else {
-                let bound = if ty == Repr::NAT {
+                let bound = if matches!(ty, Repr::NAT | Repr::WORD) {
                     Range::natural(self.out.bounds[base + i].bits())
                 } else {
                     None

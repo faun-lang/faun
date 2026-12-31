@@ -69,6 +69,7 @@ enum Source {
     Value(Val),
     Add(Val, Val),
     Width(Bin, Val, Val),
+    Length(Val),
     Limit(Val),
     Sub(Val, Val),
     Min(Val, Val),
@@ -95,6 +96,10 @@ impl Source {
         let min = |a: u32, b| Some(a.min(b));
         match *self {
             Self::Value(x) => get(x),
+            Self::Length(x) => match get(x) {
+                Unknown | Header => Bits(Range::INDEX.bits()),
+                n => n,
+            },
             Self::Limit(x) => match get(x) {
                 Open => Open,
                 a if a.bits() <= 61 => Bits(a.bits()),
@@ -105,7 +110,9 @@ impl Source {
                 if a == Open || b == Open {
                     return Open;
                 }
-                let bits = if op == Bin::Mul {
+                let bits = if op == Bin::And {
+                    a.bits().min(b.bits())
+                } else if op == Bin::Mul {
                     a.bits() + b.bits()
                 } else {
                     a.bits().max(b.bits()) + 1
@@ -149,7 +156,10 @@ impl Lengths {
                 let mut size = source.size(&self.sizes);
                 let old = &mut self.sizes[v.index()];
                 // Don't count to 61 bits on a growing recurrence.
-                if matches!(source, Source::Width(..)) && *old != Open && old.bits() < size.bits() {
+                if matches!(source, Source::Width(Bin::Mul | Bin::Add, ..))
+                    && *old != Open
+                    && old.bits() < size.bits()
+                {
                     size = Unknown;
                 }
                 changed |= old.join(size);
@@ -209,7 +219,7 @@ impl Lengths {
             Inst::Read(r, _, i) if ty == Repr::NAT && f.repr[r.index()].packed() => {
                 Source::Value(self.field(f.repr[r.index()], usize::from(i)))
             }
-            Inst::Length(x) => Source::Value(x + base),
+            Inst::Length(x) => Source::Length(x + base),
             Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
                 if ty == Repr::NAT && f.repr[x.index()].ty() == NATS =>
             {
@@ -221,8 +231,16 @@ impl Lengths {
             Inst::Binary(op @ (Bin::Mul | Bin::Add), a, b) if ty == Repr::NAT => {
                 Source::Width(op, a + base, b + base)
             }
-            Inst::Binary(Bin::To, a, _) if ty == Repr::NAT && f.repr[a.index()] == Repr::WORD => {
+            Inst::Binary(Bin::To, a, _)
+                if matches!(
+                    (ty, f.repr[a.index()]),
+                    (Repr::NAT, Repr::WORD) | (Repr::WORD, Repr::NAT)
+                ) =>
+            {
                 Source::Value(a + base)
+            }
+            Inst::Binary(Bin::And, a, b) if ty == Repr::WORD => {
+                Source::Width(Bin::And, a + base, b + base)
             }
             Inst::Binary(Bin::Sub, a, b) if ty == Repr::WORD => Source::Sub(a + base, b + base),
             Inst::Host(host, args) => {

@@ -1074,6 +1074,20 @@ main!(h) -> (
     let program = build("main.fn", &growing).unwrap();
     let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
     assert!(!walk.ranges[1].small());
+
+    let masked = "walk : (Nat, U64, U64) -> Nat
+walk(0, i, _) -> i.to_nat()
+walk(n, i, mask) -> walk(n - 1, (i + 1) & mask, mask)
+main!(h) -> (
+  n = h.args!().get(1).ok_or([]).size()
+  h.exit!(U8.wrap(walk(n, 0, U64.wrap(n - 1))))
+)";
+    for (text, small) in [(masked.to_owned(), true), (masked.replace("&", "|"), false)] {
+        let program = build("main.fn", &text).unwrap();
+        let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+        assert_eq!(walk.ranges[1].small(), small);
+        assert_eq!(walk.ranges[2], crate::range::Range::INDEX);
+    }
 }
 
 #[test]
