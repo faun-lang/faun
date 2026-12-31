@@ -414,17 +414,17 @@ impl Function {
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
     fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, sizes: &[sizes::Size]) -> bool {
-        if self.constant || self.framed || f.code.len() > COPY_LIMIT + LARGE {
+        if self.constant || self.framed || f.code.len() > 4 * COPY_LIMIT {
             return true;
         }
-        let Some(exit) = f.after_search() else {
+        let Some((exit, searches)) = f.after_search() else {
             return true;
         };
         let [once, repeated] = self.sites;
-        // A search and the edits that use it can travel through one caller
-        // without duplicating either. Give each its own budget.
-        let single = once + repeated == 1 && exit != 0;
-        if f.code.len() > COPY_LIMIT && !single {
+        // Each search and the edits it feeds can move through a single
+        // caller together. Bound the total body even for a long chain.
+        let chain_limit = usize::from(once + repeated == 1) * searches * COPY_LIMIT;
+        if f.code.len() > COPY_LIMIT.max(chain_limit + LARGE) {
             return true;
         }
         let (size, chain) = self.cost(f, id);
@@ -442,7 +442,7 @@ impl Function {
         }
         if size <= SMALL
             || self.recursive && !fixed && once + repeated == 1 && f.code.len() <= SMALL
-            || !called && single && chain && size <= COPY_LIMIT
+            || !called && chain && size <= chain_limit
             || size <= LARGE
                 && !called
                 && (once == 0
@@ -1102,9 +1102,10 @@ struct Calls<'a> {
 }
 
 impl Body<'_> {
-    /// The end of the last search, or zero if there is none.
+    /// The end of the last search and how many searches precede the return.
     /// Keep counted loops in their own functions.
-    fn after_search(self) -> Option<usize> {
+    fn after_search(self) -> Option<(usize, usize)> {
+        let mut count = 0;
         let mut exit = 0;
         for (i, b) in self.blocks.iter().enumerate() {
             if let End::Jump(to, _) = b.end
@@ -1114,9 +1115,10 @@ impl Body<'_> {
                     return None;
                 }
                 exit = b.range().end;
+                count += 1;
             }
         }
-        Some(exit)
+        Some((exit, count))
     }
 
     /// A search may read the item it found before returning it.

@@ -749,9 +749,12 @@ repeat each time `walk` calls
 itself. The compiler finds these calls as it walks the blocks backwards
 to find calls inside loops.
 
-To limit the space needed for the copy, the compiler normally keeps bodies over
-200 instructions out of line. It also keeps counted loops separate so they
-have the registers that the caller's values would take.
+Most copies must fit in 200 instructions. A chain of searches and packed
+edits with a single caller can cost up to 200 per search. This keeps
+the edits together without duplicating the code. Even then the body can
+have at most 100 instructions more than that budget, up to 800 in all.
+Counted loops stay separate so they have the registers that the caller's
+values would take.
 
 When each block jumps to the next, the copy can use the arguments of a
 jump directly in the next block. A parameter remains only when its type
@@ -784,10 +787,9 @@ reaches the comparison as a block parameter. After the search, the function can 
 read the item it found. The inliner can copy both into callers when
 their total cost across call sites fits the copy limit.
 
-When the search leads to a chain of edits to a packed list, a single
-caller can take both without duplicating either. The inliner allows up to
-300 instructions for the body and a cost of 200 for the copy. The search
-tests inside the body, so its back edge jumps without a test.
+The search tests inside the body, so its back edge jumps without a test.
+A chain of searches can move into a single caller along with the packed
+list edits that use their results.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too
