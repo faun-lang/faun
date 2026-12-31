@@ -102,7 +102,7 @@ struct Lengths {
     contents: Contents,
     sizes: Vec<Size>,
     sources: Vec<(Val, Source)>,
-    reads: Vec<(usize, Val)>,
+    rewrites: Vec<(usize, Val)>,
 }
 
 impl Lengths {
@@ -243,10 +243,13 @@ impl Lengths {
         }
     }
 
-    fn write_packed(&mut self, f: Body<'_>, base: usize, list: Repr, inst: Inst) {
+    fn write_packed(&mut self, f: Body<'_>, base: usize, code: usize, list: Repr, inst: Inst) {
         match inst {
             Inst::Store(_, _, x, i) | Inst::Replace(_, _, x, i) => {
                 let target = self.field(list, usize::from(i));
+                if matches!(inst, Inst::Replace(..)) {
+                    self.rewrites.push((code, target));
+                }
                 self.natural(target, x + base, f.repr[x.index()]);
             }
             Inst::Literal(a, b) if a == b => {}
@@ -271,7 +274,8 @@ impl Lengths {
         }
     }
 
-    fn write(&mut self, f: Body<'_>, base: usize, v: Val, inst: Inst) {
+    fn write(&mut self, f: Body<'_>, base: usize, code: usize, at: usize) {
+        let (v, inst) = f.code[at];
         let list = match inst {
             Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
             Inst::Record(args) => return self.record(f, base, v, args),
@@ -280,7 +284,7 @@ impl Lengths {
         };
         let list = f.repr[list.index()];
         if list.packed() {
-            return self.write_packed(f, base, list, inst);
+            return self.write_packed(f, base, code + at, list, inst);
         }
         let t = list.ty();
         if !matches!(payload(t).unwrap_or(t), NATS | NUMS) {
@@ -331,7 +335,7 @@ impl Lengths {
                     }
                 }
             }
-            self.write(f, base, v, inst);
+            self.write(f, base, code, i);
             if v == Val::NONE {
                 continue;
             }
@@ -344,7 +348,7 @@ impl Lengths {
                 Inst::Result(j) => self.sources.push((v + base, fs.result(callee, wide(j)))),
                 _ => {
                     if let Inst::Length(x) = inst {
-                        self.reads.push((code + i, x + base));
+                        self.rewrites.push((code + i, x + base));
                     }
                     self.define(f, base, v, inst);
                 }
@@ -418,9 +422,14 @@ impl Functions {
             lengths.function(self, id, wide(entry.body));
         }
         if lengths.solve() {
-            for (i, source) in lengths.reads {
-                if let Known(n) = lengths.sizes[source.index()] {
-                    self.all.all.code[i].1 = Inst::Num(i64::from(n));
+            for (i, source) in lengths.rewrites {
+                let op = &mut self.all.all.code[i].1;
+                match (*op, lengths.sizes[source.index()]) {
+                    (Inst::Length(_), Known(n)) => *op = Inst::Num(i64::from(n)),
+                    (Inst::Replace(list, index, x, field), Bits(_)) => {
+                        *op = Inst::Store(list, index, x, field)
+                    }
+                    _ => {}
                 }
             }
             self.share.contents = lengths.contents;
