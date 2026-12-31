@@ -422,14 +422,7 @@ impl Writer {
             }
             self.passed = names;
             self.rewrite(from, &f.code[block.range()]);
-            self.leave(from, block);
-            if let End::Jump(to, args) = self.ssa.blocks[i].end
-                && to.index() <= i
-                && f.blocks[to.index()].params().any(|p| shapes.split(p))
-                && self.ssa.args(args).iter().any(|&v| self.made(v).is_some())
-            {
-                nested = true;
-            }
+            nested |= self.leave(from, block);
         }
         nested
     }
@@ -480,22 +473,29 @@ impl Writer {
     }
 
     /// End a block as it did before.
-    fn leave(&mut self, from: Source<'_>, block: &Block) {
+    fn leave(&mut self, from: Source<'_>, block: &Block) -> bool {
         let (f, shapes) = (from.f, from.shapes);
+        let mut nested = false;
         let end = match block.end {
             End::Return(args) => {
                 let results = &shapes.values[f.repr.len()..];
                 let args = self.apart(from, args, results.iter().copied());
-                return self.finish(args);
+                self.finish(args);
+                return false;
             }
             End::Jump(to, args) => {
-                let params = f.blocks[to.index()].params();
-                let params = params.map(|p| shapes.values[p.index()]);
-                End::Jump(to, self.apart(from, args, params))
+                let mut params = f.blocks[to.index()].params();
+                let fields = params.clone().map(|p| shapes.values[p.index()]);
+                let args = self.apart(from, args, fields);
+                nested = to.index() <= self.block().index()
+                    && params.any(|p| shapes.split(p))
+                    && self.ssa.args(args).iter().any(|&v| self.made(v).is_some());
+                End::Jump(to, args)
             }
             End::Branch(test, yes, no) => End::Branch(self.names[test.index()], yes, no),
         };
         self.end(end, !block.code.is_empty());
+        nested
     }
 
     /// Copy the instructions of a block.
