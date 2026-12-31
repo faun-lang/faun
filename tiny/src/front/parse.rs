@@ -737,21 +737,7 @@ impl<'a> Front<'a, '_> {
             kind,
         };
         let (bits, ty) = match token.kind {
-            Number => {
-                let n = numeral(NumeralKind::Number);
-                let number = if word.starts_with('0') {
-                    i64::from_str_radix(n.digits(source), n.radix(source))
-                } else {
-                    word.parse()
-                };
-                let Some(x) = number.ok().filter(|&x| x < SMALL) else {
-                    return self.large(n, source, negative);
-                };
-                if !negative {
-                    return Some(self.numeral(x));
-                }
-                (-x, INT)
-            }
+            Number => return self.integer(numeral(NumeralKind::Number), source, negative),
             Kind::Char => {
                 let c =
                     faun_syntax::literal::scalar(numeral(NumeralKind::Character), source).ok()?;
@@ -780,7 +766,27 @@ impl<'a> Front<'a, '_> {
         (self.ssa.int(n), self.types.literal(bits.into()))
     }
 
-    fn large(&mut self, n: Numeral, source: &str, negative: bool) -> Option<Value> {
+    fn integer(&mut self, n: Numeral, source: &str, negative: bool) -> Option<Value> {
+        let word = n.text(source);
+        let number = if word.starts_with('0') {
+            u64::from_str_radix(n.digits(source), n.radix(source))
+        } else {
+            word.parse()
+        };
+        if let Ok(x) = number {
+            if x < SMALL.cast_unsigned() {
+                let x = x.cast_signed();
+                return Some(if negative {
+                    (self.ssa.bind(Inst::Num(-x), INT), INT)
+                } else {
+                    self.numeral(x)
+                });
+            }
+            if !negative {
+                let ty = self.types.literal(x.bit_width().into());
+                return Some((self.ssa.numeral([x.cast_signed()], ty), ty));
+            }
+        }
         let value = faun_syntax::literal::magnitude(n, source).ok()?;
         let ty = if negative {
             INT
