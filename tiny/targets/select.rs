@@ -440,11 +440,13 @@ impl Code {
         code: Insts<'a>,
         results: &[Val],
     ) -> Insts<'a> {
-        let call = tail(f, code, results);
-        if let Some((before, call, args)) = call {
-            self.homes.reach(start + before.len());
-            if self.tail_call(call.1, args, f.constants(call)) {
-                return before;
+        if let Some(i) = faun_tiny::ssa::returned_call(code, results)
+            && let Inst::Call(_, args) | Inst::Host(_, args) = code[i].1
+            && args.len() <= f.arity().max(ARGS)
+        {
+            self.homes.reach(start + i);
+            if self.tail_call(code[i].1, f.args(args), f.constants(code[i])) {
+                return &code[..i];
             }
         }
         self.ret();
@@ -463,30 +465,6 @@ impl Code {
         self.shuffle();
         code
     }
-}
-
-// Find a call whose results the function returns unchanged.
-fn tail<'a>(
-    f: &'a Ssa,
-    code: Insts<'a>,
-    results: &[Val],
-) -> Option<(Insts<'a>, (Val, Inst), &'a [Val])> {
-    let mut last = code
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|c| !matches!(c.1.1, Inst::Num(_)));
-    for (i, x) in results.iter().enumerate().skip(1).rev() {
-        if !matches!(last.next(), Some((_, (v, Inst::Result(k)))) if v == x && wide(*k) == i) {
-            return None;
-        }
-    }
-    let (i, &(v, inst)) = last.next()?;
-    let (Inst::Call(_, args) | Inst::Host(_, args)) = inst else {
-        return None;
-    };
-    (v == results[0] && args.len() <= f.arity().max(ARGS))
-        .then(|| (&code[..i], (v, inst), f.args(args)))
 }
 
 impl Code {

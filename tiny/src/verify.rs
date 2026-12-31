@@ -1094,6 +1094,31 @@ main!(h) -> h.exit!(U8.wrap(step((U64.wrap(h.args!().size()) % 256).to_nat()).to
 }
 
 #[test]
+fn bound_each_field_returned_by_a_recursive_call() {
+    let text = "State = {total: Nat, first: Nat, second: Nat, last: Nat}
+
+walk : Nat -> State
+walk(n) if n == 0 then {total: 1, first: n + 2, second: 3, last: n + 4}
+walk(1) -> {total: 1, first: 2, second: 2305843009213693952, last: 4}
+walk(n) -> walk(n - 2)
+
+main!(host) -> (
+  s = walk(host.args!().size())
+  host.exit!(U8.wrap(s.total + s.first + s.second + s.last))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let fields: Vec<_> = main
+        .code
+        .iter()
+        .filter(|c| matches!(c.1, Inst::Result(_)))
+        .map(|c| main.ranges[c.0.index()].small())
+        .collect();
+    assert_eq!(fields, [true, false, true]);
+}
+
+#[test]
 fn bound_arguments_that_cannot_grow() {
     let text = "walk : (Nat, Nat, Nat) -> Nat
 walk(0, left, right) -> left + right

@@ -1069,8 +1069,10 @@ code after the end of the function calls a routine in
 known to be small, such as a list length plus one. A pass over the instructions
 of a function computes the least and the greatest value of each result, as
 [range.rs](src/range.rs) describes. In `(a * 7 + b * 3 + 128) / 256`, where `a`
-and `b` are bytes, no step needs a test. The pass also keeps the bounds of what
-each function returns, for the functions that come after it.
+and `b` are bytes, no step needs a test. Each result keeps its own bounds. A
+function that returns a tag and two indices can have a different limit on
+each index. A recursive call that returns all three unchanged adds no
+possible values to those of the base cases.
 
 Before inlining, [sizes.rs](src/inline/sizes.rs) bounds the number of bits
 in a natural number. Each argument to a function contributes to the bound

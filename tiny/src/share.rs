@@ -6,7 +6,7 @@ use crate::{
     check::item,
     check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
     loans::{Loans, Owner, takes},
-    range::{Range, bound},
+    range::{Range, Results, bound},
     ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 
@@ -210,7 +210,7 @@ pub(crate) struct Program {
     pub(crate) contents: crate::range::Contents,
     borrowed: Vec<Option<u64>>,
     /// The bounds of what each function returns.
-    results: Vec<Range>,
+    results: Vec<Results>,
     constants: Vec<Range>,
     live: Live,
     saved: Vec<(Val, u64)>,
@@ -254,7 +254,8 @@ impl Program {
     /// A number that can't be large needs no count.
     fn bound(&mut self, id: usize, ssa: &mut Ssa) {
         if self.results.len() <= id {
-            self.results.resize(id + 1, Range::ANY);
+            self.results
+                .resize(id + 1, [Range::ANY; crate::ssa::REGISTER_RESULTS]);
         }
         self.results[id] = bound(ssa, id, &self.results, &mut self.constants, &self.contents);
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {

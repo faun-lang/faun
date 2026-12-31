@@ -6,10 +6,9 @@
 use super::{Body, Writer, replaces, results_after};
 use crate::check::{BOOL, END_RECORD, INT, RECORD, Ty};
 use crate::range::Range;
-use crate::ssa::{Args, Block, End, FunId, Inst, REGISTER_ARGUMENTS, Repr, Val, narrow, wide};
-
-/// The most results a function can have.
-const RESULTS: usize = 4;
+use crate::ssa::{
+    Args, Block, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, Repr, Val, narrow, wide,
+};
 
 fn record(f: Body<'_>, v: Val) -> bool {
     matches!(f.repr[v.index()].ty(), RECORD..=END_RECORD)
@@ -332,7 +331,7 @@ impl Shapes {
             _ => 1,
         };
         let results = &mut self.values[first.index()..];
-        if results.iter().map(count).sum::<usize>() > RESULTS {
+        if results.iter().map(count).sum::<usize>() > REGISTER_RESULTS {
             self.changed |= results.iter().any(|s| *s != Shape::Whole);
             results.fill(Shape::Whole);
         }

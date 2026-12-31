@@ -11,6 +11,8 @@ use std::ops::{Add, Range};
 
 /// How many words a Faun call passes in registers on both targets.
 pub const REGISTER_ARGUMENTS: usize = 7;
+/// How many words a Faun call returns in registers on both targets.
+pub const REGISTER_RESULTS: usize = 4;
 
 macro_rules! index {
     ($(#[$doc:meta] $name:ident)*) => {$(
@@ -207,6 +209,25 @@ impl Repr {
 
 /// Immediate arguments following the SSA operands of a runtime call.
 pub type Constants = [Option<u16>; 2];
+
+/// Find the call whose results go straight to the caller.
+#[must_use]
+pub fn returned_call(code: &[(Val, Inst)], results: &[Val]) -> Option<usize> {
+    let mut last = code
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|c| !matches!(c.1.1, Inst::Num(_)));
+    for (i, x) in results.iter().enumerate().skip(1).rev() {
+        if !matches!(last.next(), Some((_, (v, Inst::Result(k)))) if v == x && wide(*k) == i) {
+            return None;
+        }
+    }
+    let (i, &(v, Inst::Call(..) | Inst::Host(..))) = last.next()? else {
+        return None;
+    };
+    (v == *results.first()?).then_some(i)
+}
 
 /// A function. The first block is the entry.
 #[derive(Debug, Default, Clone)]

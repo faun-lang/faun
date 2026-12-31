@@ -1,6 +1,8 @@
 //! The least and the greatest value that a number can have.
 use crate::check::{ERRORS, FAILED, TRY, Ty, payload};
-use crate::ssa::{Bin, End, Host, Inst, Repr, Ssa, Val, wide};
+use crate::ssa::{Bin, End, Host, Inst, REGISTER_RESULTS, Repr, Ssa, Val, wide};
+
+pub(crate) type Results = [Range; REGISTER_RESULTS];
 
 pub(crate) const FIELDS: usize = 128;
 
@@ -150,39 +152,46 @@ fn constant(n: i64, ty: Repr) -> Range {
 pub(crate) fn bound(
     f: &mut Ssa,
     id: usize,
-    results: &[Range],
+    results: &[Results],
     globals: &mut Vec<Range>,
     stored: &Contents,
-) -> Range {
+) -> Results {
     let mut all = parameters(f);
-    let mut returned = Range::NONE;
+    let mut returned = [Range::ANY; REGISTER_RESULTS];
     for (i, block) in f.blocks.iter().enumerate() {
         let code = &f.code[block.range()];
+        let mut callee = None;
         for (j, &(v, inst)) in code.iter().enumerate() {
-            if let Inst::Numeral(..) = inst {
+            if let Inst::Call(to, _) = inst {
+                callee = results.get(to.index());
+            } else if let Inst::Numeral(..) = inst {
                 f.repr[v.index()] = f.repr[v.index()].borrowed();
             } else if let Inst::Host(Host::Array, args) = inst {
                 size(f, &mut all, i, &code[..j], f.args(args)[0]);
             }
-            if let Some(range) = computed(f, &all, v, inst, results, globals, stored) {
+            if let Some(range) = computed(f, &all, v, inst, callee, globals, stored) {
                 all[v.index()] = range;
             }
         }
         match block.end {
             End::Jump(to, args) if to.index() > i => {
                 let target = &f.blocks[to.index()];
-                // Calling itself again can't add to what a function returns.
-                let last = f.code[block.range()].last();
-                let again = matches!(last, Some((_, Inst::Call(to, _))) if to.index() == id)
+                if matches!(target.end, End::Return(_))
                     && f.forwards(target)
-                    && matches!(target.end, End::Return(_));
+                    && let Some(call) = crate::ssa::returned_call(code, f.args(args))
+                    && matches!(code[call].1, Inst::Call(to, _) if to.index() == id)
+                {
+                    continue;
+                }
                 for (p, &v) in target.params().zip(f.args(args)) {
-                    if !(again && last.is_some_and(|c| c.0 == v)) {
-                        all[p.index()] = all[p.index()].join(all[v.index()]);
-                    }
+                    all[p.index()] = all[p.index()].join(all[v.index()]);
                 }
             }
-            End::Return(args) => returned = operand(f, &all, f.args(args)[0]),
+            End::Return(args) => {
+                for (slot, &v) in returned.iter_mut().zip(f.args(args)) {
+                    *slot = operand(f, &all, v);
+                }
+            }
             _ => {}
         }
     }
@@ -190,11 +199,7 @@ pub(crate) fn bound(
         globals.push(contents(f));
     }
     f.ranges = all;
-    if returned == Range::NONE {
-        Range::ANY
-    } else {
-        returned
-    }
+    returned.map(|r| if r == Range::NONE { Range::ANY } else { r })
 }
 
 /// A constant made only of literals, records and lists can hold any of the
@@ -261,7 +266,7 @@ fn computed(
     all: &[Range],
     v: Val,
     inst: Inst,
-    results: &[Range],
+    callee: Option<&Results>,
     globals: &[Range],
     stored: &Contents,
 ) -> Option<Range> {
@@ -303,7 +308,8 @@ fn computed(
         Inst::Binary(op @ (Bin::And | Bin::Rem), a, b) if ty == Repr::WORD => {
             all[a.index()].result(op, all[b.index()], true)
         }
-        Inst::Call(to, _) if ty.number() => results.get(to.index()).copied()?,
+        Inst::Call(..) if ty.number() => callee?[0],
+        Inst::Result(i) if ty.number() => callee?[wide(i)],
         _ => return None,
     })
 }
