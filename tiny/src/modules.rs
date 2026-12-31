@@ -344,6 +344,11 @@ impl<'a> Package<'a> {
                     self.sets |=
                         tokens[i + 1].kind == Kind::Eq && tokens[i + 2].kind == Kind::LBracket;
                 }
+                Kind::Ident
+                    if i > 0 && tokens[i - 1].kind == Kind::Dot && t.text(source) == "compare" =>
+                {
+                    self.library |= module("Order");
+                }
                 // A call such as `.map(f)` is no field of `Host`.
                 Kind::Ident
                     if i > 0

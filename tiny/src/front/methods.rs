@@ -152,6 +152,17 @@ impl Front<'_, '_> {
         }
         self.eat(Dot)?;
         let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
+        // Like `a.compare(b)`, compare the two numbers in one step. The library
+        // definition walks them down to zero, even for the ranks of floats.
+        if entry.key() == "Nat.compare" {
+            self.eat(CallParen)?;
+            let a = self.typed(NAT, next)?;
+            self.eat(Comma)?;
+            let b = self.typed(NAT, next)?;
+            self.end_args()?;
+            let code = self.order_of(a, b);
+            return self.order(code);
+        }
         if entry.arity == 0 {
             return self.scalar_constant(tag, entry);
         }

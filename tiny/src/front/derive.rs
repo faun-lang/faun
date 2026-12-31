@@ -123,7 +123,7 @@ impl<'a> Front<'a, '_> {
         Some(c.ty)
     }
 
-    fn order(&mut self, code: Val) -> Option<Value> {
+    pub(super) fn order(&mut self, code: Val) -> Option<Value> {
         let t = self.order_type()?;
         let [less, equal, greater] = [0, 1, 2].map(|i| self.ssa.literal([i], t));
         let zero = self.ssa.int(0);
@@ -394,7 +394,7 @@ impl<'a> Front<'a, '_> {
         self.join(both, (yes, (same, ty)), (no, (other, ty)))
     }
 
-    fn order_of(&mut self, x: Val, y: Val) -> Val {
+    pub(super) fn order_of(&mut self, x: Val, y: Val) -> Val {
         self.ssa.binary(Bin::Order, x, y, U64)
     }
 
