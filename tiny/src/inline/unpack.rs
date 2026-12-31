@@ -1,5 +1,5 @@
-//! Takes apart records that a function always makes itself. A block or a caller
-//! gets their fields in place of a pointer.
+//! Takes apart records that a function makes itself, on every path or on some. A
+//! block or a caller gets their fields in place of a pointer.
 //!
 //! A parameter stays in parts until a use needs the whole record. A caller
 //! gets a record after the call, which `prune` leaves out if nothing reads it.
@@ -17,6 +17,11 @@ use crate::ssa::{
 /// The number of the status among the fields of a result.
 const STATUS: u32 = u32::MAX;
 const ERROR: Repr = Repr::of(FAILED);
+/// What `Shapes::uses` can say besides the numbers of fields: something needs the
+/// whole record, the function returns it, or a jump reads its fields.
+const ALL: u64 = 1 << 63;
+const RETURNED: u64 = 1 << 62;
+const SELECTED: u64 = 1 << 61;
 
 fn record(repr: Repr) -> bool {
     matches!(repr.ty(), RECORD..=END_RECORD)
@@ -91,6 +96,13 @@ pub(super) struct Shapes {
     /// Whether each value is a parameter of a block, which needs its shape only
     /// if nothing reads the whole value.
     params: Vec<bool>,
+    /// The fields that later code reads of each parameter of a block.
+    uses: Vec<u64>,
+    /// The types of the fields that the function reads of each type of record.
+    types: Vec<(Ty, u32, Repr)>,
+    /// The parameters of blocks that a recursive call takes, and which parameters
+    /// of the function they become.
+    passed: Vec<(Val, usize)>,
     /// The parameters of a function that arrive as `Fields`, and the numbers and
     /// types of the fields that it reads.
     reads: Vec<(Val, u32, Repr)>,
@@ -180,8 +192,20 @@ impl Shapes {
             self.forward(f);
         }
         let changed = takes && self.arguments(f);
+        for k in 0..self.passed.len() {
+            let (x, i) = self.passed[k];
+            if self.values[i] == Shape::Whole {
+                self.need(x);
+            }
+        }
         if passing {
-            while self.pass(Val::new(f.repr.len()), f.arity()) {}
+            self.uses(f, results);
+            loop {
+                while self.pass(Val::new(f.repr.len()), f.arity()) {}
+                if !self.select(f) {
+                    break;
+                }
+            }
         }
         for shape in self.values.iter_mut().filter(|s| **s == Shape::Open) {
             *shape = Shape::Whole;
@@ -275,6 +299,7 @@ impl Shapes {
     fn code(&mut self, f: Body<'_>, id: usize, results: Option<(Val, &[Val])>) -> bool {
         let repr = |v: Val| f.repr[v.index()].owned();
         let mut made = false;
+        self.passed.clear();
         for (at, &(v, inst)) in f.code.iter().enumerate() {
             match inst {
                 Inst::Num(_) => {}
@@ -343,7 +368,15 @@ impl Shapes {
                 self.values[i] = self.values[x.index()];
                 self.rebuilt.push((x, i));
             }
-            self.need(x);
+            if x.index() >= args.len()
+                && self.values[x.index()] == Shape::Open
+                && self.values[i] != Shape::Whole
+                && f.repr[i] == f.repr[x.index()]
+            {
+                self.passed.push((x, i));
+            } else {
+                self.need(x);
+            }
         }
     }
 
@@ -495,6 +528,133 @@ impl Shapes {
         Some(&f.blocks[entry])
     }
 
+    /// Find which fields the code after each join reads of a record.
+    fn uses(&mut self, f: Body<'_>, results: Option<(Val, &[Val])>) {
+        self.uses.clear();
+        self.uses.resize(self.values.len(), ALL);
+        for (p, ..) in &self.moves {
+            if f.repr.get(p.index()).is_some_and(|&r| record(r)) {
+                self.uses[p.index()] = 0;
+            }
+        }
+        for i in 0..f.arity() {
+            self.uses[i] = 0;
+        }
+        if let Some((first, results)) = results {
+            for (i, v) in results.iter().enumerate() {
+                if record(f.repr[v.index()]) {
+                    self.uses[(first + i).index()] = RETURNED;
+                }
+            }
+        } else if let Some(End::Return(results)) = f.blocks.last().map(|b| b.end) {
+            for v in f.args(results) {
+                self.uses[v.index()] = ALL;
+            }
+        }
+        self.types.clear();
+        for &(v, inst) in f.code {
+            if let Inst::Field(p, i) = inst {
+                let repr = f.repr[v.index()].owned();
+                self.uses[p.index()] |= self.field(f.repr[p.index()].ty(), i, repr);
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let passed = self.passed.iter().map(|&(x, i)| (Val::new(i), x));
+            let moves = self.moves.iter().rev().map(|m| (m.0, m.1));
+            for (to, from) in moves.chain(passed) {
+                let uses = self.uses[from.index()] | self.uses[to.index()];
+                changed |= uses != self.uses[from.index()];
+                self.uses[from.index()] = uses;
+            }
+        }
+    }
+
+    /// What reading this field says in `uses`. Another variant may not have the
+    /// fields that code reads after looking at the tag.
+    fn field(&mut self, record: Ty, i: u32, repr: Repr) -> u64 {
+        let known = self.types.iter().find(|t| (t.0, t.1) == (record, i));
+        let fits = known.is_none_or(|t| t.2 == repr);
+        if known.is_none() {
+            self.types.push((record, i, repr));
+        }
+        if fits && (i > 0 || repr != Repr::HALF) && i < SELECTED.trailing_zeros() {
+            1 << i
+        } else {
+            ALL
+        }
+    }
+
+    /// Where a jump passes a whole record for a parameter that comes apart, pass
+    /// only the fields that something reads. If some parameter can't come apart
+    /// after all, change no other and return true.
+    fn select(&mut self, f: Body<'_>) -> bool {
+        let mut again = false;
+        for shape in self.values.iter_mut().filter(|s| **s == Shape::Open) {
+            *shape = Shape::Whole;
+            again = true;
+        }
+        let mut changed = !again;
+        while changed {
+            changed = false;
+            for &(to, from, _) in &self.moves {
+                let read = self.values[from.index()] == Shape::Whole
+                    || self.uses[from.index()] & SELECTED != 0;
+                let uses = &mut self.uses[to.index()];
+                if read && *uses & (ALL | SELECTED) == 0 && self.values[to.index()] != Shape::Whole
+                {
+                    *uses |= SELECTED;
+                    changed = true;
+                }
+            }
+        }
+        if !again {
+            for p in 0..self.values.len() {
+                if self.uses[p] & SELECTED != 0 && self.selected(f, p).is_none() {
+                    self.values[p] = Shape::Whole;
+                    again = true;
+                }
+            }
+        }
+        for p in 0..self.values.len() {
+            if self.uses[p] & SELECTED != 0 {
+                self.uses[p] &= !SELECTED;
+                if !again {
+                    self.values[p] = self.selected(f, p).unwrap();
+                }
+            }
+        }
+        again
+    }
+
+    /// The fields in `uses` of a parameter or a result, unless one has a type that
+    /// we don't know or that some record passed for it doesn't have.
+    fn selected(&mut self, f: Body<'_>, p: usize) -> Option<Shape> {
+        let End::Return(results) = f.blocks.last()?.end else {
+            return None;
+        };
+        let result = |i: usize| f.repr[f.args(results)[i].index()];
+        let repr = f.repr.get(p).copied();
+        let ty = repr.unwrap_or_else(|| result(p - f.repr.len())).ty();
+        let Shape::Fields(all) = self.values[p] else {
+            return None;
+        };
+        self.fields.push((STATUS, ERROR));
+        let start = self.fields.len();
+        for (i, at) in all.range().enumerate() {
+            if self.uses[p] & (RETURNED | 1 << i) != 0 {
+                let i = narrow(i);
+                let &(.., repr) = self.types.iter().find(|t| (t.0, t.1) == (ty, i))?;
+                if i == 0 && repr == Repr::HALF || !replaces(self.fields[at].1, repr) {
+                    return None;
+                }
+                self.fields.push((i, repr));
+            }
+        }
+        Some(Shape::Fields(Args::new(start..self.fields.len())))
+    }
+
     /// Give every value the shape of those passed to it. Return whether some
     /// shape changed.
     fn pass(&mut self, first: Val, arity: usize) -> bool {
@@ -509,6 +669,11 @@ impl Shapes {
                 }
             } else {
                 let new = match (pass, new) {
+                    (Pass::Same, Shape::Whole)
+                        if from < first && self.uses[to.index()] & ALL == 0 =>
+                    {
+                        continue;
+                    }
                     (Pass::Same, _) | (Pass::Ok, Shape::Open | Shape::Whole) => new,
                     (Pass::Ok, Shape::Fields(args)) => {
                         Shape::Fields(Args::new(args.range().start - 1..args.range().end))
@@ -891,15 +1056,15 @@ impl Writer {
                 let status = status.unwrap_or_else(|| self.push(Inst::Num(0), ERROR));
                 self.passed.push(status);
             }
-            let made = if error {
-                Args::default()
-            } else {
-                self.made(v).unwrap()
-            };
-            self.passed.extend_from_slice(self.ssa.args(made));
-            for &(_, repr) in &fields[made.len()..] {
-                let v = self.harmless(repr);
-                self.passed.push(v);
+            let made = self.made(v);
+            for &(i, repr) in fields {
+                let field = made.and_then(|made| self.ssa.args(made).get(wide(i)));
+                let field = match field {
+                    Some(&field) => field,
+                    None if made.is_some() || error => self.harmless(repr),
+                    None => self.push(Inst::Field(v, i), repr),
+                };
+                self.passed.push(field);
             }
         }
         self.ssa.arguments(self.passed.iter().copied())

@@ -1,0 +1,67 @@
+# One branch builds a record and another passes on one that already exists.
+
+Item = {name: Str, size: Nat, tags: List(Str), weight: Int}
+
+Shop = {items: List(Item), sold: Nat, note: Str}
+
+Shape : [Dot, Box(Nat, Nat), Line(Nat)]
+
+missing : Item
+missing = {name: "none", size: 0, tags: [], weight: -1}
+
+item : (Shop, Nat) -> Item
+item(shop, i) -> shop.items.get(i).ok_or(missing)
+
+larger : (Shop, Nat, Nat) -> Item
+larger(shop, i, j) -> (
+  a = item(shop, i)
+  b = item(shop, j)
+  if a.size > b.size then a else {size: b.size + 1, *b}
+)
+
+# Returns the shop as it is, or a new one.
+sell : (Shop, Nat) -> Shop
+sell(shop, i) -> (
+  found = item(shop, i)
+  if found.size == 0 then shop
+  else {sold: shop.sold + found.size, note: found.name, *shop}
+)
+
+# A recursive step takes the record from an inner loop.
+walk : (Shop, Nat) -> Shop
+walk(shop, 0) -> {sold: shop.sold + 1, *shop}
+walk(shop, n) -> List.range(n).fold(sell(shop, n), |current, i|
+  if i % 2 == 0 then walk(current, n - 1) else sell(current, i)
+)
+
+shape : (List(Shape), Nat) -> Shape
+shape(shapes, i) -> shapes.get(i).ok_or(Line(7))
+
+area : Shape -> Nat
+area(Dot) -> 0
+area(Box(x, y)) -> x * y
+area(Line(x)) -> x
+
+grown : (Shape, Bool) -> Shape
+grown(shape, grow) -> if grow then Box(area(shape) + 1, 2) else shape
+
+main!(host) -> (
+  items = [
+    {name: "ant", size: 3, tags: ["small", "black"], weight: 5},
+    {name: "bee", size: 4, tags: [], weight: 2.pow(70)},
+    {name: "cow", size: 2.pow(65), tags: ["big"], weight: 0 - 2.pow(70)},
+  ]
+  shop = {items, sold: 0, note: "new"}
+  List.range(5).each!(|i| (
+    {name, tags, weight, *} = item(shop, i)
+    host.println!("${name} ${tags.size()} ${weight}")
+  ))
+  chosen = larger(shop, 0, 1)
+  host.println!("${chosen.name} ${chosen.size}")
+  host.println!("${larger(shop, 2, 1).size} ${larger(shop, 9, 0).tags.size()}")
+  walked = walk(shop, 3)
+  host.println!("${walked.sold} ${walked.note} ${walked.items.size()} ${shop.sold}")
+  shapes = [Dot, Box(3, 4)]
+  host.println!("${List.range(4).map(|i| area(grown(shape(shapes, i), i % 2 == 1)))}")
+  host.exit!(0)
+)
