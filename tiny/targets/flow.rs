@@ -313,13 +313,45 @@ impl Code {
         self.labels[to.index()] == self.position()
     }
 
+    /// A jump can supply the answer to the next test. Go straight to
+    /// that arm, still moving the other parameters to their places.
+    fn arm(&self, f: &Ssa, to: BlockId, values: &[Val]) -> Option<BlockId> {
+        let block = &f.blocks[to.index()];
+        let End::Branch(test, yes, no) = block.end else {
+            return None;
+        };
+        let first = block.params().next()?.index();
+        let passed = |p: Val| {
+            let &v = values.get(p.index().checked_sub(first)?)?;
+            match self.homes.loc(v) {
+                Loc::Num(n) => Some(n),
+                _ => None,
+            }
+        };
+        let taken = match f.code[block.range()] {
+            [] => passed(test)? != 0,
+            [(v, Inst::Binary(op @ (Bin::Eq | Bin::Ne), x, y))]
+                if v == test && self.homes.loc(v) == Loc::None && !self.homes.double(x) =>
+            {
+                let Loc::Num(b) = self.homes.loc(y) else {
+                    return None;
+                };
+                (passed(x)? == b) == (op == Bin::Eq)
+            }
+            _ => return None,
+        };
+        let dest = if taken { yes } else { destination(f, no) };
+        (self.labels[dest.index()] != AWAY).then_some(dest)
+    }
+
     fn edge(&mut self, f: &Ssa, index: usize, to: BlockId, values: &[Val]) {
         let target = &f.blocks[to.index()];
         if to.index() < index {
             return self.repeat(f, index, to.index(), values);
         }
-        if !self.falls_through(to) {
-            self.jump(None, self.labels[to.index()]);
+        let dest = self.arm(f, to, values).unwrap_or(to);
+        if !self.falls_through(dest) {
+            self.jump(None, self.labels[dest.index()]);
         }
         for (p, &v) in target.params().zip(values) {
             let to = self.homes.loc(p);

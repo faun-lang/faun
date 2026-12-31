@@ -1,0 +1,10 @@
+# count: 0, 1, 2, 3, 5
+score : Nat -> Nat
+score(n) -> (
+  (flag, value) = if n < 3 then (True, n + 8) else (False, n * 2)
+  (tag, bonus) = if n == 4 then (1, 7) else (0, n)
+  part = if flag then value + n else value
+  if tag == 0 then part + bonus else part * bonus
+)
+
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
