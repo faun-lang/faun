@@ -186,9 +186,19 @@ impl<'a> Front<'a, '_> {
         self.ssa.binary(Bin::Eq, a, b, BOOL)
     }
 
+    /// A literal failure starts without a payload type. The other operand
+    /// decides the layout of the values compared on the success path.
+    fn compared_half(&mut self, v: Val, t: Ty) -> Val {
+        match self.ssa.number(v) {
+            Some(n @ ..0) => self.ssa.bind(Inst::Num(n), t),
+            _ => v,
+        }
+    }
+
     /// Whether two results are equal if one is certainly `Ok`.
     fn equal_values(&mut self, a: Value, b: Value) -> Option<Val> {
         let (a, b) = (self.boxed(a)?, self.boxed(b)?);
+        let [a, b] = [a, b].map(|(v, t)| (self.compared_half(v, t), t));
         let [x, y] = [a.0, b.0].map(|v| self.succeeds(v, true));
         let both = self.ssa.binary(Bin::And, x, y, BOOL);
         let yes = self.ssa.start();
@@ -273,12 +283,7 @@ impl<'a> Front<'a, '_> {
         let (x, e) = self.halves(a)?;
         let (y, f) = self.halves(b)?;
         let same = self.equal(x, y)?;
-        // An Ok literal starts with an untyped missing half. Its peer has
-        // now decided the layout, even when the comparison can only fail.
-        let [e, f] = [e?.0, f?.0].map(|v| match self.ssa.number(v) {
-            Some(-1) => self.ssa.bind(Inst::Num(-1), TRY + ERRORS),
-            _ => v,
-        });
+        let [e, f] = [e?.0, f?.0].map(|v| self.compared_half(v, TRY + ERRORS));
         let left = self.succeeds(e, true);
         let right = self.succeeds(f, true);
         let both = self.ssa.binary(Bin::And, left, right, BOOL);

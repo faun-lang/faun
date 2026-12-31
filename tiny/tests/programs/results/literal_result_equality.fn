@@ -1,0 +1,7 @@
+main!(host) -> (
+  n = host.args!().size()
+  text = "x"
+  host.println!("${Error(Late) == Ok(n)} ${Ok(n) == Error(Late)}")
+  host.println!("${Error(Late) == Ok(text)} ${Ok(text) == Error(Late)}")
+  host.exit!(0)
+)
