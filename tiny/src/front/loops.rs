@@ -1200,6 +1200,7 @@ impl Front<'_, '_> {
             return Some(done);
         }
         let ty = self.state(slot, carried)?;
+        self.set_errors(slot.0, self.errors_of(carried.0));
         self.pair(done, (slot.0, ty))
     }
 
@@ -1270,6 +1271,7 @@ impl Front<'_, '_> {
         let failed = match body.error {
             Some(slot) if valued => {
                 let ty = self.state(slot, next)?;
+                self.set_errors(slot.0, self.errors_of(next.0));
                 self.half((slot.0, ty), false)?
             }
             Some(slot) => {
