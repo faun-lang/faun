@@ -61,6 +61,18 @@ pub(super) fn diagnostic(path: &Path, text: &str, errors: Vec<SyntaxError>) -> D
     error.message.at_source(&source(path, text), error.span)
 }
 
+fn language_version(text: &str) -> Option<(u64, u64)> {
+    let number = |part: &str| {
+        if part.bytes().all(|b| b.is_ascii_digit()) {
+            part.parse().ok()
+        } else {
+            None
+        }
+    };
+    let (major, minor) = text.split_once('.')?;
+    Some((number(major)?, number(minor)?))
+}
+
 /// Whether two paths lead to one file, as `a/../b.fn` and `b.fn` do.
 fn same_file(a: &Path, b: &Path) -> bool {
     let leaves = |p: &Path| p.components().any(|c| c == Component::ParentDir);
@@ -416,6 +428,12 @@ impl<'a> Package<'a> {
         use ast::HeaderValue::{Packages, Text};
         let error =
             |span, message| Diagnostic::new(message).at(&source(&self.paths[id], text), span);
+        let decode = |spans: ast::Run<ast::Span>| {
+            tree[spans]
+                .iter()
+                .map(|p| faun_syntax::literal::decode_text(p.text(text)))
+                .collect::<std::result::Result<String, _>>()
+        };
         let fields = &tree[header.fields];
         for (i, field) in fields.iter().enumerate() {
             let name = field.name.text(text);
@@ -423,7 +441,26 @@ impl<'a> Package<'a> {
                 return Err(error(field.span, "duplicate package field"));
             }
             let deps = match (name, field.value) {
-                ("faun", Text(_)) => continue,
+                ("faun", Text(spans)) => {
+                    let version = decode(spans).ok().as_deref().and_then(language_version);
+                    let version = version
+                        .ok_or_else(|| error(field.span, "expected a major and minor version"))?;
+                    let installed = (
+                        env!("CARGO_PKG_VERSION_MAJOR")
+                            .parse()
+                            .expect("numeric Cargo version"),
+                        env!("CARGO_PKG_VERSION_MINOR")
+                            .parse()
+                            .expect("numeric Cargo version"),
+                    );
+                    if version > installed {
+                        return Err(error(
+                            field.span,
+                            "this package needs a newer version of Faun",
+                        ));
+                    }
+                    continue;
+                }
                 ("uses", Packages(deps)) => deps,
                 ("uses", Text(_)) => return Err(error(field.span, "each dependency needs a name")),
                 _ => return Err(error(field.span, "invalid package field")),
@@ -433,11 +470,8 @@ impl<'a> Package<'a> {
                 if name == "faun" || self.uses.iter().any(|u| u.0 == id && u.1 == name) {
                     return Err(error(dep.span, "dependency name already in use"));
                 }
-                let path = tree[dep.path]
-                    .iter()
-                    .map(|p| faun_syntax::literal::decode_text(p.text(text)))
-                    .collect::<std::result::Result<String, _>>()
-                    .map_err(|_| error(dep.span, "invalid dependency path"))?;
+                let path =
+                    decode(dep.path).map_err(|_| error(dep.span, "invalid dependency path"))?;
                 crate::index::dependency(&path).map_err(|message| error(dep.span, message))?;
                 if !path.contains("://")
                     && !self.paths[id]
