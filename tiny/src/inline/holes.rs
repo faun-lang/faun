@@ -175,8 +175,7 @@ impl Writer {
     /// the address of a field as its last argument.
     fn filled(&mut self, f: Body<'_>, sites: &[Option<Site>], filler: Filler, inside: bool) {
         self.clear();
-        self.names.clear();
-        self.names.resize(f.repr.len(), Val::NONE);
+        self.names = vec![Val::NONE; f.repr.len()];
         self.ssa.literals.extend_from_slice(f.literals);
         let (places, exit) = f.places(sites, inside);
         let mut address = None;
@@ -186,9 +185,7 @@ impl Writer {
             }
             let entry = inside && i == 0;
             let next = self.open(f, block, entry.then_some(Repr::WORD));
-            if entry {
-                address = Some(next);
-            }
+            address = entry.then_some(next).or(address);
             let code = block.range();
             if let Some(site) = sites[i].as_ref().filter(|s| inside || s.hole.is_some()) {
                 self.code(f, 0, 0, &f.code[code.start..site.at], None);
