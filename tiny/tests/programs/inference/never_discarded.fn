@@ -1,0 +1,4 @@
+main!(host) -> (
+  _ = host.exit!(7)
+  host.exit!(9)
+)

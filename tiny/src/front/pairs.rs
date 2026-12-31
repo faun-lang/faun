@@ -260,7 +260,7 @@ impl Front<'_, '_> {
             let first = self.ssa.ssa().code.len();
             // Only what the function returns has the type of its result.
             let mut value = self.part(None, next)?;
-            if self.types.is_never(value.1) {
+            if tokens[0].kind != Wild && self.types.is_never(value.1) {
                 return self
                     .types
                     .fail("nothing runs after this, so it has no value");
