@@ -23,28 +23,14 @@ use num_bigint::BigUint;
 pub(crate) mod emitted;
 pub(crate) mod step_cost;
 
-/// The packages the tests' programs depend on, all of them by path.
-struct LocalFiles;
-
-impl faun_frontend::packages::Fetch for LocalFiles {
-    fn fetch(
-        &mut self,
-        url: &faun_frontend::packages::PackageUrl,
-    ) -> Result<PathBuf, faun_frontend::diagnostic::Diagnostic> {
-        panic!(
-            "the tests build nothing that depends on a package by URL, as `{}` does",
-            url.written
-        )
-    }
-}
-
 /// The packages `entry` depends on, as `faun build` resolves them.
 pub(crate) fn packages(entry: &std::path::Path) -> faun_frontend::packages::Packages {
     // The built-in standard library is not on disk, and depends on nothing.
     if entry == faun_frontend::standard_path() {
         return faun_frontend::packages::Packages::default();
     }
-    faun_frontend::packages::resolve(entry, &mut LocalFiles)
+    faun_fetch::Fetcher::new()
+        .and_then(|mut fetcher| fetcher.resolve(entry))
         .unwrap_or_else(|error| panic!("{}: {}", entry.display(), error.message))
 }
 
