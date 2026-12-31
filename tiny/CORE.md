@@ -1272,7 +1272,8 @@ integer. The helper handles the fallback and numbers that need digits.
 
 On x86-64, dividing takes much longer than multiplying. To divide by a constant,
 the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
-result is exact for any small number. A division instruction and the routine for
+result is exact for any small number. A `U64` can use all 64 bits, and then some
+constants need a factor of 65 bits, so the program adds the dividend. A division instruction and the routine for
 large integers each give both the quotient and the remainder.
 
 A remainder by a variable is often a position that wraps around, as in

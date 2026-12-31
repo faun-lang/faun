@@ -312,7 +312,12 @@ impl Code {
     pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, routine: Option<Exact>) {
         let quotient = op == Bin::Div;
         let small = self.homes.small(a);
-        let bits = if small { self.homes.bits(a) } else { BITS };
+        // A word that isn't a number can use all its bits.
+        let bits = match self.homes.ranges[a.index()].bits() {
+            _ if !small => BITS,
+            bits if bits > BITS => 64,
+            bits => bits,
+        };
         // With both operands small, a natural is a machine word.
         let natural = self.homes.ty(v) != Repr::INT;
         let word = natural && small && self.homes.small(b);
@@ -425,7 +430,7 @@ impl Code {
     /// Divide by a constant with a multiplication, which is several times
     /// faster. Changes rdx, and leaves the quotient in rax and the remainder in
     /// r14, if they're wanted.
-    fn multiply_back(&mut self, a: Loc, n: i32, (factor, shift): (u64, u32), wants: [bool; 2]) {
+    fn multiply_back(&mut self, a: Loc, n: i32, (factor, shift, wide): Reciprocal, wants: [bool; 2]) {
         let [quotient, remainder] = wants;
         if remainder {
             self.op(0x2b, R14, Rm::Reg(RDX));
@@ -441,6 +446,14 @@ impl Code {
             Loc::Reg(_) | Loc::Slot(_) if !remainder => a,
             _ => Loc::Reg(R14),
         };
+        if wide {
+            // Add the dividend without losing the highest bit of the sum. Half of
+            // the difference plus the smaller number is half of the sum.
+            self.op(0x03, RDX, Rm::Reg(RAX));
+            self.shift_by(5, RAX, 1);
+            self.op(0x2b, RAX, Rm::Reg(RDX));
+            self.copy(Loc::Reg(RAX), from);
+        }
         self.op(0xf7, 4, self.rm(from));
         self.number(RAX, factor.cast_signed());
         self.copy(from, a);
@@ -504,31 +517,39 @@ impl Code {
     }
 }
 
-/// The factor and shift that divide any number with this many bits by `n`:
-/// the quotient is `(x * factor) >> (64 + shift)`.
-fn reciprocal(n: i32, bits: u32) -> Option<(u64, u32)> {
+/// A factor, a shift and whether the factor is `2^64` more than the first number.
+type Reciprocal = (u64, u32, bool);
+
+/// Divide any number with this many bits by `n`: the quotient is
+/// `(x * factor) >> (64 + shift)`. A factor of 65 bits needs one more shift,
+/// which the addition of the dividend does.
+fn reciprocal(n: i32, bits: u32) -> Option<Reciprocal> {
     let n = u128::try_from(n).ok().filter(|n| !n.is_power_of_two())?;
     let shift = n.checked_ilog2()?;
     let power = 1_u128 << (64 + shift);
     let factor = power.div_ceil(n);
     // Rounding the factor up adds this much too often.
     let excess = factor * n - power;
-    let exact = bits < 64 || excess <= 1 << shift;
-    exact.then_some((u64::try_from(factor).ok()?, shift))
+    if bits < 64 || excess <= 1 << shift {
+        return Some((u64::try_from(factor).ok()?, shift, false));
+    }
+    let factor = (2 * power).div_ceil(n) - (1 << 64);
+    Some((u64::try_from(factor).ok()?, shift, true))
 }
 
 #[test]
 fn reciprocals_divide_exactly() {
     for n in (3..2000).chain([139_968, 1_000_000_007, i32::MAX - 1, i32::MAX]) {
         for bits in [8, 48, 61, 64] {
-            let Some((factor, shift)) = reciprocal(n, bits) else {
+            let Some((factor, shift, wide)) = reciprocal(n, bits) else {
                 continue;
             };
             let n = u64::try_from(n).unwrap();
             let most = u64::MAX >> (64 - bits);
             let last = most / n * n; // the last multiple
             for x in [0, 1, n - 1, n, last.saturating_sub(1), last, most] {
-                let quotient = (u128::from(x) * u128::from(factor)) >> (64 + shift);
+                let high = (u128::from(x) * u128::from(factor)) >> 64;
+                let quotient = if wide { (high + u128::from(x)) >> 1 } else { high } >> shift;
                 assert_eq!(quotient, u128::from(x / n), "{x} / {n}");
             }
         }

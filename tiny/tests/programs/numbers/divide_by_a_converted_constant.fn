@@ -1,0 +1,12 @@
+# The size becomes a constant once each call is part of its caller.
+below : (U64, Nat) -> Nat
+below(r, n) -> (r % U64.wrap(n)).to_nat()
+
+parts : (U64, Nat) -> U64
+parts(r, n) -> r / U64.wrap(n)
+
+main!(host) -> host.run!(|{args}| (
+  r = U64.wrap(args.size() + 5) * 0x9e3779b97f4a7c15
+  rest = "${below(r, 64)} ${below(r >> 8, 10)} ${below(r, 0) == r.to_nat()}"
+  "${rest} ${parts(r, 1000)} ${parts(r, 2305843009213693952)}"
+))
