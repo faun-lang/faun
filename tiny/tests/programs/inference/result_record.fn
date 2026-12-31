@@ -1,0 +1,8 @@
+Batch(a) = {items: List(Result(a, [Missing]))}
+
+first : Batch(a) -> Result(a, [Missing])
+first(batch) -> batch.items.first().ok_or(Error(Missing))
+
+name(batch) -> first(batch).ok_or("missing")
+
+main!(host) -> host.run!(|_| name({items: [Ok("box")]}))

@@ -508,9 +508,13 @@ impl<'a> Index<'a> {
             for f in fields {
                 let i = names.iter().position(|&n| n == f.name.text(self.source))?;
                 let actual = self.atom(tree, f.ty, vars)?;
-                if schemas[i] >= SCHEMA {
-                    self.matched(self.schema_type(schemas[i]), actual, &mut args);
-                }
+                let schema = if schemas[i] >= SCHEMA {
+                    self.schema_type(schemas[i])
+                } else {
+                    Type::Data(schemas[i].try_into().ok()?)
+                };
+                self.bind((&self.signatures, schema), actual, &mut args)
+                    .then_some(())?;
             }
             return self.apply(ty, &args.into_iter().collect::<Option<Vec<_>>>()?);
         }
@@ -528,26 +532,6 @@ impl<'a> Index<'a> {
         let schemas = schemas.collect::<Option<_>>()?;
         self.add_shape(ty, fields.iter().map(|f| f.name), schemas);
         self.apply(ty, &args)
-    }
-
-    /// Find what the variables of a schema stand for in a type.
-    fn matched(&self, schema: Type, actual: Type, args: &mut [Option<Type>]) {
-        match (schema, actual) {
-            (Type::Variable(i, false), t) => args[usize::from(i)] = Some(t),
-            (Type::Variable(i, true), Type::List(at)) => {
-                args[usize::from(i)] = Some(self.signatures[wide(at)]);
-            }
-            (Type::List(a), Type::List(b)) => {
-                self.matched(self.signatures[wide(a)], self.signatures[wide(b)], args);
-            }
-            (Type::Applied(a, n), Type::Applied(b, m)) if n == m => {
-                for i in 1..=u32::from(n) {
-                    let [a, b] = [a, b].map(|at| self.signatures[wide(at + i)]);
-                    self.matched(a, b, args);
-                }
-            }
-            _ => (),
-        }
     }
 
     pub(super) fn atom(
@@ -821,6 +805,8 @@ impl<'a> Index<'a> {
         b: Type,
         args: &mut [Option<Type>],
     ) -> bool {
+        let data = |t: Ty| Some(Type::Data(t.try_into().ok()?));
+        let item = |t: u16| crate::check::item(t.into()).and_then(data);
         let mut inner =
             |a: u32, b: u32| self.bind((types, types[wide(a)]), self.signatures[wide(b)], args);
         match (a, b) {
@@ -828,10 +814,19 @@ impl<'a> Index<'a> {
                 n == m && (0..=u32::from(n)).all(|i| inner(a + i, b + i))
             }
             (Type::List(a), Type::List(b)) => inner(a, b),
+            (Type::List(a), Type::Data(t)) => {
+                item(t).is_some_and(|t| self.bind((types, types[wide(a)]), t, args))
+            }
+            (Type::Applied(a, 1), Type::Data(t)) if applied(types, a, 1).0 == RESULT => {
+                crate::check::payload(t.into())
+                    .and_then(data)
+                    .is_some_and(|t| self.bind((types, types[wide(a + 1)]), t, args))
+            }
             (Type::Variable(i, listed), _) => {
                 let item = match b {
                     _ if !listed => b,
                     Type::List(b) => self.signatures[wide(b)],
+                    Type::Data(t) if let Some(t) = item(t) => t,
                     Type::Variable(b, true) => Type::Variable(b, false),
                     _ => return false,
                 };
