@@ -176,36 +176,39 @@ impl Loops {
 
     /// A loop body runs only if its bound is positive. A natural taken
     /// modulo that bound always fits in the list.
-    fn in_bounds(&self, f: &mut Ssa, i: usize) -> bool {
-        let block = &f.blocks[i];
+    fn in_bounds(&self, f: &mut Ssa, index: usize) -> bool {
+        let block = &f.blocks[index];
         let End::Branch(test, _, no) = block.end else {
             return false;
         };
         let mut code = f.code[block.range()].iter().rev();
-        let Some(&(v, Inst::Binary(Bin::Ge, a, n))) = code.next() else {
+        let Some(&(v, Inst::Binary(Bin::Ge, remainder, limit))) = code.next() else {
             return false;
         };
-        if test != v
-            || f.repr[a.index()] != Repr::NAT
-            || !matches!(code.find(|c| c.0 == a), Some((_, Inst::Binary(Bin::Rem, _, x))) if *x == n)
-        {
+        if test != v || f.repr[remainder.index()] != Repr::NAT {
             return false;
         }
-        let mut at = self.around[i];
-        while let Some(l) = self.enclosing(at) {
-            let header = &f.blocks[wide(l.header)];
-            if let End::Branch(t, yes, _) = header.end
+        let Some((_, Inst::Binary(Bin::Rem, _, divisor))) = code.find(|c| c.0 == remainder) else {
+            return false;
+        };
+        if *divisor != limit {
+            return false;
+        }
+        let mut at = self.around[index];
+        while let Some(enclosing) = self.enclosing(at) {
+            let header = &f.blocks[wide(enclosing.header)];
+            if let End::Branch(guard, yes, _) = header.end
                 && let Some(&(v, Inst::Binary(Bin::Lt, counter, bound))) =
                     f.code[header.range()].last()
-                && v == t
-                && n == bound
+                && v == guard
+                && limit == bound
                 && f.repr[counter.index()] == Repr::WORD
-                && self.precedes(narrow(yes.index()), narrow(i))
+                && self.precedes(narrow(yes.index()), narrow(index))
             {
-                f.blocks[i].end = End::Jump(no, Args::default());
+                f.blocks[index].end = End::Jump(no, Args::default());
                 return true;
             }
-            at = l.outer;
+            at = enclosing.outer;
         }
         false
     }

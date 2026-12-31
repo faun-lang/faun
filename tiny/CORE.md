@@ -779,11 +779,17 @@ In `row.with_index().map(|(j, x)| x + b.get(k * n + j).ok_or(0.0))`, the loop
 over `j` changes neither `k * n` nor the length of `b`. [One pass](src/loops.rs)
 moves both to the block before the loop, or before the outermost loop that
 doesn't change them. Inside a loop, it computes a value that repeats once. The
-pass moves arithmetic and lengths, which can't fail even if the program would
+pass moves arithmetic, global constants and lengths, which can't fail even if the program would
 have skipped them. An exact shift to the left stays where it is, since it could
 make a number too large for the memory. So does a read of a list, because its
 index may not have been checked yet. A length that only the next comparison uses
 stays too, because the machine can compare with it in memory.
+
+In a loop over `xs`, the counter is less than `xs.size()`, so the length is
+positive. A natural index `i % xs.size()` is then always in bounds. When
+the same length supplies the loop bound, the divisor and the check, the
+compiler can remove the check and its fallback arm. A loop over another
+list gives no such guarantee.
 
 The pass keeps the instructions of a function in order otherwise, and numbers
 the values again. A function without a loop is left alone.
@@ -840,7 +846,10 @@ every field of the layout built in the recursive call. It passes them in
 declaration order, so they can meet the fields of another record or go
 straight to the caller. [Rotating a triple](tests/programs/records/rotate_fields.fn)
 then needs no allocation. A result too wide for the registers still needs
-a record at the exit.
+a record at the exit. If the recursive step builds a record for both
+the next call and an exit, the exit can build it from those same fields.
+The recursive path then needs no allocation. The compiler skips this
+move in functions with loops, where the exit could run many times.
 
 The caller reads just the fields the function uses, even if a branch would have
 skipped some. That's only possible for a type with one constructor, since another
@@ -966,6 +975,12 @@ The emitter also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
 
+On x86-64, `integer_part` first truncates a double with `cvttsd2si`.
+NaN, infinity and overflow all give the least signed word. Like any
+large integer, that word fails the small integer test and goes to the
+helper. A conversion to a natural also takes this path for a negative
+integer. The helper handles the fallback and numbers that need digits.
+
 On x86-64, dividing takes much longer than multiplying. To divide by a constant,
 the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
 result is exact for any small number. A division instruction and the routine for
@@ -1079,8 +1094,9 @@ each function writes, and assumes an unknown function writes them all.
 An argument that already is in its register doesn't count, unless the callee uses
 the register again. Each helper has its own list of registers too. The build
 finds it, along with the helpers that it calls.
-A tail jump, including a jump to the same function, shuffles arguments
-into the registers and slots that the callee expects and discards the current frame.
+A tail jump shuffles arguments into the registers and slots that the callee
+expects. A jump to another function discards the current frame. A jump to
+the same function keeps it and lands just after the prologue.
 
 ### Copying helpers on demand
 
