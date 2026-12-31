@@ -12,6 +12,9 @@ main!(host) -> host.run!(|_| (
   root = F32.sqrt(2.0)
   combined = F32.fma(1.0, 2.0, 3.0)
   double = F32.pi * 2.0
+  left = if one == 1.0 then 2.0 else F32.pi
+  right = if one < F32.pi then F32.pi else 2.0
   "${sum.to_bits()} ${difference.to_bits()} ${product.to_bits()} ${third.to_bits()}
-  ${root.to_bits()} ${combined.to_bits()} ${double.to_bits()} ${next(2.0).to_bits()}"
+  ${root.to_bits()} ${combined.to_bits()} ${double.to_bits()} ${next(2.0).to_bits()}
+  ${left.to_bits()} ${right.to_bits()}"
 ))

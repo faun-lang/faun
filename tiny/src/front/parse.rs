@@ -1032,7 +1032,7 @@ impl<'a> Front<'a, '_> {
             let def = self.library_def(e)?;
             return self.call(def, None, next);
         }
-        if self.frame.file.library && matches!(name, "tanh32" | "log32") {
+        if self.frame.file.library && matches!(name, "exp32" | "tanh32" | "log32") {
             let module = if name == "log32" {
                 "float_log32"
             } else {

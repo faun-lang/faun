@@ -1,7 +1,7 @@
 show : F32 -> Str
 show(x) -> (
   wide = F64.of_f32(x).to_bits()
-  "${wide} ${x.log().to_bits()} ${x.tanh().to_bits()}"
+  "${wide} ${x.exp().to_bits()} ${x.log().to_bits()} ${x.tanh().to_bits()}"
 )
 
 main!(host) -> (

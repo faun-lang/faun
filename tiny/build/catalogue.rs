@@ -599,7 +599,7 @@ fn float_modules(files: &[File]) -> [File; 7] {
     let logs = &["pair", "wide", "logarithm"];
     let exp = floats(files, "float_exp", powers, "export {exp64,tanh64}\n");
     let log = floats(files, "float_log", logs, "export {log64}\n");
-    let exp32 = floats(files, "float_exp32", powers, "export {tanh32}\n");
+    let exp32 = floats(files, "float_exp32", powers, "export {exp32, tanh32}\n");
     let single_log = floats(files, "float_log32", logs, "export {log32}\n");
     [text, trig, format, exp, log, exp32, single_log]
 }

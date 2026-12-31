@@ -208,7 +208,11 @@ impl<'a> Graph<'a> {
         // The private binary32 helpers are loaded after their type. Include
         // the methods they call when deciding which parts of F32 to keep.
         required.entry("of_f32").or_default().insert("to_bits");
-        for (name, module) in [("tanh", "float_exp32"), ("log", "float_log32")] {
+        for (name, module) in [
+            ("exp", "float_exp32"),
+            ("tanh", "float_exp32"),
+            ("log", "float_log32"),
+        ] {
             let Some(index) = modules.iter().position(|m| m.file.module == module) else {
                 continue;
             };
