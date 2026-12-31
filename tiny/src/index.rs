@@ -1788,7 +1788,9 @@ impl<'a> Index<'a> {
         };
         let records = self.records.len();
         let source = std::mem::replace(&mut self.source, text);
+        let tokens = std::mem::take(&mut self.tokens);
         let signed = self.sign(&mut d, &mut batch, sig);
+        self.tokens = tokens;
         self.source = source;
         if self.record_base + narrow(self.records.len()) > limit {
             self.records.truncate(records);
