@@ -162,16 +162,18 @@ pub(crate) struct Functions {
 /// When the parameter is an exact number, a word passed to it is a
 /// length or an index. In a recursive call, passing `n - 1` for `n`
 /// preserves any upper bound on the natural that the other calls give it.
-fn small_argument(f: &Ssa, code: &[(Val, Inst)], x: Val, param: Option<usize>) -> bool {
+fn small_argument(f: &Ssa, block: &Block, x: Val, param: Option<usize>) -> bool {
     let fits = |v: Val| f.repr[v.index()] == Repr::WORD || Range::of(f.repr[v.index()]).small();
     if param == Some(x.index()) || fits(x) {
         return true;
     }
-    if f.repr[x.index()] != Repr::NAT || x.index() < f.arity() {
+    if f.repr[x.index()] != Repr::NAT || x.index() < wide(block.params.end) {
         return false;
     }
-    let Some((_, Inst::Binary(op, a, b))) =
-        code.iter().rev().find(|c| c.0 <= x).filter(|c| c.0 == x)
+    // Values usually follow the parameters in instruction order. Check
+    // the candidate in case an instruction moved or left a gap.
+    let at = x.index() - wide(block.params.end);
+    let Some((_, Inst::Binary(op, a, b))) = f.code[block.range()].get(at).filter(|c| c.0 == x)
     else {
         return false;
     };
@@ -199,10 +201,9 @@ impl Functions {
                     self.known(to.index());
                     let callee = &mut self.table[to.index()];
                     callee.sites[usize::from(looping)] += 1;
-                    let prefix = &f.code[block.range().start..i];
                     for (i, &x) in f.args(args).iter().enumerate().take(64) {
                         let param = (to.index() == id).then_some(i);
-                        if !small_argument(f, prefix, x, param) {
+                        if !small_argument(f, block, x, param) {
                             callee.large |= Val::new(i).bit();
                         }
                     }
