@@ -77,7 +77,7 @@ impl Plan {
 
     fn instruction(&mut self, ssa: &Ssa, this: FunId, (v, inst): (Val, Inst), looped: bool) {
         match inst {
-            Inst::Length(_) | Inst::Read(..) | Inst::Host(Host::Sublist, _) => {}
+            Inst::Length(_) | Inst::Read(..) | Inst::Host(Host::Prefix | Host::Sublist, _) => {}
             Inst::Host(Host::Suffix, args) => {
                 let view = self.views[ssa.args(args)[0].index()];
                 self.views[v.index()] = view.map(|view| View {
@@ -276,12 +276,17 @@ impl Walk<'_> {
             Inst::Read(x, at, i) if let Some((list, start)) = self.view(x) => {
                 return Some(Inst::Read(list, self.word(list, start, at), i));
             }
-            Inst::Host(op @ (Host::Suffix | Host::Sublist), args)
+            Inst::Host(op @ (Host::Prefix | Host::Suffix | Host::Sublist), args)
                 if let args = args.range()
                     && let Some((list, start)) =
                         self.view(self.builder.ssa.operands[args.start]) =>
             {
-                let start = self.after(start, self.builder.ssa.operands[args.start + 1]);
+                let offset = self.builder.ssa.operands[args.start + 1];
+                if op == Host::Prefix {
+                    let args = self.builder.arguments([list, start, offset]);
+                    return Some(Inst::Host(Host::Sublist, args));
+                }
+                let start = self.after(start, offset);
                 if op == Host::Sublist {
                     let size = self.builder.ssa.operands[args.start + 2];
                     let args = self.builder.arguments([list, start, size]);
@@ -405,7 +410,15 @@ fn copy_only_what_escapes() {
         let program = crate::verify::build("main.fn", &text).unwrap();
         let blocks = program.functions.values();
         let blocks = blocks.flat_map(|f| f.blocks.iter().map(|b| &f.code[b.range()]));
-        let copy = |c: &&_| matches!(c, (_, Inst::Host(Host::Suffix | Host::Sublist, _)));
+        let copy = |c: &&_| {
+            matches!(
+                c,
+                (
+                    _,
+                    Inst::Host(Host::Prefix | Host::Suffix | Host::Sublist, _)
+                )
+            )
+        };
         blocks.flatten().filter(copy).count()
     };
     for walks in [
