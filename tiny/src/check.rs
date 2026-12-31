@@ -414,7 +414,7 @@ impl Types {
         let known = item <= LAST && !self.is_generic(item);
         let layout = match layout {
             _ if self.undecided(item) => NUM,
-            t if variable(t) => EMPTY,
+            t if variable(t) => return EMPTY,
             t => t,
         };
         let Some(list) = list_of(layout) else {
