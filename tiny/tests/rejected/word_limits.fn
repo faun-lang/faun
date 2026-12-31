@@ -108,3 +108,14 @@ main!(h) -> h.exit!(U8.wrap(byte(Ok(300))))
 count : List(Result(U8, Str)) -> Nat
 count(xs) -> xs.size()
 main!(h) -> h.exit!(U8.wrap(count([Ok(1), Ok(300)])))
+
+# error: negative result needs Int
+count : U32 -> Nat
+count(_) -> (
+  _ = (((
+    _ = 1
+    1
+  ) - 2) % 40).times(0, |n| n)
+  0
+)
+main!(h) -> h.exit!(0)

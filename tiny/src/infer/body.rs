@@ -588,7 +588,16 @@ impl<'a> Infer<'a> {
     /// says whether the items are signed.
     pub(super) fn value(&mut self, id: ExprId) -> T {
         let t = self.expr(id);
-        let ast::Expr { kind, span } = self.body.tree[id];
+        // Only follow blocks in a value position. A block in arithmetic
+        // can still be an exact numeral, even if its type is known.
+        let tree = self.body.tree;
+        let mut literal = tree.bare(id);
+        while let ExprKind::Block(lines) = tree[literal].kind
+            && let Some(Statement::Value(last)) = tree[lines].last()
+        {
+            literal = tree.bare(*last);
+        }
+        let ast::Expr { kind, span } = tree[literal];
         if matches!(kind, ExprKind::Number(n) if n.kind != NumeralKind::Decimal) {
             self.body.literals.push((span.start, t));
         }
@@ -726,7 +735,7 @@ impl<'a> Infer<'a> {
                 self.arms(value, arms, Some(never)).unwrap_or(never)
             }
             ExprKind::Block(lines) => match self.lines(lines) {
-                Some(Statement::Value(last)) => self.value(last),
+                Some(Statement::Value(last)) => self.expr(last),
                 _ => self.unit(),
             },
             _ => self.fresh(),
