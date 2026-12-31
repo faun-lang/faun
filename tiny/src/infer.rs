@@ -106,6 +106,13 @@ impl<'a> File<'a> {
     }
 }
 
+/// The binding of a literal in a specialized body.
+#[derive(Clone, Copy)]
+pub(crate) enum Number {
+    Integer(crate::check::Ty),
+    Parameter(usize),
+}
+
 /// The signatures that inference found.
 #[derive(Default)]
 pub(super) struct Signatures {
@@ -120,7 +127,7 @@ pub(super) struct Signatures {
     pub(super) types: Vec<(usize, usize, String, String)>,
     /// The file and the place of each literal that is an argument or an item, and its
     /// type.
-    pub(super) numbers: Vec<(usize, u32, String)>,
+    pub(super) numbers: Vec<(usize, u32, Number)>,
     /// The same for each `[]`, each value such as `Map.empty` and each pattern for a value
     /// of a set, as a signature.
     pub(super) empties: Vec<(usize, u32, Shape)>,
@@ -358,9 +365,23 @@ fn bounds<'a>(file: &File<'a>) -> FxHashMap<&'a str, ast::ConstraintAliasDecl> {
     all.collect()
 }
 
-fn has_hole(signature: &str) -> bool {
-    let mut words = signature.split(|c: char| c != '_' && !c.is_alphanumeric());
-    signature.as_bytes().contains(&b'_') && words.any(|w| w == "_")
+fn has_hole(tree: &Tree, id: ast::TypeId) -> bool {
+    use ast::Type;
+    let any = |ids: ast::Run<ast::TypeId>| tree[ids].iter().any(|&id| has_hole(tree, id));
+    match tree[id] {
+        Type::Hole { .. } => true,
+        Type::Named { arguments, .. } => any(arguments),
+        Type::Function {
+            parameters, result, ..
+        } => any(parameters) || has_hole(tree, result),
+        Type::Tuple { members, .. } => any(members),
+        Type::Record { fields, .. } => tree[fields].iter().any(|f| has_hole(tree, f.ty)),
+        Type::Variants { constructors, .. } => tree[constructors].iter().any(|c| any(c.fields)),
+    }
+}
+
+fn known_parameters(tree: &Tree, sig: SignatureDecl) -> bool {
+    !tree[sig.ty.parameters].iter().any(|&id| has_hole(tree, id))
 }
 
 impl<'a> Infer<'a> {
@@ -576,7 +597,10 @@ impl<'a> Infer<'a> {
             name,
             owner,
             signature,
-            whole: signature.is_some_and(|s| !has_hole(s.span.text(source))),
+            whole: signature.is_some_and(|s| {
+                let tree = self.files[file].tree;
+                known_parameters(tree, s) && !has_hole(tree, s.ty.result)
+            }),
             value: clause.patterns.is_empty(),
             state: State::New,
             scheme: Scheme {
@@ -822,23 +846,11 @@ impl<'a> Infer<'a> {
                     self.terms.share(t);
                 }
             } else {
-                let mut parts = self.terms.args(ty).to_vec();
-                let result = parts.pop().unwrap_or(ty);
-                for t in constraints.chain(parts) {
+                for t in constraints {
                     self.terms.generalize(t, level, false);
                 }
-                // No argument or requirement supplies a value of this type.
-                // Such a recursion can only call itself or exit.
-                if recursive
-                    && group.len() == 1
-                    && self.defs[d].name.ends_with('!')
-                    && let Some((at, terms::Kind::Value)) = self.terms.variable(result)
-                    && (level..GENERIC).contains(&at)
-                {
-                    let bottom = self.terms.nothing();
-                    self.terms.set(self.terms.find(result), Term::Link(bottom));
-                }
-                self.terms.generalize(result, level, true);
+                let alone = recursive && group.len() == 1;
+                self.generalize(d, level, alone);
             }
             let def = &mut self.defs[d];
             def.state = State::Done;
@@ -847,6 +859,26 @@ impl<'a> Infer<'a> {
                 def.scheme.constraints = Rc::clone(&all);
             }
         }
+    }
+
+    /// Generalize the arguments before the result. If no argument or requirement
+    /// supplies a value of a recursive effect's result type, it can only loop or exit.
+    fn generalize(&mut self, d: usize, level: u32, recursive: bool) {
+        let ty = self.defs[d].scheme.ty;
+        let mut parts = self.terms.args(ty).to_vec();
+        let result = parts.pop().unwrap_or(ty);
+        for t in parts {
+            self.terms.generalize(t, level, false);
+        }
+        if recursive
+            && self.defs[d].name.ends_with('!')
+            && let Some((at, terms::Kind::Value)) = self.terms.variable(result)
+            && (level..GENERIC).contains(&at)
+        {
+            let bottom = self.terms.nothing();
+            self.terms.set(self.terms.find(result), Term::Link(bottom));
+        }
+        self.terms.generalize(result, level, true);
     }
 
     /// A chain of functions that each call the previous one twice can ask
@@ -1026,12 +1058,16 @@ impl<'a> Infer<'a> {
     }
 
     /// The name of an integer type.
-    fn integer(&self, t: T) -> Option<&'a str> {
+    fn integer(&self, t: T) -> Option<crate::check::Ty> {
         let Term::Apply(Head::Named(id), _) = self.terms.get(t) else {
             return None;
         };
         let name = self.types[wide(id)].name;
-        members::INTEGERS.contains(&name).then_some(name)
+        match name {
+            standard::ty::NAT => Some(crate::check::NAT),
+            standard::ty::INT => Some(crate::check::INT),
+            _ => members::word(name),
+        }
     }
 
     /// Whether a function returns a number whose type its arguments don't decide, by
@@ -1058,15 +1094,20 @@ impl<'a> Infer<'a> {
 
     /// The literals in a definition, each with an integer type or one of the variables
     /// in its signature.
-    fn numbers(&self, def: &Def<'a>, variables: &[T]) -> Vec<(usize, u32, String)> {
-        let name = |t| {
-            let variable = || variables.iter().position(|&v| self.terms.same(v, t));
-            let integer = self.integer(t).map(str::to_owned);
-            integer.or_else(|| Some(format!("t{}", variable()?)))
+    fn numbers(&self, def: &Def<'a>, variables: &[T]) -> Vec<(usize, u32, Number)> {
+        let binding = |t| {
+            if let Some(ty) = self.integer(t) {
+                return Some(Number::Integer(ty));
+            }
+            variables
+                .iter()
+                .position(|&v| self.terms.find(t) == v)
+                .map(Number::Parameter)
         };
         let literals = def.literals.iter();
-        let numbers = literals.filter_map(|&(at, t)| Some((def.file, at, name(t)?)));
-        numbers.collect()
+        literals
+            .filter_map(|&(at, t)| Some((def.file, at, binding(t)?)))
+            .collect()
     }
 
     const fn writer(&self, file: usize, decided: bool) -> Writer<'_, 'a> {
@@ -1079,16 +1120,6 @@ impl<'a> Infer<'a> {
             holes: false,
             message: false,
         }
-    }
-
-    /// The signature of a definition up to its result, if only that has a hole.
-    fn parameters(&self, def: &Def<'a>) -> Option<&'a str> {
-        let sig = def.signature?;
-        let file = &self.files[def.file];
-        let all = sig.span.text(file.source);
-        let result = file.tree[sig.ty.result].span().text(file.source);
-        let start = result.as_ptr().addr() - all.as_ptr().addr();
-        Some(&all[..start]).filter(|parameters| !has_hole(parameters))
     }
 
     /// Write the types of empty values such as `[]`.
@@ -1107,18 +1138,15 @@ impl<'a> Infer<'a> {
     }
 
     /// If only the result has a hole, the index already has the parameter types.
-    fn project<'i>(
-        &'i self,
-        def: &Def<'a>,
-        effect: bool,
-        writer: &mut Writer<'i, 'a>,
-    ) -> Option<Vec<Shape>> {
-        if let Some(parts) = writer.whole(def.scheme.ty, effect) {
-            return Some(parts);
+    fn project(&self, def: &Def<'a>, writer: &mut Writer<'_, 'a>) -> Option<Vec<Shape>> {
+        let ty = def.scheme.ty;
+        if let Some(sig) = def.signature
+            && known_parameters(self.files[def.file].tree, sig)
+            && !def.value
+        {
+            return writer.result(ty);
         }
-        self.parameters(def)?;
-        *writer = self.writer(def.file, false);
-        writer.result(def.scheme.ty)
+        writer.whole(ty, def.name.ends_with('!'))
     }
 
     /// Write the signatures. With `numbers`, also write the types of literals.
@@ -1137,12 +1165,15 @@ impl<'a> Infer<'a> {
             }
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
-            let effect = def.name.ends_with('!');
             let skip = def.name == "main!" || number || def.whole;
             let mut writer = self.writer(def.file, false);
-            if !skip && let Some(parts) = self.project(def, effect, &mut writer) {
-                all.all
-                    .push((def.file, at, parts, !def.unsettled.is_empty()));
+            if !skip && let Some(parts) = self.project(def, &mut writer) {
+                all.all.push((
+                    def.file,
+                    at,
+                    parts,
+                    writer.holes || !def.unsettled.is_empty(),
+                ));
                 all.types.extend(writer.types);
             } else {
                 writer.variables.clear();

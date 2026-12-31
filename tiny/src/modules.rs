@@ -814,8 +814,8 @@ fn sign<'a>(files: &mut [Index<'a>], first: usize, signatures: &'a Signatures) {
     for file in &mut *files {
         file.error_bits.take();
     }
-    for (id, at, ty) in &signatures.numbers {
-        files[*id].numbers.insert(*at, ty);
+    for &(id, at, ty) in &signatures.numbers {
+        files[id].numbers.insert(at, ty);
     }
     for &(id, def) in &signatures.varied {
         files[id].varied.insert(def);

@@ -338,28 +338,12 @@ impl<'a> Front<'a, '_> {
         self.frame.at += 1;
         let file = self.frame.file;
         let (v, t) = self.literal(token, file.source, negative)?;
-        let Some(&name) = file.numbers.get(&token.start) else {
+        let Some(&number) = file.numbers.get(&token.start) else {
             return Some((v, t));
         };
-        let known = self.number_type(name)?;
+        let known = self.number_type(number)?;
         self.types.unify(t, known)?;
         Some((v, known))
-    }
-
-    /// The type that inference found for a number. It can be a type variable.
-    fn number_type(&self, name: &str) -> Option<Ty> {
-        Some(match name {
-            ty::NAT => NAT,
-            ty::INT => INT,
-            ty::U8 => U8,
-            ty::U16 => U16,
-            ty::U32 => U32,
-            ty::U64 => U64,
-            _ => match self.locals.iter().find(|l| l.0 == name)?.1 {
-                Arg::Type(t) => t,
-                _ => return None,
-            },
-        })
     }
 
     fn group(&mut self, next: u16) -> Option<Value> {

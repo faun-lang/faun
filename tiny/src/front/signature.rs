@@ -320,12 +320,8 @@ impl<'a> Front<'a, '_> {
         file.bounded(d)
     }
 
-    /// Let the body of a function with a `where` clause use its type variables.
-    pub(super) fn name_types(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
-        let Some(bounds) = file.bounds(d) else {
-            return Some(());
-        };
-        let sig = file.signature(d)?;
+    /// Recover the type arguments of a specialization for its body.
+    fn instance_types(&mut self, id: usize, sig: &Signature<'_>) -> Bindings {
         let mut bindings = std::mem::take(&mut self.types.substitutions);
         let args = self.instances[id].args().map(Some).chain([None]);
         let result = Arg::Data(self.instances[id].result);
@@ -333,9 +329,35 @@ impl<'a> Front<'a, '_> {
             let arg = i.map_or(result, |i| self.args[i]);
             if let Arg::Data(t) = arg {
                 let t = self.types.root(t);
-                self.resolve(&sig, ty, Some(t), &mut bindings);
+                self.resolve(sig, ty, Some(t), &mut bindings);
             }
         }
+        bindings
+    }
+
+    pub(super) fn number_type(&mut self, number: crate::infer::Number) -> Option<Ty> {
+        use crate::infer::Number;
+        match number {
+            Number::Integer(t) => Some(t),
+            Number::Parameter(i) => {
+                let id = self.frame.id;
+                let (file, d) = self.definition(self.instances[id].def);
+                let mut bindings = self.instance_types(id, &file.signature(d)?);
+                let ty = bindings.get(i).copied().flatten();
+                bindings.clear();
+                self.types.substitutions = bindings;
+                ty
+            }
+        }
+    }
+
+    /// Let the body of a function with a `where` clause use its type variables.
+    pub(super) fn name_types(&mut self, id: usize, file: &'a Index<'a>, d: Def) -> Option<()> {
+        let Some(bounds) = file.bounds(d) else {
+            return Some(());
+        };
+        let sig = file.signature(d)?;
+        let mut bindings = self.instance_types(id, &sig);
         for &bound in &bounds.members {
             if let Some(&Some(t)) = bindings.get(bound.variable) {
                 let grows = bounds.grows.then_some(self.instances[id].def);

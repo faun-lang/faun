@@ -418,8 +418,8 @@ pub(crate) enum Shape {
     Function(Vec<Self>),
     Record(Vec<(String, Self)>),
     Tags(Vec<(String, Vec<Self>)>),
-    Variable(String),
-    Hole,
+    Variable(usize),
+    Hole(usize),
 }
 
 impl Shape {
@@ -428,28 +428,41 @@ impl Shape {
     }
 }
 
+fn arguments(f: &mut fmt::Formatter<'_>, args: &[Shape]) -> fmt::Result {
+    f.write_str("(")?;
+    for (i, t) in args.iter().enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{t}")?;
+    }
+    f.write_str(")")
+}
+fn show_tags(f: &mut fmt::Formatter<'_>, tags: &[(String, Vec<Shape>)]) -> fmt::Result {
+    f.write_str("[")?;
+    for (i, (name, args)) in tags.iter().enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        f.write_str(name)?;
+        if !args.is_empty() {
+            arguments(f, args)?;
+        }
+    }
+    f.write_str("]")
+}
+
 impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn arguments(f: &mut fmt::Formatter<'_>, args: &[Shape]) -> fmt::Result {
-            f.write_str("(")?;
-            for (i, t) in args.iter().enumerate() {
-                if i > 0 {
-                    f.write_str(", ")?;
-                }
-                write!(f, "{t}")?;
-            }
-            f.write_str(")")
-        }
         match self {
-            Self::Hole => f.write_str("_"),
-            Self::Variable(name) => f.write_str(name),
+            Self::Hole(_) => f.write_str("_"),
+            Self::Variable(slot) => write!(f, "t{slot}"),
             Self::Named(name, args) => {
                 f.write_str(name)?;
-                if args.is_empty() {
-                    Ok(())
-                } else {
-                    arguments(f, args)
+                if !args.is_empty() {
+                    arguments(f, args)?;
                 }
+                Ok(())
             }
             Self::Tuple(items) => arguments(f, items),
             Self::Function(types) => {
@@ -471,19 +484,7 @@ impl fmt::Display for Shape {
                 }
                 f.write_str("}")
             }
-            Self::Tags(tags) => {
-                f.write_str("[")?;
-                for (i, (name, args)) in tags.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    f.write_str(name)?;
-                    if !args.is_empty() {
-                        arguments(f, args)?;
-                    }
-                }
-                f.write_str("]")
-            }
+            Self::Tags(tags) => show_tags(f, tags),
         }
     }
 }
@@ -529,7 +530,7 @@ impl<'a> Writer<'_, 'a> {
             Term::Apply(Head::Rigid(_), _) => {
                 let mut names = infer.body.names.iter();
                 let name = names.find(|n| infer.terms.same(n.1, t))?.0;
-                Shape::Variable(name.to_owned())
+                Shape::name(name.to_owned())
             }
             Term::Apply(..) | Term::Link(_) | Term::Tail(_) => return None,
         })
@@ -548,8 +549,7 @@ impl<'a> Writer<'_, 'a> {
     fn record(&mut self, t: T) -> Option<Shape> {
         let (fields, rest) = self.infer.terms.row(t);
         if rest != Terms::CLOSED {
-            self.holes = true;
-            return Some(Shape::Hole);
+            return Some(self.hole());
         }
         if !self.message
             && let Some(name) = self.alias(t, |file| &file.records)
@@ -565,17 +565,23 @@ impl<'a> Writer<'_, 'a> {
         Some(Shape::Record(fields.collect::<Option<_>>()?))
     }
 
+    fn hole(&mut self) -> Shape {
+        self.holes = true;
+        let slot = self.variables.len();
+        self.variables.push(Terms::CLOSED);
+        Shape::Hole(slot)
+    }
+
     fn variable(&mut self, t: T) -> Shape {
         let known = self.variables.iter().position(|&v| v == t);
         if known.is_none() && self.decided {
-            self.holes = true;
-            return Shape::Hole;
+            return self.hole();
         }
         let i = known.unwrap_or_else(|| {
             self.variables.push(t);
             self.variables.len() - 1
         });
-        Shape::Variable(format!("t{i}"))
+        Shape::Variable(i)
     }
 
     pub(super) fn whole(&mut self, t: T, effect: bool) -> Option<Vec<Shape>> {
@@ -590,7 +596,7 @@ impl<'a> Writer<'_, 'a> {
         }
         self.decided = true;
         let result = self.project(result)?;
-        if matches!(result, Shape::Hole) {
+        if matches!(result, Shape::Hole(_)) {
             return None;
         }
         parts.push(result);

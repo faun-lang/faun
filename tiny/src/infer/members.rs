@@ -60,7 +60,7 @@ impl Constraint<'_> {
 /// How many uses of definitions can need each other before inference gives up.
 const DEEPEST: u32 = 40;
 
-fn word(name: &str) -> Option<Ty> {
+pub(super) fn word(name: &str) -> Option<Ty> {
     Some(match name {
         ty::U8 => U8,
         ty::U16 => U16,

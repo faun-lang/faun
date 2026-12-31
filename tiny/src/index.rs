@@ -406,7 +406,7 @@ pub(crate) struct Index<'a> {
     heads: Vec<Alias<'a>>,
     pub(super) lambda_start: usize,
     /// The types of numbers by their place in the source, if inference found them.
-    pub(crate) numbers: FxHashMap<u32, &'a str>,
+    pub(crate) numbers: FxHashMap<u32, crate::infer::Number>,
     /// The same for each `[]` and each value such as `Map.empty`, as a definition with
     /// a signature.
     pub(crate) empties: FxHashMap<u32, Def>,
@@ -1226,11 +1226,7 @@ impl<'a> Index<'a> {
                 || earlier.all.iter().any(|t| t.0 == name)
                 || has_fields && self.is_plain(name)
         };
-        let name = if name != label && taken(name) {
-            label
-        } else {
-            self.unused_name(name, taken)
-        };
+        let name = self.unused_name(label, taken);
         let index = narrow(earlier.all.len() + own.count());
         self.constructors.push(Constructor {
             name,
@@ -1252,9 +1248,13 @@ impl<'a> Index<'a> {
     }
 
     /// The source from `name` on, up to where nothing else has that name.
-    fn unused_name(&self, name: &'a str, taken: impl Fn(&str) -> bool) -> &'a str {
+    fn unused_name(&self, label: &'a str, taken: impl Fn(&str) -> bool) -> &'a str {
+        let name = written_name(label);
         if !taken(name) {
             return name;
+        }
+        if name != label {
+            return label;
         }
         let start = name
             .as_ptr()
@@ -1689,14 +1689,13 @@ impl<'a> Index<'a> {
         } = tree[a.ty]
             && (!a.params.is_empty() || self.scalar(name).is_some_and(|ty| self.sets.contains(&ty)))
         {
-            let representation = DataRepresentation::Sum(constructors);
             self.sum(
                 tree,
                 ast::DataDecl {
                     span: a.span,
                     name: a.name,
                     params: a.params,
-                    representation,
+                    representation: DataRepresentation::Sum(constructors),
                     methods: ast::Run::default(),
                 },
             );

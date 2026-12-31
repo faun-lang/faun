@@ -126,15 +126,14 @@ const fn ends(ty: &ast::Type) -> bool {
     matches!(ty, ast::Type::Variants { constructors, open: false, .. } if constructors.is_empty())
 }
 
-/// Note what a signature leaves to the caller, and whether a call returns. The
-/// parameters have the first `given` type variables.
-fn mark(def: &mut Def, vars: &[&str], given: usize, types: &[Type]) {
+/// Note what a signature leaves to the caller, and whether a call returns.
+fn mark(def: &mut Def, variables: usize, open: bool, types: &[Type]) {
     let has = |of: fn(&Type) -> bool| types.iter().any(of);
     let record = has(|t| matches!(t, Type::Record(..)));
     let left = record || has(|t| matches!(t, Type::Callback(..)));
-    let open = record || vars.len() > given || vars.contains(&"_");
+    let open = record || open;
     let ends = types.ends_with(&[Type::Never]);
-    def.patterns |= u8::from(left || !vars.is_empty()) * super::NEEDS_CALLER;
+    def.patterns |= u8::from(left || variables != 0) * super::NEEDS_CALLER;
     def.patterns |= u8::from(open) * super::OPEN + u8::from(ends) * super::ENDS;
 }
 
@@ -1271,26 +1270,14 @@ impl<'a> Index<'a> {
             given = if returns { given } else { vars.len() };
         }
         let types = &self.signatures[start..=start + args.len()];
-        mark(def, vars, given, types);
+        let open = vars.len() > given || vars.contains(&"_");
+        mark(def, vars.len(), open, types);
         let start = (start + 1).try_into().ok()?;
         if !sig.constraints.is_empty() {
             self.add_bounds(start, batch, sig);
             def.patterns |= super::OPEN;
         }
         Some(start)
-    }
-
-    /// Let a body use the type variables of a signature that has no `where`.
-    pub(super) fn name_variables(&mut self, start: u32, names: Vec<&'a str>) {
-        if !names.is_empty() {
-            let bounds = Bounds {
-                names,
-                members: vec![],
-                grows: false,
-                open: 0,
-            };
-            self.bounded.push((start, bounds));
-        }
     }
 
     fn add_bounds(
