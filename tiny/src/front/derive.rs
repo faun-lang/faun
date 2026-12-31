@@ -273,7 +273,12 @@ impl<'a> Front<'a, '_> {
         let (x, e) = self.halves(a)?;
         let (y, f) = self.halves(b)?;
         let same = self.equal(x, y)?;
-        let (e, f) = (e?.0, f?.0);
+        // An Ok literal starts with an untyped missing half. Its peer has
+        // now decided the layout, even when the comparison can only fail.
+        let [e, f] = [e?.0, f?.0].map(|v| match self.ssa.number(v) {
+            Some(-1) => self.ssa.bind(Inst::Num(-1), TRY + ERRORS),
+            _ => v,
+        });
         let left = self.succeeds(e, true);
         let right = self.succeeds(f, true);
         let both = self.ssa.binary(Bin::And, left, right, BOOL);
