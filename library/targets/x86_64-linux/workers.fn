@@ -209,7 +209,7 @@ with_crews!(workers, crews, more, next!, run!) -> workers.channel!() is (
       items,
       |given| workers.run!(given, |Receiver(from)| crew!(crews, at, from, run!)),
       |_| (
-        next = {crews: crews.crews.append(channel), *crews}
+        next = {crews: .append(channel), *crews}
         with_crews!(workers, next, more - 1, next!, run!)
       ),
       |_| False,

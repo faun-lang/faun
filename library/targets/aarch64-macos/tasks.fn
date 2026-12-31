@@ -734,30 +734,30 @@ states_of(world, id) -> world.family.opened().states.get(id).ok_or([])
 
 with_told : (World, Nat, Told) -> World
 with_told(world, id, told) ->
-  {marks: world.marks.update(id, |mark| {told, *mark}), *world}
+  {marks: .update(id, |mark| {told, *mark}), *world}
 
 with_limits : (World, Nat, Limits) -> World
 with_limits(world, id, limits) -> (
   family = world.family.opened()
-  {family: FamilyCell({limits: family.limits.set(id, limits), *family}), *world}
+  {family: FamilyCell({limits: .set(id, limits), *family}), *world}
 )
 
 with_kin : (World, Nat, Kin -> Kin) -> World
 with_kin(world, id, change) -> if id == 0 then world else (
   family = world.family.opened()
-  {family: FamilyCell({kin: family.kin.update(id, change), *family}), *world}
+  {family: FamilyCell({kin: .update(id, change), *family}), *world}
 )
 
 with_group : (World, Nat, Group -> Group) -> World
 with_group(world, id, change) -> (
   family = world.family.opened()
-  {family: FamilyCell({groups: family.groups.update(id, change), *family}), *world}
+  {family: FamilyCell({groups: .update(id, change), *family}), *world}
 )
 
 with_states : (World, Nat, List(Nat)) -> World
 with_states(world, id, states) -> (
   family = world.family.opened()
-  {family: FamilyCell({states: family.states.set(id, states), *family}), *world}
+  {family: FamilyCell({states: .set(id, states), *family}), *world}
 )
 
 # What the tasks came to: the first one ended, all of them wait, or one of them asks a test
@@ -791,7 +791,7 @@ running!(queue, world, id, Paused(ask, task)) -> ask is (
   )
   Retry(at, state) then (
     (common, commons) = world.commons.replace(at, no_common)
-    common = {state, waiting: common.waiting.append(id), *common}
+    common = {state, waiting: .append(id), *common}
     is_suspect = common.waiting.size() >= common.users
     next = {commons: commons.set(at, common), *world}
     next = if is_suspect then with_suspect(next, at) else next
@@ -826,7 +826,7 @@ running!(queue, world, id, Paused(ask, task)) -> ask is (
   Start(role, step) then (
     (child, next) = started(world, id, role)
     next = parked(next, id, task, Goes)
-    running!(queue, {soon: next.soon.append((id, Fine)), *next}, child, step)
+    running!(queue, {soon: .append((id, Fine)), *next}, child, step)
   )
   Join then resumed!(queue, tended(idle(waiting(world, id, task, Joins), id), id))
   Next(limit) then
@@ -871,7 +871,7 @@ is_told(world, id) -> world.marks.get(id) is Ok({told: Told(_), *})
 
 with_checks : (World, Nat, Nat) -> World
 with_checks(world, id, checks) ->
-  {marks: world.marks.update(id, |mark| {checks, *mark}), *world}
+  {marks: .update(id, |mark| {checks, *mark}), *world}
 
 checks_of : (World, Nat) -> Nat
 checks_of(world, id) -> mark_of(world, id).checks
@@ -906,7 +906,7 @@ heeding!(queue, world, id, task, doing)
 
 parked : (World, Nat, Task(Answer), Doing) -> World
 parked(world, id, task, doing) ->
-  {places: world.places.set(id, Here(task, doing)), *world}
+  {places: .set(id, Here(task, doing)), *world}
 
 # Keeps a paused task, whose time limits count from now on.
 waiting : (World, Nat, Task(Answer), Doing) -> World
@@ -932,7 +932,7 @@ with_doing(world, id, doing) -> (
 going_soon : (World, Nat, Answer) -> World
 going_soon(world, id, answer) -> (
   world = with_doing(world, id, Goes)
-  {soon: world.soon.append((id, answer)), *world}
+  {soon: .append((id, answer)), *world}
 )
 
 # The task that waited has its turn or what it waited for.
@@ -982,7 +982,7 @@ in_line(world, id) -> (
 
 with_next : (World, Nat, Nat) -> World
 with_next(world, id, next) ->
-  {marks: world.marks.update(id, |mark| {next, *mark}), *world}
+  {marks: .update(id, |mark| {next, *mark}), *world}
 
 # Takes the first out of the line.
 first_out : World -> (Nat, World)
@@ -1007,8 +1007,8 @@ started(world, parent, role) -> (
     known = {youngest: id, *old}
     role is (
       Keeps(_) then
-        {left: known.left + 1, results: known.results.append(wrap({})), *known}
-      Runs then {left: known.left + 1, *known}
+        {left: .add(1), results: .append(wrap({})), *known}
+      Runs then {left: .add(1), *known}
       Gives then {giver: Giving, *known}
     )
   ))
@@ -1021,23 +1021,23 @@ placed(world, told, kin, states) -> (
   family.free is (
     [*free, id] then (id, {
       # It may still be in the line.
-      marks: world.marks.update(id, |mark| {told, checks: 0, *mark}),
+      marks: .update(id, |mark| {told, checks: 0, *mark}),
       family: FamilyCell({
-        kin: family.kin.set(id, kin),
-        states: family.states.set(id, states),
+        kin: .set(id, kin),
+        states: .set(id, states),
         free,
         *family,
       }),
       *world,
     })
     [] then (world.places.size(), {
-      places: world.places.append(Away),
-      marks: world.marks.append({told, *no_mark}),
+      places: .append(Away),
+      marks: .append({told, *no_mark}),
       family: FamilyCell({
-        kin: family.kin.append(kin),
-        groups: family.groups.append(no_group),
-        limits: family.limits.append(Unlimited),
-        states: family.states.append(states),
+        kin: .append(kin),
+        groups: .append(no_group),
+        limits: .append(Unlimited),
+        states: .append(states),
         *family,
       }),
       *world,
@@ -1053,7 +1053,7 @@ ended!(world, id, ends, result) -> (
   world = with_kin(world, younger, |old| {older, *old})
   family = world.family.opened()
   family = {
-    free: family.free.append(id), limits: family.limits.set(id, Unlimited), *family
+    free: .append(id), limits: .set(id, Unlimited), *family
   }
   world = unused({family: FamilyCell(family), *world}, states)
   is_first = ends & group_told(world, parent) is Going
@@ -1062,7 +1062,7 @@ ended!(world, id, ends, result) -> (
     role is (
       Keeps(at) then {
         left: known.left - 1,
-        results: known.results.set(at, result),
+        results: .set(at, result),
         failure: if ends & known.failure is Unfailed then Failed(at) else known.failure,
         *known,
       }
@@ -1214,7 +1214,7 @@ each_set(world, id, states, limits) -> limits is (
     # One that has passed still lets the others go on.
     time = if system.is_tried then limit.time else limit.time.max(system.time + 1)
     system = if system.is_tried then system
-      else {timers: system.timers.insert((time, id, limit.depth), {}), *system}
+      else {timers: .insert((time, id, limit.depth), {}), *system}
     (
       used({system: SystemCell(system), *next}, states.keep(limit.states)),
       Limited({time, is_set: True, outer, *limit}),
@@ -1253,13 +1253,13 @@ kept(world, id, state) -> (
     [*spare, at] then (
       at,
       {
-        commons: world.commons.set(at, common),
+        commons: .set(at, common),
         family: FamilyCell({spare, *family}),
         *world,
       },
     )
     [] then
-      (world.commons.size(), {commons: world.commons.append(common), *world})
+      (world.commons.size(), {commons: .append(common), *world})
   )
   (at, with_states(world, id, states_of(world, id).append(at)))
 )
@@ -1270,7 +1270,7 @@ given_up(world, id, at) -> (
   states = states_of(world, id)
   world = with_states(world, id, states.keep(states.size() - 1))
   family = world.family.opened()
-  (state, {family: FamilyCell({spare: family.spare.append(at), *family}), *world})
+  (state, {family: FamilyCell({spare: .append(at), *family}), *world})
 )
 
 no_common : Common
@@ -1285,7 +1285,7 @@ state_out(world, at) -> (
 
 with_state : (World, Nat, Wrapped) -> World
 with_state(world, at, state) ->
-  {commons: world.commons.update(at, |common| {state, *common}), *world}
+  {commons: .update(at, |common| {state, *common}), *world}
 
 waiting_out : (World, Nat) -> (List(Nat), World)
 waiting_out(world, at) -> (
@@ -1310,21 +1310,21 @@ each_in_line(world, [id, *waiting], at) ->
 with_suspect : (World, Nat) -> World
 with_suspect(world, at) -> (
   family = world.family.opened()
-  {family: FamilyCell({suspects: family.suspects.append(at), *family}), *world}
+  {family: FamilyCell({suspects: .append(at), *family}), *world}
 )
 
 # One more could change each of the states.
 used : (World, List(Nat)) -> World
 used(world, []) -> world
 used(world, [at, *states]) -> used({
-  commons: world.commons.update(at, |common| {users: common.users + 1, *common}),
+  commons: .update(at, |common| {users: .add(1), *common}),
   *world,
 }, states)
 
 unused : (World, List(Nat)) -> World
 unused(world, []) -> world
 unused(world, [at, *states]) -> unused(with_suspect({
-  commons: world.commons.update(at, |common| {users: common.users - 1, *common}),
+  commons: .update(at, |common| {users: common.users - 1, *common}),
   *world,
 }, at), states)
 
@@ -1379,7 +1379,7 @@ came(world, {task, depth, wait}) ->
 # Everything that waits for a request to stop has it, and goes on in any order.
 stops_told : World -> World
 stops_told(world) -> {
-  places: world.places.map(|place| place is (
+  places: .map(|place| place is (
     Here(task, Waits(Stops)) then Here(task, Waits(Turn))
     other then other
   )),
@@ -1390,11 +1390,11 @@ time_passed : (World, U64) -> World
 time_passed(world, by) -> (
   family = world.family.opened()
   {
-    places: world.places.map(|place| place is (
+    places: .map(|place| place is (
       Here(task, Waits(Time(time))) then Here(task, Waits(Time(left_of(time, by))))
       other then other
     )),
-    family: FamilyCell({limits: family.limits.map(|limits| limits_after(limits, by)), *family}),
+    family: FamilyCell({limits: .map(|limits| limits_after(limits, by)), *family}),
     *world,
   }
 )
@@ -1513,9 +1513,9 @@ noted(world, note) -> (
       *world,
     }
     Closed(number) if number < system.slots.size() then
-      {system: SystemCell({slots: system.slots.set(number, fresh), *system}), *world}
+      {system: SystemCell({slots: .set(number, fresh), *system}), *world}
     Closed(_) then world
-    Moved then {system: SystemCell({moves: system.moves + 1, *system}), *world}
+    Moved then {system: SystemCell({moves: .add(1), *system}), *world}
   )
 )
 
@@ -1581,7 +1581,7 @@ slot_out!(queue, world, number) -> (
 with_slot : (World, Nat, Slot) -> World
 with_slot(world, number, slot) -> (
   system = world.system.opened()
-  {system: SystemCell({slots: system.slots.set(number, slot), *system}), *world}
+  {system: SystemCell({slots: .set(number, slot), *system}), *world}
 )
 
 watching! : (Queue, Signals) => Signals
@@ -1605,8 +1605,8 @@ sized(slots, at) -> if at < slots.size() then slots else sized(slots.append(fres
 forgotten : (World, Nat, Wait) -> World
 forgotten(world, id, wait) -> wait is (
   Changed(at) then {
-    commons: world.commons.update(at, |common| {
-      waiting: common.waiting.drop_if(|other| other == id), *common
+    commons: .update(at, |common| {
+      waiting: .drop_if(|other| other == id), *common
     }),
     *world,
   }
@@ -1615,7 +1615,7 @@ forgotten(world, id, wait) -> wait is (
     system = world.system.opened()
     {
       system: SystemCell({
-        slots: system.slots.update(number, |slot|
+        slots: .update(number, |slot|
           if way == 1 then {reader: Nobody, *slot} else {writer: Nobody, *slot}
         ),
         *system,
@@ -1625,11 +1625,11 @@ forgotten(world, id, wait) -> wait is (
   )
   Time(time) then (
     system = world.system.opened()
-    {system: SystemCell({timers: system.timers.remove((time, id, 0)), *system}), *world}
+    {system: SystemCell({timers: .remove((time, id, 0)), *system}), *world}
   )
   Stops then (
     system = world.system.opened()
-    {system: SystemCell({stops: system.stops.drop_if(|other| other == id), *system}), *world}
+    {system: SystemCell({stops: .drop_if(|other| other == id), *system}), *world}
   )
   Turn | Unread(_) then world
 )
@@ -1651,7 +1651,7 @@ event!(queue, world) -> (
   system.changes.get(system.told / 2) is (
     Ok(change) then change_told!(
       queue,
-      {system: SystemCell({told: system.told + 1, *system}), *world},
+      {system: SystemCell({told: .add(1), *system}), *world},
       change,
       system.told % 2 == 0,
     )
@@ -1703,7 +1703,7 @@ timed!(queue, world) -> (
       else resumed!(queue, limit_passed(next, id, depth, time))
     )
     _ if world.first != 0 & system.turns < most_turns then (
-      (id, next) = first_out({system: SystemCell({turns: system.turns + 1, *system}), *world})
+      (id, next) = first_out({system: SystemCell({turns: .add(1), *system}), *world})
       # It may have been told to stop meanwhile.
       doing_of(next, id) is (
         Waits(Turn) | TakesAfterTurn(_) then fired!(queue, next, id)

@@ -38,7 +38,7 @@ send_events!(sender, room, seen) -> room.read_when!(|state| state.after(seen)) i
   Ok(events) then (
     events.try_each!(|event| sender.send!(text_of(event)))?
     room.change!(|state|
-      (state.count(|counts| {written: counts.written + events.size(), *counts}), {})
+      (state.count(|counts| {written: .add(events.size()), *counts}), {})
     )
     send_events!(sender, room, seen + events.size())
   )

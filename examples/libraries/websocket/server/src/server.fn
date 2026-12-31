@@ -145,7 +145,7 @@ act!(room, [Disconnect(client, code, reason), *rest]) ->
 
 handled! : (Room, Event(Purpose)) => Room
 handled!(room, Event.Accepted(listener, accepted, _)) -> (
-  accepting = {poller: room.poller.add!(Source.Accept(listener, Listening)), *room}
+  accepting = {poller: .add!(Source.Accept(listener, Listening)), *room}
   accepted is (
     Ok(stream) then connected!(accepting, Client.of_stream(stream))
     Error(_) then accepting
@@ -165,7 +165,7 @@ handled!(room, Event.Sent(_, result, Writing(client))) ->
 handled!(room, Event.Elapsed(_, Overdue(client, phase))) ->
   changed!(room, client, |peer| if peer.phase == phase then gone(peer) else peer)
 handled!(room, Event.StopRequested(_, _)) -> disconnect_all!(
-  {is_stopping: True, poller: room.poller.close_socket!(room.listener), *room},
+  {is_stopping: True, poller: .close_socket!(room.listener), *room},
   room.peers,
 )
 # Each kind of source is started for the purpose above, so no other pair comes here.
@@ -183,7 +183,7 @@ connected! : (Room, Client) => Room
 connected!(room, client) -> (
   places = List.repeat(Error(Missing), client.stream().slot() + 1 - room.peers.size())
   poller = room.poller.add!(Source.After(longest_asking, Overdue(client, Asking)))
-  joined = {poller, peers: room.peers.concat(places), count: room.count + 1, *room}
+  joined = {poller, peers: .concat(places), count: .add(1), *room}
   settled!(joined, Asking, connecting(client, room.limits))
 )
 
@@ -212,7 +212,7 @@ settled! : (Room, Phase, Peer) => Room
 settled!(room, before, peer) -> (
   told = {news: peer.news.concat(room.news), *room}
   if peer.phase == Gone return {
-    poller: told.poller.close_socket!(peer.client.stream()),
+    poller: .close_socket!(peer.client.stream()),
     count: told.count - 1,
     *told,
   }
@@ -222,7 +222,7 @@ settled!(room, before, peer) -> (
     else told.poller
   (written, peer) = written!(timed, {news: [], *peer})
   (poller, peer) = read!(written, peer)
-  {poller, peers: told.peers.set(peer.client.stream().slot(), Ok(peer)), *told}
+  {poller, peers: .set(peer.client.stream().slot(), Ok(peer)), *told}
 )
 
 # Sends what waits. Once a client that is leaving was sent everything, no more is

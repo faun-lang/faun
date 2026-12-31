@@ -202,7 +202,7 @@ gather(request, events) ->
   events.fold(Gathering(request), |gathered, event| (gathered, event) is (
     (_, Requested(next)) then Gathering(next)
     (Gathering(partial), Data(piece)) then
-      Gathering({body: partial.body.concat(piece), *partial})
+      Gathering({body: .concat(piece), *partial})
     (Gathering(whole), Finished(_)) then Complete(whole)
     (_, Failed(failure)) then Failing(failure)
     _ then gathered

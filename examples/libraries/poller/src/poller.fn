@@ -235,7 +235,7 @@ Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
     key = stops_key + 1 + state.counter
     (result, watching) = window.watch_with!(watcher, U64.wrap(key))
     tools = {watcher: watching, monotonic, opened, stops}
-    counted = {counter: state.counter + 1, *state}
+    counted = {counter: .add(1), *state}
     result is (
       Ok(watched) then (
         (waiting, started) = wait_for_window(counted, key, value)

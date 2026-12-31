@@ -110,7 +110,7 @@ ServerConnection : {
   # Reads what the client sent, and returns the events it completes.
   receive : (ServerConnection, List(U8)) -> (ServerConnection, List(RequestEvent))
   receive(connection, bytes) ->
-    read_on(ServerConnection({unread: connection.unread.concat(bytes), *connection}))
+    read_on(ServerConnection({unread: .concat(bytes), *connection}))
   expect (
     (_, events) = ServerConnection.with_limits(default_limits).receive(
       "GET /a HTTP/1.1\r\nHost: b\r\n\r\n".to_utf8()
@@ -442,17 +442,17 @@ listen({connection, request, lines}, bytes) -> (
   after = events.fold({connection: heard, request, lines}, |talk, event| event is (
     Requested(next) then {request: next, *talk}
     Data(piece) then
-      {request: {body: talk.request.body.concat(piece), *talk.request}, *talk}
+      {request: {body: .concat(piece), *talk.request}, *talk}
     Finished(trailers) then (
       body = Str.from_utf8(talk.request.body).ok_or("?")
       {
-        lines: talk.lines.append(
+        lines: .append(
           "${talk.request.method.name()} ${talk.request.target} ${talk.request.headers} ${body} ${trailers}",
         ),
         *talk,
       }
     )
-    Failed(failure) then {lines: talk.lines.append("${failure}"), *talk}
+    Failed(failure) then {lines: .append("${failure}"), *talk}
   ))
   after.connection.respond(text(200, "")) is (
     Ok((responded, _)) if events.last() is Ok(Finished(_)) then
