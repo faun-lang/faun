@@ -1609,9 +1609,10 @@ nothing else uses the variable for the result.
 
 Each `*` in a signature stands for a separate set of fields or tags chosen by
 the caller. Inside the body, the sets are distinct and cannot acquire fields
-from a use. A call gets fresh variables for them. A result with a declared
-set of tags can join a branch that returns more tags. A test against that
-result has to use a tag it can already have.
+from a use. A call gets fresh variables for them. A call's result can join a branch that returns more
+tags. A test against the result must use a tag the call can already return.
+With or without a signature, a caller can supply more tags if the result
+shares the rest of its row with a parameter or a required method.
 
 A `where` clause gives the body assumptions about methods. Two assumptions
 about the same method must agree, including those from different aliases.

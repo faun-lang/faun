@@ -814,12 +814,18 @@ impl<'a> Infer<'a> {
             self.defs[d].group = group[0];
             let ty = self.defs[d].scheme.ty;
             let value = self.defs[d].value;
-            for t in all.iter().flat_map(|c| c.types()).chain([ty]) {
-                if value {
+            let constraints = all.iter().flat_map(|c| c.types());
+            if value {
+                for t in constraints.chain([ty]) {
                     self.terms.share(t);
-                } else {
-                    self.terms.generalize(t, level);
                 }
+            } else {
+                let mut parts = self.terms.args(ty).to_vec();
+                let result = parts.pop().unwrap_or(ty);
+                for t in constraints.chain(parts) {
+                    self.terms.generalize(t, level, false);
+                }
+                self.terms.generalize(result, level, true);
             }
             let def = &mut self.defs[d];
             def.state = State::Done;

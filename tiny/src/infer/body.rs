@@ -765,7 +765,14 @@ impl<'a> Infer<'a> {
             let args = self.exprs(args);
             return self.tag(name, &args);
         }
-        let args = self.arguments(args);
+        // A constructor stores each argument. A bare tag in a field is a value.
+        let constructor = matches!(tree[function].kind, ExprKind::Name(n)
+            if n.text(source).starts_with(char::is_uppercase));
+        let args = if constructor {
+            tree[args].iter().map(|&id| self.value(id)).collect()
+        } else {
+            self.arguments(args)
+        };
         let function = self.expr(function);
         self.applied(function, &args)
     }

@@ -1,0 +1,8 @@
+# error: the types `[Missing]` and `[Mising]` don't match at main.fn:2:8
+answer(n) -> if n == 0 then Error(Missing) else Ok(n)
+expect answer(0) == Error(Mising)
+main!(h) -> h.exit!(0)
+
+# error: the types `[Empty]` and `[Missing]` don't match at main.fn:1:8
+expect [1].first() == Error(Missing)
+main!(h) -> h.exit!(0)

@@ -242,6 +242,15 @@ impl<'a> Terms<'a> {
 
     /// Visit each variable once for each place it has in the type.
     pub(super) fn variables(&self, t: T, visit: &mut impl FnMut(T, u32, Kind)) {
+        self.visit(t, |v, term| match term {
+            Term::Variable(level, kind) => visit(v, level, kind),
+            // A tail becomes an ordinary variable once we generalize the signature.
+            Term::Tail(level) => visit(v, level, Kind::Any),
+            _ => {}
+        });
+    }
+
+    fn visit(&self, t: T, mut visit: impl FnMut(T, Term)) {
         if self.fixed(t) {
             return;
         }
@@ -249,17 +258,16 @@ impl<'a> Terms<'a> {
         let mut next = Some(t);
         while let Some(t) = next {
             let t = self.find(t);
-            match self.all[wide(t)] {
-                Term::Variable(level, kind) => visit(t, level, kind),
+            let term = self.all[wide(t)];
+            visit(t, term);
+            match term {
                 Term::Apply(_, args) => pending.extend_from_slice(&self[args]),
                 Term::Record(row, rest) | Term::Tags(row, rest, _) => {
                     let fields = &self.fields[row.range()];
                     pending.extend(fields.iter().flat_map(|f| &self[f.1]));
                     pending.push(rest);
                 }
-                // A tail becomes an ordinary variable once we generalize the signature.
-                Term::Tail(level) => visit(t, level, Kind::Any),
-                Term::Link(_) => {}
+                _ => {}
             }
             next = pending.pop();
         }
@@ -390,14 +398,30 @@ impl<'a> Terms<'a> {
         Some(())
     }
 
-    /// Let each use of a definition replace the variables from this level on.
-    pub(super) fn generalize(&mut self, t: T, level: u32) {
+    /// Generalize the requirements and parameters before the result. A caller
+    /// can supply more tags through them. Otherwise only a join can add tags.
+    pub(super) fn generalize(&mut self, t: T, level: u32, result: bool) {
         let mut found = Vec::new();
-        self.variables(t, &mut |v, at, kind| found.push((v, at, kind)));
-        for (v, at, kind) in found {
-            if at >= level {
-                self.set(v, Term::Variable(GENERIC, kind));
+        self.visit(t, |v, term| match term {
+            Term::Variable(at, kind) if at >= level => {
+                found.push((v, Term::Variable(GENERIC, kind)))
             }
+            Term::Tail(at) if at >= level => found.push((v, Term::Variable(GENERIC, Kind::Any))),
+            Term::Tags(row, rest, false) if result => {
+                let mut end = rest;
+                while let Term::Tags(_, more, _) = self.get(end) {
+                    end = more;
+                }
+                if let Some((at, _)) = self.variable(end)
+                    && (level..GENERIC).contains(&at)
+                {
+                    found.push((v, Term::Tags(row, rest, true)));
+                }
+            }
+            _ => {}
+        });
+        for (v, term) in found {
+            self.set(v, term);
         }
     }
 

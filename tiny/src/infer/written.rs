@@ -135,7 +135,7 @@ impl<'a> Infer<'a> {
         let tags = tags.collect::<Option<Vec<_>>>()?;
         let open = open || scope.open && !tags.is_empty();
         let rest = self.rest(scope, open);
-        let given = scope.open && scope.file.is_some();
+        let given = scope.open;
         Some(self.terms.tags(&tags, rest, given))
     }
 

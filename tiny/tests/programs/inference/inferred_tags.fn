@@ -1,0 +1,18 @@
+# count: 0, 1
+answer(n) -> if n == 0 then Error(Missing) else Ok(n)
+expect answer(0) == Error(Missing)
+expect answer(1) == Ok(1)
+
+add_failure(n) -> if n == 1 then Error(Other) else answer(n)
+expect add_failure(0) == Error(Missing)
+expect add_failure(1) == Error(Other)
+
+choose(b, x) -> if b then x else Done
+expect choose(True, Failed) == Failed
+expect choose(False, Failed) == Done
+
+main!(host) -> (
+  n = host.args!().size()
+  host.println!("${answer(n)} ${add_failure(n)}")
+  host.exit!(0)
+)
