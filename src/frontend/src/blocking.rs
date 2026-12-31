@@ -30,6 +30,10 @@ pub(crate) fn warn(program: &d::Program, cx: &mut Context) {
         .iter()
         .map(|function| {
             let mut calls = Vec::new();
+            // In a task it is a request, and its body does not run.
+            if cx.marked.contains_key(&function.key.name) {
+                return calls;
+            }
             function.for_each_expr(|inner| {
                 if let ExprKind::DirectCall(callee, _) = &inner.kind
                     && let Some(&callee) = at.get(callee)

@@ -5,9 +5,9 @@
 
 import system {
   Step.*, Rest, Wrapped, Fault.*,
-  start_task!, resume_task!, run_both!, sleep_until!, now!, wrap, unwrap, exit!,
+  start_task!, resume_task!, sleep_until!, now!, wrap, unwrap, exit!,
 }
-import proactor {Request.*, Answer.*}
+import proactor {Proactor, Request.*, Answer.*}
 
 export {run_with!, both!, first!, within!, sleep!, Driver, ReadKey, CountKey}
 
@@ -21,6 +21,15 @@ both!(one!, two!) -> (
   (one, two, is_second_first) = run_both!(one, two)
   joined(unwrap(one), unwrap(two), is_second_first)
 )
+
+# Runs two tasks, and also returns whether the second ended first. Outside a loop this
+# starts one, which ends with them.
+run_both! : (Step, Step) => (Wrapped, Wrapped, Bool) where Waits(Both)
+run_both!(one, two) ->
+  turns!(paired!(new(Proactor.open!({})), 0, one, two, Finish)) is (
+    Two(first, second, is_second_first) then (first, second, is_second_first)
+    One(_) then exit!(249)
+  )
 
 ended : Result(a, e) -> Step
 ended(result) -> Done(result.is_error(), wrap(result))
@@ -65,12 +74,17 @@ World(d) = {
   # Those told to stop, whose every wait fails.
   told: Set(Nat),
   next: Nat,
-  result: Result(Wrapped, [Unfinished]),
+  result: Result(End, [Unfinished]),
 }
+
+# What the task of a loop returned, or the two tasks of one and whether the second ended
+# first.
+End : [One(Wrapped), Two(Wrapped, Wrapped, Bool)]
 
 # What a task waits for that runs two others: which they are, what each returned, and the
 # rest of it, which is also told whether the second ended first.
-Pair = {one: Nat, two: Nat, results: Map(Nat, Wrapped), rest: Rest((Wrapped, Wrapped, Bool))}
+Pair = {one: Nat, two: Nat, results: Map(Nat, Wrapped), next: Next}
+Next : [GoOn(Rest((Wrapped, Wrapped, Bool))), Finish]
 
 # What answers requests: `Proactor`, or a type of your own with these methods.
 Driver(d) = where
@@ -78,21 +92,30 @@ Driver(d) = where
     & d.wait! : d => (d, List(Answer(ReadKey, CountKey)))
     & d.cancel! : (d, ReadKey -> Bool, CountKey -> Bool) => d
     & d.now! : d => U64
+    & d.close! : d => {}
 
 # Runs a function whose requests the driver answers.
 run_with! : (d, {} => a) => a where Driver(d)
 run_with!(driver, work!) -> (
-  world = {
-    driver, pairs: Map.empty, parents: Map.empty, told: Set.empty, next: 1,
-    result: Error(Unfinished),
-  }
   step = start_task!({}, |_| Done(False, wrap(work!({}))))
-  unwrap(turns!(step!(world, 0, step)))
+  turns!(step!(new(driver), 0, step)) is (
+    One(result) then unwrap(result)
+    Two(_, _, _) then exit!(249)
+  )
 )
 
-turns! : World(d) => Wrapped where Driver(d)
+new : d -> World(d) where Driver(d)
+new(driver) -> {
+  driver, pairs: Map.empty, parents: Map.empty, told: Set.empty, next: 1,
+  result: Error(Unfinished),
+}
+
+turns! : World(d) => End where Driver(d)
 turns!(world) -> world.result is (
-  Ok(result) then result
+  Ok(result) then (
+    world.driver.close!()
+    result
+  )
   Error(_) then (
     (driver, answers) = world.driver.wait!()
     turns!(answers!({driver, *world}, answers))
@@ -119,19 +142,23 @@ step!(world, id, step) -> step is (
   Step.Write(socket, bytes, rest) then submitted!(world, Request.Write(socket, bytes, (id, rest)))
   Step.Accept(socket, rest) then submitted!(world, Request.Accept(socket, (id, rest)))
   Step.Until(time, rest) then submitted!(world, Request.Until(time, (id, rest)))
-  Both(first, second, rest) then (
-    (one, two) = (world.next, world.next + 1)
-    is_told = world.told.contains(id)
-    next = {
-      pairs: world.pairs.insert(id, {one, two, results: Map.empty, rest}),
-      parents: world.parents.insert(one, id).insert(two, id),
-      told: if is_told then world.told.insert(one).insert(two) else world.told,
-      next: two + 1,
-      *world,
-    }
-    step!(step!(next, one, first), two, second)
-  )
+  Both(first, second, rest) then paired!(world, id, first, second, GoOn(rest))
   Done(stops, result) then ended!(world, id, stops, result)
+)
+
+# Runs two tasks for the one of the number, which goes on once both have ended.
+paired! : (World(d), Nat, Step, Step, Next) => World(d) where Driver(d)
+paired!(world, id, first, second, next) -> (
+  (one, two) = (world.next, world.next + 1)
+  is_told = world.told.contains(id)
+  world = {
+    pairs: world.pairs.insert(id, {one, two, results: Map.empty, next}),
+    parents: world.parents.insert(one, id).insert(two, id),
+    told: if is_told then world.told.insert(one).insert(two) else world.told,
+    next: two + 1,
+    *world,
+  }
+  step!(step!(world, one, first), two, second)
 )
 
 submitted! : (World(d), Request(ReadKey, CountKey)) => World(d) where Driver(d)
@@ -140,10 +167,10 @@ submitted!(world, request) -> {driver: world.driver.submit!(request), *world}
 # Keeps what a task returned, and goes on with its parent once both have ended.
 ended! : (World(d), Nat, Bool, Wrapped) => World(d) where Driver(d)
 ended!(world, id, stops, result) -> world.parents.get(id) is (
-  Error(_) then {result: Ok(result), *world}
+  Error(_) then {result: Ok(One(result)), *world}
   Ok(parent) then world.pairs.get(parent) is (
     Error(_) then exit!(249)
-    Ok({one, two, results, rest}) then (
+    Ok({one, two, results, next: after}) then (
       results = results.insert(id, result)
       next = {
         parents: world.parents.remove(id),
@@ -151,13 +178,17 @@ ended!(world, id, stops, result) -> world.parents.get(id) is (
         *world,
       }
       (results.get(one), results.get(two)) is (
-        (Ok(first), Ok(second)) then step!(
-          {pairs: next.pairs.remove(parent), *next},
-          parent,
-          resume_task!(rest, (first, second, results.keys().first() == Ok(two))),
+        (Ok(first), Ok(second)) then (
+          is_second_first = results.keys().first() == Ok(two)
+          left = {pairs: next.pairs.remove(parent), *next}
+          after is (
+            GoOn(rest) then
+              step!(left, parent, resume_task!(rest, (first, second, is_second_first)))
+            Finish then {result: Ok(Two(first, second, is_second_first)), *left}
+          )
         )
         _ then (
-          kept = {pairs: next.pairs.insert(parent, {one, two, results, rest}), *next}
+          kept = {pairs: next.pairs.insert(parent, {one, two, results, next: after}), *next}
           if stops then stopped!(kept, if id == one then two else one) else kept
         )
       )

@@ -1,7 +1,6 @@
 # Files and connections on the loopback address, over the requests of `system`.
 
-import system {Handle.*, Raw.*, Fault.*, socket!, option!, open!}
-import proactor {outcome}
+import system {Handle.*, Raw.*, Fault.*, outcome, socket!, option!, open!}
 
 export {Stream.*, Listener, connect!, listen!, open_file!}
 

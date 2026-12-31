@@ -111,10 +111,7 @@ fn leave_one_thread(program: &mut Program) {
 
 /// The name of the request that a call of the routine is in a task.
 fn request_of(program: &Program, id: FnId) -> Option<crate::Symbol> {
-    match program.function(id).definition {
-        crate::Definition::External { request, .. } => request,
-        crate::Definition::Body(_) => None,
-    }
+    program.function(id).request
 }
 
 /// The functions that a target declares as `name`, one for each type it is used at.

@@ -1,7 +1,9 @@
 # Tasks as steps
 
 A prototype of a smaller model for [tasks](../../docs/tasks.md), as a host of its own for
-x86-64 Linux. `main!` is a task, so a call that waits means the same everywhere.
+x86-64 Linux. A program runs as it is written until it calls `both!`, `first!` or
+`within!`, which start a loop that ends with them. A call that waits means the same in and
+outside a loop.
 
 ```sh
 cargo build --release -p faun
@@ -21,10 +23,12 @@ prototypes/steps/run.sh prototypes/steps/examples/echo.fn
 
 ## How a call waits
 
-A target declares a request without a body, and names the constructor that a call becomes:
+A target names the constructor that a call becomes in a loop. The body is what the call does
+outside one, where nothing else could run meanwhile:
 
 ```ruby ignore
 read! : (Handle, Nat) => Result(List(U8), Fault) where Waits(Read)
+read!(Handle(number), count) -> received!(Raw(number), count)
 
 Step : [
   Done(Bool, Wrapped),
@@ -44,6 +48,16 @@ see the result, run
 COMMAND=emit prototypes/steps/run.sh barb prototypes/steps/examples/two_reads.fn --after pausing
 ```
 
+The functions as written are kept beside the split ones, for calls outside a loop.
+`run_both!` is a request too, and its body is the loop:
+
+```ruby ignore
+run_both! : (Step, Step) => (Wrapped, Wrapped, Bool) where Waits(Both)
+run_both!(one, two) -> turns!(paired!(new(Proactor.open!({})), 0, one, two, Finish)) is …
+```
+
+So a program that never calls it has no loop and no split functions in it.
+
 The rest of a task is data: a constructor for each place that waits, with the locals that
 are read later and what the caller does next.
 
@@ -61,11 +75,7 @@ The existing hosts use `Consumes` and `Waits` in place of the names `close!`, `r
 
 ## Open
 
-- `start!` always runs `main!` in the loop, so a program that only prints has the whole
-  loop in it and opens an `epoll`. It should compile to plain blocking calls. The functions
-  as written are kept beside their copies, so that needs a blocking form of each request,
-  and a way for `start!` to give both versions. The compiler would keep the loop only where
-  `main!` can reach a request without a blocking form, such as `run_both!`.
+- Each `both!` outside a loop opens an `epoll` and closes it again.
 - A driver can drop the rest of a task, or resume it twice. `Consumes(Rest(answer))` on
   `resume_task!` should rule that out, but the checker then rejects this loop, which keeps
   tasks in maps and lists.

@@ -8,10 +8,10 @@
 # would sleep until an interrupt. Each has the same three methods.
 
 import system {
-  Raw.*, Fault.*, poller!, watch!, events!, clock!, exit!
+  Raw.*, Fault.*, outcome, poller!, watch!, events!, clock!, exit!
 }
 
-export {Request.*, Answer.*, Proactor, outcome}
+export {Request.*, Answer.*, Proactor}
 
 Request(r, n) : [
   Read(U32, Nat, r),
@@ -28,12 +28,27 @@ Answer(r, n) : [
   Count(Result(Nat, Fault), n),
 ]
 
+Socket(r, n) = {
+  # What waits for a change.
+  parked: List(Request(r, n)),
+  is_watched: Bool,
+  # Whether the last read took all there was, so that the next waits for a change.
+  is_drained: Bool,
+  has_ended: Bool,
+}
+
+unused : Socket(r, n)
+unused = {parked: [], is_watched: False, is_drained: False, has_ended: False}
+
+put : (List(Socket(r, n)), Nat, Socket(r, n)) -> List(Socket(r, n))
+put(sockets, number, socket)
+  if number < sockets.size() then sockets.set(number, socket)
+  else put(sockets.append(unused), number, socket)
+
 Proactor(r, n) : {
   queue: U32,
-  # What the queue watches.
-  watched: Set(U32),
-  # What waits for each of those.
-  parked: Map(U32, List(Request(r, n))),
+  # By the numbers of the sockets, since the system gives the lowest that is free.
+  sockets: List(Socket(r, n)),
   timers: SortedMap(U64, List(n)),
   done: List(Answer(r, n)),
 }.(
@@ -41,12 +56,18 @@ Proactor(r, n) : {
   open!(_) -> outcome(poller!(524288)) is (
     Ok(queue) then Proactor({
       queue: U32.wrap(queue),
-      watched: Set.empty,
-      parked: Map.empty,
+      sockets: [],
       timers: SortedMap.empty,
       done: [],
     })
     Error(_) then exit!(250)
+  )
+
+  # Closes the queue. Nothing may be asked for any more.
+  close! : Proactor(r, n) => {}
+  close!(proactor) -> (
+    _ = Raw(proactor.queue).close!()
+    {}
   )
 
   now! : Proactor(r, n) => U64
@@ -61,33 +82,41 @@ Proactor(r, n) : {
   submit!(proactor, Close(number, key)) -> (
     result = outcome(Raw(number).close!())
     Proactor({
-      watched: proactor.watched.remove(number),
+      sockets: put(proactor.sockets, number.to_nat(), unused),
       done: proactor.done.append(Count(result, key)),
       *proactor,
     })
   )
+  submit!(proactor, Read(number, count, key)) -> (
+    socket = proactor.socket(number)
+    if socket.is_drained then parked!(proactor, number, socket, Read(number, count, key))
+      else try!(proactor, number, Read(number, count, key))
+  )
   submit!(proactor, request) -> try!(proactor, number_of(request), request)
+
+  socket : (Proactor(r, n), U32) -> Socket(r, n)
+  socket(proactor, number) -> proactor.sockets.get(number.to_nat()).ok_or(unused)
 
   # Waits until something is done, and returns the answers.
   wait! : Proactor(r, n) => (Proactor(r, n), List(Answer(r, n)))
   wait!(proactor) if !proactor.done.is_empty() then
     (Proactor({done: [], *proactor}), proactor.done)
-  wait!(proactor) -> (
-    now = clock!(1)
-    proactor.timers.first() is (
-      Ok((time, keys)) if time <= now then (
-        Proactor({timers: proactor.timers.remove(time), *proactor}),
-        keys.map(|key| Count(Ok(0), key)),
-      )
-      Ok((time, _)) then wait!(ready!(proactor, (time - now).to_nat()))
-      Error(_) then wait!(ready!(proactor, a_day))
+  wait!(proactor) -> proactor.timers.first() is (
+    Ok((time, keys)) then (
+      now = clock!(1)
+      if time > now then wait!(ready!(proactor, (time - now).to_nat()))
+        else (
+          Proactor({timers: proactor.timers.remove(time), *proactor}),
+          keys.map(|key| Count(Ok(0), key)),
+        )
     )
+    Error(_) then wait!(ready!(proactor, a_day))
   )
 
   # Gives up on the requests with such keys, whose answers are then `Error(Stopped)`.
   cancel! : (Proactor(r, n), r -> Bool, n -> Bool) => Proactor(r, n)
   cancel!(proactor, is_read, is_other) -> (
-    parked = proactor.parked.fold([], |all, _, requests| all.concat(requests))
+    parked = proactor.sockets.flat_map(|socket| socket.parked)
     late = proactor.timers.fold([], |all, _, keys| all.concat(keys)).keep_if(is_other)
     stopped = parked.keep_if(|request| is_of(request, is_read, is_other)).map(|request| request is (
       Read(_, _, key) then Bytes(Error(Stopped), key)
@@ -95,7 +124,10 @@ Proactor(r, n) : {
         Count(Error(Stopped), key)
     ))
     Proactor({
-      parked: proactor.parked.map_values(|requests| requests.drop_if(|request| is_of(request, is_read, is_other))),
+      sockets: proactor.sockets.map(|socket| {
+        parked: socket.parked.drop_if(|request| is_of(request, is_read, is_other)),
+        *socket,
+      }),
       timers: proactor.timers.map_values(|keys| keys.drop_if(is_other)),
       done: proactor.done
         .concat(stopped)
@@ -125,80 +157,90 @@ number_of(Until(_, _)) -> 0
 # Does it now if the system can, and otherwise once the queue says so.
 try! : (Proactor(r, n), U32, Request(r, n)) => Proactor(r, n)
 try!(proactor, number, request) -> attempt!(request) is (
-  Ok(answer) then Proactor({done: proactor.done.append(answer), *proactor})
-  Error(waiting) then Proactor({
-    watched: watching!(proactor, number),
-    parked: proactor.parked.update_or(number, [], |each| each.append(waiting)),
-    *proactor,
-  })
+  Now(answer) then Proactor({done: proactor.done.append(answer), *proactor})
+  Last(answer) then (
+    socket = proactor.socket(number)
+    socket = {is_drained: !socket.has_ended, *socket}
+    Proactor({
+      done: proactor.done.append(answer),
+      sockets: put(proactor.sockets, number.to_nat(), socket),
+      *proactor,
+    })
+  )
+  Later(same) then parked!(proactor, number, proactor.socket(number), same)
 )
 
-# The answer, or the request again if it has to wait.
-attempt! : Request(r, n) => Result(Answer(r, n), Request(r, n))
+# Keeps a request until the queue reports the socket, each change of which it is told of
+# from now on, both ways (`EPOLLET`).
+parked! : (Proactor(r, n), U32, Socket(r, n), Request(r, n)) => Proactor(r, n)
+parked!(proactor, number, socket, request) -> (
+  if !socket.is_watched then (
+    (a, b, c, d) = number.to_le_bytes()
+    watch!(Raw(proactor.queue), 1, number.to_nat(), [5, 32, 0, 128, a, b, c, d, 0, 0, 0, 0])
+    {}
+  ) else {}
+  socket = {is_watched: True, parked: socket.parked.append(request), *socket}
+  Proactor({sockets: put(proactor.sockets, number.to_nat(), socket), *proactor})
+)
+
+Attempt(r, n) : [
+  Now(Answer(r, n)),
+  # There were fewer bytes than asked for, so the next read waits.
+  Last(Answer(r, n)),
+  Later(Request(r, n)),
+]
+
+attempt! : Request(r, n) => Attempt(r, n)
 attempt!(Read(number, count, key)) -> (
   (bytes, size) = Raw(number).receive_now!([], count)
-  # Not a socket: a file, which `epoll` can't wait for either, so this one blocks.
-  (bytes, size) = if outcome(size) == Error(Failed(88)) then Raw(number).read!([], count)
-    else (bytes, size)
   outcome(size) is (
-    Error(Failed(11)) then Error(Read(number, count, key))
-    result then Ok(Bytes(result.map(|_| bytes), key))
+    Error(Failed(11)) then Later(Read(number, count, key))
+    # Not a socket: a file, which `epoll` can't wait for either, so this one blocks.
+    Error(Failed(88)) then (
+      (read, length) = Raw(number).read!([], count)
+      Now(Bytes(outcome(length).map(|_| read), key))
+    )
+    Ok(length) if 0 < length & length < count then Last(Bytes(Ok(bytes), key))
+    result then Now(Bytes(result.map(|_| bytes), key))
   )
 )
 attempt!(Write(number, bytes, key)) -> (
   size = Raw(number).send_now!(bytes)
   size = if outcome(size) == Error(Failed(88)) then Raw(number).write!(bytes) else size
   outcome(size) is (
-    Error(Failed(11)) then Error(Write(number, bytes, key))
-    result then Ok(Count(result, key))
+    Error(Failed(11)) then Later(Write(number, bytes, key))
+    result then Now(Count(result, key))
   )
 )
 attempt!(Accept(number, key)) -> outcome(Raw(number).accept_from!(0, 0, 524288)) is (
-  Error(Failed(11)) then Error(Accept(number, key))
-  result then Ok(Count(result, key))
+  Error(Failed(11)) then Later(Accept(number, key))
+  result then Now(Count(result, key))
 )
-attempt!(other) -> Error(other)
-
-# Has the queue report each change of the number, both ways (`EPOLLET`).
-watching! : (Proactor(r, n), U32) => Set(U32)
-watching!(proactor, number)
-  if proactor.watched.contains(number) then proactor.watched
-  else (
-    (a, b, c, d) = number.to_le_bytes()
-    event = [5, 32, 0, 128, a, b, c, d, 0, 0, 0, 0]
-    watch!(Raw(proactor.queue), 1, number.to_nat(), event)
-    proactor.watched.insert(number)
-  )
+attempt!(other) -> Later(other)
 
 # Waits for changes, for some nanoseconds at most, and tries what waited for them.
 ready! : (Proactor(r, n), Nat) => Proactor(r, n)
 ready!(proactor, limit) -> (
   (events, _) = events!(Raw(proactor.queue), limit, 768)
-  retry!(proactor, changed(events, []))
+  retry!(proactor, events)
 )
 
-retry! : (Proactor(r, n), List(U32)) => Proactor(r, n)
-retry!(proactor, []) -> proactor
-retry!(proactor, [number, *numbers]) -> (
-  requests = proactor.parked.get(number).ok_or([])
-  parked = proactor.parked.remove(number)
-  retry!(try_each_of!(Proactor({parked, *proactor}), number, requests), numbers)
+# An event has four bytes for its kind and eight for the number of the socket.
+retry! : (Proactor(r, n), List(U8)) => Proactor(r, n)
+retry!(proactor, [kind, more, _, _, a, b, c, d, _, _, _, _, *events]) -> (
+  number = U32.of_le_bytes(a, b, c, d)
+  {parked, is_watched, has_ended, *} = proactor.socket(number)
+  socket = {
+    parked: [], is_watched, is_drained: False,
+    # `EPOLLERR`, `EPOLLHUP` or `EPOLLRDHUP`. No later event says that again.
+    has_ended: has_ended | (kind & 24) != 0 | (more & 32) != 0,
+  }
+  proactor = Proactor({sockets: put(proactor.sockets, number.to_nat(), socket), *proactor})
+  retry!(try_each_of!(proactor, number, parked), events)
 )
+retry!(proactor, _) -> proactor
 
 try_each_of! : (Proactor(r, n), U32, List(Request(r, n))) => Proactor(r, n)
 try_each_of!(proactor, _, []) -> proactor
 try_each_of!(proactor, number, [request, *requests]) ->
   try_each_of!(try!(proactor, number, request), number, requests)
-
-# The numbers in some events of twelve bytes, which have four for the kind before them.
-changed : (List(U8), List(U32)) -> List(U32)
-changed([_, _, _, _, a, b, c, d, _, _, _, _, *events], found) ->
-  changed(events, found.append(U32.of_le_bytes(a, b, c, d)))
-changed(_, found) -> found
-
-# The system returns an error as its number negated.
-outcome : Nat -> Result(Nat, Fault)
-outcome(result)
-  if result < 18446744073709547521 then Ok(result)
-  else Error(Failed(18446744073709551616 - result))
-expect outcome(18446744073709551605) == Error(Failed(11))

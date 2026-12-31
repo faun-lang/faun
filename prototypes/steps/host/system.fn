@@ -1,35 +1,75 @@
 # What the target does, and what the compiler writes. Every definition without a body is
-# here, and says after `where` what the compiler can't see: that a call waits, that it
+# here. A signature says after `where` what the compiler can't see: that a call waits, that it
 # consumes its argument, or that it may stop the thread.
 
 export {
   Handle.*, Standard.*, Raw.*, Fault.*, Rest, Step.*, Wrapped,
-  sleep_until!, now!, run_both!,
+  sleep_until!, now!, outcome,
   start_task!, resume_task!, wrap, unwrap,
-  socket!, option!, poller!, watch!, events!, clock!, open!, exit!,
+  socket!, option!, sleep!, poller!, watch!, events!, clock!, open!, exit!,
 }
 
-# ---- Requests. A call of one of these ends the task's step with the constructor that it
-# names, which has the arguments and the rest of the task.
+# ---- Requests. In a loop, a call of one of these ends the task's step with the
+# constructor that it names, which has the arguments and the rest of the task. Outside a
+# loop nothing else can run meanwhile, so its body runs, which stops the thread.
 
 # An open socket, file or stream, which one task at a time may read and one may write.
 Handle : [Handle(U32)].(
   read! : (Handle, Nat) => Result(List(U8), Fault) where Waits(Read)
+  read!(Handle(number), count) -> received!(Raw(number), count)
+
   write! : (Handle, List(U8)) => Result(Nat, Fault) where Waits(Write)
+  write!(Handle(number), bytes) -> outcome(Raw(number).write!(bytes))
+
   accept! : Handle => Result(Nat, Fault) where Waits(Accept)
+  accept!(Handle(number)) -> accept_when_ready!(Raw(number))
+
   close! : Handle => Result(Nat, Fault) where Waits(Close) & Consumes(Handle)
+  close!(Handle(number)) -> outcome(Raw(number).close!())
 )
 
 # One of the streams a program starts with, which it never closes.
 Standard : [Standard(U32)].(
   read! : (Standard, Nat) => Result(List(U8), Fault) where Waits(Read)
+  read!(Standard(number), count) -> received!(Raw(number), count)
+
   write! : (Standard, List(U8)) => Result(Nat, Fault) where Waits(Write)
+  write!(Standard(number), bytes) -> outcome(Raw(number).write!(bytes))
 )
 
+# Until a time of `now!`.
 sleep_until! : U64 => Result(Nat, Fault) where Waits(Until)
+sleep_until!(time) -> outcome(sleep!(1, time))
+
 now! : {} => U64 where Waits(Now)
-# Also returns whether the second ended first.
-run_both! : (Step, Step) => (Wrapped, Wrapped, Bool) where Waits(Both)
+now!(_) -> clock!(1)
+
+received! : (Raw, Nat) => Result(List(U8), Fault)
+received!(raw, count) -> (
+  (bytes, size) = raw.read!([], count)
+  outcome(size).map(|_| bytes)
+)
+
+# A listener returns at once where nothing connected, for the loop. This waits for it.
+accept_when_ready! : Raw => Result(Nat, Fault)
+accept_when_ready!(raw) -> outcome(raw.accept_from!(0, 0, 524288)) is (
+  Error(Failed(11)) then (
+    raw.poll!(1, a_day)
+    accept_when_ready!(raw)
+  )
+  result then result
+)
+
+# In milliseconds.
+a_day : Nat
+a_day = 86400000
+
+# The system returns an error as its number negated.
+outcome : Nat -> Result(Nat, Fault)
+outcome(result)
+  if result < 18446744073709547521 then Ok(result)
+  else Error(Failed(18446744073709551615 - (result - 1)))
+expect outcome(18446744073709551605) == Error(Failed(11))
 
 # `Stopped` is what a task gets from each wait once it is told to stop. The number is the
 # system's.
@@ -77,6 +117,8 @@ Raw : [Raw(U32)].(
   listen! : (Raw, Nat) => Nat
   connect! : (Raw, List(U8)) => Nat where Blocks
   accept_from! : (Raw, Nat, Nat, Nat) => Nat
+  # Waits for an event of the mask, for some milliseconds at most.
+  poll! : (Raw, Nat, Nat) => Nat where Blocks
 )
 socket! : (Nat, Nat, Nat) => Nat
 option! : (Raw, Nat, Nat, List(U8)) => Nat
@@ -84,5 +126,7 @@ poller! : Nat => Nat
 watch! : (Raw, Nat, Nat, List(U8)) => Nat
 events! : (Raw, Nat, Nat) => (List(U8), Nat) where Blocks
 clock! : Nat => U64
+# Until a time of the clock.
+sleep! : (Nat, U64) => Nat where Blocks
 open! : (List(U8), Nat, Nat) => Nat where Blocks
 exit! : U8 => []

@@ -29,6 +29,9 @@ retry!(host, name, delay, tries) -> (
 )
 
 Simulated(r, n) : {host: Host, now: U64, timers: SortedMap(U64, List(n)), done: List(Answer(r, n))}.(
+  close! : Simulated(r, n) => {}
+  close!(_) -> {}
+
   now! : Simulated(r, n) => U64
   now!(simulated) -> simulated.now
 

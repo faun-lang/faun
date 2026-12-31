@@ -100,6 +100,7 @@ fn compile_patterns(
         &cx.host().opaque,
         &cx.package,
     )?;
+    cx.marked = typed.marked();
     blocking::warn(&first_order, cx);
     drop(typed);
     let first_order = workers::lower(first_order, &passed, cx)?;

@@ -388,10 +388,8 @@ fn resolve_after(
     debug: DebugMode,
     recording: Option<&mut Recording>,
 ) -> Result<ResolvedProgram, Diagnostic> {
-    let prelude = match names.prelude {
-        Some(prelude) => prelude,
-        None => blessed::PreludeIds::find_in(&loaded)?,
-    };
+    let find_prelude = || blessed::PreludeIds::find_in(&loaded);
+    let prelude = names.prelude.map_or_else(find_prelude, Ok)?;
     let (implicit, dbg) = debug::prelude(&mut loaded, debug);
     let mut warnings = Warnings::default();
     let input = modules::LoadedSources {
@@ -422,6 +420,7 @@ fn resolve_after(
         prelude,
         host: Some(host),
         warnings,
+        marked: rustc_hash::FxHashMap::default(),
     };
     if let Some(dbg) = dbg {
         let located = debug::locate(&mut program, dbg, debug, &mut context);

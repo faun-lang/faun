@@ -305,9 +305,13 @@ impl<'a> Bindings<'a> {
             if let p::Definition::External(routine) = function.definition {
                 let provider = self.cx.symbols.text(routine.provider);
                 output.set_external_symbol(id, provider);
-                if let crate::hir::Waits::As(request) = routine.marks.waits {
-                    output.set_request(id, self.cx.symbols.text(request));
-                }
+            }
+            let marks = match &function.definition {
+                p::Definition::External(routine) => Some(routine.marks),
+                p::Definition::Body(_) => self.cx.marked.get(&function.key.name).copied(),
+            };
+            if let Some(crate::hir::Waits::As(request)) = marks.map(|marks| marks.waits) {
+                output.set_request(id, self.cx.symbols.text(request));
             }
             self.function_ids.insert(function.key.clone(), id);
         }

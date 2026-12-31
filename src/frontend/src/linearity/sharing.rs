@@ -292,12 +292,17 @@ impl Facts<'_> {
     }
 
     fn role(&self, function: &d::Function, task: Symbol) -> Role {
-        if let Some(provider) = function.definition.provider() {
+        let marked = self.marked.get(&function.key.name);
+        let name = marked.map(|_| function.key.name);
+        if let Some(provider) = name.or_else(|| function.definition.provider()) {
+            let marks = marked
+                .copied()
+                .unwrap_or_else(|| function.definition.marks());
             let has_resource = || {
                 let mut parameters = function.key.signature.parameters.iter();
                 parameters.any(|ty| self.carries(*ty))
             };
-            return match function.definition.marks().waits {
+            return match marks.waits {
                 Waits::No => Role::Ends,
                 // Any number of tasks may wait for a time, or print.
                 Waits::As(_) if !has_resource() => Role::Ends,

@@ -102,10 +102,7 @@ fn resources(declared: &crate::typed::Program) -> HashSet<Symbol> {
         .functions
         .iter()
         .filter_map(|function| {
-            let crate::typed::Definition::External(routine) = function.definition else {
-                return None;
-            };
-            let consumed = routine.marks.consumes;
+            let consumed = function.marks().consumes;
             if consumed == 0 {
                 return None;
             }
@@ -192,6 +189,8 @@ struct Facts<'a> {
     /// For each function, a bit for each parameter that it consumes if it's a target's
     /// routine.
     uses_up: Vec<u32>,
+    /// What the target says of functions with a body.
+    marked: HashMap<Symbol, crate::hir::Marks>,
     /// The first close method declared for each spelling, before checking its type.
     close_methods: HashMap<&'a str, &'a crate::typed::Function>,
     carries: RefCell<HashMap<Type, bool>>,
@@ -213,10 +212,15 @@ impl<'a> Facts<'a> {
                 close_methods.entry(owner).or_insert(function);
             }
         }
+        let marked = declared.marked();
         let uses_up = program
             .functions
             .iter()
-            .map(|function| function.definition.marks().consumes)
+            .map(|function| {
+                let marks = marked.get(&function.key.name).copied();
+                let marks = marks.unwrap_or_else(|| function.definition.marks());
+                marks.consumes
+            })
             .collect();
         Self {
             program,
@@ -234,6 +238,7 @@ impl<'a> Facts<'a> {
                 .map(|(at, function)| (&function.key, at))
                 .collect(),
             uses_up,
+            marked,
             carries: RefCell::default(),
             list_nil: prelude.list_nil,
             list_cons: prelude.list_cons,
@@ -320,6 +325,12 @@ impl<'a> Facts<'a> {
         None
     }
 
+    /// Whether the target says what the function does with its arguments, so that the
+    /// checker does not read its body.
+    fn is_trusted(&self, function: &d::Function) -> bool {
+        function.definition.provider().is_some() || self.marked.contains_key(&function.key.name)
+    }
+
     fn given(&self) -> Vec<Vec<Contract>> {
         self.program
             .functions
@@ -333,7 +344,7 @@ impl<'a> Facts<'a> {
                     return Vec::new();
                 }
                 let mut contracts = vec![Contract::Unknown; parameters.len()];
-                if function.definition.provider().is_some() {
+                if self.is_trusted(function) {
                     contracts.fill(Contract::Lent);
                     for (at, contract) in contracts.iter_mut().enumerate().take(32) {
                         if uses_up & (1 << at) != 0 {
@@ -367,7 +378,7 @@ impl<'a> Facts<'a> {
         mut found: Option<&mut Vec<Found>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
-        if matches!(function.definition, d::Definition::External(_)) || self.uses_up[at] != 0 {
+        if self.is_trusted(function) {
             return known[at].clone();
         }
         let parameters = &function.key.signature.parameters;

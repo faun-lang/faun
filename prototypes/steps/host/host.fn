@@ -1,5 +1,5 @@
-# A small host whose `main!` is a task. It has no other way to run, so a call that waits
-# means the same everywhere.
+# A small host. `main!` runs as it is written, and `both!` starts the loop where none runs.
+# A call that waits means the same in and outside one.
 
 package {}
 
@@ -16,7 +16,7 @@ export {
 }
 
 start! : (Host => []) => []
-start!(main!) -> run_with!(Proactor.open!({}), |_| main!(Host))
+start!(main!) -> main!(Host)
 
 Host : [Host].(
   println! : (Host, Str) => {}

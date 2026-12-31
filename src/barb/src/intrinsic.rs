@@ -32,7 +32,7 @@ impl Program {
     /// The intrinsic that `id` is, if it is one.
     #[must_use]
     pub fn intrinsic(&self, id: FnId) -> Option<Intrinsic> {
-        let Definition::External { symbol, .. } = self.function(id).definition else {
+        let Definition::External { symbol } = self.function(id).definition else {
             return None;
         };
         let name = self.name(symbol);
