@@ -668,7 +668,7 @@ impl Code {
             _ => Exact::PinNumber,
         };
         // A loop above can need the registers more.
-        self.homes.outside(x, SPARE / 2);
+        self.homes.keep(x, [SPARE / 2; 2]);
         let end = self.position();
         let test = self.check(x);
         let operands = [self.homes.loc(x), Loc::None, Loc::None];

@@ -1,10 +1,10 @@
 //! Give each value one home for its whole life while walking a function
 //! backwards. The first use met is the last to run, so a register is taken
 //! there and is free again above the definition.
-use crate::emit::{ARGS, Mask, REGS};
+use crate::emit::{ARGS, Mask, REGS, SPARE};
 use faun_tiny::{
     range::Range,
-    ssa::{End, Inst, Repr, Ssa, Val},
+    ssa::{Block, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,9 +22,6 @@ pub(crate) enum Loc {
     Wide(u32),
 }
 const _: () = assert!(size_of::<Loc>() == 8);
-
-/// How many free registers a value that an innermost loop doesn't read leaves to it.
-const INNER: u32 = 6;
 
 // The low half of a mask holds general registers. The high half holds doubles.
 const BANK: u8 = if Mask::BITS == 32 { 16 } else { 32 };
@@ -52,8 +49,30 @@ struct Home {
     loc: Loc,
     hint: u8,
     ty: Repr,
-    /// Whether an innermost loop reads it.
-    inner: bool,
+    /// Whether something after the place that the walk has reached reads it.
+    read: bool,
+    /// How often innermost loops read it.
+    inner: u8,
+    /// The end of the first of those loops.
+    reader: u32,
+}
+
+/// The most registers of each kind that something needs at once.
+pub(super) type Need = [u32; 2];
+
+/// How many registers a loop needs.
+struct Loop {
+    /// Where its code ends.
+    end: usize,
+    /// Its first parameter.
+    first: Val,
+    /// For the values that it computes, at the place reached and at most.
+    now: Need,
+    most: Need,
+    /// For the values from outside that it reads.
+    outside: Need,
+    calls: bool,
+    innermost: bool,
 }
 
 /// The highest bit of a number in range, plus one.
@@ -85,9 +104,8 @@ pub(super) struct Homes {
     pub(super) frame: i32,
     arity: usize,
     calls: Vec<Call>,
-    /// The innermost loops above that point: where the code of the last block
-    /// starts, and the first value.
-    inner: Vec<(usize, Val)>,
+    /// The loops that start above that point, by their last block.
+    loops: Vec<Loop>,
 }
 
 pub(super) const DOUBLES: Mask = !3 << BANK; // The first two are scratch.
@@ -101,6 +119,23 @@ pub(super) const WORDS: Mask = {
     }
     mask
 };
+
+/// The first header, and the last blocks of the loops without a loop in them.
+fn innermost(f: &Ssa) -> (usize, Vec<usize>) {
+    let (mut top, mut end, mut last) = (usize::MAX, 0, vec![]);
+    for (i, block) in f.blocks.iter().enumerate() {
+        if let End::Jump(to, _) = block.end
+            && to.index() <= i
+        {
+            top = top.min(to.index());
+            if to.index() >= end {
+                end = i;
+                last.push(i);
+            }
+        }
+    }
+    (top, last)
+}
 
 /// Where the caller puts an argument.
 pub(super) fn argument(i: usize, double: bool) -> Loc {
@@ -123,7 +158,7 @@ impl Homes {
     #[inline]
     pub(super) fn reach(&mut self, at: usize) {
         while self.calls.pop_if(|call| call.at >= at).is_some() {}
-        while self.inner.pop_if(|l| l.0 >= at).is_some() {}
+        while self.loops.pop_if(|l| l.end > at).is_some() {}
     }
 
     #[inline]
@@ -184,7 +219,6 @@ impl Homes {
             }
         }
         self.calls.clear();
-        self.find_loops(f);
         for (at, &(v, inst)) in f.code.iter().enumerate() {
             let mask = changes(self, inst);
             if mask != 0 {
@@ -199,20 +233,117 @@ impl Homes {
                 self.constant(v, n);
             }
         }
+        self.find_loops(f);
     }
 
-    /// Find the innermost loops and what they read.
+    /// Find the loops and measure how many registers they need, walking backwards.
     fn find_loops(&mut self, f: &Ssa) {
-        self.inner.clear();
-        let mut end = 0;
-        for (i, block) in f.blocks.iter().enumerate() {
+        self.loops.clear();
+        let (top, innermost) = innermost(f);
+        if innermost.is_empty() {
+            return;
+        }
+        // The header of each loop around the block, and its place in `loops`.
+        let mut open: Vec<(usize, usize)> = vec![];
+        for (i, block) in f.blocks.iter().enumerate().skip(top).rev() {
             if let End::Jump(to, _) = block.end
-                && (end..=i).contains(&to.index())
+                && to.index() <= i
                 && let Some(first) = f.blocks[to.index()].params().next()
+                && open.last().is_none_or(|l| l.0 != to.index())
             {
-                end = i;
-                self.inner.push((block.range().start, first));
-                f.inputs(to.index(), i, |v| self.values[v.index()].inner = true);
+                open.push((to.index(), self.loops.len()));
+                self.loops.push(Loop {
+                    end: wide(block.code.end),
+                    first,
+                    now: [0; 2],
+                    most: [0; 2],
+                    outside: [0; 2],
+                    calls: false,
+                    innermost: innermost.contains(&i),
+                });
+            }
+            self.measure(f, block, &open);
+            while let Some((_, l)) = open.pop_if(|l| l.0 == i) {
+                self.close(wide(block.code.start), l, open.last().map(|l| l.1));
+            }
+        }
+        self.loops.reverse();
+    }
+
+    /// Add what a block reads and defines to the loops around it.
+    fn measure(&mut self, f: &Ssa, block: &Block, open: &[(usize, usize)]) {
+        if let End::Jump(_, args) | End::Return(args) = block.end {
+            f.args(args).iter().for_each(|&v| self.meet(open, v));
+        }
+        let code = &f.code[block.range()];
+        for (at, &(v, inst)) in code.iter().enumerate().rev() {
+            self.define(open, v);
+            // A comparison can read a length in memory.
+            let length = match (inst, at.checked_sub(1).map(|at| code[at])) {
+                (Inst::Binary(..), Some((v, Inst::Length(_)))) => v,
+                _ => Val::NONE,
+            };
+            inst.inputs(&f.operands, |v| {
+                if v != length {
+                    self.meet(open, v);
+                }
+            });
+        }
+        block.params().for_each(|p| self.define(open, p));
+    }
+
+    /// The backward walk has met a use of a value.
+    fn meet(&mut self, open: &[(usize, usize)], v: Val) {
+        let Home {
+            loc,
+            ty,
+            read,
+            inner,
+            reader,
+            ..
+        } = &mut self.values[v.index()];
+        if let Some(&(_, l)) = open.last()
+            && self.loops[l].innermost
+        {
+            *reader = narrow(self.loops[l].end);
+            *inner = inner.saturating_add(1);
+        }
+        if *read || matches!(loc, Loc::Num(_) | Loc::Wide(_)) {
+            return;
+        }
+        *read = true;
+        let bank = usize::from(*ty == Repr::DOUBLE);
+        for &(_, l) in open {
+            let l = &mut self.loops[l];
+            if v < l.first {
+                l.outside[bank] += 1;
+            } else {
+                l.now[bank] += 1;
+                l.most[bank] = l.most[bank].max(l.now[bank]);
+            }
+        }
+    }
+
+    /// It has met the definition.
+    fn define(&mut self, open: &[(usize, usize)], v: Val) {
+        if v == Val::NONE || !self.values[v.index()].read {
+            return;
+        }
+        let bank = usize::from(self.values[v.index()].ty == Repr::DOUBLE);
+        for &(_, l) in open {
+            self.loops[l].now[bank] = self.loops[l].now[bank].saturating_sub(1);
+        }
+    }
+
+    /// It has met the header of a loop.
+    fn close(&mut self, start: usize, l: usize, outer: Option<usize>) {
+        let Loop { end, most, .. } = self.loops[l];
+        self.loops[l].calls =
+            (self.calls.iter()).any(|c| (start..end).contains(&c.at) && c.changes.count_ones() > 1);
+        if let Some(outer) = outer {
+            let outer = &mut self.loops[outer];
+            for (bank, n) in most.into_iter().enumerate() {
+                outer.most[bank] = outer.most[bank].max(outer.now[bank] + n);
             }
         }
     }
@@ -280,10 +411,44 @@ impl Homes {
         loc
     }
 
-    /// Find a home for a value from outside a loop that is read inside it.
-    /// Leave `spare` registers for the values that the loop computes.
-    pub(super) fn outside(&mut self, v: Val, spare: u32) {
-        let Home { loc, ty, .. } = self.values[v.index()];
+    /// Find homes for the values from outside a loop that it reads. Leave
+    /// registers for those that it computes. The innermost loops come first.
+    /// Return a mask of the loop's parameters that something reads.
+    pub(super) fn outside(&mut self, f: &Ssa, header: usize, last: usize, first: Val) -> u32 {
+        let l = self.loops.pop_if(|l| l.first == first);
+        // One of several jumps back to the same header has no entry.
+        let (calls, innermost, most) =
+            l.map_or((true, true, [SPARE; 2]), |l| (l.calls, l.innermost, l.most));
+        if !innermost {
+            f.inputs(header, last, |v| {
+                if v < first && self.values[v.index()].inner != 0 {
+                    self.keep(v, most);
+                }
+            });
+        }
+        let spare = if calls {
+            most.map(|n| n.max(SPARE))
+        } else {
+            most
+        };
+        let params = f.blocks[header].params.len();
+        let mut used = 0;
+        f.inputs(header, last, |v| {
+            match v.index().checked_sub(first.index()) {
+                None => self.keep(v, spare),
+                Some(p) if p < params => used |= 1 << p.min(31),
+                Some(_) => {}
+            }
+        });
+        used
+    }
+
+    /// Find a home for a value read here that should leave `spare` registers.
+    pub(super) fn keep(&mut self, v: Val, spare: Need) {
+        let Home { loc, ty, inner, .. } = self.values[v.index()];
+        // The loop needs that many at one point only. A value that it reads
+        // more often can have one of them.
+        let spare = spare[usize::from(ty == Repr::DOUBLE)].saturating_sub(u32::from(inner / 2));
         if loc == Loc::None {
             let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
             if self.values.len() <= REGS.len() || open.count_ones() > spare {
@@ -296,12 +461,21 @@ impl Homes {
         }
     }
 
-    /// Whether a value should leave the last `open` registers to an innermost loop
+    /// Whether a value should leave the last `open` registers to a loop
     /// between its definition and this use.
     fn yields(&self, v: Val, open: Mask) -> bool {
-        open.count_ones() <= INNER
-            && self.inner.last().is_some_and(|&(_, first)| first > v)
-            && !self.values[v.index()].inner
+        let bank = usize::from(self.values[v.index()].ty == Repr::DOUBLE);
+        let Home { inner, reader, .. } = self.values[v.index()];
+        let between = self.loops.iter().rev().take_while(|l| l.first > v);
+        let read = inner != 0 && between.clone().any(|l| l.end == wide(reader));
+        let need = between.map(|l| {
+            if read {
+                l.most[bank].saturating_sub(u32::from(inner / 2))
+            } else {
+                l.most[bank] + l.outside[bank]
+            }
+        });
+        need.max().is_some_and(|n| open.count_ones() <= n)
     }
 
     fn take(&mut self, v: Val, near: u8) -> Loc {
