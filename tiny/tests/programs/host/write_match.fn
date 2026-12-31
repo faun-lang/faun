@@ -1,0 +1,4 @@
+main!(host) -> (
+  if host.stdout.write!([65]) is Ok(_) then host.exit!(0)
+  else host.exit!(42)
+)

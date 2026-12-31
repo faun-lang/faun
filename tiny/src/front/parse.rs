@@ -928,7 +928,12 @@ impl<'a> Front<'a, '_> {
             }
         }
         if let Some(&(_, _, name)) = HOST_FIELDS.iter().find(|f| f.0 == field)
-            && op(ty::STDOUT) != Some(Op::Write)
+            && (op(ty::STDOUT) != Some(Op::Write)
+                || self
+                    .files
+                    .iter()
+                    .take_while(|f| f.library)
+                    .any(|f| f.scalar(name).is_some()))
         {
             return self.host_field(name, next);
         }
