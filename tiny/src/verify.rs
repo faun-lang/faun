@@ -263,9 +263,18 @@ impl Program {
         for (last, b) in f.blocks.iter().enumerate() {
             if let End::Jump(to, _) = b.end
                 && to.index() <= last
-                && let Some(first) = f.blocks[to.index()].params().next()
             {
                 let blocks = &f.blocks[to.index()..=last];
+                // The target repeats the test at the back edge. When it
+                // fails, execution falls through to the loop exit.
+                require!(
+                    matches!(blocks[0].end, End::Branch(_, body, exit)
+                        if body.index() == to.index() + 1 && exit.index() == last + 1),
+                    "the loop at {to:?} must fall through to its exit"
+                );
+                let Some(first) = blocks[0].params().next() else {
+                    return Err("a counted loop needs an index".into());
+                };
                 let inside: HashSet<_> = blocks
                     .iter()
                     .flat_map(|b| b.params().chain(f.code[b.range()].iter().map(|c| c.0)))
