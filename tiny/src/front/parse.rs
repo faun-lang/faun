@@ -516,6 +516,12 @@ impl<'a> Front<'a, '_> {
         (yes, a): (BlockId, Value),
         (no, b): (BlockId, Value),
     ) -> Option<Value> {
+        let a = if a.1 == F64 && !self.ssa.singles.is_empty() {
+            self.in_arm(no, |front| front.decimal(a, b.1))?
+        } else {
+            a
+        };
+        let b = self.decimal(b, a.1)?;
         let a = if self.carries(b) && !self.carries(a) {
             self.in_arm(no, |front| front.halved_like(a, b))?
         } else {
@@ -666,6 +672,7 @@ impl<'a> Front<'a, '_> {
         (file.tokens[value - 1].kind == Kind::Eq).then_some(())?;
         let token = file.tokens[value];
         let literal = d.end() == value + 1
+            && !(d.signature != 0 && token.kind == Kind::Decimal)
             && (!matches!(token.kind, Ident | TypeIdent)
                 || matches!(token.text(file.source), ty::TRUE | ty::FALSE));
         if !literal {
@@ -687,12 +694,11 @@ impl<'a> Front<'a, '_> {
         }
         // It has no instance, but it's checked here.
         self.heads[def.index()] = u32::MAX;
-        let (mut v, mut ty) = self.literal(token, file.source, false)?;
+        let (v, mut ty) = self.literal(token, file.source, false)?;
         if d.signature != 0 {
             let super::Type::Data(t) = file.signature(d)?.result else {
                 return None;
             };
-            (v, ty) = self.decimal((v, ty), t.into())?;
             self.types.unify(ty, t.into())?;
             ty = t.into();
         }
