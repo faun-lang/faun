@@ -67,12 +67,15 @@ impl Code {
         });
     }
 
+    /// A dead register that this function already changes.
+    fn spare_word(&self) -> Option<u8> {
+        let available = WORDS & !self.homes.live & self.homes.written;
+        available.checked_ilog2().map(|r| u8::try_from(r).unwrap())
+    }
+
     /// An item moved out earlier has left zero in its slot. An error is negative.
     pub(super) fn drop_pointer(&mut self, list: Val, index: Val) {
-        let available = WORDS & !self.homes.live & self.homes.written;
-        let value = available
-            .checked_ilog2()
-            .map_or(RESULT, |r| u8::try_from(r).unwrap());
+        let value = self.spare_word().unwrap_or(RESULT);
         let end = self.position();
         self.give_back(value, true);
         self.jump(Some(LESS_EQUAL), end);
@@ -82,13 +85,14 @@ impl Code {
         self.locate(list, index);
     }
 
-    /// Release a record without the fields in `taken`, if it's in a register. Those
-    /// in `numbers` need a count only if they are large.
+    /// Release a record without the fields in `taken`. Those in `numbers`
+    /// need a count only if they are large.
     pub(super) fn release_rest(&mut self, v: Val, taken: u16, numbers: u16) -> bool {
         if STRESS {
             return false;
         }
-        let Loc::Reg(value) = self.homes.read(v, 0) else {
+        let home = self.homes.read(v, 0);
+        let Some(value) = home.register().or_else(|| self.spare_word()) else {
             return false;
         };
         let end = self.position();
@@ -108,6 +112,7 @@ impl Code {
         });
         let operands = [Loc::Reg(value), Loc::Num(taken.into()), Loc::None];
         self.leave_with(Host::ReleaseRest, operands, Loc::None, end, &[others], 0);
+        self.bring(home, value);
         true
     }
 
