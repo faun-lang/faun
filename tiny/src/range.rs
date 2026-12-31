@@ -121,6 +121,7 @@ pub(crate) fn bound(
     small: u64,
     results: &[Range],
     globals: &mut Vec<Range>,
+    items: Option<Range>,
 ) -> Range {
     let mut all = parameters(f, small);
     let mut returned = Range::NONE;
@@ -132,7 +133,7 @@ pub(crate) fn bound(
             } else if let Inst::Host(Host::Array, args) = inst {
                 size(f, &mut all, i, &code[..j], f.args(args)[0]);
             }
-            if let Some(range) = computed(f, &all, v, inst, results, globals) {
+            if let Some(range) = computed(f, &all, v, inst, results, globals, items) {
                 all[v.index()] = range;
             }
         }
@@ -230,6 +231,7 @@ fn computed(
     inst: Inst,
     results: &[Range],
     globals: &[Range],
+    items: Option<Range>,
 ) -> Option<Range> {
     let ty = *f.repr.get(v.index())?;
     let natural = ty == Repr::NAT;
@@ -237,6 +239,13 @@ fn computed(
         Inst::Num(n) => constant(n, ty),
         Inst::Length(_) => Range::INDEX,
         Inst::Global(slot) if ty.number() || ty.pointer() => *globals.get(usize::from(slot) - 1)?,
+        Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
+            if natural
+                && f.repr[x.index()].ty() == crate::check::NATS
+                && all[x.index()] == Range::ANY =>
+        {
+            items?
+        }
         Inst::Field(x, _) | Inst::Read(x, _, _) if ty.number() || ty.pointer() => all[x.index()],
         Inst::Binary(Bin::To, a, _) if ty.number() => {
             all[a.index()].result(Bin::To, Range::ANY, natural)

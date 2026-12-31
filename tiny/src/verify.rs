@@ -1395,6 +1395,36 @@ main!(h) -> (
 }
 
 #[test]
+fn bound_items_from_every_write() {
+    for (last, small) in [
+        ("7", true),
+        ("2305843009213693952", false),
+        ("U64.wrap(18446744073709551615).to_nat()", false),
+    ] {
+        let text = format!(
+            "items : Nat -> List(Nat)
+items(n) -> (
+  xs = List.range(n).append(7)
+  ys = xs.set(0, {last})
+  if n > 1 then ys else xs
+)
+main!(h) -> (
+  xs = items(h.args!().size())
+  h.exit!(U8.wrap(xs.get(0).ok_or(0)))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let &(x, _) = main
+            .code
+            .iter()
+            .find(|i| matches!(i.1, Inst::Read(..)))
+            .unwrap();
+        assert_eq!(main.ranges[x.index()].small(), small);
+    }
+}
+
+#[test]
 fn bounds_of_fields_in_a_constant_list() {
     for (last, small) in [(4, true), (1_u64 << 61, false)] {
         let text = format!(

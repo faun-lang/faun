@@ -1,6 +1,8 @@
-//! List lengths and indices before inlining. A call can give its parameter a
-//! bound even when the other calls give the same parameter different values.
+//! List lengths, indices and natural items before inlining. A function can
+//! have a bound on a parameter even when its callers pass different values.
 use super::{Bin, Body, End, Functions, Host, Inst, Repr, Val, wide};
+use crate::check::{FAILED, NAT, NATS, NUMS, TRY_NAT, payload};
+use crate::range::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Size {
@@ -8,13 +10,23 @@ pub(super) enum Size {
     Open,
     Known(u32),
     AtMost(u32),
+    /// A natural that needs at most this many bits when present.
+    Bits(u32),
     Unknown,
     /// A store at index -1 writes the length word.
     Header,
 }
-use Size::{AtMost, Header, Known, Open, Unknown};
+use Size::{AtMost, Bits, Header, Known, Open, Unknown};
 
 impl Size {
+    const fn bits(self) -> u32 {
+        match self {
+            Known(n) | AtMost(n) => 32 - n.leading_zeros(),
+            Bits(n) => n,
+            _ => 64,
+        }
+    }
+
     pub(super) fn below(self, n: i64) -> bool {
         matches!(self, Known(a) | AtMost(a) if i64::from(a) < n)
     }
@@ -24,6 +36,7 @@ impl Size {
             (Open, size) | (size, Open) => size,
             (a, b) if a == b => a,
             (Known(a) | AtMost(a), Known(b) | AtMost(b)) => AtMost(a.max(b)),
+            (Bits(_), b) | (b, Bits(_)) if b.bits() < 64 => Bits(self.bits().max(source.bits())),
             _ => Unknown,
         };
         let changed = next != *self;
@@ -43,6 +56,7 @@ impl Size {
 enum Source {
     Value(Val),
     Add(Val, Val),
+    Width(Bin, Val, Val),
     Sub(Val, Val),
     Min(Val, Val),
     Slice(Val, Val, Val),
@@ -54,6 +68,18 @@ impl Source {
         let min = |a: u32, b| Some(a.min(b));
         match *self {
             Self::Value(x) => get(x),
+            Self::Width(op, a, b) => {
+                let (a, b) = (get(a), get(b));
+                if a == Open || b == Open {
+                    return Open;
+                }
+                let bits = if op == Bin::Mul {
+                    a.bits() + b.bits()
+                } else {
+                    a.bits().max(b.bits()) + 1
+                };
+                if bits < 61 { Bits(bits) } else { Unknown }
+            }
             Self::Add(a, b) => get(a).combine(get(b), u32::checked_add),
             Self::Sub(a, b) => get(a).combine(get(b), u32::checked_sub),
             Self::Min(a, b) => get(a).combine(get(b), min),
@@ -72,13 +98,23 @@ struct Lengths {
 }
 
 impl Lengths {
+    /// One last slot joins all writes to lists of naturals. This also
+    /// covers aliases through records, nested lists and recursive calls.
+    const fn items(&self) -> Val {
+        Val::new(self.sizes.len() - 1)
+    }
+
     /// Bound the cost of very long call chains. Only a fixed point is safe.
     fn solve(&mut self) -> bool {
         for _ in 0..32 {
             let mut changed = false;
             self.sources.retain(|(v, source)| {
-                let size = source.size(&self.sizes);
+                let mut size = source.size(&self.sizes);
                 let old = &mut self.sizes[v.index()];
+                // Don't count to 61 bits on a growing recurrence.
+                if matches!(source, Source::Width(..)) && *old != Open && old.bits() < size.bits() {
+                    size = Unknown;
+                }
                 changed |= old.join(size);
                 *old != Unknown
             });
@@ -89,13 +125,25 @@ impl Lengths {
         false
     }
 
+    /// Only successful jumps supply a number. As in exact arithmetic, a
+    /// word in place of a natural must be a length or an index.
+    fn natural(&mut self, target: Val, source: Val, ty: Repr) {
+        if ty == Repr::WORD {
+            self.sizes[target.index()].join(Bits(Range::INDEX.bits()));
+        } else if ty.ty() != FAILED {
+            self.sources.push((target, Source::Value(source)));
+        }
+    }
+
     fn blocks(&mut self, f: Body<'_>, base: usize, result: Val) {
         let mut blocks = f.blocks.iter().enumerate();
         while let Some((index, block)) = blocks.next() {
             match block.end {
                 End::Jump(to, args) => {
                     for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
-                        if f.repr[p.index()].pointer() {
+                        if matches!(f.repr[p.index()].ty(), NAT | TRY_NAT) {
+                            self.natural(p + base, x + base, f.repr[x.index()]);
+                        } else if f.repr[p.index()].pointer() {
                             self.sources.push((p + base, Source::Value(x + base)));
                         } else {
                             self.sizes[base + p.index()] = Unknown;
@@ -123,6 +171,17 @@ impl Lengths {
         let ty = f.repr[v.index()];
         let source = match inst {
             Inst::Length(x) => Source::Value(x + base),
+            Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
+                if ty == Repr::NAT && f.repr[x.index()].ty() == NATS =>
+            {
+                Source::Value(self.items())
+            }
+            Inst::Binary(op @ (Bin::Mul | Bin::Add), a, b) if ty == Repr::NAT => {
+                Source::Width(op, a + base, b + base)
+            }
+            Inst::Binary(Bin::To, a, _) if ty == Repr::NAT && f.repr[a.index()] == Repr::WORD => {
+                Source::Value(a + base)
+            }
             Inst::Binary(Bin::Sub, a, b) if ty == Repr::WORD => Source::Sub(a + base, b + base),
             Inst::Host(Host::Array | Host::RepeatWord, args) => {
                 Source::Value(*f.args(args).last().unwrap() + base)
@@ -138,22 +197,68 @@ impl Lengths {
                 Source::Slice(xs[0] + base, xs[1] + base, xs[2] + base)
             }
             _ => {
-                self.sizes[target] = match inst {
-                    Inst::Num(-1) => Header,
-                    Inst::Num(n) if ty.exact() || matches!(ty, Repr::NUMERAL | Repr::WORD) => {
-                        u32::try_from(n).map_or(Unknown, Known)
-                    }
-                    Inst::Literal(start, end) => Known(end - start),
-                    Inst::Store(x, index, ..) if self.sizes[base + index.index()] == Header => {
-                        self.sizes[base + x.index()] = Unknown;
-                        Unknown
-                    }
-                    _ => Unknown,
-                };
+                self.sizes[target] = self.initial(base, ty, inst);
                 return;
             }
         };
         self.sources.push((v + base, source));
+    }
+
+    fn initial(&mut self, base: usize, ty: Repr, inst: Inst) -> Size {
+        match inst {
+            Inst::Num(-1) => Header,
+            Inst::Binary(op @ (Bin::Rem | Bin::Shr), _, b) if ty == Repr::WORD => {
+                match (op, self.sizes[base + b.index()]) {
+                    (Bin::Rem, Known(n)) if n > 0 => Bits(32 - (n - 1).leading_zeros()),
+                    (Bin::Shr, Known(n @ 3..64)) => Bits(64 - n),
+                    _ => Unknown,
+                }
+            }
+            Inst::Num(n) if ty.exact() || matches!(ty, Repr::NUMERAL | Repr::WORD) => {
+                u32::try_from(n).map_or(Unknown, Known)
+            }
+            Inst::Literal(start, end) => Known(end - start),
+            Inst::Store(x, index, ..) if self.sizes[base + index.index()] == Header => {
+                self.sizes[base + x.index()] = Unknown;
+                Unknown
+            }
+            _ => Unknown,
+        }
+    }
+
+    fn write(&mut self, f: Body<'_>, base: usize, v: Val, inst: Inst) {
+        let list = match inst {
+            Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
+            Inst::Literal(..) | Inst::Host(..) => v,
+            _ => return,
+        };
+        let t = f.repr[list.index()].ty();
+        if !matches!(payload(t).unwrap_or(t), NATS | NUMS) {
+            return;
+        }
+        let target = self.items();
+        let slot = &mut self.sizes[target.index()];
+        let x = match inst {
+            Inst::Store(_, _, x, _) | Inst::Replace(_, _, x, _) => x,
+            Inst::Host(Host::SetWord, args) => f.args(args)[2],
+            Inst::Host(Host::RepeatWord, args) => f.args(args)[0],
+            Inst::Literal(start, end) => {
+                for &n in &f.literals[wide(start)..wide(end)] {
+                    slot.join(if (0..crate::check::SMALL).contains(&n) {
+                        Bits(64 - n.leading_zeros())
+                    } else {
+                        Unknown
+                    });
+                }
+                return;
+            }
+            Inst::Host(host, _) if copies(host) => return,
+            _ => {
+                *slot = Unknown;
+                return;
+            }
+        };
+        self.natural(target, x + base, f.repr[x.index()]);
     }
 
     fn function(&mut self, fs: &Functions, id: usize, body: usize) {
@@ -170,6 +275,7 @@ impl Lengths {
                     self.sources.push((target + j, Source::Value(x + base)));
                 }
             }
+            self.write(f, base, v, inst);
             if v == Val::NONE {
                 continue;
             }
@@ -191,6 +297,25 @@ impl Lengths {
         }
         self.blocks(f, base, result + id);
     }
+}
+
+// Each item of the result already belonged to a list or comes from an
+// explicit store. A new routine that can supply its own items needs a bound.
+const fn copies(host: Host) -> bool {
+    matches!(
+        host,
+        Host::Array
+            | Host::Append
+            | Host::Cons
+            | Host::Concat
+            | Host::Swap
+            | Host::Suffix
+            | Host::Sublist
+            | Host::Private
+            | Host::Sort
+            | Host::SortNumbers
+            | Host::Flatten
+    )
 }
 
 // Both arms have a single predecessor, so the two jumps together
@@ -218,10 +343,11 @@ fn minimum(f: Body<'_>, index: usize) -> Option<(Val, Val, Val)> {
 impl Functions {
     pub(super) fn sizes(&mut self) {
         // Function results follow all the original values.
-        let count = self.all.all.repr.len() + self.table.len();
+        let count = self.all.all.repr.len() + self.table.len() + 1;
         crate::ssa::fits(count);
         let mut lengths = Lengths::default();
         lengths.sizes.resize(count, Open);
+        lengths.sizes[count - 1] = Bits(0);
         for (id, entry) in self.table.iter().enumerate() {
             lengths.function(self, id, wide(entry.body));
         }
@@ -230,6 +356,9 @@ impl Functions {
                 if let Known(n) = lengths.sizes[source.index()] {
                     self.all.all.code[i].1 = Inst::Num(i64::from(n));
                 }
+            }
+            if let Bits(bits) = lengths.sizes[count - 1] {
+                self.share.items = Some(Range::new(0, (1 << bits) - 1));
             }
             self.out.bounds = lengths.sizes;
         }

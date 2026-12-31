@@ -206,6 +206,8 @@ impl Inst {
 /// exactly one predecessor, so a release on an edge goes at the arm's start.
 #[derive(Default)]
 pub(crate) struct Program {
+    /// A bound shared by every list of naturals in this program.
+    pub(crate) items: Option<Range>,
     borrowed: Vec<Option<u64>>,
     /// The bounds of what each function returns.
     results: Vec<Range>,
@@ -254,7 +256,14 @@ impl Program {
         if self.results.len() <= id {
             self.results.resize(id + 1, Range::ANY);
         }
-        self.results[id] = bound(ssa, id, small, &self.results, &mut self.constants);
+        self.results[id] = bound(
+            ssa,
+            id,
+            small,
+            &self.results,
+            &mut self.constants,
+            self.items,
+        );
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
             if range.small() && repr.number() {
                 *repr = repr.borrowed();
