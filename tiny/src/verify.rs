@@ -1660,27 +1660,31 @@ main!(host) -> (
 
 #[test]
 fn read_a_wrapped_index_once_inside_the_loop_that_proves_it_fits() {
-    let text = "rows : (List(Nat), Nat) -> Nat
+    let text = "rows : (List(List(Nat)), Nat) -> Nat
 rows(xs, k) -> List.range(xs.size()).fold(0, |total, i|
   total + List.range(k).fold(0, |sum, j|
-    sum + xs.get((i + k) % xs.size()).ok_or(2) + j
+    sum + xs.get((i + k) % xs.size()).ok_or([]).size() + j
   )
 )
-main!(h) -> h.exit!(U8.wrap(rows(List.range(h.args!().size()), 3)))";
+main!(h) -> h.exit!(U8.wrap(rows(List.repeat(List.range(3), h.args!().size()), 3)))";
     let program = build("main.fn", text).unwrap();
     let rows = &program.functions[&1];
     program.function(rows).unwrap();
     let mut guards = 0;
     let mut reads = vec![];
+    let mut lengths = vec![];
     for block in &rows.blocks {
         for (_, inst) in &rows.code[block.range()] {
             if matches!(inst, Inst::Read(..)) {
                 reads.push(guards);
+            } else if matches!(inst, Inst::Length(_)) {
+                lengths.push(guards);
             }
         }
         guards += usize::from(matches!(block.end, End::Branch(..)));
     }
     assert_eq!(reads, [1]);
+    assert_eq!(lengths, [0, 1]);
     assert_eq!(guards, 2);
 }
 
