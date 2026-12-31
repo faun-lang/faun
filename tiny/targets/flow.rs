@@ -333,10 +333,10 @@ impl Code {
             [(v, Inst::Binary(op @ (Bin::Eq | Bin::Ne), x, y))]
                 if v == test && self.homes.loc(v) == Loc::None && !self.homes.double(x) =>
             {
-                let Loc::Num(b) = self.homes.loc(y) else {
+                let Loc::Num(expected) = self.homes.loc(y) else {
                     return None;
                 };
-                (passed(x)? == b) == (op == Bin::Eq)
+                (passed(x)? == expected) == (op == Bin::Eq)
             }
             _ => return None,
         };
