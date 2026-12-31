@@ -1021,6 +1021,32 @@ main!(h) -> (
 }
 
 #[test]
+fn bound_second_result_after_unpacking_an_earlier_argument() {
+    let text = "Pair = {left: Nat, right: Nat}
+parts : Nat -> (Nat, Nat)
+parts(n) -> (n, n % 5)
+plus : (Nat, Nat) -> Nat
+plus(a, b) -> a + b
+walk : (Pair, Nat) -> Nat
+walk(p, n) ->
+  if n < 18446744073709551616 then plus(p.left, p.right) + n
+  else walk(p, n >> 64)
+main!(h) -> (
+  (_, n) = parts(h.args!().size())
+  h.exit!(U8.wrap(walk({left: 1, right: 2}, n)))
+)";
+    let checks = |text: &str| {
+        let program = build("main.fn", text).unwrap();
+        let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+        code(walk)
+            .iter()
+            .any(|op| matches!(op, Inst::Binary(Bin::Lt, ..)))
+    };
+    assert!(!checks(text));
+    assert!(checks(&text.replace("n % 5", "18446744073709551616")));
+}
+
+#[test]
 fn bound_arguments_that_cannot_grow() {
     let text = "walk : (Nat, Nat, Nat) -> Nat
 walk(0, left, right) -> left + right

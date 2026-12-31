@@ -2,8 +2,7 @@
 //! have a bound on a parameter even when its callers pass different values.
 use super::{Args, Bin, Body, End, Functions, Host, Inst, Repr, Val, wide};
 use crate::check::{FAILED, NAT, NATS, NUMS, TRY_NAT, payload};
-use crate::range::Range;
-use crate::range::{Contents, FIELDS};
+use crate::range::{Contents, FIELDS, Range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Size {
@@ -77,6 +76,17 @@ enum Source {
 }
 
 impl Source {
+    fn length(host: Host, args: &[Val], base: usize) -> Option<Self> {
+        let arg = |i: usize| args[i] + base;
+        Some(match host {
+            Host::Array | Host::RepeatWord => Self::Value(arg(args.len() - 1)),
+            Host::Private | Host::Swap | Host::SetWord => Self::Value(arg(0)),
+            Host::Concat => Self::Add(arg(0), arg(1)),
+            Host::Sublist => Self::Slice(arg(0), arg(1), arg(2)),
+            _ => return None,
+        })
+    }
+
     fn size(&self, sizes: &[Size]) -> Size {
         let get = |x: Val| sizes[x.index()];
         let min = |a: u32, b| Some(a.min(b));
@@ -212,18 +222,12 @@ impl Lengths {
                 Source::Value(a + base)
             }
             Inst::Binary(Bin::Sub, a, b) if ty == Repr::WORD => Source::Sub(a + base, b + base),
-            Inst::Host(Host::Array | Host::RepeatWord, args) => {
-                Source::Value(*f.args(args).last().unwrap() + base)
-            }
-            Inst::Host(Host::Private | Host::Swap | Host::SetWord, args) => {
-                Source::Value(f.args(args)[0] + base)
-            }
-            Inst::Host(Host::Concat, args) => {
-                Source::Add(f.args(args)[0] + base, f.args(args)[1] + base)
-            }
-            Inst::Host(Host::Sublist, args) => {
-                let xs = f.args(args);
-                Source::Slice(xs[0] + base, xs[1] + base, xs[2] + base)
+            Inst::Host(host, args) => {
+                let Some(source) = Source::length(host, f.args(args), base) else {
+                    self.sizes[target] = Unknown;
+                    return;
+                };
+                source
             }
             _ => {
                 self.sizes[target] = self.initial(base, ty, inst);
@@ -255,26 +259,6 @@ impl Lengths {
         }
     }
 
-    fn write_packed(&mut self, f: Body<'_>, base: usize, code: usize, list: Repr, inst: Inst) {
-        match inst {
-            Inst::Store(_, _, x, i) | Inst::Replace(_, _, x, i) => {
-                let target = self.field(list, usize::from(i));
-                if matches!(inst, Inst::Replace(..)) {
-                    self.rewrites.push((code, target));
-                }
-                self.natural(target, x + base, f.repr[x.index()]);
-            }
-            Inst::Literal(a, b) if a == b => {}
-            Inst::Host(host, _) if copies(host) => {}
-            _ => {
-                for i in 0..list.stride() / 8 {
-                    let target = self.field(list, usize::from(i));
-                    self.sizes[target.index()] = Unknown;
-                }
-            }
-        }
-    }
-
     /// A record can reach a read through a list, a recursive call or
     /// another record. Include all its constructors in the same proof.
     fn record(&mut self, f: Body<'_>, base: usize, v: Val, args: Args) {
@@ -295,25 +279,43 @@ impl Lengths {
             _ => return,
         };
         let list = f.repr[list.index()];
-        if list.packed() {
-            return self.write_packed(f, base, code + at, list, inst);
-        }
-        let t = list.ty();
-        if !matches!(payload(t).unwrap_or(t), NATS | NUMS) {
+        let kind = list.ty();
+        if !list.packed() && !matches!(payload(kind).unwrap_or(kind), NATS | NUMS) {
             return;
         }
+        match inst {
+            Inst::Store(_, index, x, i) | Inst::Replace(_, index, x, i) => {
+                let target = if list.packed() {
+                    self.field(list, usize::from(i))
+                } else {
+                    self.items()
+                };
+                let ty = f.repr[x.index()];
+                if matches!(inst, Inst::Replace(..)) && (list.packed() || kind == NATS) {
+                    self.rewrites.push((code + at, target));
+                    if ty == Repr::NAT && at_most_index(f, at, index, x) {
+                        self.sizes[target.index()].join(Bits(Range::INDEX.bits()));
+                        return;
+                    }
+                }
+                self.natural(target, x + base, ty);
+            }
+            Inst::Literal(a, b) if a == b => {}
+            Inst::Host(host, _) if copies(host) => {}
+            _ if list.packed() => {
+                for i in 0..list.stride() / 8 {
+                    let target = self.field(list, usize::from(i));
+                    self.sizes[target.index()] = Unknown;
+                }
+            }
+            _ => self.items_from(f, base, inst),
+        }
+    }
+
+    fn items_from(&mut self, f: Body<'_>, base: usize, inst: Inst) {
         let target = self.items();
         let slot = &mut self.sizes[target.index()];
         let x = match inst {
-            Inst::Replace(_, index, x, _) if t == NATS => {
-                self.rewrites.push((code + at, target));
-                if f.repr[x.index()] == Repr::NAT && at_most_index(f, at, index, x) {
-                    slot.join(Bits(Range::INDEX.bits()));
-                    return;
-                }
-                x
-            }
-            Inst::Store(_, _, x, _) | Inst::Replace(_, _, x, _) => x,
             Inst::Host(Host::SetWord, args) => f.args(args)[2],
             Inst::Host(Host::RepeatWord, args) => f.args(args)[0],
             Inst::Literal(start, end) => {
@@ -322,7 +324,6 @@ impl Lengths {
                 }
                 return;
             }
-            Inst::Host(host, _) if copies(host) => return,
             _ => {
                 *slot = Unknown;
                 return;
@@ -344,10 +345,8 @@ impl Lengths {
                 let to = wide(fs.table[callee].body);
                 let target = Val::new(fs.all.start(to)[0]);
                 for (j, &x) in f.args(args).iter().enumerate() {
-                    if fs.all.all.repr[target.index() + j] == Repr::NAT
-                        && f.repr[x.index()] == Repr::WORD
-                    {
-                        self.sizes[target.index() + j].join(Bits(Range::INDEX.bits()));
+                    if fs.all.all.repr[target.index() + j] == Repr::NAT {
+                        self.natural(target + j, x + base, f.repr[x.index()]);
                     } else {
                         self.sources.push((target + j, Source::Value(x + base)));
                     }

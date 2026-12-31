@@ -1039,8 +1039,16 @@ known to be small, such as a list length plus one. A pass over the instructions
 of a function computes the least and the greatest value of each result, as
 [range.rs](src/range.rs) describes. In `(a * 7 + b * 3 + 128) / 256`, where `a`
 and `b` are bytes, no step needs a test. The pass also keeps the bounds of what
-each function returns, for the functions that come after it. A parameter, a field
-or an item of type `Int` or `Nat` can have any size.
+each function returns, for the functions that come after it.
+
+Before inlining, [sizes.rs](src/inline/sizes.rs) bounds the number of bits
+in a natural number. Each argument to a function contributes to the bound
+on its parameter. Each result takes its bound from the corresponding return
+value. Each field takes its bound from every write to that field, by record
+template and position, or by width and position for packed lists. Fields
+that share a slot in the table can only widen one another's bounds. If the
+bounds do not settle, the compiler discards them.
+
 The emitter also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.
