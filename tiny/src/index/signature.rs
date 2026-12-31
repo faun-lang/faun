@@ -1239,8 +1239,7 @@ impl<'a> Index<'a> {
         sig: ast::SignatureDecl,
         def: &mut Def,
     ) -> Option<u32> {
-        let start = self.signatures.len();
-        let tree = batch.tree;
+        let (start, tree) = (self.signatures.len(), batch.tree);
         let args = &tree[sig.ty.parameters];
         self.signatures
             .resize(start + args.len() + 1, Type::Data(0));

@@ -1,15 +1,15 @@
 //! Infer a signature for each function that has none.
 //!
 //! The front end reads a function once for each set of argument types, and needs
-//! to know early what a call returns. A signature says so. This pass writes the
-//! missing ones, and the index reads them as if they were in the file.
+//! to know early what a call returns. Inference projects each scheme into
+//! numbered slots for the index. Written signatures constrain those same slots.
 //!
 //! The code generator also can't check a function before it has a caller, if its
 //! signature has type variables or callbacks. This pass checks those.
 //!
 //! A function's type can depend on its caller, as in `f(x) -> x + 1`. Where every
-//! caller agrees, the signature has the caller's types. A function whose type has
-//! no way to be written gets no signature.
+//! caller agrees, the signature has the caller's types. A call can still decide a layout by
+//! specializing the body when the scheme leaves it open.
 //!
 //! The pass reads the functions that need it, and those that use one whose type
 //! depends on its callers. It parses no other bodies.
@@ -34,7 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::OnceCell, rc::Rc};
 use terms::{GENERIC, Head, T, Term, Terms};
 pub(crate) use written::Shape;
-use written::{Declared, Scope, Writer};
+use written::{Declared, Projection, Scope};
 
 /// A file and what it imports.
 pub(super) struct File<'a> {
@@ -113,6 +113,21 @@ pub(crate) enum Number {
     Parameter(usize),
 }
 
+/// What a call needs before it can specialize the body. The slots of each
+/// requirement refer to the same variables as the parameters and the result.
+pub(crate) struct Projected {
+    pub(crate) parts: Vec<Shape>,
+    pub(crate) open: bool,
+    pub(crate) members: Vec<Member>,
+}
+
+pub(crate) struct Member {
+    pub(crate) variable: usize,
+    pub(crate) name: String,
+    pub(crate) arity: usize,
+    pub(crate) result: u16,
+}
+
 /// The signatures that inference found.
 #[derive(Default)]
 pub(super) struct Signatures {
@@ -121,7 +136,7 @@ pub(super) struct Signatures {
     pub(super) checked: FxHashMap<usize, Option<Error>>,
     /// The file and the place in its index of each definition, the signature, and
     /// whether something else limits what its type variables can be.
-    pub(super) all: Vec<(usize, usize, Vec<Shape>, bool)>,
+    pub(super) all: Vec<(usize, usize, Projected)>,
     /// The types that a file has no name for: the file, the file that declares the
     /// type, its name there and the name in the signatures.
     pub(super) types: Vec<(usize, usize, String, String)>,
@@ -329,7 +344,7 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], mode: Mode) -> Result<Signat
     if let Some(error) = infer.conflict {
         return Err(error);
     }
-    Ok(infer.write(all))
+    Ok(infer.export(all))
 }
 
 /// Whether a record has another type than the declared one that the code generator took
@@ -1110,49 +1125,49 @@ impl<'a> Infer<'a> {
             .collect()
     }
 
-    const fn writer(&self, file: usize, decided: bool) -> Writer<'_, 'a> {
-        Writer {
+    const fn projection(&self, file: usize, decided: bool) -> Projection<'_, 'a> {
+        Projection {
             infer: self,
             file,
             variables: Vec::new(),
             decided,
             types: Vec::new(),
             holes: false,
+            members: vec![],
             message: false,
         }
     }
 
-    /// Write the types of empty values such as `[]`.
-    fn write_empties(&self, def: &Def<'a>, all: &mut Signatures) {
+    /// Export the types of empty values such as `[]`.
+    fn project_empties(&self, def: &Def<'a>, all: &mut Signatures) {
         for &(at, t) in &def.empties {
-            let mut writer = self.writer(def.file, true);
+            let mut projection = self.projection(def.file, true);
             let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
             if !function
-                && let Some(shape) = writer.project(t)
-                && !writer.holes
+                && let Some(shape) = projection.project(t)
+                && !projection.holes
             {
                 all.empties.push((def.file, at, shape));
-                all.types.extend(writer.types);
+                all.types.extend(projection.types);
             }
         }
     }
 
     /// A written parameter can constrain part of a value even when another
     /// part is a hole. Keep those requirements when supplying the result.
-    fn project(&self, def: &Def<'a>, writer: &mut Writer<'_, 'a>) -> Option<Vec<Shape>> {
+    fn project(def: &Def<'a>, projection: &mut Projection<'_, 'a>) -> Option<Vec<Shape>> {
         let ty = def.scheme.ty;
         if def.signature.is_some() && !def.value {
-            return writer.result(ty);
+            return projection.result(ty);
         }
-        writer.whole(ty, def.name.ends_with('!'))
+        projection.whole(ty, def.name.ends_with('!'), &def.unsettled)
     }
 
-    /// Write the signatures. With `numbers`, also write the types of literals.
-    fn write(&self, numbers: bool) -> Signatures {
+    /// Export each scheme and, when requested, the types of its literals.
+    fn export(&self, numbers: bool) -> Signatures {
         let mut all = Signatures::default();
         for &id in &self.order {
-            let def = &self.defs[id];
-            let (index, at) = self.indexed(id);
+            let (def, (index, at)) = (&self.defs[id], self.indexed(id));
             let key = index.base + at;
             if def.failed {
                 if let Some((span, reason)) = &def.error {
@@ -1164,17 +1179,18 @@ impl<'a> Infer<'a> {
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
             let skip = def.name == "main!" || number || def.whole;
-            let mut writer = self.writer(def.file, false);
-            if !skip && let Some(parts) = self.project(def, &mut writer) {
-                all.all.push((
-                    def.file,
-                    at,
+            let mut projection = self.projection(def.file, false);
+            if !skip && let Some(parts) = Self::project(def, &mut projection) {
+                let open = projection.holes || !def.unsettled.is_empty();
+                let scheme = Projected {
                     parts,
-                    writer.holes || !def.unsettled.is_empty(),
-                ));
-                all.types.extend(writer.types);
+                    open,
+                    members: projection.members,
+                };
+                all.all.push((def.file, at, scheme));
+                all.types.extend(projection.types);
             } else {
-                writer.variables.clear();
+                projection.variables.clear();
                 if def.signature.is_none() {
                     all.checked.insert(key, None);
                 }
@@ -1183,8 +1199,8 @@ impl<'a> Infer<'a> {
                 all.varied.push((def.file, at));
             }
             if numbers {
-                all.numbers.extend(self.numbers(def, &writer.variables));
-                self.write_empties(def, &mut all);
+                all.numbers.extend(self.numbers(def, &projection.variables));
+                self.project_empties(def, &mut all);
             }
         }
         all.types.sort_unstable();

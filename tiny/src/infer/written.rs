@@ -384,9 +384,9 @@ impl<'a> Infer<'a> {
         let number = |t| matches!(self.terms.variable(t), Some((_, kind)) if kind.numeric());
         let (a, b) = if number(b) { (b, a) } else { (a, b) };
         let text = |t| {
-            let mut writer = self.writer(self.body.file, true);
-            writer.message = true;
-            writer.project(t).map(|ty| ty.to_string())
+            let mut projection = self.projection(self.body.file, true);
+            projection.message = true;
+            projection.project(t).map(|ty| ty.to_string())
         };
         match (text(a), text(b)) {
             (_, Some(b)) if number(a) => format!("a number doesn't have the type `{b}`"),
@@ -489,7 +489,7 @@ impl fmt::Display for Shape {
     }
 }
 
-pub(super) struct Writer<'i, 'a> {
+pub(super) struct Projection<'i, 'a> {
     pub(super) infer: &'i Infer<'a>,
     pub(super) file: usize,
     pub(super) variables: Vec<T>,
@@ -498,11 +498,12 @@ pub(super) struct Writer<'i, 'a> {
     /// The types that the file has no name for.
     pub(super) types: Vec<(usize, usize, String, String)>,
     pub(super) holes: bool,
+    pub(super) members: Vec<super::Member>,
     /// Whether this is for a message, which has the names in the source.
     pub(super) message: bool,
 }
 
-impl<'a> Writer<'_, 'a> {
+impl<'a> Projection<'_, 'a> {
     pub(super) fn project(&mut self, t: T) -> Option<Shape> {
         let infer = self.infer;
         Some(match infer.terms.get(t) {
@@ -584,7 +585,12 @@ impl<'a> Writer<'_, 'a> {
         Shape::Variable(i)
     }
 
-    pub(super) fn whole(&mut self, t: T, effect: bool) -> Option<Vec<Shape>> {
+    pub(super) fn whole(
+        &mut self,
+        t: T,
+        effect: bool,
+        requirements: &[(Constraint<'a>, u32)],
+    ) -> Option<Vec<Shape>> {
         let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
             self.decided = true;
             return Some(vec![self.project(t)?]);
@@ -594,6 +600,7 @@ impl<'a> Writer<'_, 'a> {
         if effect && parts.iter().any(|t| matches!(t, Shape::Function(_))) {
             return None;
         }
+        self.member_slots(result, requirements)?;
         self.decided = true;
         let result = self.project(result)?;
         if matches!(result, Shape::Hole(_)) {
@@ -601,6 +608,51 @@ impl<'a> Writer<'_, 'a> {
         }
         parts.push(result);
         Some(parts)
+    }
+
+    /// A method can decide a result slot when its receiver becomes known.
+    /// Keep the slot for each use, even when two uses name the same method.
+    fn member_slots(&mut self, result: T, requirements: &[(Constraint<'a>, u32)]) -> Option<()> {
+        let terms = &self.infer.terms;
+        let given = self.variables.len();
+        for &(c, _) in requirements {
+            let Constraint::Member { owner, name, ty } = c else {
+                continue;
+            };
+            let Some(variable) = self.variables[..given]
+                .iter()
+                .position(|&v| terms.find(owner) == v)
+            else {
+                continue;
+            };
+            let Some((&output, args)) = terms.args(ty).split_last() else {
+                continue;
+            };
+            let output = terms.find(output);
+            if terms.variable(output).is_none() || self.variables[..given].contains(&output) {
+                continue;
+            }
+            let returned = terms.find(result) == output
+                || matches!(terms.get(result),
+                Term::Apply(Head::Tuple, fields) if terms[fields].iter().any(|&t| terms.find(t) == output));
+            if !returned
+                || args
+                    .first()
+                    .is_none_or(|&t| terms.find(t) != terms.find(owner))
+            {
+                continue;
+            }
+            let Shape::Variable(slot) = self.variable(output) else {
+                return None;
+            };
+            self.members.push(super::Member {
+                variable,
+                name: name.to_owned(),
+                arity: args.len(),
+                result: slot.try_into().ok()?,
+            });
+        }
+        Some(())
     }
 
     pub(super) fn result(&mut self, t: T) -> Option<Vec<Shape>> {

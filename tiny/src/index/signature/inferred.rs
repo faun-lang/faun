@@ -3,7 +3,7 @@ use super::{Def, FieldErrors, Index, Ty, Type, mark, narrow, tuple, ty, wide};
 use crate::{
     check::{ERRORS, TUPLES},
     index::{FAILS, MAX_FIELDS, NAMED_FIELD, OPEN, written_name},
-    infer::Shape,
+    infer::{Projected, Shape},
 };
 
 /// A result hole can precede other declarations already in the table.
@@ -36,17 +36,30 @@ impl Shape {
 }
 
 impl<'a> Index<'a> {
-    pub(crate) fn sign_inferred(
-        &mut self,
-        def: usize,
-        parts: &'a [Shape],
-        limited: bool,
-        limit: Ty,
-    ) {
-        let Some(mut d) = self.inferred(self.defs[def], parts, limit) else {
+    pub(crate) fn sign_inferred(&mut self, def: usize, scheme: &'a Projected, limit: Ty) {
+        let Some(mut d) = self.inferred(self.defs[def], &scheme.parts, limit) else {
             return;
         };
-        d.patterns |= u8::from(limited) * OPEN;
+        d.patterns |= u8::from(scheme.open) * OPEN;
+        if !scheme.members.is_empty() {
+            let members = scheme
+                .members
+                .iter()
+                .map(|m| super::Bound {
+                    variable: m.variable,
+                    name: &m.name,
+                    arity: m.arity,
+                    result: Some(Type::Variable(m.result, false)),
+                })
+                .collect();
+            let bounds = super::Bounds {
+                names: vec![],
+                members,
+                grows: false,
+                open: 0,
+            };
+            self.bounded.push((d.signature, bounds));
+        }
         self.defs[def] = d;
     }
 

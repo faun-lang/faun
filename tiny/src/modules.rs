@@ -843,10 +843,10 @@ fn sign_definitions<'a>(
     let mut tags = std::mem::take(&mut library[0].prelude.tags);
     let all = library.iter().chain(&*files);
     all.for_each(|file| file.share_sets(&mut tags));
-    for (id, def, parts, limited) in &signatures.all {
+    for (id, def, scheme) in &signatures.all {
         with_records(files, *id, &mut records, |file, limit| {
             file.prelude.tags = std::mem::take(&mut tags);
-            file.sign_inferred(*def, parts, *limited, limit);
+            file.sign_inferred(*def, scheme, limit);
             tags = std::mem::take(&mut file.prelude.tags);
             file.share_errors(&mut tags);
         });
@@ -1128,4 +1128,42 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
 #[test]
 fn reject_an_import_without_names() {
     assert!(build("import ops {} main!(h) -> h.exit!(1)").is_err());
+}
+
+#[test]
+fn a_method_has_a_result_slot_for_each_use() {
+    use crate::index::Type;
+    let source = include_str!("../tests/programs/inference/method_receivers.fn");
+    let package = load("x86_64-linux", "test.fn", source).unwrap();
+
+    let mut files = package.index().unwrap();
+    let first = files.len() - 1;
+    let schemes = package
+        .infer(&files[first..], |files| {
+            infer::signatures(files, infer::Mode::Needed)
+        })
+        .unwrap();
+    sign(&mut files, first, &schemes);
+    let file = entry(&files);
+    let pair = file
+        .functions()
+        .iter()
+        .find(|d| file.tokens[d.start()].text(source) == "pair")
+        .unwrap();
+    let sig = file.signature(*pair).unwrap();
+    let [Type::Variable(receiver, false)] = sig.args else {
+        panic!("expected a generic receiver")
+    };
+    let Type::Applied(start, 2) = sig.result else {
+        panic!("expected a pair")
+    };
+    let (_, items) = sig.applied(start, 2);
+    assert!(items[0] != items[1]);
+    let bounds = file.bounds(*pair).unwrap();
+    assert_eq!(bounds.members.len(), 2);
+    for bound in &bounds.members {
+        assert_eq!(bound.variable, usize::from(*receiver));
+        assert_eq!(bound.name, "empty");
+        assert!(items.contains(&bound.result.unwrap()));
+    }
 }
