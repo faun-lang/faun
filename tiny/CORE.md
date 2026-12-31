@@ -773,8 +773,10 @@ A function that still calls itself or that another function in the same
 cycle called first needs its own body. Because callees come first, the caller knows
 which arguments they borrow and which registers they change.
 
-While counting calls the compiler notes which arguments can be large numbers.
-If every call passes a small number, the parameter needs no reference count.
+The compiler keeps the bound of each argument in the order the function
+receives it, even when a record becomes several arguments. If every call
+passes a small number, the parameter needs no reference count. If every
+call passes a 16-bit natural, adding two such parameters needs no test.
 A recursive call can pass the same value, or a natural that cannot grow.
 For example, calling `walk(xs.size())` and then `walk(n - 1)` keeps `n`
 small at every step.

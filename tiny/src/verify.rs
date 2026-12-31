@@ -1067,7 +1067,7 @@ main!(h) -> (
     let program = build("main.fn", text).unwrap();
     let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
     assert!(walk.ranges[0].small());
-    assert!(walk.ranges[1].small());
+    assert_eq!(walk.ranges[1], crate::range::Range::new(0, 31));
     assert!(!walk.ranges[2].small());
 
     let growing = text.replace("n - 1, left", "n - 1, left + 1");

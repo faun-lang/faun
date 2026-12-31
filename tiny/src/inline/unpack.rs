@@ -5,6 +5,7 @@
 //! gets a record after the call, which `prune` leaves out if nothing reads it.
 use super::{Body, Writer, replaces, results_after};
 use crate::check::{BOOL, END_RECORD, INT, RECORD, Ty};
+use crate::range::Range;
 use crate::ssa::{Args, Block, End, FunId, Inst, REGISTER_ARGUMENTS, Repr, Val, narrow, wide};
 
 /// The most results a function can have.
@@ -649,31 +650,35 @@ impl Writer {
 impl super::Functions {
     /// Keep the proofs for the new calling convention. Each parameter
     /// arrives either whole or as its fields in signature order.
-    pub(super) fn small_parameters(&self, body: usize, signature: Args) -> u64 {
+    pub(super) fn parameter_ranges(&mut self, body: usize, signature: Args) {
+        let ranges = &mut self.out.ssa.ranges;
+        ranges.clear();
         if self.out.bounds.is_empty() {
-            return 0;
+            return;
         }
+        ranges.reserve(self.out.ssa.repr.len());
         let f = self.all.get(body);
         let base = self.all.start(body)[0];
         let params = &self.shapes.signatures[signature.range()];
-        let mut mask = 0;
-        let mut next = 0;
-        let mut pass = |small: bool| {
-            if small && next < 64 {
-                mask |= 1 << next;
-            }
-            next += 1;
-        };
         for i in 0..f.arity() {
             let ty = f.repr[i];
             if let Some(fields) = params.get(i).and_then(|s| s.fields(&self.shapes)) {
                 for &(field, repr) in fields {
-                    pass(repr == Repr::NAT && self.share.contents.field(ty, wide(field)).is_some());
+                    let bound = if repr == Repr::NAT {
+                        self.share.contents.field(ty, wide(field))
+                    } else {
+                        None
+                    };
+                    ranges.push(bound.unwrap_or_else(|| Range::of(repr)));
                 }
             } else {
-                pass(ty == Repr::NAT && self.out.bounds[base + i].bits() <= 61);
+                let bound = if ty == Repr::NAT {
+                    Range::natural(self.out.bounds[base + i].bits())
+                } else {
+                    None
+                };
+                ranges.push(bound.unwrap_or_else(|| Range::of(ty)));
             }
         }
-        mask
     }
 }

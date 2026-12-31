@@ -302,22 +302,22 @@ impl Functions {
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
         }
-        let small = self.small_parameters(wide(f.body), self.table[id].signature);
-        self.emit(id, small, emitter);
+        self.emit(id, wide(f.body), emitter);
     }
 
     /// Form counted loops and drop the fallback arms of redundant checks.
-    fn emit(&mut self, id: usize, small: u64, emitter: &mut dyn Emitter) {
-        let f = &self.table[id];
+    fn emit(&mut self, id: usize, body: usize, emitter: &mut dyn Emitter) {
+        let f = self.table[id];
         if f.recursive && !f.framed {
             self.out.windows(id, &mut self.spare);
         }
         if self.loops.run(&mut self.out.ssa) {
             self.out.prune();
         }
+        self.parameter_ranges(body, f.signature);
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
-        self.share.add(id, ssa, small, emitter);
+        self.share.add(id, ssa, emitter);
     }
 
     /// Unpack from the original body, or from the one just written.

@@ -12,8 +12,7 @@ pub(crate) struct Contents {
 
 impl Contents {
     fn range(&self, i: usize) -> Option<Range> {
-        let &bits = self.widths.get(i)?;
-        (bits <= 61).then(|| Range::new(0, (1 << bits) - 1))
+        Range::natural(*self.widths.get(i)?)
     }
 
     pub(crate) fn field(&self, repr: Repr, i: usize) -> Option<Range> {
@@ -50,6 +49,10 @@ impl Range {
     #[must_use]
     pub const fn new(min: i64, max: i64) -> Self {
         Self { min, max }
+    }
+
+    pub(crate) fn natural(bits: u32) -> Option<Self> {
+        (bits <= 61).then(|| Self::new(0, (1 << bits) - 1))
     }
 
     /// The bounds that a type gives.
@@ -147,12 +150,11 @@ fn constant(n: i64, ty: Repr) -> Range {
 pub(crate) fn bound(
     f: &mut Ssa,
     id: usize,
-    small: u64,
     results: &[Range],
     globals: &mut Vec<Range>,
     stored: &Contents,
 ) -> Range {
-    let mut all = parameters(f, small);
+    let mut all = parameters(f);
     let mut returned = Range::NONE;
     for (i, block) in f.blocks.iter().enumerate() {
         let code = &f.code[block.range()];
@@ -309,15 +311,10 @@ fn computed(
 /// Forward jumps supply the bounds of a parameter. A back edge comes
 /// after every forward edge and rules out using those bounds. Either
 /// kind of jump can pass an error in place of a pointer.
-fn parameters(ssa: &mut Ssa, small: u64) -> Vec<Range> {
+fn parameters(ssa: &mut Ssa) -> Vec<Range> {
+    // The incoming arguments already have their bounds in the order passed.
     let mut ranges = std::mem::take(&mut ssa.ranges);
-    ranges.clear();
-    ranges.extend(ssa.repr.iter().map(|&ty| Range::of(ty)));
-    for p in ssa.blocks[0].params().take(64) {
-        if small & p.bit() != 0 && ssa.repr[p.index()].exact() {
-            ranges[p.index()] = Range::of(Repr::NUMERAL);
-        }
-    }
+    ranges.extend(ssa.repr[ranges.len()..].iter().map(|&ty| Range::of(ty)));
     let mut again = true;
     while std::mem::take(&mut again) {
         for i in 0..ssa.blocks.len() {
