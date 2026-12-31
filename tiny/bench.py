@@ -175,7 +175,7 @@ def check_outputs(args, bench, compilers, source, settings):
         for image in images:
             try:
                 result = run([image, *command], input=data, cwd=bench.work,
-                             capture_output=True, timeout=360 if size == settings["check"] else 5)
+                             capture_output=True, timeout=5 if size == 0 and settings["check"] else 360)
             except TimeoutExpired:
                 outputs.add(None)
                 continue
