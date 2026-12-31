@@ -4,6 +4,7 @@ use super::{Empty, Listed, Parsed, Parser, finish, name};
 use crate::ast::{ExprId, ExprKind, Field};
 use crate::error::SyntaxError;
 use crate::lex::Kind;
+use crate::token::Token;
 use faun_diagnostics::syntax::expressions;
 
 impl Parser<'_> {
@@ -67,24 +68,10 @@ impl Parser<'_> {
     /// `f.{_: 1}`. Later checks reject them in other records.
     fn field(&mut self) -> Parsed<()> {
         let field = self.bump();
-        let names = self.stacks.names.len();
         if field.kind == Kind::Wild {
-            self.stacks.names.push(name(field));
-            let path = finish(&mut self.tree, &mut self.stacks.names, names);
-            if self.eat(Kind::Colon).is_none() {
-                self.note("`:`");
-                let mut error = self.fail();
-                expressions::help_with_wild_field(&mut error.message);
-                return Err(error);
-            }
-            let value = self.expr()?;
-            self.stacks.fields.push(Field {
-                path,
-                value,
-                reads_old: false,
-            });
-            return Ok(());
+            return self.wild_field(field);
         }
+        let names = self.stacks.names.len();
         self.stacks.names.push(name(field));
         while self.eat(Kind::Dot).is_some() {
             let next = name(self.expect(Kind::Ident, "a field's name")?);
@@ -112,6 +99,26 @@ impl Parser<'_> {
             path,
             value,
             reads_old,
+        });
+        Ok(())
+    }
+
+    /// Parses the `: 1` of `_: 1`.
+    fn wild_field(&mut self, wild: Token) -> Parsed<()> {
+        let names = self.stacks.names.len();
+        self.stacks.names.push(name(wild));
+        let path = finish(&mut self.tree, &mut self.stacks.names, names);
+        if self.eat(Kind::Colon).is_none() {
+            self.note("`:`");
+            let mut error = self.fail();
+            expressions::help_with_wild_field(&mut error.message);
+            return Err(error);
+        }
+        let value = self.expr()?;
+        self.stacks.fields.push(Field {
+            path,
+            value,
+            reads_old: false,
         });
         Ok(())
     }
