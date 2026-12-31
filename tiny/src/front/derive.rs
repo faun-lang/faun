@@ -182,6 +182,11 @@ impl<'a> Front<'a, '_> {
     /// Whether two values are equal, as a `Bool`.
     pub(super) fn equal(&mut self, a: Value, b: Value) -> Option<Val> {
         let (a, b) = self.alike(a, b)?;
+        if let Some(left) = self.failed_with(a)
+            && let Some(right) = self.failed_with(b)
+        {
+            return self.equal(left, right);
+        }
         if [a, b].iter().any(|v| self.attempts.sure.contains(v)) {
             return self.equal_values(a, b);
         }
@@ -365,6 +370,13 @@ impl<'a> Front<'a, '_> {
 
     fn derive_result(&mut self, derived: Derived, a: Value, b: Value) -> Option<Value> {
         self.comparable_errors(derived)?;
+        if derived == Derived::Equals
+            && self.payload(a.1).is_some_and(|t| self.types.is_never(t))
+            && self.payload(b.1).is_some_and(|t| self.types.is_never(t))
+        {
+            self.unnamed((true, false))?;
+            return Some((self.same_error(a.0, b.0), BOOL));
+        }
         let left = self.succeeds(a.0, true);
         if derived == Derived::HashInto {
             let error = self.hash_bool(left, b)?;

@@ -134,19 +134,27 @@ impl Front<'_, '_> {
         Some(Arg::Data(t))
     }
 
+    /// The error half when `Ok` cannot occur.
+    pub(super) fn failed_with(&mut self, v: Value) -> Option<Value> {
+        if !self.carries(v) {
+            return None;
+        }
+        let Some(&[value, error]) = self.made_from(v).as_deref() else {
+            return None;
+        };
+        (self.ssa.number(value.0) == Some(-1)).then_some(error)
+    }
+
     /// The argument for a value that is always an error. The type of the value
     /// that it leaves out can stay unknown.
     #[expect(clippy::option_option, reason = "the type of the error can be wrong")]
     fn only_error(&mut self, v: Value, def: DefId) -> Option<Option<Arg>> {
-        if !self.carries(v) || !self.definition(def).1.cases() {
-            return Some(None);
-        }
-        let Some(&[value, error]) = self.made_from(v).as_deref() else {
+        let Some(error) = self
+            .failed_with(v)
+            .filter(|_| self.definition(def).1.cases())
+        else {
             return Some(None);
         };
-        if self.ssa.number(value.0) != Some(-1) {
-            return Some(None);
-        }
         self.inputs.push(v.0);
         let error = self.settle(error.1, NUM)?;
         let error = self.types.layout(error);

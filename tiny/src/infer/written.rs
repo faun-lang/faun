@@ -579,10 +579,12 @@ impl<'a> Writer<'_, 'a> {
             if i > 0 {
                 self.text.push_str(", ");
             }
-            // Nothing makes an error whose type is still unknown.
+            // When only errors occur, a field such as [Error(Bad)] has no
+            // success payload. Leave a signature free for its callers to decide.
             let last = errors && i == 1;
+            let empty = last || errors && self.decided && !self.message;
             match self.infer.terms.get(arg) {
-                Term::Variable(level, _) if last && level != GENERIC => self.text.push_str("[]"),
+                Term::Variable(level, _) if empty && level != GENERIC => self.text.push_str("[]"),
                 Term::Tags(..) if last => self.tags(arg, true)?,
                 _ => self.write(arg)?,
             }

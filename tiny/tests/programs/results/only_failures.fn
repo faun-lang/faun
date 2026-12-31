@@ -1,0 +1,9 @@
+# count: 0, 2
+main!(host) -> (
+  n = host.args!().size()
+  same = Error(Late(n)) == Error(Late(1))
+  different = Error(Missing) == Error(Late(n))
+  nested = Log([Error(Missing)]) == Log([Error(Late)])
+  host.println!("${same} ${different} ${nested}")
+  host.exit!(0)
+)
