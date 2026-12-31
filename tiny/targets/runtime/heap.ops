@@ -32,36 +32,23 @@ fn reserve(count) {
     return cursor;
 }
 
-# Free values of one size link through the word with the count. Functions do the
-# same without a call if the size is known and there is a free value.
-fn flat(size) {
-    head = heap + size;
-    value = load(head + SLOTS);
-    if !value { return fresh(size, 0, 1); }
-    store(head + SLOTS, load(value - 8));
-    store(value - 8, 1);
-    return value;
-}
-
-# A record with counted fields has a bit for each. Without any, these can be
-# old bits.
-fn record(size, mask) {
-    head = heap + size;
-    value = load(head + SLOTS);
-    if !value { return fresh(size, mask, RECORD | 1); }
-    store(head + SLOTS, load(value - 8));
-    store(value - 8, RECORD | 1);
-    store(value, mask);
-    return value;
-}
-
-cold fn fresh(size, first, count) {
+# Free values of one size link through the word with the count. Refill an
+# empty list with between one and two KiB, returning its first value.
+cold fn fresh(size) {
+    bytes = size << (10 - log(size));
     slot = load(heap + CURSOR);
-    if size > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(size >> 3); }
-    store(heap + CURSOR, slot + size);
+    if bytes > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(bytes >> 3); }
+    end = slot + bytes;
+    store(heap + CURSOR, end);
+    next = 0;
+    while end > slot + size {
+        end = end - size;
+        store(end, size);
+        store(end + 8, next);
+        next = end + 16;
+    }
+    store(heap + SLOTS + size, next);
     store(slot, size);
-    store(slot + 8, count);
-    store(slot + 16, first);
     return slot + 16;
 }
 
@@ -72,8 +59,15 @@ fn array(count, stride) {
     size = 2 << log(size - 1);
     head = heap + size;
     value = load(head + SLOTS);
-    if !value { return fresh(size, count, 1); }
+    if !value { return fresh_array(count, size); }
     store(head + SLOTS, load(value - 8));
+    store(value - 8, 1);
+    store(value, count);
+    return value;
+}
+
+cold fn fresh_array(count, size) {
+    value = fresh(size);
     store(value - 8, 1);
     store(value, count);
     return value;

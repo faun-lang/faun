@@ -161,20 +161,18 @@ impl Code {
     /// Put a record into the result register, with the first one from the list
     /// for its size.
     pub(super) fn allocate(&mut self, mask: i64, size: i32) {
-        let end = self.position();
-        let list = SLOTS + size;
-        if mask == 0 {
-            self.write_item(Loc::Num(1), Self::memory_at(RESULT, COUNT), 8);
-            let empty = self.pop(list);
-            let operands = [Loc::Num(size), Loc::None, Loc::None];
-            return self.leave_with(Host::Flat, operands, RETURNED, end, &[empty], 0);
-        }
-        let [mask, header] = [mask, RECORD << 32 | 1].map(|n| self.homes.number(n));
-        self.write_item(mask, Self::memory_at(RESULT, 0), 8);
+        let header = if mask == 0 {
+            Loc::Num(1)
+        } else {
+            let fields = self.homes.number(mask);
+            self.write_item(fields, Self::memory_at(RESULT, 0), 8);
+            self.homes.number(RECORD << 32 | 1)
+        };
         self.write_item(header, Self::memory_at(RESULT, COUNT), 8);
-        let empty = self.pop(list);
-        let operands = [Loc::Num(size), mask, Loc::None];
-        self.leave_with(Host::Record, operands, RETURNED, end, &[empty], 0);
+        let end = self.position();
+        let empty = self.pop(SLOTS + size);
+        let operands = [Loc::Num(size), Loc::None, Loc::None];
+        self.leave_with(Host::Fresh, operands, RETURNED, end, &[empty], 0);
     }
 
     /// Jump away if a record has any of the counted fields in `bits`.

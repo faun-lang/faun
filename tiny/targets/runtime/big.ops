@@ -8,12 +8,7 @@ const NEGATIVE = 0x9000000000000000;
 # Digits have a count and a size before them, like a list. `takes` says which
 # operands a routine gives back: 1 for the left one and 2 for the right one.
 fn words(count) {
-    if count >> 40 { exit 1; }
-    size = count * 8 + 24;
-    if size > SMALL_MAX { return large_array(count, size); }
-    digits = flat(size);
-    store(digits, count);
-    return digits;
+    return array(count, 8);
 }
 
 fn hold_number(number) {
