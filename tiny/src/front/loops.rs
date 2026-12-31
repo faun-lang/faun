@@ -663,19 +663,7 @@ impl<'a> Front<'a, '_> {
         }
         self.expect_method(ty::RESULT, OkOr)?;
         if self.initializing() {
-            let missing = self.ssa.binary(Bin::Ge, at, bound, BOOL);
-            let yes = self.ssa.start();
-            let known = self.known.len();
-            let (alt, ty) = self.conditional(|f| f.replacement(t, next))?;
-            self.known.truncate(known);
-            let no = self.ssa.start();
-            let item = if t == RANGE {
-                at
-            } else {
-                self.read_item(v, at, ty)?
-            };
-            let value = self.ssa.join(missing, (yes, [alt]), (no, [item]), [ty]);
-            return self.loaded((value, ty));
+            return self.guarded_item((v, t), at, bound, next);
         }
         let start = self.ssa.ssa().repr.len();
         let (fallback, u) = self.item_value(t, next)?;
@@ -684,6 +672,23 @@ impl<'a> Front<'a, '_> {
         let test = self.ssa.binary(Bin::Ge, at, bound, BOOL);
         let val = self.read_unless(test, ((v, t), at), (fallback, ty), start)?;
         self.loaded((val, ty))
+    }
+
+    /// A fallback that reads a constant under construction must run only on a miss.
+    fn guarded_item(&mut self, (v, t): Value, at: Val, bound: Val, next: u16) -> Option<Value> {
+        let missing = self.ssa.binary(Bin::Ge, at, bound, BOOL);
+        let yes = self.ssa.start();
+        let known = self.known.len();
+        let (alt, ty) = self.conditional(|f| f.replacement(t, next))?;
+        self.known.truncate(known);
+        let no = self.ssa.start();
+        let item = if t == RANGE {
+            at
+        } else {
+            self.read_item(v, at, ty)?
+        };
+        let value = self.ssa.join(missing, (yes, [alt]), (no, [item]), [ty]);
+        self.loaded((value, ty))
     }
 
     /// The item at an index as a result.

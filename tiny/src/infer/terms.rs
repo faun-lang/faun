@@ -404,7 +404,7 @@ impl<'a> Terms<'a> {
         let mut found = Vec::new();
         self.visit(t, |v, term| match term {
             Term::Variable(at, kind) if at >= level => {
-                found.push((v, Term::Variable(GENERIC, kind)))
+                found.push((v, Term::Variable(GENERIC, kind)));
             }
             Term::Tail(at) if at >= level => found.push((v, Term::Variable(GENERIC, Kind::Any))),
             Term::Tags(row, rest, false) if result => {

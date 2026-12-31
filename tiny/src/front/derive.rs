@@ -195,8 +195,12 @@ impl<'a> Front<'a, '_> {
             self.unnamed((a.1 == b.1, false))?;
             return Some(self.same_error(a.0, b.0));
         }
+        self.equal_data(a, b)
+    }
+
+    fn equal_data(&mut self, a: Value, b: Value) -> Option<Val> {
         let (a, b) = (self.boxed(a)?, self.boxed(b)?);
-        // Such a list has the type of the other one.
+        // An empty list takes the item type of the other one.
         let types = [
             if self.growing(a) { b.1 } else { a.1 },
             if self.growing(b) { a.1 } else { b.1 },

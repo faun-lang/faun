@@ -63,9 +63,7 @@ pub(super) fn field(index: usize) -> i32 {
 impl Code {
     pub(super) fn instruction(&mut self, f: &Ssa, code: Insts<'_>, index: usize) {
         let (value, inst) = code[index];
-        let home = (value != Val::NONE).then(|| self.homes.loc(value));
-        let home = home.unwrap_or(Loc::None);
-        self.homes.release(home);
+        let home = self.destination(value);
         match inst {
             Inst::StoreBytes(list, at, word) => self.store((list, at, 0), word, Some(8)),
             Inst::Store(list, at, item, i) => self.store((list, at, i), item, None),
@@ -103,6 +101,15 @@ impl Code {
             Inst::Read(list, at, i) => self.read((list, at, i), value),
             Inst::MoveItem(list, at) => self.read((list, at, 0), value),
         }
+    }
+
+    fn destination(&mut self, value: Val) -> Loc {
+        if value == Val::NONE {
+            return Loc::None;
+        }
+        let home = self.homes.loc(value);
+        self.homes.release(home);
+        home
     }
 
     /// Count or move references.
