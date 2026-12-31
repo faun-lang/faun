@@ -504,6 +504,20 @@ main!(h) -> (
 }
 
 #[test]
+fn search_the_first_slot_in_the_caller() {
+    let text = "seek : (List(U64), U64, U64) -> Nat
+seek(xs, key, i) -> (
+  if xs.get(i.to_nat()).ok_or(0) == key return i.to_nat()
+  seek(xs, key, (i + 1) % U64.wrap(xs.size()))
+)
+main!(h) -> h.exit!(U8.wrap(seek([1, 2], U64.wrap(h.args!().size() % 2 + 1), 0)))";
+    let program = build("main.fn", text).unwrap();
+    let ops = code(&program.functions[&0]);
+    assert!(ops.iter().any(|op| matches!(op, Inst::Read(..))));
+    assert!(ops.iter().any(|op| matches!(op, Inst::Call(..))));
+}
+
+#[test]
 fn projected_record_needs_no_pointer() {
     no_record_pointer(include_str!("../tests/programs/records/projected_fold.fn"));
     no_record_pointer(include_str!("../tests/programs/records/rotate_fields.fn"));

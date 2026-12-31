@@ -751,10 +751,13 @@ arguments of each call become constants. The step must be a single
 block before copying its calls, and all the copies together must fit
 the same limit of 200 instructions.
 
-Even a small recursive function needs its own body. If the compiler changes
-that body to [pass fields](#passing-the-fields-of-a-record), all callers use
-the new signature. Copying the original body would leave a recursive call
-that still passes or expects a whole record.
+With one call from outside and at most 14 instructions, a recursive
+function also qualifies. Copying the first step of a search lets it find
+its answer on the first try without a call. Later steps still need the
+function's own body. If the compiler changes that body to
+[pass fields](#passing-the-fields-of-a-record), all callers use the new
+signature. Copying the original body would leave a recursive call that
+still passes or expects a whole record.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too

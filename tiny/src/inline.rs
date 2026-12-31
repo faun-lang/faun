@@ -410,6 +410,7 @@ impl Function {
         let called = fixed || self.recursive;
         let [once, repeated] = self.sites;
         if size <= SMALL
+            || self.recursive && !fixed && once + repeated == 1 && f.code.len() <= SMALL
             || size <= LARGE
                 && !called
                 && (once == 0 || once + repeated == 1 || f.straight_line(repeated))
