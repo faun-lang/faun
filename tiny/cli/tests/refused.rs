@@ -120,6 +120,20 @@ fn signatures_are_optional_when_the_caller_decides() {
     }
 }
 
+/// A power has the type of its base. Stock stops tracing a numeral after
+/// eight calls. Here the calls share the same type variable.
+#[test]
+fn a_chain_of_powers_keeps_the_type_of_its_base() {
+    for count in [8, 9, 20] {
+        let chain = ".pow(1)".repeat(count);
+        for (base, valid) in [("2", true), ("Nat.zero", false)] {
+            let text = format!("a = ({base}){chain}.neg()\nmain!(h) -> h.exit!(U8.wrap(a))");
+            let result = faun_tiny::compile(&TARGET, "test.fn", &text);
+            assert_eq!(result.is_ok(), valid, "{text}");
+        }
+    }
+}
+
 #[test]
 fn lend_and_transfer_files_across_calls() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/files");
