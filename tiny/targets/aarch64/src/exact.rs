@@ -198,9 +198,9 @@ impl Code {
         let less = if op == Bin::Min { Bin::Lt } else { Bin::Gt };
         let cc = self.better(less, a, b);
         let [a, b] = [a, b].map(|v| self.homes.loc(v));
-        let (x, y) = (Self::source(a, X0), Self::source(b, X17));
-        self.select(cc, r, x, y);
-        self.compare_words(Loc::Reg(x), Loc::Reg(y));
+        let from = [Self::source(a, X0), Self::source(b, X17)];
+        self.select(cc, r, from[0], from[1]);
+        self.compare_words(Loc::Reg(from[0]), Loc::Reg(from[1]));
         self.bring(b, X17);
         self.bring(a, X0);
     }

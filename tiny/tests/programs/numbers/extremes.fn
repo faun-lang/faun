@@ -1,0 +1,59 @@
+# run: 0, 1, 5, 200
+# Choosing the smaller or larger of two integers.
+
+smaller(a, b) -> if a < b then a else b
+larger(a, b) -> if a < b then b else a
+
+# The same choice in every order.
+spellings : (Int, Int) -> List(Int)
+spellings(a, b) -> [
+  if a <= b then a else b,
+  if a > b then a else b,
+  if a >= b then b else a,
+  if b < a then a else b,
+]
+
+clamp : (Int, Int, Int) -> Int
+clamp(x, low, high) -> larger(low, smaller(x, high))
+
+# A row of a table, where each entry is the best of three.
+row : (List(Nat), Nat) -> List(Nat)
+row(above, by) -> List.range(above.size()).map(|i| (
+  x = above.get(i).ok_or(0)
+  left = above.get(i / 2).ok_or(by)
+  smaller(smaller(x + 1, left + i % 3), by * 2 + i)
+))
+
+nats : (Nat, Nat) -> (Nat, Nat)
+nats(a, b) -> (smaller(a, b), larger(a, b))
+
+range : (List(Int), Int, Int) -> (Int, Int)
+range([], low, high) -> (low, high)
+range([x, *rest], low, high) -> range(rest, smaller(low, x), larger(x, high))
+
+bytes : List(U8)
+bytes = [0, 200, 127, 128, 255]
+halves : List(Int)
+halves = [0, -200, 127, -128, 255]
+words : List(U64)
+words = [0, 0xffffffffffffffff, 0x8000000000000000, 5]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  big = 2.pow(70) + n.to_int()
+  small = n.to_int() - 5
+  signed = List.range(n + 3).map(|i| (i * 37 % 101).to_int() - 50)
+  sizes = List.range(n + 3).map(|i| i * 7 % 11 + i)
+  [
+    "${spellings(small, 0)} ${spellings(big, small)} ${spellings(-big, big)} ${spellings(3, 3)}",
+    "${smaller(big, big + 1)} ${larger(big, big)} ${smaller(-big, small)} ${larger(small, -big)}",
+    "${clamp(small, -2, 2)} ${clamp(big, -2, 2)} ${clamp(small, 1, big)}",
+    "${row(row(sizes, n), n + 1).sum()}",
+    "${range(signed, big, -big)} ${range(signed, 0, 0)}",
+    "${bytes.map(|x| smaller(x, 128))} ${bytes.map(|x| larger(x, 128))}",
+    "${halves.map(|x| smaller(x, -3))} ${halves.map(|x| larger(x, -3))}",
+    "${words.map(|x| smaller(x, 9))} ${words.map(|x| larger(x, 9))}",
+    "${smaller(1.5, 0.5)} ${larger(1.5, 0.5)}",
+    "${nats(2.pow(70) + n, n)} ${nats(n, 2.pow(70))} ${nats(2.pow(60), 2.pow(62))}",
+  ].join("\n")
+))

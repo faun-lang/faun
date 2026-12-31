@@ -1083,7 +1083,7 @@ function](src/builder/collect.rs) that also takes the items so far. It appends
 passes an empty list to it. A long list no longer needs a stack frame for each
 item, and items go at the end of a list with room to grow.
 
-An arm can add several items or a whole list, or return the recursive result as
+An arm can add several items or a whole list at each step, or return the recursive result as
 it is. An arm without a recursive call returns the items so far, followed by its
 own list. If there are none so far, it returns its own list without a copy.
 The call stays where it is if something else reads its result, or if other calls
@@ -1254,6 +1254,12 @@ On x86-64, dividing takes much longer than multiplying. To divide by a constant,
 the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
 result is exact for any small number. A division instruction and the routine for
 large integers each give both the quotient and the remainder.
+
+When the arms of an `if` only return the two integers that its test compared, as in
+`if a < b then a else b`, the program computes the smaller or larger one with a
+comparison and a conditional move. A processor often guesses such a branch wrong
+in programs that look for the best of a few choices. Once a minimum is one
+instruction, the pass that bounds each value also knows its limit.
 
 ### Counting references to large numbers
 

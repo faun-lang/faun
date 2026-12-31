@@ -141,7 +141,7 @@ impl Builder {
                 made.push(next);
                 continue;
             }
-            if !moves(inst) && !matches!(inst, Inst::Store(list, ..) if made.contains(&list)) {
+            if !moves(inst) {
                 return None;
             }
         }
@@ -224,6 +224,8 @@ const fn moves(inst: Inst) -> bool {
         Inst::Num(_)
             | Inst::Binary(..)
             | Inst::Length(_)
+            | Inst::Store(..)
+            | Inst::Host(Host::Array, _)
             | Inst::Read(..)
             | Inst::Field(..)
             | Inst::Record(_)

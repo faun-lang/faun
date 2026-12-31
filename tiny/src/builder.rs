@@ -845,7 +845,7 @@ impl Builder {
             && test != Val::NONE
             && let Some(&ty) = types.peek()
             && ty <= LAST
-            && let Some(v) = self.extreme(test, yes, a, b, ty)
+            && let Some(v) = self.extreme(test, yes, [a, b], ty)
         {
             return v;
         }
@@ -868,8 +868,8 @@ impl Builder {
 
     /// Take back two arms that only choose the smaller or larger operand of the
     /// test, as in `if a < b then a else b`. Return the arithmetic that does it.
-    fn extreme(&mut self, test: Val, yes: BlockId, a: Args, b: Args, ty: Ty) -> Option<Val> {
-        let &[a, b] = &[self.ssa.args(a), self.ssa.args(b)].map(|args| args[0]);
+    fn extreme(&mut self, test: Val, yes: BlockId, arms: [Args; 2], ty: Ty) -> Option<Val> {
+        let arms = arms.map(|args| self.ssa.args(args)[0]);
         let first = yes.index().checked_sub(1)?;
         let [block, left, right] = self.ssa.blocks.get(first..)? else {
             return None;
@@ -887,9 +887,11 @@ impl Builder {
         let fits = |v: Val| [repr, Repr::NUMERAL].contains(&self.ssa.repr[v.index()]);
         if v != test
             || test.index() + 1 != self.ssa.repr.len()
-            || [&left.code, &right.code].iter().any(|c| wide(c.start) != end)
+            || [&left.code, &right.code]
+                .iter()
+                .any(|c| wide(c.start) != end)
             || wide(block.code.end) != end
-            || ![[x, y], [y, x]].contains(&[a, b])
+            || ![[x, y], [y, x]].contains(&arms)
             || !(repr.exact() || repr.wraps())
             || !fits(x)
             || !fits(y)
@@ -899,7 +901,11 @@ impl Builder {
         self.ssa.blocks.truncate(first + 1);
         self.ssa.code.pop();
         self.ssa.repr.pop();
-        let op = if less == (a == x) { Bin::Min } else { Bin::Max };
+        let op = if less == (arms[0] == x) {
+            Bin::Min
+        } else {
+            Bin::Max
+        };
         Some(self.binary(op, x, y, ty))
     }
 
