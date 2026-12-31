@@ -28,6 +28,19 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) use signature::{Bound, Signature, Type};
 use std::{borrow::Cow, iter::once, ops::Range, path::Path, rc::Rc};
 
+/// Once local bindings have been checked, a bare name can denote a member
+/// or a module definition. Neither takes priority over the other.
+pub(crate) fn bare<T>(
+    name: &str,
+    member: Option<T>,
+    global: Option<T>,
+) -> Result<Option<T>, String> {
+    if member.is_some() && global.is_some() {
+        return Err(format!("ambiguous name {name}"));
+    }
+    Ok(member.or(global))
+}
+
 /// The most fields that a record can have.
 pub(crate) const MAX_FIELDS: usize = 32;
 
@@ -2046,10 +2059,13 @@ impl<'a> Index<'a> {
                 return Err(self.at(sig.span, "a record has no order"));
             }
         }
-        if !explicit
-            && matches!(name, "equals" | "compare" | "hash_into" | "inspect")
-            && !self.can_derive(tree, sig, ty, name)
-        {
+        if explicit || self.in_library() {
+            return Ok(());
+        }
+        if !crate::front::Derived::ALL.iter().any(|d| d.name() == name) {
+            return Err(self.at(sig.span, format!("missing definition of {name}")));
+        }
+        if !self.can_derive(tree, sig, ty, name) {
             return Err(self.at(
                 sig.span,
                 format!("cannot derive {name} with this signature"),
@@ -2106,13 +2122,10 @@ impl<'a> Index<'a> {
         }
     }
 
-    pub(crate) fn find(&self, at: usize, name: &str) -> Option<DefId> {
-        self.methods
-            .iter()
-            .find(|m| m.body.contains(&at))
-            .and_then(|m| m.names.get(name))
-            .or_else(|| self.names.get(name))
-            .copied()
+    pub(crate) fn find(&self, at: usize, name: &str) -> Result<Option<DefId>, String> {
+        let owner = self.methods.iter().find(|m| m.body.contains(&at));
+        let member = owner.and_then(|m| m.names.get(name)).copied();
+        bare(name, member, self.names.get(name).copied())
     }
 
     pub(crate) fn enclosing(&self, lambda: Def) -> Option<usize> {

@@ -102,14 +102,19 @@ impl<'a> Infer<'a> {
         let owner = self.body.owner;
         let own = owner.and_then(|o| self.types[wide(o)].methods.get(name));
         let known = own.map(|&d| Known::Def(d));
-        match known.or_else(|| self.files[self.body.file].names.get(name).copied()) {
-            Some(Known::Def(def)) => self.definition(def),
-            Some(Known::Library(owner, name)) => {
+        let outer = self.files[self.body.file].names.get(name).copied();
+        match crate::index::bare(name, known, outer) {
+            Ok(Some(Known::Def(def))) => self.definition(def),
+            Ok(Some(Known::Library(owner, name))) => {
                 let t = self.library_function(owner, name);
                 t.unwrap_or_else(|| self.argument())
             }
-            None => {
-                self.fail(format!("unknown name {name}"));
+            other => {
+                self.fail(
+                    other
+                        .err()
+                        .unwrap_or_else(|| format!("unknown name {name}")),
+                );
                 self.fresh()
             }
         }

@@ -1,0 +1,26 @@
+# error: missing definition of peek at main.fn:2:3
+Box : [Box(Nat)].(
+  peek : Box -> Nat
+)
+main!(h) -> h.exit!(0)
+
+# error: ambiguous name step at main.fn:5:31
+step(x) -> x
+Count : [Count(Nat)].(
+  step(x) -> x + 1
+  next : Count -> Count
+  next(Count(n)) -> Count(step(n))
+)
+main!(h) -> h.exit!(0)
+
+# error: ambiguous name step at main.fn:5:31
+import ops {step}
+Count : [Count(Nat)].(
+  step(x) -> x + 1
+  next : Count -> Count
+  next(Count(n)) -> Count(step(n))
+)
+main!(h) -> h.exit!(0)
+# file: ops.fn
+export {step}
+step(x) -> x

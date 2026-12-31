@@ -660,7 +660,10 @@ impl<'a> Front<'a, '_> {
             return Some(local);
         }
         let f = &self.frame;
-        self.named(f.file.find(f.at.saturating_sub(1), name)?)
+        match f.file.find(f.at.saturating_sub(1), name) {
+            Ok(def) => self.named(def?),
+            Err(message) => self.types.fail(message),
+        }
     }
 
     pub(super) fn named(&mut self, def: DefId) -> Option<(Arg, Val)> {
@@ -1233,7 +1236,7 @@ impl<'a> Front<'a, '_> {
                 }
             } else if !file.in_library()
                 && !mentions(&tokens[..body], name)
-                && file.find(self.frame.at, name).is_none()
+                && file.find(self.frame.at, name) == Ok(None)
                 && (!*patterns
                     || tokens.get(i + 1).is_some_and(|t| t.kind == CallParen)
                         && !mentions(&tokens[body..i], name))
