@@ -1030,7 +1030,7 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn has_tag(&mut self, v: Val, c: &Constructor<'a>) -> Val {
-        let tag = self.field_of(v, 0, U32);
+        let tag = self.case_of(v, c.ty);
         let index = self.ssa.int(c.index.into());
         self.ssa.binary(Bin::Eq, tag, index, BOOL)
     }
@@ -1480,6 +1480,7 @@ impl<'a> Front<'a, '_> {
         if !c.fields.is_empty() {
             // A tuple pattern has no name.
             self.eat(if c.name.is_empty() { LParen } else { CallParen })?;
+            self.unpack(v, c)?;
             for (i, &field) in c.fields.iter().enumerate() {
                 self.separator(i)?;
                 if self.eat(Wild).is_some() {
@@ -1588,6 +1589,27 @@ impl<'a> Front<'a, '_> {
         }
         self.eat(RBrace)?;
         fields.into_iter().collect()
+    }
+
+    /// The index of the constructor that made a value.
+    pub(super) fn case_of(&mut self, v: Val, t: Ty) -> Val {
+        let known = self.known[self.frame.known..]
+            .iter()
+            .find(|k| k.0 == (v, 0));
+        if let Some(&(_, tag)) = known {
+            return tag;
+        }
+        if !self.types.plain(t) {
+            return self.field_of(v, 0, U32);
+        }
+        let first = self.constructors(t).next();
+        let Some(start @ 1..) = first.and_then(|c| self.tag_start(c)) else {
+            return v;
+        };
+        let start = self.ssa.int(start.into());
+        let tag = self.ssa.binary(Bin::Shr, v, start, t);
+        self.known.push(((v, 0), tag));
+        tag
     }
 
     /// Read a field once for all the clauses that can use it.
@@ -1998,6 +2020,9 @@ impl<'a> Front<'a, '_> {
     }
 
     fn build_fields(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Value {
+        if let Some(v) = self.pack(c, fields) {
+            return (v, ty);
+        }
         if fields.is_empty() {
             let tag = i64::from(c.index);
             return match self.types.width(c.ty) {

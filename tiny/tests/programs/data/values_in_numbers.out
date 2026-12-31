@@ -1,0 +1,126 @@
+> 0
+[] []
+[] [Match, Range(97, 122), Paint(Black, Set(True)), Far(4294967295, 65535), Stop, Half(9)]
+[] [] True
+0 [1, 25, 1000, 4295032830, 7, 9]
+[] []
+Green Green False
+Error(Missing) Error(Missing) Error(Missing)
+0 False
+Error(Empty)
+0 True False
+[]
+[] 0
+[Green]
+[] Error(OutOfBounds) Error(Empty)
+True True
+True [Only, Only]
+[] Error(OutOfBounds) []
+[[], [Red], []] [0, 1, 0] [Red]
+(Red, Free, Ok(Red))
+[{mark: {color: Red, set: False}, size: 0, step: Stop}] False 0
+> 1
+[Red] [Free]
+[Match] [Match, Range(97, 122), Paint(Black, Set(True)), Far(4294967295, 65535), Stop, Half(9)]
+[Red] [Free] True
+1 [1, 25, 1000, 4295032830, 7, 9]
+[Ok(Red)] [Ok(Match)]
+Green Black False
+Ok(1) Error(Missing) Error(Missing)
+1 False
+Ok((Free, Free))
+0 True False
+[{color: Red, size: 0, truth: Free}]
+[0] 1
+[Red, Green]
+[(Red, Free)] Error(OutOfBounds) Ok(Match)
+True False
+True [Only, Only]
+[Red] Ok(Free) [(Free, Red)]
+[[Red], [Red], [Red]] [1, 1, 1] [Red, Red, Red]
+(Red, Set(False), Ok(Green))
+[{mark: {color: Black, set: True}, size: 0, step: Match}, {mark: {color: Red, set: False}, size: 1, step: Stop}] False 1
+> 2
+[Red, Green] [Free, Set(False)]
+[Match, Range(1, 8)] [Match, Range(97, 122), Paint(Black, Set(True)), Far(4294967295, 65535), Stop, Half(9)]
+[Red, Green] [Free, Set(False)] True
+8 [1, 25, 1000, 4295032830, 7, 9]
+[Ok(Red), Error(Odd)] [Ok(Match), Error(Odd)]
+Green Red True
+Ok(1) Ok(1) Error(Missing)
+2 False
+Ok((Free, Free))
+0 True False
+[{color: Red, size: 0, truth: Free}, {color: Red, size: 36893488147419103232, truth: Set(True)}]
+[0, 36893488147419103232] 2
+[Red, Black, Green]
+[(Red, Free), (Green, Set(False))] Error(OutOfBounds) Ok(Range(1, 8))
+True False
+True [Only, Only]
+[Red, Green] Ok(Set(False)) [(Free, Red), (Set(False), Green)]
+[[Red, Green], [Red], [Green, Red]] [2, 1, 2] [Red, Green, Red, Green, Red]
+(Red, Set(True), Ok(Black))
+[{mark: {color: Red, set: True}, size: 0, step: Match}, {mark: {color: Black, set: False}, size: 1, step: Range(1, 8)}, {mark: {color: Red, set: False}, size: 2, step: Stop}] False 1
+> 5
+[Red, Green, Black, Red, Green] [Free, Set(False), Set(True), Free, Set(True)]
+[Match, Range(1, 8), Paint(Black, Free), Far(370370367, 231), Stop] [Match, Range(97, 122), Paint(Black, Set(True)), Far(4294967295, 65535), Stop, Half(9)]
+[Red, Red, Green, Green, Black] [Free, Free, Set(False), Set(True), Set(True)] False
+370370619 [1, 25, 1000, 4295032830, 7, 9]
+[Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green)] [Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop)]
+Green Red True
+Ok(2) Ok(2) Ok(1)
+3 True
+Ok((Free, Free))
+0 True False
+[{color: Red, size: 0, truth: Free}, {color: Red, size: 36893488147419103232, truth: Set(True)}, {color: Black, size: 73786976294838206464, truth: Set(True)}, {color: Red, size: 110680464442257309696, truth: Free}, {color: Green, size: 147573952589676412928, truth: Set(True)}]
+[0, 36893488147419103232, 110680464442257309696, 147573952589676412928, 73786976294838206464] 3
+[Red, Black, Black, Black, Black, Green]
+[(Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True))] Ok(Black) Ok(Stop)
+True False
+True [Only, Only]
+[Red, Red, Green, Green, Black] Ok(Set(False)) [(Free, Red), (Free, Red), (Set(False), Green), (Set(True), Green), (Set(True), Black)]
+[[Red, Green, Black, Red, Green], [Red], [Green, Red, Black, Green, Red]] [5, 1, 5] [Red, Green, Black, Red, Green, Red, Green, Red, Black, Green, Red]
+(Red, Set(False), Ok(Black))
+[{mark: {color: Red, set: True}, size: 0, step: Match}, {mark: {color: Green, set: False}, size: 1, step: Range(1, 8)}, {mark: {color: Black, set: True}, size: 2, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 3, step: Far(370370367, 231)}, {mark: {color: Green, set: True}, size: 4, step: Stop}, {mark: {color: Red, set: True}, size: 5, step: Stop}] False 1
+> 12
+[Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black] [Free, Set(False), Set(True), Free, Set(True), Set(False), Free, Set(False), Set(True), Free, Set(True), Set(False)]
+[Match, Range(1, 8), Paint(Black, Free), Far(370370367, 231), Stop, Half(5005), Match, Range(7, 14), Paint(Black, Free), Far(1111111101, 693), Stop, Half(11011)] [Match, Range(97, 122), Paint(Black, Set(True)), Far(4294967295, 65535), Stop, Half(9)]
+[Red, Red, Red, Red, Green, Green, Green, Green, Black, Black, Black, Black] [Free, Free, Free, Free, Set(False), Set(False), Set(False), Set(False), Set(True), Set(True), Set(True), Set(True)] False
+1481498450 [1, 25, 1000, 4295032830, 7, 9]
+[Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green), Error(Odd), Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green), Error(Odd)] [Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop), Error(Odd), Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop), Error(Odd)]
+Green Green False
+Ok(4) Ok(4) Ok(4)
+3 True
+Ok((Free, Free))
+2 True False
+[{color: Red, size: 0, truth: Free}, {color: Red, size: 36893488147419103232, truth: Set(True)}, {color: Black, size: 73786976294838206464, truth: Set(True)}, {color: Red, size: 110680464442257309696, truth: Free}, {color: Green, size: 147573952589676412928, truth: Set(True)}, {color: Black, size: 184467440737095516160, truth: Set(False)}, {color: Red, size: 221360928884514619392, truth: Free}, {color: Green, size: 258254417031933722624, truth: Set(False)}, {color: Black, size: 295147905179352825856, truth: Set(True)}, {color: Red, size: 332041393326771929088, truth: Free}, {color: Green, size: 368934881474191032320, truth: Set(True)}, {color: Black, size: 405828369621610135552, truth: Set(False)}]
+[0, 36893488147419103232, 110680464442257309696, 221360928884514619392, 332041393326771929088, 147573952589676412928, 258254417031933722624, 368934881474191032320, 73786976294838206464, 184467440737095516160, 295147905179352825856, 405828369621610135552] 5
+[Red, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Green]
+[(Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True)), (Black, Set(False)), (Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True)), (Black, Set(False))] Ok(Black) Ok(Half(11011))
+True True
+True [Only, Only]
+[Red, Red, Red, Red, Green, Green, Green, Green, Black, Black, Black, Black] Ok(Set(False)) [(Free, Red), (Free, Red), (Free, Red), (Free, Red), (Set(False), Green), (Set(False), Green), (Set(False), Black), (Set(False), Black), (Set(True), Green), (Set(True), Green), (Set(True), Black), (Set(True), Black)]
+[[Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black], [Red], [Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red]] [12, 1, 12] [Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red]
+(Red, Free, Ok(Red))
+[{mark: {color: Red, set: True}, size: 0, step: Match}, {mark: {color: Green, set: False}, size: 1, step: Range(1, 8)}, {mark: {color: Black, set: True}, size: 2, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 3, step: Far(370370367, 231)}, {mark: {color: Green, set: True}, size: 4, step: Stop}, {mark: {color: Black, set: False}, size: 5, step: Half(5005)}, {mark: {color: Black, set: True}, size: 6, step: Match}, {mark: {color: Green, set: False}, size: 7, step: Range(7, 14)}, {mark: {color: Black, set: True}, size: 8, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 9, step: Far(1111111101, 693)}, {mark: {color: Green, set: True}, size: 10, step: Stop}, {mark: {color: Black, set: False}, size: 11, step: Half(11011)}, {mark: {color: Red, set: True}, size: 12, step: Stop}] False 5
+> 33
+[Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black] [Free, Set(False), Set(True), Free, Set(True), Set(False), Free, Set(False), Set(True), Free, Set(True), Set(False), Free, Set(False), Set(True), Free, Set(True), Set(False), Free, Set(False), Set(True), Free, Set(True), Set(False), Free, Set(False), Set(True), Free, Set(True), Set(False), Free, Set(False), Set(True)]
+[Match, Range(1, 8), Paint(Black, Free), Far(370370367, 231), Stop, Half(5005), Match, Range(7, 14), Paint(Black, Free), Far(1111111101, 693), Stop, Half(11011), Match, Range(13, 20), Paint(Black, Free), Far(1851851835, 1155), Stop, Half(17017), Match, Range(19, 26), Paint(Black, Free), Far(2592592569, 1617), Stop, Half(23023), Match, Range(25, 32), Paint(Black, Free), Far(3333333303, 2079), Stop, Half(29029), Match, Range(31, 38), Paint(Black, Free)] [Match, Range(97, 122), Paint(Black, Set(True)), Far(4294967295, 65535), Stop, Half(9)]
+[Red, Red, Red, Red, Red, Red, Red, Red, Red, Red, Red, Green, Green, Green, Green, Green, Green, Green, Green, Green, Green, Green, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black] [Free, Free, Free, Free, Free, Free, Free, Free, Free, Free, Free, Set(False), Set(False), Set(False), Set(False), Set(False), Set(False), Set(False), Set(False), Set(False), Set(False), Set(False), Set(True), Set(True), Set(True), Set(True), Set(True), Set(True), Set(True), Set(True), Set(True), Set(True), Set(True)] False
+9259350154 [1, 25, 1000, 4295032830, 7, 9]
+[Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green), Error(Odd), Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green), Error(Odd), Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green), Error(Odd), Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green), Error(Odd), Ok(Red), Error(Odd), Ok(Black), Error(Odd), Ok(Green), Error(Odd), Ok(Red), Error(Large(31)), Error(Large(32))] [Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop), Error(Odd), Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop), Error(Odd), Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop), Error(Odd), Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop), Error(Odd), Ok(Match), Error(Odd), Ok(Paint(Black, Free)), Error(Odd), Ok(Stop), Error(Odd), Ok(Match), Error(Odd), Ok(Paint(Black, Free))]
+Green Green False
+Ok(11) Ok(11) Ok(11)
+3 True
+Ok((Free, Free))
+0 True False
+[{color: Red, size: 0, truth: Free}, {color: Red, size: 36893488147419103232, truth: Set(True)}, {color: Black, size: 73786976294838206464, truth: Set(True)}, {color: Red, size: 110680464442257309696, truth: Free}, {color: Green, size: 147573952589676412928, truth: Set(True)}, {color: Black, size: 184467440737095516160, truth: Set(False)}, {color: Red, size: 221360928884514619392, truth: Free}, {color: Green, size: 258254417031933722624, truth: Set(False)}, {color: Black, size: 295147905179352825856, truth: Set(True)}, {color: Red, size: 332041393326771929088, truth: Free}, {color: Green, size: 368934881474191032320, truth: Set(True)}, {color: Black, size: 405828369621610135552, truth: Set(False)}, {color: Red, size: 442721857769029238784, truth: Free}, {color: Green, size: 479615345916448342016, truth: Set(False)}, {color: Black, size: 516508834063867445248, truth: Set(True)}, {color: Red, size: 553402322211286548480, truth: Free}, {color: Green, size: 590295810358705651712, truth: Set(True)}, {color: Black, size: 627189298506124754944, truth: Set(False)}, {color: Red, size: 664082786653543858176, truth: Free}, {color: Green, size: 700976274800962961408, truth: Set(False)}, {color: Black, size: 737869762948382064640, truth: Set(True)}, {color: Red, size: 774763251095801167872, truth: Free}, {color: Green, size: 811656739243220271104, truth: Set(True)}, {color: Black, size: 848550227390639374336, truth: Set(False)}, {color: Red, size: 885443715538058477568, truth: Free}, {color: Green, size: 922337203685477580800, truth: Set(False)}, {color: Black, size: 959230691832896684032, truth: Set(True)}, {color: Red, size: 996124179980315787264, truth: Free}, {color: Green, size: 1033017668127734890496, truth: Set(True)}, {color: Black, size: 1069911156275153993728, truth: Set(False)}, {color: Red, size: 1106804644422573096960, truth: Free}, {color: Green, size: 1143698132569992200192, truth: Set(False)}, {color: Black, size: 1180591620717411303424, truth: Set(True)}]
+[0, 36893488147419103232, 110680464442257309696, 221360928884514619392, 332041393326771929088, 442721857769029238784, 553402322211286548480, 664082786653543858176, 774763251095801167872, 885443715538058477568, 996124179980315787264, 1106804644422573096960, 147573952589676412928, 258254417031933722624, 368934881474191032320, 479615345916448342016, 590295810358705651712, 700976274800962961408, 811656739243220271104, 922337203685477580800, 1033017668127734890496, 1143698132569992200192, 73786976294838206464, 184467440737095516160, 295147905179352825856, 405828369621610135552, 516508834063867445248, 627189298506124754944, 737869762948382064640, 848550227390639374336, 959230691832896684032, 1069911156275153993728, 1180591620717411303424] 12
+[Red, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Green]
+[(Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True)), (Black, Set(False)), (Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True)), (Black, Set(False)), (Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True)), (Black, Set(False)), (Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True)), (Black, Set(False)), (Red, Free), (Green, Set(False)), (Black, Set(True)), (Red, Free), (Green, Set(True)), (Black, Set(False)), (Red, Free), (Green, Set(False)), (Black, Set(True))] Ok(Black) Ok(Paint(Black, Free))
+True True
+True [Only, Only]
+[Red, Red, Red, Red, Red, Red, Red, Red, Red, Red, Red, Green, Green, Green, Green, Green, Green, Green, Green, Green, Green, Green, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black, Black] Ok(Set(False)) [(Free, Red), (Free, Red), (Free, Red), (Free, Red), (Free, Red), (Free, Red), (Free, Red), (Free, Red), (Free, Red), (Free, Red), (Free, Red), (Set(False), Green), (Set(False), Green), (Set(False), Green), (Set(False), Green), (Set(False), Green), (Set(False), Green), (Set(False), Black), (Set(False), Black), (Set(False), Black), (Set(False), Black), (Set(False), Black), (Set(True), Green), (Set(True), Green), (Set(True), Green), (Set(True), Green), (Set(True), Green), (Set(True), Black), (Set(True), Black), (Set(True), Black), (Set(True), Black), (Set(True), Black), (Set(True), Black)]
+[[Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black], [Red], [Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red]] [33, 1, 33] [Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Green, Black, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red, Black, Green, Red]
+(Red, Free, Ok(Red))
+[{mark: {color: Red, set: True}, size: 0, step: Match}, {mark: {color: Green, set: False}, size: 1, step: Range(1, 8)}, {mark: {color: Black, set: True}, size: 2, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 3, step: Far(370370367, 231)}, {mark: {color: Green, set: True}, size: 4, step: Stop}, {mark: {color: Black, set: False}, size: 5, step: Half(5005)}, {mark: {color: Red, set: True}, size: 6, step: Match}, {mark: {color: Green, set: False}, size: 7, step: Range(7, 14)}, {mark: {color: Black, set: True}, size: 8, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 9, step: Far(1111111101, 693)}, {mark: {color: Green, set: True}, size: 10, step: Stop}, {mark: {color: Black, set: False}, size: 11, step: Half(11011)}, {mark: {color: Red, set: True}, size: 12, step: Match}, {mark: {color: Green, set: False}, size: 13, step: Range(13, 20)}, {mark: {color: Black, set: True}, size: 14, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 15, step: Far(1851851835, 1155)}, {mark: {color: Black, set: True}, size: 16, step: Stop}, {mark: {color: Black, set: False}, size: 17, step: Half(17017)}, {mark: {color: Red, set: True}, size: 18, step: Match}, {mark: {color: Green, set: False}, size: 19, step: Range(19, 26)}, {mark: {color: Black, set: True}, size: 20, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 21, step: Far(2592592569, 1617)}, {mark: {color: Green, set: True}, size: 22, step: Stop}, {mark: {color: Black, set: False}, size: 23, step: Half(23023)}, {mark: {color: Red, set: True}, size: 24, step: Match}, {mark: {color: Green, set: False}, size: 25, step: Range(25, 32)}, {mark: {color: Black, set: True}, size: 26, step: Paint(Black, Free)}, {mark: {color: Red, set: False}, size: 27, step: Far(3333333303, 2079)}, {mark: {color: Green, set: True}, size: 28, step: Stop}, {mark: {color: Black, set: False}, size: 29, step: Half(29029)}, {mark: {color: Red, set: True}, size: 30, step: Match}, {mark: {color: Green, set: False}, size: 31, step: Range(31, 38)}, {mark: {color: Black, set: True}, size: 32, step: Paint(Black, Free)}, {mark: {color: Red, set: True}, size: 33, step: Stop}] False 12

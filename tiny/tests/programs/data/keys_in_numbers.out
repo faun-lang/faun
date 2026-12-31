@@ -1,0 +1,9 @@
+> 0
+Map.of_list([]) []
+True False
+> 1
+Map.of_list([(Left, 0)]) [Ok(0)]
+True False
+> 4
+Map.of_list([(Left, 3), (Middle, 1), (Right, 2)]) [Ok(3), Ok(1), Ok(2), Ok(3)]
+True False

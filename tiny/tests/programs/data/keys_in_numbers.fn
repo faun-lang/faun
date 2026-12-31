@@ -1,0 +1,25 @@
+# run: 0, 1, 4
+# A key that is a number is hashed and then used again. It has an order of its own.
+Side : [Left, Middle, Right].(
+  inspect : Side -> Str
+  hash_into : (Side, h) -> h where Hasher(h)
+  compare : (Side, Side) -> Order
+  compare(a, b) -> b.rank().compare(a.rank())
+
+  rank : Side -> Nat
+  rank(Left) -> 0
+  rank(Middle) -> 7
+  rank(Right) -> 14
+)
+
+side : Nat -> Side
+side(n) if n % 3 == 0 then Left
+side(n) -> if n % 3 == 1 then Middle else Right
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  m = List.range(n).fold(Map.empty, |m, i| m.insert(side(i), i))
+  host.println!("${m} ${List.range(n).map(|i| m.get(side(i)))}")
+  host.println!("${side(n) == side(n + 3)} ${side(n) < side(n + 1)}")
+  host.exit!(0)
+)

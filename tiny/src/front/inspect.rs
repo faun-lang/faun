@@ -205,6 +205,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn inspect_case(&mut self, v: Val, t: Ty, c: &Constructor<'a>, out: Val) -> Option<Val> {
+        self.unpack(v, c)?;
         let mut args = self.parameters_of(c.ty, t)?;
         let names = c.names.iter().copied().chain(repeat(""));
         let fields = names.zip(&*c.fields).enumerate();

@@ -1749,10 +1749,21 @@ first, as in `xs.fold(Empty, |tree, x| tree.insert(x))`. The checker then finds
 their type from a later `insert`, or from the signature of a function that takes
 the tree.
 
-A constructor is a record with the constructor index first, unless its type
-has no other constructor. The index is part of the header in memory. A constructor without fields is a literal in the
-executable. A record has at most 63 words with its bitmap. A constructor with more
-than 60 fields puts the remaining fields in a record in the last slot.
+If every value of a type fits in 62 bits, as in `[Red, Black]` or
+`[Free, Set(Bool), At(U32)]`, a value is a [plain number](src/front/records.rs).
+The constructor index has the highest bits and the last field the lowest. Such a
+type can be a field of another one. It needs no pointer in a list, a record or a
+result, and a list gives each item one, two, four or eight bytes. The numbers
+have the order of the values, so sorting, `==` and `<` work on them directly,
+unless a type in it has its own `compare` or `equals`. The checker still tells the
+types apart. The builder replaces them with integer types once it finishes a
+function. A type with parameters stays a record.
+
+A constructor of any other type is a record with the constructor index first,
+unless its type has no other constructor. The index is part of the header in
+memory. A constructor without fields is a literal in the executable. A record has
+at most 63 words with its bitmap. A constructor with more than 60 fields puts the
+remaining fields in a record in the last slot.
 
 [Clauses and arms](src/front/cases.rs) run from top to bottom. When a
 check fails, control goes to the next clause. Later clauses use the fields that

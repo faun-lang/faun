@@ -342,8 +342,47 @@ pub(super) struct Types {
     pub(super) flats: Vec<Flat>,
     /// Whether each declared record holds the words of another one.
     pub(super) nested: Vec<bool>,
+    /// How many bits each declared type takes whose values are numbers, or 0.
+    pub(super) numbers: Vec<u8>,
 }
 impl Types {
+    /// How many bits a value takes in a number that holds several, if it can be there.
+    pub(super) fn bits(&self, t: Ty) -> Option<u32> {
+        Some(match t {
+            BOOL => 1,
+            U8 => 8,
+            U16 => 16,
+            U32 => 32,
+            _ => {
+                let slot = wide(t.checked_sub(RECORD)?);
+                self.numbers.get(slot).copied().filter(|&n| n != 0)?.into()
+            }
+        })
+    }
+    /// The type that stores a value. A type such as `[Red, Black]` is a number,
+    /// also in a list or a result.
+    pub(super) fn stored(&self, t: Ty) -> Ty {
+        let inner = payload(t).unwrap_or(t);
+        if !(RECORD..=END_LIST).contains(&inner) {
+            return t;
+        }
+        let leaf = (inner - TEXT) % STRIDE + TEXT;
+        match self.bits(leaf) {
+            Some(n) if leaf >= RECORD => t - leaf + minimum(n.into()),
+            _ => t,
+        }
+    }
+    /// The word for a field that takes this one before some types become numbers.
+    pub(super) fn stored_word(&self, word: Word) -> Option<Word> {
+        match word {
+            Word::Record(t) => Word::of(self.stored(t)),
+            _ => Some(word),
+        }
+    }
+    /// Whether a value needs no pointer.
+    pub(super) fn plain(&self, t: Ty) -> bool {
+        scalar(self.stored(t))
+    }
     /// Whether a record has fields that take several words.
     pub(super) fn nested(&self, t: Ty) -> bool {
         !self.nested.is_empty()
@@ -387,6 +426,7 @@ impl Types {
     /// nothing while an argument that can be a pointer has no type.
     pub(super) fn packed(&mut self, t: Ty, last: bool) -> Option<Ty> {
         let ty = self.layout(t);
+        let ty = self.stored(ty);
         let rows = payload(ty).unwrap_or(ty);
         if !(RECORDS..=END_RECORDS).contains(&rows) {
             return Some(ty);
@@ -430,6 +470,7 @@ impl Types {
         } else {
             Word::outcome(given)
         };
+        let word = word.and_then(|w| self.stored_word(w));
         Some(word.is_some_and(Word::pointer))
     }
     pub(super) fn fresh(&mut self) -> Ty {

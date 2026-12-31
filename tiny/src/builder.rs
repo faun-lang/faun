@@ -5,8 +5,8 @@ mod walk;
 
 use crate::{
     check::{
-        BOOL, END_PACKED, END_RECORDS, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED,
-        RECORDS, SMALL, Ty, Types, U64, numerals, payload,
+        BOOL, END_LIST, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, RECORD, SMALL, Ty, Types,
+        U64, numerals, payload,
     },
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -103,8 +103,7 @@ impl Resolution {
             return Some(Repr::NEVER);
         }
         if ty <= LAST {
-            let rows = ty >= RECORDS && payload(ty).unwrap_or(ty) >= RECORDS;
-            let ty = if rows {
+            let ty = if payload(ty).unwrap_or(ty) >= RECORD {
                 types.packed(t, self != Self::Defer)?
             } else {
                 ty
@@ -227,24 +226,25 @@ impl Builder {
         Some(&mut self.ssa)
     }
 
-    /// Give the lists whose items are side by side their own representation.
+    /// Give the types that are numbers, and the lists whose items are side by side,
+    /// their own representation.
     fn pack(&mut self, types: &mut Types) {
         if self.rows != 0 {
             let mut last = (0, None);
             for slot in &mut self.ssa.repr {
                 let ty = slot.ty();
-                if !(RECORDS..=END_RECORDS).contains(&payload(ty).unwrap_or(ty)) {
+                if !(RECORD..=END_LIST).contains(&payload(ty).unwrap_or(ty)) {
                     continue;
                 }
                 if last.0 != ty {
                     last = (ty, types.packed(ty, true));
                 }
-                if let Some(packed @ PACKED..=END_PACKED) = last.1 {
-                    let packed = Repr::of(packed);
-                    *slot = if slot.is_borrowed() {
-                        packed.borrowed()
+                if let Some(stored) = last.1.filter(|&t| t != ty) {
+                    let repr = Repr::of(stored);
+                    *slot = if slot.is_borrowed() && repr.pointer() {
+                        repr.borrowed()
                     } else {
-                        packed
+                        repr
                     };
                 }
             }
@@ -255,6 +255,7 @@ impl Builder {
         }
         for (v, t) in self.replaced.drain(..) {
             let ty = types.layout(t);
+            let ty = types.stored(ty);
             if matches!(ty, INT | NAT) || types.undecided(ty) || crate::share::managed(ty) {
                 continue;
             }
@@ -290,7 +291,7 @@ impl Builder {
         } else if ty == NOTHING {
             Repr::NEVER
         } else {
-            if ty >= RECORDS {
+            if ty >= RECORD {
                 self.rows = ty;
             }
             Repr::of(ty)

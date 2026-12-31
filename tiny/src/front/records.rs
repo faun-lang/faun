@@ -1,12 +1,12 @@
 // A closed record has one word per field in declaration order.
-use super::{DefId, Front, Value, boxed::untyped};
+use super::{DefId, Derived, Front, Value, boxed::untyped};
 use crate::{
     check::{
         BOOL, END_LIST, END_RECORD, ERRORS, Flat, INT, NAMED, NAT, NUM, PAIR, RECORD, RESULT, TEXT,
-        TEXTS, TUPLES, Ty, U16, U32, Word, numerals, scalar,
+        TEXTS, TUPLES, Ty, U16, U32, U64, Word, numerals, scalar,
     },
     index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
-    ssa::{Val, narrow, wide},
+    ssa::{Bin, Inst, Val, narrow, wide},
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
@@ -38,6 +38,11 @@ impl ItemWord {
 
 /// A named constructor and the arguments to its type.
 pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
+
+/// How many bits tell the constructors of a type apart.
+const fn tag_bits(c: &Constructor<'_>) -> u32 {
+    c.variants.saturating_sub(1).bit_width()
+}
 
 impl<'a> Front<'a, '_> {
     pub(super) fn record(&mut self, next: u16, owner: Option<Ty>) -> Option<Value> {
@@ -264,7 +269,7 @@ impl<'a> Front<'a, '_> {
         let f = &mut self.frame;
         if f.tokens[start].text(f.file.source) == ty::OK {
             f.at += 1;
-            return DefId::new(super::Derived::ALL.len() + 1);
+            return DefId::new(Derived::ALL.len() + 1);
         }
         let i = f.file.wrapper(f.tokens[f.at].text(f.file.source))?;
         f.at += 1;
@@ -559,7 +564,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn flat_record(&self, t: Ty) -> Option<Vec<Ty>> {
         matches!(t, RECORD..=END_RECORD).then_some(())?;
         self.record_words(t)
-            .filter(|words| words.iter().all(|&t| scalar(t)))
+            .filter(|words| words.iter().all(|&t| self.types.plain(t)))
     }
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
@@ -607,17 +612,145 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
+    /// Find the types whose values fit in one number. The index of the constructor has
+    /// the highest bits and its last field the lowest, so the numbers have the order of
+    /// the values. A result needs the sign for an error.
+    fn number_types(&mut self) {
+        let n = wide(self.files[self.sources - 1].end().1 - RECORD);
+        self.types.numbers = vec![0; n];
+        // The second round finds types whose fields the first one found.
+        for _ in 0..2 {
+            for file in &self.files[1..self.sources] {
+                for all in file.constructors.chunk_by(|a, b| a.ty == b.ty) {
+                    let c = &all[0];
+                    if c.variants != 0 && c.names.is_empty() && !self.types.is_generic(c.ty) {
+                        let sizes = all.iter().map(|c| self.bits_of(&c.fields));
+                        let most = sizes.collect::<Option<Vec<_>>>();
+                        let most = most.and_then(|sizes| sizes.into_iter().max());
+                        let bits = most.map(|n| n + tag_bits(c)).filter(|&n| n < 63);
+                        let bits = u8::try_from(bits.map_or(0, |n| n.max(1))).unwrap();
+                        self.types.numbers[wide(c.ty - RECORD)] = bits;
+                    }
+                }
+            }
+        }
+    }
+
+    fn bits_of(&self, fields: &[Ty]) -> Option<u32> {
+        fields.iter().map(|&t| self.types.bits(t)).sum()
+    }
+
+    /// Where the index of the constructor starts in a type whose values are numbers.
+    pub(super) fn tag_start(&self, c: &Constructor<'a>) -> Option<u32> {
+        Some(self.types.bits(c.ty)? - tag_bits(c))
+    }
+
+    /// Build a value if its type is a number.
+    pub(super) fn pack(&mut self, c: &Constructor<'a>, fields: &[Value]) -> Option<Val> {
+        let (mut fixed, mut word) = (i64::from(c.index) << self.tag_start(c)?, None);
+        for (i, &(v, _)) in fields.iter().enumerate() {
+            let start = self.bits_of(&c.fields[i + 1..])?;
+            if let Some(Inst::Num(n)) = self.ssa.ssa().definition(v) {
+                fixed |= n << start;
+                continue;
+            }
+            let mut part = self.ssa.binary(Bin::To, v, v, U64);
+            if start != 0 {
+                let start = self.ssa.int(start.into());
+                part = self.ssa.binary(Bin::Shl, part, start, U64);
+            }
+            word = Some(match word {
+                Some(word) => self.ssa.binary(Bin::Or, word, part, U64),
+                None => part,
+            });
+        }
+        let Some(mut word) = word else {
+            return Some(self.ssa.bind(Inst::Num(fixed), c.ty));
+        };
+        if fixed != 0 {
+            let fixed = self.ssa.int(fixed);
+            word = self.ssa.binary(Bin::Or, word, fixed, U64);
+        }
+        let value = self.ssa.binary(Bin::To, word, word, c.ty);
+        for (i, field) in fields.iter().enumerate() {
+            self.known.push(((value, narrow(c.slot(i))), field.0));
+        }
+        Some(value)
+    }
+
+    /// Read the fields of a value that the constructor `c` made, if its type is a number.
+    pub(super) fn unpack(&mut self, v: Val, c: &Constructor<'a>) -> Option<()> {
+        if c.fields.is_empty() || !self.types.plain(c.ty) {
+            return Some(());
+        }
+        for (i, &t) in c.fields.iter().enumerate() {
+            let key = (v, narrow(c.slot(i)));
+            if self.known[self.frame.known..].iter().any(|k| k.0 == key) {
+                continue;
+            }
+            let start = self.bits_of(&c.fields[i + 1..])?;
+            let bits = self.types.bits(t)?;
+            let mut part = v;
+            if start != 0 {
+                let start = self.ssa.int(start.into());
+                part = self.ssa.binary(Bin::Shr, part, start, c.ty);
+            }
+            // A conversion to a type of the same size drops what is before this field.
+            if (i != 0 || c.variants != 1) && !matches!(bits, 8 | 16 | 32) {
+                let mask = self.ssa.int((1 << bits) - 1);
+                part = self.ssa.binary(Bin::And, part, mask, c.ty);
+            }
+            let field = if t == BOOL {
+                let zero = self.ssa.int(0);
+                self.ssa.binary(Bin::Ne, part, zero, BOOL)
+            } else {
+                self.ssa.binary(Bin::To, part, part, t)
+            };
+            self.known.push((key, field));
+        }
+        Some(())
+    }
+
+    /// Whether a declared type is stored as numbers that compare as its values do.
+    pub(super) fn by_number(&self, t: Ty, derived: Derived) -> bool {
+        self.declared_type(t).is_none_or(|m| {
+            let known = if derived == Derived::Compare {
+                m.ordered
+            } else {
+                m.equality
+            };
+            known
+                && !["equals", "compare"]
+                    .iter()
+                    .any(|n| m.names.contains_key(n))
+        }) && t >= RECORD
+            && self.types.plain(t)
+            && self.constructors(t).all(|c| {
+                let mut fields = c.fields.iter();
+                fields.all(|&t| scalar(t) || self.by_number(t, derived))
+            })
+    }
+
     /// Find the types that a list can hold without a pointer to each item. A larger
     /// one takes too long to rebuild for a call that needs a pointer.
     pub(super) fn pack_records(&mut self) {
+        self.number_types();
         self.types.flats.reserve(256);
         for file in &self.files {
             for c in &file.constructors {
+                if self.types.plain(c.ty) {
+                    continue;
+                }
                 // A result in a list has a record that says so.
                 if !matches!(c.ty, TUPLES..=PAIR if c.fields.len() < 2) {
                     let tag = (c.slot(0) != 0).then(|| (c.index < 256).then_some(Word::Tag));
-                    let fields = c.fields.iter().map(|&t| file.word(t, c.ty));
-                    self.types.entry(c.ty).add(tag.into_iter().chain(fields));
+                    let mut flat = *self.types.entry(c.ty);
+                    let fields = c.fields.iter().map(|&t| {
+                        let word = file.word(t, c.ty)?;
+                        self.types.stored_word(word)
+                    });
+                    flat.add(tag.into_iter().chain(fields));
+                    *self.types.entry(c.ty) = flat;
                 }
                 for &t in &*c.fields {
                     self.types.hold(file.held(t));
@@ -627,6 +760,12 @@ impl<'a> Front<'a, '_> {
         for t in [PAIR, ERRORS] {
             *self.types.entry(t) = Flat::default();
         }
+        self.pack_fields();
+        self.types.flats.iter_mut().for_each(Flat::finish);
+    }
+
+    /// Find the declared records that a list can hold without a pointer to each item.
+    fn pack_fields(&mut self) {
         let types = RECORD..self.files[self.sources - 1].end().1;
         let mut plain = false;
         for t in types.clone() {
@@ -636,7 +775,9 @@ impl<'a> Front<'a, '_> {
                 for f in fields {
                     self.types.hold(Some(f.1));
                 }
-                plain |= self.types.entry(t).set(fields.iter().map(|f| f.1), t);
+                let mut flat = *self.types.entry(t);
+                plain |= flat.set(fields.iter().map(|f| self.types.stored(f.1)), t);
+                *self.types.entry(t) = flat;
             }
         }
         if plain {
@@ -644,13 +785,13 @@ impl<'a> Front<'a, '_> {
             for t in (RECORD..).take(self.types.nested.len()) {
                 if self.types.nested(t) {
                     let words = self.record_words(t).unwrap();
-                    let flat = self.types.entry(t);
-                    flat.set(words.into_iter(), t);
+                    let mut flat = *self.types.entry(t);
+                    flat.set(words.iter().map(|&t| self.types.stored(t)), t);
                     flat.plain = false;
+                    *self.types.entry(t) = flat;
                 }
             }
         }
-        self.types.flats.iter_mut().for_each(Flat::finish);
     }
 
     /// The types of the words that a list has for an item, if it has several.
@@ -685,9 +826,10 @@ impl<'a> Front<'a, '_> {
                     continue;
                 };
                 let ty = self.schema(c.ty, field, None, &mut args)?;
+                let [new, old] = [ty, word.ty].map(|t| self.types.root(t));
                 if !known {
                     (word.ty, known) = (ty, true);
-                } else if self.types.root(ty) != self.types.root(word.ty) {
+                } else if self.types.stored(new) != self.types.stored(old) {
                     word.mixed = true;
                     if self.wider(ty, word.ty) {
                         word.ty = ty;
@@ -709,7 +851,8 @@ impl<'a> Front<'a, '_> {
             RECORD..=END_RECORD => 0,
             _ => 1,
         };
-        rank(self.types.layout(a)) > rank(self.types.layout(b))
+        let [a, b] = [a, b].map(|t| self.types.layout(t));
+        rank(self.types.stored(a)) > rank(self.types.stored(b))
     }
 
     /// Whether the fields of small records can go in this one.
@@ -797,6 +940,7 @@ impl<'a> Front<'a, '_> {
             let (c, args) = shape;
             let i = c.names.iter().position(|&n| n == name)?;
             let t = self.schema(c.ty, c.fields[i], None, args)?;
+            self.unpack(v, c)?;
             let value = (self.field_of(v, c.slot(i), t), t);
             self.field_errors(c.ty, (name, NAMED_FIELD), value);
             return Some((i, value));

@@ -1282,6 +1282,7 @@ impl Writer {
         let Some((a, b)) = self.numbers(a, b) else {
             return inst;
         };
+        let exact = ty.exact() || ty == Repr::NUMERAL;
         let test = match op {
             Bin::Order => return Inst::Num(i64::from(a >= b) + i64::from(a > b)),
             Bin::Eq => a == b,
@@ -1290,7 +1291,8 @@ impl Writer {
             Bin::Ge => a >= b,
             Bin::Gt => a > b,
             Bin::Le => a <= b,
-            _ if ty.exact() || ty == Repr::NUMERAL => {
+            Bin::To if ty.wraps() => return Inst::Num(a & crate::range::Range::of(ty).max),
+            _ if exact || ty.wraps() && matches!(op, Bin::And | Bin::Shr) => {
                 return op.fold(a, b).filter(|&n| n >= 0).map_or(inst, Inst::Num);
             }
             _ => return inst,
