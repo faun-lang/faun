@@ -184,6 +184,14 @@ fn take_item(list, i) {
     return value;
 }
 
+fn take_field(record, i) {
+    at = record + i * 8;
+    value = load(at);
+    if load32(record - 8) != 1 { return hold(value); }
+    store(at, 0);
+    return value;
+}
+
 # Leave room for the next few appends when starting a new buffer.
 const APPEND_SPARE = 4;
 

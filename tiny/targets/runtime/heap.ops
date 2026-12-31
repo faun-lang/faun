@@ -14,8 +14,16 @@ const KEEP_LOG = 25;
 # has 3 in its low bits, then the words that an item takes from bit 4 and from
 # bit 8 a mask of those that have held a large number.
 const LIST = 1;
-const RECORD = 0x200000000;
 const NUMBERS = 275;
+# A record is one word after another from the value on. The word before the count
+# has a mask of the fields to count in its low 24 bits, then six bits that say how
+# many words there are, then a bit that no list has. With more than 24 fields, it
+# has WIDE instead and the mask in one more word after the fields.
+const RECORD = 0x40000000;
+const WIDE = 0x80000000;
+const FIELDS = 0xffffff;
+# The first free record with no words. One word more is the next list.
+const RECORDS = 1624;
 # The tag of a large number starts here.
 const NUMBER = 1152921504606846976;
 
@@ -36,7 +44,24 @@ fn reserve(count) {
 
 # Free values of one size link through the word with the count. Refill an
 # empty list with between one and two KiB, returning its first value.
-cold fn fresh(size) {
+cold fn fresh(words) {
+    size = words * 8 + 8;
+    bytes = size << (10 - log(size));
+    slot = load(heap + CURSOR);
+    if bytes > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(bytes >> 3); }
+    end = slot + bytes;
+    store(heap + CURSOR, end);
+    next = 0;
+    while end > slot + size {
+        end = end - size;
+        store(end, next);
+        next = end + 8;
+    }
+    store(heap + RECORDS + words * 8, next);
+    return slot + 8;
+}
+
+cold fn fresh_small(size) {
     bytes = size << (10 - log(size));
     slot = load(heap + CURSOR);
     if bytes > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(bytes >> 3); }
@@ -69,7 +94,7 @@ fn array(count, stride) {
 }
 
 cold fn fresh_array(count, size) {
-    value = fresh(size);
+    value = fresh_small(size);
     store(value - 8, 1);
     store(value, count);
     return value;
@@ -157,11 +182,30 @@ fn drop(value) {
 # Give back a record without the fields that have a bit in `taken`.
 fn release_rest(value, taken) {
     if load32(value - 8) != 1 { return share_rest(value, taken); }
-    if !load32(value - 4) { return discard(value); }
-    left = load(value) & ~taken;
-    if !left { return discard(value); }
-    store(value, left);
+    keep(value, children(value) & ~taken);
     return release(value);
+}
+
+# Which fields of a record to count.
+fn children(value) {
+    kind = load32(value - 4);
+    if kind & WIDE { return load(value + (kind >> 24 & 63) * 8 - 8); }
+    return kind & FIELDS;
+}
+
+fn keep(value, left) {
+    kind = load32(value - 4);
+    if kind & WIDE { store(value + (kind >> 24 & 63) * 8 - 8, left); }
+    else { store32(value - 4, kind & ~FIELDS | left); }
+}
+
+fn discard_kind(value, kind) {
+    words = kind >> 24 & 63;
+    if !words { return discard(value); }
+    if STRESS { fill(value, 0xdead, words); }
+    words = heap + words * 8;
+    store(value - 8, load(words + RECORDS));
+    store(words + RECORDS, value);
 }
 
 fn share_rest(value, taken) {
@@ -169,88 +213,109 @@ fn share_rest(value, taken) {
     if STRESS { if !count { exit 1; } }
     if count == 0xffffffff { return 0; }
     store32(value - 8, count - 1);
-    if !load32(value - 4) { return 0; }
     # Only a field with a large number has its bit in the record.
-    taken = taken & load(value);
+    taken = taken & children(value);
     while taken {
-        child = load(value + ctz(taken) * 8 + 8);
+        child = load(value + ctz(taken) * 8);
         if child >> 60 { hold_number(child); } else { hold(child); }
         taken = taken & (taken - 1);
     }
 }
 
 # Give back a value that nothing refers to, with its children. A parent goes
-# before its last child. While other children go, it holds a link to its own
-# parent in place of the count, and its length or field mask says which
-# children are left. The lowest bit of a link is set if it leads to a record.
+# before its last child. While other children go, its length or field mask says
+# which are left. A link to its own parent replaces the count of a list, or in a
+# record the child. The lowest bit of a link is set if it leads to a record, and
+# the bits above an address say which field has the next link.
 cold fn release(value) {
     kind = load32(value - 4);
-    if !kind { return discard(value); }
-    if kind > 2 { return release_numbers(value); }
-    left = load(value);
+    if kind != LIST && kind >> 30 != 1 { return release_other(value, kind); }
     link = 0;
     while 1 {
-        while left {
-            if kind == 1 {
-                child = load(value + left * 8);
+        kind = load32(value - 4);
+        if kind == LIST { left = load(value); } else { left = kind & FIELDS; }
+        while 1 {
+            if !left {
+                discard_kind(value, kind);
+                if !link { return 0; }
+                value = link & 0xfffffffffffe;
+                if link & 1 { link = load(value + (link >> 48) * 8); }
+                else {
+                    link = load(value - 8);
+                    store32(value - 4, LIST);
+                }
+                break;
+            }
+            if kind == LIST {
+                at = value + left * 8;
                 left = left - 1;
             } else {
-                child = load(value + ctz(left) * 8 + 8);
+                at = value + ctz(left) * 8;
                 left = left & (left - 1);
             }
+            child = load(at);
             # A large number has a tag, and an error is negative.
             if child - 1 >= NUMBER - 1 {
                 if child { drop_number(child); }
                 continue;
             }
-            word = load(child - 8);
-            if word == 1 {
-                # Do what `discard` does without a call.
-                size = load(child - 16);
-                if STRESS { size = PAGE; }
-                if size > SMALL_MAX {
-                    discard_large(child);
-                    continue;
+            size = load32(child - 8);
+            if size != 1 {
+                if STRESS { if !size { exit 1; } }
+                # A constant or a literal lives until exit.
+                if size != 0xffffffff { store32(child - 8, size - 1); }
+                continue;
+            }
+            size = load32(child - 4);
+            if !(size & (WIDE | FIELDS)) {
+                # It has no children. Do what `discard` does without a call.
+                if size { size = (size >> 24) * 8 + RECORDS - SLOTS - 512; }
+                else {
+                    size = load(child - 16);
+                    if size > SMALL_MAX {
+                        discard_large(child);
+                        continue;
+                    }
                 }
                 size = heap + size;
                 store(child - 8, load(size + SLOTS));
                 store(size + SLOTS, child);
                 continue;
             }
-            # A constant or a literal lives until exit.
-            if word == -1 { continue; }
-            count = load32(child - 8);
-            if count != 1 {
-                if STRESS { if !count { exit 1; } }
-                store32(child - 8, count - 1);
+            if size != LIST && size >> 30 != 1 {
+                release_other(child, size);
                 continue;
             }
-            word = load32(child - 4);
-            if word > 2 {
-                release_numbers(child);
-                continue;
-            }
-            if left {
+            if !left { discard_kind(value, kind); }
+            else if kind == LIST {
                 store(value, left);
                 store(value - 8, link);
-                link = value + kind - 1;
-            } else { discard(value); }
+                link = value;
+            } else {
+                store32(value - 4, kind & ~FIELDS | left);
+                store(at, link);
+                link = value + ((at - value) << 45) + 1;
+            }
             value = child;
-            kind = word;
-            left = load(value);
+            break;
         }
-        discard(value);
-        if !link { return 0; }
-        kind = (link & 1) + 1;
-        value = link & -2;
-        link = load(value - 8);
-        left = load(value);
     }
 }
 
-fn release_numbers(list) {
-    count_numbers(list, 0, load(list), 0);
-    discard(list);
+# Give back a value that isn't a list of pointers or a record with a mask.
+fn release_other(value, kind) {
+    if !kind { return discard(value); }
+    if kind < WIDE {
+        count_numbers(value, 0, load(value), 0);
+        return discard(value);
+    }
+    left = children(value);
+    while left {
+        child = load(value + ctz(left) * 8);
+        if child >> 60 { drop_number(child); } else { drop(child); }
+        left = left & (left - 1);
+    }
+    discard_kind(value, kind);
 }
 
 # Take a reference to the items from `start` to `end`, or give one back. The list
@@ -291,11 +356,7 @@ fn count_numbers(list, start, end, change) {
 
 # Note that a new record or a list has a large number.
 fn mark_field(record, none, field) {
-    if !load32(record - 4) {
-        store32(record - 4, RECORD >> 32);
-        store(record, 0);
-    }
-    store(record, load(record) | (1 << field));
+    keep(record, children(record) | (1 << field));
     return record;
 }
 
@@ -312,43 +373,32 @@ fn drop_item(item, mode) {
     if mode == 2 { return drop_number(item); }
 }
 
-# Make a constant and everything in it live until exit, like a literal. Values
-# still to look into are linked in place of their counts, below the kind.
+# Make a constant and everything in it live until exit, like a literal. The last
+# child needs no call, so a long chain takes no stack.
 fn pin(value) {
-    link = pin_later(value, 0);
-    while link {
-        value = link;
-        word = load(value - 8);
-        store(value - 8, -1);
-        link = (word << 2) >> 2;
-        left = load(value);
-        if word >> 62 == 1 {
-            while left {
-                link = pin_later(load(value + left * 8), link);
+    while !slt(value, 1) {
+        if value >> 60 { return pin_number(value); }
+        if load32(value - 8) == 0xffffffff { return 0; }
+        store32(value - 8, 0xffffffff);
+        kind = load32(value - 4);
+        left = 0;
+        if kind >= RECORD { left = children(value); }
+        else if kind == LIST { left = load(value); }
+        else if kind { count_numbers(value, 0, load(value), 2); }
+        next = 0;
+        while left {
+            pin(next);
+            if kind == LIST {
+                next = load(value + left * 8);
                 left = left - 1;
-            }
-        } else {
-            while left {
-                link = pin_later(load(value + ctz(left) * 8 + 8), link);
+            } else {
+                next = load(value + ctz(left) * 8);
                 left = left & (left - 1);
             }
         }
-    }
-}
-
-fn pin_later(value, link) {
-    if value >> 60 { pin_number(value); }
-    if slt(value, 1) | (value >> 60) { return link; }
-    word = load(value - 8);
-    # It has no more counts or is already linked.
-    if word >> 62 { return link; }
-    if (word >> 32) - 1 > 1 {
-        count_numbers(value, 0, load(value), 2);
         store(value - 8, -1);
-        return link;
+        value = next;
     }
-    store(value - 8, link | ((word >> 32) << 62));
-    return value;
 }
 
 fn demand(index) {

@@ -60,7 +60,7 @@ mod update;
 use flow::{Loop, Miss};
 use link::Start;
 use memory::Dead;
-pub(super) use memory::{COUNT, SIZE};
+pub(super) use memory::{COUNT, KIND, RECORD_WORDS, SIZE};
 pub(super) use primitives::table;
 use select::Slow;
 pub(super) use select::{Insts, integer_routine};
