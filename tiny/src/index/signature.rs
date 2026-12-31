@@ -1244,7 +1244,7 @@ impl<'a> Index<'a> {
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let returns = i == args.len();
             let id = super::named_function(tree, &batch.functions, self.source, id);
-            self.fallible = !self.errors.is_empty();
+            self.fallible = false;
             self.signatures[start + i] = match tree[id] {
                 ast::Type::Record {
                     fields, open: true, ..
@@ -1261,6 +1261,9 @@ impl<'a> Index<'a> {
                 _ => self.atom(tree, id, vars)?,
             };
             if self.fallible {
+                def.patterns |= super::NESTED_SET;
+            }
+            if self.fallible || !self.errors.is_empty() {
                 self.record_errors(tree, id, start + i);
             }
             given = if returns { given } else { vars.len() };

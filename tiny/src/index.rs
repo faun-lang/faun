@@ -437,6 +437,8 @@ const NEEDS_CALLER: u8 = 8;
 const ENDS: u8 = 16;
 /// The caller decides more than what the type variables of the parameters are.
 const OPEN: u8 = 32;
+/// A tag set can be nested too deeply to have a slot of its own.
+const NESTED_SET: u8 = 64;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -469,7 +471,7 @@ impl Def {
     }
     /// Tag sets are erased by the time the code generator checks a call.
     pub(crate) const fn needs_inference(self) -> bool {
-        self.needs_caller() || self.fails() || self.ends()
+        self.needs_caller() || self.patterns & (FAILS | ENDS | NESTED_SET) != 0
     }
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
