@@ -210,9 +210,13 @@ impl<'a> Prelude<'a> {
 
     /// Add what `import faun {name: local}` names, if it is a type or a
     /// constructor. With `open`, a type's constructors come with it.
-    pub(crate) fn import(&mut self, from: &Index<'a>, name: &str, local: &'a str, open: bool) {
+    pub(crate) fn import(&mut self, from: &Index<'a>, name: &'a str, local: &'a str, open: bool) {
         if name == standard::ty::HOST {
             self.host = Some(local);
+            return;
+        }
+        if matches!(name, standard::ty::CONS | standard::ty::NIL) {
+            self.constructors.push((local, crate::check::LIST, name));
             return;
         }
         let ty = from.scalar(name);
@@ -611,9 +615,9 @@ fn head(tokens: &[Token], source: &str, guard: bool) -> Option<Def> {
             }
             Star | Colon if depth > 1 => (),
             TypeIdent if depth > 0 => {
-                use crate::standard::ty::{ERROR, FALSE, OK, SUCC, TRUE};
+                use crate::standard::ty::{CONS, ERROR, FALSE, NIL, OK, SUCC, TRUE};
                 d.patterns |= match token.text(source) {
-                    TRUE | FALSE | OK | ERROR | SUCC => MATCHED,
+                    TRUE | FALSE | OK | ERROR | SUCC | CONS | NIL => MATCHED,
                     _ => CASES,
                 };
             }
@@ -2261,11 +2265,14 @@ impl<'a> Index<'a> {
 
 /// Whether a pattern without nested ones can fail to match.
 fn tests(pattern: Pattern, source: &str) -> bool {
-    use crate::standard::ty::{ERROR, FALSE, OK, SUCC, TRUE};
+    use crate::standard::ty::{CONS, ERROR, FALSE, NIL, OK, SUCC, TRUE};
     match pattern {
         Pattern::As { .. } | Pattern::List { .. } | Pattern::Number { .. } => true,
         Pattern::Constructor { name, .. } => {
-            matches!(name.text(source), TRUE | FALSE | OK | ERROR | SUCC)
+            matches!(
+                name.text(source),
+                TRUE | FALSE | OK | ERROR | SUCC | CONS | NIL
+            )
         }
         _ => false,
     }

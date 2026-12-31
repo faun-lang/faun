@@ -1,0 +1,22 @@
+import faun {Cons, Nil}
+
+sum : List(Nat) -> Nat
+sum([]) -> 0
+sum(Cons(x, xs)) -> x + sum(xs)
+
+starts : List(Nat) -> Str
+starts(Nil) -> "none"
+starts(Cons(1, Nil)) -> "only"
+starts(Cons(1, _)) -> "one"
+starts([_, *]) -> "other"
+
+ends : List(Nat) -> Bool
+ends([*([1, *_, 2])]) -> True
+ends(_) -> False
+
+main!(host) -> (
+  host.println!("${sum([1, 2, 3])}")
+  host.println!("${starts([])} ${starts([1])} ${starts([1, 2])} ${starts([2, 3])}")
+  host.println!("${ends([1])} ${ends([1, 2])} ${ends([1, 0, 2])}")
+  host.exit!(0)
+)

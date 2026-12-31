@@ -677,7 +677,7 @@ impl<'a> Front<'a, '_> {
             TypeIdent => self.constructed((v, t), failed),
             Wild | Number | Char | Minus => self.numbered((v, t), failed),
             StrStart | EqEq => self.same((v, t), failed),
-            LBracket => self.elements((v, t), failed),
+            LBracket => self.elements((v, t), failed, Some(RBracket)),
             _ => None,
         }
     }
@@ -989,6 +989,14 @@ impl<'a> Front<'a, '_> {
         found
     }
 
+    fn imported_pattern(&self, name: &str) -> Option<&'a str> {
+        let imported = &self.frame.file.prelude.constructors;
+        imported
+            .iter()
+            .find(|c| c.0 == name && c.1 == crate::check::LIST)
+            .map(|c| c.2)
+    }
+
     fn constructed(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
         let start = self.frame.at;
         let name = self.take(TypeIdent)?;
@@ -1004,6 +1012,9 @@ impl<'a> Front<'a, '_> {
                 return self.successor(v, failed);
             }
             _ => {}
+        }
+        if let Some(tag) = self.imported_pattern(name) {
+            return self.elements((v, t), failed, (tag == ty::CONS).then_some(RParen));
         }
         let words = [ty::STR, ty::U8, ty::U16, ty::U32, ty::U64, ty::F64];
         if self.frame.file.in_library() && words.contains(&name) {
@@ -1280,7 +1291,7 @@ impl<'a> Front<'a, '_> {
         None
     }
 
-    fn elements(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
+    fn elements(&mut self, (v, t): Value, failed: &mut Failed, close: Option<Kind>) -> Option<Pat> {
         let mut t = self.types.root(t);
         if variable(t) || self.types.empty(t) {
             t = self.types.common(t, NATS)?;
@@ -1289,12 +1300,31 @@ impl<'a> Front<'a, '_> {
             return self.types.fail("expected a list");
         }
         let list = self.materialize((v, t));
-        self.items_of(list, failed)
+        // `Nil` is `[]`, and `Cons(x, xs)` has one item before its rest.
+        let counts = if close == Some(RBracket) {
+            self.eat(LBracket)?;
+            self.count()?
+        } else if close.is_some() {
+            self.eat(CallParen)?;
+            (1, Some(0))
+        } else {
+            (0, None)
+        };
+        let pat = self.items_of(list, counts, close == Some(RBracket), failed)?;
+        if let Some(close) = close {
+            self.eat(Comma);
+            self.eat(close)?;
+        }
+        Some(pat)
     }
 
-    fn items_of(&mut self, list: Value, failed: &mut Failed) -> Option<Pat> {
-        self.eat(LBracket)?;
-        let (before, after) = self.count()?;
+    fn items_of(
+        &mut self,
+        list: Value,
+        (before, after): (usize, Option<usize>),
+        bracket: bool,
+        failed: &mut Failed,
+    ) -> Option<Pat> {
         let size = self.bound(list.0);
         let n = before + after.unwrap_or(0);
         if after.is_none() || n > 0 {
@@ -1315,12 +1345,15 @@ impl<'a> Front<'a, '_> {
         }
         let pat = if let Some(after) = after {
             self.separator(before)?;
+            if bracket {
+                self.eat(Star)?;
+            } else if matches!(self.kind(), Comma | RParen) {
+                return None;
+            }
             self.ending(list, size, (before, after), failed)?
         } else {
             Pat::Case(0, 2, vec![])
         };
-        self.eat(Comma);
-        self.eat(RBracket)?;
         Some(
             items
                 .into_iter()
@@ -1337,7 +1370,6 @@ impl<'a> Front<'a, '_> {
         (before, after): (usize, usize),
         failed: &mut Failed,
     ) -> Option<Pat> {
-        self.eat(Star)?;
         if let Some(name) = self.take(Ident) {
             self.rests.push(Rest {
                 name,
@@ -1346,6 +1378,13 @@ impl<'a> Front<'a, '_> {
                 before,
                 after,
             });
+        } else if !matches!(self.kind(), Comma | RBracket | Wild) && after == 0 {
+            let (mut xs, t) = list;
+            if before > 0 {
+                let start = self.ssa.int(before.try_into().ok()?);
+                xs = self.ssa.suffix(xs, start, t);
+            }
+            return self.alternatives((xs, t), failed);
         } else {
             self.eat(Wild);
         }
