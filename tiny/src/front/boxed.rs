@@ -1569,6 +1569,18 @@ impl Front<'_, '_> {
 
     fn ok_or(&mut self, (v, t): Value, next: u16) -> Option<Value> {
         let payload = self.payload(t)?;
+        if self.initializing() {
+            let test = self.succeeds(v, true);
+            let yes = self.ssa.start();
+            let known = self.known.len();
+            let value = self.success((v, t))?;
+            self.known.truncate(known);
+            let no = self.ssa.start();
+            let alt = self.conditional(|f| Some((f.typed(payload, next)?, payload)))?;
+            self.end_args()?;
+            self.known.truncate(known);
+            return self.join(test, (yes, value), (no, alt));
+        }
         let alt = self.typed(payload, next)?;
         self.end_args()?;
         let test = self.succeeds(v, true);

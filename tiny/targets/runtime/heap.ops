@@ -354,6 +354,11 @@ fn pin_later(value, link) {
     return value;
 }
 
+fn demand(index) {
+    while index >= load(heap + CONSTANTS) {}
+    return load(heap + GLOBALS + index * 8);
+}
+
 fn freeze(result) {
     index = load(heap + CONSTANTS);
     store(heap + GLOBALS + index * 8, result);

@@ -243,7 +243,9 @@ impl Builder {
         let value = self.value(ty);
         let lasts = match inst {
             Inst::Literal(..) => ty <= LAST || ty >= LISTS,
-            Inst::Global(_) => ty >= LISTS || ty <= LAST && Repr::of(ty).counted(),
+            Inst::Global(_) | Inst::Host(Host::Demand, _) => {
+                ty >= LISTS || ty <= LAST && Repr::of(ty).counted()
+            }
             _ => false,
         };
         if lasts {

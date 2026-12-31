@@ -590,7 +590,22 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn branch(&mut self, limit: u16) -> Option<Value> {
-        self.expression(limit, false)
+        self.conditional(|f| f.expression(limit, false))
+    }
+
+    /// An initializer can mention its own value on a path that needn't run.
+    pub(super) fn conditional(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Option<Value>,
+    ) -> Option<Value> {
+        let old = std::mem::replace(&mut self.frame.conditional, true);
+        let value = read(self);
+        self.frame.conditional = old;
+        value
+    }
+
+    pub(super) fn initializing(&self) -> bool {
+        self.resolution == Resolution::Initializer || self.ssa.ssa().constant
     }
 
     /// The condition of a clause, which can't have effects.
@@ -712,7 +727,16 @@ impl<'a> Front<'a, '_> {
     fn global(&mut self, def: DefId) -> Option<(Arg, Val)> {
         let (id, t) = self.instance(def, &mut [])?;
         if self.instances[id].state == STARTED {
-            return self.types.fail("recursive constant");
+            if self.ssa.ssa().constant && !self.frame.conditional && !self.attempts.skipped {
+                return self.types.fail("recursive constant");
+            }
+            let ty = self.types.root(t);
+            self.types.field(ty, true)?;
+            // A function called during startup may also run after this constant
+            // is ready. Only a read that actually runs can block initialization.
+            let slot = self.ssa.int(0);
+            self.demands.push((self.frame.id, slot, id));
+            return Some((Arg::Data(ty), self.ssa.host(Host::Demand, &[slot], ty)));
         }
         if self.instances[id].state == 0 {
             let prior = self.resolution;

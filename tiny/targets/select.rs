@@ -79,6 +79,7 @@ impl Code {
             Inst::Effect(..) | Inst::ReleaseRest(..) | Inst::TakeField(..) | Inst::TakeItem(..) => {
                 self.references(&code[..index], value, inst);
             }
+            Inst::Host(Host::Demand, _) if home == Loc::None => (),
             Inst::Host(op, args) => {
                 self.host_call(op, value, f.args(args), f.constants(code[index]));
             }

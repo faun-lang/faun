@@ -1,0 +1,21 @@
+first = [4, 5].get(0).ok_or(first)
+second = if first == 4 then 9 else second
+third = choose(3)
+
+choose(n) -> if n == 3 then second + 1 else third
+
+items = pick(True)
+pick(initial) -> if initial then [first, third] else items
+
+last = ignore(3)
+ignore(n) -> (
+  _ = last
+  n
+)
+
+main!(host) -> (
+  host.println!("${first} ${second} ${third} ${choose(1)}")
+  host.println!("${items} ${pick(False).set(0, 3)} ${items}")
+  host.println!("${last}")
+  host.exit!(0)
+)

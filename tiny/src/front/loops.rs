@@ -662,6 +662,21 @@ impl<'a> Front<'a, '_> {
             return self.found_item((v, t), at, bound, op);
         }
         self.expect_method(ty::RESULT, OkOr)?;
+        if self.initializing() {
+            let missing = self.ssa.binary(Bin::Ge, at, bound, BOOL);
+            let yes = self.ssa.start();
+            let known = self.known.len();
+            let (alt, ty) = self.conditional(|f| f.replacement(t, next))?;
+            self.known.truncate(known);
+            let no = self.ssa.start();
+            let item = if t == RANGE {
+                at
+            } else {
+                self.read_item(v, at, ty)?
+            };
+            let value = self.ssa.join(missing, (yes, [alt]), (no, [item]), [ty]);
+            return self.loaded((value, ty));
+        }
         let start = self.ssa.ssa().repr.len();
         let (fallback, u) = self.item_value(t, next)?;
         let ty = self.with(t, (fallback, u))?;

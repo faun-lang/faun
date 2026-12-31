@@ -263,8 +263,15 @@ patch position needs to live outside the image.
 
 The checker reads scalar constants at their use sites. The program
 evaluates reachable computed constants once at startup and saves each
-result in a stack slot. The checker rejects dependencies it cannot
-order. Numeric list literals can live in the executable. An update
+result in a slot. An unconditional cycle of reads between constants is
+an error. A branch or a function that computes a constant can mention
+it again. The checker uses its result type immediately. Once it knows
+the order of initialization it fills in the slot for that read. If the
+read runs before the slot is ready, the program hangs. In
+[`first`](tests/programs/constants/guarded.fn) only a failed lookup
+would read the slot early.
+
+Numeric list literals can live in the executable. An update
 copies a list from either source before the first write.
 
 The direct path supports named functions and callbacks, pure signatures with

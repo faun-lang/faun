@@ -1,0 +1,9 @@
+# error: recursive constant at main.fn:2:10
+x : Bool
+x = if x then True else False
+main!(host) -> host.exit!(0)
+
+# error: expected Nat at main.fn:2:32
+x : Nat
+x = [4, 5].get(0).ok_or(x + "s")
+main!(host) -> host.exit!(0)

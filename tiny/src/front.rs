@@ -151,6 +151,7 @@ struct Frame<'a> {
     outer: usize, // end of locals a lambda cannot rebind
     /// Whether the current pattern has to match every value.
     certain: bool,
+    conditional: bool,
     split_tuples: bool,
     inline: Option<faun_syntax::ast::Arrow>, // the innermost callback
     pending: bool,                           // a callee still has unresolved dependencies
@@ -174,6 +175,7 @@ impl<'a> Frame<'a> {
             effect: false,
             running: false,
             certain: false,
+            conditional: false,
             inline: None,
             pending: false,
             split_tuples: false,
@@ -238,6 +240,8 @@ struct Front<'a, 's> {
     instances: Vec<Instance>,
     depth: usize,
     constants: u16,
+    /// A reader, its slot argument and the initializer that will decide the slot.
+    demands: Vec<(usize, Val, usize)>,
     /// The type of the value that the parser reads, if it is a part of another one.
     held: Option<Ty>,
     /// The functions being read, outermost first, and how many of them were before the
@@ -387,6 +391,7 @@ impl<'a, 's> Front<'a, 's> {
             instances: Vec::with_capacity(n),
             depth: 0,
             constants: 0,
+            demands: vec![],
             held: None,
             active: vec![],
             outside: 0,
@@ -534,6 +539,10 @@ impl<'a, 's> Front<'a, 's> {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
                 self.functions.add(id, ssa);
             }
+        }
+        for &(reader, arg, id) in &self.demands {
+            let slot = self.instances[id].state & !STARTED;
+            self.functions.set_slot(reader, arg, slot)?;
         }
         self.functions.finish(self.emitter.take()?, &self.types);
         self.unused()

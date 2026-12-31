@@ -233,6 +233,16 @@ impl Functions {
         }
     }
 
+    /// Fill in the argument of a recursive read once all dependencies have slots.
+    pub(crate) fn set_slot(&mut self, reader: usize, argument: Val, slot: u16) -> Option<()> {
+        let body = wide(self.table.get(reader)?.body);
+        let range = self.all.start(body)[2]..self.all.ends.get(body)?[2];
+        let code = &mut self.all.all.code[range];
+        let (_, value) = code.iter_mut().find(|(v, _)| *v == argument)?;
+        *value = Inst::Num(i64::from(slot.checked_sub(1)?));
+        Some(())
+    }
+
     /// Pass on every function that a constant or `main!` still calls.
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter, types: &crate::check::Types) {
         let first_worker = self.table.len();

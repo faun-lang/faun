@@ -719,7 +719,7 @@ impl Program {
                     return true;
                 }
             }
-            Inst::Global(_) | Inst::Literal(..) | Inst::Num(_) => (),
+            Inst::Global(_) | Inst::Host(Host::Demand, _) | Inst::Literal(..) | Inst::Num(_) => (),
             _ => return false,
         }
         self.edits.pop();
@@ -749,6 +749,7 @@ impl Program {
             Inst::Field(..)
                 | Inst::Read(..)
                 | Inst::Global(_)
+                | Inst::Host(Host::Demand, _)
                 | Inst::Literal(..)
                 | Inst::Num(_)
                 | Inst::Binary(..)
