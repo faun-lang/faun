@@ -1011,7 +1011,13 @@ impl<'a> Index<'a> {
         }));
     }
 
-    fn record_errors(&mut self, tree: &Tree, id: TypeId, at: usize) {
+    /// The layout records errors directly in a result. A set deeper in the
+    /// type still needs inference to check the methods of its payloads.
+    fn signature_errors(&mut self, tree: &Tree, id: TypeId, at: usize, def: &mut Def) {
+        def.patterns |= u8::from(self.fallible) * super::NESTED_SET;
+        if !self.fallible && self.errors.is_empty() {
+            return;
+        }
         let set = self.errors_in(tree, id, false);
         self.outcomes.extend(set.map(|set| (narrow(at), set)));
         if let ast::Type::Named { arguments, .. } = tree[id]
@@ -1260,12 +1266,7 @@ impl<'a> Index<'a> {
                 }
                 _ => self.atom(tree, id, vars)?,
             };
-            if self.fallible {
-                def.patterns |= super::NESTED_SET;
-            }
-            if self.fallible || !self.errors.is_empty() {
-                self.record_errors(tree, id, start + i);
-            }
+            self.signature_errors(tree, id, start + i, def);
             given = if returns { given } else { vars.len() };
         }
         let types = &self.signatures[start..=start + args.len()];

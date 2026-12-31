@@ -230,10 +230,7 @@ impl<'a> Infer<'a> {
             let owner = self.body.names.iter().find(|n| n.0 == of)?.1;
             // A bound whose first parameter is the owner is called on a value.
             if let Some(ty) = self.bound(&self.body.bounds, owner, name) {
-                if let Term::Apply(Head::Function, args) = self.terms.get(ty)
-                    && let [first, _, ..] = self.terms[args]
-                    && self.terms.same(first, owner)
-                {
+                if self.terms.method(owner, ty).is_some() {
                     self.fail(format!("call `{name}` on a value of type `{of}`"));
                 }
                 return Some(ty);

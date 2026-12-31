@@ -637,15 +637,9 @@ impl<'a> Projection<'_, 'a> {
             else {
                 continue;
             };
-            let Some((&output, args)) = terms.args(ty).split_last() else {
+            let Some((arity, output)) = terms.method(owner, ty) else {
                 continue;
             };
-            if args
-                .first()
-                .is_none_or(|&a| terms.find(a) != terms.find(owner))
-            {
-                continue;
-            }
             let mut shared = false;
             terms.variables(output, &mut |v, _, _| shared |= needed.contains(&v));
             if !shared {
@@ -655,7 +649,7 @@ impl<'a> Projection<'_, 'a> {
             self.members.push(super::Member {
                 variable,
                 name: name.to_owned(),
-                arity: args.len(),
+                arity,
                 result,
             });
         }

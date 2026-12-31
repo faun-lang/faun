@@ -434,7 +434,7 @@ impl<'a> Infer<'a> {
         }
     }
 
-    fn is_result(&self, id: u32) -> bool {
+    pub(super) fn is_result(&self, id: u32) -> bool {
         let ty = &self.types[crate::wide(id)];
         ty.file.is_none() && ty.name == ty::RESULT
     }

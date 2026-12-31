@@ -163,6 +163,17 @@ impl<'a> Package<'a> {
         library
     }
 
+    /// An inferred Result can include the tags of a set that no written
+    /// Result names. Give the two the same layout when indexing again.
+    #[cold]
+    fn error_names(files: &[Index<'_>]) -> FxHashSet<String> {
+        files
+            .iter()
+            .flat_map(|file| file.error_sets.iter().flatten())
+            .map(|t| crate::index::written_name(t.0).to_owned())
+            .collect()
+    }
+
     fn build<E: Emitter>(
         &self,
         begin: &impl Fn() -> E,
@@ -175,32 +186,18 @@ impl<'a> Package<'a> {
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
         if self.resources || own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
-            signatures = self.infer(own, |files| {
-                infer::signatures(
-                    files,
-                    if self.resources {
-                        infer::Mode::Files
-                    } else {
-                        infer::Mode::Needed
-                    },
-                )
-            })?;
+            let mode = if self.resources {
+                infer::Mode::Files
+            } else {
+                infer::Mode::Needed
+            };
+            signatures = self.infer(own, |files| infer::signatures(files, mode))?;
             sign(&mut files, first, &signatures);
         }
         let mut emitter = begin();
         let (result, retry) = check(&files, &mut emitter);
         if result.is_err() && self.sets && errors.is_none() {
-            // An inferred Result can include the tags of a set that no written
-            // Result names. Give the two the same layout when indexing again.
-            let errors = errors.get_or_insert_default();
-            for file in &files[first..] {
-                errors.extend(
-                    file.error_sets
-                        .iter()
-                        .flatten()
-                        .map(|t| crate::index::written_name(t.0).to_owned()),
-                );
-            }
+            *errors = Some(Self::error_names(&files[first..]));
         }
         let missing = result.is_err() && self.fields() != self.library;
         if missing || !self.mixed(&files[first..], &retry)? && !retry.errors {

@@ -281,8 +281,8 @@ struct Infer<'a> {
     origins: Vec<Origin>,
     origin: u32,
     body: Body<'a>,
-    /// Once the front end omits unused error fields it can no longer
-    /// detect two incompatible payloads for a tag.
+    /// Conflicts that specializing a call can hide, such as two types of
+    /// one generic method or two payloads of an error whose fields are erased.
     conflict: Option<Error>,
 }
 
@@ -1015,13 +1015,16 @@ impl<'a> Infer<'a> {
         if !self.body.constraints.is_empty() {
             return;
         }
-        let Some((&result, parameters)) = self.terms.args(ty).split_last() else {
+        let Term::Apply(Head::Function, parts) = self.terms.get(ty) else {
+            return;
+        };
+        let Some((&result, parameters)) = self.terms[parts].split_last() else {
             return;
         };
         let Term::Apply(Head::Named(id), parts) = self.terms.get(result) else {
             return;
         };
-        if self.types[wide(id)].name == standard::ty::RESULT
+        if self.is_result(id)
             && let &[_, error] = &self.terms[parts]
             && let Term::Tags(_, mut rest, _) = self.terms.get(error)
         {
@@ -1041,16 +1044,9 @@ impl<'a> Infer<'a> {
         }
     }
 
-    fn agree(&mut self, def: usize) {
-        let uses = self.defs[def].uses.take();
-        let main = self.defs[def].name == "main!";
-        let unused = !main && !self.used.contains(&self.defs[def].group);
-        // The uses of the others in a recursion decide.
-        if uses.is_none() && !unused && !main {
-            return;
-        }
+    fn choices(&mut self, uses: Vec<(T, T)>) -> FxHashMap<T, Choice> {
         let mut found = FxHashMap::default();
-        for (variable, t) in uses.unwrap_or_default() {
+        for (variable, t) in uses {
             // A caller's type parameter belongs to its own signature. Its
             // bounds cannot be looked up in the function being called.
             if matches!(self.terms.get(t), Term::Apply(Head::Rigid(_), _)) {
@@ -1067,6 +1063,18 @@ impl<'a> Infer<'a> {
                 }
             }
         }
+        found
+    }
+
+    fn agree(&mut self, def: usize) {
+        let uses = self.defs[def].uses.take();
+        let main = self.defs[def].name == "main!";
+        let unused = !main && !self.used.contains(&self.defs[def].group);
+        // The uses of the others in a recursion decide.
+        if uses.is_none() && !unused && !main {
+            return;
+        }
+        let mut found = self.choices(uses.unwrap_or_default());
         let scheme = &self.defs[def].scheme;
         let constraints = scheme.constraints.iter().flat_map(|c| c.types());
         for t in constraints.chain([scheme.ty]) {

@@ -240,6 +240,16 @@ impl<'a> Terms<'a> {
         }
     }
 
+    /// A method on a value takes its owner as the first parameter.
+    pub(super) fn method(&self, owner: T, ty: T) -> Option<(usize, T)> {
+        let Term::Apply(Head::Function, parts) = self.get(ty) else {
+            return None;
+        };
+        let (&result, args) = self[parts].split_last()?;
+        self.same(*args.first()?, owner)
+            .then_some((args.len(), result))
+    }
+
     /// Visit each variable once for each place it has in the type.
     pub(super) fn variables(&self, t: T, visit: &mut impl FnMut(T, u32, Kind)) {
         self.visit(t, |v, term| match term {
