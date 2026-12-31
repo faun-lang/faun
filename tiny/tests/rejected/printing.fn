@@ -1,0 +1,27 @@
+# error: this type has no inspect method
+Blob : [Small, Large(Nat)]
+main!(h) -> (
+  h.println!("${[Small]}")
+  h.exit!(0)
+)
+
+# error: the type has no member inspect at main.fn:2:12
+Blob : [Small, Large(Nat)]
+show(x) -> "${Large(x)}"
+main!(h) -> h.exit!(0)
+
+# error: the operation needs a constraint on the type variable at main.fn:2:12
+show : a -> Str
+show(x) -> "${x}"
+main!(h) -> h.exit!(0)
+
+# error: Str is a type at main.fn:1:12
+show(n) -> Str(n)
+main!(h) -> h.exit!(0)
+
+# error: this type has no inspect method at main.fn:3:29
+Blob : [Small, Large(Nat)]
+main!(h) -> (
+  h.println!(Small.inspect())
+  h.exit!(0)
+)

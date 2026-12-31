@@ -640,7 +640,7 @@ impl<'a> Infer<'a> {
             ExprKind::String(parts) => {
                 for part in &tree[parts] {
                     if let ast::StringPart::Interpolation(value) = *part {
-                        self.expr(value);
+                        self.printable(value);
                     }
                 }
                 self.library(ty::STR, &[])
@@ -822,17 +822,21 @@ impl<'a> Infer<'a> {
         result
     }
 
+    fn printable(&mut self, value: ExprId) -> T {
+        let t = self.expr(value);
+        let shown = self.method_of(t, "inspect", &[t]);
+        let text = self.library(ty::STR, &[]);
+        self.equate(shown, text);
+        t
+    }
+
     fn call(&mut self, function: ExprId, args: Run<ExprId>) -> T {
         let (tree, source) = (self.body.tree, self.body.source);
         if let ExprKind::Name(name) = tree[function].kind
             && let [value] = tree[args]
             && name.text(source) == "dbg"
         {
-            let t = self.expr(value);
-            let shown = self.method_of(t, "inspect", &[t]);
-            let text = self.library(ty::STR, &[]);
-            self.equate(shown, text);
-            return t;
+            return self.printable(value);
         }
         if let Some(name) = self.tag_name(function) {
             let args = self.exprs(args);

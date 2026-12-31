@@ -181,6 +181,10 @@ impl<'a> Infer<'a> {
             ty::OK | ty::ERROR => ty::RESULT,
             ty::TRUE | ty::FALSE => ty::BOOL,
             "Lt" | "Eq" | "Gt" => ORDER,
+            _ if standard::PRELUDE.contains(&name) && standard::declaration(name).is_some() => {
+                self.fail(format!("{name} is a type"));
+                return None;
+            }
             _ => return None,
         })
     }

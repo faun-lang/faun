@@ -33,9 +33,7 @@ impl<'a> Front<'a, '_> {
         let own = if let Some(own) = self.own(t, Derived::Inspect) {
             own
         } else if self.composite(t) {
-            let empty = self.ssa.literal([], TEXT);
-            let args = [v, (empty, TEXT)];
-            return Some(self.invoke_values(Derived::Inspect.definition()?, &args)?.0);
+            return self.inspect_composite(v, t);
         } else {
             let owner = match self.types.root(t) {
                 TEXT => ty::STR,
@@ -51,6 +49,18 @@ impl<'a> Front<'a, '_> {
         let (text, t) = self.invoke_values(own, &[v])?;
         self.types.unify(t, TEXT)?;
         Some(text)
+    }
+
+    fn inspect_composite(&mut self, v: Value, t: Ty) -> Option<Val> {
+        let template = self.types.template(t);
+        if self.declared_type(template).is_some_and(|m| !m.printable)
+            && !self.home(template)?.in_library()
+        {
+            return self.types.fail("this type has no inspect method");
+        }
+        let empty = self.ssa.literal([], TEXT);
+        let args = [v, (empty, TEXT)];
+        Some(self.invoke_values(Derived::Inspect.definition()?, &args)?.0)
     }
 
     /// `Ok(value)` or `Error(error)`.
