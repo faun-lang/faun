@@ -114,14 +114,15 @@ impl<'a> Body<'a> {
 
     /// Copying a straight-line list update into a chain of them lets
     /// all the updates after the first use the same private list.
-    fn updates(&self) -> bool {
+    fn straight_line(&self, repeated: u32) -> bool {
         self.blocks
             .iter()
             .all(|b| !matches!(b.end, End::Branch(..)))
-            && self
-                .code
-                .iter()
-                .any(|c| matches!(c.1, Inst::Host(Host::Private, _)))
+            && (repeated > 0
+                || self
+                    .code
+                    .iter()
+                    .any(|c| matches!(c.1, Inst::Host(Host::Private, _))))
     }
 
     fn arity(&self) -> usize {
@@ -397,7 +398,9 @@ impl Function {
         let called = fixed || self.recursive;
         let [once, repeated] = self.sites;
         if size <= SMALL
-            || size <= LARGE && !called && (once == 0 || once + repeated == 1 || f.updates())
+            || size <= LARGE
+                && !called
+                && (once == 0 || once + repeated == 1 || f.straight_line(repeated))
         {
             self.state = State::Inline;
             return called;
