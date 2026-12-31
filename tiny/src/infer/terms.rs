@@ -77,6 +77,12 @@ pub(super) enum Term {
     Tags(Row, T, bool),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TagConflict<'a> {
+    Fields(&'a str),
+    Missing,
+}
+
 #[derive(Debug)]
 pub(super) struct Terms<'a> {
     all: Vec<Term>,
@@ -91,8 +97,7 @@ pub(super) struct Terms<'a> {
     pub(super) mismatch: Option<(T, T)>,
     /// A comparison or pattern cannot add labels to a declared result.
     pub(super) testing: bool,
-    /// The tag whose fields failed to unify.
-    pub(super) conflict: Option<&'a str>,
+    pub(super) conflict: Option<TagConflict<'a>>,
 }
 
 impl Index<List> for Terms<'_> {
@@ -376,7 +381,7 @@ impl<'a> Terms<'a> {
                 && self.unify_all(*types, *others).is_none()
             {
                 if matches!(self.get(a), Term::Tags(..)) {
-                    self.conflict = Some(name);
+                    self.conflict = Some(TagConflict::Fields(name));
                 }
                 return None;
             }
@@ -384,6 +389,7 @@ impl<'a> Terms<'a> {
         let (left, right) = (missing(&ours, &theirs), missing(&theirs, &ours));
         let known = |t| self.testing && matches!(self.get(t), Term::Tags(_, _, true));
         if known(a) && !right.is_empty() || known(b) && !left.is_empty() {
+            self.conflict = Some(TagConflict::Missing);
             return None;
         }
         if left.is_empty() && right.is_empty() {

@@ -17,3 +17,17 @@ item(items, n) -> (
 )
 expect item([1], 1) == Error(Other)
 main!(host) -> host.exit!(0)
+
+# error: the types `[Extra(Nat), Other(Nat)]` and `[Lost]` don't match at main.fn:7:11
+failure(n) -> if n == 2 then Error(Other(n)) else Ok(n)
+main!(host) -> (
+  n = host.args!().size()
+  result = if n == 1 then Error(Extra(n)) else failure(n)
+  host.println!(result is (
+    Error(Extra(x)) then "extra ${x}"
+    Error(Lost) then "lost"
+    Error(Other(x)) then "other ${x}"
+    Ok(_) then "ok"
+  ))
+  host.exit!(0)
+)

@@ -1,5 +1,5 @@
 //! The types of patterns, expressions and the lines of a block.
-use super::terms::{Head, Kind, T, Term, Terms};
+use super::terms::{Head, Kind, T, TagConflict, Term, Terms};
 use super::{Constraint, Infer};
 use crate::standard::ty;
 use faun_syntax::ast::{
@@ -116,8 +116,13 @@ impl<'a> Infer<'a> {
         if self.terms.unify(a, b).is_none() {
             let (a, b) = self.terms.mismatch.unwrap_or((a, b));
             let reason = self.mismatch(a, b);
-            if let Some(name) = self.terms.conflict {
-                let message = format!("incompatible fields of `{name}` ({reason})");
+            if let Some(conflict) = self.terms.conflict {
+                let message = match conflict {
+                    TagConflict::Fields(name) => {
+                        format!("incompatible fields of `{name}` ({reason})")
+                    }
+                    TagConflict::Missing => reason,
+                };
                 self.conflict
                     .get_or_insert_with(|| (self.body.file, self.body.at, message.clone()));
                 return self.fail(message);
