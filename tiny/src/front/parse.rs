@@ -610,7 +610,13 @@ impl<'a> Front<'a, '_> {
         } else {
             self.guard(next, &mut failed)?;
         }
-        self.guarded(limit, end, (base, known), &failed)
+        let outer = self.frame.outer;
+        if end == 0 && self.kind() == KwThen {
+            self.frame.outer = base;
+        }
+        let value = self.guarded(limit, end, (base, known), &failed);
+        self.frame.outer = outer;
+        value
     }
 
     /// The branches after a condition.

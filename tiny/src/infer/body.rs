@@ -18,6 +18,8 @@ pub(super) struct Body<'a> {
     pub(super) tree: &'a ast::Tree,
     pub(super) level: u32,
     pub(super) locals: Vec<(&'a str, T)>,
+    /// Earlier locals belong to a different block and cannot be rebound.
+    outer: usize,
     /// What `return` and `?` leave with.
     pub(super) result: T,
     /// Whether a signature gives the result, so that a value can have fewer tags.
@@ -54,6 +56,7 @@ impl<'a> Body<'a> {
             tree,
             level: 1,
             locals: Vec::new(),
+            outer: 0,
             result: Terms::CLOSED,
             signed: false,
             names: Vec::new(),
@@ -360,16 +363,19 @@ impl<'a> Infer<'a> {
     fn returned(&mut self, id: ExprId) {
         let tree = self.body.tree;
         self.body.at = tree[id].span;
+        let outer = self.body.outer;
         let start = self.body.locals.len();
         match tree[id].kind {
             ExprKind::Paren(inner) | ExprKind::Return(inner) => return self.returned(inner),
             ExprKind::If { condition, yes, no } => {
+                self.body.outer = start;
                 self.condition(condition);
                 self.returned(yes);
                 self.body.locals.truncate(start);
                 self.returned(no);
             }
             ExprKind::Match(value, arms) => {
+                self.body.outer = start;
                 let t = self.expr(value);
                 let marks = self.marks();
                 for arm in &tree[arms] {
@@ -394,6 +400,7 @@ impl<'a> Infer<'a> {
                 self.flow(t, self.body.result);
             }
         }
+        self.body.outer = outer;
         self.body.locals.truncate(start);
     }
 
@@ -448,8 +455,18 @@ impl<'a> Infer<'a> {
                 Statement::Value(_) if i + 1 == lines.len() => return Some(line),
                 Statement::Value(value) => _ = self.expr(value),
                 Statement::Binding { pattern, value } => {
+                    let outer = std::mem::replace(&mut self.body.outer, locals);
                     let t = self.stored(value);
+                    self.body.outer = outer;
+                    self.body.locals.truncate(locals);
                     self.pattern(pattern, t);
+                    let (old, new) = self.body.locals.split_at(locals);
+                    if let Some((name, _)) =
+                        new.iter().find(|n| old[..outer].iter().any(|o| o.0 == n.0))
+                    {
+                        self.body.at = self.body.tree[pattern].span();
+                        self.fail(format!("duplicate binding {name}"));
+                    }
                 }
                 Statement::Else {
                     condition,
@@ -639,9 +656,11 @@ impl<'a> Infer<'a> {
 
     fn branches(&mut self, id: ExprId) -> T {
         let tree = self.body.tree;
+        let outer = self.body.outer;
         let start = self.body.locals.len();
         let t = match tree[id].kind {
             ExprKind::If { condition, yes, no } => {
+                self.body.outer = start;
                 self.condition(condition);
                 let yes = self.expr(yes);
                 self.body.locals.truncate(start);
@@ -649,6 +668,7 @@ impl<'a> Infer<'a> {
                 self.join(yes, no)
             }
             ExprKind::Match(value, arms) => {
+                self.body.outer = start;
                 let t = self.expr(value);
                 let marks = self.marks();
                 let mut all = self.terms.nothing();
@@ -668,6 +688,7 @@ impl<'a> Infer<'a> {
             },
             _ => self.fresh(),
         };
+        self.body.outer = outer;
         self.body.locals.truncate(start);
         t
     }
@@ -678,7 +699,9 @@ impl<'a> Infer<'a> {
         let outer = std::mem::replace(&mut self.body.result, result);
         let signed = std::mem::replace(&mut self.body.signed, false);
         let (locals, marks) = (self.body.locals.len(), self.marks());
+        let base = std::mem::replace(&mut self.body.outer, locals);
         read(self);
+        self.body.outer = base;
         self.close(marks);
         self.body.locals.truncate(locals);
         (self.body.result, self.body.signed) = (outer, signed);

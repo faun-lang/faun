@@ -1,0 +1,16 @@
+# error: duplicate binding n at main.fn:2:5
+f(n, b) -> if b then (
+  n = n + 1
+  n
+) else n
+main!(h) -> h.exit!(U8.wrap(f(2, True)))
+
+# error: duplicate binding n at main.fn:3:7
+f(n, b) -> b is (
+  True then (
+    (n, a) = (n + 1, 2)
+    n + a
+  )
+  False then n
+)
+main!(h) -> h.exit!(U8.wrap(f(2, True)))

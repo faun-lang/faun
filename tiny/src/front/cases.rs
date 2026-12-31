@@ -465,7 +465,7 @@ impl<'a> Front<'a, '_> {
             }
             exits.rows.push(pat);
             self.rests()?;
-            self.frame.outer = outer;
+            self.frame.outer = base;
             // The first arm says what the others are.
             let held = self.held;
             if held == Some(FAILED) {
@@ -487,6 +487,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.eat(RParen)?;
+        self.frame.outer = outer;
         self.known.truncate(known);
         self.finish(exits)
     }
