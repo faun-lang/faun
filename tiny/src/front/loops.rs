@@ -228,7 +228,11 @@ impl<'a> Front<'a, '_> {
             return Some((list, t));
         }
         let def = self.library_def(entry)?;
-        self.call(def, Some(v), next)
+        let result = self.call(def, Some(v), next)?;
+        if name == "find" {
+            self.share_errors(v.0, result.0);
+        }
+        Some(result)
     }
 
     pub(super) fn sequence_call(&mut self, (v, t): Value, op: Op, next: u16) -> Option<Value> {
@@ -688,7 +692,17 @@ impl<'a> Front<'a, '_> {
         self.end_args()?;
         let test = self.ssa.binary(Bin::Ge, at, bound, BOOL);
         let val = self.read_unless(test, ((v, t), at), (fallback, ty), start)?;
-        self.loaded((val, ty))
+        self.loaded_or((val, ty), v, fallback)
+    }
+
+    /// An item selected by a lookup can have the errors of either source.
+    fn loaded_or(&mut self, value: Value, list: Val, fallback: Val) -> Option<Value> {
+        if self.width(value.1) == Some(1) {
+            let errors = |v| self.lists.get(&v)?.inner.get();
+            let both = errors(list).zip(errors(fallback)).map(|(a, b)| a | b);
+            self.set_inner(value.0, both);
+        }
+        self.loaded(value)
     }
 
     /// A fallback that reads a constant under construction must run only on a miss.
@@ -705,7 +719,7 @@ impl<'a> Front<'a, '_> {
             self.read_item(v, at, ty)?
         };
         let value = self.ssa.join(missing, (yes, [alt]), (no, [item]), [ty]);
-        self.loaded((value, ty))
+        self.loaded_or((value, ty), v, alt)
     }
 
     /// The item at an index as a result.
@@ -730,7 +744,9 @@ impl<'a> Front<'a, '_> {
         let found = self.succeed(item, FAILED)?;
         let no = self.ssa.start();
         let error = self.known_error(if op == Get { "OutOfBounds" } else { "Empty" });
-        self.join(test, (yes, found), (no, error))
+        let result = self.join(test, (yes, found), (no, error))?;
+        self.share_errors(list.0, result.0);
+        Some(result)
     }
 
     fn compare_item(&mut self, v: Val, ty: Ty, at: Val, bound: Val, next: u16) -> Option<Value> {

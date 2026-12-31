@@ -1,0 +1,14 @@
+# count: 0, 1, 2, 3
+Fault = [Bad, Worse(Nat)]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  xs = List.repeat(Ok(U64.wrap(7)), n - 2)
+  r = n is (
+    1 then Error(List.repeat(Bad, n).get(0).ok_or(Bad))
+    2 then xs.last().ok_or(Ok(U64.wrap(4)))
+    3 then xs.find(|_| True).ok_or(Ok(U64.wrap(6)))
+    _ then xs.get(n).ok_or(Ok(U64.wrap(8)))
+  )
+  "${r}"
+))

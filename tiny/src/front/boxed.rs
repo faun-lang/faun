@@ -331,7 +331,9 @@ impl<'a> Front<'a, '_> {
 
     /// A result with a place for an error that is a value.
     fn halved(&mut self, value: Value) -> Option<Value> {
-        if self.attempts.sure.contains(&value) {
+        if self.attempts.sure.contains(&value)
+            || value.1 != FAILED && self.is_result(value.1) && self.own_errors(value) == Some(0)
+        {
             return self.half(value, true);
         }
         Some(value)
