@@ -1,0 +1,62 @@
+# error: duplicate export Shape at main.fn:1:16
+export {Shape, Shape.*}
+Shape : [Dot]
+main!(h) -> h.exit!(0)
+
+# error: cannot export constructors of Numbers at main.fn:1:9
+export {Numbers.*}
+Numbers = List(Nat)
+main!(h) -> h.exit!(0)
+
+# error: cannot export constructors of Permission at main.fn:2:9
+import lib {Permission}
+export {Permission.*}
+main!(h) -> h.exit!(0)
+# file: lib.fn
+export {Permission}
+Permission : [Read, Write]
+
+# error: invalid import Shape at main.fn:2:15
+import circles {Shape}
+import boxes {Shape}
+main!(h) -> h.exit!(0)
+# file: circles.fn
+export {Shape}
+Shape : [Circle]
+# file: boxes.fn
+export {Shape}
+Shape : [Box]
+
+# error: invalid import Str at main.fn:1:20
+import lib {Label: Str}
+main!(h) -> h.exit!(0)
+# file: lib.fn
+export {Label}
+Label : [Label(Nat)]
+
+# error: invalid import greet at main.fn:1:21
+import lib {greet!: greet}
+main!(h) -> h.exit!(0)
+# file: lib.fn
+export {greet!}
+greet!(h) -> h.println!("Hi")
+
+# error: reserved name dbg at main.fn:1:1
+dbg(x) -> x
+main!(h) -> h.exit!(0)
+
+# error: duplicate package field at main.fn:1:23
+package {faun: "0.1", faun: "0.1"}
+main!(h) -> h.exit!(0)
+
+# error: missing dependency at main.fn:1:17
+package {uses: {absent: "nowhere/absent"}}
+main!(h) -> h.exit!(0)
+
+# error: only one header at the package root is allowed at lib.fn:1:1
+import lib {zero}
+main!(h) -> h.exit!(0)
+# file: lib.fn
+package {}
+export {zero}
+zero = 0

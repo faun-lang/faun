@@ -544,6 +544,12 @@ fn bounds(out: &mut String, files: &[File]) {
         .iter()
         .find(|f| f.module == "prelude")
         .expect("prelude");
+    let names = prelude
+        .imports()
+        .flat_map(|(_, imports)| imports)
+        .map(|n| n.local.text(&prelude.text));
+    let names: Vec<_> = names.collect();
+    writeln!(out, "pub(crate) const PRELUDE: &[&str] = &{names:?};").unwrap();
     out.push_str("pub(crate) const BOUNDS: &[(&str, &[crate::index::Bound<'static>])] = &[");
     for f in files {
         file_bounds(out, f, prelude);

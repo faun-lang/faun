@@ -765,7 +765,7 @@ fn makes_error(before: &[Token], source: &str) -> bool {
         }
 }
 
-fn dependency(path: &str) -> Result<(), &'static str> {
+pub(super) fn dependency(path: &str) -> Result<(), &'static str> {
     let Some((scheme, rest)) = path.split_once("://") else {
         return Ok(());
     };
@@ -995,9 +995,7 @@ impl<'a> Index<'a> {
 
     fn declare_type(&mut self, tokens: &[Token], i: usize, arity: usize) -> Result<(), Diagnostic> {
         let name = tokens[0].text(self.source);
-        if self.declares_type(name)
-            || !self.in_library() && standard::BOUNDS.iter().any(|b| b.0 == name)
-        {
+        if self.declares_type(name) || !self.in_library() && standard::PRELUDE.contains(&name) {
             return Err(self.at(tokens[0].span(), format!("duplicate type {name}")));
         }
         // `Tree(a) : [` or `Age : Nat`. A set has a type of its own unless a
@@ -1602,7 +1600,6 @@ impl<'a> Index<'a> {
                     self.clause_span(tree, cursor, c, None)?;
                     self.obligations = true;
                 }
-                Item::Header(header) => self.header(tree, *header)?,
                 Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a)?,
                 Item::Alias(a) => self.add_alias(tree, *a)?,
                 Item::Data(d) => self.add_data(&mut batch, cursor, *d)?,
@@ -1610,30 +1607,6 @@ impl<'a> Index<'a> {
             }
             types.add(self.source, tree, item);
             continues = false;
-        }
-        Ok(())
-    }
-
-    /// A dependency has a local name. Its URL can name one version.
-    fn header(&self, tree: &ast::Tree, header: ast::HeaderDecl) -> Result<(), Diagnostic> {
-        use ast::HeaderValue::{Packages, Text};
-        for field in &tree[header.fields] {
-            let deps = match (field.name.text(self.source), field.value) {
-                ("faun", Text(_)) => continue,
-                ("uses", Packages(deps)) => deps,
-                ("uses", Text(_)) => {
-                    return Err(self.at(field.span, "each dependency needs a name"));
-                }
-                _ => return Err(self.at(field.span, "invalid package field")),
-            };
-            for dep in &tree[deps] {
-                let path = tree[dep.path]
-                    .iter()
-                    .map(|p| faun_syntax::literal::decode_text(p.text(self.source)))
-                    .collect::<Result<String, _>>()
-                    .map_err(|_| self.at(dep.span, "invalid dependency path"))?;
-                dependency(&path).map_err(|message| self.at(dep.span, message))?;
-            }
         }
         Ok(())
     }
@@ -2189,6 +2162,24 @@ impl<'a> Index<'a> {
             .extend(open.map(|c| (c.name, c.ty, c.name)));
     }
 
+    /// Only a type with visible constructors may export them.
+    pub(crate) fn export_type(&self, export: ast::Export) -> Result<(), Diagnostic> {
+        let name = export.name.text(self.source);
+        if Prelude::default().share(self, name, name).is_none() {
+            return Err(self.at(export.name.0, format!("unknown export {name}")));
+        }
+        let visible = self
+            .scalar(name)
+            .is_some_and(|ty| !self.prelude.sealed.contains(&ty));
+        if export.constructors && (!visible || self.heads.iter().any(|a| a.name == name)) {
+            return Err(self.at(
+                export.name.0,
+                format!("cannot export constructors of {name}"),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn declares_type(&self, name: &str) -> bool {
         self.aliases.iter().any(|a| a.0 == name) || self.heads.iter().any(|a| a.name == name)
     }
@@ -2407,6 +2398,9 @@ impl<'a> Index<'a> {
     ) -> Result<(), String> {
         let scan = d.end == 0;
         let name = self.tokens[d.start()].text(self.source);
+        if name == "dbg" {
+            return Err("reserved name dbg".into());
+        }
         let first = signature.unwrap_or_else(|| d.start());
         if let Some(prev) = self.defs.last_mut() {
             if (scan || prev.end() == first) && self.tokens[prev.start()].text(self.source) == name

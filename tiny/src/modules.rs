@@ -6,13 +6,13 @@ use crate::{
     index::{Index, Prelude, SharedRecords, index},
     infer::{self, Signatures},
     reach::Reach,
-    standard::{EXPORTS, HOST_FIELDS, Library, module},
+    standard::{EXPORTS, HOST_FIELDS, Library, PRELUDE, module},
 };
 use faun_diagnostics::Source;
 use faun_syntax::SyntaxError;
 use faun_syntax::ast::{self, Export, Exposure, Imported, Item, Name};
 use faun_syntax::lex::{self, Kind, Token};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     borrow::Cow,
     fs,
@@ -352,12 +352,12 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
-    /// Note the library's types. Return the last `import` or `export`.
+    /// Note the library's types. Return the last package, import or export directive.
     fn scan(&mut self, source: &str, tokens: &[Token]) -> Option<usize> {
         let mut last = None;
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
-                Kind::KwImport | Kind::KwExport => last = Some(i),
+                Kind::KwImport | Kind::KwExport | Kind::KwPackage => last = Some(i),
                 Kind::TypeIdent => {
                     self.resources |= t.text(source) == "Files" || infer::resource(t.text(source));
                     self.library |= module(t.text(source));
@@ -394,56 +394,148 @@ impl<'a> Package<'a> {
         self.library |= module.filter(|m| !m.missing).map_or(0, |m| m.needs);
     }
 
-    fn link_names(&mut self, id: usize, source: &str, ast: &ast::Module) -> Result<()> {
+    fn header(
+        &mut self,
+        id: usize,
+        text: &str,
+        tree: &ast::Tree,
+        header: ast::HeaderDecl,
+    ) -> Result<()> {
+        use ast::HeaderValue::{Packages, Text};
+        let error =
+            |span, message| Diagnostic::new(message).at(&source(&self.paths[id], text), span);
+        let fields = &tree[header.fields];
+        for (i, field) in fields.iter().enumerate() {
+            let name = field.name.text(text);
+            if fields[..i].iter().any(|f| f.name.text(text) == name) {
+                return Err(error(field.span, "duplicate package field"));
+            }
+            let deps = match (name, field.value) {
+                ("faun", Text(_)) => continue,
+                ("uses", Packages(deps)) => deps,
+                ("uses", Text(_)) => return Err(error(field.span, "each dependency needs a name")),
+                _ => return Err(error(field.span, "invalid package field")),
+            };
+            for dep in &tree[deps] {
+                let name = dep.name.text(text);
+                if name == "faun" || self.uses.iter().any(|u| u.0 == id && u.1 == name) {
+                    return Err(error(dep.span, "dependency name already in use"));
+                }
+                let path = tree[dep.path]
+                    .iter()
+                    .map(|p| faun_syntax::literal::decode_text(p.text(text)))
+                    .collect::<std::result::Result<String, _>>()
+                    .map_err(|_| error(dep.span, "invalid dependency path"))?;
+                crate::index::dependency(&path).map_err(|message| error(dep.span, message))?;
+                if !path.contains("://")
+                    && !self.paths[id]
+                        .with_file_name(format!("{path}.fn"))
+                        .is_file()
+                {
+                    return Err(error(dep.span, "missing dependency"));
+                }
+                self.uses.push((id, name.to_owned(), path));
+            }
+        }
+        Ok(())
+    }
+
+    fn link_names(&mut self, id: usize, text: &str, ast: &ast::Module) -> Result<()> {
+        let mut header = false;
+        let mut imported = FxHashSet::default();
+        let mut exported = FxHashSet::default();
         for item in &ast.items {
+            let error =
+                |span, message| Diagnostic::new(message).at(&source(&self.paths[id], text), span);
             match item {
-                Item::Header(header) => {
-                    for field in &ast.tree[header.fields] {
-                        if let ast::HeaderValue::Packages(uses) = field.value {
-                            self.uses.extend(ast.tree[uses].iter().map(|u| {
-                                let path = ast.tree[u.path].iter().map(|p| p.text(source));
-                                (id, u.name.text(source).to_owned(), path.collect())
-                            }));
+                Item::Header(h) => {
+                    if header || self.packages[id] != id {
+                        return Err(error(
+                            h.span,
+                            "only one header at the package root is allowed".to_owned(),
+                        ));
+                    }
+                    self.header(id, text, &ast.tree, *h)?;
+                    header = true;
+                }
+                Item::Exports(list) => {
+                    for &e in &ast.tree[list.exports] {
+                        let name = e.name.text(text);
+                        if !exported.insert(name) {
+                            return Err(error(e.name.0, format!("duplicate export {name}")));
                         }
+                        self.exports.push((id, e));
                     }
                 }
-                Item::Exports(list) => self
-                    .exports
-                    .extend(ast.tree[list.exports].iter().map(|&e| (id, e))),
-                Item::Import(import) => {
-                    let path = &ast.tree[import.path];
-                    let names = match import.imported {
-                        Imported::Names(names) if !ast.tree[names].is_empty() => &ast.tree[names],
-                        _ => return Err("expected an explicit list of imported names".into()),
-                    };
-                    if path[0].text(source) == "faun" {
-                        self.link_library(id, source, &path[1..], names)?;
-                        continue;
-                    }
-                    let &[name] = path else {
-                        return Err("expected a sibling import".into());
-                    };
-                    let from = self.sibling(id, name.text(source));
-                    self.imports
-                        .extend(names.iter().map(|&e| (id, from, name, e)));
-                }
+                Item::Import(import) => self.import(id, text, &ast.tree, *import, &mut imported)?,
                 _ => {}
             }
         }
         Ok(())
     }
 
+    fn import<'s>(
+        &mut self,
+        id: usize,
+        text: &'s str,
+        tree: &ast::Tree,
+        import: ast::ImportDecl,
+        imported: &mut FxHashSet<&'s str>,
+    ) -> Result<()> {
+        let path = &tree[import.path];
+        let library = path[0].text(text) == "faun";
+        let names = match import.imported {
+            Imported::Names(names) if !tree[names].is_empty() => &tree[names],
+            _ => return Err("expected an explicit list of imported names".into()),
+        };
+        for e in names {
+            let [name, local] = [e.exported, e.local].map(|n| n.text(text));
+            if local == "dbg"
+                || local.ends_with('!') != name.ends_with('!')
+                || (!library || name != local) && PRELUDE.contains(&local)
+                || !imported.insert(local)
+            {
+                return Err(Diagnostic::new(format!("invalid import {local}"))
+                    .at(&source(&self.paths[id], text), e.local.0));
+            }
+        }
+        if library {
+            return self.link_library(id, text, &path[1..], names);
+        }
+        let &[name] = path else {
+            return Err("expected a sibling import".into());
+        };
+        let from = self.sibling(id, name.text(text))?;
+        self.imports
+            .extend(names.iter().map(|&e| (id, from, name, e)));
+        Ok(())
+    }
+
     /// The file that `name` means in the file `id`: a file beside it, or the first
     /// file of a package that its own package uses.
-    fn sibling(&mut self, id: usize, name: &str) -> usize {
+    fn sibling(&mut self, id: usize, name: &str) -> Result<usize> {
         let package = self.packages[id];
-        let mut uses = self.uses.iter();
-        let other = uses.find(|u| u.0 == package && u.1 == name);
-        let file = format!("{}.fn", other.map_or(name, |u| &u.2));
+        let other = self.uses.iter().find(|u| u.0 == package && u.1 == name);
+        let file = format!("{name}.fn");
+        let direct = self.paths[id].with_file_name(&file);
+        let nested = self.paths[id].with_file_name(name).join(&file);
+        let sibling = || direct != self.paths[id] && direct.is_file();
+        let path = if nested.is_file() {
+            if other.is_some() || sibling() {
+                return Err(format!("ambiguous module {name}").into());
+            }
+            nested
+        } else if let Some((_, _, dep)) = other {
+            if sibling() {
+                return Err(format!("ambiguous module {name}").into());
+            }
+            self.paths[package].with_file_name(format!("{dep}.fn"))
+        } else {
+            direct
+        };
         let package = other.is_none().then_some(package);
-        let path = self.paths[id].with_file_name(file);
         let paths = &mut self.paths;
-        paths
+        Ok(paths
             .iter()
             .position(|p| same_file(p, &path))
             .unwrap_or_else(|| {
@@ -451,7 +543,7 @@ impl<'a> Package<'a> {
                 paths.push(path);
                 self.packages.push(package.unwrap_or(from));
                 from
-            })
+            }))
     }
 
     fn link_library(
@@ -553,7 +645,7 @@ impl<'a> Package<'a> {
             };
             let all = scopes.iter().flat_map(|s| &s.constructors);
             for c in all.filter(|c| c.ty == ty) {
-                if c.name == name {
+                if c.name == name && (!item.constructors || own) {
                     prelude.constructors.push((local, ty, c.name));
                     found = Some(());
                 } else if own && item.constructors {
@@ -703,8 +795,7 @@ impl<'a> Package<'a> {
                 let name = export.name.text(scope.source);
                 let unknown = || scope.at(export.name.0, format!("unknown export {name}"));
                 if name.starts_with(char::is_uppercase) {
-                    let mut shared = Prelude::default();
-                    shared.share(scope, name, name).ok_or_else(unknown)?;
+                    scope.export_type(export)?;
                     continue;
                 }
                 let def = scope.names.get(name).copied().ok_or_else(unknown)?;
