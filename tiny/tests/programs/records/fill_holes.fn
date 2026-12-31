@@ -1,0 +1,99 @@
+# run: 0, 1, 7, 200000
+# A recursive call whose result goes into the record that the function returns.
+
+Chain : [End, Link(Nat, Chain)].(
+  from : (Nat, Nat) -> Chain
+  from(_, 0) -> End
+  from(x, n) -> Link(x, from(x * 5 % 1009, n - 1))
+
+  sum : (Chain, Nat) -> Nat
+  sum(End, total) -> total
+  sum(Link(x, rest), total) -> rest.sum(total * 3 % 1000003 + x)
+
+  # Two arms fill a field, and each takes a different argument apart.
+  merge : (Chain, Chain) -> Chain
+  merge(End, right) -> right
+  merge(left, End) -> left
+  merge(left is Link(l, ls), right is Link(r, rs))
+    if l <= r then Link(l, ls.merge(right)) else Link(r, left.merge(rs))
+
+  # The second result goes to the caller as it is.
+  cut : (Chain, Nat) -> (Chain, Chain)
+  cut(chain, 0) -> (End, chain)
+  cut(End, _) -> (End, End)
+  cut(Link(x, rest), n) -> (
+    (first, second) = rest.cut(n - 1)
+    (Link(x, first), second)
+  )
+
+  # The first result goes to the caller as it is.
+  split : (Chain, Nat) -> (Nat, Chain)
+  split(End, count) -> (count, End)
+  split(Link(x, rest), count) -> (
+    (total, kept) = rest.split(count + x)
+    (total, Link(x + 1, kept))
+  )
+
+  # One arm calls the function last without a new record.
+  odd : Chain -> Chain
+  odd(End) -> End
+  odd(Link(x, rest)) -> if x % 2 == 1 then Link(x, rest.odd()) else rest.odd()
+
+  # The field is in the inner one of two records.
+  twice : Chain -> Chain
+  twice(End) -> End
+  twice(Link(x, rest)) -> Link(x, Link(x + 1, rest.twice()))
+
+  # Large numbers in the same records.
+  grow : (Chain, Nat) -> Chain
+  grow(End, _) -> End
+  grow(Link(x, rest), by) -> Link(x * by, rest.grow(by))
+)
+
+Tree : [Leaf, Node(Tree, Nat, Tree)].(
+  # Each arm fills a different field.
+  insert : (Tree, Nat) -> Tree
+  insert(Leaf, x) -> Node(Leaf, x, Leaf)
+  insert(tree is Node(left, y, right), x)
+    if x < y then Node(left.insert(x), y, right)
+    if y < x then Node(left, y, right.insert(x))
+    else tree
+
+  # Only the last call can come after the record.
+  mirror : Tree -> Tree
+  mirror(Leaf) -> Leaf
+  mirror(Node(left, x, right)) -> Node(right.mirror(), x, left.mirror())
+
+  sum : Tree -> Nat
+  sum(Leaf) -> 1
+  sum(Node(left, x, right)) -> (left.sum() * 3 + x + right.sum() * 7) % 1000003
+)
+
+plant : (Nat, Nat, Tree) -> Tree
+plant(0, _, tree) -> tree
+plant(n, x, tree) -> plant(n - 1, x * 5 % 1009, tree.insert(x))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  chain = Chain.from(11, n)
+  other = Chain.from(17, n / 2)
+  (first, second) = chain.cut(n / 3)
+  (total, more) = second.split(5)
+  tree = plant(n, 11, Leaf)
+  big = chain.grow(4000000000000000000)
+  sums = [
+    chain.merge(other).sum(0),
+    first.sum(0),
+    second.sum(0),
+    total,
+    more.sum(0),
+    chain.odd().sum(0),
+    chain.twice().sum(0),
+    big.merge(chain).sum(0),
+    tree.sum(),
+    tree.mirror().sum(),
+    tree.insert(5000).sum(),
+    chain.sum(0),
+  ]
+  sums.map(|sum| "${sum}").join(" ")
+))
