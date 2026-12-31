@@ -3,7 +3,7 @@ use super::{Arg, DefId, Front, Type, Value, boxed::untyped};
 use crate::check::{FAILED, HOST, LISTS, NOTHING, NUM, PAIR, RANGE, Ty, integer, numerals};
 use crate::ssa::{Inst, Val, wide};
 use faun_syntax::lex::Kind::{
-    CallParen, Comma, EffectIdent, Eq, Ident, LBrace, LParen, TypeIdent, Wild,
+    Bar, CallParen, EffectIdent, Eq, Ident, KwIs, LBrace, LBracket, LParen, TypeIdent, Wild,
 };
 use faun_syntax::lex::Token;
 
@@ -43,14 +43,21 @@ pub(super) fn closing(tokens: &[Token]) -> Option<usize> {
 
 /// The number of tokens in what can be the pattern of a binding, or 0.
 fn bound(tokens: &[Token]) -> Option<usize> {
-    let kind = |i: usize| Some(tokens.get(i)?.kind);
-    Some(match tokens[0].kind {
-        Ident | Wild => 1,
-        TypeIdent if kind(1)? == CallParen => closing(&tokens[1..])? + 2,
-        LBrace => closing(tokens)? + 1,
-        LParen if kind(2)? == Comma || matches!(kind(1)?, LBrace | LParen) => closing(tokens)? + 1,
-        _ => 0,
-    })
+    let mut i = 0;
+    loop {
+        i += match tokens.get(i)?.kind {
+            Ident | Wild => 1,
+            TypeIdent if tokens.get(i + 1)?.kind == CallParen => closing(&tokens[i + 1..])? + 2,
+            TypeIdent => 1,
+            LBrace | LBracket | LParen => closing(&tokens[i..])? + 1,
+            _ => return Some(0),
+        };
+        match tokens.get(i)?.kind {
+            Bar | KwIs => i += 1,
+            Eq => return Some(i),
+            _ => return Some(0),
+        }
+    }
 }
 
 impl Front<'_, '_> {
@@ -226,7 +233,7 @@ impl Front<'_, '_> {
             return Some(());
         }
         if self.kind() != Ident {
-            return self.certainly(value);
+            return self.certainly(value, false);
         }
         let name = self.take(Ident)?;
         self.available(name, self.frame.outer)?;
@@ -253,28 +260,31 @@ impl Front<'_, '_> {
             let start = self.frame.at;
             let tokens = &self.frame.tokens[start..];
             let width = bound(tokens)?;
-            if width == 0 || tokens.get(width)?.kind != Eq {
+            if width == 0 {
                 break;
             }
             self.frame.at += width + 1;
             let first = self.ssa.ssa().code.len();
             // Only what the function returns has the type of its result.
             let mut value = self.part(None, next)?;
-            if tokens[0].kind != Wild && self.types.is_never(value.1) {
+            let discard = width == 1 && tokens[0].kind == Wild;
+            if !discard && self.types.is_never(value.1) {
                 return self
                     .types
                     .fail("nothing runs after this, so it has no value");
             }
             let read = &tokens[width + 1..self.frame.at - start];
-            if tokens[0].kind == Wild && read.iter().all(|t| t.kind != EffectIdent) {
+            if discard && read.iter().all(|t| t.kind != EffectIdent) {
                 self.discard_call(first, value.0);
-            }
-            if width > 1 {
-                value = self.resolve_argument(value)?;
             }
             let end = self.frame.at;
             self.frame.at = start;
-            self.pattern(value)?;
+            if width > 1 {
+                value = self.resolve_argument(value)?;
+                self.certainly(value, true)?;
+            } else {
+                self.pattern(value)?;
+            }
             self.eat(Eq)?;
             self.frame.at = end;
         }

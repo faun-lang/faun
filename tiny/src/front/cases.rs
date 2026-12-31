@@ -1528,7 +1528,11 @@ impl<'a> Front<'a, '_> {
             c.names.len()
         } else {
             let layout = self.types.layout(value.1);
-            self.fields(layout)?.len()
+            if layout == crate::check::TUPLES {
+                0
+            } else {
+                self.fields(layout)?.len()
+            }
         };
         let mut fields = vec![None; count];
         while self.kind() != RBrace {
@@ -1738,12 +1742,16 @@ impl<'a> Front<'a, '_> {
     }
 
     /// A pattern that has to match every value.
-    pub(super) fn certainly(&mut self, value: Value) -> Option<()> {
+    pub(super) fn certainly(&mut self, value: Value, alternatives: bool) -> Option<()> {
         let (base, known) = (self.locals.len(), self.known.len());
         let mut failed = Failed::default();
         // A binding can have the name of an earlier one.
         let certain = std::mem::replace(&mut self.frame.certain, true);
-        let pat = self.single(value, &mut failed)?;
+        let pat = if alternatives {
+            self.alternatives(value, &mut failed)?
+        } else {
+            self.single(value, &mut failed)?
+        };
         self.frame.certain = certain;
         self.rests()?;
         self.distinct(base)?;

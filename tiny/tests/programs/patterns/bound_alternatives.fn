@@ -1,0 +1,25 @@
+read : Result(Nat, Nat) -> Nat
+read(result) -> (
+  Ok(n) | Error(n) = result
+  n
+)
+
+first : ((Bool, Nat, Nat)) -> Nat
+first(pair) -> (
+  (True, n, _) | (_, _, n) = pair
+  n
+)
+
+count : ({}, ({}, {})) -> Nat
+count({}, ({}, {})) -> 1
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  a = read(Ok(n))
+  b = read(Error(n + 1))
+  c = first((True, n, 7))
+  d = first((False, n, 7))
+  e = count({}, ({}, {}))
+  f = [(n, 1)].map(|pair is (x, y)| x + y + (if pair == (x, y) then 1 else 0))
+  "${a} ${b} ${c} ${d} ${e} ${f}"
+))

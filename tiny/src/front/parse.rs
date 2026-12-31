@@ -144,7 +144,7 @@ impl<'a> Front<'a, '_> {
         self.separator(i)?;
         if let Arg::Data(t) = arg {
             if self.kind() == LBrace {
-                return self.certainly((slot, t));
+                return self.certainly((slot, t), false);
             }
             if self.kind() == LParen {
                 return self.pattern((slot, t));
@@ -153,7 +153,7 @@ impl<'a> Front<'a, '_> {
                 let ty = self.frame.file.scalar(name)?;
                 self.types.unify(ty, t)?;
                 self.eat(CallParen)?;
-                self.certainly((slot, t))?;
+                self.certainly((slot, t), false)?;
                 return self.end_args();
             }
         }

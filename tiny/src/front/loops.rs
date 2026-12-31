@@ -1494,7 +1494,7 @@ impl Front<'_, '_> {
             for (i, &v) in args.iter().enumerate() {
                 self.separator(i)?;
                 self.frame.outer = self.locals.len();
-                self.pattern(v)?;
+                self.certainly(v, false)?;
             }
             self.frame.outer = base;
             self.eat(Bar)?;
