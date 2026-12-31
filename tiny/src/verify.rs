@@ -1961,10 +1961,12 @@ main!(h) -> (
 
 #[test]
 fn bounds_of_fields_in_a_constant_list() {
+    // Too long to write out each step.
+    let more = "(1, 2), ".repeat(40);
     for (last, small) in [(4, true), (1_u64 << 61, false)] {
         let text = format!(
             "offsets : List((Nat, Nat))
-offsets = [(1, 2), (3, {last})]
+offsets = [{more}(3, {last})]
 main!(host) -> host.exit!(U8.wrap(offsets.count(|(x, y)| x + y > 5)))"
         );
         let program = build("main.fn", &text).unwrap();
