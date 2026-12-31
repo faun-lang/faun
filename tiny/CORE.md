@@ -375,6 +375,14 @@ where the part starts. Both inputs to `zip` and `map2` can start partway
 through a list. Even if a part has a name, the compiler can remove the
 copy when the last use is gone. Sorting and `keep_while` still use a copy.
 
+For `(front, rest) = xs.split_at(n)`, both halves use the same boundary,
+the smaller of `n` and the length of `xs`. The [builder](src/builder.rs)
+and [inliner](src/inline.rs) can then recognize `rest.concat(front)` as
+a rotation of `xs`. If the program reverses or rotates `front` and joins
+it to `rest`, the same operation can act on the first part of `xs`.
+A private list keeps its buffer. A traversal such as `xs.reverse().map(f)`
+can just read the items backwards.
+
 Two tests in [catalogue.rs](build/catalogue.rs) change the library before
 reading it. One renames its functions and types and expects the same operations
 to be recognized. The other changes a body and expects its operation to be lost.
@@ -598,8 +606,10 @@ buffer transfers all its items together.
 
 The program tests this itself when it appends or replaces an item, and then writes
 the item without a call. If the list is shared or full, [code after the
-function](targets/update.rs) calls the runtime. The same goes for an old item that has
-to be given back.
+function](targets/update.rs) calls the runtime. An append to an empty literal
+can go straight to allocating the buffer. When an update replaces a pointer,
+the program drops the old reference just as it would for a local value.
+A slot that the program already emptied needs no count.
 
 A loop can start with a fresh list and update it in every iteration.
 If every path to the next iteration hands over its only reference,
@@ -679,10 +689,11 @@ A record can die one field at a time. For example, a cache update can
 take `run.cache` while the caller still needs `run.hits`. The walk keeps
 a mask of the fields that later instructions read. Passing the whole
 record sets every bit. If only other fields remain live, `TakeField`
-moves the field out of a private record and clears its slot. If the
-record has other owners, the read takes another reference instead.
-When the program reads the last fields it needs, `ReleaseRest` takes them all
-and releases the record with one call. This is how `Node(a, n, b)` in a `match`
+moves the field out of a private record. With the record in a register,
+the program clears the field's bit so the release can skip it. Otherwise
+it clears the slot. If the record has other owners, the read takes another
+reference instead. When the program reads the last fields it needs,
+`ReleaseRest` takes them all and releases the record. This is how `Node(a, n, b)` in a `match`
 gives its children away.
 `TakeItem` does the same for a list read when the next use replaces
 that slot. Both moves end borrows. A borrowed parent can have a count of one even when its
