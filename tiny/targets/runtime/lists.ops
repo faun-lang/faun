@@ -165,6 +165,9 @@ fn take_item(list, i) {
     return value;
 }
 
+# Leave room for the next few appends when starting a new buffer.
+const APPEND_SPARE = 4;
+
 # Make room for more items. A private buffer transfers all its claims together.
 # A shared buffer needs a new claim on each item in the copy.
 fn move_items(list, more, stride) {
@@ -193,8 +196,7 @@ fn move_items(list, more, stride) {
             list = base;
         }
     } else {
-        # An append often has more after it.
-        result = array(n + 4 * (more == 1), stride);
+        result = array(n + APPEND_SPARE * (more == 1), stride);
         copy(result + 8, list + 8, bytes);
         if slt(0xffffffff, load(list - 8)) { share_copy(list, result, 0, count); }
         drop(list);
@@ -210,8 +212,13 @@ fn private(list, none, more) {
     return move_items(list, 0, more >> 2);
 }
 
-fn append(list, none, more) {
-    list = move_items(list, 1, more >> 2);
+fn append(list, count, more) {
+    if !count && load(list - 8) == -1 {
+        list = array(1 + APPEND_SPARE, more >> 2);
+        store(list, 1);
+    } else {
+        list = move_items(list, 1, more >> 2);
+    }
     if (more & 3) == 1 { store32(list - 4, LIST); }
     return list;
 }
