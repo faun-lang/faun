@@ -70,14 +70,10 @@ impl Writer {
     fn repeat(&mut self, from: usize, arm: usize) -> Option<bool> {
         let test = |i: usize| {
             let block = &self.ssa.blocks[i];
-            let End::Branch(test, ..) = block.end else {
-                return None;
-            };
+            let (op, a, b, ..) = block.test(&self.ssa.code)?;
             let mut code = block.range();
-            let (v, Inst::Binary(op, a, b)) = self.ssa.code[code.next_back()?] else {
-                return None;
-            };
-            (v == test).then_some((op, a, b, code))
+            code.next_back();
+            Some((op, a, b, code))
         };
         let (op, a, b, first) = test(from)?;
         let (other, x, y, second) = test(arm)?;

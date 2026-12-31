@@ -216,12 +216,7 @@ impl Functions {
                     let repeated = looping || self.table[id].recursive;
                     let callee = &mut self.table[to.index()];
                     callee.sites[usize::from(repeated)] += 1;
-                    for (i, &x) in f.args(args).iter().enumerate().take(64) {
-                        let param = (to.index() == id).then_some(i);
-                        if !small_argument(f, block, x, param) {
-                            callee.large |= Val::new(i).bit();
-                        }
-                    }
+                    callee.arguments(f, block, args, to.index() == id);
                     if to.index() != id
                         && let &[tree] = f.args(args)
                         && f.repr[tree.index()].is_record()
@@ -366,6 +361,14 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
 }
 
 impl Function {
+    fn arguments(&mut self, f: &Ssa, block: &Block, args: Args, recursive: bool) {
+        for (i, &x) in f.args(args).iter().enumerate().take(64) {
+            if !small_argument(f, block, x, recursive.then_some(i)) {
+                self.large |= Val::new(i).bit();
+            }
+        }
+    }
+
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
     fn keep(&mut self, f: Body<'_>, id: usize, called: bool) -> bool {

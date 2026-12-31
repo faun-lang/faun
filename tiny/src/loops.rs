@@ -193,10 +193,7 @@ impl Loops {
     /// The division can be in an earlier block, shared by several reads.
     fn in_bounds(&self, f: &mut Ssa, index: usize) -> bool {
         let block = &f.blocks[index];
-        if let End::Branch(test, _, no) = block.end
-            && let Some(&(v, Inst::Binary(Bin::Ge, remainder, limit))) =
-                f.code[block.range()].last()
-            && test == v
+        if let Some((Bin::Ge, remainder, limit, _, no)) = block.test(&f.code)
             && self.wrapped.contains(&(remainder, limit))
             && self.positive(f, index, limit).is_some()
         {
@@ -221,10 +218,7 @@ impl Loops {
         let mut at = self.around[index];
         while let Some(enclosing) = self.enclosing(at) {
             let header = &f.blocks[wide(enclosing.header)];
-            if let End::Branch(guard, yes, _) = header.end
-                && let Some(&(v, Inst::Binary(Bin::Lt, counter, bound))) =
-                    f.code[header.range()].last()
-                && v == guard
+            if let Some((Bin::Lt, counter, bound, yes, _)) = header.test(&f.code)
                 && limit == bound
                 && f.repr[counter.index()] == Repr::WORD
                 && self.precedes(narrow(yes.index()), narrow(index))

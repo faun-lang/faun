@@ -106,10 +106,8 @@ impl Lengths {
                     self.sources
                         .push((result, Source::Value(f.args(args)[0] + base)));
                 }
-                End::Branch(test, yes, no)
-                    if yes.index() == index + 1 && no.index() == index + 2 =>
-                {
-                    if let Some((p, a, b)) = minimum(f, index, test) {
+                End::Branch(..) => {
+                    if let Some((p, a, b)) = minimum(f, index) {
                         self.sources
                             .push((p + base, Source::Min(a + base, b + base)));
                         blocks.nth(1);
@@ -197,17 +195,20 @@ impl Lengths {
 
 // Both arms have a single predecessor, so the two jumps together
 // contribute the smaller input to the join.
-fn minimum(f: Body<'_>, index: usize, test: Val) -> Option<(Val, Val, Val)> {
-    let &(v, Inst::Binary(Bin::Lt, a, b)) = f.code[f.blocks[index].range()].last()? else {
+fn minimum(f: Body<'_>, index: usize) -> Option<(Val, Val, Val)> {
+    let (Bin::Lt, a, b, yes, no) = f.blocks[index].test(f.code)? else {
         return None;
     };
+    if yes.index() != index + 1 || no.index() != index + 2 {
+        return None;
+    }
     let End::Jump(left, xs) = f.blocks[index + 1].end else {
         return None;
     };
     let End::Jump(right, ys) = f.blocks[index + 2].end else {
         return None;
     };
-    if test == v && left == right && f.args(xs) == [a] && f.args(ys) == [b] {
+    if left == right && f.args(xs) == [a] && f.args(ys) == [b] {
         Some((f.blocks[left.index()].params().next()?, a, b))
     } else {
         None

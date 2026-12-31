@@ -325,6 +325,17 @@ pub struct Block {
 }
 
 impl Block {
+    /// The comparison at the end of this block and where its two answers go.
+    pub(crate) fn test(&self, code: &[(Val, Inst)]) -> Option<(Bin, Val, Val, BlockId, BlockId)> {
+        let End::Branch(test, yes, no) = self.end else {
+            return None;
+        };
+        let &(v, Inst::Binary(op, a, b)) = code[self.range()].last()? else {
+            return None;
+        };
+        (v == test && op.compares()).then_some((op, a, b, yes, no))
+    }
+
     #[must_use]
     pub fn range(&self) -> Range<usize> {
         wide(self.code.start)..wide(self.code.end)

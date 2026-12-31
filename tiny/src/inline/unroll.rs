@@ -14,14 +14,12 @@ impl Body<'_> {
         let End::Jump(to, init) = pre.end else {
             return None;
         };
-        let End::Branch(test, yes, no) = header.end else {
+        let (Bin::Lt, index, bound, yes, no) = header.test(self.code)? else {
             return None;
         };
-        let &[(v, Inst::Binary(Bin::Lt, index, bound))] = &self.code[header.range()] else {
-            return None;
-        };
-        if (to.index(), yes.index(), no.index(), test, index)
-            != (i - 1, i, i + 1, v, header.params().next()?)
+        if header.code.len() != 1
+            || (to.index(), yes.index(), no.index(), index)
+                != (i - 1, i, i + 1, header.params().next()?)
         {
             return None;
         }
@@ -69,7 +67,7 @@ impl Writer {
             return None;
         }
         let mut items = Vec::with_capacity(count);
-        for pair in writes.chunks_exact(2) {
+        for pair in writes.as_chunks::<2>().0 {
             let &[(at, Inst::Num(i)), (_, Inst::Store(dst, index, item, 0))] = pair else {
                 return None;
             };
