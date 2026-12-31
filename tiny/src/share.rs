@@ -711,14 +711,19 @@ impl Program {
         true
     }
 
-    fn result(&mut self, ssa: &Ssa, v: Val, op: Inst, after: usize) -> bool {
+    fn result(&mut self, ssa: &mut Ssa, j: usize, after: usize) -> bool {
+        let (v, op) = ssa.code[j];
         if !counts(ssa, v) {
             return false;
         }
         if self.live.remove(v) {
             return !self.borrow(ssa, v, op);
         }
-        if !matches!(
+        // A traversal can read the original list. Keep a copy only if it escapes.
+        if matches!(op, Inst::Host(Host::Suffix | Host::Sublist, _)) {
+            ssa.code[j].1 = Inst::Num(0);
+            ssa.repr[v.index()] = Repr::NUMERAL;
+        } else if !matches!(
             op,
             Inst::Field(..)
                 | Inst::Read(..)
@@ -788,8 +793,8 @@ impl Program {
     }
 
     fn instruction(&mut self, ssa: &mut Ssa, j: usize, after: usize) {
+        let used = self.result(ssa, j, after);
         let (v, op) = ssa.code[j];
-        let used = self.result(ssa, v, op, after);
         match op {
             Inst::Read(base, at, _)
                 if used && self.live.slot == Some((base, at)) && owns(ssa, v) =>

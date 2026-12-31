@@ -371,9 +371,9 @@ the function needs whole doesn't get a position, and neither does a pattern
 such as `[a, *middle, b]`.
 
 A traversal such as `xs.drop(k).map(f)` or `xs.slice(i, n).sum()` reads `xs` from
-where the part starts, so it doesn't copy the part. `keep_while` makes a list of
-the items it counted, and sorting copies its list anyway, so they still copy the
-part, and so does a traversal of a part that has a name.
+where the part starts. Both inputs to `zip` and `map2` can start partway
+through a list. Even if a part has a name, the compiler can remove the
+copy when the last use is gone. Sorting and `keep_while` still use a copy.
 
 Two tests in [catalogue.rs](build/catalogue.rs) change the library before
 reading it. One renames its functions and types and expects the same operations

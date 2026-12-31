@@ -408,16 +408,19 @@ impl Builder {
         self.suffixes = true;
         self.host(Host::Suffix, &[list, count], ty)
     }
-    /// Take back the copy of a part of a list, if `v` is one that was just made.
+    /// A traversal can use a part directly. Another use may still need a copy.
     /// Return the list, where the part starts, and the length of the part.
-    pub(crate) fn part(&mut self, v: Val) -> Option<(Val, Val, Val)> {
+    pub(crate) fn part(&mut self, v: Val, named: bool) -> Option<(Val, Val, Val)> {
+        let n = self.ssa.repr.len().checked_sub(v.index())?;
         let &(copy, Inst::Host(op @ (Host::Suffix | Host::Sublist), args)) =
-            self.ssa.code.last()?
+            self.ssa.code.get(self.ssa.code.len().checked_sub(n)?)?
         else {
             return None;
         };
         (copy == v).then_some(())?;
-        self.ssa.code.pop();
+        if n == 1 && !named {
+            self.ssa.code.pop();
+        }
         let args = args.range();
         let [list, from] = [0, 1].map(|i| self.ssa.operands[args.start + i]);
         let size = self.length(list);

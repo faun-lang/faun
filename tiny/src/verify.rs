@@ -605,6 +605,27 @@ main!(h) -> h.exit!(U8.wrap(walk(Vec({x: 1, y: 2}), h.args!().size()).y))";
 }
 
 #[test]
+fn walk_named_slices_and_both_inputs_of_map2() {
+    let text = "main!(h) -> (
+  n = h.args!().size()
+  xs = List.range(20).map(|i| i * i)
+  a = xs.slice(n, n + 2)
+  k = n + 1
+  b = a.sum()
+  c = xs.map2(xs.drop(k), |x, y| x + y).sum()
+  h.exit!(U8.wrap(b + c))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(
+        !code(main)
+            .iter()
+            .any(|i| matches!(i, Inst::Host(Host::Suffix | Host::Sublist, _)))
+    );
+}
+
+#[test]
 fn pass_list_tail_by_index_and_move_the_accumulator() {
     let text = "fill : (List(Nat), List(Nat)) -> List(Nat)
 fill([], ys) -> ys

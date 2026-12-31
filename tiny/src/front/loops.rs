@@ -537,7 +537,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// The list that a traversal reads, where it starts there, and how many items it
-    /// has. A part of a list that has no name doesn't need a copy.
+    /// has. A traversal can use the original list.
     fn walked(&mut self, (v, t): Value, op: Op) -> (Value, Option<Val>, Val) {
         if matches!(t, RANGE | NAT) {
             return ((v, t), None, v);
@@ -546,9 +546,11 @@ impl<'a> Front<'a, '_> {
             op,
             Sort | SortOn | StepBy | Min | Max | Get | First | Last | KeepWhile
         );
+        // A named part can escape. Reading its length costs less than clipping it again.
+        let named = self.has_name(v);
         if !whole
-            && !self.has_name(v)
-            && let Some((list, start, bound)) = self.ssa.part(v)
+            && !(named && matches!(op, Size | IsEmpty))
+            && let Some((list, start, bound)) = self.ssa.part(v, named)
         {
             return ((list, t), Some(start), bound);
         }
@@ -695,8 +697,8 @@ struct Input {
     start: Option<Val>,
     bound: Val,
     indexed: bool,
-    zipped: Option<Value>,
-    other: Option<Value>,
+    zipped: Option<(Value, Option<Val>)>,
+    other: Option<(Value, Option<Val>)>,
     /// The items go to a list, because no operation follows that can take them.
     collect: bool,
 }
@@ -744,7 +746,7 @@ impl Front<'_, '_> {
         let result = match op {
             Sort | Reverse => x,
             Map2 => {
-                let y = self.read(input.other?, body.i)?;
+                let y = self.read_at(input.other?, body.i)?;
                 self.apply(&[x, y], next)?
             }
             _ => self.step_result(op, acc, x, next)?,
@@ -784,11 +786,11 @@ impl Front<'_, '_> {
             let (p, u) = self.materialize(other);
             let u = self.types.root(u);
             (u != RANGE && self.types.item(u).is_some()).then_some(())?;
-            let n = self.bound(p);
+            let (list, start, n) = self.walked((p, u), op);
             input.bound = self.ssa.least(input.bound, n);
             if op == Zip {
                 self.end_args()?;
-                input.zipped = Some((p, u));
+                input.zipped = Some((list, start));
                 let next = self.peek_method(ty::LIST);
                 input.collect = !matches!(next, Some(Fold | Map | Map2 | FlatMap));
                 if input.collect {
@@ -797,7 +799,7 @@ impl Front<'_, '_> {
                 op = self.method(ty::LIST)?;
             } else {
                 self.eat(Comma)?;
-                input.other = Some((p, u));
+                input.other = Some((list, start));
                 break;
             }
         }
@@ -940,8 +942,15 @@ impl Front<'_, '_> {
         (header, i)
     }
 
+    fn read_at(&mut self, (list, start): (Value, Option<Val>), i: Val) -> Option<Value> {
+        let at = match start {
+            Some(start) => self.ssa.binary(Bin::Add, start, i, U64),
+            None => i,
+        };
+        self.read(list, at)
+    }
+
     fn loop_item(&mut self, input: Input, op: Op, i: Val) -> Option<Value> {
-        let (v, t) = input.list;
         let at = if matches!(op, FoldRight | Reverse) {
             let one = self.ssa.int(1);
             let end = self.ssa.binary(Bin::Sub, input.bound, one, U64);
@@ -949,17 +958,13 @@ impl Front<'_, '_> {
         } else {
             i
         };
-        let mut x = if t == NAT {
+        let mut x = if input.list.1 == NAT {
             (at, NAT)
         } else {
-            let at = match input.start {
-                Some(start) => self.ssa.binary(Bin::Add, start, at, U64),
-                None => at,
-            };
-            self.read((v, t), at)?
+            self.read_at((input.list, input.start), at)?
         };
         if let Some(list) = input.zipped {
-            let second = self.read(list, i)?;
+            let second = self.read_at(list, i)?;
             x = self.tuple(&[x, second])?;
         }
         if input.indexed {
