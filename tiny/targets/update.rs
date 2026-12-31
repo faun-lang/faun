@@ -22,7 +22,7 @@ impl Code {
         let mut tests = [0; 2];
         match op {
             Host::SetWord => {
-                self.store((v, args[1], 0), args[2]);
+                self.store((v, args[1], 0), args[2], None);
                 let items = more & 3;
                 if items != 0 {
                     self.drop_slot(v, args[1], 0, items == 1);

@@ -67,16 +67,10 @@ impl Code {
         let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
-            Inst::StoreBytes(list, at, word) => {
-                for input in [list, at, word] {
-                    self.homes.read(input, 0);
-                }
-                self.write_item(self.homes.loc(word), self.item(list, at, 0).0, 8);
-                self.locate(list, at);
-            }
-            Inst::Store(list, at, item, i) => self.store((list, at, i), item),
+            Inst::StoreBytes(list, at, word) => self.store((list, at, 0), word, Some(8)),
+            Inst::Store(list, at, item, i) => self.store((list, at, i), item, None),
             Inst::Replace(list, at, item, i) => {
-                self.store((list, at, i), item);
+                self.store((list, at, i), item, None);
                 self.drop_slot(list, at, i, false);
             }
             Inst::Call(target, args) => {
@@ -239,7 +233,7 @@ impl Code {
         self.locate(list, index);
     }
 
-    pub(super) fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val) {
+    pub(super) fn store(&mut self, (list, index, i): (Val, Val, u8), item: Val, width: Option<u8>) {
         for input in [list, index, item] {
             self.homes.read(input, 0);
         }
@@ -253,7 +247,7 @@ impl Code {
             self.leave_with(Exact::MarkItems, list, Loc::None, end, &[test], kind);
         }
         let (to, size) = self.item(list, index, i);
-        self.write_item(self.homes.loc(item), to, size);
+        self.write_item(self.homes.loc(item), to, width.unwrap_or(size));
         self.locate(list, index);
     }
 
