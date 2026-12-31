@@ -269,6 +269,11 @@ impl Code {
                 self.homes.read(n, RCX);
                 self.shift_or_rotate(1, x, n, v);
             }
+            (Host::IntegerPart, &[x, fallback, flag])
+                if let Loc::Num(natural) = self.homes.loc(flag) =>
+            {
+                self.integer_part(v, x, fallback, natural);
+            }
             (Host::Frame, _) => self.give(v, RBP),
             (Host::Enter, &[top]) => self.enter_stack(v, top),
             (Host::Leave, &[frame, value]) => self.leave_to(frame, value),

@@ -1,0 +1,17 @@
+# Fractional negatives truncate to zero before the conversion to Nat.
+show : (F64, Nat) -> Str
+show(x, fallback) -> (
+  a = x.integer_part().ok_or(-Int.of_nat(fallback))
+  b = x.integer_part().try_map(Nat.from_int).ok_or(fallback)
+  "${a} ${b}"
+)
+
+main!(host) -> (
+  limit = F64.round_of_nat(1 << 61)
+  fallback = (1 << 80) + 3
+  [
+    -0.75, -1.25, 1.75, limit - 256.0, limit, -limit, -limit - 512.0,
+    limit * 4.0, -limit * 4.0, F64.nan, 1.0 / 0.0, -1.0 / 0.0,
+  ].each!(|x| host.println!(show(x, fallback)))
+  host.exit!(0)
+)

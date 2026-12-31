@@ -420,7 +420,7 @@ impl Code {
     }
 
     // An XMM register, a slot or a constant. General registers go through xmm1.
-    const fn double_source(loc: Loc) -> Loc {
+    pub(super) const fn double_source(loc: Loc) -> Loc {
         match loc {
             Loc::Reg(_) => Loc::Double(1),
             loc => loc,

@@ -158,6 +158,27 @@ impl Code {
         test
     }
 
+    /// CVTTSD2SI gives the least signed word for NaN, infinity and overflow.
+    /// That word fails the same test as any other large number.
+    pub(super) fn integer_part(&mut self, v: Val, x: Val, fallback: Val, natural: i32) {
+        let input = self.homes.read(x, 0);
+        let default = self.homes.read(fallback, 0);
+        self.give(v, RAX);
+        let end = self.position();
+        let to = Loc::Reg(RAX);
+        let test = if natural == 0 {
+            self.check_register(RAX)
+        } else {
+            self.high_bits(to, BITS)
+        };
+        let from = Self::double_source(input);
+        self.op(0x0f2c, RAX, self.rm(from));
+        self.put([0xf2]);
+        self.copy(from, input);
+        let args = [input, default, Loc::None];
+        self.leave_with(super::Host::IntegerPart, args, to, end, &[test], natural);
+    }
+
     pub(super) fn exact(&mut self, op: Bin, left: Val, right: Val, result: Val) {
         let routine = integer_routine(op, self.homes.ty(result));
         let (a, b) = (self.homes.loc(left), self.homes.loc(right));
