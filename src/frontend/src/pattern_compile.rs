@@ -42,7 +42,7 @@ pub(crate) struct Function {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Definition {
-    External(Symbol),
+    External(crate::hir::Routine),
     Body(Box<Decision>),
 }
 

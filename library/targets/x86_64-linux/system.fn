@@ -81,7 +81,7 @@ Handle : [Handle(U32)].(
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   sync! : Handle => Nat
-  close! : Handle => Nat
+  close! : Handle => Nat where Consumes(Handle)
   # Renames a name in the first directory to a name in the second, or removes a
   # name. Neither follows a link. Each name must have a single part, because a
   # longer one could leave the directory.
@@ -126,10 +126,10 @@ Handle : [Handle(U32)].(
   send_now! : (Handle, List(U8)) => Nat
   send_pieces_now! : (Handle, List(List(U8))) => Nat
   # Waits until there may be something to read or room to write. The compiler rejects a
-  # program that may call one of the routines named `wait_…!` twice at once with one
+  # program that may call a routine that `Waits` twice at once with one
   # resource, since each of them is told of a change by itself.
-  wait_readable! : Handle => Nat
-  wait_writable! : Handle => Nat
+  wait_readable! : Handle => Nat where Waits
+  wait_writable! : Handle => Nat where Waits
   # Waits, up to a number of milliseconds, for any of the `poll` events in the
   # mask, while no other task runs. Returns one if the handle is ready, or zero
   # if the time ran out.
@@ -140,7 +140,7 @@ Handle : [Handle(U32)].(
   # How the program the handle is of ended, as a `struct siginfo`, waited for
   # with `waitid`'s options. The kernel writes all 128 bytes of one, so the
   # room must be that.
-  wait_program! : (Handle, Nat, Nat) => (List(U8), Nat)
+  wait_program! : (Handle, Nat, Nat) => (List(U8), Nat) where Waits
   # A signal sent to the program the handle is of.
   signal! : (Handle, Nat) => Nat
 )
@@ -152,7 +152,7 @@ Stream : [Stream(U32)].(
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
   # Waits for standard input, which everything in the program has.
-  wait_readable! : Stream => Nat
+  wait_readable! : Stream => Nat where Waits
   poll! : (Stream, Nat, Nat) => Nat
 )
 
@@ -213,11 +213,11 @@ poll_any! : (Nat, Nat, Nat, Nat, Nat) => Nat
 # One end of a channel, by where the channel lies. Giving it up answers one
 # where the other end was given up before, and zero where it was not.
 End : [End(U64)].(
-  release! : End => Nat
+  release! : End => Nat where Consumes(End)
   # Waits for the event of the number, by which the other end says that it sent
   # something or that there is room.
-  wait_for_message! : (End, Nat) => Nat
-  wait_for_room! : (End, Nat) => Nat
+  wait_for_message! : (End, Nat) => Nat where Waits
+  wait_for_room! : (End, Nat) => Nat where Waits
 )
 
 # An `eventfd`, by its number, which the channel or worker it belongs to
@@ -246,7 +246,7 @@ start_worker! : (
   (Nat, Nat) -> Nat,
 ) => Nat
 pack : (a, List(U8), (Nat, List(U8)) -> List(U8), (List(U8), List(U8)) -> List(U8)) ->
-  List(U8)
+  List(U8) where Consumes(a)
 unpack : (
   List(U8),
   List(U8) -> (Nat, List(U8)),
@@ -271,7 +271,7 @@ resume_task! : (Task(answer), answer) => Step(ask, answer)
 # A value of any type, so that tasks that return different ones have one type. Unwrap it as
 # what it was.
 Wrapped : [Wrapped]
-wrap : a -> Wrapped
+wrap : a -> Wrapped where Consumes(a)
 unwrap : Wrapped -> a
 
 # Puts what a value is made of before the rest of a chain of numbers, for a value of any

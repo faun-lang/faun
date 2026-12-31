@@ -32,7 +32,7 @@ Handle : [Handle(U32)].(
   # The size, or an error as its negative.
   size! : Handle => U64
   sync! : Handle => Nat
-  close! : Handle => Nat
+  close! : Handle => Nat where Consumes(Handle)
 )
 
 # One of the streams a program starts with, which it never closes.

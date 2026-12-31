@@ -4,7 +4,7 @@
 //! for the same, only one would go on. So of the tasks that run at once, at most one may
 //! read a resource and at most one may write to it.
 //!
-//! A target's routine named `wait_…!` is how a program waits for what it passes to it.
+//! A target's routine that is declared `where Waits` waits for what is passed to it.
 //! Two tasks that run at once may not call the same one with one resource.
 //!
 //! Tasks run at once where one function starts them, or has them from a call that starts
@@ -287,8 +287,7 @@ impl Facts<'_> {
 
     fn role(&self, function: &d::Function, task: Type) -> Role {
         if let Some(provider) = function.definition.provider() {
-            let waits = self.symbols.text(provider).starts_with("wait_");
-            return if waits {
+            return if function.definition.marks().waits {
                 Role::Waits(provider)
             } else {
                 Role::Ends

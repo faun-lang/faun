@@ -99,6 +99,7 @@ impl HostIds {
             result: (**result).clone(),
             source: h::SignatureSource::Implied,
             constraints: Vec::new(),
+            marks: h::Marks::default(),
         }))
     }
 }

@@ -12,7 +12,7 @@ use crate::Symbol;
 use crate::callbacks::Passed;
 use crate::context::Context;
 use crate::first_order::{self as d, ExprKind};
-use crate::hir::LocalId;
+use crate::hir::{LocalId, Routine};
 use crate::specialize::{FunctionKey, Instance, Pattern, Signature};
 
 /// The routine that starts a task, as a target declares it.
@@ -48,7 +48,7 @@ fn taking_a_step(start: Symbol, function: &d::Function) -> d::Function {
         },
         site: function.site,
         captured: 0,
-        definition: d::Definition::External(start),
+        definition: d::Definition::External(Routine::plain(start)),
     }
 }
 

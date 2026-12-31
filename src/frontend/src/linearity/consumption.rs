@@ -1,7 +1,7 @@
 use super::{
     Consumption, Contract, Created, DroppedResource, ExprKind, Extent, Found, FunctionKey, GoneBy,
     Instance, LambdaParameter, Leaving, Origin, Path, PathEnd, Place, ResourceError, ResourceSlot,
-    State, Symbol, Walk, WalkContext, Went, consumes, d, first_taken, is_local, place,
+    State, Symbol, Walk, WalkContext, Went, d, first_taken, is_local, place,
 };
 use crate::specialize::TypeKind;
 
@@ -128,7 +128,9 @@ impl Walk<'_, '_> {
     /// is an error in a guard, which may only lend.
     fn consume(&mut self, origins: &[Origin], at: Place, callee: &FunctionKey) {
         let name = self.facts.spelled(callee.name);
-        let went = if consumes(name.rsplit('.').next().unwrap_or(name)) {
+        // Only for the words of an error: these read as the end of the resource.
+        let last = name.rsplit('.').next().unwrap_or(name);
+        let went = if matches!(last, "close!" | "release!" | "pack" | "wrap") {
             Went::Closing
         } else if matches!(callee.instance, Instance::Lambda(_)) {
             Went::Moving

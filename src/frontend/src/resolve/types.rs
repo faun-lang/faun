@@ -231,14 +231,26 @@ pub(super) fn resolve_signature(
             NameError::HandedOutRest { alias: None },
         ));
     }
+    let resolved: Vec<h::Type> = parameters
+        .iter()
+        .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
+        .collect::<Result<_, _>>()?;
+    let mut marks = h::Marks::default();
+    let mut bounds = Vec::new();
+    for constraint in &tree[signature.constraints] {
+        let syntax = ModuleSyntax { source, tree };
+        if !mark(
+            module, constraint, &resolved, &mut marks, syntax, scope, symbols,
+        )? {
+            bounds.push(constraint);
+        }
+    }
     Ok(h::SignatureDecl {
         span: signature.span,
         name,
         spelling: symbols.intern(signature.name.text(source)),
-        parameters: parameters
-            .iter()
-            .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
-            .collect::<Result<_, _>>()?,
+        parameters: resolved,
+        marks,
         arrow: signature.ty.arrow(),
         result: resolve_type(
             module,
@@ -251,12 +263,9 @@ pub(super) fn resolve_signature(
             parameters: parameters.iter().map(|&ty| tree[ty].span()).collect(),
             arrow: signature.ty.arrow.map(|written| written.span),
             result: tree[signature.ty.result].span(),
-            constraints: tree[signature.constraints]
-                .iter()
-                .map(s::Constraint::span)
-                .collect(),
+            constraints: bounds.iter().map(|bound| bound.span()).collect(),
         },
-        constraints: tree[signature.constraints]
+        constraints: bounds
             .iter()
             .map(|constraint| {
                 resolve_constraint(
@@ -269,6 +278,43 @@ pub(super) fn resolve_signature(
             })
             .collect::<Result<_, PassError>>()?,
     })
+}
+
+/// Reads what a target says of a routine, `Consumes(T)` or `Waits`. Returns false for a
+/// bound, which includes an alias in scope of such a name.
+fn mark(
+    module: ModuleId,
+    constraint: &s::Constraint,
+    parameters: &[h::Type],
+    marks: &mut h::Marks,
+    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
+    scope: &Scope,
+    symbols: &mut Symbols,
+) -> Result<bool, PassError> {
+    let s::Constraint::Alias {
+        name, arguments, ..
+    } = constraint
+    else {
+        return Ok(false);
+    };
+    let spelling = symbols.intern(name.text(source));
+    if scope.names.types.contains_key(&spelling) {
+        return Ok(false);
+    }
+    match (name.text(source), &tree[*arguments]) {
+        ("Waits", []) => marks.waits = true,
+        ("Consumes", [consumed]) => {
+            let syntax = ModuleSyntax { source, tree };
+            let consumed = resolve_type(module, *consumed, syntax, scope, symbols)?;
+            for (at, parameter) in parameters.iter().enumerate().take(32) {
+                if *parameter == consumed {
+                    marks.consumes |= 1 << at;
+                }
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 pub(super) fn resolve_constraint(

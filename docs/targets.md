@@ -109,10 +109,11 @@ The compiler gets the calling convention of a routine from its signature:
 - The name of a routine that reads anything from outside the program must end
   in `!`. That includes the arguments and the clock. The compiler may move,
   repeat or drop a call to a routine without the `!`.
-- `close!` and `release!` consume the value they are passed, which makes its
-  type a [resource](language/effects.md#resources). Use `release!` for an
-  object of a system library that the program owns.
-- A routine called `wait_…!` waits for the resource it is passed. The checker
+- `where Consumes(Handle)` after a routine's type says that it consumes what it is
+  passed of that type, which makes the type a
+  [resource](language/effects.md#resources). Name the routine `close!`, or
+  `release!` for an object of a system library that the program owns.
+- `where Waits` says that it waits for the resource it is passed. The checker
   rejects [tasks](tasks.md) that run at once and call the same one with one
   resource.
 - The compiler can't check a signature against the target's code, so compare

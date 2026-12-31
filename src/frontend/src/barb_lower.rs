@@ -302,8 +302,8 @@ impl<'a> Bindings<'a> {
             if self.cx.library.contains(&function.site.module) {
                 output.set_in_library(id);
             }
-            if let p::Definition::External(provider) = function.definition {
-                let provider = self.cx.symbols.text(provider);
+            if let p::Definition::External(routine) = function.definition {
+                let provider = self.cx.symbols.text(routine.provider);
                 output.set_external_symbol(id, provider);
             }
             self.function_ids.insert(function.key.clone(), id);

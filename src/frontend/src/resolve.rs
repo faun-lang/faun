@@ -469,6 +469,7 @@ impl ModuleResolver<'_> {
             result: h::Type::Named(boolean.canonical, Vec::new()),
             source: h::SignatureSource::Expect,
             constraints: Vec::new(),
+            marks: h::Marks::default(),
         }));
         self.clause(clause, name, block)?;
         let value = clause.results.otherwise;

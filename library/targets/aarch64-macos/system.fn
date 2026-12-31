@@ -63,7 +63,7 @@ Handle : [Handle(U32)].(
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   sync! : Handle => Nat
-  close! : Handle => Nat
+  close! : Handle => Nat where Consumes(Handle)
   # Renames a name in the first directory to a name in the second, or removes a
   # name. Neither follows a link. Each name must have a single part, because a
   # longer one could leave the directory.
@@ -86,10 +86,10 @@ Handle : [Handle(U32)].(
   # Ends one or both directions of the connection, as `shutdown` numbers them.
   shut! : (Handle, Nat) => Nat
   # Waits until there may be something to read or room to write. The compiler rejects a
-  # program that may call one of the routines named `wait_…!` twice at once with one
+  # program that may call a routine that `Waits` twice at once with one
   # resource, since each of them is told of a change by itself.
-  wait_readable! : Handle => Nat
-  wait_writable! : Handle => Nat
+  wait_readable! : Handle => Nat where Waits
+  wait_writable! : Handle => Nat where Waits
   # Waits, up to a number of milliseconds, for any of the `poll` events in the
   # mask, while no other task runs. Returns one if the handle is ready, or zero
   # if the time ran out.
@@ -104,7 +104,7 @@ Stream : [Stream(U32)].(
   size! : Stream => Nat
   poll! : (Stream, Nat, Nat) => Nat
   # Waits for standard input, which everything in the program has.
-  wait_readable! : Stream => Nat
+  wait_readable! : Stream => Nat where Waits
 )
 
 open! : (List(U8), Nat, Nat) => Nat
@@ -162,7 +162,7 @@ resume_task! : (Task(answer), answer) => Step(ask, answer)
 # A value of any type, so that tasks that return different ones have one type. Unwrap it as
 # what it was.
 Wrapped : [Wrapped]
-wrap : a -> Wrapped
+wrap : a -> Wrapped where Consumes(a)
 unwrap : Wrapped -> a
 
 # Puts what a value is made of before the rest of a chain of numbers, for a value of any
@@ -172,7 +172,7 @@ key_of : (a, chain) -> chain
 # The address of an AppKit or Core Graphics object, or zero. The program owns
 # the object until it is released.
 Object : [Object(U64)].(
-  release! : Object => {}
+  release! : Object => {} where Consumes(Object)
 )
 
 # Call AppKit, Core Graphics and the Objective-C runtime. They take and return
