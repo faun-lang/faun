@@ -20,3 +20,9 @@ main!(host) -> host.exit!(if Point({x: 1}) == {x: 1} then 0 else 1)
 
 # error: expected another type at main.fn:1:47
 main!(host) -> host.exit!(if {x: 1} == {y: 2} then 0 else 1)
+
+# error: cannot derive equals with this signature at main.fn:2:3
+Shape : [Dot, Line(Nat)].(
+  equals : Shape -> Nat
+)
+main!(host) -> host.exit!(0)

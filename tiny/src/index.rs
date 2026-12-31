@@ -1915,11 +1915,13 @@ impl<'a> Index<'a> {
             ordered: false,
         });
         let (mut signature, mut more) = (None, false);
-        let (mut equality, mut ordered) = (false, false);
+        let (mut equality, mut ordered) = (None, false);
         for method in &tree[d.methods] {
             match method {
                 MethodItem::Signature(s) => {
-                    equality |= s.name.text(self.source) == "equals";
+                    if s.name.text(self.source) == "equals" {
+                        equality = Some(*s);
+                    }
                     ordered |= s.name.text(self.source) == "compare";
                     signature = Some(*s);
                 }
@@ -1931,10 +1933,34 @@ impl<'a> Index<'a> {
         }
         let methods = self.methods.last_mut().unwrap();
         methods.body.end = *cursor;
-        methods.equality = equality || ordered;
+        methods.equality = equality.is_some() || ordered;
         methods.ordered = ordered;
         std::mem::swap(&mut methods.names, &mut self.names);
+        if let Some(sig) = equality
+            && !methods.names.contains_key("equals")
+            && !self.can_derive_equals(tree, sig, ty)
+        {
+            return Err(self.at(sig.span, "cannot derive equals with this signature"));
+        }
         Ok(())
+    }
+
+    /// A signature without a body requests the structural equality
+    /// of two values of this type.
+    fn can_derive_equals(&mut self, tree: &ast::Tree, sig: SignatureDecl, ty: Ty) -> bool {
+        let mut vars = Vec::new();
+        let mut head = |id| match self.atom(tree, id, &mut vars)? {
+            Type::Data(t) => Some(Ty::from(t)),
+            Type::Applied(i, n) => Some(self.all_types().applied(i, n).0),
+            _ => None,
+        };
+        let [a, b] = tree[sig.ty.parameters] else {
+            return false;
+        };
+        sig.ty.arrow() == ast::Arrow::Pure
+            && head(a) == Some(ty)
+            && head(b) == Some(ty)
+            && head(sig.ty.result) == Some(crate::check::BOOL)
     }
 
     pub(crate) fn find(&self, at: usize, name: &str) -> Option<DefId> {
