@@ -25,3 +25,12 @@ main!(h) -> (
   h.println!(Small.inspect())
   h.exit!(0)
 )
+
+# error: the type has no member parse at main.fn:1:17
+parse(input) -> Int.parse(input)
+main!(h) -> h.exit!(0)
+
+# error: the type has no member inspect at main.fn:2:12
+Shape : [A, B]
+show(x) -> Shape.inspect(x)
+main!(h) -> h.exit!(0)

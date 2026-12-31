@@ -258,8 +258,15 @@ impl<'a> Infer<'a> {
             return Some(self.made(ty, fields));
         }
         let id = self.type_named(of)?;
-        let member = self.type_member(id, name);
-        Some(member.unwrap_or_else(|| self.argument()))
+        if let Some(member) = self.type_member(id, name) {
+            return Some(member);
+        }
+        let owner = &self.types[wide(id)];
+        let packed = owner.file.is_none() && standard::lookup(owner.name, name).is_some();
+        if !(packed || name == "equals" && self.type_member(id, "compare").is_some()) {
+            self.fail(format!("the type has no member {name}"));
+        }
+        Some(self.argument())
     }
 
     fn type_member(&mut self, id: u32, name: &'a str) -> Option<T> {
