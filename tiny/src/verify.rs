@@ -1435,6 +1435,37 @@ main!(h) -> (
 }
 
 #[test]
+fn bound_a_field_from_every_constructor() {
+    for (key, small) in [
+        ("9", true),
+        ("2305843009213693952", false),
+        ("U64.wrap(18446744073709551615).to_nat()", false),
+    ] {
+        let text = format!(
+            r#"Cell(a) = {{key: a, name: Str}}
+make : Nat -> List(Cell(Nat))
+make(x) -> (
+  a = {{key: 7, name: "a"}}
+  b = {{key: {key}, name: "b"}}
+  [a, if x > 2 then a else b]
+)
+main!(h) -> (
+  xs = make(h.args!().size())
+  h.exit!(U8.wrap(xs.count(|c| c.key + 2 > 3)))
+)"#
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let &(field, _) = main
+            .code
+            .iter()
+            .find(|i| matches!(i.1, Inst::Field(_, 0)))
+            .unwrap();
+        assert_eq!(main.ranges[field.index()].small(), small);
+    }
+}
+
+#[test]
 fn a_replacement_can_widen_one_packed_field() {
     for (last, small) in [
         ("7", true),
