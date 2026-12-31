@@ -335,7 +335,7 @@ read_content :
   (ServerConnection, List(RequestEvent), Body) -> (ServerConnection, List(RequestEvent))
 read_content(connection, events, body) -> (
   {pieces, state} = decode(body, connection.unread, connection.searched)
-  read = events.concat(pieces.map(|piece| Data(piece)))
+  read = events.concat(pieces.map(Data))
   state is (
     Ended(trailers, rest) then
       (go_on_with(connection, Whole, rest), read.append(Finished(trailers)))
@@ -431,7 +431,7 @@ conversation(reads) -> (
     request: request_to(Get, "/"),
     lines: [],
   }
-  reads.fold(start, |talk, bytes| listen(talk, bytes)).lines
+  reads.fold(start, listen).lines
 )
 
 Talk = {connection: ServerConnection, request: Request, lines: List(Str)}

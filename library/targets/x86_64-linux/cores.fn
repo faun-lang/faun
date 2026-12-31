@@ -52,11 +52,11 @@ Cores : [Cores].(
 
 map_parts! : (Cores, List(a), Nat, a -> b) => List(List(b))
 map_parts!(cores, items, 1, f) -> [
-  if others_go_on!({}) then cores.run!(items, |values| values.map(f)) else items.map(f),
+  if others_go_on!({}) then cores.run!(items, .map(f)) else items.map(f),
 ]
 map_parts!(cores, items, count, f) -> (
   (part, rest) = items.split_at(items.size() / count)
-  job = cores.start!(part, |values| values.map(f))
+  job = cores.start!(part, .map(f))
   later = map_parts!(cores, rest, count - 1, f)
   [job.join!(), *later]
 )

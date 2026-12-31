@@ -327,9 +327,9 @@ nat_digits(_, _) -> Error(Malformed)
 
 digit_value : U8 -> Result(Nat, [Malformed])
 digit_value(byte)
-  if byte is '0'..'9' then Ok(byte.to_nat() - '0')
-  if byte is 'a'..'z' then Ok(byte.to_nat() - 'a' + 10)
-  if byte is 'A'..'Z' then Ok(byte.to_nat() - 'A' + 10)
+  if byte.is_ascii_digit() then Ok(byte.to_nat() - '0')
+  if byte.is_ascii_lower() then Ok(byte.to_nat() - 'a' + 10)
+  if byte.is_ascii_upper() then Ok(byte.to_nat() - 'A' + 10)
   else Error(Malformed)
 
 and_bits : (Nat, Nat, Nat, Nat) -> Nat

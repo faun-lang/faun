@@ -151,9 +151,8 @@ ended(is_right, seen, {states, ends, *}) -> {
   states,
   ends: ends + 1,
   outcome: if !is_right then Error(Wrong(seen.so_far))
-    else
-      (if seen.sockets.any(|socket| !(socket is Free)) then Error(LeftOpen(seen.so_far))
-        else Ok({})),
+    if seen.sockets.any(|socket| !(socket is Free)) then Error(LeftOpen(seen.so_far))
+      else Ok({}),
 }
 
 # Everything that decides what the program does next, but not how it got here.
@@ -179,8 +178,7 @@ did(ConnectCall(number), seen) -> socket(seen, number) is (
 did(ReadCall(number, count), seen) -> socket(seen, number) is (
   Has([], 0) then (Did([], 0), seen)
   Has(bytes, 0) then (
-    read = bytes.keep(count)
-    left = bytes.drop(count)
+    (read, left) = bytes.split_at(count)
     (
       Did(read, read.size()),
       with(seen, number, if left.is_empty() then Quiet else Has(left, 0)),
@@ -197,8 +195,7 @@ did(InputCall(0), seen) -> (Did([], if seen.typed is Untyped then 0 else 1), see
 did(InputCall(count), seen) -> seen.typed is (
   Line([]) then (Did([], 0), seen)
   Line(bytes) then (
-    read = bytes.keep(count)
-    left = bytes.drop(count)
+    (read, left) = bytes.split_at(count)
     (
       Did(read, read.size()),
       {typed: if left.is_empty() then Untyped else Line(left), *seen},
@@ -247,15 +244,13 @@ futures(world, moment) -> (
     )
     # In any order, which is that of where the tasks are and not of who waited first.
     Turn then [after(moment, awaited, "turn", seen)]
-    Stops then
-      (
-        if world.can_stop & !seen.was_stopped then (
-          # Everything that waits for it is told.
-          next = after(moment, awaited, "asked to stop", {was_stopped: True, *seen})
-          [{tasks: stops_told(next.tasks), *next}]
-        )
-        else []
+    Stops
+      if world.can_stop & !seen.was_stopped then (
+        # Everything that waits for it is told.
+        next = after(moment, awaited, "asked to stop", {was_stopped: True, *seen})
+        [{tasks: stops_told(next.tasks), *next}]
       )
+      else []
     Changed(_) | Unread(_) then []
   ))
 )

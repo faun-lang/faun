@@ -24,9 +24,9 @@ finished_text({text, begun}) -> if begun.is_empty() then Ok(text) else Error(Not
 
 # How many bytes at the end begin a scalar without completing it.
 unfinished_size : List(U8) -> Nat
-unfinished_size([*_, last]) if last >= 0xc0 then 1
-unfinished_size([*_, first, _]) if first >= 0xe0 then 2
-unfinished_size([*_, first, _, _]) if first >= 0xf0 then 3
+unfinished_size([*, last]) if last >= 0xc0 then 1
+unfinished_size([*, first, _]) if first >= 0xe0 then 2
+unfinished_size([*, first, _, _]) if first >= 0xf0 then 3
 unfinished_size(_) -> 0
 expect ["a", "é", "€", "😀"].map(|text| unfinished_size(text.to_utf8())) == [0, 0, 0, 0]
 expect ["é", "€", "😀"].map(|text| unfinished_size(text.to_utf8().keep(1))) == [1, 1, 1]

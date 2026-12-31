@@ -345,8 +345,7 @@ answered!(socket, state) -> (
   read!(socket, flushed) is (
     Ok(next) then answered!(socket, next)
     Error(_) then (
-      waited = socket.wait!()
-      if waited.is_error() then lost(flushed) else answered!(socket, flushed)
+      if socket.wait!().is_error() then lost(flushed) else answered!(socket, flushed)
     )
   )
 )
@@ -773,4 +772,4 @@ shown(state) -> (
 )
 
 offsets : List(After) -> List(Nat)
-offsets(steps) -> steps.fold(shown(ready), after).buffers.map(|buffer| buffer.offset)
+offsets(steps) -> steps.fold(shown(ready), after).buffers.map(.offset)

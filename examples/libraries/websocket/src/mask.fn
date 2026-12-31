@@ -20,7 +20,7 @@ MaskKey : [MaskKey(U8, U8, U8, U8)].(
   # Returns the key of the first four bytes, or `Error(TooShort)` where there are
   # fewer.
   from_bytes : List(U8) -> Result(MaskKey, [TooShort])
-  from_bytes([a, b, c, d, *_]) -> Ok(MaskKey(a, b, c, d))
+  from_bytes([a, b, c, d, *]) -> Ok(MaskKey(a, b, c, d))
   from_bytes(_) -> Error(TooShort)
   expect MaskKey.from_bytes([1, 2, 3]) == Error(TooShort)
 

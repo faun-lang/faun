@@ -59,8 +59,8 @@ outcome(result) ->
 # the size or an error.
 sized : U64 -> Result(Nat, Nat)
 sized(result)
-  if result < U64.wrap(9223372036854775808) then Ok(result.to_nat())
-  else Error((U64.zero - result).to_nat())
+  if result < 9223372036854775808 then Ok(result.to_nat())
+  else Error((0 - result).to_nat())
 
 # Converts the result of a call that opens something to its handle, or an error.
 opened : Nat -> Result(Handle, Nat)
@@ -142,8 +142,7 @@ rename_error(code) -> open_error(code)
 # Wasmtime opens a directory to read, and then says of its descriptor that it
 # cannot be read, which is error 8.
 read_error : Nat -> ReadError
-read_error(8) -> IsADirectory
-read_error(31) -> IsADirectory
+read_error(8 | 31) -> IsADirectory
 read_error(code) -> Other(code)
 
 write_error : Nat -> WriteError

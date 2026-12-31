@@ -62,7 +62,7 @@ ask!(host, socket, lookup) -> (
     listen!(socket, lookup)
   ))
   heard.ok_or(lookup.give_up()) is (
-    Done(result) then Ok(result?)
+    Done(result) then result
     Asked(next) | Waiting(next) then ask!(host, socket, next)
   )
 )

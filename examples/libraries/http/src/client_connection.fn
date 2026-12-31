@@ -282,7 +282,7 @@ read_content : (ClientConnection, List(ResponseEvent), Body) ->
   (ClientConnection, List(ResponseEvent))
 read_content(connection, events, body) -> (
   {pieces, state} = decode(body, connection.unread, connection.searched)
-  read = events.concat(pieces.map(|piece| Data(piece)))
+  read = events.concat(pieces.map(Data))
   state is (
     Ended(trailers, rest) then
       responded(connection, read.append(Finished(trailers)), rest)

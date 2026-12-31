@@ -173,7 +173,7 @@ climbs(name) -> name.starts_with("/") | climbs_from(name.split("/"), 0)
 
 climbs_from : (List(Str), Nat) -> Bool
 climbs_from([], _) -> False
-climbs_from(["..", *_], 0) -> True
+climbs_from(["..", *], 0) -> True
 climbs_from(["..", *rest], depth) -> climbs_from(rest, depth - 1)
 climbs_from(["" | ".", *rest], depth) -> climbs_from(rest, depth)
 climbs_from([_, *rest], depth) -> climbs_from(rest, depth + 1)
@@ -387,7 +387,7 @@ is_tried!(_) -> tried!({}) != 0
 
 set_tried! : Bool => {}
 set_tried!(is_tried) -> (
-  set_whether_tried!(if is_tried then 1 else 0)
+  set_whether_tried!(is_tried.to_nat())
   {}
 )
 
@@ -429,11 +429,9 @@ send_error(60) -> TimedOut
 send_error(code) -> Other(code)
 
 send_datagram_error : Nat -> SendDatagramError
-send_datagram_error(1) -> Denied
-send_datagram_error(13) -> Denied
+send_datagram_error(1 | 13) -> Denied
 send_datagram_error(40) -> TooLong
-send_datagram_error(51) -> Unreachable
-send_datagram_error(65) -> Unreachable
+send_datagram_error(51 | 65) -> Unreachable
 send_datagram_error(code) -> Other(code)
 
 # Darwin's `kqueue`. Once it watches a window, a wait also covers AppKit's
@@ -644,10 +642,8 @@ WatchedStopRequests : [WatchedStopRequests].(
 
 # The same, for a loop that knows it only by a number, which says nothing here.
 watch_stop_number! : (Queue, U64) => Result(Nat, Nat)
-watch_stop_number!(watcher, key) -> watch_stops!(watcher, key) is (
-  Ok(WatchedStopRequests) then Ok(0)
-  Error(code) then Error(code)
-)
+watch_stop_number!(watcher, key) ->
+  watch_stops!(watcher, key).map(|WatchedStopRequests| 0)
 
 # The system reports each request once.
 take_stop! : Nat => {}

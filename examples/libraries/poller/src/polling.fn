@@ -163,7 +163,7 @@ writing(slot) -> slot * 2 + 1
 
 # The slot of the next socket.
 next_slot : Polling(o, c) -> Nat
-next_slot({free: [*_, slot], *}) -> slot
+next_slot({free: [*, slot], *}) -> slot
 next_slot({generations, *}) -> generations.size()
 
 # Has a socket in a slot, which is standard input's or the next. It is taken as ready
@@ -184,10 +184,7 @@ enrolled(state, slot)
   }
 
 is_enrolled : (Polling(o, c), Nat) -> Bool
-is_enrolled(state, slot) -> side(state, reading(slot)) is (
-  Vacant then False
-  _ then True
-)
+is_enrolled(state, slot) -> !(side(state, reading(slot)) is Vacant)
 
 # Has no socket in a slot, whose operations are forgotten.
 released : (Polling(o, c), Nat) -> Polling(o, c)
@@ -216,10 +213,7 @@ is_open : (Polling(o, c), Id(s)) -> Bool
 is_open(state, id) -> state.generations.get(id.slot()) == Ok(id.generation())
 
 is_busy : (Polling(o, c), Nat) -> Bool
-is_busy(state, at) -> side(state, at) is (
-  Busy(_, _) then True
-  _ then False
-)
+is_busy(state, at) -> side(state, at) is Busy(_, _)
 
 # The id of the socket in a slot.
 id_in : (Polling(o, c), Nat) -> Id(s)
@@ -474,10 +468,7 @@ marked_ready(state, at, ways) -> side(state, at) is (
 )
 
 is_timer_due : Polling(o, c) -> Bool
-is_timer_due(state) -> state.timers.first() is (
-  Ok(((deadline, _), _)) then deadline <= state.now
-  Error(_) then False
-)
+is_timer_due(state) -> state.timers.first() is Ok(((deadline, _), _)) & deadline <= state.now
 
 # A turn to give up on every operation past its deadline, and the soonest
 # deadline of the rest.
@@ -636,7 +627,7 @@ after((state, _)) -> state
 # One with a number of sockets, in the slots from 1.
 with_sockets : Nat -> Polling(Str, Str)
 with_sockets(count) ->
-  List.range(count).fold(polling, |state, _| enrolled(state, next_slot(state)))
+  count.times(polling, |state| enrolled(state, next_slot(state)))
 
 # One with a socket in slot 1, known to be ready in neither way.
 quiet : Polling(Str, Str)

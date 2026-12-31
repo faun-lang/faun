@@ -145,7 +145,7 @@ nothing_yet = {status: 0, headers: [], body: []}
 receive! : (ClientConnection, Response, {} => Result(Chunk, e)) =>
   Result(Response, SendFailure(e))
 receive!(connection, response, read!) -> (
-  chunk = read!({}).map_error(|error| Reading(error))?
+  chunk = read!({}).map_error(Reading)?
   (heard, events) = chunk is (
     Data(bytes) then connection.receive(bytes)
     End then connection.receive_end()

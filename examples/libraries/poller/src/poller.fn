@@ -306,7 +306,7 @@ with_input!(Poller(tools, sockets, state), input) ->
 # Starts an operation on one side of a slot, or says at once why it cannot.
 begin : (Poller(c), Nat, Operation(c), U64) -> (Poller(c), Started)
 begin(Poller(tools, sockets, state), side, operation, deadline) -> (
-  if !operation.is_possible(state) return
+  operation.is_possible(state) else return
     (Poller(tools, sockets, notified(state, operation.ended(Closed))), Over)
   if is_busy(state, side) & !operation.is_sending() return
     (Poller(tools, sockets, notified(state, operation.ended(Busy))), Over)

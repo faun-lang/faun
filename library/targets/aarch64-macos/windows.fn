@@ -76,7 +76,7 @@ Window : [Window(Parts)].(
   events! : Window => (Window, List(WindowEvent))
   events!(Window(parts)) -> (
     pool = pool!({})
-    has_keyboard = message!(address(parts.window), "isKeyWindow").and(255) != U64.zero
+    has_keyboard = message!(address(parts.window), "isKeyWindow").and(255) != 0
     (held_keys, heard) = pumped!(parts, []).fold((parts.held_keys, []), with_held)
     (measured, _) = measure!(parts.view, selector!(name("frame")), [], 32)
     closes = message!(address(parts.closes), "count")

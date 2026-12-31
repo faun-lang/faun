@@ -171,7 +171,7 @@ unset = 0xffffffff
 
 # Little-endian 32-bit floats, two to a frame.
 sample_format : Nat -> List(U8)
-sample_format(frames_per_second) -> ['a', 5, 2].concat(uint(frames_per_second).drop(1))
+sample_format(frames_per_second) -> ['a', 5, 2, *uint(frames_per_second).drop(1)]
 
 # Waits for the server until it lets the program in or is gone. Whether it can play the
 # stream may take it longer.

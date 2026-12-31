@@ -37,7 +37,7 @@ export {log32, log64}
 log32 : F32 -> F32
 log32(x) -> (
   word = x.to_bits()
-  if (word & 0x7fffffff) == 0 then F32.infinity.neg()
+  if (word & 0x7fffffff) == 0 then -F32.infinity
   if word > 0x7f800000 then F32.nan
   if word == 0x7f800000 then x
   else log_positive(F64.of_f32(x))
@@ -71,7 +71,7 @@ log64 : F64 -> F64
 log64(x) -> (
   word = x.to_bits()
   if word - 0x0010000000000000 < 0x7fe0000000000000 then log_normal(word, 1023)
-  if (word & 0x7fffffffffffffff) == 0 then F64.infinity.neg()
+  if (word & 0x7fffffffffffffff) == 0 then -F64.infinity
   if word >= 0x8000000000000000 then F64.nan
   if word >= 0x7ff0000000000000 then x
   else log_normal((x * 4503599627370496.0).to_bits(), 1075)
@@ -177,7 +177,7 @@ accurate(mantissa, halved, field, bias) -> (
   )
   z = plus(multiply(x, inverse), scaled(True, 1023, 0x8000000000000000, 0))
   p = multiply(log_coefficients.fold(zero, |sum, c| plus(multiply(sum, z), c)), z)
-  distance = if field < bias then bias - field else field - bias
+  distance = field.distance(bias)
   turns = normalized(field < bias, 1023 + 63, (distance, 0))
   rounded(plus(plus(p, part), multiply(turns, ln2)))
 )

@@ -197,7 +197,7 @@ Crews = {limit: Nat, tally: U64, crews: List(U64)}
 # Starts so many more threads, and hands out the items once they have.
 with_crews! : (Workers, Crews, Nat, {} => Result(a, e), a => {}) => Result(r, e)
 with_crews!(_, crews, 0, next!, run!) ->
-  if crews.crews == [] then each_at_once!(crews.limit, next!, run!)
+  if crews.crews.is_empty() then each_at_once!(crews.limit, next!, run!)
   else handed_out!(crews, crews.crews.map(|_| 0), next!)
 with_crews!(workers, crews, more, next!, run!) -> workers.channel!() is (
   # Those that there are do.

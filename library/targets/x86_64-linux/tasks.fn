@@ -187,10 +187,7 @@ most_checks = 16
 # Whether other tasks may go on here meanwhile, and so gain from work on another thread.
 # In a test of every order the work is done here, in a turn of its own.
 others_go_on! : {} => Bool
-others_go_on!(_) -> pause_task!(Check, NoTask) is (
-  Stands(others_go_on) then others_go_on
-  _ then False
-)
+others_go_on!(_) -> pause_task!(Check, NoTask) is Stands(others_go_on) & others_go_on
 
 # Ends the program after a mistake in it that nothing else would show.
 ended_by! : (Str, U8) => []
@@ -359,7 +356,7 @@ limited!(limit, is_deaf, work!) ->
   )
 
 nanoseconds : Duration -> U64
-nanoseconds(duration) -> if duration <= Duration.zero then U64.zero
+nanoseconds(duration) -> if duration <= Duration.zero then 0
   else U64.wrap(duration.to_nanoseconds().abs().min(86400000000000000))
 
 # ---- State that tasks change
@@ -516,7 +513,7 @@ wait_unless_told!(wait) -> waited(pause_task!(Await(wait, True), NoTask))
 
 # What the monotonic clock reads. In a test no time passes, only what is still to pass.
 clock_now! : {} => U64
-clock_now!(_) -> if is_tried!({}) then U64.zero else clock!(1)
+clock_now!(_) -> if is_tried!({}) then 0 else clock!(1)
 
 sleep_for! : Duration => Result({}, [Alone, Stopped])
 sleep_for!(duration) -> sleep_until!(clock_now!({}) + nanoseconds(duration))
@@ -770,20 +767,18 @@ running!(queue, world, id, Done(ends, result)) ->
   if id == root then (Finished(result), world)
   else resumed!(queue, ended!(world, id, ends, result))
 running!(queue, world, id, Paused(ask, task)) -> ask is (
-  Await(wait, heeds) then (
+  Await(wait, heeds)
     if heeds & is_told(world, id) then
       running!(queue, counted!(world, id), id, resume_task!(task, Stop))
     else (
       (awaited, next) = awaited!(queue, world, id, wait)
       resumed!(queue, waiting(next, id, task, Waits(awaited)))
     )
-  )
-  TakeState(at, heeds) then
-    (if heeds then heeding!(queue, world, id, task, TakesAfterTurn(at))
+  TakeState(at, heeds) if heeds then heeding!(queue, world, id, task, TakesAfterTurn(at))
     else (
       (state, next) = state_out(world, at)
       running!(queue, next, id, resume_task!(task, State(state)))
-    ))
+    )
   PutState(at, state, is_changed) then (
     next = with_state(world, at, state)
     next = if is_changed then told_of_change(next, at) else next
@@ -1076,7 +1071,7 @@ ended!(world, id, ends, result) -> (
 
 group_told : (World, Nat) -> Told
 group_told(world, id) ->
-  world.family.opened().groups.get(id).map(|group| group.told).ok_or(Going)
+  world.family.opened().groups.get(id).map(.told).ok_or(Going)
 
 # Gives a task that waits for its own what it waits for, if that is there.
 tended : (World, Nat) -> World
@@ -1144,7 +1139,7 @@ told_at(before, _) -> before
 
 children_told : (World, Nat, U64) -> World
 children_told(world, id, time) -> (
-  youngest = world.family.opened().groups.get(id).map(|group| group.youngest).ok_or(0)
+  youngest = world.family.opened().groups.get(id).map(.youngest).ok_or(0)
   each_told(with_group(world, id, |old| {told: Told(time), *old}), youngest, time)
 )
 
@@ -1374,7 +1369,7 @@ limits_in(Limited(limit), task, found) -> limits_in(
 came : (World, Awaited) -> World
 came(world, {task, depth: 0, *}) -> fires_soon(world, task)
 came(world, {task, depth, wait}) ->
-  limit_passed(world, task, depth, if wait is Time(time) then time else U64.zero)
+  limit_passed(world, task, depth, if wait is Time(time) then time else 0)
 
 # Everything that waits for a request to stop has it, and goes on in any order.
 stops_told : World -> World
@@ -1400,7 +1395,7 @@ time_passed(world, by) -> (
 )
 
 left_of : (U64, U64) -> U64
-left_of(time, by) -> if time < by then U64.zero else time - by
+left_of(time, by) -> if time < by then 0 else time - by
 
 limits_after : (Limits, U64) -> Limits
 limits_after(Unlimited, _) -> Unlimited
@@ -1411,7 +1406,7 @@ limits_after(Limited(limit), by) -> Limited({
 # What of the table decides what the program does next.
 parts_of : World -> (List(Place), List(Told), List(Common), Family)
 parts_of(world) ->
-  (world.places, world.marks.map(|mark| mark.told), world.commons, world.family.opened())
+  (world.places, world.marks.map(.told), world.commons, world.family.opened())
 
 # ---- The loop over what the system reports
 
@@ -1459,7 +1454,7 @@ new_system = {
   told: 0,
   turns: 0,
   timers: SortedMap.empty,
-  time: U64.zero,
+  time: 0,
   is_tried: False,
 }
 

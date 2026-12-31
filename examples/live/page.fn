@@ -94,7 +94,7 @@ send!(out, message) -> out.send!(Connection.server(0).send(message, Unmasked)?)
 
 tell_events! : (Shared(Room), Out, Nat) => Result({}, _)
 tell_events!(room, out, seen) -> (
-  events = room.read_when!(|state| state.after(seen))?
+  events = room.read_when!(.after(seen))?
   events.try_each!(|event| send!(out, Text(json_event(event))))?
   tell_events!(room, out, seen + events.size())
 )
