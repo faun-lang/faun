@@ -1482,8 +1482,7 @@ impl<'a> Front<'a, '_> {
         if !matches!(pat, Pat::Any) {
             self.covered(
                 &mut vec![pat],
-                &[(Arg::Data(value.1), value.0)],
-                true,
+                (&[(Arg::Data(value.1), value.0)], true),
                 &failed,
                 false,
             )?;
