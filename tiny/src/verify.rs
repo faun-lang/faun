@@ -1619,16 +1619,18 @@ main!(h) -> h.exit!(U8.wrap(rows(List.range(h.args!().size()), 3)))";
 
 #[test]
 fn consecutive_list_updates_share_the_first_private_copy() {
-    let text = "update : (List(U32), Nat, Nat, U32) -> List(U32)
-update(xs, i, j, x) -> (
-  y = xs.get(i).ok_or(0) * x + 1
-  xs.set(i, y).set(j, y * 3 + x)
+    let text = "word : List(U32) -> U32
+word(xs) -> xs.get(0).ok_or(0)
+update : (List(U32), U32) -> List(U32)
+update(xs, x) -> (
+  y = word(xs) * x + 1
+  xs.set(0, y).set(1, y * 3 + x)
 )
 main!(host) -> (
   n = U32.wrap(host.args!().size())
-  xs = update([1, 2, 3, 4], 0, 2, n)
-  ys = update(xs, 1, 3, n + 1)
-  host.exit!(U8.wrap(ys.get(3).ok_or(0)))
+  xs = update([1, 2, 3, 4], n)
+  ys = update(xs, n + 1)
+  host.exit!(U8.wrap(ys.get(1).ok_or(0)))
 )";
     let program = build("main.fn", text).unwrap();
     let main = &program.functions[&0];
