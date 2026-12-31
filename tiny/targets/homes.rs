@@ -296,7 +296,8 @@ impl Homes {
         let Home { hint, ty, .. } = self.values[v.index()];
         let mut open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
         let mut near_only = LOCAL;
-        if self.yields(v, open) {
+        let mut fixed = false;
+        if open == 0 || self.yields(v, open) {
             return self.spill(v);
         }
         // Avoid what the calls between the definition and this use change.
@@ -304,20 +305,25 @@ impl Homes {
             near_only = 0;
             if open & !call.changes != 0 {
                 open &= !call.changes;
+            } else if call.changes.is_power_of_two() {
+                // The last register is also the one an instruction needs,
+                // such as RDX for division. Spill once instead of saving it twice.
+                if fixed {
+                    return self.spill(v);
+                }
+                fixed = true;
             }
         }
         let r = if open >> near & 1 != 0 {
             near
         } else if open >> hint & 1 != 0 {
             hint
-        } else if open != 0 {
+        } else {
             // Callers prefer a function that changes few registers.
             let best = [open & self.written, open & near_only]
                 .into_iter()
                 .find(|&m| m != 0);
             u8::try_from(best.unwrap_or(open).ilog2()).unwrap()
-        } else {
-            return self.spill(v);
         };
         let loc = Loc::from_register(r);
         self.set(v, loc);
