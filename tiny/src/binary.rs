@@ -22,6 +22,8 @@ pub enum Bin {
     Sqrt,
     /// The first operand as a number of the result's type.
     To,
+    /// The tag of Lt, Eq or Gt.
+    Order,
 }
 
 impl Bin {
@@ -29,7 +31,7 @@ impl Bin {
     pub const fn compares(self) -> bool {
         matches!(
             self,
-            Self::Eq | Self::Ne | Self::Lt | Self::Ge | Self::Le | Self::Gt
+            Self::Eq | Self::Ne | Self::Lt | Self::Ge | Self::Le | Self::Gt | Self::Order
         )
     }
 }

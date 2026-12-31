@@ -397,7 +397,8 @@ impl Program {
                     let missing = pointer && (f.stops(b) || f.ty(b) == FAILED)
                         || f.ty(a) == TRY + TEXT && f.number(b, 0);
                     let numbers = is(a, INDEX) && is(b, INDEX);
-                    is(v, BOOL) && (numbers || is(a, F64) && is(b, F64) || missing)
+                    is(v, if op == Bin::Order { U64 } else { BOOL })
+                        && (numbers || is(a, F64) && is(b, F64) || missing)
                 }
                 // An error can move to a result of another type.
                 Bin::To => {

@@ -260,6 +260,12 @@ impl Code {
         self.op(0xda80_0400 | bits(condition ^ 1) << 12, to, from, from);
     }
 
+    pub(super) fn order(&mut self, gt: u8, ge: u8, to: u8) {
+        // Set to one for greater, then increment for greater or equal.
+        self.op(0x9a80_0400 | bits(ge ^ 1) << 12, to, to, to);
+        self.set(gt, to);
+    }
+
     /// 1 if the condition holds and 0 otherwise.
     pub(super) fn set(&mut self, condition: u8, to: u8) {
         self.op(0x9a80_0400 | bits(condition ^ 1) << 12, to, ZERO, ZERO);

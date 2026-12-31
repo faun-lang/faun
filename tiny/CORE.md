@@ -110,6 +110,8 @@ The emitter uses the resolved operand type to select the comparison.
 For doubles, `compare_f64` in [text.ops](targets/runtime/text.ops) orders negative
 zero below positive zero and treats all NaNs as one value above infinity.
 Branches and comparisons that produce a Boolean use the same flags.
+For a three-way comparison, one SSA instruction gives the tag of
+`Lt`, `Eq` or `Gt`. Both targets read the flags twice after one comparison.
 
 The [verifier](src/verify.rs) runs only in tests, where it can look
 at every function of a program at once. It checks that each value has one

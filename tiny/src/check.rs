@@ -827,7 +827,7 @@ impl Types {
         let ty = self.operand(a, b)?;
         if op.compares() {
             self.require(ty, Need::Field(false))?;
-            return Some(BOOL);
+            return Some(if op == Bin::Order { U64 } else { BOOL });
         }
         let bits = matches!(op, Bin::And | Bin::Or | Bin::Xor);
         if bits && ty == INT {

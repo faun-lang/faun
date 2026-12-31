@@ -901,6 +901,7 @@ impl Writer {
             return inst;
         };
         let test = match op {
+            Bin::Order => return Inst::Num(i64::from(a >= b) + i64::from(a > b)),
             Bin::Eq => a == b,
             Bin::Ne => a != b,
             Bin::Lt => a < b,

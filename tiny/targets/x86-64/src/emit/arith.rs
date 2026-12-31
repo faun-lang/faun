@@ -44,6 +44,20 @@ impl Code {
         self.leave_fast(Host::CompareF64, operands, Loc::None, end, [equal]);
     }
 
+    pub(super) fn order(&mut self, gt: u8, ge: u8, out: u8) {
+        if ge == super::BELOW ^ 1 {
+            // Add one to (a > b), minus the borrow from comparing a and b.
+            self.put([0xff]);
+            self.encode(0x40, 0x83, 3, Rm::Reg(out)); // sbb out, -1
+            self.set(gt, out);
+        } else {
+            self.encode(0x40, 0x0fb6, out, Rm::Reg(RAX));
+            self.put([0x44, 0x00, 0xf0]); // add al, r14b
+            self.put([0x41, 0x0f, 0x90 | ge, 0xc6]); // setge r14b
+            self.put([0x0f, 0x90 | gt, 0xc0]); // setg al
+        }
+    }
+
     pub(super) fn set(&mut self, cc: u8, out: u8) {
         self.encode(0x40, 0x0fb6, out, Rm::Reg(RAX));
         self.put([0x0f, 0x90 | cc, 0xc0]); // setcc al

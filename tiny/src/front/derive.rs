@@ -230,9 +230,7 @@ impl<'a> Front<'a, '_> {
         let types = [self.types.root(a.1), self.types.root(b.1)];
         let number = |t| integer(t) || t == BOOL;
         if types.into_iter().any(number) || self.types.undecided(types[0]) {
-            let least = self.arithmetic(Bin::Ge, a, b)?.0;
-            let more = self.arithmetic(Bin::Gt, a, b)?.0;
-            return Some(self.ssa.binary(Bin::Add, least, more, U64));
+            return Some(self.arithmetic(Bin::Order, a, b)?.0);
         }
         let (v, t) = self.call_derived(Derived::Compare, a, b)?;
         self.types.unify(t, U64)?;
@@ -382,9 +380,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn order_of(&mut self, x: Val, y: Val) -> Val {
-        let least = self.ssa.binary(Bin::Ge, x, y, BOOL);
-        let more = self.ssa.binary(Bin::Gt, x, y, BOOL);
-        self.ssa.binary(Bin::Add, least, more, U64)
+        self.ssa.binary(Bin::Order, x, y, U64)
     }
 
     fn hash_word(&mut self, word: Val, hasher: Value) -> Option<Value> {

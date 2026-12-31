@@ -1,0 +1,22 @@
+import faun {Order.*}
+
+sign : Order -> Str
+sign(Lt) -> "<"
+sign(Eq) -> "="
+sign(Gt) -> ">"
+
+signed : (Int, Int) -> Str
+signed(a, b) -> sign(a.compare(b))
+
+word : (U64, U64) -> Str
+word(a, b) -> sign(a.compare(b))
+
+main!(host) -> host.run!(|{args}| (
+  x = args.size().to_int()
+  large = x + 18446744073709551616
+  y = U64.wrap(args.size())
+  top = 18446744073709551615
+  small = "${signed(0 - x, x)}${signed(x, x)}${signed(x, 0 - x)}"
+  big = "${signed(large, large + x)}${signed(large, large)}${signed(0 - large, 0 - large - x)}"
+  "${small} ${big} ${word(y, top)}${word(y, y)}${word(top, y)}"
+))

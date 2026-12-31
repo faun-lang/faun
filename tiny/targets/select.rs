@@ -504,11 +504,8 @@ impl Code {
     /// A comparison takes a small constant on the right, even if the source
     /// has it on the left, as in `2 < xs.size()`.
     pub(super) fn condition(&self, op: Bin, a: Val, b: Val) -> Option<(u8, Val, Val)> {
-        let (x, y) = (self.homes.ty(a), self.homes.ty(b));
-        // Naturals are never negative as words, and an index can use the top bit.
-        let unsigned =
-            x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT;
-        let (op, a, b) = if x != Repr::DOUBLE && matches!(self.homes.loc(a), Loc::Num(_)) {
+        let unsigned = self.unsigned(a, b);
+        let (op, a, b) = if !self.homes.double(a) && matches!(self.homes.loc(a), Loc::Num(_)) {
             let swapped = match op {
                 Bin::Lt => Bin::Gt,
                 Bin::Gt => Bin::Lt,
@@ -521,6 +518,12 @@ impl Code {
             (op, a, b)
         };
         Some((Self::word_condition(op, unsigned)?, a, b))
+    }
+
+    // Naturals are never negative as words, and an index can use the top bit.
+    fn unsigned(&self, a: Val, b: Val) -> bool {
+        let (x, y) = (self.homes.ty(a), self.homes.ty(b));
+        x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT
     }
 
     pub(super) const fn word_condition(op: Bin, unsigned: bool) -> Option<u8> {
@@ -551,10 +554,16 @@ impl Code {
 
     pub(super) fn comparison(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let out = self.output(v);
-        let (cc, a, b) = self.condition(op, a, b).unwrap();
         self.give(v, out);
-        self.set(cc, out);
-        self.compare(a, b);
+        if op == Bin::Order {
+            let code = |op| Self::word_condition(op, self.unsigned(a, b)).unwrap();
+            self.order(code(Bin::Gt), code(Bin::Ge), out);
+            self.compare(a, b);
+        } else {
+            let (cc, a, b) = self.condition(op, a, b).unwrap();
+            self.set(cc, out);
+            self.compare(a, b);
+        }
     }
 
     pub(crate) fn leave_fast<const N: usize>(
