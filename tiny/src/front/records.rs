@@ -122,6 +122,15 @@ impl<'a> Front<'a, '_> {
         })
     }
 
+    /// Braces alone copy a record. A wrapper needs its constructor around them.
+    fn spread_type(&mut self, t: Ty) -> Option<Ty> {
+        let template = self.types.template(t);
+        if self.declared_type(template).is_some() {
+            return self.types.fail("a wrapper update needs its constructor");
+        }
+        Some(t)
+    }
+
     pub(super) fn whole_record(
         &mut self,
         values: &mut [(&'a str, Value)],
@@ -130,13 +139,7 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Value> {
         let file = self.frame.file;
         let ty = match (owner, spread) {
-            (None, Some((_, t))) => {
-                let template = self.types.template(t);
-                if self.declared_type(template).is_some() {
-                    return self.types.fail("a wrapper update needs its constructor");
-                }
-                t
-            }
+            (None, Some((_, t))) => self.spread_type(t)?,
             (Some(t), None) => t,
             (Some(owner), Some((_, t))) if self.types.layout(t) == owner => t,
             (Some(_), Some(_)) => {
