@@ -90,7 +90,7 @@ pub(crate) struct Code {
     misses: Vec<Miss>,
     dead: Vec<Dead>,
     /// The operands that the next instruction to write has to give back.
-    takes: u8,
+    pub(crate) takes: u8,
     /// Whether the instruction after a division gives its other result.
     paired: bool,
     /// The function that the code comes from.
