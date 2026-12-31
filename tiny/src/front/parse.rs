@@ -458,6 +458,7 @@ impl<'a> Front<'a, '_> {
                 }
                 t if self.carries((v.0, t)) => self.result_method((v.0, t), next)?,
                 t @ (RECORD..=END_RECORD) => self.project(v.0, t, next)?,
+                HOST => self.host_member(next)?,
                 TEXT => self.text_method(v.0, next)?,
                 t if self.is_result(t) => self.result_method((v.0, t), next)?,
                 STATUS => {
@@ -917,6 +918,7 @@ impl<'a> Front<'a, '_> {
         }
         match self.lookup(name) {
             Some((Arg::Data(HOST), _)) if self.kind() == Dot => self.host_member(next),
+            Some((Arg::Data(HOST), _)) => Some((self.ssa.bind(Inst::Num(0), HOST), HOST)),
             Some((Arg::Data(t), v)) => Some((v, t)),
             Some((Arg::Callback(def), _)) => {
                 let value = self.call(def, None, next)?;

@@ -413,6 +413,7 @@ impl<'a> Front<'a, '_> {
             Some(usize::from(d != super::Derived::Inspect) + 1)
         } else {
             let entry = match t {
+                crate::check::HOST => lookup(ty::HOST, name),
                 TEXT => lookup(ty::STR, name),
                 INTS..=END_LIST | TEXTS => lookup(ty::LIST, name),
                 RESULT => lookup(ty::RESULT, name),

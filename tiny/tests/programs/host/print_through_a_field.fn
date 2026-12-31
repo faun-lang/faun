@@ -1,0 +1,18 @@
+import faun.host {Host, WriteError}
+
+Log : {host: Host}.(
+  println! : (Log, Str) => Result({}, WriteError)
+  println!(log, line) -> log.host.stdout.write!("> ${line}\n".to_utf8())
+)
+
+say! : (a, Str) => {} where a.println! : (a, Str) => b
+say!(out, text) -> (
+  _ = out.println!(text)
+  {}
+)
+
+main!(host) -> (
+  say!(Log({host}), "first")
+  say!(host, "second")
+  host.exit!(0)
+)
