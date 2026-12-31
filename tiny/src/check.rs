@@ -220,8 +220,17 @@ pub(super) struct Types {
     /// How many words an item takes in a list of each declared record, or 0
     /// for a pointer. Empty if every record is behind one.
     pub(super) widths: Vec<u8>,
+    /// Whether each declared record holds the words of another one.
+    pub(super) nested: Vec<bool>,
 }
 impl Types {
+    /// Whether a record has fields that take several words.
+    pub(super) fn nested(&self, t: Ty) -> bool {
+        !self.nested.is_empty()
+            && t.checked_sub(RECORD)
+                .and_then(|i| self.nested.get(wide(i)))
+                .is_some_and(|&n| n)
+    }
     /// How many fields the items of a list have, if it has no pointers to them.
     pub(super) fn width(&self, item: Ty) -> Option<u8> {
         let width = self.widths.get(wide(item.checked_sub(RECORD)?));

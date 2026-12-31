@@ -1595,6 +1595,13 @@ impl<'a> Front<'a, '_> {
         if let Some(&(_, v)) = self.known[self.frame.known..].iter().find(|k| k.0 == key) {
             return v;
         }
+        let owner = self.ssa.ssa().repr[base.index()].ty();
+        if self.types.nested(owner)
+            && let Some(v) = self.member((base, owner), i)
+        {
+            self.known.push((key, v));
+            return v;
+        }
         // A pattern for another tag can have a different layout.
         let (base, i) = if i < TAIL {
             (base, i)
