@@ -1058,6 +1058,14 @@ the next call and an exit, the exit can build it from those same fields.
 The recursive path then needs no allocation. The compiler skips this
 move in functions with loops, where the exit could run many times.
 
+One branch can build a record while another has one from elsewhere. In
+`items.get(i).ok_or(missing)`, a list read passes on an item and the other branch
+builds `missing`. The branch with the item then reads the fields that the later
+code uses, or all of them if the function returns the record. The fallback record
+is never made, and [the item](tests/programs/records/read_or_build.fn) needs no
+reference count of its own. If the later code looks at a tag, the record stays
+whole, because another variant may lack the fields.
+
 A result that holds a record comes apart too, with a status in front of the
 fields. The status is the error, or zero if there is none. An error comes with
 zeros and empty lists for the fields, and the caller releases none of them after

@@ -763,6 +763,24 @@ main!(h) -> (
 }
 
 #[test]
+fn read_fields_before_a_join_instead_of_building_a_fallback() {
+    let text = "Item = {name: Str, size: Nat, count: Nat}
+item : (List(Item), Nat) -> Item
+item(items, i) -> items.get(i).ok_or({name: \"\", size: 0, count: 1})
+main!(h) -> (
+  n = h.args!().size()
+  items = List.range(9).map(|i| {name: \"${i}\", size: i * n, count: i})
+  h.exit!(U8.wrap(item(items, n).size + item(items, 20).count))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let records = |i: &&_| matches!(i, Inst::Record(..));
+    // The map makes one.
+    assert_eq!(code(main).iter().filter(records).count(), 1);
+}
+
+#[test]
 fn compare_part_of_a_list_in_place() {
     let text = "main!(h) -> (
   n = h.args!().size()
