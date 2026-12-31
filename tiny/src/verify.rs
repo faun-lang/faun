@@ -1583,6 +1583,26 @@ fn release_a_record_and_take_its_fields_at_once() {
 }
 
 #[test]
+fn read_a_pattern_field_after_its_guard() {
+    let text = "Tree : [Leaf, Node(Tree, Nat)]
+find : (Tree, Nat) -> Nat
+find(Node(a, m), n) if n < m then find(a, n)
+find(_, n) -> n
+main!(h) -> h.exit!(U8.wrap(find(Node(Leaf, 2), h.args!().size())))";
+    let program = build("main.fn", text).unwrap();
+    let find = &program.functions[&1];
+    program.function(find).unwrap();
+    // The recursive call gets its child from a projection in its own block.
+    assert!(find.blocks.iter().any(|block| {
+        let code = &find.code[block.range()];
+        code.iter().any(|&(_, inst)| {
+            matches!(inst, Inst::Call(_, args) if code.iter().any(|&(v, op)|
+                v == find.args(args)[0] && matches!(op, Inst::Field(_, 1))))
+        })
+    }));
+}
+
+#[test]
 fn take_a_field_only_in_the_branch_that_uses_it() {
     let text = "Tree : [Leaf, Node(Tree, Nat, Tree)]
 find : (Tree, Nat) -> Tree

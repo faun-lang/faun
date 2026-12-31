@@ -855,6 +855,14 @@ impl Builder {
         result
     }
 
+    /// A conservative set of values read by the completed blocks since `first`.
+    pub(crate) fn inputs_since(&self, first: BlockId) -> u64 {
+        let mut used = 0;
+        self.ssa
+            .inputs(first.index(), self.block().index() - 1, |v| used |= v.bit());
+        used
+    }
+
     /// The block that the next instruction goes to.
     pub(crate) const fn block(&self) -> BlockId {
         BlockId::new(self.ssa.blocks.len() - 1)

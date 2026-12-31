@@ -637,8 +637,7 @@ impl<'a> Front<'a, '_> {
             return Some(value);
         }
         let yes = self.ssa.block();
-        self.eat(KwThen)?;
-        let a = self.branch(next)?;
+        let a = self.guarded_body(next, failed)?;
         // The other branch can give a list in memory.
         let a = self.materialize(a);
         self.locals.truncate(base);

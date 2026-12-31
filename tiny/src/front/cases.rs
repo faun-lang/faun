@@ -575,6 +575,38 @@ impl<'a> Front<'a, '_> {
                 .unwrap_or(false)
     }
 
+    /// Read pattern fields only needed by the body on the successful edge.
+    /// Dead code elimination drops the original projections if no test used them.
+    pub(super) fn guarded_body(&mut self, next: u16, failed: &Failed) -> Option<Value> {
+        let known = self.known.len();
+        self.eat(KwThen)?;
+        let Some(first) = failed.first.filter(|_| known > failed.known) else {
+            return self.branch(next);
+        };
+        let mut old = Vec::new();
+        let used = self.ssa.inputs_since(first);
+        let fields = &self.known[failed.known..known];
+        for i in self.frame.base..self.locals.len() {
+            let (_, Arg::Data(t), v) = self.locals[i] else {
+                continue;
+            };
+            if let Some(&((parent, n), _)) = fields.iter().find(|k| k.1 == v)
+                // Slot zero can cache an order code. Wide fields live in a tail record.
+                && (1..TAIL).contains(&crate::wide(n))
+                && !self.lists.contains_key(&v)
+                && used & v.bit() == 0
+            {
+                old.push((i, v));
+                self.locals[i].2 = self.ssa.bind(Inst::Field(parent, n), t);
+            }
+        }
+        let value = self.branch(next)?;
+        for (i, v) in old {
+            self.locals[i].2 = v;
+        }
+        Some(value)
+    }
+
     /// The result of a clause or an arm. Return whether it has one whenever its
     /// pattern matches. If not, the failed guards join the failed checks.
     fn outcome(
@@ -598,8 +630,7 @@ impl<'a> Front<'a, '_> {
             let base = self.locals.len();
             let mut guard = Failed::default();
             self.guard(next, &mut guard)?;
-            self.eat(KwThen)?;
-            let value = self.branch(next)?;
+            let value = self.guarded_body(next, failed)?;
             self.leave(value, exits)?;
             self.locals.truncate(base);
             let last = self.eat(KwElse).is_some();
