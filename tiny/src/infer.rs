@@ -800,6 +800,7 @@ impl<'a> Infer<'a> {
             self.defs[def].state = State::Waiting(self.lowest);
             return;
         }
+        let recursive = self.lowest == level;
         self.lowest = u32::MAX;
         let first = self.waiting.iter().position(|&d| match self.defs[d].state {
             State::Active(at) | State::Waiting(at) => at >= level,
@@ -824,6 +825,17 @@ impl<'a> Infer<'a> {
                 let result = parts.pop().unwrap_or(ty);
                 for t in constraints.chain(parts) {
                     self.terms.generalize(t, level, false);
+                }
+                // No argument or requirement supplies a value of this type.
+                // Such a recursion can only call itself or exit.
+                if recursive
+                    && group.len() == 1
+                    && self.defs[d].name.ends_with('!')
+                    && let Some((at, terms::Kind::Value)) = self.terms.variable(result)
+                    && (level..GENERIC).contains(&at)
+                {
+                    let bottom = self.terms.nothing();
+                    self.terms.set(self.terms.find(result), Term::Link(bottom));
                 }
                 self.terms.generalize(result, level, true);
             }
@@ -1120,8 +1132,7 @@ impl<'a> Infer<'a> {
             // The code generator gives a number a type for each use.
             let number = def.value && self.integer(def.scheme.ty).is_some();
             let effect = def.name.ends_with('!');
-            // An effect without a signature has the types of its first call.
-            let skip = effect && def.signature.is_none() || number || def.whole;
+            let skip = def.name == "main!" || number || def.whole;
             let mut writer = self.writer(def.file, false);
             let written = !skip && self.write_type(def, effect, &mut writer);
             if written {

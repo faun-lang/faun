@@ -8,6 +8,7 @@ pub(crate) fn trials() -> Vec<Trial> {
         Trial::test("generated/deep_expressions", deep_expressions),
         Trial::test("generated/deep_calls", deep_calls),
         Trial::test("generated/method_results", method_results),
+        Trial::test("generated/inferred_effects", inferred_effects),
         Trial::test("generated/repeated_requirements", repeated_requirements),
         Trial::test("generated/alias_limits", alias_limits),
         Trial::test("generated/long_input", long_input),
@@ -51,6 +52,28 @@ fn deep_calls() -> Check {
     writeln!(text, "f{DEPTH} : Nat -> Nat")?;
     assert_eq!(status(&format!("{text}f{DEPTH}(x) -> x + 7"))?, Some(9));
     rejects(&format!("{text}f{DEPTH}(x) -> True"))
+}
+
+/// Dropping the signature preserves both the error payload and the empty result.
+fn inferred_effects() -> Check {
+    let own = include_str!("../../../tests/programs/data/sets_with_parameters.fn");
+    let end = include_str!("../../../tests/programs/functions/functions_that_never_return.fn");
+    for (source, signature) in [(own, "own! :"), (end, "end! :")] {
+        let run = |text: &str| -> Check<Vec<u8>> {
+            let folder = Folder::new();
+            let image = folder.build(text)?;
+            let output = execute(&image, &[], b"")?;
+            assert!(output.status.success());
+            Ok(output.stdout)
+        };
+        let omitted = source
+            .lines()
+            .filter(|line| !line.starts_with(signature))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(run(source)?, run(&omitted)?);
+    }
+    Ok(())
 }
 
 fn method_results() -> Check {

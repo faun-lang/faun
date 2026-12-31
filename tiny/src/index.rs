@@ -1880,7 +1880,10 @@ impl<'a> Index<'a> {
     /// each use.
     pub(crate) fn lacks(&self, d: &Def) -> bool {
         let value = |i: usize| matches!(self.tokens[d.start() + i].kind, LBrace | LBracket);
-        let known = d.signature != 0 || self.tokens[d.start()].kind != Ident;
+        let head = self.tokens[d.start()];
+        let known = d.signature != 0
+            || !matches!(head.kind, Ident | EffectIdent)
+            || head.text(self.source) == "main!";
         !known && (d.arity > 0 || value(2))
     }
 
