@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 5
+# A constant term can run once. An addition that reads the state twice must repeat.
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = n.times(n, |s| s + (2305843009213693952 + n))
+  b = n.times(n, |s| (n + 1) + s)
+  c = n.times(n, |s| s + (s + 1))
+  "${a} ${b} ${c}"
+))

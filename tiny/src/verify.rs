@@ -504,7 +504,7 @@ fn fold_a_tree_after_an_unrelated_loop() {
         r#"{trees}main!(h) -> (
   n = h.args!().size()
   t = grow(n)
-  x = n.times(0, |m| m + n)
+  x = n.times(0, |m| 2 * m + n)
   h.println!("after the loop")
   h.exit!(U8.wrap(x + weight(t)))
 )"#

@@ -411,14 +411,10 @@ impl Builder {
     /// A traversal can use a part directly. Another use may still need a copy.
     /// Return the list, where the part starts, and the length of the part.
     pub(crate) fn part(&mut self, v: Val, named: bool) -> Option<(Val, Val, Val)> {
-        let n = self.ssa.repr.len().checked_sub(v.index())?;
-        let &(copy, Inst::Host(op @ (Host::Suffix | Host::Sublist), args)) =
-            self.ssa.code.get(self.ssa.code.len().checked_sub(n)?)?
-        else {
+        let Inst::Host(op @ (Host::Suffix | Host::Sublist), args) = self.ssa.definition(v)? else {
             return None;
         };
-        (copy == v).then_some(())?;
-        if n == 1 && !named {
+        if !named && self.ssa.code.last()?.0 == v {
             self.ssa.code.pop();
         }
         let args = args.range();
@@ -916,12 +912,12 @@ impl Builder {
         if v != result || term == state {
             return None;
         }
-        let mut varies = false;
         for &(_, inst) in before {
+            let mut varies = false;
             inst.inputs(&self.ssa.operands, |x| varies |= x == state);
-        }
-        if varies {
-            return None;
+            if varies {
+                return None;
+            }
         }
         self.ssa.code.last_mut()?.1 = Inst::Binary(Bin::Mul, n, term);
         let total = self.binary(Bin::Add, state, result, NAT);

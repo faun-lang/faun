@@ -792,8 +792,15 @@ returns a weight. At each constructor it follows the tag tests of `weight`
 and uses the answers for the children. Two equal calls in the same block
 share one answer.
 
-The calls must be adjacent in the same block. The fold must read every
-recursive field. A fold that skips a child might save a large calculation.
+The calls can have branches, loops and other work between them. Every
+path out of that work must reach the fold. The fused call stays where
+the tree was made. The fold must read every recursive field. A fold that
+skips a child might save a large calculation.
+
+For a natural sum such as `n.times(seed, |s| s + weight(grow(k)))`,
+the builder checks whether the step reads `s` only for the final addition.
+If so, it keeps the test for zero steps. For a positive count, it emits
+`seed + n * weight(grow(k))`. The two calls can then fuse as usual.
 
 ### Computing unchanging values before a loop
 

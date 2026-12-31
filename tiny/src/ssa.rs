@@ -221,6 +221,14 @@ pub struct Ssa {
 }
 
 impl Ssa {
+    /// In the current block a value and its definition are the same
+    /// distance from the end. Check the name in case of a parameter or gap.
+    pub(crate) fn definition(&self, v: Val) -> Option<Inst> {
+        let distance = self.repr.len().checked_sub(v.index())?;
+        let &(x, inst) = self.code.get(self.code.len().checked_sub(distance)?)?;
+        (x == v).then_some(inst)
+    }
+
     /// Leave room for this many values, and for fewer of what a function has less of.
     pub(crate) fn reserve(&mut self, values: usize) {
         self.repr.reserve(values);

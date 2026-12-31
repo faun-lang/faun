@@ -141,7 +141,6 @@ struct Function {
     /// Calls outside and inside loops.
     sites: [u32; 2],
     recursive: bool,
-    fused: bool,
     /// Parameters for which a caller can pass a large number.
     large: u64,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
@@ -157,6 +156,7 @@ pub(crate) struct Functions {
     /// Every function by its number.
     table: Vec<Function>,
     constants: Vec<usize>,
+    /// Caller and instruction of each possible tree fold.
     trees: Vec<(usize, usize)>,
     arrays: bool,
     out: Writer,
@@ -244,6 +244,7 @@ impl Functions {
 
     /// Pass on every function that a constant or `main!` still calls.
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
+        let first_worker = self.table.len();
         self.fuse();
         if self.arrays {
             self.sizes();
@@ -268,7 +269,11 @@ impl Functions {
                         State::Open | State::Called => f.state = State::Fixed,
                         State::Fixed => {}
                         State::Small | State::Large => inlines = true,
-                        State::Done => inlines |= !f.signature.is_empty(),
+                        // Fusion moves the result to the earlier call.
+                        // Copy the caller to renumber its values in order.
+                        State::Done => {
+                            inlines |= to.index() >= first_worker || !f.signature.is_empty()
+                        }
                     }
                 }
                 self.function(id, inlines, emitter);
@@ -278,8 +283,6 @@ impl Functions {
 
     fn function(&mut self, id: usize, inlines: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
-        // A fused consumer's result now appears earlier. Renumber in order.
-        let inlines = inlines || f.fused;
         self.table[id].state = State::Done;
         let body = self.all.get(wide(f.body));
         let out = &mut self.out;
@@ -747,13 +750,9 @@ impl Writer {
         self.names[base + v.index()] = value;
     }
 
-    /// Numbering advances with the code except at parameters. Check
-    /// the value itself so we can miss across blocks without searching.
     fn number(&self, v: Val) -> Option<i64> {
-        let distance = self.ssa.repr.len().checked_sub(v.index())?;
-        let (x, inst) = self.ssa.code[self.ssa.code.len().checked_sub(distance)?];
-        match inst {
-            Inst::Num(n) if x == v && n >= 0 && self.ssa.repr[v.index()] != Repr::DOUBLE => Some(n),
+        match self.ssa.definition(v)? {
+            Inst::Num(n) if n >= 0 && self.ssa.repr[v.index()] != Repr::DOUBLE => Some(n),
             _ => None,
         }
     }

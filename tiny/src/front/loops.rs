@@ -548,8 +548,7 @@ impl<'a> Front<'a, '_> {
         );
         // A named part can escape. Reading its length costs less than clipping it again.
         let named = self.has_name(v);
-        if !whole
-            && !(named && matches!(op, Size | IsEmpty))
+        if !(whole || named && matches!(op, Size | IsEmpty))
             && let Some((list, start, bound)) = self.ssa.part(v, named)
         {
             return ((list, t), Some(start), bound);

@@ -80,7 +80,6 @@ impl Functions {
                 all.repr[values + tree.index()] = Repr::NUMERAL;
                 all.code[code + build] = (result, Inst::Call(id, args));
                 all.code[code + read] = (tree, Inst::Num(0));
-                self.table[caller].fused = true;
             }
         }
     }
