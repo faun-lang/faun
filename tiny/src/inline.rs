@@ -1002,11 +1002,33 @@ impl Writer {
         {
             return Some(self.ssa.args(args)[1]);
         }
+        if repr == Repr::WORD && matches!(inst, Inst::Num(_) | Inst::Binary(..)) {
+            return self.previous(inst, repr, SMALL);
+        }
         let Inst::Field(base, i) = inst else {
             return None;
         };
         let &x = self.ssa.args(self.made(base)?).get(wide(i))?;
         replaces(self.ssa.repr[x.index()], repr).then_some(x)
+    }
+
+    /// A pure expression already evaluated in the current block.
+    fn previous(&self, inst: Inst, ty: Repr, limit: usize) -> Option<Val> {
+        let first = self.ssa.blocks.last().unwrap().range().start;
+        for &(v, other) in self.ssa.code[first..].iter().rev().take(limit) {
+            let same = match (inst, other) {
+                (Inst::Num(a), Inst::Num(b)) => a == b,
+                (Inst::Binary(op, a, b), Inst::Binary(other, x, y)) => (op, a, b) == (other, x, y),
+                (Inst::Call(i, a), Inst::Call(j, b)) => {
+                    i == j && self.ssa.args(a) == self.ssa.args(b)
+                }
+                _ => false,
+            };
+            if same && ty == self.ssa.repr[v.index()] {
+                return Some(v);
+            }
+        }
+        None
     }
 }
 

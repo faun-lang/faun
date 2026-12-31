@@ -485,6 +485,23 @@ flag(i) -> i == 0"#,
 }
 
 #[test]
+fn share_a_word_computed_by_two_inlined_calls() {
+    let text = "mix : (U64, U64) -> U64
+mix(x, y) -> x ^ y
+main!(h) -> (
+  x = U64.wrap(h.args!().size())
+  y = 255
+  h.exit!(U8.wrap(mix(x, y) * mix(x, y)))
+)";
+    let program = build("main.fn", text).unwrap();
+    let ops = code(&program.functions[&0]);
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, Inst::Binary(Bin::Mul, x, y) if x == y))
+    );
+}
+
+#[test]
 fn fold_the_word_offset_of_a_packed_item() {
     let text = "Point = {x: Nat, y: Nat}
 at : (List(Point), Nat) -> Point

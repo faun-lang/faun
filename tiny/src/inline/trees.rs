@@ -258,18 +258,7 @@ impl Writer {
     /// Share equal subtrees within a block. All the operations here are pure.
     fn pure(&mut self, inst: Inst, ty: Repr) -> Val {
         let inst = self.evaluate(inst, ty);
-        let first = self.ssa.blocks.last().unwrap().range().start;
-        for &(v, other) in &self.ssa.code[first..] {
-            let same = match (inst, other) {
-                (Inst::Num(a), Inst::Num(b)) => a == b,
-                (Inst::Binary(op, a, b), Inst::Binary(other, x, y)) => (op, a, b) == (other, x, y),
-                (Inst::Call(_, a), Inst::Call(_, b)) => self.ssa.args(a) == self.ssa.args(b),
-                _ => false,
-            };
-            if same && ty == self.ssa.repr[v.index()] {
-                return v;
-            }
-        }
-        self.push(inst, ty)
+        self.previous(inst, ty, usize::MAX)
+            .unwrap_or_else(|| self.push(inst, ty))
     }
 }
