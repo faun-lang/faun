@@ -840,7 +840,7 @@ impl<'a> Infer<'a> {
             return t;
         }
         let name = if op == UnaryOp::Negate { "neg" } else { "not" };
-        self.operator(t, name, &[t])
+        self.method_of(t, name, &[t])
     }
 
     fn operands(&mut self, op: BinaryOp, left: ExprId, right: ExprId) -> (T, T) {
@@ -875,27 +875,27 @@ impl<'a> Infer<'a> {
                 }
                 return self.library(ty::BOOL, &[]);
             }
-            And | Or | Xor => {
-                self.equate(a, b);
-                return a;
-            }
-            ShiftLeft | ShiftRight => return a,
+            And => "and",
+            Or => "or",
+            Xor => "xor",
+            ShiftLeft => "shift_left",
+            ShiftRight => "shift_right",
             Add => "add",
             Subtract => "sub",
             Multiply => "mul",
             Divide => "div",
             Remainder => "mod",
         };
-        self.equate(a, b);
-        self.operator(a, name, &[a, b])
-    }
-
-    fn operator(&mut self, of: T, name: &'a str, args: &[T]) -> T {
-        // Every number's operators keep its type.
-        if self.terms.variable(of).is_some_and(|v| v.1.numeric()) {
-            return of;
+        if !matches!(op, ShiftLeft | ShiftRight) {
+            self.equate(a, b);
         }
-        self.method_of(of, name, args)
+        // Only arithmetic works at every integer type a numeral can take.
+        if matches!(op, Add | Subtract | Multiply | Divide | Remainder)
+            && self.terms.variable(a).is_some_and(|v| v.1.numeric())
+        {
+            return a;
+        }
+        self.method_of(a, name, &[a, b])
     }
 
     /// The errors of a declared set, to which what a function returns can add others.

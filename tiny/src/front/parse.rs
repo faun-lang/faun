@@ -1807,6 +1807,7 @@ fn either_side(
     let template = f.types.template(left.1);
     if let Some(def) = f.method_named(template, name) {
         let b = operand(f, next, infix)?;
+        f.types.unify(left.1, b.1).ok_or(())?;
         return f.invoke_values(def, &[left, b]).ok_or(());
     }
     f.types.unify(left.1, BOOL).ok_or(())?;
@@ -1903,7 +1904,9 @@ impl Front<'_, '_> {
         let template = self.types.template(left.1);
         if let Some(owner) = self.declared_type(template) {
             let name = OPERATORS.iter().find(|o| o.0 == op)?.1;
-            return self.invoke_values(*owner.names.get(name)?, &[left, b]);
+            let def = *owner.names.get(name)?;
+            self.types.unify(left.1, b.1)?;
+            return self.invoke_values(def, &[left, b]);
         }
         self.arithmetic(op, left, b)
     }

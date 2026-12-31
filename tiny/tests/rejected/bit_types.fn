@@ -1,0 +1,15 @@
+# error: the type has no member or at main.fn:1:9
+mixed = 1.5 | 2.5
+main!(h) -> h.exit!(0)
+
+# error: the type has no member not at main.fn:1:1
+bad = !3
+main!(h) -> h.exit!(0)
+
+# error: the type has no member shift_left at main.fn:1:1
+bad = -1 << 5
+main!(h) -> h.exit!(0)
+
+# error: the types `F64` and `Nat` don't match at main.fn:1:1
+bad = 1 << 0.5
+main!(h) -> h.exit!(0)
