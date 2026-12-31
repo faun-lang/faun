@@ -792,7 +792,8 @@ passes a small number, the parameter needs no reference count. If every
 call passes a 16-bit natural, adding two such parameters needs no test.
 A recursive call can pass the same value, or a natural that cannot grow.
 For example, calling `walk(xs.size())` and then `walk(n - 1)` keeps `n`
-small at every step. For a probe at `(i + 1) & mask`, the next index
+small at every step. In the arm where `i < limit`, the next
+call can pass `i + 1` and still stay within `limit`. For a probe at `(i + 1) & mask`, the next index
 fits in as many bits as the mask. If the mask is `U64.wrap(xs.size() - 1)`,
 the index fits in a small natural even when the length of `xs` is unknown.
 

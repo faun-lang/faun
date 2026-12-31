@@ -1973,3 +1973,17 @@ main!(host) -> (
     assert!(!operations.iter().any(|i| matches!(i, Inst::Call(..))));
     assert!(operations.iter().any(|i| matches!(i, Inst::Move(_))));
 }
+
+#[test]
+fn bound_an_increment_after_a_strict_test() {
+    let text = "walk : (Nat, Nat) -> Nat
+walk(i, n) if i < 80 & n > 0 then walk(i + 1, n - 1)
+walk(i, _) -> i
+
+main!(host) -> host.exit!(U8.wrap(walk(0, host.args!().size())))";
+    for (guard, small) in [("i < 80", true), ("80 > i", true), ("i > 80", false)] {
+        let program = build("main.fn", &text.replace("i < 80", guard)).unwrap();
+        let walk = &program.functions[&1];
+        assert_eq!(walk.ranges[0].small(), small);
+    }
+}

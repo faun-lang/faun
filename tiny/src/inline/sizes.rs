@@ -217,7 +217,8 @@ impl Lengths {
         }
     }
 
-    fn define(&mut self, f: Body<'_>, base: usize, v: Val, inst: Inst) {
+    fn define(&mut self, f: Body<'_>, base: usize, at: usize) {
+        let (v, inst) = f.code[at];
         let ty = f.repr[v.index()];
         let source = match inst {
             Inst::Record(args) if !args.is_empty() => return self.record(f, base, v, args),
@@ -241,7 +242,7 @@ impl Lengths {
                     Some(Source::Limit(a + base))
                 }
                 (Bin::Mul | Bin::Add, Repr::NAT, _) | (Bin::And, Repr::WORD, _) => {
-                    Some(Source::Width(op, a + base, b + base))
+                    Some(self.width(f, base, at, op, a, b))
                 }
                 (Bin::To, Repr::NAT, Repr::WORD) | (Bin::To, Repr::WORD, Repr::NAT) => {
                     Some(Source::Value(a + base))
@@ -257,6 +258,18 @@ impl Lengths {
         } else {
             self.sizes[base + v.index()] = self.initial(base, ty, inst);
         }
+    }
+
+    /// Under i < limit, i + 1 can reach limit but can't pass it.
+    fn width(&self, f: Body<'_>, base: usize, at: usize, op: Bin, a: Val, b: Val) -> Source {
+        if op == Bin::Add
+            && f.repr[a.index()] == Repr::NAT
+            && self.sizes[base + b.index()] == Known(1)
+            && let Some(limit) = upper(f, at, a, |op, _| matches!(op, Bin::Lt | Bin::Gt))
+        {
+            return Source::Limit(limit + base);
+        }
+        Source::Width(op, a + base, b + base)
     }
 
     fn initial(&mut self, base: usize, ty: Repr, inst: Inst) -> Size {
@@ -393,7 +406,7 @@ impl Lengths {
                     if let Inst::Length(x) = inst {
                         self.rewrites.push((code + i, x + base));
                     }
-                    self.define(f, base, v, inst);
+                    self.define(f, base, i);
                 }
             }
         }
@@ -401,28 +414,29 @@ impl Lengths {
     }
 }
 
-/// A store runs only if its index fits. In `if x <= i then xs.set(i, x)`,
-/// `x` must therefore fit too. Follow the chain of single-entry arms.
-fn at_most_index(f: Body<'_>, at: usize, index: Val, x: Val) -> bool {
-    if x == index {
-        return true;
-    }
+/// Follow the tests on the way into this arm. Stop at a join.
+fn upper(f: Body<'_>, at: usize, x: Val, accept: impl Fn(Bin, Val) -> bool) -> Option<Val> {
     let mut block = f.blocks.partition_point(|b| b.range().end <= at);
     while block != 0 {
-        let Some((op, a, b, yes, no)) = f.blocks[block - 1].test(f.code) else {
-            break;
-        };
+        let (op, a, b, yes, no) = f.blocks[block - 1].test(f.code)?;
         if yes.index() != block || yes == no {
             break;
         }
-        if matches!(op, Bin::Le | Bin::Lt | Bin::Eq) && (a, b) == (x, index)
-            || matches!(op, Bin::Ge | Bin::Gt | Bin::Eq) && (a, b) == (index, x)
-        {
-            return true;
+        if a == x && matches!(op, Bin::Le | Bin::Lt | Bin::Eq) && accept(op, b) {
+            return Some(b);
+        }
+        if b == x && matches!(op, Bin::Ge | Bin::Gt | Bin::Eq) && accept(op, a) {
+            return Some(a);
         }
         block -= 1;
     }
-    false
+    None
+}
+
+/// A store runs only if its index fits. In `if x <= i then xs.set(i, x)`,
+/// `x` must therefore fit too.
+fn at_most_index(f: Body<'_>, at: usize, index: Val, x: Val) -> bool {
+    x == index || upper(f, at, x, |_, bound| bound == index).is_some()
 }
 
 // Each item of the result already belonged to a list or comes from an
