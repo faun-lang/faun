@@ -1,5 +1,6 @@
 //! Build one function at a time. The builder owns everything that is still
 //! undecided. Passes and the back end read the finished [`Ssa`].
+mod collect;
 mod walk;
 
 use crate::{
@@ -41,6 +42,8 @@ pub(crate) struct Builder {
     pub(crate) loops: u32,
     /// Whether a pattern names the end of a list.
     pub(crate) suffixes: bool,
+    /// Whether something puts an item before a list.
+    pub(crate) fronts: bool,
     /// A partial line in this function may still need to be flushed.
     pub(crate) printing: bool,
 }
@@ -124,6 +127,7 @@ impl Builder {
         self.arithmetic = 0;
         self.loops = 0;
         self.suffixes = false;
+        self.fronts = false;
         self.printing = false;
         self.start();
     }
@@ -400,6 +404,7 @@ impl Builder {
         {
             return self.bind(inst, ty);
         }
+        self.fronts |= routine == Host::Cons;
         self.ssa.framed |= matches!(routine, Host::Frame | Host::Enter | Host::Leave);
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
