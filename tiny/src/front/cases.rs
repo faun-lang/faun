@@ -24,9 +24,10 @@ use faun_syntax::lex::Kind::{
 };
 use std::mem::take;
 
-// A bitmap covers 64 slots. A wide constructor puts its remaining fields
-// in a second record at the last slot. Slot zero holds the constructor tag.
-const TAIL: usize = 63;
+// A record has at most 63 words with its mask. A wide constructor puts its
+// remaining fields in a second record at the last slot. Slot zero holds the
+// constructor tag.
+const TAIL: usize = 61;
 
 /// The blocks that end with a check of the same clause.
 #[derive(Default)]

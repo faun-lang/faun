@@ -1,0 +1,51 @@
+# A record with more than 24 fields keeps its mask after the fields.
+
+Wide = {
+  f00: Str, f01: Nat, f02: Nat, f03: List(Str), f04: Nat,
+  f05: Nat, f06: Nat, f07: Str, f08: Nat, f09: Nat,
+  f10: Nat, f11: Nat, f12: F64, f13: Nat, f14: Nat,
+  f15: Nat, f16: Nat, f17: Nat, f18: Nat, f19: Nat,
+  f20: Nat, f21: Nat, f22: Nat, f23: Nat, f24: Nat,
+  f25: Str, f26: Nat, f27: Nat, f28: List(Str), f29: Int,
+}
+
+constant : Wide
+constant = {
+    f00: "c", f01: 1, f02: 2, f03: ["x", "y"], f04: 4,
+    f05: 5, f06: 6, f07: "c", f08: 8, f09: 9,
+    f10: 10, f11: 11, f12: 1.5, f13: 13, f14: 14,
+    f15: 15, f16: 16, f17: 17, f18: 18, f19: 19,
+    f20: 20, f21: 21, f22: 22, f23: 23, f24: 24,
+    f25: "c", f26: 2.pow(70), f27: 27, f28: ["x", "y"], f29: 0 - 2.pow(80),
+  }
+
+make : Nat -> Wide
+make(n) -> {
+    f00: "${n}", f01: n + 1, f02: n + 2, f03: ["${n}", "b"], f04: n + 4,
+    f05: n * n, f06: n + 6, f07: "${n}", f08: n + 8, f09: n + 9,
+    f10: n + 10, f11: n + 11, f12: 2.5, f13: n + 13, f14: n + 14,
+    f15: n + 15, f16: n + 16, f17: n + 17, f18: n + 18, f19: n + 19,
+    f20: n + 20, f21: n + 21, f22: n + 22, f23: n + 23, f24: n + 24,
+    f25: "${n}", f26: n + 26, f27: n * n, f28: ["${n}", "b"], f29: (n * n).to_int(),
+  }
+
+total : Wide -> Int
+total(wide) -> (wide.f05 + wide.f26 + wide.f27 + wide.f28.size()).to_int() + wide.f29
+
+# Takes some fields of a record that may be shared.
+part : Wide -> (Str, List(Str), Nat)
+part({f25, f28, f27, *}) -> (f25, f28.append("z"), f27 + 1)
+
+main!(host) -> (
+  host.println!("${total(constant)} ${constant.f03} ${constant.f12}")
+  small = List.range(3).map(make)
+  large = List.range(3).map(|n| make(n + 2.pow(66)))
+  small.concat(large).each!(|wide| host.println!("${total(wide)} ${wide.f28}"))
+  shared = make(2.pow(64))
+  host.println!("${part(shared)} ${part(make(5))} ${part(constant)}")
+  changed = {f00: "new", f26: 2.pow(65), f28: ["q"], *shared}
+  host.println!("${changed.f00} ${changed.f26} ${changed.f28} ${changed.f27}")
+  host.println!("${shared.f00} ${shared.f26} ${shared.f28} ${total(shared)}")
+  host.println!("${List.range(2000).map(|n| part(make(n))).map(|(a, b, c)| a.size() + b.size() + c).sum()}")
+  host.exit!(0)
+)

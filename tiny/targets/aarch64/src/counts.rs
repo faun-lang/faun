@@ -2,8 +2,8 @@
 use crate::emit::Code;
 use crate::emit::{COUNT, KIND, RECORD_WORDS, SIZE};
 use crate::encode::{
-    ADD, ADDS, AND, ANDS, EQUAL, HEAP, LOAD, LOAD_BYTE, LOAD_HALF, STORE, STORE_HALF, SUBS, WIDE, X0, X17, shifted_left,
-    ZERO,
+    ADD, ADDS, AND, ANDS, EQUAL, HEAP, LOAD, LOAD_BYTE, LOAD_HALF, STORE, STORE_HALF, SUBS, WIDE,
+    X0, X17, ZERO, shifted_left,
 };
 use crate::homes::Loc;
 use crate::runtime::{RECORDS, SLOTS};

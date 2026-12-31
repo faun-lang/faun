@@ -1,0 +1,26 @@
+# A constructor with as many words as fit in one record.
+
+Shape : [E, C(Str, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Str, Nat, Nat, Nat, Nat, Nat, Nat,
+Nat, Nat, Str, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Str, Nat, Nat, Nat, Nat, Nat, Nat, Nat,
+Nat, Str, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Str, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat,
+Str, Nat, Nat, Nat, Nat, Nat)]
+
+make : Nat -> Shape
+make(n) -> if n == 0 then E else C("${n}", n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7, n +
+8, "${n}", n + 10, n + 11, n + 12, n + 13, n + 14, n + 15, n + 16, n + 17, "${n}", n + 19, n +
+20, n + 21, n + 22, n + 23, n + 24, n + 25, n + 26, "${n}", n + 28, n + 29, n + 30, n + 31, n +
+32, n + 33, n + 34, n + 35, "${n}", n + 37, n + 38, n + 39, n + 40, n + 41, n + 42, n + 43, n +
+44, "${n}", n + 46, n + 47, n + 48, n + 49, n + 50, n + 51, n + 52, n + 53, "${n}", n + 55, n +
+56, n + 57, n + 58, n + 59)
+
+read : Shape -> Str
+read(E) -> "none"
+read(C(_, _, _, _, _, _, _, _, _, x9, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, x57, _,
+x59)) -> "${x9} ${x59} ${x57}"
+
+main!(host) -> (
+  ts = [make(0), make(2), make(2.pow(70))]
+  ts.each!(|t| host.println!(read(t)))
+  host.exit!(0)
+)

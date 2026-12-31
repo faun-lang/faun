@@ -96,7 +96,6 @@ impl Code {
     /// Release a record without the fields in `taken`. Those in `numbers`
     /// need a count only if they are large.
     pub(super) fn release_rest(&mut self, v: Val, taken: u16, numbers: u16) -> bool {
-        // The runtime looks for the mask of a record with more fields.
         if STRESS {
             return false;
         }
@@ -178,8 +177,9 @@ impl Code {
         } else {
             ((RECORD | fields) << 24 | mask, fields)
         };
+        assert!(words < 64);
         let header = kind << 32 | 1;
-        let header = self.homes.number(i64::try_from(header).unwrap());
+        let header = self.homes.number(i64::from_ne_bytes(header.to_ne_bytes()));
         self.write_item(header, Self::memory_at(RESULT, COUNT), 8);
         let end = self.position();
         let words = i32::try_from(words).unwrap();

@@ -579,14 +579,7 @@ impl Homes {
     ///
     /// Its last use hasn't been met yet unless it's read after the loop. If
     /// not, it can arrive in the register of a value from inside the loop.
-    pub(super) fn arrive(
-        &mut self,
-        p: Val,
-        v: Val,
-        body: Val,
-        until: Val,
-        taken: &[Loc],
-    ) -> Loc {
+    pub(super) fn arrive(&mut self, p: Val, v: Val, body: Val, until: Val, taken: &[Loc]) -> Loc {
         let Home {
             loc: home, hint, ..
         } = self.values[p.index()];
