@@ -38,6 +38,15 @@ halves = [0, -200, 127, -128, 255]
 words : List(U64)
 words = [0, 0xffffffffffffffff, 0x8000000000000000, 5]
 
+# Every step gives back a large number, whichever one it keeps.
+last_large : (Nat, Nat, Nat) -> (Nat, Nat)
+last_large(0, low, high) -> (low, high)
+last_large(n, low, high) -> last_large(
+  n - 1,
+  smaller(low + 2.pow(65), high * n),
+  larger(high * 3 / 2, low + n),
+)
+
 main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   big = 2.pow(70) + n.to_int()
@@ -49,6 +58,7 @@ main!(host) -> host.run!(|{args}| (
     "${smaller(big, big + 1)} ${larger(big, big)} ${smaller(-big, small)} ${larger(small, -big)}",
     "${clamp(small, -2, 2)} ${clamp(big, -2, 2)} ${clamp(small, 1, big)}",
     "${row(row(sizes, n), n + 1).sum()}",
+    "${last_large(n, 2.pow(70), 3)} ${last_large(n, 0, 1)}",
     "${range(signed, big, -big)} ${range(signed, 0, 0)}",
     "${bytes.map(|x| smaller(x, 128))} ${bytes.map(|x| larger(x, 128))}",
     "${halves.map(|x| smaller(x, -3))} ${halves.map(|x| larger(x, -3))}",

@@ -193,10 +193,11 @@ impl Code {
                 [self.check_inputs(left, right), 0]
             }
             Bin::Min | Bin::Max => {
-                let tests = if self.homes.ty(result) == Repr::NAT {
-                    [self.check_inputs(left, right), 0]
-                } else {
-                    [left, right].map(|v| self.check_large(v))
+                let tests = match self.homes.ty(result) {
+                    // A large natural is a greater word than any small one.
+                    Repr::NAT if self.homes.small(result) => [0; 2],
+                    Repr::NAT => [self.check_register(reg), 0],
+                    _ => [left, right].map(|v| self.check_large(v)),
                 };
                 self.extreme(op, left, right, reg);
                 tests

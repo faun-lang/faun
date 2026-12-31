@@ -729,6 +729,8 @@ impl Code {
             Bin::Mul => [zero(b), zero(a)],
             // A small number less a large one is zero.
             Bin::Sub if self.homes.ty(result) == Repr::NAT => [false, self.homes.small(a)],
+            // The smaller number hides the size of a larger one.
+            Bin::Min if self.homes.ty(result) == Repr::NAT => [true; 2],
             _ => [false; 2],
         };
         let mut tests = [0; 2];
