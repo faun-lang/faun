@@ -348,7 +348,7 @@ impl Code {
             if moves && (pair || !quotient) {
                 self.copy(Loc::Reg(R14), Loc::Reg(RDX));
             }
-            self.divide_words(b, zero, !quotient && !pair);
+            self.divide_words(b, [zero, !quotient && !pair]);
             self.save(saved);
             if !word {
                 tests[0] = self.check_naturals(b);
@@ -372,7 +372,7 @@ impl Code {
     /// Divide rax by `b`. Leave the quotient there and the remainder in rdx. A
     /// dividend that wraps past `b` at most once needs no division, but
     /// then `rax` doesn't get the quotient.
-    fn divide_words(&mut self, b: Loc, zero: bool, remainder: bool) {
+    fn divide_words(&mut self, b: Loc, [zero, remainder]: [bool; 2]) {
         let by = match b {
             Loc::Reg(r) if r != RDX => r,
             _ => R14,
