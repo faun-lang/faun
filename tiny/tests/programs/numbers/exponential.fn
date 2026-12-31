@@ -1,0 +1,11 @@
+# Include both sides of overflow and underflow.
+show : F64 -> Str
+show(x) -> "${x.exp().to_bits()} ${x.log().to_bits()} ${x.tanh().to_bits()}"
+
+main!(host) -> (
+  [
+    -0.0, 0.0, 1.0, -1.0, 10.0, -0.25, 0.5, 1e-14, 709.0, 710.0, -745.0, -746.0,
+    F64.smallest_subnormal, F64.largest, F64.infinity, -F64.infinity, F64.nan,
+  ].each!(|x| host.println!(show(x)))
+  host.exit!(0)
+)

@@ -354,6 +354,9 @@ fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
             .expect("an export list");
         text.push_str(rest.split_once('}').unwrap().1);
     }
+    if !matches!(module, "float_text" | "float_trig") {
+        return File::new(module.to_owned(), text);
+    }
     // The format and trigonometry helpers each have a private `scaled`.
     let f = file("f64");
     for item in &f.ast.items {
@@ -362,7 +365,11 @@ fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
             Item::Clause(c) => (c.name, c.span),
             _ => continue,
         };
-        if module == "float_format" || (module == "float_text") != (name.text(&f.text) == "fused64")
+        if (module == "float_text")
+            != matches!(
+                name.text(&f.text),
+                "fused64" | "unpack64" | "rounded64" | "integral64" | "wrap64"
+            )
         {
             continue;
         }
@@ -571,7 +578,7 @@ fn bounds(out: &mut String, files: &[File]) {
     out.push_str("];\n");
 }
 
-fn float_modules(files: &[File]) -> [File; 3] {
+fn float_modules(files: &[File]) -> [File; 5] {
     let text = floats(files, "float_text", &["wide", "format"], "");
     let trig = floats(
         files,
@@ -588,7 +595,19 @@ fn float_modules(files: &[File]) -> [File; 3] {
     });
     let exports = format!("export {{{}}}\n", names.collect::<String>());
     let format = floats(files, "float_format", &["wide", "format"], &exports);
-    [text, trig, format]
+    let exp = floats(
+        files,
+        "float_exp",
+        &["pair", "exponential"],
+        "export {exp64,tanh64}\n",
+    );
+    let log = floats(
+        files,
+        "float_log",
+        &["pair", "wide", "logarithm"],
+        "export {log64}\n",
+    );
+    [text, trig, format, exp, log]
 }
 
 const LINUX: &str = "targets/x86_64-linux";

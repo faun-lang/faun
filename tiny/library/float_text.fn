@@ -1,6 +1,21 @@
-# Decimal text, bit patterns and fused multiply-add share the library's
-# binary64 format. The compiler packs fused64 from float/f64.fn.
-export {from_utf8, inspect, to_bits, fused64}
+# Decimal text, rounding and fused multiply-add share the library's
+# binary64 format. The compiler packs the helpers from float/f64.fn.
+export {from_utf8, inspect, to_bits, fused64, ceil, round, round_even, truncate, sign_bit}
+
+sign_bit : F64 -> Bool
+sign_bit(x) -> to_bits(x) >= 0x8000000000000000
+
+ceil : F64 -> F64
+ceil(x) -> integral64(x, Up)
+
+round : F64 -> F64
+round(x) -> integral64(x, Away)
+
+round_even : F64 -> F64
+round_even(x) -> integral64(x, Even)
+
+truncate : F64 -> F64
+truncate(x) -> integral64(x, Toward)
 
 from_utf8 : List(U8) -> Result(F64, [Malformed])
 from_utf8(bytes) -> parse(bytes).map(rounded_once)

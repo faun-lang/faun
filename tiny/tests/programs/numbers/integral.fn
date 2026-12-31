@@ -1,0 +1,14 @@
+# The sign of a rounded zero is observable.
+show : F64 -> Str
+show(x) -> (
+  a = "${x.ceil().to_bits()} ${x.truncate().to_bits()}"
+  "${a} ${x.round().to_bits()} ${x.round_even().to_bits()} ${x.sign_bit()}"
+)
+
+main!(host) -> (
+  [
+    -0.0, 0.0, -0.1, -0.5, 0.5, 1.5, -2.5, 3.5, 0.49999999999999994,
+    F64.smallest_subnormal, F64.largest, F64.infinity, -F64.infinity, -F64.nan,
+  ].each!(|x| host.println!(show(x)))
+  host.exit!(0)
+)

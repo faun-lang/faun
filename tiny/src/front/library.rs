@@ -13,13 +13,14 @@ use std::cell::OnceCell;
 
 // An ordinary program calls only a few of the library's definitions.
 const GROUP: usize = 64;
+const FLOATS: [&str; 4] = ["float_text", "float_trig", "float_exp", "float_log"];
 type Slots = [OnceCell<Box<Index<'static>>>; GROUP];
 
 /// The library's definitions that a program uses.
 pub(super) struct Library {
     single: [OnceCell<Box<Slots>>; STANDARD.len().div_ceil(GROUP)],
-    /// `float_text` and `float_trig`, which have many definitions each.
-    floats: [OnceCell<Box<Index<'static>>>; 2],
+    /// Floating-point modules, which have many definitions each.
+    floats: [OnceCell<Box<Index<'static>>>; FLOATS.len()],
 }
 
 impl Library {
@@ -38,7 +39,11 @@ impl Front<'_, '_> {
             .get_or_init(|| Box::new([const { OnceCell::new() }; GROUP]));
         let slot = &group[i % GROUP];
         let packed = match entry.key() {
-            "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),
+            "F64.exp" => return self.packed_def("float_exp", "exp64"),
+            "F64.log" => return self.packed_def("float_log", "log64"),
+            "F64.tanh" => return self.packed_def("float_exp", "tanh64"),
+            "F64.sign_bit" | "F64.ceil" | "F64.round" | "F64.round_even" | "F64.truncate"
+            | "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),
             "f64.sine_moderate" | "f64.cosine_moderate" | "f64.sine_large" | "f64.cosine_large" => {
                 Some("float_trig")
             }
@@ -79,7 +84,7 @@ impl Front<'_, '_> {
         file.records = records;
         let def = file.names.get(name).copied();
         self.heads.resize(base + file.defs.len(), 0);
-        let slot = &self.library.floats[usize::from(module == "float_trig")];
+        let slot = &self.library.floats[FLOATS.iter().position(|&m| m == module)?];
         self.files.push(slot.get_or_init(|| Box::new(file)));
         def
     }

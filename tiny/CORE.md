@@ -1551,12 +1551,13 @@ come with their type, because no name in the program leads to them.
 A module that the prelude doesn't have, such as the one with `Reverse`, is
 packed too. Only the files that import its names can use them.
 
-Two packed modules supply the private helpers of `F64`. One holds the code
-for decimal text, bit patterns and fused multiply-add. The other holds
-the tables and arithmetic for sine and cosine. Both use the library's
-two-word arithmetic. The first call that needs either module adds its
-functions and types to the file list. Declared types count up and generic
-applications count down, so adding a module leaves earlier types in place.
+Four packed modules supply the private helpers of `F64`. Decimal text,
+bit patterns, rounding and fused multiply-add share the binary64 format.
+Sine and cosine share their tables, as do the exponential and hyperbolic
+tangent. The logarithm has its own tables. The first call that needs a
+module adds its functions and types to the file list. Declared types count
+up and generic applications count down, so adding a module leaves earlier
+types in place.
 
 Sorting by numbers calls a routine of the runtime. Any other key goes through
 [sort.fn](library/sort.fn), which uses the library's merge sort.
