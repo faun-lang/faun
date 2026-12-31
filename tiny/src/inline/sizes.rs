@@ -214,48 +214,41 @@ impl Lengths {
         let ty = f.repr[v.index()];
         let source = match inst {
             Inst::Field(r, i) if ty == Repr::NAT => {
-                Source::Value(self.field(f.repr[r.index()], wide(i)))
+                Some(Source::Value(self.field(f.repr[r.index()], wide(i))))
             }
             Inst::Read(r, _, i) if ty == Repr::NAT && f.repr[r.index()].packed() => {
-                Source::Value(self.field(f.repr[r.index()], usize::from(i)))
+                Some(Source::Value(self.field(f.repr[r.index()], usize::from(i))))
             }
-            Inst::Length(x) => Source::Length(x + base),
+            Inst::Length(x) => Some(Source::Length(x + base)),
             Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
                 if ty == Repr::NAT && f.repr[x.index()].ty() == NATS =>
             {
-                Source::Value(self.items())
+                Some(Source::Value(self.items()))
             }
-            Inst::Binary(Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr, a, _) if ty == Repr::NAT => {
-                Source::Limit(a + base)
-            }
-            Inst::Binary(op @ (Bin::Mul | Bin::Add), a, b) if ty == Repr::NAT => {
-                Source::Width(op, a + base, b + base)
-            }
-            Inst::Binary(Bin::To, a, _)
-                if matches!(
-                    (ty, f.repr[a.index()]),
-                    (Repr::NAT, Repr::WORD) | (Repr::WORD, Repr::NAT)
-                ) =>
-            {
-                Source::Value(a + base)
-            }
-            Inst::Binary(Bin::And, a, b) if ty == Repr::WORD => {
-                Source::Width(Bin::And, a + base, b + base)
-            }
-            Inst::Binary(Bin::Sub, a, b) if ty == Repr::WORD => Source::Sub(a + base, b + base),
-            Inst::Host(host, args) => {
-                let Some(source) = Source::length(host, f.args(args), base) else {
-                    self.sizes[target] = Unknown;
-                    return;
-                };
-                source
-            }
-            _ => {
-                self.sizes[target] = self.initial(base, ty, inst);
-                return;
-            }
+            Inst::Binary(op, a, b) => match (op, ty) {
+                (Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr, Repr::NAT) => {
+                    Some(Source::Limit(a + base))
+                }
+                (Bin::Mul | Bin::Add, Repr::NAT) | (Bin::And, Repr::WORD) => {
+                    Some(Source::Width(op, a + base, b + base))
+                }
+                (Bin::To, Repr::NAT) if f.repr[a.index()] == Repr::WORD => {
+                    Some(Source::Value(a + base))
+                }
+                (Bin::To, Repr::WORD) if f.repr[a.index()] == Repr::NAT => {
+                    Some(Source::Value(a + base))
+                }
+                (Bin::Sub, Repr::WORD) => Some(Source::Sub(a + base, b + base)),
+                _ => None,
+            },
+            Inst::Host(host, args) => Source::length(host, f.args(args), base),
+            _ => None,
         };
-        self.sources.push((v + base, source));
+        if let Some(source) = source {
+            self.sources.push((v + base, source));
+        } else {
+            self.sizes[target] = self.initial(base, ty, inst);
+        }
     }
 
     fn initial(&mut self, base: usize, ty: Repr, inst: Inst) -> Size {
