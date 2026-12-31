@@ -473,14 +473,48 @@ impl<'a> Front<'a, '_> {
                 self.types.supply(u, t)?;
                 v
             } else {
-                self.ssa.field(spread?.0, i, t)
+                self.member((spread?.0, layout), i)?
             };
         }
         (count == 0).then_some(())?;
-        Some((
-            self.ssa.record(slots.into_iter().take(fields.len()), ty),
-            ty,
-        ))
+        let slots = &slots[..fields.len()];
+        if !self.types.nested(layout) {
+            return Some((self.ssa.record(slots.iter().copied(), ty), ty));
+        }
+        let start = self.inputs.len();
+        for (&slot, &(_, t)) in slots.iter().zip(fields) {
+            if let Some(n) = self.types.width(t) {
+                for (i, &(_, t)) in (0..n).zip(self.fields(t)?) {
+                    let x = self.ssa.field(slot, i.into(), t);
+                    self.inputs.push(x);
+                }
+            } else {
+                self.inputs.push(slot);
+            }
+        }
+        Some((self.ssa.record(self.inputs.drain(start..), ty), ty))
+    }
+
+    /// Field `i` of a declared record. A small record of numbers has its own fields
+    /// in the outer record, so this reads them all.
+    pub(super) fn member(&mut self, (v, t): Value, i: usize) -> Option<Val> {
+        let fields = self.fields(t)?;
+        let ty = fields[i].1;
+        if !self.types.nested(t) {
+            return Some(self.ssa.field(v, i, ty));
+        }
+        let before = fields[..i].iter();
+        let words = before.map(|f| self.types.width(f.1).map_or(1, usize::from));
+        let first = words.sum();
+        if self.types.width(ty).is_none() {
+            return Some(self.ssa.field(v, first, ty));
+        }
+        let start = self.inputs.len();
+        for (i, &(_, t)) in self.fields(ty)?.iter().enumerate() {
+            let x = self.ssa.field(v, first + i, t);
+            self.inputs.push(x);
+        }
+        Some(self.ssa.record(self.inputs.drain(start..), ty))
     }
 
     pub(super) fn flat_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
@@ -546,7 +580,16 @@ impl<'a> Front<'a, '_> {
         let widths = (0..n).map(|i| width(i).unwrap_or(0));
         if widths.clone().any(|n| n != 0) {
             self.types.widths = widths.collect();
+            self.types.nested = (0..n).map(|i| self.embeds(RECORD + narrow(i))).collect();
         }
+    }
+
+    /// Whether the fields of small records can go in this one.
+    fn embeds(&self, t: Ty) -> bool {
+        let fields = self.fields(t).unwrap_or_default();
+        let words = |f: &(&str, Ty)| self.types.width(f.1).map_or(1, usize::from);
+        let total: usize = fields.iter().map(words).sum();
+        (fields.len() + 1..=16).contains(&total) && fields.iter().all(|f| !f.0.is_empty())
     }
 
     pub(super) fn project(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
@@ -634,7 +677,7 @@ impl<'a> Front<'a, '_> {
         let fields = self.fields(layout)?;
         let i = fields.iter().position(|f| f.0 == name)?;
         let ty = fields[i].1;
-        let value = (self.ssa.field(v, i, ty), ty);
+        let value = (self.member((v, layout), i)?, ty);
         self.field_errors(layout, (name, NAMED_FIELD), value);
         Some((i, value))
     }

@@ -1,0 +1,7 @@
+> no arguments
+{at: Point({x: 1.5, y: -2.0}), name: "a", size: {tall: 1, wide: 2}, tags: ["t"]} 2
+[Point({x: 1.5, y: -2.0}), Point({x: 3.0, y: -4.0}), Point({x: 6.0, y: -8.0})]
+["at Point({x: 1.5, y: -2.0})", "at Point({x: 1.5, y: -2.0})", "empty", "square a"]
+{first: {at: Point({x: 1.5, y: -2.0}), name: "b", size: {tall: 1, wide: 2}, tags: ["t"]}, gap: {tall: 7, wide: 1}, second: {at: Point({x: 1.5, y: -2.0}), name: "a", size: {tall: 3, wide: 1}, tags: ["t"]}}
+True False True
+1 [{tall: 1, wide: 2}, {tall: 3, wide: 1}, {tall: 1, wide: 7}]

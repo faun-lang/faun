@@ -1118,6 +1118,19 @@ allocation only where something asks for its address, such as a call that can't
 take its fields. Larger records keep a pointer, because rebuilding them for each
 call takes longer than following it.
 
+In
+
+```faun
+Body = {position: Vec3, velocity: Vec3, mass: F64}
+```
+
+each `Vec3` is a declared record that a list could hold side by side. So a `Body` has
+the seven numbers in it and no pointers. Reading `body.velocity` reads three
+fields and gives a record that needs no allocation of its own unless something
+asks for its address. [`member`](src/front/records.rs) finds where each field
+starts. A record keeps pointers to its small records if it would need more than
+16 words without them, and so does a constructor with fields.
+
 An `update`, or a `map` or `map_with_state` over a whole list that preserves
 the item type, can make the list private once. Each step takes its item with `MoveItem` and fills
 the same slot before anyone can read it again. This lets
