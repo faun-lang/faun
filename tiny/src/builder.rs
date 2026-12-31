@@ -883,6 +883,50 @@ impl Builder {
         (header, index)
     }
 
+    /// In n.times(seed, |s| s + term), a pure term independent of s
+    /// need only run once. Keep the entry test in case n is zero.
+    pub(crate) fn repeat_sum(
+        &mut self,
+        header: BlockId,
+        n: Val,
+        state: Val,
+        result: Val,
+    ) -> Option<Val> {
+        let End::Branch(test, body, _) = self.ssa.blocks[header.index()].end else {
+            return None;
+        };
+        if self.block() != body {
+            return None;
+        }
+        let start = self.current().range().start;
+        let (&(v, Inst::Binary(Bin::Add, a, b)), before) = self.ssa.code[start..].split_last()?
+        else {
+            return None;
+        };
+        let term = if a == state {
+            b
+        } else if b == state {
+            a
+        } else {
+            return None;
+        };
+        if v != result || term == state {
+            return None;
+        }
+        let mut varies = false;
+        for &(_, inst) in before {
+            inst.inputs(&self.ssa.operands, |x| varies |= x == state);
+        }
+        if varies {
+            return None;
+        }
+        self.ssa.code.last_mut()?.1 = Inst::Binary(Bin::Mul, n, term);
+        let total = self.binary(Bin::Add, state, result, NAT);
+        let empty = self.start();
+        self.loops -= 1;
+        Some(self.join(test, (body, [total]), (empty, [state]), [NAT]))
+    }
+
     pub(crate) fn loop_end(
         &mut self,
         header: BlockId,

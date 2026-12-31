@@ -756,7 +756,7 @@ impl Front<'_, '_> {
             (Attempt, Some(dst)) => self.try_map(&body, dst, result),
             (Sort | SortOn, Some(dst)) => self.sort(&body, input.list, dst, result),
             (_, Some(dst)) => self.collect_loop(&body, op, dst, result),
-            _ => self.finish_fold(&mut body, result),
+            _ => self.finish_fold(&mut body, result, op == Times),
         }
     }
 
@@ -1281,7 +1281,7 @@ impl Front<'_, '_> {
         self.list_with(dst, (result.0, ty))
     }
 
-    fn finish_fold(&mut self, body: &mut Loop, result: Value) -> Option<Value> {
+    fn finish_fold(&mut self, body: &mut Loop, result: Value, times: bool) -> Option<Value> {
         let next = if let Some(whole) = body.whole {
             self.state_fields(whole, result)?
         } else {
@@ -1291,6 +1291,15 @@ impl Front<'_, '_> {
         (body.slots.len() == next.len()).then_some(())?;
         for (slot, &next) in body.slots.iter_mut().zip(&next) {
             slot.1 = self.state(*slot, next)?;
+        }
+        if times
+            && body.whole.is_none()
+            && self.types.root(body.slots[0].1) == NAT
+            && let Some(sum) =
+                self.ssa
+                    .repeat_sum(body.header, body.bound, body.slots[0].0, next[0].0)
+        {
+            return Some((sum, NAT));
         }
         self.step(body, next.into_iter().map(|n| n.0).collect());
         self.loop_value(body)
@@ -1326,7 +1335,7 @@ impl Front<'_, '_> {
             self.apply(&[state, line], next)?
         };
         self.eat(Comma);
-        Some((self.finish_fold(&mut body, result)?, line.0))
+        Some((self.finish_fold(&mut body, result, false)?, line.0))
     }
 
     // The type of a loop's state after a step.
