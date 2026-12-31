@@ -1,0 +1,26 @@
+# The code after a loop reads a value that each step replaces.
+find : (List(Nat), Nat, Nat, Nat) -> (Nat, Nat)
+find(list, i, sum, previous) if i >= list.size() then (sum, previous)
+find(list, i, sum, previous) -> (
+  x = list.get(i).ok_or(0)
+  if x == 7 then (sum, previous) else find(list, i + 1, sum + x * 3, x)
+)
+
+# An inner loop reads the old total again after it has computed a new one.
+outer : (List(Nat), Nat) -> Nat
+outer(list, n) -> List.range(n).fold(4, |total, _|
+  list.map(|x| x * 3 + total).find(|y| y % 5 == n).ok_or(1)
+)
+
+last_two : List(Nat) -> (Nat, Nat, Nat)
+last_two(list) -> list.fold((0, 1, 0), |(a, b, n), x| (b, (a + x) % 1000, n + b))
+
+main!(host) -> host.run!(|{args}| (
+  size = args.size() + 11
+  list = List.range(size).map(|i| (i * 5 + 1) % 11)
+  (sum, previous) = find(list, 0, 0, 100)
+  (all, last) = find([1, 2, size], 0, 0, 100)
+  (a, b, n) = last_two(list)
+  totals = "${outer(list, 3)} ${outer(list, 4)} ${outer(list, 5)}"
+  "${sum} ${previous}, ${all} ${last}, ${a} ${b} ${n}, ${totals}"
+))

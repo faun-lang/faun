@@ -4,7 +4,7 @@ use super::{
     ARGS, Code, DOUBLES, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS, argument,
 };
 use crate::runtime::{Callee, Op};
-use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
+use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val, wide};
 
 /// A loop, from its last block until its header is written.
 pub(super) struct Loop {
@@ -95,7 +95,7 @@ impl Code {
             // Nothing needs a register above the entry block.
             if index > 0 {
                 for p in block.params() {
-                    self.homes.release(self.homes.loc(p));
+                    self.homes.finish(p);
                 }
             }
             if let Some(l) = self.loops.pop_if(|l| l.header == index) {
@@ -379,25 +379,23 @@ impl Code {
 
     // End a loop by testing for its next step. The exit follows this block.
     fn repeat(&mut self, f: &Ssa, index: usize, header: usize, values: &[Val]) {
-        let target = &f.blocks[header];
-        let (body, test) = match (&f.code[target.range()], target.end) {
-            (&[(_, Inst::Binary(Bin::Lt, count, bound))], End::Branch(_, body, _)) => {
-                (body, Some([count, bound]))
-            }
-            (_, End::Jump(body, _)) => (body, None),
-            _ => unreachable!(),
-        };
-        let first = target.params().next().unwrap();
+        let (body, test) = step(f, header);
+        let first = f.blocks[header].params().next().unwrap();
         // Values from outside need the same register in the whole loop.
         // Parameters that nothing reads need none.
         let used = self.homes.outside(f, header, index, first);
         let arrivals = self.arrivals.len();
+        let until = if self.homes.replaces(first, values) {
+            needed(f, header, index)
+        } else {
+            [Val::NONE; REGS.len()]
+        };
         arrive(
             &mut self.homes,
             first,
             values,
+            &until,
             used,
-            header + 1 == index,
             &mut self.arrivals,
         );
         let back = self.back(test.map(|_| LESS));
@@ -429,7 +427,7 @@ impl Code {
         let (header, back, start) = (l.header, l.back, l.arrivals);
         for (i, p) in (start..).zip(f.blocks[header].params()) {
             let home = self.homes.loc(p);
-            self.homes.release(home);
+            self.homes.finish(p);
             self.queue(home, self.arrivals[i]);
         }
         for (i, p) in (start..).zip(f.blocks[header].params()) {
@@ -446,12 +444,12 @@ fn arrive(
     homes: &mut Homes,
     first: Val,
     values: &[Val],
+    until: &[Val],
     mut used: u32,
-    mut replace: bool,
     arrivals: &mut Vec<Loc>,
 ) {
     let start = arrivals.len();
-    let reads = |homes: &Homes, used: u32, i: usize| {
+    let wanted = |homes: &Homes, used: u32, i: usize| {
         used >> i.min(31) & 1 != 0 || homes.loc(first + i) != Loc::None
     };
     // In `(a, b) -> (n, a)`, using `b` also uses `a`, one step earlier.
@@ -459,26 +457,73 @@ fn arrive(
         let before = used;
         for (i, &v) in values.iter().enumerate() {
             let from = v.index().wrapping_sub(first.index());
-            if from < values.len() {
-                replace = false;
-                if reads(homes, used, i) {
-                    used |= 1 << from.min(31);
-                }
+            if from < values.len() && wanted(homes, used, i) {
+                used |= 1 << from.min(31);
             }
         }
         if used == before {
             break;
         }
     }
-    let body = first + values.len();
     for (i, &v) in values.iter().enumerate() {
         let p = first + i;
-        let to = if reads(homes, used, i) {
-            homes.arrive(p, v, body, replace, &arrivals[start..])
+        let to = if wanted(homes, used, i) {
+            let until = until.get(i).copied().unwrap_or(Val::NONE);
+            homes.arrive(p, v, first + values.len(), until, &arrivals[start..])
         } else {
             Loc::None
         };
         arrivals.push(to);
+    }
+}
+
+// Find how far a loop needs the old value of each parameter. A next value computed
+// after that can replace it.
+fn needed(f: &Ssa, header: usize, last: usize) -> [Val; REGS.len()] {
+    let start = |i: usize| Val::new(wide(f.blocks[i].params.start));
+    let first = start(header);
+    let mut next = first + f.blocks[header].params.len();
+    let mut needed = [next; REGS.len()];
+    for (at, block) in (header..=last).zip(&f.blocks[header..]) {
+        next = next.max(Val::new(wide(block.params.end)));
+        let mut read = |x: Val, next: Val| {
+            if let Some(n) = needed.get_mut(x.index().wrapping_sub(first.index())) {
+                *n = next;
+            }
+        };
+        for &(v, inst) in &f.code[block.range()] {
+            next = if v == Val::NONE { next } else { v };
+            inst.inputs(&f.operands, |x| read(x, next));
+            next = next + usize::from(v != Val::NONE);
+        }
+        // Each step of an inner loop reads the same ones. The code after this
+        // loop can read any of them.
+        let again = match block.end {
+            End::Jump(to, args) => {
+                f.args(args).iter().for_each(|&x| read(x, next));
+                (to.index() <= at && at != last).then(|| start(to.index()))
+            }
+            End::Branch(_, yes, no) => {
+                (at != header && yes.max(no).index() > last).then_some(first)
+            }
+            End::Return(_) => None,
+        };
+        if let Some(from) = again {
+            (needed.iter_mut().filter(|n| **n >= from)).for_each(|n| *n = next);
+        }
+    }
+    needed
+}
+
+// Find what follows a loop's header, and the two numbers that it compares.
+fn step(f: &Ssa, header: usize) -> (BlockId, Option<[Val; 2]>) {
+    let block = &f.blocks[header];
+    match (&f.code[block.range()], block.end) {
+        (&[(_, Inst::Binary(Bin::Lt, count, bound))], End::Branch(_, body, _)) => {
+            (body, Some([count, bound]))
+        }
+        (_, End::Jump(body, _)) => (body, None),
+        _ => unreachable!(),
     }
 }
 

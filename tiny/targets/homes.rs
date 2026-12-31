@@ -93,7 +93,15 @@ pub(super) struct Homes {
     values: Vec<Home>,
     pub(super) ranges: Vec<Range>,
     pub(super) wide: Vec<i64>,
+    /// The value that the code here computes.
+    pub(super) at: Val,
     free: Mask,
+    /// The homes of loop parameters that their next values have now.
+    kept: Mask,
+    /// Those of them that nothing uses here.
+    idle: Mask,
+    /// Each of them, the first value that can use it when idle, and the parameter.
+    until: Vec<(Mask, Val, Val)>,
     /// The registers whose values this path still reads. Others can be taken
     /// only because of another path.
     pub(super) live: Mask,
@@ -207,6 +215,9 @@ impl Homes {
         self.ranges.clone_from(&f.ranges);
         self.free = WORDS | DOUBLES;
         self.written = 0;
+        self.kept = 0;
+        self.idle = 0;
+        self.until.clear();
         self.frame = 0;
         self.arity = f.arity();
         self.wide.clear();
@@ -367,14 +378,26 @@ impl Homes {
     #[inline]
     pub(super) const fn release(&mut self, loc: Loc) {
         if let Some(r) = loc.register() {
-            self.free |= 1 << r;
+            self.free |= 1 << r & !self.kept;
+            self.idle |= 1 << r & self.kept;
             self.live &= !(1 << r);
         }
+    }
+
+    /// Free the home of a block's parameter.
+    pub(super) fn finish(&mut self, p: Val) {
+        if self.kept != 0 {
+            self.until.retain(|u| u.2 != p);
+            self.kept = self.until.iter().fold(0, |all, u| all | u.0);
+            self.idle &= self.kept;
+        }
+        self.release(self.loc(p));
     }
 
     pub(super) const fn occupy(&mut self, loc: Loc) {
         if let Some(r) = loc.register() {
             self.free &= !(1 << r);
+            self.idle &= !(1 << r);
             self.live |= 1 << r;
             self.written |= 1 << r;
         }
@@ -461,6 +484,14 @@ impl Homes {
         }
     }
 
+    /// Whether a value should leave the last `open` registers to those with
+    /// shorter lives. A register can hold many of those, one after another.
+    fn outlives(&self, v: Val, open: Mask) -> bool {
+        const SHORT: usize = 30;
+        let last = if self.double(v) { 3 } else { 1 };
+        open.count_ones() <= last && self.at > v + SHORT
+    }
+
     /// Whether a value should leave the last `open` registers to a loop
     /// between its definition and this use.
     fn yields(&self, v: Val, open: Mask) -> bool {
@@ -478,12 +509,22 @@ impl Homes {
         need.max().is_some_and(|n| open.count_ones() <= n)
     }
 
+    /// The registers that nothing uses where `v` is.
+    fn open(&self, v: Val, ty: Repr) -> Mask {
+        let mut open = self.free;
+        if self.idle != 0 {
+            let early = self.until.iter().filter(|u| u.1 > v);
+            open |= self.idle & !early.fold(0, |all, u| all | u.0);
+        }
+        open & if ty == Repr::DOUBLE { DOUBLES } else { WORDS }
+    }
+
     fn take(&mut self, v: Val, near: u8) -> Loc {
         let Home { hint, ty, .. } = self.values[v.index()];
-        let mut open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
+        let mut open = self.open(v, ty);
         let mut near_only = LOCAL;
         let mut fixed = false;
-        if open == 0 || self.yields(v, open) {
+        if open == 0 || self.outlives(v, open) || self.yields(v, open) {
             return self.spill(v);
         }
         // Avoid what the calls between the definition and this use change.
@@ -522,7 +563,20 @@ impl Homes {
         loc
     }
 
+    /// Whether the code after a loop reads one of its parameters from `first`
+    /// that the loop changes.
+    pub(super) fn replaces(&self, first: Val, values: &[Val]) -> bool {
+        (values.iter().enumerate()).any(|(i, &v)| {
+            v >= first + values.len()
+                && self.loc(v) == Loc::None
+                && self.loc(first + i).register().is_some()
+        })
+    }
+
     /// Choose where a loop parameter arrives when `v` is passed back to it.
+    /// Values from `until` on can replace it. `v` can then be computed where
+    /// the code after the loop expects the parameter.
+    ///
     /// Its last use hasn't been met yet unless it's read after the loop. If
     /// not, it can arrive in the register of a value from inside the loop.
     pub(super) fn arrive(
@@ -530,25 +584,21 @@ impl Homes {
         p: Val,
         v: Val,
         body: Val,
-        replace: bool,
+        until: Val,
         taken: &[Loc],
     ) -> Loc {
         let Home {
             loc: home, hint, ..
         } = self.values[p.index()];
-        // The exit reads the new value. In a straight body that passes
-        // no old parameters back, its register is free until the new
-        // value is defined. Let the old parameter take it again then.
-        if replace
-            && v >= body
+        if v >= until
             && let Some(r) = home.register()
             && self.loc(v) == Loc::None
             && self.double(p) == self.double(v)
         {
             self.set(v, home);
-            self.occupy(home);
-            self.set(p, Loc::None);
-            self.values[p.index()].hint = r;
+            self.live |= 1 << r;
+            self.kept |= 1 << r;
+            self.until.push((1 << r, until, p));
             return home;
         }
         let from = self.read(v, home.register().unwrap_or(hint));
