@@ -1727,7 +1727,7 @@ impl<'a> Index<'a> {
         let (byte, last) = head.body.take()?;
         let start = self.tokens.partition_point(|t| t.start < byte);
         let end = start + 2 + last;
-        let mut item = self.tokens[start..=end].to_vec();
+        let mut item = self.tokens.get(start..=end)?.to_vec();
         item.push(*self.tokens.last()?);
         let module = faun_syntax::parse_part(self.source, &item)?;
         match module.items.first() {
