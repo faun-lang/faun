@@ -15,3 +15,11 @@ f(n) -> (
   Ok(n)
 )
 main!(h) -> h.exit!(0)
+
+# error: expected a record at main.fn:3:9
+port! : Result(Nat, [Closed]) => Result(Nat, [Closed])
+port!(opened) -> (
+  opened?
+  Ok(80)
+)
+main!(host) -> host.exit!(U8.wrap(port!(Ok(1)).ok_or(0)))

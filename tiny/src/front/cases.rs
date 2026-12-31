@@ -1556,6 +1556,39 @@ impl<'a> Front<'a, '_> {
         Some(test)
     }
 
+    /// A line such as `send!(x)?` may discard the success value of the
+    /// effect. A nested effect in `decode(read!())?` does not qualify.
+    fn tried_effect(&self, start: usize) -> bool {
+        let mut line = &self.frame.tokens[start..self.frame.at];
+        while let Some(last) = line.last() {
+            if last.kind == Kind::Question {
+                line = &line[..line.len() - 1];
+                continue;
+            }
+            if !last.kind.is_closing() {
+                return false;
+            }
+            let mut depth = 0;
+            let Some(open) = line.iter().rposition(|t| {
+                depth += i32::from(t.kind.is_closing()) - i32::from(t.kind.is_opening());
+                depth == 0
+            }) else {
+                return false;
+            };
+            if open == 0 && line[0].kind == LParen {
+                line = &line[1..line.len() - 1];
+                continue;
+            }
+            let head = if line[open].kind == LBrace {
+                open.checked_sub(2)
+            } else {
+                open.checked_sub(1)
+            };
+            return head.is_some_and(|i| line[i].kind == EffectIdent);
+        }
+        false
+    }
+
     /// Lines of a block after its bindings. `test else return value` leaves
     /// unless the test succeeds, and the names it binds stay in scope.
     pub(super) fn lines(&mut self, next: u16) -> Option<Value> {
@@ -1563,6 +1596,7 @@ impl<'a> Front<'a, '_> {
             self.bindings(next)?;
             let base = self.locals.len();
             let mut failed = Failed::default();
+            let start = self.frame.at;
             let value = self.line(next, &mut failed)?;
             if self.eat(KwElse).is_some() {
                 self.eat(KwReturn)?;
@@ -1587,7 +1621,9 @@ impl<'a> Front<'a, '_> {
             if matches!(self.kind(), RParen | Comma) {
                 return Some(value);
             }
-            if self.frame.tokens[self.frame.at - 1].kind == Kind::Question {
+            if self.frame.tokens[self.frame.at - 1].kind == Kind::Question
+                && !self.tried_effect(start)
+            {
                 self.types.unify(value.1, crate::check::TUPLES)?;
             } else if !self.effects() {
                 return Some(value);

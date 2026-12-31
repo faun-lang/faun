@@ -1,0 +1,8 @@
+get! : Nat => Result(Nat, [Closed])
+get!(x) -> Ok(x)
+port! : Nat => Result(Nat, [Closed])
+port!(x) -> (
+  get!(x)?
+  Ok(80)
+)
+main!(host) -> host.exit!(U8.wrap(port!(1).ok_or(0)))
