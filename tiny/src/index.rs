@@ -873,13 +873,8 @@ impl<'a> Index<'a> {
         let mut lambdas = Lambdas::default();
         for i in 1..tokens.len() {
             let (prev, kind) = (tokens[i - 1].kind, tokens[i].kind);
-            // A `?` can end a line on its own. The grammar checks that it
-            // applies to the whole expression whose value the line discards.
-            if prev == Question
-                && !matches!(kind, RParen | Comma | Dot | RBracket | RBrace)
-                && let Some(d) = self.defs.last_mut()
-            {
-                d.end = 0;
+            if prev == Question && !matches!(kind, RParen | Comma | Dot | RBracket | RBrace) {
+                self.defer();
             }
             match kind {
                 Char | Decimal | StrText => literals = true,
@@ -901,9 +896,7 @@ impl<'a> Index<'a> {
                 Eq | Colon | KwExpect | KwReturn => {
                     // A constant can have a signature. Leave both to the grammar.
                     signature = signature.filter(|_| depth != 0);
-                    if let Some(d) = self.defs.last_mut() {
-                        d.end = 0;
-                    }
+                    self.defer();
                 }
                 Arrow | KwIf if prev == RParen && depth == 0 => {
                     guarded = self.scan_head(i, &mut signature, guarded, &mut effect)?;
@@ -913,6 +906,13 @@ impl<'a> Index<'a> {
         }
         (effect.is_none() && signature.is_none() && depth == 0 && lambdas.active.is_empty())
             .then_some((lambdas.defs, literals))
+    }
+
+    /// Let the grammar check a definition with bindings or a discarded `?`.
+    fn defer(&mut self) {
+        if let Some(d) = self.defs.last_mut() {
+            d.end = 0;
+        }
     }
 
     fn effect(&self, i: usize, first: &mut Option<usize>) -> Option<()> {
@@ -1568,12 +1568,7 @@ impl<'a> Index<'a> {
         self.callback(m.start)
     }
 
-    fn add(
-        &mut self,
-        module: &Module,
-        cursor: &mut usize,
-        types: &mut construct::Types<'a>,
-    ) -> Result<(), Diagnostic> {
+    fn batch<'t>(&self, module: &'t Module) -> Batch<'a, 't> {
         let tree = &module.tree;
         let functions = module.items.iter().filter_map(|item| match item {
             Item::Alias(a) if a.params.is_empty() && is_function(&tree[a.ty]) => {
@@ -1581,12 +1576,22 @@ impl<'a> Index<'a> {
             }
             _ => None,
         });
-        let mut batch = Batch {
+        Batch {
             tree,
             vars: vec![],
             callbacks: vec![],
             functions: functions.collect(),
-        };
+        }
+    }
+
+    fn add(
+        &mut self,
+        module: &Module,
+        cursor: &mut usize,
+        types: &mut construct::Types<'a>,
+    ) -> Result<(), Diagnostic> {
+        let mut batch = self.batch(module);
+        let tree = batch.tree;
         let (mut items, mut continues) = (module.items.iter(), false);
         while let Some(item) = items.next() {
             match item {
@@ -1955,6 +1960,20 @@ impl<'a> Index<'a> {
         self.add_methods(batch, cursor, d, ty)
     }
 
+    fn enter_methods(&mut self, d: ast::DataDecl, cursor: usize, ty: Ty) {
+        let name = d.name.text(self.source);
+        // Methods share the file's definition IDs with ordinary functions.
+        self.methods.push(Methods {
+            name,
+            start: self.tokens.partition_point(|t| t.start < d.name.0.start),
+            ty,
+            body: cursor..cursor,
+            names: std::mem::take(&mut self.names),
+            equality: false,
+            ordered: false,
+        });
+    }
+
     fn add_methods(
         &mut self,
         batch: &mut Batch<'a, '_>,
@@ -1963,17 +1982,7 @@ impl<'a> Index<'a> {
         ty: Ty,
     ) -> Result<(), Diagnostic> {
         let tree = batch.tree;
-        let name = d.name.text(self.source);
-        // Methods share the file's definition IDs with ordinary functions.
-        self.methods.push(Methods {
-            name,
-            start: self.tokens.partition_point(|t| t.start < d.name.0.start),
-            ty,
-            body: *cursor..*cursor,
-            names: std::mem::take(&mut self.names),
-            equality: false,
-            ordered: false,
-        });
+        self.enter_methods(d, *cursor, ty);
         let (mut signature, mut more) = (None, false);
         let (mut equality, mut ordered) = (false, false);
         for method in &tree[d.methods] {
@@ -1990,7 +1999,7 @@ impl<'a> Index<'a> {
                 MethodItem::Clause(c) => {
                     more = self.clause(batch, cursor, c, signature.take(), more)?;
                 }
-                _ => (),
+                MethodItem::Error(_) => (),
             }
         }
         let methods = self.methods.last_mut().unwrap();

@@ -10,7 +10,6 @@ use crate::{
 };
 use faun_syntax::ast::{ExprId, ExprKind, Run};
 use rustc_hash::FxHashMap;
-use std::rc::Rc;
 
 /// Something to check once a type is known.
 #[derive(Clone, Copy, Debug)]
@@ -436,6 +435,17 @@ impl<'a> Infer<'a> {
         }
     }
 
+    fn bound(&self, owner: T, name: &str) -> Option<T> {
+        self.body.bounds.iter().find_map(|b| match *b {
+            Constraint::Member {
+                owner: other,
+                name: n,
+                ty,
+            } if n == name && self.terms.same(other, owner) => Some(ty),
+            _ => None,
+        })
+    }
+
     fn settle_member(&mut self, owner: T, name: &'a str, of: T) -> bool {
         let found = match self.terms.get(owner) {
             Term::Tags(..) if name == "compare" => {
@@ -463,23 +473,14 @@ impl<'a> Infer<'a> {
                 same.or_else(|| self.type_member(id, name))
             }
             Term::Apply(Head::Rigid(_), _) => {
-                let bounds = Rc::clone(&self.body.bounds);
-                bounds.iter().find_map(|b| match *b {
-                    Constraint::Member {
-                        owner: other,
-                        name: n,
-                        ty,
-                    } if n == name => self.terms.same(other, owner).then_some(ty),
-                    _ => None,
-                })
+                let Some(ty) = self.bound(owner, name) else {
+                    self.fail("the operation needs a constraint on the type variable");
+                    return true;
+                };
+                Some(ty)
             }
             _ => None,
         };
-        let rigid = matches!(self.terms.get(owner), Term::Apply(Head::Rigid(_), _));
-        if rigid && found.is_none() {
-            self.fail("the operation needs a constraint on the type variable");
-            return true;
-        }
         let found = found.or_else(|| self.implicit(owner, name));
         if let Some(found) = found {
             self.equate(of, found);

@@ -538,7 +538,6 @@ impl<'a> Infer<'a> {
         owner: Option<u32>,
         items: impl Iterator<Item = MethodItem>,
     ) {
-        let (source, from) = (self.files[file].source, self.files[file].file);
         let mut signed = None;
         for item in items {
             if let MethodItem::Signature(s) = item {
@@ -553,36 +552,47 @@ impl<'a> Infer<'a> {
             let MethodItem::Clause(clause) = item else {
                 continue;
             };
-            let start = |i: usize| from.index.tokens[from.index.functions()[i].start()].start;
-            let place = |&i: &usize| start(i) < clause.span.start;
-            let name = clause.name.text(source);
-            let signature = signed.take().filter(|s| s.name.text(source) == name);
-            let def = self.defs.len();
-            self.defs.push(Def {
-                file,
-                at: from.order.partition_point(place),
-                name,
-                owner,
-                signature,
-                whole: signature.is_some_and(|s| !has_hole(s.span.text(source))),
-                value: clause.patterns.is_empty(),
-                state: State::New,
-                scheme: Scheme {
-                    ty: Terms::CLOSED,
-                    constraints: [].into(),
-                },
-                unsettled: Vec::new(),
-                group: def,
-                failed: false,
-                literals: Vec::new(),
-                empties: Vec::new(),
-                error: None,
-                uses: None,
-            });
-            match owner {
-                Some(ty) => _ = self.types[wide(ty)].methods.insert(name, def),
-                None => _ = self.files[file].names.insert(name, Known::Def(def)),
-            }
+            self.define_clause(file, owner, signed.take(), clause);
+        }
+    }
+
+    fn define_clause(
+        &mut self,
+        file: usize,
+        owner: Option<u32>,
+        signed: Option<SignatureDecl>,
+        clause: ast::Clause,
+    ) {
+        let (source, from) = (self.files[file].source, self.files[file].file);
+        let start = |i: usize| from.index.tokens[from.index.functions()[i].start()].start;
+        let place = |&i: &usize| start(i) < clause.span.start;
+        let name = clause.name.text(source);
+        let signature = signed.filter(|s| s.name.text(source) == name);
+        let def = self.defs.len();
+        self.defs.push(Def {
+            file,
+            at: from.order.partition_point(place),
+            name,
+            owner,
+            signature,
+            whole: signature.is_some_and(|s| !has_hole(s.span.text(source))),
+            value: clause.patterns.is_empty(),
+            state: State::New,
+            scheme: Scheme {
+                ty: Terms::CLOSED,
+                constraints: [].into(),
+            },
+            unsettled: Vec::new(),
+            group: def,
+            failed: false,
+            literals: Vec::new(),
+            empties: Vec::new(),
+            error: None,
+            uses: None,
+        });
+        match owner {
+            Some(ty) => _ = self.types[wide(ty)].methods.insert(name, def),
+            None => _ = self.files[file].names.insert(name, Known::Def(def)),
         }
     }
 
@@ -1052,6 +1062,18 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// A partial signature can name parameters the writer cannot express.
+    fn write_type<'i>(&'i self, def: &Def<'a>, effect: bool, writer: &mut Writer<'i, 'a>) -> bool {
+        writer.text = format!("{} : ", def.name);
+        let mut written = writer.whole(def.scheme.ty, effect).is_some();
+        if !written && let Some(parameters) = self.parameters(def) {
+            *writer = self.writer(def.file, false);
+            parameters.clone_into(&mut writer.text);
+            written = writer.result(def.scheme.ty).is_some();
+        }
+        written
+    }
+
     /// Write the signatures. With `numbers`, also write the types of literals.
     fn write(&self, numbers: bool) -> Signatures {
         let mut all = Signatures::default();
@@ -1072,25 +1094,16 @@ impl<'a> Infer<'a> {
             // An effect without a signature has the types of its first call.
             let skip = effect && def.signature.is_none() || number || def.whole;
             let mut writer = self.writer(def.file, false);
-            let mut written = false;
-            if !skip {
-                writer.text = format!("{} : ", def.name);
-                written = writer.whole(def.scheme.ty, effect).is_some();
-                if !written && let Some(parameters) = self.parameters(def) {
-                    writer = self.writer(def.file, false);
-                    parameters.clone_into(&mut writer.text);
-                    written = writer.result(def.scheme.ty).is_some();
+            let written = !skip && self.write_type(def, effect, &mut writer);
+            if written {
+                all.all
+                    .push((def.file, at, writer.text, !def.unsettled.is_empty()));
+                all.types.extend(writer.types);
+            } else {
+                writer.variables.clear();
+                if def.signature.is_none() {
+                    all.checked.insert(key, None);
                 }
-                if written {
-                    all.all
-                        .push((def.file, at, writer.text, !def.unsettled.is_empty()));
-                    all.types.extend(writer.types);
-                } else {
-                    writer.variables.clear();
-                }
-            }
-            if !written && def.signature.is_none() {
-                all.checked.insert(key, None);
             }
             if self.varied(def.scheme.ty) {
                 all.varied.push((def.file, at));

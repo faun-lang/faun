@@ -301,7 +301,7 @@ impl<'a> Front<'a, '_> {
                 exits.rows[own..].rotate_left(exits.inputs.len());
             }
             let more = self.frame.at != end;
-            self.covered(&mut exits.rows, &exits.inputs, total, &failed, more)?;
+            self.covered(&mut exits.rows, (&exits.inputs, total), &failed, more)?;
             if !more {
                 return self.finish(exits);
             }
@@ -377,8 +377,7 @@ impl<'a> Front<'a, '_> {
             let more = self.kind() != RParen;
             self.covered(
                 &mut exits.rows,
-                &[(Arg::Data(value.1), value.0)],
-                total,
+                (&[(Arg::Data(value.1), value.0)], total),
                 &failed,
                 more,
             )?;
@@ -466,8 +465,7 @@ impl<'a> Front<'a, '_> {
     fn covered(
         &mut self,
         rows: &mut Vec<Pat>,
-        inputs: &[(Arg, Val)],
-        total: bool,
+        (inputs, total): (&[(Arg, Val)], bool),
         failed: &Failed,
         more: bool,
     ) -> Option<()> {
