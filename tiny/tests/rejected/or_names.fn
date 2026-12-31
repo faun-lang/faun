@@ -1,0 +1,9 @@
+# error: unknown name n at main.fn:2:58
+Shape : [Circle(Nat), Dot]
+size(shape) -> if shape is Circle(n) | shape is Dot then n else 0
+main!(h) -> h.run!(|_| "${size(Dot)}")
+
+# error: the types `Nat` and `Str` don't match at main.fn:2:19
+Shape : [Circle(Nat), Label(Str)]
+size(shape) -> if shape is Circle(n) | shape is Label(n) then n else 0
+main!(h) -> h.exit!(0)

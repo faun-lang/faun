@@ -1,0 +1,8 @@
+Shape : [Circle(Nat), Square(Nat), Dot]
+size(shape) -> if shape is Circle(n) | shape is Square(n) then n else 0
+choose(a, b) -> if a is Circle(n) | b is Square(n) then n else 0
+main!(h) -> h.run!(|{args}| (
+  c = Circle(args.size() + 2)
+  s = Square(args.size() + 3)
+  "${size(c)} ${size(s)} ${size(Dot)} ${choose(c, s)} ${choose(Dot, s)}"
+))

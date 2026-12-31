@@ -895,10 +895,12 @@ impl<'a> Infer<'a> {
         let names = self.body.locals.split_off(start);
         let b = self.expr(right);
         let right = self.body.locals.split_off(start);
-        let both = right
-            .into_iter()
-            .filter(|r| names.iter().any(|n| n.0 == r.0));
-        self.body.locals.extend(both);
+        for (name, t) in right {
+            if let Some(&(_, other)) = names.iter().find(|n| n.0 == name) {
+                self.equate(other, t);
+                self.body.locals.push((name, t));
+            }
+        }
         (a, b)
     }
 

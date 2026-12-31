@@ -34,7 +34,7 @@ pub(super) struct Failed {
     first: Option<BlockId>,
     rest: Vec<BlockId>,
     /// How many of `Front::known` were read before the first check.
-    known: usize,
+    pub(super) known: usize,
 }
 
 impl Failed {
@@ -830,7 +830,7 @@ impl<'a> Front<'a, '_> {
 
     /// Take the names that one alternative binds. They have to match `names`,
     /// which the first one fills.
-    fn same_names(
+    pub(super) fn same_names(
         &mut self,
         base: usize,
         first: bool,

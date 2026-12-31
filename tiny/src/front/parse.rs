@@ -1727,6 +1727,45 @@ impl<'r, 'a, 's> Reader<'r, 'a, 's> {
             failed: None,
         })
     }
+
+    /// When `a is A(n) | b is B(n)` holds, either side supplies `n`.
+    fn alternative(&mut self, left: Value, infix: Infix) -> Option<Value> {
+        let f = &mut *self.front;
+        let mut failed = self.failed.take().unwrap_or_default();
+        if left.0 != Val::NONE {
+            f.check(left.0, &mut failed);
+        }
+        let mut names = Vec::new();
+        let values = f.same_names(self.base, true, &mut names)?;
+        let yes = f.ssa.exit([]);
+        f.otherwise(&failed)?;
+        let (value, checks) = right(f, self.next, infix).ok()?;
+        let mut no = checks.unwrap_or_default();
+        f.types.unify(value.1, BOOL)?;
+        if value.0 != Val::NONE {
+            f.check(value.0, &mut no);
+        }
+        let mut others = Vec::new();
+        let supplied = f.same_names(self.base, true, &mut others)?;
+        let second = f.ssa.exit([]);
+        let mut both = Vec::new();
+        for ((name, t), v) in names.into_iter().zip(values) {
+            if let Some(i) = others.iter().position(|n| n.0 == name) {
+                let t = f.types.common(t, others[i].1)?;
+                f.ssa.exit_with(yes, v);
+                f.ssa.exit_with(second, supplied[i]);
+                both.push((name, t));
+            }
+        }
+        no.known = no.known.min(failed.known);
+        f.known.truncate(no.known);
+        let first = f.ssa.meet(&[yes, second], both.iter().map(|n| n.1));
+        for (i, (name, t)) in both.into_iter().enumerate() {
+            f.locals.push((name, Arg::Data(t), first + i));
+        }
+        self.failed = Some(no);
+        Some((Val::NONE, BOOL))
+    }
 }
 
 impl ExpressionParser for Reader<'_, '_, '_> {
@@ -1780,7 +1819,9 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             f.types.unify(value.1, BOOL).ok_or(())?;
             return Ok((value.0, BOOL));
         }
-        // Only `&` can follow a test whose names stay in scope.
+        if op == Bin::Or && f.locals.len() > self.base && f.types.root(left.1) == BOOL {
+            return self.alternative(left, infix).ok_or(());
+        }
         let left = f.checked(left, self.failed.take(), self.base).ok_or(())?;
         let t = f.types.root(left.1);
         if matches!(op, Bin::And | Bin::Or) && !integer(t) && !f.types.undecided(t) {
