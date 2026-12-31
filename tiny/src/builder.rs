@@ -109,6 +109,7 @@ impl Builder {
         ssa.code.clear();
         ssa.operands.clear();
         ssa.literals.clear();
+        ssa.absent.clear();
         ssa.reserve(64);
         ssa.constant = constant;
         ssa.framed = false;

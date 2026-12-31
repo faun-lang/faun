@@ -320,22 +320,37 @@ impl Code {
             return None;
         };
         let first = block.params().next()?.index();
-        let passed = |p: Val| {
-            let &v = values.get(p.index().checked_sub(first)?)?;
-            match self.homes.loc(v) {
-                Loc::Num(n) => Some(n),
-                _ => None,
-            }
+        let passed = |p: Val| values.get(p.index().checked_sub(first)?).copied();
+        let number = |v: Val| match self.homes.loc(v) {
+            Loc::Num(n) => Some(n),
+            _ => None,
         };
-        let taken = match f.code[block.range()] {
-            [] => passed(test)? != 0,
-            [(v, Inst::Binary(op @ (Bin::Eq | Bin::Ne), x, y))]
+        // An operand of the instruction itself needs no code.
+        let mut code = &f.code[block.range()];
+        while let [(v, Inst::Num(_)), rest @ ..] = code
+            && matches!(self.homes.loc(*v), Loc::Num(_) | Loc::None)
+        {
+            code = rest;
+        }
+        let taken = match *code {
+            [] => number(passed(test)?)? != 0,
+            [(v, Inst::Binary(op @ (Bin::Eq | Bin::Ne | Bin::Ge | Bin::Lt), x, y))]
                 if v == test && self.homes.loc(v) == Loc::None && !self.homes.double(x) =>
             {
-                let Loc::Num(expected) = self.homes.loc(y) else {
-                    return None;
+                let (x, y) = (passed(x)?, number(y)?);
+                let ty = self.homes.ty(x);
+                let x = match number(x) {
+                    Some(x) if x >= 0 && y >= 0 || !ty.wraps() => x,
+                    // An address is no error.
+                    None if y == 0 && ty.pointer() && !ty.can_fail() => 1,
+                    _ => return None,
                 };
-                (passed(x)? == expected) == (op == Bin::Eq)
+                match op {
+                    Bin::Eq => x == y,
+                    Bin::Ne => x != y,
+                    Bin::Ge => x >= y,
+                    _ => x < y,
+                }
             }
             _ => return None,
         };

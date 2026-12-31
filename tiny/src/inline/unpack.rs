@@ -3,15 +3,50 @@
 //!
 //! A parameter stays in parts until a use needs the whole record. A caller
 //! gets a record after the call, which `prune` leaves out if nothing reads it.
+//!
+//! A result that holds a record comes apart the same way. The status in front of
+//! the fields is the error, or zero.
 use super::{Body, Writer, replaces, results_after};
-use crate::check::{BOOL, END_RECORD, INT, RECORD, Ty};
+use crate::check::{BOOL, END_RECORD, FAILED, INT, RECORD, Ty, payload};
 use crate::range::Range;
 use crate::ssa::{
-    Args, Block, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, Repr, Val, narrow, wide,
+    Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, Repr, Ssa,
+    Val, narrow, wide,
 };
 
-fn record(f: Body<'_>, v: Val) -> bool {
-    matches!(f.repr[v.index()].ty(), RECORD..=END_RECORD)
+/// The number of the status among the fields of a result.
+const STATUS: u32 = u32::MAX;
+const ERROR: Repr = Repr::of(FAILED);
+
+fn record(repr: Repr) -> bool {
+    matches!(repr.ty(), RECORD..=END_RECORD)
+}
+
+/// Whether a value is a record, or a result that holds one.
+fn parts(f: Body<'_>, v: Val) -> bool {
+    f.repr[v.index()].is_record()
+}
+
+/// How a value becomes another one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Same,
+    /// A record becomes a result.
+    Ok,
+    Error,
+    /// Only the whole value will do.
+    Whole,
+}
+
+impl Pass {
+    fn of(from: Repr, to: Repr) -> Self {
+        match (record(from), record(to)) {
+            (true, false) => Self::Ok,
+            (a, b) if a == b && from.is_record() => Self::Same,
+            (false, false) if from == ERROR => Self::Error,
+            _ => Self::Whole,
+        }
+    }
 }
 
 /// What to pass for a value.
@@ -41,10 +76,11 @@ pub(super) struct Shapes {
     /// The values of one function, then its results.
     values: Vec<Shape>,
     /// A function parameter can skip fields or take them out of order.
-    /// All other records pass every field in order.
+    /// All other records pass every field in order. The status of a result
+    /// comes first, and an entry for it precedes the fields of any record.
     fields: Vec<(u32, Repr)>,
     /// What passes one value on as another, and where to.
-    moves: Vec<(Val, Val)>,
+    moves: Vec<(Val, Val, Pass)>,
     /// For each block, its last predecessor and the one before it at its target.
     incoming: Vec<Edge>,
     /// A fresh record passed to a recursive call, and the parameter taking it.
@@ -81,6 +117,7 @@ impl Shapes {
         self.values.reserve(256);
         self.params.reserve(256);
         self.fields.reserve(256);
+        self.fields.push((STATUS, ERROR));
         self.moves.reserve(64);
         self.reads.reserve(32);
         self.signatures.reserve(64);
@@ -95,24 +132,28 @@ impl Shapes {
         };
         let results = f.args(results);
         self.moves(f);
-        let returns = open && results.iter().any(|&v| record(f, v));
-        let takes = open && f.blocks[0].params().any(|p| record(f, p));
+        let returns = open && results.iter().any(|&v| parts(f, v));
+        let takes = open && f.blocks[0].params().any(|p| record(f.repr[p.index()]));
         if self.moves.is_empty() && !returns && !takes {
             return None;
         }
         self.reset(f, results.len());
         let first = Val::new(f.repr.len());
         if returns {
-            for (i, &v) in results.iter().enumerate().filter(|r| record(f, *r.1)) {
+            for (i, &v) in results.iter().enumerate().filter(|r| parts(f, *r.1)) {
                 self.values[first.index() + i] = Shape::Open;
-                self.moves.push((first + i, v));
+                self.moves.push((first + i, v, Pass::Same));
+            }
+        } else {
+            for &v in results.iter().filter(|v| !record(f.repr[v.index()])) {
+                self.need(v);
             }
         }
         if takes {
             self.take(f);
         }
         let start = self.fields.len();
-        let changed = self.solve(f, id, returns.then_some(first), takes);
+        let changed = self.solve(f, id, returns.then_some((first, results)), takes);
         let apart = |v: Val| self.values[v.index()] != Shape::Whole;
         if !changed && !self.moves.iter().any(|m| apart(m.0)) {
             self.fields.truncate(start);
@@ -126,8 +167,14 @@ impl Shapes {
 
     /// A conditional update can supply a parameter's shape before we
     /// choose how to pass the arguments.
-    fn solve(&mut self, f: Body<'_>, id: usize, first: Option<Val>, takes: bool) -> bool {
-        let made = self.code(f, id, first);
+    fn solve(
+        &mut self,
+        f: Body<'_>,
+        id: usize,
+        results: Option<(Val, &[Val])>,
+        takes: bool,
+    ) -> bool {
+        let made = self.code(f, id, results);
         let passing = made && !self.moves.is_empty();
         if passing {
             self.forward(f);
@@ -182,7 +229,11 @@ impl Shapes {
                 self.incoming[i].start = self.moves.len();
                 let params = f.blocks[to.index()].params();
                 let passed = params.zip(f.args(args).iter().copied());
-                self.moves.extend(passed.filter(|m| record(f, m.0)));
+                self.moves
+                    .extend(passed.filter(|m| parts(f, m.0)).map(|(to, from)| {
+                        let pass = Pass::of(f.repr[from.index()], f.repr[to.index()]);
+                        (to, from, pass)
+                    }));
             }
         }
     }
@@ -202,7 +253,7 @@ impl Shapes {
         self.values.resize(count, Shape::Whole);
         self.params.clear();
         self.params.resize(count, false);
-        for (p, _) in &self.moves {
+        for (p, ..) in &self.moves {
             self.values[p.index()] = Shape::Open;
             self.params[p.index()] = true;
         }
@@ -211,16 +262,17 @@ impl Shapes {
     /// Expect the same of the function's own parameters.
     fn take(&mut self, f: Body<'_>) {
         self.reads.clear();
-        for p in f.blocks[0].params().filter(|&p| record(f, p)) {
+        let params = f.blocks[0].params();
+        for p in params.filter(|p| record(f.repr[p.index()])) {
             self.values[p.index()] = Shape::Open;
             self.params[p.index()] = true;
         }
     }
 
     /// Find the records that the instructions make, and the parameters that they
-    /// need whole. Return whether they make any. `first` is the first result
-    /// of a function returning records.
-    fn code(&mut self, f: Body<'_>, id: usize, first: Option<Val>) -> bool {
+    /// need whole. Return whether they make any. `results` has what a function
+    /// that returns records returns, after the shape of the first result.
+    fn code(&mut self, f: Body<'_>, id: usize, results: Option<(Val, &[Val])>) -> bool {
         let repr = |v: Val| f.repr[v.index()].owned();
         let mut made = false;
         for (at, &(v, inst)) in f.code.iter().enumerate() {
@@ -233,34 +285,50 @@ impl Shapes {
                 }
                 Inst::Call(to, args) if to.index() == id => {
                     self.recursive(f, f.args(args));
-                    if let Some(first) = first {
+                    if let Some((first, results)) = results {
                         let more = results_after(&f.code[at + 1..]);
-                        for i in (0..=more).filter(|&i| record(f, v + i)) {
+                        for i in (0..=more).filter(|&i| parts(f, v + i)) {
                             self.values[(v + i).index()] = Shape::Open;
-                            self.moves.push((v + i, first + i));
+                            let pass = Pass::of(f.repr[results[i].index()], repr(v + i));
+                            self.moves.push((v + i, first + i, pass));
                         }
                     }
                 }
+                // The status answers these.
+                Inst::Binary(op, x, _)
+                    if (op.compares() || op == Bin::To && repr(v) == ERROR) && !record(repr(x)) => {
+                }
                 _ => {
                     inst.inputs(f.operands, |x| self.need(x));
-                    let from = self.fields.len();
-                    match inst {
-                        // Another node usually takes the node of a tree.
-                        Inst::Record(args) if f.args(args).iter().all(|&x| repr(x) != repr(v)) => {
-                            let fields = f.args(args).iter().enumerate();
-                            self.fields
-                                .extend(fields.map(|(i, &x)| (narrow(i), repr(x))));
-                        }
-                        // A constructor without fields.
-                        Inst::Literal(..) if record(f, v) => self.fields.push((0, Repr::NUMERAL)),
-                        _ => continue,
-                    }
-                    self.values[v.index()] = Shape::Fields(Args::new(from..self.fields.len()));
-                    made = true;
+                    made |= self.record(f, v, inst);
                 }
             }
         }
         made
+    }
+
+    /// Keep the shape of a record that this instruction makes.
+    fn record(&mut self, f: Body<'_>, v: Val, inst: Inst) -> bool {
+        let repr = |v: Val| f.repr[v.index()].owned();
+        let status = usize::from(!record(repr(v)));
+        let from = self.fields.len();
+        match inst {
+            // Another node usually takes the node of a tree.
+            Inst::Record(args) if f.args(args).iter().all(|&x| repr(x) != repr(v)) => {
+                self.fields.push((STATUS, ERROR));
+                let fields = f.args(args)[status..].iter().enumerate();
+                self.fields
+                    .extend(fields.map(|(i, &x)| (narrow(i), repr(x))));
+            }
+            // A constructor without fields.
+            Inst::Literal(..) if status == 0 => {
+                self.fields.extend([(STATUS, ERROR), (0, Repr::NUMERAL)]);
+            }
+            _ => return false,
+        }
+        let fields = Args::new(from + 1 - status..self.fields.len());
+        self.values[v.index()] = Shape::Fields(fields);
+        true
     }
 
     /// A recursive step can pass a parameter on unchanged in its own place.
@@ -325,6 +393,7 @@ impl Shapes {
         let mut count = arity;
         for (p, shape) in self.values[..arity].iter_mut().enumerate() {
             if *shape != Shape::Whole {
+                self.fields.push((STATUS, ERROR));
                 let from = self.fields.len();
                 let reads = self.reads.iter().filter(|r| r.0.index() == p);
                 self.fields.extend(reads.map(|r| (r.1, r.2)));
@@ -354,7 +423,7 @@ impl Shapes {
     /// The only other value passed to a join, if it has the same layout.
     fn alternative(&self, f: Body<'_>, x: Val, to: usize, arm: usize) -> Option<Val> {
         let p = Val::new(wide(f.blocks[to].params.start));
-        if self.values[p.index()] != Shape::Open {
+        if self.values[p.index()] != Shape::Open || !record(f.repr[p.index()]) {
             return None;
         }
         let mut jumps = self.jumps(to).filter(|&j| j != arm);
@@ -431,7 +500,7 @@ impl Shapes {
     fn pass(&mut self, first: Val, arity: usize) -> bool {
         self.changed = false;
         for i in 0..self.moves.len() {
-            let (to, from) = self.moves[i];
+            let (to, from, pass) = self.moves[i];
             let (old, new) = (self.values[to.index()], self.values[from.index()]);
             if old == Shape::Whole {
                 if from.index() >= arity {
@@ -439,6 +508,14 @@ impl Shapes {
                     self.changed |= self.values[from.index()] != new;
                 }
             } else {
+                let new = match (pass, new) {
+                    (Pass::Same, _) | (Pass::Ok, Shape::Open | Shape::Whole) => new,
+                    (Pass::Ok, Shape::Fields(args)) => {
+                        Shape::Fields(Args::new(args.range().start - 1..args.range().end))
+                    }
+                    (Pass::Error, _) => Shape::Fields(Args::new(0..1)),
+                    (Pass::Whole, _) => Shape::Whole,
+                };
                 let joined = self.join(old, new);
                 self.changed |= joined != old;
                 self.values[to.index()] = joined;
@@ -466,6 +543,7 @@ impl Shapes {
             (Shape::Fields(a), Shape::Fields(b)) => (a, b),
         };
         if a.len() < b.len() {
+            self.fields.push((STATUS, ERROR));
             let start = self.fields.len();
             self.fields.extend_from_within(a.range());
             self.fields
@@ -619,6 +697,7 @@ impl Writer {
             End::Return(args) => {
                 let results = &shapes.values[f.repr.len()..];
                 let args = self.apart(from, args, results.iter().copied());
+                self.absent(f, 0);
                 self.finish(args);
                 return false;
             }
@@ -669,7 +748,8 @@ impl Writer {
                     let field = Inst::Field(self.names[p.index()], i);
                     let repr = body.repr[v.index()];
                     self.names[v.index()] = self.known(field, repr).unwrap_or_else(|| {
-                        let record = self.whole(from, p);
+                        let fields = self.made(self.names[p.index()]).unwrap();
+                        let record = self.make(fields, body.repr[p.index()]);
                         self.push(Inst::Field(record, i), repr)
                     });
                 }
@@ -689,16 +769,107 @@ impl Writer {
     fn whole(&mut self, from: Source<'_>, x: Val) -> Val {
         let v = self.names[x.index()];
         if from.shapes.split(x) || from.shapes.rebuilt.iter().any(|&(v, _)| v == x) {
-            // Loop formation renames each instruction's operands in place.
-            // Two copies of this record must not share the same slots.
             let fields = self.made(v).unwrap();
-            let start = self.ssa.operands.len();
-            self.ssa.operands.extend_from_within(fields.range());
-            let args = Args::new(start..self.ssa.operands.len());
-            self.push(Inst::Record(args), from.f.repr[x.index()])
+            self.make(fields, from.f.repr[x.index()])
         } else {
             v
         }
+    }
+
+    /// Make a record, or the one in a result that isn't an error.
+    fn make(&mut self, fields: Args, repr: Repr) -> Val {
+        let repr = payload(repr.ty()).map_or(repr, Repr::of);
+        if fields.is_empty() {
+            return self.harmless(repr);
+        }
+        // Loop formation renames each instruction's operands in place.
+        // Two copies of this record must not share the same slots.
+        let start = self.ssa.operands.len();
+        self.ssa.operands.extend_from_within(fields.range());
+        let args = Args::new(start..self.ssa.operands.len());
+        self.push(Inst::Record(args), repr)
+    }
+
+    /// Keep a result in parts, or put it together if `whole` says that something
+    /// needs it. Its status comes before its fields.
+    pub(super) fn result(&mut self, args: Args, repr: Repr) -> Val {
+        let status = self.ssa.args(args)[0];
+        let fields = Args::new(args.range().start + 1..args.range().end);
+        if !self.whole {
+            let v = self.push(Inst::Record(args), repr);
+            self.records.push((v, fields));
+            self.statuses.push((v, status));
+            return v;
+        }
+        let zero = self.push(Inst::Num(0), ERROR);
+        let test = self.push(Inst::Binary(Bin::Ge, status, zero), Repr::BOOL);
+        let next = |k: usize| BlockId::new(self.ssa.blocks.len() + k);
+        let (yes, no, join) = (next(0), next(1), next(2));
+        self.end(End::Branch(test, yes, no), true);
+        self.start(std::iter::empty());
+        let record = self.make(fields, repr);
+        let record = self.ssa.arguments([record]);
+        self.end(End::Jump(join, record), true);
+        self.start(std::iter::empty());
+        let status = self.ssa.arguments([status]);
+        self.end(End::Jump(join, status), true);
+        self.start(std::iter::once(repr))
+    }
+
+    /// Put together the results in parts that something still reads.
+    pub(super) fn whole_results(&mut self, spare: &mut Ssa) {
+        let result = |c: &(Val, Inst)| {
+            matches!(c.1, Inst::Record(_)) && !record(self.ssa.repr[c.0.index()].owned())
+        };
+        if self.statuses.is_empty() || !self.ssa.code.iter().any(result) {
+            return;
+        }
+        std::mem::swap(&mut self.ssa, spare);
+        self.clear();
+        self.whole = true;
+        let f = Body::of(spare);
+        self.names.clear();
+        self.names.resize(f.repr.len(), Val::NONE);
+        self.start(f.blocks[0].params().map(|p| f.repr[p.index()]));
+        for p in f.blocks[0].params() {
+            self.names[p.index()] = p;
+        }
+        let results = self.copy(f, 0, None, None);
+        self.absent(f, 0);
+        self.finish(results);
+        self.whole = false;
+    }
+
+    /// Read the status of a result in parts instead of the result. Return any
+    /// value that needs no instruction.
+    pub(super) fn split_result(&mut self, inst: &mut Inst, repr: Repr) -> Option<Val> {
+        match inst {
+            Inst::Record(args) if repr.can_fail() => return Some(self.result(*args, repr)),
+            Inst::Binary(Bin::To, x, _) if repr == ERROR => return self.status(*x),
+            Inst::Binary(op, x, _) if op.compares() => {
+                if let Some(status) = self.status(*x) {
+                    *x = status;
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Keep what `f` says about the fields of its results.
+    pub(super) fn absent(&mut self, f: Body<'_>, base: usize) {
+        for &(status, field) in f.absent {
+            let name = |v: Val| self.names[base + v.index()];
+            let (status, field) = (name(status), name(field));
+            if ![status, field].contains(&Val::NONE) {
+                self.ssa.absent.push((status, field));
+            }
+        }
+    }
+
+    fn status(&self, v: Val) -> Option<Val> {
+        let i = self.statuses.binary_search_by_key(&v, |r| r.0).ok()?;
+        Some(self.statuses[i].1)
     }
 
     /// The values to pass for others. A variant with fewer fields than another has
@@ -711,7 +882,20 @@ impl Writer {
                 self.passed.push(v);
                 continue;
             };
-            let made = self.made(self.names[x.index()]).unwrap();
+            let v = self.names[x.index()];
+            let error = from.f.repr[x.index()] == ERROR;
+            let mut fields = fields;
+            if fields.first().is_some_and(|r| r.0 == STATUS) {
+                fields = &fields[1..];
+                let status = if error { Some(v) } else { self.status(v) };
+                let status = status.unwrap_or_else(|| self.push(Inst::Num(0), ERROR));
+                self.passed.push(status);
+            }
+            let made = if error {
+                Args::default()
+            } else {
+                self.made(v).unwrap()
+            };
             self.passed.extend_from_slice(self.ssa.args(made));
             for &(_, repr) in &fields[made.len()..] {
                 let v = self.harmless(repr);
@@ -724,12 +908,12 @@ impl Writer {
     /// A value of any type that needs no release.
     fn harmless(&mut self, repr: Repr) -> Val {
         let word = narrow(self.ssa.literals.len());
-        let inst = match repr.ty() {
+        let inst = match payload(repr.ty()).unwrap_or_else(|| repr.ty()) {
             RECORD..=END_RECORD => {
                 self.ssa.literals.push(0);
                 Inst::Literal(word, word + 1)
             }
-            INT..=BOOL => Inst::Num(0),
+            FAILED | INT..=BOOL => Inst::Num(0),
             _ => Inst::Literal(word, word),
         };
         self.push(inst, repr)
@@ -747,19 +931,34 @@ impl Writer {
         let Some(fields) = fields else {
             return next.next().unwrap();
         };
+        let (status, fields) = match fields {
+            [(STATUS, _), fields @ ..] => (next.next(), fields),
+            _ => (None, fields),
+        };
+        // A function that always succeeds can return a plain record.
+        let fails = result.filter(|&r| !record(r));
+        let status = status.or_else(|| fails.map(|_| self.push(Inst::Num(0), ERROR)));
+        self.ssa.operands.extend(status);
         let start = self.ssa.operands.len();
         let count = fields.iter().map(|r| wide(r.0) + 1).max().unwrap_or(0);
         self.ssa.operands.resize(start + count, Val::NONE);
         for (&(field, _), v) in fields.iter().zip(next) {
             self.ssa.operands[start + wide(field)] = v;
+            self.ssa.absent.extend(status.map(|s| (s, v)));
         }
         let args = Args::new(start..start + count);
+        if let Some(repr) = fails {
+            return self.result(Args::new(start - 1..start + count), repr);
+        }
         let record = if let Some(repr) = result {
             self.push(Inst::Record(args), repr)
         } else {
             self.push(Inst::Num(0), Repr::NUMERAL)
         };
         self.records.push((record, args));
+        if let Some(status) = status {
+            self.statuses.push((record, status));
+        }
         record
     }
 

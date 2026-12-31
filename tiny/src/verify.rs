@@ -736,6 +736,33 @@ main!(h) -> h.exit!(U8.wrap(walk(Vec({x: 1, y: 2}), h.args!().size()).y))";
 }
 
 #[test]
+fn return_the_record_in_a_result_as_fields() {
+    let text = "Word = {size: Nat, rest: List(U8)}
+word : List(U8) -> Result(Word, [Empty])
+word(bytes) -> (
+  size = bytes.keep_while(|b| b != ' ').size()
+  size > 0 else return Error(Empty)
+  Ok({size, rest: bytes.drop(size + 1)})
+)
+second : List(U8) -> Result(Word, [Empty])
+second(bytes) -> (
+  first = word(bytes)?
+  next = word(first.rest)?
+  Ok({size: first.size + next.size, *next})
+)
+main!(h) -> (
+  h.stdin.read_all!() is Ok(bytes) else return h.exit!(1)
+  second(bytes) is Ok({size, rest}) else return h.exit!(2)
+  h.exit!(U8.wrap(size + rest.size()))
+)";
+    let program = build("main.fn", text).unwrap();
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+        assert!(!code(f).iter().any(|i| matches!(i, Inst::Record(..))));
+    }
+}
+
+#[test]
 fn compare_part_of_a_list_in_place() {
     let text = "main!(h) -> (
   n = h.args!().size()
