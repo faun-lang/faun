@@ -421,11 +421,14 @@ impl Lowering<'_> {
                 DroppedStart::Held => b.binary_at(Class::Word, Binary::Sub, len, rest),
                 DroppedStart::Unread => count,
             };
-            (b.binary(Binary::Add, slice.start, skipped), rest)
+            (
+                b.binary_at(Class::Word, Binary::Add, slice.start, skipped),
+                rest,
+            )
         } else {
             let bounded = self.bounded_length(b, expr, len);
             let skipped = Self::skipped(b, count, bounded, None);
-            let start = b.binary(Binary::Add, slice.start, skipped);
+            let start = b.binary_at(Class::Word, Binary::Add, slice.start, skipped);
             (start, b.binary_at(Class::Word, Binary::Sub, len, skipped))
         };
         LoweredValue::from_slice(b, leaves, BufferSlice::new(slice.buffer, start, len))
