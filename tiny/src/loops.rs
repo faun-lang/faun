@@ -10,6 +10,7 @@ use crate::{
 use std::cmp::Reverse;
 
 mod cells;
+mod lanes;
 
 #[derive(Default)]
 pub(crate) struct Loops {
@@ -51,7 +52,7 @@ const NUMBERS: u32 = u32::MAX - 1;
 
 impl Loops {
     /// Return whether a bounds check went away.
-    pub(crate) fn run(&mut self, f: &mut Ssa) -> bool {
+    pub(crate) fn run(&mut self, f: &mut Ssa, vectors: bool) -> bool {
         self.all.clear();
         cells::count(f);
         for (i, block) in f.blocks.iter().enumerate() {
@@ -74,6 +75,9 @@ impl Loops {
             self.nest(f);
             let changed = self.place(f);
             self.arrange(f);
+            if vectors {
+                self.widen(f);
+            }
             self.number(f);
             return changed;
         }

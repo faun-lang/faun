@@ -257,10 +257,16 @@ impl Code {
                 }
             }
         };
+        let vector = |c: &(Val, Inst)| c.0 != Val::NONE && self.homes.vector(c.0);
+        self.vectors = f.vectors && code.iter().any(vector);
+        if self.vectors {
+            self.end_vectors();
+        }
         for i in (0..code.len()).rev() {
             self.homes.reach(block.range().start + i);
             self.instruction(f, code, i);
         }
+        self.vectors = false;
     }
 
     fn branch<'a>(

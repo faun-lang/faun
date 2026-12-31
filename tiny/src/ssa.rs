@@ -110,6 +110,8 @@ impl Repr {
     /// An integer known to fit below 2^61, usable as any type of integer.
     pub const NUMERAL: Self = Self::of(NUM);
     pub const DOUBLE: Self = Self::of(F64);
+    /// Four doubles in one register. A block can't use a vector of another one.
+    pub const DOUBLES: Self = Self(0x7ffd);
     /// The result of a call that doesn't return.
     pub const NEVER: Self = Self(0x7ffe);
     pub(crate) const PENDING: Self = Self(0x7fff);
@@ -146,6 +148,18 @@ impl Repr {
 
     pub(crate) const fn is_borrowed(self) -> bool {
         self.0 >= 0x8000
+    }
+
+    /// What each lane of a vector has.
+    #[must_use]
+    pub fn lane(self) -> Option<Self> {
+        (self == Self::DOUBLES).then_some(Self::DOUBLE)
+    }
+
+    /// Whether it goes in a register for doubles, as every vector does.
+    #[must_use]
+    pub fn float(self) -> bool {
+        self == Self::DOUBLE || self.lane().is_some()
     }
 
     /// Whether a list or a record can be a number that stands for an error. Lists
@@ -247,6 +261,8 @@ pub struct Ssa {
     pub ranges: Vec<crate::range::Range>,
     /// Run once at startup and keep the result.
     pub constant: bool,
+    /// Whether it has vectors.
+    pub vectors: bool,
     /// Whether it needs a frame of its own, because it changes to another stack.
     pub framed: bool,
 }

@@ -8,6 +8,7 @@ mod counts;
 mod exact;
 #[path = "../../homes.rs"]
 mod homes;
+mod vector;
 mod x86;
 
 use crate::elf::{HEADERS, headers};
@@ -29,6 +30,7 @@ type Memory = Rm;
 pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
+const VECTORS: bool = true;
 /// Where a shift reads how far to go.
 const AMOUNT: u8 = RCX;
 const FRAMED: bool = false;
@@ -91,6 +93,8 @@ pub(crate) struct Code {
     dead: Vec<Dead>,
     /// The operands that the next instruction to write has to give back.
     pub(crate) takes: u8,
+    /// Whether the current block has vectors.
+    pub(crate) vectors: bool,
     /// Whether the instruction after a division gives its other result.
     paired: bool,
     /// The function that the code comes from.

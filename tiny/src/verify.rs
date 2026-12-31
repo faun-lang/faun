@@ -37,6 +37,10 @@ impl Emitter for Program {
         self.functions.insert(id.index(), f.clone());
     }
 
+    fn vectors(&self) -> bool {
+        true
+    }
+
     fn finish(&mut self) -> &[u8] {
         unreachable!("the tests read the functions")
     }
@@ -202,7 +206,10 @@ impl Program {
                 .clone()
                 .ok_or_else(|| format!("no path reaches block {i}"))?;
             let code = &f.code[b.range()];
+            let vector = |v: &Val| f.repr[v.index()].lane().is_some();
+            known.retain(|v| !vector(v));
             known.extend(b.params());
+            require!(!b.params().any(|v| vector(&v)), "a vector passed to {i}");
             self.instructions(f, code, &mut known)?;
             let defined = |v| -> Check {
                 require!(known.contains(&v), "{v:?} is used before its definition");
@@ -350,6 +357,28 @@ impl Program {
             let t = f.ty(x);
             item(payload(t).unwrap_or(t))
         };
+        let lane = |x: Val| f.repr[x.index()].lane();
+        let vector = match inst {
+            Inst::Read(list, at, 0) => lane(v).map(|t| (list, at, t)),
+            Inst::Store(list, at, x, 0) => lane(x).map(|t| (list, at, t)),
+            Inst::Binary(op, a, b) if lane(v).is_some() => {
+                let from = if op == Bin::To {
+                    lane(v).unwrap()
+                } else {
+                    f.repr[v.index()]
+                };
+                return matches!(op, Bin::To | Bin::Add | Bin::Sub | Bin::Mul | Bin::Div)
+                    && [a, b].iter().all(|x| f.repr[x.index()] == from);
+            }
+            // The sum of a number and every lane, in order.
+            Inst::Binary(Bin::Add, a, b) if lane(b).is_some() => {
+                return lane(b) == Some(f.repr[a.index()]) && f.ty(a) == f.ty(v);
+            }
+            _ => None,
+        };
+        if let Some((list, at, t)) = vector {
+            return element(list) == Some(t.ty()) && is(at, INDEX);
+        }
         match inst {
             // An error is negative in the first word. Any second word is an unused 0.
             // A value that can be an error has another type, so `inline` can read
@@ -2224,6 +2253,44 @@ main!(host) -> (
             instructions.iter().any(|i| matches!(i, Inst::Read(..))),
             repeats == 1
         );
+    }
+}
+
+#[test]
+fn do_four_steps_at_once() {
+    let vectors = |step: &str| {
+        let text = format!(
+            "at : (List(F64), Nat) -> F64
+at(xs, k) -> xs.get(k).ok_or(0.0)
+main!(host) -> (
+  n = host.args!().size()
+  xs = List.range(n).map(|k| F64.round_of_nat(k * k))
+  ys = {step}
+  host.exit!(U8.wrap(ys.map(|y| y.to_bits().to_nat()).sum()))
+)"
+        );
+        assert!(verify("main.fn", &text), "{step}");
+        let program = build("main.fn", &text).unwrap();
+        program.functions.values().any(|f| f.vectors)
+    };
+    for step in [
+        "[List.range(n).fold(0.5, |sum, k| sum + at(xs, k) * at(xs, k + n))]",
+        "xs.map(|x| x * 0.5)",
+        "xs.map2(xs.drop(1), |x, y| x - y)",
+        "List.range(n).map(|k| if k >= 1 & k + 1 < n then at(xs, k - 1) + at(xs, k + 1) else 1.0)",
+        "[xs.fold((0.0, 1.0), |(sum, place), x| (sum + x / place, place + 1.0))].map(|(sum, _)| sum)",
+    ] {
+        assert!(vectors(step), "{step}");
+    }
+    for step in [
+        // Each step needs the sum so far.
+        "[List.range(n).fold(0.5, |sum, k| sum * 0.5 + at(xs, k))]",
+        // A step reads what the one before it wrote.
+        "List.range(n).fold(xs, |list, k| list.set(k + 1, at(list, k) * 0.5))",
+        // The item decides the path.
+        "xs.map(|x| if x > 2.0 then x * 0.5 else x)",
+    ] {
+        assert!(!vectors(step), "{step}");
     }
 }
 
