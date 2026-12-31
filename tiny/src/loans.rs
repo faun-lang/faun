@@ -99,24 +99,7 @@ impl Loans {
             let end = ssa.blocks[i].end;
             for j in ssa.blocks[i].range() {
                 let (v, inst) = ssa.code[j];
-                match inst {
-                    // A literal lives forever. Joining it with a borrowed
-                    // item needn't give the block parameter its own reference.
-                    Inst::Literal(..)
-                        if owns(ssa, v)
-                            && self
-                                .uses
-                                .get(v.index())
-                                .is_some_and(|u| u.taken == usize::MAX) =>
-                    {
-                        ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
-                    }
-                    Inst::Read(x, ..) => self.lend(ssa, v, x, u64::MAX),
-                    Inst::Field(x, k) => {
-                        self.lend(ssa, v, x, 1u64.checked_shl(k).unwrap_or(u64::MAX));
-                    }
-                    _ => {}
-                }
+                self.borrow(ssa, v, inst);
                 reads.instruction(ssa, id, borrowed, end, v, inst);
             }
             if let End::Return(args) | End::Jump(_, args) = end {
@@ -135,6 +118,27 @@ impl Loans {
             }
         }
         reads.finish(ssa)
+    }
+
+    fn borrow(&mut self, ssa: &mut Ssa, v: Val, inst: Inst) {
+        match inst {
+            // A literal lives forever. Joining it with a borrowed
+            // item needn't give the block parameter its own reference.
+            Inst::Literal(..)
+                if owns(ssa, v)
+                    && self
+                        .uses
+                        .get(v.index())
+                        .is_some_and(|u| u.taken == usize::MAX) =>
+            {
+                ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
+            }
+            Inst::Read(x, ..) => self.lend(ssa, v, x, u64::MAX),
+            Inst::Field(x, k) => {
+                self.lend(ssa, v, x, 1u64.checked_shl(k).unwrap_or(u64::MAX));
+            }
+            _ => {}
+        }
     }
 
     fn prepare(&mut self, ssa: &Ssa, borrowed: &[Option<u64>]) {
