@@ -1,0 +1,9 @@
+# run: 0, 1, 2, 7, 33
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  start = {a: U64.wrap(2), b: U64.wrap(3), x: 1.0, y: 2.0}
+  {a, b, x, y} = List.range(n).fold(start, |{a, b, x, y}, i|
+    {a: b + U64.wrap(i), b: a + b, x: y + 1.0, y: x - y}
+  )
+  "${a} ${b} ${x} ${y}"
+))

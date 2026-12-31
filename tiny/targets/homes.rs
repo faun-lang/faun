@@ -355,7 +355,7 @@ impl Homes {
         &mut self,
         p: Val,
         v: Val,
-        inside: bool,
+        body: Val,
         replace: bool,
         taken: &[Loc],
     ) -> Loc {
@@ -366,7 +366,7 @@ impl Homes {
         // no old parameters back, its register is free until the new
         // value is defined. Let the old parameter take it again then.
         if replace
-            && inside
+            && v >= body
             && let Some(r) = home.register()
             && self.loc(v) == Loc::None
             && self.double(p) == self.double(v)
@@ -382,7 +382,7 @@ impl Homes {
             return self.values[p.index()].loc;
         }
         if let Some(r) = from.register()
-            && inside
+            && v >= body
             && self.double(p) == self.double(v)
             && !taken.contains(&from)
         {

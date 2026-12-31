@@ -437,7 +437,7 @@ fn arrive(
     for (i, &v) in values.iter().enumerate() {
         let p = first + i;
         let to = if reads(homes, used, i) {
-            homes.arrive(p, v, v >= body, replace, &arrivals[start..])
+            homes.arrive(p, v, body, replace, &arrivals[start..])
         } else {
             Loc::None
         };
