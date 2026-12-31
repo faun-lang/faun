@@ -191,10 +191,9 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Ty> {
         match ty {
             Type::Data(t) => Some(Ty::from(t)),
-            Type::Record => {
-                let t = self.types.layout(actual?);
-                (self.declared_type(t).is_none() && (RECORD..=END_RECORD).contains(&t))
-                    .then_some(actual?)
+            Type::Record(first, n) => {
+                let fields = &sig.required[crate::wide(first)..][..usize::from(n)];
+                self.required_fields(sig, fields, actual?, bindings)
             }
             Type::Variable(name, list) => {
                 self.resolve_variable(sig, (name.into(), list), actual, bindings)
@@ -208,6 +207,33 @@ impl<'a> Front<'a, '_> {
             Type::Never => Some(NOTHING),
             Type::Callback(..) => None,
         }
+    }
+
+    /// A caller can supply extra fields, but must meet every requirement
+    /// even when the body never reads the field.
+    fn required_fields(
+        &mut self,
+        sig: &Signature<'_>,
+        fields: &[(&str, Type)],
+        actual: Ty,
+        bindings: &mut Bindings,
+    ) -> Option<Ty> {
+        let layout = self.types.layout(actual);
+        if self.declared_type(layout).is_some() || !(RECORD..=END_RECORD).contains(&layout) {
+            return self.types.fail("expected a record");
+        }
+        let mut shape = self.named_shape(actual);
+        for &(name, expected) in fields {
+            let field = if let Some((c, args)) = &mut shape {
+                let i = c.names.iter().position(|&n| n == name)?;
+                self.schema(c.ty, c.fields[i], None, args)?
+            } else {
+                self.fields(layout)?.iter().find(|f| f.0 == name)?.1
+            };
+            let ty = self.resolve(sig, expected, Some(field), bindings)?;
+            self.types.unify(field, ty)?;
+        }
+        Some(actual)
     }
 
     fn resolve_applied(

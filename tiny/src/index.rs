@@ -347,6 +347,8 @@ pub(crate) struct Index<'a> {
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
+    /// Required fields in open record parameters.
+    required: Vec<(&'a str, Type)>,
     /// The names of records whose types were read before their declarations.
     early: Vec<&'a str>,
     pub(super) lambda_start: usize,

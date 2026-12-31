@@ -1,0 +1,3 @@
+choose : ({x: a, *}, a) -> a
+choose(r, _) -> r.x
+main!(h) -> h.exit!(U8.wrap(choose({y: "s", x: 4}, 3)))

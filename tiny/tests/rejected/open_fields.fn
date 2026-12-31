@@ -1,0 +1,11 @@
+# error: expected Nat at main.fn:3:48
+f : {x: Nat, *} -> Nat
+f(r) -> 1
+main!(h) -> h.exit!(U8.wrap(f({x: "abc", y: 5})))
+
+# error: expected Nat at main.fn:4:32
+f : {x: Nat, *} -> Bool
+f(r) -> r.x == r.x
+unused : Nat -> Bool
+unused(n) -> f({x: "str", y: n})
+main!(h) -> h.exit!(0)

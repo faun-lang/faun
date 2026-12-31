@@ -52,12 +52,13 @@ pub(crate) struct Signature<'a> {
     pub(crate) args: &'a [Type],
     pub(crate) result: Type,
     types: &'a [Type],
+    pub(crate) required: &'a [(&'a str, Type)],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Type {
     Data(u16),
-    Record,              // a record parameter with more fields
+    Record(u32, u16),    // required fields of an open record
     Variable(u16, bool), // a or List(a)
     /// A function with this many parameters, plus `EFFECT` if it has effects.
     Callback(u32, u16),
@@ -127,7 +128,7 @@ const fn ends(ty: &ast::Type) -> bool {
 /// parameters have the first `given` type variables.
 fn mark(def: &mut Def, vars: &[&str], given: usize, types: &[Type]) {
     let has = |of: fn(&Type) -> bool| types.iter().any(of);
-    let record = has(|t| matches!(t, Type::Record));
+    let record = has(|t| matches!(t, Type::Record(..)));
     let left = record || has(|t| matches!(t, Type::Callback(..)));
     let open = record || vars.len() > given || vars.contains(&"_");
     let ends = types.ends_with(&[Type::Never]);
@@ -158,6 +159,7 @@ impl<'a> Index<'a> {
             args: &types[..d.arity()],
             result: types[d.arity()],
             types: &self.signatures,
+            required: &self.required,
         })
     }
 
@@ -659,6 +661,7 @@ impl<'a> Index<'a> {
             args: &[],
             result: Type::Data(0),
             types: &self.signatures,
+            required: &self.required,
         }
     }
 
@@ -1005,7 +1008,16 @@ impl<'a> Index<'a> {
             let id = super::named_function(tree, &batch.functions, self.source, id);
             self.fallible = !self.errors.is_empty();
             self.signatures[start + i] = match tree[id] {
-                ast::Type::Record { open: true, .. } if !returns => Type::Record,
+                ast::Type::Record {
+                    fields, open: true, ..
+                } if !returns => {
+                    let first = narrow(self.required.len());
+                    for field in &tree[fields] {
+                        let ty = self.atom(tree, field.ty, vars)?;
+                        self.required.push((field.name.text(self.source), ty));
+                    }
+                    Type::Record(first, tree[fields].len().try_into().ok()?)
+                }
                 ref t if returns && ends(t) => Type::Never,
                 ast::Type::Function {
                     parameters,
