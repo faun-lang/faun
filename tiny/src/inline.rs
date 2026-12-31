@@ -298,7 +298,8 @@ impl Functions {
                 functions: &self.table,
                 shapes: &self.shapes,
             };
-            out.function(body, &calls);
+            let base = self.all.start(wide(f.body))[0];
+            out.function(body, &calls, base);
             Body::of(&out.ssa)
         } else {
             body
@@ -429,6 +430,8 @@ struct Writer {
     /// What a jump or a call passes.
     passed: Vec<Val>,
     seen: Expressions,
+    bounds: Vec<sizes::Size>,
+    params: std::ops::Range<usize>,
 }
 
 impl Writer {
@@ -440,10 +443,14 @@ impl Writer {
         ssa.operands.clear();
         ssa.literals.clear();
         self.records.clear();
+        self.params = 0..0;
     }
 
-    fn function(&mut self, f: Body<'_>, calls: &Calls<'_>) {
+    fn function(&mut self, f: Body<'_>, calls: &Calls<'_>, base: usize) {
         self.clear();
+        if !self.bounds.is_empty() {
+            self.params = base..base + f.arity();
+        }
         self.names.clear();
         self.names.resize(f.repr.len(), Val::NONE);
         let entry = &f.blocks[0];
@@ -767,6 +774,14 @@ impl Writer {
         let Inst::Binary(op, a, b) = inst else {
             return inst;
         };
+        if matches!(op, Bin::Ge | Bin::Lt)
+            && a.index() < self.params.len()
+            && matches!(self.ssa.repr[a.index()], Repr::NAT | Repr::INT | Repr::WORD)
+            && let Some(n) = self.number(b)
+            && self.bounds[self.params.start + a.index()].below(n)
+        {
+            return Inst::Num(i64::from(op == Bin::Lt));
+        }
         let Some(a) = self.number(a) else {
             return inst;
         };

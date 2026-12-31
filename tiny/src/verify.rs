@@ -1348,6 +1348,53 @@ main!(h) -> (
 }
 
 #[test]
+fn a_recursive_step_keeps_a_length_through_slices_and_a_join() {
+    for (end, known) in [(9, true), (1, false)] {
+        let text = format!(
+            "step : (List(Nat), Nat) -> List(Nat)
+step(xs, 0) -> xs
+step(xs, n) -> (
+  halves = xs.keep(3).map2(xs.drop(3), |x, y| x + y)
+  step(halves.concat([1, 2, 3]), n - 1)
+)
+main!(h) -> (
+  xs = [1, 2, 3, 4, 5, 6].slice(0, {end})
+  result = step(xs, h.args!().size())
+  h.exit!(U8.wrap(result.size()))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let dynamic = code(main).iter().any(|i| matches!(i, Inst::Length(_)));
+        assert_eq!(dynamic, !known);
+    }
+}
+
+#[test]
+fn an_inlined_getter_checks_only_indices_that_may_miss() {
+    for (last, checks) in [(2, 0), (3, 1)] {
+        let text = format!(
+            "at : (List(Nat), Nat) -> Nat
+at(xs, i) -> xs.get(i).ok_or(0)
+read : (List(Nat), Nat, Nat, Nat) -> Nat
+read(xs, i, j, k) -> 2.times(0, |total| total + at(xs, i) + at(xs, j) + at(xs, k))
+main!(h) -> (
+  xs = [1, 2, 3]
+  h.exit!(U8.wrap(read(xs, 0, 1, 2) + read(xs, {last}, 1, 0)))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let found = program
+            .functions
+            .values()
+            .flat_map(code)
+            .filter(|i| matches!(i, Inst::Binary(Bin::Ge, ..)))
+            .count();
+        assert_eq!(found, checks);
+    }
+}
+
+#[test]
 fn bounds_of_fields_in_a_constant_list() {
     for (last, small) in [(4, true), (1_u64 << 61, false)] {
         let text = format!(

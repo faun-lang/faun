@@ -778,12 +778,17 @@ a list of 32 items and each recursive step can pass the list with two
 items swapped. The swap preserves the length, so every call sees 32.
 A return can pass the same length back to the caller.
 
-The compiler groups each argument with its parameter and each call with
-the result of its function. A swap puts its input and output in the same
-group. A recursive call can join two lists already in the same group.
-When all the sources agree, the compiler replaces every length read in
-the group with that number. A filter can shorten its array, so the whole
-group loses the length, even before the filter.
+Joining two lists of four items gives eight. Taking the first six of
+that list gives six. When a traversal uses the slice directly, its length
+is the smaller of six and the length available. The compiler follows
+both forms. A filter can shorten its array, so the compiler leaves
+that array's length unknown.
+
+The compiler follows these dependencies until the bounds stop changing.
+If it reaches its limit first, it discards them. If two calls pass
+different numbers, the parameter can still have an upper bound.
+When every caller passes an index below eight, inlining a getter on a
+list of eight items removes its bounds check.
 
 When copying a call to `half(n) -> n >> 1`, the inliner may already have
 replaced `n` with 32. It then emits 16. A comparison of known numbers can
