@@ -188,6 +188,8 @@ impl Code {
             self.labels[index] = self.position();
             if let End::Jump(to, _) = f.blocks[index].end {
                 self.needs[index] = self.needs[destination(f, to).index()];
+            } else {
+                self.needs[index] = 0;
             }
         }
         passes
