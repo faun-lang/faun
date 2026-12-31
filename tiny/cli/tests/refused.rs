@@ -145,3 +145,44 @@ fn lend_and_transfer_files_across_calls() {
         );
     }
 }
+
+/// Give modules without an entry point an unused body. Keeping the original
+/// path lets an example such as syntax/modules.fn find geometry/shapes.fn.
+fn check_folder(folder: &str, valid: bool) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut failures = Vec::new();
+    for entry in fs::read_dir(root.join(folder)).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "fn") {
+            continue;
+        }
+        let mut text = fs::read_to_string(&path).unwrap();
+        if !text.contains("main!") {
+            text.push_str("\n\nmain!(host) -> host.exit!(0)\n");
+        }
+        let result = faun_tiny::compile(&TARGET, path.to_str().unwrap(), &text);
+        if result.is_ok() != valid {
+            failures.push((path, result.err()));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn accepts_examples_and_regressions() {
+    for folder in [
+        "examples",
+        "examples/syntax",
+        "src/cli/tests/probes",
+        "src/cli/tests/found",
+        "src/cli/tests/workloads",
+        "src/cli/tests/warned",
+    ] {
+        check_folder(folder, true);
+    }
+}
+
+#[test]
+fn rejects_malformed_syntax() {
+    check_folder("src/cli/tests/refused_syntax", false);
+}

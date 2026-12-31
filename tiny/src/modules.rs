@@ -25,6 +25,8 @@ pub(super) struct Package<'a> {
     target: &'static Library,
     paths: Vec<PathBuf>,
     files: Vec<File<'a>>,
+    /// Imports form edges even when they expose no names.
+    edges: Vec<(usize, usize, Name)>,
     imports: Vec<(usize, usize, Name, Exposure)>,
     /// The first file of the package that each file is in.
     packages: Vec<usize>,
@@ -127,6 +129,7 @@ pub(super) fn load<'a>(
         target: Library::of(target),
         paths: vec![],
         files: vec![],
+        edges: vec![],
         imports: vec![],
         packages: vec![],
         uses: vec![],
@@ -145,7 +148,7 @@ pub(super) fn load<'a>(
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         package.add(Cow::Owned(text))?;
     }
-    if package.files.len() > 1 {
+    if !package.edges.is_empty() {
         package.sort()?;
     }
     Ok(package)
@@ -378,7 +381,7 @@ impl<'a> Package<'a> {
 
     fn visit(&self, id: usize, started: &mut [bool], order: &mut Vec<usize>) -> Result<()> {
         started[id] = true;
-        for &(_, from, name, _) in self.imports.iter().filter(|i| i.0 == id) {
+        for &(_, from, name) in self.edges.iter().filter(|i| i.0 == id) {
             if !started[from] {
                 self.visit(from, started, order)?;
             } else if !order.contains(&from) {
@@ -569,7 +572,7 @@ impl<'a> Package<'a> {
         let path = &tree[import.path];
         let library = path[0].text(text) == "faun";
         let names = match import.imported {
-            Imported::Names(names) if !tree[names].is_empty() => &tree[names],
+            Imported::Names(names) if !library || !tree[names].is_empty() => &tree[names],
             _ => return Err("expected an explicit list of imported names".into()),
         };
         for e in names {
@@ -588,6 +591,7 @@ impl<'a> Package<'a> {
         }
         let name = path[0];
         let from = self.sibling(id, path, text)?;
+        self.edges.push((id, from, name));
         self.imports
             .extend(names.iter().map(|&e| (id, from, name, e)));
         Ok(())
