@@ -1273,19 +1273,23 @@ main!(h) -> h.exit!(U8.wrap(last(insert(insert(Leaf, h.args!().size()), 2))))";
 
 #[test]
 fn release_a_record_and_take_its_fields_at_once() {
-    let program = build("main.fn", TREE).unwrap();
-    let insert = &program.functions[&1];
-    program.function(insert).unwrap();
-    let code = code(insert);
-    assert!(
-        code.iter()
-            .any(|i| matches!(i, Inst::ReleaseRest(_, bits, _) if bits.count_ones() == 3))
-    );
-    assert!(
-        !code
-            .iter()
-            .any(|i| matches!(i, Inst::Effect(Host::Hold, _)))
-    );
+    // Take the children in either case. Take the number too if it can be large.
+    let big = TREE.replace(", 2)", ", 2305843009213693952)");
+    for (text, fields) in [(TREE, 0b1010), (big.as_str(), 0b1110)] {
+        let program = build("main.fn", text).unwrap();
+        let insert = &program.functions[&1];
+        program.function(insert).unwrap();
+        let code = code(insert);
+        assert!(
+            code.iter()
+                .any(|i| matches!(i, Inst::ReleaseRest(_, bits, _) if *bits == fields))
+        );
+        assert!(
+            !code
+                .iter()
+                .any(|i| matches!(i, Inst::Effect(Host::Hold, _)))
+        );
+    }
 }
 
 #[test]
@@ -1543,14 +1547,17 @@ main!(h) -> (
 )"
         );
         let program = build("main.fn", &text).unwrap();
-        let main = &program.functions[&0];
-        let reads: Vec<_> = main
-            .code
-            .iter()
-            .filter(|(_, inst)| matches!(inst, Inst::Read(..)))
-            .map(|(v, _)| main.ranges[v.index()].small())
-            .collect();
-        assert_eq!(reads, [true, small]);
+        let mut seen = [false; 2];
+        for f in program.functions.values() {
+            for &(v, inst) in &f.code {
+                if let Inst::Read(_, _, i) = inst {
+                    seen[usize::from(i)] = true;
+                    assert_eq!(f.ranges[v.index()].small(), i == 0 || small);
+                }
+            }
+        }
+        assert_eq!(seen, [true; 2]);
+        assert_eq!(replaces(&program), !small);
     }
 }
 
