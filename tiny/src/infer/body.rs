@@ -720,9 +720,19 @@ impl<'a> Infer<'a> {
     fn update(&mut self, fields: Run<Field>, base: ExprId) -> T {
         let (tree, source) = (self.body.tree, self.body.source);
         let base = self.expr(base);
-        for field in &tree[fields] {
+        let fields = &tree[fields];
+        for (i, field) in fields.iter().enumerate() {
+            // Two paths cannot replace the same field or one of its parents.
+            let path = &tree[field.path];
+            if fields[..i].iter().any(|other| {
+                path.iter()
+                    .zip(&tree[other.path])
+                    .all(|(a, b)| a.text(source) == b.text(source))
+            }) {
+                self.fail("overlapping fields in a record update");
+            }
             let mut t = base;
-            for name in &tree[field.path] {
+            for name in path {
                 t = self.field(t, name.text(source));
             }
             let locals = self.body.locals.len();

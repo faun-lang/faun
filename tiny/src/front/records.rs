@@ -130,7 +130,14 @@ impl<'a> Front<'a, '_> {
     ) -> Option<Value> {
         let file = self.frame.file;
         let ty = match (owner, spread) {
-            (Some(t), None) | (None, Some((_, t))) => t,
+            (None, Some((_, t))) => {
+                let template = self.types.template(t);
+                if self.declared_type(template).is_some() {
+                    return self.types.fail("a wrapper update needs its constructor");
+                }
+                t
+            }
+            (Some(t), None) => t,
             (Some(owner), Some((_, t))) if self.types.layout(t) == owner => t,
             (Some(_), Some(_)) => {
                 let record = self.whole_record(values, None, spread)?;
@@ -542,9 +549,12 @@ impl<'a> Front<'a, '_> {
             let def = self.method_named(owner, name)?;
             return self.call(def, Some((v, t)), next);
         }
+        let template = self.types.template(t);
+        if self.frame.file.prelude.sealed.contains(&template) {
+            return self.types.fail("the fields of this type are private");
+        }
         self.check_receiver(v, t, name)?;
         // `Id(s) : {slot: Nat}` also has a field `slot`.
-        let template = self.types.template(t);
         let mut shape = match self.shape_of(template) {
             Some(c) => Some((c, self.parameters_of(c.ty, t)?)),
             None => None,
