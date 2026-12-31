@@ -1607,17 +1607,24 @@ the type is known. The levels of the variables say which a body can generalize.
 A parameter can turn out to be a callback. Storing it in a data structure or
 returning it restricts it to a value, even if a later call decides its type.
 
-In `(xs.map(|_| 1), xs.map(|_| True))`, both calls have the same receiver.
-Each call gets its own copy of the type of `map`, so the lists can have
-different item types. Even `(x.empty(), x.empty())` can return two different
-types when `empty` returns `List(a)`. Inference can drop a repeated
-requirement if the types already agree, or if the arguments agree and
-nothing else uses the variable for the result.
+In `pair(x) -> (x.empty(), x.empty())`, the type of `x` must supply
+`empty`. The [same function](tests/programs/inference/method_receivers.fn)
+returns two numbers for `Count` and two strings for `Label`. The type
+[`Source`](tests/programs/inference/method_results.fn) supplies
+`empty : Source -> List(a)`. Each call gets a fresh `a`,
+so one list can contain numbers and the other booleans. The two calls
+still have to use the same implementation of `empty`.
+
+Likewise, in `(xs.map(|_| 1), xs.map(|_| True))`, a list has one item
+type but each call of `map` can choose a different result type. Inference
+can drop a repeated requirement if the types already agree, or if the
+arguments agree and nothing else uses the variable for the result.
 
 Each `*` in a signature stands for a separate set of fields or tags chosen by
 the caller. Inside the body, the sets are distinct and cannot acquire fields
-from a use. A call gets fresh variables for them. A call's result can join a branch that returns more
-tags. A test against the result must use a tag the call can already return.
+from a use. A call gets fresh variables for them. Its result can join a
+branch that returns more tags. A test against the result must use a tag
+the call can already return.
 With or without a signature, a caller can supply more tags if the result
 shares the rest of its row with a parameter or a required method.
 
