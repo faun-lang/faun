@@ -108,6 +108,9 @@ impl<'a> File<'a> {
 /// The signatures that inference found.
 #[derive(Default)]
 pub(super) struct Signatures {
+    /// A body can be checked even when its type cannot be written. Keep its
+    /// verdict for the definitions the front end never reaches.
+    pub(super) checked: FxHashMap<usize, Option<Error>>,
     /// The file and the place in its index of each definition, the signature, and
     /// whether something else limits what its type variables can be.
     pub(super) all: Vec<(usize, usize, String, bool)>,
@@ -269,6 +272,13 @@ pub(super) fn check<'a>(
     unused: impl Fn(&Index<'_>, usize) -> bool,
 ) -> Result<(), Error> {
     let mut infer = Infer::new(files);
+    for id in 0..infer.defs.len() {
+        let (file, at) = infer.indexed(id);
+        if unused(file, at) && !infer.seen[id] {
+            infer.read(id, 1);
+        }
+    }
+    infer.finish_all();
     for id in 0..infer.defs.len() {
         let (file, at) = infer.indexed(id);
         if unused(file, at) {
@@ -894,6 +904,12 @@ impl<'a> Infer<'a> {
         let file = self.defs[def].file;
         let Scoped { source, tree, .. } = self.files[file];
         self.body = Body::new(self.defs[def].owner, file, source, tree);
+        let (index, i) = self.indexed(def);
+        let token = index.tokens[index.functions()[i].start()];
+        self.body.at = ast::Span {
+            start: token.start,
+            end: token.end,
+        };
         self.agree(def);
         self.body.constraints = std::mem::take(&mut self.defs[def].unsettled);
         self.solve();
@@ -905,7 +921,10 @@ impl<'a> Infer<'a> {
         for (_, t) in [&literals[..], empties].concat() {
             self.default(t);
         }
-        self.defs[def].failed |= self.body.error.is_some();
+        if let Some(error) = self.body.error.take() {
+            self.defs[def].error.get_or_insert(error);
+            self.defs[def].failed = true;
+        }
         self.defs[def].unsettled = std::mem::take(&mut self.body.constraints);
     }
 
@@ -1037,7 +1056,13 @@ impl<'a> Infer<'a> {
         let mut all = Signatures::default();
         for &id in &self.order {
             let def = &self.defs[id];
+            let (index, at) = self.indexed(id);
+            let key = index.base + at;
             if def.failed {
+                if let Some((span, reason)) = &def.error {
+                    all.checked
+                        .insert(key, Some((def.file, *span, reason.clone())));
+                }
                 continue;
             }
             // The code generator gives a number a type for each use.
@@ -1046,10 +1071,10 @@ impl<'a> Infer<'a> {
             // An effect without a signature has the types of its first call.
             let skip = effect && def.signature.is_none() || number || def.whole;
             let mut writer = self.writer(def.file, false);
-            let at = self.indexed(id).1;
+            let mut written = false;
             if !skip {
                 writer.text = format!("{} : ", def.name);
-                let mut written = writer.whole(def.scheme.ty, effect).is_some();
+                written = writer.whole(def.scheme.ty, effect).is_some();
                 if !written && let Some(parameters) = self.parameters(def) {
                     writer = self.writer(def.file, false);
                     parameters.clone_into(&mut writer.text);
@@ -1062,6 +1087,9 @@ impl<'a> Infer<'a> {
                 } else {
                     writer.variables.clear();
                 }
+            }
+            if !written && def.signature.is_none() {
+                all.checked.insert(key, None);
             }
             if self.varied(def.scheme.ty) {
                 all.varied.push((def.file, at));

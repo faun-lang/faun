@@ -166,7 +166,7 @@ impl<'a> Package<'a> {
     }
 
     fn build<E: Emitter>(&self, begin: &impl Fn() -> E) -> Result<E> {
-        let (signatures, all);
+        let mut signatures = Signatures::default();
         self.supported()?;
         // As in the front end, leave the memory to the end of the process.
         let mut files = std::mem::ManuallyDrop::new(self.index()?);
@@ -189,13 +189,13 @@ impl<'a> Package<'a> {
         let (result, retry) = check(&files, &mut emitter);
         let missing = result.is_err() && self.fields() != self.library;
         if missing || !self.mixed(&files[first..], &retry)? && !retry.errors {
-            self.check_unused(&files[first..], &result?)?;
+            self.check_unused(&files[first..], &result?, &signatures)?;
             return Ok(emitter);
         }
         // Two calls share a number whose type only one of them decides.
         let own = &mut files[first..];
         own[0].error_values |= retry.errors;
-        all = self.infer(own, |files| infer::signatures(files, infer::Mode::All))?;
+        let all = self.infer(own, |files| infer::signatures(files, infer::Mode::All))?;
         sign(&mut files, first, &all);
         let mut emitter = begin();
         let (retried, retry) = check(&files, &mut emitter);
@@ -206,7 +206,7 @@ impl<'a> Package<'a> {
         if retried.is_err() {
             result?;
         }
-        self.check_unused(&files[first..], &retried?)?;
+        self.check_unused(&files[first..], &retried?, &all)?;
         Ok(emitter)
     }
 
@@ -221,15 +221,33 @@ impl<'a> Package<'a> {
 
     /// Check the definitions that have no signature and that nothing uses. `heads`
     /// tells which ones the code generator read.
-    fn check_unused(&self, files: &[Index<'_>], heads: &[u32]) -> Result<()> {
-        let unused = |file: &Index<'_>, i: usize| {
+    fn check_unused(
+        &self,
+        files: &[Index<'_>],
+        heads: &[u32],
+        inferred: &Signatures,
+    ) -> Result<()> {
+        let unseen = |file: &Index<'_>, i: usize| {
             file.functions()[i].signature == 0 && heads[file.base + i] == 0
         };
-        if files
-            .iter()
-            .any(|file| (0..file.functions().len()).any(|i| unused(file, i)))
-        {
-            self.infer(files, |files| infer::check(files, unused))?;
+        let mut pending = false;
+        for file in files {
+            for i in 0..file.functions().len() {
+                if unseen(file, i) {
+                    match inferred.checked.get(&(file.base + i)) {
+                        Some(Some(e)) => return Err(self.inference_error(e.clone())),
+                        Some(None) => (),
+                        None => pending = true,
+                    }
+                }
+            }
+        }
+        if pending {
+            self.infer(files, |files| {
+                infer::check(files, |file, i| {
+                    unseen(file, i) && !inferred.checked.contains_key(&(file.base + i))
+                })
+            })?;
         }
         Ok(())
     }
@@ -253,16 +271,18 @@ impl<'a> Package<'a> {
         let sources: Option<Vec<_>> = sources.collect();
         let sources = sources.as_deref();
         let found = sources.map_or_else(|| Ok(T::default()), run);
-        found.map_err(|(file, at, message)| {
-            // A syntax error can cause others.
-            for (file, path) in self.files.iter().zip(&self.paths) {
-                if let Err(errors) = faun_syntax::parse(&file.source) {
-                    return diagnostic(path, &file.source, errors);
-                }
+        found.map_err(|error| self.inference_error(error))
+    }
+
+    fn inference_error(&self, (file, at, message): infer::Error) -> Diagnostic {
+        // A syntax error can cause others.
+        for (file, path) in self.files.iter().zip(&self.paths) {
+            if let Err(errors) = faun_syntax::parse(&file.source) {
+                return diagnostic(path, &file.source, errors);
             }
-            let source = source(&self.paths[file], &self.files[file].source);
-            Diagnostic::new(message).at(&source, at)
-        })
+        }
+        let source = source(&self.paths[file], &self.files[file].source);
+        Diagnostic::new(message).at(&source, at)
     }
 
     /// Put each file after those that it imports, which leaves the main file last.
