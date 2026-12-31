@@ -124,7 +124,8 @@ pub(crate) struct Projected {
 pub(crate) struct Member {
     pub(crate) variable: usize,
     pub(crate) name: String,
-    pub(crate) result: u16,
+    pub(crate) arity: usize,
+    pub(crate) result: Shape,
 }
 
 /// The signatures that inference found.
@@ -1016,6 +1017,12 @@ impl<'a> Infer<'a> {
         }
         let mut found = FxHashMap::default();
         for (variable, t) in uses.unwrap_or_default() {
+            // A caller's type parameter belongs to its own signature. Its
+            // bounds cannot be looked up in the function being called.
+            if matches!(self.terms.get(t), Term::Apply(Head::Rigid(_), _)) {
+                found.insert(variable, Choice::Several);
+                continue;
+            }
             self.default(t);
             let choice = found.entry(variable).or_insert(Choice::Unknown);
             if self.terms.variable(t).is_none_or(|v| v.0 == GENERIC) {

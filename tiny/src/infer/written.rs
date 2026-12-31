@@ -615,9 +615,17 @@ impl<'a> Projection<'_, 'a> {
         let terms = &self.infer.terms;
         // A scalar can wait for the body. A tuple needs its member layouts
         // before the caller can pass it on.
-        let Term::Apply(Head::Tuple, fields) = terms.get(result) else {
+        if requirements.is_empty() || !matches!(terms.get(result), Term::Apply(Head::Tuple, _)) {
             return Some(());
-        };
+        }
+        // A method can supply a whole member of the tuple, or part of it,
+        // such as the error in (Rest, Result(Piece, e)).
+        let mut needed = Vec::new();
+        terms.variables(result, &mut |v, _, _| {
+            if !self.variables.contains(&v) {
+                needed.push(v);
+            }
+        });
         let given = self.variables.len();
         for &c in requirements {
             let Constraint::Member { owner, name, ty } = c else {
@@ -629,25 +637,26 @@ impl<'a> Projection<'_, 'a> {
             else {
                 continue;
             };
-            // With more arguments the receiver alone need not decide the result.
-            let &[receiver, output] = terms.args(ty) else {
+            let Some((&output, args)) = terms.args(ty).split_last() else {
                 continue;
             };
-            let output = terms.find(output);
-            if terms.find(receiver) != terms.find(owner)
-                || terms.variable(output).is_none()
-                || self.variables[..given].contains(&output)
-                || !terms[fields].iter().any(|&t| terms.find(t) == output)
+            if args
+                .first()
+                .is_none_or(|&a| terms.find(a) != terms.find(owner))
             {
                 continue;
             }
-            let Shape::Variable(slot) = self.variable(output) else {
-                return None;
-            };
+            let mut shared = false;
+            terms.variables(output, &mut |v, _, _| shared |= needed.contains(&v));
+            if !shared {
+                continue;
+            }
+            let result = self.project(output)?;
             self.members.push(super::Member {
                 variable,
                 name: name.to_owned(),
-                result: slot.try_into().ok()?,
+                arity: args.len(),
+                result,
             });
         }
         Some(())

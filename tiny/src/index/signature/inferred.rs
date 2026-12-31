@@ -52,8 +52,8 @@ impl<'a> Index<'a> {
                 .map(|m| super::Bound {
                     variable: m.variable,
                     name: &m.name,
-                    arity: 1,
-                    result: Some(Type::Variable(m.result, false)),
+                    arity: m.arity,
+                    result: self.shape(&m.result),
                 })
                 .collect();
             let bounds = super::Bounds {

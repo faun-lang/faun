@@ -1,0 +1,27 @@
+Rest = {done: Bool}
+Fail = [Bad(Nat)]
+
+Source : [Source(Nat)].(
+  read! : (Source, Nat) => Result(Nat, Fail)
+  read!(Source(0), _) -> Error(Bad(3))
+  read!(Source(n), _) -> Ok(n)
+)
+
+read! : (r, Rest) => (Rest, Result(Nat, e))
+  where r.read! : (r, Nat) => Result(Nat, e)
+read!(input, rest) -> again!(input, rest)
+
+again!(input, {done}) -> if done then ({done}, Ok(0)) else next!(input, {done})
+
+next!(input, rest) -> input.read!(1) is (
+  Ok(_) then again!(input, {done: True})
+  Error(error) then (rest, Error(error))
+)
+
+main!(host) -> (
+  (_, a) = read!(Source(0), {done: False})
+  (_, b) = read!(Source(1), {done: False})
+  c = a is (Ok(n) then n Error(Bad(n)) then n)
+  host.println!("${c} ${b}")
+  host.exit!(0)
+)
