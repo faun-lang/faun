@@ -35,8 +35,13 @@ nothing decides. For a parameter that is a function, it passes one from
 Only inference reads the rest: functions with an open record, a `where` clause
 or a parameter whose methods don't decide its type. It doesn't notice a missing
 case there.
-An unused function with a supported signature can now give an error if
+An unused function with a supported signature can give an error if
 its body uses a feature outside the native subset.
+
+For `_ = walk(a, v)`, the checker still checks the call and its
+arguments. When the expression names no effect and the call supplies
+the discarded result, the builder drops the call. Even a call that
+returns a tree can disappear this way.
 
 1. The loader keeps one array of 12-byte tokens per file. The grammar
    reads leading imports and exports, leaving bodies for the index.
@@ -547,6 +552,11 @@ reads only the missing fields. An ambiguous layout can fail compilation.
 For `{ticks: .add(1), *m}`, the checker looks ahead for the `*` and reads
 `m` once. It groups paths by their first field, so `a.b` and `a.c` build
 one new `a`. Updating both `a` and `a.b` is an error in either order.
+
+An open parameter such as `{x: Nat, *}` leaves the other fields to
+the caller. The signature keeps the type of each required field. Once
+the caller supplies a layout, the checker finds each field by name and
+checks its type, even if the function never reads it.
 
 A [record builder](src/front/builders.rs), `f.{a: x, b: y, c: z}`, calls `f`
 twice. The first call pairs `x` and `y`, and the second makes the record from
@@ -1559,6 +1569,13 @@ module adds its functions and types to the file list. Declared types count
 up and generic applications count down, so adding a module leaves earlier
 types in place.
 
+A decimal literal can also supply an `F32`. When the file uses that type,
+the checker keeps a second rounding of the original decimal. Rounding
+an already rounded `F64` can give the wrong answer near a halfway point.
+The [test](tests/programs/numbers/single.fn) adds zero to a number just
+above one such point. The private `F32` exponential and logarithm helpers
+load after the module that declares `F32`, so their signatures can use it.
+
 Sorting by numbers calls a routine of the runtime. Any other key goes through
 [sort.fn](library/sort.fn), which uses the library's merge sort.
 
@@ -1607,7 +1624,7 @@ the word of the result, or a value, which needs a second word.
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](tests/programs/literals/typed.fn). The
 supported types include `Bool`, `Nat`, `Int`, `U8`, `U16`, `U32`, `U64`,
-`F64`, `Str`, lists, records and the program's data types. The index checks
+`F32`, `F64`, `Str`, lists, records and the program's data types. The index checks
 that an effect such as `send!` has a `=>` arrow and that each clause names
 its effect parameters with `!`. Specialization supports only a subset of
 effects. A call that passes a callback on to another effect can still

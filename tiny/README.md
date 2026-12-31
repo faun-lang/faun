@@ -68,8 +68,12 @@ fail to compile, with the message that each one should give. The top of
 arguments and input. To add a program, write its `.fn` file and let the full
 compiler write the output.
 [commands.rs](cli/tests/commands.rs) tests the command line.
-[refused.rs](cli/tests/refused.rs) checks that this compiler also refuses the
-programs that the full compiler's tests refuse.
+[refused.rs](cli/tests/refused.rs) checks the full compiler's refusal cases.
+When a file has definitions but no `main!`, the test adds a `main!` that
+only exits. Every definition in the file is then unused.
+[accepted.txt](cli/tests/accepted.txt) lists the cases in this group that
+still compile. The test reports both new mistakes and fixes. Remove a name
+when the compiler catches the mistake.
 
 ```sh
 cargo build --release --locked -p faun

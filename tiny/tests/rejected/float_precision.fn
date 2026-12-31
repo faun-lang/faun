@@ -1,0 +1,4 @@
+# error: expected a record at main.fn:3:48
+n : F64
+n = 1.0
+main!(host) -> host.run!(|_| "${F32.add(n, 2.0)}")
