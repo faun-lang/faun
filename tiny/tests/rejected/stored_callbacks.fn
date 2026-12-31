@@ -1,0 +1,25 @@
+# error: a function cannot be used as a value at main.fn:3:8
+id(x) -> x
+twice(x) -> x * 2
+expect id(twice)(1) == 2
+main!(h) -> h.exit!(0)
+
+# error: a function cannot be used as a value at main.fn:1:49
+apply(step) -> step is (Skip then 0 Run(f) then f(1))
+expect apply(Skip) == 0
+main!(h) -> h.exit!(0)
+
+# error: a function cannot be used as a value at main.fn:1:23
+all(xs) -> xs.map(|f| f(1))
+expect all([]) == []
+main!(h) -> h.exit!(0)
+
+# error: a function cannot be used as a value at main.fn:2:10
+twice(n) -> n * 2
+x = (f = twice f(0))
+main!(h) -> h.exit!(0)
+
+# error: a function cannot be used as a value at main.fn:2:21
+twice(n) -> n * 2
+get(b) -> if b then twice else twice
+main!(h) -> h.exit!(0)

@@ -107,7 +107,7 @@ impl<'a> Infer<'a> {
             Some(Known::Def(def)) => self.definition(def),
             Some(Known::Library(owner, name)) => {
                 let t = self.library_function(owner, name);
-                t.unwrap_or_else(|| self.fresh())
+                t.unwrap_or_else(|| self.argument())
             }
             None => {
                 self.fail(format!("unknown name {name}"));
@@ -224,7 +224,7 @@ impl<'a> Infer<'a> {
                 return None;
             }
             let owner = self.body.names.iter().find(|n| n.0 == of)?.1;
-            let ty = self.fresh();
+            let ty = self.argument();
             self.require(Constraint::Member { owner, name, ty });
             return Some(ty);
         }
@@ -234,7 +234,7 @@ impl<'a> Infer<'a> {
         }
         let id = self.type_named(of)?;
         let member = self.type_member(id, name);
-        Some(member.unwrap_or_else(|| self.fresh()))
+        Some(member.unwrap_or_else(|| self.argument()))
     }
 
     fn type_member(&mut self, id: u32, name: &'a str) -> Option<T> {
@@ -445,7 +445,7 @@ impl<'a> Infer<'a> {
                 self.fail(format!("an open row has no `{name}` method"));
                 return true;
             }
-            Term::Variable(_, Kind::Any) => return false,
+            Term::Variable(_, kind) if !kind.numeric() => return false,
             // Every number's operators keep its type.
             Term::Variable(..) if ["add", "sub", "mul", "div", "mod"].contains(&name) => {
                 Some(self.terms.apply(Head::Function, &[owner; 3]))
@@ -616,7 +616,7 @@ impl<'a> Infer<'a> {
     pub(super) fn default(&mut self, t: T) {
         let mut found = Vec::new();
         self.terms.variables(t, &mut |v, level, kind| {
-            if level != GENERIC && kind != Kind::Any {
+            if level != GENERIC && kind.numeric() {
                 found.push((v, kind));
             }
         });

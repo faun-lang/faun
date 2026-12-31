@@ -1806,6 +1806,7 @@ impl<'a> Index<'a> {
         let &Item::Signature(sig) = module.items.first()? else {
             return None;
         };
+        (sig.ty.parameters.len() == d.arity()).then_some(())?;
         let mut batch = Batch {
             tree: &module.tree,
             vars: vec![],

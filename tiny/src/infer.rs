@@ -651,7 +651,7 @@ impl<'a> Infer<'a> {
                 let mut scope = self.scope_of(self.defs[def].file, GENERIC);
                 scope.open = true;
                 let Some(scheme) = self.signature(&mut scope, &sig) else {
-                    return self.fresh();
+                    return self.argument();
                 };
                 self.defs[def].scheme = scheme;
                 self.defs[def].state = State::Done;
@@ -763,7 +763,8 @@ impl<'a> Infer<'a> {
         } else if count == 0 {
             self.fresh()
         } else {
-            let all: Vec<_> = (0..=count).map(|_| self.fresh()).collect();
+            let mut all: Vec<_> = (0..count).map(|_| self.argument()).collect();
+            all.push(self.fresh());
             self.terms.apply(Head::Function, &all)
         };
         self.defs[def].scheme.ty = ty;
@@ -872,7 +873,7 @@ impl<'a> Infer<'a> {
         // Nothing needs a declared record here, so an open number would be a `Nat`.
         let mut open = false;
         self.terms
-            .variables(record, &mut |_, _, kind| open |= kind != terms::Kind::Any);
+            .variables(record, &mut |_, _, kind| open |= kind.numeric());
         let fits = |t| !open && self.terms.has_row(t, record, Terms::fits);
         !named.next().is_some_and(fits) || !named.all(fits)
     }
@@ -932,7 +933,7 @@ impl<'a> Infer<'a> {
         let constraints = scheme.constraints.iter().flat_map(|c| c.types());
         for t in constraints.chain([scheme.ty]) {
             self.terms.variables(t, &mut |v, level, kind| {
-                if level == GENERIC && !(unused && kind == terms::Kind::Any) {
+                if level == GENERIC && (!unused || kind.numeric()) {
                     found.entry(v).or_insert(Choice::Unknown);
                 }
             });
@@ -972,7 +973,7 @@ impl<'a> Infer<'a> {
         };
         let mut numbers = Vec::new();
         self.terms.variables(result, &mut |v, level, kind| {
-            if level == GENERIC && kind != terms::Kind::Any {
+            if level == GENERIC && kind.numeric() {
                 numbers.push(v);
             }
         });

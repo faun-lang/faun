@@ -54,7 +54,7 @@ impl<'a> Infer<'a> {
             self.rigid += 1;
             self.terms.apply(Head::Rigid(self.rigid), &[])
         } else {
-            self.terms.add(Term::Variable(scope.level, Kind::Any))
+            self.terms.add(Term::Variable(scope.level, Kind::Value))
         };
         scope.names.push((name, t));
         t
@@ -375,7 +375,12 @@ impl<'a> Infer<'a> {
 
     /// Say that two types aren't the same.
     pub(super) fn mismatch(&self, a: T, b: T) -> String {
-        let number = |t| matches!(self.terms.variable(t), Some((_, kind)) if kind != Kind::Any);
+        let function = |t| matches!(self.terms.get(t), Term::Apply(Head::Function, _));
+        let value = |t| matches!(self.terms.variable(t), Some((_, Kind::Value)));
+        if value(a) && function(b) || value(b) && function(a) {
+            return "a function cannot be used as a value".to_owned();
+        }
+        let number = |t| matches!(self.terms.variable(t), Some((_, kind)) if kind.numeric());
         let (a, b) = if number(b) { (b, a) } else { (a, b) };
         let text = |t| {
             let mut writer = Writer {

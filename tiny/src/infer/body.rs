@@ -70,10 +70,14 @@ impl<'a> Body<'a> {
 
 impl<'a> Infer<'a> {
     pub(super) fn fresh(&mut self) -> T {
-        self.numeral(Kind::Any)
+        self.variable(Kind::Value)
     }
 
-    fn numeral(&mut self, kind: Kind) -> T {
+    pub(super) fn argument(&mut self) -> T {
+        self.variable(Kind::Any)
+    }
+
+    fn variable(&mut self, kind: Kind) -> T {
         self.terms.add(Term::Variable(self.body.level, kind))
     }
 
@@ -438,7 +442,7 @@ impl<'a> Infer<'a> {
                 Statement::Value(_) if i + 1 == lines.len() => return Some(line),
                 Statement::Value(value) => _ = self.expr(value),
                 Statement::Binding { pattern, value } => {
-                    let t = self.expr(value);
+                    let t = self.stored(value);
                     self.pattern(pattern, t);
                 }
                 Statement::Else {
@@ -473,9 +477,25 @@ impl<'a> Infer<'a> {
 
     // Expressions.
 
+    fn stored(&mut self, id: ExprId) -> T {
+        let t = self.expr(id);
+        match self.terms.get(t) {
+            Term::Variable(level, Kind::Any) => {
+                let root = self.terms.find(t);
+                self.terms.set(root, Term::Variable(level, Kind::Value));
+            }
+            Term::Apply(Head::Function, _) => {
+                self.body.at = self.body.tree[id].span;
+                self.fail("a function cannot be used as a value");
+            }
+            _ => (),
+        }
+        t
+    }
+
     fn exprs(&mut self, ids: Run<ExprId>) -> Vec<T> {
         let ids = self.body.tree[ids].iter();
-        ids.map(|&id| self.expr(id)).collect()
+        ids.map(|&id| self.stored(id)).collect()
     }
 
     /// The arguments of a call. One such as `Malformed` can be a tag or make one.
@@ -483,7 +503,7 @@ impl<'a> Infer<'a> {
         let ids = self.body.tree[ids].iter();
         let types = ids.map(|&id| match self.tag_name(id) {
             Some(name) => {
-                let ty = self.fresh();
+                let ty = self.argument();
                 self.require(Constraint::Tag { name, ty });
                 ty
             }
@@ -506,8 +526,8 @@ impl<'a> Infer<'a> {
     fn number(&mut self, kind: NumeralKind, negative: bool) -> T {
         match kind {
             NumeralKind::Decimal => self.library(ty::F64, &[]),
-            _ if negative => self.numeral(Kind::Negative),
-            _ => self.numeral(Kind::Numeral),
+            _ if negative => self.variable(Kind::Negative),
+            _ => self.variable(Kind::Numeral),
         }
     }
 
@@ -681,7 +701,7 @@ impl<'a> Infer<'a> {
     fn record(&mut self, fields: Run<Field>) -> T {
         let (tree, source) = (self.body.tree, self.body.source);
         let fields = tree[fields].iter().filter_map(|f| {
-            let t = self.expr(f.value);
+            let t = self.stored(f.value);
             Some((tree[f.path].first()?.text(source), t))
         });
         let fields: Vec<_> = fields.collect();
@@ -833,7 +853,7 @@ impl<'a> Infer<'a> {
         let name = match op {
             Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
                 self.equate(a, b);
-                if self.terms.variable(a).is_none_or(|(_, k)| k == Kind::Any) {
+                if self.terms.variable(a).is_none_or(|(_, k)| !k.numeric()) {
                     let equal = matches!(op, Equal | NotEqual);
                     self.method_of(a, if equal { "equals" } else { "compare" }, &[a, b]);
                 }
@@ -856,7 +876,7 @@ impl<'a> Infer<'a> {
 
     fn operator(&mut self, of: T, name: &'a str, args: &[T]) -> T {
         // Every number's operators keep its type.
-        if self.terms.variable(of).is_some_and(|v| v.1 != Kind::Any) {
+        if self.terms.variable(of).is_some_and(|v| v.1.numeric()) {
             return of;
         }
         self.method_of(of, name, args)

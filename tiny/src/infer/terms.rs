@@ -23,9 +23,18 @@ pub(super) enum Head {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
+    /// An argument can still turn out to be a function.
     Any,
+    /// Results, fields, type parameters and bound values cannot be functions.
+    Value,
     Numeral,
     Negative,
+}
+
+impl Kind {
+    pub(super) const fn numeric(self) -> bool {
+        matches!(self, Self::Numeral | Self::Negative)
+    }
 }
 
 /// The types from one place in [`Terms::parts`] to another.
@@ -269,6 +278,15 @@ impl<'a> Terms<'a> {
         let _ = self.lower(t, 0, None);
     }
 
+    fn accepts(&self, kind: Kind, term: Term) -> bool {
+        match (kind, term) {
+            (Kind::Any, _) | (_, Term::Variable(..)) => true,
+            (Kind::Value, _) => !matches!(term, Term::Apply(Head::Function, _)),
+            (_, Term::Apply(Head::Named(id), _)) => !self.others.contains(&id),
+            _ => false,
+        }
+    }
+
     fn bind(&mut self, v: T, t: T) -> Option<()> {
         let (level, kind) = self.variable(v)?;
         if let Some((other, theirs)) = self.variable(t) {
@@ -277,8 +295,7 @@ impl<'a> Terms<'a> {
             let level = if generic { GENERIC } else { level.min(other) };
             self.set(t, Term::Variable(level, kind.max(theirs)));
         } else {
-            let number = matches!(self.get(t), Term::Apply(Head::Named(id), _) if !self.others.contains(&id));
-            (number || kind == Kind::Any).then_some(())?;
+            self.accepts(kind, self.get(t)).then_some(())?;
             self.lower(t, level, Some(v))?;
         }
         self.set(v, Term::Link(t));
@@ -467,10 +484,7 @@ impl<'a> Terms<'a> {
     /// Whether two types can still become the same.
     pub(super) fn fits(&self, a: T, b: T) -> bool {
         match (self.get(a), self.get(b)) {
-            (Term::Variable(_, Kind::Any), _) | (_, Term::Variable(_, Kind::Any)) => true,
-            (Term::Variable(..), other) | (other, Term::Variable(..)) => {
-                matches!(other, Term::Variable(..) | Term::Apply(Head::Named(_), _))
-            }
+            (Term::Variable(_, k), t) | (t, Term::Variable(_, k)) => self.accepts(k, t),
             (Term::Apply(one, xs), Term::Apply(two, ys)) => {
                 one == two && self.all_pairs(xs, ys, Self::fits)
             }
