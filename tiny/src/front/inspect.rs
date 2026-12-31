@@ -34,7 +34,7 @@ impl<'a> Front<'a, '_> {
         if layout == FAILED || payload(layout).is_some() {
             return self.types.fail("can't show a result or its error");
         }
-        if self.keeps_errors(v.0, t) {
+        if self.known_item_errors(v.0, t) {
             return self.inspect_results(v);
         }
         let own = if let Some(own) = self.own(t, Derived::Inspect) {
@@ -58,7 +58,7 @@ impl<'a> Front<'a, '_> {
         Some(text)
     }
 
-    fn keeps_errors(&mut self, list: Val, t: Ty) -> bool {
+    fn known_item_errors(&mut self, list: Val, t: Ty) -> bool {
         self.valued
             && self.lists.get(&list).and_then(|p| p.inner.get()).is_some()
             && self
