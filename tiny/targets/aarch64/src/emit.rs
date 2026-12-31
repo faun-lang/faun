@@ -7,7 +7,7 @@
 use crate::System;
 use crate::encode::{
     ADD, EQUAL, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF,
-    LOAD_SHORT, NO_BORROW, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
+    LOAD_SHORT, NO_BORROW, OR, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
     STORE_HALF, STORE_SHORT, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
@@ -272,7 +272,7 @@ impl Code {
     }
 
     fn tag_pointer(&mut self, reg: u8) {
-        self.set_bits(reg, 1 << 62);
+        self.mask_bits(OR, reg, 1 << 62);
     }
 
     fn pop_args(&mut self, count: usize) -> i32 {

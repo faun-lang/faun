@@ -221,10 +221,10 @@ impl Code {
         self.put((ANDS ^ 0x1800_0000) | constant | bits(r) << 5 | bits(ZERO));
     }
 
-    /// Set the highest bits of a register.
-    pub(super) fn set_bits(&mut self, r: u8, mask: u64) {
+    /// Set or clear bits of a register.
+    pub(super) fn mask_bits(&mut self, op: u32, r: u8, mask: u64) {
         let constant = logical_constant(mask).unwrap();
-        self.put((OR ^ 0x1800_0000) | constant | bits(r) << 5 | bits(r));
+        self.put((op ^ 0x1800_0000) | constant | bits(r) << 5 | bits(r));
     }
 
     /// The remainder `to = a - q * b`.

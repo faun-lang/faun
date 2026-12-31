@@ -18,6 +18,12 @@ impl Code {
         self.op(0xf7, 0, Rm::Mem(base, 0));
     }
 
+    /// Exclude a moved field from the record's next release.
+    pub(super) fn clear_field(&mut self, base: u8, field: u8) {
+        self.put([field]);
+        self.op(0x0fba, 6, Rm::Mem(base, 0)); // btr
+    }
+
     /// Count another reference, unless it's a literal.
     pub(super) fn raise(&mut self, value: u8) {
         let end = self.position();

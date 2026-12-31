@@ -103,7 +103,8 @@ impl Code {
         let Loc::Reg(base) = self.homes.read(record, 0) else {
             return false;
         };
-        self.take_at(base, Self::memory_at(base, 8 + 8 * i32::from(field)), v);
+        let from = Self::memory_at(base, 8 + 8 * i32::from(field));
+        self.take_at(base, from, v, Some(field));
         true
     }
 
@@ -115,12 +116,12 @@ impl Code {
             return false;
         };
         let (from, _) = self.item(list, index, 0);
-        self.take_at(base, from, v);
+        self.take_at(base, from, v, None);
         self.locate(list, index);
         true
     }
 
-    fn take_at(&mut self, base: u8, from: Memory, v: Val) {
+    fn take_at(&mut self, base: u8, from: Memory, v: Val, field: Option<u8>) {
         self.give(v, RESULT);
         let end = self.position();
         self.raise(RESULT);
@@ -128,7 +129,11 @@ impl Code {
         self.compare_words(RETURNED, Loc::Num(0));
         let shared = self.position();
         self.jump(None, end);
-        self.write_item(Loc::Num(0), from, 8);
+        if let Some(i) = field {
+            self.clear_field(base, i);
+        } else {
+            self.write_item(Loc::Num(0), from, 8);
+        }
         self.jump(Some(EQUAL ^ 1), shared);
         self.load(RETURNED, from, 8);
         self.compare_at(base, COUNT, 1, 4);

@@ -2,7 +2,8 @@
 use crate::emit::Code;
 use crate::emit::{COUNT, SIZE};
 use crate::encode::{
-    ADD, ADDS, ANDS, EQUAL, HEAP, LOAD, LOAD_HALF, STORE, STORE_HALF, SUBS, WIDE, X0, X17, ZERO,
+    ADD, ADDS, AND, ANDS, EQUAL, HEAP, LOAD, LOAD_HALF, STORE, STORE_HALF, SUBS, WIDE, X0, X17,
+    ZERO,
 };
 use crate::homes::Loc;
 use crate::runtime::SLOTS;
@@ -24,6 +25,13 @@ impl Code {
     pub(super) fn test_at(&mut self, base: u8, bits: i32) {
         self.apply(ANDS, ZERO, X0, Loc::Num(bits));
         self.memory(LOAD, X0, base, 0);
+    }
+
+    /// Exclude a moved field from the record's next release.
+    pub(super) fn clear_field(&mut self, base: u8, field: u8) {
+        self.memory(STORE, X17, base, 0);
+        self.mask_bits(AND, X17, !(1 << field));
+        self.memory(LOAD, X17, base, 0);
     }
 
     /// Count another reference, unless it's a literal.
