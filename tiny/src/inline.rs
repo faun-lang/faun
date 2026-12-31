@@ -15,6 +15,7 @@ mod sizes;
 mod trees;
 mod unpack;
 mod unroll;
+mod windows;
 use unpack::{Shapes, Source};
 
 /// The most work to copy to every caller.
@@ -319,6 +320,9 @@ impl Functions {
             out.clear();
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
+        }
+        if f.recursive && !f.framed {
+            self.out.windows(id, &mut self.spare);
         }
         let ssa = self.out.optimize(&mut self.loops);
         (ssa.constant, ssa.framed) = (f.constant, f.framed);

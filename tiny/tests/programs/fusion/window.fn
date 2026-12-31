@@ -1,0 +1,26 @@
+combine : (List(U32), Nat, Nat, Nat) -> List(U32)
+combine(xs, i, end, _) if i >= end then xs
+combine(xs, i, end, gap) -> (
+  x = xs.get(i).ok_or(2)
+  y = xs.get(i + gap).ok_or(7)
+  combine(xs.set(i, x + y).set(i + gap, x * y), i + 1, end, gap)
+)
+
+advance : (List(U32), List(U32), Nat, Nat, Nat) -> List(U32)
+advance(xs, _, i, end, _) if i == end then xs
+advance(xs, previous, i, end, gap) -> (
+  x = xs.get(i).ok_or(0)
+  y = previous.get(i).ok_or(0)
+  advance(xs.set(i + gap, x + y), xs, i + 1, end, gap)
+)
+
+main!(host) -> host.run!(|_| (
+  xs = [1, 2, 3, 4, 5, 6]
+  exact = combine(xs, 1, 4, 2)
+  short = combine(xs, 1, 6, 2)
+  empty = combine(xs, 2, 1, 2)
+  same = combine(xs, 1, 4, 0)
+  far = combine(xs, 1, 2, 4611686018427387904)
+  ys = advance(xs, xs, 0, 5, 1)
+  "${xs.sum()} ${exact.sum()} ${short.sum()} ${empty.sum()} ${same.sum()} ${far.sum()} ${ys.sum()}"
+))
