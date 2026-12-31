@@ -1,0 +1,14 @@
+test : List(Bool) -> Nat
+test([]) -> 0
+test([True, *]) -> 1
+test([*, False]) -> 2
+test([False, *, True]) -> 3
+pair : List(Bool) -> Nat
+pair([]) -> 0
+pair([_]) -> 1
+pair([*, True, _]) -> 2
+pair([*, False, _]) -> 3
+main!(h) -> h.run!(|_| (
+  lists = [[], [True], [False], [False, True], [False, True, False], [True, False, True, True], [False, True, False, True]]
+  "${lists.map(test)} ${lists.map(pair)}"
+))

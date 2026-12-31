@@ -74,6 +74,8 @@ pub(super) enum Pat {
     /// Omit trailing fields that match everything.
     Case(u64, usize, Vec<Self>),
     Or(Vec<Self>),
+    /// The consecutive items after a list pattern’s star.
+    End(Vec<Self>),
 }
 
 impl Pat {
@@ -81,7 +83,9 @@ impl Pat {
         match self {
             Self::Any | Self::Text(_) | Self::Number(..) | Self::Range(..) => true,
             Self::Some | Self::Equal => false,
-            Self::Case(_, _, fields) | Self::Or(fields) => fields.iter().all(Self::counts),
+            Self::Case(_, _, fields) | Self::Or(fields) | Self::End(fields) => {
+                fields.iter().all(Self::counts)
+            }
         }
     }
 
@@ -94,6 +98,12 @@ impl Pat {
                 let fields = fields.into_iter().map(Self::counted);
                 Self::Case(tag, n, fields.collect::<Option<_>>()?)
             }
+            Self::End(items) => Self::End(
+                items
+                    .into_iter()
+                    .map(Self::counted)
+                    .collect::<Option<_>>()?,
+            ),
             Self::Or(all) => {
                 let all: Vec<_> = all.into_iter().filter_map(Self::counted).collect();
                 (!all.is_empty()).then_some(Self::Or(all))?
@@ -104,7 +114,9 @@ impl Pat {
     fn has_range(&self) -> bool {
         match self {
             Self::Range(..) => true,
-            Self::Case(_, _, fields) | Self::Or(fields) => fields.iter().any(Self::has_range),
+            Self::Case(_, _, fields) | Self::Or(fields) | Self::End(fields) => {
+                fields.iter().any(Self::has_range)
+            }
             _ => false,
         }
     }
@@ -118,6 +130,42 @@ impl Pat {
             Self::Range(a, b) => Self::Range(a.max(0) + 1, b.saturating_add(1)),
             Self::Or(ps) => Self::Or(ps.into_iter().map(Self::successor).collect()),
             _ => Self::Some,
+        }
+    }
+
+    /// How far a list pattern looks from either end.
+    fn extent(&self, before: usize, first: &mut usize, last: &mut usize) {
+        *first = (*first).max(before);
+        self.each(&mut |p| match p {
+            Self::Case(1, _, fields) if fields.len() == 2 => {
+                fields[1].extent(before + 1, first, last)
+            }
+            Self::End(items) => *last = (*last).max(items.len()),
+            _ => (),
+        });
+    }
+
+    /// For lists at least as long as `size`, no prefix meets any suffix.
+    /// Removing the middle preserves every match in this column. Shorter lists
+    /// need one alternative for each way the first and last items can overlap.
+    fn align(&mut self, size: usize) {
+        match self {
+            Self::Or(all) => all.iter_mut().for_each(|p| p.align(size)),
+            Self::Case(1, _, fields) if fields.len() == 2 => fields[1].align(size - 1),
+            Self::End(items) => {
+                let ending = |tail| {
+                    items.iter().rev().fold(tail, |rest, item| {
+                        Self::Case(1, 2, vec![item.clone(), rest])
+                    })
+                };
+                let mut pat = ending(Self::Any);
+                for _ in items.len()..size {
+                    let exact = ending(Self::Case(0, 2, vec![]));
+                    pat = Self::Or(vec![exact, Self::Case(1, 2, vec![Self::Any, pat])]);
+                }
+                *self = pat;
+            }
+            _ => (),
         }
     }
 
@@ -177,11 +225,30 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
     {
         return false;
     }
+    let heads = rows.iter().step_by(query.len()).copied().chain([query[0]]);
+    if heads.clone().any(|head| {
+        let mut end = false;
+        head.each(&mut |p| end |= matches!(p, Pat::End(_)));
+        end
+    }) {
+        let (mut first, mut last) = (0, 0);
+        for p in heads.clone() {
+            p.extent(0, &mut first, &mut last);
+        }
+        let mut aligned: Vec<_> = heads.cloned().collect();
+        let mut all = [rows, query].concat();
+        for (pat, slot) in aligned.iter_mut().zip(all.iter_mut().step_by(query.len())) {
+            pat.align(first + last);
+            *slot = pat;
+        }
+        return useful(&all[..rows.len()], &all[rows.len()..]);
+    }
     let (head, rest) = query.split_first().unwrap();
     match head {
         Pat::Or(all) => all.iter().any(|p| useful(rows, &[&[p], rest].concat())),
         Pat::Text(s) => literal(rows, rest, |p| matches!(p, Pat::Text(t) if s == t)),
         Pat::Number(a, b) | Pat::Range(a, b) => interval(rows, rest, *a, *b, false),
+        Pat::End(_) => unreachable!("list ends have been aligned"),
         Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields, rest),
         Pat::Any | Pat::Some | Pat::Equal => wildcard(rows, rest),
     }
@@ -1549,19 +1616,18 @@ impl<'a> Front<'a, '_> {
         } else {
             self.eat(Wild);
         }
-        let mut pat = Pat::Any;
+        let mut items = Vec::with_capacity(after);
         for i in 0..after {
             self.eat(Comma)?;
             let back = self.ssa.int((after - i).try_into().ok()?);
             let at = self.ssa.binary(Bin::Sub, size, back, U64);
-            // The last items can be any of those that the others leave.
-            let item = match self.element_at(list, at, failed)? {
-                Pat::Any => Pat::Any,
-                _ => Pat::Some,
-            };
-            pat = Pat::Case(1, 2, vec![item, pat]);
+            items.push(self.element_at(list, at, failed)?);
         }
-        Some(pat)
+        Some(if items.is_empty() {
+            Pat::Any
+        } else {
+            Pat::End(items)
+        })
     }
 
     fn element_at(&mut self, list: Value, at: Val, failed: &mut Failed) -> Option<Pat> {

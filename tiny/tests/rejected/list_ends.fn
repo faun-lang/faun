@@ -1,0 +1,6 @@
+# error: missing clause at main.fn:4:21
+test : List(Bool) -> Nat
+test([]) -> 0
+test([True, *]) -> 1
+test([*, False]) -> 2
+main!(h) -> h.exit!(U8.wrap(test([False, True])))
