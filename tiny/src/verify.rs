@@ -1513,3 +1513,59 @@ fn check_compilable_programs() {
     eprintln!("{checked} programs");
     assert!(checked > 0);
 }
+
+#[test]
+fn inline_a_call_over_a_constant_table() {
+    for (last, repeats) in [("4", 2), ("2305843009213693952", 1)] {
+        let text = format!(
+            "offsets : List((Nat, Nat))
+offsets = [(1, 2), (3, {last})]
+test : (Nat, Nat, Nat) -> Bool
+test(x, y, n) -> x + y > n
+main!(host) -> (
+  n = host.args!().size()
+  host.exit!(U8.wrap(offsets.count(|(x, y)| test(x, y, n))))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let instructions = code(main);
+        assert_eq!(
+            instructions
+                .iter()
+                .filter(|i| matches!(i, Inst::Binary(Bin::Gt, ..)))
+                .count(),
+            repeats
+        );
+        assert_eq!(
+            instructions.iter().any(|i| matches!(i, Inst::Read(..))),
+            repeats == 1
+        );
+    }
+}
+
+#[test]
+fn read_a_wrapped_index_once_inside_the_loop_that_proves_it_fits() {
+    let text = "rows : (List(Nat), Nat) -> Nat
+rows(xs, k) -> List.range(xs.size()).fold(0, |total, i|
+  total + List.range(k).fold(0, |sum, j|
+    sum + xs.get((i + k) % xs.size()).ok_or(2) + j
+  )
+)
+main!(h) -> h.exit!(U8.wrap(rows(List.range(h.args!().size()), 3)))";
+    let program = build("main.fn", text).unwrap();
+    let rows = &program.functions[&1];
+    program.function(rows).unwrap();
+    let mut guards = 0;
+    let mut reads = vec![];
+    for block in &rows.blocks {
+        for (_, inst) in &rows.code[block.range()] {
+            if matches!(inst, Inst::Read(..)) {
+                reads.push(guards);
+            }
+        }
+        guards += usize::from(matches!(block.end, End::Branch(..)));
+    }
+    assert_eq!(reads, [1]);
+    assert_eq!(guards, 2);
+}

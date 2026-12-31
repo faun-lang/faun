@@ -14,12 +14,15 @@ mod guards;
 mod sizes;
 mod trees;
 mod unpack;
+mod unroll;
 use unpack::{Shapes, Source};
 
 /// The most work to copy to every caller.
 const SMALL: usize = 14;
 /// The limit for a single call or calls that all repeat.
 const LARGE: usize = 100;
+/// Limit the space for copying a body, including instructions that cost nothing.
+const COPY_LIMIT: usize = 2 * LARGE;
 
 /// Visit blocks backwards so a back edge marks the loop before its first call.
 fn blocks(blocks: &[Block]) -> impl Iterator<Item = (&Block, bool)> {
@@ -251,7 +254,8 @@ impl Functions {
             self.sizes();
         }
         let mut open = vec![];
-        for root in std::mem::take(&mut self.constants).into_iter().chain([0]) {
+        for i in 0..=self.constants.len() {
+            let root = self.constants.get(i).copied().unwrap_or_default();
             open.push((root, 0, false));
             self.table[root].state = State::Called;
             'next: while let Some((id, start, mut inlines)) = open.pop() {
@@ -290,6 +294,7 @@ impl Functions {
         let body = if inlines {
             let calls = Calls {
                 all: &self.all,
+                constants: &self.constants,
                 functions: &self.table,
                 shapes: &self.shapes,
             };
@@ -366,7 +371,7 @@ impl Function {
         if self.constant
             || self.framed
             // Even a record that costs nothing to run takes space to copy.
-            || f.code.len() > 2 * LARGE
+            || f.code.len() > COPY_LIMIT
             || blocks(f.blocks).any(|(_, looping)| looping)
         {
             return true;
@@ -604,6 +609,13 @@ impl Writer {
                 }
             }
             self.starts.push(self.block());
+            if let Some(calls) = calls
+                && let End::Jump(to, args) = block.end
+                && to.index() + 1 == i
+                && self.unroll(f, i, calls, args).is_some()
+            {
+                continue;
+            }
             self.code(f, base, literals, &f.code[block.range()], calls);
             let end = match block.end {
                 End::Return(args) => {
@@ -794,6 +806,7 @@ impl Writer {
 
 /// The functions that the one being written can call.
 struct Calls<'a> {
+    constants: &'a [usize],
     all: &'a Bodies,
     functions: &'a [Function],
     shapes: &'a Shapes,

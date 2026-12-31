@@ -24,6 +24,9 @@ pub(crate) struct Loops {
     /// What to use for each value, and the block that defines it.
     values: Vec<(Val, u32)>,
     seen: Expressions,
+    /// Each remainder and its divisor, and each length and its list.
+    wrapped: Vec<(Val, Val)>,
+    lengths: Vec<(Val, Val)>,
     /// The block that each instruction moves to, `NUMBERS` or `GONE`.
     places: Vec<u32>,
     /// Where the next instruction of each block goes.
@@ -142,13 +145,15 @@ impl Loops {
         self.places.resize(f.code.len(), GONE);
         self.written.clear();
         for &(_, inst) in &f.code {
-            if let Inst::Store(x, ..) = inst
+            if let Inst::Store(x, ..) | Inst::Replace(x, ..) = inst
                 && self.written.last() != Some(&x)
             {
                 self.written.push(x);
             }
         }
         self.seen.clear();
+        self.wrapped.clear();
+        self.lengths.clear();
         for i in 0..f.blocks.len() {
             let block = f.blocks[i].clone();
             let here = narrow(i);
@@ -165,7 +170,7 @@ impl Loops {
                 };
                 self.places[at] = to;
                 if to != GONE && v != Val::NONE {
-                    self.values[v.index()] = (v, if to == NUMBERS { 0 } else { to });
+                    self.remember(f, v, inst, to);
                 }
             }
             rename_end(&mut f.operands, &mut f.blocks[i].end, &self.values);
@@ -174,26 +179,45 @@ impl Loops {
         changed
     }
 
-    /// A loop body runs only if its bound is positive. A natural taken
-    /// modulo that bound always fits in the list.
+    fn remember(&mut self, f: &Ssa, v: Val, inst: Inst, to: u32) {
+        self.values[v.index()] = (v, if to == NUMBERS { 0 } else { to });
+        match inst {
+            Inst::Length(list) => self.lengths.push((v, list)),
+            Inst::Binary(Bin::Rem, _, limit) if f.repr[v.index()] == Repr::NAT => {
+                self.wrapped.push((v, limit));
+            }
+            _ => {}
+        }
+    }
+
+    /// The division can be in an earlier block, shared by several reads.
     fn in_bounds(&self, f: &mut Ssa, index: usize) -> bool {
         let block = &f.blocks[index];
-        let End::Branch(test, _, no) = block.end else {
-            return false;
-        };
-        let mut code = f.code[block.range()].iter().rev();
-        let Some(&(v, Inst::Binary(Bin::Ge, remainder, limit))) = code.next() else {
-            return false;
-        };
-        if test != v || f.repr[remainder.index()] != Repr::NAT {
-            return false;
+        if let End::Branch(test, _, no) = block.end
+            && let Some(&(v, Inst::Binary(Bin::Ge, remainder, limit))) =
+                f.code[block.range()].last()
+            && test == v
+            && self.wrapped.contains(&(remainder, limit))
+            && self.positive(f, index, limit).is_some()
+        {
+            f.blocks[index].end = End::Jump(no, Args::default());
+            return true;
         }
-        let Some((_, Inst::Binary(Bin::Rem, _, divisor))) = code.find(|c| c.0 == remainder) else {
-            return false;
-        };
-        if *divisor != limit {
-            return false;
+        false
+    }
+
+    /// A read at `i % xs.size()` can move as far as the test that
+    /// proves the list isn't empty, even if the index moves further.
+    fn safe_from(&self, f: &Ssa, here: u32, list: Val, at: Val) -> Option<u32> {
+        let &(_, limit) = self.wrapped.iter().rev().find(|&&(v, _)| v == at)?;
+        if self.written.contains(&list) || !self.lengths.contains(&(limit, list)) {
+            return None;
         }
+        self.positive(f, wide(here), limit)
+    }
+
+    /// A loop body runs only if its bound is positive.
+    fn positive(&self, f: &Ssa, index: usize, limit: Val) -> Option<u32> {
         let mut at = self.around[index];
         while let Some(enclosing) = self.enclosing(at) {
             let header = &f.blocks[wide(enclosing.header)];
@@ -205,12 +229,11 @@ impl Loops {
                 && f.repr[counter.index()] == Repr::WORD
                 && self.precedes(narrow(yes.index()), narrow(index))
             {
-                f.blocks[index].end = End::Jump(no, Args::default());
-                return true;
+                return Some(narrow(yes.index()));
             }
             at = enclosing.outer;
         }
-        false
+        None
     }
 
     /// The block for one instruction, unless an earlier value takes its place.
@@ -229,12 +252,18 @@ impl Loops {
         }
         // List construction can change the length. Keep comparisons next to
         // their branches so that those can use the flags.
-        match inst {
-            Inst::Num(_) | Inst::Global(_) => {}
-            Inst::Length(x) if !self.written.contains(&x) => {}
-            Inst::Binary(op, ..) if !op.compares() => {}
+        let earliest = match inst {
+            Inst::Num(_) | Inst::Global(_) => 0,
+            Inst::Length(x) if !self.written.contains(&x) => 0,
+            Inst::Binary(op, ..) if !op.compares() => 0,
+            Inst::Read(list, at, 0) => {
+                let Some(start) = self.safe_from(f, here, list, at) else {
+                    return here;
+                };
+                start
+            }
             _ => return here,
-        }
+        };
         if let Some(old) = self.seen.previous(v, inst, f.repr[v.index()])
             && self.precedes(self.values[old.index()].1, here)
         {
@@ -244,12 +273,12 @@ impl Loops {
         if number {
             NUMBERS
         } else {
-            self.outside(f, (v, inst), here)
+            self.outside(f, (v, inst), here, earliest)
         }
     }
 
     /// The block before the outermost loop that doesn't change an operand.
-    fn outside(&self, f: &Ssa, (v, inst): (Val, Inst), mut to: u32) -> u32 {
+    fn outside(&self, f: &Ssa, (v, inst): (Val, Inst), mut to: u32, earliest: u32) -> u32 {
         let early = match inst {
             // The length of an error can't be read.
             Inst::Length(x) => payload(f.repr[x.index()].ty()).is_none(),
@@ -262,7 +291,7 @@ impl Loops {
             inst.inputs(&f.operands, |x| {
                 inside |= self.values[x.index()].1 >= l.header;
             });
-            if inside {
+            if inside || self.above[wide(l.header)] < earliest {
                 break;
             }
             to = self.above[wide(l.header)];

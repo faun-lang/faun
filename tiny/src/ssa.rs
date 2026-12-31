@@ -541,6 +541,7 @@ impl Expressions {
             Inst::Num(n) => (0, [n, n >> 32].map(|n| n as u32)),
             Inst::Length(x) => (1, [x.0, 0]),
             Inst::Field(x, i) => (u8::MAX, [x.0, i]),
+            Inst::Read(x, at, 0) => (u8::MAX - 1, [x.0, at.0]),
             Inst::Binary(op, a, b) => (2 + op as u8, [a.0, b.0]),
             _ => return None,
         };

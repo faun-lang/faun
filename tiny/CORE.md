@@ -726,6 +726,13 @@ To limit the space needed for the copy, the compiler keeps bodies over 200
 instructions out of line. It also keeps loops separate so they have the
 registers that the caller's values would take.
 
+When copying calls in a traversal over a short constant list, the
+[inliner](src/inline/unroll.rs) can substitute each item into a copy of
+the step. For example, in `offsets.count(|(x, y)| test(x, y))`, both
+arguments of each call become constants. The step must be a single
+block before copying its calls, and all the copies together must fit
+the same limit of 200 instructions.
+
 Even a small recursive function needs its own body. If the compiler changes
 that body to [pass fields](#passing-the-fields-of-a-record), all callers use
 the new signature. Copying the original body would leave a recursive call
@@ -814,15 +821,17 @@ moves both to the block before the loop, or before the outermost loop that
 doesn't change them. Inside a loop, it computes a value that repeats once. The
 pass moves arithmetic, global constants and lengths, which can't fail even if the program would
 have skipped them. An exact shift to the left stays where it is, since it could
-make a number too large for the memory. So does a read of a list, because its
-index may not have been checked yet. A length that only the next comparison uses
+make a number too large for the memory. A read of a list stays after the test
+that proves its index fits. A length that only the next comparison uses
 stays too, because the machine can compare with it in memory.
 
 In a loop over `xs`, the counter is less than `xs.size()`, so the length is
 positive. A natural index `i % xs.size()` is then always in bounds. When
 the same length supplies the loop bound, the divisor and the check, the
-compiler can remove the check and its fallback arm. A loop over another
-list gives no such guarantee.
+compiler can remove the check and its fallback arm. It can also share
+the read if nothing writes to the list. For example, an inner loop
+over columns can read the previous row once before the first column.
+The read must stay inside the outer loop, where the grid has a row.
 
 The pass keeps the instructions of a function in order otherwise, and numbers
 the values again. A function without a loop is left alone.
