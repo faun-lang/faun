@@ -730,11 +730,8 @@ itself. The compiler finds these calls as it walks the blocks backwards
 to find calls inside loops.
 
 To limit the space needed for the copy, the compiler keeps bodies over 200
-instructions out of line. A loop usually stays separate so it has the
-registers that the caller's values would take. When every call can repeat
-and a natural parameter always fits in a word, the compiler also considers
-copying the loop if its body can go away. For example, an inner loop can
-then use the index of an outer loop directly.
+instructions out of line. It also keeps loops separate so they have the
+registers that the caller's values would take.
 
 When copying calls in a traversal over a short constant list, the
 [inliner](src/inline/unroll.rs) can substitute each item into a copy of

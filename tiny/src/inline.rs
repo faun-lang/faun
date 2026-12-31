@@ -112,7 +112,8 @@ impl<'a> Body<'a> {
         ssa.literals.extend_from_slice(self.literals);
     }
 
-    /// Copying a straight-line list update into a chain of them lets
+    /// A straight-line call costs no extra branches when repeated.
+    /// Copying a list update into a chain of them lets
     /// all the updates after the first use the same private list.
     fn straight_line(&self, repeated: u32) -> bool {
         self.blocks
@@ -123,14 +124,6 @@ impl<'a> Body<'a> {
                     .code
                     .iter()
                     .any(|c| matches!(c.1, Inst::Host(Host::Private, _))))
-    }
-
-    /// An inner loop can use the index of the outer loop directly.
-    fn takes_index(self, bounds: &[sizes::Size]) -> bool {
-        self.repr[..self.arity()]
-            .iter()
-            .zip(bounds)
-            .any(|(&ty, n)| ty == Repr::NAT && n.bits() <= 61)
     }
 
     fn arity(&self) -> usize {
@@ -275,7 +268,7 @@ impl Functions {
     fn function(&mut self, id: usize, inlines: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         self.table[id].state = State::Done;
-        let (body, base) = (self.all.get(wide(f.body)), self.all.start(wide(f.body))[0]);
+        let body = self.all.get(wide(f.body));
         let out = &mut self.out;
         let body = if inlines {
             let calls = Calls {
@@ -284,14 +277,14 @@ impl Functions {
                 functions: &self.table,
                 shapes: &self.shapes,
             };
+            let base = self.all.start(wide(f.body))[0];
             out.function(body, &calls, base);
             Body::of(&out.ssa)
         } else {
             body
         };
         let entry = &mut self.table[id];
-        let bounds = out.bounds.get(base..).unwrap_or_default();
-        let keep = entry.keep(body, id, f.state == State::Fixed, bounds);
+        let keep = entry.keep(body, id, f.state == State::Fixed);
         let signature = if keep {
             let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
             self.shapes.find(body, id, unpack)
@@ -393,13 +386,12 @@ impl Function {
 
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
-    fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, bounds: &[sizes::Size]) -> bool {
+    fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool) -> bool {
         if self.constant
             || self.framed
             // Even a record that costs nothing to run takes space to copy.
             || f.code.len() > COPY_LIMIT
             || blocks(f.blocks).any(|(_, looping)| looping)
-                && (fixed || self.recursive || self.sites[0] != 0 || !f.takes_index(bounds))
         {
             return true;
         }
