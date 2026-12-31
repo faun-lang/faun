@@ -1,6 +1,6 @@
 //! List lengths, indices and natural items before inlining. A function can
 //! have a bound on a parameter even when its callers pass different values.
-use super::{Args, Bin, Body, End, Functions, Host, Inst, Repr, Val, wide};
+use super::{Args, Bin, Body, End, Functions, Host, Inst, Repr, Val, narrow, wide};
 use crate::check::{FAILED, NAT, NATS, NUMS, TRY_NAT, payload};
 use crate::range::{Contents, FIELDS, Range};
 
@@ -9,6 +9,8 @@ pub(super) enum Size {
     /// No source yet. A back edge can supply one later.
     Open,
     Known(u32),
+    /// One constructor reaches every use. Its field values start here.
+    Record(u32),
     AtMost(u32),
     /// A natural that needs at most this many bits when present.
     Bits(u32),
@@ -16,7 +18,7 @@ pub(super) enum Size {
     /// A store at index -1 writes the length word.
     Header,
 }
-use Size::{AtMost, Bits, Header, Known, Open, Unknown};
+use Size::{AtMost, Bits, Header, Known, Open, Record, Unknown};
 
 impl Size {
     fn literal(n: i64) -> Self {
@@ -133,6 +135,7 @@ impl Source {
 struct Lengths {
     contents: Contents,
     sizes: Vec<Size>,
+    fields: Vec<(u32, Val)>,
     sources: Vec<(Val, Source)>,
     rewrites: Vec<(usize, Val)>,
 }
@@ -146,6 +149,11 @@ impl Lengths {
 
     fn field(&self, repr: Repr, i: usize) -> Val {
         Val::new(self.items().index() - FIELDS + self.contents.slot(repr, i))
+    }
+
+    /// Records and numbers can share a slot in different variants.
+    fn nested(&self, repr: Repr, i: usize) -> Val {
+        Val::new(self.field(repr, i).index() - FIELDS)
     }
 
     /// Bound the cost of very long call chains. Only a fixed point is safe.
@@ -210,9 +218,12 @@ impl Lengths {
     }
 
     fn define(&mut self, f: Body<'_>, base: usize, v: Val, inst: Inst) {
-        let target = base + v.index();
         let ty = f.repr[v.index()];
         let source = match inst {
+            Inst::Record(args) if !args.is_empty() => return self.record(f, base, v, args),
+            Inst::Field(r, i) if ty.is_record() => {
+                Some(Source::Value(self.nested(f.repr[r.index()], wide(i))))
+            }
             Inst::Field(r, i) if ty == Repr::NAT => {
                 Some(Source::Value(self.field(f.repr[r.index()], wide(i))))
             }
@@ -225,20 +236,17 @@ impl Lengths {
             {
                 Some(Source::Value(self.items()))
             }
-            Inst::Binary(op, a, b) => match (op, ty) {
-                (Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr, Repr::NAT) => {
+            Inst::Binary(op, a, b) => match (op, ty, f.repr[a.index()]) {
+                (Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr, Repr::NAT, _) => {
                     Some(Source::Limit(a + base))
                 }
-                (Bin::Mul | Bin::Add, Repr::NAT) | (Bin::And, Repr::WORD) => {
+                (Bin::Mul | Bin::Add, Repr::NAT, _) | (Bin::And, Repr::WORD, _) => {
                     Some(Source::Width(op, a + base, b + base))
                 }
-                (Bin::To, Repr::NAT) if f.repr[a.index()] == Repr::WORD => {
+                (Bin::To, Repr::NAT, Repr::WORD) | (Bin::To, Repr::WORD, Repr::NAT) => {
                     Some(Source::Value(a + base))
                 }
-                (Bin::To, Repr::WORD) if f.repr[a.index()] == Repr::NAT => {
-                    Some(Source::Value(a + base))
-                }
-                (Bin::Sub, Repr::WORD) => Some(Source::Sub(a + base, b + base)),
+                (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
                 _ => None,
             },
             Inst::Host(host, args) => Source::length(host, f.args(args), base),
@@ -247,7 +255,7 @@ impl Lengths {
         if let Some(source) = source {
             self.sources.push((v + base, source));
         } else {
-            self.sizes[target] = self.initial(base, ty, inst);
+            self.sizes[base + v.index()] = self.initial(base, ty, inst);
         }
     }
 
@@ -276,9 +284,14 @@ impl Lengths {
     /// A record can reach a read through a list, a recursive call or
     /// another record. Include all its constructors in the same proof.
     fn record(&mut self, f: Body<'_>, base: usize, v: Val, args: Args) {
+        self.sizes[base + v.index()] = Record(narrow(self.fields.len()));
         for (i, &x) in f.args(args).iter().enumerate() {
+            self.fields.push((narrow(i), x + base));
             let ty = f.repr[x.index()];
-            if matches!(ty, Repr::NUMERAL | Repr::WORD) || ty.number() {
+            if ty.is_record() {
+                let target = self.nested(f.repr[v.index()], i);
+                self.sources.push((target, Source::Value(x + base)));
+            } else if matches!(ty, Repr::NUMERAL | Repr::WORD) || ty.number() {
                 self.natural(self.field(f.repr[v.index()], i), x + base, ty);
             }
         }
@@ -288,7 +301,6 @@ impl Lengths {
         let (v, inst) = f.code[at];
         let list = match inst {
             Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
-            Inst::Record(args) => return self.record(f, base, v, args),
             Inst::Literal(..) | Inst::Host(..) => v,
             _ => return,
         };
@@ -470,7 +482,7 @@ impl Functions {
     }
 
     pub(super) fn sizes(&mut self, types: &crate::check::Types) {
-        let count = self.all.all.repr.len() + FIELDS + 1;
+        let count = self.all.all.repr.len() + 2 * FIELDS + 1;
         crate::ssa::fits(count);
         let mut lengths = Lengths::default();
         lengths.contents.templates.extend(types.templates());
@@ -496,6 +508,7 @@ impl Functions {
                 .widths
                 .extend(fields.iter().copied().map(Size::bits));
             self.share.contents = lengths.contents;
+            self.out.fields = lengths.fields;
             self.out.bounds = lengths.sizes;
         }
     }

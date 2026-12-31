@@ -435,6 +435,8 @@ struct Writer {
     /// What a jump or a call passes.
     passed: Vec<Val>,
     seen: Expressions,
+    /// Field numbers and values in the constructors tracked by `bounds`.
+    fields: Vec<(u32, Val)>,
     bounds: Vec<sizes::Size>,
     params: std::ops::Range<usize>,
 }
@@ -796,11 +798,27 @@ impl Writer {
             && matches!(self.ssa.definition(b), Some(Inst::Numeral(..)))
     }
 
+    /// If every call passes the same constructor, a field may be constant
+    /// even when the caller needs the record itself.
+    fn constant_field(&self, inst: Inst, ty: Repr) -> Option<i64> {
+        let (Inst::Field(x, i), Repr::WORD) = (inst, ty) else {
+            return None;
+        };
+        let sizes::Size::Record(start) = self.bounds[self.params.clone()].get(x.index())? else {
+            return None;
+        };
+        let &(field, v) = self.fields.get(wide(*start) + wide(i))?;
+        match self.bounds[v.index()] {
+            sizes::Size::Known(n) if i == field => Some(i64::from(n)),
+            _ => None,
+        }
+    }
+
     /// After substitution, fold where signed and unsigned arithmetic
     /// agree and neither operand nor the result needs truncation.
     fn evaluate(&self, inst: Inst, ty: Repr) -> Inst {
         let Inst::Binary(op, a, b) = inst else {
-            return inst;
+            return self.constant_field(inst, ty).map_or(inst, Inst::Num);
         };
         if matches!(op, Bin::Ge | Bin::Lt)
             && a.index() < self.params.len()
@@ -855,6 +873,11 @@ impl Writer {
             match (op, self.number(b)) {
                 (Bin::And, Some(mask)) if mask.trailing_ones() >= self.bits(a) => return Some(a),
                 (Bin::Add | Bin::Sub, Some(0)) => return Some(a),
+                (Bin::Mul, _)
+                    if self.number(a) == Some(1) && self.ssa.repr[b.index()] == Repr::WORD =>
+                {
+                    return Some(b);
+                }
                 _ => {}
             }
         }

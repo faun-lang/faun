@@ -1074,6 +1074,37 @@ main!(h) -> (
 }
 
 #[test]
+fn read_a_constant_field_only_when_all_calls_agree() {
+    let text = "Scale = {factor: U64}
+Settings = {scale: Scale}
+settings : Settings
+settings = {scale: {factor: 1}}
+other : Settings
+other = {scale: {factor: 2}}
+multiply : (Scale, U64) -> U64
+multiply(s, x) -> s.factor * x
+apply : (Scale, U64) -> U64
+apply(s, x) -> multiply(s, x)
+main!(h) -> (
+  x = U64.wrap(h.args!().size())
+  h.exit!(U8.wrap(apply(settings.scale, x).to_nat()))
+)";
+    let both = text.replace(
+        "settings.scale",
+        "if x == 1 then settings.scale else other.scale",
+    );
+    for (source, multiply) in [(text, false), (both.as_str(), true)] {
+        let program = build("main.fn", source).unwrap();
+        let ops = code(&program.functions[&0]);
+        assert_eq!(
+            ops.iter()
+                .any(|op| matches!(op, Inst::Binary(Bin::Mul, ..))),
+            multiply
+        );
+    }
+}
+
+#[test]
 fn split_only_a_word_with_high_bits() {
     let text = "pack : (U64, U64) -> U64
 pack(x, k) -> (x & 255) + (x >> 8) * k
