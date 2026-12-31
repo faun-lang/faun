@@ -198,19 +198,21 @@ impl Writer {
         self.names.extend((0..f.repr.len()).map(Val::new));
         self.start(f.repr[..f.arity()].iter().copied());
         let order = self.push(Inst::Binary(Bin::Lt, run.index, run.end), Repr::BOOL);
+        let order_block = self.block();
+        self.start(std::iter::empty());
         let high = run.offset.map_or(run.end, |v| {
             self.push(Inst::Binary(Bin::Add, run.end, v), Repr::NAT)
         });
         let limit = self.push(run.limit, Repr::WORD);
         let fits = self.push(Inst::Binary(Bin::Le, high, limit), Repr::BOOL);
-        let valid = self.push(Inst::Binary(Bin::And, order, fits), Repr::BOOL);
         let guard = self.block();
 
         let start = self.window(f, &run);
         let done = self.block();
         let fast = self.ssa.arguments([self.names[run.result.index()]]);
         self.start(std::iter::empty());
-        self.ssa.blocks[guard.index()].end = End::Branch(valid, start, self.block());
+        self.ssa.blocks[order_block.index()].end = End::Branch(order, guard, self.block());
+        self.ssa.blocks[guard.index()].end = End::Branch(fits, start, self.block());
         let slow = if inline {
             self.fallback(f, id, f.repr[run.result.index()])
         } else {
