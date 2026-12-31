@@ -135,7 +135,7 @@ impl Lengths {
         }
     }
 
-    fn blocks(&mut self, f: Body<'_>, base: usize, result: Val) {
+    fn blocks(&mut self, f: Body<'_>, base: usize) {
         let mut blocks = f.blocks.iter().enumerate();
         while let Some((index, block)) = blocks.next() {
             match block.end {
@@ -149,10 +149,6 @@ impl Lengths {
                             self.sizes[base + p.index()] = Unknown;
                         }
                     }
-                }
-                End::Return(args) if !args.is_empty() => {
-                    self.sources
-                        .push((result, Source::Value(f.args(args)[0] + base)));
                 }
                 End::Branch(..) => {
                     if let Some((p, a, b)) = minimum(f, index) {
@@ -262,7 +258,7 @@ impl Lengths {
     }
 
     fn function(&mut self, fs: &Functions, id: usize, body: usize) {
-        let result = Val::new(fs.all.all.repr.len());
+        let mut callee = 0;
         let f = fs.all.get(body);
         let [base, _, code, ..] = fs.all.start(body);
         if id == 0 || fs.table[id].constant {
@@ -270,7 +266,8 @@ impl Lengths {
         }
         for (i, &(v, inst)) in f.code.iter().enumerate() {
             if let Inst::Call(to, args) = inst {
-                let target = Val::new(fs.all.start(wide(fs.table[to.index()].body))[0]);
+                callee = to.index();
+                let target = Val::new(fs.all.start(wide(fs.table[callee].body))[0]);
                 for (j, &x) in f.args(args).iter().enumerate() {
                     self.sources.push((target + j, Source::Value(x + base)));
                 }
@@ -282,11 +279,10 @@ impl Lengths {
             match inst {
                 Inst::Global(n) => {
                     let id = fs.constants[usize::from(n) - 1];
-                    self.sources.push((v + base, Source::Value(result + id)));
+                    self.sources.push((v + base, fs.result(id, 0)));
                 }
-                Inst::Call(to, _) => self
-                    .sources
-                    .push((v + base, Source::Value(result + to.index()))),
+                Inst::Call(..) => self.sources.push((v + base, fs.result(callee, 0))),
+                Inst::Result(j) => self.sources.push((v + base, fs.result(callee, wide(j)))),
                 _ => {
                     if let Inst::Length(x) = inst {
                         self.reads.push((code + i, x + base));
@@ -295,7 +291,7 @@ impl Lengths {
                 }
             }
         }
-        self.blocks(f, base, result + id);
+        self.blocks(f, base);
     }
 }
 
@@ -341,9 +337,19 @@ fn minimum(f: Body<'_>, index: usize) -> Option<(Val, Val, Val)> {
 }
 
 impl Functions {
+    /// Every function has a single return. Each result names an existing
+    /// value, including the later fields of a tuple returned in registers.
+    fn result(&self, id: usize, index: usize) -> Source {
+        let body = wide(self.table[id].body);
+        let f = self.all.get(body);
+        let End::Return(args) = f.blocks.last().unwrap().end else {
+            unreachable!()
+        };
+        Source::Value(f.args(args)[index] + self.all.start(body)[0])
+    }
+
     pub(super) fn sizes(&mut self) {
-        // Function results follow all the original values.
-        let count = self.all.all.repr.len() + self.table.len() + 1;
+        let count = self.all.all.repr.len() + 1;
         crate::ssa::fits(count);
         let mut lengths = Lengths::default();
         lengths.sizes.resize(count, Open);
