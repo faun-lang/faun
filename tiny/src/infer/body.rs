@@ -592,7 +592,7 @@ impl<'a> Infer<'a> {
                 self.terms.apply(Head::Tuple, &members)
             }
             ExprKind::Lambda(parameters, body) => {
-                let types: Vec<_> = tree[parameters].iter().map(|_| self.fresh()).collect();
+                let types: Vec<_> = tree[parameters].iter().map(|_| self.argument()).collect();
                 self.lambda(&types, |infer| {
                     for (&p, &t) in tree[parameters].iter().zip(&types) {
                         infer.pattern(p, t);
@@ -601,7 +601,7 @@ impl<'a> Infer<'a> {
                 })
             }
             ExprKind::Section(body) => {
-                let old = self.fresh();
+                let old = self.argument();
                 self.lambda(&[old], |infer| {
                     infer.body.locals.push((".", old));
                     infer.returned(body);
