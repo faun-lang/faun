@@ -14,11 +14,11 @@ source are its examples and tests.
 - **Formats:** [roman](roman/README.md), [sha1](sha1/README.md)
 - **Text:** [html](html/README.md), [regex](regex/README.md),
   [template](template/README.md)
-- **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
-  lines), [dns](dns/README.md) (looking up names), [http](http/README.md) (a
-  server and a client), [poller](poller/README.md) (waiting for several things
-  at once), [proptest](proptest/README.md), [save](save/README.md) (replacing a
-  file), [websocket](websocket/README.md)
+- **Programs:** [ansi](ansi/README.md), [dns](dns/README.md) (looking up
+  names), [http](http/README.md) (a server and a client),
+  [poller](poller/README.md) (waiting for several things at once),
+  [save](save/README.md) (replacing a file),
+  [websocket](websocket/README.md)
 - **Games:** [chess](chess/README.md)
 - **Windows and sound:** [pixels](pixels/README.md) (runs a pure program in a
   window), [pulse](pulse/README.md) (plays sound on Linux),
@@ -26,6 +26,7 @@ source are its examples and tests.
 
 Some libraries have repositories of their own:
 [base64](https://github.com/faun-lang/base64),
+[clap](https://github.com/faun-lang/clap) (command lines),
 [datetime](https://github.com/faun-lang/datetime),
 [flate](https://github.com/faun-lang/flate) (DEFLATE, gzip and zip),
 [hashes](https://github.com/faun-lang/hashes) (digests and checksums),
@@ -33,5 +34,9 @@ Some libraries have repositories of their own:
 [md5](https://github.com/faun-lang/md5),
 [numbers](https://github.com/faun-lang/numbers),
 [parser](https://github.com/faun-lang/parser),
-[png](https://github.com/faun-lang/png) and
-[sha256](https://github.com/faun-lang/sha256). Nothing here depends on them.
+[png](https://github.com/faun-lang/png),
+[postgres](https://github.com/faun-lang/postgres) (a database client),
+[proptest](https://github.com/faun-lang/proptest) (property testing),
+[sha256](https://github.com/faun-lang/sha256) and
+[tls](https://github.com/faun-lang/tls) (encrypted connections).
+Nothing here depends on them.
