@@ -1,0 +1,7 @@
+Pair : [Pair(Nat, Nat)]
+left_of : Pair -> Nat
+left_of(pair) -> (
+  pair is Pair(a, _) else return 0
+  a
+)
+main!(h) -> h.run!(|{args}| (n = if args is _ then left_of(Pair(5, 6)) else 0 "${n}"))

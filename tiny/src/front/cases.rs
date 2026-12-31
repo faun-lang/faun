@@ -1523,7 +1523,13 @@ impl<'a> Front<'a, '_> {
         }
         self.rests()?;
         self.frame.outer = outer;
-        Some((Val::NONE, BOOL))
+        // An irrefutable pattern binds names but supplies no branch to fail.
+        let test = if failed.is_empty() {
+            self.ssa.bind(Inst::Num(1), BOOL)
+        } else {
+            Val::NONE
+        };
+        Some((test, BOOL))
     }
 
     /// The comparison for `Ok(_)` or `Error(_)`.
