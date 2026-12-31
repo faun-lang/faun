@@ -106,9 +106,12 @@ impl Shapes {
         }
         let start = self.fields.len();
         let made = self.code(f, id, returns.then_some(first));
-        let changed = takes && self.arguments(f);
-        if made && !self.moves.is_empty() {
+        let passing = made && !self.moves.is_empty();
+        if passing {
             self.forward(f);
+        }
+        let changed = takes && self.arguments(f);
+        if passing {
             while self.pass(first, f.arity()) {}
         }
         for shape in self.values.iter_mut().filter(|s| **s == Shape::Open) {
@@ -334,6 +337,20 @@ impl Shapes {
         values.iter().any(|&shape| shape != Shape::Whole)
     }
 
+    /// The only other value passed to a join, if it has the same layout.
+    fn alternative(&self, f: Body<'_>, x: Val, to: usize, arm: usize) -> Option<Val> {
+        let p = Val::new(wide(f.blocks[to].params.start));
+        if self.values[p.index()] != Shape::Open {
+            return None;
+        }
+        let mut jumps = self.jumps(to).filter(|&j| j != arm);
+        let y = self.moves[self.incoming[jumps.next()?].start].1;
+        (jumps.next().is_none()
+            && f.repr[x.index()] == f.repr[y.index()]
+            && !self.params[y.index()])
+        .then_some(y)
+    }
+
     /// One arm updates a record and the other passes it on. The test
     /// dominates both arms, so each can pass the fields it read.
     fn forward(&mut self, f: Body<'_>) {
@@ -346,24 +363,24 @@ impl Shapes {
                     continue;
                 };
                 let &[x] = f.args(args) else { continue };
-                let p = Val::new(wide(f.blocks[to.index()].params.start));
-                if self.values[p.index()] != Shape::Open || self.values[x.index()] != Shape::Whole {
+                let Some(y) = self.alternative(f, x, to.index(), arm) else {
                     continue;
-                }
-                let other = {
-                    let mut jumps = self.jumps(to.index()).filter(|&j| j != arm);
-                    let (Some(other), None) = (jumps.next(), jumps.next()) else {
-                        continue;
-                    };
-                    other
                 };
-                let y = self.moves[self.incoming[other].start].1;
-                if f.repr[x.index()] != f.repr[y.index()] || self.params[y.index()] {
-                    continue;
-                }
                 let Some(fields) = self.values[y.index()].fields(self) else {
                     continue;
                 };
+                // A tag can select a different layout.
+                if fields.len() < 2 || matches!(fields[0].1, Repr::NUMERAL | Repr::HALF) {
+                    continue;
+                }
+                if self.values[x.index()] != Shape::Whole {
+                    // A fresh record in the other arm gives a parameter's
+                    // layout. Arguments will check that every field was read.
+                    if x.index() < f.arity() && self.values[x.index()] == Shape::Open {
+                        self.values[x.index()] = self.values[y.index()];
+                    }
+                    continue;
+                }
                 if let Some(reads) = f.reads(block, x, fields).or_else(|| {
                     let entry = self.before_loop(f, i)?;
                     f.reads(entry, x, fields)
@@ -465,12 +482,8 @@ pub(super) struct Source<'a> {
 }
 
 impl Body<'_> {
-    /// Match all fields, in layout order. A tag can select a variant
-    /// with a different layout, so exclude tagged records.
+    /// Match all fields in layout order.
     fn reads(self, block: &Block, x: Val, fields: &[(u32, Repr)]) -> Option<Args> {
-        if fields.len() < 2 || matches!(fields[0].1, Repr::NUMERAL | Repr::HALF) {
-            return None;
-        }
         let start = block
             .range()
             .find(|&i| matches!(self.code[i].1, Inst::Field(r, 0) if r == x))?;

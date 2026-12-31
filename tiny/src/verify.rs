@@ -1087,6 +1087,22 @@ main!(h) -> h.exit!(U8.wrap(change(base.state, h.args!().size() > 1)))";
 }
 
 #[test]
+fn pass_a_conditional_update_its_fields() {
+    let text = "State = {items: List(Nat), count: Nat}
+change : (State, Nat) -> State
+change(s, n) -> (
+  {items, count} = s
+  sum = List.range(n).fold(0, |x, i| x + i)
+  if sum > count then {items: items.append(sum), count: count + 1} else s
+)
+main!(h) -> (
+  after = change({items: [1], count: 2}, h.args!().size())
+  h.exit!(U8.wrap(after.items.size() + after.count))
+)";
+    assert!(!makes_records(text));
+}
+
+#[test]
 fn pass_fields_read_before_an_inlined_search() {
     let text = "State = {items: List(U64), count: Nat}
 Boxed = {state: State, flag: Bool}
