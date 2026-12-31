@@ -105,6 +105,21 @@ impl Shapes {
             self.take(f);
         }
         let start = self.fields.len();
+        let changed = self.solve(f, id, first, returns, takes);
+        let apart = |v: Val| self.values[v.index()] != Shape::Whole;
+        if !changed && !self.moves.iter().any(|m| apart(m.0)) {
+            self.fields.truncate(start);
+            return None;
+        }
+        if !changed && !(0..results.len()).any(|i| apart(first + i)) {
+            return Some(Args::default());
+        }
+        Some(self.signature(f.arity(), first))
+    }
+
+    /// A conditional update can supply a parameter's shape before we
+    /// choose how to pass the arguments.
+    fn solve(&mut self, f: Body<'_>, id: usize, first: Val, returns: bool, takes: bool) -> bool {
         let made = self.code(f, id, returns.then_some(first));
         let passing = made && !self.moves.is_empty();
         if passing {
@@ -117,15 +132,7 @@ impl Shapes {
         for shape in self.values.iter_mut().filter(|s| **s == Shape::Open) {
             *shape = Shape::Whole;
         }
-        let apart = |v: Val| self.values[v.index()] != Shape::Whole;
-        if !changed && !self.moves.iter().any(|m| apart(m.0)) {
-            self.fields.truncate(start);
-            return None;
-        }
-        if !changed && !(0..results.len()).any(|i| apart(first + i)) {
-            return Some(Args::default());
-        }
-        Some(self.signature(f.arity(), first))
+        changed
     }
 
     /// Keep the shapes of the parameters and results.

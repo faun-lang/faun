@@ -990,6 +990,20 @@ impl<'a> Index<'a> {
         ))
     }
 
+    fn required_fields(
+        &mut self,
+        tree: &Tree,
+        fields: &[ast::TypeField],
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
+        let first = narrow(self.required.len());
+        for field in fields {
+            let ty = self.atom(tree, field.ty, vars)?;
+            self.required.push((field.name.text(self.source), ty));
+        }
+        Some(Type::Record(first, fields.len().try_into().ok()?))
+    }
+
     pub(super) fn types(
         &mut self,
         batch: &mut super::Batch<'a, '_>,
@@ -1010,14 +1024,7 @@ impl<'a> Index<'a> {
             self.signatures[start + i] = match tree[id] {
                 ast::Type::Record {
                     fields, open: true, ..
-                } if !returns => {
-                    let first = narrow(self.required.len());
-                    for field in &tree[fields] {
-                        let ty = self.atom(tree, field.ty, vars)?;
-                        self.required.push((field.name.text(self.source), ty));
-                    }
-                    Type::Record(first, tree[fields].len().try_into().ok()?)
-                }
+                } if !returns => self.required_fields(tree, &tree[fields], vars)?,
                 ref t if returns && ends(t) => Type::Never,
                 ast::Type::Function {
                     parameters,
