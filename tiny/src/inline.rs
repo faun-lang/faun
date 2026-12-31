@@ -337,12 +337,23 @@ impl Functions {
         } else {
             self.all.get(wide(entry.body))
         };
-        out.unpack(Source {
+        let nested = out.unpack(Source {
             f,
             id,
             signature,
             shapes: &self.shapes,
         });
+        // A field carried around the loop may itself be a fresh record.
+        // Only split block parameters now. The calling convention is fixed.
+        if nested && let Some(signature) = self.shapes.find(Body::of(&out.ssa), id, false) {
+            std::mem::swap(&mut out.ssa, &mut self.spare);
+            out.unpack(Source {
+                f: Body::of(&self.spare),
+                id,
+                signature,
+                shapes: &self.shapes,
+            });
+        }
     }
 }
 

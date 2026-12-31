@@ -973,6 +973,23 @@ main!(h) -> (
 }
 
 #[test]
+fn carry_the_fields_of_a_nested_record_around_a_loop() {
+    no_record_pointer(
+        "Pair = {x: Nat, y: Nat}
+State = {pair: Pair, total: Nat}
+step : (State, Nat) -> State
+step(s, i) -> (
+  pair = {x: s.pair.y, y: s.pair.x + i}
+  {pair, total: s.total + pair.y}
+)
+main!(h) -> (
+  s = List.range(h.args!().size()).fold({pair: {x: 1, y: 2}, total: 0}, step)
+  h.exit!(U8.wrap(s.total + s.pair.x))
+)",
+    );
+}
+
+#[test]
 fn return_fields_read_out_of_order() {
     let text = "State = {sum: Nat, items: List(Nat), step: Nat}
 walk : State -> State

@@ -918,7 +918,9 @@ that record is left out too.
 A block parameter, a function parameter and a call result all use the same list
 of field numbers and types. A loop that folds input lines into a record can
 carry just the fields and make the record on success, after checking for an
-input error.
+input error. If a jump around the loop now passes a fresh record as one of
+those fields, the compiler tries to take that record apart too. Only block
+parameters can change this time.
 
 As it writes a block with the new parameters, the compiler checks the jumps
 to it. If they all pass the same value for a parameter, the block can use

@@ -396,7 +396,9 @@ impl Shape {
 }
 
 impl Writer {
-    pub(super) fn unpack(&mut self, from: Source<'_>) {
+    /// Report whether splitting a loop exposed another fresh record.
+    pub(super) fn unpack(&mut self, from: Source<'_>) -> bool {
+        let mut nested = false;
         let (f, shapes) = (from.f, from.shapes);
         self.clear();
         self.names.clear();
@@ -421,7 +423,15 @@ impl Writer {
             self.passed = names;
             self.rewrite(from, &f.code[block.range()]);
             self.leave(from, block);
+            if let End::Jump(to, args) = self.ssa.blocks[i].end
+                && to.index() <= i
+                && f.blocks[to.index()].params().any(|p| shapes.split(p))
+                && self.ssa.args(args).iter().any(|&v| self.made(v).is_some())
+            {
+                nested = true;
+            }
         }
+        nested
     }
 
     /// Give a parameter the incoming name if every jump agrees. Loop
