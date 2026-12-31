@@ -597,15 +597,18 @@ impl Inst {
 /// The last instruction seen for each hash. Collisions can only cost
 /// a chance to reuse an expression.
 #[derive(Default)]
-pub(crate) struct Expressions(Vec<(Key, Val)>);
+pub(crate) struct Expressions {
+    slots: Vec<(Key, Val)>,
+    present: [u64; 4],
+}
 
 /// The operation, the representation of its result and its inputs.
 type Key = (u8, Repr, [u32; 2]);
 
 impl Expressions {
     pub(crate) fn clear(&mut self) {
-        self.0.clear();
-        self.0.resize(256, ((0, Repr::WORD, [0; 2]), Val::NONE));
+        self.present = [0; 4];
+        self.slots.resize(256, ((0, Repr::WORD, [0; 2]), Val::NONE));
     }
 
     /// An earlier value of this expression. The caller decides where
@@ -629,8 +632,12 @@ impl Expressions {
         let [a, b] = operands;
         let mixed = (a ^ b.rotate_left(16) ^ u32::from(kind) << 8).wrapping_mul(0x9e37_79b1);
         let slot = usize::from(mixed.to_le_bytes()[3]);
-        let (other, old) = std::mem::replace(&mut self.0[slot], (key, v));
-        (old != Val::NONE && other == key).then_some(old)
+        let word = &mut self.present[slot / 64];
+        let bit = 1 << (slot % 64);
+        let occupied = *word & bit != 0;
+        *word |= bit;
+        let (other, old) = std::mem::replace(&mut self.slots[slot], (key, v));
+        (occupied && old != Val::NONE && other == key).then_some(old)
     }
 }
 
