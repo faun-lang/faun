@@ -614,6 +614,11 @@ impl<'a> Projection<'_, 'a> {
     /// Keep the slot for each use, even when two uses name the same method.
     fn member_slots(&mut self, result: T, requirements: &[(Constraint<'a>, u32)]) -> Option<()> {
         let terms = &self.infer.terms;
+        // A scalar can wait for the body. A tuple needs its member layouts
+        // before the caller can pass it on.
+        let Term::Apply(Head::Tuple, fields) = terms.get(result) else {
+            return Some(());
+        };
         let given = self.variables.len();
         for &(c, _) in requirements {
             let Constraint::Member { owner, name, ty } = c else {
@@ -625,20 +630,15 @@ impl<'a> Projection<'_, 'a> {
             else {
                 continue;
             };
-            let Some((&output, args)) = terms.args(ty).split_last() else {
+            // With more arguments the receiver alone need not decide the result.
+            let &[receiver, output] = terms.args(ty) else {
                 continue;
             };
             let output = terms.find(output);
-            if terms.variable(output).is_none() || self.variables[..given].contains(&output) {
-                continue;
-            }
-            let returned = terms.find(result) == output
-                || matches!(terms.get(result),
-                Term::Apply(Head::Tuple, fields) if terms[fields].iter().any(|&t| terms.find(t) == output));
-            if !returned
-                || args
-                    .first()
-                    .is_none_or(|&t| terms.find(t) != terms.find(owner))
+            if terms.find(receiver) != terms.find(owner)
+                || terms.variable(output).is_none()
+                || self.variables[..given].contains(&output)
+                || !terms[fields].iter().any(|&t| terms.find(t) == output)
             {
                 continue;
             }
@@ -648,7 +648,6 @@ impl<'a> Projection<'_, 'a> {
             self.members.push(super::Member {
                 variable,
                 name: name.to_owned(),
-                arity: args.len(),
                 result: slot.try_into().ok()?,
             });
         }

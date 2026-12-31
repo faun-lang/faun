@@ -315,9 +315,11 @@ impl<'a> Front<'a, '_> {
         self.types.list(item)
     }
 
-    fn bounds(&self, id: usize) -> Option<&[&'a str]> {
+    /// Once a literal is tied to a slot, varying the result without its
+    /// specialization would give the literal and its use different widths.
+    fn own_result(&self, id: usize) -> bool {
         let (file, d) = self.definition(self.instances[id].def);
-        file.bounded(d)
+        file.bounds(d).is_some() || !file.numbers.is_empty() && d.needs_caller()
     }
 
     /// Recover the type arguments of a specialization for its body.
@@ -597,7 +599,7 @@ impl<'a> Front<'a, '_> {
                 let name = variable(*t);
                 name.is_some_and(|i| bindings.get(usize::from(i)).is_none_or(Option::is_none))
             };
-            let mut own = self.bounds(id).is_some();
+            let mut own = self.own_result(id);
             if undecided(&sig.result) {
                 self.loose = true;
                 own = true;

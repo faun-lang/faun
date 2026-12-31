@@ -124,7 +124,6 @@ pub(crate) struct Projected {
 pub(crate) struct Member {
     pub(crate) variable: usize,
     pub(crate) name: String,
-    pub(crate) arity: usize,
     pub(crate) result: u16,
 }
 

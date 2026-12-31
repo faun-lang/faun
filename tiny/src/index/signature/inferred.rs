@@ -21,16 +21,20 @@ fn note(sets: &mut Vec<(u32, u32)>, at: usize, set: u32) {
 
 impl Shape {
     fn variable(&self) -> bool {
+        self.has_slot(false)
+    }
+
+    fn has_slot(&self, holes: bool) -> bool {
         match self {
             Self::Variable(_) => true,
-            Self::Hole(_) => false,
+            Self::Hole(_) => holes,
             Self::Tuple(args) | Self::Function(args) | Self::Named(_, args) => {
-                args.iter().any(Self::variable)
+                args.iter().any(|t| t.has_slot(holes))
             }
-            Self::Record(fields) => fields.iter().any(|(_, t)| t.variable()),
+            Self::Record(fields) => fields.iter().any(|(_, t)| t.has_slot(holes)),
             Self::Tags(tags) => tags
                 .iter()
-                .any(|(_, fields)| fields.iter().any(Self::variable)),
+                .any(|(_, fields)| fields.iter().any(|t| t.has_slot(holes))),
         }
     }
 }
@@ -48,7 +52,7 @@ impl<'a> Index<'a> {
                 .map(|m| super::Bound {
                     variable: m.variable,
                     name: &m.name,
-                    arity: m.arity,
+                    arity: 1,
                     result: Some(Type::Variable(m.result, false)),
                 })
                 .collect();
@@ -103,7 +107,7 @@ impl<'a> Index<'a> {
         }
         mark(
             &mut d,
-            parts.iter().any(Shape::variable),
+            parts.iter().any(|t| t.has_slot(true)),
             &self.signatures[start..=start + arity],
         );
         d.signature = (start + 1).try_into().ok()?;
@@ -187,7 +191,7 @@ impl<'a> Index<'a> {
 
     fn shape_field(&mut self, shape: &'a Shape, place: (&'a str, u32)) -> Option<Ty> {
         let t = self.shape(shape)?;
-        (!shape.variable() && !matches!(shape, Shape::Hole(_))).then_some(())?;
+        (!shape.has_slot(true)).then_some(())?;
         if let Some(set) = self.shape_errors(shape, false) {
             self.fields.push(FieldErrors {
                 owner: 0,
@@ -227,7 +231,7 @@ impl<'a> Index<'a> {
                 .iter()
                 .map(|t| {
                     let ty = file.shape(t)?;
-                    (!t.variable() && !matches!(t, Shape::Hole(_))).then(|| file.field_type(ty))
+                    (!t.has_slot(true)).then(|| file.field_type(ty))
                 })
                 .collect()
         })

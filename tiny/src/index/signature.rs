@@ -356,11 +356,7 @@ impl<'a> Index<'a> {
         })
     }
 
-    /// The type variables of a signature with a `where` clause.
-    pub(crate) fn bounded(&self, d: Def) -> Option<&[&'a str]> {
-        Some(&self.bounds(d)?.names)
-    }
-
+    /// The requirements of an inferred or written signature.
     pub(crate) fn bounds(&self, d: Def) -> Option<&Bounds<'a>> {
         let i = self.bounded.binary_search_by_key(&d.signature, |b| b.0);
         Some(&self.bounded[i.ok()?].1)
