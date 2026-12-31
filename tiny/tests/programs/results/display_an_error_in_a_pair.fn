@@ -1,0 +1,5 @@
+Failure = [Bad(Nat)]
+read : Nat -> Result(Nat, Failure)
+read(0) -> Error(Bad(3))
+read(n) -> Ok(n)
+main!(host) -> host.run!(|_| "${(True, read(0))}")

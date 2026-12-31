@@ -394,6 +394,8 @@ pub(crate) struct Index<'a> {
     fallible: bool,
     /// Whether some signature has an error that isn't in such a set.
     pub(crate) error_values: bool,
+    /// Some error fields appear unused and have no storage yet.
+    pub(crate) erased_fields: bool,
     /// How many parts signatures leave out, as in `parse : Str -> _`.
     holes: usize,
     obligations: bool,
@@ -1768,9 +1770,10 @@ impl<'a> Index<'a> {
         let name = a.name.text(self.source);
         if let Some(set) = self.add_errors(tree, a.ty) {
             self.errors.push((name, set));
-            if self.prelude.needs_fields(name, &self.error_sets[wide(set)])
-                && let Some(ty) = self.union(tree, a.ty)
-            {
+            let tags = &self.error_sets[wide(set)];
+            if !self.prelude.needs_fields(name, tags) {
+                self.erased_fields |= tags.iter().any(|&(_, n)| n > 0);
+            } else if let Some(ty) = self.union(tree, a.ty) {
                 self.aliases.push((name, ty));
             }
             return Ok(());

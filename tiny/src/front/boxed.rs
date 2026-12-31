@@ -893,6 +893,11 @@ impl<'a> Front<'a, '_> {
         let named = self.named_errors().iter().chain(self.loose_errors());
         let all: Vec<_> = tags.chain(named.copied()).collect();
         let errors = self.outcomes_of(code);
+        // A tuple can hide the set of possible errors. Retry with all
+        // fields before assuming that every error here is just a name.
+        if errors.is_none() && self.files.iter().any(|f| f.erased_fields) {
+            return None;
+        }
         // Any error without fields can come from a call that takes a function.
         let mut errors = errors.unwrap_or_else(|| {
             let places = (0..).zip(&all).filter(|(_, e)| e.1 == 0);
