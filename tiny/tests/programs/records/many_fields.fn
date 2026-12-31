@@ -36,6 +36,11 @@ total(wide) -> (wide.f05 + wide.f26 + wide.f27 + wide.f28.size()).to_int() + wid
 part : Wide -> (Str, List(Str), Nat)
 part({f25, f28, f27, *}) -> (f25, f28.append("z"), f27 + 1)
 
+# Appends to lists in the record without a copy.
+fill : (Wide, Nat) -> Wide
+fill(wide, 0) -> wide
+fill(wide, n) -> fill({f03: wide.f03.append("${n}"), f28: wide.f28.append("${n * n}"), *wide}, n - 1)
+
 main!(host) -> (
   host.println!("${total(constant)} ${constant.f03} ${constant.f12}")
   small = List.range(3).map(make)
@@ -47,5 +52,9 @@ main!(host) -> (
   host.println!("${changed.f00} ${changed.f26} ${changed.f28} ${changed.f27}")
   host.println!("${shared.f00} ${shared.f26} ${shared.f28} ${total(shared)}")
   host.println!("${List.range(2000).map(|n| part(make(n))).map(|(a, b, c)| a.size() + b.size() + c).sum()}")
+  filled = fill(make(3), 40)
+  host.println!("${filled.f03.size()} ${filled.f28} ${filled.f00}")
+  refilled = fill(filled, 3)
+  host.println!("${filled.f03.size()} ${refilled.f03.size()} ${total(refilled)}")
   host.exit!(0)
 )

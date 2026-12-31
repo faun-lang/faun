@@ -158,9 +158,9 @@ impl Code {
         self.jump(None, end);
         if let Some(i) = field.filter(|&i| usize::from(i) < MASKED) {
             self.clear_field(base, i);
-        } else {
-            self.write_item(Loc::Num(0), from, 8);
         }
+        // The mask of a record with many fields still has the bit.
+        self.write_item(Loc::Num(0), from, 8);
         self.jump(Some(EQUAL ^ 1), shared);
         self.load(RETURNED, from, 8);
         self.compare_at(base, COUNT, 1, 4);
@@ -173,7 +173,7 @@ impl Code {
             let mask = self.homes.number(i64::try_from(mask).unwrap());
             let last = 8 * i32::try_from(fields).unwrap();
             self.write_item(mask, Self::memory_at(RESULT, last), 8);
-            ((WIDE | fields + 1) << 24, fields + 1)
+            ((WIDE | (fields + 1)) << 24, fields + 1)
         } else {
             ((RECORD | fields) << 24 | mask, fields)
         };
@@ -222,25 +222,31 @@ impl Code {
             self.call(Own::Release);
             self.copy(first, Loc::Reg(x.value));
             self.save(saved);
-            let release = self.position();
-            // Freeing an object uses the result register for its size.
-            if x.value != RESULT && (list || !STRESS) {
-                self.jump(None, end);
-                if list {
-                    self.free(x.value, release);
-                    self.jump(Some(EQUAL ^ 1), release);
-                    self.compare_at(x.value, COUNT, 1, 8);
-                } else {
-                    self.free_record(x.value);
-                    let children = self.unless_without(x.value, 0xff_ffff);
-                    self.patch(children, release);
-                }
-            }
+            self.free_childless(x.value, list, end);
             self.jump(Some(LESS), end);
             self.patch(wide(x.test), self.position());
         }
         dead.clear();
         self.dead = dead;
+    }
+
+    /// Free a value without children, or go on to the code that follows.
+    fn free_childless(&mut self, value: u8, list: bool, end: usize) {
+        let release = self.position();
+        // Freeing an object uses the result register for its size.
+        if value == RESULT || STRESS && !list {
+            return;
+        }
+        self.jump(None, end);
+        if list {
+            self.free(value, release);
+            self.jump(Some(EQUAL ^ 1), release);
+            self.compare_at(value, COUNT, 1, 8);
+        } else {
+            self.free_record(value);
+            let children = self.unless_without(value, 0xff_ffff);
+            self.patch(children, release);
+        }
     }
 
     /// Release a record that others refer to, but keep a reference to some fields.
