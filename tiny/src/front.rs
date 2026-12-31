@@ -934,20 +934,36 @@ impl<'a, 's> Front<'a, 's> {
         }
     }
 
-    /// Pass the end of a list back to the function as a position in it.
-    fn walk(&mut self, id: usize) {
-        let walker = self.instances.len();
-        let caller = self
-            .ssa
-            .walk(FunId::new(id), FunId::new(walker), &mut self.types);
-        if let Some(caller) = caller {
-            self.instances.push(Instance {
-                state: STARTED | READY,
-                ..self.instances[id]
-            });
-            self.emit(walker);
-            self.ssa = caller;
+    /// Pass the end of a list back to the function as a position in it, and the
+    /// start of its result as another list.
+    fn split(&mut self, id: usize) {
+        let next = |this: &Self| FunId::new(this.instances.len());
+        let mut callers = vec![];
+        let mut body = id;
+        let to = next(self);
+        if let Some(caller) = self.ssa.walk(FunId::new(id), to, &mut self.types) {
+            callers.push((body, caller));
+            body = self.copied(id);
         }
+        let to = next(self);
+        if let Some(caller) = self.ssa.collect(FunId::new(body), to, &mut self.types) {
+            callers.push((body, caller));
+            body = self.copied(id);
+        }
+        while let Some((id, caller)) = callers.pop() {
+            self.emit(body);
+            self.ssa = caller;
+            body = id;
+        }
+    }
+
+    /// Another function with the types of `id`.
+    fn copied(&mut self, id: usize) -> usize {
+        self.instances.push(Instance {
+            state: STARTED | READY,
+            ..self.instances[id]
+        });
+        self.instances.len() - 1
     }
 
     fn function(&mut self, id: usize) -> Option<()> {
@@ -981,8 +997,8 @@ impl<'a, 's> Front<'a, 's> {
         if !self.frame.pending && !self.ssa.ssa().constant {
             self.instances[id].state |= READY;
         }
-        if self.ssa.suffixes && self.emitter.is_some() {
-            self.walk(id);
+        if self.ssa.splits && self.emitter.is_some() {
+            self.split(id);
         }
         self.emit(id);
         self.locals.truncate(self.frame.base);

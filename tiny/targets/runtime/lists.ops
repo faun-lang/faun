@@ -288,6 +288,7 @@ fn concat(a, b, stride) {
     n = load(a);
     m = load(b);
     if !m { return a; }
+    if !n && load32(a - 8) != 1 { return hold(b); }
     list = a;
     if load32(a - 8) == 1 && slt((n + m) * stride + 23, load(a - 16)) {
         store(a, n + m);

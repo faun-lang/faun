@@ -126,7 +126,7 @@ impl Builder {
         if lists.is_empty() {
             return None;
         }
-        let caller = self.caller(walker, lists.len());
+        let caller = self.caller(walker, lists.len(), None);
         let values = self.ssa.repr.len();
         let mut views = vec![None; values];
         for &p in &lists {
@@ -152,15 +152,16 @@ impl Builder {
     }
 
     /// The type of a value, which the checker can still have to decide.
-    fn ty(&self, v: Val) -> Ty {
+    pub(super) fn ty(&self, v: Val) -> Ty {
         let repr = self.ssa.repr[v.index()];
         let open = self.open.iter().rev().find(|o| o.0 == v);
         open.filter(|_| repr == Repr::PENDING || numerals(repr.ty()))
             .map_or_else(|| repr.ty(), |o| o.1)
     }
 
-    /// A function that calls `walker` with its parameters and `count` zeros.
-    fn caller(&self, walker: FunId, count: usize) -> Self {
+    /// A function that calls `walker` with its parameters, `count` zeros and maybe
+    /// an empty list.
+    pub(super) fn caller(&self, walker: FunId, count: usize, list: Option<Ty>) -> Self {
         let mut caller = Self::default();
         caller.begin(false);
         let mut args: Vec<_> = self.ssa.blocks[0]
@@ -168,9 +169,11 @@ impl Builder {
             .map(|p| caller.value(self.ty(p)))
             .collect();
         caller.entry();
-        args.resize(args.len() + count, caller.int(0));
-        let last = self.ssa.blocks.last().map(|b| b.end);
-        let Some(End::Return(results)) = last else {
+        if count != 0 {
+            args.resize(args.len() + count, caller.int(0));
+        }
+        args.extend(list.map(|t| caller.literal([], t)));
+        let Some(&End::Return(results)) = self.ssa.blocks.last().map(|b| &b.end) else {
             unreachable!("a function returns from its last block")
         };
         let results = self.ssa.args(results).iter().map(|&v| self.ty(v));
@@ -188,7 +191,7 @@ impl Builder {
     /// Number the `count` values from `first` as parameters after `arity`, and
     /// the other values in the order of the code. The rest of the compiler can
     /// then tell from its number whether a value is from before a loop.
-    fn add_parameters(&mut self, arity: usize, first: usize, count: usize) {
+    pub(super) fn add_parameters(&mut self, arity: usize, first: usize, count: usize) {
         let ssa = &mut self.ssa;
         let mut order: Vec<usize> = (0..arity).chain(first..first + count).collect();
         ssa.blocks[0].params = 0..narrow(order.len());

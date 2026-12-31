@@ -1,0 +1,92 @@
+# run: 0, 1, 7, 100000
+# A recursive call whose result goes after the items that the function returns.
+
+double : List(Nat) -> List(Nat)
+double([]) -> []
+double([x, *rest]) -> [x * 2, *double(rest)]
+
+# Either order of the same items, and an arm that adds none.
+odd : List(Nat) -> List(Nat)
+odd([]) -> []
+odd([x, *rest]) -> if x % 2 == 1 then [x, *odd(rest)] else odd(rest)
+
+merge : (List(Nat), List(Nat)) -> List(Nat)
+merge([], right) -> right
+merge(left, []) -> left
+merge(left is [l, *ls], right is [r, *rs])
+  if l <= r then [l, *merge(ls, right)] else [r, *merge(left, rs)]
+
+# Several items, and a whole list, before the same call.
+spread : (List(Nat), List(Nat)) -> List(Nat)
+spread([], _) -> [0]
+spread([x, *rest], row) -> [x, x + 1, *row, x, *spread(rest, row)]
+
+# Items with references.
+names : List(Nat) -> List(Str)
+names([]) -> []
+names([x, *rest]) -> ["<${x}>", *names(rest)]
+
+rows : (Nat, List(Nat)) -> List(List(Nat))
+rows(0, row) -> [row]
+rows(n, row) -> [row, *rows(n - 1, row.append(n))]
+
+pairs : (List(Nat), Nat) -> List((Nat, Int, Bool))
+pairs([], _) -> []
+pairs([x, *rest], by) -> [(x * by, -3, x < 3), *pairs(rest, by)]
+
+# The first call can't be a jump, but the last one can.
+sorted : List(Nat) -> List(Nat)
+sorted([]) -> []
+sorted([x, *rest]) -> (
+  low = rest.keep_if(|y| y < x)
+  high = rest.keep_if(|y| x <= y)
+  [*sorted(low), x, *sorted(high)]
+)
+
+# The result is also read, so it has to be there first.
+counts : List(Nat) -> List(Nat)
+counts([]) -> []
+counts([_, *rest]) -> (
+  after = counts(rest)
+  [after.size() + 1, *after]
+)
+
+twice : List(Nat) -> List(Nat)
+twice([]) -> [1]
+twice([_, *rest]) -> (
+  after = twice(rest)
+  [*after, *after]
+)
+
+# Most of the list stays where it is.
+insert : (List(Nat), Nat) -> List(Nat)
+insert([], x) -> [x]
+insert(list is [y, *rest], x) -> if x <= y then [x, *list] else [y, *insert(rest, x)]
+
+floats : (Nat, F64) -> List(F64)
+floats(0, _) -> []
+floats(n, x) -> [x, *floats(n - 1, x * 0.5)]
+
+sum : List(Nat) -> Nat
+sum(list) -> list.fold(0, |t, x| (t * 31 + x) % 1000003)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = List.range(n).map(|i| i * 7919 % 1009)
+  small = xs.keep(12)
+  ordered = sorted(xs.keep(500))
+  kept = [2, 4, 6]
+  [
+    "${sum(double(xs))} ${sum(odd(xs))} ${double(small)} ${odd(small)}",
+    "${sum(ordered)} ${ordered.keep(5)}",
+    "${sum(merge(double(ordered), ordered))} ${merge([], [1, 2])} ${merge([3], [])}",
+    "${spread(small, [100, 200])} ${sum(spread(xs, []))}",
+    "${names(small)} ${names(xs).size()}",
+    "${rows(n.min(4), [9])}",
+    "${pairs(small, 2.pow(70))} ${pairs(small, 3)}",
+    "${counts(small)} ${twice(small).size()}",
+    "${insert(kept, 1)} ${insert(kept, 5)} ${insert(kept, 7)} ${kept}",
+    "${sum(xs.keep(300).fold([], insert))}",
+    "${floats(n.min(5), 3.0)}",
+  ].join("\n")
+))
