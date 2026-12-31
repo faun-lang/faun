@@ -25,6 +25,11 @@ pub trait Emitter {
     /// is the first.
     fn function(&mut self, id: FunId, function: &Ssa);
 
+    /// Whether functions may use vectors, such as [`Repr::DOUBLES`](crate::ssa::Repr::DOUBLES).
+    fn vectors(&self) -> bool {
+        false
+    }
+
     /// Returns the whole executable, once every function has arrived.
     fn finish(&mut self) -> &[u8];
 }
@@ -32,6 +37,10 @@ pub trait Emitter {
 impl Emitter for Box<dyn Emitter> {
     fn function(&mut self, id: FunId, function: &Ssa) {
         (**self).function(id, function);
+    }
+
+    fn vectors(&self) -> bool {
+        (**self).vectors()
     }
 
     fn finish(&mut self) -> &[u8] {

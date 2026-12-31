@@ -459,7 +459,7 @@ impl Code {
         self.copy(from, a);
     }
 
-    const fn double(loc: Loc, scratch: u8) -> u8 {
+    pub(super) const fn double(loc: Loc, scratch: u8) -> u8 {
         match loc {
             Loc::Double(x) => x,
             _ => scratch,

@@ -144,8 +144,20 @@ impl Code {
 
     /// `prefix` is 0x66 for ucomisd and movq and 0xf2 for arithmetic.
     pub(super) fn sse(&mut self, prefix: u8, opcode: u16, reg: u8, rm: Rm) {
+        if self.vectors {
+            // The older form would wait for the upper halves.
+            let [opcode, _] = opcode.to_le_bytes();
+            let other = if (0x51..=0x5f).contains(&opcode) {
+                reg
+            } else {
+                0
+            };
+            return self.avx(false, prefix, (1, opcode), reg, other, rm);
+        }
         self.encode(0x40, 0x0f00 | opcode, reg, rm);
-        self.put([prefix]);
+        if prefix != 0 {
+            self.put([prefix]);
+        }
     }
 
     // Emit the displacement and return the addressing mode for ModR/M.
@@ -169,7 +181,7 @@ impl Code {
     }
 
     /// The base, the index and the addressing mode, after any displacement.
-    fn addressing(&mut self, rm: Rm) -> (u8, u8, u8) {
+    pub(super) fn addressing(&mut self, rm: Rm) -> (u8, u8, u8) {
         match rm {
             Rm::Reg(r) => (r, 0, 0xc0),
             Rm::Mem(r, n) => (r, 0, self.displacement(r, n)),
@@ -374,8 +386,8 @@ impl Code {
             (Loc::Reg(r), _) => self.op(LOAD, r, self.rm(from)),
             (_, Loc::Reg(r)) if matches!(to, Loc::Slot(_)) => self.op(STORE, r, self.rm(to)),
             (Loc::Double(x), Loc::Reg(r)) => self.movq(0x6e, x, r),
-            (Loc::Double(x), Loc::Double(y)) => self.encode(0x40, 0x0f28, x, Rm::Reg(y)),
-            (Loc::Double(x), Loc::Num(0)) => self.encode(0x40, 0x0f57, x, Rm::Reg(x)),
+            (Loc::Double(x), Loc::Double(y)) => self.sse(0, 0x28, x, Rm::Reg(y)),
+            (Loc::Double(x), Loc::Num(0)) => self.sse(0, 0x57, x, Rm::Reg(x)),
             (Loc::Double(x), _) => self.sse(0xf2, LOAD_DOUBLE, x, self.rm(from)),
             (_, Loc::Double(x)) => self.sse(0xf2, STORE_DOUBLE, x, self.rm(to)),
             (_, Loc::Num(n)) => {

@@ -21,11 +21,12 @@ pub(super) const REGS: [u8; 24] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27,
 ];
 pub(super) type Mask = u64;
-type Memory = (u8, i32);
+pub(super) type Memory = (u8, i32);
 /// What the emitter writes and measures positions in.
 pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
+const VECTORS: bool = false;
 /// A shift reads how far to go from any register.
 const AMOUNT: u8 = 0;
 /// Without a frame, each call has to save the link register.
@@ -94,6 +95,8 @@ pub(super) struct Code {
     dead: Vec<Dead>,
     /// The operands that the next instruction to write has to give back.
     pub(crate) takes: u8,
+    /// Whether the current block has vectors.
+    pub(crate) vectors: bool,
     /// Whether the instruction after a division gives its other result.
     paired: bool,
     /// The function that the code comes from.

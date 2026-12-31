@@ -1,0 +1,50 @@
+# Loops over doubles, which can do four steps at once.
+
+# Enough items that adding them in another order gives another sum.
+items : Nat -> List(F64)
+items(n) -> List.range(n).map(|k| 1.0 / F64.round_of_nat(k * k % 7 + 1) - 0.3)
+
+dot : (List(F64), List(F64)) -> F64
+dot(xs, ys) -> List.range(xs.size()).fold(0.0, |sum, k| sum + xs.get(k).ok_or(0.0) * ys.get(k).ok_or(0.0))
+
+at : (List(F64), Nat) -> F64
+at(xs, i) -> xs.get(i).ok_or(100.0)
+
+# Each item with its neighbours, and with one `by` further on.
+smooth : (List(F64), Nat) -> List(F64)
+smooth(xs, by) -> List.range(xs.size()).map(|k|
+  if k >= 1 & k + 1 < xs.size() then at(xs, k - 1) + at(xs, k) / 2.0 + at(xs, k + 1) - at(xs, k + by)
+  else at(xs, k)
+)
+
+# The same index, as a word that wraps.
+wrapped : (List(F64), U64) -> List(F64)
+wrapped(xs, by) -> List.range(xs.size()).map(|k| 
+  xs.get((U64.wrap(k) + by).to_nat()).ok_or(7.0) * 2.0
+)
+
+# The position as a double.
+weigh : (List(F64), F64) -> F64
+weigh(xs, start) -> (
+  (sum, _) = xs.fold((0.0, start), |(sum, place), x| (sum + x / (place + 0.5), place + 1.0))
+  sum
+)
+
+main!(host) -> host.run!(|_| (
+  sums = [0, 1, 3, 4, 5, 8, 11].map(|n| (
+    xs = items(n)
+    ys = xs.map(|x| x * x - 1.0)
+    "${dot(xs, ys)} ${weigh(xs, 0.0)} ${weigh(ys, -3.0)} ${smooth(xs, 2)}"
+  ))
+  xs = items(9)
+  lists = [
+    smooth(xs, 100000000000000000000),
+    smooth(xs, 9223372036854775800),
+    wrapped(xs, 18446744073709551614),
+    wrapped(xs, 3),
+    xs.map2(xs.drop(1), |x, y| x - y),
+    xs.map(|x| -0.0 * x),
+    [xs.map(|_| -0.0).sum()],
+  ]
+  sums.concat(lists.map(|list| list.inspect())).join("\n")
+))
