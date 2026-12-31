@@ -414,17 +414,21 @@ impl Function {
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
     fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, sizes: &[sizes::Size]) -> bool {
-        if self.constant
-            || self.framed
-            // Even a record that costs nothing to run takes space to copy.
-            || f.code.len() > COPY_LIMIT
-            || f.counted()
-        {
+        if self.constant || self.framed || f.code.len() > COPY_LIMIT + LARGE {
+            return true;
+        }
+        let Some(exit) = f.after_search() else {
+            return true;
+        };
+        let [once, repeated] = self.sites;
+        // A search and the edits that use it can travel through one caller
+        // without duplicating either. Give each its own budget.
+        let single = once + repeated == 1 && exit != 0;
+        if f.code.len() > COPY_LIMIT && !single {
             return true;
         }
         let (size, chain) = self.cost(f, id);
         let called = fixed || self.recursive;
-        let [once, repeated] = self.sites;
         if self.recursive
             && !fixed
             && size <= LARGE
@@ -438,12 +442,15 @@ impl Function {
         }
         if size <= SMALL
             || self.recursive && !fixed && once + repeated == 1 && f.code.len() <= SMALL
+            || !called && single && chain && size <= COPY_LIMIT
             || size <= LARGE
                 && !called
                 && (once == 0
                     || once + repeated == 1
                     || f.straight_line(repeated)
-                    || size * wide(once + repeated) <= COPY_LIMIT && f.ends_in_search()
+                    || size * wide(once + repeated) <= COPY_LIMIT
+                        && exit != 0
+                        && f.reads_after(exit)
                     || size * wide(once + repeated) <= LARGE
                         && chain
                         && !f.code.iter().any(|i| matches!(i.1, Inst::Call(..))))
@@ -1081,18 +1088,36 @@ struct Calls<'a> {
 }
 
 impl Body<'_> {
-    fn counted(self) -> bool {
-        self.blocks.iter().enumerate().any(|(i, b)| {
-            matches!(b.end, End::Jump(to, _) if to.index() <= i
-                && matches!(self.blocks[to.index()].end, End::Branch(..)))
-        })
+    /// The end of the last search, or zero if there is none.
+    /// Keep counted loops in their own functions.
+    fn after_search(self) -> Option<usize> {
+        let mut exit = 0;
+        for (i, b) in self.blocks.iter().enumerate() {
+            if let End::Jump(to, _) = b.end
+                && to.index() <= i
+            {
+                if matches!(self.blocks[to.index()].end, End::Branch(..)) {
+                    return None;
+                }
+                exit = b.range().end;
+            }
+        }
+        Some(exit)
     }
 
-    fn ends_in_search(self) -> bool {
-        let [.., step, _] = self.blocks else {
-            return false;
-        };
-        matches!(step.end, End::Jump(to, _) if to.index() + 2 < self.blocks.len())
+    /// A search may read the item it found before returning it.
+    fn reads_after(self, exit: usize) -> bool {
+        self.code[exit..].iter().all(|i| {
+            matches!(
+                i.1,
+                Inst::Num(_)
+                    | Inst::Binary(..)
+                    | Inst::Field(..)
+                    | Inst::Literal(..)
+                    | Inst::Length(..)
+                    | Inst::Read(..)
+            )
+        })
     }
 
     /// All paths reach a test of a joined value. Copying the arguments
