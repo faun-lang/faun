@@ -1,3 +1,4 @@
+# count: 0, 1
 # The offset can carry into the high bits or wrap the entire word.
 high : (U64, U64) -> U64
 high(x, base) -> (x + base) >> 60
