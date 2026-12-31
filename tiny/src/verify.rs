@@ -1404,6 +1404,14 @@ main!(h) -> (
     }
 }
 
+fn replaces(program: &Program) -> bool {
+    program
+        .functions
+        .values()
+        .flat_map(|f| &f.code)
+        .any(|(_, op)| matches!(op, Inst::Replace(..)))
+}
+
 #[test]
 fn bound_items_from_every_write() {
     for (last, small) in [
@@ -1431,6 +1439,29 @@ main!(h) -> (
             .find(|i| matches!(i.1, Inst::Read(..)))
             .unwrap();
         assert_eq!(main.ranges[x.index()].small(), small);
+        assert_eq!(replaces(&program), !small);
+    }
+}
+
+#[test]
+fn values_bounded_by_their_index_need_no_release() {
+    for (test, small) in [("x <= i", true), ("i >= x", true), ("x > i", false)] {
+        let text = format!(
+            "write : (List(Nat), Nat) -> List(Nat)
+write(xs, i) -> (
+  x = xs.get(i).ok_or(0) + 1
+  if {test} then xs.set(i, x) else xs
+)
+main!(host) -> (
+  n = host.args!().size()
+  ys = write(List.range(n), n - 1)
+  host.exit!(U8.wrap(ys.get(0).ok_or(0)))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        program.function(main).unwrap();
+        assert_eq!(replaces(&program), !small);
     }
 }
 

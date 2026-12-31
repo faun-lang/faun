@@ -795,6 +795,11 @@ different numbers, the parameter can still have an upper bound.
 When every caller passes an index below eight, inlining a getter on a
 list of eight items removes its bounds check.
 
+In `if x <= i then xs.set(i, x) else xs`, the store runs only when `i`
+is an index in the list. So a natural `x` fits in a word too. The same
+solver joins writes to all lists of naturals, including writes through
+aliases. If every item fits inline, replacing one needs no release.
+
 When copying a call to `half(n) -> n >> 1`, the inliner may already have
 replaced `n` with 32. It then emits 16. A comparison of known numbers can
 also tell it which arm to take. It looks up each operand by its distance

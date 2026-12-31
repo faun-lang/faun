@@ -20,6 +20,14 @@ pub(super) enum Size {
 use Size::{AtMost, Bits, Header, Known, Open, Unknown};
 
 impl Size {
+    fn literal(n: i64) -> Self {
+        if (0..crate::check::SMALL).contains(&n) {
+            Bits(64 - n.leading_zeros())
+        } else {
+            Unknown
+        }
+    }
+
     const fn bits(self) -> u32 {
         match self {
             Known(n) | AtMost(n) => 32 - n.leading_zeros(),
@@ -293,16 +301,20 @@ impl Lengths {
         let target = self.items();
         let slot = &mut self.sizes[target.index()];
         let x = match inst {
+            Inst::Replace(_, index, x, _) if t == NATS => {
+                self.rewrites.push((code + at, target));
+                if f.repr[x.index()] == Repr::NAT && at_most_index(f, at, index, x) {
+                    slot.join(Bits(Range::INDEX.bits()));
+                    return;
+                }
+                x
+            }
             Inst::Store(_, _, x, _) | Inst::Replace(_, _, x, _) => x,
             Inst::Host(Host::SetWord, args) => f.args(args)[2],
             Inst::Host(Host::RepeatWord, args) => f.args(args)[0],
             Inst::Literal(start, end) => {
                 for &n in &f.literals[wide(start)..wide(end)] {
-                    slot.join(if (0..crate::check::SMALL).contains(&n) {
-                        Bits(64 - n.leading_zeros())
-                    } else {
-                        Unknown
-                    });
+                    slot.join(Size::literal(n));
                 }
                 return;
             }
@@ -356,6 +368,30 @@ impl Lengths {
         }
         self.blocks(f, base);
     }
+}
+
+/// A store runs only if its index fits. In `if x <= i then xs.set(i, x)`,
+/// `x` must therefore fit too. Follow the chain of single-entry arms.
+fn at_most_index(f: Body<'_>, at: usize, index: Val, x: Val) -> bool {
+    if x == index {
+        return true;
+    }
+    let mut block = f.blocks.partition_point(|b| b.range().end <= at);
+    while block != 0 {
+        let Some((op, a, b, yes, no)) = f.blocks[block - 1].test(f.code) else {
+            break;
+        };
+        if yes.index() != block || yes == no {
+            break;
+        }
+        if matches!(op, Bin::Le | Bin::Lt | Bin::Eq) && (a, b) == (x, index)
+            || matches!(op, Bin::Ge | Bin::Gt | Bin::Eq) && (a, b) == (index, x)
+        {
+            return true;
+        }
+        block -= 1;
+    }
+    false
 }
 
 // Each item of the result already belonged to a list or comes from an
@@ -426,8 +462,8 @@ impl Functions {
                 let op = &mut self.all.all.code[i].1;
                 match (*op, lengths.sizes[source.index()]) {
                     (Inst::Length(_), Known(n)) => *op = Inst::Num(i64::from(n)),
-                    (Inst::Replace(list, index, x, field), Bits(_)) => {
-                        *op = Inst::Store(list, index, x, field)
+                    (Inst::Replace(to, at, x, field), Bits(_)) => {
+                        *op = Inst::Store(to, at, x, field);
                     }
                     _ => {}
                 }
