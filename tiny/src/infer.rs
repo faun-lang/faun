@@ -993,7 +993,9 @@ impl<'a> Infer<'a> {
         self.body.constraints = std::mem::take(&mut self.defs[def].unsettled);
         self.solve();
         self.settle_defaults();
-        self.default(self.defs[def].scheme.ty);
+        let ty = self.defs[def].scheme.ty;
+        self.default(ty);
+        self.finish_errors(ty);
         let Def {
             literals, empties, ..
         } = &self.defs[def];
@@ -1005,6 +1007,38 @@ impl<'a> Infer<'a> {
             self.defs[def].failed = true;
         }
         self.defs[def].unsettled = std::mem::take(&mut self.body.constraints);
+    }
+
+    /// Solving a method can leave a fresh tail on the errors of the result.
+    /// It can vary by call only if an argument or a requirement supplies it.
+    fn finish_errors(&mut self, ty: T) {
+        if !self.body.constraints.is_empty() {
+            return;
+        }
+        let Some((&result, parameters)) = self.terms.args(ty).split_last() else {
+            return;
+        };
+        let Term::Apply(Head::Named(id), parts) = self.terms.get(result) else {
+            return;
+        };
+        if self.types[wide(id)].name == standard::ty::RESULT
+            && let &[_, error] = &self.terms[parts]
+            && let Term::Tags(_, mut rest, _) = self.terms.get(error)
+        {
+            while let Term::Tags(_, more, _) = self.terms.get(rest) {
+                rest = more;
+            }
+            let rest = self.terms.find(rest);
+            if let Some((GENERIC, kind)) = self.terms.variable(rest) {
+                let mut shared = false;
+                for &t in parameters {
+                    self.terms.variables(t, &mut |v, _, _| shared |= v == rest);
+                }
+                if !shared {
+                    self.terms.set(rest, Term::Variable(0, kind));
+                }
+            }
+        }
     }
 
     fn agree(&mut self, def: usize) {

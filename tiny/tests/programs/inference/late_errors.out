@@ -1,0 +1,8 @@
+> 0 arguments
+Error(Stopped) Error(Below(-1))
+> 1 arguments
+Error(Below(-1)) Ok(2)
+> 2 arguments
+Ok(2) Ok(3)
+> 3 arguments
+Ok(3) Error(TooFar(4))

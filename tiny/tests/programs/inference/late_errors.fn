@@ -1,0 +1,12 @@
+# count: 0, 1, 2, 3
+read(xs, i) -> (
+  if i == 0 return Error(Stopped)
+  if i == 1 return Error(Below(-Int.of_nat(i)))
+  xs.get(i).set_error(TooFar(i))
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() - 1
+  xs = List.range(4)
+  "${read(xs, n)} ${read(xs, n + 1)}"
+))
