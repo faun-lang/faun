@@ -175,6 +175,9 @@ impl Lengths {
             Inst::Field(r, i) if ty == Repr::NAT => {
                 Source::Value(self.field(f.repr[r.index()], wide(i)))
             }
+            Inst::Read(r, _, i) if ty == Repr::NAT && f.repr[r.index()].packed() => {
+                Source::Value(self.field(f.repr[r.index()], usize::from(i)))
+            }
             Inst::Length(x) => Source::Value(x + base),
             Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
                 if ty == Repr::NAT && f.repr[x.index()].ty() == NATS =>
@@ -231,6 +234,23 @@ impl Lengths {
         }
     }
 
+    fn write_packed(&mut self, f: Body<'_>, base: usize, list: Repr, inst: Inst) {
+        match inst {
+            Inst::Store(_, _, x, i) | Inst::Replace(_, _, x, i) => {
+                let target = self.field(list, usize::from(i));
+                self.natural(target, x + base, f.repr[x.index()]);
+            }
+            Inst::Literal(a, b) if a == b => {}
+            Inst::Host(host, _) if copies(host) => {}
+            _ => {
+                for i in 0..list.stride() / 8 {
+                    let target = self.field(list, usize::from(i));
+                    self.sizes[target.index()] = Unknown;
+                }
+            }
+        }
+    }
+
     fn write(&mut self, f: Body<'_>, base: usize, v: Val, inst: Inst) {
         let list = match inst {
             Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
@@ -246,7 +266,11 @@ impl Lengths {
             Inst::Literal(..) | Inst::Host(..) => v,
             _ => return,
         };
-        let t = f.repr[list.index()].ty();
+        let list = f.repr[list.index()];
+        if list.packed() {
+            return self.write_packed(f, base, list, inst);
+        }
+        let t = list.ty();
         if !matches!(payload(t).unwrap_or(t), NATS | NUMS) {
             return;
         }

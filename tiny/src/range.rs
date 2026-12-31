@@ -268,6 +268,13 @@ fn computed(
         {
             stored.items?
         }
+        Inst::Read(x, _, i)
+            if natural && f.repr[x.index()].packed() && all[x.index()] == Range::ANY =>
+        {
+            (*stored
+                .fields
+                .get(stored.slot(f.repr[x.index()], usize::from(i)))?)?
+        }
         Inst::Field(x, i) if natural && all[x.index()] == Range::ANY => {
             (*stored.fields.get(stored.slot(f.repr[x.index()], wide(i)))?)?
         }

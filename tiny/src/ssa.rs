@@ -181,6 +181,10 @@ impl Repr {
         if self.number() { self.owned() } else { self }
     }
 
+    pub(crate) fn packed(self) -> bool {
+        (PACKED..=END_PACKED).contains(&self.ty())
+    }
+
     /// How many bytes an item takes in this list.
     #[must_use]
     pub fn stride(self) -> u8 {

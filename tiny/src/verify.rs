@@ -1435,6 +1435,38 @@ main!(h) -> (
 }
 
 #[test]
+fn a_replacement_can_widen_one_packed_field() {
+    for (last, small) in [
+        ("7", true),
+        ("2305843009213693952", false),
+        ("U64.wrap(18446744073709551615).to_nat()", false),
+    ] {
+        let text = format!(
+            "Cell = {{key: Nat, value: Nat}}
+items : Nat -> List(Cell)
+items(n) -> (
+  xs = List.repeat({{key: 1, value: 2}}, n)
+  ys = xs.update(0, |x| {{value: {last}, *x}})
+  if n > 1 then ys else xs
+)
+main!(h) -> (
+  xs = items(h.args!().size())
+  h.exit!(U8.wrap(xs.fold(0, |sum, cell| sum + cell.key + cell.value)))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let reads: Vec<_> = main
+            .code
+            .iter()
+            .filter(|(_, inst)| matches!(inst, Inst::Read(..)))
+            .map(|(v, _)| main.ranges[v.index()].small())
+            .collect();
+        assert_eq!(reads, [true, small]);
+    }
+}
+
+#[test]
 fn bounds_of_fields_in_a_constant_list() {
     for (last, small) in [(4, true), (1_u64 << 61, false)] {
         let text = format!(
