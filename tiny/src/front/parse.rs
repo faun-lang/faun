@@ -1441,19 +1441,22 @@ impl<'a> Front<'a, '_> {
         Some(value)
     }
 
+    /// The result inferred for a call just after its opening parenthesis.
+    fn result_hint(&self, def: DefId, receiver: Option<Value>) -> Option<Def> {
+        let caller = self.frame.file;
+        if receiver.is_some() || caller.empties.is_empty() || !self.varied_result(def) {
+            return None;
+        }
+        let name = self.frame.tokens[self.frame.at.checked_sub(2)?];
+        caller.empties.get(&name.start).copied()
+    }
+
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
         if receiver.is_none() && self.eat(CallParen).is_none() {
             return self.builder(def, next);
         }
         let (file, d) = self.definition(def);
-        let caller = self.frame.file;
-        let result = if receiver.is_none() && !caller.empties.is_empty() && self.varied_result(def)
-        {
-            let start = self.frame.tokens[self.frame.at - 2].start;
-            caller.empties.get(&start).copied()
-        } else {
-            None
-        };
+        let result = self.result_hint(def, receiver);
         let arity = d.arity();
         (arity > 0).then_some(())?;
         let mut local = [Arg::Data(INT); 4];
