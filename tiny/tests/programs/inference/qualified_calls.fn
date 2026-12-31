@@ -1,0 +1,12 @@
+Source : [Source].(
+  empty : Source -> List(a)
+  empty(_) -> []
+)
+
+pair(x) -> (x.empty(), Source.empty(x))
+mapped(xs) -> (List.map(xs, |_| 1), xs.map(|_| True))
+
+main!(host) -> host.run!(|_| (
+  (a, b) = pair(Source)
+  "${a.append(2)} ${b.append(True)} ${mapped([0])}"
+))

@@ -63,7 +63,7 @@ through_match(n) -> (
 )
 
 through_size(n, xs) -> (
-  _ = n + xs.size()
+  _ = n + List.size(xs)
   if n.times(True, |x| x) then n.times(14, |x| x) else 0
 )
 

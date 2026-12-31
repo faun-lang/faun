@@ -172,7 +172,16 @@ impl Front<'_, '_> {
         };
         self.eat(CallParen)?;
         if tag == ty::LIST {
-            return self.list(op, next);
+            if matches!(op, Op::Range | Op::Repeat) {
+                return self.list(op, next);
+            }
+            // List.map(xs, f) and xs.map(f) enter the same traversal.
+            let xs = self.expr(next)?;
+            self.types.item(xs.1)?;
+            if entry.arity > 1 {
+                self.eat(Comma)?;
+            }
+            return self.sequence_call(xs, op, next);
         }
         self.conversion(op, tag, next)
     }
