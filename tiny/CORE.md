@@ -1056,6 +1056,21 @@ variant may not have the field.
 A function keeps its signature if another in the same cycle calls it and came first.
 The node of a tree stays a record, because another node usually stores it.
 
+### Filling a field later
+
+In `merge(...) -> Link(x, ls.merge(right))` the recursive result only goes into
+a field of the new record. The compiler [makes the record first](src/inline/holes.rs),
+with that field empty, and passes the address of the field to a second version
+of `merge`. The call then comes last, so it becomes a jump. A long list no longer
+needs a stack frame for each item, and a node can go in the storage that the
+matched node just gave back.
+
+Each arm can fill a different field. An arm that returns the recursive result
+as it is passes on the address that it got. In `(Link(x, first), second)`, the
+second result goes straight to the caller. A call whose result is also used
+elsewhere keeps its place. In `Node(right.mirror(), x, left.mirror())` only the
+last call can move.
+
 ### Releasing storage
 
 A list points at its length and a record at its pointer bitmap. The word
