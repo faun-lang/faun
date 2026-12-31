@@ -2305,12 +2305,12 @@ impl<'a> Index<'a> {
 
     /// A local can be updated only by reading it. The field in
     /// `r.x` and the label in `{x: y}` do not read a local named `x`.
-    pub(crate) fn reads(&self, tokens: &[Token], name: &str) -> bool {
-        tokens.iter().enumerate().any(|(i, t)| {
-            matches!(t.kind, Ident | EffectIdent)
-                && t.text(self.source) == name
+    pub(crate) fn reads(&self, tokens: &[Token]) -> impl Iterator<Item = &'a str> {
+        tokens.iter().enumerate().filter_map(|(i, t)| {
+            (matches!(t.kind, Ident | EffectIdent)
                 && (i == 0 || tokens[i - 1].kind != Dot)
-                && tokens.get(i + 1).is_none_or(|t| t.kind != Colon)
+                && tokens.get(i + 1).is_none_or(|t| t.kind != Colon))
+            .then(|| t.text(self.source))
         })
     }
 

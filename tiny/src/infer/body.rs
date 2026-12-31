@@ -489,7 +489,7 @@ impl<'a> Infer<'a> {
         let span = self.body.tree[value].span;
         let start = file.tokens.partition_point(|t| t.start < span.start);
         let end = file.tokens.partition_point(|t| t.start < span.end);
-        file.reads(&file.tokens[start..end], name)
+        file.reads(&file.tokens[start..end]).any(|n| n == name)
     }
 
     fn binding(&mut self, pattern: PatternId, value: ExprId) {

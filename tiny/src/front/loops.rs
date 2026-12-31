@@ -218,6 +218,16 @@ impl<'a> Front<'a, '_> {
         {
             return self.sequence_call(v, op, next);
         }
+        self.other_list_method(v, name, entry, next)
+    }
+
+    fn other_list_method(
+        &mut self,
+        v: Value,
+        name: &str,
+        entry: &'static crate::standard::Entry,
+        next: u16,
+    ) -> Option<Value> {
         if name == "prepend" && self.types.empty(v.1) {
             // The new item decides the type of the list.
             let x = self.item_value(v.1, next)?;

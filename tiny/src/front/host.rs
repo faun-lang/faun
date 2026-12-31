@@ -43,16 +43,7 @@ impl Front<'_, '_> {
     fn debug_locals(&mut self, mut line: Val, tokens: &[faun_syntax::lex::Token]) -> Option<Val> {
         let mut names = Vec::new();
         let mut any = self.ssa.bind(Inst::Num(0), BOOL);
-        for (i, t) in tokens.iter().enumerate() {
-            if t.kind != Ident
-                || i > 0 && tokens[i - 1].kind == Dot
-                || tokens
-                    .get(i + 1)
-                    .is_some_and(|n| n.kind == faun_syntax::lex::Kind::Colon)
-            {
-                continue;
-            }
-            let name = t.text(self.frame.file.source);
+        for name in self.frame.file.reads(tokens) {
             let Some((Arg::Data(ty), v)) = self.binding(name) else {
                 continue;
             };

@@ -46,9 +46,8 @@ fn bound(tokens: &[Token]) -> Option<usize> {
     let mut i = 0;
     loop {
         i += match tokens.get(i)?.kind {
-            Ident | Wild => 1,
             TypeIdent if tokens.get(i + 1)?.kind == CallParen => closing(&tokens[i + 1..])? + 2,
-            TypeIdent => 1,
+            Ident | Wild | TypeIdent => 1,
             LBrace | LBracket | LParen => closing(&tokens[i..])? + 1,
             _ => return Some(0),
         };
@@ -286,16 +285,21 @@ impl Front<'_, '_> {
                 self.pattern(value)?;
             }
             self.eat(Eq)?;
+            self.frame.at = start;
+            self.check_updates(old, read)?;
             self.frame.at = end;
-            for &(name, _, _) in &self.locals[old..] {
-                if self.locals[self.frame.outer..old]
-                    .iter()
-                    .any(|p| p.0 == name)
-                    && !self.frame.file.reads(read, name)
-                {
-                    self.frame.at = start;
-                    return self.types.fail(format!("duplicate binding {name}"));
-                }
+        }
+        Some(())
+    }
+
+    fn check_updates(&mut self, old: usize, read: &[Token]) -> Option<()> {
+        for &(name, _, _) in &self.locals[old..] {
+            if self.locals[self.frame.outer..old]
+                .iter()
+                .any(|p| p.0 == name)
+                && !self.frame.file.reads(read).any(|n| n == name)
+            {
+                return self.types.fail(format!("duplicate binding {name}"));
             }
         }
         Some(())
