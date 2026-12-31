@@ -169,8 +169,8 @@ struct Scoped<'a> {
     /// The types and signatures in the file.
     tree: &'a Tree,
     types: FxHashMap<&'a str, Named>,
-    /// The type that each constructor makes, and its name there.
-    constructors: FxHashMap<&'a str, (u32, &'a str)>,
+    /// The type and original name of each constructor. Two owners need a qualifier.
+    constructors: FxHashMap<&'a str, Option<(u32, &'a str)>>,
     bounds: FxHashMap<&'a str, ast::ConstraintAliasDecl>,
     names: FxHashMap<&'a str, Known<'a>>,
     /// The aliases for sets of tags.
@@ -180,6 +180,13 @@ struct Scoped<'a> {
 }
 
 impl<'a> Scoped<'a> {
+    fn constructor(&mut self, local: &'a str, maker: (u32, &'a str)) {
+        let entry = self.constructors.entry(local).or_insert(Some(maker));
+        if *entry != Some(maker) {
+            *entry = None;
+        }
+    }
+
     fn new(file: &'a File<'a>) -> Self {
         Self {
             file,
@@ -506,7 +513,7 @@ impl<'a> Infer<'a> {
         for (ty, data) in declared {
             self.define(ty, tree, source, data);
             for c in &self.types[wide(ty)].constructors {
-                self.files[id].constructors.insert(c.0, (ty, c.0));
+                self.files[id].constructor(c.0, (ty, c.0));
             }
             self.define_all(id, Some(ty), tree[data.methods].iter().copied());
         }
@@ -527,7 +534,12 @@ impl<'a> Infer<'a> {
             let theirs = &self.files[from];
             let ty = theirs.types.get(name).copied();
             let def = theirs.names.get(name).copied();
-            let maker = theirs.constructors.get(name).map(|&m| (local, m));
+            let maker = theirs
+                .constructors
+                .get(name)
+                .copied()
+                .flatten()
+                .map(|m| (local, m));
             let mut makers: Vec<_> = maker.into_iter().collect();
             if item.constructors
                 && let Some(Named::Type(ty)) = ty
@@ -538,7 +550,9 @@ impl<'a> Infer<'a> {
             let ours = &mut self.files[id];
             ours.types.extend(ty.map(|t| (local, t)));
             ours.names.extend(def.map(|d| (local, d)));
-            ours.constructors.extend(makers);
+            for (name, maker) in makers {
+                ours.constructor(name, maker);
+            }
         }
         for &(module, item) in &file.library {
             let [name, local] = [item.exported, item.local].map(|n| n.text(source));
@@ -555,7 +569,9 @@ impl<'a> Infer<'a> {
             let all = self.declared(owner).constructors.iter();
             let all = all.filter(|c| c.0 == name || item.constructors);
             let all: Vec<_> = all.map(|c| (c.0, (owner, c.0))).collect();
-            self.files[id].constructors.extend(all);
+            for (name, maker) in all {
+                self.files[id].constructor(name, maker);
+            }
         }
     }
 

@@ -1029,6 +1029,11 @@ impl<'a> Front<'a, '_> {
         let Some(found) = all.next() else {
             return self.set_constructor(name, wanted);
         };
+        if (found.ty == ERRORS || file.sets.contains(&found.ty))
+            && file.methods.iter().any(|m| m.name == name)
+        {
+            return self.types.fail(format!("{name} is a type"));
+        }
         if let Some(wanted) = template
             && let Some(c) = self.constructor_in_set(name, found.ty, wanted)
         {
@@ -1055,16 +1060,28 @@ impl<'a> Front<'a, '_> {
         let declared = |c: &&Constructor<'_>| {
             c.ty != ERRORS && self.home(c.ty).is_some_and(|h| !h.sets.contains(&c.ty))
         };
-        if !file.in_library() && all.iter().any(declared) {
-            // The name of a type's constructor is never one of a set as well.
-            all.retain(|c| c.ty != ERRORS);
+        let at = self.frame.at - 1;
+        let owner = file.methods.iter().find(|m| m.body.contains(&at));
+        if !file.in_library() {
+            // A method uses its own constructor. Outside the type, a shared
+            // constructor name needs a qualifier even with a known result.
+            let mut named = all.iter().copied().filter(declared);
+            if let Some(methods) = owner
+                && let Some(c) = named.clone().find(|c| c.ty == methods.ty)
+            {
+                return Some(c);
+            }
+            if let Some(c) = named.next() {
+                if named.any(|other| other.ty != c.ty) {
+                    return self.types.fail(format!("{name} is in more than one type"));
+                }
+                return Some(c);
+            }
         }
         for c in all.iter_mut().filter(|c| c.ty == ERRORS) {
             *c = self.shared_error(name, self.place_errors())?;
         }
         let wanted = self.decided_type(wanted);
-        let at = self.frame.at;
-        let owner = file.methods.iter().find(|m| m.body.contains(&at));
         let written = self.written_place();
         let wanted_type = self.types.template(wanted);
         for t in [written, Some(wanted_type), owner.map(|m| m.ty)] {

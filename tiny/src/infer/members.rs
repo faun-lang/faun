@@ -148,9 +148,19 @@ impl<'a> Infer<'a> {
             let known = owner.filter(own);
             let file = &self.files[self.body.file];
             let known = known.map(|id| (id, name));
-            let made = known.or_else(|| file.constructors.get(name).copied());
-            match made {
-                Some(made) => made,
+            match known
+                .map(Some)
+                .or_else(|| file.constructors.get(name).copied())
+            {
+                Some(Some(made)) => made,
+                Some(None) => {
+                    self.fail(format!("{name} is in more than one type"));
+                    return None;
+                }
+                None if matches!(file.types.get(name), Some(Named::Type(_))) => {
+                    self.fail(format!("{name} is a type"));
+                    return None;
+                }
                 None => (self.global_constructor(name)?, name),
             }
         };

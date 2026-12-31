@@ -24,3 +24,21 @@ main!(h) -> h.exit!(0)
 # file: ops.fn
 export {step}
 step(x) -> x
+
+# error: Again is in more than one type at main.fn:3:14
+Left : [Again(Nat), Done]
+Right : [Again(Nat), Stop]
+orphan(n) -> Again(n)
+main!(h) -> h.exit!(0)
+
+# error: Again is in more than one type at main.fn:4:19
+Left : [Again(Nat), Done]
+Right : [Again(Nat), Stop]
+render : Nat -> Right
+render(n) -> Again(n)
+main!(h) -> h.exit!(0)
+
+# error: Shape is a type at main.fn:2:14
+Shape : [Circle(Nat), Square(Nat)]
+create(_) -> Shape
+main!(h) -> h.exit!(0)
