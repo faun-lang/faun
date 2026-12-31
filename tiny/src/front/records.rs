@@ -6,7 +6,7 @@ use crate::{
         scalar,
     },
     index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
-    ssa::{Val, narrow, wide},
+    ssa::{REGISTER_ARGUMENTS, Val, narrow, wide},
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
@@ -483,7 +483,7 @@ impl<'a> Front<'a, '_> {
         }
         let start = self.inputs.len();
         for (&slot, &(_, t)) in slots.iter().zip(fields) {
-            if let Some(n) = self.types.width(t) {
+            if let Some(n) = self.types.inner(t) {
                 for (i, &(_, t)) in (0..n).zip(self.fields(t)?) {
                     let x = self.ssa.field(slot, i.into(), t);
                     self.inputs.push(x);
@@ -504,9 +504,9 @@ impl<'a> Front<'a, '_> {
             return Some(self.ssa.field(v, i, ty));
         }
         let before = fields[..i].iter();
-        let words = before.map(|f| self.types.width(f.1).map_or(1, usize::from));
+        let words = before.map(|f| self.types.inner(f.1).map_or(1, usize::from));
         let first = words.sum();
-        if self.types.width(ty).is_none() {
+        if self.types.inner(ty).is_none() {
             return Some(self.ssa.field(v, first, ty));
         }
         let start = self.inputs.len();
@@ -517,11 +517,22 @@ impl<'a> Front<'a, '_> {
         Some(self.ssa.record(self.inputs.drain(start..), ty))
     }
 
-    pub(super) fn flat_record(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
+    /// The type of each word of a declared record that holds no pointers.
+    pub(super) fn flat_record(&self, t: Ty) -> Option<impl Iterator<Item = Ty> + use<'a>> {
         matches!(t, RECORD..=END_RECORD).then_some(())?;
         let fields = self.fields(t)?;
-        let plain = |&(name, ty): &(&str, Ty)| !name.is_empty() && scalar(ty);
-        (!fields.is_empty() && fields.iter().all(plain)).then_some(fields)
+        let plain = |f: &[(&str, Ty)]| f.iter().all(|&(name, ty)| !name.is_empty() && scalar(ty));
+        let parts = if self.types.nested(t) {
+            let part = |f: &'a (&'a str, Ty)| match self.types.inner(f.1) {
+                Some(_) => self.fields(f.1),
+                None => Some(std::slice::from_ref(f)),
+            };
+            fields.iter().map(part).collect::<Option<Vec<_>>>()?
+        } else {
+            vec![fields]
+        };
+        let flat = !fields.is_empty() && parts.iter().all(|f| plain(f));
+        flat.then(|| parts.into_iter().flatten().map(|f| f.1))
     }
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
@@ -573,14 +584,20 @@ impl<'a> Front<'a, '_> {
     /// larger record takes too long to rebuild for a call that needs a pointer.
     pub(super) fn pack_records(&mut self) {
         let n = wide(self.files[self.sources - 1].end().1 - RECORD);
-        let width = |i| {
-            let fields = self.flat_record(RECORD + narrow(i))?;
-            u8::try_from(fields.len()).ok().filter(|&n| n <= 6)
+        let width = |f: &Self, i| {
+            let words = f.flat_record(RECORD + narrow(i))?;
+            u8::try_from(words.count())
+                .ok()
+                .filter(|&n| usize::from(n) <= REGISTER_ARGUMENTS)
         };
-        let widths = (0..n).map(|i| width(i).unwrap_or(0));
-        if widths.clone().any(|n| n != 0) {
-            self.types.widths = widths.collect();
+        let widths = |f: &Self| (0..n).map(|i| width(f, i).unwrap_or(0)).collect::<Vec<_>>();
+        let all = widths(self);
+        if all.iter().any(|&n| n != 0) {
+            self.types.widths = all;
             self.types.nested = (0..n).map(|i| self.embeds(RECORD + narrow(i))).collect();
+            if self.types.nested.contains(&true) {
+                self.types.widths = widths(self);
+            }
         }
     }
 
