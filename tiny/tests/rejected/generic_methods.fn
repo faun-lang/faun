@@ -1,0 +1,30 @@
+# error: cannot mix Bool and integer at main.fn:8:35
+Source : [Source].(
+  empty : Source -> List(a)
+  empty(_) -> []
+)
+pair(x) -> (x.empty(), x.empty())
+main!(host) -> host.run!(|_| (
+  (a, b) = pair(Source)
+  "${a.append(2)} ${b.append(True)}"
+))
+
+# error: the calls to `map` need different types at main.fn:1:1
+mapped(xs) -> (xs.map(|_| 1), xs.map(|_| True))
+main!(h) -> h.exit!(0)
+
+# error: the calls to `map` need different types at main.fn:1:1
+pair(x) -> (x.get().map(|_| 1), x.get().map(|_| True))
+main!(h) -> h.exit!(0)
+
+# error: the calls to `foo` need different types at main.fn:1:1
+f(x) -> if True then x.foo(1) else g(x)
+g(x) -> if True then x.foo(True) else f(x)
+main!(h) -> h.exit!(0)
+
+# error: the calls to `times` need different types at main.fn:1:1
+through_size(n, xs) -> (
+  _ = n + xs.size()
+  if n.times(True, |x| x) then n.times(14, |x| x) else 0
+)
+main!(h) -> h.run!(|_| "${through_size(1, [True])}")

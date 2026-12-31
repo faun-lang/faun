@@ -1131,7 +1131,7 @@ fn reject_an_import_without_names() {
 }
 
 #[test]
-fn a_method_has_a_result_slot_for_each_use() {
+fn a_generic_receiver_has_one_result_slot_per_method() {
     use crate::index::Type;
     let source = include_str!("../tests/programs/inference/method_receivers.fn");
     let package = load("x86_64-linux", "test.fn", source).unwrap();
@@ -1158,9 +1158,9 @@ fn a_method_has_a_result_slot_for_each_use() {
         panic!("expected a pair")
     };
     let (_, items) = sig.applied(start, 2);
-    assert!(items[0] != items[1]);
+    assert!(items[0] == items[1]);
     let bounds = file.bounds(*pair).unwrap();
-    assert_eq!(bounds.members.len(), 2);
+    assert_eq!(bounds.members.len(), 1);
     for bound in &bounds.members {
         assert_eq!(bound.variable, usize::from(*receiver));
         assert_eq!(bound.name, "empty");

@@ -1617,19 +1617,20 @@ A parameter can turn out to be a callback. Storing it in a data structure or
 returning it restricts it to a value, even if a later call decides its type.
 
 In `pair(x) -> (x.empty(), x.empty())`, the type of `x` must supply
-`empty`. The index keeps a slot for the receiver and one for each
-result. Each use of `empty` links its result to the same receiver. The
-[same function](tests/programs/inference/method_receivers.fn)
-returns two numbers for `Count` and two strings for `Label`. The type
-[`Source`](tests/programs/inference/method_results.fn) supplies
-`empty : Source -> List(a)`. Each call gets a fresh `a`,
-so one list can contain numbers and the other booleans. The two calls
-still have to use the same implementation of `empty`.
+`empty`. If the receiver is still a variable when the checker finishes
+the definition, it unifies the types of all calls of that method on that
+type. The [function](tests/programs/inference/method_receivers.fn) has
+type `a -> (b, b) where a.empty : a -> b`. It returns two numbers for
+`Count` and two strings for `Label`. Mutually recursive functions share
+their requirements until the checker has read the whole group.
 
-Likewise, in `(xs.map(|_| 1), xs.map(|_| True))`, a list has one item
-type but each call of `map` can choose a different result type. Inference
-can drop a repeated requirement if the types already agree, or if the
-arguments agree and nothing else uses the variable for the result.
+When the receiver is known, each call gets its own copy of the method's
+type. The type [`Source`](tests/programs/inference/method_results.fn)
+supplies `empty : Source -> List(a)`. One call can return a list of numbers
+and the other a list of booleans. The receiver can become known even
+after the first call. Writing [`Source.empty(x)`](tests/programs/inference/qualified_calls.fn)
+anywhere in the body tells the checker that `x` is a `Source`.
+Likewise, `List.map(xs, f)` says that `xs` is a list.
 
 Each `*` in a signature stands for a separate set of fields or tags chosen by
 the caller. Inside the body, the sets are distinct and cannot acquire fields

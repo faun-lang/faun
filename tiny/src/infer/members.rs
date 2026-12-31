@@ -445,8 +445,8 @@ impl<'a> Infer<'a> {
         }
     }
 
-    fn bound(&self, owner: T, name: &str) -> Option<T> {
-        self.body.bounds.iter().find_map(|b| match *b {
+    pub(super) fn bound(&self, bounds: &[Constraint<'a>], owner: T, name: &str) -> Option<T> {
+        bounds.iter().find_map(|b| match *b {
             Constraint::Member {
                 owner: other,
                 name: n,
@@ -483,7 +483,7 @@ impl<'a> Infer<'a> {
                 same.or_else(|| self.type_member(id, name))
             }
             Term::Apply(Head::Rigid(_), _) => {
-                let Some(ty) = self.bound(owner, name) else {
+                let Some(ty) = self.bound(&self.body.bounds, owner, name) else {
                     self.fail("the operation needs a constraint on the type variable");
                     return true;
                 };
@@ -621,17 +621,8 @@ impl<'a> Infer<'a> {
             if !parameters.iter().any(|&(_, t)| self.terms.same(t, owner)) {
                 self.fail("a bound needs a variable from the signature");
             }
-            for &other in &bounds[..i] {
-                if let Constraint::Member {
-                    owner: t,
-                    name: n,
-                    ty: u,
-                } = other
-                    && name == n
-                    && self.terms.same(owner, t)
-                {
-                    self.equate(ty, u);
-                }
+            if let Some(other) = self.bound(&bounds[..i], owner, name) {
+                self.equate(ty, other);
             }
         }
     }

@@ -847,8 +847,9 @@ impl<'a> Infer<'a> {
         });
         let group = self.waiting.split_off(first.unwrap_or(0));
         let all = group.iter().flat_map(|&d| self.defs[d].unsettled.iter());
-        let all: Vec<_> = all.map(|c| c.0).collect();
-        let all: Rc<[_]> = self.distinct(&all, &group, level).into();
+        let mut all: Vec<_> = all.map(|c| c.0).collect();
+        self.merge_methods(&mut all, level, def);
+        let all: Rc<[_]> = all.into();
         let failed = group.iter().any(|&d| self.defs[d].failed);
         for &d in &group {
             self.defs[d].group = group[0];
@@ -895,67 +896,41 @@ impl<'a> Infer<'a> {
         self.terms.generalize(result, level, true);
     }
 
-    /// A chain of functions that each call the previous one twice can ask
-    /// for the same method exponentially many times.
-    fn distinct(&self, all: &[Constraint<'a>], group: &[usize], level: u32) -> Vec<Constraint<'a>> {
-        let uses = OnceCell::new();
-        let private = |result| {
-            let Some((at, terms::Kind::Value)) = self.terms.variable(result) else {
-                return false;
-            };
-            let counts = uses.get_or_init(|| {
-                let mut counts = FxHashMap::<T, usize>::default();
-                let signatures = group.iter().map(|&d| self.defs[d].scheme.ty);
-                for t in all.iter().flat_map(|c| c.types()).chain(signatures) {
-                    self.terms
-                        .variables(t, &mut |v, _, _| *counts.entry(v).or_default() += 1);
+    /// A known receiver supplies a fresh instance of its method at each call.
+    /// For a receiver we generalize, the signature has one bound per method.
+    /// Merging its arguments or results can identify more receivers.
+    fn merge_methods(&mut self, all: &mut Vec<Constraint<'a>>, level: u32, def: usize) {
+        loop {
+            let mut kept = 0;
+            for i in 0..all.len() {
+                let c = all[i];
+                if let Constraint::Member { owner, name, ty } = c
+                    && let Some((at, kind)) = self.terms.variable(owner)
+                    && at >= level
+                    && !kind.numeric()
+                    && let Some(other) = self.bound(&all[..kept], owner, name)
+                {
+                    if self.terms.unify(ty, other).is_none() {
+                        let at = self.definition_span(def);
+                        self.conflict.get_or_insert_with(|| {
+                            (
+                                self.body.file,
+                                at,
+                                format!("the calls to `{name}` need different types"),
+                            )
+                        });
+                        return;
+                    }
+                    continue;
                 }
-                counts
-            });
-            at >= level && counts.get(&self.terms.find(result)) == Some(&1)
-        };
-        let mut new = Vec::new();
-        for &c in all {
-            if !new.iter().any(|&other| self.repeats(c, other, &private)) {
-                new.push(c);
+                all[kept] = c;
+                kept += 1;
             }
+            if kept == all.len() {
+                break;
+            }
+            all.truncate(kept);
         }
-        new
-    }
-
-    fn repeats(&self, a: Constraint<'a>, b: Constraint<'a>, private: &impl Fn(T) -> bool) -> bool {
-        let (
-            Constraint::Member { owner, name, ty },
-            Constraint::Member {
-                owner: of,
-                name: other,
-                ty: with,
-            },
-        ) = (a, b)
-        else {
-            return false;
-        };
-        if name != other || !self.terms.same(owner, of) {
-            return false;
-        }
-        if self.terms.same(ty, with) {
-            return true;
-        }
-        // Two calls to x.empty() can return different lists. Only forget
-        // a result if nothing else uses its type.
-        let (Term::Apply(Head::Function, xs), Term::Apply(Head::Function, ys)) =
-            (self.terms.get(ty), self.terms.get(with))
-        else {
-            return false;
-        };
-        let (Some((&result, xs)), Some((_, ys))) =
-            (self.terms[xs].split_last(), self.terms[ys].split_last())
-        else {
-            return false;
-        };
-        xs.len() == ys.len()
-            && xs.iter().zip(ys).all(|(&x, &y)| self.terms.same(x, y))
-            && private(result)
     }
 
     /// Read the callers that decide the types of what is read, and finish them all.
@@ -998,17 +973,21 @@ impl<'a> Infer<'a> {
         self.solve();
     }
 
+    fn definition_span(&self, def: usize) -> ast::Span {
+        let (index, i) = self.indexed(def);
+        let token = index.tokens[index.functions()[i].start()];
+        ast::Span {
+            start: token.start,
+            end: token.end,
+        }
+    }
+
     /// Give a definition the types that all its callers agree on. They are finished.
     fn finish(&mut self, def: usize) {
         let file = self.defs[def].file;
         let Scoped { source, tree, .. } = self.files[file];
         self.body = Body::new(self.defs[def].owner, file, source, tree);
-        let (index, i) = self.indexed(def);
-        let token = index.tokens[index.functions()[i].start()];
-        self.body.at = ast::Span {
-            start: token.start,
-            end: token.end,
-        };
+        self.body.at = self.definition_span(def);
         self.agree(def);
         self.body.constraints = std::mem::take(&mut self.defs[def].unsettled);
         self.solve();
@@ -1159,7 +1138,7 @@ impl<'a> Infer<'a> {
         if def.signature.is_some() && !def.value {
             return projection.result(ty);
         }
-        projection.whole(ty, def.name.ends_with('!'), &def.unsettled)
+        projection.whole(ty, def.name.ends_with('!'), &def.scheme.constraints)
     }
 
     /// Export each scheme and, when requested, the types of its literals.

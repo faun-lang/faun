@@ -589,7 +589,7 @@ impl<'a> Projection<'_, 'a> {
         &mut self,
         t: T,
         effect: bool,
-        requirements: &[(Constraint<'a>, u32)],
+        requirements: &[Constraint<'a>],
     ) -> Option<Vec<Shape>> {
         let Term::Apply(Head::Function, types) = self.infer.terms.get(t) else {
             self.decided = true;
@@ -611,8 +611,7 @@ impl<'a> Projection<'_, 'a> {
     }
 
     /// A method can decide a result slot when its receiver becomes known.
-    /// Keep the slot for each use, even when two uses name the same method.
-    fn member_slots(&mut self, result: T, requirements: &[(Constraint<'a>, u32)]) -> Option<()> {
+    fn member_slots(&mut self, result: T, requirements: &[Constraint<'a>]) -> Option<()> {
         let terms = &self.infer.terms;
         // A scalar can wait for the body. A tuple needs its member layouts
         // before the caller can pass it on.
@@ -620,7 +619,7 @@ impl<'a> Projection<'_, 'a> {
             return Some(());
         };
         let given = self.variables.len();
-        for &(c, _) in requirements {
+        for &c in requirements {
             let Constraint::Member { owner, name, ty } = c else {
                 continue;
             };
