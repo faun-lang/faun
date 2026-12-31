@@ -323,13 +323,18 @@ impl<'a> Infer<'a> {
     pub(super) fn solve(&mut self) {
         loop {
             let waiting = std::mem::take(&mut self.body.constraints);
-            let before = waiting.len();
+            let mut progress = false;
             for (constraint, origin) in waiting {
                 self.origin = origin;
-                self.require(constraint);
+                if self.settle(constraint) {
+                    // Resolving one method can introduce another requirement.
+                    progress = true;
+                } else {
+                    self.body.constraints.push((constraint, origin));
+                }
             }
             self.origin = u32::MAX;
-            if self.body.constraints.len() == before {
+            if !progress {
                 return;
             }
         }
@@ -528,6 +533,7 @@ impl<'a> Infer<'a> {
                     .map(|t| self.terms.copy(t, 1, &mut bindings))
                     .collect();
                 self.derived_fields(scheme.ty, name, fields, ty.constructors.len() > 1);
+                self.solve();
                 if let Some((at, message)) = self.body.error.take() {
                     return Err((file, at, message));
                 }
