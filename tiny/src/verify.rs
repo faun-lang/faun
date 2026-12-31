@@ -1616,3 +1616,24 @@ main!(h) -> h.exit!(U8.wrap(rows(List.range(h.args!().size()), 3)))";
     assert_eq!(reads, [1]);
     assert_eq!(guards, 2);
 }
+
+#[test]
+fn consecutive_list_updates_share_the_first_private_copy() {
+    let text = "update : (List(U32), Nat, Nat, U32) -> List(U32)
+update(xs, i, j, x) -> (
+  y = xs.get(i).ok_or(0) * x + 1
+  xs.set(i, y).set(j, y * 3 + x)
+)
+main!(host) -> (
+  n = U32.wrap(host.args!().size())
+  xs = update([1, 2, 3, 4], 0, 2, n)
+  ys = update(xs, 1, 3, n + 1)
+  host.exit!(U8.wrap(ys.get(3).ok_or(0)))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let operations = code(main);
+    assert!(!operations.iter().any(|i| matches!(i, Inst::Call(..))));
+    assert!(operations.iter().any(|i| matches!(i, Inst::Move(_))));
+}

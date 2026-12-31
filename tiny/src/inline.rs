@@ -113,6 +113,18 @@ impl<'a> Body<'a> {
         ssa.literals.extend_from_slice(self.literals);
     }
 
+    /// Copying a straight-line list update into a chain of them lets
+    /// all the updates after the first use the same private list.
+    fn updates(&self) -> bool {
+        self.blocks
+            .iter()
+            .all(|b| !matches!(b.end, End::Branch(..)))
+            && self
+                .code
+                .iter()
+                .any(|c| matches!(c.1, Inst::Host(Host::Private, _)))
+    }
+
     fn arity(&self) -> usize {
         self.blocks[0].params.len()
     }
@@ -413,7 +425,9 @@ impl Function {
             .sum::<usize>()
             + f.blocks.len();
         let [once, repeated] = self.sites;
-        if size <= SMALL || size <= LARGE && !called && (once == 0 || once + repeated == 1) {
+        if size <= SMALL
+            || size <= LARGE && !called && (once == 0 || once + repeated == 1 || f.updates())
+        {
             self.state = State::Inline;
             return called;
         }
