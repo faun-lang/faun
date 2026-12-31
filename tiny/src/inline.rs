@@ -1015,6 +1015,9 @@ impl Writer {
         if op == Bin::Shr && self.number(b).is_some_and(|n| i64::from(self.bits(a)) <= n) {
             return Some(0);
         }
+        if op == Bin::To {
+            return self.number(a);
+        }
         // A bounded offset may leave all high bits of a base unchanged.
         if op == Bin::Shr
             && let Some(shift @ 1..64) = self.number(b)

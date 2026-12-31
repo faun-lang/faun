@@ -1,0 +1,8 @@
+# A word can use all 64 bits, which few reciprocals are exact for.
+row : U64 -> Str
+row(r) -> "${r % 201} ${r % 12} ${r % 26} ${r % 8} ${r % 100000} ${r % 256} ${r / 7} ${r % 7} ${r / 12} ${r / 3}"
+
+main!(host) -> host.run!(|{args}| (
+  r = U64.wrap(args.size() + 5) * 0x9e3779b97f4a7c15
+  List.range(40).map(|k| row(r * U64.wrap(k))).join("\n")
+))
