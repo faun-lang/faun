@@ -1,0 +1,6 @@
+# error: duplicate binding x at main.fn:3:16
+f : (a, a) -> a where a.add : (a, a) -> a
+f(x, y) -> (
+  [y].fold(x, |x, n| x + n)
+)
+main!(h) -> h.exit!(0)

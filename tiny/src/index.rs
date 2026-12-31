@@ -2284,6 +2284,17 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
+    /// A local can be updated only by reading it. The field in
+    /// `r.x` and the label in `{x: y}` do not read a local named `x`.
+    pub(crate) fn reads(&self, tokens: &[Token], name: &str) -> bool {
+        tokens.iter().enumerate().any(|(i, t)| {
+            matches!(t.kind, Ident | EffectIdent)
+                && t.text(self.source) == name
+                && (i == 0 || tokens[i - 1].kind != Dot)
+                && tokens.get(i + 1).is_none_or(|t| t.kind != Colon)
+        })
+    }
+
     pub(super) fn check_clause(&self, tree: &ast::Tree, clause: &Clause) -> Result<(), Diagnostic> {
         for id in tree.branches(clause.results).flat_map(ast::Branch::exprs) {
             self.check_body(tree, id)?;

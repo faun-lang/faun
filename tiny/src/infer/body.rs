@@ -20,6 +20,8 @@ pub(super) struct Body<'a> {
     pub(super) locals: Vec<(&'a str, T)>,
     /// Earlier locals belong to a different block and cannot be rebound.
     outer: usize,
+    /// While reading a binding pattern, the locals and expression before it.
+    update: Option<(usize, ExprId)>,
     /// What `return` and `?` leave with.
     pub(super) result: T,
     /// Whether a signature gives the result, so that a value can have fewer tags.
@@ -57,6 +59,7 @@ impl<'a> Body<'a> {
             level: 1,
             locals: Vec::new(),
             outer: 0,
+            update: None,
             result: Terms::CLOSED,
             signed: false,
             names: Vec::new(),
@@ -165,7 +168,7 @@ impl<'a> Infer<'a> {
             Pattern::Wild(_) => self.body.any.push(t),
             Pattern::Bind(name) => {
                 self.body.any.push(t);
-                self.body.locals.push((name.text(source), t));
+                self.bind(name.text(source), t);
             }
             Pattern::Constructor {
                 qualifier,
@@ -219,7 +222,7 @@ impl<'a> Infer<'a> {
                 self.equate(t, other);
             }
             Pattern::As { name, pattern, .. } => {
-                self.body.locals.push((name.text(source), t));
+                self.bind(name.text(source), t);
                 self.pattern(pattern, t);
             }
             Pattern::Or { alternatives, .. } => self.alternatives(alternatives, t),
@@ -241,9 +244,6 @@ impl<'a> Infer<'a> {
             self.pattern(id, t);
             let mut bound = self.body.locals.split_off(start);
             bound.sort_unstable_by_key(|b| b.0);
-            if let Some(duplicate) = bound.windows(2).find(|w| w[0].0 == w[1].0) {
-                self.fail(format!("duplicate binding {}", duplicate[0].0));
-            }
             if i == 0 {
                 first = bound;
                 continue;
@@ -469,18 +469,38 @@ impl<'a> Infer<'a> {
         ty.file.is_none() && ty.name == ty::RESULT
     }
 
+    fn bind(&mut self, name: &'a str, t: T) {
+        if let Some(old) = self.body.locals.iter().rposition(|p| p.0 == name)
+            && !self.updates(old, name)
+        {
+            self.fail(format!("duplicate binding {name}"));
+        }
+        self.body.locals.push((name, t));
+    }
+
+    fn updates(&self, old: usize, name: &str) -> bool {
+        let Some((start, value)) = self.body.update else {
+            return false;
+        };
+        if old < self.body.outer || old >= start {
+            return false;
+        }
+        let file = self.files[self.body.file].file.index;
+        let span = self.body.tree[value].span;
+        let start = file.tokens.partition_point(|t| t.start < span.start);
+        let end = file.tokens.partition_point(|t| t.start < span.end);
+        file.reads(&file.tokens[start..end], name)
+    }
+
     fn binding(&mut self, pattern: PatternId, value: ExprId) {
         let locals = self.body.locals.len();
         let outer = std::mem::replace(&mut self.body.outer, locals);
         let t = self.stored(value);
         self.body.outer = outer;
         self.body.locals.truncate(locals);
+        self.body.update = Some((locals, value));
         self.pattern(pattern, t);
-        let (old, new) = self.body.locals.split_at(locals);
-        if let Some((name, _)) = new.iter().find(|n| old[..outer].iter().any(|o| o.0 == n.0)) {
-            self.body.at = self.body.tree[pattern].span();
-            self.fail(format!("duplicate binding {name}"));
-        }
+        self.body.update = None;
     }
 
     /// Read every line but the last, and return that one if it is a value.

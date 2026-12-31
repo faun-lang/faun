@@ -1,0 +1,8 @@
+# error: duplicate binding n at main.fn:4:3
+f : (Nat, Nat) -> Nat
+f(x, y) -> (
+  n = x
+  n = {n: y}.n
+  n + x
+)
+main!(h) -> h.exit!(0)

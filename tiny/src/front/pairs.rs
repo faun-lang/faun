@@ -278,6 +278,7 @@ impl Front<'_, '_> {
                 self.discard_call(first, value.0);
             }
             let end = self.frame.at;
+            let old = self.locals.len();
             self.frame.at = start;
             if width > 1 {
                 value = self.resolve_argument(value)?;
@@ -287,6 +288,16 @@ impl Front<'_, '_> {
             }
             self.eat(Eq)?;
             self.frame.at = end;
+            for &(name, _, _) in &self.locals[old..] {
+                if self.locals[self.frame.outer..old]
+                    .iter()
+                    .any(|p| p.0 == name)
+                    && !self.frame.file.reads(read, name)
+                {
+                    self.frame.at = start;
+                    return self.types.fail(format!("duplicate binding {name}"));
+                }
+            }
         }
         Some(())
     }
