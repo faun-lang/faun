@@ -484,6 +484,26 @@ flag(i) -> i == 0"#,
 }
 
 #[test]
+fn fold_the_word_offset_of_a_packed_item() {
+    let text = "Point = {x: Nat, y: Nat}
+at : (List(Point), Nat) -> Point
+at(xs, i) -> xs.get(i).ok_or({x: 1, y: 2})
+
+main!(h) -> (
+  n = h.args!().size()
+  xs = [{x: n, y: n + 1}]
+  h.exit!(U8.wrap(at(xs, 0).y))
+)";
+    let program = build("main.fn", text).unwrap();
+    let ops = code(&program.functions[&0]);
+    assert!(ops.iter().any(|op| matches!(op, Inst::Read(_, _, 1))));
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, Inst::Binary(Bin::Mul, ..)))
+    );
+}
+
+#[test]
 fn projected_record_needs_no_pointer() {
     no_record_pointer(include_str!("../tests/programs/records/projected_fold.fn"));
     no_record_pointer(include_str!("../tests/programs/records/rotate_fields.fn"));

@@ -808,7 +808,7 @@ impl Writer {
             Bin::Ge => a >= b,
             Bin::Gt => a > b,
             Bin::Le => a <= b,
-            _ if ty.exact() || ty == Repr::WORD => {
+            _ if ty.exact() || matches!(ty, Repr::WORD | Repr::NUMERAL) => {
                 return op.fold(a, b).filter(|&n| n >= 0).map_or(inst, Inst::Num);
             }
             _ => return inst,
