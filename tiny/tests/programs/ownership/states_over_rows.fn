@@ -1,0 +1,39 @@
+# `map_with_state` can write each item to the list that it reads. The step or
+# the caller may still need the original.
+Point = {x: Nat, y: Nat}
+
+# Each row takes the number of rows before it, and its own list can grow in place.
+number_rows : List(List(Nat)) -> (Nat, List(List(Nat)))
+number_rows(rows) -> rows.map_with_state(0, |n, row| (n + 1, row.append(n)))
+
+# The step reads later rows from the original list.
+with_next : List(List(Nat)) -> List(List(Nat))
+with_next(rows) -> (
+  (_, joined) = rows.map_with_state(1, |i, row|
+    (i + 1, row.concat(rows.get(i).ok_or([])))
+  )
+  joined
+)
+
+# Only `y` changes, and the state reads the old one.
+shift : List(Point) -> (Nat, List(Point))
+shift(points) -> points.map_with_state(0, |last, p| (p.y, {y: last, *p}))
+
+# The items change type, so they need a list of their own.
+sizes : List(List(Nat)) -> (Nat, List(Nat))
+sizes(rows) -> rows.map_with_state(0, |n, row| (n + row.size(), row.size()))
+
+# A row that becomes the state is still in the list.
+rotate : List(List(Nat)) -> (List(Nat), List(List(Nat)))
+rotate(rows) -> rows.map_with_state([], |last, row| (row, last))
+
+main!(host) -> (
+  rows = List.range(4).map(|i| List.range(i))
+  points = List.range(3).map(|i| {x: i, y: 10 * i})
+  host.println!("${number_rows(rows)} ${rows}")
+  host.println!("${with_next(rows)}")
+  host.println!("${shift(points)} ${points}")
+  host.println!("${sizes(rows)} ${rotate(rows)}")
+  host.println!("${number_rows([])}")
+  host.exit!(0)
+)

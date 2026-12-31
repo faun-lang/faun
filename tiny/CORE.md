@@ -1133,8 +1133,8 @@ allocation only where something asks for its address, such as a call that can't
 take its fields. Larger records keep a pointer, because rebuilding them for each
 call takes longer than following it.
 
-An `update` or a whole-list `map` that preserves the item type can make
-the list private once. Each step takes its item with `MoveItem` and fills
+An `update`, or a `map` or `map_with_state` over a whole list that preserves
+the item type, can make the list private once. Each step takes its item with `MoveItem` and fills
 the same slot before anyone can read it again. This lets
 `rows.update(i, .append(x))` grow a private row in place. For flat records,
 the loop reads the fields and stores only the ones that change. A callback
