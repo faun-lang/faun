@@ -6,7 +6,7 @@ main!(host) -> host.run!(|{args}| (
   "${e}"
 ))
 
-# error: this type has no equals method at main.fn:3:25
+# error: the type has no member equals at main.fn:3:15
 Point : {x: Nat}
 same : (Point, a) -> Bool
 same(p, _) -> p.equals(p)

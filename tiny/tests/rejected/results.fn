@@ -13,7 +13,7 @@ f : Nat -> Result(Nat, [Late(Nat), Early])
 f(n) -> if n > 1 then Error(Late(n)) else Ok(n)
 main!(h) -> h.exit!(f(h.args!().size()) is (Ok(_) then 0  Error(Late(_)) then 1))
 
-# error: the signature has no such error at main.fn:4:21
+# error: the types `[Late(Nat)]` and `[Late(Nat), Early]` don't match at main.fn:4:12
 f : Nat -> Result(Nat, [Late(Nat), Early])
 f(n) -> if n > 1 then Error(Late(n)) else Error(Early)
 g : Nat -> Result(Nat, [Late(Nat)])
@@ -51,12 +51,12 @@ main!(h) -> (
   h.exit!(0)
 )
 
-# error: the signature has no such error at main.fn:2:49
+# error: the types `[Late]` and `[Malformed]` don't match at main.fn:2:45
 f : Nat -> Result(Nat, [Late])
 f(n) -> if n > 5 then Error(Malformed) else Ok(n)
 main!(h) -> h.exit!(if f(h.args!().size()) is Ok(_) then 1 else 0)
 
-# error: the signature has no such error at main.fn:4:18
+# error: the types `[Early]` and `[Late, Early]` don't match at main.fn:4:12
 f : Nat -> Result(Nat, [Late, Early])
 f(n) -> if n > 1 then Error(Late) else Ok(n)
 g : Nat -> Result(Nat, [Early])
@@ -79,7 +79,7 @@ g([Error(Early), *_]) -> 1
 g(_) -> 0
 main!(h) -> h.exit!(g([f(h.args!().size())]))
 
-# error: the signature has no such error at main.fn:5:24
+# error: the types `[A]` and `[A, B]` don't match at main.fn:5:15
 load : Nat -> Result(Nat, [A, B])
 load(k) -> if k > 5 then Error(B) else Ok(k)
 walk(k) -> if k == 0 then load(9) else walk(k - 1)
@@ -93,7 +93,7 @@ main!(host) -> (
   host.exit!(0)
 )
 
-# error: the signature has no such error at main.fn:8:1
+# error: the types `[One]` and `[Two]` don't match at main.fn:7:3
 f : Nat -> Result(Nat, [One])
 f(n) -> (
   b = (

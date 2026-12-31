@@ -1,0 +1,16 @@
+Box(a) : [Box(a)].(
+  equals : (Box(a), Box(a)) -> Bool where Equatable(a)
+)
+
+status : Nat -> [Done, Failed]
+status(n) -> if n == 0 then Done else Failed
+
+extra(n) -> if n == 1 then Unknown else status(n)
+other(n) -> if n == 1 then status(n) else Unknown
+
+expect extra(1) == Unknown
+expect other(0) == Unknown
+expect Box(1) != Box(2)
+expect Box("x") != Box("y")
+
+main!(h) -> h.exit!(0)

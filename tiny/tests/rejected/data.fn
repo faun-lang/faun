@@ -16,7 +16,7 @@ size(Node(left, left)) -> 1 + size(left) + size(right)
 
 main!(h) -> h.exit!(U8.wrap(size(tree(h.args!().size()))))
 
-# error: expected a record at main.fn:7:58
+# error: expected an integer at main.fn:5:55
 Tree : [Empty, Node(Tree, Tree)]
 
 tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))

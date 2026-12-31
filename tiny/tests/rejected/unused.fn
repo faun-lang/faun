@@ -19,7 +19,7 @@ pick : (a, Bool) -> Nat
 pick(_, True) -> 1
 main!(h) -> h.exit!(0)
 
-# error: invalid or unsupported expression at main.fn:2:31
+# error: the type has no member nothing at main.fn:2:17
 count : List(a) -> Nat
 count(items) -> items.nothing()
 main!(h) -> h.exit!(0)
@@ -62,7 +62,7 @@ tell! : (Str => {}, Bool) => {}
 tell!(show!, loud) -> loud is (True then show!("a"))
 main!(h) -> h.exit!(0)
 
-# error: this function has to end the program
+# error: a number doesn't have the type `[]` at main.fn:3:67
 import faun.host {Host}
 stop! : Host => []
 stop!(host) -> if host.args!().size() > 1 then host.exit!(0) else 300

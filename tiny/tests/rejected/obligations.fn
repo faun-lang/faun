@@ -1,0 +1,47 @@
+# error: this type has no equals method
+Blob : [Small, Large(Nat)]
+main!(h) -> h.exit!(if [Small] == [Large(1)] then 1 else 0)
+
+# error: the type has no member equals at main.fn:3:15
+Blob : [Small, Large(Nat)]
+same : (Blob, a) -> Bool
+same(x, _) -> (x, 0) == (x, 0)
+main!(h) -> h.exit!(0)
+
+# error: the operation needs a constraint on the type variable at main.fn:2:3
+Box(a) : [Box(a)].(
+  equals : (Box(a), Box(a)) -> Bool
+)
+main!(h) -> h.exit!(0)
+
+# error: the operation needs a constraint on the type variable at main.fn:2:3
+Key : [First, Second].(
+  hash_into : (Key, h) -> h
+)
+main!(h) -> h.exit!(0)
+
+# error: the types don't match at main.fn:1:1
+pick : a -> a where a.zero : a & a.zero : Nat
+pick(x) -> x
+main!(h) -> h.exit!(0)
+
+# error: the types `[Done, Failed]` and `[Misspelled]` don't match at main.fn:3:8
+status : Nat -> [Done, Failed]
+status(n) -> if n == 0 then Done else Failed
+expect status(1) == Misspelled
+main!(h) -> h.exit!(0)
+
+# error: the type has no member mul at main.fn:1:1
+bad(n) -> n.mul(n)
+wrong = bad(True)
+main!(h) -> h.exit!(0)
+
+# error: the types `F64` and `Nat` don't match at main.fn:1:1
+f(x) -> x.gcd(1.5)
+bad = f(1)
+main!(h) -> h.exit!(0)
+
+# error: the operation needs a constraint on the type variable at main.fn:2:12
+f : (a, a) -> Bool
+f(x, y) -> {key: x} == {key: y}
+main!(h) -> h.exit!(0)
