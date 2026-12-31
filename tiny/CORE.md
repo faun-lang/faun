@@ -1600,6 +1600,13 @@ the type is known. The levels of the variables say which a body can generalize.
 A parameter can turn out to be a callback. Storing it in a data structure or
 returning it restricts it to a value, even if a later call decides its type.
 
+In `(xs.map(|_| 1), xs.map(|_| True))`, both calls have the same receiver.
+Each call gets its own copy of the type of `map`, so the lists can have
+different item types. Even `(x.empty(), x.empty())` can return two different
+types when `empty` returns `List(a)`. Inference can drop a repeated
+requirement if the types already agree, or if the arguments agree and
+nothing else uses the variable for the result.
+
 Each `*` in a signature stands for a separate set of fields or tags chosen by
 the caller. Inside the body, the sets are distinct and cannot acquire fields
 from a use. A call gets fresh variables for them. A result with a declared

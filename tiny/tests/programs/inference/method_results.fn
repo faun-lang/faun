@@ -1,0 +1,14 @@
+Source : [Source].(
+  empty : Source -> List(a)
+  empty(_) -> []
+)
+
+lists : Source -> (List(Nat), List(Bool))
+lists(x) -> (x.empty(), x.empty())
+mapped : List(Nat) -> (List(Nat), List(Bool))
+mapped(xs) -> (xs.map(|_| 1), xs.map(|_| True))
+
+main!(host) -> host.run!(|_| (
+  (a, b) = lists(Source)
+  "${a.append(2)} ${b.append(True)} ${mapped([0])}"
+))

@@ -808,7 +808,7 @@ impl<'a> Infer<'a> {
         let group = self.waiting.split_off(first.unwrap_or(0));
         let all = group.iter().flat_map(|&d| self.defs[d].unsettled.iter());
         let all: Vec<_> = all.map(|c| c.0).collect();
-        let all: Rc<[_]> = self.distinct(all).into();
+        let all: Rc<[_]> = self.distinct(&all, &group, level).into();
         let failed = group.iter().any(|&d| self.defs[d].failed);
         for &d in &group {
             self.defs[d].group = group[0];
@@ -830,20 +830,35 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// Drop each method call that has the types of one before it. Otherwise a chain
-    /// of functions that each call the last one twice has twice as many at each step.
-    fn distinct(&mut self, all: Vec<Constraint<'a>>) -> Vec<Constraint<'a>> {
-        let mut new: Vec<Constraint<'a>> = Vec::new();
-        for c in all {
-            let repeats = new.iter().any(|&other| self.repeats(c, other));
-            if !repeats {
+    /// A chain of functions that each call the previous one twice can ask
+    /// for the same method exponentially many times.
+    fn distinct(&self, all: &[Constraint<'a>], group: &[usize], level: u32) -> Vec<Constraint<'a>> {
+        let uses = OnceCell::new();
+        let private = |result| {
+            let Some((at, terms::Kind::Value)) = self.terms.variable(result) else {
+                return false;
+            };
+            let counts = uses.get_or_init(|| {
+                let mut counts = FxHashMap::<T, usize>::default();
+                let signatures = group.iter().map(|&d| self.defs[d].scheme.ty);
+                for t in all.iter().flat_map(|c| c.types()).chain(signatures) {
+                    self.terms
+                        .variables(t, &mut |v, _, _| *counts.entry(v).or_default() += 1);
+                }
+                counts
+            });
+            at >= level && counts.get(&self.terms.find(result)) == Some(&1)
+        };
+        let mut new = Vec::new();
+        for &c in all {
+            if !new.iter().any(|&other| self.repeats(c, other, &private)) {
                 new.push(c);
             }
         }
         new
     }
 
-    fn repeats(&mut self, a: Constraint<'a>, b: Constraint<'a>) -> bool {
+    fn repeats(&self, a: Constraint<'a>, b: Constraint<'a>, private: &impl Fn(T) -> bool) -> bool {
         let (
             Constraint::Member { owner, name, ty },
             Constraint::Member {
@@ -858,16 +873,24 @@ impl<'a> Infer<'a> {
         if name != other || !self.terms.same(owner, of) {
             return false;
         }
-        let (xs, ys) = (self.terms.args(ty).to_vec(), self.terms.args(with).to_vec());
-        let (Some((&x, xs)), Some((&y, ys))) = (xs.split_last(), ys.split_last()) else {
+        if self.terms.same(ty, with) {
+            return true;
+        }
+        // Two calls to x.empty() can return different lists. Only forget
+        // a result if nothing else uses its type.
+        let (Term::Apply(Head::Function, xs), Term::Apply(Head::Function, ys)) =
+            (self.terms.get(ty), self.terms.get(with))
+        else {
             return false;
         };
-        let open = [x, y].iter().all(|&t| self.terms.variable(t).is_some());
-        let mut pairs = xs.iter().zip(ys);
+        let (Some((&result, xs)), Some((_, ys))) =
+            (self.terms[xs].split_last(), self.terms[ys].split_last())
+        else {
+            return false;
+        };
         xs.len() == ys.len()
-            && pairs.all(|(&a, &b)| self.terms.same(a, b))
-            && (open || self.terms.same(x, y))
-            && self.terms.unify(x, y).is_some()
+            && xs.iter().zip(ys).all(|(&x, &y)| self.terms.same(x, y))
+            && private(result)
     }
 
     /// Read the callers that decide the types of what is read, and finish them all.

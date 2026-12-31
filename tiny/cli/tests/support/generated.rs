@@ -7,6 +7,8 @@ pub(crate) fn trials() -> Vec<Trial> {
     vec![
         Trial::test("generated/deep_expressions", deep_expressions),
         Trial::test("generated/deep_calls", deep_calls),
+        Trial::test("generated/method_results", method_results),
+        Trial::test("generated/repeated_requirements", repeated_requirements),
         Trial::test("generated/alias_limits", alias_limits),
         Trial::test("generated/long_input", long_input),
     ]
@@ -49,6 +51,32 @@ fn deep_calls() -> Check {
     writeln!(text, "f{DEPTH} : Nat -> Nat")?;
     assert_eq!(status(&format!("{text}f{DEPTH}(x) -> x + 7"))?, Some(9));
     rejects(&format!("{text}f{DEPTH}(x) -> True"))
+}
+
+fn method_results() -> Check {
+    let source = include_str!("../../../tests/programs/inference/method_results.fn");
+    let inferred = source
+        .lines()
+        .filter(|line| !line.starts_with("lists :") && !line.starts_with("mapped :"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let folder = Folder::new();
+    let image = folder.build(&inferred)?;
+    let output = execute(&image, &[], b"")?;
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"[2] [True] ([1], [True])\n");
+    rejects(&inferred.replace("List(a)", "List(Nat)"))?;
+    rejects(&inferred.replace("List(a)", "List(Bool)"))
+}
+
+fn repeated_requirements() -> Check {
+    let mut text = String::from("f0(x) -> (_ = x.size() x)\n");
+    for i in 0..30 {
+        writeln!(text, "f{}(x) -> f{i}(f{i}(x))", i + 1)?;
+    }
+    writeln!(text, "main!(h) -> h.exit!(0)")?;
+    assert_eq!(status(&text)?, Some(0));
+    Ok(())
 }
 
 fn alias_limits() -> Check {
