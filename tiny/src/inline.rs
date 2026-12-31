@@ -894,6 +894,10 @@ impl Writer {
         } else {
             self.word(b)?
         };
+        Self::wrap(op, x, y)
+    }
+
+    fn wrap(op: Bin, x: i64, y: i64) -> Option<i64> {
         Some(match op {
             Bin::Add => x.wrapping_add(y),
             Bin::Sub => x.wrapping_sub(y),
@@ -908,9 +912,31 @@ impl Writer {
         })
     }
 
+    /// Combine adjacent constants regardless of which side they occur on.
+    fn combine(&mut self, op: Bin, a: Val, b: Val) -> Option<Inst> {
+        if !matches!(op, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor) {
+            return None;
+        }
+        let parts = |a, b| {
+            self.word(b)
+                .map(|n| (a, n))
+                .or_else(|| self.word(a).map(|n| (b, n)))
+        };
+        let (v, n) = parts(a, b)?;
+        let Inst::Binary(inner, x, y) = self.ssa.definition(v)? else {
+            return None;
+        };
+        if inner != op || self.ssa.repr[v.index()] != Repr::WORD {
+            return None;
+        }
+        let (x, m) = parts(x, y)?;
+        let c = self.push(Inst::Num(Self::wrap(op, m, n)?), Repr::WORD);
+        Some(Inst::Binary(op, x, c))
+    }
+
     /// Words wrap. For the other types fold only when signed and unsigned
     /// arithmetic agree and neither operand nor the result needs truncation.
-    fn evaluate(&self, inst: Inst, ty: Repr) -> Inst {
+    fn evaluate(&mut self, inst: Inst, ty: Repr) -> Inst {
         let Inst::Binary(op, a, b) = inst else {
             return self.constant_field(inst, ty).map_or(inst, Inst::Num);
         };
@@ -922,7 +948,9 @@ impl Writer {
             return Inst::Num(i64::from(op == Bin::Lt));
         }
         if ty == Repr::WORD {
-            return self.fold_word(op, a, b).map_or(inst, Inst::Num);
+            return self
+                .fold_word(op, a, b)
+                .map_or_else(|| self.combine(op, a, b).unwrap_or(inst), Inst::Num);
         }
         let Some(a) = self.number(a) else {
             return inst;

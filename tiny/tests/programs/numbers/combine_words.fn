@@ -1,0 +1,13 @@
+mix : U64 -> U64
+mix(x) -> 0x8000000000000000 + x
+
+main!(h) -> h.run!(|{args}| (
+  x = U64.wrap(args.size())
+  y = mix(x)
+  a = y + 0x8000000000000003
+  b = 5 * (x * 0xffffffffffffffff)
+  c = (0xffffffffffffffff ^ x) ^ 0xffffffffffffff00
+  d = 0xf0 & (x & 0xff)
+  e = (x | 0x20) | 0x80
+  "${y} ${a} ${b} ${c} ${d} ${e}"
+))
