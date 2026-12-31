@@ -58,6 +58,8 @@ impl Row {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Term {
     Link(T),
+    /// The caller decides which fields can follow a `*` in this signature.
+    Tail(u32),
     Variable(u32, Kind),
     Apply(Head, List),
     Record(Row, T),
@@ -106,7 +108,7 @@ impl<'a> Terms<'a> {
     pub(super) fn add(&mut self, term: Term) -> T {
         let all = |types: List| self[types].iter().all(|&t| self.fixed(t));
         let fixed = match term {
-            Term::Link(_) | Term::Variable(..) => false,
+            Term::Link(_) | Term::Variable(..) | Term::Tail(_) => false,
             Term::Apply(_, args) => all(args),
             Term::Record(row, rest) | Term::Tags(row, rest) => {
                 self.fixed(rest) && self.fields[row.range()].iter().all(|f| all(f.1))
@@ -191,6 +193,10 @@ impl<'a> Terms<'a> {
         }
     }
 
+    pub(super) fn tail(&self, t: T) -> bool {
+        matches!(self.get(t), Term::Tail(_))
+    }
+
     /// Whether this is `[]`, the type of a call that never returns.
     pub(super) fn never(&self, t: T) -> bool {
         matches!(self.get(t), Term::Tags(..))
@@ -237,6 +243,8 @@ impl<'a> Terms<'a> {
                     pending.extend(fields.iter().flat_map(|f| &self[f.1]));
                     pending.push(rest);
                 }
+                // A tail becomes an ordinary variable once we generalize the signature.
+                Term::Tail(level) => visit(t, level, Kind::Any),
                 Term::Link(_) => {}
             }
             next = pending.pop();
@@ -249,7 +257,7 @@ impl<'a> Terms<'a> {
         self.variables(t, &mut |v, level, kind| found.push((v, level, kind)));
         for (v, level, kind) in found {
             (Some(v) != inside).then_some(())?;
-            if level > to && level != GENERIC {
+            if level > to && level != GENERIC && !self.tail(v) {
                 self.set(v, Term::Variable(to, kind));
             }
         }

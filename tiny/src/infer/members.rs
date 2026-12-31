@@ -438,6 +438,13 @@ impl<'a> Infer<'a> {
 
     fn settle_member(&mut self, owner: T, name: &'a str, of: T) -> bool {
         let found = match self.terms.get(owner) {
+            Term::Record(..) | Term::Tags(..)
+                if matches!(name, "equals" | "hash_into" | "compare")
+                    && self.terms.tail(self.terms.row(owner).1) =>
+            {
+                self.fail(format!("an open row has no `{name}` method"));
+                return true;
+            }
             Term::Variable(_, Kind::Any) => return false,
             // Every number's operators keep its type.
             Term::Variable(..) if ["add", "sub", "mul", "div", "mod"].contains(&name) => {

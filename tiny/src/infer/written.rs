@@ -139,10 +139,12 @@ impl<'a> Infer<'a> {
     }
 
     fn rest(&mut self, scope: &Scope<'_, '_>, open: bool) -> T {
-        if open {
-            self.terms.add(Term::Variable(scope.level, Kind::Any))
-        } else {
+        if !open {
             Terms::CLOSED
+        } else if scope.level == GENERIC {
+            self.terms.add(Term::Variable(GENERIC, Kind::Any))
+        } else {
+            self.terms.add(Term::Tail(scope.level))
         }
     }
 
@@ -450,7 +452,7 @@ impl<'a> Writer<'_, 'a> {
                 let name = names.find(|n| infer.terms.same(n.1, t))?.0;
                 self.text.push_str(name);
             }
-            Term::Apply(..) | Term::Link(_) => return None,
+            Term::Apply(..) | Term::Link(_) | Term::Tail(_) => return None,
         }
         Some(())
     }

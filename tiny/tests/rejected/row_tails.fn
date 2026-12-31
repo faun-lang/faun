@@ -1,0 +1,25 @@
+# error: unknown field y at main.fn:2:12
+pick : {x: Nat, *} -> Nat
+pick(r) -> r.y
+main!(h) -> h.exit!(0)
+
+# error: an open row needs a catch-all pattern at main.fn:2:12
+pick : [A, *] -> Nat
+pick(A) -> 1
+main!(h) -> h.exit!(0)
+
+# error: the types don't match at main.fn:2:6
+pick : [A, *] -> _
+pick(B) -> 1
+pick(_) -> 0
+main!(h) -> h.exit!(0)
+
+# error: duplicate tag `A` at main.fn:1:12
+pick : [A, A] -> Nat
+pick(_) -> 0
+main!(h) -> h.exit!(0)
+
+# error: the types don't match at main.fn:2:36
+first : (Bool, {n: Nat, *}, {n: Nat, *}) -> _
+first(b, x, y) -> if b then x else y
+main!(h) -> h.exit!(0)

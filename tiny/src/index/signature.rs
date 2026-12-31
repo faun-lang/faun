@@ -203,11 +203,27 @@ impl<'a> Index<'a> {
             }
             T::Tuple { members, .. } => tree[members].iter().try_for_each(data),
             T::Record { fields, .. } => tree[fields].iter().try_for_each(|f| data(&f.ty)),
-            T::Variants { constructors, .. } => tree[constructors]
-                .iter()
-                .flat_map(|c| &tree[c.fields])
-                .try_for_each(data),
+            T::Variants { constructors, .. } => {
+                self.unique_tags(&tree[constructors])?;
+                tree[constructors]
+                    .iter()
+                    .flat_map(|c| &tree[c.fields])
+                    .try_for_each(data)
+            }
         }
+    }
+
+    fn unique_tags(&self, tags: &[ast::ConstructorDecl]) -> Result<(), Diagnostic> {
+        for (i, c) in tags.iter().enumerate() {
+            let name = c.name.text(self.source);
+            if tags[..i]
+                .iter()
+                .any(|other| other.name.text(self.source) == name)
+            {
+                return Err(self.at(c.name.0, format!("duplicate tag `{name}`")));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn positions(
@@ -510,7 +526,9 @@ impl<'a> Index<'a> {
             ast::Type::Tuple { members, .. } => {
                 self.application(tree, tuple(members.len())?, &tree[members], vars)
             }
-            ast::Type::Hole { .. } | ast::Type::Record { open: true, .. } => {
+            ast::Type::Hole { .. }
+            | ast::Type::Record { open: true, .. }
+            | ast::Type::Variants { open: true, .. } => {
                 self.holes += usize::from(matches!(tree[id], ast::Type::Hole { .. }));
                 vars.push("_");
                 Some(Type::Variable((vars.len() - 1).try_into().ok()?, false))

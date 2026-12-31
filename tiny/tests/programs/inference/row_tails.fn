@@ -1,0 +1,11 @@
+get : {n: Nat, *} -> _
+get(r) -> r.n
+read : [A(Nat), *] -> _
+read(A(n)) -> n
+read(_) -> 0
+main!(h) -> (
+  n = get({n: 1, y: "hi"}) + get({n: 2, z: True})
+  a = read(A(n))
+  b = read(if a == 0 then A(n) else B)
+  h.exit!(U8.wrap(a + b))
+)

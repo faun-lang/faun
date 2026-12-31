@@ -286,8 +286,10 @@ impl<'a> Infer<'a> {
                 continue;
             }
             let (_, rest) = self.terms.row(set);
-            if self.terms.variable(rest).is_some() {
-                let _ = self.terms.unify(rest, Terms::CLOSED);
+            if self.terms.tail(rest) {
+                self.fail("an open row needs a catch-all pattern");
+            } else if self.terms.variable(rest).is_some() {
+                self.equate(rest, Terms::CLOSED);
             }
         }
     }
