@@ -116,15 +116,16 @@ impl Builder {
 
     /// Follow a result back to a call to the function itself.
     fn source(&self, code: &[(Val, Inst)], this: FunId, result: Val) -> Option<Source> {
-        let mut front = vec![];
-        let mut made = vec![result];
+        let (mut front, mut made) = (vec![], vec![result]);
         for (at, &(v, inst)) in code.iter().enumerate().rev() {
             let next = *made.last().unwrap();
             if v == next {
                 let next = match inst {
                     Inst::Call(to, _) if to == this => {
-                        let ready = self.apart(&code[at + 1..], &made, &front);
-                        return ready.then_some(Source { made, front });
+                        let after = &code[at + 1..];
+                        return self
+                            .apart(after, &made, &front)
+                            .then_some(Source { made, front });
                     }
                     Inst::Host(Host::Cons, args) => {
                         front.push(Front::Item(v));
@@ -140,19 +141,7 @@ impl Builder {
                 made.push(next);
                 continue;
             }
-            let moves = matches!(
-                inst,
-                Inst::Num(_)
-                    | Inst::Binary(..)
-                    | Inst::Length(_)
-                    | Inst::Read(..)
-                    | Inst::Field(..)
-                    | Inst::Record(_)
-                    | Inst::Literal(..)
-                    | Inst::Numeral(..)
-                    | Inst::Global(_)
-            );
-            if !moves && !matches!(inst, Inst::Store(list, ..) if made.contains(&list)) {
+            if !moves(inst) && !matches!(inst, Inst::Store(list, ..) if made.contains(&list)) {
                 return None;
             }
         }
@@ -226,6 +215,22 @@ impl Builder {
         let args = self.arguments(values);
         self.bind(Inst::Call(collector, args), ty)
     }
+}
+
+/// Whether an instruction can run before a call that comes first.
+const fn moves(inst: Inst) -> bool {
+    matches!(
+        inst,
+        Inst::Num(_)
+            | Inst::Binary(..)
+            | Inst::Length(_)
+            | Inst::Read(..)
+            | Inst::Field(..)
+            | Inst::Record(_)
+            | Inst::Literal(..)
+            | Inst::Numeral(..)
+            | Inst::Global(_)
+    )
 }
 
 impl Exit {
