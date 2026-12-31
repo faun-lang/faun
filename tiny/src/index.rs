@@ -1877,6 +1877,14 @@ impl<'a> Index<'a> {
     ) -> Result<(), Diagnostic> {
         let tree = batch.tree;
         let name = d.name.text(self.source);
+        let tags = &tree[d.constructors()];
+        let mut names = FxHashSet::default();
+        for tag in tags {
+            let name = tag.name.text(self.source);
+            if !names.insert(name) {
+                return Err(self.at(tag.name.0, format!("duplicate constructor {name}")));
+            }
+        }
         let first = self.constructors.len();
         let ty = match d.representation {
             DataRepresentation::Wrapper(t)
@@ -1915,13 +1923,11 @@ impl<'a> Index<'a> {
             ordered: false,
         });
         let (mut signature, mut more) = (None, false);
-        let (mut equality, mut ordered) = (None, false);
+        let (mut equality, mut ordered) = (false, false);
         for method in &tree[d.methods] {
             match method {
                 MethodItem::Signature(s) => {
-                    if s.name.text(self.source) == "equals" {
-                        equality = Some(*s);
-                    }
+                    equality |= s.name.text(self.source) == "equals";
                     ordered |= s.name.text(self.source) == "compare";
                     signature = Some(*s);
                 }
@@ -1933,34 +1939,99 @@ impl<'a> Index<'a> {
         }
         let methods = self.methods.last_mut().unwrap();
         methods.body.end = *cursor;
-        methods.equality = equality.is_some() || ordered;
+        methods.equality = equality || ordered;
         methods.ordered = ordered;
         std::mem::swap(&mut methods.names, &mut self.names);
-        if let Some(sig) = equality
-            && !methods.names.contains_key("equals")
-            && !self.can_derive_equals(tree, sig, ty)
-        {
-            return Err(self.at(sig.span, "cannot derive equals with this signature"));
+        if equality && ordered {
+            return Err(self.at(d.span, "compare already supplies equals"));
+        }
+        for method in &tree[d.methods] {
+            if let MethodItem::Signature(s) = *method {
+                self.check_method(tree, d, s, ty)?;
+            }
         }
         Ok(())
     }
 
-    /// A signature without a body requests the structural equality
-    /// of two values of this type.
-    fn can_derive_equals(&mut self, tree: &ast::Tree, sig: SignatureDecl, ty: Ty) -> bool {
+    /// Check the requested implementation even when no caller needs it.
+    fn check_method(
+        &mut self,
+        tree: &ast::Tree,
+        d: ast::DataDecl,
+        sig: SignatureDecl,
+        ty: Ty,
+    ) -> Result<(), Diagnostic> {
+        let name = sig.name.text(self.source);
+        let explicit = self.methods.last().unwrap().names.contains_key(name);
+        if name == "compare" {
+            let result = tree[sig.ty.result];
+            let order = matches!(result, ast::Type::Named { name, .. } if name.text(self.source) == "Order" ||
+                self.scalar(name.text(self.source)).is_some_and(|t| Some(t) == self.scalar("Order")));
+            if !order && !matches!(result, ast::Type::Hole { .. }) {
+                return Err(self.at(sig.span, "compare must return Order"));
+            }
+            if !explicit && self.record_payload(tree, d) {
+                return Err(self.at(sig.span, "a record has no order"));
+            }
+        }
+        if !explicit
+            && matches!(name, "equals" | "compare" | "hash_into" | "inspect")
+            && !self.can_derive(tree, sig, ty, name)
+        {
+            return Err(self.at(
+                sig.span,
+                format!("cannot derive {name} with this signature"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Comparing a constructor would compare the record it contains.
+    fn record_payload(&self, tree: &ast::Tree, d: ast::DataDecl) -> bool {
+        let record = |&id: &ast::TypeId| match tree[id] {
+            ast::Type::Record { .. } => true,
+            ast::Type::Named { name, .. } => self
+                .scalar(name.text(self.source))
+                .is_some_and(|t| self.layouts().any(|l| l.0 == t)),
+            _ => false,
+        };
+        match d.representation {
+            DataRepresentation::Wrapper(t) => record(&t),
+            DataRepresentation::Sum(tags) => tree[tags]
+                .iter()
+                .any(|tag| tree[tag.fields].iter().any(record)),
+        }
+    }
+
+    fn can_derive(&mut self, tree: &ast::Tree, sig: SignatureDecl, ty: Ty, name: &str) -> bool {
         let mut vars = Vec::new();
         let mut head = |id| match self.atom(tree, id, &mut vars)? {
             Type::Data(t) => Some(Ty::from(t)),
             Type::Applied(i, n) => Some(self.all_types().applied(i, n).0),
             _ => None,
         };
-        let [a, b] = tree[sig.ty.parameters] else {
+        if sig.ty.arrow() != ast::Arrow::Pure {
+            return false;
+        }
+        let [a, more @ ..] = &tree[sig.ty.parameters] else {
             return false;
         };
-        sig.ty.arrow() == ast::Arrow::Pure
-            && head(a) == Some(ty)
-            && head(b) == Some(ty)
-            && head(sig.ty.result) == Some(crate::check::BOOL)
+        if head(*a) != Some(ty) {
+            return false;
+        }
+        match (name, more) {
+            ("equals", &[b]) => {
+                head(b) == Some(ty) && head(sig.ty.result) == Some(crate::check::BOOL)
+            }
+            ("compare", &[b]) => {
+                head(b) == Some(ty) && !matches!(tree[sig.ty.result], ast::Type::Hole { .. })
+            }
+            ("inspect", []) => head(sig.ty.result) == Some(crate::check::TEXT),
+            ("hash_into", &[b]) => {
+                matches!(self.atom(tree, b, &mut vars), Some(t @ Type::Variable(_, false)) if self.atom(tree, sig.ty.result, &mut vars) == Some(t))
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn find(&self, at: usize, name: &str) -> Option<DefId> {
