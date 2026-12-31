@@ -239,10 +239,9 @@ impl Code {
             End::Branch(_, yes, no) => {
                 self.needs[yes.index()] | self.needs[destination(f, no).index()]
             }
-            End::Jump(to, _) if to.index() < index => match f.blocks[to.index()].end {
-                End::Branch(_, _, exit) => self.needs[destination(f, exit).index()],
-                _ => unreachable!("expected a counted loop"),
-            },
+            End::Jump(to, _) if to.index() < index => {
+                self.needs[destination(f, BlockId::new(index + 1)).index()]
+            }
             End::Jump(to, _) => self.needs[destination(f, to).index()],
         };
         let code = match block.end {
@@ -335,10 +334,12 @@ impl Code {
     // End a loop by testing for its next step. The exit follows this block.
     fn repeat(&mut self, f: &Ssa, index: usize, header: usize, values: &[Val]) {
         let target = &f.blocks[header];
-        let (&[(_, Inst::Binary(Bin::Lt, count, bound))], End::Branch(_, body, _)) =
-            (&f.code[target.range()], target.end)
-        else {
-            unreachable!("expected a counted loop");
+        let (body, test) = match (&f.code[target.range()], target.end) {
+            (&[(_, Inst::Binary(Bin::Lt, count, bound))], End::Branch(_, body, _)) => {
+                (body, Some([count, bound]))
+            }
+            (_, End::Jump(body, _)) => (body, None),
+            _ => unreachable!(),
         };
         let first = target.params().next().unwrap();
         let used = self.loop_inputs(f, header, index, first);
@@ -351,21 +352,23 @@ impl Code {
             header + 1 == index,
             &mut self.arrivals,
         );
-        let back = self.back(Some(LESS));
+        let back = self.back(test.map(|_| LESS));
         self.loops.push(Loop {
             header,
             body: body.index(),
             back,
             arrivals,
         });
-        let [count, bound] = [count, bound].map(|v| {
-            if v < first {
-                self.homes.loc(v)
-            } else {
-                self.arrivals[arrivals + v.index() - first.index()]
-            }
-        });
-        self.compare_words(count, bound);
+        if let Some(pair) = test {
+            let [count, bound] = pair.map(|v| {
+                if v < first {
+                    self.homes.loc(v)
+                } else {
+                    self.arrivals[arrivals + v.index() - first.index()]
+                }
+            });
+            self.compare_words(count, bound);
+        }
         for (i, &v) in values.iter().enumerate() {
             self.queue(self.arrivals[arrivals + i], self.homes.loc(v));
         }

@@ -282,6 +282,7 @@ fn computed(
 ) -> Option<Range> {
     let ty = *f.repr.get(v.index())?;
     let natural = ty == Repr::NAT;
+    let wrapped = |a: Val| ty == Repr::WORD && f.repr[a.index()] == Repr::NAT;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
         Inst::Length(_) => Range::INDEX,
@@ -302,8 +303,8 @@ fn computed(
             stored.field(f.repr[x.index()], wide(i))?
         }
         Inst::Field(x, _) | Inst::Read(x, _, _) if ty.number() || ty.pointer() => all[x.index()],
-        Inst::Binary(Bin::To, a, _) if ty.number() => {
-            all[a.index()].result(Bin::To, Range::ANY, natural)
+        Inst::Binary(Bin::To, a, _) if ty.number() || wrapped(a) => {
+            all[a.index()].result(Bin::To, Range::ANY, natural || wrapped(a))
         }
         Inst::Binary(op, a, b) if ty.exact() => {
             operand(f, all, a).result(op, operand(f, all, b), natural)

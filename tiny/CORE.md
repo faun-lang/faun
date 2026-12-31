@@ -750,8 +750,8 @@ itself. The compiler finds these calls as it walks the blocks backwards
 to find calls inside loops.
 
 To limit the space needed for the copy, the compiler keeps bodies over 200
-instructions out of line. It also keeps loops separate so they have the
-registers that the caller's values would take.
+instructions out of line. It also keeps counted loops separate so they
+have the registers that the caller's values would take.
 
 When each block jumps to the next, the copy can use the arguments of a
 jump directly in the next block. A parameter remains only when its type
@@ -771,6 +771,18 @@ function's own body. If the compiler changes that body to
 [pass fields](#passing-the-fields-of-a-record), all callers use the new
 signature. Copying the original body would leave a recursive call that
 still passes or expects a whole record.
+
+When a search calls itself with only the index changed, the caller can
+[run the search as a loop](src/inline.rs). Only the index travels back.
+The other arguments stay live, so a branch in the loop must keep any
+field it captures across retries. The successful arms pass their results
+through the original join, where the caller can take them apart.
+
+A search needs one outside call and a test that still has both arms after
+substitution. For example, the item or fallback in `xs.get(i).ok_or(0)`
+reaches the comparison as a block parameter. A function that ends with
+such a loop can pass it on to its own callers. The search tests inside
+the body, so its back edge jumps without a test.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too

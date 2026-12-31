@@ -150,7 +150,8 @@ enum State {
     /// A root or a function whose signature a caller in this cycle already used.
     Fixed,
     Done,
-    Inline,
+    /// A search changes one index on each trip around the loop.
+    Inline(Option<(Val, Repr)>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -258,7 +259,7 @@ impl Functions {
                         }
                         State::Open if to.index() != id => f.state = State::Fixed,
                         State::Open | State::Fixed => {}
-                        State::Inline => inlines = true,
+                        State::Inline(_) => inlines = true,
                         // Fusion moves the result to the earlier call.
                         // Copy the caller to renumber its values in order.
                         State::Done => {
@@ -276,6 +277,7 @@ impl Functions {
         self.table[id].state = State::Done;
         let body = self.all.get(wide(f.body));
         let out = &mut self.out;
+        let base = self.all.start(wide(f.body))[0];
         let body = if inlines {
             let calls = Calls {
                 all: &self.all,
@@ -283,14 +285,14 @@ impl Functions {
                 functions: &self.table,
                 shapes: &self.shapes,
             };
-            let base = self.all.start(wide(f.body))[0];
             out.function(body, &calls, base);
             Body::of(&out.ssa)
         } else {
             body
         };
         let entry = &mut self.table[id];
-        let keep = entry.keep(body, id, f.state == State::Fixed);
+        let sizes = out.bounds.get(base..).unwrap_or_default();
+        let keep = entry.keep(body, id, f.state == State::Fixed, sizes);
         let signature = if keep {
             let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
             self.shapes.find(body, id, unpack)
@@ -411,18 +413,29 @@ impl Function {
 
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
-    fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool) -> bool {
+    fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, sizes: &[sizes::Size]) -> bool {
         if self.constant
             || self.framed
             // Even a record that costs nothing to run takes space to copy.
             || f.code.len() > COPY_LIMIT
-            || blocks(f.blocks).any(|(_, looping)| looping)
+            || f.counted()
         {
             return true;
         }
         let (size, chain) = self.cost(f, id);
         let called = fixed || self.recursive;
         let [once, repeated] = self.sites;
+        if self.recursive
+            && !fixed
+            && size <= LARGE
+            && once + repeated == 1
+            && let Some(index) = f.search(id)
+        {
+            let known = sizes.get(index.index()).is_some_and(|s| s.bits() <= 61);
+            let ty = if known { Repr::NUMERAL } else { Repr::WORD };
+            self.state = State::Inline(Some((index, ty)));
+            return false;
+        }
         if size <= SMALL
             || self.recursive && !fixed && once + repeated == 1 && f.code.len() <= SMALL
             || size <= LARGE
@@ -432,9 +445,10 @@ impl Function {
                     || f.straight_line(repeated)
                     || chain
                         && size * wide(once + repeated) <= LARGE
-                        && !f.code.iter().any(|i| matches!(i.1, Inst::Call(..))))
+                        && !f.code.iter().any(|i| matches!(i.1, Inst::Call(..)))
+                    || f.ends_in_search())
         {
-            self.state = State::Inline;
+            self.state = State::Inline(None);
             return called;
         }
         true
@@ -496,7 +510,7 @@ impl Writer {
         for p in entry.params() {
             self.names[p.index()] = p;
         }
-        let results = self.copy(f, 0, Some(calls));
+        let results = self.copy(f, 0, Some(calls), None);
         self.finish(results);
     }
 
@@ -633,7 +647,13 @@ impl Writer {
 
     /// Append a function to the current block. Its values are called what `names`
     /// says from `base`, which has its arguments. Return its results.
-    fn copy(&mut self, f: Body<'_>, base: usize, calls: Option<&Calls<'_>>) -> Args {
+    fn copy(
+        &mut self,
+        f: Body<'_>,
+        base: usize,
+        calls: Option<&Calls<'_>>,
+        search: Option<(Val, Repr)>,
+    ) -> Args {
         let first = self.starts.len();
         let literals = narrow(self.ssa.literals.len());
         self.ssa.literals.extend_from_slice(f.literals);
@@ -642,13 +662,13 @@ impl Writer {
         }
         let mut results = Args::default();
         for (i, block) in f.blocks.iter().enumerate() {
-            if i != 0 {
-                let new = self.start(block.params().map(|p| f.repr[p.index()]));
-                for (i, p) in block.params().enumerate() {
-                    self.names[base + p.index()] = new + i;
-                }
+            self.enter(f, base, i, search);
+            if let Some((p, _)) = search
+                && i + 2 == f.blocks.len()
+            {
+                self.retry(f, base, literals, block, p);
+                continue;
             }
-            self.starts.push(self.block());
             if let Some(calls) = calls
                 && let End::Jump(to, args) = block.end
                 && to.index() + 1 == i
@@ -725,10 +745,10 @@ impl Writer {
                 continue;
             };
             let callee = calls.functions[to.index()];
-            if callee.state == State::Inline {
+            if let State::Inline(search) = callee.state {
                 let body = calls.all.get(wide(callee.body));
                 let more = results_after(code.as_slice());
-                self.inline(f, body, args, v, more);
+                self.inline(f, body, args, (v, more), search);
                 code = code.as_slice()[more..].iter();
             } else if callee.signature.is_empty() {
                 self.instruction(f, base, literals, (v, inst));
@@ -747,7 +767,14 @@ impl Writer {
 
     /// Copy the body of a function that `f` calls. `v` and the `more` values after
     /// it are the results.
-    fn inline(&mut self, f: Body<'_>, body: Body<'_>, args: Args, v: Val, more: usize) {
+    fn inline(
+        &mut self,
+        f: Body<'_>,
+        body: Body<'_>,
+        args: Args,
+        (v, more): (Val, usize),
+        search: Option<(Val, Repr)>,
+    ) {
         let base = self.names.len();
         self.names.reserve(body.repr.len());
         for x in f.args(args) {
@@ -755,7 +782,7 @@ impl Writer {
         }
         self.convert(base, body.repr, args.len());
         self.names.resize(base + body.repr.len(), Val::NONE);
-        let results = self.copy(body, base, None);
+        let results = self.copy(body, base, None, search);
         self.names.truncate(base);
         self.names.extend_from_slice(self.ssa.args(results));
         self.convert(base, &f.repr[v.index()..], more + 1);
@@ -1051,4 +1078,121 @@ struct Calls<'a> {
     all: &'a Bodies,
     functions: &'a [Function],
     shapes: &'a Shapes,
+}
+
+impl Body<'_> {
+    fn counted(self) -> bool {
+        self.blocks.iter().enumerate().any(|(i, b)| {
+            matches!(b.end, End::Jump(to, _) if to.index() <= i
+                && matches!(self.blocks[to.index()].end, End::Branch(..)))
+        })
+    }
+
+    fn ends_in_search(self) -> bool {
+        let [.., step, _] = self.blocks else {
+            return false;
+        };
+        matches!(step.end, End::Jump(to, _) if to.index() + 2 < self.blocks.len())
+    }
+
+    /// All paths reach a test of a joined value. Copying the arguments
+    /// cannot fold away this exit, even if other branches disappear.
+    fn lookup(self) -> bool {
+        let mut farthest = 0;
+        for (i, block) in self.blocks.iter().enumerate() {
+            if i != 0
+                && i == farthest
+                && let Some((Bin::Eq | Bin::Ne, x, _, yes, no)) = block.test(self.code)
+                && block.params().any(|p| p == x)
+            {
+                return [yes, no].into_iter().any(|arm| {
+                    arm.index() + 2 < self.blocks.len() &&
+                    matches!(self.blocks[arm.index()].end, End::Jump(to, _) if to.index() + 1 == self.blocks.len())
+                });
+            }
+            let mut end = block.end;
+            end.each_target(|to| farthest = farthest.max(to.index()));
+        }
+        false
+    }
+
+    /// The tail call repeats a lookup with one changed word.
+    fn search(self, id: usize) -> Option<Val> {
+        let [_, .., step, exit] = self.blocks else {
+            return None;
+        };
+        let End::Jump(to, out) = step.end else {
+            return None;
+        };
+        let End::Return(ret) = exit.end else {
+            return None;
+        };
+        let &(v, Inst::Call(target, args)) = self.code[step.range()].last()? else {
+            return None;
+        };
+        if !self.lookup()
+            || to.index() + 1 != self.blocks.len()
+            || !exit.code.is_empty()
+            || blocks(self.blocks).any(|(_, looping)| looping)
+            || self.args(out) != [v]
+            || self.args(ret) != [exit.params().next()?]
+            || target.index() != id
+            || self.code[..self.code.len() - 1]
+                .iter()
+                .any(|x| matches!(x.1, Inst::Call(..) | Inst::Host(..)))
+        {
+            return None;
+        }
+        let mut varying = self.blocks[0]
+            .params()
+            .filter(|i| self.args(args)[i.index()] != *i);
+        let index = varying.next()?;
+        let ty = self.repr[index.index()];
+        (varying.next().is_none()
+            && ty == Repr::WORD
+            && ty == self.repr[self.args(args)[index.index()].index()])
+        .then_some(index)
+    }
+}
+
+impl Writer {
+    fn enter(&mut self, f: Body<'_>, base: usize, i: usize, search: Option<(Val, Repr)>) {
+        if i != 0 {
+            let block = &f.blocks[i];
+            let new = self.start(block.params().map(|p| f.repr[p.index()]));
+            for (i, p) in block.params().enumerate() {
+                self.names[base + p.index()] = new + i;
+            }
+        } else if let Some((p, ty)) = search {
+            return self.search(base + p.index(), ty);
+        }
+        self.starts.push(self.block());
+    }
+
+    /// The header is the entry of the inlined function. Only the
+    /// position changes. The other arguments are loop captures.
+    fn search(&mut self, slot: usize, ty: Repr) {
+        let header = BlockId::new(self.ssa.blocks.len());
+        let initial = self.ssa.arguments([self.names[slot]]);
+        self.end(End::Jump(header, initial), true);
+        self.names[slot] = self.start(std::iter::once(ty));
+        self.starts.push(header);
+        self.end(
+            End::Jump(BlockId::new(header.index() + 1), Args::default()),
+            false,
+        );
+        self.start(std::iter::empty());
+    }
+
+    /// Copy everything up to the tail call. Jump to the entry with the
+    /// next position, leaving the original joins for the other results.
+    fn retry(&mut self, f: Body<'_>, base: usize, literals: u32, step: &Block, index: Val) {
+        let [code @ .., (_, Inst::Call(_, args))] = &f.code[step.range()] else {
+            unreachable!()
+        };
+        self.code(f, base, literals, code, None);
+        let next = f.args(*args)[index.index()];
+        let back = self.ssa.arguments([self.names[base + next.index()]]);
+        self.end(End::Jump(BlockId::new(0), back), !code.is_empty());
+    }
 }

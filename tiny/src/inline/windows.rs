@@ -214,7 +214,7 @@ impl Writer {
         for p in f.blocks[0].params() {
             self.names[p.index()] = p;
         }
-        let slow = self.copy(f, 0, None);
+        let slow = self.copy(f, 0, None, None);
         self.ssa.blocks[done.index()].end = End::Jump(self.block(), fast);
         self.finish(slow);
     }

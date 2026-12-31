@@ -619,12 +619,9 @@ impl Program {
     /// A loop keeps what it captures until the exit, even on iterations
     /// that pass a capture to a consuming use.
     fn repeated(&mut self, ssa: &Ssa, header: usize, last: usize, args: Args) {
-        let End::Branch(_, _, done) = ssa.blocks[header].end else {
-            unreachable!("a loop starts with its test")
-        };
         self.plan[header].header = true;
         let first = wide(ssa.blocks[header].params.start);
-        for i in self.plan[done.index()].live.range() {
+        for i in self.plan[last + 1].live.range() {
             let (x, fields) = self.saved[i];
             if x.index() < first {
                 self.live.insert(x, fields);
@@ -638,6 +635,9 @@ impl Program {
             let Owner { value, fields } = self.loans.owner(x).unwrap_or(whole);
             if value.index() < first && counts(ssa, value) {
                 self.live.insert(value, fields);
+                // A branch in the loop cannot take a capture anew on each retry.
+                let opened = &mut self.origins[value.index()].opened;
+                *opened = (*opened).min(ssa.blocks[header].code.start.saturating_sub(1));
             }
         };
         ssa.inputs(header, last, &mut read);

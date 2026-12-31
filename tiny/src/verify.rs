@@ -265,11 +265,14 @@ impl Program {
                 && to.index() <= last
             {
                 let blocks = &f.blocks[to.index()..=last];
-                // The target repeats the test at the back edge. When it
-                // fails, execution falls through to the loop exit.
+                // Counted loops repeat the test at the back edge.
+                // A search exits through a branch in the body.
                 require!(
                     matches!(blocks[0].end, End::Branch(_, body, exit)
-                        if body.index() == to.index() + 1 && exit.index() == last + 1),
+                        if body.index() == to.index() + 1 && exit.index() == last + 1)
+                        || matches!(blocks[0].end, End::Jump(body, args)
+                            if args.is_empty() && blocks[0].code.is_empty()
+                            && body.index() == to.index() + 1 && last + 1 < f.blocks.len()),
                     "the loop at {to:?} must fall through to its exit"
                 );
                 let Some(first) = blocks[0].params().next() else {
@@ -542,7 +545,7 @@ main!(h) -> (
 }
 
 #[test]
-fn search_the_first_slot_in_the_caller() {
+fn search_all_slots_in_the_caller() {
     let text = "seek : (List(U64), U64, U64) -> Nat
 seek(xs, key, i) -> (
   if xs.get(i.to_nat()).ok_or(0) == key return i.to_nat()
@@ -550,9 +553,11 @@ seek(xs, key, i) -> (
 )
 main!(h) -> h.exit!(U8.wrap(seek([1, 2], U64.wrap(h.args!().size() % 2 + 1), 0)))";
     let program = build("main.fn", text).unwrap();
-    let ops = code(&program.functions[&0]);
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let ops = code(main);
     assert!(ops.iter().any(|op| matches!(op, Inst::Read(..))));
-    assert!(ops.iter().any(|op| matches!(op, Inst::Call(..))));
+    assert!(!ops.iter().any(|op| matches!(op, Inst::Call(..))));
 }
 
 #[test]
