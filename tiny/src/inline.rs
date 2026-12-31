@@ -922,16 +922,16 @@ impl Writer {
                 .map(|n| (a, n))
                 .or_else(|| self.word(a).map(|n| (b, n)))
         };
-        let (v, n) = parts(a, b)?;
-        let Inst::Binary(inner, x, y) = self.ssa.definition(v)? else {
+        let (value, outer) = parts(a, b)?;
+        let Inst::Binary(inner, x, y) = self.ssa.definition(value)? else {
             return None;
         };
-        if inner != op || self.ssa.repr[v.index()] != Repr::WORD {
+        if inner != op || self.ssa.repr[value.index()] != Repr::WORD {
             return None;
         }
-        let (x, m) = parts(x, y)?;
-        let c = self.push(Inst::Num(Self::wrap(op, m, n)?), Repr::WORD);
-        Some(Inst::Binary(op, x, c))
+        let (x, constant) = parts(x, y)?;
+        let combined = self.push(Inst::Num(Self::wrap(op, constant, outer)?), Repr::WORD);
+        Some(Inst::Binary(op, x, combined))
     }
 
     /// Words wrap. For the other types fold only when signed and unsigned
