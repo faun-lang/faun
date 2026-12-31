@@ -1,6 +1,6 @@
 # Decimal text, rounding and fused multiply-add share the library's
 # binary64 format. The compiler packs the helpers from float/f64.fn.
-export {from_utf8, inspect, to_bits, fused64, ceil, round, round_even, truncate, sign_bit}
+export {from_utf8, inspect, to_bits, widened, fused64, ceil, round, round_even, truncate, sign_bit}
 
 sign_bit : F64 -> Bool
 sign_bit(x) -> to_bits(x) >= 0x8000000000000000

@@ -201,10 +201,25 @@ impl<'a> Graph<'a> {
             parts(module, &mut all);
             start..all.len()
         });
-        let ranges = ranges.collect();
+        let ranges: Vec<_> = ranges.collect();
         let mut names: BTreeSet<_> = all.iter().flat_map(|p| &p.names).copied().collect();
         names.insert("");
         let mut required = required(files);
+        // The private binary32 helpers are loaded after their type. Include
+        // the methods they call when deciding which parts of F32 to keep.
+        required.entry("of_f32").or_default().insert("to_bits");
+        for (name, module) in [("tanh", "float_exp32"), ("log", "float_log32")] {
+            let Some(index) = modules.iter().position(|m| m.file.module == module) else {
+                continue;
+            };
+            for part in &all[ranges[index].clone()] {
+                let used = part
+                    .words
+                    .iter()
+                    .filter_map(|&(dot, word)| dot.then_some(word));
+                required.entry(name).or_default().extend(used);
+            }
+        }
         for &(field, _, name) in fields {
             required.entry(field).or_default().insert(name);
         }

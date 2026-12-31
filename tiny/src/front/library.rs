@@ -13,7 +13,14 @@ use std::cell::OnceCell;
 
 // An ordinary program calls only a few of the library's definitions.
 const GROUP: usize = 64;
-const FLOATS: [&str; 4] = ["float_text", "float_trig", "float_exp", "float_log"];
+const FLOATS: [&str; 6] = [
+    "float_exp32",
+    "float_log32",
+    "float_text",
+    "float_trig",
+    "float_exp",
+    "float_log",
+];
 type Slots = [OnceCell<Box<Index<'static>>>; GROUP];
 
 /// The library's definitions that a program uses.
@@ -43,7 +50,9 @@ impl Front<'_, '_> {
             "F64.log" => return self.packed_def("float_log", "log64"),
             "F64.tanh" => return self.packed_def("float_exp", "tanh64"),
             "F64.sign_bit" | "F64.ceil" | "F64.round" | "F64.round_even" | "F64.truncate"
-            | "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" => Some("float_text"),
+            | "F64.inspect" | "F64.from_utf8" | "F64.to_bits" | "f64.fused64" | "f64.widened" => {
+                Some("float_text")
+            }
             "f64.sine_moderate" | "f64.cosine_moderate" | "f64.sine_large" | "f64.cosine_large" => {
                 Some("float_trig")
             }
@@ -57,6 +66,11 @@ impl Front<'_, '_> {
         }
         let base = self.heads.len();
         let mut file = Index::library(entry, base)?;
+        if entry.key() == "F64.of_f32" {
+            file.prelude
+                .types
+                .push(("F32", self.frame.file.scalar("F32")?, 0));
+        }
         file.record_base = self.files.last()?.end().1;
         self.heads.resize(base + file.defs.len(), 0);
         self.files.push(slot.get_or_init(|| Box::new(file)));
@@ -64,7 +78,7 @@ impl Front<'_, '_> {
     }
 
     /// A definition of a module of float helpers.
-    fn packed_def(&mut self, module: &str, name: &str) -> Option<DefId> {
+    pub(super) fn packed_def(&mut self, module: &str, name: &str) -> Option<DefId> {
         let path = std::path::Path::new(module);
         let mut files = self.files.iter();
         if let Some(f) = files.find(|f| f.path == Some(path)) {
@@ -77,7 +91,13 @@ impl Front<'_, '_> {
             .modules
             .iter()
             .find(|m| m.name == module)?;
-        let mut file = Index::module(m, None, (base, start), &Prelude::default()).ok()?;
+        let mut prelude = Prelude::default();
+        if module.ends_with("32") {
+            prelude
+                .types
+                .push(("F32", self.frame.file.scalar("F32")?, 0));
+        }
+        let mut file = Index::module(m, None, (base, start), &prelude).ok()?;
         self.types.reserve_records(file.end().1)?;
         let mut records = std::mem::take(&mut file.records);
         self.resolve_records(&file, &mut records)?;

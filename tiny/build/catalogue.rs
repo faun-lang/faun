@@ -368,7 +368,7 @@ fn floats(files: &[File], module: &str, parts: &[&str], exports: &str) -> File {
         if (module == "float_text")
             != matches!(
                 name.text(&f.text),
-                "fused64" | "unpack64" | "rounded64" | "integral64" | "wrap64"
+                "widened" | "fused64" | "unpack64" | "rounded64" | "integral64" | "wrap64"
             )
         {
             continue;
@@ -578,7 +578,7 @@ fn bounds(out: &mut String, files: &[File]) {
     out.push_str("];\n");
 }
 
-fn float_modules(files: &[File]) -> [File; 5] {
+fn float_modules(files: &[File]) -> [File; 7] {
     let text = floats(files, "float_text", &["wide", "format"], "");
     let trig = floats(
         files,
@@ -595,19 +595,13 @@ fn float_modules(files: &[File]) -> [File; 5] {
     });
     let exports = format!("export {{{}}}\n", names.collect::<String>());
     let format = floats(files, "float_format", &["wide", "format"], &exports);
-    let exp = floats(
-        files,
-        "float_exp",
-        &["pair", "exponential"],
-        "export {exp64,tanh64}\n",
-    );
-    let log = floats(
-        files,
-        "float_log",
-        &["pair", "wide", "logarithm"],
-        "export {log64}\n",
-    );
-    [text, trig, format, exp, log]
+    let powers = &["pair", "exponential"];
+    let logs = &["pair", "wide", "logarithm"];
+    let exp = floats(files, "float_exp", powers, "export {exp64,tanh64}\n");
+    let log = floats(files, "float_log", logs, "export {log64}\n");
+    let exp32 = floats(files, "float_exp32", powers, "export {tanh32}\n");
+    let single_log = floats(files, "float_log32", logs, "export {log32}\n");
+    [text, trig, format, exp, log, exp32, single_log]
 }
 
 const LINUX: &str = "targets/x86_64-linux";

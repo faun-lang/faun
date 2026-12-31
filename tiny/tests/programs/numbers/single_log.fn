@@ -1,0 +1,18 @@
+show : F32 -> Str
+show(x) -> (
+  wide = F64.of_f32(x).to_bits()
+  "${wide} ${x.log().to_bits()} ${x.tanh().to_bits()}"
+)
+
+main!(host) -> (
+  host.println!(show(-0.0))
+  host.println!(show(1.0))
+  host.println!(show(-0.5))
+  host.println!(show(89.0))
+  host.println!(show(-104.0))
+  host.println!(show(F32.smallest_subnormal))
+  host.println!(show(F32.largest))
+  host.println!(show(F32.infinity))
+  host.println!(show(F32.nan))
+  host.exit!(0)
+)
