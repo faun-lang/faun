@@ -746,6 +746,10 @@ To limit the space needed for the copy, the compiler keeps bodies over 200
 instructions out of line. It also keeps loops separate so they have the
 registers that the caller's values would take.
 
+When each block jumps to the next, the copy can use the arguments of a
+jump directly in the next block. A parameter remains only when its type
+requires it. A later read can then see the record that supplied a field.
+
 When copying calls in a traversal over a short constant list, the
 [inliner](src/inline/unroll.rs) can substitute each item into a copy of
 the step. For example, in `offsets.count(|(x, y)| test(x, y))`, both
@@ -797,10 +801,18 @@ passes a small number, the parameter needs no reference count. If every
 call passes a 16-bit natural, adding two such parameters needs no test.
 A recursive call can pass the same value, or a natural that cannot grow.
 For example, calling `walk(xs.size())` and then `walk(n - 1)` keeps `n`
-small at every step. In the arm where `i < limit`, the next
-call can pass `i + 1` and still stay within `limit`. For a probe at `(i + 1) & mask`, the next index
-fits in as many bits as the mask. If the mask is `U64.wrap(xs.size() - 1)`,
-the index fits in a small natural even when the length of `xs` is unknown.
+small at every step. In the arm where `i < limit`, the next call can pass
+`i + 1` and still stay within `limit`. For a probe at `(i + 1) & mask`, the
+next index fits in as many bits as the mask. If the mask is
+`U64.wrap(xs.size() - 1)`, the index fits in a small natural even when
+the length of `xs` is unknown.
+
+When every call passes a record made in the same place, the compiler can
+look up the values of its fields there. A field can be constant even if
+the record changes on every call. For example, two lists of different
+lengths can use the same hash seed. The compiler can evaluate arithmetic
+on that seed as it copies the instructions, including arithmetic that
+wraps at 64 bits.
 
 [List lengths](src/inline/sizes.rs) follow arguments and results before
 inlining. A jump gives a length to a block parameter in the same way that
