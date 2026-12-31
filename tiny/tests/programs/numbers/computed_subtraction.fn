@@ -1,0 +1,7 @@
+main!(host) -> host.run!(|_| (
+  rem = (0 % 7) - 5
+  div = (2 / 3) - 1
+  bits = (1 & 2) - 1
+  shift = (3 >> 2) - 1
+  "${rem} ${div} ${bits} ${shift}"
+))
