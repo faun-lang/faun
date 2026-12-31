@@ -134,8 +134,8 @@ mod tests {
 chain(n, rest) -> if n == 0 then rest else chain(n - 1, Link(n, rest))
 total(End, acc) -> acc
 total(Link(x, rest), acc) -> total(rest, acc + x)
-wait(x) -> wait(x)
-main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
+wait(x) -> if x == 0 then x else wait(x - 1)
+main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), wait(z)))))";
         let program = build("main.fn", text).unwrap();
         let main = &program.functions[&0];
         let calls = main
