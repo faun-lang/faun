@@ -1797,16 +1797,13 @@ impl ExpressionParser for Reader<'_, '_, '_> {
 
     #[inline]
     fn combine(&mut self, left: Value, infix: Infix) -> Result<Value, ()> {
-        if self.remaining == 0 {
-            return Err(());
-        }
+        self.remaining = self.remaining.checked_sub(1).ok_or(())?;
         self.front.frame.at += 1;
         let op = Bin::from(infix.op);
         let conflicts = move |other| faun_syntax::have_no_order(infix.op, other);
         if self.previous.replace(infix.op).is_some_and(conflicts) {
             return Err(());
         }
-        self.remaining -= 1;
         let f = &mut *self.front;
         if op == Bin::And && f.types.root(left.1) == BOOL {
             if left.0 != Val::NONE {

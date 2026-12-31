@@ -368,6 +368,20 @@ impl<'a> Infer<'a> {
         join
     }
 
+    fn arms(&mut self, value: ExprId, arms: Run<ast::Arm>, mut join: Option<T>) -> Option<T> {
+        let t = self.expr(value);
+        let marks = self.marks();
+        let locals = self.body.locals.len();
+        for arm in &self.body.tree[arms] {
+            let any = self.body.any.len();
+            self.pattern(arm.pattern, t);
+            join = self.results(arm.results, any, join);
+            self.body.locals.truncate(locals);
+        }
+        self.close(marks);
+        join
+    }
+
     /// A value that the body returns. Each path is checked on its own.
     fn returned(&mut self, id: ExprId) {
         let tree = self.body.tree;
@@ -385,16 +399,7 @@ impl<'a> Infer<'a> {
             }
             ExprKind::Match(value, arms) => {
                 self.body.outer = start;
-                let t = self.expr(value);
-                let marks = self.marks();
-                for arm in &tree[arms] {
-                    let locals = self.body.locals.len();
-                    let any = self.body.any.len();
-                    self.pattern(arm.pattern, t);
-                    self.results(arm.results, any, None);
-                    self.body.locals.truncate(locals);
-                }
-                self.close(marks);
+                self.arms(value, arms, None);
             }
             ExprKind::Block(lines) => {
                 if let Some(Statement::Value(last)) = self.lines(lines) {
@@ -455,6 +460,20 @@ impl<'a> Infer<'a> {
         ty.file.is_none() && ty.name == ty::RESULT
     }
 
+    fn binding(&mut self, pattern: PatternId, value: ExprId) {
+        let locals = self.body.locals.len();
+        let outer = std::mem::replace(&mut self.body.outer, locals);
+        let t = self.stored(value);
+        self.body.outer = outer;
+        self.body.locals.truncate(locals);
+        self.pattern(pattern, t);
+        let (old, new) = self.body.locals.split_at(locals);
+        if let Some((name, _)) = new.iter().find(|n| old[..outer].iter().any(|o| o.0 == n.0)) {
+            self.body.at = self.body.tree[pattern].span();
+            self.fail(format!("duplicate binding {name}"));
+        }
+    }
+
     /// Read every line but the last, and return that one if it is a value.
     fn lines(&mut self, lines: Run<Statement>) -> Option<Statement> {
         let lines = &self.body.tree[lines];
@@ -464,18 +483,7 @@ impl<'a> Infer<'a> {
                 Statement::Value(_) if i + 1 == lines.len() => return Some(line),
                 Statement::Value(value) => _ = self.expr(value),
                 Statement::Binding { pattern, value } => {
-                    let outer = std::mem::replace(&mut self.body.outer, locals);
-                    let t = self.stored(value);
-                    self.body.outer = outer;
-                    self.body.locals.truncate(locals);
-                    self.pattern(pattern, t);
-                    let (old, new) = self.body.locals.split_at(locals);
-                    if let Some((name, _)) =
-                        new.iter().find(|n| old[..outer].iter().any(|o| o.0 == n.0))
-                    {
-                        self.body.at = self.body.tree[pattern].span();
-                        self.fail(format!("duplicate binding {name}"));
-                    }
+                    self.binding(pattern, value);
                 }
                 Statement::Else {
                     condition,
@@ -678,18 +686,8 @@ impl<'a> Infer<'a> {
             }
             ExprKind::Match(value, arms) => {
                 self.body.outer = start;
-                let t = self.expr(value);
-                let marks = self.marks();
-                let mut all = self.terms.nothing();
-                for arm in &tree[arms] {
-                    let locals = self.body.locals.len();
-                    let any = self.body.any.len();
-                    self.pattern(arm.pattern, t);
-                    all = self.results(arm.results, any, Some(all)).unwrap_or(all);
-                    self.body.locals.truncate(locals);
-                }
-                self.close(marks);
-                all
+                let never = self.terms.nothing();
+                self.arms(value, arms, Some(never)).unwrap_or(never)
             }
             ExprKind::Block(lines) => match self.lines(lines) {
                 Some(Statement::Value(last)) => self.expr(last),

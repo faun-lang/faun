@@ -370,12 +370,15 @@ impl<'a> Terms<'a> {
         pairs.try_for_each(|(x, y)| self.unify(self.parts[x], self.parts[y]))
     }
 
+    fn missing(from: &[Field<'a>], to: &[Field<'a>]) -> Vec<Field<'a>> {
+        from.iter()
+            .copied()
+            .filter(|f| to.iter().all(|t| t.0 != f.0))
+            .collect()
+    }
+
     fn rows(&mut self, a: T, b: T, make: fn(Row, T) -> Term) -> Option<()> {
         let ((ours, end), (theirs, last)) = (self.row(a), self.row(b));
-        let missing = |from: &[Field<'a>], to: &[Field<'a>]| -> Vec<Field<'a>> {
-            let new = from.iter().filter(|f| to.iter().all(|t| t.0 != f.0));
-            new.copied().collect()
-        };
         for (name, types) in &ours {
             if let Some((_, others)) = theirs.iter().find(|f| f.0 == *name)
                 && self.unify_all(*types, *others).is_none()
@@ -386,7 +389,7 @@ impl<'a> Terms<'a> {
                 return None;
             }
         }
-        let (left, right) = (missing(&ours, &theirs), missing(&theirs, &ours));
+        let (left, right) = (Self::missing(&ours, &theirs), Self::missing(&theirs, &ours));
         let known = |t| self.testing && matches!(self.get(t), Term::Tags(_, _, true));
         if known(a) && !right.is_empty() || known(b) && !left.is_empty() {
             self.conflict = Some(TagConflict::Missing);
@@ -405,10 +408,10 @@ impl<'a> Terms<'a> {
         };
         for (at, fields) in [(end, right), (last, left)] {
             if !fields.is_empty() {
-                let row = self.row_of(&fields);
-                let row = self.add(make(row, rest));
                 self.variable(at)?;
-                self.bind(at, row)?;
+                let row = self.row_of(&fields);
+                let term = self.add(make(row, rest));
+                self.bind(at, term)?;
             }
         }
         Some(())

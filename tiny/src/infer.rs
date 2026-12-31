@@ -554,6 +554,11 @@ impl<'a> Infer<'a> {
                 ours.constructor(name, maker);
             }
         }
+        self.import_library(id, file);
+    }
+
+    fn import_library(&mut self, id: usize, file: &File<'a>) {
+        let source = file.index.source;
         for &(module, item) in &file.library {
             let [name, local] = [item.exported, item.local].map(|n| n.text(source));
             if !name.starts_with(char::is_uppercase) {

@@ -487,14 +487,6 @@ impl<'a> Infer<'a> {
                 return true;
             }
             Term::Variable(_, kind) if !kind.numeric() => return false,
-            // Every number's operators keep its type.
-            Term::Variable(..) if ["add", "sub", "mul", "div", "mod"].contains(&name) => {
-                Some(self.terms.apply(Head::Function, &[owner; 3]))
-            }
-            Term::Variable(..) if name == "pow" => {
-                let power = self.library(ty::NAT, &[]);
-                Some(self.terms.apply(Head::Function, &[owner, power, owner]))
-            }
             Term::Variable(..) => match self.numeral_member(owner, name, of) {
                 None => return false,
                 found => found,
@@ -650,6 +642,15 @@ impl<'a> Infer<'a> {
 
     /// A method of a numeral, if only one integer type has a method that fits.
     fn numeral_member(&mut self, owner: T, name: &'a str, of: T) -> Option<T> {
+        // Arithmetic keeps the receiver's type. An exponent is always natural.
+        if matches!(name, "add" | "sub" | "mul" | "div" | "mod" | "pow") {
+            let other = if name == "pow" {
+                self.library(ty::NAT, &[])
+            } else {
+                owner
+            };
+            return Some(self.terms.apply(Head::Function, &[owner, other, owner]));
+        }
         let mut found = None;
         let mut known = false;
         for number in INTEGERS {

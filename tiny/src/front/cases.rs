@@ -138,7 +138,7 @@ impl Pat {
         *first = (*first).max(before);
         self.each(&mut |p| match p {
             Self::Case(1, _, fields) if fields.len() == 2 => {
-                fields[1].extent(before + 1, first, last)
+                fields[1].extent(before + 1, first, last);
             }
             Self::End(items) => *last = (*last).max(items.len()),
             _ => (),
@@ -1090,6 +1090,15 @@ impl<'a> Front<'a, '_> {
                 return Some(c);
             }
         }
+        self.unique_value(name, &all, wanted)
+    }
+
+    fn unique_value(
+        &mut self,
+        name: &str,
+        all: &[&'a Constructor<'a>],
+        wanted: Ty,
+    ) -> Option<&'a Constructor<'a>> {
         // `(rest, Ok(End))` has the type inside that of the result.
         let mut inside = all.iter().filter(|c| self.types.mentions(wanted, c.ty));
         if let Some(c) = inside.next()
@@ -1145,6 +1154,24 @@ impl<'a> Front<'a, '_> {
 
     /// The constructor of a set in another file, which needs no import.
     #[cold]
+    fn find_in_sets(&mut self, name: &str, wanted: Ty) -> Option<&'a Constructor<'a>> {
+        let library = self.frame.file.library;
+        (library || self.frame.file.prelude.sets.is_some()).then_some(())?;
+        let files = self.files[..self.sources]
+            .iter()
+            .filter(|f| f.library == library);
+        let all = files.flat_map(|f| f.constructors.iter().filter(|c| f.sets.contains(&c.ty)));
+        let mut all = all.filter(|c| c.name == name);
+        let found = all
+            .clone()
+            .find(|c| c.ty == wanted)
+            .or_else(|| all.next())?;
+        if found.ty != wanted && all.next().is_some() {
+            return self.types.fail(format!("{name} is in more than one type"));
+        }
+        Some(found)
+    }
+
     fn set_constructor(&mut self, name: &str, wanted: Option<Ty>) -> Option<&'a Constructor<'a>> {
         let compared = self.compared.filter(|c| self.is_written_at(c.0));
         let compared = compared.map(|c| self.types.template(c.1));
@@ -1176,21 +1203,7 @@ impl<'a> Front<'a, '_> {
         {
             return self.constructors(wanted).find(|c| c.name == name);
         }
-        let library = self.frame.file.library;
-        (library || self.frame.file.prelude.sets.is_some()).then_some(())?;
-        let files = self.files[..self.sources]
-            .iter()
-            .filter(|f| f.library == library);
-        let all = files.flat_map(|f| f.constructors.iter().filter(|c| f.sets.contains(&c.ty)));
-        let mut all = all.filter(|c| c.name == name);
-        let found = all
-            .clone()
-            .find(|c| c.ty == wanted)
-            .or_else(|| all.next())?;
-        if found.ty != wanted && all.next().is_some() {
-            return self.types.fail(format!("{name} is in more than one type"));
-        }
-        Some(found)
+        self.find_in_sets(name, wanted)
     }
 
     /// The constructor that an expression names, if any. If more than one type has
@@ -1248,8 +1261,25 @@ impl<'a> Front<'a, '_> {
             .map(|c| c.2)
     }
 
+    fn integer_pattern(&mut self, (v, t): Value, name: &str, failed: &mut Failed) -> Option<Pat> {
+        self.types.unify(t, INT)?;
+        let negative = name == ty::NEGSUCC;
+        let zero = self.ssa.int(0);
+        let op = if negative { Bin::Lt } else { Bin::Ge };
+        let test = self.ssa.binary(op, v, zero, BOOL);
+        self.check(test, failed);
+        self.eat(CallParen)?;
+        let field = if negative {
+            self.negative_successor(v)
+        } else {
+            v
+        };
+        let pat = self.alternatives((field, NAT), failed)?;
+        self.end_args()?;
+        Some(Pat::Case(u64::from(negative), 2, vec![pat]))
+    }
+
     fn constructed(&mut self, (v, t): Value, failed: &mut Failed) -> Option<Pat> {
-        let start = self.frame.at;
         let name = self.take(TypeIdent)?;
         let t = self.types.root(t);
         match name {
@@ -1259,21 +1289,7 @@ impl<'a> Front<'a, '_> {
             }
             ty::OK | ty::ERROR => return self.outcomes((v, t), name == ty::OK, failed),
             ty::POS | ty::NEGSUCC if self.frame.file.in_library() => {
-                self.types.unify(t, INT)?;
-                let negative = name == ty::NEGSUCC;
-                let zero = self.ssa.int(0);
-                let op = if negative { Bin::Lt } else { Bin::Ge };
-                let test = self.ssa.binary(op, v, zero, BOOL);
-                self.check(test, failed);
-                self.eat(CallParen)?;
-                let field = if negative {
-                    self.negative_successor(v)
-                } else {
-                    v
-                };
-                let pat = self.alternatives((field, NAT), failed)?;
-                self.end_args()?;
-                return Some(Pat::Case(u64::from(negative), 2, vec![pat]));
+                return self.integer_pattern((v, t), name, failed);
             }
             ty::SUCC => return self.natural_pattern((v, t), true, failed),
             _ => {}
@@ -1284,12 +1300,24 @@ impl<'a> Front<'a, '_> {
             }
             return self.elements((v, t), failed, (tag == ty::CONS).then_some(RParen));
         }
-        let words = [ty::STR, ty::U8, ty::U16, ty::U32, ty::U64, ty::F64];
-        if self.frame.file.in_library() && words.contains(&name) {
+        if self.frame.file.in_library()
+            && [ty::STR, ty::U8, ty::U16, ty::U32, ty::U64, ty::F64].contains(&name)
+        {
             let scalar = self.frame.file.scalar(name)?;
             self.types.unify(t, scalar)?;
             return self.representation((v, scalar), failed);
         }
+        let start = self.frame.at - 1;
+        self.named_pattern((v, t), start, name, failed)
+    }
+
+    fn named_pattern(
+        &mut self,
+        (v, t): Value,
+        start: usize,
+        name: &'a str,
+        failed: &mut Failed,
+    ) -> Option<Pat> {
         // A result can bring its errors from a file the caller never imported.
         if self.is_union(t) && self.kind() != Dot {
             self.inferred_errors(self.frame.tokens[start].start, v);
@@ -1868,7 +1896,7 @@ impl<'a> Front<'a, '_> {
                 self.types.unify(value.1, crate::check::TUPLES)?;
             } else if !self.effects() {
                 let line = &self.frame.tokens[start..self.frame.at];
-                let branch = line[0].kind == KwIf || line.iter().any(|t| t.kind == Kind::KwIs);
+                let branch = line[0].kind == KwIf || line.iter().any(|t| t.kind == KwIs);
                 if !branch || self.types.root(value.1) != crate::check::TUPLES {
                     return Some(value);
                 }

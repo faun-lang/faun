@@ -61,16 +61,31 @@ pub(super) fn diagnostic(path: &Path, text: &str, errors: Vec<SyntaxError>) -> D
     error.message.at_source(&source(path, text), error.span)
 }
 
-fn language_version(text: &str) -> Option<(u64, u64)> {
+fn language_version(text: &str) -> std::result::Result<(), &'static str> {
+    let invalid = "expected a major and minor version";
+    let (major, minor) = text.split_once('.').ok_or(invalid)?;
     let number = |part: &str| {
         if part.bytes().all(|b| b.is_ascii_digit()) {
-            part.parse().ok()
+            part.parse::<u64>().map_err(|_| invalid)
         } else {
-            None
+            Err(invalid)
         }
     };
-    let (major, minor) = text.split_once('.')?;
-    Some((number(major)?, number(minor)?))
+    let installed = (
+        number(env!("CARGO_PKG_VERSION_MAJOR"))?,
+        number(env!("CARGO_PKG_VERSION_MINOR"))?,
+    );
+    if (number(major)?, number(minor)?) > installed {
+        return Err("this package needs a newer version of Faun");
+    }
+    Ok(())
+}
+
+fn decoded(text: &str, spans: &[ast::Span]) -> Option<String> {
+    spans
+        .iter()
+        .map(|p| faun_syntax::literal::decode_text(p.text(text)).ok())
+        .collect()
 }
 
 /// Whether two paths lead to one file, as `a/../b.fn` and `b.fn` do.
@@ -428,12 +443,6 @@ impl<'a> Package<'a> {
         use ast::HeaderValue::{Packages, Text};
         let error =
             |span, message| Diagnostic::new(message).at(&source(&self.paths[id], text), span);
-        let decode = |spans: ast::Run<ast::Span>| {
-            tree[spans]
-                .iter()
-                .map(|p| faun_syntax::literal::decode_text(p.text(text)))
-                .collect::<std::result::Result<String, _>>()
-        };
         let fields = &tree[header.fields];
         for (i, field) in fields.iter().enumerate() {
             let name = field.name.text(text);
@@ -442,23 +451,8 @@ impl<'a> Package<'a> {
             }
             let deps = match (name, field.value) {
                 ("faun", Text(spans)) => {
-                    let version = decode(spans).ok().as_deref().and_then(language_version);
-                    let version = version
-                        .ok_or_else(|| error(field.span, "expected a major and minor version"))?;
-                    let installed = (
-                        env!("CARGO_PKG_VERSION_MAJOR")
-                            .parse()
-                            .expect("numeric Cargo version"),
-                        env!("CARGO_PKG_VERSION_MINOR")
-                            .parse()
-                            .expect("numeric Cargo version"),
-                    );
-                    if version > installed {
-                        return Err(error(
-                            field.span,
-                            "this package needs a newer version of Faun",
-                        ));
-                    }
+                    let version = decoded(text, &tree[spans]).unwrap_or_default();
+                    language_version(&version).map_err(|m| error(field.span, m))?;
                     continue;
                 }
                 ("uses", Packages(deps)) => deps,
@@ -470,8 +464,8 @@ impl<'a> Package<'a> {
                 if name == "faun" || self.uses.iter().any(|u| u.0 == id && u.1 == name) {
                     return Err(error(dep.span, "dependency name already in use"));
                 }
-                let path =
-                    decode(dep.path).map_err(|_| error(dep.span, "invalid dependency path"))?;
+                let path = decoded(text, &tree[dep.path])
+                    .ok_or_else(|| error(dep.span, "invalid dependency path"))?;
                 crate::index::dependency(&path).map_err(|message| error(dep.span, message))?;
                 if !path.contains("://")
                     && !self.paths[id]
