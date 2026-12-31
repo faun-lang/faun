@@ -7,7 +7,7 @@ use crate::{
     loops::Loops,
     range::Range,
     share::Program,
-    ssa::{Args, Block, BlockId, End, Expressions, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, Bin, Block, BlockId, End, Expressions, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
 mod guards;
@@ -159,6 +159,30 @@ pub(crate) struct Functions {
     share: Program,
 }
 
+/// When the parameter is an exact number, a word passed to it is a
+/// length or an index. In a recursive call, passing `n - 1` for `n`
+/// preserves any upper bound on the natural that the other calls give it.
+fn small_argument(f: &Ssa, code: &[(Val, Inst)], x: Val, param: Option<usize>) -> bool {
+    let fits = |v: Val| f.repr[v.index()] == Repr::WORD || Range::of(f.repr[v.index()]).small();
+    if param == Some(x.index()) || fits(x) {
+        return true;
+    }
+    if f.repr[x.index()] != Repr::NAT || x.index() < f.arity() {
+        return false;
+    }
+    let Some((_, Inst::Binary(op, a, b))) =
+        code.iter().rev().find(|c| c.0 <= x).filter(|c| c.0 == x)
+    else {
+        return false;
+    };
+    let bounded = |v: Val| fits(v) || (param == Some(v.index()) && f.repr[v.index()] == Repr::NAT);
+    match op {
+        Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr => bounded(*a),
+        Bin::And => bounded(*a) || bounded(*b),
+        _ => false,
+    }
+}
+
 impl Functions {
     pub(crate) fn add(&mut self, id: usize, f: &Ssa) {
         if self.table.is_empty() {
@@ -175,9 +199,10 @@ impl Functions {
                     self.known(to.index());
                     let callee = &mut self.table[to.index()];
                     callee.sites[usize::from(looping)] += 1;
+                    let prefix = &f.code[block.range().start..i];
                     for (i, &x) in f.args(args).iter().enumerate().take(64) {
-                        let forwarded = to.index() == id && i == x.index();
-                        if !forwarded && !Range::of(f.repr[x.index()]).small() {
+                        let param = (to.index() == id).then_some(i);
+                        if !small_argument(f, prefix, x, param) {
                             callee.large |= Val::new(i).bit();
                         }
                     }

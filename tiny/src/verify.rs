@@ -967,7 +967,7 @@ main!(h) -> (
 }
 
 #[test]
-fn bound_an_argument_passed_on_unchanged() {
+fn bound_arguments_that_cannot_grow() {
     let text = "walk : (Nat, Nat, Nat) -> Nat
 walk(0, left, right) -> left + right
 walk(n, left, right) -> walk(n - 1, left, right)
@@ -979,8 +979,14 @@ main!(h) -> (
 )";
     let program = build("main.fn", text).unwrap();
     let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+    assert!(walk.ranges[0].small());
     assert!(walk.ranges[1].small());
     assert!(!walk.ranges[2].small());
+
+    let growing = text.replace("n - 1, left", "n - 1, left + 1");
+    let program = build("main.fn", &growing).unwrap();
+    let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+    assert!(!walk.ranges[1].small());
 }
 
 #[test]

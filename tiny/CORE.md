@@ -756,7 +756,9 @@ arguments they borrow and which registers they change.
 
 While counting calls the compiler notes which arguments can be large numbers.
 If every call passes a small number, the parameter needs no reference count.
-Passing the same argument on in a recursive call keeps that bound.
+A recursive call can pass the same value, or a natural that cannot grow.
+For example, calling `walk(xs.size())` and then `walk(n - 1)` keeps `n`
+small at every step.
 
 A copied body can have different types from its caller. A record can stand for any
 other record and a numeral for any integer type. Another value passes through the
