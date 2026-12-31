@@ -328,7 +328,15 @@ impl<'a> Terms<'a> {
                 self.unify_all(xs, ys)
             }
             (Term::Record(..), Term::Record(..)) => self.rows(a, b, Term::Record),
-            (Term::Tags(..), Term::Tags(..)) => self.rows(a, b, |r, t| Term::Tags(r, t, false)),
+            (Term::Tags(xs, x, p), Term::Tags(ys, y, q)) => {
+                self.rows(a, b, |r, t| Term::Tags(r, t, false))?;
+                // The same labels can be tested regardless of which arm came first.
+                if p != q {
+                    let (row, fields, rest) = if p { (b, ys, y) } else { (a, xs, x) };
+                    self.set(row, Term::Tags(fields, rest, true));
+                }
+                Some(())
+            }
             _ => None,
         }
     }

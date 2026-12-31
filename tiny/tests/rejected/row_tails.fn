@@ -23,3 +23,12 @@ main!(h) -> h.exit!(0)
 first : (Bool, {n: Nat, *}, {n: Nat, *}) -> _
 first(b, x, y) -> if b then x else y
 main!(h) -> h.exit!(0)
+
+# error: the types `[B, A, D]` and `[C]` don't match at main.fn:5:3
+status : Nat -> [A, D]
+status(n) -> if n == 0 then A else D
+test(n) -> (
+  s = if n == 2 then B else status(n)
+  s == C
+)
+main!(h) -> h.exit!(0)
