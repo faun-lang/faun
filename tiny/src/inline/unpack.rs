@@ -26,6 +26,16 @@ pub(super) enum Shape {
     Fields(Args),
 }
 
+#[derive(Clone, Copy)]
+struct Edge {
+    last: usize,
+    previous: usize,
+    /// First move on this jump.
+    start: usize,
+    /// Earlier field reads to pass on this jump if its target splits.
+    reads: Args,
+}
+
 #[derive(Default)]
 pub(super) struct Shapes {
     /// The values of one function, then its results.
@@ -36,7 +46,7 @@ pub(super) struct Shapes {
     /// What passes one value on as another, and where to.
     moves: Vec<(Val, Val)>,
     /// For each block, the last jump to it and the jump before its own.
-    incoming: Vec<(usize, usize)>,
+    incoming: Vec<Edge>,
     /// A fresh record passed to a recursive call, and the parameter taking it.
     rebuilt: Vec<(Val, usize)>,
     looping: bool,
@@ -97,7 +107,8 @@ impl Shapes {
         let start = self.fields.len();
         let made = self.code(f, id, returns.then_some(first));
         let changed = takes && self.arguments(f);
-        if made {
+        if made && !self.moves.is_empty() {
+            self.forward(f);
             while self.pass(first, f.arity()) {}
         }
         for shape in self.values.iter_mut().filter(|s| **s == Shape::Open) {
@@ -133,9 +144,18 @@ impl Shapes {
             if let End::Jump(to, args) = block.end {
                 self.looping |= to.index() <= i;
                 if !args.is_empty() {
-                    self.incoming
-                        .resize(f.blocks.len(), (usize::MAX, usize::MAX));
-                    self.incoming[i].1 = std::mem::replace(&mut self.incoming[to.index()].0, i);
+                    self.incoming.resize(
+                        f.blocks.len(),
+                        Edge {
+                            last: usize::MAX,
+                            previous: usize::MAX,
+                            start: 0,
+                            reads: Args::default(),
+                        },
+                    );
+                    self.incoming[i].previous =
+                        std::mem::replace(&mut self.incoming[to.index()].last, i);
+                    self.incoming[i].start = self.moves.len();
                 }
                 let params = f.blocks[to.index()].params();
                 let passed = params.zip(f.args(args).iter().copied());
@@ -146,8 +166,8 @@ impl Shapes {
 
     /// Jumps to a block, from the last one back to the first.
     fn jumps(&self, i: usize) -> impl Iterator<Item = usize> + Clone {
-        std::iter::successors(Some(self.incoming[i].0), |&j| {
-            let prev = self.incoming[j].1;
+        std::iter::successors(Some(self.incoming[i].last), |&j| {
+            let prev = self.incoming[j].previous;
             (prev != usize::MAX).then_some(prev)
         })
     }
@@ -308,6 +328,46 @@ impl Shapes {
         values.iter().any(|&shape| shape != Shape::Whole)
     }
 
+    /// One arm updates a record and the other passes it on. The test
+    /// dominates both arms, so each can pass the fields it read.
+    fn forward(&mut self, f: Body<'_>) {
+        for block in f.blocks {
+            let End::Branch(_, yes, no) = block.end else {
+                continue;
+            };
+            for arm in [yes.index(), no.index()] {
+                let End::Jump(to, args) = f.blocks[arm].end else {
+                    continue;
+                };
+                let &[x] = f.args(args) else { continue };
+                let p = Val::new(wide(f.blocks[to.index()].params.start));
+                if self.values[p.index()] != Shape::Open || self.values[x.index()] != Shape::Whole {
+                    continue;
+                }
+                let other = {
+                    let mut jumps = self.jumps(to.index()).filter(|&j| j != arm);
+                    let (Some(other), None) = (jumps.next(), jumps.next()) else {
+                        continue;
+                    };
+                    other
+                };
+                let y = self.moves[self.incoming[other].start].1;
+                if f.repr[x.index()] != f.repr[y.index()] || self.params[y.index()] {
+                    continue;
+                }
+                let Some(fields) = self.values[y.index()].fields(self) else {
+                    continue;
+                };
+                if let Some(reads) = f.reads(block, x, fields) {
+                    // Both arms now have the constructor's complete layout.
+                    let edge = &mut self.incoming[arm];
+                    self.moves[edge.start].1 = y;
+                    edge.reads = reads;
+                }
+            }
+        }
+    }
+
     /// Give every value the shape of those passed to it. Return whether some
     /// shape changed.
     fn pass(&mut self, first: Val, arity: usize) -> bool {
@@ -377,6 +437,31 @@ pub(super) struct Source<'a> {
     pub shapes: &'a Shapes,
 }
 
+impl Body<'_> {
+    /// Match all fields, in layout order. A tag can select a variant
+    /// with a different layout, so exclude tagged records.
+    fn reads(self, block: &Block, x: Val, fields: &[(u32, Repr)]) -> Option<Args> {
+        if fields.len() < 2 || matches!(fields[0].1, Repr::NUMERAL | Repr::HALF) {
+            return None;
+        }
+        let start = block
+            .range()
+            .find(|&i| matches!(self.code[i].1, Inst::Field(r, 0) if r == x))?;
+        let range = start..start + fields.len();
+        if range.end > block.range().end {
+            return None;
+        }
+        for (&(v, inst), &(i, ty)) in self.code[range.clone()].iter().zip(fields) {
+            if !matches!(inst, Inst::Field(r, j) if x == r && j == i)
+                || self.repr[v.index()].owned() != ty
+            {
+                return None;
+            }
+        }
+        Some(Args::new(range))
+    }
+}
+
 impl Shape {
     /// Whether to pass the value itself or these fields.
     fn fields(self, shapes: &Shapes) -> Option<&[(u32, Repr)]> {
@@ -430,8 +515,8 @@ impl Writer {
     /// Give a parameter the incoming name if every jump agrees. Loop
     /// headers still need all their parameters when we write the back edge.
     fn join(&mut self, i: usize, first: Val, names: &mut [Val], shapes: &Shapes) {
-        let last = shapes.incoming[i].0;
-        if last >= i || shapes.incoming[last].1 >= i {
+        let last = shapes.incoming[i].last;
+        if last >= i || shapes.incoming[last].previous >= i {
             return;
         }
         let jumps = shapes.jumps(i);
@@ -486,7 +571,19 @@ impl Writer {
             End::Jump(to, args) => {
                 let mut params = f.blocks[to.index()].params();
                 let fields = params.clone().map(|p| shapes.values[p.index()]);
-                let args = self.apart(from, args, fields);
+                let reads = shapes
+                    .incoming
+                    .get(self.block().index())
+                    .map_or(Args::default(), |e| e.reads);
+                let args = if !reads.is_empty() && params.clone().any(|p| shapes.split(p)) {
+                    self.ssa.arguments(
+                        f.code[reads.range()]
+                            .iter()
+                            .map(|(v, _)| self.names[v.index()]),
+                    )
+                } else {
+                    self.apart(from, args, fields)
+                };
                 nested = to.index() <= self.block().index()
                     && params.any(|p| shapes.split(p))
                     && self.ssa.args(args).iter().any(|&v| self.made(v).is_some());

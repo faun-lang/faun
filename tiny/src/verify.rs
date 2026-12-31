@@ -1068,6 +1068,25 @@ main!(h) -> (
 }
 
 #[test]
+fn pass_the_fields_already_read_before_a_conditional_update() {
+    let text = "State = {items: List(Nat), count: Nat}
+Boxed = {state: State, flag: Bool}
+base : Boxed
+base = {state: {items: [1], count: 2}, flag: False}
+change : (State, Bool) -> Nat
+change(s, flag) -> (
+  {items, count} = s
+  after = if flag then {items: items.append(count), count: count + 1} else s
+  after.items.size() + after.count
+)
+main!(h) -> h.exit!(U8.wrap(change(base.state, h.args!().size() > 1)))";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(!code(main).iter().any(|i| matches!(i, Inst::Record(..))));
+}
+
+#[test]
 fn return_fields_read_out_of_order() {
     let text = "State = {sum: Nat, items: List(Nat), step: Nat}
 walk : State -> State
