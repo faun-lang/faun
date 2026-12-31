@@ -49,6 +49,7 @@ pub(crate) struct Methods<'a> {
     start: usize,
     pub(crate) ty: Ty,
     pub(crate) body: Range<usize>,
+    pub(crate) equality: bool,
     pub(crate) ordered: bool,
     pub(crate) names: FxHashMap<&'a str, DefId>,
 }
@@ -1901,13 +1902,15 @@ impl<'a> Index<'a> {
             ty,
             body: *cursor..*cursor,
             names: std::mem::take(&mut self.names),
+            equality: false,
             ordered: false,
         });
         let (mut signature, mut more) = (None, false);
-        let mut ordered = false;
+        let (mut equality, mut ordered) = (false, false);
         for method in &tree[d.methods] {
             match method {
                 MethodItem::Signature(s) => {
+                    equality |= s.name.text(self.source) == "equals";
                     ordered |= s.name.text(self.source) == "compare";
                     signature = Some(*s);
                 }
@@ -1919,6 +1922,7 @@ impl<'a> Index<'a> {
         }
         let methods = self.methods.last_mut().unwrap();
         methods.body.end = *cursor;
+        methods.equality = equality || ordered;
         methods.ordered = ordered;
         std::mem::swap(&mut methods.names, &mut self.names);
         Ok(())

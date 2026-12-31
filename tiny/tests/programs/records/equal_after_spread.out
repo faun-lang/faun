@@ -1,0 +1,4 @@
+> 0 arguments
+True True {h: 5, name: "box", w: 2}
+> 3 arguments
+True True {h: 5, name: "box", w: 5}

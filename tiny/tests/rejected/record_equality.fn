@@ -1,0 +1,22 @@
+# error: this type has no equals method at main.fn:4:18
+Shape : [Dot, Line(Nat)]
+main!(host) -> host.run!(|{args}| (
+  a = Line(args.size())
+  e = a == Line(1)
+  "${e}"
+))
+
+# error: this type has no equals method at main.fn:3:25
+Point : {x: Nat}
+same : (Point, a) -> Bool
+same(p, _) -> p.equals(p)
+main!(host) -> host.exit!(0)
+
+# error: expected a record at main.fn:4:54
+Point : {x: Nat}.(
+  equals : (Point, Point) -> Bool
+)
+main!(host) -> host.exit!(if Point({x: 1}) == {x: 1} then 0 else 1)
+
+# error: expected another type at main.fn:1:47
+main!(host) -> host.exit!(if {x: 1} == {y: 2} then 0 else 1)

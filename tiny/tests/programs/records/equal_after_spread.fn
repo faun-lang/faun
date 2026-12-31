@@ -1,0 +1,11 @@
+# count: 0, 3
+grow(r) -> {w: r.w + 1, *r}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  a = {w: n, h: 3}
+  b = {w: n, h: 5, name: "box"}
+  equal = grow(a) == {h: 3, w: n + 1}
+  different = {h: 5, name: "box", w: n} != grow(b)
+  "${equal} ${different} ${grow(b)}"
+))

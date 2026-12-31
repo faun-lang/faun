@@ -1722,8 +1722,13 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         if logical {
             return either_side(f, (op, left), self.next, infix);
         }
-        let compares = matches!(op, Bin::Eq | Bin::Ne) && f.kind() == TypeIdent;
-        let b = if compares {
+        let equality = matches!(op, Bin::Eq | Bin::Ne);
+        let left = if equality {
+            f.resolve_argument(left).ok_or(())?
+        } else {
+            left
+        };
+        let b = if equality && f.kind() == TypeIdent {
             compared(f, left.1, self.next, infix)?
         } else {
             operand(f, self.next, infix)?
