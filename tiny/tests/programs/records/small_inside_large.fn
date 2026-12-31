@@ -1,0 +1,57 @@
+# A small record of numbers keeps its fields in the record around it. It needs an
+# allocation of its own only where something takes it whole.
+Point : {x: F64, y: F64}.(
+  add : (Point, Point) -> Point
+  add(Point({x, y}), Point({x: u, y: v})) -> Point({x: x + u, y: y + v})
+
+  inspect : Point -> Str
+
+  equals : (Point, Point) -> Bool
+)
+
+Size = {wide: Nat, tall: Nat}
+
+Box = {name: Str, at: Point, size: Size, tags: List(Str)}
+
+# A box has pointers, so a pair points to its boxes.
+Pair = {first: Box, second: Box, gap: Size}
+
+move : (Box, Point) -> Box
+move(box, by) -> {at: box.at + by, *box}
+
+grow : Box -> Box
+grow(box) -> {size.wide: .add(1), size.tall: box.size.wide, *box}
+
+area : Size -> Nat
+area({wide, tall}) -> wide * tall
+
+# Keeps both the inner record and the one around it.
+corners : (Box, Nat, List(Point)) -> List(Point)
+corners(_, 0, found) -> found
+corners(box, n, found) -> corners(move(box, box.at), n - 1, found.append(box.at))
+
+shape : Box -> Str
+shape({size: {wide: 0, *}, *}) -> "empty"
+shape({size: {wide, tall}, name, *}) if wide == tall then "square ${name}"
+shape({at, *}) -> "at ${at}"
+
+swap : Pair -> Pair
+swap({first, second, gap}) ->
+  {first: second, second: first, gap: {wide: gap.tall, tall: gap.wide}}
+
+main!(host) -> (
+  n = host.args!().size()
+  size = {wide: n, tall: 3}
+  box = {name: "a", at: Point({x: 1.5, y: -2.0}), size, tags: ["t"]}
+  other = {size, name: "b", *box}
+  pair = {first: box, second: grow(other), gap: {wide: 7, tall: n}}
+  host.println!("${grow(box)} ${area(grow(box).size)}")
+  host.println!("${corners(box, 3, [])}")
+  boxes = [box, grow(box), {size: {wide: 0, tall: 1}, *box}, {size.tall: n, *box}]
+  host.println!("${boxes.map(shape)}")
+  host.println!("${swap(pair)}")
+  host.println!("${swap(swap(pair)) == pair} ${pair.first == pair.second} ${box.size == other.size}")
+  sizes = Map.of_list([(box.size, 1), (grow(box).size, 2), (pair.gap, 3)])
+  host.println!("${sizes.get(size).ok_or(0)} ${[pair.gap, box.size, grow(box).size].sort_on(area)}")
+  host.exit!(0)
+)
