@@ -1,0 +1,9 @@
+Counter = {count: Nat}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  status = if n == 1 then Error("one") else Ok(n)
+  sum = List.repeat(n, 3).fold({count: 0}, |r, x| {count: r.count + x}).count
+  next = True.to_nat().times({count: n}, |r| {count: r.count + 1}).count
+  "${status} ${sum} ${next}"
+))

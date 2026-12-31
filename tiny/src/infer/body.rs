@@ -616,9 +616,10 @@ impl<'a> Infer<'a> {
             ExprKind::List(items, None) => items.is_empty(),
             ExprKind::Record(_) => true,
             ExprKind::Call(..) | ExprKind::Name(_) => matches!(self.terms.get(t), Term::Tags(..)),
-            ExprKind::Member(..) => {
-                self.body.source[crate::wide(span.start)..].starts_with(char::is_uppercase)
-            }
+            ExprKind::Member(owner, _) => matches!(
+                self.body.tree[owner].kind,
+                ExprKind::Name(name) if name.text(self.body.source).starts_with(char::is_uppercase)
+            ),
             _ => false,
         };
         if written {
