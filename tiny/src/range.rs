@@ -1,6 +1,27 @@
 //! The least and the greatest value that a number can have.
-use crate::check::{FAILED, TRY};
-use crate::ssa::{Bin, End, Host, Inst, Repr, Ssa, Val};
+use crate::check::{ERRORS, FAILED, TRY, Ty, payload};
+use crate::ssa::{Bin, End, Host, Inst, Repr, Ssa, Val, wide};
+
+pub(crate) const FIELDS: usize = 128;
+
+#[derive(Default)]
+pub(crate) struct Contents {
+    pub(crate) templates: Vec<Ty>,
+    pub(crate) fields: Vec<Option<Range>>,
+    pub(crate) items: Option<Range>,
+}
+
+impl Contents {
+    /// All applications of a generic record share its fields. Two
+    /// unrelated fields can share a slot, which only widens their bound.
+    pub(crate) fn slot(&self, repr: Repr, i: usize) -> usize {
+        let t = repr.ty();
+        let t = payload(t).unwrap_or(t);
+        let app = wide((ERRORS - 1).wrapping_sub(t));
+        let template = self.templates.get(app).copied().unwrap_or(t);
+        (wide(template) * 17 + i) % FIELDS
+    }
+}
 
 /// Bounds of an integer, which lie within `LIMIT`, or [`Range::ANY`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +142,7 @@ pub(crate) fn bound(
     small: u64,
     results: &[Range],
     globals: &mut Vec<Range>,
-    items: Option<Range>,
+    stored: &Contents,
 ) -> Range {
     let mut all = parameters(f, small);
     let mut returned = Range::NONE;
@@ -133,7 +154,7 @@ pub(crate) fn bound(
             } else if let Inst::Host(Host::Array, args) = inst {
                 size(f, &mut all, i, &code[..j], f.args(args)[0]);
             }
-            if let Some(range) = computed(f, &all, v, inst, results, globals, items) {
+            if let Some(range) = computed(f, &all, v, inst, results, globals, stored) {
                 all[v.index()] = range;
             }
         }
@@ -232,7 +253,7 @@ fn computed(
     inst: Inst,
     results: &[Range],
     globals: &[Range],
-    items: Option<Range>,
+    stored: &Contents,
 ) -> Option<Range> {
     let ty = *f.repr.get(v.index())?;
     let natural = ty == Repr::NAT;
@@ -245,7 +266,10 @@ fn computed(
                 && f.repr[x.index()].ty() == crate::check::NATS
                 && all[x.index()] == Range::ANY =>
         {
-            items?
+            stored.items?
+        }
+        Inst::Field(x, i) if natural && all[x.index()] == Range::ANY => {
+            (*stored.fields.get(stored.slot(f.repr[x.index()], wide(i)))?)?
         }
         Inst::Field(x, _) | Inst::Read(x, _, _) if ty.number() || ty.pointer() => all[x.index()],
         Inst::Binary(Bin::To, a, _) if ty.number() => {

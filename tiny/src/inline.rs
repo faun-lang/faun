@@ -255,11 +255,11 @@ impl Functions {
     }
 
     /// Pass on every function that a constant or `main!` still calls.
-    pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
+    pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter, types: &crate::check::Types) {
         let first_worker = self.table.len();
         self.fuse();
         if self.arrays {
-            self.sizes();
+            self.sizes(types);
         }
         let mut open = vec![];
         for i in 0..=self.constants.len() {

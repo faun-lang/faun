@@ -532,7 +532,7 @@ impl<'a, 's> Front<'a, 's> {
                 self.functions.add(id, ssa);
             }
         }
-        self.functions.finish(self.emitter.take()?);
+        self.functions.finish(self.emitter.take()?, &self.types);
         self.unused()
     }
 

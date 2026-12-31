@@ -207,7 +207,7 @@ impl Inst {
 #[derive(Default)]
 pub(crate) struct Program {
     /// A bound shared by every list of naturals in this program.
-    pub(crate) items: Option<Range>,
+    pub(crate) contents: crate::range::Contents,
     borrowed: Vec<Option<u64>>,
     /// The bounds of what each function returns.
     results: Vec<Range>,
@@ -262,7 +262,7 @@ impl Program {
             small,
             &self.results,
             &mut self.constants,
-            self.items,
+            &self.contents,
         );
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
             if range.small() && repr.number() {

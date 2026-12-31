@@ -457,6 +457,10 @@ impl Types {
     pub(super) fn has_arguments(&self, t: Ty) -> bool {
         (self.generics.first..ERRORS).contains(&t) || Self::is_open(t)
     }
+    pub(crate) fn templates(&self) -> impl Iterator<Item = Ty> + '_ {
+        self.generics.applied.iter().map(|a| a.0)
+    }
+
     /// The declared type that has the constructors and methods of `t`.
     pub(super) fn template(&mut self, t: Ty) -> Ty {
         let t = self.root(t);

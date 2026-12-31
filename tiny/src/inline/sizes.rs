@@ -3,6 +3,7 @@
 use super::{Bin, Body, End, Functions, Host, Inst, Repr, Val, wide};
 use crate::check::{FAILED, NAT, NATS, NUMS, TRY_NAT, payload};
 use crate::range::Range;
+use crate::range::{Contents, FIELDS};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Size {
@@ -92,6 +93,7 @@ impl Source {
 
 #[derive(Default)]
 struct Lengths {
+    contents: Contents,
     sizes: Vec<Size>,
     sources: Vec<(Val, Source)>,
     reads: Vec<(usize, Val)>,
@@ -102,6 +104,10 @@ impl Lengths {
     /// covers aliases through records, nested lists and recursive calls.
     const fn items(&self) -> Val {
         Val::new(self.sizes.len() - 1)
+    }
+
+    fn field(&self, repr: Repr, i: usize) -> Val {
+        Val::new(self.items().index() - FIELDS + self.contents.slot(repr, i))
     }
 
     /// Bound the cost of very long call chains. Only a fixed point is safe.
@@ -166,6 +172,9 @@ impl Lengths {
         let target = base + v.index();
         let ty = f.repr[v.index()];
         let source = match inst {
+            Inst::Field(r, i) if ty == Repr::NAT => {
+                Source::Value(self.field(f.repr[r.index()], wide(i)))
+            }
             Inst::Length(x) => Source::Value(x + base),
             Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
                 if ty == Repr::NAT && f.repr[x.index()].ty() == NATS =>
@@ -225,6 +234,15 @@ impl Lengths {
     fn write(&mut self, f: Body<'_>, base: usize, v: Val, inst: Inst) {
         let list = match inst {
             Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
+            Inst::Record(args) => {
+                for (i, &x) in f.args(args).iter().enumerate() {
+                    let ty = f.repr[x.index()];
+                    if matches!(ty, Repr::NAT | Repr::NUMERAL | Repr::WORD) || ty.number() {
+                        self.natural(self.field(f.repr[v.index()], i), x + base, ty);
+                    }
+                }
+                return;
+            }
             Inst::Literal(..) | Inst::Host(..) => v,
             _ => return,
         };
@@ -348,12 +366,13 @@ impl Functions {
         Source::Value(f.args(args)[index] + self.all.start(body)[0])
     }
 
-    pub(super) fn sizes(&mut self) {
-        let count = self.all.all.repr.len() + 1;
+    pub(super) fn sizes(&mut self, types: &crate::check::Types) {
+        let count = self.all.all.repr.len() + FIELDS + 1;
         crate::ssa::fits(count);
         let mut lengths = Lengths::default();
+        lengths.contents.templates.extend(types.templates());
         lengths.sizes.resize(count, Open);
-        lengths.sizes[count - 1] = Bits(0);
+        lengths.sizes[count - FIELDS - 1..].fill(Bits(0));
         for (id, entry) in self.table.iter().enumerate() {
             lengths.function(self, id, wide(entry.body));
         }
@@ -363,8 +382,15 @@ impl Functions {
                     self.all.all.code[i].1 = Inst::Num(i64::from(n));
                 }
             }
+            self.share.contents = lengths.contents;
+            self.share.contents.fields.resize(FIELDS, None);
             if let Bits(bits) = lengths.sizes[count - 1] {
-                self.share.items = Some(Range::new(0, (1 << bits) - 1));
+                self.share.contents.items = Some(Range::new(0, (1 << bits) - 1));
+            }
+            for (i, slot) in self.share.contents.fields.iter_mut().enumerate() {
+                if let Bits(bits) = lengths.sizes[count - FIELDS - 1 + i] {
+                    *slot = Some(Range::new(0, (1 << bits) - 1));
+                }
             }
             self.out.bounds = lengths.sizes;
         }
