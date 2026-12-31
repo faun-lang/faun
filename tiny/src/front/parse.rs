@@ -940,6 +940,10 @@ impl<'a> Front<'a, '_> {
         if matches!(field, "stdout" | "stderr") {
             return self.write_stream(field == "stderr", next);
         }
+        self.host_call(next)
+    }
+
+    fn host_call(&mut self, next: u16) -> Option<Value> {
         let op = self.method(ty::HOST)?;
         let code = match op {
             Op::Args => {
