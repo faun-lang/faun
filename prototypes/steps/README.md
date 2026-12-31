@@ -86,5 +86,3 @@ The existing hosts use `Consumes` and `Waits` in place of the names `close!`, `r
 - The checker does not see two tasks that both read standard input.
 - Nothing in a type says that a function waits.
 - There are no shared states, threads, `all!` or `each_at_once!`.
-- A list of pairs of a number and a key made the compiler panic in `encode_field`
-  (`src/machine/src/ir/lower/stored.rs`). `simulated.fn` keeps a list of answers instead.

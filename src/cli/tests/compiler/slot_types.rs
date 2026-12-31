@@ -171,3 +171,96 @@ fn loop_started_with_one_type_of_a_slot_may_go_on_with_another() {
     assert_eq!(status, Some(0), "{stdout}");
     assert_eq!(stdout, "SortedMap.of_list([(7, 9), (8, 7), (9, 5)])\n");
 }
+
+/// Draws choices at random, and then again from a list of earlier ones.
+const LIST_START_IN_A_SLOT: &str = r#"
+    Choice = {value: Nat, limit: Nat}
+    Input : [Random(U64), Replay(List(Choice))]
+    Source = {input: Input, choices: List(Choice)}
+    Best = {choices: List(Choice), value: F64, left: Nat}
+
+    bits : (U64, Nat) -> (Nat, U64)
+    bits(state, limit) -> (
+      next = state * 0x5851f42d4c957f2d + 0x14057b7ef767814f
+      if limit == 0 then ((state >> 59).to_nat(), next) else bits(next, limit >> 32)
+    )
+
+    choose : (Source, Nat) -> (Nat, Source)
+    choose(source, limit) -> (
+      position = source.choices.size()
+      if position >= 100 return (0, source)
+      (value, input) = source.input is (
+        Random(state) then (
+          (picked, after) = bits(state, limit)
+          (picked, Random(after))
+        )
+        Replay(earlier) then (
+          choice = earlier.get(position).ok_or({value: 0, limit})
+          (choice.value, source.input)
+        )
+      )
+      (value, {input, choices: source.choices.append({value, limit})})
+    )
+
+    draw : Source -> (F64, Source)
+    draw(source) -> (
+      (negative, second) = choose(source, 1)
+      (_, third) = choose(second, 7)
+      (size, last) = choose(third, 1000)
+      value = F64.round_of_nat(size)
+      (if negative == 1 then -value else value, last)
+    )
+
+    try : (Best, List(Choice)) -> Best
+    try(best, candidate) -> (
+      (value, source) = draw({input: Replay(candidate), choices: []})
+      choices = source.choices
+      left = best.left - choices.size()
+      if choices.size() >= best.choices.size() | value < 5.0 then {left, *best}
+      else {choices, value, left}
+    )
+
+    delete : (Best, Nat) -> Best
+    delete(best, start) if start >= best.choices.size() then best
+    delete(best, start) -> (
+      (before, rest) = best.choices.split_at(start)
+      after = try(best, before.concat(rest.drop(1)))
+      if after.choices.size() < best.choices.size() then delete(after, start)
+      else delete({left: after.left, *best}, start + 1)
+    )
+
+    rounds : Best -> Best
+    rounds(best) -> (
+      after = delete(best, 0)
+      if after.left == 0 | after.choices == best.choices then after else rounds(after)
+    )
+
+    trials : (U64, Nat) -> F64
+    trials(_, 0) -> 0.0
+    trials(state, left) -> (
+      (value, source) = draw({input: Random(state), choices: []})
+      if value < 5.0 then trials(state + 1, left - 1)
+      else rounds({choices: source.choices, value, left: 1000}).value
+    )
+
+    main!(host) -> (
+      found = trials(U64.wrap(host.args!().size()), 99)
+      host.println!("${found}")
+      host.exit!(0)
+    )
+"#;
+
+/// The start of the list in `Replay` shares a slot with the number in `Random`,
+/// which has 64 bits on every target. Dropping the elements that two lists have
+/// in common adds a word to that start.
+#[test]
+fn start_of_a_list_in_a_slot_shared_with_a_number_is_a_word() {
+    let package = Package::new("list-start-in-a-slot", LIST_START_IN_A_SLOT);
+    let Ran {
+        status,
+        stdout,
+        stderr,
+    } = faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{stderr}");
+    assert_eq!(stdout, "25.0\n");
+}

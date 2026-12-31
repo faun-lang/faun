@@ -1522,7 +1522,7 @@ impl Lowering<'_> {
         let runs = [b.list_slice(left.values()), b.list_slice(right.values())];
         let same = b.buffer_difference(runs, shape);
         for (sequence, slice) in [left, right].into_iter().zip(runs) {
-            let start = b.binary(Binary::Add, slice.start, same);
+            let start = b.binary_at(Class::Word, Binary::Add, slice.start, same);
             let len = b.binary_at(Class::Word, Binary::Sub, slice.len, same);
             let form = b.list_form(slice.buffer);
             *sequence = LoweredValue::list(

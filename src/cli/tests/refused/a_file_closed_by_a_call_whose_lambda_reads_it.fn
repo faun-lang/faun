@@ -1,0 +1,10 @@
+main!(host) -> (
+  host.files.open!("a.txt") is Ok(file) else return host.exit!(1)
+  close_then!(file, |_| host.println!("${file.read_some!(1)}"))
+  host.exit!(0)
+)
+
+close_then!(file, run!) -> (
+  _ = file.close!()
+  run!({})
+)
