@@ -993,7 +993,7 @@ impl<'a> Front<'a, '_> {
         let imported = &self.frame.file.prelude.constructors;
         imported
             .iter()
-            .find(|c| c.0 == name && c.1 == crate::check::LIST)
+            .find(|c| c.0 == name && matches!(c.1, crate::check::LIST | NAT))
             .map(|c| c.2)
     }
 
@@ -1007,13 +1007,13 @@ impl<'a> Front<'a, '_> {
                 return Some(self.flag(v, name == ty::TRUE, failed));
             }
             ty::OK | ty::ERROR => return self.outcomes((v, t), name == ty::OK, failed),
-            ty::SUCC => {
-                self.types.unify(t, NAT)?;
-                return self.successor(v, failed);
-            }
+            ty::SUCC => return self.natural_pattern((v, t), true, failed),
             _ => {}
         }
         if let Some(tag) = self.imported_pattern(name) {
+            if matches!(tag, ty::ZERO | ty::SUCC) {
+                return self.natural_pattern((v, t), tag == ty::SUCC, failed);
+            }
             return self.elements((v, t), failed, (tag == ty::CONS).then_some(RParen));
         }
         let words = [ty::STR, ty::U8, ty::U16, ty::U32, ty::U64, ty::F64];
@@ -1065,8 +1065,15 @@ impl<'a> Front<'a, '_> {
         Some(pat)
     }
 
-    /// `Succ(n)`, after its name.
-    fn successor(&mut self, v: Val, failed: &mut Failed) -> Option<Pat> {
+    /// `Zero` or `Succ(n)`, after its name.
+    fn natural_pattern(&mut self, (v, t): Value, succ: bool, failed: &mut Failed) -> Option<Pat> {
+        self.types.unify(t, NAT)?;
+        if !succ {
+            let zero = self.ssa.int(0);
+            let test = self.ssa.binary(Bin::Eq, v, zero, BOOL);
+            self.check(test, failed);
+            return Some(Pat::Case(0, 2, vec![]));
+        }
         let [zero, one] = [0, 1].map(|n| self.ssa.int(n));
         let test = self.ssa.binary(Bin::Ne, v, zero, BOOL);
         self.check(test, failed);
