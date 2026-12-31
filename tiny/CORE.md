@@ -1325,13 +1325,16 @@ with the slow paths of arithmetic. A read inside the list then takes no jump.
 Jumps cost more than their number suggests, because the processor fetches less code
 at a time around each one that is taken.
 
-At the end of a loop one backward scan of its blocks finds homes for
-the values it reads from outside. Eight registers of each class stay
-free for values that the loop computes. Once only those are left the
-values from outside get slots. A number that is only released after the loop
-gets one once four are left. A value that is live across an innermost loop
-without being read there gets a slot once six are left, so that the loop has
-those registers for itself. An instruction can often read a slot
+Before the walk, [one pass](targets/homes.rs) over a function with loops counts how
+many registers each loop needs at once for the values that it computes. At the
+end of a loop, a backward scan of its blocks finds homes for the values that it
+reads from outside. They leave as many registers as the loop needs. Once
+only those are left, they get slots. The loop needs the most registers at one
+point only, so a value that innermost loops read often can still take one of them.
+In an outer loop, the values that innermost loops read come first, and
+those that only the outer loop reads leave eight registers if it calls something.
+A value that is live across a loop without being read there also leaves the
+registers for what the loop reads from outside. An instruction can often read a slot
 directly, but a result that lives in a slot takes extra copies on
 every step.
 

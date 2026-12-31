@@ -1,8 +1,7 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
 use super::{
-    ARGS, Code, DOUBLES, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, SPARE, WORDS,
-    argument,
+    ARGS, Code, DOUBLES, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS, argument,
 };
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
@@ -374,7 +373,9 @@ impl Code {
             _ => unreachable!(),
         };
         let first = target.params().next().unwrap();
-        let used = self.loop_inputs(f, header, index, first);
+        // Values from outside need the same register in the whole loop.
+        // Parameters that nothing reads need none.
+        let used = self.homes.outside(f, header, index, first);
         let arrivals = self.arrivals.len();
         arrive(
             &mut self.homes,
@@ -405,22 +406,6 @@ impl Code {
             self.queue(self.arrivals[arrivals + i], self.homes.loc(v));
         }
         self.shuffle();
-    }
-
-    fn loop_inputs(&mut self, f: &Ssa, header: usize, index: usize, first: Val) -> u32 {
-        let params = f.blocks[header].params.len();
-        // Values from outside need the same register in the whole loop.
-        // Parameters that nothing reads need none.
-        let mut used = 0_u32;
-        let homes = &mut self.homes;
-        f.inputs(header, index, |v| {
-            match v.index().checked_sub(first.index()) {
-                None => homes.outside(v, SPARE),
-                Some(p) if p < params => used |= 1 << p.min(31),
-                Some(_) => {}
-            }
-        });
-        used
     }
 
     // At the top of a loop's body, move its parameters from where they arrive.
