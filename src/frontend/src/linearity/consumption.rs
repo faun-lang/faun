@@ -37,16 +37,16 @@ impl Walk<'_, '_> {
             .map(|&at| self.known[at].as_slice())
             .unwrap_or_default();
         let contract = |at: usize| contracts.get(at).copied().unwrap_or(Contract::Lent);
-        // Everything here happens before the call itself. First evaluate the
-        // arguments that aren't locals. Then check the locals that are lent,
-        // and last take the ones that are consumed.
+        // The arguments that aren't locals are evaluated first. The locals that
+        // are lent are checked after the others are taken, because the callee
+        // could use one resource through both, after closing it.
         self.evaluate_arguments(callee, arguments, contract);
+        self.consume_local_arguments(callee, arguments, contract);
         for (at, argument) in arguments.iter().enumerate() {
-            if is_local(argument) && contract(at) != Contract::Taken {
+            if is_local(argument) && contract(at) == Contract::Lent {
                 self.look(argument);
             }
         }
-        self.consume_local_arguments(callee, arguments, contract);
         if let Instance::Lambda(_) = callee.instance
             && let Some(&lambda) = self.facts.functions.get(callee)
         {
@@ -113,6 +113,7 @@ impl Walk<'_, '_> {
                     self.consume(&origins, place(argument), callee);
                 }
                 Contract::Unknown => {
+                    self.look(argument);
                     if let Some(slot) = self.local(argument) {
                         for leaf in self.leaves(slot) {
                             self.slots[leaf].state = State::Unknown;

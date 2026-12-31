@@ -321,9 +321,11 @@ impl Lowering<'_> {
             let field = carried.map(|carried| {
                 if at == recursive {
                     let one = b.constant(Class::Word, 1);
-                    let later = b.binary(Binary::Add, first, one);
-                    // Compute the length as a word, whatever its class. The
-                    // host's argument count has a class with a higher bound.
+                    // Compute the start and the length as words, whatever their
+                    // classes. The host's argument count has a class with a
+                    // higher bound, and a start read from a tagged union's slot
+                    // can have the class of another constructor's number.
+                    let later = b.binary_at(Class::Word, Binary::Add, first, one);
                     let shorter = b.binary_at(Class::Word, Binary::Sub, len, one);
                     let fields = b.list_form(buffer).pack(buffer, later, shorter);
                     return LoweredValue::of(carried, &fields);

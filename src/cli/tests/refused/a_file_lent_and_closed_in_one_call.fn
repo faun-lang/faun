@@ -1,0 +1,11 @@
+main!(host) -> (
+  host.files.open!("a.txt") is Ok(file) else return host.exit!(1)
+  close_then_read!(file, file)
+  host.exit!(0)
+)
+
+close_then_read!(closed, read) -> (
+  _ = closed.close!()
+  _ = read.read_some!(1)
+  {}
+)
