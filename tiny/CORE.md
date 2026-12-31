@@ -1140,7 +1140,7 @@ those registers for itself. An instruction can often read a slot
 directly, but a result that lives in a slot takes extra copies on
 every step.
 
-Faun calls pass the first six words in registers. The SSA type picks
+Faun calls pass the first seven words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
 When the callee keeps these arguments in registers, the emitter records

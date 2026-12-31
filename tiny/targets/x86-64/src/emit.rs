@@ -1,4 +1,4 @@
-//! Private calling convention: first six arguments in registers, results in rax, r14 and xmm0, argc at `[r15]`.
+//! Private calling convention: first seven arguments in registers, results in rax, r14 and xmm0, argc at `[r15]`.
 //! Each value gets its own register or frame slot. The caller saves the live
 //! registers that the callee can change.
 //! One walk over each function, from its end to its start, assigns registers and writes code.
@@ -22,7 +22,7 @@ use x86::{
 
 // Helpers take up to five arguments in the same registers.
 const REGS: [u8; 11] = [6, 2, 1, 8, 9, 7, 10, 11, 3, 12, 13];
-const ARGS: usize = 6;
+const ARGS: usize = 7;
 const HEAP: u8 = R15;
 pub(super) type Mask = u32;
 type Memory = Rm;
